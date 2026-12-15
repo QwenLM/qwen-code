@@ -76,6 +76,7 @@ export function entryToListedModel(entry: ListedModelEntryFixture): Model {
     format: entry.format,
     ...(entry.strategies ? { strategies: entry.strategies } : {}),
     ...(entry.icon !== undefined ? { icon: entry.icon } : {}),
+    ...(entry.server_model ? { serverModel: entry.server_model } : {}),
     ...(isDirect
       ? {
           connection: {

@@ -10,11 +10,13 @@ import {
   coreEvents,
   type Config,
   type SessionResumeData,
+  type ResumeTitleSnapshot,
   type Message,
-  sessionStatsService,
+  uiTelemetryService,
   SessionEndReason,
   runLogger,
   createSessionResumeWriterBinding,
+  getResumeTitleSnapshot,
   getResumeArtifactWorktreeStates,
   toTranscriptWorktreeSession,
 } from '@qwen-code/core';
@@ -66,6 +68,7 @@ export type ProjectResumeHandler = (
 ) => Promise<boolean>;
 
 export interface SessionResumeOptions {
+  resumeTitleSnapshot?: ResumeTitleSnapshot;
   /** 浏览器选择会话时也必须在恢复事务内完成 Worktree 切换。 */
   worktreeStartupRequest?: WorktreeStartupRequest;
   /**
@@ -311,7 +314,7 @@ export function useSessionResume({
           `project_root=${config.getProjectRoot()}`,
           `target_dir=${config.getTargetDir()}`,
         );
-        sessionStatsService.hydrateFromMessages(
+        uiTelemetryService.hydrateFromMessages(
           resumedData.sessionId,
           resumedData.messages,
         );
@@ -364,13 +367,19 @@ export function useSessionResume({
           resumedData,
           config.getSessionArtifactProjectRoot(),
         );
-        if (resumeBinding)
+        if (resumeBinding) {
+          replaceOptions.resumeTitleSnapshot =
+            resumeOptions.resumeTitleSnapshot ??
+            (resumedData.resumeCandidate &&
+              getResumeTitleSnapshot(resumedData.resumeCandidate));
           replaceOptions.resume = {
             ...resumeBinding,
             onRefresh: async (fresh, state) => {
               const commit = await resumeBinding.onRefresh(fresh, state);
               return () => {
                 commit();
+                // replaceMessages 内部持有的是刷新前的 existingMessages，清空快照避免新快照与旧消息错配。
+                replaceOptions.resumeTitleSnapshot = undefined;
                 replaceOptions.worktreeSession = resumedData.worktreeSession;
                 replaceOptions.fileHistorySnapshots =
                   resumedData.fileHistorySnapshots;
@@ -380,6 +389,7 @@ export function useSessionResume({
               };
             },
           };
+        }
         await replaceMessages(
           resumedData.messages,
           resumedData.sessionId,
@@ -419,7 +429,7 @@ export function useSessionResume({
           }
         }
         await restoreRuntimeConfigFromResumeData(config, resumedData);
-        sessionStatsService.setLastPromptTokenCount(0);
+        uiTelemetryService.setLastPromptTokenCount(0);
         try {
           await refreshContextTokenCount();
         } catch (error) {

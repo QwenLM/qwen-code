@@ -29,6 +29,7 @@ import { daemonToolBlockToToolCall } from '../../adapters/transcriptToMessages';
 import type { TrajectoryLifecycleEntry } from '../../trajectory/project-trajectory-lifecycle';
 import type { TrajectoryExecutionRow } from '../../trajectory/project-trajectory-executions';
 import type { TrajectoryRow, TrajectoryTurn } from '../../trajectory/types';
+import { parallelGroup } from '../../trajectory/trajectory-links';
 import { compactTokens } from './TrajectorySummaryBar';
 import {
   MAX_DETAIL_LENGTH,
@@ -59,6 +60,8 @@ interface Section {
   label: string;
   /** Plain text, rendered as JSON when it parses and copied as shown. */
   text?: string;
+  /** Fence language for text that is code rather than a recorded value. */
+  language?: string;
   diff?: string;
   /** Collapsed until opened: identifiers and lifecycle. */
   collapsed?: boolean;
@@ -166,9 +169,18 @@ function rowContent(
           label: t('trajectory.detail.tokens'),
           value: usage
             ? t('trajectory.detail.tokenCounts', {
-                input: compactTokens(usage.inputTokens),
-                cached: compactTokens(usage.cachedTokens ?? 0),
-                output: compactTokens(usage.outputTokens),
+                input:
+                  row.missingUsage === 'input' || row.missingUsage === 'both'
+                    ? '—'
+                    : compactTokens(usage.inputTokens),
+                cached:
+                  usage.cachedTokens === undefined
+                    ? '—'
+                    : compactTokens(usage.cachedTokens),
+                output:
+                  row.missingUsage === 'output' || row.missingUsage === 'both'
+                    ? '—'
+                    : compactTokens(usage.outputTokens),
               })
             : undefined,
         },
@@ -218,13 +230,21 @@ function rowContent(
       block.rawOutput === undefined ? block.content : block.rawOutput,
       t,
     );
-    const input = content.shell
-      ? content.argumentsText || formatRaw(block.rawInput, t)
-      : formatRaw(block.rawInput, t);
+    const input = content.argumentsLanguage
+      ? content.argumentsText
+      : content.shell
+        ? content.argumentsText || formatRaw(block.rawInput, t)
+        : formatRaw(block.rawInput, t);
     const output = content.shell
       ? content.resultText || recordedOutput
       : recordedOutput;
     const timing = row.timing;
+    const path =
+      tool.args?.file_path ??
+      tool.args?.path ??
+      tool.args?.dir_path ??
+      tool.args?.directory;
+    const pattern = tool.args?.pattern ?? tool.args?.query;
     const status = toolStatus(row);
     return {
       ...(status ? { status } : {}),
@@ -240,6 +260,24 @@ function rowContent(
               ? undefined
               : `${new Date(timing.startedAt).toLocaleDateString(language)} ${preciseTime(timing.startedAt, language)} → ${preciseTime(timing.startedAt + timing.durationMs, language)}`,
         },
+        ...(typeof path === 'string'
+          ? [
+              {
+                label: t('trajectory.detail.path'),
+                value: path.slice(0, MAX_DETAIL_LENGTH),
+                mono: true,
+              },
+            ]
+          : []),
+        ...(typeof pattern === 'string'
+          ? [
+              {
+                label: t('trajectory.detail.pattern'),
+                value: pattern.slice(0, MAX_DETAIL_LENGTH),
+                mono: true,
+              },
+            ]
+          : []),
         ...(block.toolName
           ? [
               {
@@ -260,7 +298,21 @@ function rowContent(
       ],
       sections: [
         ...(input !== undefined
-          ? [{ key: 'input', label: t('trajectory.detail.input'), text: input }]
+          ? [
+              {
+                key: 'input',
+                label: t(
+                  content.shell?.command
+                    ? 'trajectory.inspector.command'
+                    : 'trajectory.detail.input',
+                ),
+                text: input,
+                collapsed: !!content.diff,
+                ...(content.argumentsLanguage
+                  ? { language: content.argumentsLanguage }
+                  : {}),
+              },
+            ]
           : []),
         content.diff
           ? {
@@ -273,6 +325,24 @@ function rowContent(
               label: t('trajectory.detail.output'),
               text: output,
             },
+        {
+          key: 'raw',
+          label: t('trajectory.detail.raw'),
+          collapsed: true,
+          text:
+            block.rawInput === undefined &&
+            block.rawOutput === undefined &&
+            block.content === undefined
+              ? undefined
+              : formatRaw(
+                  {
+                    rawInput: block.rawInput,
+                    rawOutput: block.rawOutput,
+                    content: block.content,
+                  },
+                  t,
+                ),
+        },
         ...(content.shell?.other
           ? [
               {
@@ -421,13 +491,26 @@ function rowContent(
   }
 }
 
-function turnFacts(turn: TrajectoryTurn, t: Translate): Fact[] {
+function turnFacts(
+  turn: TrajectoryTurn,
+  t: Translate,
+  requestRecordsAvailable?: boolean,
+): Fact[] {
   return [
-    { label: t('trajectory.detail.steps'), value: String(turn.requestCount) },
+    {
+      label: t('trajectory.detail.steps'),
+      value:
+        requestRecordsAvailable === false ? '—' : String(turn.requestCount),
+    },
     { label: t('trajectory.detail.tools'), value: String(turn.toolCount) },
     {
       label: t('trajectory.detail.modelTime'),
-      value: turn.requestMs > 0 ? formatDuration(turn.requestMs) : undefined,
+      value:
+        requestRecordsAvailable === false
+          ? undefined
+          : turn.requestMs > 0
+            ? formatDuration(turn.requestMs)
+            : undefined,
     },
   ];
 }
@@ -522,6 +605,8 @@ function executionContent(
  * Docked it covers the list (`drill-in`); fullscreen it sits beside it.
  */
 export function TrajectoryDetail({
+  rows,
+  onLocateChat,
   row,
   turn,
   lifecycle,
@@ -533,6 +618,7 @@ export function TrajectoryDetail({
   hiddenByRange = false,
   hiddenByCollapse = false,
   hiddenByFilter = false,
+  requestRecordsAvailable,
   onClearFilter,
   onReveal,
   onClearRange,
@@ -542,6 +628,9 @@ export function TrajectoryDetail({
 }: {
   /** For a turn, its prompt; absent when the window cut the turn's head off. */
   row?: TrajectoryRow;
+  rows?: readonly TrajectoryRow[];
+  /** Resolves once the transcript has answered, which can take a layout pass. */
+  onLocateChat?: (row: TrajectoryRow) => boolean | Promise<boolean>;
   turn?: TrajectoryTurn;
   lifecycle?: TrajectoryLifecycleEntry;
   execution?: TrajectoryExecutionRow;
@@ -556,6 +645,8 @@ export function TrajectoryDetail({
   onReveal?: () => void;
   onClearRange?: () => void;
   onClose: () => void;
+  /** False when the backend never records per-request rows (Managed). */
+  requestRecordsAvailable?: boolean;
   /** Steps to the previous or next record in the list; absent for executions. */
   onStep?: (direction: 1 | -1) => void;
   onFocusedUnmount?: () => void;
@@ -600,16 +691,53 @@ export function TrajectoryDetail({
     setExpanded(false);
     setCopyStatus(undefined);
   }, [identity]);
+  const locateVersion = useRef(0);
+  useEffect(() => {
+    locateVersion.current++;
+    setMissing(undefined);
+  }, [identity]);
 
+  const [missing, setMissing] = useState<TrajectoryRow>();
   const content = useMemo(() => {
     if (execution) return executionContent(execution, t, language);
     const recorded = row ? rowContent(row, lifecycle, t, language) : undefined;
+    if (recorded && row?.kind === 'tool' && rows) {
+      const group = parallelGroup(rows, row);
+      if (group) {
+        recorded.facts.push({
+          label: t('trajectory.detail.wall'),
+          value: formatDuration(group.durationMs),
+        });
+        recorded.sections.unshift({
+          key: 'parallel',
+          label: `${t('trajectory.detail.parallel')} (${group.members.length})`,
+          text: group.members
+            .map(
+              ({ block }) =>
+                `${block.toolName ?? block.title} · ${block.toolCallId}`,
+            )
+            .join('\n'),
+        });
+      }
+    }
     if (!turn) return recorded;
     return {
-      facts: [...turnFacts(turn, t), ...(recorded?.facts ?? [])],
+      facts: [
+        ...turnFacts(turn, t, requestRecordsAvailable),
+        ...(recorded?.facts ?? []),
+      ],
       sections: recorded?.sections ?? [],
     };
-  }, [execution, row, turn, lifecycle, t, language]);
+  }, [
+    execution,
+    rows,
+    row,
+    turn,
+    lifecycle,
+    t,
+    language,
+    requestRecordsAvailable,
+  ]);
   const limit = expanded ? EXPANDED_LENGTH : MAX_DETAIL_LENGTH;
   const canExpand = !!content?.sections.some(
     (section) =>
@@ -665,7 +793,11 @@ export function TrajectoryDetail({
         {section.diff !== undefined ? (
           <DiffView diff={shown} />
         ) : (
-          <ToolCallDetail text={shown} limit={limit} />
+          <ToolCallDetail
+            text={shown}
+            limit={limit}
+            language={section.language}
+          />
         )}
         {full.length > limit && (
           <p className={styles.empty}>{t('trajectory.inspector.truncated')}</p>
@@ -755,6 +887,47 @@ export function TrajectoryDetail({
         </div>
       </div>
       <div className={styles.body}>
+        {row &&
+          !stale &&
+          (row.kind === 'tool' ||
+            row.kind === 'message' ||
+            row.kind === 'user' ||
+            missing === row) && (
+            <div className={styles.callout}>
+              {onLocateChat &&
+              (row.kind === 'tool' ||
+                row.kind === 'message' ||
+                row.kind === 'user') ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const version = ++locateVersion.current;
+                      void Promise.resolve()
+                        .then(() => onLocateChat(row))
+                        .catch(() => false)
+                        .then((found) => {
+                          // An earlier response cannot overwrite a newer jump or
+                          // a record the reader selected after this click.
+                          if (
+                            alive.current &&
+                            version === locateVersion.current
+                          )
+                            setMissing(found ? undefined : row);
+                        });
+                    }}
+                  >
+                    {t('trajectory.link.chat')}
+                  </button>
+                  {missing === row && (
+                    <span role="status"> {t('trajectory.link.missing')}</span>
+                  )}
+                </>
+              ) : (
+                <span role="status">{t('trajectory.link.missing')}</span>
+              )}
+            </div>
+          )}
         {hiddenByFilter && row && (
           <p className={styles.callout}>
             {t('trajectory.filter.hidden')}{' '}
@@ -830,6 +1003,27 @@ export function TrajectoryDetail({
                   <summary className={styles.sectionTitle}>
                     <ChevronRightIcon size={13} aria-hidden="true" />
                     {section.label}
+                    {(section.text !== undefined ||
+                      section.diff !== undefined) && (
+                      <button
+                        type="button"
+                        className={styles.iconButton}
+                        aria-label={t('trajectory.detail.copySection', {
+                          section: section.label,
+                        })}
+                        title={t('trajectory.detail.copySection', {
+                          section: section.label,
+                        })}
+                        onClick={(event) => {
+                          // A summary toggles its details on any inner click.
+                          event.preventDefault();
+                          event.stopPropagation();
+                          void copy(sectionText(section));
+                        }}
+                      >
+                        <CopyIcon size={13} aria-hidden="true" />
+                      </button>
+                    )}
                   </summary>
                   {sectionBody(section)}
                 </details>

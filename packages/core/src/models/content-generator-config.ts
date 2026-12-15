@@ -27,6 +27,7 @@ import {
   DEFAULT_DASHSCOPE_BASE_URL,
   DEFAULT_OPENAI_BASE_URL,
   normalizeOpenAiWireBaseUrl,
+  resolveResponsesBaseUrl,
 } from '../core/openaiContentGenerator/constants.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import {
@@ -358,7 +359,7 @@ function openAiApiPrefix(
   }
   if (authType === AuthType.USE_OPENAI_RESPONSES) {
     // Responses appends /v1 even when the configured URL has another prefix.
-    return `${normalizeOpenAiWireBaseUrl(baseUrl)}/v1`;
+    return `${normalizeOpenAiWireBaseUrl(resolveResponsesBaseUrl(baseUrl))}/v1`;
   }
   return undefined;
 }

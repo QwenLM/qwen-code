@@ -162,7 +162,7 @@ The daemon resolves the signal best-effort while building the catalog:
   client preserves the detached observation until the catalog refreshes it.
 - Probe results are cached for 45 s (absent verdicts included). Each request
   checks up to 100 uncached sessions and, per session, reads at most 256
-  shell sidecar status files (16 KiB each) and probes at most 128 of them as
+  shell sidecar status files (up to 64 KiB each) and probes at most 128 of them as
   processes. The read budget is charged where a sidecar is opened (a record
   must be read before it can be classified); the probe budget is charged
   only where the probe happens: completed records, failed records without a
@@ -258,12 +258,13 @@ The client treats the two grades differently, mirroring the existing
 - The busy marker shares the meta slot's trailing position with the branch /
   worktree icon, so a background-only row now shows the spinner instead of that
   icon — the same tradeoff a row with a running turn already makes.
-- The detached extension adds four keys — `background.detachedUnknown` (the
-  hollow dot's tooltip), `delete.mayStillBeRunning` (the delete dialog's
-  advisory), `delete.detachedRunningDisabled` (the blocked-delete refusal), and
-  `activity.archiveSkippedDetached` (the archive dialog's skipped-rows notice)
-  — translated in all four dictionaries (English, Simplified Chinese,
-  Traditional Chinese, and Russian).
+- The extension adds five keys — `background.detachedUnknown` (the hollow
+  dot's tooltip), `delete.mayStillBeRunning` (the delete dialog's advisory),
+  `sidebar.detachedRunningDisabled` (the blocked Delete and Archive reason),
+  `activity.archiveSkippedDetached` (the archive dialog's skipped-rows notice),
+  and `activity.archiveAllGone` (the notice when the selected sessions are gone).
+  All five are translated in English, Simplified Chinese, Traditional Chinese,
+  Russian, and Arabic.
 
 ## Validation
 

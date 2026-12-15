@@ -183,10 +183,18 @@ describe('resolveDetachedBackgroundWork', () => {
     expect((await resolve(['s1'], dead)).get('s1')).toBe('unknown');
   });
 
-  it('reports unknown for an oversized status file', async () => {
+  it('reads a command above 16 KiB within the registry sidecar limit', async () => {
     writeShellSidecar('s1', 'bg_a1', {
       ...RUNNING(123),
       command: 'x'.repeat(20_000),
+    });
+    expect((await resolve(['s1'], verified)).get('s1')).toBe('running');
+  });
+
+  it('reports unknown for an oversized status file', async () => {
+    writeShellSidecar('s1', 'bg_a1', {
+      ...RUNNING(123),
+      command: 'x'.repeat(65 * 1024),
     });
     const inspector = vi.fn(verified);
     expect((await resolve(['s1'], inspector)).get('s1')).toBe('unknown');

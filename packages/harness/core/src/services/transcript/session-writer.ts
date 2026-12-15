@@ -44,6 +44,7 @@ import { emitSessionPhaseFinished } from '../../utils/diagnosticInterceptors.js'
 import { CODE_MODE_RESULT_TYPE } from '../../codemode/types.js';
 import { isRecord } from '../../utils/markdownUtils.js';
 import { countResumeEntryItems } from './resume-read-budget.js';
+import type { TitleNeutralAppend } from './snapshot.js';
 import type { AppendChannelLease } from './append-coordinator.js';
 
 export interface SessionTranscriptWriterOptions {
@@ -415,10 +416,12 @@ export class SessionTranscriptWriter {
   }
 
   /** 调用方须先取得读取名额；回调不可重新排入此 Writer/Channel。 */
-  withTranscriptRead<T>(read: (filePath: string) => Promise<T>): Promise<T> {
+  withTranscriptRead<T>(
+    read: (filePath: string, titleNeutralAppend?: TitleNeutralAppend) => Promise<T>,
+  ): Promise<T> {
     this.assertOpen();
     return this.enqueueOperation(() =>
-      this.channel.withExclusiveRead(() => read(this.channel.filePath)),
+      this.channel.withExclusiveRead((append) => read(this.channel.filePath, append)),
     );
   }
 

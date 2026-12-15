@@ -40,13 +40,16 @@ export function hasLiveWork(session: DaemonSessionSummary): boolean {
 /**
  * Whether Delete must be refused for this session.
  *
- * Background work blocks any row: the delete route has no idle guard, so
- * confirming would kill work the row advertises — including the detached
- * sidecar signal (#17819), which is precisely the row shape whose delete
- * looks like harmless cleanup while a process is still running. Other live
- * work blocks only the session this client is attached to, whose runtime the
- * delete tears down (#12619); a turn running in some other session stays
- * deletable, which is the policy the sidebar row already applies.
+ * Background work blocks any row: single-session delete and the Session
+ * Overview bulk delete omit `requireIdle` so confirming would kill work the
+ * row advertises (only the sidebar multiselect bulk delete additionally passes
+ * `requireIdle: true` and excludes unconfirmed `unknown`/`unsupported`
+ * active-work grades). Other live work blocks only the session this client is
+ * attached to, whose runtime the delete tears down (#12619); a turn running in
+ * some other session stays deletable on single-row delete, which is the policy
+ * the sidebar row already applies.
+ * Verified detached work also blocks deletion because its shell can outlive
+ * the session (#17819).
  *
  * `isCurrent` is supplied by the caller rather than derived here, because each
  * surface has its own notion of it: the sidebar compares workspace-qualified

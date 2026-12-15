@@ -46,7 +46,7 @@ export type ProcessInspector = (
   pidNs?: number,
 ) => ProcessProbe;
 
-const DEFAULT_CACHE_TTL_MS = 45_000;
+export const DETACHED_WORK_CACHE_TTL_MS = 45_000;
 const MAX_SESSIONS_PER_REFRESH = 100;
 // Two per-session caps bound a cold-cache scan (#17819). Status-file reads
 // are charged where a sidecar is opened: a record must be read before it can
@@ -61,7 +61,8 @@ const MAX_SESSIONS_PER_REFRESH = 100;
 // lifecycle concern outside this scan.
 const MAX_STATUS_FILE_READS = 256;
 const MAX_PROCESS_PROBES = 128;
-const MAX_STATUS_BYTES = 16 * 1024;
+// Match the background shell registry's serialized sidecar size limit.
+const MAX_STATUS_BYTES = 64 * 1024;
 
 const defaultInspector: ProcessInspector = (pid, procStart, pidNs) => {
   // Consult every identity claim the record carries before trusting the
@@ -315,7 +316,7 @@ export async function resolveDetachedBackgroundWork(
   options: DetachedWorkProbeOptions,
 ): Promise<ReadonlyMap<string, DetachedBackgroundWork>> {
   const now = options.now ?? Date.now();
-  const ttl = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+  const ttl = options.cacheTtlMs ?? DETACHED_WORK_CACHE_TTL_MS;
   const cap = options.maxSessionsPerRefresh ?? MAX_SESSIONS_PER_REFRESH;
   const inspector = options.inspector ?? defaultInspector;
 

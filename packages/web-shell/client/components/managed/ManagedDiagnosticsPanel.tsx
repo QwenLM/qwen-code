@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ManagedActivityView } from './ManagedActivityView';
+import { ManagedCoverageReasons } from './ManagedCoverageReasons';
 import { ManagedInvocationTree } from './ManagedInvocationTree';
 import type { ReactNode } from 'react';
 import { Button } from '../ui/button';
@@ -37,43 +38,6 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
       <span className="text-muted-foreground">{label}</span>
       <span className="break-all text-end tabular-nums">{children}</span>
     </div>
-  );
-}
-
-function CoverageReasons({ reasons }: { reasons: string[] }) {
-  const t = useManagedDiagnosticsText();
-  const labels = {
-    legacy_history: 'legacyHistory',
-    unclosed_turn: 'unclosedTurn',
-    unclosed_model_attempt: 'unclosedModel',
-    unclosed_maintenance: 'unclosedMaintenance',
-    observation_error: 'observationError',
-    missing_usage: 'missingUsage',
-    interrupted_observation: 'interruptedObservation',
-    counter_overflow: 'counterOverflow',
-    attribution_incomplete: 'attributionIncomplete',
-    details_truncated: 'detailsTruncated',
-    resource_read_limit: 'resourceReadLimit',
-    configuration_history_limit: 'configurationHistoryLimit',
-    mcp_history_limit: 'mcpHistoryLimit',
-    extension_attribution_unavailable: 'extensionAttributionUnavailable',
-    invalid_resource: 'invalidResource',
-    resource_unavailable: 'resourceUnavailable',
-    public_output_limit: 'publicOutputLimit',
-    child_unavailable: 'childrenUnavailable',
-    predecessor_unavailable: 'predecessorUnavailable',
-    description_unavailable: 'descriptionUnavailable',
-    invocation_unavailable: 'invocationUnavailable',
-  } as const;
-  if (reasons.length === 0) return null;
-  return (
-    <ul className="space-y-1 text-sm text-muted-foreground">
-      {[...new Set(reasons)].map((reason) => (
-        <li key={reason}>
-          {t(labels[reason as keyof typeof labels] ?? 'unknownCoverage')}
-        </li>
-      ))}
-    </ul>
   );
 }
 
@@ -316,6 +280,11 @@ function ResourcesSnapshot({ value }: { value: ManagedDiagnosticResources }) {
                 {t(server.origin)}
                 {server.extensionId ? ` · ${server.extensionId}` : ''}
               </p>
+              {server.description && (
+                <p className="text-sm text-muted-foreground">
+                  {server.description}
+                </p>
+              )}
               <Field label={t('selectedRevision')}>
                 {server.serverRevision}
               </Field>
@@ -519,7 +488,7 @@ export function ManagedDiagnosticsPanel({
                   </p>
                 )}
                 {snapshot && (
-                  <CoverageReasons
+                  <ManagedCoverageReasons
                     reasons={[
                       ...snapshot.value.coverageReasons,
                       ...(snapshot.kind === 'statistics'

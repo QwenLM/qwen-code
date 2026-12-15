@@ -39,6 +39,7 @@ import {
   applyInboundPolicy,
   decideInboundPolicy,
   currentModeClass,
+  reportInboundDrop,
   setPeerReceiptSink,
   HOLD_SETTLEMENT_BUDGET_MS,
   type PeerMessageStatus,
@@ -190,12 +191,16 @@ function asString(value: unknown): string | undefined {
 }
 
 /**
- * Drops a frame the gate will never see, inside the drop reporter's suppression
- * window: a looping or hostile peer produces these as fast as it can write, so
- * the report is rate-limited rather than logged per frame.
+ * Drops a frame the gate will never see, and counts it once.
+ *
+ * The telemetry rides the drop reporter's suppression window deliberately: a
+ * looping or hostile peer produces these as fast as it can write, and this
+ * counter is read as a rate against accept/held/refused rather than as an exact
+ * total. `refused` is not routed through here — the gate already reports that
+ * one, and counting it twice would put the same message in two buckets.
  */
 function dropInbound(from: string, reason: PeerDropReason): void {
-  peerDropReporter.report({ from, reason });
+  if (peerDropReporter.report({ from, reason })) reportInboundDrop(reason);
 }
 
 function asPriority(value: unknown): QueuePriority {

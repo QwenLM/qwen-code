@@ -4,6 +4,8 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityRea
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader.Identity;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -167,11 +169,16 @@ final class LocalStorageOwners {
     }
 
     static String key(JdbcTemplate jdbc, String tenant, String storage) {
-        return key(jdbc, tenant, storage, TransactionSynchronizationManager.isActualTransactionActive());
+        return key(jdbc, tenant, storage,
+                TransactionSynchronizationManager.isActualTransactionActive() ? LockMode.UPDATE : LockMode.NONE);
     }
 
     static String key(JdbcTemplate jdbc, String tenant, String storage, boolean lock) {
-        String clause = lock ? " FOR UPDATE" : "";
+        return key(jdbc, tenant, storage, lock ? LockMode.UPDATE : LockMode.NONE);
+    }
+
+    static String key(JdbcTemplate jdbc, String tenant, String storage, LockMode mode) {
+        String clause = JdbcLockClauses.clause(jdbc, mode);
         var alias = alias(jdbc, tenant, storage, clause);
         requireOwner(jdbc, alias, clause);
         return (String) alias.get("physical_id");

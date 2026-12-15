@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
@@ -29,6 +30,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
 
 /**
  * Workspace-shared workers whose Workspace is either registered durable
@@ -67,12 +69,18 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
 
     public ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
             String providerId, Duration startupTimeout) {
-        this(client, registry, providerId, startupTimeout, null);
+        this(client, registry, providerId, startupTimeout, null, null);
     }
 
     public ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
             String providerId, Duration startupTimeout, String extensionCacheDirectory) {
-        super(client, providerId, startupTimeout);
+        this(client, registry, providerId, startupTimeout, extensionCacheDirectory, null);
+    }
+
+    public ExternalWorkspaceProvisioner(ExternalRuntimeClient client, ExternalStorageRegistry registry,
+            String providerId, Duration startupTimeout, String extensionCacheDirectory,
+            RuntimeBindingRepository bindings) {
+        super(client, providerId, startupTimeout, bindings);
         this.registry = Objects.requireNonNull(registry, "registry");
         this.client = client;
         this.provider = providerId;
@@ -151,10 +159,11 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
             var lease = binding.getLease();
             // Reconcile only the saved original. Unlike provision-only observation,
             // this same response must also positively confirm storage continuity.
+            Executor inCaller = tracer().inCurrentContext();
             return client.observe(Map.of("protocolVersion", 1,
                     "provisionRequestId", seed.getProvisionRequestId(),
                     "identity", handle.getValue().get("identity"),
-                    "handle", handle.getValue().get("provider"))).thenCompose(response -> {
+                    "handle", handle.getValue().get("provider"))).thenComposeAsync(response -> {
                         if (response == null || !Long.valueOf(1).equals(
                                 BrokerValues.exactLong(response.get("protocolVersion")))) {
                             throw refuse("external_workspace_acquisition_unverified", "Original provider response is invalid.");
@@ -172,7 +181,7 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
                                 "External Workspace continuity is not confirmed.", true);
                         }
                         return transport.attest(lease, request, seed);
-                    }).thenAccept(attestation -> {
+                    }, inCaller).thenAccept(attestation -> {
                         if (attestation == null
                                 || !lease.getRuntimeInstanceId().equals(attestation.getRuntimeInstanceId())
                                 || !seed.getGatewayIncarnation().equals(attestation.getRuntimeIncarnation())
@@ -249,9 +258,13 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
             // The attested Worker confirms drained only after retiring its extension lifecycle.
             String mode = extensions
                     ? ManagedExtensionExecutionProfile.mode(binding.getRequest().getScope().getCapabilityDigest()) : null;
-            var receipt = stop.thenApply(ignored -> new RuntimeDrainReceipt(binding.getBindingId(),
-                    binding.getGeneration(), binding.getProvisionSeed().getProvisionRequestId(),
-                    binding.getResourceHandle(), Instant.now(), mode, extensions ? "process_group" : null));
+            var receipt = stop.thenApply(ignored -> {
+                RuntimeDrainReceipt value = new RuntimeDrainReceipt(binding.getBindingId(),
+                        binding.getGeneration(), binding.getProvisionSeed().getProvisionRequestId(),
+                        binding.getResourceHandle(), Instant.now(), mode, extensions ? "process_group" : null);
+                forgetPlacement(binding.getRequest(), binding.getProvisionSeed());
+                return value;
+            });
             receipt.whenComplete((ignored, error) -> {
                 if (receipt.isCancelled()) {
                     stop.cancel(true);

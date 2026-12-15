@@ -18,6 +18,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.net.URLDecoder;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 @Service
 @Qualifier("managedAgentTransactionManager")
@@ -37,6 +39,8 @@ public class JdbcManagedUserMessageStore
     public void configureWorktreeFiles(WorktreeFiles value) { worktreeFiles = value; }
 
     private static final TypeReference<List<Map<String, Object>>> INPUT = new TypeReference<>() { };
+    // Shared by the claim's early-out and the lock-free empty-claim check, so they agree on which messages count.
+    static final String CLAIMABLE_STATES = "state IN ('queued', 'claimed')";
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final RequestDigests digests;
@@ -60,6 +64,10 @@ public class JdbcManagedUserMessageStore
         if (!agents.supportsUserMessageQueue()) {
             throw conflict("unsupported_feature");
         }
+        Snapshot fast = tryReadSnapshot(tenant, session);
+        if (fast != null) {
+            return fast;
+        }
         lock(tenant, session);
         reconcile(tenant, session);
         return snapshot(tenant, session);
@@ -76,7 +84,7 @@ public class JdbcManagedUserMessageStore
         } catch (IllegalArgumentException invalid) {
             throw refusal("invalid_request", "A bounded Idempotency-Key is required.");
         }
-        lockSession(tenant, session);
+        String status = lockSession(tenant, session);
         if (command == null || command.action() == null) {
             throw refusal("invalid_request", "A queue action is required.");
         }
@@ -93,7 +101,7 @@ public class JdbcManagedUserMessageStore
             return decode(replay.getFirst().getValue(), Snapshot.class);
         }
         agents.authorizeUserMessages(tenant, actor, session);
-        lock(tenant, session);
+        requireActiveAndEnsureQueue(tenant, session, status);
         if (!agents.supportsUserMessageQueue()) {
             throw conflict("unsupported_feature");
         }
@@ -168,7 +176,36 @@ public class JdbcManagedUserMessageStore
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<Message> claim(String tenant, String session, String promptId, boolean initialOnly) {
-        lock(tenant, session);
+        return claimLocked(tenant, session, lockSession(tenant, session), promptId, initialOnly);
+    }
+
+    /** Runs the writer authorization in the claim's transaction, so its Session lock covers the claim. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public List<Message> claimAuthorized(String tenant, String session, Supplier<String> authorizedStatus,
+            String promptId, boolean initialOnly) {
+        return claimWithLockedSession(tenant, session, authorizedStatus.get(), promptId, initialOnly);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<Message> claimWithLockedSession(String tenant, String session, String lockedSessionStatus,
+            String promptId, boolean initialOnly) {
+        String status = lockedSessionStatus != null && JournalFencing.isTransactional(jdbc)
+                ? lockedSessionStatus : lockSession(tenant, session);
+        return claimLocked(tenant, session, status, promptId, initialOnly);
+    }
+
+    private List<Message> claimLocked(String tenant, String session, String status, String promptId,
+            boolean initialOnly) {
+        // With no queued or claimed message the pass below claims and answers
+        // nothing. Every writer of those states takes this Session row first,
+        // so none can add one before this claim ends. A queue pause that
+        // reconcile would set here is set by the next queue command, read or
+        // dispatch before it acts on the flag.
+        if ("ACTIVE".equals(status) && jdbc.queryForList("SELECT 1 FROM ma_user_message WHERE tenant_id = ?"
+                + " AND session_id = ? AND " + CLAIMABLE_STATES + " LIMIT 1", tenant, session).isEmpty()) {
+            return List.of();
+        }
+        requireActiveAndEnsureQueue(tenant, session, status);
         reconcile(tenant, session);
         if (initialOnly) {
             return read(tenant, session, "state = 'claimed' AND prompt_id = ?", promptId);
@@ -220,7 +257,7 @@ public class JdbcManagedUserMessageStore
                 + " WHERE tenant_id = ? AND session_id = ?", tenant, session);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void startNext(String tenant, String session, QueuedTurnSubmitter submitter) {
         if (!agents.supportsUserMessageQueue()) {
             return;
@@ -229,7 +266,12 @@ public class JdbcManagedUserMessageStore
         // submitter below runs in this transaction without the tenant guard:
         // it orders this dispatch against lifecycle and other admissions of
         // the Session, and the storage fence is checked by Turn admission.
-        lock(tenant, session);
+        var status = jdbc.query("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE SKIP LOCKED",
+                (row, index) -> row.getString(1), tenant, session);
+        if (status.isEmpty()) {
+            return;
+        }
+        requireActiveAndEnsureQueue(tenant, session, status.getFirst());
         reconcile(tenant, session);
         Snapshot snapshot = snapshot(tenant, session);
         if (snapshot.paused() || snapshot.messages().isEmpty() || snapshot.messages().stream()
@@ -268,8 +310,8 @@ public class JdbcManagedUserMessageStore
         bumpQueueRevision(tenant, session);
     }
 
-    @Transactional
-    public synchronized void retireClosed() {
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void retireClosed() {
         if (retirementCursor == 0) {
             Long roundEnd = jdbc.queryForObject("SELECT MAX(id) FROM ma_user_message_queue", Long.class);
             retirementRoundEnd = roundEnd == null ? 0 : roundEnd;
@@ -337,7 +379,11 @@ public class JdbcManagedUserMessageStore
     }
 
     private void lock(String tenant, String session) {
-        if (!"ACTIVE".equals(lockSession(tenant, session))) {
+        requireActiveAndEnsureQueue(tenant, session, lockSession(tenant, session));
+    }
+
+    private void requireActiveAndEnsureQueue(String tenant, String session, String status) {
+        if (!"ACTIVE".equals(status)) {
             throw conflict("session_not_active");
         }
         if (jdbc.queryForObject("SELECT COUNT(*) FROM ma_user_message_queue WHERE tenant_id = ? AND session_id = ?",
@@ -369,6 +415,36 @@ public class JdbcManagedUserMessageStore
         if (pausedChanged > 0 || blocked > 0) {
             bumpQueueRevision(tenant, session);
         }
+    }
+
+    private Snapshot tryReadSnapshot(String tenant, String session) {
+        var status = jdbc.query("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                (row, index) -> row.getString(1), tenant, session);
+        if (status.isEmpty()) {
+            throw new ManagedAgentException(404, "session_not_found", "Session not found.");
+        }
+        if (!"ACTIVE".equals(status.getFirst())) {
+            throw conflict("session_not_active");
+        }
+        record QueueState(boolean paused, String resumedTurnId, long revision) { }
+        var queues = jdbc.query("SELECT is_paused, resumed_turn_id, queue_revision FROM ma_user_message_queue"
+                        + " WHERE tenant_id = ? AND session_id = ?",
+                (row, index) -> new QueueState(row.getBoolean(1), row.getString(2), row.getLong(3)), tenant, session);
+        if (queues.isEmpty()) {
+            return null;
+        }
+        QueueState queue = queues.getFirst();
+        Map<String, String> turn = latestTurn(tenant, session);
+        if (List.of("FAILED", "CANCELLED", "CANCELLING", "RECOVERY_BLOCKED").contains(turn.getOrDefault("status", ""))
+                && !Objects.equals(queue.resumedTurnId(), turn.get("turnId"))) {
+            return null;
+        }
+        List<Message> messages = read(tenant, session, "state IN ('queued', 'claimed', 'recovery_blocked')");
+        if (messages.stream().anyMatch(message -> "claimed".equals(message.state()))) {
+            return null;
+        }
+        return new Snapshot(queue.paused() || messages.stream().anyMatch(message -> "recovery_blocked".equals(message.state())),
+                queue.revision(), messages);
     }
 
     private Snapshot snapshot(String tenant, String session) {

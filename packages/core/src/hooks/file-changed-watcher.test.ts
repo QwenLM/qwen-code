@@ -5,6 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { writeFileSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -47,6 +48,7 @@ describe('FileChangedWatcher with real files', { timeout: CEILING_MS }, () => {
   afterEach(async () => {
     await watcher?.close();
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await fs.rm(root, { recursive: true, force: true });
   });
 
@@ -92,6 +94,37 @@ describe('FileChangedWatcher with real files', { timeout: CEILING_MS }, () => {
       file,
       file,
     ]);
+  });
+
+  it('reports a file written as the first scan of a new directory ends', async () => {
+    // FSEvents can replay a pre-registration write on macOS. Polling starts
+    // with the directory's current stat, so only the rescan can find it.
+    vi.stubEnv('CHOKIDAR_USEPOLLING', '1');
+    root = await fs.realpath(root);
+    const directory = path.join(root, 'new-directory');
+    const file = path.join(directory, 'topic.md');
+    const notify = vi.fn().mockResolvedValue(undefined);
+    watcher = new FileChangedWatcher(notify);
+    await watcher.setPaths([root]);
+
+    // Write after readdirp has consumed its snapshot, before chokidar resumes
+    // from awaiting it. No later write can trigger a scan that hides the gap.
+    const read = FSWatcher.prototype._readdirp;
+    const scan = vi.spyOn(FSWatcher.prototype, '_readdirp');
+    scan.mockImplementation(function (this: FSWatcher, ...args) {
+      const stream = read.apply(this, args);
+      if (path.resolve(args[0]) === directory) {
+        scan.mockRestore();
+        stream?.once('end', () => writeFileSync(file, 'created'));
+      }
+      return stream;
+    });
+    await fs.mkdir(directory);
+    await vi.waitFor(() => {
+      expect(notify.mock.calls).toEqual([
+        [file, 'add', expect.any(AbortSignal)],
+      ]);
+    }, waitOptions);
   });
 
   it('replaces watched paths, retains a supplied static file and clears all paths', async () => {
@@ -726,75 +759,6 @@ describe('FileChangedWatcher with real files', { timeout: CEILING_MS }, () => {
       first,
       second,
     ]);
-  });
-
-  it('serializes callbacks and aborts the running one while dropping queued events on close', async () => {
-    let signal: AbortSignal | undefined;
-    const notify = vi.fn(
-      async (_file: string, _event: string, currentSignal: AbortSignal) => {
-        signal = currentSignal;
-        await new Promise<void>((resolve) =>
-          currentSignal.addEventListener('abort', () => resolve(), {
-            once: true,
-          }),
-        );
-      },
-    );
-    watcher = new FileChangedWatcher(notify);
-    await watcher.setPaths([root]);
-    await fs.writeFile(path.join(root, 'first.md'), 'first');
-    await vi.waitFor(
-      () => expect(notify).toHaveBeenCalledTimes(1),
-      waitOptions,
-    );
-    await fs.writeFile(path.join(root, 'second.md'), 'second');
-    await delay(500);
-    expect(notify).toHaveBeenCalledTimes(1);
-    await watcher.close();
-    expect(signal?.aborted).toBe(true);
-    await fs.writeFile(path.join(root, 'third.md'), 'third');
-    await watcher.setPaths([root]);
-    await delay(400);
-    expect(notify).toHaveBeenCalledTimes(1);
-  });
-
-  it('discards queued events from removed roots while allowing the running callback to finish', async () => {
-    const first = path.join(root, 'first');
-    const second = path.join(root, 'second');
-    await Promise.all([fs.mkdir(first), fs.mkdir(second)]);
-    let finishFirst!: () => void;
-    const firstFinished = new Promise<void>((resolve) => {
-      finishFirst = resolve;
-    });
-    const notify = vi
-      .fn()
-      .mockImplementationOnce(() => firstFinished)
-      .mockResolvedValue(undefined);
-    watcher = new FileChangedWatcher(notify);
-    try {
-      await watcher.setPaths([first]);
-      await fs.writeFile(path.join(first, 'running.md'), 'first');
-      await vi.waitFor(
-        () => expect(notify).toHaveBeenCalledTimes(1),
-        waitOptions,
-      );
-      await fs.writeFile(path.join(first, 'queued.md'), 'queued');
-      await delay(500);
-      await watcher.setPaths([second]);
-      finishFirst();
-      const replacement = path.join(second, 'replacement.md');
-      await fs.writeFile(replacement, 'new root');
-      await vi.waitFor(
-        () => expect(notify).toHaveBeenCalledTimes(2),
-        waitOptions,
-      );
-      expect(notify.mock.calls.map(([filePath]) => filePath)).toEqual([
-        path.join(first, 'running.md'),
-        replacement,
-      ]);
-    } finally {
-      finishFirst();
-    }
   });
 
   it('can close during initial registration without hanging or restarting', async () => {

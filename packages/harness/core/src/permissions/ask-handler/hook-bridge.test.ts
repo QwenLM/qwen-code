@@ -23,7 +23,7 @@ import {
   type PermissionRequestHookBridge,
   type PermissionRequestHookVerdict,
 } from './ask-handler.js';
-import { createAskFactsStore } from './ask-facts.js';
+import { createAskMetricsStore } from './permission-ask-metrics.js';
 import { createPermissionManager } from '../../test-utils/config.js';
 import {
   createPermissionRequestHookBridge,
@@ -70,7 +70,7 @@ function bridge(
   return {
     permission,
     // A fresh store per bridge, so a test reads only what its own hook recorded.
-    askFacts: createAskFactsStore(),
+    askMetrics: createAskMetricsStore(),
     getVerdict: vi.fn().mockResolvedValue(verdict),
     ...overrides,
   };
@@ -314,7 +314,7 @@ describe('withPermissionRequestHookHandler hook abort', () => {
 describe('createPermissionRequestHookBridge', () => {
   it('resolves the session module lazily for channels built before it exists', () => {
     const config = {
-      permissionAskChannel: { askFacts: createAskFactsStore() },
+      permissionTelemetry: { askMetrics: createAskMetricsStore() },
       getHookSystem: () => undefined,
     } as unknown as Config;
     const bridge = createPermissionRequestHookBridge(config);
@@ -330,7 +330,7 @@ describe('createPermissionRequestHookBridge', () => {
     const firePermissionRequestEvent = vi.fn().mockResolvedValue({});
     const config = {
       permission: moduleStub(),
-      permissionAskChannel: { askFacts: createAskFactsStore() },
+      permissionTelemetry: { askMetrics: createAskMetricsStore() },
       getHookSystem: () => ({ firePermissionRequestEvent }),
       getModel: () => 'model-x',
     } as unknown as Config;
@@ -354,23 +354,37 @@ describe('createPermissionRequestHookBridge', () => {
   });
 });
 
-describe('hook settlement ask facts', () => {
-  it('records a presenter-wrapper hook win as the hook party', async () => {
+describe('hook settlement ask metrics', () => {
+  it('records a presenter-wrapper hook win as a race win with the channel base', async () => {
     const b = bridge({ behavior: 'allow' });
-    const wrapped = withPermissionRequestHook(presenterSpy(), b);
+    const wrapped = withPermissionRequestHook(presenterSpy(), b, {
+      promptChannel: 'tui_dialog',
+    });
     const { settle, calls } = settleSpy();
 
     wrapped.present(prompt(), settle);
     await vi.waitFor(() => expect(calls).toHaveLength(1));
 
-    expect(b.askFacts.peek('tool-use-1')).toEqual({ winnerParty: 'hook' });
+    const metrics = b.askMetrics.consume('tool-use-1');
+    expect(metrics).toMatchObject({
+      handlerKind: 'coordinator',
+      promptChannel: 'tui_dialog',
+      winnerParty: 'hook',
+      hookPhase: 'race',
+      decisionOption: 'allow',
+      outcome: 'approved',
+      hasFeedback: false,
+    });
+    expect(metrics?.waitLatencyMs).toBeGreaterThanOrEqual(0);
   });
 
   it('records a handler-wrapper hook denial that beats the racing channel', async () => {
     const b = bridge({ behavior: 'deny' });
     // A channel prompt that stays pending while the hook wins the race.
     const inner = vi.fn(() => new Promise<never>(() => {}));
-    const wrapped = withPermissionRequestHookHandler(inner as never, b);
+    const wrapped = withPermissionRequestHookHandler(inner as never, b, {
+      promptChannel: 'stdio_control',
+    });
 
     const settlement = await wrapped({
       toolUseId: 'tool-use-2',
@@ -386,18 +400,45 @@ describe('hook settlement ask facts', () => {
     });
     // Race: the channel prompt goes out immediately even though the hook wins.
     expect(inner).toHaveBeenCalledTimes(1);
-    expect(b.askFacts.peek('tool-use-2')).toEqual({ winnerParty: 'hook' });
+    expect(b.askMetrics.consume('tool-use-2')).toMatchObject({
+      handlerKind: 'coordinator',
+      promptChannel: 'stdio_control',
+      winnerParty: 'hook',
+      hookPhase: 'race',
+      decisionOption: 'deny',
+      outcome: 'rejected',
+    });
   });
 
   it('records nothing when the hook has no opinion', async () => {
     const b = bridge(undefined);
     const presenter = presenterSpy();
-    const wrapped = withPermissionRequestHook(presenter, b);
+    const wrapped = withPermissionRequestHook(presenter, b, {
+      promptChannel: 'tui_dialog',
+    });
     const { settle } = settleSpy();
 
     wrapped.present(prompt(), settle);
     await vi.waitFor(() => expect(presenter.present).toHaveBeenCalledTimes(1));
-    expect(b.askFacts.peek('tool-use-1')).toBeUndefined();
+    expect(b.askMetrics.consume('tool-use-1')).toBeUndefined();
+  });
+
+  it('counts an amended-input allow as feedback', async () => {
+    const b = bridge({
+      behavior: 'allow',
+      updatedInput: { command: 'ls -la' },
+    });
+    const wrapped = withPermissionRequestHook(presenterSpy(), b);
+    const { settle, calls } = settleSpy();
+
+    wrapped.present(prompt(), settle);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    expect(b.askMetrics.consume('tool-use-1')).toMatchObject({
+      winnerParty: 'hook',
+      decisionOption: 'allow',
+      hasFeedback: true,
+    });
   });
 });
 
@@ -436,7 +477,9 @@ describe('withPermissionRequestHookHandler and a bypass-immune ask', () => {
   it('hands a catastrophic-removal ask to the channel without racing the hook', async () => {
     const b = bridge({ behavior: 'allow' });
     const inner = vi.fn(async () => ({ kind: 'rejected' as const }));
-    const wrapped = withPermissionRequestHookHandler(inner as never, b);
+    const wrapped = withPermissionRequestHookHandler(inner as never, b, {
+      promptChannel: 'tui_dialog',
+    });
 
     const settlement = await wrapped({
       toolUseId: 'tool-use-immune',

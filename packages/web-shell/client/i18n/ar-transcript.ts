@@ -61,6 +61,9 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'footnotes.previous': 'المرجع السابق',
   'footnotes.next': 'المرجع التالي',
   'managed.loading': 'جارٍ التحميل…',
+  'managed.toolDetails.inputTooLarge': 'المعاملات أكبر من أن تُعرض.',
+  'managed.toolDetails.mediaOmitted':
+    'لا تُعرض الصور والملفات الواردة في النتيجة.',
   'managed.result.view': 'عرض المخرجات',
   'managed.result.execution.success': 'نجح الأمر',
   'managed.result.execution.error': 'فشل الأمر',
@@ -148,7 +151,11 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   },
   'timeline.noActivity': 'لا يوجد نشاط',
   'timeline.sessionTimeline': 'الخط الزمني للجلسة',
+  'timeline.outline': 'فهرس المحادثة',
+  'turn.failedCalls': (v) => `استدعاءات فاشلة: ${v?.count ?? 0}`,
   'timeline.turnPrefix': (v) => `الجولة ${v?.index ?? 0}`,
+  'timeline.chapter': 'فصل من المحادثة',
+  'timeline.chapterTurns': (v) => `الجولات (${v?.count ?? 0})`,
   'timeline.currentTurn': 'الجولة الحالية',
   'timeline.kind.thought': 'تفكير',
   'timeline.kind.commentary': 'تحديث المساعد',
@@ -430,6 +437,9 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'turnOutputs.showMoreArtifacts': (v) => `عرض ${v?.count ?? 0} مخرجات إضافية`,
   'turnOutputs.artifactMissing': 'الملف غير موجود في مساحة العمل',
   'turnOutputs.artifactChanged': 'تم تعديله بعد التسجيل',
+  'turnOutputs.artifactReference': 'مرجع',
+  'turnOutputs.artifactOversized': 'حجم كبير جداً',
+  'turnOutputs.artifactContentUnavailable': 'غير متاح',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `الملف غير موجود في مساحة العمل · ${v.path}`
@@ -443,6 +453,15 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'background.details': 'عرض التفاصيل',
   'background.source': 'المصدر',
   'background.pending': 'في انتظار المعالجة',
+  'background.rounds.shell': (v) =>
+    `${v?.count ?? 0} جولات أمر صدفة في الخلفية`,
+  'background.rounds.monitor': (v) => `${v?.count ?? 0} جولات مراقبة`,
+  'background.rounds.agent': (v) => `${v?.count ?? 0} جولات وكيل في الخلفية`,
+  'background.rounds.workflow': (v) =>
+    `${v?.count ?? 0} جولات سير عمل في الخلفية`,
+  'background.rounds.generic': (v) => `${v?.count ?? 0} جولات في الخلفية`,
+  'background.rounds.expand': 'توسيع جولات الخلفية',
+  'background.rounds.collapse': 'طي جولات الخلفية',
   'system.taskCompleted': 'اكتملت مهمة الخلفية',
   'system.taskFailed': 'فشلت مهمة الخلفية',
   'system.taskCancelled': 'أُلغيت مهمة الخلفية',
@@ -491,6 +510,11 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'error.loopDetected.repeatedToolFailure':
     'استمرت الأداة نفسها في الفشل للسبب ذاته بعد تذكير، لذا تم إيقاف هذا الدور. جلستك لا تزال مفتوحة—تحقق من الأخطاء أعلاه أو جرّب نهجاً مختلفاً.',
   'shell.command': 'أمر صدفة',
+  'managed.shell.unavailable': 'أوامر الصدفة غير متاحة في هذه الجلسة.',
+  'managed.shell.idle': 'انتظر حتى تصبح الجلسة خاملة قبل تشغيل أمر الصدفة.',
+  'managed.shell.textOnly': 'أدخل أمراً دون مرفقات.',
+  'managed.userShell.timedOut': 'انتهت المهلة',
+  'managed.userShell.exitCode': (v) => `رمز الخروج: ${v?.code}`,
   'shell.result.timedOut': 'انتهت المهلة',
   'shell.result.notices': 'ملاحظات',
   'shell.result.truncated': 'تم اقتطاع معاينة المخرجات',

@@ -25,6 +25,17 @@ import * as ruPart5Stub from './i18n-ru-part5.transcript-stub';
 import * as ruPart6Stub from './i18n-ru-part6.transcript-stub';
 import * as ruRemainderStub from './i18n-ru-remainder.transcript-stub';
 import * as archivedSessionsStub from './components/sidebar/archived-sessions-messages.transcript-stub';
+import * as prAttentionStub from './components/sidebar/pr-attention-messages.transcript-stub';
+import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages';
+import * as daemonStatusControlsStub from './components/dialogs/daemon-status-controls-messages.transcript-stub';
+import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages';
+import * as daemonStatusStub from './components/dialogs/daemon-status-messages.transcript-stub';
+import * as daemonStatusReal from './components/dialogs/daemon-status-messages';
+import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages';
+import { ZH } from './i18n-zh-cn';
+import { RU } from './i18n-ru';
+import { RU_PART3 } from './i18n-ru-part3';
+import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive';
 
 // getTranslator returns the raw key when EN has no entry. SettingsMessage
 // translateSettingText then substitutes the settingsSchema.ts description,
@@ -34,6 +45,8 @@ import * as archivedSessionsStub from './components/sidebar/archived-sessions-me
 const FOLLOWUP_SETTING_KEYS = [
   'settings.label.ui.enableFollowupSuggestions',
   'settings.description.ui.enableFollowupSuggestions',
+  'settings.label.ui.followupSuggestionCount',
+  'settings.description.ui.followupSuggestionCount',
 ] as const;
 
 // The panel's localization cases compare rendered text against the same
@@ -104,6 +117,11 @@ const BROWSER_NOTIFICATION_KEYS = [
 
 const SCHEDULED_TASK_DELIVERY_KEYS = [
   'channel',
+  'addChannel',
+  'chooseChannel',
+  'removeChannel',
+  'multiHint',
+  'limit',
   'off',
   'hint',
   'unavailable',
@@ -161,6 +179,53 @@ const OUTBOUND_CHANNEL_KEYS = [
 ].map((suffix) => `channels.${suffix}`);
 
 describe('web-shell i18n catalog', () => {
+  it('counts operations in compact summaries without changing expanded labels', () => {
+    const en = getTranslator('en');
+    const zh = getTranslator('zh-CN');
+    const two = { count: 2, compact: 1 };
+    expect(en('toolGroup.summary.readFiles', two)).toBe('2 file reads');
+    expect(en('toolGroup.summary.readFiles', { count: 2 })).toBe(
+      'Read files 2 times',
+    );
+    expect(en('toolGroup.summary.ranCommands', two)).toBe('2 commands');
+    expect(en('toolGroup.summary.ranAgents', two)).toBe('2 agents');
+    expect(en('toolGroup.summary.searched', two)).toBe('2 searches');
+    expect(en('turn.failedCalls', two)).toBe('2 failed calls');
+    expect(zh('toolGroup.summary.readFiles', two)).toBe('读取文件 2 次');
+    expect(zh('toolGroup.summary.editedFiles', two)).toBe('编辑文件 2 次');
+    expect(zh('toolGroup.summary.ranCommands', two)).toBe('执行命令 2 次');
+    expect(zh('toolGroup.summary.searched', two)).toBe('搜索 2 次');
+    expect(zh('turn.failedCalls', two)).toBe('失败 2 次');
+  });
+
+  it('pluralises search progress totals in Russian and Arabic', () => {
+    const cases = [
+      [RU_PART3['sidebar.searchWorkspaceProgress'], 1, '1/1 рабочая область'],
+      [RU_PART3['sidebar.searchWorkspaceProgress'], 2, '1/2 рабочие области'],
+      [RU_PART3['sidebar.searchFileProgress'], 1, '1/1 файл'],
+      [RU_PART3['sidebar.searchFileProgress'], 2, '1/2 файла'],
+      [
+        AR_INTERACTIVE_MESSAGES['sidebar.searchWorkspaceProgress'],
+        1,
+        '1/1 مساحة عمل',
+      ],
+      [
+        AR_INTERACTIVE_MESSAGES['sidebar.searchWorkspaceProgress'],
+        2,
+        '1/2 مساحتا عمل',
+      ],
+      [AR_INTERACTIVE_MESSAGES['sidebar.searchFileProgress'], 1, '1/1 ملف'],
+      [AR_INTERACTIVE_MESSAGES['sidebar.searchFileProgress'], 2, '1/2 ملفين'],
+    ] as const;
+    for (const [message, total, expected] of cases) {
+      expect(typeof message).toBe('function');
+      expect(message({ completed: 1, scanned: 1, total })).toBe(expected);
+      expect(message({ completed: 1, scanned: 1, total: String(total) })).toBe(
+        expected,
+      );
+    }
+  });
+
   it.each([
     ['sessionsOverview.restoreWorktree', 'Восстановить снимок'],
     [
@@ -199,6 +264,36 @@ describe('web-shell i18n catalog', () => {
     expect(
       getTranslator('zh-CN')('sidebar.showMoreSessions', { count: 3 }),
     ).toBe('再显示 3 个');
+  });
+
+  it('translates the too-large preview notice wherever the activity row is localized', () => {
+    // The row renders previewFailed/previewRetry in zh-TW and ar; an untranslated
+    // previewTooLarge falls back to EN inside an otherwise translated sidebar.
+    const en = getTranslator('en')('activity.previewTooLarge');
+    expect(en).toBe('Preview unavailable: transcript too large');
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      expect(getTranslator(language)('activity.previewTooLarge')).not.toBe(en);
+    }
+  });
+
+  it('localizes the AI rename affordance and failure notices in every catalog', () => {
+    // Compare against the EN string, not the raw key: the translator falls
+    // back to EN for a missing entry, so renaming/deleting a locale key would
+    // otherwise pass a raw-key comparison while stranding English mid-surface.
+    const keys = [
+      'sidebar.renameAiSuggest',
+      'sidebar.renameAiSuggesting',
+      'sidebar.renameAiSuggestEmpty',
+      'sidebar.renameAiSuggestTooLarge',
+      'sidebar.renameAiSuggestFailed',
+    ] as const;
+    for (const key of keys) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        expect(getTranslator(language)(key)).not.toBe(en);
+      }
+    }
   });
 
   it('localizes the scheduled-task workspace host-lock hint', () => {
@@ -268,7 +363,7 @@ describe('web-shell i18n catalog', () => {
     expect(getTranslator('zh-CN')('goals.budget.turns')).toBe('轮数');
     expect(getTranslator('ru')('goals.budget.turns')).toBe('Ходы');
     expect(getTranslator('en')('goals.budget.tokens')).toBe('Tokens');
-    expect(getTranslator('zh-CN')('goals.budget.tokens')).toBe('Tokens');
+    expect(getTranslator('zh-CN')('goals.budget.tokens')).toBe('Token 数');
     expect(getTranslator('ru')('goals.budget.tokens')).toBe('Токены');
     expect(getTranslator('en')('goals.budget.time')).toBe('Active time');
     expect(getTranslator('zh-CN')('goals.budget.time')).toBe('活跃时长');
@@ -293,18 +388,42 @@ describe('web-shell i18n catalog', () => {
     }
   });
 
-  it('keeps every scheduled-task delivery translation in both locales', () => {
-    const en = getTranslator('en');
-    const zh = getTranslator('zh-CN');
-    for (const key of SCHEDULED_TASK_DELIVERY_KEYS) {
-      expect(en(key)).not.toBe(key);
-      expect(zh(key)).not.toBe(key);
-      expect(zh(key)).not.toBe(en(key));
-    }
-    expect(zh('scheduledTasks.delivery.perRun')).toContain(
-      '每次新会话不支持频道投递',
-    );
-  });
+  it.each(WEB_SHELL_LANGUAGES)(
+    'keeps every scheduled-task delivery translation in %s',
+    async (language) => {
+      if (language !== 'en') {
+        // The test harness loads catalogs eagerly. Read the production lazy
+        // catalog's own keys to detect missing copy despite English fallback.
+        const { lazyCatalogs } =
+          await vi.importActual<typeof import('./i18n-catalogs.js')>(
+            './i18n-catalogs.js',
+          );
+        const catalog = await lazyCatalogs.get(language)?.();
+        expect(
+          SCHEDULED_TASK_DELIVERY_KEYS.filter(
+            (key) => !catalog || !Object.hasOwn(catalog, key),
+          ),
+        ).toEqual([]);
+      }
+
+      const t = getTranslator(language);
+      const en = getTranslator('en');
+      for (const key of SCHEDULED_TASK_DELIVERY_KEYS) {
+        const value = t(key);
+        expect(value).not.toBe(key);
+        if (language !== 'en') expect(value).not.toBe(en(key));
+      }
+      expect(
+        t('scheduledTasks.delivery.removeChannel', { channel: 'release-bot' }),
+      ).toContain('release-bot');
+      expect(t('scheduledTasks.delivery.limit', { count: 16 })).toContain('16');
+      if (language === 'zh-CN') {
+        expect(t('scheduledTasks.delivery.perRun')).toContain(
+          '每次新会话不支持频道投递',
+        );
+      }
+    },
+  );
 
   it('keeps the outbound Channel translations in both locales', () => {
     const en = getTranslator('en');
@@ -671,6 +790,64 @@ describe('web-shell i18n catalog', () => {
     expect(zh('managed.tasks.seconds', { seconds: 12 })).toBe('12 秒');
   });
 
+  it('localizes the streaming elapsed time and explains the token estimate', () => {
+    const en = getTranslator('en');
+    const zh = getTranslator('zh-CN');
+    expect(en('stream.duration', { hours: 0, minutes: 0, seconds: 52 })).toBe(
+      '52s',
+    );
+    expect(en('stream.duration', { hours: 0, minutes: 1, seconds: 5 })).toBe(
+      '1m 5s',
+    );
+    expect(en('stream.duration', { hours: 1, minutes: 2, seconds: 3 })).toBe(
+      '1h 2m 3s',
+    );
+    expect(en('stream.duration', { hours: 0, minutes: 0, seconds: 0 })).toBe(
+      '0s',
+    );
+    expect(zh('stream.duration', { hours: 0, minutes: 0, seconds: 52 })).toBe(
+      '52秒',
+    );
+    expect(zh('stream.duration', { hours: 0, minutes: 1, seconds: 5 })).toBe(
+      '1分5秒',
+    );
+    expect(zh('stream.duration', { hours: 1, minutes: 2, seconds: 3 })).toBe(
+      '1小时2分3秒',
+    );
+    expect(zh('stream.duration', { hours: 0, minutes: 0, seconds: 0 })).toBe(
+      '0秒',
+    );
+    const tw = getTranslator('zh-TW');
+    expect(tw('stream.duration', { hours: 0, minutes: 0, seconds: 52 })).toBe(
+      '52秒',
+    );
+    expect(tw('stream.duration', { hours: 0, minutes: 1, seconds: 5 })).toBe(
+      '1分5秒',
+    );
+    expect(tw('stream.duration', { hours: 1, minutes: 2, seconds: 3 })).toBe(
+      '1小時2分3秒',
+    );
+    // The zh hint spells out the press verb, progressing into the armed copy.
+    expect(zh('stream.cancel')).toBe('按 Esc 取消');
+    expect(tw('stream.cancel')).toBe('按 Esc 取消');
+    // Content assertions: a missing zh entry would silently fall back to EN.
+    expect(en('stream.tokensEstimate')).toContain('Estimated output tokens');
+    expect(zh('stream.tokensEstimate')).toContain('估算的输出 token');
+    expect(zh('stream.tokensEstimate')).not.toBe(en('stream.tokensEstimate'));
+    expect(tw('stream.tokensEstimate')).toContain('估算的輸出 token');
+    const ru = getTranslator('ru');
+    expect(ru('stream.duration', { hours: 0, minutes: 1, seconds: 5 })).toBe(
+      '1 мин 5 с',
+    );
+    expect(ru('stream.duration', { hours: 1, minutes: 2, seconds: 3 })).toBe(
+      '1 ч 2 мин 3 с',
+    );
+    expect(ru('stream.duration', { hours: 0, minutes: 0, seconds: 0 })).toBe(
+      '0 с',
+    );
+    expect(ru('stream.tokensEstimate')).toContain('оценка выходных токенов');
+  });
+
   it('keeps filter translations available and pluralizes record counts', () => {
     const en = getTranslator('en');
     expect(en('trajectory.filter.search')).toBe('Search loaded records…');
@@ -843,6 +1020,61 @@ describe('web-shell ru locale', () => {
         expect(t('language.usage')).not.toBe(en('language.usage'));
       }
     }
+  });
+
+  it('translates sidebar multiselect delete and select-all copy across every shipped language', () => {
+    const en = getTranslator('en');
+    const checks: Array<{
+      key: string;
+      vars?: Record<string, string | number>;
+      includes?: string;
+    }> = [
+      { key: 'sidebar.selectAll' },
+      { key: 'sidebar.deselectAll' },
+      {
+        key: 'sidebar.selectAllInWorkspace',
+        vars: { name: 'demo' },
+        includes: 'demo',
+      },
+      {
+        key: 'sidebar.deselectAllInWorkspace',
+        vars: { name: 'demo' },
+        includes: 'demo',
+      },
+      {
+        key: 'sidebar.bulkDeleteConfirmTitle',
+        vars: { count: 5 },
+        includes: '5',
+      },
+      {
+        key: 'sidebar.bulkDeleteConfirmDescription',
+        vars: { count: 5 },
+        includes: '5',
+      },
+      { key: 'sidebar.bulkDeleteIncludesCurrent' },
+      {
+        key: 'sidebar.bulkDeleteSkippedNote',
+        vars: { count: 5 },
+        includes: '5',
+      },
+    ];
+    for (const language of WEB_SHELL_LANGUAGES) {
+      const t = getTranslator(language);
+      for (const { key, vars, includes } of checks) {
+        const value = t(key, vars);
+        expect(value).not.toBe(key);
+        if (language !== 'en') {
+          expect(value).not.toBe(en(key, vars));
+        }
+        if (includes !== undefined) {
+          expect(value).toContain(includes);
+        }
+      }
+    }
+    const ru = getTranslator('ru');
+    expect(ru('sidebar.bulkDeleteConfirmDescription', { count: 1 })).toContain(
+      '1 выбранная сессия',
+    );
   });
 
   it('normalizes Arabic locale tags and settings without colliding with prefix neighbors', () => {
@@ -1056,6 +1288,16 @@ describe('web-shell ru locale', () => {
     expect(t('session.new')).toBe('Новая сессия');
     expect(t('sidebar.project')).toBe('Рабочие области');
     expect(t('settings.category.General')).toBe('Общие');
+    expect(t('settings.category.Review')).toBe('Ревью');
+    expect(t('settings.localControl.openDaemonStatus')).toBe(
+      'Состояние демона',
+    );
+    expect(t('settings.localControl.openConnections')).toBe(
+      'Удалённый доступ и подключения',
+    );
+    expect(t('settings.localControl.openInSettings')).toBe(
+      'Открыть Local Control в настройках',
+    );
     expect(t('settings.label.ui.theme')).toBe('Тема');
     expect(t('hooks.status.success')).toBe('Успешно');
     expect(t('hooks.status.running')).not.toBe(en('hooks.status.running'));
@@ -1136,6 +1378,18 @@ describe('web-shell zh-TW locale', () => {
       expect(getTranslator('zh-TW')(key)).not.toBe(key);
     }
   });
+
+  it.each(['zh-CN', 'zh-TW', 'ru', 'ar'] as const)(
+    'localizes the chapter name and turn count in %s',
+    (language) => {
+      const t = getTranslator(language);
+      const en = getTranslator('en');
+      expect(t('timeline.chapter')).not.toBe(en('timeline.chapter'));
+      expect(t('timeline.chapterTurns', { count: 12 })).not.toBe(
+        en('timeline.chapterTurns', { count: 12 }),
+      );
+    },
+  );
 
   it('carries no Simplified-only vocabulary in any entry', () => {
     for (const [key, value] of Object.entries(ZH_TW)) {
@@ -1252,10 +1506,24 @@ const TOUCH_FOLLOWUP_KEYS = [
   'composerMobile.caretDown',
   'composerMobile.caretRight',
   'composerMobile.insertSlash',
+  'composerMobile.insertAt',
+  'composerMobile.collapseComposer',
+  'composerMobile.expandComposer',
+  'composerMobile.expandComposerWithDraft',
+  'composerMobile.expandComposerRunning',
+  'composerMobile.expandComposerRunningWithDraft',
+] as const;
+
+const MOBILE_COLLAPSE_KEYS = [
+  'composerMobile.collapseComposer',
+  'composerMobile.expandComposer',
+  'composerMobile.expandComposerWithDraft',
+  'composerMobile.expandComposerRunning',
+  'composerMobile.expandComposerRunningWithDraft',
 ] as const;
 
 describe('touch follow-up catalog parity', () => {
-  it('carries the six touch follow-up keys in every shipped catalog', () => {
+  it('carries the touch follow-up and mobile collapse keys in every shipped catalog', () => {
     for (const key of TOUCH_FOLLOWUP_KEYS) {
       const en = getTranslator('en')(key);
       expect(en).not.toBe(key);
@@ -1263,6 +1531,41 @@ describe('touch follow-up catalog parity', () => {
         const translated = getTranslator(language)(key);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
+      }
+    }
+    for (const key of MOBILE_COLLAPSE_KEYS) {
+      const en = getTranslator('en')(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
+const SETTINGS_NAV_KEYS = [
+  'settings.category.Review',
+  'settings.localControl.openDaemonStatus',
+  'settings.localControl.openConnections',
+  'settings.localControl.openInSettings',
+] as const;
+
+describe('settings navigation catalog parity', () => {
+  it('carries the Review category and Daemon cross-link labels in every shipped catalog', () => {
+    for (const key of SETTINGS_NAV_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
       }
     }
   });
@@ -1339,6 +1642,9 @@ describe('archived conversations catalog parity', () => {
     expect(archivedSessionsStub.ARCHIVED_SESSIONS_MESSAGES_EN).toEqual({});
     expect(archivedSessionsStub.ARCHIVED_SESSIONS_MESSAGES_ZH).toEqual({});
     expect(archivedSessionsStub.ARCHIVED_SESSIONS_MESSAGES_RU).toEqual({});
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_EN).toEqual({});
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_ZH).toEqual({});
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_RU).toEqual({});
     for (const key of ARCHIVED_PANEL_KEYS) {
       const en = getTranslator('en')(key, { count: 2 });
       expect(en).not.toBe(key);
@@ -1350,6 +1656,124 @@ describe('archived conversations catalog parity', () => {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
       }
+    }
+  });
+});
+
+const PR_ATTENTION_KEYS = Object.keys(PR_ATTENTION_MESSAGES_EN) as Array<
+  keyof typeof PR_ATTENTION_MESSAGES_EN
+>;
+
+describe('PR attention catalog parity', () => {
+  it('carries every PR attention key in zh-CN, zh-TW, ru, and ar, preserves interpolation placeholders, and keeps transcript stub empty (R1-9, F2)', () => {
+    expect(PR_ATTENTION_KEYS.length).toBeGreaterThan(0);
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_EN).toEqual({});
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_ZH).toEqual({});
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_RU).toEqual({});
+    const varsA = {
+      count: 42,
+      number: 42,
+      author: 'octocat',
+      sha: 'abc1234',
+      time: '5m ago',
+    };
+    const varsB = {
+      count: 99,
+      number: 43,
+      author: 'hubot',
+      sha: 'def5678',
+      time: '9m ago',
+    };
+    const paramNames = ['count', 'number', 'author', 'sha', 'time'] as const;
+    let interpolatedKeyCount = 0;
+
+    for (const key of PR_ATTENTION_KEYS) {
+      const enA = getTranslator('en')(key, varsA);
+      const enB = getTranslator('en')(key, varsB);
+      expect(enA).not.toBe(key);
+      // Detect interpolated parameters by comparing EN output across two
+      // distinct parameter bags — works for both string and function entries.
+      const activeParams = paramNames.filter(
+        (name) =>
+          enA.includes(String(varsA[name])) &&
+          enB.includes(String(varsB[name])) &&
+          enA !== enB,
+      );
+      if (activeParams.length > 0) {
+        interpolatedKeyCount += 1;
+      }
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translatedA = getTranslator(language)(key, varsA);
+        const translatedB = getTranslator(language)(key, varsB);
+        expect(translatedA).not.toBe(key);
+        expect(translatedA).not.toBe(enA);
+        for (const param of activeParams) {
+          expect(translatedA).toContain(String(varsA[param]));
+          expect(translatedB).toContain(String(varsB[param]));
+          expect(translatedA).not.toBe(translatedB);
+        }
+        expect(translatedA).not.toMatch(/\{(count|author|sha|time)\}/);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translatedA}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+    // Non-vacuity floor: all 20 parameterized PR attention keys were exercised.
+    expect(interpolatedKeyCount).toBe(20);
+    expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
+      'Human 2',
+    );
+    expect(
+      getTranslator('en')('sidebar.sessionPrUnresolvedThreads', { count: 1 }),
+    ).toBe('1 unresolved review thread');
+    expect(
+      getTranslator('en')('sidebar.sessionPrUnresolvedThreads', { count: 3 }),
+    ).toBe('3 unresolved review threads');
+    expect(
+      getTranslator('en')('sidebar.sessionPrUnresolvedThreadsOverflow', {
+        count: 5,
+      }),
+    ).toBe('5+ unresolved review threads');
+  });
+
+  it('keeps the new-session and in-session start hints distinct in every locale', () => {
+    const sessionPhrases = {
+      en: ['in a new session', 'in this session'],
+      'zh-CN': ['在新会话中', '在本会话中'],
+      'zh-TW': ['在新會話中', '在本會話中'],
+      ru: ['в новой сессии', 'в этой сессии'],
+      ar: ['في جلسة جديدة', 'في هذه الجلسة'],
+    } as const;
+    for (const [language, [newSession, inSession]] of Object.entries(
+      sessionPhrases,
+    )) {
+      const t = getTranslator(language as keyof typeof sessionPhrases);
+      const newHint = t('autofixPr.action.startHint', { number: 42 });
+      const inHint = t('autofixPr.action.startInSessionHint', { number: 42 });
+      expect(newHint).toContain(newSession);
+      expect(inHint).toContain(inSession);
+      expect(newHint).not.toBe(inHint);
+    }
+  });
+
+  it('pins exact pending-checks wording and cross-surface dialog alignment across all five locales (R2-1, R1-1)', () => {
+    const expectedPendingLabels = {
+      en: 'Checks pending',
+      'zh-CN': '检查待完成',
+      'zh-TW': '檢查待完成',
+      ru: 'Проверки ожидаются',
+      ar: 'الفحوصات معلقة',
+    } as const;
+    for (const [language, expected] of Object.entries(expectedPendingLabels)) {
+      const sidebarLabel = getTranslator(
+        language as keyof typeof expectedPendingLabels,
+      )('sidebar.sessionPrCiPending');
+      const dialogLabel = getTranslator(
+        language as keyof typeof expectedPendingLabels,
+      )('githubPrs.checksPending');
+      expect(sidebarLabel).toBe(expected);
+      expect(dialogLabel).toBe(expected);
+      expect(sidebarLabel).toBe(dialogLabel);
     }
   });
 });
@@ -1368,6 +1792,7 @@ const AUTOFIX_PR_ENTRY_KEYS = [
   'autofixPrWatches.startFailed',
   'autofixPr.action.start',
   'autofixPr.action.startHint',
+  'autofixPr.action.startInSessionHint',
   'autofixPr.action.resume',
   'autofixPr.action.resumeHint',
   'autofixPr.action.watching',
@@ -1404,6 +1829,44 @@ const AUTOFIX_PR_ENTRY_KEYS = [
   'sidebar.prWatchesNeedsHuman',
 ] as const;
 
+const PR_COMMAND_MESSAGE_KEYS = [
+  'prCommand.usage',
+  'prCommand.noneBound',
+  'prCommand.boundList',
+  'prCommand.invalidRef',
+  'prCommand.resolveFailed',
+  'prCommand.ghUnavailable',
+  'prCommand.bound',
+  'prCommand.alreadyBound',
+  'prCommand.bindFailed',
+  'prCommand.bindFailedWithMessage',
+  'prCommand.readFailed',
+  'prCommand.attachmentsUnsupported',
+] as const;
+
+describe('direct /pr command catalog parity', () => {
+  it('carries every prCommand key in every shipped catalog without simplified-only glyphs in zh-TW', () => {
+    const vars = {
+      list: '#42 (open)',
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      message: 'locked',
+    };
+    for (const key of PR_COMMAND_MESSAGE_KEYS) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
 describe('autofix-pr entry points catalog parity', () => {
   it('carries every autofix-pr entry point key in every shipped catalog without simplified-only glyphs in zh-TW', () => {
     const vars = { pr: 42, number: 42, count: 2, status: 'Watching' };
@@ -1412,6 +1875,674 @@ describe('autofix-pr entry points catalog parity', () => {
       expect(en).not.toBe(key);
       for (const language of ['zh-CN', 'zh-TW', 'ru'] as const) {
         const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
+// The zh coverage sweep (docs/design/web-shell-zh-coverage.md): new keys ship
+// in EN + zh-CN + zh-TW; ru keeps the partial-catalog EN fallback (#13391).
+const ZH_COVERAGE_NEW_KEYS = [
+  'artifact.detailTitle',
+  'artifact.automationSnapshot',
+  'artifact.field.type',
+  'artifact.field.storage',
+  'artifact.field.status',
+  'artifact.field.source',
+  'artifact.field.size',
+  'artifact.field.created',
+  'artifact.field.updated',
+  'artifact.field.tool',
+  'artifact.field.toolCall',
+  'artifact.descriptionSection',
+  'artifact.detailsSection',
+  'artifact.locationSection',
+  'artifact.automationId',
+  'artifact.schedule',
+  'artifact.timezone',
+  'artifact.nextRun',
+  'artifact.loading',
+  'artifact.notFound',
+  'artifact.loadingImage',
+  'artifact.noFileChanges',
+  'artifact.noDiff',
+  'artifact.diffUnavailable',
+  'artifact.directoryUnsupported',
+  'artifact.badge',
+  'artifact.closeTab',
+  'artifact.closeTabTitle',
+  'artifact.downloadFile',
+  'artifact.previewTitle',
+  'diff.fileDiff',
+  'common.rightPanel',
+  'files.previewFailed',
+  'files.previewAttachmentFailed',
+  'dialog.close',
+  'breadcrumb.label',
+  'breadcrumb.more',
+  'at.previousTab',
+  'at.nextTab',
+  'composer.removeTag',
+  'composer.removeImage',
+  'spinner.label',
+  'artifact.value.kind.Audio',
+  'artifact.value.kind.HTML',
+  'artifact.value.kind.Markdown',
+  'artifact.value.kind.PDF',
+  'artifact.value.kind.Image',
+  'artifact.value.kind.Video',
+  'artifact.value.kind.Word',
+  'artifact.value.kind.Excel',
+  'artifact.value.kind.PowerPoint',
+  'artifact.value.kind.CSV',
+  'artifact.value.kind.Notebook',
+  'artifact.value.kind.Document',
+  'artifact.value.kind.image',
+  'artifact.value.kind.video',
+  'artifact.value.kind.audio',
+  'artifact.value.kind.file',
+  'artifact.value.kind.link',
+  'artifact.value.kind.other',
+  'artifact.value.kind.artifact',
+  'artifact.value.storage.workspace',
+  'artifact.value.storage.external_url',
+  'artifact.value.storage.managed',
+  'artifact.value.storage.published',
+  'artifact.value.source.tool',
+  'artifact.value.source.hook',
+  'artifact.value.source.client',
+  'artifact.value.status.available',
+  'artifact.value.status.missing',
+  'artifact.value.status.changed',
+] as const;
+
+// Protocol tokens and acronyms deliberately stay identical across locales;
+// the parity guard asserts that invariance explicitly instead of demanding a
+// different translation.
+const INVARIANT_PROTOCOL_KEYS = new Set<string>([
+  'artifact.value.kind.HTML',
+  'artifact.value.kind.Markdown',
+  'artifact.value.kind.PDF',
+  'artifact.value.kind.Word',
+  'artifact.value.kind.Excel',
+  'artifact.value.kind.PowerPoint',
+  'artifact.value.kind.CSV',
+]);
+
+describe('zh coverage sweep catalog parity', () => {
+  it('carries every new key in EN, zh-CN, and zh-TW, with ru falling back to EN', () => {
+    const vars = { title: 'Files', name: 'a.png', path: '/w/a.md', error: 'x' };
+    for (const key of ZH_COVERAGE_NEW_KEYS) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        if (INVARIANT_PROTOCOL_KEYS.has(key)) {
+          expect(translated).toBe(en);
+        } else {
+          expect(translated).not.toBe(en);
+        }
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+      expect(getTranslator('ru')(key, vars)).toBe(en);
+    }
+  });
+
+  it.each([
+    [
+      'sidebar.gitCloneJobGone',
+      '该克隆任务已不可用，无法确认其结果。请检查工作区列表或目标是否存在，然后再尝试克隆。',
+    ],
+    ['channels.editor.field.github.prCommentWatch', 'PR 评论监视'],
+    ['about.noProxy', '无代理'],
+    ['about.noSandbox', '无沙箱'],
+    ['sidebar.liveVoicePending', '语音聊天'],
+    ['workflow.history.agents', '智能体'],
+    ['workflow.metric.agents', '智能体'],
+    ['workflow.metric.tokens', 'Token'],
+    ['tasks.detail.tokenCount', 'Token 数'],
+    ['goals.budget.tokens', 'Token 数'],
+  ])('pins the translated zh-CN value of %s', (key, expected) => {
+    const zh = getTranslator('zh-CN');
+    expect(zh(key)).toBe(expected);
+    expect(zh(key)).not.toBe(getTranslator('en')(key));
+  });
+
+  it('translates the PR comment watch description in zh-CN', () => {
+    const key = 'channels.editor.field.github.prCommentWatch.description';
+    expect(getTranslator('zh-CN')(key)).toBe(
+      '轮询绑定 PR 上同账号的会话评论与行内评审评论，并把每条新评论投递给未发布它的每个绑定会话。默认开启；关闭即禁用。需开启「投递到 PR 绑定会话」。',
+    );
+  });
+
+  it.each([
+    ['about.noProxy', '無代理'],
+    ['about.noSandbox', '無沙箱'],
+    ['workflow.history.agents', '智慧體'],
+    ['workflow.metric.agents', '智慧體'],
+    ['workflow.metric.tokens', 'Token'],
+    ['tasks.detail.tokenCount', 'Token 數'],
+    ['goals.budget.tokens', 'Token 數'],
+  ])('pins the translated zh-TW value of %s', (key, expected) => {
+    const tw = getTranslator('zh-TW');
+    expect(tw(key)).toBe(expected);
+    expect(`${key}: ${tw(key)}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+  });
+
+  it('renders the parameterised copy in both Chinese variants', () => {
+    const zh = getTranslator('zh-CN');
+    const tw = getTranslator('zh-TW');
+    expect(zh('artifact.closeTab', { title: '文件' })).toBe('关闭 文件');
+    expect(zh('artifact.downloadFile', { name: 'a.png' })).toBe('下载 a.png');
+    expect(zh('artifact.previewTitle', { path: '/w/a.md' })).toBe(
+      '预览 /w/a.md',
+    );
+    expect(zh('artifact.diffUnavailable', { error: 'boom' })).toBe(
+      '差异不可用：boom',
+    );
+    expect(zh('composer.removeTag', { name: 'x.png' })).toBe('移除 x.png');
+    expect(tw('artifact.closeTab', { title: '檔案' })).toBe('關閉 檔案');
+    expect(tw('artifact.downloadFile', { name: 'a.png' })).toBe('下載 a.png');
+    expect(tw('artifact.previewTitle', { path: '/w/a.md' })).toBe(
+      '預覽 /w/a.md',
+    );
+    expect(tw('artifact.diffUnavailable', { error: 'boom' })).toBe(
+      '差異不可用：boom',
+    );
+    expect(tw('composer.removeTag', { name: 'x.png' })).toBe('移除 x.png');
+  });
+
+  it('pins the localized artifact protocol values', () => {
+    const en = getTranslator('en');
+    const zh = getTranslator('zh-CN');
+    const tw = getTranslator('zh-TW');
+    expect(zh('spinner.label')).toBe('加载中...');
+    expect(tw('spinner.label')).toBe('載入中…');
+    expect(en('spinner.label')).toBe('Loading');
+    expect(zh('artifact.value.kind.link')).toBe('链接');
+    expect(tw('artifact.value.kind.link')).toBe('連結');
+    expect(zh('artifact.value.kind.image')).toBe('图片');
+    expect(zh('artifact.value.kind.video')).toBe('视频');
+    expect(zh('artifact.value.kind.audio')).toBe('音频');
+    expect(tw('artifact.value.kind.image')).toBe('圖片');
+    expect(tw('artifact.value.kind.video')).toBe('影片');
+    expect(tw('artifact.value.kind.audio')).toBe('音訊');
+    expect(tw('artifact.value.kind.file')).toBe('檔案');
+    expect(tw('artifact.value.kind.Document')).toBe('文件');
+    expect(tw('artifact.value.kind.file')).not.toBe(
+      tw('artifact.value.kind.Document'),
+    );
+    expect(zh('artifact.value.storage.external_url')).toBe('外部链接');
+    expect(zh('artifact.value.source.tool')).toBe('工具');
+    expect(zh('artifact.value.source.hook')).toBe('钩子');
+    expect(tw('artifact.value.source.hook')).toBe('掛鉤');
+    expect(en('artifact.value.source.hook')).toBe('hook');
+    expect(zh('artifact.value.status.available')).toBe('可用');
+    expect(tw('artifact.value.storage.published')).toBe('已發佈');
+    expect(en('artifact.value.storage.external_url')).toBe('external_url');
+    expect(en('artifact.value.status.available')).toBe('available');
+    expect(en('artifact.value.kind.link')).toBe('link');
+    expect(en('artifact.value.kind.video')).toBe('video');
+    expect(en('artifact.value.kind.audio')).toBe('audio');
+    expect(en('artifact.value.kind.image')).toBe('image');
+  });
+
+  it('keeps the English copy byte-identical', () => {
+    const en = getTranslator('en');
+    expect(en('artifact.loading')).toBe('Loading artifact...');
+    expect(en('artifact.notFound')).toBe('Artifact not found.');
+    expect(en('artifact.loadingImage')).toBe('Loading image...');
+    expect(en('artifact.noFileChanges')).toBe('No file changes to review.');
+    expect(en('artifact.noDiff')).toBe('No diff available.');
+    expect(en('artifact.directoryUnsupported')).toBe(
+      'Directories cannot be opened as artifacts.',
+    );
+    expect(en('artifact.badge')).toBe('artifact');
+    expect(en('dialog.close')).toBe('Close');
+    expect(en('common.rightPanel')).toBe('Right panel');
+    expect(en('files.previewFailed')).toBe('Failed to preview file');
+    expect(en('files.previewAttachmentFailed')).toBe(
+      'Failed to preview attachment',
+    );
+    expect(en('about.noProxy')).toBe('no proxy');
+    expect(en('about.noSandbox')).toBe('no sandbox');
+    expect(en('sidebar.liveVoicePending')).toBe('Voice chat');
+    expect(en('workflow.history.agents')).toBe('Agents');
+    expect(en('tasks.detail.tokenCount')).toBe('Tokens');
+    expect(en('goals.budget.tokens')).toBe('Tokens');
+    expect(en('composer.removeImage')).toBe('Remove image');
+    expect(en('diff.fileDiff')).toBe('File diff');
+    expect(en('at.previousTab')).toBe('Previous tab');
+    expect(en('at.nextTab')).toBe('Next tab');
+  });
+});
+
+const BACKGROUND_ROUND_KEYS = [
+  'background.rounds.shell',
+  'background.rounds.monitor',
+  'background.rounds.agent',
+  'background.rounds.workflow',
+  'background.rounds.generic',
+  'background.rounds.expand',
+  'background.rounds.collapse',
+] as const;
+
+const DAEMON_CHARTS_SYNC_KEYS = [
+  'daemon.charts.syncBarLabel',
+  'daemon.charts.syncLive',
+  'daemon.charts.syncComparing',
+  'daemon.charts.syncPinned',
+  'daemon.charts.syncHint',
+  'daemon.charts.syncClear',
+] as const;
+
+describe('daemon charts sync catalog parity', () => {
+  it('carries all daemon charts sync keys in every shipped catalog without simplified-only glyphs in zh-TW', () => {
+    for (const key of DAEMON_CHARTS_SYNC_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
+describe('background rounds catalog parity', () => {
+  it('carries all background-round collapse keys in every shipped catalog without simplified-only glyphs in zh-TW', () => {
+    for (const key of [...BACKGROUND_ROUND_KEYS, 'askUser.recommended']) {
+      const vars =
+        key === 'askUser.recommended' ||
+        key.endsWith('expand') ||
+        key.endsWith('collapse')
+          ? undefined
+          : { count: 20 };
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
+// Derived from the module so a newly added key is visited by every locale
+// assertion instead of silently falling back to English.
+const DAEMON_STATUS_CONTROLS_KEYS = Object.keys(
+  DAEMON_STATUS_CONTROLS_MESSAGES_EN,
+);
+
+const DAEMON_STATUS_CONTROLS_VARS: Record<
+  string,
+  Record<string, string | number> | undefined
+> = {
+  'sidebar.daemonStatusSummary': { status: 'Warning', count: 2 },
+  'sidebar.daemonStatusLevelOnly': { status: 'Warning' },
+};
+
+describe('daemon status controls and sidebar health indicator catalog parity', () => {
+  it('ships all daemon refresh/copy and sidebar health keys in every locale without simplified-only glyphs in zh-TW and keeps the transcript stub empty', () => {
+    expect(daemonStatusControlsStub.DAEMON_STATUS_CONTROLS_MESSAGES_EN).toEqual(
+      {},
+    );
+    expect(daemonStatusControlsStub.DAEMON_STATUS_CONTROLS_MESSAGES_ZH).toEqual(
+      {},
+    );
+    expect(daemonStatusControlsStub.DAEMON_STATUS_CONTROLS_MESSAGES_RU).toEqual(
+      {},
+    );
+    expect(DAEMON_STATUS_CONTROLS_KEYS.length).toBeGreaterThan(0);
+    expect(
+      getTranslator('en')('sidebar.daemonStatusSummary', {
+        status: 'Warning',
+        count: 1,
+      }),
+    ).toBe('Daemon Status — Warning (1 issue)');
+    expect(
+      getTranslator('en')('sidebar.daemonStatusSummary', {
+        status: 'Warning',
+        count: 2,
+      }),
+    ).toBe('Daemon Status — Warning (2 issues)');
+    for (const key of DAEMON_STATUS_CONTROLS_KEYS) {
+      const vars = DAEMON_STATUS_CONTROLS_VARS[key];
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+    // Count 3 renders numerically in every shipped locale (Arabic uses a dual
+    // noun without digits for 2), pinning count interpolation across all five.
+    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      expect(
+        getTranslator(language)('sidebar.daemonStatusSummary', {
+          status: 'Warning',
+          count: 3,
+        }),
+      ).toContain('3');
+    }
+  });
+});
+
+const DAEMON_STATUS_INVARIANT_KEYS = new Set(['daemon.memory.source.rss']);
+
+describe('daemon status rich diagnostics catalog parity', () => {
+  // Compare the packs' OWN key sets. Reading through getTranslator cannot prove
+  // presence: its `messages[key] ?? EN[key] ?? key` fallback lets the English
+  // entry satisfy the very assertion meant to prove a locale defines the key.
+  it('defines every daemon-status key in each locale pack directly', () => {
+    const enKeys = Object.keys(DAEMON_STATUS_MESSAGES_EN).sort();
+    for (const [name, pack] of [
+      ['ZH', daemonStatusReal.DAEMON_STATUS_MESSAGES_ZH],
+      ['ZH_TW', daemonStatusReal.DAEMON_STATUS_MESSAGES_ZH_TW],
+      ['RU', daemonStatusReal.DAEMON_STATUS_MESSAGES_RU],
+      ['AR', daemonStatusReal.DAEMON_STATUS_MESSAGES_AR],
+    ] as const) {
+      expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
+        `${name}:${enKeys.join(',')}`,
+      );
+    }
+    // The locale files own `daemon.runtime.channel*`; assert them on the
+    // catalogs too, so a deletion cannot hide behind the English fallback.
+    for (const [name, catalog] of [
+      ['ZH', ZH],
+      ['ZH_TW', ZH_TW],
+      ['RU', RU],
+    ] as const) {
+      for (const key of [
+        'daemon.runtime.channel',
+        'daemon.runtime.channelWorker',
+      ]) {
+        expect(`${name}:${key}:${Object.hasOwn(catalog, key)}`).toBe(
+          `${name}:${key}:true`,
+        );
+      }
+    }
+  });
+
+  // The stub must cover exactly the real module's export set — pinning five
+  // known names let a sixth locale pack ship without a stub and silently spread
+  // its full catalog into the transcript bundle.
+  it('keeps one empty transcript stub per real catalog export', () => {
+    expect(Object.keys(daemonStatusStub).sort()).toEqual(
+      Object.keys(daemonStatusReal).sort(),
+    );
+    for (const value of Object.values(daemonStatusStub)) {
+      expect(value).toEqual({});
+    }
+  });
+
+  it('translates every non-invariant key away from English and keeps zh-TW traditional', () => {
+    const vars = {
+      count: 3,
+      active: 4,
+      sampled: 2,
+      reported: 1,
+      spaces: 'new_lo_space',
+      value: 5,
+    };
+    for (const key of Object.keys(DAEMON_STATUS_MESSAGES_EN)) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        if (DAEMON_STATUS_INVARIANT_KEYS.has(key)) {
+          expect(translated).toBe(en);
+        } else {
+          expect(translated).not.toBe(en);
+        }
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+
+  // CLDR Arabic: 1 -> one, 2 -> two (dual), 3..10 -> few, 11..99 -> many
+  // (singular counted noun), 100+ -> other. A real daemon advertises 60-157
+  // features, so the hard-coded 3..10 plural was ungrammatical in production.
+  it('uses CLDR Arabic forms for the counted daemon-status titles', () => {
+    const ar = getTranslator('ar');
+    expect(ar('daemon.config.featuresCount', { count: 1 })).toBe('ميزة واحدة');
+    expect(ar('daemon.config.featuresCount', { count: 2 })).toBe('ميزتان');
+    expect(ar('daemon.config.featuresCount', { count: 3 })).toBe('3 ميزات');
+    expect(ar('daemon.config.featuresCount', { count: 60 })).toBe('60 ميزة');
+    expect(ar('daemon.config.featuresCount', { count: 157 })).toBe('157 ميزة');
+    expect(ar('daemon.workspaces.titleCount', { count: 1 })).toBe(
+      'مساحة عمل (1)',
+    );
+    expect(ar('daemon.workspaces.titleCount', { count: 2 })).toBe(
+      'مساحتا عمل (2)',
+    );
+    expect(ar('daemon.workspaces.titleCount', { count: 3 })).toBe(
+      'مساحات عمل (3)',
+    );
+    expect(ar('daemon.workspaces.titleCount', { count: 11 })).toBe(
+      'مساحة عمل (11)',
+    );
+    expect(ar('daemon.channelWorkers.titleCount', { count: 1 })).toBe(
+      'عامل قنوات (1)',
+    );
+    expect(ar('daemon.channelWorkers.titleCount', { count: 2 })).toBe(
+      'عاملا قنوات (2)',
+    );
+    expect(ar('daemon.channelWorkers.titleCount', { count: 5 })).toBe(
+      'عوامل قنوات (5)',
+    );
+    expect(ar('daemon.channelWorkers.titleCount', { count: 20 })).toBe(
+      'عامل قنوات (20)',
+    );
+    // The Arabic heap term must match the basis badge in the same card.
+    expect(ar('daemon.memory.mainProcess')).toBe(
+      'العملية الرئيسية (RSS / كومة)',
+    );
+    expect(ar('daemon.memory.source.heap')).toContain('كومة');
+  });
+
+  it('names the listener dimension by identity, not by port, in Chinese', () => {
+    expect(getTranslator('zh-CN')('daemon.transport.byListener')).toBe(
+      '按监听端',
+    );
+    expect(getTranslator('zh-TW')('daemon.transport.byListener')).toBe(
+      '依監聽端',
+    );
+  });
+
+  it('keeps ACP channel and messaging channel worker distinct in every locale', () => {
+    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      const tr = getTranslator(language);
+      expect(tr('daemon.runtime.channel')).not.toBe(
+        tr('daemon.runtime.channelWorker'),
+      );
+    }
+    expect(getTranslator('en')('daemon.runtime.channel')).toBe('ACP channel');
+    expect(getTranslator('zh-CN')('daemon.runtime.channel')).toBe('ACP 通道');
+    expect(getTranslator('zh-CN')('daemon.runtime.channelWorker')).toBe(
+      '消息通道 Worker',
+    );
+    expect(getTranslator('zh-TW')('daemon.runtime.channelWorker')).toBe(
+      '訊息通道 Worker',
+    );
+  });
+});
+
+const SPLIT_VIEW_SLICE1_KEYS = [
+  'splitView.openInChat',
+  'splitView.paneReconnect',
+  'splitView.paneReconnecting',
+  'splitView.paneStatusRunning',
+  'splitView.paneStatusApproval',
+  'splitView.paneStatusError',
+  'splitView.paneTabs',
+  'splitView.pickerSearchPlaceholder',
+  'splitView.pickerSearchLabel',
+  'splitView.pickerNoMatches',
+] as const;
+
+describe('splitView slice 1 catalog parity', () => {
+  it('carries all 10 split-view slice 1 keys in every shipped catalog without simplified-only glyphs in zh-TW', () => {
+    for (const key of SPLIT_VIEW_SLICE1_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
+describe('settings validation and scope-policy catalog parity', () => {
+  it('ships all settings validation and tighten-only copy across every language', () => {
+    const entries: Array<
+      [string, Record<string, string | number> | undefined]
+    > = [
+      ['settings.invalidInteger', undefined],
+      // Bounds whose digits are not already substrings of the surrounding
+      // copy, so a template that dropped its interpolation could not pass.
+      ['settings.numberOutOfRange', { min: 7, max: 42 }],
+      ['settings.numberTooSmall', { min: 7 }],
+      ['settings.numberTooLarge', { max: 42 }],
+      ['settings.tightenOnlyHint', undefined],
+    ];
+    for (const [key, vars] of entries) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      // The source catalog must interpolate too, not only the translations.
+      if (vars?.min !== undefined) expect(en).toContain(String(vars.min));
+      if (vars?.max !== undefined) expect(en).toContain(String(vars.max));
+      // A range must read low→high; `toContain` alone would let a locale ship
+      // "between 42 and 7" for every bounded numeric setting.
+      if (vars?.min !== undefined && vars?.max !== undefined) {
+        expect(en.indexOf(String(vars.min))).toBeLessThan(
+          en.indexOf(String(vars.max)),
+        );
+      }
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (vars?.min !== undefined) {
+          expect(translated).toContain(String(vars.min));
+        }
+        if (vars?.max !== undefined) {
+          expect(translated).toContain(String(vars.max));
+        }
+        if (vars?.min !== undefined && vars?.max !== undefined) {
+          expect(translated.indexOf(String(vars.min))).toBeLessThan(
+            translated.indexOf(String(vars.max)),
+          );
+        }
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+
+  it('localizes managed.result.downloadTooLarge across every supported language', () => {
+    const key = 'managed.result.downloadTooLarge';
+    const en = getTranslator('en')(key, { limit: '16 MiB' });
+    expect(en).not.toBe(key);
+    expect(en).toContain('16 MiB');
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      const translated = getTranslator(language)(key, { limit: '16 MiB' });
+      expect(translated).not.toBe(key);
+      expect(translated).not.toBe(en);
+      expect(translated).toContain('16 MiB');
+      if (language === 'zh-TW') {
+        expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+      }
+    }
+  });
+});
+
+describe('environment sub-session catalog parity', () => {
+  it('carries the sub-session section title in every shipped catalog', () => {
+    const key = 'environment.subSessions';
+    const en = getTranslator('en')(key);
+    expect(en).not.toBe(key);
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      const translated = getTranslator(language)(key);
+      expect(translated).not.toBe(key);
+      expect(translated).not.toBe(en);
+      if (language === 'zh-TW') {
+        expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+      }
+    }
+  });
+});
+
+describe('Russian timeout and vision-bridge terminology consistency', () => {
+  it('uses hyphenated тайм-аут and визуальный мост across the Russian catalog', () => {
+    const ru = getTranslator('ru');
+    expect(ru('daemon.limits.sessionIdle')).toBe('Тайм-аут простоя сессии');
+    expect(ru('shell.result.timeout')).toBe('Тайм-аут');
+    expect(ru('hooks.status.timeout')).toBe('Тайм-аут');
+    expect(ru('model.setVisionTimeout')).toBe(
+      'Задать тайм-аут визуального моста',
+    );
+    expect(ru('settings.description.visionModel')).toContain('визуальный мост');
+    expect(ru('settings.label.visionBridgeTimeoutMs')).toBe(
+      'Тайм-аут визуального моста (мс)',
+    );
+    expect(ru('settings.description.visionBridgeTimeoutMs')).toContain(
+      'визуального моста',
+    );
+
+    const offenders: string[] = [];
+    for (const [key, entry] of Object.entries(RU)) {
+      const rendered =
+        typeof entry === 'function' ? entry({}) : String(entry ?? '');
+      if (/таймаут/i.test(rendered) || /мост[а-яё]*\s+зрен/i.test(rendered)) {
+        offenders.push(`${key}: ${rendered}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+});
+
+describe('deliverable artifact detail field catalog parity', () => {
+  it('carries Turn, Revision, and Content field labels in every shipped catalog', () => {
+    const keys = [
+      'artifact.field.turn',
+      'artifact.field.revision',
+      'artifact.field.content',
+    ] as const;
+    for (const key of keys) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
         if (language === 'zh-TW') {

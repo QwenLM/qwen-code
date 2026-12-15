@@ -215,7 +215,7 @@ class ExternalRuntimeConfigurationTest {
         // Package management is control-plane only. Managed extension execution is
         // what stays charged for the worker profile, in every mode: no mode admits
         // an external worker without the complete developer-process-group config.
-        for (String mode : List.of("linux-cgroup", "developer-process-group")) {
+        for (String mode : List.of("linux-cgroup", "developer-process-group", "content-only")) {
             properties.getManagedExtensions().setEnabled(true);
             properties.getManagedExtensions().setMode(mode);
             assertThrows(IllegalStateException.class, () -> new com.alibaba.qwen.code.runtimebroker.provisioning.external

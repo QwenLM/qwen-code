@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { GenerateContentResponse } from '@google/genai';
+import { GenerateContentResponse } from '../genai-compat.js';
 import type { GenerateContentParameters } from '@google/genai';
 import type { ContentGeneratorConfig } from '../contentGenerator.js';
 import type { Config } from '../../config/config.js';
@@ -41,6 +41,7 @@ import {
 } from '../../utils/runtimeFetchOptions.js';
 import {
   normalizeOpenAiWireBaseUrl,
+  resolveResponsesBaseUrl,
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   DEFAULT_STREAM_MAX_LIFETIME_MS,
   DISABLED_REQUEST_TIMEOUT_MS,
@@ -333,26 +334,15 @@ export class ResponsesPipeline {
     signal?: AbortSignal,
   ): Promise<AsyncGenerator<GenerateContentResponse>> {
     const activeRequest = this.buildRequest(request, userPromptId);
-    const reader = await this.connectWithReasoningReplayRecovery(
-      activeRequest,
-      signal,
-    );
+    const reader = await this.connectWithReplayRecovery(activeRequest, signal);
     // One state per surviving stream: it is created only once a connect has
     // produced the reader that will actually be iterated.
     return this.iterateBody(reader, new ResponsesStreamState(), signal);
   }
 
-  /**
-   * Connect, and if the endpoint explicitly refuses a replayed reasoning item
-   * id or encrypted content, send the same request once more with those items
-   * downgraded (issue #9452).
-   *
-   * The first request always goes out exactly as built. Recovery matters
-   * because the offending ids live in persisted history: without it, every
-   * subsequent send in that session rebuilds the same ids and fails the same
-   * way, so the session is permanently wedged against that endpoint.
-   */
-  private async connectWithReasoningReplayRecovery(
+  // Persisted history can replay rejected reasoning (#9452) or audio (#19694)
+  // on every turn. Both recoveries share one retry and leave history intact.
+  private async connectWithReplayRecovery(
     apiRequest: ResponsesApiRequest,
     signal?: AbortSignal,
   ): Promise<ReadableStreamDefaultReader<Uint8Array>> {
@@ -360,8 +350,12 @@ export class ResponsesPipeline {
     try {
       return await this.connect(apiRequest, signal);
     } catch (error) {
-      if (retryContext.getStore()?.singleAttempt) throw error;
-      retryRequest = this.buildReasoningReplayRetry(apiRequest, error);
+      if (signal?.aborted || retryContext.getStore()?.singleAttempt) {
+        throw error;
+      }
+      retryRequest =
+        this.buildReasoningReplayRetry(apiRequest, error) ??
+        buildAudioReplayRetry(apiRequest, error);
       if (!retryRequest) throw error;
     }
     // Reached only when the rejection was classified. This connect runs
@@ -455,6 +449,7 @@ export class ResponsesPipeline {
       convertGeminiContentsToResponsesInput(request, freeformExec, {
         modalities: this.config.modalities,
         imageDetail: this.config.imageDetail,
+        splitToolMedia: this.config.splitToolMedia ?? true,
         dialect: this.dialect,
       });
     const tools = convertGeminiToolsToResponsesTools(request, freeformExec);
@@ -718,7 +713,11 @@ export class ResponsesPipeline {
     apiRequest: ResponsesApiRequest,
     signal?: AbortSignal,
   ): Promise<ReadableStreamDefaultReader<Uint8Array>> {
-    const baseUrl = normalizeOpenAiWireBaseUrl(this.config.baseUrl);
+    // Share the dialect's baseUrl resolution so an unset baseUrl with a
+    // configured DashScope proxy routes to that proxy, keeping the wire
+    // shaping and the request target aligned (issue #18731).
+    const effectiveBaseUrl = resolveResponsesBaseUrl(this.config.baseUrl);
+    const baseUrl = normalizeOpenAiWireBaseUrl(effectiveBaseUrl);
     const url = `${baseUrl}/v1/responses`;
 
     const version = this.cliConfig.getCliVersion() || 'unknown';
@@ -786,7 +785,7 @@ export class ResponsesPipeline {
       method: 'POST',
       headers: withDashScopeSourceConfig(
         headers,
-        this.config.baseUrl,
+        effectiveBaseUrl,
         this.cliConfig.getChannel?.(),
       ),
       body,
@@ -1319,6 +1318,43 @@ function summarizeInputItemTypes(items: ResponsesApiInputItem[]): string {
   return [...counts.entries()]
     .map(([type, count]) => `${type}=${count}`)
     .join(',');
+}
+
+function buildAudioReplayRetry(
+  request: ResponsesApiRequest,
+  error: unknown,
+): ResponsesApiRequest | undefined {
+  if (!(error instanceof ResponsesHttpError) || error.status !== 400) return;
+  const message = error.error?.['message']?.trim();
+  if (!message) return;
+  const limitedMedia =
+    /^only text, image and inline PDF Responses content is supported\.?$/i.test(
+      message,
+    );
+  if (!limitedMedia && !/^input_audio is not supported\.?$/i.test(message)) {
+    return;
+  }
+
+  const input: ResponsesApiInputItem[] = [];
+  let changed = false;
+  for (const item of request.input) {
+    // The converter also promotes tool audio to a user message.
+    if (item.type !== 'message' || !Array.isArray(item.content)) {
+      input.push(item);
+      continue;
+    }
+    // The allowlist alone cannot identify audio as the cause alongside video.
+    if (limitedMedia && item.content.some((p) => p.type === 'input_video')) {
+      return;
+    }
+    const content = item.content.map((part) => {
+      if (part.type !== 'input_audio') return part;
+      changed = true;
+      return { type: 'input_text' as const, text: '[Audio unsupported.]' };
+    });
+    input.push({ ...item, content });
+  }
+  return changed ? { ...request, input } : undefined;
 }
 
 interface ResponsesApiError extends ResponsesHttpError {

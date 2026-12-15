@@ -207,6 +207,14 @@ function isExactJsonValue(value: unknown): boolean {
   }
 }
 
+// Each strict schema gets its own isolated Ajv instance cached by object
+// identity so distinct schema objects never collide on `$id` and short-lived
+// schemas are garbage-collected.
+const strictValidators = new WeakMap<
+  object,
+  { ajv: Ajv; validate: ValidateFunction }
+>();
+
 /**
  * Simple utility to validate objects against JSON Schemas.
  * Supports both draft-07 (default) and draft-2020-12 schemas.
@@ -216,22 +224,34 @@ export class SchemaValidator {
    * Validates trusted application data without coercion or fail-open schema
    * handling. Unlike {@link validate}, this method never mutates `data` and
    * reports schema compilation failures to the caller.
+   *
+   * Once a schema object has compiled, its validator is reused, so a schema
+   * object must not be mutated after it has been passed here.
    */
   static validateStrict(schema: unknown, data: unknown): string | null {
     if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
       return 'schema must be a JSON object';
     }
-    const strictAjv: Ajv = isDraft2020Uri(
-      (schema as { $schema?: unknown }).$schema,
-    )
-      ? new Ajv2020Class({ allErrors: true, strictSchema: true })
-      : new AjvClass({ allErrors: true, strictSchema: true });
-    addFormatsFunc(strictAjv);
+    let cached = strictValidators.get(schema);
+    if (!cached) {
+      const strictAjv: Ajv = isDraft2020Uri(
+        (schema as { $schema?: unknown }).$schema,
+      )
+        ? new Ajv2020Class({ allErrors: true, strictSchema: true })
+        : new AjvClass({ allErrors: true, strictSchema: true });
+      addFormatsFunc(strictAjv);
+      try {
+        const validate = strictAjv.compile(schema as AnySchema);
+        cached = { ajv: strictAjv, validate };
+        strictValidators.set(schema, cached);
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    }
     try {
-      const validate = strictAjv.compile(schema as AnySchema);
-      return validate(data)
+      return cached.validate(data)
         ? null
-        : strictAjv.errorsText(validate.errors, { dataVar: 'value' });
+        : cached.ajv.errorsText(cached.validate.errors, { dataVar: 'value' });
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }

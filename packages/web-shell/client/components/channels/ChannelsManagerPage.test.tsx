@@ -6,7 +6,7 @@
 
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,6 +16,7 @@ const {
   channelState,
   statusState,
   useChannelsMock,
+  useConnectionMock,
   useStatusReportMock,
   workspaceState,
 } = vi.hoisted(() => ({
@@ -76,6 +77,7 @@ const {
     },
   },
   useChannelsMock: vi.fn(),
+  useConnectionMock: vi.fn(),
   useStatusReportMock: vi.fn(),
   statusState: {
     current: {
@@ -85,6 +87,7 @@ const {
               tokenConfigured: boolean;
               requireAuth: boolean;
               loopbackBind: boolean;
+              oauthEnabled?: boolean;
             };
           }
         | undefined,
@@ -112,6 +115,7 @@ const {
 }));
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useConnection: useConnectionMock,
   useChannels: (options: unknown) => {
     useChannelsMock(options);
     return channelState.current;
@@ -146,7 +150,7 @@ function channel(
 
 async function renderPage(
   language: 'en' | 'zh-CN' = 'en',
-  props: { clientId?: string; sessionWorkspaceCwd?: string } = {},
+  props: ComponentProps<typeof ChannelsManagerPage> = {},
 ) {
   await act(async () => {
     root.render(
@@ -229,6 +233,7 @@ beforeEach(() => {
   channelState.current.loading = false;
   channelState.current.error = undefined;
   useChannelsMock.mockReset();
+  useConnectionMock.mockReset().mockReturnValue({});
   useStatusReportMock.mockReset();
   statusState.current = {
     report: undefined,
@@ -360,6 +365,44 @@ describe('ChannelsManagerPage', () => {
     expect(
       document.querySelector('[role="dialog"]')?.textContent,
     ).not.toContain('Conversation management');
+  });
+
+  it('offers only the selected method under its platform', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage('en', {
+      channelSetupTypes: ['dingtalk-webhook', 'telegram', 'unknown'],
+    });
+
+    const platforms = container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid^="channel-platform-"]',
+    );
+    expect(platforms).toHaveLength(1);
+    expect(platforms[0].getAttribute('aria-label')).toBe('Configure DingTalk');
+    await act(async () => platforms[0].click());
+    expect(inputByLabel('Webhook URL')).not.toBeNull();
+    expect(inputByLabel('Client ID (AppKey)')).toBeNull();
+  });
+
+  it('removes unavailable methods from an open chooser when the host changes the filter', async () => {
+    channelState.current.catalog.push(webhookType);
+    await renderPage();
+    const platform = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    await act(async () => platform.click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      'Application bot',
+    );
+
+    await renderPage('en', { channelSetupTypes: ['dingtalk-webhook'] });
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('Webhook (send only)');
+    expect(dialog.textContent).not.toContain('Application bot');
+
+    await renderPage('en', { channelSetupTypes: [] });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await renderPage();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('describes outbound readiness without claiming remote credential validation', async () => {
@@ -882,10 +925,12 @@ describe('ChannelsManagerPage', () => {
         ],
       },
     };
-    await renderPage('en', {
+    useConnectionMock.mockReturnValue({
       clientId: 'tab-a',
-      sessionWorkspaceCwd: '/workspace/main',
+      sessionId: 'session-a',
+      workspaceCwd: '/workspace/main',
     });
+    await renderPage();
 
     expect(useChannelsMock).toHaveBeenLastCalledWith({
       autoLoad: true,
@@ -911,6 +956,22 @@ describe('ChannelsManagerPage', () => {
       autoLoad: true,
       enabled: true,
       workspaceCwd: '/workspace/secondary',
+      clientId: undefined,
+    });
+  });
+
+  it('withholds the QR client id when the session has ended in the selected workspace', async () => {
+    useConnectionMock.mockReturnValue({
+      clientId: 'tab-a',
+      sessionId: undefined,
+      workspaceCwd: '/workspace/demo',
+    });
+    await renderPage();
+
+    expect(useChannelsMock).toHaveBeenLastCalledWith({
+      autoLoad: true,
+      enabled: true,
+      workspaceCwd: '/workspace/demo',
       clientId: undefined,
     });
   });
@@ -1016,7 +1077,7 @@ describe('ChannelsManagerPage', () => {
     });
   });
 
-  it('opens an existing Channel for editing', async () => {
+  it('keeps the full editor for existing connections when setup is hidden', async () => {
     channelState.current.channels.ding = {
       ...channelState.current.channels.ding,
       config: {
@@ -1038,7 +1099,8 @@ describe('ChannelsManagerPage', () => {
         },
       ],
     });
-    await renderPage();
+    await renderPage('en', { channelSetupTypes: [] });
+    expect(container.querySelector('#channel-platforms')).toBeNull();
 
     const edit = Array.from(container.querySelectorAll('button')).find(
       (button) => button.getAttribute('aria-label') === 'Edit DingTalk Bot',
@@ -1048,6 +1110,7 @@ describe('ChannelsManagerPage', () => {
     });
 
     expect(document.body.textContent).toContain('Edit DingTalk');
+    expect(inputByLabel('Client ID (AppKey)')?.value).toBe('stored-id');
     const name = Array.from(document.querySelectorAll('input')).find(
       (input) => input.value === 'DingTalk Bot',
     );
@@ -1317,6 +1380,30 @@ describe('ChannelsManagerPage', () => {
       start?.click();
     });
     expect(channelState.current.start).toHaveBeenCalledWith('DingTalk Bot');
+  });
+
+  it('allows lifecycle controls for an OAuth-authenticated remote browser without a bearer token', async () => {
+    workspaceState.current = {
+      ...workspaceState.current,
+      token: '',
+    };
+    statusState.current.report = {
+      security: {
+        tokenConfigured: false,
+        requireAuth: false,
+        loopbackBind: false,
+        oauthEnabled: true,
+      },
+    };
+    await renderPage();
+
+    expect(container.textContent).not.toContain(
+      'Channel management is read-only',
+    );
+    const start = Array.from(container.querySelectorAll('button')).find(
+      (item) => item.textContent?.trim() === 'Start',
+    );
+    expect(start?.disabled).toBe(false);
   });
 
   it('disables lifecycle controls without operator authority', async () => {

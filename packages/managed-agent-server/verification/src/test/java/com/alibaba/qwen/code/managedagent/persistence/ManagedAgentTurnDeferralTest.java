@@ -42,13 +42,13 @@ class ManagedAgentTurnDeferralTest {
         Admission turn = store.insertTurnCommand(tenant, "SUBMIT",
                 "submit-key", "digest-submit", session.sessionId(),
                 List.of(Map.of("type", "text", "text", "hi")), "payload");
-        long now = System.currentTimeMillis();
         assertThat(store.claimTurn(tenant, session.sessionId(), turn.turnId(),
                 "owner-a", Duration.ofSeconds(30))).isPresent();
 
-        long retryAfter = now + 60_000L;
+        long before = store.databaseNow();
         store.deferTurnRetry(tenant, session.sessionId(), turn.turnId(),
-                "owner-a", retryAfter);
+                "owner-a", 60_000L);
+        long after = store.databaseNow();
 
         assertThat(jdbc.queryForObject("SELECT status FROM"
                         + " ma_turn WHERE tenant_id = ? AND"
@@ -61,7 +61,7 @@ class ManagedAgentTurnDeferralTest {
         assertThat(jdbc.queryForObject("SELECT retry_after FROM"
                         + " ma_turn WHERE tenant_id = ? AND"
                         + " turn_id = ?", Long.class, tenant, turn.turnId()))
-                .isEqualTo(retryAfter);
+                .isBetween(before + 60_000L, after + 60_000L);
         assertThat(jdbc.queryForObject("SELECT dispatch_owner FROM"
                         + " ma_turn WHERE tenant_id = ? AND"
                         + " turn_id = ?", String.class, tenant,
@@ -71,8 +71,9 @@ class ManagedAgentTurnDeferralTest {
                         + " turn_id = ?", Long.class, tenant,
                 turn.turnId())).isNull();
 
-        assertThat(store.findDispatchable(now + 30_000L, 10)).isEmpty();
-        assertThat(store.findDispatchable(now + 120_000L, 10))
+        assertThat(store.findDispatchable(10)).isEmpty();
+        jdbc.update("UPDATE ma_turn SET retry_after = retry_after - 60000 WHERE tenant_id = ?", tenant);
+        assertThat(store.findDispatchable(10))
                 .extracting(DispatchTarget::turnId)
                 .containsExactly(turn.turnId());
     }

@@ -244,6 +244,33 @@ export class HookPermissionDecisionAttachment extends BaseAttachment {
   }
 }
 
+/**
+ * Context produced by a background (async) hook after the initial turn started.
+ * Persisted as an attachment in runtime history and transcript, and projected as
+ * a <system-reminder> message before each model request.
+ */
+export class AsyncHookResponseAttachment extends BaseAttachment {
+  readonly type = 'async_hook_response' as const;
+  declare hookEvent: string;
+  declare hookName?: string;
+  declare additionalContext?: string;
+  declare stdoutContent?: string;
+
+  constructor(data: AttachmentData<AsyncHookResponseAttachment>) {
+    super(data);
+  }
+
+  override toUserMessages(): ModelStreamUserMessage[] {
+    const messages: ModelStreamUserMessage[] = [];
+    if (this.additionalContext && this.additionalContext.trim()) {
+      messages.push(systemReminder(this.additionalContext));
+    } else if (this.stdoutContent && this.stdoutContent.trim()) {
+      messages.push(systemReminder(this.stdoutContent));
+    }
+    return messages;
+  }
+}
+
 const HOOK_OUTPUT_ALLOWED_EVENTS = new Set<string>([
   HookEventName.SessionStart,
   HookEventName.Setup,

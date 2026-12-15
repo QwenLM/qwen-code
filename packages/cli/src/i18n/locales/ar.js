@@ -303,6 +303,7 @@ export default {
   'toolDisplayName.RecordSource': 'تسجيل مصدر',
   'toolDisplayName.ReportFindings': 'تقرير النتائج',
   'toolDisplayName.DisplayImage': 'عرض صورة',
+  'toolDisplayName.PruneToolResult': 'اختصار نتيجة الأداة',
   'toolDisplayName.Skill': 'مهارة',
   'toolDisplayName.EnterPlanMode': 'دخول وضع التخطيط',
   'toolDisplayName.ExitPlanMode': 'خروج من وضع التخطيط',
@@ -317,6 +318,8 @@ export default {
   'toolDisplayName.AutofixPr': 'إصلاح PR تلقائيًا',
   'toolDisplayName.LoopWakeup': 'إيقاظ الحلقة',
   'toolDisplayName.CreateSubSession': 'إنشاء جلسة فرعية',
+  'toolDisplayName.ListSubSessions': 'سرد الجلسات الفرعية',
+  'toolDisplayName.WaitSubSessions': 'انتظار الجلسات الفرعية',
   'toolDisplayName.ListAgents': 'سرد الوكلاء',
   'toolDisplayName.TaskCreate': 'إنشاء مهمة',
   'toolDisplayName.TaskUpdate': 'تحديث مهمة',
@@ -798,6 +801,9 @@ export default {
   'Stopped because': 'توقف بسبب',
   'Version:': 'الإصدار:',
   'Status:': 'الحالة:',
+  'Key:': 'المفتاح:',
+  'Mute:': 'الكتم:',
+  'Health:': 'الحالة الصحية:',
   'Are you sure you want to uninstall extension "{{name}}"?':
     'هل أنت متأكد أنك تريد إلغاء تثبيت الإضافة "{{name}}"؟',
   'This action cannot be undone.': 'لا يمكن التراجع عن هذا الإجراء.',
@@ -815,7 +821,11 @@ export default {
   'disabled (not approved)': 'معطّل (غير معتمد)',
   'disabled (rejected)': 'معطّل (مرفوض)',
   'disabled (folder not trusted)': 'معطّل (المجلد غير موثوق)',
+  'disabled (persistently disabled in settings)':
+    'معطّل (معطّل بشكل دائم في الإعدادات)',
   'disabled (turned off for this session)': 'معطّل (موقف لهذه الجلسة)',
+  'disabled (auto-muted after repeated failures)':
+    'معطّل (كتم تلقائي بعد إخفاقات متكررة)',
   'View Details': 'عرض التفاصيل',
   'Update failed:': 'فشل التحديث:',
   'Updating {{name}}...': 'جارٍ تحديث {{name}}...',
@@ -841,7 +851,12 @@ export default {
   Settings: 'الإعدادات',
   'To see changes, Qwen Code must be restarted. Press r to exit and apply changes now.':
     'لرؤية التغييرات، يجب إعادة تشغيل Qwen Code. اضغط r للخروج وتطبيق التغييرات الآن.',
-  'Code Mode Only (Experimental)': 'وضع الكود فقط (تجريبي)',
+  'Tool Mode': 'وضع استدعاء الأدوات',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'استدعِ الأدوات مباشرة، أو شغّل كل exec في بيئة JavaScript معزولة جديدة، أو احتفظ بمتغيرات JavaScript بين استدعاءات exec في الجلسة الرئيسية. يستخدم الوضع الآمن والوضع المجرّد استدعاء الأدوات المباشر.',
+  Direct: 'استدعاء مباشر',
+  'Code Mode': 'وضع الكود',
+  'Persistent REPL': 'REPL مستمر',
   'Mods (Experimental)': 'التعديلات Mods (تجريبي)',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     'تفعيل Mods التجريبية من الإضافات المفعّلة في جلسات الطرفية المحلية الموثوقة والجلسات غير التفاعلية وجلسات ACP. يتطلب إعادة التشغيل.',
@@ -1117,6 +1132,7 @@ export default {
     'لا تحتوي الإضافة "{{name}}" على إعدادات لتهيئتها.',
   'Settings for "{{name}}":': 'إعدادات "{{name}}":',
   '(workspace)': '(مساحة العمل)',
+  '(workspace default)': '(الافتراضي لمساحة العمل)',
   '(user)': '(المستخدم)',
   '[not set]': '[غير مضبوط]',
   '[value stored in keychain]': '[قيمة مخزّنة في سلسلة المفاتيح]',
@@ -1181,7 +1197,7 @@ export default {
   'Manage Qwen Code hooks': 'إدارة خطافات (hooks) Qwen Code',
   'List all configured hooks': 'سرد جميع الخطافات المهيّأة',
   'No hooks were loaded.': 'لم يتم تحميل أي خطافات.',
-  'skipped (unsupported args)': 'تم التخطي (وسائط غير مدعومة)',
+  'skipped (invalid args)': 'تم التخطي (وسائط غير صالحة)',
   Hooks: 'الخطافات (Hooks)',
   'A hook stopped the turn: {{reason}}': 'أوقف أحد الخطافات الدور: {{reason}}',
   'Loading hooks...': 'جارٍ تحميل الخطافات...',
@@ -1195,8 +1211,6 @@ export default {
   'No hook events found.': 'لم يتم العثور على أحداث خطافات.',
   '{{count}} hook configured': '{{count}} خطاف مهيّأ',
   '{{count}} hooks configured': '{{count}} خطافات مهيّأة',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'هذه القائمة للقراءة فقط. لإضافة الخطافات أو تعديلها، عدّل settings.json مباشرة أو اطلب من Qwen Code.',
   'Reopen this menu to reload hook definitions.':
     'أعد فتح هذه القائمة لإعادة تحميل تعريفات الخطافات.',
   'Hook controls and HTTP security settings require a restart.':
@@ -1659,6 +1673,8 @@ export default {
   'Configure models in settings.modelProviders and ensure the required environment variables are set. In interactive mode, run /auth to configure or switch providers, or run /model --compaction without a model to choose from configured models.':
     'هيّئ النماذج في settings.modelProviders وتأكّد من ضبط متغيرات البيئة المطلوبة. في الوضع التفاعلي، شغّل /auth لتهيئة المزوّدين أو تبديلهم، أو شغّل /model --compaction دون نموذج للاختيار من النماذج المهيّأة.',
   'Voice Model': 'نموذج الصوت',
+  'No voice detected. Please start speaking':
+    'لم يتم رصد أي صوت. يرجى البدء بالتحدث.',
   'Selected compaction model is unavailable.': 'نموذج الضغط المحدد غير متاح.',
   'Selected voice model is unavailable.': 'نموذج الصوت المحدد غير متاح.',
   'Selected image model is unavailable.': 'نموذج الصور المحدد غير متاح.',
@@ -1916,10 +1932,6 @@ export default {
   'Press any key to return to authentication type selection.':
     'اضغط أي مفتاح للعودة إلى اختيار نوع المصادقة.',
   'Waiting for Qwen OAuth authentication...': 'في انتظار مصادقة Qwen OAuth...',
-  'Authentication timed out. Please try again.':
-    'انتهت مهلة المصادقة. يرجى المحاولة مرة أخرى.',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    'في انتظار المصادقة... (اضغط ESC أو CTRL+C للإلغاء)',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     'مفتاح API لمصادقة OpenAI-compatible مفقود. اضبط settings.security.auth.apiKey، أو عيّن متغير البيئة {{envKeyHint}}.',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -2469,9 +2481,16 @@ export default {
   Cancel: 'إلغاء',
   'Your answers:': 'إجاباتك:',
   '(not answered)': '(لم تتم الإجابة)',
+  '(Recommended)': '(موصى به)',
   'Ready to submit your answers?': 'هل أنت مستعد لإرسال إجاباتك؟',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: تنقل | ←/→: تبديل التبويبات | Enter: اختيار',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: تنقل | ←/→: تبديل التبويبات | Space: تبديل | Enter: تأكيد | Esc: إلغاء',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: تنقل | ←/→: تبديل التبويبات | Enter: اختيار | Esc: إلغاء',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: تنقل | Space: تبديل | Enter: تأكيد | Esc: إلغاء',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: تنقل | Enter: اختيار | Esc: إلغاء',
   'Authenticate using Qwen OAuth': 'المصادقة باستخدام Qwen OAuth',
@@ -2782,6 +2801,8 @@ export default {
     'تعذر التحقق من التحديثات: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'تم التحديث بنجاح! سيُستخدم الإصدار الجديد في التشغيل التالي.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'هناك تحديث قيد التنفيذ بالفعل. أعد تشغيل Qwen Code عند اكتماله.',
   'Update downloaded. It will be applied after you exit this session.':
     'تم تنزيل التحديث. سيتم تطبيقه بعد الخروج من هذه الجلسة.',
   'Update failed: {{error}}': 'فشل التحديث: {{error}}',
@@ -2990,4 +3011,108 @@ export default {
     'نصيحة: استخدم ‎/btw لطرح سؤال جانبي سريع دون مقاطعة العمل الحالي',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '(حاول النموذج استدعاء {{tool}} بدلاً من الإجابة مباشرة. جرّب إعادة الصياغة أو اطرح السؤال في المحادثة الرئيسية.)',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'الاستخدام: /hooks [list | doctor | disable <الهدف|--broken|--all> | enable <الهدف|--all> | remove <الهدف> [--scope <النطاق>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    'لا يوجد نظام hooks نشط لإعادة تحميله. تسري التغييرات على إعدادات hooks بعد إعادة تشغيل هذه الجلسة.',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    'تم حفظ مفتاح جميع hooks، لكن تُقرأ قيمته عند تهيئة الجلسة؛ أعد تشغيل هذه الجلسة لتطبيقه.',
+  'Settings could not be read; the previous hooks are still active.':
+    'تعذّرت قراءة الإعدادات؛ لا تزال hooks السابقة نشطة.',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    'تعذّرت قراءة إعدادات النظام ({{paths}})؛ لم تتغير hooks الخاصة بها، وطُبّقت تعديلات hooks الأخرى.',
+  'Settings written to {{scope}} could not be reloaded.':
+    'تعذّرت إعادة تحميل الإعدادات المكتوبة في {{scope}}.',
+  'Workspace settings are not active here; use --scope user.':
+    'إعدادات مساحة العمل غير نشطة هنا؛ استخدم --scope user.',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    'لم يتم تكوين أي hooks من نوع {{event}} في إعدادات {{scope}}.',
+  'The {{event}} definition no longer exists.':
+    'لم يعد تعريف {{event}} موجودًا.',
+  'Already disabled in user settings: {{key}}.':
+    'معطل بالفعل في إعدادات المستخدم: {{key}}.',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    'جميع hooks المعطلة البالغ عددها {{count}} معطلة بالفعل في إعدادات المستخدم.',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    'لم يتم العثور على إدخال مطابق لـ {{key}} في hooks.disabled.',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    'تم الاحتفاظ بإدخال الاسم {{name}} في hooks.disabled: لا يزال hook آخر يستخدمه.',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    'لا يزال hook نفسه معرّفًا في إعدادات النظام ويستمر في العمل؛ هذا الملف مملوك للمسؤول.',
+  'Remove: /hooks remove {{target}}': 'إزالة: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'مفاتيح كل hook تحفظ الإعدادات؛ ولا تضمن تغييرًا فوريًا في الجلسة النشطة.',
+  'A target is required.': 'مطلوب هدف.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'توجد hooks النظام في ملف إعدادات مملوك للمسؤول ولا يمكن إزالتها هنا.',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'المفتاح الكامل يطابق عدة تعريفات hook في هذا النطاق. أزل باسم hook فريد أو عدّل settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'المفتاح الكامل يطابق تعريفات hook مختلفة عبر النطاقات. حدد --scope user أو --scope workspace، أو أزل باسم hook فريد.',
+  'Removed {{key}} from {{scope}} settings.':
+    'تمت إزالة {{key}} من إعدادات {{scope}}.',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" يطابق أكثر من خطاف: {{candidates}}',
+  'No hook matches "{{target}}".': 'لا يوجد خطاف يطابق "{{target}}".',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
+    'حالة الخطافات: {{total}} مُهيأة، {{broken}} معطلة، {{warning}} تحذيرات.',
+  'No hook problems found.': 'لم يتم العثور على مشاكل في الخطافات.',
+  'Disable: /hooks disable {{key}}': 'تعطيل: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    'تعطيل كل الخطافات المعطلة: /hooks disable --broken',
+  'No broken hooks found.': 'لم يتم العثور على خطافات معطلة.',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    'تم تعطيل {{count}} خطاف معطل في إعدادات المستخدم.',
+  'A target is required, or use --broken or --all.':
+    'يلزم تحديد هدف، أو استخدم --broken أو --all.',
+  'Added {{key}} to hooks.disabled in user settings.':
+    'تمت إضافة {{key}} إلى hooks.disabled في إعدادات المستخدم.',
+  'disableAllHooks set to false in user settings.':
+    'تم ضبط disableAllHooks على false في إعدادات المستخدم.',
+  'Another scope overrides disableAllHooks with false.':
+    'يمنح نطاق آخر disableAllHooks القيمة false.',
+  'disableAllHooks set to true in user settings.':
+    'تم ضبط disableAllHooks على true في إعدادات المستخدم.',
+  'Another scope still sets disableAllHooks: true.':
+    'نطاق آخر لا يزال يضبط disableAllHooks: true.',
+  'A target is required, or use --all.': 'يلزم تحديد هدف، أو استخدم --all.',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    'لا يزال معطلاً بواسطة hooks.disabled في: {{scopes}}.',
+  'Failed to update hooks: {{error}}': 'فشل تحديث الخطافات: {{error}}',
+  'Hook definitions reloaded.': 'تمت إعادة تحميل تعريفات الخطافات.',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'تم حفظ الخطافات، لكن إعادة التحميل فشلت: {{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'لا يمكن تبديل خطافات الجلسة: فهي مسجلة لهذه الجلسة فقط.',
+  'Hook enabled in {{scopes}} settings.':
+    'تم تمكين الخطاف في إعدادات {{scopes}}.',
+  'Hook disabled in {{scopes}} settings.':
+    'تم تعطيل الخطاف في إعدادات {{scopes}}.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    'تم تغيير hooks.disabled في إعدادات {{scopes}}.',
+  'All hooks are disabled by disableAllHooks.':
+    'يتم تعطيل جميع الخطافات بواسطة disableAllHooks.',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'مساحة العمل غير موثوقة: يتم سرد hooks الخاصة بها لكنها لا تعمل.',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'لا تزال جميع hooks معطلة بواسطة disableAllHooks: true.',
+  'Failed to toggle hook: {{error}}': 'فشل تبديل الخطاف: {{error}}',
+  'disabled (hooks.disabled)': 'معطل (hooks.disabled)',
+  'disabled (enabled: false)': 'معطل (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'إعدادات hooks المشروع غير متاحة في هذه الجلسة.',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'هذا hook معطل بواسطة "enabled": false في تعريف الإضافة؛ عدّل ملف hooks الخاص بالإضافة لإعادة تمكينه.',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'هذا hook معطل بواسطة "enabled": false في تعريفه؛ عدّل settings.json لإعادة تمكينه.',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'لا يزال معطلاً بواسطة "enabled": false في تعريف الإضافة؛ عدّل ملف hooks الخاص بالإضافة لإعادة تمكينه.',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'لا يزال معطلاً بواسطة "enabled": false في تعريفه؛ عدّل settings.json لإعادة تمكينه.',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'مسافة أو d للتبديل · Enter للاختيار · Esc للرجوع',
+  'Press Space or d to toggle this hook.': 'اضغط مسافة أو d لتبديل هذا الخطاف.',
+  'Space or d to toggle · Esc to go back': 'مسافة أو d للتبديل · Esc للرجوع',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'لإضافة الخطافات أو تعديلها، عدّل settings.json مباشرة أو اطلب من Qwen Code.',
 };

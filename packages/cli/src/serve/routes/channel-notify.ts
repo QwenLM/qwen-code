@@ -11,11 +11,11 @@ import {
   isChannelDeliveryError,
   type ChannelDeliveryAccepted,
   type ChannelDeliveryRequest,
-} from '../../runtime/channel-delivery-ipc.js';
+} from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
 import {
   normalizeChannelDelivery,
   parseChannelDelivery,
-} from '../../runtime/channel-delivery.js';
+} from '@qwen-code/serve/support/runtime/channel-delivery.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
   requireTrustedWorkspaceRuntime,

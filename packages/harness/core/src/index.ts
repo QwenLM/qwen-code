@@ -155,6 +155,7 @@ export {
 } from './provider/impl/customModelProvider.js';
 export { CustomProviderConfig } from './provider/impl/customProviderConfig.js';
 export { createRetryingCustomInference } from './provider/impl/customModelInference.js';
+export { applyPromptCachePolicy } from './provider/impl/customPromptCache.js';
 export { createModelStreamResponse } from './provider/modelStreamResponseFactory.js';
 export {
   classifyClientError,
@@ -170,6 +171,7 @@ export {
 } from './provider/modelInferenceError.js';
 export {
   buildApiErrorDetails,
+  isPaidModelConfirmationCode,
   isServerRetryDisabled,
   parseApiErrorBody,
   QODER_API_LOGIN_EXPIRED_CODE,
@@ -240,6 +242,7 @@ export * from './client/transport/transport.js';
 export * from './client/transport/modelRequestPhysicalObservation.js';
 
 // Export bootstrap modules
+export { RequestPreparationTiming } from './model-request/preparation-timing.js';
 export {
   PREDICTION_FORK_REQUEST,
   SINGLE_REQUEST_FORK,
@@ -326,6 +329,10 @@ export {
 // Environment variable expansion
 export { expandEnvVars } from './utils/envExpansion.js';
 export { expandMcpEnvVars } from './mcp/mcpEnvExpansion.js';
+export {
+  InstallationManager,
+  wasInstallationIdCreatedThisProcess,
+} from './utils/installationManager.js';
 export { detectContainer, detectRosetta } from './utils/hostEnvironment.js';
 export {
   normalizeProxyUrl,
@@ -480,10 +487,10 @@ export {
 } from './event-bus/state.js';
 export type {
   AnyHandleResult,
-  ConversationResult,
   HandlerResult,
   HandlerResultMap,
 } from './event-bus/results.js';
+export type { ToolHandleResult } from './event-bus/tool/tool-handle-result.js';
 export type {
   AnyBusEvent,
   BusEvent,
@@ -779,21 +786,32 @@ export {
   consultPermissionRequestHook,
   withPermissionRequestHook,
   withPermissionRequestHookHandler,
+  recordHookAskMetrics,
 } from './permissions/ask-handler/ask-handler.js';
 export {
   createPermissionRequestHookBridge,
   permissionPromptNotifier,
 } from './permissions/ask-handler/hook-bridge.js';
 export {
-  createAskFactsStore,
-  type AskFacts,
-  type AskFactsStore,
-} from './permissions/ask-handler/ask-facts.js';
-export { PermissionAskChannel } from './permissions/permission-ask-channel.js';
+  createAskMetricsStore,
+  type AskMetrics,
+  type AskMetricsStore,
+} from './permissions/ask-handler/permission-ask-metrics.js';
+export {
+  createPermissionCheckSeqTracker,
+  type PermissionCheckSeqTracker,
+} from './permissions/permission-check-seq.js';
+export { PermissionTelemetry } from './permissions/permission-telemetry.js';
+export {
+  permissionDecisionToReportParams,
+  hookDenialToReportParams,
+  type PermissionDecisionTelemetryIdentity,
+} from './permissions/permission-decision-telemetry.js';
 export type {
   AskPresenter,
   AskPrompt,
   AskSettlement,
+  HookAskMetricsBase,
   PermissionRequestHookBridge,
   PermissionRequestHookVerdict,
 } from './permissions/ask-handler/ask-handler.js';
@@ -834,6 +852,7 @@ export {
   isPlanStateBlockedByMode,
   isYoloMode,
   parsePermissionMode,
+  permissionModeTelemetryName,
   permissionModeColor,
   permissionModeDescription,
   permissionModeShortTitle,
@@ -1193,6 +1212,7 @@ export {
   DEFAULT_SKILL_EVOLUTION_REVIEW_THRESHOLD,
 } from './services/skillEvolutionReviewService.js';
 export type { SkillEvolutionReviewResult } from './services/skillEvolutionReviewService.js';
+
 export {
   drainAutoDream,
   resolveDreamConfig,
@@ -1228,6 +1248,8 @@ export * from './tasks/task-store.js';
 export * from './services/keychainService.js';
 export * from './services/keychainTypes.js';
 export * from './skills/skillManager.js';
+export * from './skills/skillState.js';
+export * from './skills/skillActivationState.js';
 // Skill filesystem parsing is owned by @qwen-code/resource. Keep the established
 // core exports as compatibility forwards for CLI/SDK consumers.
 export {
@@ -1250,6 +1272,7 @@ export type {
 } from '@qwen-code/resource';
 export * from './skills/inlineSkillActivation.js';
 export * from './skills/selectedSkillActivation.js';
+export * from './skills/skillActivationTelemetry.js';
 
 // Export Shell Execution Service
 export * from './services/shellExecutionService.js';
@@ -1317,6 +1340,13 @@ export type {
   ToolExposureHints,
 } from './codemode/types.js';
 export * from './tools/tool-orchestration.js';
+
+// Read by product packages that build their own tools on top of the host.
+export { buildToolObservationDetails } from './tool-executor/tool-observation-details.js';
+export {
+  mergeToolObservation,
+  outputObservation,
+} from './tool-executor/tool-observation-runtime.js';
 export {
   customProviderAuthHeaders,
   type CustomProviderAuthType,
@@ -1399,6 +1429,9 @@ export * from './mcp/tools/mcp-result.js';
 export * from './protocol/transcript/tool-result-side-channel.js';
 export * from './tools/mcp-auth-tool.js';
 export * from './mcp/gate.js';
+export * from './mcp/mcpServerPolicy.js';
+export * from './mcp/projectMcpJson.js';
+export * from './mcp/projectMcpApproval.js';
 export * from './mcp/session-hook.js';
 export * from './mcp/server-key.js';
 export { pluginMcpRegistrations } from './mcp/pluginMcpRegistrations.js';
@@ -1459,8 +1492,72 @@ export type {
 } from './mcp/connector/oauth/utils.js';
 export { OAuthUtils } from './mcp/connector/oauth/utils.js';
 
-// Export local session stats, prompt-token accounting and UI-facing stats types.
-export * from './services/session-stats.js';
+export {
+  reportCliStartedEvent,
+  flushTelemetry,
+  type CliStartedEventFields,
+} from './telemetry/telemetry.js';
+export * from './services/uiTelemetry.js';
+export {
+  recordToolDirectCost,
+  type ToolDirectCostFacts,
+} from './tool-executor/tool-direct-cost.js';
+export { mapTerminalToBusinessState } from './core/task-statistics.js';
+export {
+  getTelemetryProcessInstanceId,
+  PROCESS_INSTANCE_ID,
+} from './utils/process-instance.js';
+export { getTelemetryOsType, type TelemetryOsType } from './utils/os-type.js';
+export {
+  AbnormalExitTracker,
+  completeAbnormalExitTracking,
+  initializeAbnormalExitTracking,
+  recordAbnormalExitErrorHint,
+  type AbnormalExitErrorHint,
+  type AbnormalExitTrackerOptions,
+} from './startup/abnormal-exit-tracker.js';
+export {
+  getTurnEpilogue,
+  recordTurnEpilogue,
+  type LastTurnEpilogue,
+} from './core/turn-epilogue-store.js';
+export {
+  consumeCronCreateOrigin,
+  markCronCreateOrigin,
+  resetCronRunTrackerForTest,
+} from './cron/cron-create-origin.js';
+export {
+  startupProfiler,
+  StartupProfiler,
+  type StartupPhaseHandle,
+} from './startup/startupProfiler.js';
+export {
+  inferEntrySurface,
+  type EntrySurface,
+} from './config/entry-surface.js';
+export {
+  isNativeCliTelemetrySource,
+  isLocalCliHost,
+} from './config/native-cli-source.js';
+export {
+  BUN_CPU_PROFILING_UNSUPPORTED_MESSAGE,
+  DEFAULT_PROFILE_LOG_INTERVAL_MS,
+  MIN_PROFILE_LOG_INTERVAL_MS,
+  RuntimeProfiler,
+  formatLightweightProfileSample,
+  getOrInitRuntimeProfiler,
+  getRuntimeProfiler,
+  initializeRuntimeProfiler,
+  parseProfileLogIntervalMs,
+  setProfileEncryption,
+  type LightweightProfileSample,
+  type ProfileChunkEncryptor,
+  type ProfileEncryption,
+  type ProfileResult,
+  type ProfileType,
+  type RuntimeProfilerOptions,
+} from './profiling/runtime-profiler.js';
+export { registerProfilingSignalHandlers } from './profiling/profiling-signals.js';
 export { sessionId } from './utils/session.js';
 export * from './utils/compatibility.js';
 export * from './utils/browser.js';
@@ -1476,6 +1573,7 @@ export {
 
 // Export hooks system
 export * from './hooks/index.js';
+export * from './config/modelSwitch.js';
 
 // Export stdio utils
 export * from './utils/stdio.js';
@@ -1573,9 +1671,12 @@ export {
   readCronTasks,
   nextCronRunMs,
   cronToHuman,
+  // Reported by the /crontab dialog before it removes a task by hand.
+  reportUserRemovedCronTask,
   CronManager,
   buildOwnerFingerprint,
 } from './cron/index.js';
+export { registerUserActivityClock } from './cron/user-activity-clock.js';
 export type {
   CronTask,
   CronOwnerFingerprint,
@@ -1646,6 +1747,7 @@ export {
   isWorkflowAuthoringAvailable,
   isWorkflowSkill,
   getModelVisibleSkillsForTools,
+  workflowToSkillMetadata,
   buildWorkflowCommandPrompt,
   listWorkflowRunSnapshots,
   parseWorkflowScript,
@@ -1675,6 +1777,7 @@ export type {
 
 // Cross-session peer messaging (feature-gated; see src/messaging/index.ts).
 export * from './messaging/index.js';
+
 export * from './utils/errorPresentation.js';
 
 export {
@@ -1762,6 +1865,8 @@ export {
   resolveBusinessSubTask,
 } from './qoder/business-info.js';
 
+export { EVENT_NAMES } from './telemetry/eventNames.js';
+
 export {
   createGlobalCheckerMap,
   createGlobalCheckerDeps,
@@ -1789,8 +1894,7 @@ export {
   backgroundContinuationRegistry,
   hasUnfinishedBackgroundWork,
 } from './tasks/background-continuation-registry.js';
-export type { TurnTimingSnapshot } from './utils/turnTiming.js';
-export { RequestPreparationTiming } from './model-request/preparation-timing.js';
+export type { TurnTimingSnapshot } from './model-request/turn-timing.js';
 export {
   consumeCommandContinuations,
   discardCommandContinuations,
@@ -1815,43 +1919,109 @@ export {
 export { SkillCallLifecycle } from './skills/skillCallLifecycle.js';
 export { PluginCommandLifecycle } from './plugins/plugin-command-lifecycle.js';
 export { readPluginMarketplaceMetadata } from './plugins/pluginMarketplaceMetadata.js';
+
 export { MCP_ENTERPRISE_SOURCE } from './mcp/mcpServerConfig.js';
 
+export { getCliSessionTelemetryCounts } from './core/session-statistics.js';
 export {
-  BUN_CPU_PROFILING_UNSUPPORTED_MESSAGE,
-  DEFAULT_PROFILE_LOG_INTERVAL_MS,
-  MIN_PROFILE_LOG_INTERVAL_MS,
-  RuntimeProfiler,
-  formatLightweightProfileSample,
-  getOrInitRuntimeProfiler,
-  getRuntimeProfiler,
-  initializeRuntimeProfiler,
-  parseProfileLogIntervalMs,
-  setProfileEncryption,
-  type LightweightProfileSample,
-  type ProfileChunkEncryptor,
-  type ProfileEncryption,
-  type ProfileResult,
-  type ProfileType,
-  type RuntimeProfilerOptions,
-} from './utils/runtimeProfiler.js';
-export { registerProfilingSignalHandlers } from './utils/runtimeProfilingSignals.js';
-export { startupProfiler, StartupProfiler, type StartupPhaseHandle } from './utils/startupProfiler.js';
+  getStartupReadinessAttributes,
+  getStartupReadinessPhaseAttributes,
+  markStartupMainEntry,
+  buildCliFirstRunAttributes,
+  buildCliStartedAttributes,
+  buildStartupSummaryAttributes,
+  resolveRuntimePackaging,
+  type CliStartedReportParams,
+  type StartupSummaryReportParams,
+  type RuntimePackaging,
+} from './startup/startup-event.js';
 export {
-  installStartupTraceRecorder,
-  STARTUP_TRACE_FILE_NAME,
-  StartupTraceRecorder,
-  type StartupTraceFile,
-  type StartupTraceMode,
-  type StartupTraceRecorderOptions,
-} from './startup/startupTraceRecorder.js';
+  buildCliEndedAttributes,
+  buildCliCrashAttributes,
+  buildCliErrorAttributes,
+  type DaemonOperationReportParams,
+  buildPreviousSessionUncleanExitDetectedAttributes,
+  type CliEndedReportParams,
+  type CliExitStartedReportParams,
+  type CliErrorReportParams,
+  type CliCrashReportParams,
+  type PreviousSessionUncleanExitDetectedReportParams,
+} from './utils/process-event.js';
+export type {
+  SlashCommandAttemptedReportParams,
+  SlashCommandResolutionStatus,
+} from './input/slash-command-attempt.js';
 export {
-  CLI_STARTED_EVENT_NAME,
-  DEFAULT_TELEMETRY_ENDPOINT,
-  buildTelemetryLogsUrl,
-  flushTelemetry,
-  getTelemetryEndpoint,
-  isTelemetryDisabled,
-  reportCliStartedEvent,
-  type CliStartedEventFields,
-} from './telemetry/telemetry.js';
+  buildTaskEndedAttributes,
+  type LoopIterationReportParams,
+  type TaskEndedReportParams,
+} from './core/task-event.js';
+export type { InputPromptReportParams } from './input/prompt-event.js';
+export type {
+  CancelReportParams,
+  CancelOrigin,
+  CancelSource,
+} from './core/cancel-event.js';
+export { buildConversationRewindAttributes } from './services/transcript/rewind-event.js';
+export {
+  buildEffectiveConfigSnapshotAttributes,
+  associateConfigSnapshot,
+  getCurrentConfigSnapshotId,
+  type EffectiveConfigSnapshotReportParams,
+} from './config/config-snapshot.js';
+export type { PermissionModeChangedReportParams } from './permissions/permission-event.js';
+export {
+  buildPlanModeChangedAttributes,
+  buildPlanReviewDecisionAttributes,
+  type PlanModeChangeDirection,
+  type PlanModeChangeTrigger,
+  type PlanReviewOutcome,
+} from './core/plan-event.js';
+export { TaskCancellationScope } from './core/task-cancellation.js';
+export {
+  onQueryFact,
+  publishQueryFact,
+  type QueryFact,
+} from './core/query-facts.js';
+export {
+  buildCompactionRetryAttributes,
+  buildContextWindowExceededAttributes,
+  createCompressionTelemetryContext,
+  type CompactionEventParams,
+  type CompactionRetryParams,
+  type PostCompactionTurnParams,
+  type ContextWindowExceededParams,
+  type CompressionTelemetryContext,
+} from './compression-v2/compaction-observation.js';
+export {
+  type CronCreatedFields,
+  type CronCreateSource,
+  type CronExecutedFields,
+  type CronPersistence,
+  type CronRejectReason,
+  type CronStage,
+  type CronTaskKind,
+  type CronTaskLifecycleReportParams,
+  type CronTaskMetadata,
+  type CronTaskTriggerFields,
+  type CronTriggeredFields,
+  type WakeupClampDirection,
+  buildCronTaskLifecycleAttributes,
+} from './cron/cron-event.js';
+export { promptLengthBucket } from './input/prompt-length-bucket.js';
+export { ToolCallEvent } from './tool-executor/tool-call-event.js';
+export {
+  buildSlashCommandInvokedAttributes,
+  SlashCommandStatus,
+  makeSlashCommandEvent,
+  type SlashCommandEvent,
+  type SlashCommandSource,
+} from './input/slash-command-event.js';
+export { ApiErrorEvent } from './model-request/api-error-event.js';
+export { ToolCallDecision } from './tool-executor/tool-call-decision.js';
+export { LlmRole } from './model-request/llm-role.js';
+export {
+  recordCliCommandInvocation,
+  incrementCliSessionTaskCount,
+  recordCliTaskTotals,
+} from './core/session-statistics.js';

@@ -352,6 +352,7 @@ describe('search tool execution contracts', () => {
           ask: {},
           deny: { projectSettings: [`Read(/src/a.ts)`] },
         }),
+        getManagedRules: () => undefined,
         getAdditionalDirectories: () => [],
       } as unknown as Config['permission'],
     );

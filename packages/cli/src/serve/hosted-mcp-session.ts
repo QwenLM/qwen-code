@@ -890,7 +890,7 @@ export class HostedMcpSession {
         catalog.discovery.tools === 'partial'
           ? catalog.tools.map((tool) => ({
               name: this.toolName(catalog, tool.name),
-              description: `MCP server: ${JSON.stringify(catalog.serverId)}\nMCP tool: ${JSON.stringify(tool.name)}${tool.description ? `\n${tool.description}` : ''}`,
+              description: `MCP server: ${JSON.stringify(catalog.serverId)}${catalog.description ? ` (${JSON.stringify(catalog.description)})` : ''}\nMCP tool: ${JSON.stringify(tool.name)}${tool.description ? `\n${tool.description}` : ''}`,
               parametersJsonSchema: tool.inputSchema,
             }))
           : [],

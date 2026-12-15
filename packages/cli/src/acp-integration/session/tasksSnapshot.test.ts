@@ -15,7 +15,7 @@ import type {
   WorkflowSnapshot,
   WorkflowTask,
 } from '@qwen-code/qwen-code-core';
-import { snapshotArgsUnavailable } from '@qwen-code/qwen-code-core';
+import { snapshotArgsUnavailable } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
 import {
   buildSessionAgentsStatus,
   buildSessionTasksStatus,
@@ -1135,6 +1135,47 @@ describe('buildSessionTasksStatus workflow graph', () => {
         id: 'stopped-cron',
         source: 'cron',
         enabled: false,
+      }),
+    ]);
+  });
+});
+
+describe('buildSessionTasksStatus shell identity', () => {
+  it('uses human description as label and carries toolUseId for shell tasks', () => {
+    const config = {
+      getBackgroundTaskRegistry: () => ({ getAll: () => [] }),
+      getBackgroundShellRegistry: () => ({
+        getAll: () => [
+          {
+            id: 'bg_stage20',
+            shellId: 'bg_stage20',
+            kind: 'shell',
+            command: 'sleep 590 && gh run view',
+            description: 'Capture review-pr completion (stage 20)',
+            toolUseId: 'call_stage20',
+            cwd: '/repo',
+            status: 'completed',
+            startTime: 1_000,
+            endTime: 2_000,
+            outputFile: '/tmp/shell-bg_stage20.output',
+            outputPath: '/tmp/shell-bg_stage20.output',
+            exitCode: 0,
+          },
+        ],
+      }),
+      getMonitorRegistry: () => ({ getAll: () => [] }),
+      getWorkflowRunRegistry: () => ({ list: () => [] }),
+    } as unknown as Config;
+
+    const snapshot = buildSessionTasksStatus('session-1', config, 3_000);
+    expect(snapshot.tasks).toEqual([
+      expect.objectContaining({
+        kind: 'shell',
+        id: 'bg_stage20',
+        label: 'Capture review-pr completion (stage 20)',
+        description: 'Capture review-pr completion (stage 20)',
+        command: 'sleep 590 && gh run view',
+        toolUseId: 'call_stage20',
       }),
     ]);
   });

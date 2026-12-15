@@ -15,18 +15,23 @@ import * as os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import express from 'express';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  SessionService,
-  SessionTranscriptChangedError,
-  Storage,
-  createDebugLogger,
   readSessionPrs,
+  writeSessionPrs,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  createDebugLogger,
   resetDebugLoggingState,
   setDebugLogSession,
-  writeSessionPrs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import { ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES } from './server/session-export.js';
 import { getProjectHash } from '@qwen-code/qwen-code-core/utils/paths.js';
+
+import { PersistedSessionListCache } from './server/persisted-session-list-cache.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import {
   SessionTranscriptReader,
@@ -58,14 +63,14 @@ import {
 } from './workspace-registry.js';
 import type { WorkspaceRuntimeProvenance } from './managed-scratch-workspace.js';
 import type { ConversationWorkspace } from './conversations/conversation-workspace.js';
-import { LIVE_SESSION_SOURCE_PREFIX } from '../runtime/live-session-source.js';
+import { LIVE_SESSION_SOURCE_PREFIX } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { createSessionOrganizationService } from './session-organization-helpers.js';
 import {
   serializeWorkspaceTranscriptResponseForTesting,
   workspaceTranscriptCursorExceedsLimitForTesting,
 } from './routes/session.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
-import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 const telemetryMocks = vi.hoisted(() => ({
   span: vi.fn(),
@@ -149,6 +154,7 @@ interface FakeBridge extends AcpSessionBridge {
   }>;
   readonly cancelCalls: string[];
   readonly closeCalls: string[];
+  readonly closeCallOpts: Array<{ sessionId: string; closeOpts?: unknown }>;
   readonly heartbeatCalls: string[];
   readonly detachCalls: string[];
   readonly eventsCalls: Array<{ sessionId: string; options?: unknown }>;
@@ -439,7 +445,17 @@ async function withRuntimeDir<T>(fn: () => Promise<T>): Promise<T> {
     } else {
       process.env['QWEN_RUNTIME_DIR'] = previousRuntimeDir;
     }
-    await fsp.rm(runtimeDir, { recursive: true, force: true });
+    // A durable cron scheduler left running from an earlier test can
+    // recreate <runtime>/tmp/<project-hash> mid-walk: its lock probe calls
+    // tryAcquireLock, whose mkdir -p makes the final rmdir throw ENOTEMPTY.
+    // Keep the retry small — a one-shot race needs one re-walk, and a large
+    // maxRetries compounds with tree depth and blows the hook timeout.
+    await fsp.rm(runtimeDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 2,
+      retryDelay: 50,
+    });
   }
 }
 
@@ -538,6 +554,7 @@ function makeBridge(
   const promptCalls: FakeBridge['promptCalls'] = [];
   const cancelCalls: string[] = [];
   const closeCalls: string[] = [];
+  const closeCallOpts: FakeBridge['closeCallOpts'] = [];
   const heartbeatCalls: string[] = [];
   const detachCalls: string[] = [];
   const eventsCalls: FakeBridge['eventsCalls'] = [];
@@ -581,6 +598,7 @@ function makeBridge(
     promptCalls,
     cancelCalls,
     closeCalls,
+    closeCallOpts,
     heartbeatCalls,
     detachCalls,
     eventsCalls,
@@ -1097,8 +1115,13 @@ function makeBridge(
     async detachClient(sessionId: string) {
       detachCalls.push(sessionId);
     },
-    async closeSession(sessionId: string) {
+    async closeSession(
+      sessionId: string,
+      _context?: unknown,
+      closeOpts?: unknown,
+    ) {
       closeCalls.push(sessionId);
+      closeCallOpts.push({ sessionId, closeOpts });
       live.delete(sessionId);
     },
     async hasSessionAttachments() {
@@ -1333,7 +1356,17 @@ describe('multi-workspace session dispatch', () => {
     } else {
       process.env['QWEN_RUNTIME_DIR'] = previousRuntimeDir;
     }
-    await fsp.rm(testRuntimeDir, { recursive: true, force: true });
+    // A durable cron scheduler left running from an earlier test can
+    // recreate <runtime>/tmp/<project-hash> mid-walk: its lock probe calls
+    // tryAcquireLock, whose mkdir -p makes the final rmdir throw ENOTEMPTY.
+    // Keep the retry small — a one-shot race needs one re-walk, and a large
+    // maxRetries compounds with tree depth and blows the hook timeout.
+    await fsp.rm(testRuntimeDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 2,
+      retryDelay: 50,
+    });
   });
 
   it('advertises workspaces and multi_workspace_sessions only when multiple runtimes are registered', async () => {
@@ -1355,6 +1388,7 @@ describe('multi-workspace session dispatch', () => {
         cwd: PRIMARY_CWD,
         primary: true,
         trusted: true,
+        workspaceGeneration: expect.any(String),
         workflowsEnabled: false,
       },
       {
@@ -1363,10 +1397,11 @@ describe('multi-workspace session dispatch', () => {
         displayName: 'Secondary workspace',
         primary: false,
         trusted: true,
+        workspaceGeneration: expect.any(String),
         workflowsEnabled: false,
       },
     ]);
-    expect(res.body.limits.maxSessionsPerWorkspace).toBe(32);
+    expect(res.body.limits.maxSessionsPerWorkspace).toBe(128);
     expect(res.body.limits.maxTotalSessions).toBeNull();
   });
 
@@ -1635,6 +1670,14 @@ describe('multi-workspace session dispatch', () => {
       .send({ command: ' pwd ' });
     expect(shell.status).toBe(200);
     expect(shell.body.output).toBe(SECONDARY_CWD);
+    // The shell response does not wait for its history append. Drain the
+    // secondary workspace's write queue before removing the fixture.
+    const history = await local(
+      request(app).get('/workspaces/secondary-id/input-history?kind=shell'),
+    )
+      .set('If-None-Match', '"before-shell"')
+      .expect(200);
+    expect(history.body.entries).toContain('pwd');
 
     expect(primaryBridge.rewindSnapshotCalls).toEqual([]);
     expect(primaryBridge.rewindCalls).toEqual([]);
@@ -1802,13 +1845,18 @@ describe('multi-workspace session dispatch', () => {
         unknown: 404,
         untrusted: 403,
         ambiguous: 500,
-        replacing: 404,
+        replacing: 503,
       }[state];
       expect(responses.map((response) => response.status)).toEqual([
         status,
         status,
         status,
       ]);
+      if (state === 'replacing') {
+        for (const response of responses) {
+          expect(response.body.code).toBe('workspace_runtime_unavailable');
+        }
+      }
       for (const bridge of [harness.primaryBridge, harness.secondaryBridge]) {
         expect(bridge.getSessionSources).not.toHaveBeenCalled();
         expect(bridge.upsertSessionSource).not.toHaveBeenCalled();
@@ -2219,6 +2267,47 @@ describe('multi-workspace session dispatch', () => {
         requestId: 'perm-1',
       }),
     );
+  });
+
+  it('restores only while the workspace keeps the generation the caller names', async () => {
+    const { app, secondaryBridge } = makeHarness();
+    const caps = await request(app).get('/capabilities').set('Host', host());
+    const generation = (
+      caps.body.workspaces as Array<{ id: string; workspaceGeneration: string }>
+    ).find((workspace) => workspace.id === 'secondary-id')!.workspaceGeneration;
+    const sessionId = '22222222-2222-4222-a222-222222222222';
+
+    for (const action of ['load', 'resume'] as const) {
+      const stale = await request(app)
+        .post(`/session/${sessionId}/${action}`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, workspaceGeneration: 'stale' });
+      expect(stale.status).toBe(409);
+      expect(stale.body.code).toBe('workspace_changed');
+    }
+    expect(secondaryBridge.restoreCalls).toEqual([]);
+
+    const current = await request(app)
+      .post(`/session/${sessionId}/load`)
+      .set('Host', host())
+      .send({ cwd: SECONDARY_CWD, workspaceGeneration: generation });
+    expect(current.status).toBe(200);
+    expect(secondaryBridge.restoreCalls).toHaveLength(1);
+  });
+
+  it('refuses a restore naming the generation of a closed runtime', async () => {
+    const { app, registry, secondaryBridge } = makeHarness();
+    const guard = registry.getByWorkspaceId('secondary-id')!.generationGuard!;
+    guard.close();
+
+    const res = await request(app)
+      .post('/session/22222222-2222-4222-a222-222222222222/load')
+      .set('Host', host())
+      .send({ cwd: SECONDARY_CWD, workspaceGeneration: guard.id });
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('workspace_changed');
+    expect(secondaryBridge.restoreCalls).toEqual([]);
   });
 
   it('dispatches trusted non-primary persisted load and resume', async () => {
@@ -3467,7 +3556,7 @@ describe('multi-workspace session dispatch', () => {
         unknown: [404, 'session_not_found'],
         untrusted: [403, 'untrusted_workspace'],
         ambiguous: [500, 'ambiguous_session_owner'],
-        draining: [404, 'session_not_found'],
+        draining: [503, 'workspace_runtime_unavailable'],
         closed: [503, 'workspace_runtime_unavailable'],
       }[state];
       expect([response.status, response.body.code]).toEqual(expected);
@@ -3761,10 +3850,13 @@ describe('multi-workspace session dispatch', () => {
           .send({ path: path.join(SECONDARY_CWD, 'session-a') });
 
         expect(response.status).toBe(
-          { unknown: 404, untrusted: 403, ambiguous: 500, replacing: 404 }[
+          { unknown: 404, untrusted: 403, ambiguous: 500, replacing: 503 }[
             state
           ],
         );
+        if (state === 'replacing') {
+          expect(response.body.code).toBe('workspace_runtime_unavailable');
+        }
         expect(primaryBridge.primaryOnlyMutationCalls).toEqual([]);
         expect(secondaryBridge.primaryOnlyMutationCalls).toEqual([]);
       },
@@ -4442,12 +4534,41 @@ describe('multi-workspace session dispatch', () => {
         title: 'Secondary artifact',
         url: 'https://example.com/secondary',
         retention: 'ephemeral',
+        turnId: 'turn-route-1',
       });
     expect(addArtifact.status).toBe(200);
     expect(addArtifact.body).toMatchObject({
       v: 1,
       sessionId: '22222222-2222-4222-a222-222222222222',
     });
+
+    const listSpy = vi.fn(async () => ({
+      v: 1 as const,
+      sessionId: '22222222-2222-4222-a222-222222222222',
+      artifacts: [],
+      generatedAt: new Date().toISOString(),
+      limits: { maxArtifacts: 200 },
+    }));
+    secondaryBridge.getSessionArtifacts = listSpy;
+    const filteredList = await auth(
+      request(app).get(
+        '/session/22222222-2222-4222-a222-222222222222/artifacts?turnId=turn-route-1&turnIds=turn%2C2&turnIds=turn-route-3',
+      ),
+    ).set('X-Qwen-Client-Id', 'secondary-client');
+    expect(filteredList.status).toBe(200);
+    expect(listSpy).toHaveBeenCalledWith(
+      '22222222-2222-4222-a222-222222222222',
+      { clientId: 'secondary-client' },
+      { turnId: 'turn-route-1', turnIds: ['turn,2', 'turn-route-3'] },
+    );
+
+    const invalidFilter = await auth(
+      request(app).get(
+        '/session/22222222-2222-4222-a222-222222222222/artifacts?turnId=bad%00turn',
+      ),
+    ).set('X-Qwen-Client-Id', 'secondary-client');
+    expect(invalidFilter.status).toBe(400);
+    expect(invalidFilter.body.error.code).toBe('VALIDATION_FAILED');
 
     const removeArtifact = await auth(
       request(app).delete(
@@ -4484,6 +4605,7 @@ describe('multi-workspace session dispatch', () => {
           title: 'Secondary artifact',
           url: 'https://example.com/secondary',
           retention: 'ephemeral',
+          turnId: 'turn-route-1',
         }),
         context: { clientId: 'secondary-client' },
       }),
@@ -5248,67 +5370,76 @@ describe('multi-workspace session dispatch', () => {
     });
   });
 
-  it('grades a search hit against the bridge live rows on the route', async () => {
-    // The search route is the only supplier of `liveRows` for content-search
-    // hits. A shell started inside the live session's lifetime is
-    // registry-owned: the live-row cutoff must exclude it, or the hit would
-    // render the detached marker and the delete guard would refuse a
-    // session the bridge already reports working (R2-5). Dropping the
-    // argument turns this test red.
-    await withRuntimeDir(async () => {
-      const hitId = '550e8400-e29b-41d4-a716-446655440155';
-      await writeStoredSession({
-        sessionId: hitId,
-        cwd: SECONDARY_CWD,
-        timestamp: '2026-07-08T00:00:00.000Z',
-        prompt: 'qdrant route wiring',
-        assistantText: 'The qdrant indexing pipeline batches upserts.',
-        mtime: new Date('2026-07-08T00:04:00.000Z'),
-      });
-      const runtimeBaseDir = new Storage(SECONDARY_CWD).getRuntimeBaseDir();
-      const shellsDir = path.join(
-        Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
-          Storage.getGlobalTempDir(),
-        ),
-        getProjectHash(SECONDARY_CWD),
-        'background-shells',
-        hitId,
-      );
-      await fsp.mkdir(shellsDir, { recursive: true });
-      await fsp.writeFile(
-        path.join(shellsDir, 'shell-bg_route.status'),
-        JSON.stringify({
-          id: 'bg_route',
-          status: 'running',
-          command: 'npm run dev',
+  it.each([
+    {
+      lifetime: 'current',
+      startTime: '2026-07-08T00:06:00.000Z',
+      verdict: undefined,
+    },
+    {
+      lifetime: 'previous',
+      startTime: '2026-07-08T00:04:00.000Z',
+      verdict: 'running',
+    },
+  ])(
+    'grades a search hit with a $lifetime-lifetime shell',
+    async ({ startTime, verdict }) => {
+      await withRuntimeDir(async () => {
+        const hitId = '550e8400-e29b-41d4-a716-446655440155';
+        await writeStoredSession({
+          sessionId: hitId,
           cwd: SECONDARY_CWD,
-          startTime: '2026-07-08T00:06:00.000Z',
-          updatedAt: '2026-07-08T00:06:00.000Z',
-          pid: 4321,
-        }),
-      );
-      detachedSearchHarness.inspector = () => 'alive-verified';
-      const { app } = makeHarness({
-        secondarySummaries: [
-          makeSummary(hitId, SECONDARY_CWD, {
-            createdAt: '2026-07-08T00:05:00.000Z',
-            hasRunningBackgroundTasks: true,
+          timestamp: '2026-07-08T00:00:00.000Z',
+          prompt: 'qdrant route wiring',
+          assistantText: 'The qdrant indexing pipeline batches upserts.',
+          mtime: new Date('2026-07-08T00:04:00.000Z'),
+        });
+        const runtimeBaseDir = new Storage(SECONDARY_CWD).getRuntimeBaseDir();
+        const shellsDir = path.join(
+          Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
+            Storage.getGlobalTempDir(),
+          ),
+          getProjectHash(SECONDARY_CWD),
+          'background-shells',
+          hitId,
+        );
+        await fsp.mkdir(shellsDir, { recursive: true });
+        await fsp.writeFile(
+          path.join(shellsDir, 'shell-bg_route.status'),
+          JSON.stringify({
+            id: 'bg_route',
+            status: 'running',
+            command: 'npm run dev',
+            cwd: SECONDARY_CWD,
+            startTime,
+            updatedAt: startTime,
+            pid: 4321,
           }),
-        ],
+        );
+        detachedSearchHarness.inspector = () => 'alive-verified';
+        const { app } = makeHarness({
+          secondarySummaries: [
+            makeSummary(hitId, SECONDARY_CWD, {
+              createdAt: '2026-07-08T00:05:00.000Z',
+              hasRunningBackgroundTasks: true,
+            }),
+          ],
+        });
+
+        const res = await request(app)
+          .get('/workspace/secondary-id/sessions/search?q=qdrant')
+          .set('Host', host());
+
+        expect(res.status).toBe(200);
+        const hit = res.body.results.find(
+          (result: { session: { sessionId: string } }) =>
+            result.session.sessionId === hitId,
+        );
+        expect(hit).toBeDefined();
+        expect(hit?.session.detachedBackgroundWork).toBe(verdict);
       });
-
-      const res = await request(app)
-        .get('/workspace/secondary-id/sessions/search?q=qdrant')
-        .set('Host', host());
-
-      expect(res.status).toBe(200);
-      const hit = res.body.results.find(
-        (result: { session: { sessionId: string } }) =>
-          result.session.sessionId === hitId,
-      );
-      expect(hit?.session.detachedBackgroundWork).toBeUndefined();
-    });
-  });
+    },
+  );
 
   it('validates the workspace session search query parameters', async () => {
     const { app } = makeHarness();
@@ -5486,7 +5617,7 @@ describe('multi-workspace session dispatch', () => {
               { once: true },
             );
           });
-          return [];
+          return { hits: [], timedOut: false };
         });
       try {
         const { app } = makeHarness();
@@ -6857,6 +6988,60 @@ describe('multi-workspace session dispatch', () => {
     });
   });
 
+  it('reads only the current Host-owned agent transcript', async () => {
+    await withRuntimeDir(async () => {
+      const sourceSessionId = '550e8400-e29b-41d4-a716-446655440276';
+      const nativeSessionId = '550e8400-e29b-41d4-a716-446655440277';
+      await writeStoredSession({
+        sessionId: nativeSessionId,
+        cwd: SECONDARY_CWD,
+        timestamp: '2026-07-08T00:00:00.000Z',
+        prompt: 'host transcript',
+        mtime: new Date('2026-07-08T00:00:00.000Z'),
+      });
+      const { app, registry } = makeHarness();
+      const guard = registry.getByWorkspaceId('secondary-id')!.generationGuard!;
+      const params = {
+        sourceSessionId,
+        workspaceGeneration: guard.id,
+        agentId: 'test-agent',
+        runId: 'test-run',
+      };
+      const read = (workspaceGeneration = guard.id) =>
+        request(app)
+          .get(
+            `/workspaces/secondary-id/session/${nativeSessionId}/agent-transcript`,
+          )
+          .query({ ...params, workspaceGeneration })
+          .set('Host', host());
+      await updateSessionAgents(SECONDARY_CWD, sourceSessionId, (file) => {
+        file.bindings[params.agentId] = {
+          agentId: params.agentId,
+          nativeSessionId,
+        };
+        file.runs.push({
+          id: params.runId,
+          agentId: params.agentId,
+          status: 'running',
+          triggerRecordIds: [],
+          chainDepth: 0,
+          createdAt: Date.now(),
+          attempts: 1,
+        });
+      });
+      await read().expect(404);
+      await updateSessionAgents(SECONDARY_CWD, sourceSessionId, (file) => {
+        file.bindings[params.agentId]!.remotePersona = { name: 'Host agent' };
+      });
+      await read('stale-generation').expect(404);
+      const transcript = await read().expect(200);
+      expect(transcript.body.sessionId).toBe(nativeSessionId);
+      expect(JSON.stringify(transcript.body.events)).toContain(
+        'host transcript',
+      );
+    });
+  });
+
   it('returns empty untrusted catalogs without creating storage', async () => {
     await withRuntimeDir(async () => {
       const projectDir = new Storage(SECONDARY_CWD).getProjectDir();
@@ -7121,13 +7306,17 @@ describe('multi-workspace session dispatch', () => {
         .expect(400);
       expect(filtered.body.code).toBe('invalid_session_live_only_filter');
 
-      const questionSorted = await request(trusted.app)
-        .get(
-          '/workspaces/secondary-id/sessions?liveOnly=1&sortBy=lastUserPromptAt',
-        )
+      await request(trusted.app)
+        .get('/workspaces/secondary-id/sessions?liveOnly=1&sortBy=createdAt')
         .set('Host', host())
-        .expect(400);
-      expect(questionSorted.body.code).toBe('invalid_session_live_only_filter');
+        .expect(200);
+      for (const sortBy of ['lastUserPromptAt', 'recencyAt']) {
+        const sorted = await request(trusted.app)
+          .get(`/workspaces/secondary-id/sessions?liveOnly=1&sortBy=${sortBy}`)
+          .set('Host', host())
+          .expect(400);
+        expect(sorted.body.code).toBe('invalid_session_live_only_filter');
+      }
 
       const invalid = await request(trusted.app)
         .get('/workspaces/secondary-id/sessions?liveOnly=0')
@@ -8225,10 +8414,17 @@ describe('multi-workspace session dispatch', () => {
       expect(await listedIds('active')).toEqual([deleteId, archiveId]);
       expect(await listedIds('archived')).toEqual([]);
 
+      const invalidDelete = await request(app)
+        .post('/workspaces/secondary-id/sessions/delete')
+        .set('Host', host())
+        .send({ sessionIds: [deleteId], requireIdle: 'yes' })
+        .expect(400);
+      expect(invalidDelete.body.code).toBe('invalid_request');
+
       const deleted = await request(app)
         .post('/workspaces/secondary-id/sessions/delete')
         .set('Host', host())
-        .send({ sessionIds: [deleteId] })
+        .send({ sessionIds: [deleteId], requireIdle: true })
         .expect(200);
       expect(deleted.body).toMatchObject({
         removed: [deleteId],
@@ -8239,6 +8435,10 @@ describe('multi-workspace session dispatch', () => {
       expect(await listedIds('archived')).toEqual([]);
       expect(primaryBridge.closeCalls).toEqual([]);
       expect(secondaryBridge.closeCalls).toEqual([archiveId, deleteId]);
+      expect(secondaryBridge.closeCallOpts.at(-1)).toEqual({
+        sessionId: deleteId,
+        closeOpts: { forDeletion: true, requireIdle: true },
+      });
     });
   });
 
@@ -8742,7 +8942,7 @@ describe('batch workspace session live-state route', () => {
     const { app, primaryBridge } = makeHarness();
     for (const body of [
       { workspaces: [] },
-      { workspaces: Array.from({ length: 21 }, () => 'primary-id') },
+      { workspaces: Array.from({ length: 101 }, () => 'primary-id') },
       { workspaces: ['primary-id'], extra: true },
       { workspaces: [42] },
       { workspaces: ['x'.repeat(4097)] },
@@ -8761,11 +8961,11 @@ describe('batch workspace session live-state route', () => {
     const { app } = makeHarness();
     const res = await batch(
       app,
-      Array.from({ length: 20 }, () => 'primary-id'),
+      Array.from({ length: 100 }, () => 'primary-id'),
     ).expect(200);
-    expect(res.body.workspaces).toHaveLength(20);
+    expect(res.body.workspaces).toHaveLength(100);
     // The route answers a valid batch with 200 and per-member error objects,
-    // so the count alone cannot tell twenty snapshots from twenty failures.
+    // so the count alone cannot tell one hundred snapshots from failures.
     for (const member of res.body.workspaces) {
       expect(member).toMatchObject({
         workspaceId: 'primary-id',
@@ -9363,7 +9563,7 @@ describe('workspace session live-state route', () => {
     expect(res.headers['retry-after']).toBeDefined();
   });
 
-  it('exposes a new version only after invalidating both catalog cache scopes', async () => {
+  it('reconciles both catalog cache scopes before exposing a new version', async () => {
     await withRuntimeDir(async () => {
       const activeOne = '550e8400-e29b-41d4-a716-446655440201';
       const archivedOne = '550e8400-e29b-41d4-a716-446655440202';
@@ -9394,77 +9594,135 @@ describe('workspace session live-state route', () => {
       const ids = (body: { sessions: Array<{ sessionId: string }> }) =>
         body.sessions.map((s) => s.sessionId);
 
-      // Pin the bridge's first live-state exposure BEFORE the caches fill,
-      // so the invalidation asserted below can only come from the
-      // version-comparison arm — never the first-exposure arm.
-      await request(app)
-        .get(liveStatePath('secondary-id'))
-        .set('Host', host())
-        .expect(200);
+      const reconcileSpy = vi.spyOn(
+        PersistedSessionListCache.prototype,
+        'reconcile',
+      );
+      const invalidateSpy = vi.spyOn(
+        PersistedSessionListCache.prototype,
+        'invalidate',
+      );
+      const listSessionsSpy = vi.spyOn(
+        SessionService.prototype,
+        'listSessions',
+      );
 
-      // Populate both cache scopes inside the two-second TTL.
-      expect(ids((await organized('')).body)).toEqual([activeOne]);
-      expect(ids((await organized('&archiveState=archived')).body)).toEqual([
-        archivedOne,
-      ]);
+      try {
+        // Pin the bridge's first live-state exposure BEFORE the caches fill,
+        // so the reconcile asserted below can only come from the
+        // version-comparison arm — never the first-exposure arm.
+        await request(app)
+          .get(liveStatePath('secondary-id'))
+          .set('Host', host())
+          .expect(200);
+        reconcileSpy.mockClear();
+        invalidateSpy.mockClear();
 
-      // A daemon-observed mutation lands and advances the catalog clock.
-      const activeTwo = '550e8400-e29b-41d4-a716-446655440203';
-      const archivedTwo = '550e8400-e29b-41d4-a716-446655440204';
-      await writeStoredSession({
-        sessionId: activeTwo,
-        cwd: SECONDARY_CWD,
-        timestamp: '2026-07-08T00:02:00.000Z',
-        prompt: 'active two',
-        mtime: new Date('2026-07-08T00:02:00.000Z'),
-      });
-      await writeStoredSession({
-        sessionId: archivedTwo,
-        cwd: SECONDARY_CWD,
-        timestamp: '2026-07-08T00:03:00.000Z',
-        prompt: 'archived two',
-        mtime: new Date('2026-07-08T01:03:00.000Z'),
-      });
-      await archiveStoredSession(SECONDARY_CWD, archivedTwo);
-      secondaryBridge.markSessionCatalogChanged();
+        // Populate both cache scopes.
+        expect(ids((await organized('')).body)).toEqual([activeOne]);
+        expect(ids((await organized('&archiveState=archived')).body)).toEqual([
+          archivedOne,
+        ]);
+        const coldListCalls = listSessionsSpy.mock.calls.length;
 
-      // The live-state exposure invalidates both scopes before answering.
-      const live = await request(app)
-        .post('/sessions/live-state')
-        .set('Host', host())
-        .send({ workspaces: ['secondary-id'] })
-        .expect(200);
-      expect(live.body.workspaces[0].catalogVersion.revision).toBe(1);
-      expect(ids((await organized('')).body).sort()).toEqual([
-        activeOne,
-        activeTwo,
-      ]);
-      expect(
-        ids((await organized('&archiveState=archived')).body).sort(),
-      ).toEqual([archivedOne, archivedTwo]);
+        // A daemon-observed mutation lands and advances the catalog clock.
+        const activeTwo = '550e8400-e29b-41d4-a716-446655440203';
+        const archivedTwo = '550e8400-e29b-41d4-a716-446655440204';
+        await writeStoredSession({
+          sessionId: activeTwo,
+          cwd: SECONDARY_CWD,
+          timestamp: '2026-07-08T00:02:00.000Z',
+          prompt: 'active two',
+          mtime: new Date('2026-07-08T00:02:00.000Z'),
+        });
+        await writeStoredSession({
+          sessionId: archivedTwo,
+          cwd: SECONDARY_CWD,
+          timestamp: '2026-07-08T00:03:00.000Z',
+          prompt: 'archived two',
+          mtime: new Date('2026-07-08T01:03:00.000Z'),
+        });
+        await archiveStoredSession(SECONDARY_CWD, archivedTwo);
+        secondaryBridge.markSessionCatalogChanged();
 
-      // An unchanged high-frequency poll must not invalidate again: a third
-      // direct write stays hidden behind the still-fresh cache generation.
-      const activeThree = '550e8400-e29b-41d4-a716-446655440205';
-      await writeStoredSession({
-        sessionId: activeThree,
-        cwd: SECONDARY_CWD,
-        timestamp: '2026-07-08T00:04:00.000Z',
-        prompt: 'active three',
-        mtime: new Date('2026-07-08T00:04:00.000Z'),
-      });
-      await request(app)
-        .get(liveStatePath('secondary-id'))
-        .set('Host', host())
-        .expect(200);
-      expect(ids((await organized('')).body).sort()).toEqual([
-        activeOne,
-        activeTwo,
-      ]);
+        // The live-state exposure reconciles both scopes before answering
+        // without wiping a healthy watched catalog cache.
+        const live = await request(app)
+          .post('/sessions/live-state')
+          .set('Host', host())
+          .send({ workspaces: ['secondary-id'] })
+          .expect(200);
+        expect(live.body.workspaces[0].catalogVersion.revision).toBe(1);
+        expect(reconcileSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspaceCwd: SECONDARY_CWD,
+            archiveState: 'active',
+          }),
+          expect.anything(),
+        );
+        expect(reconcileSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspaceCwd: SECONDARY_CWD,
+            archiveState: 'archived',
+          }),
+          undefined,
+        );
+        expect(invalidateSpy).not.toHaveBeenCalled();
+        expect(ids((await organized('')).body).sort()).toEqual([
+          activeOne,
+          activeTwo,
+        ]);
+        expect(
+          ids((await organized('&archiveState=archived')).body).sort(),
+        ).toEqual([archivedOne, archivedTwo]);
+        if (process.platform !== 'darwin') {
+          // On watched platforms, live-state reconciliation discovers new files
+          // incrementally without re-running full SessionService.listSessions scans.
+          expect(listSessionsSpy.mock.calls.length).toBe(coldListCalls);
+        }
+
+        // An unchanged high-frequency poll must NOT trigger any route-layer
+        // cache reconcile or invalidation, and both session lists remain accurate.
+        reconcileSpy.mockClear();
+        invalidateSpy.mockClear();
+        await request(app)
+          .get(liveStatePath('secondary-id'))
+          .set('Host', host())
+          .expect(200);
+        expect(reconcileSpy).not.toHaveBeenCalled();
+        expect(invalidateSpy).not.toHaveBeenCalled();
+        expect(ids((await organized('')).body).sort()).toEqual([
+          activeOne,
+          activeTwo,
+        ]);
+        expect(
+          ids((await organized('&archiveState=archived')).body).sort(),
+        ).toEqual([archivedOne, archivedTwo]);
+
+        // Direct external writes still surface immediately via the watched
+        // directory cache without waiting for the TTL to expire.
+        const activeThree = '550e8400-e29b-41d4-a716-446655440205';
+        await writeStoredSession({
+          sessionId: activeThree,
+          cwd: SECONDARY_CWD,
+          timestamp: '2026-07-08T00:04:00.000Z',
+          prompt: 'active three',
+          mtime: new Date('2026-07-08T00:04:00.000Z'),
+        });
+        expect(ids((await organized('')).body).sort()).toEqual([
+          activeOne,
+          activeTwo,
+          activeThree,
+        ]);
+      } finally {
+        reconcileSpy.mockRestore();
+        invalidateSpy.mockRestore();
+        listSessionsSpy.mockRestore();
+      }
     });
   });
 
-  it('invalidates both organized cache scopes on the first live-state exposure, revision unchanged', async () => {
+  it('reconciles both organized cache scopes on the first live-state exposure, revision unchanged', async () => {
     await withRuntimeDir(async () => {
       const activeOne = '550e8400-e29b-41d4-a716-446655440211';
       const archivedOne = '550e8400-e29b-41d4-a716-446655440212';
@@ -9495,48 +9753,173 @@ describe('workspace session live-state route', () => {
       const ids = (body: { sessions: Array<{ sessionId: string }> }) =>
         body.sessions.map((s) => s.sessionId);
 
-      // Deliberately fill both organized scopes BEFORE any live-state request:
-      // the invalidation asserted below can only come from the first-exposure
-      // arm (no lastExposed entry for this bridge yet), not version comparison.
-      expect(ids((await organized('')).body)).toEqual([activeOne]);
-      expect(ids((await organized('&archiveState=archived')).body)).toEqual([
-        archivedOne,
-      ]);
+      const reconcileSpy = vi.spyOn(
+        PersistedSessionListCache.prototype,
+        'reconcile',
+      );
+      const invalidateSpy = vi.spyOn(
+        PersistedSessionListCache.prototype,
+        'invalidate',
+      );
+      try {
+        // Deliberately fill both organized scopes BEFORE any live-state request:
+        // the reconcile asserted below can only come from the first-exposure
+        // arm (no lastExposed entry for this bridge yet), not version comparison.
+        expect(ids((await organized('')).body)).toEqual([activeOne]);
+        expect(ids((await organized('&archiveState=archived')).body)).toEqual([
+          archivedOne,
+        ]);
 
-      // A direct write lands WITHOUT advancing the catalog clock.
-      const activeTwo = '550e8400-e29b-41d4-a716-446655440213';
-      const archivedTwo = '550e8400-e29b-41d4-a716-446655440214';
+        // A direct write lands WITHOUT advancing the catalog clock.
+        const activeTwo = '550e8400-e29b-41d4-a716-446655440213';
+        const archivedTwo = '550e8400-e29b-41d4-a716-446655440214';
+        await writeStoredSession({
+          sessionId: activeTwo,
+          cwd: SECONDARY_CWD,
+          timestamp: '2026-07-08T00:02:00.000Z',
+          prompt: 'active two',
+          mtime: new Date('2026-07-08T00:02:00.000Z'),
+        });
+        await writeStoredSession({
+          sessionId: archivedTwo,
+          cwd: SECONDARY_CWD,
+          timestamp: '2026-07-08T00:03:00.000Z',
+          prompt: 'archived two',
+          mtime: new Date('2026-07-08T01:03:00.000Z'),
+        });
+        await archiveStoredSession(SECONDARY_CWD, archivedTwo);
+
+        // The revision is unchanged, yet the first exposure must still
+        // reconcile both scopes before answering.
+        reconcileSpy.mockClear();
+        invalidateSpy.mockClear();
+        const live = await request(app)
+          .get(liveStatePath('secondary-id'))
+          .set('Host', host())
+          .expect(200);
+        expect(live.body.catalogVersion.revision).toBe(0);
+        expect(secondaryBridge.getSessionCatalogVersion().revision).toBe(0);
+        expect(reconcileSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspaceCwd: SECONDARY_CWD,
+            archiveState: 'active',
+          }),
+          expect.anything(),
+        );
+        expect(reconcileSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspaceCwd: SECONDARY_CWD,
+            archiveState: 'archived',
+          }),
+          undefined,
+        );
+        expect(invalidateSpy).not.toHaveBeenCalled();
+        expect(ids((await organized('')).body).sort()).toEqual([
+          activeOne,
+          activeTwo,
+        ]);
+        expect(
+          ids((await organized('&archiveState=archived')).body).sort(),
+        ).toEqual([archivedOne, archivedTwo]);
+      } finally {
+        reconcileSpy.mockRestore();
+        invalidateSpy.mockRestore();
+      }
+    });
+  });
+
+  it('reconciles live and recently-closed session updates without wiping the persisted catalog cache (issue #19594)', async () => {
+    await withRuntimeDir(async () => {
+      const liveSid = '550e8400-e29b-41d4-a716-446655440221';
+      const coldSid = '550e8400-e29b-41d4-a716-446655440222';
       await writeStoredSession({
-        sessionId: activeTwo,
+        sessionId: liveSid,
         cwd: SECONDARY_CWD,
-        timestamp: '2026-07-08T00:02:00.000Z',
-        prompt: 'active two',
-        mtime: new Date('2026-07-08T00:02:00.000Z'),
+        timestamp: '2026-07-08T00:00:00.000Z',
+        prompt: 'live session prompt',
+        mtime: new Date('2026-07-08T00:00:00.000Z'),
       });
       await writeStoredSession({
-        sessionId: archivedTwo,
+        sessionId: coldSid,
         cwd: SECONDARY_CWD,
-        timestamp: '2026-07-08T00:03:00.000Z',
-        prompt: 'archived two',
-        mtime: new Date('2026-07-08T01:03:00.000Z'),
+        timestamp: '2026-07-08T00:01:00.000Z',
+        prompt: 'cold session prompt',
+        mtime: new Date('2026-07-08T00:01:00.000Z'),
       });
-      await archiveStoredSession(SECONDARY_CWD, archivedTwo);
 
-      // The revision is unchanged, yet the first exposure must still
-      // invalidate both scopes before answering.
-      const live = await request(app)
-        .get(liveStatePath('secondary-id'))
-        .set('Host', host())
-        .expect(200);
-      expect(live.body.catalogVersion.revision).toBe(0);
-      expect(secondaryBridge.getSessionCatalogVersion().revision).toBe(0);
-      expect(ids((await organized('')).body).sort()).toEqual([
-        activeOne,
-        activeTwo,
-      ]);
-      expect(
-        ids((await organized('&archiveState=archived')).body).sort(),
-      ).toEqual([archivedOne, archivedTwo]);
+      const liveSummary = makeSummary(liveSid, SECONDARY_CWD);
+      const { app, secondaryBridge } = makeHarness({
+        secondarySummaries: [liveSummary],
+      });
+
+      const organized = () =>
+        request(app)
+          .get('/workspaces/secondary-id/sessions?view=organized')
+          .set('Host', host())
+          .expect(200);
+
+      const listSessionsSpy = vi.spyOn(
+        SessionService.prototype,
+        'listSessions',
+      );
+      const reconcileSpy = vi.spyOn(
+        PersistedSessionListCache.prototype,
+        'reconcile',
+      );
+
+      try {
+        await request(app)
+          .get(liveStatePath('secondary-id'))
+          .set('Host', host())
+          .expect(200);
+
+        const initial = await organized();
+        expect(
+          initial.body.sessions
+            .map((s: { sessionId: string }) => s.sessionId)
+            .sort(),
+        ).toEqual([liveSid, coldSid]);
+        const scansAfterCold = listSessionsSpy.mock.calls.length;
+
+        // Simulate live session closing right after writing a manual title on
+        // disk: live-state sees liveSid disappear from the bridge while
+        // catalogVersion advances, so reconcile must still include liveSid from
+        // the prior exposure's liveSessionIds and surface its new title without
+        // wiping the persisted catalog cache.
+        const service = new SessionService(SECONDARY_CWD);
+        expect(
+          await service.renameSession(liveSid, 'Updated Before Close'),
+        ).toBe(true);
+        await secondaryBridge.closeSession(liveSid);
+        secondaryBridge.markSessionCatalogChanged();
+
+        reconcileSpy.mockClear();
+        await request(app)
+          .get(liveStatePath('secondary-id'))
+          .set('Host', host())
+          .expect(200);
+        expect(reconcileSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspaceCwd: SECONDARY_CWD,
+            archiveState: 'active',
+          }),
+          expect.objectContaining({
+            sessionIds: expect.arrayContaining([liveSid]),
+          }),
+        );
+
+        const after = await organized();
+        const refreshed = after.body.sessions.find(
+          (s: { sessionId: string }) => s.sessionId === liveSid,
+        );
+        expect(refreshed?.displayName).toBe('Updated Before Close');
+        if (process.platform !== 'darwin') {
+          expect(listSessionsSpy.mock.calls.length).toBe(scansAfterCold);
+        }
+      } finally {
+        listSessionsSpy.mockRestore();
+        reconcileSpy.mockRestore();
+      }
     });
   });
 
@@ -9939,3 +10322,52 @@ describe('session move between workspaces', () => {
     });
   });
 });
+
+it.each([false, true])(
+  'respects secondary trust when search initializes time sidecars: %s',
+  async (secondaryTrusted) => {
+    await withRuntimeDir(async () => {
+      const id = '550e8400-e29b-41d4-a716-446655440999';
+      await writeStoredSession({
+        sessionId: id,
+        cwd: SECONDARY_CWD,
+        timestamp: '2026-07-08T00:00:00.000Z',
+        prompt: 'qdrant content search',
+        mtime: new Date('2026-07-08T00:00:00.000Z'),
+      });
+      const dir = path.join(
+        new Storage(SECONDARY_CWD).getProjectDir(),
+        'chats',
+      );
+      const before = await fsp.readdir(dir);
+      const { app } = makeHarness({ secondaryTrusted });
+      const response = await request(app)
+        .get('/workspace/secondary-id/sessions/search?q=qdrant')
+        .set('Host', host());
+      const after = await fsp.readdir(dir);
+      expect(response.status).toBe(200);
+      expect(response.body.results).toHaveLength(1);
+      expect(response.body.results[0].session.recencyAt).toBe(
+        '2026-07-08T00:00:00.000Z',
+      );
+      if (secondaryTrusted) {
+        expect(after.filter((name) => !before.includes(name)).sort()).toEqual([
+          `${id}.prompt-time.json`,
+          `${id}.recency.json`,
+        ]);
+        for (const suffix of ['prompt-time', 'recency']) {
+          const sidecar = JSON.parse(
+            await fsp.readFile(path.join(dir, `${id}.${suffix}.json`), 'utf8'),
+          );
+          expect(sidecar).toMatchObject({
+            version: 1,
+            [suffix === 'recency' ? 'recencyAt' : 'lastUserPromptAt']:
+              '2026-07-08T00:00:00.000Z',
+          });
+        }
+      } else {
+        expect(after).toEqual(before);
+      }
+    });
+  },
+);

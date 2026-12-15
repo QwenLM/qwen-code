@@ -2524,10 +2524,12 @@ describe('ChannelBase', () => {
                     {
                       label: 'Beijing',
                       description: 'Use Beijing staging.',
+                      recommended: true,
                     },
                     {
                       label: 'Shanghai',
                       description: 'Use Shanghai staging.',
+                      recommended: false,
                     },
                   ],
                 },
@@ -2575,6 +2577,7 @@ describe('ChannelBase', () => {
               {
                 label: 'Beijing',
                 description: 'Use Beijing staging.',
+                recommended: true,
               },
               {
                 label: 'Shanghai',
@@ -2583,6 +2586,8 @@ describe('ChannelBase', () => {
             ],
             multiSelect: false,
           },
+          // Canonicalisation drops `recommended: false`; a subset matcher
+          // cannot see the key, so assert its absence explicitly.
           {
             answerKey: '1',
             header: 'Signals',
@@ -2595,7 +2600,76 @@ describe('ChannelBase', () => {
           },
         ],
       });
+      const presentedOptions =
+        ch.userInputPresentations[0]?.questions[0]?.options ?? [];
+      expect(presentedOptions[0]).toEqual({
+        label: 'Beijing',
+        description: 'Use Beijing staging.',
+        recommended: true,
+      });
+      expect(presentedOptions[1]).not.toHaveProperty('recommended');
       expect(ch.sent).toEqual([]);
+
+      await active.finish();
+    });
+
+    it('rejects a non-boolean recommended flag instead of presenting the question', async () => {
+      const ch = createChannel();
+      ch.userInputPresentationResult = { kind: 'presented' };
+      const active = await startActiveSession(ch, { senderId: 'owner-1' });
+
+      const emitQuestion = (requestId: string, recommended: unknown) => {
+        (bridge as unknown as EventEmitter).emit('permissionRequest', {
+          requestId,
+          sessionId: active.sessionId,
+          request: {
+            toolCall: {
+              toolCallId: `tool-${requestId}`,
+              kind: 'other',
+              title: 'Ask user 1 question',
+              _meta: {
+                toolName: 'ask_user_question',
+                qwenInteractionKind: 'user_question',
+                qwenQuestions: [
+                  {
+                    header: 'Region',
+                    question: 'Which region?',
+                    options: [
+                      {
+                        label: 'Beijing',
+                        description: 'Use Beijing staging.',
+                        recommended,
+                      },
+                      {
+                        label: 'Shanghai',
+                        description: 'Use Shanghai staging.',
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+            options: [
+              { optionId: 'proceed_once', kind: 'allow_once', name: 'Submit' },
+              { optionId: 'cancel', kind: 'reject_once', name: 'Cancel' },
+            ],
+          },
+        });
+      };
+
+      // Positive control: the same fixture with a boolean flag must present,
+      // so a non-presenting assertion below cannot pass for an unrelated reason.
+      emitQuestion('req-question-good-flag', true);
+      await vi.waitFor(() => expect(ch.userInputPresentations).toHaveLength(1));
+
+      emitQuestion('req-question-bad-flag', 'true');
+      // Let the relay settle the malformed request before asserting it never
+      // reached the question presenter.
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(ch.userInputPresentations).toHaveLength(1);
+      expect(ch.userInputPresentations[0]?.requestId).toBe(
+        'req-question-good-flag',
+      );
 
       await active.finish();
     });
@@ -17146,10 +17220,32 @@ describe('ChannelBase', () => {
       expect(ch.threadMessages).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
-            text: expect.stringContaining('fresh session'),
+            text: "This conversation reached its 2-message limit, so your message is being handled in a new session. I'll reply here once it's done. Earlier messages aren't carried over.",
           }),
         ]),
       );
+    });
+
+    it('names the age limit when a session rotates by age', async () => {
+      vi.useFakeTimers();
+      try {
+        const ch = createChannel({ sessionRotation: { maxAgeHours: 24 } });
+        await ch.handleInbound(envelope({ text: 'first' }));
+        vi.advanceTimersByTime(24 * 60 * 60 * 1000);
+        await ch.handleInbound(envelope({ text: 'second' }));
+
+        expect(ch.threadMessages).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              text: expect.stringContaining(
+                'reached its 24-hour limit, so your message is being handled in a new session.',
+              ),
+            }),
+          ]),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('announces a shared-session rotation in the chat that triggered it', async () => {
@@ -17164,7 +17260,7 @@ describe('ChannelBase', () => {
         expect.arrayContaining([
           expect.objectContaining({
             chatId: 'second-chat',
-            text: expect.stringContaining('fresh session'),
+            text: expect.stringContaining('handled in a new session'),
           }),
         ]),
       );

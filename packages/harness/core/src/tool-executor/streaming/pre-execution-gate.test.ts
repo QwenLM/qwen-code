@@ -7,17 +7,26 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  convertToolResultToCompletedToolCall,
   createToolExecuteCallback,
   createToolPreExecutionGate,
+  formatPermissionContextEvidence,
+  summarizePermissionContext,
   type ToolGateOptions,
 } from './pre-execution-gate.js';
+import { completedToolCallToResult } from './tool-result-conversion.js';
+import type { PermissionContext } from '../../permissions/manager/types.js';
 import { evaluatePreToolUseHook } from '../../hooks/preToolUseEvaluation.js';
 import { createPermissionManager } from '../../test-utils/config.js';
 import type { ConfigService } from '../../config-service/config-service.js';
 import type { PermissionPolicySnapshot } from '../../permissions/manager/policy.js';
 import type { AskHandler } from '../../permissions/manager/decision/index.js';
+import {
+  withPermissionRequestHookHandler,
+  type PermissionRequestHookBridge,
+} from '../../permissions/ask-handler/ask-handler.js';
 import type { ToolPermissionReason } from '../../tools/tool-checkers/checker-reasons.js';
-import { createAskFactsStore } from '../../permissions/ask-handler/ask-facts.js';
+import { PermissionTelemetry } from '../../permissions/permission-telemetry.js';
 import { runToolUseLifecycle } from '../../tools/tool-execution-lifecycle.js';
 import type {
   AnyToolInvocation,
@@ -65,7 +74,7 @@ function makeGateOptions(overrides: Partial<ToolGateOptions>): ToolGateOptions {
       getPermissionMode: () => 'yolo',
       getSessionId: () => 'session-1',
       getHookSystem: () => undefined,
-      permissionAskChannel: { askFacts: createAskFactsStore() },
+      permissionTelemetry: new PermissionTelemetry(),
     } as unknown as ToolGateOptions['config'],
     context: {} as ToolGateOptions['context'],
     toolCallScopeId: 'root',
@@ -296,11 +305,160 @@ describe('managed approval handoff from gate to execution', () => {
     expect(s.options.toolExecutor.execute).toHaveBeenCalledOnce();
   });
 
+  it('carries the host fallback denial to the model and blocks execution', async () => {
+    const bridge = {
+      getVerdict: async () => undefined,
+    } as unknown as PermissionRequestHookBridge;
+    const handler = withPermissionRequestHookHandler(
+      undefined,
+      bridge,
+      undefined,
+      { kind: 'rejected', reason: 'non-interactive: not executed' },
+    ) as unknown as AskHandler<ToolPermissionReason>;
+    const s = setup({ deny: [], ask: ['Agent(Explore)'] }, handler);
+    const result = await runToolUseLifecycle({
+      invocation: s.invocation,
+      request: s.request,
+      tool: s.tool,
+      signal: s.signal,
+      preExecutionGate: createToolPreExecutionGate(s.options),
+      execute: (invocation, signal) =>
+        createToolExecuteCallback(s.options)(invocation, s.request, s.tool, signal),
+    });
+    expect(result.stage).toBe('pre-gate');
+    expect(result.preExecutionStatus).toBe('denied');
+    expect(result.error?.message).toBe('non-interactive: not executed');
+    expect(s.options.toolExecutor.execute).not.toHaveBeenCalled();
+  });
+
+  it('explains a non-prompting context denial without invoking the session handler', async () => {
+    const handler = vi.fn<AskHandler<ToolPermissionReason>>(async () => ({
+      kind: 'approved',
+    }));
+    const s = setup(
+      { deny: [], ask: ['Agent(Explore)'] },
+      handler,
+      () => ({ canPrompt: false }),
+    );
+    const result = await runToolUseLifecycle({
+      invocation: s.invocation,
+      request: s.request,
+      tool: s.tool,
+      signal: s.signal,
+      preExecutionGate: createToolPreExecutionGate(s.options),
+      execute: (invocation, signal) =>
+        createToolExecuteCallback(s.options)(invocation, s.request, s.tool, signal),
+    });
+    const completed = convertToolResultToCompletedToolCall(
+      {
+        request: s.request,
+        tool: s.tool,
+        invocation: s.invocation,
+        result: undefined,
+        error: result.error,
+        cancelled: false,
+        durationMs: 0,
+      },
+      'root',
+      undefined,
+    );
+    const modelResult = completedToolCallToResult(completed);
+
+    expect(result.preExecutionStatus).toBe('denied');
+    expect(modelResult).toMatchObject({
+      is_error: true,
+      content: expect.stringContaining(
+        'approval requests are disabled in this execution context',
+      ),
+    });
+    expect(modelResult.content).toContain('The action was NOT performed');
+    expect(handler).not.toHaveBeenCalled();
+    expect(s.options.toolExecutor.execute).not.toHaveBeenCalled();
+  });
+
   it('allows execution after managed command rules are cleared', async () => {
     const s = setup({ deny: ['Agent(Build)'], ask: [] });
     await s.gate();
     s.update({ deny: [], ask: [] });
     expect((await s.execute()).error).toBeUndefined();
     expect(s.options.toolExecutor.execute).toHaveBeenCalledOnce();
+  });
+});
+
+describe('permission-check context 日志', () => {
+  const originalFile = 'x'.repeat(16_384);
+
+  function subagentContext(messageCount: number): PermissionContext {
+    const messages = Array.from({ length: messageCount }, (_, index) => ({
+      role: 'user',
+      content: `edit ${index}`,
+      toolUseResult: {
+        filePath: '/repo/large.ts',
+        originalFile,
+      },
+    }));
+    return {
+      agentId: 'ageneral-purpose-1',
+      scene: 'fork:custom-agent',
+      mode: 'auto',
+      canPrompt: true,
+      messages,
+      rules: {
+        allow: { session: ['Bash(ls)', 'Edit(/repo/**)'] },
+        deny: {},
+        ask: {},
+      },
+      additionalRules: { allow: {}, deny: {}, ask: {} },
+      additionalDirectories: ['/repo'],
+      skillRules: {
+        grants: ['g1'],
+        disabled: new Set(['d1']),
+        safeProperties: new Set(),
+      },
+    } as unknown as PermissionContext;
+  }
+
+  function evidenceLine(context: PermissionContext): string {
+    return formatPermissionContextEvidence({
+      toolName: 'Edit',
+      callId: 'call-1',
+      agentId: context.agentId,
+      context,
+    });
+  }
+
+  it('只记录结构性摘要，不输出消息正文、原文件或规则原文', () => {
+    const line = evidenceLine(subagentContext(80));
+
+    expect(line).toContain('"messages":80');
+    expect(line).toContain('"allow":2');
+    expect(line).toContain('"grants":1');
+    expect(line).toContain('"additionalDirectories":1');
+    expect(line).not.toContain(originalFile);
+    expect(line).not.toContain('Edit(/repo/**)');
+    expect(line.length).toBeLessThan(1_000);
+  });
+
+  it('连续编辑时日志体积随调用次数线性增长，而不是平方', () => {
+    let total20 = 0;
+    let total80 = 0;
+    for (let count = 1; count <= 80; count += 1) {
+      const length = evidenceLine(subagentContext(count)).length;
+      if (count <= 20) total20 += length;
+      total80 += length;
+    }
+
+    // 同一份 16KB 原始文件累积到 80 次编辑：全量序列化约 1.3MB 且每次检查重写，
+    // 摘要后每行长度几乎不变，总量按次数线性增长（80/20 次约 4 倍，不是 16 倍）。
+    expect(total80).toBeLessThan(40_000);
+    expect(total80 / total20).toBeLessThan(6);
+  });
+
+  it('主会话空上下文保持最小摘要', () => {
+    expect(summarizePermissionContext({ scene: 'main' })).toEqual({
+      scene: 'main',
+      messages: 0,
+      additionalDirectories: 0,
+    });
   });
 });

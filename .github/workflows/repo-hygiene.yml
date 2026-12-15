@@ -441,6 +441,8 @@ jobs:
                   "write_file(**/eslint.config.*)",
                   "write_file(**/eslint.legacy-filenames.*)",
                   "write_file(**/eslint.legacy-core-barrel-imports.*)",
+                  "write_file(**/.oxlintrc.json)",
+                  "write_file(**/oxlint.config.*)",
                   "write_file(**/vitest.config.*)",
                   "write_file(**/vite.config.*)",
                   "write_file(**/node_modules/**)"

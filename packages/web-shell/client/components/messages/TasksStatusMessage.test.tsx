@@ -15,6 +15,7 @@ import {
   TranscriptRenderModeProvider,
   type TranscriptRenderMode,
 } from '../../transcriptRenderMode';
+import coreStyles from '../../tasks-core/tasks-core.module.css';
 
 type DaemonSessionTasksStatus = DaemonSessionWorkflowTasksStatus;
 
@@ -233,8 +234,8 @@ describe('shell task command direction', () => {
           {
             kind: 'shell',
             id: 'shell-rtl',
-            label: 'تشغيل',
-            description: 'وصف',
+            label: command,
+            description: command,
             status: 'running',
             startTime: 1000,
             runtimeMs: 500,
@@ -1629,3 +1630,77 @@ it.each([true, false])(
     );
   },
 );
+
+it('uses the shell task description in both the list row and detail dialog title', () => {
+  const shellTask: DaemonSessionTaskWithWorkflowStatus = {
+    kind: 'shell',
+    id: 'bg_stage20',
+    label: 'Capture review-pr completion (stage 20)',
+    description: 'Capture review-pr completion (stage 20)',
+    command: 'sleep 590 # intentional-sleep\ngh run view 46228674086',
+    cwd: '/workspace',
+    status: 'completed',
+    startTime: 1_000,
+    endTime: 601_000,
+    runtimeMs: 600_000,
+    exitCode: 0,
+  };
+  const container = renderPanel([shellTask], { embedded: false });
+  const row = Array.from(
+    container.querySelectorAll<HTMLElement>('[role="button"]'),
+  ).find((candidate) =>
+    candidate.textContent?.includes('Capture review-pr completion (stage 20)'),
+  );
+  expect(row).toBeDefined();
+  act(() => row!.click());
+  expect(container.textContent).toContain(
+    'Shell › Capture review-pr completion (stage 20)',
+  );
+});
+
+describe('tasks-core detail field migration', () => {
+  it('keeps tone-composed detail labels on the shared class alone (foreground), toning only the value', () => {
+    const container = renderPanel(
+      [
+        agentTask('agent-blocked', {
+          status: 'paused',
+          resumeBlockedReason: 'Waiting for approval',
+        }),
+        monitorTask({ status: 'cancelled', error: 'Stopped by operator' }),
+      ],
+      { renderMode: 'document' },
+    );
+
+    const blockedValue = Array.from(
+      container.querySelectorAll<HTMLElement>('[class*="error"]'),
+    ).find((node) => node.textContent === 'Waiting for approval');
+    expect(blockedValue).toBeDefined();
+    const blockedLabel = blockedValue!.previousElementSibling as HTMLElement;
+    // Single shared class: the label colour can never be swung by the local
+    // .error/.warning rules nor by cross-module CSS import order.
+    expect(blockedLabel.className).toBe(coreStyles.detailFieldLabel);
+    expect(blockedValue!.className).not.toBe(coreStyles.detailFieldLabel);
+
+    const stoppedValue = Array.from(
+      container.querySelectorAll<HTMLElement>('[class*="warning"]'),
+    ).find((node) => node.textContent === 'Stopped by operator');
+    expect(stoppedValue).toBeDefined();
+    const stoppedLabel = stoppedValue!.previousElementSibling as HTMLElement;
+    expect(stoppedLabel.className).toBe(coreStyles.detailFieldLabel);
+  });
+
+  it('renders the agent prompt value with the shared detailContent class', () => {
+    const container = renderPanel(
+      [agentTask('agent-prompt', { prompt: 'Review the patch carefully' })],
+      { renderMode: 'document' },
+    );
+    const promptValue = Array.from(
+      container.querySelectorAll<HTMLElement>('[class*="detailContent"]'),
+    ).find((node) => node.textContent?.includes('Review the patch carefully'));
+    expect(promptValue).toBeDefined();
+    expect(promptValue!.classList.contains(coreStyles.detailContent)).toBe(
+      true,
+    );
+    expect(container.querySelector('[class*="promptContent"]')).toBeNull();
+  });
+});

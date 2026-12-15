@@ -5,29 +5,33 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import {
-  AuthType,
-  ModelsConfig,
-  resolveModelConfig,
-  type ProviderModelConfig,
-} from '@qwen-code/qwen-code-core';
+import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
+import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfigResolver.js';
 import {
   collectProviderModelsForProtocol,
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,
 } from './modelConfigUtils.js';
 import type { Settings } from '../config/settings.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...original,
-    resolveModelConfig: vi.fn(),
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/models/modelConfigResolver.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/models/modelConfigResolver.js')
+      >();
+    return {
+      ...original,
+      resolveModelConfig: vi.fn(),
+    };
+  },
+);
 
 vi.mock('./stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
@@ -52,14 +56,43 @@ describe('modelConfigUtils', () => {
 
     beforeEach(async () => {
       const original = await vi.importActual<
-        typeof import('@qwen-code/qwen-code-core')
-      >('@qwen-code/qwen-code-core');
+        typeof import('@qwen-code/qwen-code-core/models/modelConfigResolver.js')
+      >('@qwen-code/qwen-code-core/models/modelConfigResolver.js');
       vi.mocked(resolveModelConfig).mockImplementation(
         original.resolveModelConfig,
       );
     });
 
     afterEach(() => vi.resetAllMocks());
+
+    it.each([
+      'https://pre-api.qwen.ai/compatible-mode/v1',
+      QWEN_SUBSCRIPTION_BASE_URL,
+    ])(
+      'restores the subscription gateway and registry pin with provider URL %s',
+      (providerBaseUrl) => {
+        const savedBaseUrl = 'https://pre-api.qwen.ai/compatible-mode/v1';
+        const result = resolveCliGenerationConfig({
+          argv: {},
+          settings: {
+            model: { name: 'saved-chat', baseUrl: savedBaseUrl },
+            modelProviders: {
+              'qwen-subscription': [
+                { id: 'saved-chat', baseUrl: providerBaseUrl },
+              ],
+            },
+          },
+          selectedAuthType: AuthType.QWEN_SUBSCRIPTION,
+          env: {},
+        });
+        expect(result).toMatchObject({
+          model: 'saved-chat',
+          baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+          registryBaseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+        });
+        expect(result.warnings).toEqual([]);
+      },
+    );
 
     it.each(['openai', 'custom'])(
       'resolves Responses stored under %s',
@@ -545,8 +578,8 @@ describe('modelConfigUtils', () => {
       'distinguishes global none from a DeepSeek off preset on %s',
       async (baseUrl) => {
         const actual = await vi.importActual<
-          typeof import('@qwen-code/qwen-code-core')
-        >('@qwen-code/qwen-code-core');
+          typeof import('@qwen-code/qwen-code-core/models/modelConfigResolver.js')
+        >('@qwen-code/qwen-code-core/models/modelConfigResolver.js');
         for (const reasoningEffort of [undefined, 'none'] as const) {
           vi.mocked(resolveModelConfig).mockImplementationOnce(
             actual.resolveModelConfig,

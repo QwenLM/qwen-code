@@ -319,6 +319,7 @@ describe('GitHubPrsContent', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
       startInNewSession,
+      startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch,
     };
 
@@ -343,7 +344,7 @@ describe('GitHubPrsContent', () => {
     );
     expect(buttons).toHaveLength(2);
     expect(buttons[0]?.textContent).toBe('Watching');
-    expect(buttons[1]?.textContent).toBe('Autofix');
+    expect(buttons[1]?.textContent).toBe('Watch and fix');
     expect(buttons[1]?.className).toContain('prominent');
 
     await act(async () => {
@@ -361,6 +362,15 @@ describe('GitHubPrsContent', () => {
       buttons[0]!.click();
       await Promise.resolve();
     });
+    expect(onActionTriggered).toHaveBeenCalledTimes(1);
+    expect(openWatch).not.toHaveBeenCalled();
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-details"] [data-testid="autofix-pr-watch"] button',
+        )!
+        .click(),
+    );
     expect(onActionTriggered).toHaveBeenCalledTimes(2);
     expect(openWatch).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'watching' }),
