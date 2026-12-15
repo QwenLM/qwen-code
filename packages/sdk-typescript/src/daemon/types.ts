@@ -87,15 +87,7 @@ export type {
   DaemonSessionArtifactTurnAttribution,
   KnownDaemonSessionArtifactTurnAction,
 } from './session-artifacts.js';
-export type {
-  DaemonSessionIssueInfo,
-  DaemonSessionPrActivity,
-  DaemonSessionPrCommentActivity,
-  DaemonSessionPrInfo,
-  DaemonSessionPrMergeStateStatus,
-  DaemonSessionPrReviewDecision,
-  DaemonSessionPrRole,
-} from './session-pr-types.js';
+export type * from './session-pr-types.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
 
