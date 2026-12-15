@@ -106,6 +106,7 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
 import { runUserPromptSubmit } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
 import { setHookTerminalSequenceSink } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
+import { runPermissionDeniedHooks } from '@qwen-code/qwen-code-core/permissions/permission-denied-hooks.js';
 import { getChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import {
   appendAsyncHookContextPart,
@@ -257,7 +258,6 @@ import {
   applyAutoModeDecision,
   decorateAutoModeFallbackConfirmation,
   evaluateAutoMode,
-  getAutoModePermissionDeniedReason,
   prepareAutoModeEvaluation,
   recordAutoModeAllow,
   isApproveOutcome,
@@ -267,7 +267,6 @@ import {
   confirmAutomaticReviewOnAllow,
   finalizeToolResponses,
   shouldRequireAutoModeReviewForAllow,
-  shouldFirePermissionDeniedForAutoMode,
   shouldRunAutoModeForCall,
   extractDaemonTraceContext,
   addAgentInputMessageAttributes,
@@ -1880,7 +1879,7 @@ export function computeInitialTurnFromHistory(
   return computeInitialTurnFromHistoryCore(records, sessionId);
 }
 
-export async function fireSessionPermissionDeniedForAutoMode(
+export function fireSessionPermissionDeniedForAutoMode(
   config: Config,
   decision: AutoModeDecision,
   outcome: AutoModeOutcome,
@@ -1889,30 +1888,21 @@ export async function fireSessionPermissionDeniedForAutoMode(
   callId: string,
   signal?: AbortSignal,
   owner = captureHookExecutionOwner(config),
-): Promise<void> {
-  if (
-    !config.getDisableAllHooks?.() &&
-    shouldFirePermissionDeniedForAutoMode(decision, outcome)
-  ) {
-    try {
-      await runWithHookExecutionOwner(owner, () =>
-        config
-          .getHookSystem?.()
-          ?.firePermissionDeniedEvent(
-            toolName,
-            toolParams,
-            callId,
-            getAutoModePermissionDeniedReason(decision),
-            signal,
-            callId,
-          ),
-      );
-    } catch (hookError) {
-      debugLogger.warn(
-        `PermissionDenied hook failed for tool ${callId}: ${hookError instanceof Error ? hookError.message : String(hookError)}`,
-      );
-    }
-  }
+): Promise<AutoModeOutcome> {
+  return runPermissionDeniedHooks(config, decision, outcome, callId, (reason) =>
+    runWithHookExecutionOwner(owner, () =>
+      config
+        .getHookSystem?.()
+        ?.firePermissionDeniedEvent(
+          toolName,
+          toolParams,
+          callId,
+          reason,
+          signal,
+          callId,
+        ),
+    ),
+  );
 }
 
 const AT_TOKEN_RE = /@([^\s,;!?()[\]{}]+)/g;
@@ -18784,16 +18774,15 @@ export class Session implements SessionContext {
             // guard.
             // Concurrent calls may update denial state during classification.
             const denialState = this.config.getAutoModeDenialState();
-            const outcome = applyAutoModeDecision(
-              decision,
-              this.config,
-              denialState,
-              actionFingerprint,
-            );
-            await fireSessionPermissionDeniedForAutoMode(
+            const outcome = await fireSessionPermissionDeniedForAutoMode(
               this.config,
               decision,
-              outcome,
+              applyAutoModeDecision(
+                decision,
+                this.config,
+                denialState,
+                actionFingerprint,
+              ),
               policyToolName,
               params,
               callId,
