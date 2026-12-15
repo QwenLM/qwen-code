@@ -55,7 +55,7 @@ export const contextCommand: SlashCommand = {
       cachedParentToolSchemas:
         context.services.agentContext?.getParentToolSchemas?.(),
       session: {
-        stats: context.session.stats.stats,
+        metrics: context.session.stats.metrics,
       },
     });
 

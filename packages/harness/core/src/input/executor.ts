@@ -30,6 +30,7 @@ import type {
 import type { ProcessInputFullContext } from './processor.js';
 import { processUserInput } from './processor.js';
 import { noteHumanTurn } from '../messaging/outbound-tracking.js';
+import { isHumanCommand, isGoalHumanInput } from './isHumanCommand.js';
 import { snapshotAttachmentDeltaState } from '../attachments/transcript-state.js';
 import { emitInputPromptReceived } from '../utils/diagnosticInterceptors.js';
 import { extractTextFromBlocks } from '../utils/promptTextUtils.js';
@@ -42,6 +43,13 @@ import {
   parseBashInputPromptText,
 } from '../protocol/transcript/message-utils.js';
 import { SelectedSkillActivationError } from '../skills/selectedSkillActivation.js';
+import { type DirectSkillActivation } from '../skills/skillActivationTelemetry.js';
+import {
+  getSkillSlashInputName,
+  withSkillInputProvenance,
+  type SkillInputProvenance,
+} from '../skills/skillActivationState.js';
+import type { SkillDefinition } from '@qwen-code/resource';
 
 function coalesceFreshPeerCommands(
   commands: readonly QueuedCommand[],
@@ -73,6 +81,8 @@ function coalesceFreshPeerCommands(
 
 export interface ExecuteInputResult {
   messages: Message[];
+  /** Commit prepared Skill output immediately before querying. */
+  beforeQuery?: () => void;
   shouldQuery: boolean;
   commandInvocationId?: string;
   allowedTools?: string[];
@@ -110,7 +120,7 @@ export interface ExecuteInputContext extends ProcessInputFullContext {
    * Trigger the API call (`query()`) with the assembled messages.
    * Not called when `shouldQuery === false` (local commands).
    */
-  onQuery: (messages: Message[], allowedTools?: string[]) => Promise<void>;
+  onQuery?: (messages: Message[], allowedTools?: string[]) => Promise<void>;
 
   /**
    * Display (but don't auto-submit) a follow-up prompt in the TUI input box.
@@ -184,6 +194,7 @@ async function executeCommands(
 ): Promise<ExecuteInputResult> {
   const allMessages: Message[] = [];
   let shouldQuery = false;
+  let hasGoalHumanInput = false;
   let allowedTools: string[] | undefined;
   let model: string | undefined;
   let effort: string | undefined;
@@ -195,6 +206,8 @@ async function executeCommands(
   let hookStop: { stopReason?: string } | undefined;
   let nextInput: string | undefined;
   let submitNextInput: boolean | undefined;
+  const typedSkills: SkillDefinition[] = [];
+  const skillActivations: DirectSkillActivation[] = [];
 
   for (let i = 0; i < executionCommands.length; i++) {
     const cmd = executionCommands[i];
@@ -239,9 +252,61 @@ async function executeCommands(
       querySource: context.querySource,
     };
 
-    const result: ProcessInputResult = await processUserInput(request, context);
-
+    const rawText =
+      cmd.preExpansionPrompt ??
+      (typeof cmd.prompt === 'string'
+        ? cmd.prompt
+        : extractTextFromBlocks(cmd.prompt));
+    const typedName =
+      cmd.commandMode === 'prompt'
+        ? getSkillSlashInputName(rawText)
+        : undefined;
     const origin = deriveOrigin(cmd);
+    if (typedName && context.config.preparePendingSessionTools) {
+      try {
+        await context.config.waitForSkillState?.(typedName);
+      } catch {
+        // Local slash commands do not depend on skill discovery.
+      }
+    }
+    const skillManager = context.config.getSkillManager?.();
+    let typedSkill = typedName
+      ? skillManager?.getSkill?.(typedName)
+      : undefined;
+    if (
+      (typedSkill || cmd.selectedSkills?.length) &&
+      context.config.preparePendingSessionTools
+    ) {
+      // Windows shell selection can replace bundled skill definitions before activation.
+      await context.config.preparePendingSessionTools(
+        context.signal,
+        'request',
+      );
+      typedSkill = typedName ? skillManager?.getSkill?.(typedName) : undefined;
+    }
+    const provenance: SkillInputProvenance = {
+      isUser: isHumanCommand(cmd, origin),
+      typedSlashName: typedName,
+      names: [
+        ...(typedName ? [typedSkill?.name ?? typedName] : []),
+        ...(cmd.selectedSkills ?? []).map(
+          ({ name }) => skillManager?.getSkill?.(name)?.name ?? name,
+        ),
+      ],
+    };
+    const result: ProcessInputResult = await withSkillInputProvenance(
+      provenance,
+      () => processUserInput(request, context),
+    );
+    if (provenance.isUser && typedName) {
+      const invokedSkill = provenance.resolvedSlashSkill
+        ? provenance.resolvedSlashSkill.definition
+        : result.handledSlashCommand
+          ? undefined
+          : typedSkill;
+      if (invokedSkill) typedSkills.push(invokedSkill);
+    }
+    skillActivations.push(...(result.skillActivations ?? []));
 
     if (origin) {
       for (const msg of result.messages) {
@@ -275,6 +340,7 @@ async function executeCommands(
 
     if (result.shouldQuery) {
       stampHumanInput(result.messages, cmd, origin, context.taskId);
+      hasGoalHumanInput ||= isGoalHumanInput(cmd, origin);
     }
 
     allMessages.push(...result.messages);
@@ -305,14 +371,35 @@ async function executeCommands(
     }
   }
 
-  // Fire the API call if any command produced queryable messages
-  if (allMessages.length > 0 && shouldQuery) {
+  if (shouldQuery && hasGoalHumanInput) context.config.noteGoalHumanInput();
+
+  // The business id follows the query into ToolUseContext. Record the Skill
+  // selected by command routing so a refresh cannot transfer the user's intent
+  // to a replacement that appeared while this input was being processed.
+  if (context.businessId) {
+    context.config
+      .getSkillManager?.()
+      .recordUserSkillInvocation?.(context.businessId, typedSkills);
+  }
+
+  const beforeQuery =
+    skillActivations.length > 0
+      ? () => {
+          if (context.signal?.aborted) return;
+          for (const activation of skillActivations) {
+            activation.commit?.();
+          }
+        }
+      : undefined;
+  if (allMessages.length > 0 && shouldQuery && context.onQuery) {
+    beforeQuery?.();
     await context.onQuery(allMessages, allowedTools);
   }
   // else: local command (e.g. /model, /theme) — no API call needed
 
   return {
     messages: allMessages,
+    ...(beforeQuery ? { beforeQuery } : {}),
     shouldQuery,
     allowedTools,
     model,
@@ -326,28 +413,6 @@ async function executeCommands(
     nextInput,
     submitNextInput,
   };
-}
-
-function isHumanCommand(
-  command: QueuedCommand,
-  origin: MessageOrigin | undefined,
-): boolean {
-  if (
-    command.commandMode === 'task-notification' ||
-    command.commandMode === 'orphaned-permission' ||
-    command.bridgeOrigin ||
-    command.targetAgentId !== undefined ||
-    command.isMeta === true
-  ) {
-    return false;
-  }
-  if (command.origin !== undefined) {
-    return origin?.kind === 'human';
-  }
-  if (origin && origin.kind !== 'human') {
-    return false;
-  }
-  return command.commandMode === 'prompt' || command.commandMode === 'bash';
 }
 
 function stampHumanInput(

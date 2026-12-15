@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { Procedure } from '@vitest/spy';
 import { renderWithProviders, cleanup } from '../../test-utils/render.js';
 import { HookDetailView } from './HookDetailView.js';
 import {
@@ -51,8 +52,8 @@ function makeMockConfig(): Config {
 
 describe('HookDetailView', () => {
   let mockSettings: ReturnType<typeof createMockSettings>;
-  let onClose: ReturnType<typeof vi.fn>;
-  let onSave: ReturnType<typeof vi.fn>;
+  let onClose: ReturnType<typeof vi.fn<Procedure>>;
+  let onSave: ReturnType<typeof vi.fn<Procedure>>;
 
   beforeEach(() => {
     mockSettings = createMockSettings();

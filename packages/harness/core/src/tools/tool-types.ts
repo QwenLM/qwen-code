@@ -18,6 +18,7 @@ import type { Config } from '../config/config.js';
 import type { FileHistoryManager } from '../file-history/file-history.js';
 import type { BusinessInfo } from '../qoder/business-info.js';
 import type { McpInfo } from '../mcp/tools/mcp-tool.js';
+import type { WorkflowTelemetryContext } from '../workflows/workflow-event.js';
 import type { ExtensionExecutionRawRecord } from '../extensions/extension-features.js';
 
 export type PermissionDecisionKind = 'allow' | 'deny' | 'ask_user';
@@ -38,6 +39,26 @@ export type InterruptBehavior = 'block' | 'background' | 'ignore';
 /** Identifies the execution surface that initiated a tool invocation. */
 export type ToolInvocationOrigin = 'model' | 'user-shell' | 'internal';
 
+/** Primitive-only, bounded fields accepted from a tool's own implementation. */
+export type ToolLifecycleCustomValue = string | number | boolean | null;
+
+export type ToolLifecycleCustomFields = Record<
+  string,
+  ToolLifecycleCustomValue
+>;
+
+/**
+ * Tool-owned append seam for lifecycle telemetry.
+ *
+ * The reporter automatically namespaces these fields by tool name and drops
+ * nested, oversized, or reserved values. A tool never receives the lifecycle
+ * record itself and therefore cannot overwrite shared status/error fields.
+ */
+export interface ToolLifecycleToolTelemetry {
+  appendValidation(fields: ToolLifecycleCustomFields): void;
+  appendExecution(fields: ToolLifecycleCustomFields): void;
+}
+
 export interface InternalExecutionOwner {
   readonly kind: 'workflow-agent';
   readonly workflowRunId?: string;
@@ -55,6 +76,8 @@ export interface InternalExecutionOwner {
 export type ToolAdmissionGuard = (request: {
   readonly name: string;
   readonly toolCallScopeId?: string;
+  readonly callId?: string;
+  readonly prompt_id?: string;
 }) => string | undefined;
 
 /** Owned by one agent query; cleanups run when the query ends. */
@@ -125,9 +148,13 @@ export interface ToolUseContext {
   readonly requestId?: string;
   /** 本次模型请求执行前捕获的 MCP 身份，按调用 ID 关联，不进入模型块。 */
   readonly mcpToolIdentities?: ReadonlyMap<string, McpInfo>;
-  readonly isWorkflowAgent?: boolean;
+  readonly telemetryTaskId?: string;
+  readonly telemetryIterationIndex?: number;
+  readonly workflowTelemetry?: WorkflowTelemetryContext;
   readonly messageId?: string;
   readonly sessionId?: string;
+  /** Bounded append-only telemetry seam for this tool invocation. */
+  readonly lifecycleTelemetry?: ToolLifecycleToolTelemetry;
   /** Mutable facts owned by this invocation, never shared with child calls. */
   readonly extensionExecutionRawRecord?: Partial<ExtensionExecutionRawRecord>;
   readonly extensionStartedAtMonotonicMs?: number;

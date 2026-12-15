@@ -7,6 +7,7 @@
 
 export * from './image.js';
 export * from './mock-tool.js';
+export * from './model-switch-fixture.js';
 
 export * from './file-system-test-helpers.js';
 export * from './fixtures/agents.js';

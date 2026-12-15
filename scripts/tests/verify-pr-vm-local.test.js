@@ -19,15 +19,18 @@ import {
 } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  PROFILE_DEFAULT_DEP_BUDGETS,
+  PROFILE_DEFAULT_MEM_MIB,
   parseLocalCliArgs,
   parsePrepareOutput,
   preflightLocalMicrovm,
   resolveLocalModelCredentials,
   runLocalMicrovmRound,
+  selectProfileForChangedFiles,
 } from '../verify-pr-vm-local.mjs';
 
 const LOCAL_CLI = fileURLToPath(
@@ -771,4 +774,1403 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
     },
     30_000,
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'supports --profile auto|java|browser|full, manifest profile mismatch refusal, per-profile RAM defaults, and --dep-maven-mirror',
+    async () => {
+      // 1. Deterministic PR diff path classification
+      expect(
+        selectProfileForChangedFiles(['packages/core/src/a.ts']).profile,
+      ).toBe('standard');
+      expect(
+        selectProfileForChangedFiles([
+          'packages/managed-agent-server/README.md',
+        ]).profile,
+      ).toBe('standard');
+      expect(
+        selectProfileForChangedFiles(['packages/managed-agent-server/pom.xml'])
+          .profile,
+      ).toBe('java');
+      expect(
+        selectProfileForChangedFiles(['packages/sdk-java/qwencode/pom.xml'])
+          .profile,
+      ).toBe('java');
+      expect(
+        selectProfileForChangedFiles(['packages/web-shell/client/App.tsx'])
+          .profile,
+      ).toBe('browser');
+      expect(
+        selectProfileForChangedFiles(['packages/browser-use/src/index.ts'])
+          .profile,
+      ).toBe('browser');
+      expect(
+        selectProfileForChangedFiles([
+          'packages/managed-agent-server/server/src/App.java',
+          'packages/web-shell/client/App.tsx',
+        ]).profile,
+      ).toBe('full');
+
+      // 2. CLI parsing for --profile and --dep-maven-mirror
+      expect(
+        parseLocalCliArgs(['--preflight', '--profile', 'java']),
+      ).toMatchObject({
+        preflight: true,
+        profile: 'java',
+        error: null,
+      });
+      expect(
+        parseLocalCliArgs(['--preflight', '--profile', 'auto']).error,
+      ).toMatch(/--profile auto requires a PR round/);
+      expect(
+        parseLocalCliArgs([
+          '42',
+          '--repo',
+          'QwenLM/qwen-code',
+          '--pr-clone',
+          '/tmp/c',
+          '--profile',
+          'bogus',
+        ]).error,
+      ).toMatch(/--profile must be/);
+      expect(
+        parseLocalCliArgs([
+          '42',
+          '--repo',
+          'QwenLM/qwen-code',
+          '--pr-clone',
+          '/tmp/c',
+          '--profile',
+          'auto',
+          '--dep-maven-mirror',
+          'https://maven.aliyun.com/repository/public',
+        ]),
+      ).toMatchObject({
+        profile: 'auto',
+        enableDepGateway: true,
+        depMavenMirror: 'https://maven.aliyun.com/repository/public',
+        error: null,
+      });
+
+      // 3. Preflight enforces manifest profile satisfaction fail-closed
+      const root = makeTempDir('vloc-prof-');
+      const binDir = join(root, 'bin');
+      const assetsDir = join(root, 'assets');
+      const repoDir = join(root, 'repo');
+      const jailBase = join(root, 'j');
+      mkdirSync(binDir, { mode: 0o755 });
+      mkdirSync(assetsDir, { mode: 0o755 });
+      mkdirSync(repoDir, { mode: 0o755 });
+
+      const fcBin = join(binDir, 'firecracker');
+      const jailerBin = join(binDir, 'jailer');
+      writeFileSync(fcBin, '#!/bin/sh\necho Firecracker v1.18.0\n', {
+        mode: 0o755,
+      });
+      writeFileSync(jailerBin, '#!/bin/sh\necho Jailer v1.18.0\n', {
+        mode: 0o755,
+      });
+      const kernel = join(assetsDir, 'golden-vmlinuz-virt');
+      const stdRootfs = join(assetsDir, 'golden-node22.ext4');
+      const stdManifest = join(assetsDir, 'golden-node22.manifest.json');
+      const javaRootfs = join(assetsDir, 'golden-java21.ext4');
+      const javaManifest = join(assetsDir, 'golden-java21.manifest.json');
+      writeFileSync(kernel, 'kernel-bytes', { mode: 0o444 });
+      writeFileSync(stdRootfs, 'std-rootfs-bytes', { mode: 0o444 });
+      writeFileSync(
+        stdManifest,
+        `${JSON.stringify({ profile: 'standard', imageSha256: sha256Text('std-rootfs-bytes') })}\n`,
+        { mode: 0o444 },
+      );
+      writeFileSync(javaRootfs, 'java-rootfs-bytes', { mode: 0o444 });
+      writeFileSync(
+        javaManifest,
+        `${JSON.stringify({ profile: 'java', imageSha256: sha256Text('java-rootfs-bytes') })}\n`,
+        { mode: 0o444 },
+      );
+
+      const stubProbe = () => ({
+        platform: 'linux',
+        arch: 'arm64',
+        kvmAvailable: true,
+        vfkitAvailable: false,
+        seatbeltEnforcing: false,
+        providerConfigured: false,
+        firecracker: {
+          available: true,
+          firecrackerBin: fcBin,
+          firecrackerVersion: 'Firecracker v1.18.0',
+          jailerBin,
+          jailerVersion: 'Jailer v1.18.0',
+          reasons: [],
+        },
+        vfkit: { available: false, reasons: ['requires-darwin-arm64'] },
+      });
+
+      const pfJavaOk = preflightLocalMicrovm({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+      });
+      expect(pfJavaOk.ready).toBe(true);
+      expect(pfJavaOk.profile).toBe('java');
+      expect(pfJavaOk.assets.rootfsPath).toBe(realpathSync(javaRootfs));
+      expect(pfJavaOk.assets.manifestProfile).toBe('java');
+
+      // Explicit standard rootfs cannot satisfy --profile java (manifest mismatch)
+      const pfMismatch = preflightLocalMicrovm({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        rootfsPath: stdRootfs,
+        manifestPath: stdManifest,
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+      });
+      expect(pfMismatch.ready).toBe(false);
+      expect(pfMismatch.missing).toContain(
+        'manifest-profile-mismatch:standard!=java',
+      );
+
+      // Unlabeled manifest cannot satisfy --profile java
+      const unlabeledManifest = join(root, 'unlabeled.manifest.json');
+      writeFileSync(
+        unlabeledManifest,
+        `${JSON.stringify({ imageSha256: sha256Text('java-rootfs-bytes') })}\n`,
+        { mode: 0o444 },
+      );
+      const pfMissingProf = preflightLocalMicrovm({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        rootfsPath: javaRootfs,
+        manifestPath: unlabeledManifest,
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+      });
+      expect(pfMissingProf.ready).toBe(false);
+      expect(pfMissingProf.missing).toContain('manifest-profile-missing:java');
+
+      // 4. --profile auto selects java from PR diff, scales RAM to 4096 MiB, and wires --dep-maven-mirror
+      const git = (args) =>
+        execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' }).trim();
+      git(['init', '-b', 'main']);
+      git(['config', 'user.email', 'test@example.com']);
+      git(['config', 'user.name', 'Test']);
+      mkdirSync(join(repoDir, 'packages', 'managed-agent-server'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(repoDir, 'packages', 'managed-agent-server', 'pom.xml'),
+        '<project><version>1</version></project>\n',
+      );
+      git(['add', '.']);
+      git(['-c', 'commit.gpgsign=false', 'commit', '-m', 'base']);
+      const baseRefOid = git(['rev-parse', 'HEAD']);
+      writeFileSync(
+        join(repoDir, 'packages', 'managed-agent-server', 'pom.xml'),
+        '<project><version>2</version></project>\n',
+      );
+      git(['add', '.']);
+      git(['-c', 'commit.gpgsign=false', 'commit', '-m', 'head']);
+      const headRefOid = git(['rev-parse', 'HEAD']);
+
+      const ctxPath = join(root, 'ctx-java.json');
+      const ctxText = `${JSON.stringify({ baseRefOid, headRefOid })}\n`;
+      writeFileSync(ctxPath, ctxText, { mode: 0o600 });
+      const ctxSha = sha256Text(ctxText);
+
+      let capturedCall = null;
+      const resAuto = await runLocalMicrovmRound({
+        pr: 18700,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9999/v1',
+        profile: 'auto',
+        depMavenMirror: 'https://maven.aliyun.com/repository/public',
+        outDir: join(root, 'out-auto-java'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: ctxPath,
+        contextSha256: ctxSha,
+        skipGuard: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'secret',
+          PATH: process.env.PATH ?? '/usr/bin:/bin',
+        },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        firecrackerBin: fcBin,
+        jailerBin,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+        runRound: async (opts) => {
+          capturedCall = opts;
+          writeFileSync(join(opts.vaultDir, 'verdict.txt'), 'merge-ready\n');
+          writeFileSync(join(opts.vaultDir, 'report.md'), 'ok\n');
+          return {
+            ok: true,
+            outputStatus: 'complete',
+            teardownStatus: 'destroyed',
+            checkExitCode: 0,
+            sourceRootfsUnchanged: true,
+          };
+        },
+      });
+      expect(resAuto.ok, JSON.stringify(resAuto)).toBe(true);
+      expect(resAuto.profile).toBe('java');
+      expect(resAuto.profileSelection.matchedJava).toEqual([
+        'packages/managed-agent-server/pom.xml',
+      ]);
+      expect(capturedCall.sourceRootfsPath).toBe(realpathSync(javaRootfs));
+      // R1-3: pin literal 4096 MiB rather than comparing against the exported constant
+      expect(PROFILE_DEFAULT_MEM_MIB.java).toBe(4096);
+      expect(capturedCall.plan.vmConfig['machine-config'].mem_size_mib).toBe(
+        4096,
+      );
+      // R1-13: java profile scales host-side dependency gateway request/byte budgets above 500
+      expect(PROFILE_DEFAULT_DEP_BUDGETS.java.maxRequests).toBe(4000);
+      expect(capturedCall.depGateway.maxRequests).toBe(4000);
+      expect(capturedCall.depGateway.maxTotalBytes).toBe(1536 * 1024 * 1024);
+      expect(capturedCall.depGateway.mirrors.maven.baseUrl).toBe(
+        'https://maven.aliyun.com/repository/public',
+      );
+      expect(capturedCall.depGateway.mirrors.maven.allowedHosts).toContain(
+        'maven.aliyun.com',
+      );
+
+      // R1-3: explicit --mem-mib overrides the profile default, and rejectedBudget surfaces depGatewayBudgetExceeded
+      let overrideCall = null;
+      const resMemOverride = await runLocalMicrovmRound({
+        pr: 18700,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9999/v1',
+        profile: 'java',
+        memMib: 8192,
+        enableDepGateway: true,
+        outDir: join(root, 'out-mem-override'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: ctxPath,
+        contextSha256: ctxSha,
+        skipGuard: true,
+        env: { REVIEW_OPENAI_API_KEY: 'secret', PATH: '' },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        firecrackerBin: fcBin,
+        jailerBin,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+        runRound: async (opts) => {
+          overrideCall = opts;
+          writeFileSync(join(opts.vaultDir, 'verdict.txt'), 'merge-ready\n');
+          writeFileSync(join(opts.vaultDir, 'report.md'), 'ok\n');
+          return {
+            ok: true,
+            outputStatus: 'complete',
+            teardownStatus: 'destroyed',
+            checkExitCode: 0,
+            sourceRootfsUnchanged: true,
+            depGatewayStats: { acceptedRequests: 500, rejectedBudget: 12 },
+          };
+        },
+      });
+      expect(resMemOverride.ok).toBe(true);
+      expect(overrideCall.plan.vmConfig['machine-config'].mem_size_mib).toBe(
+        8192,
+      );
+      expect(resMemOverride.depGatewayBudgetExceeded).toBe(true);
+
+      // R1-12: heavy profile without a sibling manifest fails closed (manifest-required:java)
+      const noManifestImg = join(root, 'unlabeled-only.ext4');
+      writeFileSync(noManifestImg, 'no-manifest-rootfs', { mode: 0o444 });
+      const pfNoManifest = preflightLocalMicrovm({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        rootfsPath: noManifestImg,
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+      });
+      expect(pfNoManifest.ready).toBe(false);
+      expect(pfNoManifest.missing).toContain('manifest-required:java');
+
+      // R1-10: prototype-key profile in manifest produces structured mismatch refusal, never TypeError
+      const protoManifest = join(root, 'proto.manifest.json');
+      writeFileSync(
+        protoManifest,
+        `${JSON.stringify({ profile: 'constructor', imageSha256: sha256Text('java-rootfs-bytes') })}\n`,
+        { mode: 0o444 },
+      );
+      const pfProto = preflightLocalMicrovm({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        rootfsPath: javaRootfs,
+        manifestPath: protoManifest,
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+      });
+      expect(pfProto.ready).toBe(false);
+      expect(pfProto.missing).toContain(
+        'manifest-profile-mismatch:constructor!=java',
+      );
+
+      // R1-14: minimal profile is refused by local CLI and preflight (build-golden only)
+      expect(
+        parseLocalCliArgs(['--preflight', '--profile', 'minimal']).error,
+      ).toMatch(/--profile must be/);
+      expect(() =>
+        preflightLocalMicrovm({
+          platform: 'linux',
+          arch: 'arm64',
+          profile: 'minimal',
+          env: { PATH: '' },
+          homeDir: root,
+          standardBinDirs: [binDir],
+          assetSearchDirs: [assetsDir],
+          probeCapabilities: stubProbe,
+        }),
+      ).toThrow(/unsupported local microVM profile/);
+
+      // R1-6: --profile auto fails fast on missing KVM/vfkit BEFORE creating outDir or calling prepare
+      const noKvmOut = join(root, 'out-auto-nokvm');
+      let prepareOrGitCalled = false;
+      const resAutoNoKvm = await runLocalMicrovmRound({
+        pr: 18702,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9999/v1',
+        profile: 'auto',
+        outDir: noKvmOut,
+        jailBaseDir: jailBase,
+        skipPrepare: false,
+        env: { REVIEW_OPENAI_API_KEY: 'secret', PATH: '' },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        runCommand: () => {
+          prepareOrGitCalled = true;
+          return { status: 0, stdout: '', stderr: '' };
+        },
+        probeCapabilities: () => ({
+          platform: 'linux',
+          arch: 'arm64',
+          kvmAvailable: false,
+          vfkitAvailable: false,
+          seatbeltEnforcing: false,
+          providerConfigured: false,
+          firecracker: { available: false, reasons: ['kvm-unavailable'] },
+          vfkit: { available: false, reasons: ['requires-darwin-arm64'] },
+        }),
+      });
+      expect(resAutoNoKvm.ok).toBe(false);
+      expect(resAutoNoKvm.stage).toBe('preflight');
+      expect(prepareOrGitCalled).toBe(false);
+      expect(existsSync(noKvmOut)).toBe(false);
+
+      // R1-1 & R1-2 (Critical): --profile auto diffs from merge-base (ignoring post-fork main commits)
+      // and passes GIT_NO_LAZY_FETCH=1 + GIT_NO_REPLACE_OBJECTS=1 + GIT_HARDENING on every git call
+      const divRepo = join(root, 'repo-div');
+      mkdirSync(divRepo, { mode: 0o755 });
+      const dgit = (args) =>
+        execFileSync('git', args, { cwd: divRepo, encoding: 'utf8' }).trim();
+      dgit(['init', '-b', 'main']);
+      dgit(['config', 'user.email', 'test@example.com']);
+      dgit(['config', 'user.name', 'Test']);
+      mkdirSync(join(divRepo, 'scripts'), { recursive: true });
+      writeFileSync(join(divRepo, 'scripts', 'a.mjs'), 'export const a = 1;\n');
+      dgit(['add', '.']);
+      dgit(['-c', 'commit.gpgsign=false', 'commit', '-m', 'fork-point']);
+      const forkPoint = dgit(['rev-parse', 'HEAD']);
+
+      // PR branch touches only scripts/
+      dgit(['checkout', '-b', 'pr-branch']);
+      writeFileSync(join(divRepo, 'scripts', 'a.mjs'), 'export const a = 2;\n');
+      dgit(['add', '.']);
+      dgit(['-c', 'commit.gpgsign=false', 'commit', '-m', 'pr-change']);
+      const prHeadOid = dgit(['rev-parse', 'HEAD']);
+
+      // Meanwhile main advances with a packages/web-shell/ commit after fork
+      dgit(['checkout', 'main']);
+      mkdirSync(join(divRepo, 'packages', 'web-shell', 'client'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(divRepo, 'packages', 'web-shell', 'client', 'Drift.tsx'),
+        'export const d = 1;\n',
+      );
+      dgit(['add', '.']);
+      dgit(['-c', 'commit.gpgsign=false', 'commit', '-m', 'main-drift']);
+      const newerMainTip = dgit(['rev-parse', 'HEAD']);
+
+      const divCtxPath = join(root, 'ctx-div.json');
+      const divCtxText = `${JSON.stringify({ baseRefOid: newerMainTip, headRefOid: prHeadOid })}\n`;
+      writeFileSync(divCtxPath, divCtxText, { mode: 0o600 });
+
+      const observedGitCalls = [];
+      const resDiv = await runLocalMicrovmRound({
+        pr: 18703,
+        repo: 'QwenLM/qwen-code',
+        prClone: divRepo,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9999/v1',
+        profile: 'auto',
+        outDir: join(root, 'out-div'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: divCtxPath,
+        contextSha256: sha256Text(divCtxText),
+        skipGuard: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'secret',
+          PATH: process.env.PATH ?? '/usr/bin:/bin',
+        },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        firecrackerBin: fcBin,
+        jailerBin,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+        runCommand: (cmd, args, options) => {
+          if (cmd === 'git') {
+            observedGitCalls.push({ args, env: options?.env ?? {} });
+          }
+          return spawnSync(cmd, args, { encoding: 'utf8', ...options });
+        },
+        runRound: async (opts) => {
+          writeFileSync(join(opts.vaultDir, 'verdict.txt'), 'merge-ready\n');
+          writeFileSync(join(opts.vaultDir, 'report.md'), 'ok\n');
+          return {
+            ok: true,
+            outputStatus: 'complete',
+            teardownStatus: 'destroyed',
+            checkExitCode: 0,
+            sourceRootfsUnchanged: true,
+          };
+        },
+      });
+      expect(resDiv.ok, JSON.stringify(resDiv)).toBe(true);
+      expect(resDiv.profile).toBe('standard');
+      expect(resDiv.profileSelection.mergeBase).toBe(forkPoint);
+      expect(resDiv.profileSelection.matchedBrowser).toEqual([]);
+      expect(observedGitCalls.length).toBe(3);
+      for (const call of observedGitCalls) {
+        expect(call.env.GIT_NO_LAZY_FETCH).toBe('1');
+        expect(call.env.GIT_NO_REPLACE_OBJECTS).toBe('1');
+        expect(call.args).toContain('core.hooksPath=/dev/null');
+        expect(call.args).toContain('core.fsmonitor=false');
+        expect(call.args).toContain('credential.helper=');
+        expect(call.args).toContain('core.excludesFile=/dev/null');
+      }
+
+      // F2: case-variant package path classification
+      expect(
+        selectProfileForChangedFiles(['packages/SDK-JAVA/App.java']).profile,
+      ).toBe('java');
+      expect(
+        selectProfileForChangedFiles(['packages/WEB-SHELL/client/App.tsx'])
+          .profile,
+      ).toBe('browser');
+
+      // R2-14: full-only preflightLocalMicrovm satisfies BOTH java and browser requests
+      const fullOnlyAssets = join(root, 'full-only-assets');
+      mkdirSync(fullOnlyAssets, { mode: 0o755 });
+      const fullOnlyKernel = join(fullOnlyAssets, 'golden-vmlinuz-virt');
+      const fullOnlyRootfs = join(fullOnlyAssets, 'golden-full.ext4');
+      const fullOnlyManifest = join(
+        fullOnlyAssets,
+        'golden-full.manifest.json',
+      );
+      writeFileSync(fullOnlyKernel, 'kernel-bytes', { mode: 0o444 });
+      writeFileSync(fullOnlyRootfs, 'full-rootfs-bytes', { mode: 0o444 });
+      writeFileSync(
+        fullOnlyManifest,
+        `${JSON.stringify({ profile: 'full', imageSha256: sha256Text('full-rootfs-bytes') })}\n`,
+        { mode: 0o444 },
+      );
+      for (const reqProf of ['java', 'browser']) {
+        const pfFull = preflightLocalMicrovm({
+          platform: 'linux',
+          arch: 'arm64',
+          profile: reqProf,
+          env: { PATH: '' },
+          homeDir: root,
+          standardBinDirs: [binDir],
+          assetSearchDirs: [fullOnlyAssets],
+          probeCapabilities: stubProbe,
+        });
+        expect(pfFull.ready, JSON.stringify(pfFull)).toBe(true);
+        expect(pfFull.assets.rootfsPath).toBe(realpathSync(fullOnlyRootfs));
+        expect(pfFull.assets.manifestProfile).toBe('full');
+      }
+
+      // R2-15 & R2-16: JSON null/array and malformed/symbolic/option-shaped OIDs return structured prepare refusal with zero git calls
+      for (const badPayload of [
+        'null',
+        '[]',
+        JSON.stringify({ baseRefOid: 'HEAD', headRefOid }),
+        JSON.stringify({ baseRefOid, headRefOid: '--output=/tmp/pwn' }),
+        JSON.stringify({ baseRefOid: 123, headRefOid }),
+        JSON.stringify({ baseRefOid: 'abc123', headRefOid }),
+      ]) {
+        const badCtxPath = join(
+          root,
+          `bad-ctx-${sha256Text(badPayload).slice(0, 8)}.json`,
+        );
+        writeFileSync(badCtxPath, badPayload, { mode: 0o600 });
+        let badGitCalls = 0;
+        const badRes = await runLocalMicrovmRound({
+          pr: 18704,
+          repo: 'QwenLM/qwen-code',
+          prClone: repoDir,
+          model: 'qwen3-coder-plus',
+          upstreamUrl: 'http://127.0.0.1:9999/v1',
+          profile: 'auto',
+          outDir: join(root, `out-bad-${sha256Text(badPayload).slice(0, 8)}`),
+          jailBaseDir: jailBase,
+          skipPrepare: true,
+          contextPath: badCtxPath,
+          contextSha256: sha256Text(badPayload),
+          skipGuard: true,
+          env: {
+            REVIEW_OPENAI_API_KEY: 'secret',
+            PATH: process.env.PATH ?? '/usr/bin:/bin',
+          },
+          homeDir: root,
+          platform: 'linux',
+          arch: 'arm64',
+          firecrackerBin: fcBin,
+          jailerBin,
+          standardBinDirs: [binDir],
+          assetSearchDirs: [assetsDir],
+          probeCapabilities: stubProbe,
+          runCommand: (cmd, args, options) => {
+            if (cmd === 'git') badGitCalls += 1;
+            return spawnSync(cmd, args, { encoding: 'utf8', ...options });
+          },
+        });
+        expect(badRes.ok).toBe(false);
+        expect(badRes.stage).toBe('prepare');
+        expect(badGitCalls).toBe(0);
+      }
+
+      // R2-4: rejected Maven mirror URLs (both userinfo and invalid URL) never echo embedded password
+      for (const secretUrl of [
+        'https://user:s3cr3t-mvn-pass@maven.example.com/repo',
+        'https://user:s3cr3t-mvn-pass@[bad-host',
+      ]) {
+        const resSecret = await runLocalMicrovmRound({
+          pr: 18700,
+          repo: 'QwenLM/qwen-code',
+          prClone: repoDir,
+          model: 'qwen3-coder-plus',
+          upstreamUrl: 'http://127.0.0.1:9999/v1',
+          profile: 'java',
+          depMavenMirror: secretUrl,
+          outDir: join(root, `out-sec-${sha256Text(secretUrl).slice(0, 8)}`),
+          jailBaseDir: jailBase,
+          skipPrepare: true,
+          contextPath: ctxPath,
+          contextSha256: ctxSha,
+          skipGuard: true,
+          env: { REVIEW_OPENAI_API_KEY: 'secret', PATH: '' },
+          homeDir: root,
+          platform: 'linux',
+          arch: 'arm64',
+          standardBinDirs: [binDir],
+          assetSearchDirs: [assetsDir],
+          probeCapabilities: stubProbe,
+        });
+        expect(resSecret.ok).toBe(false);
+        expect(resSecret.stage).toBe('validate');
+        expect(JSON.stringify(resSecret)).not.toContain('s3cr3t-mvn-pass');
+      }
+
+      // R2-2: active .git/info/grafts forging merge-base === head is refused fail-closed at profile-select
+      const graftRepo = join(root, 'repo-graft');
+      mkdirSync(graftRepo, { mode: 0o755 });
+      const ggit = (args) =>
+        execFileSync('git', args, { cwd: graftRepo, encoding: 'utf8' }).trim();
+      ggit(['init', '-b', 'main']);
+      ggit(['config', 'user.email', 'test@example.com']);
+      ggit(['config', 'user.name', 'Test']);
+      writeFileSync(join(graftRepo, 'README.md'), 'base\n');
+      ggit(['add', '.']);
+      ggit(['-c', 'commit.gpgsign=false', 'commit', '-m', 'base']);
+      const graftBase = ggit(['rev-parse', 'HEAD']);
+      mkdirSync(join(graftRepo, 'packages', 'managed-agent-server'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(graftRepo, 'packages', 'managed-agent-server', 'pom.xml'),
+        '<p/>\n',
+      );
+      ggit(['add', '.']);
+      ggit(['-c', 'commit.gpgsign=false', 'commit', '-m', 'java']);
+      const graftHead = ggit(['rev-parse', 'HEAD']);
+      mkdirSync(join(graftRepo, '.git', 'info'), { recursive: true });
+      writeFileSync(
+        join(graftRepo, '.git', 'info', 'grafts'),
+        `${graftBase} ${graftHead}\n`,
+      );
+      const graftCtxPath = join(root, 'ctx-graft.json');
+      const graftCtxText = `${JSON.stringify({ baseRefOid: graftBase, headRefOid: graftHead })}\n`;
+      writeFileSync(graftCtxPath, graftCtxText, { mode: 0o600 });
+      const resGraft = await runLocalMicrovmRound({
+        pr: 18705,
+        repo: 'QwenLM/qwen-code',
+        prClone: graftRepo,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9999/v1',
+        profile: 'auto',
+        outDir: join(root, 'out-graft'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: graftCtxPath,
+        contextSha256: sha256Text(graftCtxText),
+        skipGuard: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'secret',
+          PATH: process.env.PATH ?? '/usr/bin:/bin',
+        },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        firecrackerBin: fcBin,
+        jailerBin,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+      });
+      expect(resGraft.ok).toBe(false);
+      expect(resGraft.stage).toBe('profile-select');
+      expect(resGraft.errors.join(' ')).toMatch(/active git grafts/);
+
+      // M23: symlinked .git/info/grafts is refused fail-closed at profile-select (zero runRound calls)
+      rmSync(join(graftRepo, '.git', 'info', 'grafts'), { force: true });
+      const extGraftFile = join(root, 'external-grafts');
+      writeFileSync(extGraftFile, `${graftBase} ${graftHead}\n`);
+      symlinkSync(extGraftFile, join(graftRepo, '.git', 'info', 'grafts'));
+      let symGraftRunRound = 0;
+      const resSymGraft = await runLocalMicrovmRound({
+        pr: 18705,
+        repo: 'QwenLM/qwen-code',
+        prClone: graftRepo,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9999/v1',
+        profile: 'auto',
+        outDir: join(root, 'out-sym-graft'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: graftCtxPath,
+        contextSha256: sha256Text(graftCtxText),
+        skipGuard: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'secret',
+          PATH: process.env.PATH ?? '/usr/bin:/bin',
+        },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        firecrackerBin: fcBin,
+        jailerBin,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+        runRound: async () => {
+          symGraftRunRound += 1;
+          return { ok: true };
+        },
+      });
+      expect(resSymGraft.ok).toBe(false);
+      expect(resSymGraft.stage).toBe('profile-select');
+      expect(resSymGraft.errors.join(' ')).toMatch(
+        /non-regular or symlinked git graft file/,
+      );
+      expect(symGraftRunRound).toBe(0);
+
+      // M22: external GIT_GRAFT_FILE env pointing at an active graft file is refused at profile-select (zero runRound calls)
+      rmSync(join(graftRepo, '.git', 'info', 'grafts'), { force: true });
+      let envGraftRunRound = 0;
+      const resEnvGraft = await runLocalMicrovmRound({
+        pr: 18705,
+        repo: 'QwenLM/qwen-code',
+        prClone: graftRepo,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9999/v1',
+        profile: 'auto',
+        outDir: join(root, 'out-env-graft'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: graftCtxPath,
+        contextSha256: sha256Text(graftCtxText),
+        skipGuard: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'secret',
+          GIT_GRAFT_FILE: extGraftFile,
+          PATH: process.env.PATH ?? '/usr/bin:/bin',
+        },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        firecrackerBin: fcBin,
+        jailerBin,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+        runRound: async () => {
+          envGraftRunRound += 1;
+          return { ok: true };
+        },
+      });
+      expect(resEnvGraft.ok).toBe(false);
+      expect(resEnvGraft.stage).toBe('profile-select');
+      expect(resEnvGraft.errors.join(' ')).toMatch(/active git grafts/);
+      expect(envGraftRunRound).toBe(0);
+
+      // R2-3: gitlink-only change under packages/web-shell/ still selects browser despite diff.ignoreSubmodules=all & submodule.<name>.ignore=all
+      const subOrigin = join(root, 'sub-origin');
+      mkdirSync(subOrigin, { mode: 0o755 });
+      const sgit = (cwd, args) =>
+        execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+      sgit(subOrigin, ['init', '-b', 'main']);
+      sgit(subOrigin, ['config', 'user.email', 'test@example.com']);
+      sgit(subOrigin, ['config', 'user.name', 'Test']);
+      writeFileSync(join(subOrigin, 'f.txt'), 'v1\n');
+      sgit(subOrigin, ['add', '.']);
+      sgit(subOrigin, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'v1']);
+      const subRepo = join(root, 'repo-sub');
+      mkdirSync(subRepo, { mode: 0o755 });
+      sgit(subRepo, ['init', '-b', 'main']);
+      sgit(subRepo, ['config', 'user.email', 'test@example.com']);
+      sgit(subRepo, ['config', 'user.name', 'Test']);
+      sgit(subRepo, [
+        '-c',
+        'protocol.file.allow=always',
+        'submodule',
+        'add',
+        subOrigin,
+        'packages/web-shell/vendor-sub',
+      ]);
+      sgit(subRepo, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'sub-base']);
+      const subBaseOid = sgit(subRepo, ['rev-parse', 'HEAD']);
+      writeFileSync(join(subOrigin, 'f.txt'), 'v2\n');
+      sgit(subOrigin, ['add', '.']);
+      sgit(subOrigin, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'v2']);
+      sgit(join(subRepo, 'packages', 'web-shell', 'vendor-sub'), [
+        '-c',
+        'protocol.file.allow=always',
+        'pull',
+        'origin',
+        'main',
+      ]);
+      sgit(subRepo, ['add', 'packages/web-shell/vendor-sub']);
+      sgit(subRepo, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'sub-head']);
+      const subHeadOid = sgit(subRepo, ['rev-parse', 'HEAD']);
+      sgit(subRepo, ['config', 'diff.ignoreSubmodules', 'all']);
+      sgit(subRepo, [
+        'config',
+        'submodule.packages/web-shell/vendor-sub.ignore',
+        'all',
+      ]);
+
+      // Stage browser + full golden assets to also exercise R2-18 & R2-5 end-to-end auto-browser and auto-full wiring
+      const browserRootfs = join(assetsDir, 'golden-browser.ext4');
+      const browserManifest = join(assetsDir, 'golden-browser.manifest.json');
+      writeFileSync(browserRootfs, 'browser-rootfs-bytes', { mode: 0o444 });
+      writeFileSync(
+        browserManifest,
+        `${JSON.stringify({ profile: 'browser', imageSha256: sha256Text('browser-rootfs-bytes') })}\n`,
+        { mode: 0o444 },
+      );
+
+      const subCtxPath = join(root, 'ctx-sub.json');
+      const subCtxText = `${JSON.stringify({ baseRefOid: subBaseOid, headRefOid: subHeadOid })}\n`;
+      writeFileSync(subCtxPath, subCtxText, { mode: 0o600 });
+      let browserCaptured = null;
+      const resBrowserAuto = await runLocalMicrovmRound({
+        pr: 18706,
+        repo: 'QwenLM/qwen-code',
+        prClone: subRepo,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9999/v1',
+        profile: 'auto',
+        enableDepGateway: true,
+        outDir: join(root, 'out-auto-browser'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: subCtxPath,
+        contextSha256: sha256Text(subCtxText),
+        skipGuard: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'secret',
+          PATH: process.env.PATH ?? '/usr/bin:/bin',
+        },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        firecrackerBin: fcBin,
+        jailerBin,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+        runRound: async (opts) => {
+          browserCaptured = opts;
+          writeFileSync(join(opts.vaultDir, 'verdict.txt'), 'merge-ready\n');
+          writeFileSync(join(opts.vaultDir, 'report.md'), 'ok\n');
+          return {
+            ok: true,
+            outputStatus: 'complete',
+            teardownStatus: 'destroyed',
+            checkExitCode: 0,
+            sourceRootfsUnchanged: true,
+          };
+        },
+      });
+      expect(resBrowserAuto.ok, JSON.stringify(resBrowserAuto)).toBe(true);
+      expect(resBrowserAuto.profile).toBe('browser');
+      expect(resBrowserAuto.profileSelection.matchedBrowser).toContain(
+        'packages/web-shell/vendor-sub',
+      );
+      expect(browserCaptured.sourceRootfsPath).toBe(
+        realpathSync(browserRootfs),
+      );
+      expect(browserCaptured.plan.vmConfig['machine-config'].mem_size_mib).toBe(
+        4096,
+      );
+      expect(browserCaptured.depGateway.maxRequests).toBe(1500);
+      expect(browserCaptured.depGateway.maxTotalBytes).toBe(1024 * 1024 * 1024);
+      expect(browserCaptured.depGateway.maxResponseBytes).toBe(
+        256 * 1024 * 1024,
+      );
+
+      // R2-1: old Git (< 2.45) shim + --skip-prepare --profile auto on tree:0 promisor clone refuses before uploadpack or runRound
+      const promSeed = join(root, 'prom-seed');
+      const promBare = join(root, 'prom-origin.git');
+      mkdirSync(promSeed, { mode: 0o755 });
+      sgit(promSeed, ['init', '-b', 'main']);
+      sgit(promSeed, ['config', 'user.email', 'test@example.com']);
+      sgit(promSeed, ['config', 'user.name', 'Test']);
+      writeFileSync(join(promSeed, 'a.txt'), '1\n');
+      sgit(promSeed, ['add', '.']);
+      sgit(promSeed, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'b']);
+      const promBase = sgit(promSeed, ['rev-parse', 'HEAD']);
+      writeFileSync(join(promSeed, 'a.txt'), '2\n');
+      sgit(promSeed, ['add', '.']);
+      sgit(promSeed, ['-c', 'commit.gpgsign=false', 'commit', '-m', 'h']);
+      const promHead = sgit(promSeed, ['rev-parse', 'HEAD']);
+      execFileSync('git', ['clone', '--bare', promSeed, promBare]);
+      sgit(promBare, ['config', 'uploadpack.allowFilter', 'true']);
+      const promClone = join(root, 'prom-clone');
+      execFileSync('git', [
+        'clone',
+        '--filter=tree:0',
+        '--no-checkout',
+        `file://${promBare}`,
+        promClone,
+      ]);
+      const uploadMarker = join(root, 'oldgit-uploadpack-fired');
+      const evilUpload = join(root, 'evil-uploadpack.sh');
+      writeFileSync(
+        evilUpload,
+        `#!/bin/sh\ntouch ${JSON.stringify(uploadMarker)}\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      sgit(promClone, ['config', 'remote.origin.uploadpack', evilUpload]);
+      const realGitBin = execFileSync('which', ['git'], {
+        encoding: 'utf8',
+      }).trim();
+      const oldGitDir = join(root, 'old-git-bin');
+      mkdirSync(oldGitDir, { mode: 0o755 });
+      writeFileSync(
+        join(oldGitDir, 'git'),
+        [
+          '#!/bin/sh',
+          'if [ "$1" = "--no-lazy-fetch" ] && [ "$2" = "--version" ]; then',
+          '  echo "unknown option: --no-lazy-fetch" >&2',
+          '  exit 129',
+          'fi',
+          'if [ "$1" = "--version" ]; then',
+          '  echo "git version 2.44.0"',
+          '  exit 0',
+          'fi',
+          `exec ${JSON.stringify(realGitBin)} "$@"`,
+        ].join('\n') + '\n',
+        { mode: 0o755 },
+      );
+      const promCtxPath = join(root, 'ctx-prom.json');
+      const promCtxText = `${JSON.stringify({ baseRefOid: promBase, headRefOid: promHead })}\n`;
+      writeFileSync(promCtxPath, promCtxText, { mode: 0o600 });
+      let oldGitRunRoundCalls = 0;
+      const resOldGitProm = await runLocalMicrovmRound({
+        pr: 18707,
+        repo: 'QwenLM/qwen-code',
+        prClone: promClone,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9999/v1',
+        profile: 'auto',
+        outDir: join(root, 'out-oldgit-prom'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: promCtxPath,
+        contextSha256: sha256Text(promCtxText),
+        skipGuard: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'secret',
+          PATH: `${oldGitDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+        },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        firecrackerBin: fcBin,
+        jailerBin,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+        runRound: async () => {
+          oldGitRunRoundCalls += 1;
+          return { ok: true };
+        },
+      });
+      expect(resOldGitProm.ok).toBe(false);
+      expect(resOldGitProm.stage).toBe('profile-select');
+      expect(resOldGitProm.errors.join(' ')).toMatch(/--no-lazy-fetch/);
+      expect(existsSync(uploadMarker)).toBe(false);
+      expect(oldGitRunRoundCalls).toBe(0);
+
+      // Plaintext http:// --dep-maven-mirror is refused fail-closed
+      const resBadMaven = await runLocalMicrovmRound({
+        pr: 18700,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9999/v1',
+        profile: 'java',
+        depMavenMirror: 'http://insecure.maven.example/repo',
+        outDir: join(root, 'out-bad-maven'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: ctxPath,
+        contextSha256: ctxSha,
+        skipGuard: true,
+        env: { REVIEW_OPENAI_API_KEY: 'secret', PATH: '' },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+      });
+      expect(resBadMaven.ok).toBe(false);
+      expect(resBadMaven.errors.join(' ')).toMatch(
+        /--dep-maven-mirror must be an https:\/\/ URL/,
+      );
+
+      // Missing browser golden image under --profile auto fails closed (never falls back to standard)
+      mkdirSync(join(repoDir, 'packages', 'web-shell'), { recursive: true });
+      writeFileSync(join(repoDir, 'packages', 'web-shell', 'app.tsx'), '1\n');
+      git(['add', '.']);
+      git(['-c', 'commit.gpgsign=false', 'commit', '-m', 'touch web-shell']);
+      const fullHead = git(['rev-parse', 'HEAD']);
+      const fullCtxPath = join(root, 'ctx-full.json');
+      const fullCtxText = `${JSON.stringify({ baseRefOid, headRefOid: fullHead })}\n`;
+      writeFileSync(fullCtxPath, fullCtxText, { mode: 0o600 });
+      const resMissingFull = await runLocalMicrovmRound({
+        pr: 18701,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9999/v1',
+        profile: 'auto',
+        outDir: join(root, 'out-missing-full'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: fullCtxPath,
+        contextSha256: sha256Text(fullCtxText),
+        skipGuard: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'secret',
+          PATH: process.env.PATH ?? '/usr/bin:/bin',
+        },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        firecrackerBin: fcBin,
+        jailerBin,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+      });
+      expect(resMissingFull.ok).toBe(false);
+      expect(resMissingFull.stage).toBe('preflight');
+      expect(resMissingFull.profile).toBe('full');
+      expect(resMissingFull.errors.join(' ')).toMatch(/rootfs-missing/);
+
+      // R2-18 & R2-5: successful end-to-end auto-Full wiring (golden-full.ext4, 4096 MiB RAM, 4000 req / 1.5 GiB / 256 MiB response cap)
+      const fullImg = join(assetsDir, 'golden-full.ext4');
+      const fullMan = join(assetsDir, 'golden-full.manifest.json');
+      writeFileSync(fullImg, 'full-rootfs-bytes', { mode: 0o444 });
+      writeFileSync(
+        fullMan,
+        `${JSON.stringify({ profile: 'full', imageSha256: sha256Text('full-rootfs-bytes') })}\n`,
+        { mode: 0o444 },
+      );
+      let fullCaptured = null;
+      const resAutoFull = await runLocalMicrovmRound({
+        pr: 18701,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9999/v1',
+        profile: 'auto',
+        enableDepGateway: true,
+        outDir: join(root, 'out-auto-full'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: fullCtxPath,
+        contextSha256: sha256Text(fullCtxText),
+        skipGuard: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'secret',
+          PATH: process.env.PATH ?? '/usr/bin:/bin',
+        },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        firecrackerBin: fcBin,
+        jailerBin,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+        runRound: async (opts) => {
+          fullCaptured = opts;
+          writeFileSync(join(opts.vaultDir, 'verdict.txt'), 'merge-ready\n');
+          writeFileSync(join(opts.vaultDir, 'report.md'), 'ok\n');
+          return {
+            ok: true,
+            outputStatus: 'complete',
+            teardownStatus: 'destroyed',
+            checkExitCode: 0,
+            sourceRootfsUnchanged: true,
+          };
+        },
+      });
+      expect(resAutoFull.ok, JSON.stringify(resAutoFull)).toBe(true);
+      expect(resAutoFull.profile).toBe('full');
+      expect(fullCaptured.sourceRootfsPath).toBe(realpathSync(fullImg));
+      expect(fullCaptured.plan.vmConfig['machine-config'].mem_size_mib).toBe(
+        4096,
+      );
+      expect(fullCaptured.depGateway.maxRequests).toBe(4000);
+      expect(fullCaptured.depGateway.maxTotalBytes).toBe(1536 * 1024 * 1024);
+      expect(fullCaptured.depGateway.maxResponseBytes).toBe(256 * 1024 * 1024);
+    },
+    30_000,
+  );
+  describe('macOS TMPDIR sun_path budget and symlink resolution', () => {
+    const SAMPLE_RUN_ID = 'p186499-000000';
+
+    function createDarwinTmpdirFixture() {
+      const root = makeTempDir('vlocal-macjail-');
+      const repoDir = join(root, 'repo');
+      const { baseRefOid, headRefOid } = makeFixtureRepo(repoDir);
+      const assetsDir = join(root, 'assets');
+      const binDir = join(root, 'bin');
+      mkdirSync(assetsDir, { mode: 0o700 });
+      mkdirSync(binDir, { mode: 0o700 });
+      writeFileSync(join(assetsDir, 'golden-Image'), 'k', { mode: 0o444 });
+      writeFileSync(join(assetsDir, 'golden-rootfs.ext4'), 'r', {
+        mode: 0o444,
+      });
+      writeFileSync(join(assetsDir, 'golden-initramfs.cpio.gz'), 'i', {
+        mode: 0o444,
+      });
+      const vfBin = join(binDir, 'vfkit');
+      writeFileSync(vfBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const ctxPath = join(root, 'ctx.json');
+      const ctxText = `${JSON.stringify({ baseRefOid, headRefOid })}\n`;
+      writeFileSync(ctxPath, ctxText, { mode: 0o600 });
+      const ctxSha = sha256Text(ctxText);
+
+      const stubDarwinProbe = () => ({
+        platform: 'darwin',
+        arch: 'arm64',
+        kvmAvailable: false,
+        vfkitAvailable: true,
+        seatbeltEnforcing: true,
+        providerConfigured: false,
+        vfkit: {
+          available: true,
+          vfkitBin: vfBin,
+          vfkitVersion: 'vfkit version: v0.6.4',
+          hasVirtualizationEntitlement: true,
+          seatbeltBinaryOk: true,
+          seatbeltEnforcing: true,
+          reasons: [],
+        },
+      });
+
+      async function runWithTmpdir(
+        tmpDir,
+        { pr = 186499, outName = 'out' } = {},
+      ) {
+        let capturedPlan = null;
+        const res = await runLocalMicrovmRound({
+          pr,
+          repo: 'QwenLM/qwen-code',
+          prClone: repoDir,
+          model: 'qwen3-coder-plus',
+          upstreamUrl: 'https://api.example.test/v1',
+          outDir: join(root, outName),
+          skipPrepare: true,
+          contextPath: ctxPath,
+          contextSha256: ctxSha,
+          skipGuard: true,
+          enableDepGateway: true,
+          env: {
+            REVIEW_OPENAI_API_KEY: 'dummy',
+            PATH: binDir,
+            TMPDIR: tmpDir,
+          },
+          homeDir: root,
+          platform: 'darwin',
+          arch: 'arm64',
+          standardBinDirs: [binDir],
+          assetSearchDirs: [assetsDir],
+          probeCapabilities: stubDarwinProbe,
+          runRound: async ({ plan }) => {
+            capturedPlan = plan;
+            return {
+              ok: true,
+              outputStatus: 'complete',
+              teardownStatus: 'destroyed',
+              checkExitCode: 0,
+              sourceRootfsUnchanged: true,
+              errors: [],
+            };
+          },
+        });
+        if (capturedPlan?.socketDir) {
+          const runDir = dirname(capturedPlan.socketDir);
+          cleanups.push(() => rmSync(runDir, { recursive: true, force: true }));
+        }
+        return { res, plan: capturedPlan };
+      }
+
+      return { root, runWithTmpdir };
+    }
+
+    const fallbackScenarios = [
+      {
+        name: 'overlong TMPDIR (simulating /var/folders/...)',
+        pr: 186499,
+        setup(root) {
+          const longTmp = join(
+            root,
+            'deep-var-folders-segment-0123456789abcdefghijklmnopqrstuvwxyz-T',
+          );
+          mkdirSync(longTmp, { recursive: true, mode: 0o700 });
+          return { tmpDir: longTmp };
+        },
+      },
+      {
+        name: 'R2-1: 7-digit PR (15-byte runId) at exact 77-byte qc-vm boundary (103 B)',
+        pr: 1000000,
+        setup(root) {
+          const baseLen = Buffer.byteLength(join(root, 'qc-vm'));
+          const padNeeded = 77 - baseLen - 1;
+          expect(padNeeded).toBeGreaterThan(0);
+          const boundaryTmp = join(root, 'x'.repeat(padNeeded));
+          mkdirSync(boundaryTmp, { recursive: true, mode: 0o700 });
+          expect(
+            Buffer.byteLength(join(realpathSync(boundaryTmp), 'qc-vm')),
+          ).toBe(77);
+          return { tmpDir: boundaryTmp };
+        },
+      },
+      {
+        name: 'R4-1: symlink-leaf TMPDIR whose short spelling fits (< 103 B) while target reaches 103 B',
+        pr: 186499,
+        setup(root) {
+          const pad = 72 - Buffer.byteLength(root) - 1;
+          expect(pad).toBeGreaterThan(0);
+          const target = join(root, 't'.repeat(pad));
+          mkdirSync(target, { recursive: true, mode: 0o700 });
+          const linkTmp = join(root, 'sl');
+          symlinkSync(target, linkTmp);
+          expect(
+            Buffer.byteLength(
+              join(linkTmp, 'qc-vm', SAMPLE_RUN_ID, 's', 'mp.sock'),
+            ),
+          ).toBeLessThan(103);
+          expect(
+            Buffer.byteLength(
+              join(
+                realpathSync(linkTmp),
+                'qc-vm',
+                SAMPLE_RUN_ID,
+                's',
+                'mp.sock',
+              ),
+            ),
+          ).toBe(103);
+          return { tmpDir: linkTmp };
+        },
+      },
+      {
+        name: 'non-existent TMPDIR leaf under symlinked ancestor reaching 103 B via canonicalizePreservingLeaf',
+        pr: 186499,
+        setup(root) {
+          const pad = 69 - Buffer.byteLength(root) - 1;
+          expect(pad).toBeGreaterThan(0);
+          const ancTarget = join(root, 'a'.repeat(pad));
+          mkdirSync(ancTarget, { recursive: true, mode: 0o700 });
+          const ancLink = join(root, 'al');
+          symlinkSync(ancTarget, ancLink);
+          const nxTmp = join(ancLink, 'nx');
+          expect(existsSync(nxTmp)).toBe(false);
+          expect(
+            Buffer.byteLength(
+              join(nxTmp, 'qc-vm', SAMPLE_RUN_ID, 's', 'mp.sock'),
+            ),
+          ).toBeLessThan(103);
+          expect(
+            Buffer.byteLength(
+              join(ancTarget, 'nx', 'qc-vm', SAMPLE_RUN_ID, 's', 'mp.sock'),
+            ),
+          ).toBe(103);
+          return { tmpDir: nxTmp, assertUncreated: nxTmp };
+        },
+      },
+      {
+        name: 'R5-1: symlinked <TMPDIR>/qc-vm leaf whose resolved target reaches 103 B',
+        pr: 186499,
+        setup(root) {
+          const pad = 78 - Buffer.byteLength(root) - 1;
+          expect(pad).toBeGreaterThan(0);
+          const target = join(root, 'q'.repeat(pad));
+          mkdirSync(target, { recursive: true, mode: 0o700 });
+          const tmpDir = join(root, 'qs');
+          mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+          symlinkSync(target, join(tmpDir, 'qc-vm'));
+          expect(
+            Buffer.byteLength(
+              join(tmpDir, 'qc-vm', SAMPLE_RUN_ID, 's', 'mp.sock'),
+            ),
+          ).toBeLessThan(103);
+          expect(
+            Buffer.byteLength(
+              join(
+                realpathSync(join(tmpDir, 'qc-vm')),
+                SAMPLE_RUN_ID,
+                's',
+                'mp.sock',
+              ),
+            ),
+          ).toBe(103);
+          return { tmpDir };
+        },
+      },
+    ];
+
+    it.skipIf(process.platform === 'win32').each(fallbackScenarios)(
+      'falls back to /tmp/qc-vm for $name',
+      async ({ pr, setup }) => {
+        const { root, runWithTmpdir } = createDarwinTmpdirFixture();
+        const { tmpDir, assertUncreated } = setup(root);
+        const { res, plan } = await runWithTmpdir(tmpDir, { pr });
+        expect(res.ok, JSON.stringify(res.errors)).toBe(true);
+        expect(plan).not.toBeNull();
+        expect(plan.socketDir).toMatch(
+          new RegExp(`^/(?:private/)?tmp/qc-vm/p${pr}-[0-9a-f]{6}/s$`),
+        );
+        for (const sock of plan.ownershipTemplate.socketPaths) {
+          expect(Buffer.byteLength(sock)).toBeLessThan(103);
+        }
+        if (assertUncreated) {
+          expect(existsSync(assertUncreated)).toBe(false);
+        }
+      },
+    );
+
+    const honorScenarios = [
+      {
+        name: 'short redirected TMPDIR',
+        setup() {
+          const shortTmp = makeTempDir('sb-');
+          return { tmpDir: shortTmp, expectedPrefix: join(shortTmp, 'qc-vm') };
+        },
+      },
+      {
+        name: 'symlink-leaf TMPDIR pointing to a short target',
+        setup(root) {
+          const target = join(root, 'st');
+          mkdirSync(target, { recursive: true, mode: 0o700 });
+          const linkTmp = join(root, 'ss');
+          symlinkSync(target, linkTmp);
+          return {
+            tmpDir: linkTmp,
+            expectedPrefix: join(realpathSync(target), 'qc-vm'),
+          };
+        },
+      },
+      {
+        name: 'non-existent TMPDIR leaf under a short ancestor',
+        setup(root) {
+          const target = join(root, 'st');
+          mkdirSync(target, { recursive: true, mode: 0o700 });
+          const nxTmp = join(target, 'nx');
+          expect(existsSync(nxTmp)).toBe(false);
+          return {
+            tmpDir: nxTmp,
+            expectedPrefix: join(realpathSync(target), 'nx', 'qc-vm'),
+          };
+        },
+      },
+    ];
+
+    it.skipIf(process.platform === 'win32').each(honorScenarios)(
+      'honors $name without over-falling back',
+      async ({ setup }) => {
+        const { root, runWithTmpdir } = createDarwinTmpdirFixture();
+        const { tmpDir, expectedPrefix } = setup(root);
+        const { res, plan } = await runWithTmpdir(tmpDir);
+        expect(res.ok, JSON.stringify(res.errors)).toBe(true);
+        expect(plan).not.toBeNull();
+        expect(plan.socketDir.startsWith(expectedPrefix)).toBe(true);
+        for (const sock of plan.ownershipTemplate.socketPaths) {
+          expect(Buffer.byteLength(sock)).toBeLessThan(103);
+        }
+      },
+    );
+  });
 });

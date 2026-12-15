@@ -1,7 +1,11 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
@@ -14,6 +18,7 @@ import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtecto
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.routing.RoutingRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.sun.net.httpserver.HttpServer;
@@ -26,12 +31,17 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -68,6 +78,8 @@ class ExternalRuntimeProvisionerTest {
             assertEquals("/workspace", scope.get("workspaceCwd"));
             assertEquals("session", scope.get("isolationClass"));
             assertEquals("harness", scope.get("isolationKey"));
+            assertTrue(ExternalRuntimeProvisioner.WORKER_VERSION.matches("\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?"));
+            assertEquals(ExternalRuntimeProvisioner.WORKER_VERSION, api.provisionRequest.get("workerVersion"));
         }
         try (var restored = provisioner(api)) {
             var observed = join(restored.reconcile(request, seed, handle, lease));
@@ -305,6 +317,199 @@ class ExternalRuntimeProvisionerTest {
     }
 
     @Test
+    void forgetPlacementFreesTerminalBindingsAndIgnoresActiveStates() {
+        var api = new Provider();
+        var seed0 = RuntimeProvisionSeed.create("binding-0", 1);
+        var seed1 = RuntimeProvisionSeed.create("binding-1", 1);
+        try (var provider = provisioner(api)) {
+            var request = request(provider);
+            var handle0 = join(provider.ensureResource(request, seed0, null));
+            var lease0 = join(provider.provision(request, seed0));
+            var handle1 = join(provider.ensureResource(request, seed1, null));
+            for (int n = 2; n < ExternalRuntimeProvisioner.MAX_PLACEMENTS; n++) {
+                join(provider.ensureResource(request, RuntimeProvisionSeed.create("binding-" + n, 1), null));
+            }
+            assertTrue(provider.isUsable(lease0));
+
+            for (RuntimeBindingRecord.State activeState : List.of(
+                    RuntimeBindingRecord.State.PROVISIONING,
+                    RuntimeBindingRecord.State.READY,
+                    RuntimeBindingRecord.State.DRAINING,
+                    RuntimeBindingRecord.State.LOST,
+                    RuntimeBindingRecord.State.RECOVERY_BLOCKED,
+                    RuntimeBindingRecord.State.OPERATOR_RECOVERY)) {
+                Instant now = Instant.now();
+                provider.forgetPlacement(new RuntimeBindingRecord("binding-0", request, seed0, 1, activeState,
+                        lease0, handle0, 1, false, null, null, 0, 1, now, now, now));
+                assertTrue(provider.isUsable(lease0), "active state " + activeState + " must keep placement");
+            }
+            // CAS-loser release still preserves usability.
+            join(provider.release(request, lease0));
+            assertTrue(provider.isUsable(lease0));
+            var overflow = RuntimeProvisionSeed.create("overflow", 1);
+            var capacity = (RuntimeBrokerException) assertThrows(CompletionException.class,
+                    () -> join(provider.ensureResource(request, overflow, null))).getCause();
+            assertEquals("runtime_external_capacity", capacity.getCode());
+
+            // RELEASED frees slot 0 and marks its lease unusable locally.
+            Instant now = Instant.now();
+            provider.forgetPlacement(new RuntimeBindingRecord("binding-0", request, seed0, 1,
+                    RuntimeBindingRecord.State.RELEASED, lease0, handle0, 1, true, null, null, 0, 2,
+                    now, now, now));
+            assertFalse(provider.isUsable(lease0));
+            assertEquals(1, api.provisions, "forgetPlacement must never call provider");
+            join(provider.ensureResource(request, overflow, null));
+
+            // FAILED also frees slot 1.
+            provider.forgetPlacement(new RuntimeBindingRecord("binding-1", request, seed1, 1,
+                    RuntimeBindingRecord.State.FAILED, null, handle1, 0, false, null, null, 0, 2,
+                    null, null, now));
+            var secondOverflow = RuntimeProvisionSeed.create("overflow-2", 1);
+            join(provider.ensureResource(request, secondOverflow, null));
+        }
+    }
+
+    @Test
+    void reclaimsCrossReplicaRetiredAndPurgedBindingsAtCapacity() throws Exception {
+        var api = new Provider();
+        var source = source();
+        var bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]));
+        try (var replicaA = new ExternalRuntimeProvisioner(api, "provider-a", Duration.ofSeconds(1), bindings)) {
+            List<RuntimeBindingRecord> records = new ArrayList<>(ExternalRuntimeProvisioner.MAX_PLACEMENTS);
+            RuntimeLease liveLease = null;
+            for (int n = 0; n < ExternalRuntimeProvisioner.MAX_PLACEMENTS; n++) {
+                String tenant = n == 1 ? "tenant-failed" : "tenant";
+                var req = replicaA.createRequest(new RuntimeScope(tenant, "workspace", "1", "/workspace",
+                        "sha256:" + "a".repeat(64), "session"), "harness-" + n);
+                var record = bindings.findOrCreate(req);
+                records.add(record);
+                join(replicaA.ensureResource(req, record.getProvisionSeed(), null));
+                if (n == 3) {
+                    liveLease = join(replicaA.provision(req, record.getProvisionSeed()));
+                }
+            }
+            assertTrue(replicaA.isUsable(liveLease));
+
+            // All 1024 bindings are active in SQL, so a 1025th binding is rejected on both reserve and ensure.
+            var extra1Req = replicaA.createRequest(new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                    "sha256:" + "a".repeat(64), "session"), "harness-extra-1");
+            var extra1 = bindings.claimOperation(bindings.findOrCreate(extra1Req).getBindingId(),
+                    "broker-a", Duration.ofMinutes(1));
+            assertEquals("runtime_external_capacity",
+                    assertThrows(RuntimeBrokerException.class, () -> replicaA.reserveResource(extra1)).getCode());
+            var ensureFail = (RuntimeBrokerException) assertThrows(CompletionException.class,
+                    () -> join(replicaA.ensureResource(extra1Req, extra1.getProvisionSeed(), null))).getCause();
+            assertEquals("runtime_external_capacity", ensureFail.getCode());
+
+            // Simulate another replica retiring binding[0] -> RELEASED, binding[1] -> FAILED,
+            // and retention purging binding[2] directly in SQL without notifying replicaA.
+            transitionBinding(bindings, records.get(0).getBindingId(), RuntimeBindingRecord.State.RELEASED);
+            transitionBinding(bindings, records.get(1).getBindingId(), RuntimeBindingRecord.State.FAILED);
+            try (var connection = source.getConnection();
+                    var clearSlot = connection.prepareStatement(
+                            "UPDATE ma_runtime_slot SET active_binding_id = NULL WHERE active_binding_id = ?");
+                    var deleteRow = connection.prepareStatement(
+                            "DELETE FROM ma_runtime_binding WHERE binding_id = ?")) {
+                clearSlot.setString(1, records.get(2).getBindingId());
+                clearSlot.executeUpdate();
+                deleteRow.setString(1, records.get(2).getBindingId());
+                assertEquals(1, deleteRow.executeUpdate());
+            }
+
+            // Keep binding[3] READY in SQL and verify it is never evicted during reclamation.
+            var claimed3 = bindings.claimOperation(records.get(3).getBindingId(), "broker-b", Duration.ofMinutes(1));
+            var handle3 = join(replicaA.ensureResource(records.get(3).getRequest(),
+                    records.get(3).getProvisionSeed(), null));
+            bindings.compareAndSet(claimed3, claimed3.withAttestation(liveLease, handle3, Instant.now(), Instant.now()));
+            bindings.releaseOperation(claimed3.getBindingId(), "broker-b", claimed3.getOperationGeneration());
+
+            // Replica A now reclaims all 3 retired/purged slots across reserveResource, ensureResource, and reconcile.
+            replicaA.reserveResource(extra1);
+            join(replicaA.ensureResource(extra1Req, extra1.getProvisionSeed(), null));
+
+            var extra2Req = replicaA.createRequest(new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                    "sha256:" + "a".repeat(64), "session"), "harness-extra-2");
+            var extra2 = bindings.findOrCreate(extra2Req);
+            join(replicaA.ensureResource(extra2Req, extra2.getProvisionSeed(), null));
+
+            var extra3Req = replicaA.createRequest(new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                    "sha256:" + "a".repeat(64), "session"), "harness-extra-3");
+            var extra3 = bindings.findOrCreate(extra3Req);
+            RuntimeResourceHandle extra3Handle;
+            try (var replicaB = new ExternalRuntimeProvisioner(api, "provider-a", Duration.ofSeconds(1), bindings)) {
+                extra3Handle = join(replicaB.ensureResource(extra3Req, extra3.getProvisionSeed(), null));
+                join(replicaB.provision(extra3Req, extra3.getProvisionSeed()));
+            }
+            assertEquals(RuntimeObservation.Outcome.READY,
+                    join(replicaA.reconcile(extra3Req, extra3.getProvisionSeed(), extra3Handle, null)).getOutcome());
+
+            // The active binding[3] must remain intact and usable.
+            assertTrue(replicaA.isUsable(liveLease));
+
+            // All 1024 slots are now occupied by active bindings again -> 1028th fails with capacity.
+            var extra4Req = replicaA.createRequest(new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                    "sha256:" + "a".repeat(64), "session"), "harness-extra-4");
+            var extra4 = bindings.findOrCreate(extra4Req);
+            var exhausted = (RuntimeBrokerException) assertThrows(CompletionException.class,
+                    () -> join(replicaA.ensureResource(extra4Req, extra4.getProvisionSeed(), null))).getCause();
+            assertEquals("runtime_external_capacity", exhausted.getCode());
+        }
+    }
+
+    @Test
+    void reclaimFailsClosedOnRepositoryErrorWithoutEvictingLivePlacements() {
+        var api = new Provider();
+        var source = source();
+        var realBindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]));
+        var failQuery = new AtomicBoolean(true);
+        RuntimeBindingRepository flaky = (RuntimeBindingRepository) java.lang.reflect.Proxy.newProxyInstance(
+                RuntimeBindingRepository.class.getClassLoader(),
+                new Class<?>[] {RuntimeBindingRepository.class},
+                (proxy, method, args) -> {
+                    if ("findActiveProvisionRequests".equals(method.getName()) && failQuery.get()) {
+                        throw new IllegalStateException("database unavailable");
+                    }
+                    return method.invoke(realBindings, args);
+                });
+        try (var provider = new ExternalRuntimeProvisioner(api, "provider-a", Duration.ofSeconds(1), flaky)) {
+            RuntimeBindingRecord first = null;
+            RuntimeLease firstLease = null;
+            for (int n = 0; n < ExternalRuntimeProvisioner.MAX_PLACEMENTS; n++) {
+                var req = provider.createRequest(new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                        "sha256:" + "a".repeat(64), "session"), "harness-flaky-" + n);
+                var record = realBindings.findOrCreate(req);
+                join(provider.ensureResource(req, record.getProvisionSeed(), null));
+                if (n == 0) {
+                    first = record;
+                    firstLease = join(provider.provision(req, record.getProvisionSeed()));
+                }
+            }
+            var extraReq = provider.createRequest(new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                    "sha256:" + "a".repeat(64), "session"), "harness-flaky-extra");
+            var extra = realBindings.findOrCreate(extraReq);
+
+            // Catalog read error must fail closed with 503 and keep every live placement usable.
+            var duringOutage = (RuntimeBrokerException) assertThrows(CompletionException.class,
+                    () -> join(provider.ensureResource(extraReq, extra.getProvisionSeed(), null))).getCause();
+            assertEquals("runtime_external_capacity", duringOutage.getCode());
+            assertTrue(provider.isUsable(firstLease));
+
+            // Once catalog recovers and first binding is RELEASED, the next admission succeeds immediately.
+            transitionBinding(realBindings, first.getBindingId(), RuntimeBindingRecord.State.RELEASED);
+            failQuery.set(false);
+            join(provider.ensureResource(extraReq, extra.getProvisionSeed(), null));
+            assertFalse(provider.isUsable(firstLease));
+        }
+    }
+
+    private static void transitionBinding(JdbcRuntimeBindingRepository bindings, String bindingId,
+            RuntimeBindingRecord.State targetState) {
+        var claimed = bindings.claimOperation(bindingId, "peer-broker", Duration.ofMinutes(1));
+        bindings.compareAndSet(claimed, claimed.withState(targetState, claimed.getLease(), Instant.now()));
+        bindings.releaseOperation(bindingId, "peer-broker", claimed.getOperationGeneration());
+    }
+
+    @Test
     void startingPollsUntilRunning() {
         var api = new Provider();
         api.startingLeft = 2;
@@ -438,6 +643,56 @@ class ExternalRuntimeProvisionerTest {
         }
     }
 
+    @Test
+    void brokerTracerWiringPropagatesContextThroughExternalProvisionerConfirmAttestAndExecutor() throws Exception {
+        var api = new Provider();
+        var source = source();
+        var bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]));
+        List<String> attestTraceparents = new CopyOnWriteArrayList<>();
+        List<String> attestTracestates = new CopyOnWriteArrayList<>();
+        var worker = worker(api, attestTraceparents, attestTracestates);
+        var spans = new SpanRecorder();
+        var observedProvisionContext = new AtomicReference<TraceContext>();
+        api.onObserve = () -> spans.tracer.currentContext().ifPresent(observedProvisionContext::set);
+
+        var brokerTransport = new HttpRuntimeTransport().withTracer(spans.tracer);
+        var provider = provisioner(api);
+        try (var provisioner = new WorkspaceRuntimeProvisioner(
+                        new RoutingRuntimeProvisioner(Map.of(provider.kind(), provider), ignored -> provider.kind()),
+                        null, null);
+                var broker = new RuntimeBrokerService(
+                        ignored -> CompletableFuture.completedFuture(request(provider).getScope()),
+                        provisioner, brokerTransport, bindings, new JdbcRuntimeSessionRepository(source),
+                        new JdbcToolExecutionRepository(source), "broker", Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            broker.configureTracer(spans.tracer);
+            TraceContext provisionParent = TraceContext.parse(
+                    "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01", "vendor=prov");
+            spans.tracer.spanBuilder("caller-provision").parent(provisionParent).call(ignored -> {
+                join(broker.warm("harness"));
+                return null;
+            });
+            assertEquals(provisionParent.traceId(), observedProvisionContext.get().traceId());
+
+            TraceContext confirmParent = TraceContext.parse(
+                    "00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01", "vendor=confirm");
+            String confirmCallerSpanId = spans.tracer.spanBuilder("caller-confirm").parent(confirmParent).call(span -> {
+                join(broker.warm("harness"));
+                return span.traceContext().orElseThrow().spanId();
+            });
+
+            assertEquals(2, attestTraceparents.size());
+            var attestSpan = spans.spans("managed_agent.runtime.attest").stream().findFirst().orElseThrow();
+            assertEquals("00-" + provisionParent.traceId() + "-" + attestSpan.getSpanId() + "-01",
+                    attestTraceparents.get(0));
+            assertEquals("vendor=prov", attestTracestates.get(0));
+            assertEquals("00-" + confirmParent.traceId() + "-" + confirmCallerSpanId + "-01",
+                    attestTraceparents.get(1));
+            assertEquals("vendor=confirm", attestTracestates.get(1));
+        } finally {
+            worker.stop(0);
+        }
+    }
+
     private static void assertSameLease(RuntimeLease expected, RuntimeLease actual) {
         assertEquals(expected.getRuntimeInstanceId(), actual.getRuntimeInstanceId());
         assertEquals(expected.getLeaseId(), actual.getLeaseId());
@@ -461,8 +716,19 @@ class ExternalRuntimeProvisionerTest {
     }
 
     private static HttpServer worker(Provider api) throws Exception {
+        return worker(api, null, null);
+    }
+
+    private static HttpServer worker(Provider api, List<String> traceparents, List<String> tracestates)
+            throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/internal/managed-runtime/v2/attest", exchange -> {
+            if (traceparents != null) {
+                traceparents.add(exchange.getRequestHeaders().getFirst(TraceContext.TRACEPARENT));
+            }
+            if (tracestates != null) {
+                tracestates.add(exchange.getRequestHeaders().getFirst(TraceContext.TRACESTATE));
+            }
             exchange.getRequestBody().readAllBytes();
             var boot = (Map<?, ?>) api.provisionRequest.get("boot");
             var response = new LinkedHashMap<String, Object>();
@@ -503,6 +769,7 @@ class ExternalRuntimeProvisionerTest {
         private RuntimeBrokerException failure;
         private RuntimeBrokerException provisionFailure;
         private Runnable closing;
+        private Runnable onObserve;
         private String endpoint = "https://worker.example/";
         private String state = "RUNNING";
         private int startingLeft;
@@ -531,6 +798,9 @@ class ExternalRuntimeProvisionerTest {
         public CompletionStage<Map<String, Object>> observe(Map<String, Object> request) {
             observations++;
             observeRequest = request;
+            if (onObserve != null) {
+                onObserve.run();
+            }
             if (closing != null) {
                 closing.run();
             }

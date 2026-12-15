@@ -13,6 +13,7 @@ import {
   type CommandContext,
 } from '../ui/commands/types.js';
 import type { MessageActionReturn, Config } from '@qwen-code/core';
+import { startupProfiler, resolveWorkflowsEnabled } from '@qwen-code/core';
 import { aboutCommand } from '../ui/commands/aboutCommand.js';
 import { releaseNotesCommand } from '../ui/commands/releaseNotesCommand.js';
 import { agentsCommand } from '../ui/commands/agentsCommand.js';
@@ -86,6 +87,7 @@ export class BuiltinCommandLoader implements ICommandLoader {
    * @returns A promise that resolves to an array of `SlashCommand` objects.
    */
   async loadCommands(_signal: AbortSignal): Promise<SlashCommand[]> {
+    const handle = startupProfiler.start('load_builtin_commands');
     const terminalSetupCommands =
       this.config?.isInteractive?.() === true &&
       this.config.getAcpMode?.() !== true
@@ -181,10 +183,11 @@ export class BuiltinCommandLoader implements ICommandLoader {
       settingsCommand,
       statuslineCommand,
       tasksCommand,
-      workflowsCommand,
+      ...(resolveWorkflowsEnabled() ? [workflowsCommand] : []),
       vimCommand,
       ...terminalSetupCommands,
     ];
+    handle?.end();
     const commands = allDefinitions.filter(
       (cmd): cmd is SlashCommand => cmd !== null,
     );

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithCodeModeFields } from '../code-mode/tool-call-runtime.js';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { TaskStopTool } from './task-stop.js';
 import { BackgroundTaskRegistry } from '../agents/background-tasks.js';
@@ -161,7 +162,15 @@ describe('TaskStopTool', () => {
         abortController: ac,
       });
 
-      const result = await stop('bg_a1b2c3d4');
+      const result = await runWithCodeModeFields(() => stop('bg_a1b2c3d4'));
+      expect(result.codeModeData).toEqual({
+        fields: {
+          task_id: 'bg_a1b2c3d4',
+          kind: 'shell',
+          task_status: 'cancellation_requested',
+          output_file: '/tmp/bg-out/shell-bg_a1b2c3d4.output',
+        },
+      });
 
       expect(result.error).toBeUndefined();
       expect(result.llmContent).toContain('background shell "bg_a1b2c3d4"');

@@ -36,10 +36,12 @@ import {
 } from './hookAggregator.js';
 import type { HookRegistry } from './hookRegistry.js';
 import { hookResultsToAttachments } from './hookAttachmentHelpers.js';
+import { AsyncHookResponseAttachment } from '../attachments/models/hook-attachments.js';
 import {
   HookType,
   HookEventName,
   getHookDisplayText,
+  truncateHookOutput,
   getHookIdentity,
   getHookPluginAttribution,
   isUserVisibleHook,
@@ -89,7 +91,10 @@ import {
   type PermissionDeniedInput,
   type StopFailureErrorType,
   type StopFailureOptions,
+  type HookOutcome,
+  type ModelSwitchFields,
 } from './types.js';
+import { type HookTelemetryFailureKind } from './hook-event.js';
 import { runLogger } from '../utils/runLogger.js';
 import { coreEvents, CoreEvent } from '../utils/events.js';
 import {
@@ -201,6 +206,37 @@ export async function flushPendingAsyncRewakeHooks(): Promise<void> {
 }
 
 /**
+ * Derive the business outcome for hook telemetry. The runner only sets
+ * `outcome` on some paths (agent hooks, forced-settle branches); all other
+ * paths are derived here so telemetry always carries an outcome.
+ */
+export function deriveHookOutcome(result: HookExecutionResult): HookOutcome {
+  if (result.outcome) return result.outcome;
+  if (result.failureKind === 'timeout' || result.failureKind === 'cancelled') {
+    return 'cancelled';
+  }
+  if (result.success) {
+    return result.output?.decision === 'deny' ? 'blocking' : 'success';
+  }
+  // Exit code 2 is an explicit hook policy decision (deny/block), not a failure
+  return result.exitCode === EXIT_CODE_BLOCK
+    ? 'blocking'
+    : 'non_blocking_error';
+}
+
+export function deriveHookFailureKind(
+  result: HookExecutionResult,
+  outcome: HookOutcome,
+): HookTelemetryFailureKind | undefined {
+  if (outcome === 'success' || outcome === 'blocking') return undefined;
+  if (result.failureKind) return result.failureKind;
+  if (result.exitCode !== undefined && result.exitCode !== 0) {
+    return 'nonzero_exit';
+  }
+  return undefined;
+}
+
+/**
  * Hook event bus that coordinates hook execution across the system
  */
 export class HookEventHandler {
@@ -217,7 +253,13 @@ export class HookEventHandler {
    * `drainPendingAsyncContext()`.
    */
   private static readonly MAX_PENDING_ASYNC_CONTEXTS = 100;
-  private pendingAsyncContexts: string[] = [];
+  private pendingAsyncHookAttachments: AsyncHookResponseAttachment[] = [];
+  private disposed = false;
+
+  dispose(): void {
+    this.disposed = true;
+    this.pendingAsyncHookAttachments = [];
+  }
 
   constructor(
     context: AgentLoopContext,
@@ -238,15 +280,23 @@ export class HookEventHandler {
    * Normal synchronous result aggregation applies: the last output containing
    * `hookSpecificOutput.images` in aggregation order wins and is validated below.
    */
-  async fireImagePrepareEvent(input: ImagePrepareRequest, signal?: AbortSignal) {
+  async fireImagePrepareEvent(
+    input: ImagePrepareRequest,
+    signal?: AbortSignal,
+  ) {
     signal?.throwIfAborted();
     const config = this.context.config;
     const key = input.modelKey ?? config.getModel();
     const route = config.getCustomProviderRegistry().getModelDescriptor(key);
     const identity = config.getModelRequestIdentity();
-    const model = route ? undefined : await config.getModelProviderManager().getModel(key);
+    const model = route
+      ? undefined
+      : await config.getModelProviderManager().getModel(key);
     signal?.throwIfAborted();
-    if ((!input.modelKey && key !== config.getModel()) || identity !== config.getModelRequestIdentity()) {
+    if (
+      (!input.modelKey && key !== config.getModel()) ||
+      identity !== config.getModelRequestIdentity()
+    ) {
       throw new Error('Session model changed while preparing input.');
     }
     if (!route && !model) {
@@ -283,19 +333,114 @@ export class HookEventHandler {
   }
 
   /**
-   * Drain all accumulated async hook context strings.
-   *
-   * Call this before the next model turn to retrieve any context that
-   * background hooks produced since the last drain. Returns `undefined`
-   * if no async hooks completed.
+   * Drain all accumulated async hook responses as typed attachments.
    */
-  drainPendingAsyncContext(): string | undefined {
-    if (this.pendingAsyncContexts.length === 0) {
-      return undefined;
+  drainPendingAsyncHookAttachments(): AsyncHookResponseAttachment[] {
+    if (this.pendingAsyncHookAttachments.length === 0) {
+      return [];
     }
-    const merged = this.pendingAsyncContexts.join('\n');
-    this.pendingAsyncContexts = [];
-    return merged;
+    const drained = this.pendingAsyncHookAttachments;
+    this.pendingAsyncHookAttachments = [];
+    return drained;
+  }
+
+  async firePreModelSwitchEvent(
+    fields: ModelSwitchFields,
+    signal?: AbortSignal,
+  ): Promise<AggregatedHookResult> {
+    const input = await this.createModelSwitchInput(
+      HookEventName.PreModelSwitch,
+      fields,
+    );
+    return this.executeHooks(
+      HookEventName.PreModelSwitch,
+      input,
+      { trigger: input.to_model },
+      signal,
+    );
+  }
+
+  async firePostModelSwitchEvent(
+    fields: ModelSwitchFields,
+    signal?: AbortSignal,
+  ): Promise<AggregatedHookResult> {
+    const input = await this.createModelSwitchInput(
+      HookEventName.PostModelSwitch,
+      fields,
+    );
+    const result = await this.executeHooks(
+      HookEventName.PostModelSwitch,
+      input,
+      { trigger: input.to_model },
+      signal,
+    );
+    if (!result.success) return result;
+    const rawContext =
+      result.finalOutput?.getAdditionalContext() ||
+      result.finalOutput?.getStdoutContent();
+    const context = rawContext ? truncateHookOutput(rawContext) : undefined;
+    if (
+      !this.disposed &&
+      input.session_id === this.context.config.getSessionId() &&
+      context
+    ) {
+      if (
+        this.pendingAsyncHookAttachments.length >=
+        HookEventHandler.MAX_PENDING_ASYNC_CONTEXTS
+      ) {
+        runLogger.warn(
+          `Pending async contexts limit reached (${HookEventHandler.MAX_PENDING_ASYNC_CONTEXTS}). Dropping PostModelSwitch context.`,
+        );
+      } else {
+        const isAdditionalContext = Boolean(
+          result.finalOutput?.getAdditionalContext(),
+        );
+        this.pendingAsyncHookAttachments.push(
+          new AsyncHookResponseAttachment({
+            type: 'async_hook_response',
+            hookEvent: HookEventName.PostModelSwitch,
+            ...(isAdditionalContext
+              ? { additionalContext: context }
+              : { stdoutContent: context }),
+          }),
+        );
+      }
+    }
+    return result;
+  }
+
+  private async createModelSwitchInput(
+    event: HookEventName.PreModelSwitch | HookEventName.PostModelSwitch,
+    fields: ModelSwitchFields,
+  ): Promise<HookInput & ModelSwitchFields> {
+    // Snapshot identity before awaiting: async hooks must not resolve a later
+    // model, identity, or working directory into their input.
+    const sessionId = this.context.config.getSessionId();
+    const transcriptPath = this.context.config.getActiveSessionTranscriptPath();
+    const cwd = this.context.config.getWorkingDir();
+    // Payload and matcher both use the destination model's display name.
+    // Resolution must not swallow the notification: fall back to catalog keys.
+    let fromModel = fields.from_model;
+    let toModel = fields.to_model;
+    try {
+      [fromModel, toModel] = await this.resolveModelNames([
+        fields.from_model,
+        fields.to_model,
+      ]);
+    } catch (error) {
+      runLogger.warn(
+        '[ModelSwitch] Failed to resolve model display names; using catalog keys.',
+        error,
+      );
+    }
+    return {
+      session_id: sessionId,
+      transcript_path: transcriptPath,
+      cwd,
+      hook_event_name: event,
+      from_model: fromModel,
+      to_model: toModel,
+    };
   }
 
   /**
@@ -522,6 +667,8 @@ export class HookEventHandler {
     const sessionMetrics = {
       startedAtMs: Date.now(),
       product: getClientMetadata().business_product,
+      organizationId:
+        this.context.config.getTelemetryIdentityContext().organizationId,
       workspaceRoot: this.context.config.getProjectRoot(),
     };
     const input: SessionStartInput = {
@@ -820,14 +967,29 @@ export class HookEventHandler {
       ...(imageUrls?.length ? { image_urls: [...imageUrls] } : {}),
     };
 
-    return this.executeHooks(
+    const startedAtMs = performance.now();
+    const measurement = { count: 0, failed: false };
+    const result = await this.executeHooks(
       HookEventName.UserPromptSubmit,
       input,
       undefined,
       signal,
       undefined,
       requestAttribution,
+      measurement,
     );
+    const completedAtMs = performance.now();
+    // An internal failure leaves coverage unknown rather than reporting zero.
+    if (measurement.failed) return result;
+    return {
+      ...result,
+      userPromptSubmitTiming: {
+        count: measurement.count,
+        blockingMs: measurement.count === 0 ? 0 : completedAtMs - startedAtMs,
+        startedAtMs,
+        completedAtMs,
+      },
+    };
   }
 
   /**
@@ -1270,14 +1432,14 @@ export class HookEventHandler {
     signal?: AbortSignal,
     toolUseId?: string,
     requestAttribution: HookRequestAttribution = {},
+    measurement?: { count: number; failed: boolean },
   ): Promise<AggregatedHookResult> {
     // Capture before awaiting: background hooks must retain the originating turn.
     const correlation: HookRequestAttribution = {
       ...requestAttribution,
       requestSetId:
         requestAttribution.requestSetId ??
-        ('request_set_id' in input &&
-        typeof input.request_set_id === 'string'
+        ('request_set_id' in input && typeof input.request_set_id === 'string'
           ? input.request_set_id
           : undefined) ??
         getRequestSetIdFromContext(),
@@ -1317,6 +1479,9 @@ export class HookEventHandler {
       const asyncHookConfigs = isQueryEnd ? [] : plannedAsyncConfigs;
       const hookIdentity = getHookIdentity(eventName, plan.matchQuery);
 
+      // Telemetry records every hook in the plan. UI lifecycle events cover
+      // only user-visible hooks, numbered within that subset, so the status
+      // row's k/n progress never waits on a hidden System/Runtime hook.
       const batchId = randomUUID();
       const agentId = this.getCurrentAgentId();
       // Plan index -> 1-based ordinal among user-visible hooks.
@@ -1329,6 +1494,7 @@ export class HookEventHandler {
       const visibleTotal = visibleOrdinals.size;
 
       const onHookStart = (config: HookConfig, index: number) => {
+        if (measurement) measurement.count++;
         const fields = {
           sessionId: input.session_id,
           turnId: this.context.promptId,
@@ -1402,6 +1568,7 @@ export class HookEventHandler {
           hookIdentity,
           signal,
           correlation,
+          measurement,
         );
       }
 
@@ -1450,13 +1617,7 @@ export class HookEventHandler {
       this.processCommonHookOutputFields(aggregated, eventName);
 
       // Log hook execution
-      this.logHookExecution(
-        eventName,
-        input,
-        results,
-        aggregated,
-        correlation,
-      );
+      this.logHookExecution(eventName, input, results, aggregated, correlation);
 
       // Build structured attachments (errors, cancellations, system messages)
       // for display in the TUI. Call sites push these into
@@ -1471,6 +1632,7 @@ export class HookEventHandler {
 
       return aggregated;
     } catch (error) {
+      if (measurement) measurement.failed = true;
       runLogger.error(`Hook event bus error for ${eventName}: ${error}`);
 
       if (eventName === HookEventName.PreToolUse) {
@@ -1501,6 +1663,7 @@ export class HookEventHandler {
     hookIdentity: string = eventName,
     signal?: AbortSignal,
     correlation: HookRequestAttribution = {},
+    measurement?: { count: number },
   ): void {
     // Separate asyncRewake hooks from normal async hooks (single pass)
     const normalAsync: HookConfig[] = [];
@@ -1515,6 +1678,7 @@ export class HookEventHandler {
 
     const emitAsyncHookStart =
       (totalHooks: number) => (config: HookConfig, index: number) => {
+        if (measurement) measurement.count++;
         emitHookStarted({
           sessionId: input.session_id,
           turnId: this.context.promptId,
@@ -1551,64 +1715,97 @@ export class HookEventHandler {
       });
     };
 
-    // Normal async hooks: existing behaviour (fire-and-forget, collect additionalContext)
+    // Normal async hooks: fire-and-forget, enqueue each completed hook immediately
+    // so a slow or timing-out sibling hook never delays already-completed ones.
     if (normalAsync.length > 0) {
+      let sessionDropLogged = false;
+      const onNormalAsyncHookEnd = (
+        config: HookConfig,
+        result: HookExecutionResult,
+      ) => {
+        emitAsyncHookEnd(config, result);
+
+        // Remove async hooks marked with `once` immediately upon completion.
+        this.processOnceHooks([result], context);
+
+        const sessionChanged =
+          this.disposed ||
+          input.session_id !== this.context.config.getSessionId();
+        if (sessionChanged) {
+          if (!sessionDropLogged) {
+            sessionDropLogged = true;
+            runLogger.warn(
+              `Dropping async hook context for ${eventName}: session changed or handler disposed.`,
+            );
+          }
+          return;
+        }
+
+        if (!result.success) {
+          const hookName = getHookDisplayText(result.hookConfig);
+          runLogger.warn(
+            `Async hook [${hookName}] for ${eventName} failed: ${result.error?.message}`,
+          );
+          return;
+        }
+
+        const output = result.output;
+        if (!output) return;
+
+        const specific = output.hookSpecificOutput;
+        if (
+          this.pendingAsyncHookAttachments.length >=
+          HookEventHandler.MAX_PENDING_ASYNC_CONTEXTS
+        ) {
+          runLogger.warn(
+            `Pending async contexts limit reached (${HookEventHandler.MAX_PENDING_ASYNC_CONTEXTS}). Dropping additional context from async hook.`,
+          );
+          return;
+        }
+
+        const hookName = getHookDisplayText(result.hookConfig);
+        if (
+          specific &&
+          'additionalContext' in specific &&
+          // eslint-disable-next-line eslint-js/no-restricted-syntax
+          typeof specific['additionalContext'] === 'string'
+        ) {
+          this.pendingAsyncHookAttachments.push(
+            new AsyncHookResponseAttachment({
+              type: 'async_hook_response',
+              hookEvent: String(eventName),
+              hookName,
+              additionalContext: specific['additionalContext'],
+            }),
+          );
+        } else if (output.stdoutContent) {
+          // Only shell hook stdout reaches the model via async_hook_response.
+          // JSON hook systemMessage is UI-only and must NOT leak to model.
+          this.pendingAsyncHookAttachments.push(
+            new AsyncHookResponseAttachment({
+              type: 'async_hook_response',
+              hookEvent: String(eventName),
+              hookName,
+              stdoutContent: output.stdoutContent,
+            }),
+          );
+        }
+      };
+
       void (async () => {
         try {
-          const results = await this.hookRunner.executeHooksParallel(
+          await this.hookRunner.executeHooksParallel(
             normalAsync,
             eventName,
             input,
             emitAsyncHookStart(normalAsync.length),
-            emitAsyncHookEnd,
+            onNormalAsyncHookEnd,
             signal,
             {
               schemaFailureMode: 'plain-text-fallback',
               requestAttribution: correlation,
             },
           );
-
-          // Remove async hooks marked with `once` after successful execution
-          this.processOnceHooks(results, context);
-
-          for (const result of results) {
-            if (!result.success) {
-              const hookName = getHookDisplayText(result.hookConfig);
-              runLogger.warn(
-                `Async hook [${hookName}] for ${eventName} failed: ${result.error?.message}`,
-              );
-              continue;
-            }
-
-            // Collect additionalContext from the hook output
-            const output = result.output;
-            if (!output) continue;
-
-            const specific = output.hookSpecificOutput;
-            if (
-              this.pendingAsyncContexts.length >=
-              HookEventHandler.MAX_PENDING_ASYNC_CONTEXTS
-            ) {
-              runLogger.warn(
-                `Pending async contexts limit reached (${HookEventHandler.MAX_PENDING_ASYNC_CONTEXTS}). Dropping additional context from async hook.`,
-              );
-              break;
-            }
-
-            if (
-              specific &&
-              'additionalContext' in specific &&
-              // eslint-disable-next-line eslint-js/no-restricted-syntax
-              typeof specific['additionalContext'] === 'string'
-            ) {
-              this.pendingAsyncContexts.push(specific['additionalContext']);
-            } else if (output.stdoutContent) {
-              // Only shell hook stdout reaches the model via pendingAsyncContexts.
-              // JSON hook systemMessage is UI-only and must NOT leak to model.
-              this.pendingAsyncContexts.push(output.stdoutContent);
-            }
-          }
-
         } catch (error) {
           runLogger.warn(
             `Async hooks background execution error for ${eventName}: ${error}`,
@@ -1677,7 +1874,6 @@ export class HookEventHandler {
                 : {}),
             });
           }
-
         } catch (error) {
           runLogger.warn(
             `[asyncRewake] Hook background execution error for ${eventName}: ${error}`,
@@ -1730,7 +1926,7 @@ export class HookEventHandler {
   }
 
   /**
-   * Resolve the model field carried by hook payloads.
+   * Resolve catalog keys to the display names carried by hook payloads.
    *
    * Reads the in-memory catalog snapshot only: PreToolUse and PostToolUse build
    * a payload around every tool call, so refreshing the catalog here would put
@@ -1738,17 +1934,30 @@ export class HookEventHandler {
    * no entry for the key, the key itself is the fallback — hooks still receive
    * a model identifier instead of a missing field.
    */
-  private async resolveModelName(model?: string): Promise<string | undefined> {
-    if (!model) return undefined;
+  private async resolveModelNames(
+    keys: readonly string[],
+  ): Promise<string[]> {
     const models = await this.context.config
       .getModelProviderManager()
       .listModels({ cachedOnly: true });
-    const entry =
-      models.find((candidate) => candidate.key === model) ??
-      models.find(
-        (candidate) => candidate.key.toLowerCase() === model.toLowerCase(),
-      );
-    return entry?.displayName?.trim() || model;
+    // Index once per call; the first entry for a key wins, as with find().
+    const exact = new Map<string, (typeof models)[number]>();
+    const folded = new Map<string, (typeof models)[number]>();
+    for (const model of models) {
+      if (!exact.has(model.key)) exact.set(model.key, model);
+      const lower = model.key.toLowerCase();
+      if (!folded.has(lower)) folded.set(lower, model);
+    }
+    return keys.map((key) => {
+      const entry = exact.get(key) ?? folded.get(key.toLowerCase());
+      return entry?.displayName?.trim() || key;
+    });
+  }
+
+  private async resolveModelName(model?: string): Promise<string | undefined> {
+    if (!model) return undefined;
+    const [name] = await this.resolveModelNames([model]);
+    return name;
   }
 
   /**
@@ -1764,7 +1973,9 @@ export class HookEventHandler {
       transcript_path: this.context.config.getActiveSessionTranscriptPath(),
       cwd: this.context.config.getWorkingDir(),
       hook_event_name: eventName,
-      workspace_dirs: this.context.config.getWorkspaceContext().getDirectories(),
+      workspace_dirs: this.context.config
+        .getWorkspaceContext()
+        .getDirectories(),
       ...(modelName && { model: modelName }),
     };
   }
@@ -1878,6 +2089,8 @@ export class HookEventHandler {
       );
     }
 
+    // Log individual hook calls to telemetry
+
     // Log individual errors
     for (const error of aggregated.errors) {
       runLogger.warn(`Hook execution error: ${error.message}`);
@@ -1906,5 +2119,4 @@ export class HookEventHandler {
       runLogger.debug(`Hook requested to stop execution: ${stopReason}`);
     }
   }
-
 }

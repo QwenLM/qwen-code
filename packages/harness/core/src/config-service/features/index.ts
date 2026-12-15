@@ -22,6 +22,7 @@ import { registerCodeModeFeature } from './codeMode.js';
 import { registerDynamicTurnBudgetFeature } from './dynamicTurnBudget.js';
 import { registerPromptSuggestionFeature } from './promptSuggestion.js';
 import { registerAsyncUserInteractionFeature } from './asyncUserInteraction.js';
+import { registerTranscriptResumeFastReadFeature } from './transcriptResumeFastRead.js';
 
 /**
  * Register all built-in feature gates.
@@ -46,5 +47,6 @@ export function registerBuiltInFeatures(): void {
   registerDynamicTurnBudgetFeature();
   registerPromptSuggestionFeature();
   registerAsyncUserInteractionFeature();
+  registerTranscriptResumeFastReadFeature();
   // Future: registerAwarenessFeature(), registerModelRouteFeature(), ...
 }

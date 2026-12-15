@@ -88,8 +88,8 @@ export function createPermissionRequestHookBridge(
       }
       return permission;
     },
-    get askFacts() {
-      return config.permissionAskChannel.askFacts;
+    get askMetrics() {
+      return config.permissionTelemetry.askMetrics;
     },
     get settingsWriter() {
       return config.permission?.getSettingsWriter?.();

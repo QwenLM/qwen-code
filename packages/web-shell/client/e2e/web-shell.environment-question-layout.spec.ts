@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -7,6 +7,66 @@ import {
   turnCompleteEvent,
   userTextEvent,
 } from './utils/mockDaemon';
+
+test('long questions keep actions visible while options scroll @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const scenario = createWebShellDaemonScenario({ events: [] });
+  const daemon = await installMockDaemon(page, scenario, { baseURL });
+  await page.goto(`/session/${scenario.sessionId}?lang=en`);
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  const prompt = 'Which artifacts should I keep for the next release?';
+  await daemon.sendEvent(
+    permissionRequestEvent('long-question', {
+      id: 1,
+      sessionId: scenario.sessionId,
+      toolCall: {
+        toolCallId: 'long-question',
+        title: 'Ask user 1 question',
+        kind: 'think',
+        _meta: { toolName: 'ask_user_question' },
+        rawInput: {
+          questions: [
+            {
+              header: 'Artifacts',
+              question: prompt,
+              options: ['Reports', 'Screenshots', 'Logs', 'Traces'].map(
+                (label) => ({
+                  label,
+                  description: `Keep ${label} from all successful runs on every supported platform, including the original files and the summary generated for each release candidate. Archive the rest separately for later review.`,
+                }),
+              ),
+            },
+          ],
+        },
+      },
+    }),
+  );
+  const card = page.locator('[data-web-shell-ask-panel]');
+  await expect(card).toContainText(prompt);
+  const submit = card.getByRole('button', { name: /^Submit/ });
+  const ignore = card.getByRole('button', { name: /^Ignore/ });
+  const last = card.getByRole('radio', { name: /Traces/ });
+  for (const size of [
+    { width: 390, height: 844 },
+    { width: 900, height: 650 },
+  ]) {
+    await page.setViewportSize(size);
+    await expect(last).not.toBeInViewport({ ratio: 1 });
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await expect(ignore).toBeInViewport({ ratio: 1 });
+  }
+  await last.click();
+  await expect(submit).toBeInViewport({ ratio: 1 });
+  await expect(ignore).toBeInViewport({ ratio: 1 });
+  await submit.click();
+  await expect.poll(() => daemon.permissionRequests()).toHaveLength(1);
+  expect(daemon.permissionRequests()[0].body).toMatchObject({
+    answers: { '0': 'Traces' },
+  });
+});
 
 test('floating environment panel and pending question stay reachable @smoke', async ({
   page,

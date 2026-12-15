@@ -113,6 +113,10 @@ The installer converts the Qoder manifest to `qwen-extension.json` and preserves
 
 When a Qoder plugin contains `system-prompt.md` at its root, Qwen Code loads it as extension context. If the plugin also contains `QWEN.md` or declares other context files, all context files are retained and deduplicated.
 
+Qoder [command hooks](../features/hooks.md) can locate bundled scripts through `QODER_PLUGIN_ROOT`. Define hooks inline in the plugin manifest, point `hooks` to a relative JSON file, or use `hooks/hooks.json` by default. In Bash, quote the path as in `bash "${QODER_PLUGIN_ROOT}/hooks/check.sh"`. In exec form, use `${QODER_PLUGIN_ROOT}` in `command` or individual `args` without adding shell quotes.
+
+If the same directory also contains a supported [Agent Plugins v1](./agent-plugins.md) manifest at its root, a direct install uses that format and skips plugin hooks.
+
 #### From Agent Plugins v1
 
 Qwen Code natively loads portable Agent Plugins v1 packages without converting or rewriting `plugin.json`, `mcp.json`, or `SKILL.md` files:
@@ -123,7 +127,7 @@ qwen extensions link ./my-agent-plugin
 qwen extensions install owner/my-agent-plugin
 ```
 
-The portable runtime supports Agent Skills plus stdio and Streamable HTTP MCP servers. Commands, agents, hooks, client namespaces, and legacy SSE MCP are not activated. See [Agent Plugins v1](./agent-plugins.md) for the complete support matrix.
+The portable runtime supports Agent Skills plus stdio and Streamable HTTP MCP servers. Packages targeting the 1.1.0 working draft can also provide a root `hooks.json`. See [Agent Plugins v1](./agent-plugins.md) for the complete support matrix.
 
 #### From npm Registry
 
@@ -330,12 +334,13 @@ qwen extensions settings set <extension-name> <setting-name> [--scope user|works
 qwen extensions settings list <extension-name>
 ```
 
-Settings can be configured at two levels:
+Settings can be configured at two levels, and an extension can also declare a non-sensitive default:
 
 - **User level** (default): Settings apply across all projects (`~/.qwen/.env`)
 - **Workspace level**: Settings apply only to the current project (`.qwen/.env`)
+- **Declared default**: An extension may declare a non-sensitive default in the workspace's `.qwen/extensions.json`. It is shown as `(workspace default)` in `qwen extensions settings list`, sits above the user level and below the workspace level, and is ignored for `sensitive: true` settings.
 
-Workspace settings take precedence over user settings. Sensitive settings are stored securely and never displayed in plain text.
+Workspace settings take precedence over declared defaults, which take precedence over user settings. Sensitive settings are stored securely and never displayed in plain text.
 
 When Qwen Code starts, it loads all the extensions and merges their configurations. If there are any conflicts, the workspace configuration takes precedence.
 

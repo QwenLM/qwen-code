@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { Semaphore } from 'async-mutex';
 import { Storage } from '../config/storage.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import {
@@ -27,6 +28,28 @@ import {
   unescapeJsonString,
 } from '../utils/sessionStorageUtils.js';
 import { isLifecycleUiTelemetryEvent } from '../utils/transcript-records.js';
+import {
+  buildTranscriptSummaryFromRustData,
+  discoverAndSummarizeUsageWithRust,
+  isNativeUsageDiscoveryEligible,
+  mergeRustUsageDelta,
+  summarizeUsageTranscriptsWithRust,
+  type RustUsageCachedFingerprint,
+  type RustUsageFileOutcome,
+  type RustUsageIncrementalBase,
+  type RustUsageTranscriptData,
+} from './usage-scanner.js';
+import {
+  loadPersistedUsageHistoryCached,
+  readPersistedUsageSummaryCache,
+  resetPersistedUsageHistoryCacheForTesting,
+  usageFileStampMatches,
+  writePersistedUsageSummaryCache,
+  REPLAY_STAMP_POLICY,
+  RUST_CHECKPOINT_STAMP_POLICY,
+  type PersistedUsageSummaryCacheEntry,
+  type UsageFileStamp,
+} from './usage-summary-cache.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
 
@@ -54,6 +77,17 @@ const LIVE_REBUILD_WINDOW_DAYS = 35;
  * sequential scan.
  */
 const REBUILD_CONCURRENCY = 8;
+/**
+ * Bounded concurrency for Phase-1 discovery (readdir + stat). Shared across
+ * concurrent `rebuildFromSessionJsonl` calls (e.g. multi-root dashboard loads)
+ * so total in-flight discovery I/O stays capped at 16 instead of scaling by
+ * root count. Selection afterwards stays sequential in directory order, so
+ * candidates and scope keep the exact order of a synchronous scan.
+ */
+const DISCOVERY_CONCURRENCY = 16;
+const discoverySlots = new Semaphore(DISCOVERY_CONCURRENCY);
+const withDiscoverySlot = <T>(fn: () => Promise<T>): Promise<T> =>
+  discoverySlots.runExclusive(fn);
 
 export interface UsageSummaryRecord {
   version: 1;
@@ -540,7 +574,7 @@ async function summarizeTranscriptFile(
   // Phase 1 must not park the load. O_NONBLOCK keeps the open from blocking; the
   // fd-level isFile() check below is what refuses a non-regular file. Symlink
   // policy: the helper refuses a symlinked final component (ELOOP), unlike the
-  // symlink-following Phase-1 statSync prefilter, so a symlinked transcript is
+  // symlink-following Phase-1 stat prefilter, so a symlinked transcript is
   // skipped. That refusal applies to every caller of this shared reader — the
   // dashboard replay, the persisting migration, and the pre-deletion salvage —
   // so a symlinked transcript's usage is neither replayed, migrated, nor
@@ -1176,6 +1210,28 @@ interface RebuildFromSessionJsonlOptions {
   afterMsBySession?: ReadonlyMap<string, number>;
   /** API calls already owned by known runs, for suppression of duplicate tails. */
   knownRequestIdsBySession?: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * When true (read-only dashboard loads), omit bulky per-request execution ID
+   * arrays on standalone transcripts that require neither session dedup nor
+   * ledger execution-ID verification.
+   */
+  omitUnneededExecutionIds?: boolean;
+  /** Session IDs that still require execution IDs when omission is enabled. */
+  requiredExecutionIdSessions?: ReadonlySet<string>;
+}
+
+const executionIdsOmittedRecords = new WeakSet<UsageSummaryRecord>();
+const omittedRecordsWithExecutionIds = new WeakSet<UsageSummaryRecord>();
+
+export function hasOmittedExecutionIds(record: UsageSummaryRecord): boolean {
+  return executionIdsOmittedRecords.has(record);
+}
+
+export function hasRequestExecutionIds(record: UsageSummaryRecord): boolean {
+  return (
+    (record.requestExecutionIds?.length ?? 0) > 0 ||
+    omittedRecordsWithExecutionIds.has(record)
+  );
 }
 
 type TranscriptSummary = {
@@ -1194,27 +1250,216 @@ type TranscriptSummary = {
 } | null;
 
 interface ReplayCacheEntry {
+  ctime?: string;
   mtimeMs: number;
   size: number;
+  nativeMtimeSecs?: number;
+  nativeMtimeNanos?: number;
+  dev?: string;
+  ino?: string;
+  executionIdsOmitted?: boolean;
+  hasRequestExecutionIds?: boolean;
   projectKey?: string;
   beforeMs?: number;
   afterMs?: number;
   excludedRequestIdsKey?: string;
   futureOwnedRequestIdsKey?: string;
+  rawRustData?: RustUsageTranscriptData;
   summarized: TranscriptSummary;
+  lastAccessedAt?: number;
+}
+
+interface CandidateFileStats {
+  isFile(): boolean;
+  size: number;
+  mtimeMs: number;
+  nativeMtimeSecs?: number;
+  nativeMtimeNanos?: number;
+  nativeDev?: string;
+  nativeIno?: string;
+  nativeCtimeNs?: string;
+}
+
+function statsDevIno(stats: CandidateFileStats): {
+  dev?: string;
+  ino?: string;
+} {
+  return { dev: stats.nativeDev, ino: stats.nativeIno };
+}
+
+function candidateStatsFromBigInt(st: fs.BigIntStats): CandidateFileStats {
+  const seconds = st.mtimeNs / 1_000_000_000n;
+  const nanos = st.mtimeNs % 1_000_000_000n;
+  return {
+    isFile: () => st.isFile(),
+    size: Number(st.size),
+    mtimeMs: Number(seconds) * 1000 + Number(nanos) / 1_000_000,
+    nativeMtimeSecs: Number(seconds),
+    nativeMtimeNanos: Number(nanos),
+    nativeDev: String(st.dev),
+    nativeIno: String(st.ino),
+    nativeCtimeNs: String(st.ctimeNs),
+  };
+}
+
+function candidateFileStamp(stats: CandidateFileStats): UsageFileStamp {
+  return {
+    size: stats.size,
+    dev: stats.nativeDev,
+    ino: stats.nativeIno,
+    mtimeSecs: stats.nativeMtimeSecs,
+    mtimeNanos: stats.nativeMtimeNanos,
+    mtimeMs: stats.mtimeMs,
+    ctimeNs: stats.nativeCtimeNs,
+  };
+}
+
+function replayEntryStampMatches(
+  cached: ReplayCacheEntry,
+  stats: CandidateFileStats,
+): boolean {
+  return usageFileStampMatches(
+    {
+      size: cached.size,
+      dev: cached.dev,
+      ino: cached.ino,
+      mtimeSecs: cached.nativeMtimeSecs,
+      mtimeNanos: cached.nativeMtimeNanos,
+      mtimeMs: cached.mtimeMs,
+      ctimeNs: cached.ctime,
+    },
+    candidateFileStamp(stats),
+    REPLAY_STAMP_POLICY,
+  );
+}
+
+function sanitizeRawRustDataForStats(
+  data: RustUsageTranscriptData,
+  stats: CandidateFileStats,
+): {
+  rawRustData: RustUsageTranscriptData;
+  dev?: string;
+  ino?: string;
+  nativeMtimeSecs?: number;
+  nativeMtimeNanos?: number;
+} {
+  const statsId = statsDevIno(stats);
+  if (
+    data.prefixFingerprint !== undefined &&
+    data.fpSize !== undefined &&
+    data.fpDev !== undefined &&
+    data.fpIno !== undefined &&
+    data.fpMtimeSecs !== undefined &&
+    data.fpMtimeNanos !== undefined
+  ) {
+    if (
+      usageFileStampMatches(
+        {
+          size: data.fpSize,
+          dev: data.fpDev,
+          ino: data.fpIno,
+          mtimeSecs: data.fpMtimeSecs,
+          mtimeNanos: data.fpMtimeNanos,
+        },
+        candidateFileStamp(stats),
+        RUST_CHECKPOINT_STAMP_POLICY,
+      )
+    ) {
+      return {
+        rawRustData: data,
+        dev: data.fpDev,
+        ino: data.fpIno,
+        nativeMtimeSecs: stats.nativeMtimeSecs ?? data.fpMtimeSecs,
+        nativeMtimeNanos: stats.nativeMtimeNanos ?? data.fpMtimeNanos,
+      };
+    }
+    const {
+      prefixFingerprint: _pf,
+      fpSize: _fs,
+      fpDev: _fd,
+      fpIno: _fi,
+      fpMtimeSecs: _fms,
+      fpMtimeNanos: _fmn,
+      ...withoutFp
+    } = data;
+    return {
+      rawRustData: withoutFp,
+      ...statsId,
+      nativeMtimeSecs: stats.nativeMtimeSecs,
+      nativeMtimeNanos: stats.nativeMtimeNanos,
+    };
+  }
+  return {
+    rawRustData: data,
+    ...statsId,
+    nativeMtimeSecs: stats.nativeMtimeSecs,
+    nativeMtimeNanos: stats.nativeMtimeNanos,
+  };
+}
+
+function replayEntryFingerprintChanged(
+  prev: ReplayCacheEntry | undefined,
+  next: ReplayCacheEntry,
+): boolean {
+  if (!prev) return true;
+  return (
+    prev.ctime !== next.ctime ||
+    prev.size !== next.size ||
+    prev.mtimeMs !== next.mtimeMs ||
+    prev.nativeMtimeSecs !== next.nativeMtimeSecs ||
+    prev.nativeMtimeNanos !== next.nativeMtimeNanos ||
+    prev.dev !== next.dev ||
+    prev.ino !== next.ino ||
+    prev.executionIdsOmitted !== next.executionIdsOmitted ||
+    prev.hasRequestExecutionIds !== next.hasRequestExecutionIds ||
+    prev.projectKey !== next.projectKey ||
+    prev.beforeMs !== next.beforeMs ||
+    prev.afterMs !== next.afterMs ||
+    prev.excludedRequestIdsKey !== next.excludedRequestIdsKey ||
+    prev.futureOwnedRequestIdsKey !== next.futureOwnedRequestIdsKey ||
+    prev.rawRustData?.prefixFingerprint !==
+      next.rawRustData?.prefixFingerprint ||
+    prev.rawRustData?.floatInputAbs !== next.rawRustData?.floatInputAbs
+  );
 }
 
 /**
- * In-process, per-transcript replay cache for the read-only live merge. The
- * daemon is long-lived, so a transcript is re-read only when its file
- * signature (mtime/size) or exact temporal boundary changes. Transcripts are
- * append-only, so any growth changes the size and invalidates the entry. Kept
- * in memory (not on disk) to preserve the "opening the dashboard never writes
- * `~/.qwen`" invariant. Replaced wholesale each load so entries for transcripts
- * that aged out of the window are pruned.
+ * In-process + disk-backed per-transcript replay cache for read-only live
+ * merges. On cold start, hydrates persisted summaries from
+ * `<runtimeBaseDir>/cache/usage-summary/` (derived disposable cache; never
+ * writes authoritative `usage_record.jsonl`). Unchanged transcripts are skipped
+ * with zero file reads; pure tail appends resume incrementally in Rust.
  */
 const MAX_REPLAY_CACHE_ROOTS = 64;
 const replayCachesByRoot = new Map<string, Map<string, ReplayCacheEntry>>();
+const lastPersistedSnapshotByRoot = new Map<
+  string,
+  Map<string, ReplayCacheEntry>
+>();
+/**
+ * Snapshot reads are async, so two concurrent cold reads would otherwise both
+ * hydrate and the later one would replace the map with older disk content,
+ * dropping entries the first caller already refreshed.
+ */
+const replayHydrationsByRoot = new Map<string, Promise<void>>();
+function hydrateReplayCacheFromDisk(root: string): Promise<void> {
+  const inFlight = replayHydrationsByRoot.get(root);
+  if (inFlight) return inFlight;
+  const task = (async () => {
+    const hydrated = await readPersistedUsageSummaryCache(root);
+    if (hydrated.size === 0) return;
+    const hydratedMap = new Map<string, ReplayCacheEntry>();
+    for (const [filePath, entry] of hydrated) {
+      hydratedMap.set(filePath, entry as ReplayCacheEntry);
+    }
+    setReplayCacheForRoot(root, hydratedMap);
+    lastPersistedSnapshotByRoot.set(root, new Map(hydratedMap));
+  })().finally(() => {
+    replayHydrationsByRoot.delete(root);
+  });
+  replayHydrationsByRoot.set(root, task);
+  return task;
+}
 
 /** Bound retained runtime roots without deleting reconstructible evidence. */
 function getReplayCacheForRoot(
@@ -1236,7 +1481,10 @@ function setReplayCacheForRoot(
   replayCachesByRoot.set(root, cache);
   if (replayCachesByRoot.size > MAX_REPLAY_CACHE_ROOTS) {
     const oldest = replayCachesByRoot.keys().next().value;
-    if (oldest !== undefined) replayCachesByRoot.delete(oldest);
+    if (oldest !== undefined) {
+      replayCachesByRoot.delete(oldest);
+      lastPersistedSnapshotByRoot.delete(oldest);
+    }
   }
 }
 
@@ -1308,6 +1556,9 @@ function scopedProjectChatsDirs(
 /** Test-only: clear the per-transcript replay cache between cases. */
 export function _resetReplayCacheForTest(): void {
   replayCachesByRoot.clear();
+  lastPersistedSnapshotByRoot.clear();
+  replayHydrationsByRoot.clear();
+  resetPersistedUsageHistoryCacheForTesting();
 }
 
 async function rebuildFromSessionJsonl(
@@ -1329,6 +1580,8 @@ async function rebuildFromSessionJsonl(
     beforeMsByCallerSession,
     afterMsBySession,
     knownRequestIdsBySession,
+    omitUnneededExecutionIds = false,
+    requiredExecutionIdSessions,
   } = options;
   const readNow = readAt ?? Date.now();
   const futureOwnedRequestIdsBySession = new Map<string, Set<string>>();
@@ -1384,7 +1637,7 @@ async function rebuildFromSessionJsonl(
     projectKeysBySession: scopeProjectKeys,
   } satisfies TranscriptScope;
   try {
-    if (!fs.existsSync(projectsDir)) return withTranscriptScope([], scope);
+    await fs.promises.access(projectsDir);
   } catch (e) {
     debugLogger.debug(
       `rebuildFromSessionJsonl: cannot access projectsDir: ${e}`,
@@ -1399,14 +1652,15 @@ async function rebuildFromSessionJsonl(
   const replayCacheRoot = path.resolve(
     qwenHomeDir ?? Storage.getGlobalQwenDir(),
   );
+  const coldReplay = useCache && !replayCachesByRoot.has(replayCacheRoot);
+  if (coldReplay) await hydrateReplayCacheFromDisk(replayCacheRoot);
   const nextCache = useCache ? new Map<string, ReplayCacheEntry>() : null;
   const cachedReplayFile = (
     filePath: string,
     authorizedKeys?: ReadonlySet<string>,
   ): ReplayCacheEntry | undefined => {
-    const cached = useCache
-      ? getReplayCacheForRoot(replayCacheRoot)?.get(filePath)
-      : undefined;
+    // A concurrent replay can replace the root map while Rust computes a delta.
+    const cached = rootCache?.get(filePath);
     if (cached && authorizedKeys?.size) {
       const authorized =
         authorizedKeys.size === 1
@@ -1426,14 +1680,33 @@ async function rebuildFromSessionJsonl(
     }
     return cached;
   };
+  const omitExecutionIds = omitUnneededExecutionIds && !persist;
+  const keepExecutionIdSessions = new Set<string>(
+    omitExecutionIds ? (requiredExecutionIdSessions ?? []) : [],
+  );
+  if (omitExecutionIds) {
+    if (skipSessionInRebuild) keepExecutionIdSessions.add(skipSessionInRebuild);
+    for (const record of knownRecords) {
+      if (record.sessionId) keepExecutionIdSessions.add(record.sessionId);
+    }
+    if (supplementalTranscriptPaths) {
+      for (const key of supplementalTranscriptPaths.values()) {
+        const sep = key.indexOf('\0');
+        keepExecutionIdSessions.add(sep >= 0 ? key.slice(0, sep) : key);
+      }
+    }
+  }
+
+  let projDirNames: readonly string[] | undefined;
   let chatsDirs: readonly string[];
   if (projectChatsDirs) {
     chatsDirs = projectChatsDirs;
   } else {
     try {
-      chatsDirs = fs
-        .readdirSync(projectsDir)
-        .map((projDir) => path.join(projectsDir, projDir, 'chats'));
+      projDirNames = await fs.promises.readdir(projectsDir);
+      chatsDirs = projDirNames.map((projDir) =>
+        path.join(projectsDir, projDir, 'chats'),
+      );
     } catch (e) {
       debugLogger.debug(
         `rebuildFromSessionJsonl: cannot read projectsDir: ${e}`,
@@ -1498,104 +1771,538 @@ async function rebuildFromSessionJsonl(
     [...onlySessionIds].map((key) => key.split('\0')[0]!),
   );
   const replayBoundariesByCaller = beforeMsByCallerSession;
-  const candidates: Array<{ filePath: string; stats?: fs.Stats }> = [];
-  for (const chatsDir of chatsDirs) {
-    let files: Array<string | fs.Dirent<string>>;
-    if (projectChatsDirs && selectedSessionIds.size > 0) {
-      files = [...selectedSessionIds].map((id) => `${id}.jsonl`);
-    } else {
+  const hardBoundedSessionIds = new Set<string>();
+  const collectHardBoundedIds = (
+    map: ReadonlyMap<string, unknown> | undefined,
+  ) => {
+    if (!map) return;
+    for (const key of map.keys()) {
+      const sep = key.indexOf('\0');
+      hardBoundedSessionIds.add(sep >= 0 ? key.slice(0, sep) : key);
+    }
+  };
+  collectHardBoundedIds(beforeMsBySession);
+  collectHardBoundedIds(futureOwnedRequestIdsBySession);
+  collectHardBoundedIds(futureWindowsBySession);
+  collectHardBoundedIds(replayBoundariesByCaller);
+
+  if (omitExecutionIds) {
+    for (const sid of selectedSessionIds) keepExecutionIdSessions.add(sid);
+    for (const sid of hardBoundedSessionIds) keepExecutionIdSessions.add(sid);
+    if (afterMsBySession) {
+      for (const key of afterMsBySession.keys()) {
+        const sep = key.indexOf('\0');
+        keepExecutionIdSessions.add(sep >= 0 ? key.slice(0, sep) : key);
+      }
+    }
+    if (knownRequestIdsBySession) {
+      for (const key of knownRequestIdsBySession.keys()) {
+        const sep = key.indexOf('\0');
+        keepExecutionIdSessions.add(sep >= 0 ? key.slice(0, sep) : key);
+      }
+    }
+  }
+
+  // Map each expected transcript path (`Storage(project)/chats/<sid>.jsonl`)
+  // to its unambiguous afterMs. Sessions that /cd into a worktree after starting
+  // in the main repo have an afterMs keyed by the worktree project, not the
+  // main-repo transcript's header cwd — keying by expected path ensures main-
+  // repo transcripts receive `undefined` (matching their header) on the first
+  // pass instead of mismatching and re-scanning in JS.
+  const afterMsByExpectedPath = new Map<string, number | null>();
+  if (afterMsBySession) {
+    for (const [key, val] of afterMsBySession) {
+      const sep = key.indexOf('\0');
+      if (sep < 1) continue;
+      const sid = key.slice(0, sep);
+      const project = key.slice(sep + 1);
+      if (!project) continue;
+      let expectedPath: string;
       try {
-        // The prompt terminal ledger sidecar (<id>.ledger.jsonl) is not a
-        // transcript — only real session JSONL files carry usage evidence.
-        files = fs
-          .readdirSync(chatsDir, { withFileTypes: true })
-          .filter(
-            (entry) =>
-              entry.name.endsWith('.jsonl') &&
-              !entry.name.endsWith('.ledger.jsonl'),
-          );
-      } catch (e) {
-        debugLogger.debug(
-          `rebuildFromSessionJsonl: cannot read chatsDir ${chatsDir}: ${e}`,
+        expectedPath = path.join(
+          new Storage(project, replayCacheRoot).getProjectDir(),
+          'chats',
+          `${sid}.jsonl`,
         );
+      } catch {
         continue;
+      }
+      const existing = afterMsByExpectedPath.get(expectedPath);
+      if (existing === undefined) {
+        afterMsByExpectedPath.set(
+          expectedPath,
+          Number.isSafeInteger(val) ? val : null,
+        );
+      } else if (existing !== val) {
+        afterMsByExpectedPath.set(expectedPath, null);
+      }
+    }
+  }
+
+  const candidates: Array<{ filePath: string; stats: CandidateFileStats }> = [];
+  let precomputedRustOutcomes: Map<string, RustUsageFileOutcome> | null = null;
+  const rustSentAfterMsByPath = new Map<string, number | undefined>();
+
+  const rootCache = useCache
+    ? getReplayCacheForRoot(replayCacheRoot)
+    : undefined;
+  const buildIncrementalBase = (
+    filePath: string,
+    cached: ReplayCacheEntry | undefined,
+    requireIds: boolean,
+    beforeMs: number | undefined,
+    afterMs: number | undefined,
+    excludedRequestIdsKey: string | undefined,
+    usedSupplementalExemption: boolean,
+  ): RustUsageIncrementalBase | undefined => {
+    if (!cached?.rawRustData?.prefixFingerprint) return undefined;
+    if (cached.rawRustData.floatInputAbs === undefined) return undefined;
+    if (
+      cached.dev === undefined ||
+      cached.ino === undefined ||
+      cached.size <= 0
+    ) {
+      return undefined;
+    }
+    if (
+      usedSupplementalExemption ||
+      beforeMs !== undefined ||
+      afterMs !== undefined ||
+      excludedRequestIdsKey !== undefined ||
+      cached.beforeMs !== undefined ||
+      cached.afterMs !== undefined ||
+      cached.excludedRequestIdsKey !== undefined ||
+      cached.futureOwnedRequestIdsKey !== undefined
+    ) {
+      return undefined;
+    }
+    const cachedOmit = cached.executionIdsOmitted === true;
+    const expectedOmit = !requireIds;
+    if (cachedOmit !== expectedOmit) return undefined;
+    if (
+      omitExecutionIds &&
+      keepExecutionIdSessions.size > 0 &&
+      cached.rawRustData.sessionId !== path.basename(filePath, '.jsonl')
+    ) {
+      return undefined;
+    }
+    return {
+      cachedSize: cached.size,
+      dev: cached.dev,
+      ino: cached.ino,
+      prefixFingerprint: cached.rawRustData.prefixFingerprint,
+      omitExecutionIds: cachedOmit,
+      floatInputAbs: cached.rawRustData.floatInputAbs,
+      seenExecIdEvents: cached.rawRustData.seenExecIdEvents ?? 0,
+    };
+  };
+
+  const discoveredExistingPaths = new Set<string>();
+  let hadDiscoveryDirErrors = false;
+  let usedNativeDiscovery = false;
+  if (
+    !projectChatsDirs &&
+    projDirNames !== undefined &&
+    isNativeUsageDiscoveryEligible(
+      projDirNames.length,
+      rootCache?.size ?? 0,
+      projectsDir,
+    )
+  ) {
+    const cachedFingerprints = new Map<string, RustUsageCachedFingerprint>();
+    const incrementalBases = new Map<string, RustUsageIncrementalBase>();
+    const nativeAfterMsByPath = new Map<string, number>();
+    for (const [p, val] of afterMsByExpectedPath) {
+      if (val !== null) nativeAfterMsByPath.set(p, val);
+    }
+    if (supplementalTranscriptPaths) {
+      for (const [p, key] of supplementalTranscriptPaths) {
+        const suppAfterMs = afterMsBySession?.get(key);
+        if (suppAfterMs !== undefined && Number.isSafeInteger(suppAfterMs)) {
+          nativeAfterMsByPath.set(p, suppAfterMs);
+        } else {
+          nativeAfterMsByPath.delete(p);
+        }
+      }
+    }
+    if (rootCache) {
+      for (const [filePath, entry] of rootCache) {
+        const sessionId = path.basename(filePath, '.jsonl');
+        if (hardBoundedSessionIds.has(sessionId)) continue;
+        const authorizedKeys = coveredTranscriptPathsBySession
+          .get(sessionId)
+          ?.has(filePath)
+          ? coveredProjectKeysBySession.get(sessionId)
+          : undefined;
+        const cached = cachedReplayFile(filePath, authorizedKeys);
+        if (!cached) continue;
+        const projectKey = cached.projectKey;
+        const scopedBeforeMs = projectKey
+          ? beforeMsBySession?.get(projectKey)
+          : undefined;
+        const cachedProjectRoot = projectKey?.split('\0')[1];
+        const callerBeforeMs =
+          currentProjectRoot === undefined ||
+          cachedProjectRoot === currentProjectRoot
+            ? replayBoundariesByCaller?.get(sessionId)
+            : undefined;
+        const beforeMs =
+          callerBeforeMs === undefined
+            ? scopedBeforeMs
+            : scopedBeforeMs === undefined
+              ? callerBeforeMs
+              : Math.min(callerBeforeMs, scopedBeforeMs);
+        const afterMs = projectKey
+          ? afterMsBySession?.get(projectKey)
+          : undefined;
+        if (projectKey) {
+          if (afterMs !== undefined && Number.isSafeInteger(afterMs)) {
+            nativeAfterMsByPath.set(filePath, afterMs);
+          } else {
+            nativeAfterMsByPath.delete(filePath);
+          }
+        }
+        const excludedRequestIds = projectKey
+          ? knownRequestIdsBySession?.get(projectKey)
+          : undefined;
+        const excludedRequestIdsKey = excludedRequestIds
+          ? JSON.stringify([...excludedRequestIds].sort())
+          : undefined;
+        const requireIds =
+          !omitExecutionIds ||
+          keepExecutionIdSessions.has(sessionId) ||
+          (cached.summarized?.sessionId !== undefined &&
+            keepExecutionIdSessions.has(cached.summarized.sessionId));
+        if (requireIds && cached.executionIdsOmitted === true) continue;
+        const usedSupplemental =
+          sinceMs !== undefined &&
+          entry.mtimeMs < sinceMs &&
+          (supplementalTranscriptPaths?.has(filePath) ?? false);
+        if (
+          usedSupplemental &&
+          supplementalTranscriptPaths?.get(filePath) !== cached.projectKey
+        ) {
+          continue;
+        }
+        const beforeMatches =
+          cached.beforeMs === beforeMs ||
+          (cached.beforeMs === undefined &&
+            beforeMs !== undefined &&
+            cached.summarized?.record?.transcriptRebuild === true &&
+            cached.summarized.hasUnreadableTime !== true &&
+            cached.summarized.maxObservedTime !== undefined &&
+            cached.summarized.maxObservedTime < beforeMs);
+        if (
+          beforeMatches &&
+          cached.afterMs === afterMs &&
+          cached.excludedRequestIdsKey === excludedRequestIdsKey &&
+          cached.futureOwnedRequestIdsKey ===
+            cached.summarized?.futureOwnedRequestIdsKey
+        ) {
+          cachedFingerprints.set(filePath, {
+            ctimeNs: entry.ctime,
+            size: entry.size,
+            mtimeMs: entry.mtimeMs,
+            ...(entry.nativeMtimeSecs !== undefined &&
+            entry.nativeMtimeNanos !== undefined
+              ? {
+                  mtimeSecs: entry.nativeMtimeSecs,
+                  mtimeNanos: entry.nativeMtimeNanos,
+                }
+              : {}),
+            ...(entry.dev !== undefined && entry.ino !== undefined
+              ? { dev: entry.dev, ino: entry.ino }
+              : {}),
+          });
+          const incBase = buildIncrementalBase(
+            filePath,
+            cached,
+            requireIds,
+            beforeMs,
+            afterMs,
+            excludedRequestIdsKey,
+            usedSupplemental,
+          );
+          if (incBase && !nativeAfterMsByPath.has(filePath)) {
+            incrementalBases.set(filePath, incBase);
+          }
+        }
       }
     }
 
-    for (const file of files) {
-      const fileName = typeof file === 'string' ? file : file.name;
-      const fileSessionId = path.basename(fileName, '.jsonl');
-      if (selectedSessionIds.size > 0 && !selectedSessionIds.has(fileSessionId))
-        continue;
-
-      const filePath = path.join(chatsDir, fileName);
-      const paths = pathsBySessionId.get(fileSessionId) ?? new Set<string>();
-      const isRegularEntry = typeof file !== 'string' && file.isFile();
-      const mightBeCovered =
-        (projectKeysBySession.get(fileSessionId)?.size ?? 0) <= 1 &&
-        skippedSessionIds.has(fileSessionId);
-      if (isRegularEntry) {
-        paths.add(filePath);
-        pathsBySessionId.set(fileSessionId, paths);
+    const nativeDiscovery = await discoverAndSummarizeUsageWithRust({
+      projectsDir,
+      sinceMs,
+      omitExecutionIds,
+      selectedSessions:
+        selectedSessionIds.size > 0 ? selectedSessionIds : undefined,
+      keepExecutionIdSessions: omitExecutionIds
+        ? keepExecutionIdSessions
+        : undefined,
+      deferredSessions:
+        hardBoundedSessionIds.size > 0 ? hardBoundedSessionIds : undefined,
+      exemptPaths: supplementalTranscriptPaths?.size
+        ? new Set(supplementalTranscriptPaths.keys())
+        : undefined,
+      afterMsByPath:
+        nativeAfterMsByPath.size > 0 ? nativeAfterMsByPath : undefined,
+      cachedFingerprints:
+        cachedFingerprints.size > 0 ? cachedFingerprints : undefined,
+      incrementalBases:
+        incrementalBases.size > 0 ? incrementalBases : undefined,
+    });
+    if (nativeDiscovery !== null) {
+      usedNativeDiscovery = true;
+      precomputedRustOutcomes = new Map();
+      for (const dirErr of nativeDiscovery.dirErrors) {
+        hadDiscoveryDirErrors = true;
+        debugLogger.debug(
+          `rebuildFromSessionJsonl: cannot read chatsDir ${dirErr.dir}: ${dirErr.error}`,
+        );
       }
-      if (
-        mightBeCovered &&
-        isRegularEntry &&
-        coveredTranscriptPathsBySession.get(fileSessionId)?.has(filePath)
-      ) {
-        const authorizedKeys = coveredProjectKeysBySession.get(fileSessionId);
-        const cached = cachedReplayFile(filePath, authorizedKeys);
-        if (
-          authorizedKeys?.size === 1 &&
-          cached?.projectKey === [...authorizedKeys][0]
-        ) {
-          let stats: fs.Stats;
-          try {
-            stats = fs.statSync(filePath);
-          } catch (e) {
-            debugLogger.debug(
-              `rebuildFromSessionJsonl: cannot stat ${filePath}: ${e}`,
-            );
-            continue;
+      for (const entry of nativeDiscovery.entries) {
+        if (entry.kind === 'stat_err') {
+          const fileSessionId = path.basename(entry.path, '.jsonl');
+          if (entry.isRegularEntry) {
+            const paths =
+              pathsBySessionId.get(fileSessionId) ?? new Set<string>();
+            paths.add(entry.path);
+            pathsBySessionId.set(fileSessionId, paths);
           }
-          candidates.push({ filePath, stats });
+          // The path was enumerated, so a transient stat failure must not look
+          // like a deletion to the prune below and evict its resume state.
+          discoveredExistingPaths.add(entry.path);
+          debugLogger.debug(
+            `rebuildFromSessionJsonl: cannot stat ${entry.path}: ${entry.error}`,
+          );
           continue;
         }
+        if (entry.kind === 'non_regular') {
+          const fileSessionId = path.basename(entry.path, '.jsonl');
+          if (entry.isRegularEntry) {
+            const paths =
+              pathsBySessionId.get(fileSessionId) ?? new Set<string>();
+            paths.add(entry.path);
+            pathsBySessionId.set(fileSessionId, paths);
+          }
+          debugLogger.debug(
+            `rebuildFromSessionJsonl: skipping non-regular entry ${entry.path}`,
+          );
+          continue;
+        }
+        const { meta } = entry;
+        discoveredExistingPaths.add(meta.path);
+        const fileSessionId = path.basename(meta.path, '.jsonl');
+        const paths = pathsBySessionId.get(fileSessionId) ?? new Set<string>();
+        paths.add(meta.path);
+        pathsBySessionId.set(fileSessionId, paths);
+        candidates.push({
+          filePath: meta.path,
+          stats: {
+            isFile: () => true,
+            size: meta.size,
+            mtimeMs: meta.mtimeMs,
+            nativeCtimeNs: meta.ctimeNs,
+            nativeMtimeSecs: meta.mtimeSecs,
+            nativeMtimeNanos: meta.mtimeNanos,
+            ...(meta.dev !== undefined && meta.ino !== undefined
+              ? { nativeDev: meta.dev, nativeIno: meta.ino }
+              : {}),
+          },
+        });
+        if (entry.kind === 'scanned') {
+          precomputedRustOutcomes.set(meta.path, entry.outcome);
+          rustSentAfterMsByPath.set(
+            meta.path,
+            nativeAfterMsByPath.get(meta.path),
+          );
+        }
       }
-      let stats: fs.Stats;
-      try {
-        stats = fs.statSync(filePath);
-      } catch (e) {
+    }
+  }
+
+  if (!usedNativeDiscovery) {
+    // Discovery I/O runs in two bounded async pools (readdir per chatsDir, then
+    // flattened stat across all candidate entries) so neither thousands of
+    // project dirs nor a single project dir with thousands of transcripts blocks
+    // the event loop or serializes stats. Each candidate is materialized once,
+    // appended in readdir order into its per-directory array, and populated in
+    // place by `statWorker`; only the directory array is pre-allocated. Selection
+    // then walks dirs and files sequentially, keeping exact synchronous directory
+    // + readdir order without copying fields or recomputing paths.
+    type DiscoveredFile = {
+      fileSessionId: string;
+      filePath: string;
+      isRegularEntry: boolean;
+      stats: CandidateFileStats | undefined;
+      statError: unknown;
+    };
+    type DiscoveredDir = { files: DiscoveredFile[] } | { readError: unknown };
+
+    const discovered: DiscoveredDir[] = new Array(chatsDirs.length);
+    let readdirCursor = 0;
+    const readdirWorker = async (): Promise<void> => {
+      while (readdirCursor < chatsDirs.length) {
+        const dirIdx = readdirCursor++;
+        const chatsDir = chatsDirs[dirIdx]!;
+        let names: Array<string | fs.Dirent<string>>;
+        if (projectChatsDirs && selectedSessionIds.size > 0) {
+          names = [...selectedSessionIds].map((id) => `${id}.jsonl`);
+        } else {
+          try {
+            // The prompt terminal ledger sidecar (<id>.ledger.jsonl) is not a
+            // transcript — only real session JSONL files carry usage evidence.
+            names = (
+              await withDiscoverySlot(() =>
+                fs.promises.readdir(chatsDir, { withFileTypes: true }),
+              )
+            ).filter(
+              (entry) =>
+                entry.name.endsWith('.jsonl') &&
+                !entry.name.endsWith('.ledger.jsonl'),
+            );
+          } catch (e) {
+            discovered[dirIdx] = { readError: e };
+            continue;
+          }
+        }
+        const files: DiscoveredFile[] = [];
+        for (const name of names) {
+          const fileName = typeof name === 'string' ? name : name.name;
+          const fileSessionId = path.basename(fileName, '.jsonl');
+          if (
+            selectedSessionIds.size > 0 &&
+            !selectedSessionIds.has(fileSessionId)
+          )
+            continue;
+          files.push({
+            fileSessionId,
+            filePath: path.join(chatsDir, fileName),
+            isRegularEntry: typeof name !== 'string' && name.isFile(),
+            stats: undefined,
+            statError: undefined,
+          });
+        }
+        discovered[dirIdx] = { files };
+      }
+    };
+    await Promise.all(
+      Array.from(
+        { length: Math.min(DISCOVERY_CONCURRENCY, chatsDirs.length) },
+        () => readdirWorker(),
+      ),
+    );
+
+    const statTasks: DiscoveredFile[] = [];
+    for (let dirIdx = 0; dirIdx < chatsDirs.length; dirIdx++) {
+      const disc = discovered[dirIdx]!;
+      if ('readError' in disc) continue;
+      for (const file of disc.files) {
+        statTasks.push(file);
+      }
+    }
+    let statCursor = 0;
+    const statWorker = async (): Promise<void> => {
+      while (statCursor < statTasks.length) {
+        const file = statTasks[statCursor++]!;
+        try {
+          const st = await withDiscoverySlot(() =>
+            fs.promises.stat(file.filePath, { bigint: true }),
+          );
+          file.stats = candidateStatsFromBigInt(st);
+        } catch (e) {
+          file.statError = e;
+        }
+      }
+    };
+    await Promise.all(
+      Array.from(
+        { length: Math.min(DISCOVERY_CONCURRENCY, statTasks.length) },
+        () => statWorker(),
+      ),
+    );
+
+    for (let dirIdx = 0; dirIdx < chatsDirs.length; dirIdx++) {
+      const chatsDir = chatsDirs[dirIdx]!;
+      const disc = discovered[dirIdx]!;
+      if ('readError' in disc) {
+        hadDiscoveryDirErrors = true;
         debugLogger.debug(
-          `rebuildFromSessionJsonl: cannot stat ${filePath}: ${e}`,
+          `rebuildFromSessionJsonl: cannot read chatsDir ${chatsDir}: ${disc.readError}`,
         );
         continue;
       }
-      // Cheap prefilter: skip non-regular entries here to avoid a wasted
-      // open/fstat/close per special file. It is not what keeps the load from
-      // wedging — the scan opens with O_NONBLOCK, so no open can block, and the
-      // fd-level isFile() recheck in summarizeTranscriptFile is what refuses a
-      // non-regular file swapped in after this enumeration.
-      if (!stats.isFile()) {
-        debugLogger.debug(
-          `rebuildFromSessionJsonl: skipping non-regular entry ${filePath}`,
-        );
-        continue;
+      for (const file of disc.files) {
+        const { fileSessionId, filePath, isRegularEntry, stats, statError } =
+          file;
+        const paths = pathsBySessionId.get(fileSessionId) ?? new Set<string>();
+        const mightBeCovered =
+          (projectKeysBySession.get(fileSessionId)?.size ?? 0) <= 1 &&
+          skippedSessionIds.has(fileSessionId);
+        if (isRegularEntry) {
+          paths.add(filePath);
+          pathsBySessionId.set(fileSessionId, paths);
+        }
+        // Single stat-failure guard for both the cached and the ordinary path, so
+        // the two can never drift apart. It stays below the `isRegularEntry`
+        // registration above: a failed stat still registers the discovered path.
+        if (!stats) {
+          discoveredExistingPaths.add(filePath);
+          debugLogger.debug(
+            `rebuildFromSessionJsonl: cannot stat ${filePath}: ${statError}`,
+          );
+          continue;
+        }
+        if (
+          mightBeCovered &&
+          isRegularEntry &&
+          coveredTranscriptPathsBySession.get(fileSessionId)?.has(filePath)
+        ) {
+          const authorizedKeys = coveredProjectKeysBySession.get(fileSessionId);
+          const cached = cachedReplayFile(filePath, authorizedKeys);
+          if (
+            authorizedKeys?.size === 1 &&
+            cached?.projectKey === [...authorizedKeys][0]
+          ) {
+            discoveredExistingPaths.add(filePath);
+            candidates.push({ filePath, stats });
+            continue;
+          }
+        }
+        // Cheap prefilter: skip non-regular entries here to avoid a wasted
+        // open/fstat/close per special file. It is not what keeps the load from
+        // wedging — the scan opens with O_NONBLOCK, so no open can block, and the
+        // fd-level isFile() recheck in summarizeTranscriptFile is what refuses a
+        // non-regular file swapped in after this enumeration.
+        if (!stats.isFile()) {
+          debugLogger.debug(
+            `rebuildFromSessionJsonl: skipping non-regular entry ${filePath}`,
+          );
+          continue;
+        }
+        paths.add(filePath);
+        pathsBySessionId.set(fileSessionId, paths);
+        discoveredExistingPaths.add(filePath);
+        candidates.push({ filePath, stats });
       }
-      paths.add(filePath);
-      pathsBySessionId.set(fileSessionId, paths);
-      candidates.push({ filePath, stats });
+    }
+  }
+
+  if (omitExecutionIds) {
+    for (const [sid, paths] of pathsBySessionId) {
+      if (paths.size > 1) keepExecutionIdSessions.add(sid);
     }
   }
 
   const replayCandidates: Array<{
     filePath: string;
-    stats: fs.Stats;
+    stats: CandidateFileStats;
     usedSupplementalExemption: boolean;
   }> = [];
-  for (const { filePath, stats: priorStats } of candidates) {
+  for (const { filePath, stats } of candidates) {
     const sessionId = path.basename(filePath, '.jsonl');
     if (
+      !coldReplay &&
       (projectKeysBySession.get(sessionId)?.size ?? 0) <= 1 &&
       pathsBySessionId.get(sessionId)?.size === 1 &&
       skippedSessionIds.has(sessionId) &&
@@ -1620,8 +2327,7 @@ async function rebuildFromSessionJsonl(
       if (
         authorizedKey !== undefined &&
         cached?.projectKey === authorizedKey &&
-        cached.mtimeMs === priorStats?.mtimeMs &&
-        cached.size === priorStats?.size &&
+        replayEntryStampMatches(cached, stats) &&
         cached.beforeMs === undefined &&
         cached.afterMs === undefined &&
         cached.excludedRequestIdsKey === undefined &&
@@ -1632,17 +2338,9 @@ async function rebuildFromSessionJsonl(
         continue;
       }
     }
-    let stats = priorStats;
-    if (!stats) {
-      try {
-        stats = fs.statSync(filePath);
-      } catch (e) {
-        debugLogger.debug(
-          `rebuildFromSessionJsonl: cannot stat ${filePath}: ${e}`,
-        );
-        continue;
-      }
-    }
+    // Discovery already stat-ed every candidate inside the bounded pool, so
+    // there is no second stat here: an uncapped retry would breach the shared
+    // 16-op discovery cap.
     if (!stats.isFile()) {
       debugLogger.debug(
         `rebuildFromSessionJsonl: skipping non-regular entry ${filePath}`,
@@ -1662,18 +2360,208 @@ async function rebuildFromSessionJsonl(
     replayCandidates.push({ filePath, stats, usedSupplementalExemption });
   }
 
-  // Phase 2 — summarize each candidate (replay-cache hit or selective scan)
-  // with bounded concurrency. Summaries are keyed by path so the dedup below
-  // can still walk them in directory order.
+  // Phase 2 — summarize each candidate (replay-cache hit, Rust batch fast-track,
+  // or selective JS scan) with bounded concurrency. Summaries are keyed by path
+  // so the dedup below can still walk them in directory order.
   const summarizedByPath = new Map<string, TranscriptSummary>();
+  const omittedPaths = new Map<string, boolean>();
+
+  const isReplayCacheHit = (
+    filePath: string,
+    stats: CandidateFileStats,
+    usedSupplementalExemption: boolean,
+    cached: ReplayCacheEntry | undefined,
+    projectKey: string | undefined,
+    beforeMs: number | undefined,
+    afterMs: number | undefined,
+    excludedRequestIdsKey: string | undefined,
+    requireExecutionIds: boolean,
+  ): boolean =>
+    Boolean(
+      cached &&
+        cached.projectKey === projectKey &&
+        replayEntryStampMatches(cached, stats) &&
+        cached.afterMs === afterMs &&
+        cached.excludedRequestIdsKey === excludedRequestIdsKey &&
+        cached.futureOwnedRequestIdsKey ===
+          cached.summarized?.futureOwnedRequestIdsKey &&
+        (requireExecutionIds
+          ? cached.executionIdsOmitted !== true
+          : !cached.rawRustData || cached.executionIdsOmitted === true) &&
+        (!usedSupplementalExemption ||
+          supplementalTranscriptPaths?.get(filePath) === cached.projectKey) &&
+        (cached.beforeMs === beforeMs ||
+          (cached.beforeMs === undefined &&
+            beforeMs !== undefined &&
+            cached.summarized?.record?.transcriptRebuild === true &&
+            cached.summarized.hasUnreadableTime !== true &&
+            cached.summarized.maxObservedTime !== undefined &&
+            cached.summarized.maxObservedTime < beforeMs)),
+    );
+
+  let rustOutcomes: Map<string, RustUsageFileOutcome> | null =
+    precomputedRustOutcomes;
+  // Discovery learns about duplicate paths after building the manifest. A
+  // previously forced ID set may now need omission (or vice versa).
+  {
+    const rustBatchCandidates: Array<{
+      filePath: string;
+      size: number;
+      afterMs?: number;
+      keepExecutionIds?: boolean;
+      incrementalBase?: RustUsageIncrementalBase;
+    }> = [];
+    for (const {
+      filePath,
+      stats,
+      usedSupplementalExemption,
+    } of replayCandidates) {
+      if (precomputedRustOutcomes?.has(filePath)) continue;
+      const sessionId = path.basename(filePath, '.jsonl');
+      if (hardBoundedSessionIds.has(sessionId)) continue;
+      const expectedSupplementalKey = usedSupplementalExemption
+        ? supplementalTranscriptPaths?.get(filePath)
+        : undefined;
+      if (
+        expectedSupplementalKey !== undefined &&
+        (beforeMsBySession?.has(expectedSupplementalKey) ||
+          futureOwnedRequestIdsBySession?.has(expectedSupplementalKey) ||
+          futureWindowsBySession?.has(expectedSupplementalKey) ||
+          futureOwnerKeysBySession.has(expectedSupplementalKey))
+      ) {
+        continue;
+      }
+      const authorizedKeys = coveredTranscriptPathsBySession
+        .get(sessionId)
+        ?.has(filePath)
+        ? coveredProjectKeysBySession.get(sessionId)
+        : undefined;
+      const cached = cachedReplayFile(filePath, authorizedKeys);
+      const projectKey = cached?.projectKey;
+      const scopedBeforeMs = projectKey
+        ? beforeMsBySession?.get(projectKey)
+        : undefined;
+      const cachedProjectRoot = cached?.projectKey?.split('\0')[1];
+      const callerBeforeMs =
+        currentProjectRoot === undefined ||
+        cachedProjectRoot === currentProjectRoot
+          ? replayBoundariesByCaller?.get(sessionId)
+          : undefined;
+      const beforeMs =
+        callerBeforeMs === undefined
+          ? scopedBeforeMs
+          : scopedBeforeMs === undefined
+            ? callerBeforeMs
+            : Math.min(callerBeforeMs, scopedBeforeMs);
+      const afterMs = projectKey
+        ? afterMsBySession?.get(projectKey)
+        : undefined;
+      const excludedRequestIds = projectKey
+        ? knownRequestIdsBySession?.get(projectKey)
+        : undefined;
+      const excludedRequestIdsKey = excludedRequestIds
+        ? JSON.stringify([...excludedRequestIds].sort())
+        : undefined;
+      const requireExecutionIds =
+        !omitExecutionIds ||
+        keepExecutionIdSessions.has(sessionId) ||
+        (cached?.summarized?.sessionId !== undefined &&
+          keepExecutionIdSessions.has(cached.summarized.sessionId));
+      if (beforeMs !== undefined) continue;
+      if (
+        isReplayCacheHit(
+          filePath,
+          stats,
+          usedSupplementalExemption,
+          cached,
+          projectKey,
+          beforeMs,
+          afterMs,
+          excludedRequestIdsKey,
+          requireExecutionIds,
+        )
+      ) {
+        continue;
+      }
+      let candidateAfterMs: number | undefined;
+      if (afterMs !== undefined) {
+        if (!Number.isSafeInteger(afterMs)) continue;
+        candidateAfterMs = afterMs;
+      } else if (expectedSupplementalKey !== undefined) {
+        const suppAfterMs = afterMsBySession?.get(expectedSupplementalKey);
+        if (suppAfterMs !== undefined && !Number.isSafeInteger(suppAfterMs)) {
+          continue;
+        }
+        candidateAfterMs = suppAfterMs;
+      } else if (afterMsByExpectedPath.has(filePath)) {
+        const expected = afterMsByExpectedPath.get(filePath);
+        if (expected === null) continue;
+        candidateAfterMs = expected;
+      }
+      const statsId = statsDevIno(stats);
+      const candidateIncBase =
+        candidateAfterMs === undefined &&
+        cached &&
+        stats.size > cached.size &&
+        (statsId.dev === undefined ||
+          statsId.ino === undefined ||
+          (cached.dev === statsId.dev && cached.ino === statsId.ino))
+          ? buildIncrementalBase(
+              filePath,
+              cached,
+              requireExecutionIds,
+              beforeMs,
+              afterMs,
+              excludedRequestIdsKey,
+              usedSupplementalExemption,
+            )
+          : undefined;
+      rustBatchCandidates.push({
+        filePath,
+        size: stats.size,
+        ...(candidateAfterMs !== undefined
+          ? { afterMs: candidateAfterMs }
+          : {}),
+        ...(omitExecutionIds && keepExecutionIdSessions.has(sessionId)
+          ? { keepExecutionIds: true }
+          : {}),
+        ...(candidateIncBase ? { incrementalBase: candidateIncBase } : {}),
+      });
+      rustSentAfterMsByPath.set(filePath, candidateAfterMs);
+    }
+    if (rustBatchCandidates.length) {
+      const batch = await summarizeUsageTranscriptsWithRust(
+        rustBatchCandidates,
+        { omitExecutionIds, completingDiscovery: usedNativeDiscovery },
+      );
+      if (rustOutcomes && batch) {
+        for (const [key, outcome] of batch) rustOutcomes.set(key, outcome);
+      } else {
+        rustOutcomes ??= batch;
+      }
+    }
+  }
+
+  let hasRustScannedInRun = usedNativeDiscovery;
   let cursor = 0;
   const worker = async (): Promise<void> => {
     while (cursor < replayCandidates.length) {
       const { filePath, stats, usedSupplementalExemption } =
         replayCandidates[cursor++]!;
       try {
-        let summarized: TranscriptSummary;
+        let entryStats = stats;
+        let summarized: TranscriptSummary = null;
         let rejectedSupplemental = false;
+        let entryOmittedExecutionIds = false;
+        let entryHasRequestExecutionIds = false;
+        let entryRawRustData: RustUsageTranscriptData | undefined;
+        let entryDev: string | undefined;
+        let entryIno: string | undefined;
+        let entryNativeMtimeSecs: number | undefined = stats.nativeMtimeSecs;
+        let entryNativeMtimeNanos: number | undefined = stats.nativeMtimeNanos;
+        const statsId = statsDevIno(stats);
+        entryDev = statsId.dev;
+        entryIno = statsId.ino;
         const sessionId = path.basename(filePath, '.jsonl');
         const authorizedKeys = coveredTranscriptPathsBySession
           .get(sessionId)
@@ -1706,54 +2594,189 @@ async function rebuildFromSessionJsonl(
         const excludedRequestIdsKey = excludedRequestIds
           ? JSON.stringify([...excludedRequestIds].sort())
           : undefined;
+        const requireExecutionIds =
+          !omitExecutionIds ||
+          keepExecutionIdSessions.has(sessionId) ||
+          (cached?.summarized?.sessionId !== undefined &&
+            keepExecutionIdSessions.has(cached.summarized.sessionId));
         if (
-          cached &&
-          cached.projectKey === projectKey &&
-          cached.mtimeMs === stats.mtimeMs &&
-          cached.size === stats.size &&
-          cached.afterMs === afterMs &&
-          cached.excludedRequestIdsKey === excludedRequestIdsKey &&
-          cached.futureOwnedRequestIdsKey ===
-            cached.summarized?.futureOwnedRequestIdsKey &&
-          (!usedSupplementalExemption ||
-            supplementalTranscriptPaths?.get(filePath) === cached.projectKey) &&
-          (cached.beforeMs === beforeMs ||
-            (cached.beforeMs === undefined &&
-              beforeMs !== undefined &&
-              cached.summarized?.record?.transcriptRebuild === true &&
-              cached.summarized.hasUnreadableTime !== true &&
-              cached.summarized.maxObservedTime !== undefined &&
-              cached.summarized.maxObservedTime < beforeMs))
-        ) {
-          summarized = cached.summarized;
-        } else {
-          const scopeArgs = {
-            beforeMsBySession,
-            afterMsBySession,
-            knownRequestIdsBySession,
-            callerBeforeMs: replayBoundariesByCaller?.get(sessionId),
-            callerProjectRoot: currentProjectRoot,
-            futureOwnedRequestIdsBySession,
-            futureOwnedRequestKeysBySession: futureOwnerKeysBySession,
-            futureWindowsBySession,
-            expectedSupplementalKey: usedSupplementalExemption
-              ? supplementalTranscriptPaths?.get(filePath)
-              : undefined,
-            rejectedSupplemental: false,
-          };
-          summarized = await summarizeTranscriptFile(
+          isReplayCacheHit(
             filePath,
+            stats,
+            usedSupplementalExemption,
+            cached,
+            projectKey,
             beforeMs,
             afterMs,
-            excludedRequestIds,
-            scopeArgs,
-          );
-          rejectedSupplemental = scopeArgs.rejectedSupplemental === true;
+            excludedRequestIdsKey,
+            requireExecutionIds,
+          )
+        ) {
+          summarized = cached!.summarized;
+          entryOmittedExecutionIds = cached!.executionIdsOmitted === true;
+          entryHasRequestExecutionIds = cached!.hasRequestExecutionIds === true;
+          entryRawRustData = cached!.rawRustData;
+          entryDev = entryDev ?? cached!.dev;
+          entryIno = entryIno ?? cached!.ino;
+          entryNativeMtimeSecs =
+            entryNativeMtimeSecs ?? cached!.nativeMtimeSecs;
+          entryNativeMtimeNanos =
+            entryNativeMtimeNanos ?? cached!.nativeMtimeNanos;
+        } else {
+          const rustOutcome = rustOutcomes?.get(filePath);
+          if (rustOutcome?.status === 'skip') {
+            continue;
+          }
+          let handledByRust = false;
+          let resolvedRustData: RustUsageTranscriptData | null = null;
+          if (rustOutcome?.status === 'empty') {
+            hasRustScannedInRun = true;
+            summarized = null;
+            handledByRust = true;
+          } else if (rustOutcome?.status === 'ok') {
+            hasRustScannedInRun = true;
+            resolvedRustData = rustOutcome.data;
+          } else if (rustOutcome?.status === 'delta') {
+            hasRustScannedInRun = true;
+            if (
+              cached?.rawRustData &&
+              cached.beforeMs === undefined &&
+              cached.afterMs === undefined &&
+              cached.excludedRequestIdsKey === undefined &&
+              cached.futureOwnedRequestIdsKey === undefined
+            ) {
+              resolvedRustData = mergeRustUsageDelta(
+                cached.rawRustData,
+                rustOutcome.data,
+              );
+            }
+          }
+          if (resolvedRustData !== null) {
+            const data = resolvedRustData;
+            const resolvedProjectKey = `${data.sessionId}\0${data.cwd}`;
+            const expectedSupplementalKey = usedSupplementalExemption
+              ? supplementalTranscriptPaths?.get(filePath)
+              : undefined;
+            if (
+              expectedSupplementalKey !== undefined &&
+              expectedSupplementalKey !== resolvedProjectKey
+            ) {
+              rejectedSupplemental = true;
+              summarized = null;
+              handledByRust = true;
+            } else {
+              const headerCallerBounded =
+                (currentProjectRoot === undefined ||
+                  data.cwd === currentProjectRoot) &&
+                (replayBoundariesByCaller?.has(sessionId) ||
+                  replayBoundariesByCaller?.has(data.sessionId));
+              const headerHardBounded =
+                beforeMsBySession?.has(resolvedProjectKey) ||
+                futureOwnedRequestIdsBySession?.has(resolvedProjectKey) ||
+                futureWindowsBySession?.has(resolvedProjectKey) ||
+                futureOwnerKeysBySession.has(resolvedProjectKey) ||
+                headerCallerBounded;
+              const expectedAfterMs =
+                afterMsBySession?.get(resolvedProjectKey) ?? afterMs;
+              const sentAfterMs = rustSentAfterMsByPath.get(filePath);
+              const missingRequiredIds =
+                data.executionIdsOmitted === true &&
+                (!omitExecutionIds ||
+                  keepExecutionIdSessions.has(data.sessionId));
+              if (
+                !headerHardBounded &&
+                !missingRequiredIds &&
+                expectedAfterMs === sentAfterMs
+              ) {
+                const resolvedExcludedIds =
+                  knownRequestIdsBySession?.get(resolvedProjectKey) ??
+                  excludedRequestIds;
+                summarized = buildTranscriptSummaryFromRustData(
+                  data,
+                  resolvedProjectKey,
+                  expectedAfterMs,
+                  resolvedExcludedIds,
+                );
+                entryOmittedExecutionIds = data.executionIdsOmitted === true;
+                entryHasRequestExecutionIds =
+                  data.hasRequestExecutionIds === true;
+                // Discovery stat-ed before the batch ran, so an append in that
+                // gap makes Rust's fingerprint describe a newer EOF. Re-stat
+                // only those racing files so the stored identity and the
+                // fingerprint come from one observation.
+                if (
+                  data.fpSize !== undefined &&
+                  data.fpSize !== entryStats.size
+                ) {
+                  try {
+                    entryStats = candidateStatsFromBigInt(
+                      await fs.promises.stat(filePath, { bigint: true }),
+                    );
+                  } catch {
+                    // Keep the discovery observation; the fingerprint is stripped.
+                  }
+                }
+                const sanitized = sanitizeRawRustDataForStats(data, entryStats);
+                entryRawRustData = sanitized.rawRustData;
+                entryDev = sanitized.dev ?? entryDev;
+                entryIno = sanitized.ino ?? entryIno;
+                entryNativeMtimeSecs =
+                  sanitized.nativeMtimeSecs ?? entryNativeMtimeSecs;
+                entryNativeMtimeNanos =
+                  sanitized.nativeMtimeNanos ?? entryNativeMtimeNanos;
+                handledByRust = true;
+              }
+            }
+          }
+          if (!handledByRust) {
+            const scopeArgs = {
+              beforeMsBySession,
+              afterMsBySession,
+              knownRequestIdsBySession,
+              callerBeforeMs: replayBoundariesByCaller?.get(sessionId),
+              callerProjectRoot: currentProjectRoot,
+              futureOwnedRequestIdsBySession,
+              futureOwnedRequestKeysBySession: futureOwnerKeysBySession,
+              futureWindowsBySession,
+              expectedSupplementalKey: usedSupplementalExemption
+                ? supplementalTranscriptPaths?.get(filePath)
+                : undefined,
+              rejectedSupplemental: false,
+            };
+            summarized = await summarizeTranscriptFile(
+              filePath,
+              beforeMs,
+              afterMs,
+              excludedRequestIds,
+              scopeArgs,
+            );
+            rejectedSupplemental = scopeArgs.rejectedSupplemental === true;
+          }
         }
         if (nextCache && !rejectedSupplemental) {
           nextCache.set(filePath, {
-            mtimeMs: stats.mtimeMs,
-            size: stats.size,
+            mtimeMs: entryStats.mtimeMs,
+            ctime: entryStats.nativeCtimeNs,
+            size: entryStats.size,
+            ...(entryNativeMtimeSecs !== undefined &&
+            entryNativeMtimeNanos !== undefined
+              ? {
+                  nativeMtimeSecs: entryNativeMtimeSecs,
+                  nativeMtimeNanos: entryNativeMtimeNanos,
+                }
+              : {}),
+            ...(entryDev !== undefined && entryIno !== undefined
+              ? { dev: entryDev, ino: entryIno }
+              : {}),
+            ...(entryOmittedExecutionIds
+              ? {
+                  executionIdsOmitted: true,
+                  ...(entryHasRequestExecutionIds
+                    ? { hasRequestExecutionIds: true }
+                    : {}),
+                }
+              : {}),
+            ...(entryRawRustData ? { rawRustData: entryRawRustData } : {}),
             projectKey: summarized?.projectKey,
             beforeMs: summarized?.beforeMs ?? beforeMs,
             afterMs: summarized?.afterMs ?? afterMs,
@@ -1763,7 +2786,14 @@ async function rebuildFromSessionJsonl(
             summarized,
           });
         }
-        summarizedByPath.set(filePath, summarized);
+        if (entryOmittedExecutionIds) {
+          omittedPaths.set(filePath, entryHasRequestExecutionIds);
+        }
+        // Register omission evidence on the caller's copy, never on cache-owned rows.
+        summarizedByPath.set(
+          filePath,
+          nextCache ? structuredClone(summarized) : summarized,
+        );
       } catch (e) {
         debugLogger.debug(
           `rebuildFromSessionJsonl: failed to process ${filePath}: ${e}`,
@@ -1774,6 +2804,108 @@ async function rebuildFromSessionJsonl(
   await Promise.all(
     Array.from({ length: REBUILD_CONCURRENCY }, () => worker()),
   );
+
+  // Header-level safeguard: if two differently named files share a header
+  // sessionId (or a renamed file's header sessionId requires IDs), re-read
+  // those rare collisions with full execution IDs so dedup stays exact.
+  if (omitExecutionIds && omittedPaths.size > 0) {
+    const headerSessionCounts = new Map<string, number>();
+    for (const summarized of summarizedByPath.values()) {
+      if (!summarized?.sessionId) continue;
+      headerSessionCounts.set(
+        summarized.sessionId,
+        (headerSessionCounts.get(summarized.sessionId) ?? 0) + 1,
+      );
+    }
+    for (const {
+      filePath,
+      stats,
+      usedSupplementalExemption,
+    } of replayCandidates) {
+      if (!omittedPaths.has(filePath)) continue;
+      const summarized = summarizedByPath.get(filePath);
+      if (!summarized) continue;
+      const needsHydration =
+        keepExecutionIdSessions.has(summarized.sessionId) ||
+        (headerSessionCounts.get(summarized.sessionId) ?? 0) > 1;
+      if (!needsHydration) {
+        if (summarized.record) {
+          executionIdsOmittedRecords.add(summarized.record);
+          if (omittedPaths.get(filePath) === true) {
+            omittedRecordsWithExecutionIds.add(summarized.record);
+          }
+        }
+        continue;
+      }
+      try {
+        const sessionId = path.basename(filePath, '.jsonl');
+        const scopeArgs = {
+          beforeMsBySession,
+          afterMsBySession,
+          knownRequestIdsBySession,
+          callerBeforeMs: replayBoundariesByCaller?.get(sessionId),
+          callerProjectRoot: currentProjectRoot,
+          futureOwnedRequestIdsBySession,
+          futureOwnedRequestKeysBySession: futureOwnerKeysBySession,
+          futureWindowsBySession,
+          expectedSupplementalKey: usedSupplementalExemption
+            ? supplementalTranscriptPaths?.get(filePath)
+            : undefined,
+          rejectedSupplemental: false,
+        };
+        const hydrated = await summarizeTranscriptFile(
+          filePath,
+          undefined,
+          undefined,
+          undefined,
+          scopeArgs,
+        );
+        summarizedByPath.set(
+          filePath,
+          nextCache ? structuredClone(hydrated) : hydrated,
+        );
+        omittedPaths.delete(filePath);
+        if (nextCache) {
+          if (scopeArgs.rejectedSupplemental) {
+            nextCache.delete(filePath);
+          } else {
+            const hydratedId = statsDevIno(stats);
+            nextCache.set(filePath, {
+              mtimeMs: stats.mtimeMs,
+              ctime: stats.nativeCtimeNs,
+              size: stats.size,
+              ...(stats.nativeMtimeSecs !== undefined &&
+              stats.nativeMtimeNanos !== undefined
+                ? {
+                    nativeMtimeSecs: stats.nativeMtimeSecs,
+                    nativeMtimeNanos: stats.nativeMtimeNanos,
+                  }
+                : {}),
+              ...(hydratedId.dev !== undefined && hydratedId.ino !== undefined
+                ? { dev: hydratedId.dev, ino: hydratedId.ino }
+                : {}),
+              projectKey: hydrated?.projectKey,
+              beforeMs: hydrated?.beforeMs,
+              afterMs: hydrated?.afterMs,
+              excludedRequestIdsKey: hydrated?.excludedRequestIdsKey,
+              futureOwnedRequestIdsKey: hydrated?.futureOwnedRequestIdsKey,
+              summarized: hydrated,
+            });
+          }
+        }
+      } catch (e) {
+        if (summarized.record) {
+          executionIdsOmittedRecords.add(summarized.record);
+          if (omittedPaths.get(filePath) === true) {
+            omittedRecordsWithExecutionIds.add(summarized.record);
+          }
+        }
+        debugLogger.debug(
+          `rebuildFromSessionJsonl: failed to hydrate execution IDs for ${filePath}: ${e}`,
+        );
+      }
+    }
+  }
 
   for (const summarized of summarizedByPath.values()) {
     if (!summarized?.projectKey) continue;
@@ -1804,11 +2936,56 @@ async function rebuildFromSessionJsonl(
 
   // Swap in the freshly-built cache so entries for transcripts that aged out
   // of the window (or were deleted) are pruned rather than accumulating.
-  if (nextCache) setReplayCacheForRoot(replayCacheRoot, nextCache);
+  // Scoped queries merge into the retained map so a single-session lookup never
+  // discards unrelated warm entries.
+  if (nextCache) {
+    const isUnscopedDiscovery =
+      !projectChatsDirs && selectedSessionIds.size === 0;
+    if (isUnscopedDiscovery) {
+      setReplayCacheForRoot(replayCacheRoot, nextCache);
+    } else {
+      const mergedInMemory = new Map<string, ReplayCacheEntry>(
+        getReplayCacheForRoot(replayCacheRoot) ?? [],
+      );
+      for (const [filePath, entry] of nextCache) {
+        mergedInMemory.set(filePath, entry);
+      }
+      setReplayCacheForRoot(replayCacheRoot, mergedInMemory);
+    }
+    const prevDisk = lastPersistedSnapshotByRoot.get(replayCacheRoot);
+    const mergedDisk = new Map<string, ReplayCacheEntry>(prevDisk ?? []);
+    let diskDirty = false;
+    if (isUnscopedDiscovery && !hadDiscoveryDirErrors) {
+      for (const existingPath of [...mergedDisk.keys()]) {
+        if (!discoveredExistingPaths.has(existingPath)) {
+          mergedDisk.delete(existingPath);
+          diskDirty = true;
+        }
+      }
+    }
+    const nowMs = Date.now();
+    for (const [filePath, entry] of nextCache) {
+      const prevEntry = mergedDisk.get(filePath);
+      if (replayEntryFingerprintChanged(prevEntry, entry)) {
+        mergedDisk.set(filePath, { ...entry, lastAccessedAt: nowMs });
+        diskDirty = true;
+      }
+    }
+    if (diskDirty && (mergedDisk.size > 0 || prevDisk !== undefined)) {
+      const wrote = await writePersistedUsageSummaryCache(
+        replayCacheRoot,
+        mergedDisk as ReadonlyMap<string, PersistedUsageSummaryCacheEntry>,
+        { hasRustScanned: hasRustScannedInRun },
+      );
+      if (wrote) {
+        lastPersistedSnapshotByRoot.set(replayCacheRoot, mergedDisk);
+      }
+    }
+  }
 
   // Persist rebuilt records as a one-time migration so later reads are fast.
   // Read-only callers (e.g. the daemon dashboard, which serves a GET) pass
-  // `persist: false` so opening the dashboard never writes to `~/.qwen`.
+  // `persist: false` so opening the dashboard never appends to usage_record.jsonl.
   if (persist && results.length > 0) {
     const usagePath = getUsageHistoryPath();
     const persistedCoverage = [...knownRecords];
@@ -2681,15 +3858,8 @@ export async function loadUsageHistory(
     readAt?: number;
   },
 ): Promise<UsageSummaryRecord[]> {
-  let persisted: UsageSummaryRecord[] = [];
-  let fullHistory: UsageSummaryRecord[] = [];
-  try {
-    const records = await jsonl.read<UsageSummaryRecord>(getUsageHistoryPath());
-    fullHistory = records.filter(hasUsablePersistedIdentity);
-    persisted = fullHistory;
-  } catch (e) {
-    debugLogger.debug(`loadUsageHistory: failed to read usage file: ${e}`);
-  }
+  const fullHistory = await loadPersistedUsageHistory();
+  const persisted = fullHistory;
 
   const readNow = options?.readAt ?? Date.now();
   const scope = transcriptReplayScope(
@@ -2825,20 +3995,10 @@ export async function loadUsageHistory(
 export async function loadPersistedUsageHistory(
   qwenHomeDir?: string,
 ): Promise<UsageSummaryRecord[]> {
-  try {
-    const records = await jsonl.read<UsageSummaryRecord>(
-      path.join(
-        qwenHomeDir ?? Storage.getGlobalQwenDir(),
-        'usage_record.jsonl',
-      ),
-    );
-    return records.filter(hasUsablePersistedIdentity);
-  } catch (error) {
-    debugLogger.debug(
-      `loadPersistedUsageHistory: failed to read usage file: ${error}`,
-    );
-    return [];
-  }
+  return loadPersistedUsageHistoryCached(
+    path.join(qwenHomeDir ?? Storage.getGlobalQwenDir(), 'usage_record.jsonl'),
+    hasUsablePersistedIdentity,
+  );
 }
 
 /**
@@ -2874,6 +4034,13 @@ export async function loadUsageHistoryWithLive(options?: {
   hasPersistedHistory?: boolean;
   /** Keep replay ownership and the ended/future split on the same clock. */
   readAt?: number;
+  /**
+   * When true, omit per-request execution ID arrays on standalone transcripts
+   * that do not need session dedup or ledger execution-ID verification.
+   */
+  omitUnneededExecutionIds?: boolean;
+  /** Session IDs that still require execution IDs when omission is enabled. */
+  requiredExecutionIdSessions?: ReadonlySet<string>;
 }): Promise<UsageSummaryRecord[]> {
   const now = options?.readAt ?? Date.now();
   const allPersisted = options?.persistedRecords
@@ -2947,6 +4114,8 @@ export async function loadUsageHistoryWithLive(options?: {
     knownRequestIdsBySession: scope.knownRequestIdsBySession.size
       ? scope.knownRequestIdsBySession
       : undefined,
+    omitUnneededExecutionIds: options?.omitUnneededExecutionIds,
+    requiredExecutionIdSessions: options?.requiredExecutionIdSessions,
   });
 
   // Provenance and window checks preserve disjoint runs per project/session.

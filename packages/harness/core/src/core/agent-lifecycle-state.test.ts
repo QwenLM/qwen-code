@@ -16,25 +16,46 @@ import {
 } from './agent-lifecycle-state.js';
 import {
   BusinessStageError,
+  BusinessProduct,
   BUSINESS_ENV_CLI_VERSION_FIELD,
 } from '../qoder/business-info.js';
 import type { Config } from '../config/config.js';
 
 describe('business version', () => {
-  afterEach(() => vi.resetModules());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
 
-  it.each([undefined, '9.8.7-beta.1+build.42'])(
-    '业务版本优先宿主配置，未传回落 CLI（%s）',
-    async (hostVersion) => {
+  it.each([
+    [undefined, undefined],
+    [undefined, '9.8.7-beta.1+build.42'],
+    ['cli', undefined],
+    ['cli', '9.8.7-beta.1+build.42'],
+    ['app', undefined],
+    ['app', '9.8.7-beta.1+build.42'],
+    ['unknown-product', undefined],
+    ['unknown-product', '9.8.7-beta.1+build.42'],
+  ] as const)(
+    'product=%s 的业务版本为 %s',
+    async (product, hostVersion) => {
       vi.resetModules();
       const brand = await import('../config/brand.js');
       const { getVersion } = await import('../utils/version.js');
       const { AgentLifecycleState, createQueryBusinessInfo } = await import(
         './agent-lifecycle-state.js'
       );
+      vi.stubEnv(brand.ENV_AGENT_SDK_ENTRYPOINT, undefined);
+      if (product !== undefined) brand.configureBusinessProduct(product);
       if (hostVersion !== undefined) brand.configureBusinessVersion(hostVersion);
       const cliVersion = await getVersion();
-      const expected = hostVersion ?? cliVersion;
+      const expectedProduct = product === undefined
+        ? 'cli'
+        : product === 'cli' || product === 'unknown-product'
+          ? 'qoder_agent_sdk'
+          : product;
+      const expected = expectedProduct === 'cli' ? cliVersion : hostVersion;
       const info = await createQueryBusinessInfo('version-session', 'hello', 'rs');
       const lifecycle = await AgentLifecycleState.create(
         'version-session',
@@ -50,9 +71,17 @@ describe('business version', () => {
         'hello',
       );
       expect(info.version).toBe(expected);
+      expect(info.version).toBe(brand.getClientMetadata().business_version);
       expect(lifecycle.businessInfo.version).toBe(expected);
       expect(child.businessInfo.version).toBe(expected);
       expect(orphan.businessInfo.version).toBe(expected);
+      for (const business of [info, lifecycle.businessInfo, child.businessInfo, orphan.businessInfo]) {
+        expect(business.product).toBe(expectedProduct);
+        if (expected === undefined) {
+          expect(business).not.toHaveProperty('version');
+          expect(JSON.parse(JSON.stringify(business))).not.toHaveProperty('version');
+        }
+      }
       expect(lifecycle.snapshot().envInfo).toEqual(
         expect.objectContaining({ [BUSINESS_ENV_CLI_VERSION_FIELD]: cliVersion }),
       );
@@ -60,10 +89,25 @@ describe('business version', () => {
     },
   );
 
-  it('显式传入的历史业务快照保留原版本', async () => {
+  it('新业务直接读取 ClientIdentify 的业务版本', async () => {
+    vi.resetModules();
+    const brand = await import('../config/brand.js');
+    const { AgentLifecycleState, createQueryBusinessInfo } = await import('./agent-lifecycle-state.js');
+    const metadata = brand.getClientMetadata();
+    vi.spyOn(brand, 'getClientMetadata').mockReturnValue({
+      ...metadata, business_product: BusinessProduct.APP, business_version: 'metadata-version',
+    });
+    const info = await createQueryBusinessInfo('metadata', 'hello', 'turn');
+    const lifecycle = await AgentLifecycleState.create('metadata', 'hello');
+    expect(info).toMatchObject({ product: 'app', version: 'metadata-version' });
+    expect(lifecycle.businessInfo).toMatchObject({ product: 'app', version: 'metadata-version' });
+  });
+
+  it.each(['old-host', undefined])('显式传入的历史业务快照保留原版本（%s）', async (version) => {
     vi.resetModules();
     const brand = await import('../config/brand.js');
     const { AgentLifecycleState } = await import('./agent-lifecycle-state.js');
+    brand.configureBusinessProduct('app');
     brand.configureBusinessVersion('9.8.7');
     const lifecycle = await AgentLifecycleState.create(
       'history',
@@ -71,9 +115,10 @@ describe('business version', () => {
       undefined,
       undefined,
       undefined,
-      { version: 'old-host', id: 'history-business' },
+      { ...(version !== undefined ? { version } : {}), id: 'history-business' }
     );
-    expect(lifecycle.businessInfo.version).toBe('old-host');
+    expect(lifecycle.businessInfo.version).toBe(version);
+    if (version === undefined) expect(lifecycle.businessInfo).not.toHaveProperty('version');
   });
 });
 
@@ -196,27 +241,27 @@ describe('resolveBusinessIdentity', () => {
     });
   });
 
-  it('lets ENV_BUSINESS_PRODUCT override the product without affecting type', () => {
+  it('非 SDK 宿主忽略环境产品覆盖，使用 cli', () => {
     clearAll();
     process.env[ENV_BUSINESS_PRODUCT] = 'custom-product';
     expect(resolveBusinessIdentity()).toEqual({
-      product: 'custom-product',
+      product: 'cli',
       type: 'agent',
     });
   });
 
-  it('lets both env vars override at once', () => {
+  it('环境业务类型仍独立于产品求解', () => {
     clearAll();
     process.env[ENV_BUSINESS_PRODUCT] = 'p';
     process.env[ENV_BUSINESS_TYPE] = 't';
-    expect(resolveBusinessIdentity()).toEqual({ product: 'p', type: 't' });
+    expect(resolveBusinessIdentity()).toEqual({ product: 'cli', type: 't' });
   });
 
-  it('env override wins over integration mode for both fields', () => {
+  it('非 SDK 宿主的自定义业务类型不改变 cli 产品', () => {
     clearAll();
     process.env[ENV_BUSINESS_PRODUCT] = 'p';
     process.env[ENV_BUSINESS_TYPE] = 't';
-    expect(resolveBusinessIdentity()).toEqual({ product: 'p', type: 't' });
+    expect(resolveBusinessIdentity()).toEqual({ product: 'cli', type: 't' });
   });
 
   it('reads ENV_BUSINESS_SUB_TASK into root business info', async () => {

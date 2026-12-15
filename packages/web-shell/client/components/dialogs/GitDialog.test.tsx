@@ -1247,6 +1247,7 @@ describe('GitDialog', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
       startInNewSession,
+      startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
     };
 
@@ -1304,7 +1305,7 @@ describe('GitDialog', () => {
     const autofixBtn = document.body.querySelector<HTMLButtonElement>(
       '[data-testid="autofix-pr-action"]',
     );
-    expect(autofixBtn?.textContent).toBe('Autofix');
+    expect(autofixBtn?.textContent).toBe('Watch and fix');
     await act(async () => {
       autofixBtn!.click();
       await Promise.resolve();
@@ -1313,7 +1314,7 @@ describe('GitDialog', () => {
     expect(startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/108',
       workspaceCwd: '/repo',
-      sessionTitle: 'Autofix PR #108',
+      sessionTitle: 'Watch PR #108',
     });
   });
 });

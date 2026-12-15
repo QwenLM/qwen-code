@@ -1,19 +1,20 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceEvent;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.IngestEventsRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.IngestReceipt;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
-import org.springframework.beans.factory.annotation.Qualifier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -28,24 +29,24 @@ import java.util.Set;
 @Component
 public class HarnessEventIngest {
     static final String OWNER_PREFIX = AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX;
+    private static final Logger LOG = LoggerFactory.getLogger(HarnessEventIngest.class);
     private static final Set<String> ACTIVE = Set.of("ACCEPTED", "RUNNING", "CANCELLING");
 
     private final AgentStateStore store;
     private final ManagedSessionStore sessionStore;
     private final HarnessEventProjector projector;
-    private final Clock clock;
+    private final HarnessConnector harness;
     private final Duration leaseDuration;
     private final Duration renewInterval;
     private final int batchMaxEvents;
     private final int batchMaxBytes;
 
     public HarnessEventIngest(AgentStateStore store, ManagedSessionStore sessionStore,
-            HarnessEventProjector projector, @Qualifier("managedAgentClock") Clock clock,
-            ManagedAgentSettings properties) {
+            HarnessEventProjector projector, HarnessConnector harness, ManagedAgentSettings properties) {
         this.store = store;
         this.sessionStore = sessionStore;
         this.projector = projector;
-        this.clock = clock;
+        this.harness = harness;
         this.leaseDuration = properties.getDispatch().getLeaseDuration();
         this.renewInterval = properties.getDispatch().getLeaseRenewInterval();
         this.batchMaxEvents = properties.getEvents().getBatchMaxEvents();
@@ -60,60 +61,97 @@ public class HarnessEventIngest {
                 ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end()));
         String owner = OWNER_PREFIX + request.writerId();
         TurnRecord turn = requireOwned(tenantId, sessionId, request, owner);
+        // Adoption in requireOwned takes the push's afterSequence as the lost 202's watermark. That holds only
+        // while requireOwned runs before this check and no reply before an admission carries a cursor.
         long cursor = cursor(turn);
+        long deltaCursor = turn.harnessLastDeltaId();
         if (request.afterSequence() > cursor) {
-            throw refusal(ManagedSessionStoreModels.ERROR_INGEST_CURSOR_MISMATCH,
-                    "The batch does not continue the recorded cursor.", cursor);
+            throw refusalWithDetails(ManagedSessionStoreModels.ERROR_INGEST_CURSOR_MISMATCH,
+                    "The batch does not continue the recorded cursor.",
+                    Map.of("cursor", cursor, "deltaCursor", deltaCursor));
         }
-        if (request.throughSequence() > cursor) {
+        boolean recorded = hasUnrecorded(request, events, cursor, deltaCursor);
+        if (recorded) {
             try {
-                if (record(turn, owner, request, events, cursor)) {
-                    return receipt(tenantId, sessionId, request, true);
+                if (record(turn, owner, request, events, cursor, deltaCursor)) {
+                    harness.observeTerminal(tenantId, sessionId, request.writerId(), turn.promptId());
+                    TurnRecord settled = store.findTurn(tenantId, sessionId, turn.turnId()).orElse(null);
+                    long finalCursor = settled == null ? request.throughSequence() : cursor(settled);
+                    long finalDeltaCursor = settled == null
+                            ? maxAcceptedDelta(events, cursor, deltaCursor)
+                            : settled.harnessLastDeltaId();
+                    return receipt(finalCursor, finalDeltaCursor, true);
                 }
             } catch (IllegalStateException lost) {
                 requireOwned(tenantId, sessionId, request, owner);
                 throw lost;
             }
+            cursor = request.throughSequence();
+            deltaCursor = maxAcceptedDelta(events, cursor(turn), deltaCursor);
         }
         if (request.end() != null) {
             end(turn, owner, request, committedSequence);
-            return receipt(tenantId, sessionId, request, false);
+            return receipt(cursor, deltaCursor, false);
         }
-        if (!store.renewTurn(tenantId, sessionId, turn.turnId(), owner, leaseDuration)) {
+        // Recording the push already renewed the lease.
+        if (!recorded && !store.renewTurn(tenantId, sessionId, turn.turnId(), owner, leaseDuration)) {
             throw refusal(ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER,
                     "The Harness no longer holds the Turn.", null);
         }
-        return receipt(tenantId, sessionId, request, false);
+        return receipt(cursor, deltaCursor, false);
     }
 
-    private boolean record(TurnRecord turn, String owner, IngestEventsRequest request,
-            List<SourceEvent> events, long cursor) {
-        HarnessEventRecorder recorder = new HarnessEventRecorder(store, projector, turn, owner,
-                request.writerId(), request.eventEpoch(), batchMaxEvents, batchMaxBytes, () -> {});
+    private static boolean hasUnrecorded(IngestEventsRequest request,
+            List<SourceEvent> events, long cursor, long deltaCursor) {
+        if (request.throughSequence() > cursor) {
+            return true;
+        }
         for (SourceEvent event : events) {
-            if (event.id() > cursor && recorder.accept(event)) {
+            if (event.ephemeralDelta() && event.id() >= cursor
+                    && event.deltaSeq() > deltaCursor) {
                 return true;
             }
         }
-        recorder.flush();
+        return false;
+    }
+
+    private static long maxAcceptedDelta(List<SourceEvent> events, long cursor,
+            long deltaCursor) {
+        long max = deltaCursor;
+        for (SourceEvent event : events) {
+            if (event.ephemeralDelta() && event.id() >= cursor
+                    && event.deltaSeq() > max) {
+                max = event.deltaSeq();
+            }
+        }
+        return max;
+    }
+
+    private boolean record(TurnRecord turn, String owner, IngestEventsRequest request,
+            List<SourceEvent> events, long cursor, long deltaCursor) {
+        HarnessEventRecorder recorder = new HarnessEventRecorder(store, projector, turn, owner,
+                request.writerId(), request.eventEpoch(), batchMaxEvents, batchMaxBytes, false, () -> {});
+        for (SourceEvent event : events) {
+            boolean fresh = event.ephemeralDelta()
+                    ? event.id() >= cursor && event.deltaSeq() > deltaCursor
+                    : event.id() > cursor;
+            if (fresh && recorder.accept(event)) {
+                return true;
+            }
+        }
         // Envelopes the Turn filtered out still move its cursor to the end
         // of the batch, so an end marker can prove the journal was drained.
-        TurnRecord recorded = store.findTurn(turn.tenantId(), turn.sessionId(), turn.turnId())
-                .orElseThrow();
-        if (cursor(recorded) < request.throughSequence()) {
-            store.recordHarnessEvents(turn.tenantId(), turn.sessionId(), turn.turnId(), owner,
-                    request.eventEpoch(), List.of(new HarnessEvent(request.throughSequence(),
-                            request.writerId() + ":" + request.eventEpoch() + ":"
-                                    + request.throughSequence(), null)));
-        }
+        recorder.advanceThrough(request.throughSequence());
+        recorder.flush();
         return false;
     }
 
     private void end(TurnRecord turn, String owner, IngestEventsRequest request,
             long committedSequence) {
         if (request.throughSequence() != committedSequence) {
-            throw refusal(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED,
-                    "The end marker does not follow the committed journal.", null);
+            throw refusalWithDetails(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED,
+                    "The end marker does not follow the committed journal.",
+                    Map.of("reason", "journal_behind", "committedSequence", committedSequence));
         }
         boolean ended = ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end())
                 ? store.parkTurnForAction(turn.tenantId(), turn.sessionId(), turn.turnId(), owner)
@@ -122,36 +160,53 @@ public class HarnessEventIngest {
                         "The Hosted Harness stopped with recovery blocked;"
                                 + " reconcile its saved execution before continuing.");
         if (!ended) {
-            throw refusal(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED,
-                    "The Turn's durable state does not support the end marker.", null);
+            TurnRecord current = store.findTurn(turn.tenantId(), turn.sessionId(), turn.turnId())
+                    .orElse(turn);
+            boolean stateSupportsMarker = ManagedSessionStoreModels.INGEST_END_PARKED.equals(request.end())
+                    ? "RUNNING".equals(current.status())
+                    : ACTIVE.contains(current.status()) && !"CANCELLING".equals(current.status());
+            if (stateSupportsMarker) {
+                throw refusalWithDetails(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED,
+                        "The Turn no longer accepts the end marker.",
+                        Map.of("reason", "end_marker_not_applicable"));
+            }
+            throw refusalWithDetails(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED,
+                    "The Turn's durable state does not support the end marker.",
+                    Map.of("reason", "turn_state_unsupported", "turnStatus", current.status()));
         }
     }
 
     private TurnRecord requireOwned(String tenantId, String sessionId,
             IngestEventsRequest request, String owner) {
-        TurnRecord turn = store.findTurn(tenantId, sessionId, request.turnId()).orElse(null);
+        LeasedTurn leased = store.findLeasedTurn(tenantId, sessionId, request.turnId()).orElse(null);
+        TurnRecord turn = leased == null ? null : leased.turn();
         if (turn == null || !request.promptId().equals(turn.promptId())
                 || !ACTIVE.contains(turn.status())) {
             throw refusal(ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER,
                     "The Turn is not active for this prompt.", null);
         }
         if (!request.eventEpoch().equals(turn.harnessEventEpoch())) {
-            throw refusal(ManagedSessionStoreModels.ERROR_INGEST_NOT_READY,
-                    "The Turn's admission at this event epoch is not recorded.", null);
+            // An end marker may come from a sealed writer, so only a plain push stands in for a lost 202.
+            if (turn.harnessEventEpoch() != null || request.end() != null
+                    || !store.adoptIngestAdmission(tenantId, sessionId, turn.turnId(), request.promptId(),
+                            request.writerId(), request.eventEpoch(), request.afterSequence(), leaseDuration)) {
+                throw refusal(ManagedSessionStoreModels.ERROR_INGEST_NOT_READY,
+                        "The Turn's admission at this event epoch is not recorded.", null);
+            }
+            LOG.info("Managed Harness event ingest adopted a Turn admission whose reply was lost tenant={}"
+                    + " session={} turn={} writer={}", tenantId, sessionId, turn.turnId(), request.writerId());
+            leased = store.findLeasedTurn(tenantId, sessionId, request.turnId()).orElseThrow();
+            turn = leased.turn();
         }
-        if (!owner.equals(turn.dispatchOwner()) || turn.dispatchLeaseUntil() == null
-                || turn.dispatchLeaseUntil() < clock.millis()) {
+        if (!owner.equals(turn.dispatchOwner()) || !leased.leaseLive()) {
             throw refusal(ManagedSessionStoreModels.ERROR_INGEST_NOT_OWNER,
                     "The Harness no longer holds the Turn.", null);
         }
         return turn;
     }
 
-    private IngestReceipt receipt(String tenantId, String sessionId, IngestEventsRequest request,
-            boolean terminal) {
-        long cursor = store.findTurn(tenantId, sessionId, request.turnId()).map(HarnessEventIngest::cursor)
-                .orElse(request.throughSequence());
-        return new IngestReceipt(cursor, renewInterval.toMillis(), terminal);
+    private IngestReceipt receipt(long cursor, long deltaCursor, boolean terminal) {
+        return new IngestReceipt(cursor, deltaCursor, renewInterval.toMillis(), terminal);
     }
 
     private static long cursor(TurnRecord turn) {
@@ -166,6 +221,7 @@ public class HarnessEventIngest {
         }
         List<SourceEvent> events = new ArrayList<>(request.events().size());
         long previous = request.afterSequence();
+        long previousDelta = 0L;
         for (Map<String, Object> envelope : request.events()) {
             if (envelope == null || !Integer.valueOf(1).equals(envelope.get("v"))) {
                 throw invalid("Each event must be a version 1 envelope.");
@@ -177,10 +233,6 @@ public class HarnessEventIngest {
                 throw invalid("Each event must carry its journal sequence.");
             }
             long id = ((Number) envelope.get("id")).longValue();
-            if (id <= previous || id > request.throughSequence()) {
-                throw invalid("Event sequences must increase within the batch range.");
-            }
-            previous = id;
             if (!envelope.containsKey("data")) {
                 throw invalid("Each event must carry data.");
             }
@@ -192,7 +244,52 @@ public class HarnessEventIngest {
             }
             @SuppressWarnings("unchecked")
             Map<String, Object> meta = metadata == null ? Map.of() : (Map<String, Object>) metadata;
-            events.add(new SourceEvent(id, type, envelope.get("data"), (String) promptId, meta));
+            Object rawDeltaSeq = envelope.get("deltaSeq");
+            if (rawDeltaSeq != null) {
+                if (!(rawDeltaSeq instanceof Integer || rawDeltaSeq instanceof Long)) {
+                    throw invalid("Ephemeral deltaSeq must be a positive integer.");
+                }
+                long deltaSeq = ((Number) rawDeltaSeq).longValue();
+                if (deltaSeq <= previousDelta
+                        || deltaSeq > ManagedSessionStoreModels.MAX_SAFE_COUNTER) {
+                    throw invalid("Ephemeral deltaSeq must increase within the batch.");
+                }
+                if (!(envelope.get("messageId") instanceof String messageId)
+                        || messageId.isEmpty() || messageId.length() > 128
+                        || messageId.endsWith(" ") || messageId.indexOf(':') >= 0) {
+                    throw invalid("Ephemeral delta must carry a valid messageId.");
+                }
+                if (!"session_update".equals(type)
+                        || !request.promptId().equals(promptId)) {
+                    throw invalid("Ephemeral delta must be a session_update for the Turn promptId.");
+                }
+                if (id != previous || id > request.throughSequence()) {
+                    throw invalid("Ephemeral delta id must anchor to the preceding journal sequence.");
+                }
+                previousDelta = deltaSeq;
+                events.add(new SourceEvent(id, deltaSeq, messageId, type,
+                        envelope.get("data"), (String) promptId, meta));
+            } else {
+                if (envelope.containsKey("messageId")) {
+                    throw invalid("Only ephemeral delta envelopes may carry top-level messageId.");
+                }
+                if ("message_retracted".equals(type)
+                        && envelope.get("data") instanceof Map<?, ?> retractionData
+                        && retractionData.containsKey("messageId")
+                        && retractionData.get("messageId") != null) {
+                    if (!(retractionData.get("messageId") instanceof String retractionMsgId)
+                            || retractionMsgId.isEmpty() || retractionMsgId.length() > 128
+                            || retractionMsgId.endsWith(" ")
+                            || retractionMsgId.indexOf(':') >= 0) {
+                        throw invalid("Retraction messageId must be a valid non-colon identifier.");
+                    }
+                }
+                if (id <= previous || id > request.throughSequence()) {
+                    throw invalid("Event sequences must increase within the batch range.");
+                }
+                previous = id;
+                events.add(new SourceEvent(id, type, envelope.get("data"), (String) promptId, meta));
+            }
         }
         return events;
     }
@@ -204,5 +301,10 @@ public class HarnessEventIngest {
     private static ManagedAgentException refusal(String code, String message, Long cursor) {
         return cursor == null ? new ManagedAgentException(409, code, message)
                 : new ManagedAgentException(409, code, message, Map.of("cursor", cursor));
+    }
+
+    private static ManagedAgentException refusalWithDetails(String code, String message,
+            Map<String, Object> details) {
+        return new ManagedAgentException(409, code, message, details);
     }
 }

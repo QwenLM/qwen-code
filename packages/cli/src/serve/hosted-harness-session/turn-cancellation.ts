@@ -34,7 +34,10 @@ import {
   type HostedFileHistoryRecord,
   readHostedFileHistory,
 } from '../hosted-file-history.js';
-import { hostedHookOccurrenceId } from '../hosted-hook-session.js';
+import {
+  hostedHookOccurrenceId,
+  readHostedHookInput,
+} from '../hosted-hook-session.js';
 import { wakeHasPriorAttempt } from '../hosted-monitor-wake.js';
 import { answerCommittedTurnCalls } from '../hosted-runtime-recovery.js';
 import { resolveHostedAction } from '../hosted-tool-approval.js';
@@ -108,7 +111,7 @@ async function readHookInput(
 ): Promise<Record<string, unknown> | null> {
   try {
     return object(
-      JSON.parse((await session.managed.resources.read(ref)).toString()),
+      await readHostedHookInput<unknown>(session.managed.resources, ref),
     );
   } catch {
     return null;
@@ -406,6 +409,7 @@ export async function settleCancelledHarnessTurn(
       },
     }),
   );
+  session.eventIngests?.get(promptId)?.wake();
 }
 
 // True when a cancellation takeover may settle this park without ever
@@ -582,6 +586,7 @@ export async function settleCancelledHookTurn(
         },
       ),
     );
+    session.eventIngests?.get(promptId)?.wake();
     liftRecoveryBlock(session);
   } finally {
     session.hooksBusy = false;
@@ -688,6 +693,7 @@ export function runSettleProjection(
           },
         }),
       );
+      session.eventIngests?.get(promptId)?.wake();
       if (brokerOptions) await retryHostedCleanup(session, brokerOptions);
     });
     liftRecoveryBlock(session);
@@ -750,6 +756,8 @@ export function registerHostedCancellationRoutes(
         res.sendStatus(204);
         return;
       }
+      if (session.active?.nonAbortable === 'file_rewind')
+        return error(res, 409, 'hosted_file_rewind_active');
       if (session.active?.promptId !== targetPromptId)
         return error(
           res,
@@ -758,6 +766,8 @@ export function registerHostedCancellationRoutes(
           'inputs_unsettled',
         );
     }
+    if (session.active?.nonAbortable === 'file_rewind')
+      return error(res, 409, 'hosted_file_rewind_active');
     // Honest refusal instead of a silent no-op 204 (R10-3): with no live
     // Turn in this process, nothing aborts here, while the journal still
     // holds an input unsettled — a recovered-but-undriven Turn's parked

@@ -63,7 +63,6 @@ describe('createSSETransportWithAuth', () => {
         'sse-server',
         sseConfig({
           'X-Test-Reserved': 'forged',
-          'X-Qoder-Model': 'forged-model',
           'X-Keep': 'keep',
         }),
         'token',
@@ -71,7 +70,6 @@ describe('createSSETransportWithAuth', () => {
 
       const headers = sentHeaders();
       expect(headers.get('X-Test-Reserved')).toBeNull();
-      expect(headers.get('X-Qoder-Model')).toBeNull();
       expect(headers.get('X-Keep')).toBe('keep');
       expect(headers.get('Authorization')).toBe('Bearer token');
     } finally {

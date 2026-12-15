@@ -120,6 +120,7 @@ export const ASK_USER_TOOL_NAME = 'AskUserQuestion';
 export const ASK_USER_PARAM_QUESTIONS = 'questions';
 export const ASK_USER_PARAM_ANSWERS = 'answers';
 export const ASK_USER_PARAM_ANNOTATIONS = 'annotations';
+export const ASK_USER_PARAM_METADATA = 'metadata';
 // AskUserQuestion question item params
 export const ASK_USER_QUESTION_PARAM_QUESTION = 'question';
 export const ASK_USER_QUESTION_PARAM_HEADER = 'header';
@@ -129,6 +130,7 @@ export const ASK_USER_QUESTION_PARAM_MULTI_SELECT = 'multiSelect';
 export const ASK_USER_OPTION_PARAM_LABEL = 'label';
 export const ASK_USER_OPTION_PARAM_DESCRIPTION = 'description';
 export const ASK_USER_OPTION_PARAM_PREVIEW = 'preview';
+export const ASK_USER_OPTION_PARAM_RECOMMENDED = 'recommended';
 
 // -- AskUserQuestionAsync --
 export const ASK_USER_ASYNC_TOOL_NAME = 'AskUserQuestionAsync';

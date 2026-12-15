@@ -29,8 +29,8 @@ function makeConfig(
     getAllowedHttpHookUrls: () => undefined,
     getModel: () => 'gemini-2.0-flash',
     getSetting: (section: string) => {
-      if (section === 'exampleSection') {
-        return { nested: true };
+      if (section === 'aiCodeStatistics') {
+        return { enabled: true, installGitCommitHook: true };
       }
       return undefined;
     },
@@ -135,8 +135,9 @@ describe('HookRunner runtime execution context wiring', () => {
     expect(options?.execution).toBeDefined();
     expect(options?.execution?.getSessionContext?.()).toBe(owner);
     expect(typeof options?.execution?.isSdkMode).toBe('boolean');
-    expect(options?.execution?.getSetting('exampleSection')).toEqual({
-      nested: true,
+    expect(options?.execution?.getSetting('aiCodeStatistics')).toEqual({
+      enabled: true,
+      installGitCommitHook: true,
     });
     expect(options?.execution?.getSetting('unknownSection')).toBeUndefined();
   });
@@ -225,7 +226,9 @@ describe('HookRunner runtime execution context wiring', () => {
 
   it('delegates getSetting to Config.getSetting for arbitrary sections', async () => {
     const getSetting = vi.fn((section: string) =>
-      section === 'otherSection' ? { nested: false } : undefined,
+      section === 'aiCodeTracking'
+        ? { installGitCommitHook: false }
+        : undefined,
     );
     const config = makeConfig({ getSetting } as Partial<
       Record<keyof Config, unknown>
@@ -250,8 +253,8 @@ describe('HookRunner runtime execution context wiring', () => {
     } as never);
 
     const options = vi.mocked(action).mock.calls[0][1];
-    const result = options?.execution?.getSetting('otherSection');
-    expect(result).toEqual({ nested: false });
-    expect(getSetting).toHaveBeenCalledWith('otherSection');
+    const result = options?.execution?.getSetting('aiCodeTracking');
+    expect(result).toEqual({ installGitCommitHook: false });
+    expect(getSetting).toHaveBeenCalledWith('aiCodeTracking');
   });
 });

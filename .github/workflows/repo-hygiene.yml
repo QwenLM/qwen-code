@@ -44,15 +44,31 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: 'read'
+      pull-requests: 'read'
     env:
       REPO: '${{ github.repository }}'
     outputs:
       open_prs_present: '${{ steps.dedup.outputs.open_prs_present }}'
     steps:
+      - name: 'Check bot credentials'
+        env:
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+        run: |-
+          if [[ -z "${GITHUB_TOKEN}" ]]; then
+            echo '::error::CI_DEV_BOT_PAT is required.'
+            exit 1
+          fi
+          bot_actor="$(GH_TOKEN="${GITHUB_TOKEN}" gh api user --jq '.login')"
+          if [[ "${bot_actor}" != "${AUTOFIX_BOT}" ]]; then
+            echo "::error::CI_DEV_BOT_PAT authenticates as ${bot_actor}; expected ${AUTOFIX_BOT}."
+            exit 1
+          fi
+          echo "CI_DEV_BOT_PAT authenticates as ${bot_actor}"
+
       - name: 'Skip when a hygiene PR is already open'
         id: 'dedup'
         env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         run: |-
           OPEN_PRS="$(gh pr list --repo "${REPO}" --state open --author "${AUTOFIX_BOT}" --json number,headRefName --jq '[.[] | select(.headRefName | startswith("hygiene/")) | .number | tostring] | join(", ")')"
           if [[ -n "${OPEN_PRS}" ]]; then
@@ -62,17 +78,15 @@ jobs:
             echo 'open_prs_present=false' >> "${GITHUB_OUTPUT}"
           fi
 
-  # ── Phase 1: Scan ───────────────────────────────────────────────────────
+  # ── Phase 1: Scan (untrusted read-only) ─────────────────────────────────
   # "Read-only" here means no repository modifications, and that is enforced
   # only by model compliance plus the AST read-only gate on shell commands —
   # NOT by the coreTools list below, whose run_shell_command(<cmd>) specifiers
   # match at the tool level (they enable the whole tool, not specific calls).
-  # With no `permissions` block, shell invocations fall back to the AST gate,
-  # which classifies by command name regardless of arguments, so a read-only
-  # command (e.g. `cat /proc/self/environ`) can still read this step's model
-  # API key. That secret is contained: it is not the write PAT, and it would
-  # only surface in an auditable PR comment. The scan also writes its own
-  # output files (findings.json, report-only.md) to WORKDIR.
+  # Neither `scan` nor `fix` receives `CI_DEV_BOT_PAT`, and model calls are
+  # routed through host-side `.github/scripts/ci/review-openai-proxy.cjs` so
+  # the Docker-sandboxed agent only ever sees a short-lived bearer token. The
+  # scan writes its own output files (findings.json, report-only.md) to WORKDIR.
   scan:
     name: 'Scan'
     if: "${{ needs.dedup.outputs.open_prs_present == 'false' }}"
@@ -94,17 +108,6 @@ jobs:
         run: |-
           rm -rf "${WORKDIR}"
           mkdir -p "${WORKDIR}"
-
-      - name: 'Check bot credentials'
-        env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
-        run: |-
-          if [[ -z "${GITHUB_TOKEN}" ]]; then
-            echo '::error::CI_DEV_BOT_PAT is required.'
-            exit 1
-          fi
-          bot_actor="$(GH_TOKEN="${GITHUB_TOKEN}" gh api user --jq '.login')"
-          echo "CI_DEV_BOT_PAT authenticates as ${bot_actor}"
 
       - name: 'Set up Node.js'
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
@@ -155,10 +158,11 @@ jobs:
         id: 'scan'
         timeout-minutes: 70
         env:
-          OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
-          OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          UPSTREAM_OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
+          UPSTREAM_OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          OPENAI_PROXY_MODE: 'docker-bridge'
           OPENAI_MODEL: '${{ vars.QWEN_AUTOFIX_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
-          NO_PROXY: '127.0.0.1,localhost,::1'
+          NO_PROXY: '127.0.0.1,localhost,::1,host.docker.internal'
           QWEN_HOME: '${{ runner.temp }}/qwen-hygiene-home'
           QWEN_TIMEOUT_MS: '3900000'
           SETTINGS_JSON: |-
@@ -186,13 +190,14 @@ jobs:
         run: |-
           rm -rf "${QWEN_HOME}"
           mkdir -p .qwen "${QWEN_HOME}"
-          if [[ -z "${OPENAI_API_KEY:-}" ]]; then
+          if [[ -z "${UPSTREAM_OPENAI_API_KEY:-}" ]]; then
             echo '::error::AUTOFIX_OPENAI_API_KEY secret is required.'
             exit 1
           fi
           printf '%s\n' "${SETTINGS_JSON}" > .qwen/settings.json
           rm -f "${WORKDIR}/failure.md"
-          node .qwen/skills/repo-hygiene/scripts/run-agent.mjs \
+          bash .github/scripts/ci/run-with-openai-proxy.sh \
+            node .qwen/skills/repo-hygiene/scripts/run-agent.mjs \
             --mode scan \
             --workdir "${WORKDIR}"
 
@@ -209,7 +214,7 @@ jobs:
           if-no-files-found: 'warn'
           retention-days: 7
 
-  # ── Phase 2: Fix (write code, push PR) ──────────────────────────────────
+  # ── Phase 2: Fix (untrusted execution & sandbox verification) ────────────
   fix:
     name: 'Fix'
     if: "${{ needs.scan.result == 'success' }}"
@@ -218,9 +223,18 @@ jobs:
     timeout-minutes: 180
     permissions:
       contents: 'read'
+      pull-requests: 'read'
     env:
       REPO: '${{ github.repository }}'
       DRY_RUN: "${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}"
+    outputs:
+      branch: '${{ steps.branch.outputs.name }}'
+      open_prs_present: '${{ steps.dedup.outputs.open_prs_present }}'
+      gate_result: '${{ steps.gate.outputs.result }}'
+      verify_result: '${{ steps.verify.outputs.result }}'
+      base_sha: '${{ steps.bundle.outputs.base_sha }}'
+      head_sha: '${{ steps.bundle.outputs.head_sha }}'
+      has_bundle: '${{ steps.bundle.outputs.has_bundle }}'
     steps:
       - name: 'Checkout'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
@@ -269,25 +283,10 @@ jobs:
           fi
           echo "Findings: $(jq '.fixes | length' "${WORKDIR}/findings.json") fixes, $(jq '.reportOnly | length' "${WORKDIR}/findings.json") report-only."
 
-      - name: 'Check bot credentials'
-        id: 'creds'
-        env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
-        run: |-
-          if [[ -z "${GITHUB_TOKEN}" ]]; then
-            echo '::error::CI_DEV_BOT_PAT is required.'
-            exit 1
-          fi
-          bot_actor="$(GH_TOKEN="${GITHUB_TOKEN}" gh api user --jq '.login')"
-          if [[ "${bot_actor}" != "${AUTOFIX_BOT}" ]]; then
-            echo "::error::CI_DEV_BOT_PAT authenticates as ${bot_actor}; expected ${AUTOFIX_BOT}."
-            exit 1
-          fi
-
       - name: 'Skip when a hygiene PR is already open'
         id: 'dedup'
         env:
-          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
         run: |-
           OPEN_PRS="$(gh pr list --repo "${REPO}" --state open --author "${AUTOFIX_BOT}" --json number,headRefName --jq '[.[] | select(.headRefName | startswith("hygiene/")) | .number | tostring] | join(", ")')"
           if [[ -n "${OPEN_PRS}" ]]; then
@@ -363,10 +362,11 @@ jobs:
         id: 'agent'
         timeout-minutes: 80
         env:
-          OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
-          OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          UPSTREAM_OPENAI_API_KEY: '${{ secrets.AUTOFIX_OPENAI_API_KEY }}'
+          UPSTREAM_OPENAI_BASE_URL: '${{ secrets.AUTOFIX_OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}'
+          OPENAI_PROXY_MODE: 'docker-bridge'
           OPENAI_MODEL: '${{ vars.QWEN_AUTOFIX_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
-          NO_PROXY: '127.0.0.1,localhost,::1'
+          NO_PROXY: '127.0.0.1,localhost,::1,host.docker.internal'
           QWEN_HOME: '${{ runner.temp }}/qwen-hygiene-home'
           QWEN_TIMEOUT_MS: '4500000'
           SETTINGS_JSON: |-
@@ -441,6 +441,8 @@ jobs:
                   "write_file(**/eslint.config.*)",
                   "write_file(**/eslint.legacy-filenames.*)",
                   "write_file(**/eslint.legacy-core-barrel-imports.*)",
+                  "write_file(**/.oxlintrc.json)",
+                  "write_file(**/oxlint.config.*)",
                   "write_file(**/vitest.config.*)",
                   "write_file(**/vite.config.*)",
                   "write_file(**/node_modules/**)"
@@ -453,9 +455,14 @@ jobs:
         run: |-
           rm -rf "${QWEN_HOME}"
           mkdir -p .qwen "${QWEN_HOME}"
+          if [[ -z "${UPSTREAM_OPENAI_API_KEY:-}" ]]; then
+            echo '::error::AUTOFIX_OPENAI_API_KEY secret is required.'
+            exit 1
+          fi
           printf '%s\n' "${SETTINGS_JSON}" > .qwen/settings.json
           rm -f "${WORKDIR}/failure.md"
-          node .qwen/skills/repo-hygiene/scripts/run-agent.mjs \
+          bash .github/scripts/ci/run-with-openai-proxy.sh \
+            node .qwen/skills/repo-hygiene/scripts/run-agent.mjs \
             --mode fix \
             --workdir "${WORKDIR}" \
             --branch "${{ steps.branch.outputs.name }}"
@@ -809,32 +816,127 @@ jobs:
             done
           fi
 
+      - name: 'Package verified branch bundle'
+        if: "${{ success() && steps.gate.outputs.result == 'fixes' && steps.verify.outputs.result != 'no-fixes' }}"
+        id: 'bundle'
+        run: |-
+          BRANCH="${{ steps.branch.outputs.name }}"
+          BASE_SHA="$(git rev-parse origin/main)"
+          HEAD_SHA="$(git rev-parse "refs/heads/${BRANCH}")"
+          git bundle create "${WORKDIR}/hygiene.bundle" "${BASE_SHA}..refs/heads/${BRANCH}"
+          git bundle verify "${WORKDIR}/hygiene.bundle"
+          echo "base_sha=${BASE_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "head_sha=${HEAD_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "has_bundle=true" >> "${GITHUB_OUTPUT}"
+
+      - name: 'Upload run artifacts'
+        if: 'always()'
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'fix-artifacts'
+          path: |
+            ${{ env.WORKDIR }}/findings.json
+            ${{ env.WORKDIR }}/report-only.md
+            ${{ env.WORKDIR }}/failure.md
+            ${{ env.WORKDIR }}/agent.log
+            ${{ env.WORKDIR }}/pr-title.txt
+            ${{ env.WORKDIR }}/pr-body.md
+            ${{ env.WORKDIR }}/hygiene.bundle
+          if-no-files-found: 'ignore'
+          retention-days: 14
+
+  # ── Phase 3: Publish (trusted publisher, zero repo code execution) ──────
+  publish:
+    name: 'Publish'
+    needs:
+      - 'dedup'
+      - 'fix'
+    if: "${{ always() && !cancelled() && needs.dedup.outputs.open_prs_present == 'false' && needs.fix.result != 'skipped' && needs.fix.outputs.open_prs_present != 'true' }}"
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 10
+    permissions:
+      contents: 'read'
+    env:
+      REPO: '${{ github.repository }}'
+      DRY_RUN: "${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}"
+    steps:
+      - name: 'Reset hygiene workspace'
+        run: |-
+          rm -rf "${WORKDIR}"
+          mkdir -p "${WORKDIR}"
+
+      - name: 'Download fix artifacts'
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'fix-artifacts'
+          path: '${{ env.WORKDIR }}'
+
+      - name: 'Check bot credentials'
+        id: 'creds'
+        env:
+          GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
+        run: |-
+          if [[ -z "${GITHUB_TOKEN}" ]]; then
+            echo '::error::CI_DEV_BOT_PAT is required.'
+            exit 1
+          fi
+          bot_actor="$(GH_TOKEN="${GITHUB_TOKEN}" gh api user --jq '.login')"
+          if [[ "${bot_actor}" != "${AUTOFIX_BOT}" ]]; then
+            echo "::error::CI_DEV_BOT_PAT authenticates as ${bot_actor}; expected ${AUTOFIX_BOT}."
+            exit 1
+          fi
+
       - name: 'Push and open PR'
-        if: "${{ success() && steps.gate.outputs.result == 'fixes' && steps.verify.outputs.result != 'no-fixes' && env.DRY_RUN != 'true' }}"
+        if: "${{ needs.fix.result == 'success' && needs.fix.outputs.gate_result == 'fixes' && needs.fix.outputs.verify_result != 'no-fixes' && needs.fix.outputs.has_bundle == 'true' && env.DRY_RUN != 'true' }}"
         id: 'publish'
         env:
           GITHUB_TOKEN: '${{ secrets.CI_DEV_BOT_PAT }}'
           MODEL: '${{ vars.QWEN_AUTOFIX_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
+          BRANCH: '${{ needs.fix.outputs.branch }}'
+          BASE_SHA: '${{ needs.fix.outputs.base_sha }}'
+          EXPECTED_HEAD_SHA: '${{ needs.fix.outputs.head_sha }}'
         run: |-
           MODEL_DISPLAY="${MODEL:-default}"
-          BRANCH="${{ steps.branch.outputs.name }}"
+          if [[ ! "${BRANCH}" =~ ^hygiene/[0-9]{8}-[0-9]{4}$ ]]; then
+            echo "::error::Refusing to publish unexpected branch name: ${BRANCH}"
+            exit 1
+          fi
+          if [[ ! "${BASE_SHA}" =~ ^[0-9a-f]{40}$ ]] || [[ ! "${EXPECTED_HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo '::error::Refusing to publish without valid 40-hex base/head SHAs.'
+            exit 1
+          fi
+          for required in hygiene.bundle pr-title.txt pr-body.md; do
+            if [[ ! -s "${WORKDIR}/${required}" ]]; then
+              echo "::error::Required publish artifact ${required} is missing or empty."
+              exit 1
+            fi
+          done
 
-          # SECURITY: the verification step executed agent-written files (now
-          # sandboxed and network-less) but still shared this workspace, so
-          # treat the workspace git config as untrusted: a poisoned .git/config
-          # (http.proxy / url.*.insteadOf) or a pre-push hook could reroute the
-          # PAT-bearing push below. Push from a fresh clone whose config git
-          # created clean, with global/system config neutralized and hooks
-          # bypassed, so nothing the verification touched can redirect the
-          # authenticated URL. The PAT is passed only on the push command line,
-          # never written to any config file.
+          # SECURITY: this trusted publisher job never checks out or executes
+          # agent-written code. It fetches only the recorded base SHA into a
+          # fresh bare repo with global/system git config neutralized, verifies
+          # the git bundle and expected head SHA, and pushes with hooks bypassed.
+          # The PAT is passed only on the push command line, never written to
+          # any git config file.
           PUSH_DIR="$(mktemp -d)"
+          trap 'rm -rf -- "${PUSH_DIR}"' EXIT
           export GIT_CONFIG_GLOBAL=/dev/null
           export GIT_CONFIG_SYSTEM=/dev/null
-          git clone --no-checkout "file://${GITHUB_WORKSPACE}" "${PUSH_DIR}"
+          git init --bare "${PUSH_DIR}"
+          git -C "${PUSH_DIR}" fetch --depth=1 \
+            "https://github.com/${REPO}.git" \
+            "${BASE_SHA}:refs/heads/base"
+          git -C "${PUSH_DIR}" bundle verify "${WORKDIR}/hygiene.bundle"
+          git -C "${PUSH_DIR}" fetch "${WORKDIR}/hygiene.bundle" \
+            "refs/heads/${BRANCH}:refs/heads/${BRANCH}"
+          ACTUAL_HEAD="$(git -C "${PUSH_DIR}" rev-parse "refs/heads/${BRANCH}")"
+          if [[ "${ACTUAL_HEAD}" != "${EXPECTED_HEAD_SHA}" ]]; then
+            echo "::error::Bundle head ${ACTUAL_HEAD} does not match expected ${EXPECTED_HEAD_SHA}."
+            exit 1
+          fi
           git -C "${PUSH_DIR}" push --no-verify \
             "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO}.git" \
-            "${BRANCH}:${BRANCH}"
+            "refs/heads/${BRANCH}:refs/heads/${BRANCH}"
 
           if [[ -s "${WORKDIR}/pr-body.md" ]]; then
             {
@@ -928,18 +1030,3 @@ jobs:
             --body "${FULL_BODY}" \
             --label "bug"
           echo "Filed ${COUNT} report-only findings as issue."
-
-      - name: 'Upload run artifacts'
-        if: 'always()'
-        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
-        with:
-          name: 'fix-artifacts'
-          path: |
-            ${{ env.WORKDIR }}/findings.json
-            ${{ env.WORKDIR }}/report-only.md
-            ${{ env.WORKDIR }}/failure.md
-            ${{ env.WORKDIR }}/agent.log
-            ${{ env.WORKDIR }}/pr-title.txt
-            ${{ env.WORKDIR }}/pr-body.md
-          if-no-files-found: 'ignore'
-          retention-days: 14

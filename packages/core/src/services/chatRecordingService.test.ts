@@ -30,6 +30,7 @@ import {
   type SessionModelRecordPayload,
   type TurnResultRecordPayload,
 } from './chatRecordingService.js';
+import { restoreToolResultDisplayEnvelope } from '../utils/tool-result-display-envelope.js';
 import { MAX_RETAINED_TOOL_RESULT_DISPLAY_CHARS } from '../utils/toolResultDisplayCompaction.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import * as storageUtils from '../utils/sessionStorageUtils.js';
@@ -56,6 +57,7 @@ import {
   deleteSessionGoalSidecar,
   writeSessionGoalSidecar,
 } from './session-goal-sidecar.js';
+import { writeFencedSessionAttributionSidecar } from './session-attribution-sidecar.js';
 import type {
   GoalStateRecordPayloadV2,
   GoalTurnPermit,
@@ -186,6 +188,12 @@ vi.mock('./session-goal-sidecar.js', async (importOriginal) => ({
   writeSessionGoalSidecar: vi.fn(() => Promise.resolve()),
   deleteSessionGoalSidecar: vi.fn(() => Promise.resolve()),
 }));
+vi.mock('./session-attribution-sidecar.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('./session-attribution-sidecar.js')
+  >()),
+  writeFencedSessionAttributionSidecar: vi.fn(() => Promise.resolve()),
+}));
 
 const boundaryObserveMock = vi.hoisted(() =>
   vi.fn((_observation: ToolResultBoundaryObservation) => false),
@@ -210,6 +218,7 @@ describe('ChatRecordingService', () => {
   beforeEach(() => {
     uuidCounter = 0;
     boundaryObserveMock.mockClear();
+    vi.mocked(writeFencedSessionAttributionSidecar).mockClear();
 
     const returns = (value: unknown) => vi.fn().mockReturnValue(value);
     mockConfig = {
@@ -1729,6 +1738,7 @@ describe('ChatRecordingService', () => {
       expect(written()).toMatchObject({
         type: 'user',
         subtype: 'notification',
+        notificationAwaitingDelivery: true,
         systemPayload: {
           displayText: 'Worker completed.',
           backgroundTask: workerTask,
@@ -1739,6 +1749,16 @@ describe('ChatRecordingService', () => {
       // deferred (turn-interruption.ts). `toMatchObject` ignores extra
       // keys, so the absence has to be pinned by key.
       expect('deliveredTurn' in written()).toBe(false);
+
+      const notificationId = written().uuid;
+      svc.recordBackgroundNotificationDelivery(workerTask.taskId);
+      await svc.flush();
+      expect(written(1)).toMatchObject({
+        type: 'system',
+        subtype: 'background_notification_delivery',
+        parentUuid: notificationId,
+        systemPayload: { taskId: workerTask.taskId },
+      });
     });
 
     it('rejects instead of acknowledging an inactive recorder', async () => {
@@ -2613,7 +2633,7 @@ describe('ChatRecordingService', () => {
       ...args: Parameters<ChatRecordingService['recordToolResult']>
     ) {
       svc.recordToolResult(...args);
-      return flushed();
+      return restoreToolResultDisplayEnvelope(await flushed());
     }
     type ToolMeta = Parameters<ChatRecordingService['recordToolResult']>[1];
     // One call-1 response plus success metadata echoing it; the metadata
@@ -2737,24 +2757,25 @@ describe('ChatRecordingService', () => {
       }
     });
 
+    const shellDisplay = (text: string): ShellResultDisplay => ({
+      type: 'shell_result',
+      version: 1,
+      text,
+      output: text,
+      directory: '/tmp',
+      exitCode: 0,
+      signal: null,
+      pid: null,
+      error: null,
+      outcome: 'completed',
+      notices: [],
+      truncated: false,
+      outputFiles: [],
+    });
     it.each(['', 'small display', 'x'.repeat(40_000)])(
       'observes structured shell display before and after recording (case %#)',
       async (text) => {
-        const display: ShellResultDisplay = {
-          type: 'shell_result',
-          version: 1,
-          text,
-          output: text,
-          directory: '/tmp',
-          exitCode: 0,
-          signal: null,
-          pid: null,
-          error: null,
-          outcome: 'completed',
-          notices: [],
-          truncated: false,
-          outputFiles: [],
-        };
+        const display = shellDisplay(text);
         const record = await recordTool([{ text: 'model response' }], {
           callId: 'shell-1',
           status: 'success',
@@ -2783,7 +2804,33 @@ describe('ChatRecordingService', () => {
         expect(display.text).toBe(text);
       },
     );
-
+    it('envelopes large displays on the raw persisted record', async () => {
+      svc.recordToolResult(
+        ...successResult('shell', 'result', 'x'.repeat(10_000), true),
+      );
+      const raw = await flushed();
+      expect(raw.toolCallResult?.resultDisplay).toMatchObject({
+        $qwenDisplayEnvelope: 1,
+      });
+    });
+    it('leaves Managed sink shell displays verbatim', async () => {
+      const written: ChatRecord[] = [];
+      const managed = new ChatRecordingService(mockConfig, undefined, true);
+      managed.bindManagedSink({
+        canCarry: () => true,
+        write: async (record: ChatRecord) => void written.push(record),
+        logSize: () => 0,
+      } as never);
+      activateRecording(managed);
+      managed.recordToolResult([{ text: 'r' }], {
+        callId: 'c',
+        status: 'success',
+        resultDisplay: shellDisplay('x'.repeat(10_000)),
+      });
+      await managed.flush();
+      const d = written[0].toolCallResult?.resultDisplay;
+      expect(d).toMatchObject({ type: 'shell_result' });
+    });
     it('should keep small file diff resultDisplay unchanged', async () => {
       await expectSmallDiffKept();
       expect(inputMutated()).toBe(false);
@@ -3752,17 +3799,21 @@ describe('ChatRecordingService', () => {
       expect(mkdirSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('retries an identical attribution snapshot after a synchronous failure', async () => {
-      failNextFileWrite('EACCES');
+    it('retries an identical attribution snapshot after a sidecar write failure', async () => {
+      vi.mocked(writeFencedSessionAttributionSidecar).mockRejectedValueOnce(
+        new Error('EACCES'),
+      );
       const service = legacyRecorder();
 
       service.recordAttributionSnapshot(attributionSnapshot);
       await service.flush();
+      expect(writeFencedSessionAttributionSidecar).toHaveBeenCalledTimes(1);
       expect(jsonl.writeLine).not.toHaveBeenCalled();
 
       service.recordAttributionSnapshot(attributionSnapshot);
       await service.flush();
-      expect(jsonl.writeLine).toHaveBeenCalledTimes(1);
+      expect(writeFencedSessionAttributionSidecar).toHaveBeenCalledTimes(2);
+      expect(jsonl.writeLine).not.toHaveBeenCalled();
     });
   });
 
@@ -3778,12 +3829,13 @@ describe('ChatRecordingService', () => {
       stickyEphemeralIds: [],
     });
 
-    it('should write each distinct snapshot', async () => {
+    it('should write each distinct snapshot to the sidecar without appending JSONL', async () => {
       svc.recordAttributionSnapshot(baseSnapshot);
       svc.recordAttributionSnapshot({ ...baseSnapshot, promptCount: 1 });
       svc.recordAttributionSnapshot({ ...baseSnapshot, promptCount: 2 });
       await svc.flush();
-      expect(jsonl.writeLine).toHaveBeenCalledTimes(3);
+      expect(writeFencedSessionAttributionSidecar).toHaveBeenCalledTimes(3);
+      expect(jsonl.writeLine).not.toHaveBeenCalled();
     });
 
     it('refreshes the cached git branch at the attribution turn boundary', async () => {
@@ -3794,52 +3846,87 @@ describe('ChatRecordingService', () => {
       user('first');
       await svc.flush();
       svc.recordAttributionSnapshot({ ...baseSnapshot, promptCount: 1 });
-      const [userRecord, attributionRecord] = await flushedAll();
-      expect(userRecord.gitBranch).toBe('main');
-      expect(attributionRecord.gitBranch).toBe('feature');
+      user('second');
+      const [firstRecord, secondRecord] = await flushedAll();
+      expect(firstRecord.gitBranch).toBe('main');
+      expect(secondRecord.gitBranch).toBe('feature');
     });
 
-    // Sessions touching many files emit a non-retry turn snapshot every
-    // prompt cycle. Without dedup, identical snapshots (no edits, no
-    // prompt-counter change) would re-serialize the whole attribution state
-    // into the JSONL every turn, inflating session size and slowing /resume.
+    it('refreshes the branch per user prompt, not per snapshot', async () => {
+      const execMock = vi.mocked(execFileSync);
+      execMock.mockClear();
+      execMock.mockReturnValue('main\n');
+
+      user('first');
+      svc.recordAttributionSnapshot(baseSnapshot);
+      reply('continuation');
+      svc.recordAttributionSnapshot(baseSnapshot);
+      reply('second continuation');
+
+      // The prompt and the changed snapshot each probe once; the duplicate
+      // snapshot leaves the cache warm for the rest of the turn.
+      expect(execMock).toHaveBeenCalledTimes(2);
+
+      execMock.mockReturnValue('feature\n');
+      user('second');
+      expect((await flushedAll()).at(-1)?.gitBranch).toBe('feature');
+    });
+
     it('should skip a snapshot identical to the previous write', async () => {
       svc.recordAttributionSnapshot(baseSnapshot);
       svc.recordAttributionSnapshot(baseSnapshot);
       svc.recordAttributionSnapshot(baseSnapshot);
       await svc.flush();
-      expect(jsonl.writeLine).toHaveBeenCalledTimes(1);
+      expect(writeFencedSessionAttributionSidecar).toHaveBeenCalledTimes(1);
+      expect(jsonl.writeLine).not.toHaveBeenCalled();
     });
 
-    // After rewindRecording the previous attribution snapshot lives on the
-    // abandoned branch, so the dedup key must clear; otherwise the identical
-    // post-rewind snapshot would be skipped and /resume on the rewound
-    // session would lose all attribution state.
-    it('should re-write an identical snapshot after rewindRecording', async () => {
+    it('should re-write an identical snapshot to the sidecar after rewindRecording', async () => {
       user('turn 1');
       svc.recordAttributionSnapshot(baseSnapshot);
       await svc.flush();
       const beforeRewind = vi.mocked(jsonl.writeLine).mock.calls.length;
 
+      const fenced = vi.mocked(writeFencedSessionAttributionSidecar);
       svc.rewindRecording(0, { truncatedCount: 0 });
-      // Same snapshot bytes — without the rewind reset this would dedup.
+      await svc.flush();
+      // The rewind itself drops the sidecar (undefined snapshot) so a resume
+      // before the next turn cannot restore the pre-rewind state.
+      expect(fenced.mock.calls.at(-1)?.[1]).toBeUndefined();
       svc.recordAttributionSnapshot(baseSnapshot);
       await svc.flush();
-      // 1 rewind record + 1 fresh snapshot = 2 more writes after rewind.
       expect(vi.mocked(jsonl.writeLine).mock.calls.length).toBe(
-        beforeRewind + 2,
+        beforeRewind + 1,
       );
+      expect(fenced).toHaveBeenCalledTimes(3);
+      expect(fenced.mock.calls.at(-1)?.[1]).toBe(baseSnapshot);
     });
 
-    it('should not retry an identical snapshot after a write failure', async () => {
-      const writeError = new Error('disk full');
-      vi.mocked(jsonl.writeLine).mockRejectedValueOnce(writeError);
+    it('retries an identical snapshot after a sidecar error without degrading JSONL', async () => {
+      vi.mocked(writeFencedSessionAttributionSidecar).mockRejectedValueOnce(
+        new Error('disk full'),
+      );
       svc.recordAttributionSnapshot(baseSnapshot);
-      await expect(svc.flush()).rejects.toBe(writeError);
+      await expect(svc.flush()).resolves.toBeUndefined();
 
       svc.recordAttributionSnapshot(baseSnapshot);
-      await expect(svc.flush()).rejects.toBe(writeError);
+      user('still recorded');
+      await expect(svc.flush()).resolves.toBeUndefined();
+      expect(writeFencedSessionAttributionSidecar).toHaveBeenCalledTimes(2);
       expect(jsonl.writeLine).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a newer dedup key when an older sidecar write rejects', async () => {
+      const newer = { ...baseSnapshot, promptCount: 7 };
+      const fenced = vi.mocked(writeFencedSessionAttributionSidecar);
+      fenced.mockRejectedValueOnce(new Error('disk full'));
+      svc.recordAttributionSnapshot(baseSnapshot);
+      svc.recordAttributionSnapshot(newer);
+      await svc.flush();
+      svc.recordAttributionSnapshot(newer);
+      await svc.flush();
+      expect(fenced).toHaveBeenCalledTimes(2);
+      expect(fenced.mock.calls.at(-1)?.[1]).toBe(newer);
     });
 
     it('should handle fire-and-forget rejection while flush reports it', async () => {

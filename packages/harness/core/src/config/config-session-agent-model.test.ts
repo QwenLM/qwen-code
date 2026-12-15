@@ -34,6 +34,7 @@ function setup(displayName = 'GLM-5.3', key = 'gm51model') {
     getKnownTool: vi.fn(),
     getAllToolNames: () => ['Read', 'Write'],
     unregisterTool: vi.fn(),
+    dispose: vi.fn(),
   };
   const getDefinition = vi.fn(
     (): LocalAgentDefinition | undefined => definition,

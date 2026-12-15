@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -76,6 +76,32 @@ for (const language of ['en', 'zh-CN']) {
           await expect(text).toHaveCSS('text-overflow', 'ellipsis');
         }
       }
+    }
+
+    const info = infos.first();
+    const summary = info.locator('..');
+    const card = summary.locator('..');
+    const actions = summary.locator('[class*="actions"]');
+    await actions.evaluate((element) => {
+      for (const label of ['Share artifact', 'Publish to workspace']) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.style.whiteSpace = 'nowrap';
+        element.append(button);
+      }
+    });
+    for (const width of [420, 425, 475]) {
+      await card.evaluate((element, width) => {
+        element.style.width = `${width}px`;
+      }, width);
+      const infoBounds = (await info.boundingBox())!;
+      const actionBounds = (await actions.boundingBox())!;
+      const summaryBounds = (await summary.boundingBox())!;
+      expect(infoBounds.width).toBeGreaterThan(100);
+      expect(actionBounds.x + actionBounds.width).toBeLessThanOrEqual(
+        summaryBounds.x + summaryBounds.width,
+      );
     }
   });
 }

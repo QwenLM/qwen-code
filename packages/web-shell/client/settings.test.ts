@@ -172,12 +172,15 @@ describe('settings presentation aliases', () => {
     );
     for (const id of [
       'builtin:chat-width',
+      'builtin:care-mode',
       'builtin:arrow-key-history',
       'builtin:browser-notifications',
+      'builtin:read-aloud',
       'builtin:live-setup',
       'builtin:local-control',
       'builtin:connections',
       'builtin:archived-sessions',
+      'builtin:desktop-conversations',
       'builtin:model-management',
     ]) {
       expect(WEB_SHELL_SETTING_ITEM_IDS).toContain(id);
@@ -257,6 +260,7 @@ describe('settings presentation aliases', () => {
       'setting:status-in-title': 'ui.showStatusInTitle',
       'setting:response-speed': 'ui.showResponseTokensPerSecond',
       'setting:followup-suggestions': 'ui.enableFollowupSuggestions',
+      'setting:followup-suggestion-count': 'ui.followupSuggestionCount',
       'setting:tool-call-details': 'ui.showToolCallDetails',
       'setting:shell-output-limit': 'ui.shellOutputMaxLines',
       'setting:sidebar-pr-watches': 'ui.sidebar.showPrWatches',
@@ -264,6 +268,7 @@ describe('settings presentation aliases', () => {
       'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
       'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
       'setting:fast-model': 'fastModel',
+      'setting:compaction-model': 'compactionModel',
       'setting:advisor-model': 'advisorModel',
       'setting:advisor-session-call-limit': 'advisorMaxUses',
       'setting:vision-model': 'visionModel',
@@ -272,7 +277,7 @@ describe('settings presentation aliases', () => {
       'setting:respect-git-ignore': 'context.fileFiltering.respectGitIgnore',
       'setting:respect-qwen-ignore': 'context.fileFiltering.respectQwenIgnore',
       'setting:fuzzy-file-search': 'context.fileFiltering.enableFuzzySearch',
-      'setting:code-mode-only': 'tools.codeModeOnly',
+      'setting:code-mode-only': 'tools.mode',
       'setting:web-search': 'tools.webSearch.enabled',
       'setting:web-search-model': 'tools.webSearch.model',
       'setting:web-extractor': 'tools.webSearch.webExtractor',
@@ -303,6 +308,7 @@ describe('settings presentation aliases', () => {
       'setting:mods': 'experimental.mods',
       'setting:unified-agent-loop': 'experimental.unifiedAgentLoop',
       'setting:event-bus-agent-loop': 'experimental.eventBusAgentLoop',
+      'setting:streaming-tool-dispatch': 'experimental.streamingToolDispatch',
       'setting:model-availability-tracking':
         'experimental.modelAvailabilityTracking',
       'setting:voice-model': 'voiceModel',

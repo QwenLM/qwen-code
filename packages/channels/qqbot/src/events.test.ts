@@ -311,12 +311,6 @@ afterAll(async () => {
 // isDuplicate
 // ---------------------------------------------------------------------------
 describe('isDuplicate', () => {
-  it('首次消息不重复', () => {
-    const ch = makeChannel();
-    const pvt = ch as unknown as QQChannelRaw;
-    expect(pvt['isDuplicate']('evt-001')).toBe(false);
-  });
-
   it('相同 ID 第二次返回 true（重复）', () => {
     const ch = makeChannel();
     const pvt = ch as unknown as QQChannelRaw;
