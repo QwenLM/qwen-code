@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import {
@@ -15,6 +15,7 @@ import {
 import type { Settings } from '../config/settingsSchema.js';
 import {
   buildWorkspaceVoiceSettingsWrites,
+  buildWorkspaceVoiceStatus,
   hasConfiguredBatchVoiceTranscriptionModel,
   listAvailableVoiceModels,
   transcribeWorkspaceVoiceAudio,
@@ -535,5 +536,115 @@ describe('voice service', () => {
     ).rejects.toMatchObject({
       code: 'unsupported_voice_model',
     });
+  });
+
+  it('skipUnchanged skips matching target-scope values while preserving inherited, default, placeholder, and untrimmed writes', () => {
+    const rawUserSettings = {
+      voiceModel: '  qwen3-asr-flash  ',
+      general: {
+        voice: {
+          enabled: false,
+          mode: 'tap',
+          language: '${VOICE_LANG_ENV}',
+        },
+      },
+    } as unknown as Settings;
+    const settings = makeSettings({ user: rawUserSettings });
+    (settings.user.settings.general!.voice as Record<string, unknown>)[
+      'language'
+    ] = 'english';
+    settings.recomputeMerged();
+
+    // Same-scope equal values (`enabled: false`, `mode: 'tap'`) are skipped;
+    // raw placeholder (`${VOICE_LANG_ENV}`) and untrimmed `voiceModel` are kept.
+    expect(
+      buildWorkspaceVoiceSettingsWrites(
+        settings,
+        {
+          enabled: false,
+          mode: 'tap',
+          language: 'english',
+          voiceModel: 'qwen3-asr-flash',
+        },
+        { skipUnchanged: true },
+      ),
+    ).toEqual([
+      {
+        scope: SettingScope.User,
+        key: 'voiceModel',
+        value: 'qwen3-asr-flash',
+      },
+      {
+        scope: SettingScope.User,
+        key: 'general.voice.language',
+        value: 'english',
+      },
+    ]);
+
+    // Default-but-absent value (`mode: 'hold'` when `general.voice.mode` is absent) is kept.
+    const defaultOnly = makeSettings({
+      user: { general: { voice: { enabled: false } } },
+    });
+    expect(
+      buildWorkspaceVoiceSettingsWrites(
+        defaultOnly,
+        { enabled: false, mode: 'hold' },
+        { skipUnchanged: true },
+      ),
+    ).toEqual([
+      {
+        scope: SettingScope.User,
+        key: 'general.voice.mode',
+        value: 'hold',
+      },
+    ]);
+
+    // Inherited-but-not-explicit workspace override is kept when targeting Workspace scope.
+    expect(
+      buildWorkspaceVoiceSettingsWrites(
+        settings,
+        { enabled: false, mode: 'tap' },
+        { scopeOverride: SettingScope.Workspace, skipUnchanged: true },
+      ),
+    ).toEqual([
+      {
+        scope: SettingScope.Workspace,
+        key: 'general.voice.mode',
+        value: 'tap',
+      },
+      {
+        scope: SettingScope.Workspace,
+        key: 'general.voice.enabled',
+        value: false,
+      },
+    ]);
+  });
+
+  it('buildWorkspaceVoiceStatus skips model catalog enumeration when includeModels is false', () => {
+    const settings = makeSettings({
+      user: {
+        voiceModel: 'qwen3-asr-flash',
+        general: { voice: { enabled: true, mode: 'tap', language: 'en' } },
+      } as unknown as Settings,
+    });
+    const getAllConfiguredModels = vi.fn(() => []);
+
+    const basic = buildWorkspaceVoiceStatus(
+      '/workspace',
+      settings,
+      { getAllConfiguredModels },
+      { includeModels: false },
+    );
+
+    expect(basic).toEqual({
+      v: 1,
+      workspaceCwd: '/workspace',
+      enabled: true,
+      mode: 'tap',
+      language: 'en',
+      voiceModel: 'qwen3-asr-flash',
+      availableVoiceModels: [],
+    });
+    expect(getAllConfiguredModels).not.toHaveBeenCalled();
   });
 });
