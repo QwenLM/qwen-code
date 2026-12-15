@@ -92,6 +92,10 @@ describe('LocalWorkspaceManagedImport', () => {
       supported: true,
       canImportLocalDirectory: true,
     }));
+    const listNodes = vi.fn(async () => ({
+      supported: true,
+      data: [{ nodeId: 'node-1', displayName: 'Local Node' }],
+    }));
     const provider = {
       storageKey: 'test-managed-local-1',
       workspaceBinding: {
@@ -100,6 +104,7 @@ describe('LocalWorkspaceManagedImport', () => {
         get: vi.fn(async () => createdWs),
         createWorkspace,
         createEmpty: vi.fn(),
+        registration: { listNodes },
       },
     } as unknown as ManagedAgentProvider;
 
@@ -131,6 +136,7 @@ describe('LocalWorkspaceManagedImport', () => {
     );
 
     await waitFor(() => expect(result.current.enabled).toBe(true));
+    expect(listNodes).not.toHaveBeenCalled();
     expect(result.current.importableWorkspaces).toEqual([repoA]);
     expect(result.current.getActionState(repoA.cwd)).toBe('import');
     expect(result.current.getActionState(untrusted.cwd)).toBeUndefined();

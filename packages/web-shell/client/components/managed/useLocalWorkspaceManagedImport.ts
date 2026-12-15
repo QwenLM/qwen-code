@@ -177,22 +177,8 @@ export function useLocalWorkspaceManagedImport({
     setRegistrationNodes([]);
     if (!binding) return;
     const abort = new AbortController();
-    void Promise.resolve()
-      .then(() => binding.list({ clientId, limit: 1, signal: abort.signal }))
-      .then((page) => {
-        if (abort.signal.aborted) return;
-        setCanImportLocalDir(
-          Boolean(
-            page?.canImportLocalDirectory &&
-              typeof binding.createWorkspace === 'function',
-          ),
-        );
-      })
-      .catch(() => {
-        if (!abort.signal.aborted) setCanImportLocalDir(false);
-      });
-
-    if (binding.registration) {
+    const probeRegistrationNodes = () => {
+      if (!binding.registration) return;
       void Promise.resolve()
         .then(() =>
           binding.registration!.listNodes({
@@ -209,7 +195,23 @@ export function useLocalWorkspaceManagedImport({
         .catch(() => {
           if (!abort.signal.aborted) setRegistrationNodes([]);
         });
-    }
+    };
+    void Promise.resolve()
+      .then(() => binding.list({ clientId, limit: 1, signal: abort.signal }))
+      .then((page) => {
+        if (abort.signal.aborted) return;
+        const canImport = Boolean(
+          page?.canImportLocalDirectory &&
+            typeof binding.createWorkspace === 'function',
+        );
+        setCanImportLocalDir(canImport);
+        if (!canImport) probeRegistrationNodes();
+      })
+      .catch(() => {
+        if (abort.signal.aborted) return;
+        setCanImportLocalDir(false);
+        probeRegistrationNodes();
+      });
     return () => abort.abort();
   }, [binding, clientId]);
 

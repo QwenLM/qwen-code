@@ -78,7 +78,7 @@
   - 路径规范化、确定性幂等键派生（`local-import-v1-<channel>-<hash>`）、按 `provider.storageKey` 隔离的 `localStorage` 路径→`workspaceId` 映射（并与实时 `managedWorkspaces` 列表交叉校验存活状态），以及轻量的目录刷新事件总线（`notifyManagedWorkspaceRefresh` / `subscribeManagedWorkspaceRefresh`），使 `ManagedWorkspaceNavigation` 无需修改 `ManagedSessionsPage.tsx` 即可自动刷新。
 - `packages/web-shell/client/components/managed/useLocalWorkspaceManagedImport.ts`：
   - 按 provider 探测可用导入通道，透明适配两条后端链路：
-    1. **共享外部目录注册链路**（`check-directory` + `register` + `query` 轮询）：当 `registration.listNodes()` 返回覆盖该目录的活跃 runtime node 时，先调 `checkDirectory` 校验目录，再通过 `registration.create` 携带基于规范化路径派生的确定性幂等键与同样基于规范化路径的稳定展示名发起注册并等待落定，使同一目录的不同别名命中同一注册摘要而非冲突或重复创建。
+    1. **共享外部目录注册链路**（`check-directory` + `register` + `query` 轮询）：当 `localDirectoryImport` 不可用且 `registration.listNodes()` 返回覆盖该目录的活跃 runtime node 时，先调 `checkDirectory` 校验目录，再通过 `registration.create` 携带基于规范化路径派生的确定性幂等键与同样基于规范化路径的稳定展示名发起注册并等待落定，使同一目录的不同别名命中同一注册摘要而非冲突或重复创建。
     2. **本地目录导入链路**（`createWorkspace({ displayName, localPath })`）：在 `qwen serve --managed` 下启用 `canImportLocalDirectory` 时，以确定性幂等键配合稳定默认名称调用 `createWorkspace`，借助 Java `WorkspaceCreationStore` 回执机制在跨标签页或清空缓存后仍幂等返回原 `workspaceId`，不产生重复工作区。
   - 若该本地工作区已映射到活跃的 Managed 工作区，点击后直接切换进入，零重复请求。
 - `packages/web-shell/client/components/managed/LocalWorkspaceManagedImportDialog.tsx`：
