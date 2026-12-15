@@ -207,8 +207,13 @@ vi.mock('../ChatPane', () => ({
     title?: string;
     embedded?: boolean;
     reportCatalogTurnCompletion?: boolean;
-  }) =>
-    React.createElement(
+  }) => {
+    // Mirror ChatEditor, which focuses its composer when ChatPane mounts.
+    const inputRef = React.useRef<HTMLInputElement | null>(null);
+    React.useEffect(() => {
+      inputRef.current?.focus();
+    }, []);
+    return React.createElement(
       'div',
       {
         'data-testid': 'mock-side-chat-pane',
@@ -218,10 +223,12 @@ vi.mock('../ChatPane', () => ({
       },
       React.createElement('span', null, `ChatPane:${title ?? sessionId}`),
       React.createElement('input', {
+        ref: inputRef,
         'data-testid': 'mock-composer-input',
         'aria-label': 'Composer input',
       }),
-    ),
+    );
+  },
 }));
 
 vi.mock('../../hooks/useScopedSessions', () => ({
@@ -515,6 +522,9 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
 
     // Resting state renders all 5 columns and shows the enabled Side panel toggle.
     expect(container!.querySelectorAll('th').length).toBe(5);
+    expect(container!.querySelectorAll('th')[1].className).toContain(
+      'after:w-[30px]',
+    );
     const toggle = container!.querySelector<HTMLButtonElement>(
       '[data-web-shell-overview-side-toggle]',
     );
@@ -565,6 +575,11 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       container!.querySelector('[data-web-shell-overview-compact="true"]'),
     ).not.toBeNull();
     expect(container!.querySelectorAll('th').length).toBe(2);
+    // Compact mode hides the right edge column, so the title header must drop
+    // its trailing shadow spacer (it would add 30px of horizontal scroll).
+    expect(container!.querySelectorAll('th')[1].className).not.toContain(
+      'after:w-[30px]',
+    );
     expect(titleButton('Approve work').getAttribute('aria-current')).toBe(
       'true',
     );
@@ -583,11 +598,57 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       container!.querySelector('[data-web-shell-overview-side-pane]'),
     ).toBeNull();
     expect(container!.querySelectorAll('th').length).toBe(5);
+    expect(container!.querySelectorAll('th')[1].className).toContain(
+      'after:w-[30px]',
+    );
     expect(
       container!.querySelector<HTMLInputElement>(
         'input[aria-label="Search title, branch, PR or ID…"]',
       )?.value,
     ).toBe('Approve');
+  });
+
+  it('hands focus from the autofocusing composer to the pane so Escape and Alt+Arrow work immediately', async () => {
+    await renderPanel();
+    const sidePane = () =>
+      container!.querySelector<HTMLElement>(
+        '[data-web-shell-overview-side-pane]',
+      );
+
+    act(() => click(titleButton('Approve work')));
+    expect(sidePane()).not.toBeNull();
+    expect(document.activeElement).toBe(sidePane());
+
+    // Escape works without first clicking the pane header.
+    act(() => {
+      sidePane()!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(sidePane()).toBeNull();
+
+    // Reopening hands focus back after the composer autofocuses, so
+    // Alt+ArrowDown navigates immediately and focus follows the new session.
+    act(() => click(titleButton('Approve work')));
+    expect(document.activeElement).toBe(sidePane());
+    act(() => {
+      sidePane()!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ArrowDown',
+          altKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(
+      sidePane()?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-current');
+    expect(document.activeElement).toBe(sidePane());
   });
 
   it('maintains a single active provider on switch, traverses queue with buttons and Alt+Arrows skipping voice, and suspends outer SSE only for matching current session', async () => {

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DaemonSessionProvider,
   useConnection,
@@ -211,6 +211,7 @@ export function OverviewSideSessionPane({
   const { t } = useI18n();
   const outerConnection = useConnection();
   const portalRoot = useWebShellPortalRoot();
+  const paneRef = useRef<HTMLElement | null>(null);
   const [instanceId] = useState(() => randomUUID());
   const [liveIdentity, setLiveIdentity] = useState<string | null>(null);
   const [archivedIdentity, setArchivedIdentity] = useState<string | null>(null);
@@ -298,6 +299,19 @@ export function OverviewSideSessionPane({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [navigation.next, navigation.previous, onClose, onNavigate, portalRoot]);
 
+  useEffect(() => {
+    // ChatEditor focuses its composer when ChatPane (re)mounts. Hand focus to
+    // the pane region so Escape and Alt+Arrow work immediately on open and
+    // after stepping to another session instead of being swallowed by the
+    // editable-target guard; the user can still tab or click into the composer.
+    const pane = paneRef.current;
+    if (!pane) return;
+    const active = deepActiveElement(document);
+    if (active && pane.contains(active) && isEditableTarget(active)) {
+      pane.focus({ preventScroll: true });
+    }
+  }, [identity]);
+
   const sessionContext = openSessionContext(card);
   const providerWorkspaceCwd = sessionContext
     ? undefined
@@ -339,6 +353,8 @@ export function OverviewSideSessionPane({
 
   return (
     <section
+      ref={paneRef}
+      tabIndex={-1}
       className={styles.pane}
       aria-label={t('sessionsOverview.sidePaneRegion')}
       data-web-shell-overview-side-pane

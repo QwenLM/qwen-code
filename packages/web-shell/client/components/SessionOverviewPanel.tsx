@@ -2230,8 +2230,12 @@ function SessionOverviewPanelInner({
         },
         meta: {
           fixed: 'left',
-          fixedEdge: true,
-          width: 260,
+          // Compact mode hides the right edge column, so this shadow spacer
+          // would sit at the table's end and add 30px of scroll width; 220px
+          // also keeps the compact minimum width under the narrowest split
+          // shell's 290px table container.
+          fixedEdge: !sideSession.sideBySideActive,
+          width: sideSession.sideBySideActive ? 220 : 260,
           fluidWeight: 80,
           truncate: (row) => editingIdentity !== getSessionIdentity(row.card),
         } satisfies DataTableColumnMeta<OverviewDisplayRow>,
@@ -2522,6 +2526,7 @@ function SessionOverviewPanelInner({
       sessionMetadataEnabled,
       sessionDetailsProps,
       sideSession.activeIdentity,
+      sideSession.sideBySideActive,
       startBindPr,
       startRename,
       t,

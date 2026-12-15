@@ -259,6 +259,16 @@ test('row opens an interactive side session without selecting it and supports fu
   await expect(
     sidePane.locator('[data-web-shell-overview-side-title]'),
   ).toHaveText('Idle fixture');
+  // Focus is handed from the autofocusing composer to the pane region, and
+  // the compact queue fits its list column without horizontal scrolling.
+  await expect(sidePane).toBeFocused();
+  await expect
+    .poll(() =>
+      panel
+        .locator('[data-slot="table-container"]')
+        .evaluate((el) => el.scrollWidth - el.clientWidth),
+    )
+    .toBe(0);
 
   // Switch sessions via the queue Previous button and close to restore full columns.
   await sidePane.locator('[data-web-shell-overview-side-prev]').click();
@@ -296,13 +306,49 @@ test('Escape closes only the side pane and keeps the overview mounted @smoke', a
     .click();
   const sidePane = page.locator('[data-web-shell-overview-side-pane]');
   await expect(sidePane).toBeVisible();
-  await sidePane.locator('[data-web-shell-overview-side-title]').click();
+  await expect(sidePane).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(sidePane).toHaveCount(0);
   await expect(panel).toBeVisible();
   await expect(
     panel.getByRole('columnheader', { name: 'Status' }),
   ).toBeVisible();
+});
+
+test('compact queue fits without horizontal scroll at the narrowest split shell @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 820 });
+  await page.evaluate(() =>
+    localStorage.setItem(
+      'qwen-web-shell-session-overview-split-ratio',
+      '0.3000',
+    ),
+  );
+  await page.goto('/');
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Session Overview', exact: true })
+    .click();
+  const panel = page.locator('[data-web-shell-session-panel]');
+  await panel
+    .getByRole('row')
+    .filter({ hasText: 'Idle fixture' })
+    .locator('[data-web-shell-session-status]')
+    .click();
+  const sidePane = page.locator('[data-web-shell-overview-side-pane]');
+  await expect(sidePane).toBeVisible();
+  await expect(sidePane).toHaveAttribute(
+    'data-web-shell-overview-side-mode',
+    'split',
+  );
+  await expect
+    .poll(() =>
+      panel
+        .locator('[data-slot="table-container"]')
+        .evaluate((el) => el.scrollWidth - el.clientWidth),
+    )
+    .toBe(0);
 });
 
 test('toggling side panel off restores direct full-page navigation @smoke', async ({
