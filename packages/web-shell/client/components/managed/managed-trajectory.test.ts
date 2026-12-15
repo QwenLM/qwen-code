@@ -694,6 +694,48 @@ describe('tool timing join', () => {
     });
   });
 
+  it('keeps an unmeasured title-only tool from adopting its title as its name', async () => {
+    const titleOnly: JavaAgentItem = {
+      itemId: 'item-titleonly',
+      sessionId: SESSION_ID,
+      turnId: 'turn-1',
+      type: 'tool_call',
+      role: 'assistant',
+      status: 'completed',
+      content: [],
+      attributes: {
+        toolCallId: 'call-1',
+        title: 'Open draft.md',
+        status: 'completed',
+      },
+      firstSequence: 6,
+      lastSequence: 6,
+      createdAt: 1_006,
+      updatedAt: 1_783,
+    };
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () =>
+          transcript(projectJavaAgentItem(titleOnly)),
+        ),
+        listActivity: vi.fn(async () => toolsPage([])),
+      }),
+      REQUEST,
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const update = (page.events[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(update['toolName']).toBeUndefined();
+    expect(update['title']).toBe('Open draft.md');
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.block.toolName).toBeUndefined();
+    expect(tool?.kind === 'tool' && tool.block.title).toBe('Open draft.md');
+    expect(tool?.kind === 'tool' && tool.timing).toBeUndefined();
+  });
+
   it.each([
     ['null duration', measured('call-1', null)],
     ['non-numeric duration', measured('call-1', 'soon')],

@@ -47,6 +47,7 @@ test('real SSE live follow, settlement refresh, and foreign-session isolation', 
   await expect(panel).toContainText('3.0s');
   await expect(panel).toContainText('Read spec.md');
   await expect(panel).toContainText('777ms');
+  await expect(panel).toContainText('Open draft.md');
   await expect(panel).not.toContainText('0 requests');
 
   // Live running tool arrives over the real SSE stream.

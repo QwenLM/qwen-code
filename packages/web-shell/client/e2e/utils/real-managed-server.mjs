@@ -80,6 +80,24 @@ function transcriptPage() {
       createdAt: BASE + 5600,
       updatedAt: BASE + 6377,
     },
+    {
+      itemId: 'm-title-unmeasured',
+      sessionId: 's1',
+      turnId: 't1',
+      type: 'tool_call',
+      role: 'assistant',
+      status: 'completed',
+      content: [],
+      attributes: {
+        toolCallId: 'call-title-unmeasured',
+        title: 'Open draft.md',
+        status: 'completed',
+      },
+      firstSequence: 4,
+      lastSequence: 4,
+      createdAt: BASE + 6600,
+      updatedAt: BASE + 6600,
+    },
   ];
   const events = [
     toolEvent(3, 'in_progress', 2000, 'call-1', 'read_file', 'Read note.txt'),
