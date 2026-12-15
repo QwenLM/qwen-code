@@ -572,8 +572,13 @@ describe('Hosted extension Session configuration', () => {
     await context.manager.submit(context.command());
     expect(context.callbacks.drain).toHaveBeenCalledTimes(1);
     expect(context.callbacks.enable).toHaveBeenCalledTimes(1);
-    const [, enabledPackages] = context.callbacks.enable.mock.calls[0]!;
-    expect(enabledPackages).toHaveLength(1);
+    expect(context.callbacks.enable).toHaveBeenCalledWith(
+      expect.objectContaining({ configRevision: 1 }),
+      expect.arrayContaining([
+        expect.objectContaining({ extensionId: 'sample' }),
+      ]),
+      expect.any(String),
+    );
     // In-pass prepare -> continue must not re-read package contributions or the prepared bundle back from the store.
     const readKinds = readSpy.mock.calls.map(([ref]) => ref.kind);
     expect(readKinds).not.toContain('managed-extension-contributions');
