@@ -169,7 +169,7 @@ async function historyScenario(
   };
 }
 
-test('transcript keeps native arrow scrolling and text selection when the host focuses its root', async ({
+test('transcript keeps native arrow scrolling and text selection when the host focuses its root @smoke', async ({
   page,
   baseURL,
 }) => {
