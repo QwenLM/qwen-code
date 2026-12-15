@@ -328,6 +328,12 @@ function hostContinuationOptions(
       goalOrigin: options.goalOrigin,
       getInterruptedGoalPauseReason: options.getInterruptedGoalPauseReason,
       getQueuedGoalTurnKey: options.getQueuedGoalTurnKey,
+      // An automatic turn's continuation stays attribution-only. The permit is
+      // what admits it, so dropping the marker would hand the continuation the
+      // Goal-tool authority the first round withheld.
+      ...(options.goalContextForAttributionOnly && {
+        goalContextForAttributionOnly: true,
+      }),
     }),
     // A client-initiated Stop-hook/stop-policy continuation keeps the turn's
     // ledger key: its prompt id carries a continuation suffix, so without the
