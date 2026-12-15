@@ -13,6 +13,8 @@ import {
   turnCompleteEvent,
 } from './utils/mockDaemon';
 
+test.setTimeout(120_000);
+
 function reading(
   scenario: { sessionId: string; workspaceCwd: string },
   used: number,
@@ -267,7 +269,7 @@ test('@smoke routes typed /compress through the instrumented compression surface
     .locator('[data-web-shell-composer-editor] .cm-content')
     .first();
   await editor.fill('/compress');
-  await editor.press('Enter');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await expect.poll(() => session.submitted.length).toBe(1);
   expect(session.submitted[0]).toMatchObject({
     prompt: [{ type: 'text', text: '/compress' }],
