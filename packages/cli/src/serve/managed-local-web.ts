@@ -45,11 +45,16 @@ const TERMINAL_REQUEST_HEADERS = [
   'sec-websocket-version',
   'sec-websocket-protocol',
   'sec-websocket-extensions',
+  'traceparent',
+  'tracestate',
+  'x-request-id',
 ];
 const TERMINAL_RESPONSE_HEADERS = [
   'sec-websocket-accept',
   'sec-websocket-protocol',
   'sec-websocket-extensions',
+  'x-request-id',
+  'x-trace-id',
 ];
 
 export function isManagedTerminalUpgradePath(rawPath: string): boolean {
@@ -230,6 +235,8 @@ const RESPONSE_HEADERS = [
   'retry-after',
   'acp-connection-id',
   'x-accel-buffering',
+  'x-request-id',
+  'x-trace-id',
   'x-qwen-request-id',
   'x-qwen-idempotent-replay',
 ];
@@ -326,7 +333,15 @@ export function mountManagedLocalWeb(
         }),
         'content-length': String(body.byteLength),
       };
-      for (const name of ['content-type', 'accept', 'if-match', 'range']) {
+      for (const name of [
+        'content-type',
+        'accept',
+        'if-match',
+        'range',
+        'traceparent',
+        'tracestate',
+        'x-request-id',
+      ]) {
         const value = req.get(name);
         if (value !== undefined) headers[name] = value;
       }
