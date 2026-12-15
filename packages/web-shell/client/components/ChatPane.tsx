@@ -1780,6 +1780,7 @@ export function ChatPane({
       return queued;
     },
     [
+      clearStagedApprovalMode,
       actions,
       backendCaps,
       backendCompressContext,

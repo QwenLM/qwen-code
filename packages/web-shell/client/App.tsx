@@ -14043,6 +14043,7 @@ export function App({
       return promise;
     },
     [
+      clearStagedApprovalMode,
       beginSidebarCreation,
       getComposerWorkspaceCwd,
       lockedWorkspaceCwd,
@@ -15101,6 +15102,7 @@ export function App({
       }
     },
     [
+      clearStagedApprovalMode,
       beginPromptPreparation,
       clearFollowup,
       dismissAutoRecap,
@@ -16005,6 +16007,7 @@ export function App({
       );
     },
     [
+      hasPendingQueuedPromptsRef,
       clearFollowup,
       dismissAutoRecap,
       getComposerWorkspaceCwd,
@@ -17459,6 +17462,7 @@ export function App({
       return true;
     },
     [
+      hasPendingQueuedPromptsRef,
       sessionWriteBlocked,
       supportsApproval,
       supportsPlan,
