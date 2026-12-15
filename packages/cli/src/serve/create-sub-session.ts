@@ -2165,8 +2165,9 @@ export function createSubSessionLauncher(
                       break;
                     }
                   }
-                } catch {
-                  // Continue walking upward.
+                } catch (error) {
+                  const code = (error as NodeJS.ErrnoException).code;
+                  if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
                 }
                 const parent = dirname(cursor);
                 if (parent === cursor) break;
