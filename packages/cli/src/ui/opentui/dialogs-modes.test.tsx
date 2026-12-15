@@ -8,11 +8,8 @@
 
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  BUILT_IN_OUTPUT_STYLES,
-  type Config,
-  type OutputStyleDefinition,
-} from '@qwen-code/qwen-code-core';
+import type { Config, OutputStyleDefinition } from '@qwen-code/qwen-code-core';
+import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core/core/output-styles.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import { getCachedStringWidth } from '../utils/textUtils.js';
