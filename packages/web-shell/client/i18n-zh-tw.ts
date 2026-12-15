@@ -1262,6 +1262,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'composerAdd.trigger': '新增到訊息',
   'composerMobile.expand': '展開編輯',
   'composerMobile.advancedMode': '切換至高階模式',
+  'composerMobile.tapOrHold': '傳訊息或按住說話…',
   'composerMobile.simpleMode': '切換至簡潔模式',
   'composerMobile.hideKeyboard': '收起鍵盤',
   'composerMobile.collapseComposer': '收起輸入框',
