@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryMo
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.UserShellCommandResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore;
@@ -44,6 +45,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -92,6 +95,8 @@ class ManagedAgentAcpP2bIntegrationTest {
         SessionRecord record = mock(SessionRecord.class);
         when(record.lastSequence()).thenReturn(0L);
         when(sessions.requireReadableSession(TENANT, ACTOR, SESSION)).thenReturn(record);
+        when(sessions.publicEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), anyInt()))
+                .thenAnswer(ignored -> new PublicList<>("list", List.of(), false, null));
         when(sessions.createWorkspaceSession(eq(TENANT), eq(ACTOR), anyString(), eq("qwen-code"),
                 isNull(), isNull(), isNull(), eq(List.of()), eq(new WorkspaceSelection("ws-1", "."))))
                 .thenReturn(new CommandAdmission(SESSION, null, "active", false));

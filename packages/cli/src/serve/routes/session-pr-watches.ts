@@ -29,11 +29,14 @@ import { listAutofixPrWatches } from './autofix-pr-watches.js';
  * (unknown), never a partial map — the caller leaves `watching` absent so
  * the channel keeps delivering as it did before the gate existed. That
  * includes the listing's NON-throwing failure shapes: `available: false`
- * (the clone's worktrees could not be enumerated) and a non-empty
- * `unreadable` (individual state files failed to read), any gate whose
- * shell words cannot be determined (see `parseVerifyPrWatchGate`), and a
- * workspace remote that cannot be resolved when a verify-pr watch needs
- * keying (the gate takes no host; the remote supplies it).
+ * without `reason: 'not-a-repository'` (the clone's worktrees could not be
+ * enumerated and the listing did not confirm a non-Git workspace; a listing
+ * carrying `reason: 'not-a-repository'` is accepted as legitimately empty)
+ * and a non-empty `unreadable` (individual state files failed to read),
+ * any gate whose shell words cannot be determined (see
+ * `parseVerifyPrWatchGate`), and a workspace remote that cannot be resolved
+ * when a verify-pr watch needs keying (the gate takes no host; the remote
+ * supplies it).
  */
 export type ActivePrWatches = Map<string, Set<string>>;
 
@@ -204,8 +207,10 @@ export function parseVerifyPrWatchGate(
   // the node interpreter, skipping leading environment assignments. A name
   // embedded in another word (a lookalike script, another command's quoted
   // argument) is not the executed command and must not read as a watch.
-  const isScriptWord = (token: string): boolean =>
-    token === SCRIPT || token.endsWith(`/${SCRIPT}`);
+  const isScriptWord = (token: string): boolean => {
+    const normalized = token.replace(/\\/g, '/');
+    return normalized === SCRIPT || normalized.endsWith(`/${SCRIPT}`);
+  };
   let commandIndex = 0;
   while (
     commandIndex < tokens.length &&
@@ -214,14 +219,16 @@ export function parseVerifyPrWatchGate(
     commandIndex += 1;
   }
   const command = tokens[commandIndex];
+  const normalizedCommand = command?.replace(/\\/g, '/');
   let scriptIndex = -1;
   if (command !== undefined && isScriptWord(command)) {
     scriptIndex = commandIndex;
   } else if (
-    command !== undefined &&
-    (command === 'node' ||
-      command === 'node.exe' ||
-      command.endsWith('/node')) &&
+    normalizedCommand !== undefined &&
+    (normalizedCommand === 'node' ||
+      normalizedCommand === 'node.exe' ||
+      normalizedCommand.endsWith('/node') ||
+      normalizedCommand.endsWith('/node.exe')) &&
     tokens[commandIndex + 1] !== undefined &&
     isScriptWord(tokens[commandIndex + 1]!)
   ) {
@@ -302,16 +309,19 @@ export async function collectActivePrWatches(
   };
   try {
     const listing = await listAutofixPrWatches(workspaceCwd);
-    if (
-      !listing.available ||
-      (listing.unreadable !== undefined && listing.unreadable.length > 0)
-    ) {
+    if (listing.unreadable !== undefined && listing.unreadable.length > 0) {
       return undefined;
     }
-    for (const watch of listing.watches) {
-      if (watch.session && watch.stopped === null && watch.ended === null) {
-        const key = prWatchKey(watch.url, watch.pr);
-        if (key !== undefined) add(watch.session, key);
+    if (!listing.available) {
+      if (listing.reason !== 'not-a-repository') {
+        return undefined;
+      }
+    } else {
+      for (const watch of listing.watches) {
+        if (watch.session && watch.stopped === null && watch.ended === null) {
+          const key = prWatchKey(watch.url, watch.pr);
+          if (key !== undefined) add(watch.session, key);
+        }
       }
     }
   } catch {

@@ -542,6 +542,57 @@ Notes:
 - **An IPv6 wildcard bind is dialled back on the loopback this host actually assigns** — `--hostname ::` (or `[::]`) binds an IPv6 socket. (An empty `--hostname` never reaches the listener: boot refuses it as operator error before binding, so a compose file with an unset `HOSTNAME` fails loudly instead of silently wildcarding.) That socket is dual-stack (Node pins `IPV6_V6ONLY=0` on it, so the `net.ipv6.bindv6only` sysctl does not change this), and both loopbacks usually reach it — but a host with no IPv4 at all has only `::1`, while a host that binds `::` yet carries no `::1` on its loopback (for example `net.ipv6.conf.lo.disable_ipv6=1`) has only `127.0.0.1`. Workers are sent to `[::1]` when this host assigns it and to `127.0.0.1` otherwise. A serving certificate for an IPv6 wildcard bind should carry both loopbacks in its SANs (`mkcert localhost 127.0.0.1 ::1` covers it); the boot trust diagnostic inspects the exact URL workers will dial and names the gap. `--hostname 0.0.0.0` is unchanged and still needs `127.0.0.1`.
 - **Rotating `--tls-cert` in place needs a daemon restart** — the daemon serves the bytes it read at boot, so until it restarts, respawned workers can load newer contents than the daemon presents and their handshakes fail.
 
+## Built-in third-party OAuth login (GitHub / OIDC)
+
+To replace long-lived static bearer tokens in remote browsers with short-lived, revocable `HttpOnly` session cookies (`__Host-qwen_session` over HTTPS), configure built-in OAuth for **GitHub** and/or any standard **OpenID Connect (OIDC)** identity provider that supports Authorization Code + PKCE and asymmetric JWKS ID tokens.
+
+Configure it either in operator-owned settings (`~/.qwen/settings.json`, under `serve.oauth` — workspace settings are ignored for security) or via a standalone JSON file passed to `--oauth-config <path>` (or `QWEN_SERVE_OAUTH_CONFIG`):
+
+```json
+{
+  "enabled": true,
+  "publicOrigin": "https://daemon.example.com",
+  "allowBearer": true,
+  "sessionTtlSeconds": 86400,
+  "sessionIdleTtlSeconds": 28800,
+  "providers": [
+    {
+      "id": "github",
+      "type": "github",
+      "label": "GitHub",
+      "clientId": "Ov23li...",
+      "clientSecretEnv": "QWEN_SERVE_GITHUB_CLIENT_SECRET",
+      "allowedSubjects": ["123456"]
+    },
+    {
+      "id": "corp",
+      "type": "oidc",
+      "label": "Company SSO",
+      "issuer": "https://idp.example.com",
+      "clientId": "qwen-daemon",
+      "clientSecretEnv": "QWEN_SERVE_OIDC_CLIENT_SECRET",
+      "allowedSubjects": ["user-sub-1"],
+      "allowedEmails": ["alice@example.com"]
+    }
+  ]
+}
+```
+
+Register the provider callback URL as `<publicOrigin>/auth/oauth/callback/<provider-id>` (for example `https://daemon.example.com/auth/oauth/callback/github`), export the secret environment variable, and launch:
+
+```bash
+export QWEN_SERVE_GITHUB_CLIENT_SECRET="..."
+qwen serve --hostname 0.0.0.0 --oauth-config /etc/qwen/oauth.json
+```
+
+Security posture and options:
+
+- **Fail-closed authorization allowlist** — OAuth authentication proves identity, not host permission. Every provider must list at least one entry in `allowedSubjects` (preferred: immutable GitHub numeric user ID or OIDC `sub`), `allowedLogins` (GitHub), or `allowedEmails` (OIDC, strictly requiring `email_verified: true`). Boot fails if an allowlist is empty.
+- **HTTPS required for remote origins** — non-loopback `publicOrigin` and OIDC `issuer` values must use `https://`. Redirect URIs are always built from `publicOrigin`, never from forwarded request headers.
+- **Same-origin `HttpOnly` sessions + CSRF/CSWSH protection** — browser sessions use `HttpOnly; SameSite=Lax` cookies (`Secure` over HTTPS). Cookie-authenticated mutations require exact same-origin `Origin` / `Sec-Fetch-Site: same-origin`, and Cookie-authenticated WebSocket upgrades require a verified same-origin `Origin`. Only SHA-256 session hashes are persisted (`0600`) under `$RUNTIME_DIR/daemon/oauth-sessions.json`; persisted sessions are ignored when the `publicOrigin` or provider allowlist/client configuration changes.
+- **Coexistence with bearer tokens** — `allowBearer` defaults to `true` so CLI, SDK, and channel workers keep using `QWEN_SERVER_TOKEN` while browsers sign in via OAuth (with a collapsible bearer fallback on the login screen). Set `allowBearer: false` to disable bearer authentication on the primary listener.
+- **Session management** — open **Daemon Status** in the Web Shell to view active browser sessions, revoke lost devices, or sign out.
+
 ## Install the Web Shell as an app
 
 On a supported browser, open the daemon's Web Shell and use the browser's

@@ -70,6 +70,11 @@
               "additionalProperties": true
             }
           }
+        },
+        "oauth": {
+          "description": "Built-in third-party OAuth (GitHub and standard OIDC) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
+          "type": "object",
+          "additionalProperties": true
         }
       }
     },
@@ -5488,6 +5493,43 @@
           "default": 15,
           "minimum": 0,
           "maximum": 9007199254740991
+        }
+      }
+    },
+    "autofixPr": {
+      "description": "Operator defaults for /autofix-pr watch loops, read from user-level settings.json only (never a PR repository checkout): default round instructions, first-round proactive self-audit, configurable push budget, context-compression threshold, and trusted bot report markers.",
+      "type": "object",
+      "properties": {
+        "defaultInstructions": {
+          "description": "Default round instructions applied when scheduling an /autofix-pr watch without explicit instructions.",
+          "type": "string",
+          "default": ""
+        },
+        "auditOnStart": {
+          "description": "When true, a fresh first round with no external CI failures or review comments emits proactiveAuditDue.",
+          "type": "boolean",
+          "default": false
+        },
+        "maxPushes": {
+          "description": "Maximum fix pushes an /autofix-pr watch may make (default 20, bounded 1..100).",
+          "type": "integer",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 100
+        },
+        "autoCompressContextRatio": {
+          "description": "Context usage ratio threshold at which round-begin recommends running /compress (default 0.65, bounded 0.2..0.95).",
+          "type": "number",
+          "default": 0.65,
+          "minimum": 0.2,
+          "maximum": 0.95
+        },
+        "trustedBotReportMarkers": {
+          "description": "Additional trusted HTML comment markers for bot issue_comment reports (each 4..200 chars, up to 32 markers).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },

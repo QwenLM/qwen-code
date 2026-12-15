@@ -5,7 +5,7 @@
  */
 
 import { RequestError, PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   ACTIVE_WORK_HEARTBEAT_VERSION,
@@ -16,7 +16,9 @@ import {
 import { SESSION_EXECUTION_ENGINE_META_KEY } from './bridgeOptions.js';
 import { InvalidClientIdError, SessionNotFoundError } from './bridgeErrors.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
+import { SESSION_CONTEXT_CACHE_TTL_MS } from './session-status-read-cache.js';
 import {
+  BridgeTimeoutError,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from './status.js';
@@ -47,6 +49,22 @@ function contextPayload(sessionId: string, modelId: string) {
 }
 
 describe('session status cache invalidation boundaries', () => {
+  // The keep-warm and no-invalidation cases here must fail on a missed hook
+  // rather than pass on a TTL expiry, so the clock is frozen. The arming case
+  // below advances it past the TTL on purpose, to force a real fetch.
+  const realNow = Date.now.bind(Date);
+  let clock = 0;
+  const advance = (ms: number) => {
+    clock += ms;
+  };
+  beforeEach(() => {
+    clock = realNow();
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('keeps the context snapshot across hold-less heartbeats and drops it on a hold release', async () => {
     let model = 'qwen-max';
     const handle = makeChannel({
@@ -82,30 +100,189 @@ describe('session status cache invalidation boundaries', () => {
       await bridge.getSessionContextStatus(session.sessionId);
       expect(contextCalls()).toBe(1);
 
-      // Steady idle: three consecutive cadence reports must not evict the
-      // snapshot, or a wedged child loses its only fallback every interval.
-      for (const seq of [1, 2, 3]) {
+      // The first report for a session establishes the baseline once.
+      await report(session.sessionId, 1, []);
+      await bridge.getSessionContextStatus(session.sessionId);
+      expect(contextCalls()).toBe(2);
+
+      // Steady idle: repeated cadence reports must not evict the snapshot, or
+      // a wedged child loses its only fallback every interval.
+      for (const seq of [2, 3, 4]) {
         await report(session.sessionId, seq, []);
         await bridge.getSessionContextStatus(session.sessionId);
         expect({ heartbeat: seq, contextCalls: contextCalls() }).toEqual({
           heartbeat: seq,
-          contextCalls: 1,
+          contextCalls: 2,
         });
       }
 
       // Positive control: the session takes work and then releases it. That
       // transition is the event the context payload actually changes on.
-      await report(session.sessionId, 4, [{ category: 'agent', id: 'a1' }]);
-      await report(session.sessionId, 5, []);
+      await report(session.sessionId, 5, [{ category: 'agent', id: 'a1' }]);
+      await report(session.sessionId, 6, []);
       model = 'qwen-plus';
       const afterRelease = await bridge.getSessionContextStatus(
         session.sessionId,
       );
-      expect(contextCalls()).toBe(2);
+      expect(contextCalls()).toBe(3);
       expect(
         (afterRelease.state.models as { currentModelId: string })
           .currentModelId,
       ).toBe('qwen-plus');
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('arms the fallback for in-flight side work that owns no prompt flag', async () => {
+    let releaseModRow!: () => void;
+    const gate = new Promise<void>((r) => {
+      releaseModRow = r;
+    });
+    let hangContext = false;
+    const handle = makeChannel({
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_STATUS_EXT_METHODS.sessionContext) {
+          if (hangContext) await new Promise(() => {});
+          return contextPayload(String(params['sessionId']), 'qwen-max');
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionModRow) {
+          await gate;
+          return { accepted: true };
+        }
+        return {};
+      },
+    });
+    // The hanging read never answers, so any finite deadline trips it; keep
+    // the value generous enough that session setup cannot flake on a slow
+    // runner.
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      initializeTimeoutMs: 1_000,
+    });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const warm = await bridge.getSessionContextStatus(session.sessionId);
+
+      // A side request loads the same child pipe but owns no promptActive /
+      // goalTurnActive / backgroundTurn flag.
+      const side = bridge.askSessionModRow(
+        session.sessionId,
+        { component: 'probe', props: {} },
+        { clientId: session.clientId },
+      );
+      await vi.waitFor(() => {
+        expect(
+          handle.agent.extMethodCalls.some(
+            (c) => c.method === SERVE_CONTROL_EXT_METHODS.sessionModRow,
+          ),
+        ).toBe(true);
+      });
+      // Expire the snapshot so the read below must reach the child and fail;
+      // otherwise a warm TTL hit would satisfy this without any fallback.
+      advance(SESSION_CONTEXT_CACHE_TTL_MS);
+      hangContext = true;
+      await expect(
+        bridge.getSessionContextStatus(session.sessionId),
+      ).resolves.toEqual(warm);
+
+      releaseModRow();
+      await side;
+    } finally {
+      releaseModRow();
+      await bridge.shutdown();
+    }
+  });
+
+  it('arms the fallback for an in-flight MCP app call', async () => {
+    let hangContext = false;
+    let releaseApp!: () => void;
+    const appGate = new Promise<void>((r) => {
+      releaseApp = r;
+    });
+    const handle = makeChannel({
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_STATUS_EXT_METHODS.sessionContext) {
+          if (hangContext) await new Promise(() => {});
+          return contextPayload(String(params['sessionId']), 'qwen-max');
+        }
+        if (method === 'qwen/session/mcp-app/call') {
+          await appGate;
+          return { content: [] };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      initializeTimeoutMs: 1_000,
+    });
+    const controller = new AbortController();
+    let pending: Promise<unknown> | undefined;
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const warm = await bridge.getSessionContextStatus(session.sessionId);
+
+      // An MCP app call loads the same child pipe and owns no prompt flag.
+      pending = bridge.callMcpAppTool(
+        session.sessionId,
+        {
+          serverName: 'app',
+          resourceUri: 'ui://app',
+          name: 'probe',
+          arguments: {},
+        },
+        controller.signal,
+        { clientId: session.clientId! },
+      );
+      await vi.waitFor(() => {
+        expect(
+          handle.agent.extMethodCalls.some(
+            (c) => c.method === 'qwen/session/mcp-app/call',
+          ),
+        ).toBe(true);
+      });
+      advance(SESSION_CONTEXT_CACHE_TTL_MS);
+      hangContext = true;
+      await expect(
+        bridge.getSessionContextStatus(session.sessionId),
+      ).resolves.toEqual(warm);
+    } finally {
+      releaseApp();
+      controller.abort();
+      await pending?.catch(() => {});
+      await bridge.shutdown();
+    }
+  });
+
+  it('fails closed for a negotiated-but-silent child with no daemon-owned work', async () => {
+    let hangContext = false;
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitialize(),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_STATUS_EXT_METHODS.sessionContext) {
+          if (hangContext) await new Promise(() => {});
+          return contextPayload(String(params['sessionId']), 'qwen-max');
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      initializeTimeoutMs: 1_000,
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.getSessionContextStatus(session.sessionId);
+      // No report ever arrives, so the child's hold state is unknown. The
+      // health-surface predicate reads that as busy; the fallback must not,
+      // or a wedged idle child would arm its own stale answer.
+      advance(SESSION_CONTEXT_CACHE_TTL_MS);
+      hangContext = true;
+      await expect(
+        bridge.getSessionContextStatus(session.sessionId),
+      ).rejects.toBeInstanceOf(BridgeTimeoutError);
     } finally {
       await bridge.shutdown();
     }

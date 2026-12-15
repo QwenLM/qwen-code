@@ -20,6 +20,7 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { registerCapabilitiesRoutes } from './capabilities.js';
+import { MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES } from '../workspace-route-runtime.js';
 
 function makeRuntime(
   workspaceId: string,
@@ -391,5 +392,28 @@ describe('GET /capabilities caching and ETag / 304', () => {
     expect(flakyLoader).toHaveBeenCalledTimes(2);
     expect(flakyReader(ws)).toBe(false);
     expect(flakyLoader).toHaveBeenCalledTimes(2);
+  });
+
+  it('advertises limits.maxSessionLiveStateBatchWorkspaces only when workspace_session_live_state_batch is enabled', async () => {
+    const withBatch = createCapabilitiesApp({
+      features: () => [
+        'workspace_session_live_state',
+        'workspace_session_live_state_batch',
+      ],
+    });
+    const resWith = await request(withBatch.app).get('/capabilities');
+    expect(resWith.status).toBe(200);
+    expect(resWith.body.limits?.maxSessionLiveStateBatchWorkspaces).toBe(
+      MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
+    );
+
+    const withoutBatch = createCapabilitiesApp({
+      features: () => ['workspace_session_live_state'],
+    });
+    const resWithout = await request(withoutBatch.app).get('/capabilities');
+    expect(resWithout.status).toBe(200);
+    expect(
+      resWithout.body.limits?.maxSessionLiveStateBatchWorkspaces,
+    ).toBeUndefined();
   });
 });

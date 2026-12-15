@@ -1,7 +1,7 @@
 import TurndownService from 'turndown';
 
 const IGNORED =
-  '[data-selection-copy-ignore], [hidden], .markdown-chart-data-notice, [data-footnote-backref], [data-markdown-chart-loading], .markdown-chart-error, [aria-hidden="true"]:not(.katex-html), .katex-mathml, button, select, input, textarea, svg, style, script';
+  '[data-selection-copy-ignore], [hidden], .markdown-chart-data-notice, [data-footnote-backref], [data-markdown-chart-loading], .markdown-chart-error, [aria-hidden="true"]:not(.katex-html), .katex-mathml, button:not([data-selection-copy-include]), select, input, textarea, svg, style, script';
 const BLOCKS = /^(P|H[1-6]|DIV|SECTION|BLOCKQUOTE|UL|OL|LI|PRE|TR)$/;
 
 export function getReplySelectionRange(body: HTMLElement): Range | null {
@@ -208,9 +208,63 @@ markdown.addRule('taskCheckbox', {
 markdown.addRule('imageFallback', {
   filter: (node) => node.hasAttribute('data-markdown-image-alt'),
   replacement: (_content, node) =>
-    `![${node.getAttribute('data-markdown-image-alt') ?? ''}](${
-      node.getAttribute('data-markdown-image-src') ?? ''
-    })`,
+    `![${escapeImageMarkdown(
+      cleanImageAttribute(node.getAttribute('data-markdown-image-alt')),
+    )}](${escapeImageDestination(
+      node.getAttribute('data-markdown-image-src') ?? '',
+    )})`,
+});
+// Mirror turndown's built-in image escaping/normalization: overriding the
+// `image` rule (to prefer data-markdown-image-src) must not drop it.
+const IMAGE_MD_ESCAPES: Array<[RegExp, string]> = [
+  [/\\/g, '\\\\'],
+  [/\*/g, '\\*'],
+  [/^-/g, '\\-'],
+  [/^\+ /g, '\\+ '],
+  [/^(=+)/g, '\\$1'],
+  [/^(#{1,6}) /g, '\\$1 '],
+  [/`/g, '\\`'],
+  [/^~~~/g, '\\~~~'],
+  [/\[/g, '\\['],
+  [/\]/g, '\\]'],
+  [/^>/g, '\\>'],
+  [/_/g, '\\_'],
+  [/^(\d+)\. /g, '$1\\. '],
+];
+function cleanImageAttribute(value: string | null): string {
+  return value ? value.replace(/(\n+\s*)+/g, '\n') : '';
+}
+function escapeImageMarkdown(value: string): string {
+  return IMAGE_MD_ESCAPES.reduce(
+    (acc, [re, rep]) => acc.replace(re, rep),
+    value,
+  );
+}
+function escapeImageDestination(destination: string): string {
+  const escaped = destination.replace(/([<>()])/g, '\\$1');
+  return escaped.includes(' ') ? `<${escaped}>` : escaped;
+}
+function escapeImageTitle(title: string): string {
+  return title.replace(/"/g, '\\"');
+}
+// Proxied images display a same-origin /image-proxy URL; copy must rebuild
+// the original remote reference, not the relay URL.
+markdown.addRule('image', {
+  filter: 'img',
+  replacement: (_content, node) => {
+    const src = escapeImageDestination(
+      node.getAttribute('data-markdown-image-src') ??
+        node.getAttribute('src') ??
+        '',
+    );
+    if (!src) return '';
+    const alt = escapeImageMarkdown(
+      cleanImageAttribute(node.getAttribute('alt')),
+    );
+    const title = cleanImageAttribute(node.getAttribute('title'));
+    const titlePart = title ? ` "${escapeImageTitle(title)}"` : '';
+    return `![${alt}](${src}${titlePart})`;
+  },
 });
 markdown.addRule('strikethrough', {
   filter: ['del', 's'],

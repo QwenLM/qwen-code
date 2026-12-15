@@ -1982,9 +1982,8 @@ describe('release workflow', () => {
       const directory = mkdtempSync(join(tmpdir(), 'release-label-prs-'));
       const bin = join(directory, 'bin');
       const ghLog = join(directory, 'gh-calls');
-      const ghLock = join(directory, 'gh-lock');
-      const ghInFlight = join(directory, 'gh-inflight');
-      const ghMax = join(directory, 'gh-max');
+      const ghActive = join(directory, 'gh-active');
+      const ghObs = join(directory, 'gh-obs');
       const classify = join(
         directory,
         '.release-workflow',
@@ -1993,26 +1992,32 @@ describe('release workflow', () => {
         'classify-release-notes.mjs',
       );
       mkdirSync(bin);
+      mkdirSync(ghActive);
+      mkdirSync(ghObs);
       mkdirSync(dirname(classify), { recursive: true });
-      writeFileSync(ghInFlight, '0');
-      writeFileSync(ghMax, '0');
       writeFileSync(
         classify,
         'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));\n',
       );
+      // Avoid a shared lockfile/counter in the stub: each invocation only
+      // creates and removes its own per-commit marker and snapshots the live
+      // directory count at the midpoint of its sleep window.
       writeFileSync(
         join(bin, 'gh'),
         '#!/bin/sh\n' +
           'printf "%s\\n" "$*" >> "$GH_CALL_LOG"\n' +
           'if [ "$1" = label ] && [ "$2" = create ]; then exit 0; fi\n' +
-          'while ! mkdir "$GH_LOCK" 2>/dev/null; do :; done\n' +
-          'cur=$(cat "$GH_INFLIGHT"); cur=$((cur + 1)); printf "%s\\n" "$cur" > "$GH_INFLIGHT"\n' +
-          'max=$(cat "$GH_MAX"); [ "$cur" -gt "$max" ] && printf "%s\\n" "$cur" > "$GH_MAX"\n' +
-          'rmdir "$GH_LOCK"\n' +
-          'sleep 0.05\n' +
-          'while ! mkdir "$GH_LOCK" 2>/dev/null; do :; done\n' +
-          'cur=$(cat "$GH_INFLIGHT"); cur=$((cur - 1)); printf "%s\\n" "$cur" > "$GH_INFLIGHT"\n' +
-          'rmdir "$GH_LOCK"\n' +
+          'id=${2#*/commits/}; id=${id%/pulls}\n' +
+          'case "$id" in "" | */*) id="$$" ;; esac\n' +
+          ': > "$GH_ACTIVE/$id"\n' +
+          'sleep 0.03\n' +
+          'count=0\n' +
+          'for entry in "$GH_ACTIVE"/*; do\n' +
+          '  [ -e "$entry" ] && count=$((count + 1))\n' +
+          'done\n' +
+          'printf "%s\\n" "$count" > "$GH_OBS/$id"\n' +
+          'sleep 0.03\n' +
+          'rm -f "$GH_ACTIVE/$id"\n' +
           'exit 0\n',
         { mode: 0o755 },
       );
@@ -2062,9 +2067,8 @@ describe('release workflow', () => {
               ...process.env,
               PATH: `${bin}:${process.env.PATH}`,
               GH_CALL_LOG: ghLog,
-              GH_LOCK: ghLock,
-              GH_INFLIGHT: ghInFlight,
-              GH_MAX: ghMax,
+              GH_ACTIVE: ghActive,
+              GH_OBS: ghObs,
               GITHUB_REPOSITORY: 'QwenLM/qwen-code',
               RUNNER_TEMP: directory,
               PREVIOUS_RELEASE_TAG: 'PREVIOUS_RELEASE_TAG',
@@ -2075,10 +2079,25 @@ describe('release workflow', () => {
         expect(result.status, result.stderr).toBe(0);
         const calls = readFileSync(ghLog, 'utf8');
         expect(calls).toContain('label create');
+        const pullCalls = calls
+          .trim()
+          .split('\n')
+          .filter((line) => line.startsWith('api repos/'));
+        const remainingActive = readdirSync(ghActive);
+        const observed = readdirSync(ghObs).map((file) =>
+          Number(readFileSync(join(ghObs, file), 'utf8').trim()),
+        );
+        const maxInFlight = observed.length > 0 ? Math.max(...observed) : 0;
+        const diagnostics = `max=${maxInFlight} samples=${observed.length} pullCalls=${pullCalls.length} remaining=${remainingActive.length} stderr=${JSON.stringify(result.stderr)}`;
+        expect(result.stderr, diagnostics).not.toContain('Failed to fetch PRs');
+        expect(remainingActive, diagnostics).toEqual([]);
+        expect(observed.length, diagnostics).toBe(20);
+        expect(pullCalls, diagnostics).toHaveLength(20);
+        expect(maxInFlight, diagnostics).toBeGreaterThanOrEqual(2);
         // 20 commits each spawn a pulls lookup; the malformed octal must
         // clamp back to 8 rather than erroring the arithmetic and skipping
         // every wait, which would let all 20 run in flight at once.
-        expect(Number(readFileSync(ghMax, 'utf8'))).toBeLessThanOrEqual(8);
+        expect(maxInFlight, diagnostics).toBeLessThanOrEqual(8);
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
@@ -5112,9 +5131,23 @@ esac`,
     if (process.env[SUITE_STAMP_PROBE]) {
       // Inside the spawned suite: scripts/tests/test-setup.ts has already run
       // in this worker, so its scrub is observable without reading its source.
+      // After the scrub the setup plants exactly one narrow flag, which can
+      // neither hijack the wrapper's --version fast path nor inject a preload.
+      // The setup deletes inherited NODE_OPTIONS before planting that flag, so
+      // today only that exact value is observable here. The tolerance is narrow
+      // on purpose: if a setup change kept a payload alongside the flag (the
+      // append form sibling lanes use), the filter would keep it and the
+      // assertion below would fail.
       writeFileSync(
         process.env[SUITE_STAMP_PROBE],
-        SESSION_STAMPS.filter((key) => key in process.env).join('\n'),
+        SESSION_STAMPS.filter(
+          (key) =>
+            key in process.env &&
+            !(
+              key === 'NODE_OPTIONS' &&
+              process.env[key] === '--disable-warning=UNDICI-EHPA'
+            ),
+        ).join('\n'),
       );
     } else {
       const dir = mkdtempSync(join(tmpdir(), 'suite-stamps-'));

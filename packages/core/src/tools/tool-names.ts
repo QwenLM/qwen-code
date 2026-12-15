@@ -40,6 +40,8 @@ export const ToolNames = {
   LS: 'list_directory',
   LSP: 'lsp',
   ASK_USER_QUESTION: 'ask_user_question',
+  ASK_USER_QUESTION_ASYNC: 'ask_user_question_async',
+  WAIT_FOR_USER_INPUT: 'wait_for_user_input',
   CRON_CREATE: 'cron_create',
   CRON_LIST: 'cron_list',
   CRON_DELETE: 'cron_delete',
@@ -95,6 +97,7 @@ export const ToolNames = {
   OMNI_RECALL_MEDIA_MEMORY: 'omni_recall_media_memory',
   PROPOSE_GOAL: 'propose_goal',
   DISPLAY_IMAGE: 'display_image',
+  PRUNE_TOOL_RESULT: 'prune_tool_result',
 } as const;
 
 /**
@@ -136,6 +139,8 @@ export const ToolDisplayNames = {
   LS: 'ListFiles',
   LSP: 'Lsp',
   ASK_USER_QUESTION: 'AskUserQuestion',
+  ASK_USER_QUESTION_ASYNC: 'AskUserQuestionAsync',
+  WAIT_FOR_USER_INPUT: 'WaitForUserInput',
   CRON_CREATE: 'CronCreate',
   CRON_LIST: 'CronList',
   CRON_DELETE: 'CronDelete',
@@ -187,6 +192,7 @@ export const ToolDisplayNames = {
   OMNI_RECALL_MEDIA_MEMORY: 'RecallMediaMemory',
   PROPOSE_GOAL: 'ProposeGoal',
   DISPLAY_IMAGE: 'DisplayImage',
+  PRUNE_TOOL_RESULT: 'PruneToolResult',
 } as const;
 
 // Migration from old tool names to new tool names
