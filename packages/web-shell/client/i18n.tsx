@@ -33,6 +33,7 @@ import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
+import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -5899,6 +5900,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,
+  ...TASK_OBSERVABILITY_MESSAGES_EN,
 };
 
 /**

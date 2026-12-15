@@ -23,6 +23,7 @@ import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messa
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
+import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
 
 type MessageValue =
   | string
@@ -7253,4 +7254,5 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
+  ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
 };
