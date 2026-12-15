@@ -11262,6 +11262,14 @@ async function runQwenServeImpl(
         );
         try {
           const discoveryLogPath = daemonLog.getLogPath();
+          const managedLocalDiscovery = deps.managedLocalWeb
+            ? {
+                enabled: true as const,
+                ...(deps.managedLocalWeb.dataDirectory
+                  ? { dataDirectory: deps.managedLocalWeb.dataDirectory }
+                  : {}),
+              }
+            : undefined;
           discoveryRecordPath = writeDaemonDiscovery({
             v: DAEMON_DISCOVERY_VERSION,
             pid: process.pid,
@@ -11281,6 +11289,9 @@ async function runQwenServeImpl(
             requireAuth: opts.requireAuth === true,
             ...(discoveryLogPath ? { logPath: discoveryLogPath } : {}),
             pidNamespace: currentPidNamespace(),
+            ...(managedLocalDiscovery
+              ? { managedLocal: managedLocalDiscovery }
+              : {}),
           });
           process.once('exit', removeDiscoveryRecord);
         } catch (err) {
