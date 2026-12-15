@@ -676,6 +676,7 @@ interface ToolLineProps {
   forceExpanded?: boolean;
   detailsVisible?: boolean;
   hideHeader?: boolean;
+  /** Hides the background-shell summary badge; short name kept for export byte budget. */
   noBg?: boolean;
   hideCollapsedOutput?: boolean;
   /** Bumped by the enclosing group to open this row from elsewhere. */

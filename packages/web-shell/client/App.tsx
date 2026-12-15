@@ -216,9 +216,8 @@ import {
   useImageModelConfigurations,
 } from './hooks/useModelConfigurations';
 import { useModelRefresh } from './hooks/useModelRefresh';
-import { MonitorDetailsProvider } from './monitorDetailsContext';
-import * as shellCtx from './shellDetailsContext';
-import * as subagentCtx from './components/artifacts/SubagentOverviewBar';
+import { BackgroundStatusHost } from './components/BackgroundStatusHost';
+import { SessionDetailsHost } from './components/SessionDetailsHost';
 import { cancelComposerTask } from './components/composer/composerTaskHelpers';
 import { WorkflowDetailsProvider } from './workflowDetailsContext';
 import { createToolRevealStore, ToolRevealProvider } from './toolRevealContext';
@@ -13318,15 +13317,6 @@ export function App({
       openShellPanel(task);
     },
     [closeTasksPanel, openShellPanel],
-  );
-  const subagentHostValue = subagentCtx.useSubagentDetailHostValue(
-    environmentAgentTasks,
-    connection.sessionId,
-    getLatestMessages,
-    messageListRef,
-    toolRevealStore,
-    sessionActions,
-    setBackgroundTasksRefreshTrigger,
   );
   const [selectedTheme, setSelectedTheme] = useState<WebShellTheme>(
     providedTheme ?? WebShellThemeId.Dark,
@@ -27274,8 +27264,14 @@ export function App({
             value={DAEMON_STATUS_CARD_RENDERERS}
           >
           <ArrowKeyHistoryProvider disabledByHost={disableArrowKeyHistory}>
-          <shellCtx.ShellDetailsOpenerProvider onOpenShell={openShellPanel}>
-          <subagentCtx.SubagentDetailHostProvider value={subagentHostValue}>
+          <BackgroundStatusHost
+            agentTasks={environmentAgentTasks}
+            getMessages={getLatestMessages}
+            messageListRef={messageListRef}
+            revealStore={toolRevealStore}
+            setTasksRefresh={setBackgroundTasksRefreshTrigger}
+            onOpenShell={openShellPanel}
+          >
         <div
           ref={appRootRef}
           className={appClassName}
@@ -30208,9 +30204,16 @@ export function App({
                               </SubagentDetailsProvider>
                             );
                             const messageList = (
-                              <shellCtx.SessionShellDetailsProvider tasks={sessionTasks} sessionId={connection.sessionId} sessionActions={sessionActions} onOpenShell={handleOpenShellDetails}>
-                                {monitorDetailsSupported ? <MonitorDetailsProvider onOpen={openMonitorPanelFromTool}>{messageListWithSubagentDetails}</MonitorDetailsProvider> : messageListWithSubagentDetails}
-                              </shellCtx.SessionShellDetailsProvider>
+                              <SessionDetailsHost
+                                tasks={sessionTasks}
+                                monitorDetailsSupported={
+                                  monitorDetailsSupported
+                                }
+                                onOpenMonitor={openMonitorPanelFromTool}
+                                onOpenShell={handleOpenShellDetails}
+                              >
+                                {messageListWithSubagentDetails}
+                              </SessionDetailsHost>
                             );
 
                             const btwPanel =
@@ -31377,8 +31380,7 @@ export function App({
           </div>
           </GeneratedUiRuntimeProvider>
         </div>
-        </subagentCtx.SubagentDetailHostProvider>
-        </shellCtx.ShellDetailsOpenerProvider>
+        </BackgroundStatusHost>
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>

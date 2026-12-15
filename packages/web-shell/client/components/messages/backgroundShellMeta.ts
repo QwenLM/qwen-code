@@ -16,7 +16,8 @@ export interface BackgroundShellMeta {
 const STARTED_PID_RE = /^Background shell\s+\S+\s+started\s*\(pid\s+(\d+)\)/i;
 const LEGACY_HEADER_RE = /^Background shell started\b/i;
 const PID_LINE_RE = /^pid:\s*(\d+)/im;
-const OUTPUT_FILE_LINE_RE = /^(?:output file|Output snapshot[^:]*):\s*(.+)$/im;
+const OUTPUT_FILE_LINE_RE =
+  /^(?:output file|Output snapshot[^:\n]*):\s*(.+)$/im;
 
 export function parseBackgroundShellMeta(
   tool: ACPToolCall,

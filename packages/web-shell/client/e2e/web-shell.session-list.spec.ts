@@ -174,7 +174,7 @@ async function expectDetailedBackgroundRowLayout(
   );
 }
 
-test('Detailed background-only row keeps its two-line height when a tree toggle shares the title line', async ({
+test('Detailed background-only row keeps its two-line height when a tree toggle shares the title line @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createDetailedBackgroundScenario();
@@ -190,7 +190,7 @@ test('Detailed background-only row keeps its two-line height when a tree toggle 
   await expectDetailedBackgroundRowLayout(page, 44, 52);
 });
 
-test('Action-sheet detailed background-only row keeps its two-line height with a tree toggle', async ({
+test('Action-sheet detailed background-only row keeps its two-line height with a tree toggle @smoke', async ({
   browser,
 }, testInfo) => {
   const scenario = createDetailedBackgroundScenario();

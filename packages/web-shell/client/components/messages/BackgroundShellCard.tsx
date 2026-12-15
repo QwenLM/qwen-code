@@ -23,7 +23,7 @@ import styles from './BackgroundShellCard.module.css';
 
 const OUTPUT_BANNER_RE =
   /^Background shell(?:\s+\S+)?\s+started(?:\s+\(pid\s+\d+\))?\.$/i;
-const OUTPUT_PROMOTED_RE = /^Promoted to background:/i;
+const OUTPUT_PROMOTED_RE = /^Promoted to background:\s+bg_[\w-]+$/i;
 const OUTPUT_CLI_NOISE_PATTERNS: readonly RegExp[] = [
   /^To inspect:\s+`?\/tasks`?\s.*\b(?:directly|captured output)\.$/i,
   /^To check whether this process is still running,\s+Read the status file\b.*\(for live output, re-run with e\.g\. `python -u` or `stdbuf -oL`\)\.$/i,

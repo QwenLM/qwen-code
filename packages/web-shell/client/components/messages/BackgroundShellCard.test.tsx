@@ -177,6 +177,51 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     expect(filterBackgroundShellOutput('↓ +', 'bg_watch01')).toBe('');
     expect(
       filterBackgroundShellOutput(
+        'Promoted to background: bg_watch01',
+        'bg_watch01',
+      ),
+    ).toBe('');
+    expect(
+      filterBackgroundShellOutput(
+        'promoted to background: bg_watch02',
+        'bg_watch01',
+      ),
+    ).toBe('');
+    expect(
+      filterBackgroundShellOutput(
+        'Promoted to background: feature enabled',
+        'bg_watch01',
+      ),
+    ).toBe('Promoted to background: feature enabled');
+    expect(
+      filterBackgroundShellOutput(
+        'Promoted to background: bg_watch01 extra words',
+        'bg_watch01',
+      ),
+    ).toBe('Promoted to background: bg_watch01 extra words');
+    expect(
+      filterBackgroundShellOutput(
+        [
+          'Background shell started.',
+          'id: bg_watch01',
+          'pid: 98765',
+          'output file: /tmp/x.log',
+          'Promoted to background: feature enabled',
+          'real output line',
+        ].join('\n'),
+        'bg_watch01',
+      ),
+    ).toBe(
+      [
+        'id: bg_watch01',
+        'pid: 98765',
+        'output file: /tmp/x.log',
+        'Promoted to background: feature enabled',
+        'real output line',
+      ].join('\n'),
+    );
+    expect(
+      filterBackgroundShellOutput(
         'Process has already exited cleanly',
         'bg_watch01',
       ),
@@ -539,6 +584,18 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     expect(container.textContent).toContain('/tmp/qwen-shell-bg_watch01.log');
     expect(container.textContent).not.toContain('focus the footer');
 
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <TranscriptRenderModeProvider value="document">
+            <BackgroundShellCard tool={makeBgShellTool()} />
+          </TranscriptRenderModeProvider>
+        </I18nProvider>,
+      );
+    });
+    expect(container.querySelector('button')).toBeNull();
+    expect(container.textContent).toContain('Shell · bg_watch01 · PID 98765');
+
     // Verify transcript stub renders lightweight static output without boilerplate.
     act(() => {
       root!.render(
@@ -653,5 +710,57 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     expect(container.children[1]!.textContent).toBe(
       'Output file: /tmp/qwen-shell-bg_watch01.log',
     );
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <StubBackgroundShellCard
+            tool={makeBgShellTool({
+              rawOutput: [
+                'Promoted to background: bg_1',
+                'hello from the task',
+                'pid: 4242',
+                'output file: /tmp/user-program.log',
+              ].join('\n'),
+            })}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(container.textContent).toBe('Shell · bg_1');
+  });
+
+  it('does not let lookalike output lines become metadata and keeps snapshot parsing linear', () => {
+    expect(
+      parseBackgroundShellMeta(
+        makeBgShellTool({
+          rawOutput: [
+            'Promoted to background: bg_1',
+            'hello from the task',
+            'pid: 4242',
+            'output file: /tmp/user-program.log',
+          ].join('\n'),
+        }),
+      ),
+    ).toEqual({ taskId: 'bg_1', pid: undefined, outputFile: undefined });
+    expect(
+      parseBackgroundShellMeta(
+        makeBgShellTool({
+          rawOutput:
+            'Background shell bg_2 started.\nworker spawned (pid 999) retrying',
+        }),
+      ),
+    ).toEqual({ taskId: 'bg_2', pid: undefined, outputFile: undefined });
+    const raw = [
+      'Background shell started.',
+      'id: bg_slow',
+      ...Array.from(
+        { length: 20000 },
+        () => `Output snapshot ${'x'.repeat(40)}`,
+      ),
+    ].join('\n');
+    const meta = parseBackgroundShellMeta(makeBgShellTool({ rawOutput: raw }));
+    expect(meta?.pid).toBeUndefined();
+    expect(meta?.outputFile).toBeUndefined();
   });
 });
