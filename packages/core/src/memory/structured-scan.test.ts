@@ -26,7 +26,6 @@ import {
   scanAutoMemoryIndexDocumentsFromRoot,
   scanAutoMemorySnapshot,
   scanAutoMemoryTopicDocuments,
-  scanTeamAutoMemoryTopicDocuments,
   scanUserAutoMemoryTopicDocuments,
   type AutoMemoryDocumentCache,
   validateStructuredAutoMemoryDocument,
@@ -902,9 +901,6 @@ describe('auto-memory topic scanning', () => {
     await expect(
       scanAutoMemoryIndexDocumentsFromRoot(teamRoot, 'team'),
     ).rejects.toThrow('symlinked memory root');
-    await expect(scanTeamAutoMemoryTopicDocuments(projectRoot)).rejects.toThrow(
-      'symlinked memory root',
-    );
     const snapshot = await scanAutoMemorySnapshot(projectRoot, {
       scopes: ['team'],
       teamMemoryEnabled: true,

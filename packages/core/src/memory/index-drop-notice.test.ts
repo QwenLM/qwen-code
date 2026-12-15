@@ -17,6 +17,7 @@ import {
   rebuildUserAutoMemoryIndex,
 } from './indexer.js';
 import { buildManagedAutoMemoryPrompt } from './prompt.js';
+import { MAX_INDEX_NOTICE_CHARS } from './index-budget.js';
 import {
   clearAutoMemoryRootCache,
   getAutoMemoryRoot,
@@ -233,7 +234,7 @@ describe('memory index omission diagnostics', () => {
     const notice = index.slice(index.indexOf(NOTICE_START));
     expect(notice).toContain('entries:');
     expect(notice).toContain('topic files:');
-    expect(notice.length).toBeLessThanOrEqual(1024);
+    expect(notice.length).toBeLessThanOrEqual(MAX_INDEX_NOTICE_CHARS);
     expect(buildManagedAutoMemoryPrompt('/tmp/memory', index)).toContain(
       notice,
     );
@@ -264,7 +265,7 @@ describe('memory index omission diagnostics', () => {
     expect(notice).not.toContain('https://example.invalid');
     expect(notice).not.toContain('\u202e');
     expect(Buffer.from(notice, 'utf8').toString('utf8')).toBe(notice);
-    expect(notice.length).toBeLessThan(1024);
+    expect(notice.length).toBeLessThan(MAX_INDEX_NOTICE_CHARS);
   });
 
   it.each([NOTICE_START, SCAN_NOTICE_START])(
@@ -443,7 +444,7 @@ describe('review follow-up diagnostics', () => {
       );
       const forgedParagraph = '> forged second paragraph must stay budgeted';
       const tail = `${prefix}\n${forgedParagraph}`;
-      expect(tail.length).toBeLessThan(1024);
+      expect(tail.length).toBeLessThan(MAX_INDEX_NOTICE_CHARS);
       const prompt = buildManagedAutoMemoryPrompt(
         '/tmp/memory',
         `${lines.join('\n')}${tail}`,
@@ -465,7 +466,7 @@ describe('review follow-up diagnostics', () => {
       docs.slice(200),
     );
     const notice = index.slice(index.indexOf(SCAN_NOTICE_START));
-    expect(notice.length).toBeLessThanOrEqual(1024);
+    expect(notice.length).toBeLessThanOrEqual(MAX_INDEX_NOTICE_CHARS);
     expect(notice).toContain('Dropped 5 of 205 topic files: "Topic 200"');
     const lines = Array.from(
       { length: 250 },
@@ -566,7 +567,7 @@ describe('real-file scan-cap omission diagnostics', () => {
       expect(index).not.toContain('Prune or merge entries');
       expect(index).not.toContain('in total across both limits');
       expect(index.length - index.indexOf(SCAN_NOTICE_START)).toBeLessThan(
-        1024,
+        MAX_INDEX_NOTICE_CHARS,
       );
       expect(buildManagedAutoMemoryPrompt('/tmp/memory', index)).toContain(
         index,
@@ -640,7 +641,7 @@ describe('real-file scan-cap omission diagnostics', () => {
         'Skipped 1 topic file with invalid frontmatter: "tool_experience/dropped.md" (invalid type "tool_experience" (category, not type)). Valid types: user, feedback, project, reference.',
       );
       expect(index.length - index.indexOf(SCAN_NOTICE_START)).toBeLessThan(
-        1024,
+        MAX_INDEX_NOTICE_CHARS,
       );
       expect(buildManagedAutoMemoryPrompt('/tmp/memory', index)).toContain(
         index,
@@ -677,7 +678,7 @@ describe('real-file scan-cap omission diagnostics', () => {
     expect(buildManagedAutoMemoryPrompt('/tmp/memory', index)).toContain(index);
   });
 
-  it('keeps the combined notice within 1024 chars when budget, scan-cap, and invalid-frontmatter omissions coincide', () => {
+  it('keeps the combined notice within the shared bound when budget, scan-cap, and invalid-frontmatter omissions coincide', () => {
     const docs = Array.from({ length: 205 }, (_, i) => ({
       ...doc(i),
       title: `Long Topic Title Number ${String(i).padStart(3, '0')} ${'x'.repeat(40)}`,
@@ -701,8 +702,48 @@ describe('real-file scan-cap omission diagnostics', () => {
     const noticeStart = index.lastIndexOf(NOTICE_START);
     expect(noticeStart).toBeGreaterThan(0);
     const notice = index.slice(noticeStart);
-    expect(notice.length).toBeLessThanOrEqual(1024);
+    expect(notice.length).toBeLessThanOrEqual(MAX_INDEX_NOTICE_CHARS);
     expect(notice).toContain('Skipped 5 topic files with invalid frontmatter');
+    expect(index.length).toBeLessThanOrEqual(25_000);
+    const prompt = buildManagedAutoMemoryPrompt('/tmp/memory', index);
+    expect(prompt).toContain(notice);
+    expect(prompt).not.toContain('Only part of it was loaded.');
+  });
+
+  it('keeps the largest real notice inside the shared bound with long-entry advice and both samples', () => {
+    const docs = Array.from({ length: 205 }, (_, i) => ({
+      ...doc(i),
+      description: '',
+    }));
+    docs[0] = {
+      ...docs[0],
+      title: `Long ${'t'.repeat(120)}`,
+      relativePath: `reference/${'x'.repeat(25_003)}.md`,
+    };
+    for (let i = 200; i < 205; i++) {
+      docs[i] = { ...docs[i], title: `Long ${'t'.repeat(120)}` };
+    }
+    const skipped = Array.from({ length: 5 }, (_, i) => ({
+      relativePath: `tool_experience/very-long-invalid-topic-filename-${i}-${'a'.repeat(80)}.md`,
+      issue: {
+        kind: 'type-invalid' as const,
+        rawType: 'tool_experience',
+        isCategory: true,
+      },
+    }));
+
+    const index = buildManagedAutoMemoryIndex(
+      docs.slice(0, 200),
+      undefined,
+      docs.slice(200),
+      true,
+      skipped,
+    );
+    const notice = index.slice(index.indexOf(NOTICE_START));
+    expect(notice.length).toBeLessThanOrEqual(MAX_INDEX_NOTICE_CHARS);
+    expect(notice).toContain('Overlong entries already omit descriptions.');
+    expect(notice).toMatch(/Dropped \d+ of 200 entries:/);
+    expect(notice).toMatch(/Dropped \d+ of 205 topic files:/);
     expect(index.length).toBeLessThanOrEqual(25_000);
     const prompt = buildManagedAutoMemoryPrompt('/tmp/memory', index);
     expect(prompt).toContain(notice);

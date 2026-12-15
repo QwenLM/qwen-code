@@ -7,6 +7,7 @@
 export const MAX_INDEX_LINE_CHARS = 150;
 export const MAX_INDEX_LINES = 200;
 export const MAX_INDEX_CHARS = 25_000;
+export const MAX_INDEX_NOTICE_CHARS = 1024;
 const SMALL_CONTEXT_WINDOW = 128_000;
 
 export function getProjectIndexBudget(contextWindowSize?: number): {
