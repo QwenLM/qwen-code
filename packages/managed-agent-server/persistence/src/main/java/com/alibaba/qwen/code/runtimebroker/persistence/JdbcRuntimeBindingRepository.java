@@ -70,7 +70,7 @@ public final class JdbcRuntimeBindingRepository
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public void configureTracer(ManagedTracer value) {
-        this.tracer = value;
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     public JdbcRuntimeBindingRepository(DataSource dataSource,
