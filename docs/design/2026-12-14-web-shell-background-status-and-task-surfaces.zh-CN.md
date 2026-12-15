@@ -61,16 +61,16 @@
 ### 2. `ComposerTaskChips` 升级：单任务摘要、实时走秒与行内快捷停止
 
 - **新建辅助模块** `packages/web-shell/client/components/composer/composerTaskHelpers.ts`：
-  - `formatShellTaskSummary(command, description)`：优先使用与原始命令不同的 `description.trim()`；否则以支持引号、转义、`${...}` 参数展开与 `$(...)` 命令替换的片段扫描器剥离前导空行、注释行与 `export ...`、`set -...`、`shopt ...`、`umask ...`、`cd ... &&`、前导环境变量赋值等样板片段，完整保留 `echo $(date; uptime)`、`echo a\;b` 与 `export PATH=${HOME}/bin:$PATH && node script.js --case sensitive` 这类命令；未建模的分组、命令首词控制关键字/循环或反斜杠续行按 fail-closed 返回折叠空白后的完整命令。
+  - `formatShellTaskSummary(command, description)`：优先使用与原始命令不同的 `description.trim()`；否则以支持引号、转义、`${...}` 参数展开与 `$(...)` 命令替换的片段扫描器剥离前导空行、注释行与 `export ...`、`set -...`、`shopt ...`、`umask ...`、`cd ... &&`、前导环境变量赋值等样板片段，完整保留 `echo $(date; uptime)`、`echo a\;b` 与 `export PATH=${HOME}/bin:$PATH && node script.js --case sensitive` 这类命令；未建模的分组、命令首词控制关键字/循环或反斜杠续行按 fail-closed 返回折叠空白后的完整命令；无参数的裸 `set -` / `shopt +` 行与其他单段样板一样跳过并继续分析后续命令行，仅当再无其他内容时才回退原始文本。
   - `getComposerTaskTitle(task)`：统一计算 shell、monitor、agent、workflow、跨会话与远端运行任务的可读摘要。
   - `canStopComposerTask(task)` 与 `requiresStopConfirmation(task)`：判定可停止任务（运行中的 shell/monitor、running/paused 的 agent、running/pausing/paused 的 workflow）与阻塞主回合的前台子代理/工作流（`(kind === 'agent' || kind === 'workflow') && isBackgrounded === false`）。
   - `isBackgroundChipTask(task)`：识别后台任务单胶囊（shell、monitor 或 `isBackgrounded === true` 的 agent/workflow），使其紧凑 `后台 / BG` 徽标在空闲与流式回合切换时保持等宽零水平位移，并在 `mainPromptIdle` 为真且任务实际运动中（`running`/`pausing`）时切换为醒目琥珀高亮。
   - `formatComposerTaskDuration(task, now)`：对 running/pausing 任务结合 `useSharedNow` 实时计算耗时，对暂停/静态快照保留记录耗时。
-  - `cancelComposerTask(actions, task, onMutated)`：统一调用 `actions.cancelTask(task.id, task.kind)`，拒绝时抛出带 daemon code 的错误（`Error.message` + `code`），成功或遇到 `not_running`/`not_found` 良性竞态时触发刷新；已知拒绝显示本地化停止失败文案，未知错误消息透传。
+  - `cancelComposerTask(actions, task, onMutated)`：统一调用 `actions.cancelTask(task.id, task.kind)`，拒绝时抛出带 daemon code 的错误（`Error.message` + `code`），成功或遇到 `not_running`/`not_found` 良性竞态时触发刷新；已知拒绝显示本地化停止失败文案，未知错误消息经 `sanitizeControlChars` 净化后透传。
 - **`ComposerTaskChips.tsx` 与 `ComposerTaskChips.module.css`**：
   - 新增可选 props：`onCancelTask?: (task: ComposerChipTask) => Promise<void> | void` 与 `mainPromptIdle?: boolean`。
   - 只要存在运行中的单任务胶囊，或展开列表内有运行中任务，即订阅 `useSharedNow` 平滑走秒。
-  - 单任务胶囊（非 waiting 态）直接展示：类别图标 + 单行省略摘要（`overflow: hidden; text-overflow: ellipsis; white-space: nowrap`，任务类别与完整摘要通过 `aria-label` 与 `title` 暴露，不重复的时长/空闲语境通过 `aria-describedby` + `sr-only` 补充）+ 实时计时；后台任务单胶囊展示紧凑 `后台 / BG` 标识，当 `mainPromptIdle` 为真且任务在运动时以琥珀色高亮并附带 `data-background-idle="true"`，回合启停时不引发胶囊水平跳动，暂停态任务不会被播报为运行中。
+  - 单任务胶囊（非 waiting 态）直接展示：类别图标 + 单行省略摘要（`overflow: hidden; text-overflow: ellipsis; white-space: nowrap`，任务类别与完整摘要通过 `aria-label` 与 `title` 暴露，不重复的时长/空闲语境通过 `aria-describedby` + `sr-only` 补充）+ 实时计时；后台任务单胶囊展示紧凑 `后台 / BG` 标识，当 `mainPromptIdle` 为真且任务在运动时以琥珀色高亮并附带 `data-background-idle="true"`，回合启停时不引发胶囊水平跳动，暂停态任务不会被播报为运行中。单任务胶囊与展开列表行的标签及其 `title`、`aria-label` 均经 `sanitizeControlChars` 净化，避免 ANSI/回车/bidi 控制字符造成错排或伪装。
   - 多任务合并胶囊（`count > 1`）保持 `2 shells` / `2 workflows` 计数格式，展开列表每行展示优化摘要、实时计时与行内停止按钮。
   - 行内快捷停止按钮：
     - 单任务胶囊旁作为同组兄弟按钮渲染（避免非法嵌套 `<button>`），展开列表每行尾部同步提供。
@@ -108,7 +108,7 @@
     - 工具调用数（优先 `agentTask.stats.toolUses`，回退至 `executionSummary.totalToolCalls`、`subTools` 或转录工具数）；
     - Token 消耗（从 `executionSummary` 的 `totalTokens` 或输入 + 输出 + 思考 token 推导，绝不把已含在输入中的 `cachedTokens` 重复累加），缺省时回退为总 Token 数；
     - 父子嵌套层级（`depth` / `parentName`）与 `[blocking]` 标记（`role="img"` 配无障碍名称，`isBackgrounded === false`）；
-    - 运行中的当前活动提示（`agentTask.recentActivities` 末条或 `getAgentCurrentToolHint`）。
+    - 运行中的当前活动提示（`agentTask.recentActivities` 末条或 `getAgentCurrentToolHint`，经 `sanitizeControlChars` 净化）；渲染的父级名称、`resumeBlockedReason` 与放弃错误消息同样经过 `sanitizeControlChars`。
   - `paused` 态闭环：
     - 展示 `agentTask.resumeBlockedReason` 提示条（缺省时显示通用暂停说明）；
     - 提供「放弃」操作按钮，经由宿主 `onCancelAgentTask`（复用既有 `cancelTask` 路径）或兜底的 `cancelSubagentSession` 执行，带防重入与失败提示，并在成功后清理/重新观测 resolution 以关闭暂停态并反映外部恢复。
