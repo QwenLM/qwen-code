@@ -29,43 +29,55 @@ import {
   MESSAGING_SOCKET_ENV,
   MESSAGING_TOKEN_ENV,
 } from './env.js';
+import type {
+  ApprovalMode,
+  DropNotice,
+  HeldMessage,
+  InboundPolicy,
+  PeerAdmission,
+  PolicyScope,
+  PeerControlFrame,
+  PeerDeliveryStatus,
+  PeerDropReason,
+  PeerFrame,
+  PeerInbox,
+  PeerOrigin,
+  PeerUserFrame,
+  SettledPeerReceipt,
+} from '@qwen-code/qwen-code-core';
 import {
-  type ApprovalMode,
-  canonicalizeMsgId,
-  createDebugLogger,
-  drainSendPacer,
-  type DropNotice,
+  InboundGate,
+  MAX_HELD_MESSAGES,
+  peerSenderKey,
+} from '@qwen-code/qwen-code-core/ipc/inbound-gate.js';
+import { PEER_ADMISSION_LIMITS } from '@qwen-code/qwen-code-core/ipc/peer-admission.js';
+import {
+  getPeerControllerRegistryPath,
+  readPeerControllerRegistrySync,
+  resolveControllerToken,
+} from '@qwen-code/qwen-code-core/ipc/peer-controllers.js';
+import {
   DropNoticeThrottle,
   DropReceiptCoalescer,
-  forgetSendPacerMessages,
+} from '@qwen-code/qwen-code-core/ipc/peer-drop-reports.js';
+import {
   formatPeerDisplay,
   formatPeerEnvelope,
-  getPeerControllerRegistryPath,
-  InboundGate,
-  MAX_CONCURRENT_SENDS,
-  MAX_HELD_MESSAGES,
-  PEER_ADMISSION_LIMITS,
-  type HeldMessage,
-  type InboundPolicy,
-  type PeerAdmission,
-  type PolicyScope,
-  type PeerControlFrame,
-  type PeerDeliveryStatus,
-  type PeerDropReason,
-  type PeerFrame,
-  type PeerInbox,
-  type PeerOrigin,
-  peerSenderKey,
-  type PeerUserFrame,
-  readPeerControllerRegistrySync,
+} from '@qwen-code/qwen-code-core/ipc/peer-envelope.js';
+import { canonicalizeMsgId } from '@qwen-code/qwen-code-core/ipc/peer-frames.js';
+import {
+  drainSendPacer,
+  forgetSendPacerMessages,
   refundSendPacerMessage,
   refundSendPacerToken,
-  resolveControllerToken,
-  sendDeliveryStatus,
-  type SettledPeerReceipt,
   settleSentPeerMessage,
-  startPeerInbox,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/ipc/peer-send.js';
+import {
+  MAX_CONCURRENT_SENDS,
+  sendDeliveryStatus,
+} from '@qwen-code/qwen-code-core/ipc/uds-client.js';
+import { startPeerInbox } from '@qwen-code/qwen-code-core/ipc/uds-inbox.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('PEER_MESSAGING');
 
