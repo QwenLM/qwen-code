@@ -118,7 +118,6 @@ import {
   type DaemonSessionActions,
   type DaemonSessionNotice,
   type DaemonSessionOwnerSnapshot,
-  type DaemonReasoningControls,
   type DaemonProductSessionContext,
   type DaemonStreamingState,
   type SendPromptOptions,
@@ -289,6 +288,7 @@ import type {
 import { ChatSurface } from './chat-core/ChatSurface';
 import { useDaemonChatControllerFromState } from './daemon/useDaemonChatController';
 import type { ComposerToolbarAction } from './components/ChatEditor';
+import { reasoningPreviewSupports } from './components/use-composer-effort';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-composer-integrations';
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
@@ -1843,20 +1843,6 @@ type PendingReasoningIntent = {
   value: ReasoningSelection;
   fromToggle?: true;
 };
-
-function reasoningPreviewSupports(
-  reasoning: DaemonReasoningControls,
-  value: ReasoningSelection,
-): boolean {
-  if (value === 'none') return reasoning.canDisable !== false;
-  if (reasoning.canEnable === false && !reasoning.enabled) return false;
-  if (value === 'default') return true;
-  return (
-    reasoning.canEnable !== false &&
-    reasoning.enableValue !== 'default' &&
-    reasoning.efforts.includes(value)
-  );
-}
 
 const emptyComposerApi: WebShellComposerApi = {
   focus: () => {},
@@ -5133,10 +5119,15 @@ export function App({
   const modelPickerScope = useMemo(
     () => ({
       sessionId: connection.sessionId,
-      workspaceCwd: composerWorkspaceCwd,
+      workspaceCwd: composerWorkspaceCwd ?? activeWorkspaceCwd,
       daemonBaseUrl: workspace.baseUrl,
     }),
-    [connection.sessionId, composerWorkspaceCwd, workspace.baseUrl],
+    [
+      connection.sessionId,
+      composerWorkspaceCwd,
+      activeWorkspaceCwd,
+      workspace.baseUrl,
+    ],
   );
   // The chat header always answers "which workspace is this session in?": the
   // workspace's name when there is one, and nothing when the session lives
@@ -25088,10 +25079,10 @@ export function App({
 
   const handleModelSelect = useCallback(
     (modelId: string) => {
-      if (sessionWriteBlocked) return;
+      if (sessionWriteBlockedRef.current) return false;
       if (!connectionRef.current.sessionId) {
         selectWelcomeModel(modelId);
-        return;
+        return true;
       }
       // Drive the shared busy flag so the model-management rows disable while a
       // selection is in flight — rapid Set current clicks would otherwise launch
@@ -25100,15 +25091,21 @@ export function App({
       const owner = sessionOwnerGuard.capture();
       const modelActionToken = ++modelActionTokenRef.current;
       setModelActionBusy(true);
-      sessionActions
+      return sessionActions
         .setModel(modelId)
         .then(() => {
-          if (!owner.isCurrent()) return;
+          if (
+            !owner.isCurrent() ||
+            modelActionTokenRef.current !== modelActionToken
+          ) {
+            return false;
+          }
           setPendingModel(modelId);
+          return true;
         })
         .catch((error: unknown) => {
-          if (!owner.isCurrent()) return;
-          reportError(error, t('model.switch'));
+          if (owner.isCurrent()) reportError(error, t('model.switch'));
+          return false;
         })
         .finally(() => {
           if (modelActionTokenRef.current === modelActionToken) {
@@ -25117,7 +25114,6 @@ export function App({
         });
     },
     [
-      sessionWriteBlocked,
       reportError,
       sessionActions,
       sessionOwnerGuard,
@@ -25233,20 +25229,26 @@ export function App({
   );
 
   const handleReasoningEffort = useCallback(
-    (value: ReasoningSelection) => {
-      if (sessionWriteBlocked || !connectionRef.current.sessionId) {
-        return Promise.resolve();
+    async (value: ReasoningSelection) => {
+      if (sessionWriteBlockedRef.current || !connectionRef.current.sessionId) {
+        return false;
       }
-      return sessionActions
-        .setReasoningEffort(value, {
+      const owner = sessionOwnerGuard.capture();
+      const model = connectionRef.current.currentModel;
+      try {
+        await sessionActions.setReasoningEffort(value, {
           persistIfUnset:
             connectionRef.current.sessionContext?.kind !== 'standalone',
-        })
-        .catch((error: unknown) =>
-          reportError(error, t('reasoning.updateFailed')),
+        });
+        return (
+          owner.isCurrent() && connectionRef.current.currentModel === model
         );
+      } catch (error) {
+        if (owner.isCurrent()) reportError(error, t('reasoning.updateFailed'));
+        return false;
+      }
     },
-    [reportError, sessionActions, sessionWriteBlocked, t],
+    [reportError, sessionActions, sessionOwnerGuard, t],
   );
 
   const handleWelcomeReasoningEffort = useCallback(
@@ -25257,24 +25259,21 @@ export function App({
         activeConnection.sessionId ||
         activeConnection.context
       ) {
-        return;
+        return false;
       }
       const modelId = currentModelRef.current;
       const preview = activeConnection.models?.find(
         (model) => model.id === modelId,
       )?.reasoningPreview;
-      if (!preview) return;
-      if (value === 'none') {
-        if (preview.canDisable === false) return;
-        setPendingReasoningIntent({ modelId, value });
-        return;
-      }
-      if (value !== 'default' && !preview.efforts.includes(value)) return;
+      if (!preview || !reasoningPreviewSupports(preview, value)) return false;
       setPendingReasoningIntent({
         modelId,
         value,
-        ...(source === 'toggle' ? { fromToggle: true } : {}),
+        ...(value !== 'none' && source === 'toggle'
+          ? { fromToggle: true }
+          : {}),
       });
+      return true;
     },
     [setPendingReasoningIntent],
   );
@@ -27141,6 +27140,8 @@ export function App({
     reviewChanges,
     selectedReviewPath,
     workspaceCwd: panelWorkspaceCwd || '',
+    currentSessionId: connection.sessionId ?? undefined,
+    currentModel: currentModel || undefined,
     loading: artifactsLoading,
     restoring: artifactPanelRestoring,
     error: artifactsError,
@@ -31251,6 +31252,7 @@ export function App({
                             sessionId={connection.sessionId}
                             loadStats={loadComposerUsageStats}
                             refreshSignal={connection.tokenCount}
+                            currentModel={currentModel || undefined}
                             running={
                               streamingState !== 'idle' ||
                               sessionHasActivePrompt ||

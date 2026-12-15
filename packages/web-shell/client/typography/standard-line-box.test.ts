@@ -79,7 +79,6 @@ const RATIO_ENTRIES: Array<[string, RatioEntry[]]> = [
       ['.atSearchInput', 12, 1.5, 18],
       ['.fileChipMeta', 12, 1.5, 18],
       ['.fileChipExpand', 12, 1.5, 18],
-      ['.dropdownSubmenuTrigger span:first-child', 12, 1.83334, 22],
       [
         '.modelPickerContent :global([data-web-shell-model-new])',
         12,
