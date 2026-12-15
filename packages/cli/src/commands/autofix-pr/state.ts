@@ -82,6 +82,9 @@ export interface AutofixPrState {
   /** `prepare --in-place --watch`: records that the start consented to
    * scheduled in-place rounds so `schedule` refuses one-shot in-place states. */
   inPlaceWatch?: true;
+  /** `prepare --autonomous`: records that autonomous execution was authorized
+   * at start (only allowed when `authorCanPush === true`). */
+  autonomous?: true;
   viewer: string;
   prAuthor: string;
   lastKnownHeadSha: string;
@@ -712,10 +715,15 @@ export function vouchedScanRoots(roots: string[]): string[] {
  */
 export async function vouchedScanRootsAsync(
   roots: string[],
+  options?: { onlyRoots?: ReadonlySet<string> },
 ): Promise<string[]> {
   if (roots.length === 0) return [];
   const main = roots[0]!;
   const notNested = filterNonNestedRoots(roots);
+  const onlyRoots = options?.onlyRoots;
+  const candidates = onlyRoots
+    ? notNested.filter((root) => root === main || onlyRoots.has(root))
+    : notNested;
   let genuineCommon: string;
   let genuineWorktrees: string;
   try {
@@ -730,17 +738,17 @@ export async function vouchedScanRootsAsync(
     genuineCommon = await realpathAsync(anchorTarget);
     genuineWorktrees = await realpathAsync(join(genuineCommon, 'worktrees'));
   } catch {
-    return notNested.slice(0, 1);
+    return candidates.slice(0, 1);
   }
 
-  const keep = new Array<boolean>(notNested.length).fill(false);
+  const keep = new Array<boolean>(candidates.length).fill(false);
   let nextIndex = 0;
-  const workerCount = Math.min(VOUCH_SCAN_CONCURRENCY, notNested.length);
+  const workerCount = Math.min(VOUCH_SCAN_CONCURRENCY, candidates.length);
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
-      while (nextIndex < notNested.length) {
+      while (nextIndex < candidates.length) {
         const idx = nextIndex++;
-        const candidate = notNested[idx]!;
+        const candidate = candidates[idx]!;
         keep[idx] =
           candidate === main ||
           (await vouchesForCloneAsync(
@@ -751,7 +759,7 @@ export async function vouchedScanRootsAsync(
       }
     }),
   );
-  return notNested.filter((_, idx) => keep[idx]);
+  return candidates.filter((_, idx) => keep[idx]);
 }
 
 async function vouchesForCloneAsync(
@@ -1260,6 +1268,9 @@ export function stateDefect(state: AutofixPrState): string | null {
   }
   if (state.inPlaceWatch !== undefined && state.inPlaceWatch !== true) {
     return 'inPlaceWatch';
+  }
+  if (state.autonomous !== undefined && state.autonomous !== true) {
+    return 'autonomous';
   }
   return null;
 }

@@ -287,8 +287,9 @@ const DaemonSessionTranscriptViewport = forwardRef<
     ref,
     () => ({
       scrollToSearchHit: (hit, isCurrent) => selectSearchHit(hit, isCurrent),
-      scrollToMessage: (id, callId, searchMatch) => {
-        if (list.current?.scrollToMessage(id, callId, searchMatch)) return true;
+      scrollToMessage: (id, callId, searchMatch, records) => {
+        if (list.current?.scrollToMessage(id, callId, searchMatch, records))
+          return true;
         if (!historical && !loading) return false;
         const blockId = props.messages.find((message) => message.id === id)
           ?.sourceBlockIds?.[0];
