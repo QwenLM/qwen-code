@@ -162,6 +162,12 @@ describe('SystemMessage — prompt_cancelled marker', () => {
     ],
     ['en', undefined, undefined, 'Request stopped'],
     ['en', undefined, 156000, 'Request stopped after 2m 36s'],
+    // Origins the formatter does not document must never read as a user stop.
+    ['en', 'manual', 156000, 'Request stopped after 2m 36s'],
+    ['en', 'user_cancelled', undefined, 'Request stopped'],
+    ['en', 'approval_timeout', 156000, 'Request stopped after 2m 36s'],
+    ['en', 'user_question_timeout', undefined, 'Request stopped'],
+    ['en', 'answer_timeout', 90000, 'Request stopped after 1m 30s'],
   ] as const)(
     'distinguishes stop reason (%s, %s, %s)',
     (language, reason, elapsedMs, text) => {

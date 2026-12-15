@@ -15,10 +15,14 @@
  */
 import { formatTurnDuration } from './turnDuration';
 
+const CANONICAL_PROMPT_CANCEL_REASONS = [
+  'user',
+  'permission_timeout',
+  'question_timeout',
+] as const;
+
 export type CanonicalPromptCancelReason =
-  | 'user'
-  | 'permission_timeout'
-  | 'question_timeout';
+  (typeof CANONICAL_PROMPT_CANCEL_REASONS)[number];
 
 type Translator = (
   key: string,
@@ -28,24 +32,7 @@ type Translator = (
 export function normalizePromptCancelReason(
   reason: unknown,
 ): CanonicalPromptCancelReason | undefined {
-  if (typeof reason !== 'string') return undefined;
-  const normalized = reason.trim().toLowerCase();
-  if (!normalized) return undefined;
-  switch (normalized) {
-    case 'user':
-    case 'user_cancelled':
-    case 'manual':
-      return 'user';
-    case 'permission_timeout':
-    case 'approval_timeout':
-      return 'permission_timeout';
-    case 'question_timeout':
-    case 'user_question_timeout':
-    case 'answer_timeout':
-      return 'question_timeout';
-    default:
-      return undefined;
-  }
+  return CANONICAL_PROMPT_CANCEL_REASONS.find((value) => value === reason);
 }
 
 export function formatPromptCancelledText(
