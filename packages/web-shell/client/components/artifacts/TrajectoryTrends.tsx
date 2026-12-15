@@ -123,7 +123,9 @@ export function TrajectoryTrends({
                     </span>
                     <span
                       className={`flex w-full flex-1 items-end justify-center ${
-                        compression ? 'border-s border-dashed' : ''
+                        compression
+                          ? 'border-s border-dashed border-border'
+                          : ''
                       }`}
                       aria-hidden="true"
                     >
