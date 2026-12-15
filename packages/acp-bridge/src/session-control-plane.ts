@@ -16919,7 +16919,7 @@ export function createSessionControlPlane(
       }
       assertSessionAdmitsSideRequest(entry);
       const cwd = entry.effectiveCwd;
-      const executionId = randomUUID();
+      const executionId = context.shellExecutionId?.trim() || randomUUID();
 
       entry.events.publish({
         type: 'user_shell_command',

@@ -48,6 +48,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { isDefinitelyRejectedPromptAdmission } from '../../utils/promptAdmission.js';
 import { getLatestHookPromptBlockId } from '../../utils/userBlocks.js';
+import { randomUUID } from '../../utils/random-uuid.js';
 import {
   appendLocalPromptMessage,
   normalizePromptFiles,
@@ -4178,11 +4179,16 @@ export function createDaemonSessionActions({
         'send_shell_command',
       );
       const shellKey = getNextShellPromptKey(session.sessionId);
+      const executionId = randomUUID();
       setPromptStatus('waiting');
       const ctrl = new AbortController();
-      activePromptsRef.current.set(shellKey, { controller: ctrl, command });
+      activePromptsRef.current.set(shellKey, {
+        controller: ctrl,
+        command,
+        executionId,
+      });
       try {
-        return await session.shellCommand(command, ctrl.signal);
+        return await session.shellCommand(command, ctrl.signal, executionId);
       } catch (error) {
         if (ctrl.signal.aborted) {
           return {
@@ -4212,11 +4218,12 @@ export function createDaemonSessionActions({
       }
     },
 
-    cancelShellCommand: (command?: string) =>
+    cancelShellCommand: (command?: string, executionId?: string) =>
       cancelActiveShellCommand(
         activePromptsRef.current,
         sessionRef.current?.sessionId,
         command,
+        executionId,
       ),
 
     async getTasks(opts) {

@@ -44,6 +44,7 @@ describe('transcriptToMessages user_shell projection', () => {
         truncated: true,
         error: 'spawn failed',
         originatorClientId: 'client-a',
+        executionId: 'shell-exec-1',
         startedAt: 1000,
         completedAt: 1500,
         durationMs: 500,
@@ -59,6 +60,7 @@ describe('transcriptToMessages user_shell projection', () => {
       truncated: true,
       error: 'spawn failed',
       originatorClientId: 'client-a',
+      executionId: 'shell-exec-1',
       durationMs: 500,
       cwd: '/workspace/repo',
     });

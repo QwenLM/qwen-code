@@ -282,6 +282,22 @@ describe('UserShellMessage', () => {
     expect(onCancelCommand).toHaveBeenCalledTimes(1);
     expect(onCancelCommand).toHaveBeenCalledWith('npm test');
 
+    const identified = render(
+      <UserShellMessage
+        command="npm test"
+        output=""
+        status="running"
+        originatorClientId="client-a"
+        executionId="shell-exec-1"
+        actions={{ clientId: 'client-a', onCancelCommand }}
+      />,
+    );
+    act(() => buttonByText(identified, 'Stop').click());
+    expect(onCancelCommand).toHaveBeenLastCalledWith(
+      'npm test',
+      'shell-exec-1',
+    );
+
     const foreign = render(
       <UserShellMessage
         command="sleep 100"

@@ -205,6 +205,9 @@ function appendManagedEvents(
           ...(timedOut ? { timedOut: true } : {}),
           ...(aborted ? { aborted: true } : {}),
           ...(data['truncated'] === true ? { truncated: true } : {}),
+          ...(typeof data['executionId'] === 'string'
+            ? { executionId: data['executionId'] }
+            : {}),
         });
       }
       continue;

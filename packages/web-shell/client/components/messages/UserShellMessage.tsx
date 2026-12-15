@@ -24,7 +24,7 @@ export interface UserShellMessageActions {
   clientId?: string;
   onRerunCommand?: (command: string) => void;
   onEditCommand?: (command: string) => void;
-  onCancelCommand?: (command?: string) => void;
+  onCancelCommand?: (command?: string, executionId?: string) => void;
   onOpenTerminal?: () => void;
 }
 
@@ -40,6 +40,7 @@ interface UserShellMessageProps {
   durationMs?: number;
   cwd?: string;
   originatorClientId?: string;
+  executionId?: string;
   error?: string;
   actions?: UserShellMessageActions;
 }
@@ -88,6 +89,7 @@ export const UserShellMessage = memo(function UserShellMessage({
   durationMs,
   cwd,
   originatorClientId,
+  executionId,
   error,
   actions,
 }: UserShellMessageProps) {
@@ -314,7 +316,11 @@ export const UserShellMessage = memo(function UserShellMessage({
                 type="button"
                 className={`${styles.actionButton} ${styles.stopButton}`}
                 title={t('shell.card.stop')}
-                onClick={() => actions.onCancelCommand?.(command)}
+                onClick={() =>
+                  executionId !== undefined
+                    ? actions.onCancelCommand?.(command, executionId)
+                    : actions.onCancelCommand?.(command)
+                }
               >
                 <SquareIcon aria-hidden="true" />
                 <span>{t('shell.card.stop')}</span>

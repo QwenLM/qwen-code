@@ -262,6 +262,7 @@ export interface DaemonUserShellMessage extends DaemonMessageMeta {
   truncated?: boolean;
   durationMs?: number;
   originatorClientId?: string;
+  executionId?: string;
   error?: string;
 }
 

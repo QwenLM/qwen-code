@@ -4,20 +4,33 @@ import {
   createMockSession,
 } from '../../test/daemon-session-actions';
 
+function createPendingShellSession(
+  sessionId: string,
+): ReturnType<typeof createMockSession> {
+  const session = createMockSession(sessionId);
+  session.shellCommand = vi.fn(
+    (_command: string, signal?: AbortSignal) =>
+      new Promise<never>((_resolve, reject) => {
+        signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('Aborted', 'AbortError')),
+          { once: true },
+        );
+      }),
+  );
+  return session;
+}
+
 describe('user shell cancellation', () => {
   it('aborts the active shell request and resolves as an intentional abort', async () => {
-    const session = createMockSession('shell-session');
+    const session = createPendingShellSession('shell-session');
     let receivedSignal: AbortSignal | undefined;
+    const original = session.shellCommand;
     session.shellCommand = vi.fn(
-      (_command: string, signal?: AbortSignal) =>
-        new Promise<never>((_resolve, reject) => {
-          receivedSignal = signal;
-          signal?.addEventListener(
-            'abort',
-            () => reject(new DOMException('Aborted', 'AbortError')),
-            { once: true },
-          );
-        }),
+      (command: string, signal?: AbortSignal, executionId?: string) => {
+        receivedSignal = signal;
+        return original(command, signal, executionId);
+      },
     );
     const { actions } = createActionsHarness({ session });
 
@@ -26,6 +39,7 @@ describe('user shell cancellation', () => {
       expect(session.shellCommand).toHaveBeenCalledWith(
         'sleep 100',
         expect.any(AbortSignal),
+        expect.any(String),
       ),
     );
     expect(receivedSignal?.aborted).toBe(false);
@@ -42,18 +56,14 @@ describe('user shell cancellation', () => {
   });
 
   it('does not cancel a different shell command than the card owns', async () => {
-    const session = createMockSession('mismatch-session');
+    const session = createPendingShellSession('mismatch-session');
     let receivedSignal: AbortSignal | undefined;
+    const original = session.shellCommand;
     session.shellCommand = vi.fn(
-      (_command: string, signal?: AbortSignal) =>
-        new Promise<never>((_resolve, reject) => {
-          receivedSignal = signal;
-          signal?.addEventListener(
-            'abort',
-            () => reject(new DOMException('Aborted', 'AbortError')),
-            { once: true },
-          );
-        }),
+      (command: string, signal?: AbortSignal, executionId?: string) => {
+        receivedSignal = signal;
+        return original(command, signal, executionId);
+      },
     );
     const { actions } = createActionsHarness({ session });
     const first = actions.sendShellCommand('first');
@@ -61,6 +71,7 @@ describe('user shell cancellation', () => {
       expect(session.shellCommand).toHaveBeenCalledWith(
         'first',
         expect.any(AbortSignal),
+        expect.any(String),
       ),
     );
 
@@ -118,6 +129,92 @@ describe('user shell cancellation', () => {
       timedOut: false,
     });
     expect(signals.get('second')?.aborted).toBe(true);
+  });
+
+  it('aborts only one slot when identical commands are cancelled by command text', async () => {
+    const session = createMockSession('same-text-legacy-session');
+    const signals: AbortSignal[] = [];
+    session.shellCommand = vi.fn(
+      (_command: string, signal?: AbortSignal) =>
+        new Promise<never>((_resolve, reject) => {
+          if (signal) signals.push(signal);
+          signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        }),
+    );
+    const { actions } = createActionsHarness({ session });
+
+    const first = actions.sendShellCommand('same');
+    const second = actions.sendShellCommand('same');
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+
+    actions.cancelShellCommand?.('same');
+    await expect(first).resolves.toEqual({
+      exitCode: null,
+      output: '',
+      aborted: true,
+      timedOut: false,
+    });
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+
+    actions.cancelShellCommand?.();
+    await expect(second).resolves.toEqual({
+      exitCode: null,
+      output: '',
+      aborted: true,
+      timedOut: false,
+    });
+  });
+
+  it('aborts the exact execution when two identical commands share text', async () => {
+    const session = createMockSession('same-text-id-session');
+    const signals = new Map<string, AbortSignal>();
+    session.shellCommand = vi.fn(
+      (_command: string, signal?: AbortSignal, executionId?: string) =>
+        new Promise<never>((_resolve, reject) => {
+          if (signal && executionId) signals.set(executionId, signal);
+          signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        }),
+    );
+    const { actions } = createActionsHarness({ session });
+
+    const first = actions.sendShellCommand('same');
+    const second = actions.sendShellCommand('same');
+    await vi.waitFor(() => expect(signals.size).toBe(2));
+    const ids = session.shellCommand.mock.calls.map(
+      (call) => call[2] as string,
+    );
+    expect(new Set(ids).size).toBe(2);
+
+    actions.cancelShellCommand?.('same', 'not-the-execution');
+    expect(signals.get(ids[0]!)?.aborted).toBe(false);
+    expect(signals.get(ids[1]!)?.aborted).toBe(false);
+
+    actions.cancelShellCommand?.('same', ids[1]);
+    expect(signals.get(ids[0]!)?.aborted).toBe(false);
+    expect(signals.get(ids[1]!)?.aborted).toBe(true);
+    await expect(second).resolves.toEqual({
+      exitCode: null,
+      output: '',
+      aborted: true,
+      timedOut: false,
+    });
+
+    actions.cancelShellCommand?.('same', ids[0]);
+    await expect(first).resolves.toEqual({
+      exitCode: null,
+      output: '',
+      aborted: true,
+      timedOut: false,
+    });
   });
 
   it('ignores cancellation when no shell command is running', () => {

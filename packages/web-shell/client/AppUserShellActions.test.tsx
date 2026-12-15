@@ -18,7 +18,7 @@ type ShellActions = {
   clientId?: string;
   onRerunCommand?: (command: string) => void;
   onEditCommand?: (command: string) => void;
-  onCancelCommand?: (command?: string) => void;
+  onCancelCommand?: (command?: string, executionId?: string) => void;
   onOpenTerminal?: () => void;
 };
 
@@ -159,6 +159,15 @@ describe('App user shell card actions', () => {
     });
     expect(mockSessionActions.cancelShellCommand).toHaveBeenCalledWith(
       'make test',
+    );
+    mockSessionActions.cancelShellCommand.mockClear();
+    await act(async () => {
+      actions?.onCancelCommand?.('make test', 'exec-1');
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.cancelShellCommand).toHaveBeenCalledWith(
+      'make test',
+      'exec-1',
     );
 
     expect(container.querySelector('[data-terminal-id]')).toBeNull();

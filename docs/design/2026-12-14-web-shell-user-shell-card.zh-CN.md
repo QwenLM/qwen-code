@@ -33,10 +33,12 @@ Managed 会话把 `Timed out` / `Exit code: N` / 截断标签硬拼到输出文�
 - **Bridge 元数据（`packages/acp-bridge`）**：在 `user_shell_command`、输出更新
   与 `user_shell_result` 中加入稳定的 `executionId`，并发布 `timedOut`，使守护
   进程超时与并发命令都能区分。超时常量导出为 `SHELL_COMMAND_TIMEOUT_MS`，命令
-  结果体也携带 `timedOut`，让守护进程超时能穿过 REST 边界。
+  结果体也携带 `timedOut`，让守护进程超时能穿过 REST 边界。SDK 可在 shell 请求
+  中发送经过校验的调用方生成执行标识；路由把它传给 bridge 上下文，bridge 在
+  command/output/result 事件中复用该标识，调用方未提供时回退为随机 UUID。
 - **适配器结构化字段（`packages/web-shell`）**：给 `DaemonUserShellMessage` 增加
   可选字段 `status`、`exitCode`、`signal`、`aborted`、`timedOut`、`truncated`、
-  `durationMs`、`originatorClientId`、`error`，从 transcript 块透传；Managed 的
+  `durationMs`、`originatorClientId`、`executionId`、`error`，从 transcript 块透传；Managed 的
   `user_shell` 事件也结构化传递 status/exitCode/aborted/timedOut/truncated
   （不为 Managed 声称 duration），而不是拼接到 `output` 文本。
 - **卡片 UI 与交互（`UserShellMessage`）**：真实状态图标与徽章（运行中显示
@@ -75,12 +77,14 @@ Managed 会话把 `Timed out` / `Exit code: N` / 截断标签硬拼到输出文�
   历史视为成功（`✓`）。归一化结果事件在原始载荷提供时保留显式 `false` 布尔值
   和 `null` 退出码/信号。
 - **取消路径**：`sendShellCommand` 为每个并发 shell 命令在
-  `getShellPromptKey(sessionId)` 派生的独立槽键下注册 AbortController 与命令
-  标识，活跃提示检查会扫描该会话的全部 shell 槽；`cancelShellCommand(command)`
-  只中止命令文本（trim 后）匹配的条目，并把刻意中止转成
-  `{ exitCode: null, output: '', aborted: true, timedOut: false }`。卡片仅在块
-  处于运行中且 `originatorClientId` 与当前客户端一致时提供「停止」。bridge
-  观察到响应关闭信号后中止底层执行并发布 `aborted`、`timedOut: false` 结果。
+  `getShellPromptKey(sessionId)` 派生的独立槽键下注册 AbortController、命令
+  标识与客户端生成的执行标识，活跃提示检查会扫描该会话的全部 shell 槽；
+  `cancelShellCommand(command, executionId)` 在提供执行标识时精确中止该执行，
+  旧卡片没有执行标识时回退为只中止第一个命令文本（trim 后）匹配的槽位，并把
+  刻意中止转成 `{ exitCode: null, output: '', aborted: true, timedOut: false }`。
+  卡片仅在块处于运行中且 `originatorClientId` 与当前客户端一致时提供「停止」，
+  并在存在 `block.executionId` 时通过 `onCancelCommand` 透传。bridge 观察到
+  响应关闭信号后中止底层执行并发布 `aborted`、`timedOut: false` 结果。
 - **回调接线**：MessageList/MessageItem 只新增一个可选的 `userShellActions`
   对象（`clientId`、`onRerunCommand`、`onEditCommand`、`onCancelCommand`、
   `onOpenTerminal`）。App 的重新运行直接调用既有 shell 提交路径而不消费输入框，
@@ -132,7 +136,8 @@ Managed 会话把 `Timed out` / `Exit code: N` / 截断标签硬拼到输出文�
    的完成态、本地化信号详情、紧凑 cwd 与完整 title、按行与字符折叠、document
    模式全展开、复制/重跑/编辑/停止/终端回调及其归属与命令匹配校验、并发 shell
    取消隔离、重跑保留草稿/附件、编辑在 prompt/shell 模式下的草稿历史与暂存标签
-   清理、减弱动效/悬停 CSS 契约，以及 ChatPane 省略操作。
+   清理、同文本命令在 action/card/route/SDK 各层的执行标识取消测试、遍历全部
+   匹配规则的悬停/减弱动效 CSS 契约，以及 ChatPane 省略操作。
 5. **轨迹与复制测试**（`filterTrajectory.test.ts`、
    `TrajectoryDetail.test.tsx`、`TrajectoryPanel.test.tsx`、
    `copyTranscript.test.ts`）：user_shell 状态/退出码可被搜索，并在详情/行标签

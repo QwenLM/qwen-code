@@ -362,6 +362,7 @@ export const MessageItem = memo(function MessageItem({
             durationMs={message.durationMs}
             cwd={message.cwd}
             originatorClientId={message.originatorClientId}
+            executionId={message.executionId}
             error={message.error}
             actions={userShellActions}
           />
@@ -711,6 +712,7 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
         prev.truncated === next.truncated &&
         prev.durationMs === next.durationMs &&
         prev.originatorClientId === next.originatorClientId &&
+        prev.executionId === next.executionId &&
         prev.error === next.error
       );
     case 'btw':

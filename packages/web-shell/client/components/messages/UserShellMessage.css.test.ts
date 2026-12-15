@@ -24,33 +24,44 @@ function declarations(rule: Rule): Record<string, string> {
   return result;
 }
 
-function ruleBySelector(selector: string): Rule | undefined {
-  let found: Rule | undefined;
+function rulesBySelector(selector: string): Rule[] {
+  const found: Rule[] = [];
   root.walkRules((rule) => {
-    if (rule.selectors.includes(selector)) found = rule;
+    if (rule.selectors.includes(selector)) found.push(rule);
   });
   return found;
 }
 
 describe('UserShellMessage stylesheet contracts', () => {
   it('does not override the Stop button danger color on hover', () => {
-    const hover = ruleBySelector('.actionButton:hover');
-    expect(hover).toBeDefined();
-    expect(declarations(hover!).color).toBeUndefined();
-    expect(declarations(hover!)['border-color']).toBe('var(--border)');
-    const stop = ruleBySelector('.stopButton');
-    expect(declarations(stop!).color).toBe('var(--error-color)');
+    const hoverRules = rulesBySelector('.actionButton:hover');
+    expect(hoverRules.length).toBeGreaterThan(0);
+    for (const rule of hoverRules) {
+      expect(declarations(rule).color).toBeUndefined();
+    }
+    expect(
+      hoverRules.some(
+        (rule) => declarations(rule)['border-color'] === 'var(--border)',
+      ),
+    ).toBe(true);
+    const stopRules = rulesBySelector('.stopButton');
+    expect(stopRules.length).toBeGreaterThan(0);
+    for (const rule of stopRules) {
+      expect(declarations(rule).color).toBe('var(--error-color)');
+    }
   });
 
   it('disables the running spinner animation under reduced motion', () => {
-    let reducedMotionRule: Rule | undefined;
+    const reducedMotionRules: Rule[] = [];
     root.walkAtRules('media', (atRule: AtRule) => {
       if (!atRule.params.includes('prefers-reduced-motion: reduce')) return;
       atRule.walkRules((rule) => {
-        if (rule.selectors.includes('.spinner')) reducedMotionRule = rule;
+        if (rule.selectors.includes('.spinner')) reducedMotionRules.push(rule);
       });
     });
-    expect(reducedMotionRule).toBeDefined();
-    expect(declarations(reducedMotionRule!).animation).toBe('none');
+    expect(reducedMotionRules.length).toBeGreaterThan(0);
+    for (const rule of reducedMotionRules) {
+      expect(declarations(rule).animation).toBe('none');
+    }
   });
 });

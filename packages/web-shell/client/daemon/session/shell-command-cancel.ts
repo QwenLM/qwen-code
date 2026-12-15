@@ -37,17 +37,32 @@ export function cancelActiveShellCommand(
   activePrompts: ReadonlyMap<string, ActivePrompt>,
   sessionId: string | undefined,
   command?: string,
+  executionId?: string,
 ): void {
   if (!sessionId) return;
-  const wanted = command?.trim();
-  for (const [key, active] of activePrompts) {
-    if (
-      key !== getShellPromptKey(sessionId) &&
-      !key.startsWith(`${getShellPromptKey(sessionId)}:`)
-    ) {
-      continue;
+  const base = getShellPromptKey(sessionId);
+  const matchesSession = (key: string) =>
+    key === base || key.startsWith(`${base}:`);
+  if (executionId !== undefined) {
+    for (const [key, active] of activePrompts) {
+      if (matchesSession(key) && active.executionId === executionId) {
+        active.controller.abort();
+        return;
+      }
     }
-    if (wanted !== undefined && active.command?.trim() !== wanted) continue;
-    active.controller.abort();
+    return;
+  }
+  const wanted = command?.trim();
+  if (wanted === undefined) {
+    for (const [key, active] of activePrompts) {
+      if (matchesSession(key)) active.controller.abort();
+    }
+    return;
+  }
+  for (const [key, active] of activePrompts) {
+    if (matchesSession(key) && active.command?.trim() === wanted) {
+      active.controller.abort();
+      return;
+    }
   }
 }

@@ -94,6 +94,7 @@ describe('MessageItem user_shell integration', () => {
     const message = shellMessage({
       status: 'running',
       originatorClientId: 'client-2',
+      executionId: 'exec-1',
     });
     const { root, container } = render(
       <I18nProvider language="en">
@@ -121,6 +122,26 @@ describe('MessageItem user_shell integration', () => {
         (button) => button.textContent?.trim() === 'Stop',
       ),
     ).toBe(true);
+    act(() => buttonByText(container, 'Stop').click());
+    expect(actions.onCancelCommand).toHaveBeenCalledWith('make test', 'exec-1');
+
+    actions.onCancelCommand.mockClear();
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <MessageItem
+            message={{
+              ...message,
+              originatorClientId: 'client-1',
+              executionId: 'exec-2',
+            }}
+            userShellActions={actions}
+          />
+        </I18nProvider>,
+      ),
+    );
+    act(() => buttonByText(container, 'Stop').click());
+    expect(actions.onCancelCommand).toHaveBeenCalledWith('make test', 'exec-2');
 
     act(() =>
       root.render(

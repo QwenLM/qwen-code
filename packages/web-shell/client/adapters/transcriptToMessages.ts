@@ -1329,6 +1329,9 @@ export function transcriptBlocksToDaemonMessages(
           ...(shellBlock.originatorClientId !== undefined
             ? { originatorClientId: shellBlock.originatorClientId }
             : {}),
+          ...(shellBlock.executionId !== undefined
+            ? { executionId: shellBlock.executionId }
+            : {}),
           ...(shellBlock.durationMs !== undefined
             ? { durationMs: shellBlock.durationMs }
             : {}),

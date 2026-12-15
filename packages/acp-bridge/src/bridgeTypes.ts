@@ -1623,6 +1623,11 @@ export interface CloseSessionOpts {
 export interface BridgeClientRequestContext {
   /** Daemon-issued client id echoed through the HTTP transport header. */
   clientId?: string;
+  /**
+   * Caller-generated shell execution id for correlating a direct shell request
+   * with its event stream. Transport routes validate its shape before setting.
+   */
+  shellExecutionId?: string;
   /** Internal permission cleanup, not a user decline. Never read from wire input. */
   abandonedPermission?: true;
   /**

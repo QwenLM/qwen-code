@@ -141,7 +141,7 @@ describe('executeShellCommand timedOut flag', () => {
       session.sessionId,
       'echo ok',
       undefined,
-      { clientId: session.clientId },
+      { clientId: session.clientId, shellExecutionId: 'client-exec-1' },
     );
     finish(result('ok\n'));
     await expect(pending).resolves.toEqual({
@@ -160,7 +160,7 @@ describe('executeShellCommand timedOut flag', () => {
       .executionId;
     expect(commandEvent?.data).toMatchObject({
       command: 'echo ok',
-      executionId: expect.any(String),
+      executionId: 'client-exec-1',
     });
     expect(
       events.find((event) => event.type === 'session_update')?.data,

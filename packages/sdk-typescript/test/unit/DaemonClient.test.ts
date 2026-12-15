@@ -4729,7 +4729,10 @@ describe('DaemonClient', () => {
       });
 
       await expect(
-        client.shellCommand('session-b', 'pwd', { clientId: 'client-b' }),
+        client.shellCommand('session-b', 'pwd', {
+          clientId: 'client-b',
+          executionId: 'shell-exec-1',
+        }),
       ).resolves.toMatchObject({ output: '/work/b' });
       expect(nativeFetch).not.toHaveBeenCalled();
       expect(transportFetch).toHaveBeenCalledOnce();
@@ -4737,7 +4740,10 @@ describe('DaemonClient', () => {
         'http://daemon/session/session-b/shell',
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify({ command: 'pwd' }),
+          body: JSON.stringify({
+            command: 'pwd',
+            executionId: 'shell-exec-1',
+          }),
           headers: expect.objectContaining({
             Authorization: 'Bearer secret',
             'X-Qwen-Client-Id': 'client-b',

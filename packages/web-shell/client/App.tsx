@@ -24397,8 +24397,10 @@ export function App({
         editor?.editShellCommand(command);
         editor?.focus();
       },
-      onCancelCommand: (command?: string) =>
-        sessionActions.cancelShellCommand?.(command),
+      onCancelCommand: (command?: string, executionId?: string) =>
+        executionId !== undefined
+          ? sessionActions.cancelShellCommand?.(command, executionId)
+          : sessionActions.cancelShellCommand?.(command),
       ...(webTerminalAvailable ? { onOpenTerminal: openTerminalTab } : {}),
     }),
     [

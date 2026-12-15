@@ -39,11 +39,14 @@ cards could not render the same status presentation.
   `user_shell_result`, so daemon timeouts and concurrent commands stay
   distinguishable. The timeout duration is exported as
   `SHELL_COMMAND_TIMEOUT_MS`, and the command result body carries `timedOut` so
-  daemon timeouts survive the REST boundary.
+  daemon timeouts survive the REST boundary. The SDK can send a validated
+  caller-minted execution id on the shell request; the route forwards it to the
+  bridge context and the bridge reuses it across command, output, and result
+  events, falling back to a generated UUID for callers that omit it.
 - **Structured adapter fields (`packages/web-shell`)**: extend
   `DaemonUserShellMessage` with optional `status`, `exitCode`, `signal`,
-  `aborted`, `timedOut`, `truncated`, `durationMs`, `originatorClientId`, and
-  `error`, and pass them through from transcript blocks and from Managed
+  `aborted`, `timedOut`, `truncated`, `durationMs`, `originatorClientId`,
+  `executionId`, and `error`, and pass them through from transcript blocks and from Managed
   `user_shell` events (status/exitCode/aborted/timedOut/truncated; no duration
   claim for Managed) instead of concatenating labels into `output`.
 - **Card UI and actions (`UserShellMessage`)**: real status glyphs/badges
@@ -95,14 +98,17 @@ cards could not render the same status presentation.
   when supplied.
 - **Cancellation path**: `sendShellCommand` registers each concurrent shell
   command under its own slot key derived from `getShellPromptKey(sessionId)`
-  with its AbortController and command identity, and active-prompt checks scan
-  all shell slots for the session. `cancelShellCommand(command)` aborts only
-  entries matching that trimmed command and turns the intentional abort into
+  with its AbortController, command identity, and client-minted execution id;
+  active-prompt checks scan all shell slots for the session.
+  `cancelShellCommand(command, executionId)` aborts the exact execution when an
+  id is supplied, falls back to aborting only the first matching trimmed
+  command slot for legacy cards, and turns the intentional abort into
   `{ exitCode: null, output: '', aborted: true, timedOut: false }`. The card
   offers Stop only when the block is running and its `originatorClientId`
-  matches the acting client. The bridge observes the closed response signal and
-  aborts the underlying execution, publishing an `aborted` result with
-  `timedOut: false`.
+  matches the acting client, and passes `block.executionId` through
+  `onCancelCommand` when present. The bridge observes the closed response
+  signal and aborts the underlying execution, publishing an `aborted` result
+  with `timedOut: false`.
 - **Action wiring**: MessageList/MessageItem take one optional
   `userShellActions` object (`clientId`, `onRerunCommand`, `onEditCommand`,
   `onCancelCommand`, `onOpenTerminal`). App rerun invokes the existing direct
@@ -167,8 +173,9 @@ cards could not render the same status presentation.
    full expansion, copy/rerun/edit/stop/terminal callbacks with owner and
    command-identity checks, concurrent shell cancellation isolation, preserved
    drafts/attachments on rerun, prompt-mode and shell-mode draft history on
-   edit with staged tags cleared, reduced-motion/hover CSS contracts, and
-   ChatPane omitting actions.
+   edit with staged tags cleared, same-text cancellation identity tests at the
+   action/card/route/SDK layers, all-matching-rule hover/reduced-motion CSS
+   contracts, and ChatPane omitting actions.
 5. **Trajectory and copy tests** (`filterTrajectory.test.ts`,
    `TrajectoryDetail.test.tsx`, `TrajectoryPanel.test.tsx`,
    `copyTranscript.test.ts`): user_shell status/exit code searchable and
