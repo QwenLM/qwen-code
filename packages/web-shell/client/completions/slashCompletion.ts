@@ -920,14 +920,23 @@ export function getSlashCommandCompletionResult(
 
   const prefix = match[1];
   // Empty query: browse the full list grouped and ordered by category.
-  // Non-empty query: fuzzy-rank by relevance (best match first), matching the
-  // TUI, so partial or abbreviated input surfaces the command the user means.
+  // Fzf can tie an exact name with a word inside another command (e.g.
+  // auth and workflow-authoring). Promote the exact name before truncation.
   const isBrowsing = prefix.length === 0;
   const filteredCommands = isBrowsing
     ? [...commands].sort((a, b) =>
         compareSlashCommands(a, b, '', categoryOrder),
       )
     : fuzzyRankCommands(commands, prefix);
+  if (!isBrowsing) {
+    const query = prefix.toLowerCase();
+    const exact = filteredCommands.findIndex(
+      (c) => c.name.toLowerCase() === query,
+    );
+    if (exact > 0) {
+      filteredCommands.unshift(...filteredCommands.splice(exact, 1));
+    }
+  }
 
   const items = filteredCommands
     .slice(0, COMPLETION_ITEM_LIMIT)

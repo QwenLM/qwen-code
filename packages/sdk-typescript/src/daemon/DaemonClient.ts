@@ -29,9 +29,13 @@ import type {
   DaemonSessionTitleSuggestionResult,
 } from './titleSuggestionTypes.js';
 import {
+  dismissWorkspaceSessionPrReview as dismissPrReview,
   isDaemonSessionPrInfo,
+  listWorkspaceSessionPrBlockingReviews as listPrBlockingReviews,
   refreshWorkspaceSessionPr as refreshPr,
   updateWorkspaceSessionMetadata,
+  updateWorkspaceSessionPrBranch as updatePrBranch,
+  type DaemonSessionPrArgs,
 } from './session-pr.js';
 import {
   buildSessionArtifactsPath,
@@ -215,6 +219,7 @@ import type {
   DaemonGitRemotesResult,
   DaemonGitRemoteMutationResult,
   DaemonGitHubPullRequestList,
+  DaemonGitHubPullRequestsQuery,
   DaemonGitHubPullRequestFiles,
   DaemonGitHubPullRequestCreateResult,
   DaemonGitHubPullRequestTemplate,
@@ -741,6 +746,8 @@ export interface CreateSessionRequest {
   approvalMode?: string;
   /** Enter plan mode while preserving `approvalMode` as the plan execution policy. */
   planMode?: boolean;
+  /** Per-session automatic memory policy ('default' or 'off'). */
+  automaticMemory?: 'default' | 'off';
   /** Immutable creator attribution stored with a newly created session. */
   sourceType?: string;
   /** Optional source-specific identifier. Requires `sourceType`. */
@@ -1650,17 +1657,30 @@ export class DaemonClient {
    * window (default ~6 months, server-clamped to 1..366).
    */
   async usageDashboard(
-    opts: { range?: DaemonUsageRange; heatmapDays?: number } = {},
+    opts: {
+      range?: DaemonUsageRange;
+      heatmapDays?: number;
+      refresh?: boolean;
+      timeoutMs?: number;
+    } = {},
   ): Promise<DaemonUsageDashboard> {
     const params = new URLSearchParams();
     if (opts.range !== undefined) params.set('range', opts.range);
     if (opts.heatmapDays !== undefined) {
       params.set('heatmapDays', String(opts.heatmapDays));
     }
+    if (opts.refresh) params.set('refresh', '1');
     const query = params.toString();
+    const timeoutOpt =
+      opts.timeoutMs !== undefined
+        ? { timeoutMs: opts.timeoutMs }
+        : this.hasExplicitFetchTimeout
+          ? {}
+          : { timeoutMs: 60_000 };
     return await this.jsonRequest<DaemonUsageDashboard>(
       `/usage/dashboard${query ? `?${query}` : ''}`,
       'GET /usage/dashboard',
+      timeoutOpt,
     );
   }
 
@@ -3661,6 +3681,9 @@ export class DaemonClient {
     if (req.sourceType !== undefined || req.sourceId !== undefined) {
       await this.requireCapability('session_source_metadata');
     }
+    if (req.automaticMemory !== undefined) {
+      await this.requireCapability('session_automatic_memory_opt_out');
+    }
     // Omitting `cwd` lets the daemon fall back to its
     // primary workspace. JSON.stringify strips `undefined` values, so
     // `cwd: undefined` becomes "no `cwd` key" on the wire — and the
@@ -3698,6 +3721,9 @@ export class DaemonClient {
             ? { approvalMode: req.approvalMode }
             : {}),
           ...(req.planMode !== undefined ? { planMode: req.planMode } : {}),
+          ...(req.automaticMemory !== undefined
+            ? { automaticMemory: req.automaticMemory }
+            : {}),
           ...(req.sourceType !== undefined
             ? { sourceType: req.sourceType }
             : {}),
@@ -9678,10 +9704,19 @@ export class WorkspaceDaemonClient {
     );
   }
 
-  workspaceGitHubPullRequests(): Promise<DaemonGitHubPullRequestList> {
+  workspaceGitHubPullRequests(
+    query?: DaemonGitHubPullRequestsQuery,
+  ): Promise<DaemonGitHubPullRequestList> {
+    const params = new URLSearchParams();
+    if (query?.state) params.set('state', query.state);
+    if (query?.author) params.set('author', query.author);
+    if (query?.search) params.set('search', query.search);
+    if (query?.limit !== undefined) params.set('limit', String(query.limit));
+    if (query?.refresh) params.set('refresh', '1');
+    const qs = params.toString();
     return this.client.workspaceJsonRequest<DaemonGitHubPullRequestList>(
       this.workspaceSelector,
-      '/github/prs',
+      qs ? `/github/prs?${qs}` : '/github/prs',
       'GET /workspaces/:workspace/github/prs',
       { mode: 'rest' },
     );
@@ -10279,6 +10314,20 @@ export class WorkspaceDaemonClient {
 
   refreshSessionPr(...args: [sessionId: string, prNumber: number]) {
     return refreshPr(this.client, this.workspaceSelector, ...args);
+  }
+
+  updateSessionPrBranch(...args: DaemonSessionPrArgs['updateBranch']) {
+    return updatePrBranch(this.client, this.workspaceSelector, ...args);
+  }
+
+  listSessionPrBlockingReviews(
+    ...args: DaemonSessionPrArgs['blockingReviews']
+  ) {
+    return listPrBlockingReviews(this.client, this.workspaceSelector, ...args);
+  }
+
+  dismissSessionPrReview(...args: DaemonSessionPrArgs['dismissReview']) {
+    return dismissPrReview(this.client, this.workspaceSelector, ...args);
   }
 
   listSessionGroups(): Promise<DaemonSessionGroupCatalog> {
