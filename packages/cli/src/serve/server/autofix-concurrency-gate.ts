@@ -153,6 +153,16 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
   private paused = false;
   private disposed = false;
   private readonly running = new Map<string, ActiveLeaseRecord>();
+  /**
+   * Runners still executing after their safety lease expired are released
+   * from slot accounting so the queue can recover, but they keep a per-prKey
+   * dedup fence until the runner's own finally settles so a second round for
+   * the same PR cannot start concurrently with the orphaned one.
+   */
+  private readonly liveRunners = new Map<
+    string,
+    { leaseToken: string; done: Promise<void> }
+  >();
   private readonly queuedOrder: string[] = [];
   private readonly queuedByKey = new Map<string, QueuedTaskRecord>();
 
@@ -246,6 +256,15 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
       };
     }
 
+    const liveRunner = this.liveRunners.get(prKey);
+    if (liveRunner) {
+      return {
+        status: 'deduplicated',
+        location: 'running',
+        done: liveRunner.done,
+      };
+    }
+
     const existingQueued = this.queuedByKey.get(prKey);
     if (existingQueued) {
       existingQueued.entry = {
@@ -327,6 +346,7 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
     for (const active of [...this.running.values()]) {
       this.finalizeActiveLease(active);
     }
+    this.liveRunners.clear();
     for (const prKey of this.queuedOrder.splice(0)) {
       const queued = this.queuedByKey.get(prKey);
       this.queuedByKey.delete(prKey);
@@ -404,14 +424,22 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
       },
     };
 
-    void Promise.resolve()
+    const live = {
+      leaseToken,
+      done: Promise.resolve(),
+    };
+    live.done = Promise.resolve()
       .then(() => runner(lease))
       .catch((error) => {
         this.onRunnerError?.({ ...entry }, error);
       })
       .finally(() => {
+        if (this.liveRunners.get(target.prKey) === live) {
+          this.liveRunners.delete(target.prKey);
+        }
         this.release(target.prKey, leaseToken);
       });
+    this.liveRunners.set(target.prKey, live);
 
     return active;
   }

@@ -93,7 +93,7 @@
               "default": false
             },
             "onMerged": {
-              "description": "Post-merge handling when an observed PR transitions to merged: notify_only (default) or safe_closeout. Options: notify_only, safe_closeout",
+              "description": "Post-merge handling when an observed PR transitions to merged: notify_only (default) or safe_closeout (one-shot per PR/workspace; refused closeouts are not retried until restart, while error sub-results retry). Options: notify_only, safe_closeout",
               "enum": [
                 "notify_only",
                 "safe_closeout"

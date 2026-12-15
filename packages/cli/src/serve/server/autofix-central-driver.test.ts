@@ -29,6 +29,7 @@ import {
 } from './pr-watch-drain.js';
 import {
   defaultPrWatchDir,
+  readPrWatchState,
   writePrWatchState,
   type PrWatchState,
 } from './pr-watch-store.js';
@@ -1706,6 +1707,527 @@ describe('AutofixCentralDriver', () => {
     expect(second.reviewTriggered).toBe(true);
     await new Promise((r) => setTimeout(r, 15));
     expect(deliverPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a deferred entry across ticks in the persisted store after a transient wake failure, then delivers once and removes it', async () => {
+    const watchDir = mkdtempSync(path.join(os.tmpdir(), 'autofix-persist-'));
+    tempDirs.push(watchDir);
+    const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      {
+        cwd: '/ws/trusted',
+        state: 'active',
+        runtime: trustedRt,
+        primary: true,
+      },
+    ]);
+    let wakeUnavailable = true;
+    const wakeRelease = vi.fn(async () => {});
+    const wakeSession = vi.fn(async () =>
+      wakeUnavailable
+        ? ({ kind: 'unavailable' } as const)
+        : ({ kind: 'restored', release: wakeRelease } as const),
+    );
+    const deliverPrompt = vi.fn(async () => ({ deduplicated: false }));
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => false,
+      wakeSession,
+      deliverPrompt,
+    });
+    const identity = { host: 'github.com', repo: 'org/repo', number: 69 };
+    const entry = {
+      key: 'ci_failure:sha-69:unit',
+      type: 'ci_failure' as const,
+      summary: 'unit failed',
+      detectedAt: new Date().toISOString(),
+      headSha: 'sha-69',
+    };
+    await writePrWatchState(
+      watchDir,
+      identity,
+      makeWatchState(69, { pending: [entry] }),
+    );
+    const legacyAdmit = vi.fn(async () => ({ deduplicated: false }));
+    const drainDeps = {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      scanBindings: async () => ({
+        partial: false,
+        bindings: [
+          {
+            sessionId: 'sess-persist',
+            workspaceCwd: '/ws/trusted',
+            updatedAt: new Date().toISOString(),
+            prs: [
+              {
+                number: 69,
+                url: 'https://github.com/org/repo/pull/69',
+                role: 'fix' as const,
+              },
+            ],
+          },
+        ],
+      }),
+      resolveRuntime: () => trustedRt,
+      isSessionLive: () => false,
+      wakeSession: async () => ({ kind: 'unavailable' as const }),
+      admitPrompt: legacyAdmit,
+      readPushedHeads: async () => undefined,
+      autofixCentralDriver: activeDriver,
+    };
+    const drainState = createPrWatchDrainState();
+
+    await runPrWatchDrainTick([trustedRt], drainDeps, drainState);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(wakeSession).toHaveBeenCalledTimes(1);
+    expect(deliverPrompt).not.toHaveBeenCalled();
+    const persistedAfterFailure = await readPrWatchState(watchDir, identity);
+    expect(persistedAfterFailure.kind).toBe('state');
+    if (persistedAfterFailure.kind === 'state') {
+      expect(persistedAfterFailure.state.pending?.map((e) => e.key)).toContain(
+        entry.key,
+      );
+    }
+
+    wakeUnavailable = false;
+    await runPrWatchDrainTick([trustedRt], drainDeps, drainState);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(deliverPrompt).toHaveBeenCalledTimes(1);
+    expect(legacyAdmit).not.toHaveBeenCalled();
+
+    await runPrWatchDrainTick([trustedRt], drainDeps, drainState);
+    const persistedAfterDelivery = await readPrWatchState(watchDir, identity);
+    expect(persistedAfterDelivery.kind).toBe('state');
+    if (persistedAfterDelivery.kind === 'state') {
+      expect(
+        persistedAfterDelivery.state.pending?.some(
+          (e) => e.key === entry.key,
+        ) ?? false,
+      ).toBe(false);
+    }
+    expect(deliverPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a deferred central pending entry when its only binder is gone until rejoin', async () => {
+    const watchDir = mkdtempSync(path.join(os.tmpdir(), 'autofix-gone-only-'));
+    tempDirs.push(watchDir);
+    let clock = Date.parse('2026-12-15T00:00:00.000Z');
+    const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      {
+        cwd: '/ws/trusted',
+        state: 'active',
+        runtime: trustedRt,
+        primary: true,
+      },
+    ]);
+    let wakeOutcome: 'gone' | 'restored' = 'gone';
+    const wakeRelease = vi.fn(async () => {});
+    const wakeSession = vi.fn(async () =>
+      wakeOutcome === 'gone'
+        ? ({ kind: 'gone' } as const)
+        : ({ kind: 'restored', release: wakeRelease } as const),
+    );
+    const deliverPrompt = vi.fn(async () => ({ deduplicated: false }));
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => false,
+      wakeSession,
+      deliverPrompt,
+      now: () => clock,
+    });
+    const identity = { host: 'github.com', repo: 'org/repo', number: 67 };
+    const entry = {
+      key: 'ci_failure:sha-67:unit',
+      type: 'ci_failure' as const,
+      summary: 'unit failed',
+      detectedAt: new Date(clock).toISOString(),
+      headSha: 'sha-67',
+    };
+    await writePrWatchState(
+      watchDir,
+      identity,
+      makeWatchState(67, { pending: [entry] }),
+    );
+    const legacyAdmit = vi.fn(async () => ({ deduplicated: false }));
+    const drainDeps = {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      scanBindings: async () => ({
+        partial: false,
+        bindings: [
+          {
+            sessionId: 'sess-only',
+            workspaceCwd: '/ws/trusted',
+            updatedAt: new Date(clock).toISOString(),
+            prs: [
+              {
+                number: 67,
+                url: 'https://github.com/org/repo/pull/67',
+                role: 'fix' as const,
+              },
+            ],
+          },
+        ],
+      }),
+      resolveRuntime: () => trustedRt,
+      isSessionLive: () => false,
+      wakeSession: async () => ({ kind: 'unavailable' as const }),
+      admitPrompt: legacyAdmit,
+      readPushedHeads: async () => undefined,
+      autofixCentralDriver: activeDriver,
+      now: () => clock,
+    };
+    const drainState = createPrWatchDrainState();
+
+    const first = await runPrWatchDrainTick([trustedRt], drainDeps, drainState);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(wakeSession).toHaveBeenCalledTimes(1);
+    expect(activeDriver.isSessionGone('sess-only')).toBe(true);
+    expect(first.dropped).toBe(0);
+    expect(deliverPrompt).not.toHaveBeenCalled();
+
+    // Next tick: every binder is excluded by the gone window, so the driver
+    // never ran; the pending entry must stay persisted instead of dropping.
+    const second = await runPrWatchDrainTick(
+      [trustedRt],
+      drainDeps,
+      drainState,
+    );
+    expect(second.dropped).toBe(0);
+    const persistedSecond = await readPrWatchState(watchDir, identity);
+    expect(persistedSecond.kind).toBe('state');
+    if (persistedSecond.kind === 'state') {
+      expect(persistedSecond.state.pending?.map((e) => e.key)).toContain(
+        entry.key,
+      );
+    }
+    expect(legacyAdmit).not.toHaveBeenCalled();
+
+    // After the rejoin horizon the binder is eligible again and the transition
+    // delivers exactly once before a later tick marks it handled.
+    clock += 60 * 60 * 1000 + 1_000;
+    wakeOutcome = 'restored';
+    const third = await runPrWatchDrainTick([trustedRt], drainDeps, drainState);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(third.dropped).toBe(0);
+    expect(deliverPrompt).toHaveBeenCalledTimes(1);
+    expect(legacyAdmit).not.toHaveBeenCalled();
+
+    const fourth = await runPrWatchDrainTick(
+      [trustedRt],
+      drainDeps,
+      drainState,
+    );
+    expect(fourth.dropped).toBe(0);
+    const persistedFourth = await readPrWatchState(watchDir, identity);
+    if (persistedFourth.kind === 'state') {
+      expect(
+        persistedFourth.state.pending?.some((e) => e.key === entry.key) ??
+          false,
+      ).toBe(false);
+    }
+  });
+
+  it('keeps central pending entries deferred while the binding scan is partial', async () => {
+    const watchDir = mkdtempSync(path.join(os.tmpdir(), 'autofix-partial-'));
+    tempDirs.push(watchDir);
+    const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      {
+        cwd: '/ws/trusted',
+        state: 'active',
+        runtime: trustedRt,
+        primary: true,
+      },
+    ]);
+    const wakeRelease = vi.fn(async () => {});
+    const wakeSession = vi.fn(async () => ({
+      kind: 'restored' as const,
+      release: wakeRelease,
+    }));
+    const deliverPrompt = vi.fn(async () => ({ deduplicated: false }));
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => false,
+      wakeSession,
+      deliverPrompt,
+    });
+    const identity = { host: 'github.com', repo: 'org/repo', number: 68 };
+    const entry = {
+      key: 'ci_failure:sha-68:unit',
+      type: 'ci_failure' as const,
+      summary: 'unit failed',
+      detectedAt: new Date().toISOString(),
+      headSha: 'sha-68',
+    };
+    await writePrWatchState(
+      watchDir,
+      identity,
+      makeWatchState(68, { pending: [entry] }),
+    );
+    let partial = true;
+    const legacyAdmit = vi.fn(async () => ({ deduplicated: false }));
+    const drainDeps = {
+      watchDir,
+      locks: new PathMutexRegistry(),
+      scanBindings: async () =>
+        partial
+          ? { partial: true, bindings: [] }
+          : {
+              partial: false,
+              bindings: [
+                {
+                  sessionId: 'sess-partial',
+                  workspaceCwd: '/ws/trusted',
+                  updatedAt: '2026-12-15T00:00:00.000Z',
+                  prs: [
+                    {
+                      number: 68,
+                      url: 'https://github.com/org/repo/pull/68',
+                      role: 'fix' as const,
+                    },
+                  ],
+                },
+              ],
+            },
+      resolveRuntime: () => trustedRt,
+      isSessionLive: () => false,
+      wakeSession: async () => ({ kind: 'unavailable' as const }),
+      admitPrompt: legacyAdmit,
+      readPushedHeads: async () => undefined,
+      autofixCentralDriver: activeDriver,
+    };
+    const drainState = createPrWatchDrainState();
+
+    const first = await runPrWatchDrainTick([trustedRt], drainDeps, drainState);
+    expect(first.dropped).toBe(0);
+    const persistedFirst = await readPrWatchState(watchDir, identity);
+    expect(persistedFirst.kind).toBe('state');
+    if (persistedFirst.kind === 'state') {
+      expect(persistedFirst.state.pending?.map((e) => e.key)).toContain(
+        entry.key,
+      );
+    }
+    expect(deliverPrompt).not.toHaveBeenCalled();
+    expect(legacyAdmit).not.toHaveBeenCalled();
+
+    partial = false;
+    await runPrWatchDrainTick([trustedRt], drainDeps, drainState);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(deliverPrompt).toHaveBeenCalledTimes(1);
+    expect(legacyAdmit).not.toHaveBeenCalled();
+
+    await runPrWatchDrainTick([trustedRt], drainDeps, drainState);
+    const persistedFinal = await readPrWatchState(watchDir, identity);
+    if (persistedFinal.kind === 'state') {
+      expect(
+        persistedFinal.state.pending?.some((e) => e.key === entry.key) ?? false,
+      ).toBe(false);
+    }
+  });
+
+  it('advances the review cursor on a permanent refusal so a revoked workspace does not retrigger', async () => {
+    const trustedRt = makeRuntime('/ws/secondary', { trusted: true });
+    let workspaceState: WorkspaceEntryState = 'active';
+    const secondaryEntry = (): WorkspaceEntry => ({
+      workspaceId: 'ws-secondary',
+      workspaceCwd: '/ws/secondary',
+      primary: false,
+      removable: true,
+      internal: false,
+      registrationIds: [],
+      lastGenerationId: 1,
+      state: workspaceState,
+      current: {
+        generationId: 1,
+        policyRevision: 'rev-1',
+        runtime: trustedRt,
+        guard: trustedRt.generationGuard!,
+      },
+      configuredRevision: 'rev-1',
+      appliedRevision: 'rev-1',
+    });
+    const registry = {
+      primary: trustedRt,
+      getEntryByWorkspaceCwd: (cwd: string) =>
+        cwd === '/ws/secondary' ? secondaryEntry() : undefined,
+    } as unknown as WorkspaceRegistry;
+    const deliverPrompt = vi.fn(async () => ({ deduplicated: false }));
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => true,
+      wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+      deliverPrompt,
+    });
+    const recipient = {
+      sessionId: 'sess-review-refused',
+      workspaceCwd: '/ws/secondary',
+      url: 'https://github.com/org/repo/pull/89',
+    };
+    const baseState: PrWatchState = {
+      ...makeWatchState(89, {
+        unresolvedReviewThreads: 1,
+        commentsObservedAt: '2026-12-15T00:00:00.000Z',
+      }),
+      reviewDecision: 'approved',
+    };
+    await activeDriver.handlePrWatchState({
+      state: baseState,
+      recipient,
+      pending: [],
+    });
+
+    workspaceState = 'removed';
+    const deltaState: PrWatchState = {
+      ...baseState,
+      unresolvedReviewThreads: 2,
+      reviewDecision: 'changes_requested',
+      commentsObservedAt: '2026-12-15T00:01:00.000Z',
+    };
+    const whileRemoved = await activeDriver.handlePrWatchState({
+      state: deltaState,
+      recipient,
+      pending: [],
+    });
+    expect(whileRemoved.reviewTriggered).toBe(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(deliverPrompt).not.toHaveBeenCalled();
+
+    workspaceState = 'active';
+    const afterReturn = await activeDriver.handlePrWatchState({
+      state: deltaState,
+      recipient,
+      pending: [],
+    });
+    expect(afterReturn.reviewTriggered).toBe(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(deliverPrompt).not.toHaveBeenCalled();
+  });
+
+  it('holds the review cursor after an admission rejection and advances only after delivery settles', async () => {
+    const trustedRt = makeRuntime('/ws/trusted', { trusted: true });
+    const registry = makeRegistry([
+      {
+        cwd: '/ws/trusted',
+        state: 'active',
+        runtime: trustedRt,
+        primary: true,
+      },
+    ]);
+    let rejectFirstAdmission = true;
+    const deliverPrompt = vi.fn(async () => {
+      if (rejectFirstAdmission) {
+        rejectFirstAdmission = false;
+        throw new Error('admission rejected');
+      }
+      return { deduplicated: false };
+    });
+    activeDriver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => true,
+      wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+      deliverPrompt,
+    });
+    const recipient = {
+      sessionId: 'sess-review-settled',
+      workspaceCwd: '/ws/trusted',
+      url: 'https://github.com/org/repo/pull/71',
+    };
+    const baseState: PrWatchState = {
+      ...makeWatchState(71, {
+        reviewDecision: 'approved',
+        unresolvedReviewThreads: 1,
+      }),
+    };
+    await activeDriver.handlePrWatchState({
+      state: baseState,
+      recipient,
+      pending: [],
+    });
+    const deltaState: PrWatchState = {
+      ...baseState,
+      reviewDecision: 'changes_requested',
+      unresolvedReviewThreads: 2,
+    };
+
+    const failed = await activeDriver.handlePrWatchState({
+      state: deltaState,
+      recipient,
+      pending: [],
+    });
+    expect(failed.reviewTriggered).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(deliverPrompt).toHaveBeenCalledTimes(1);
+
+    const retried = await activeDriver.handlePrWatchState({
+      state: deltaState,
+      recipient,
+      pending: [],
+    });
+    expect(retried.reviewTriggered).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(deliverPrompt).toHaveBeenCalledTimes(2);
+
+    const settled = await activeDriver.handlePrWatchState({
+      state: deltaState,
+      recipient,
+      pending: [],
+    });
+    expect(settled.reviewTriggered).toBe(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(deliverPrompt).toHaveBeenCalledTimes(2);
+
+    // The cursor has advanced to deltaState (changes_requested, 2): a later
+    // observation with changes_requested but a lower count must not trigger a
+    // fresh round as if the cursor were still seeded at approved.
+    const lowerCount = await activeDriver.handlePrWatchState({
+      state: {
+        ...deltaState,
+        unresolvedReviewThreads: 1,
+      },
+      recipient,
+      pending: [],
+    });
+    expect(lowerCount.reviewTriggered).toBe(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(deliverPrompt).toHaveBeenCalledTimes(2);
   });
 
   it('does not block the drain tick on a slow closeout', async () => {

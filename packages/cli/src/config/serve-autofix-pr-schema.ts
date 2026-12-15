@@ -49,7 +49,7 @@ export const SERVE_AUTOFIX_PR_SETTING = {
       requiresRestart: true,
       default: 'notify_only',
       description:
-        'Post-merge handling when an observed PR transitions to merged: notify_only (default) or safe_closeout.',
+        'Post-merge handling when an observed PR transitions to merged: notify_only (default) or safe_closeout (one-shot per PR/workspace; refused closeouts are not retried until restart, while error sub-results retry).',
       showInDialog: false,
       options: [
         { value: 'notify_only', label: 'Notify only' },

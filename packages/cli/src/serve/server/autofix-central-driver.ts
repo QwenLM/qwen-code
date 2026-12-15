@@ -745,6 +745,7 @@ export class AutofixCentralDriver {
           },
         );
         const hasError =
+          report.unresolvedThreadsStatus === 'error' ||
           report.bindingSync.status === 'error' ||
           report.worktreeCloseout.status === 'error' ||
           report.branchCleanup.status === 'error';

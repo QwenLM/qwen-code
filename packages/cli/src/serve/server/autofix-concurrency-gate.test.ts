@@ -405,6 +405,28 @@ describe('AutofixConcurrencyGate', () => {
       'github.com/o/r#4',
     ]);
 
+    // The slot was released, but #3's orphaned runner is still active: a new
+    // request for the same prKey must stay deduplicated by the runner fence.
+    let duplicateRuns = 0;
+    const duplicate = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#3',
+        sessionId: 's3',
+        workspaceCwd: '/w',
+        reason: 'ci_failure',
+      },
+      async () => {
+        duplicateRuns += 1;
+      },
+    );
+    expect(duplicate.status).toBe('deduplicated');
+    if (duplicate.status === 'deduplicated') {
+      expect(duplicate.location).toBe('running');
+    }
+    neverResolves.resolve();
+    await duplicate.done;
+    expect(duplicateRuns).toBe(0);
+
     // Re-enqueue #3 after #4 finishes; stale lease release from first #3 must NOT release successor #3.
     afterTimeout.resolve();
     await fourth.done;
@@ -436,6 +458,85 @@ describe('AutofixConcurrencyGate', () => {
     }
     successorDone.resolve();
     await successor.done;
+  });
+
+  it('keeps a per-prKey dedup fence after lease expiry until the orphaned runner settles', async () => {
+    gate = new AutofixConcurrencyGate({
+      maxConcurrentRounds: 1,
+      leaseTimeoutMs: 10,
+    });
+    const held = deferred();
+    let firstRuns = 0;
+    const first = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#21',
+        sessionId: 's21',
+        workspaceCwd: '/w',
+        reason: 'ci_failure',
+      },
+      async () => {
+        firstRuns += 1;
+        await held.promise;
+      },
+    );
+    expect(first.status).toBe('started');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(gate.getSnapshot().running).toEqual([]);
+
+    let duplicateRuns = 0;
+    const duplicate = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#21',
+        sessionId: 's21',
+        workspaceCwd: '/w',
+        reason: 'ci_failure',
+      },
+      async () => {
+        duplicateRuns += 1;
+      },
+    );
+    expect(duplicate.status).toBe('deduplicated');
+    if (duplicate.status === 'deduplicated') {
+      expect(duplicate.location).toBe('running');
+    }
+    expect(duplicateRuns).toBe(0);
+
+    // Slot accounting is separate: the freed slot starts another PR even while
+    // the expired runner's per-prKey fence is still held.
+    let otherRuns = 0;
+    const other = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#22',
+        sessionId: 's22',
+        workspaceCwd: '/w',
+        reason: 'ci_failure',
+      },
+      async () => {
+        otherRuns += 1;
+      },
+    );
+    expect(other.status).toBe('started');
+    await other.done;
+    expect(otherRuns).toBe(1);
+
+    held.resolve();
+    await duplicate.done;
+    let retryRuns = 0;
+    const retry = gate.enqueue(
+      {
+        prKey: 'github.com/o/r#21',
+        sessionId: 's21',
+        workspaceCwd: '/w',
+        reason: 'ci_failure',
+      },
+      async () => {
+        retryRuns += 1;
+      },
+    );
+    expect(retry.status).toBe('started');
+    await retry.done;
+    expect(retryRuns).toBe(1);
+    expect(firstRuns).toBe(1);
   });
 
   it('resolves waiters on dispose and refuses new enqueues with status disposed', async () => {

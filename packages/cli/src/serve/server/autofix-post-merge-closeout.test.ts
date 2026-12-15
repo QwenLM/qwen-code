@@ -889,6 +889,49 @@ describe('runAutofixPostMergeCloseout', () => {
     );
   });
 
+  it('reports a base fetch failure as an error instead of detaching to a stale tracking ref', async () => {
+    const fixture = await createTempGitFixture('feat/pr-53');
+    tempRoots.push(fixture.root);
+    rmSync(fixture.bareRemote, { recursive: true, force: true });
+    const { runtime } = makeFakeRuntime(
+      fixture.linkedWorktree,
+      fixture.runtimeBaseDir,
+    );
+    const report = await runAutofixPostMergeCloseout(
+      {
+        prKey: 'github.com/org/repo#53',
+        prNumber: 53,
+        prUrl: 'https://github.com/org/repo/pull/53',
+        sessionId: 'sess-53',
+        workspaceCwd: fixture.linkedWorktree,
+        headRefName: fixture.branchName,
+        baseRefName: 'main',
+        expectedHeadSha: fixture.featureOid,
+        mode: 'safe_closeout',
+      },
+      {
+        runtime,
+        listUnresolvedReviewThreads: async () => ({
+          status: 'ok',
+          truncated: false,
+          threads: [],
+        }),
+      },
+    );
+    expect(report.worktreeCloseout.status).toBe('error');
+    expect(report.worktreeCloseout.reason).toBe('base_fetch_failed');
+    expect(report.branchCleanup.status).toBe('skipped');
+    expect(report.branchCleanup.reason).toBe('base_fetch_failed');
+    expect(
+      await git(fixture.linkedWorktree, [
+        'symbolic-ref',
+        '--quiet',
+        '--short',
+        'HEAD',
+      ]),
+    ).toBe(fixture.branchName);
+  });
+
   it('reports a closed generation before checkout as a refusal rather than a git checkout error', async () => {
     const fixture = await createTempGitFixture();
     tempRoots.push(fixture.root);
@@ -1186,4 +1229,81 @@ describe('runAutofixPostMergeCloseout', () => {
       }
     },
   );
+
+  it('does not memoize a closeout whose review-thread enumeration errored so a later tick retries the engine', async () => {
+    const fixture = await createTempGitFixture('feat/pr-51');
+    tempRoots.push(fixture.root);
+    const { runtime } = makeFakeRuntime(
+      fixture.linkedWorktree,
+      fixture.runtimeBaseDir,
+    );
+    const listThreads = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: 'error' as const,
+        error: 'graphql boom',
+      })
+      .mockResolvedValueOnce({
+        status: 'ok' as const,
+        truncated: false,
+        threads: [],
+      });
+    const onCloseoutComplete = vi.fn();
+    const registry = {
+      primary: runtime,
+      getEntryByWorkspaceCwd: (cwd: string) =>
+        cwd === fixture.linkedWorktree
+          ? {
+              state: 'active',
+              current: {
+                guard: runtime.generationGuard,
+                runtime,
+              },
+            }
+          : undefined,
+      listAll: () => [runtime],
+    } as unknown as WorkspaceRegistry;
+    const driver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'safe_closeout',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => true,
+      wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+      deliverPrompt: vi.fn(async () => ({ deduplicated: false })),
+      listUnresolvedReviewThreads: listThreads,
+      onCloseoutComplete,
+    });
+    try {
+      const input = {
+        prKey: 'github.com/org/repo#51',
+        prNumber: 51,
+        prUrl: 'https://github.com/org/repo/pull/51',
+        sessionId: 'sess-51',
+        workspaceCwd: fixture.linkedWorktree,
+        headRefName: fixture.branchName,
+        baseRefName: 'main',
+        expectedHeadSha: fixture.featureOid,
+      };
+      const first = await driver.handleMergedPr(input);
+      expect(first?.unresolvedThreadsStatus).toBe('error');
+      expect(first?.worktreeCloseout.status).toBe('detached');
+      expect(onCloseoutComplete).toHaveBeenCalledTimes(1);
+
+      const second = await driver.handleMergedPr(input);
+      expect(second?.unresolvedThreadsStatus).toBe('ok');
+      expect(listThreads).toHaveBeenCalledTimes(2);
+      expect(onCloseoutComplete).toHaveBeenCalledTimes(2);
+
+      const third = await driver.handleMergedPr(input);
+      expect(third).toBeUndefined();
+      expect(listThreads).toHaveBeenCalledTimes(2);
+    } finally {
+      driver.dispose();
+    }
+  });
 });

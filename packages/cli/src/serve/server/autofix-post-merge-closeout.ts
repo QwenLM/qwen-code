@@ -875,17 +875,30 @@ async function performSafeWorktreeCloseout(
 
   // Explicit destination so narrowed/single-branch clones still materialize
   // refs/remotes/origin/<base> even when remote.origin.fetch excludes it.
-  await runGit(
-    targetPath,
-    [
-      'fetch',
-      '--no-tags',
-      'origin',
-      `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`,
-    ],
-    env,
-    true,
-  ).catch(() => {});
+  try {
+    await runGit(
+      targetPath,
+      [
+        'fetch',
+        '--no-tags',
+        'origin',
+        `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`,
+      ],
+      env,
+      true,
+    );
+  } catch {
+    return {
+      worktreeCloseout: {
+        status: 'error',
+        reason: 'base_fetch_failed',
+        worktreePath: targetPath,
+        previousBranch: currentBranch,
+        pinnedOid,
+      },
+      branchCleanup: { status: 'skipped', reason: 'base_fetch_failed' },
+    };
+  }
 
   const remoteBaseRef = `refs/remotes/origin/${baseBranch}`;
   let baseOid: string;
@@ -1175,8 +1188,8 @@ async function performSafeWorktreeCloseout(
           }
         }
       }
-    } catch (remoteError) {
-      remoteCleanupReason = `remote_cleanup_failed: ${remoteError instanceof Error ? remoteError.message : String(remoteError)}`;
+    } catch {
+      remoteCleanupReason = 'remote_cleanup_failed';
     }
 
     return {

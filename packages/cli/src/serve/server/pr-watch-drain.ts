@@ -796,6 +796,7 @@ async function drainOnePr(
     const handledByCentralDriver = new Set<string>();
     const deferredByCentralDriver = new Set<string>();
     const suppressedByCentralDriver = new Set<string>();
+    let centralDriverRan = false;
     if (deps.autofixCentralDriver) {
       const centralBinders = bindersOf(rows, identity).filter((b) => {
         if (b.summary.sourceType === 'channel') return false;
@@ -814,6 +815,7 @@ async function drainOnePr(
         centralBinders.find((b) => b.role === 'fix' || b.role === undefined) ??
         centralBinders[0];
       if (primaryBinder) {
+        centralDriverRan = true;
         const chosen = toRecipient(primaryBinder);
         let driverPending = freshPending;
         if (
@@ -888,6 +890,13 @@ async function drainOnePr(
       }
       if (deps.autofixCentralDriver) {
         if (deps.autofixCentralDriver.isEnabled()) {
+          if (!centralDriverRan || partial) {
+            // Incomplete scans or ticks where every binder is excluded by
+            // gone/rejoin windows are transient: keep the entry pending until
+            // the binder returns instead of dropping the transition.
+            remaining.push(entry);
+            continue;
+          }
           // The central driver owns every transition while enabled; an
           // unclassified entry must not slip into the unbounded legacy path.
           log(
