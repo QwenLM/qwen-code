@@ -1036,6 +1036,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'composerAdd.trigger': 'إضافة إلى الرسالة',
   'composerMobile.expand': 'توسيع المحرر',
   'composerMobile.advancedMode': 'التبديل إلى الوضع المتقدم',
+  'composerMobile.tapOrHold': 'اضغط للكتابة أو اضغط مطولًا للتحدث',
   'composerMobile.simpleMode': 'التبديل إلى الوضع البسيط',
   'composerMobile.hideKeyboard': 'إخفاء لوحة المفاتيح',
   'composerMobile.collapseComposer': 'إخفاء حقل الإدخال',
@@ -1614,6 +1615,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'editor.historyUnpin': 'إلغاء التثبيت',
   'editor.historySend': 'إرسال الآن',
   'editor.historyDelete': 'إزالة من السجل',
+  'editor.historyMore': 'المزيد من الإجراءات',
+  'editor.historyCancel': 'إلغاء',
+  'editor.historyDeletePrompt': 'هل تريد إزالة هذا الإدخال من السجل؟',
+  'editor.historyDeleteConfirm': 'إزالة',
   'editor.newSessionSuggestionTitle': 'يبدو هذا موضوعًا جديدًا',
   'editor.newSessionSuggestionStart': 'إرسال في جلسة جديدة',
   'editor.btwSuggestionTitle': 'يبدو هذا سؤالًا جانبيًا',
@@ -2075,6 +2080,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'الوصول إلى الملفات المحلية محجوب داخل إطار عبر مصدر مختلف. افتح Web Shell في علامة تبويب متصفح مستقلة لربط دليل.',
   'localFiles.blocker.unsupportedBrowser':
     'لا يدعم هذا المتصفح واجهة File System Access API. استخدم Chrome أو Edge لربط دليل محلي.',
+  'localFiles.blocker.mobileUnsupported':
+    'لا يستطيع هذا المتصفح المحمول ربط دليل محلي. افتح Web Shell على حاسوب مكتبي باستخدام Chrome أو Edge.',
+  'localFiles.blocker.mobileInsecureContext':
+    'هذه الصفحة ليست سياقًا آمنًا، لذا لن يمنح المتصفح حق الوصول إلى الملفات المحلية. افتح Web Shell عبر https في Chrome 132+ على Android، أو استخدم Chrome أو Edge على حاسوب مكتبي (متصفحات iOS لا تدعم الوصول إلى الأدلة).',
   'localFiles.blocker.workspaceIneligible':
     'لا تستطيع مساحة عمل هذه المحادثة استضافة دليل محلي (مساحة عمل غير موثوقة أو حية). استخدم جلسة في مساحة عمل عادية موثوقة بدلًا من ذلك.',
   'localFiles.blocker.workspaceResolving':
@@ -2908,6 +2917,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'local.approvalMode': 'تغيير وضع الموافقة',
   'local.auth': 'ربط مزود نماذج لغوية (LLM)',
   'auth.title': 'ربط مزود',
+  'auth.connectModel': 'ربط نموذج',
+  'auth.required': 'اربط نموذجًا قبل إرسال الرسالة.',
+  'auth.saved': 'تم حفظ إعدادات النموذج.',
   'auth.step.group': 'النوع',
   'auth.step.authorization': 'التفويض',
   'auth.step.provider': 'المزود',
@@ -2989,6 +3001,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'local.goal': 'تعيين هدف ومواصلة العمل حتى يتحقق',
   'local.recap': 'توليد ملخص للجلسة',
   'recap.label': 'ملخص الجلسة',
+  'recap.title': 'ملخص الجولة السابقة',
   'recap.dismiss': 'إغلاق ملخص الجلسة',
   'recap.loading': 'جارٍ توليد الملخص...',
   'recap.empty': 'لا يوجد سياق محادثة كافٍ لتوليد ملخص بعد.',

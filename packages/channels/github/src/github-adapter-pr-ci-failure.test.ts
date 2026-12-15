@@ -1,4 +1,10 @@
 /**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
  * Adapter-level regressions for CI-failure notice routing:
  * 1) `dispatchEnvelope` flips `privateOnly` to `true` for verified CI failure
  *    notices when bound delivery is enabled and either a follower exists or the
@@ -27,7 +33,7 @@ import {
   type ChannelBoundSessions,
   type Envelope,
 } from '@qwen-code/channel-base';
-import { GithubChannel } from './GithubAdapter.js';
+import { GithubChannel, type NotificationContext } from './GithubAdapter.js';
 import {
   ciFailureKey,
   identifyNotice,
@@ -96,22 +102,7 @@ type InternalChannel = {
     task: ReturnType<typeof readInboundTasks>[number],
   ): Promise<{ kind: string; reason?: string; sessionId?: string }>;
   processCommentLane(
-    ctx: {
-      owner: string;
-      repo: string;
-      issueNumber: number;
-      chatId: string;
-      threadId: string;
-      reason: string;
-      subjectType: string;
-      subjectTitle: string;
-      isPullRequest: boolean;
-      notificationId: string;
-      updatedAt: string;
-      windowSince: string;
-      maxUpdatedAt: string;
-      boundaryComments: boolean;
-    },
+    ctx: NotificationContext,
     onlyMentioned: boolean,
     directed?: boolean,
   ): Promise<void>;
@@ -483,20 +474,106 @@ describe('GithubChannel CI-failure notice routing', () => {
 
     await internal.processCommentLane(
       {
-        owner: 'owner',
-        repo: 'repo',
-        issueNumber: 42,
         chatId: 'owner/repo',
         threadId: 'pr:42',
-        reason: 'comment',
-        subjectType: 'PullRequest',
-        subjectTitle: 'PR 42',
-        isPullRequest: true,
-        notificationId: 'notif-501',
-        updatedAt: commentTs,
+        issueNumber: 42,
+        lastReadAt: null,
         windowSince: '2026-07-01T00:00:00.000Z',
+        boundaryComments: null,
+        metaFloor: '2026-07-01T00:00:00.000Z',
         maxUpdatedAt: '2026-07-01T00:10:00.000Z',
-        boundaryComments: false,
+        subjectTitle: 'PR 42',
+        reason: 'comment',
+      },
+      true,
+      false,
+    );
+
+    const expectedKey = ciFailureKey(
+      { host: 'github.com', repo: 'owner/repo', number: 42 },
+      EXPECTED_FAILURE,
+      'fix',
+    );
+    expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(1);
+    expect(boundSessions.deliverPrompt).toHaveBeenCalledWith(
+      'bound-session',
+      expect.any(String),
+      expectedKey,
+    );
+    expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
+  });
+
+  it('handles a patrol notice landing on the exact windowSince boundary second through NotificationContext.boundaryComments (R2-6)', async () => {
+    boundSessions.listPrBindings.mockResolvedValue({
+      bindings: [
+        makeBinding({
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/owner/repo/pull/42',
+              state: 'open',
+              role: 'fix',
+            },
+          ],
+        }),
+      ],
+      partial: false,
+    });
+    const internal = await initChannel(
+      {
+        deliverToBoundSessions: true,
+        trustedCiBotLogin: 'patrol',
+        groupPolicy: 'open',
+        groups: { '*': { senders: 'allowlist', allowedUsers: ['patrol'] } },
+      },
+      { boundSessions },
+    );
+    await internal.refreshBoundSessions();
+    mockOctokit.rest.issues.get.mockResolvedValue({
+      data: {
+        number: 42,
+        title: 'PR 42',
+        body: 'PR description',
+        user: { login: 'alice', type: 'User' },
+        state: 'open',
+      },
+    });
+    const boundaryTs = '2026-07-01T00:05:00.000Z';
+    const seenAtBoundary = {
+      id: 501,
+      node_id: 'IC_lane_seen_501',
+      user: { login: 'patrol', type: 'User' },
+      body: PATROL_BODY.replace('attempt=2', 'attempt=1'),
+      created_at: boundaryTs,
+      html_url: 'https://github.com/owner/repo/pull/42#issuecomment-501',
+    };
+    const unseenAtBoundary = {
+      id: 502,
+      node_id: 'IC_lane_unseen_502',
+      user: { login: 'patrol', type: 'User' },
+      body: PATROL_BODY,
+      created_at: boundaryTs,
+      html_url: 'https://github.com/owner/repo/pull/42#issuecomment-502',
+    };
+    mockOctokit.rest.issues.listComments.mockResolvedValue({
+      data: [seenAtBoundary, unseenAtBoundary],
+    });
+    mockOctokit.paginate.mockResolvedValue([seenAtBoundary, unseenAtBoundary]);
+
+    // Real NotificationContext with ReadonlySet boundaryComments: startsInWindow
+    // calls boundaryComments.has(key), skipping IC_lane_seen_501 and delivering IC_lane_unseen_502.
+    await internal.processCommentLane(
+      {
+        chatId: 'owner/repo',
+        threadId: 'pr:42',
+        issueNumber: 42,
+        lastReadAt: null,
+        windowSince: boundaryTs,
+        boundaryComments: new Set(['IC_lane_seen_501']),
+        metaFloor: boundaryTs,
+        maxUpdatedAt: '2026-07-01T00:10:00.000Z',
+        subjectTitle: 'PR 42',
+        reason: 'comment',
       },
       true,
       false,

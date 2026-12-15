@@ -70,7 +70,9 @@
 
 .messageFooterVisible,
 .message:hover .messageFooter,
-.message:focus-within .messageFooter {
+.message:focus-within .messageFooter,
+.messageFooter:has([data-read-aloud-active='true']),
+.messageFooter:has([data-read-aloud-error]) {
   opacity: 1;
 }
 
@@ -131,10 +133,24 @@
 /* Lucide glyphs fill more of their view box than the built-in copy icons.
    At 13px, a 2.4 stroke matches their ~1.3px visible stroke. */
 .feedbackButton svg,
-.branchButton svg {
+.branchButton svg,
+.readAloudButton svg {
   width: 13px;
   height: 13px;
   stroke-width: 2.4;
+}
+
+.readAloudButtonActive,
+.readAloudButtonActive:hover,
+.readAloudButtonActive:focus-visible {
+  color: var(--agent-blue-400, #335cff);
+}
+
+.readAloudError {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--destructive, #ef4444);
+  margin-inline-start: 4px;
 }
 
 .branchButton svg {

@@ -41,6 +41,21 @@ export function isAcpChildCapacityError(error: unknown): boolean {
   ].includes('acp_child_capacity_exhausted');
 }
 
+export function isModelAuthRequired(error: unknown): boolean {
+  return (
+    error instanceof DaemonHttpError &&
+    error.status === 500 &&
+    isRecord(error.body) &&
+    error.body['code'] === -32000 &&
+    typeof error.body['error'] === 'string' &&
+    error.body['error'].endsWith(
+      'Use /auth to sign in or configure a model first.',
+    ) &&
+    isRecord(error.body['data']) &&
+    Array.isArray(error.body['data']['authMethods'])
+  );
+}
+
 export function isSessionLimitExceededError(error: unknown): boolean {
   if (!(error instanceof DaemonHttpError) || !isRecord(error.body))
     return false;
@@ -141,6 +156,36 @@ export function isRestoreInProgressLoadError(
   if (!(error instanceof DaemonHttpError) || error.status !== 409) return false;
   const body = isRecord(error.body) ? error.body : undefined;
   return body?.['code'] === 'restore_in_progress';
+}
+
+export interface WorktreeGitLockedErrorDetails {
+  stale: boolean;
+  lockPath: string;
+  ageMs?: number;
+}
+
+export function getWorktreeGitLockedError(
+  error: unknown,
+): WorktreeGitLockedErrorDetails | undefined {
+  if (!(error instanceof DaemonHttpError) || error.status !== 409) {
+    return undefined;
+  }
+  const body = isRecord(error.body) ? error.body : undefined;
+  if (body?.['code'] !== 'worktree_git_locked') return undefined;
+  const rawLockPath =
+    typeof body['lockPath'] === 'string' && body['lockPath'].trim().length > 0
+      ? body['lockPath'].trim()
+      : '.git/index.lock';
+  const rawAgeMs = body['ageMs'];
+  const ageMs =
+    typeof rawAgeMs === 'number' && Number.isFinite(rawAgeMs) && rawAgeMs >= 0
+      ? Math.floor(rawAgeMs)
+      : undefined;
+  return {
+    stale: body['stale'] === true,
+    lockPath: rawLockPath,
+    ...(ageMs !== undefined ? { ageMs } : {}),
+  };
 }
 
 export function getRestoreInProgressRetryDelayMs(

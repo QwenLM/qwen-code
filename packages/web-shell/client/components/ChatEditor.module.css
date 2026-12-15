@@ -132,6 +132,32 @@
   margin: 0;
 }
 
+.editorShell [data-web-shell-hold-to-talk],
+.editorShell [data-web-shell-hold-to-talk] .mobileTextarea {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.editorShell[data-web-shell-composer-variant='simple']
+  .inputRow[data-web-shell-simple-editing] {
+  /* Keep a text row above the controls when tags and the keyboard share a short viewport. */
+  min-height: 88px;
+  grid-template-rows: minmax(0, 1fr) 44px;
+}
+
+.editorShell [data-web-shell-simple-editing] .editorArea {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  padding-inline: 8px;
+}
+
+.editorShell [data-web-shell-simple-editing] > button,
+.editorShell [data-web-shell-simple-editing] .toolbarRight {
+  grid-row: 2;
+}
+
 .editorShell[data-web-shell-composer-variant='simple'] .inputRow > button,
 .editorShell[data-web-shell-composer-variant='simple'] .toolbarRight > button,
 .editorShell[data-web-shell-composer-variant='simple']

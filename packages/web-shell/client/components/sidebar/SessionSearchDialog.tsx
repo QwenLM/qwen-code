@@ -1,5 +1,13 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import {
+  CloudIcon,
   CornerDownLeftIcon,
   MessageCircleIcon,
   SearchIcon,
@@ -7,6 +15,10 @@ import {
 import { useI18n } from '../../i18n';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
 import { SearchDialogShell } from '../../sidebar-core/SearchDialogShell';
+import {
+  matchesManagedSearchQuery,
+  type ManagedSidebarSearchCandidate,
+} from '../managed/managed-sidebar-bridge';
 import {
   useSessionSearch,
   type SessionSearchScope,
@@ -22,6 +34,8 @@ interface SessionSearchDialogProps
   restoreFocus: HTMLElement | null;
   customContent?: ReactNode;
   additionalContent?: ReactNode;
+  /** Structured Managed sessions participating directly in the dialog listbox. */
+  managedCandidates?: readonly ManagedSidebarSearchCandidate[];
   onQueryChange: (query: string) => void;
   /**
    * Daemon capability tags. Resolving `session_search_stream` here keeps the
@@ -54,6 +68,7 @@ export function SessionSearchDialog({
   restoreFocus,
   customContent,
   additionalContent,
+  managedCandidates,
   onQueryChange,
   capabilityFeatures,
   ...options
@@ -74,9 +89,19 @@ export function SessionSearchDialog({
       scope,
       query,
     });
-  const activeIndex = Math.min(selected, entries.length - 1);
-  const activeId = activeIndex >= 0 ? `${id}-${activeIndex}` : undefined;
   const trimmed = query.trim();
+  const managedEntries = useMemo(() => {
+    if (!managedCandidates?.length || scope === 'current') return [];
+    const matched = trimmed
+      ? managedCandidates.filter((candidate) =>
+          matchesManagedSearchQuery(candidate, trimmed),
+        )
+      : managedCandidates.slice(0, 20);
+    return matched;
+  }, [managedCandidates, scope, trimmed]);
+  const totalCount = entries.length + managedEntries.length;
+  const activeIndex = Math.min(selected, totalCount - 1);
+  const activeId = activeIndex >= 0 ? `${id}-${activeIndex}` : undefined;
 
   useEffect(() => {
     if (activeId)
@@ -88,13 +113,23 @@ export function SessionSearchDialog({
     onSelect(entry);
   };
 
+  const selectManaged = (candidate: ManagedSidebarSearchCandidate) => {
+    onClose();
+    candidate.onSelect();
+  };
+
   const { keyboardMode } = useListboxKeyboard({
-    itemCount: entries.length,
+    itemCount: totalCount,
     activeIndex,
     onActiveIndexChange: setSelected,
     onConfirm: (index) => {
-      const entry = entries[index];
-      if (entry) select(entry);
+      if (index < entries.length) {
+        const entry = entries[index];
+        if (entry) select(entry);
+        return;
+      }
+      const managed = managedEntries[index - entries.length];
+      if (managed) selectManaged(managed);
     },
     enabled: customContent === undefined,
     scope: panelRef,
@@ -362,8 +397,57 @@ export function SessionSearchDialog({
                 </div>
               );
             })}
+            {managedEntries.map((candidate, offset) => {
+              const index = entries.length + offset;
+              const title = candidate.title.trim() || candidate.sessionId;
+              const wsLabel =
+                candidate.workspaceLabel ||
+                candidate.workspaceId ||
+                t('managed.sessions');
+              return (
+                <div
+                  id={`${id}-${index}`}
+                  key={`managed:${candidate.sessionId}`}
+                  role="option"
+                  aria-selected={index === activeIndex}
+                  data-managed-search-option={candidate.sessionId}
+                  className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-3 ${
+                    index === activeIndex
+                      ? 'bg-accent'
+                      : keyboardMode
+                        ? ''
+                        : 'hover:bg-accent/60'
+                  }`}
+                  onPointerMove={(event) => {
+                    if (event.pointerType === 'mouse') setSelected(index);
+                  }}
+                  onClick={() => selectManaged(candidate)}
+                >
+                  <CloudIcon
+                    className="size-[18px] shrink-0 text-muted-foreground"
+                    strokeWidth={1.5}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm text-foreground">
+                      <Match text={title} query={trimmed} />
+                    </div>
+                  </div>
+                  <span
+                    title={wsLabel}
+                    className="max-w-28 truncate text-xs text-muted-foreground"
+                  >
+                    <Match text={wsLabel} query={trimmed} />
+                  </span>
+                  <CornerDownLeftIcon
+                    className={`hidden size-3.5 shrink-0 text-muted-foreground sm:block ${index === activeIndex ? '' : 'invisible'}`}
+                    aria-hidden="true"
+                  />
+                </div>
+              );
+            })}
           </div>
-          {!entries.length && !failed && (
+          {!totalCount && !failed && (
             <div
               role="status"
               className="flex h-60 flex-col items-center justify-center gap-3 px-6 text-center"

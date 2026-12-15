@@ -173,8 +173,10 @@ describe('settings presentation aliases', () => {
     for (const id of [
       'builtin:chat-width',
       'builtin:font-size',
+      'builtin:care-mode',
       'builtin:arrow-key-history',
       'builtin:browser-notifications',
+      'builtin:read-aloud',
       'builtin:live-setup',
       'builtin:local-control',
       'builtin:connections',

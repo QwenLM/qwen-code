@@ -289,7 +289,7 @@ describe('standard preset line-box baseline', () => {
           const value = decls['font-size'];
           if (!value) continue;
           const tokenPattern =
-            /var\((--web-shell-text-[\w-]+),\s*([\d.]+)px\)/g;
+            /var\(\s*(--web-shell-text-[\w-]+)\s*,\s*(?:([\d.]+)px|calc\(\s*([\d.]+)px\s*\*\s*var\(--web-shell-font-scale,\s*1\)\s*\))\s*\)/g;
           for (const match of value.matchAll(tokenPattern)) {
             const expected = tokenStandardPx(match[1]!);
             expect(
@@ -297,7 +297,7 @@ describe('standard preset line-box baseline', () => {
               `${fileName}: unknown typography token ${match[1]}`,
             ).not.toBeNull();
             expect(
-              Number(match[2]),
+              Number(match[2] ?? match[3]),
               `${fileName}: fallback for ${match[1]} drifted from computeTypographyTokens(1)`,
             ).toBe(expected);
             checked += 1;
