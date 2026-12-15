@@ -333,4 +333,112 @@ describe('useAtMentionMenu shell mode path completion', () => {
     });
     expect(latest!.state).toBeNull();
   });
+
+  it('closes without inserting when the recorded range is stale', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const view = makeView('@App');
+    mount({
+      shellMode: true,
+      actions: {
+        searchWorkspaceFiles: vi.fn().mockResolvedValue(['src/App.tsx']),
+      },
+      view,
+    });
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    expect(latest!.state?.items).toHaveLength(1);
+
+    (view as unknown as { state: EditorState }).state = EditorState.create({
+      doc: '@A',
+      selection: { anchor: 2 },
+    });
+    act(() => expect(latest!.accept(0)).toBe(true));
+
+    expect(view.dispatch).not.toHaveBeenCalled();
+    expect(latest!.state).toBeNull();
+    expect(warn).toHaveBeenCalledWith(
+      '[@mention] stale insertion range',
+      expect.objectContaining({ from: 0, to: 4, docLength: 2 }),
+    );
+  });
+
+  it('closes without inserting when the recorded range no longer starts with @', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const view = makeView('@App');
+    mount({
+      shellMode: true,
+      actions: {
+        searchWorkspaceFiles: vi.fn().mockResolvedValue(['src/App.tsx']),
+      },
+      view,
+    });
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+
+    (view as unknown as { state: EditorState }).state = EditorState.create({
+      doc: 'xApp',
+      selection: { anchor: 4 },
+    });
+    act(() => expect(latest!.accept(0)).toBe(true));
+
+    expect(view.dispatch).not.toHaveBeenCalled();
+    expect(latest!.state).toBeNull();
+    expect(warn).toHaveBeenCalledWith('[@mention] stale insertion text', {
+      from: 0,
+      to: 4,
+    });
+  });
+
+  it('closes without inserting when a stale non-path item is accepted in shell mode', async () => {
+    vi.useFakeTimers();
+    directoryListing();
+    const onUploadRequest = vi.fn();
+    const actions = {
+      listDirectory,
+      listSessionReferences: async () => [],
+      currentSessionId: 'session-1',
+    };
+    const view = makeView('@');
+    mount({ shellMode: false, actions, view, onUploadRequest });
+    act(() => latest!.refreshForView(view));
+    const filesIndex = latest!.state!.providers.findIndex(
+      (provider) => provider.id === 'files',
+    );
+    act(() => expect(latest!.enterCategory(filesIndex)).toBe(true));
+    await runDebounce();
+    expect(latest!.state?.items[0]?.kind).toBe('upload');
+
+    act(() =>
+      root!.render(
+        <Harness
+          shellMode
+          actions={actions}
+          view={view}
+          onUploadRequest={onUploadRequest}
+        />,
+      ),
+    );
+    act(() => expect(latest!.accept(0)).toBe(true));
+
+    expect(view.dispatch).not.toHaveBeenCalled();
+    expect(latest!.state).toBeNull();
+  });
+
+  it('does not swallow Enter while shell-mode scoped-package loading has no items', () => {
+    vi.useFakeTimers();
+    const view = makeView('npm install @scope/pkg');
+    mount({
+      shellMode: true,
+      actions: {
+        searchWorkspaceFiles: vi.fn(() => new Promise<string[]>(() => {})),
+      },
+      view,
+    });
+    act(() => expect(latest!.refreshForView(view)).toBe(true));
+    expect(latest!.state?.loading).toBe(true);
+    expect(latest!.state?.items).toEqual([]);
+    act(() => expect(latest!.accept()).toBe(false));
+  });
 });

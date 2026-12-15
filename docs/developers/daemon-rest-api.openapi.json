@@ -3767,6 +3767,11 @@
             "minimum": 1000,
             "description": "Live-session state poll interval in milliseconds. Defaults to 5000; override with QWEN_SESSION_LIVE_STATE_POLL_INTERVAL_MS."
           },
+          "shell": {
+            "type": "string",
+            "enum": ["bash", "powershell", "cmd"],
+            "description": "Host shell the daemon executes shell commands with. Additive to v1; older daemons omit it and clients fall back to POSIX quoting."
+          },
           "supportedLanguages": {
             "type": "array",
             "items": {

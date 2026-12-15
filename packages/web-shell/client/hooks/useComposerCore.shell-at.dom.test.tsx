@@ -72,6 +72,32 @@ describe('useComposerCore shell history quick strip data', () => {
     );
     expect(latest!.shellHistoryQuickItems).toEqual([]);
   });
+
+  it('reloads quick items when the composer history scope switches', async () => {
+    localStorage.setItem(
+      `qwen-web-shell-command-history:${encodeURIComponent('/repo/a')}`,
+      JSON.stringify(['echo A']),
+    );
+    localStorage.setItem(
+      `qwen-web-shell-command-history:${encodeURIComponent('/repo/b')}`,
+      JSON.stringify(['echo B']),
+    );
+    const mount = await mountComposerHarness({
+      coarse: true,
+      onSubmit: vi.fn(),
+      commands: [],
+      shellModeEnabled: true,
+      atWorkspaceCwd: '/repo/a',
+      onComposer: (composer) => {
+        latest = composer;
+      },
+    });
+    act(() => latest!.setShellMode(true));
+    expect(latest!.shellHistoryQuickItems).toEqual(['echo A']);
+
+    await mount.rerender({ atWorkspaceCwd: '/repo/b' });
+    expect(latest!.shellHistoryQuickItems).toEqual(['echo B']);
+  });
 });
 
 describe('useComposerCore mobile shell mode @ completion', () => {

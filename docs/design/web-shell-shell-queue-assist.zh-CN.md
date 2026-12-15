@@ -10,7 +10,7 @@
 2. Shell 模式下 `@` 路径补全被完全关闭，即便文件 provider 已经索引了工作区文件与目录，用户仍只能凭记忆手打路径。
 3. 命令提交后，要复用历史命令只能靠方向键历史（桌面）或触控编辑行，而且输入框必须为空且没有任何可见快捷入口。
 
-本切片补齐这三个缺口，不改动 Shell 模式的进入/退出规则、`!` 队列的 drain 顺序、Shell 输出渲染或 daemon capability。目标如下：
+本切片补齐这三个缺口，不改动 Shell 模式的进入/退出规则、`!` 队列的 drain 顺序、Shell 输出渲染，或除 `GET /capabilities` 公布的追加 `shell` 字段之外的 daemon capability。目标如下：
 
 - 在现有排队提示面板中展示排队中的 `!` 命令，用清晰的 Shell 徽标区分，支持单独删除以及点击回填编辑。
 - 当 `shellModeRef.current` 为 true 时为 `@` 仅启用工作区文件与目录 provider，并在 CodeMirror 与触控 textarea 两端都插入纯 Shell 安全相对路径文本，而不是 AI 附件 tag。

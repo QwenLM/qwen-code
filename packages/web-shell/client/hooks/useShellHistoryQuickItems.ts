@@ -11,12 +11,14 @@ import { selectShellHistoryQuickCommands } from '../utils/shellHistoryQuick';
 
 export function useShellHistoryQuickItems({
   history,
+  historyKey,
   shellModeEnabled,
   shellMode,
   hasContent,
   onHistoryChanged,
 }: {
   history: { getItems: () => InputHistoryItem[] };
+  historyKey?: string;
   shellModeEnabled: boolean;
   shellMode: boolean;
   hasContent: boolean;
@@ -31,8 +33,9 @@ export function useShellHistoryQuickItems({
         : [],
     // Revision is the invalidation token for the mutable ref-backed store;
     // getItems is identity-stable and cannot trigger this memo on its own.
+    // historyKey invalidates it when the composer scope switches stores.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [getItems, hasContent, revision, shellMode, shellModeEnabled],
+    [getItems, hasContent, historyKey, revision, shellMode, shellModeEnabled],
   );
   const handleHistoryChanged = useCallback(
     (kind: DaemonInputHistoryKind) => {

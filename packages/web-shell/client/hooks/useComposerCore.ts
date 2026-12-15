@@ -3789,6 +3789,7 @@ export function useComposerCore(
     handleHistoryChanged: handleInputHistoryChanged,
   } = useShellHistoryQuickItems({
     history: shellHistory,
+    historyKey: shellModeEnabled ? shellHistoryStorageKey : undefined,
     shellModeEnabled,
     shellMode,
     hasContent,

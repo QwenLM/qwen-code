@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import type { ShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import {
   configureRetention,
   makeRetainedSession,
@@ -1558,6 +1559,24 @@ const mockNetworkInterfaces = vi.hoisted(() => ({
 const mockRemoteQuickstart = vi.hoisted(() => ({
   print: vi.fn(),
 }));
+const mockShellConfiguration = vi.hoisted(() => ({
+  value: undefined as ShellConfiguration | undefined,
+}));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/shell-utils.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/shell-utils.js')
+      >();
+    return {
+      ...actual,
+      getShellConfiguration: () =>
+        mockShellConfiguration.value ?? actual.getShellConfiguration(),
+    };
+  },
+);
 
 vi.mock('./remote-quickstart.js', async (importOriginal) => {
   const actual =
@@ -16372,17 +16391,19 @@ describe('runQwenServe runtime startup failures', () => {
     );
 
     try {
+      mockShellConfiguration.value = {
+        shell: 'cmd',
+        executable: 'cmd.exe',
+        argsPrefix: ['/d', '/s', '/c'],
+      };
       expect(gitSettled).toBe(false);
       expect(primeGitProbe).toHaveBeenCalledTimes(1);
 
       releaseGit(true);
-
       const bootstrapCapabilities = (await (
         await fetch(`${handle.url}/capabilities`)
       ).json()) as { features: string[]; shell?: string };
-      expect(['bash', 'powershell', 'cmd']).toContain(
-        bootstrapCapabilities.shell,
-      );
+      expect(bootstrapCapabilities.shell).toBe('cmd');
       expect(bootstrapCapabilities.features).toEqual(
         expect.arrayContaining([
           'native_directory_picker',
@@ -16397,7 +16418,8 @@ describe('runQwenServe runtime startup failures', () => {
 
       const runtimeCapabilities = (await (
         await fetch(`${handle.url}/capabilities`)
-      ).json()) as { features: string[] };
+      ).json()) as { features: string[]; shell?: string };
+      expect(runtimeCapabilities.shell).toBe('cmd');
       expect(runtimeCapabilities.features).toEqual(
         expect.arrayContaining([
           'native_directory_picker',
@@ -16413,6 +16435,7 @@ describe('runQwenServe runtime startup failures', () => {
       expect(asyncGitProbe).toHaveBeenCalled();
       expect(syncGitProbe).not.toHaveBeenCalled();
     } finally {
+      mockShellConfiguration.value = undefined;
       releaseGit(true);
       await handle.close();
     }

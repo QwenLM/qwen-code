@@ -10,7 +10,7 @@ When the Web Shell composer is in `!` shell mode, three efficiency gaps make com
 2. `@` path completion is disabled outright in shell mode, so users must type workspace paths from memory even though the file provider already indexes files and directories.
 3. After commands have been submitted, recalling an earlier command requires arrow-key history navigation (desktop) or the touch editing row, and the input must be empty with no visible shortcut.
 
-This slice closes those three gaps without changing shell-mode entry/exit rules, the `!` queue drain order, the shell output rendering, or daemon capabilities. The goals are:
+This slice closes those three gaps without changing shell-mode entry/exit rules, the `!` queue drain order, the shell output rendering, or daemon capabilities beyond the additive `shell` field advertised by `GET /capabilities`. The goals are:
 
 - Show queued `!` commands in the existing queued prompt panel with clear shell styling, individual delete, and click-to-edit behavior.
 - Enable only the workspace files/directories provider for `@` while `shellModeRef.current` is true, and insert plain shell-safe relative paths on both CodeMirror and the touch textarea instead of AI attachment tags.

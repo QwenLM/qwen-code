@@ -23,6 +23,31 @@ import {
 import { registerCapabilitiesRoutes } from './capabilities.js';
 import { MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES } from '../workspace-route-runtime.js';
 
+const mockShellConfiguration = vi.hoisted(() => ({
+  value: undefined as
+    | {
+        shell: 'bash' | 'powershell' | 'cmd';
+        executable: string;
+        argsPrefix: string[];
+      }
+    | undefined,
+}));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/shell-utils.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/shell-utils.js')
+      >();
+    return {
+      ...actual,
+      getShellConfiguration: () =>
+        mockShellConfiguration.value ?? actual.getShellConfiguration(),
+    };
+  },
+);
+
 function makeRuntime(
   workspaceId: string,
   workspaceCwd: string,
@@ -417,5 +442,21 @@ describe('GET /capabilities caching and ETag / 304', () => {
     expect(
       resWithout.body.limits?.maxSessionLiveStateBatchWorkspaces,
     ).toBeUndefined();
+  });
+
+  it('advertises the configured host shell instead of a hardcoded default', async () => {
+    mockShellConfiguration.value = {
+      shell: 'cmd',
+      executable: 'cmd.exe',
+      argsPrefix: ['/d', '/s', '/c'],
+    };
+    try {
+      const { app } = createCapabilitiesApp();
+      const res = await request(app).get('/capabilities');
+      expect(res.status).toBe(200);
+      expect(res.body.shell).toBe('cmd');
+    } finally {
+      mockShellConfiguration.value = undefined;
+    }
   });
 });
