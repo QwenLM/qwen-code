@@ -8,6 +8,10 @@ import type {
   DaemonSessionOwnerGuard,
 } from '../daemon/session/types';
 import { getLatestUserBlockId } from '../utils/userBlocks';
+import {
+  assistantBlockRendersAsSystemNotice,
+  assistantVisibleTextOf,
+} from '../adapters/transcriptToMessages';
 import { subscribeTranscriptStore } from './useAppTranscriptSummary';
 
 const AWAY_MS = 180_000;
@@ -24,8 +28,9 @@ function position(
   for (let i = blocks.length - 1; i >= 0; i--) {
     const block = blocks[i];
     if (block.kind !== 'assistant' || block.parentToolCallId) continue;
+    if (assistantBlockRendersAsSystemNotice(block)) continue;
     if (block.streaming) return undefined;
-    const text = block.text.trim();
+    const text = assistantVisibleTextOf(block.text);
     if (!text) continue;
     // Replay can reassign block ids. Keep no answer text in the history.
     let hash = 2166136261;
@@ -140,6 +145,12 @@ export function useAutomaticRecap({
         .catch(() => null)
         .then((result) => {
           requests.delete(sessionKey);
+          if (
+            pending.epoch !== version.current ||
+            !owner.isCurrent() ||
+            document.hidden
+          )
+            return;
           if (!result?.recap?.trim() || result.sessionId !== sessionId) {
             visit.attempt = {
               fingerprint: progress,
@@ -147,12 +158,6 @@ export function useAutomaticRecap({
             };
             return;
           }
-          if (
-            pending.epoch !== version.current ||
-            !owner.isCurrent() ||
-            document.hidden
-          )
-            return;
           const latest = blocks();
           if (
             getLatestUserBlockId(latest) !== user ||

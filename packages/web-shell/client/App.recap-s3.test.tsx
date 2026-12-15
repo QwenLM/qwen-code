@@ -87,6 +87,53 @@ describe('Daemon recap returns', () => {
     expect(request).toHaveBeenCalledExactlyOnceWith({ trigger: 'automatic' });
   });
 
+  it.each([
+    [
+      'background notification',
+      { meta: { source: 'background_notification' } },
+    ],
+    [
+      'compression notice',
+      {
+        meta: {
+          source: 'slash_command',
+          contextCompression: {
+            phase: 'done',
+            originalTokenCount: 2123,
+            newTokenCount: 58,
+          },
+        },
+      },
+    ],
+    [
+      'insight protocol frame',
+      { text: '{"insight_progress":{"stage":"scanning","progress":10}}' },
+    ],
+  ])(
+    'ignores a trailing assistant %s when measuring progress',
+    async (_label, overrides) => {
+      const app = await setup();
+      app.visibility(true);
+      app.advance();
+      testState.blocks = [
+        answer('old'),
+        { ...answer('notice'), id: 'notice', ...overrides },
+      ];
+      app.visibility(false);
+      expect(request).not.toHaveBeenCalled();
+
+      app.visibility(true);
+      app.advance();
+      testState.blocks = [
+        answer('old'),
+        answer('changed'),
+        { ...answer('notice'), id: 'notice', ...overrides },
+      ];
+      app.visibility(false);
+      expect(request).toHaveBeenCalledExactlyOnceWith({ trigger: 'automatic' });
+    },
+  );
+
   it.each([true, false])(
     'keeps a return through replay and busy only with cache support (%s)',
     async (cached) => {
@@ -169,6 +216,20 @@ describe('Daemon recap returns', () => {
     pending.resolve(success);
     await flush();
     expect(app.hint()).toBeUndefined();
+  });
+
+  it('does not back off on a late failure from an edited request', async () => {
+    const app = await setup();
+    const pending = deferred<typeof success>();
+    request.mockReturnValueOnce(pending.promise);
+    app.away('first');
+    expect(request).toHaveBeenCalledOnce();
+    act(() => testState.latestChatEditorProps?.onInputTextChange?.('editing'));
+    pending.reject(new Error('offline'));
+    await flush();
+    request.mockResolvedValueOnce(success);
+    app.away('second');
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it.each(['empty', 'failure'])(
