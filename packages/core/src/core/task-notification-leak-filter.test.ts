@@ -99,6 +99,14 @@ describe('TaskNotificationLeakFilter', () => {
     });
   });
 
+  it('preserves the indentation of content following a stripped envelope', () => {
+    const text =
+      '<task-notification>\n<status>completed</status>\n</task-notification>\n\n    example\n';
+    const expected = '    example\n';
+    expect(run([text])).toEqual({ output: expected, stripped: true });
+    expect(run(byChar(text))).toEqual({ output: expected, stripped: true });
+  });
+
   it('handles CRLF splits without leaking a stray carriage return', () => {
     const chunks = [
       'The background check has finished.\r',
@@ -161,6 +169,8 @@ describe('TaskNotificationLeakFilter', () => {
       '<details>\n<summary>Title</summary>\nBody\n</details>',
       'Use <task-notification> and </task-notification> to report task completion.',
       'Line 1\n</task-notification> closes the envelope.',
+      'The closing tag is:\n</task-notification>',
+      'Line 1\n</task-notification>\nLine 3',
       'The background check has finished.\n<summary>Unclosed example without envelope closer.</summary>',
       'Hello\n',
     ];

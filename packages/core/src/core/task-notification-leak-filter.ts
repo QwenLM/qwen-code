@@ -161,6 +161,7 @@ function findClosingTag(
 function classifyCandidate(body: string): CandidateClassification {
   let pos = 0;
   let sawEnvelopeOpen = false;
+  let sawChildTag = false;
   const openTags: string[] = [];
 
   while (pos < body.length) {
@@ -213,6 +214,9 @@ function classifyCandidate(body: string): CandidateClassification {
     const rest = tagMatch[3]!;
 
     if (isClosing && tagName === TASK_NOTIFICATION_TAG) {
+      // A lone closer with no envelope open and no child tag is far more likely
+      // a literal example in prose than a leak, so fail open on it.
+      if (!sawEnvelopeOpen && !sawChildTag) return { kind: 'invalid' };
       if (!/^[ \t]*$/.test(rest)) return { kind: 'invalid' };
       let tail = gt + 1;
       while (
@@ -243,6 +247,7 @@ function classifyCandidate(body: string): CandidateClassification {
       if (sawEnvelopeOpen || !/^[ \t]*$/.test(rest)) {
         return { kind: 'invalid' };
       }
+      sawChildTag = true;
       pos = gt + 1;
       continue;
     }
@@ -256,6 +261,7 @@ function classifyCandidate(body: string): CandidateClassification {
       ) {
         return { kind: 'invalid' };
       }
+      sawChildTag = true;
       const selfClosing = rest.trimEnd().endsWith('/');
       if (!selfClosing) {
         openTags.push(tagName);
@@ -481,8 +487,18 @@ export class TaskNotificationLeakFilter {
     this.pendingIsPostStrip = false;
 
     let emitted = '';
-    if (!dropPostStripLeadingGap && leadingGap.length > 0) {
-      emitted += this.emit(leadingGap);
+    if (leadingGap.length > 0) {
+      if (dropPostStripLeadingGap) {
+        // Dropping the gap must not eat the following line's indentation: four
+        // spaces are what make it a CommonMark indented code block.
+        const lastBreak = Math.max(
+          leadingGap.lastIndexOf('\n'),
+          leadingGap.lastIndexOf('\r'),
+        );
+        emitted += this.emit(leadingGap.slice(lastBreak + 1));
+      } else {
+        emitted += this.emit(leadingGap);
+      }
     }
     if (body.length === 0) {
       return { emitted, reprocess: '' };
