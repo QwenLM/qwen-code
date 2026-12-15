@@ -759,6 +759,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // per-workspace progress. Independent of the per-workspace
   // `GET /workspaces/:workspace/sessions/search` route, which stays available.
   session_search_stream: { since: 'v1' },
+  // Per-session opt-out of automatic long-term memory reads and writes
+  // (`automaticMemory: 'off'` on `POST /session` and ACP `session/new`),
+  // acknowledging the effective policy (`'on' | 'off'`) on create/load/resume
+  // and persisting it across daemon restarts and delegated child sessions.
+  session_automatic_memory_opt_out: { since: 'v1' },
 } as const satisfies Record<string, ServeCapabilityDescriptor>;
 
 export type ServeFeature = keyof typeof SERVE_CAPABILITY_REGISTRY;
