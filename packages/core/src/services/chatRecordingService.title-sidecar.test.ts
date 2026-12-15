@@ -32,6 +32,10 @@ import {
   writeSessionTitleSidecar,
 } from './session-title-sidecar.js';
 import {
+  readSessionCwdSidecar,
+  sessionCwdSidecarPath,
+} from './session-cwd-sidecar.js';
+import {
   readSessionPromptTimeSidecarAsync,
   sessionPromptTimeSidecarPath,
   writeSessionPromptTimeSidecarUncheckedForTesting,
@@ -180,6 +184,51 @@ describe('ChatRecordingService - list title sidecar', () => {
       await sessionService.getSessionRecencyAt(SESSION_ID, 'archived'),
     ).toBe(original);
     expect(observed).toEqual([]);
+  });
+
+  it('writes the durable cwd marker on the first record and refreshes it on relocation', async () => {
+    const cwdSidecarPath = sessionCwdSidecarPath(
+      path.join(projectDir, 'chats'),
+      SESSION_ID,
+    );
+    expect(readSessionCwdSidecar(cwdSidecarPath)).toBeUndefined();
+
+    service.recordUserMessage([{ text: 'hello' }]);
+    await service.flush();
+    expect(readSessionCwdSidecar(cwdSidecarPath)).toEqual({
+      version: 1,
+      cwd: root,
+    });
+
+    const moved = path.join(root, 'relocated');
+    service.writeWorkingDirectoryMarker(moved);
+    expect(readSessionCwdSidecar(cwdSidecarPath)).toEqual({
+      version: 1,
+      cwd: moved,
+    });
+    // A failed refresh must not leave the old cwd as durable evidence.
+    service.writeWorkingDirectoryMarker('relative/path');
+    expect(readSessionCwdSidecar(cwdSidecarPath)).toBeUndefined();
+  });
+
+  it('does not let a queued pre-relocation record overwrite the cwd marker', async () => {
+    const cwdSidecarPath = sessionCwdSidecarPath(
+      path.join(projectDir, 'chats'),
+      SESSION_ID,
+    );
+    let currentRoot = root;
+    const racingService = newService(
+      makeConfig({ getProjectRoot: () => currentRoot }),
+    );
+    racingService.recordUserMessage([{ text: 'queued before relocation' }]);
+    const moved = path.join(root, 'relocated-after-queue');
+    currentRoot = moved;
+    racingService.writeWorkingDirectoryMarker(moved);
+    await racingService.flush();
+    expect(readSessionCwdSidecar(cwdSidecarPath)).toEqual({
+      version: 1,
+      cwd: moved,
+    });
   });
 
   it('persists the first prompt as the list label', () => {
