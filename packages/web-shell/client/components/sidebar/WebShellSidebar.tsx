@@ -197,8 +197,8 @@ import {
   type WebShellSidebarFooterItem,
 } from './footerDefaults';
 import {
-  useSessionPrRefreshFactory,
-  resolveSessionPrWorkspaceScope,
+  resolveHostSessionPrWorkspaceScope,
+  useHostSessionPrRefreshFactory,
   type SessionPrWorkspaceScope,
 } from './session-pr-refresh';
 import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
@@ -507,6 +507,7 @@ export interface WebShellSidebarLockedWorkspace {
 export type WebShellSidebarPrimaryNavItem =
   | 'newTask'
   | 'liveMonitor'
+  | 'eventInbox'
   | 'agents'
   | 'plugins'
   | 'channels'
@@ -622,6 +623,7 @@ export const DEFAULT_PRIMARY_NAV_ITEMS: readonly WebShellSidebarPrimaryNavItem[]
   [
     'newTask',
     'liveMonitor',
+    'eventInbox',
     'agents',
     'plugins',
     'channels',
@@ -698,6 +700,7 @@ interface WebShellSidebarProps {
   /** Opens the cross-Channel event timeline; absent when the host does not
    * offer it. */
   onOpenChannelEvents?: () => void;
+  onOpenEventInbox?: () => void;
   onOpenLive?: () => void;
   onLiveVoiceSlotChange?: (element: HTMLDivElement | null) => void;
   onOpenManagedSessions?: () => void;
@@ -1254,6 +1257,7 @@ export function WebShellSidebar({
   onOpenPlugins,
   onOpenChannels,
   onOpenChannelEvents,
+  onOpenEventInbox,
   onOpenLive,
   onLiveVoiceSlotChange,
   onOpenManagedSessions,
@@ -1446,6 +1450,7 @@ export function WebShellSidebar({
         primaryNavItems.has('channels') ||
         (primaryNavItems.has('channelEvents') &&
           Boolean(onOpenChannelEvents)) ||
+        (primaryNavItems.has('eventInbox') && Boolean(onOpenEventInbox)) ||
         (showLive && primaryNavItems.has('live') && Boolean(onOpenLive)) ||
         primaryNavItems.has('scheduledTasks') ||
         (primaryNavItems.has('prWatches') && Boolean(onOpenPrWatches)) ||
@@ -3072,18 +3077,19 @@ export function WebShellSidebar({
   );
   const resolveSessionWorkspaceScope = useCallback(
     (session: DaemonSessionSummary): SessionWorkspaceScope =>
-      resolveSessionPrWorkspaceScope({
+      resolveHostSessionPrWorkspaceScope({
         sessionWorkspaceCwd: session.workspaceCwd,
         workspaces,
-        workspaceCatalogAdvertised,
-        primaryWorkspaceCwd,
+        workspaceCapabilities: workspace.capabilities,
+        connectionCapabilities: connection.capabilities,
+        connectionWorkspaceCwd: connection.workspaceCwd,
         lockedWorkspaceCwd,
-        allowImplicitPrimaryFallback: true,
       }),
     [
+      connection.capabilities,
+      connection.workspaceCwd,
       lockedWorkspaceCwd,
-      primaryWorkspaceCwd,
-      workspaceCatalogAdvertised,
+      workspace.capabilities,
       workspaces,
     ],
   );
@@ -4929,8 +4935,12 @@ export function WebShellSidebar({
       workspace.client,
     ],
   );
-  const getSessionPrRefreshAction = useSessionPrRefreshFactory({
-    resolveScope: resolveSessionWorkspaceScope,
+  const getSessionPrRefreshAction = useHostSessionPrRefreshFactory({
+    workspaces,
+    workspaceCapabilities: workspace.capabilities,
+    connectionCapabilities: connection.capabilities,
+    connectionWorkspaceCwd: connection.workspaceCwd,
+    lockedWorkspaceCwd,
     features:
       connection.capabilities?.features ?? workspace.capabilities?.features,
     client: workspace.client,
@@ -8794,6 +8804,19 @@ export function WebShellSidebar({
         icon: <LayoutGridIcon size={16} strokeWidth={1.2} />,
         onClick: () => openNavigation(onOpenLiveMonitor),
       });
+  }
+  if (
+    projectFeaturesEnabled &&
+    onOpenEventInbox &&
+    primaryNavItems.has('eventInbox')
+  ) {
+    primaryNavEntries.push({
+      key: 'event-inbox',
+      label: t('eventInbox.navTitle'),
+      active: activePage === 'event-inbox',
+      icon: <InboxIcon size={16} strokeWidth={1.2} />,
+      onClick: () => openNavigation(onOpenEventInbox),
+    });
   }
   if (projectFeaturesEnabled && onOpenAgents && primaryNavItems.has('agents')) {
     primaryNavEntries.push({

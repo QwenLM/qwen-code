@@ -260,7 +260,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'workspace_display_name', 'workspace_runtime_removal', 'workspace_runtime',
  'workspace_qualified_rest_core', 'workspace_qualified_voice',
  'workspace_qualified_memory', 'extension_management_v2', 'extension_git_credentials',
- 'extension_local_path_install',
+ 'extension_local_path_install', 'versioned_workspace_extensions',
  'workspace_persisted_transcript',
  'workspace_session_export', 'workspace_archived_session_export',
  'workspace_session_live_state', 'workspace_session_live_state_batch',
@@ -401,6 +401,8 @@ The same tag also exposes workspace-qualified project-agent CRUD at `/workspaces
 
 `extension_activation_explicit_refresh` means singular and batch activation operations finish after the durable policy commit without directly refreshing active sessions. Callers that need immediate application should wait for activation success and then submit either the synchronous primary-workspace `POST /workspace/extensions/refresh`, which returns refresh counts directly, or the selected workspace's asynchronous `POST /workspaces/:workspace/extensions/refresh`, which returns a separate operation handle. The two forms are not interchangeable: the asynchronous operation records the applied generation when its full runtime reconciliation completes, while the synchronous route records nothing, so the generation reconciler still treats that workspace as pending and refreshes its sessions again on its next pass. Callers that can address a specific workspace should prefer the asynchronous form. A refresh failure does not roll back or downgrade the activation result. Daemons without this capability already include runtime refresh in activation, so compatibility clients must not submit a second refresh. The independent 30-second generation reconciler remains enabled and normally applies the committed policy by its next pass; failed reconciliation is retried by later passes.
 
+`versioned_workspace_extensions` advertises the complete versioned workspace extension HTTP contract: `POST /extensions/install` with `activation.versioned: true`, optional opaque `sourceDigest` persistence and echoing on `GET /workspaces/:workspace/extensions` alongside `versionKey` and `versionSlot`, workspace-scoped turn-reader isolation for `PUT /workspaces/:workspace/extensions/activation`, optional `suppressGlobalFallback` on workspace unbind (`DELETE /workspaces/:workspace/extensions/:extensionId/activation` and batch `state: "inherit"`), and `POST /extensions/prune`. Clients running across mixed daemon versions must preflight this tag before sending `activation.versioned: true`, `sourceDigest`, `suppressGlobalFallback`, or `POST /extensions/prune`.
+
 ### Extension Management V2 wire contract
 
 All routes use the daemon bearer authentication rules above. `X-Qwen-Client-Id` is optional for the V2 mutation routes; when supplied, it must identify a client registered with one of the mutation's target workspace runtimes. `:extensionId` is the lowercase 64-hex extension identity. `:workspace` resolves as an exact workspace id first and otherwise as a URL-encoded absolute cwd after canonicalization.
@@ -411,6 +413,7 @@ All routes use the daemon bearer authentication rules above. `X-Qwen-Client-Id` 
 | `PUT /extensions/activation`                                       | `202` global default-activation batch operation                                              |
 | `PUT /extensions/:extensionId/activation`                          | `202` global default-activation operation                                                    |
 | `POST /extensions/install`                                         | `202` install operation                                                                      |
+| `POST /extensions/prune`                                           | `202` prune unreferenced versioned slots operation (`versioned_workspace_extensions`)        |
 | `POST /extensions/check-updates`                                   | `202` update-check operation                                                                 |
 | `POST /extensions/:extensionId/update-local`                       | `202` update from a verified local ZIP when `local_extension_atomic_update_v1` is advertised |
 | `POST /extensions/:extensionId/update`                             | `202` update operation                                                                       |
@@ -497,6 +500,9 @@ The workspace projection response is:
       "extensionId": "<64 lowercase hex characters>",
       "name": "demo",
       "version": "1.2.3",
+      "versionKey": "content:demo:<sha256>",
+      "versionSlot": "1.2.3-a1b2c3d4",
+      "sourceDigest": "sha256:<opaque-caller-digest>",
       "defaultActivation": "enabled",
       "workspaceActivation": "disabled",
       "effectiveActivation": "disabled",
@@ -506,7 +512,7 @@ The workspace projection response is:
 }
 ```
 
-`workspaceActivation` is `enabled`, `disabled`, or `null` for inheritance. `activationSource` is `default`, `workspace_override`, `legacy_path_rule`, or `cli_override`. `desiredGeneration` is the durable store generation advanced by a per-workspace revision-bump offset that lives in the daemon process and resets on restart, so clients should compare generations for equality rather than assume monotonic growth. `appliedGeneration` is the latest generation the controller recorded as applied to that workspace runtime and can temporarily lag. `desiredManifestRevision` is a 16-hex token derived from the trusted workspace's `.qwen/extensions.json`: its SHA-256 prefix when the file is confined and readable, and a digest of an `invalid:` error otherwise. `appliedManifestRevision` is the revision the runtime last applied, `null` before its first reconciliation and lagging a manifest edit until the next refresh. Both revision fields are `null` when the manifest is absent or the workspace is untrusted; when the manifest is removed, `desiredManifestRevision` becomes `null` immediately while `appliedManifestRevision` keeps its prior value until the next successful refresh.
+`versionKey` and `versionSlot` are included when the selected extension is a versioned slot (and `versionKey` whenever install metadata carries one). `sourceDigest` is echoed when supplied by the caller on `POST /extensions/install` for that workspace binding (or global install for non-versioned entries). `workspaceActivation` is `enabled`, `disabled`, or `null` for inheritance. `activationSource` is `default`, `workspace_override`, `legacy_path_rule`, or `cli_override`. `desiredGeneration` is the durable store generation advanced by a per-workspace revision-bump offset that lives in the daemon process and resets on restart, so clients should compare generations for equality rather than assume monotonic growth. `appliedGeneration` is the latest generation the controller recorded as applied to that workspace runtime and can temporarily lag. `desiredManifestRevision` is a 16-hex token derived from the trusted workspace's `.qwen/extensions.json`: its SHA-256 prefix when the file is confined and readable, and a digest of an `invalid:` error otherwise. `appliedManifestRevision` is the revision the runtime last applied, `null` before its first reconciliation and lagging a manifest edit until the next refresh. Both revision fields are `null` when the manifest is absent or the workspace is untrusted; when the manifest is removed, `desiredManifestRevision` becomes `null` immediately while `appliedManifestRevision` keeps its prior value until the next successful refresh.
 
 Install requires explicit consent and an initial activation:
 
@@ -518,11 +524,12 @@ Install requires explicit consent and an initial activation:
   "ref": "optional-git-ref",
   "autoUpdate": true,
   "allowPreRelease": false,
-  "registry": "https://registry.npmjs.org"
+  "registry": "https://registry.npmjs.org",
+  "sourceDigest": "sha256:optional-opaque-caller-digest"
 }
 ```
 
-For workspace-only initial activation use `{ "scope": "workspace", "workspaceId": "target-workspace-id" }`; the target must exist and be trusted. To install or bind an isolated versioned slot for a single trusted workspace without disturbing other workspaces' active turns, pass `{ "scope": "workspace", "workspaceId": "target-workspace-id", "versioned": true, "declarationOwned": true }` (`declarationOwned` defaults to `true` when `versioned: true`; passing `versioned` or `declarationOwned` with `scope: "user"`, passing `declarationOwned` without `versioned: true`, or a declaration-owned install — `declarationOwned` omitted or `true` — from a credentialed Git source returns `400`; `declarationOwned: false` is the supported form for a credentialed Git source). Versioned installs target local workspaces; SSH workspace targets return `501`. The install scopes shared-artifact commit and declaration ownership leases to the target workspace, requests an immediate refresh only for that runtime, and returns the resolved identity fields (`extensionId`, `name`, `version`, and when present `versionKey` and `versionSlot`) in the terminal operation result. Other runtimes can still reconcile the shared store generation in the background. Requests without `versioned: true` keep the legacy shared-slot and all-runtime refresh behavior. Daemon installs accept GitHub, Git, and npm sources. When `extension_local_path_install` is advertised, they also accept an absolute path that exists on the daemon host. `ref` does not apply to npm, `ref` and `autoUpdate` do not apply to local sources, and `registry` applies only to npm. `ref`, `autoUpdate`, `allowPreRelease`, and `registry` are optional.
+For workspace-only initial activation use `{ "scope": "workspace", "workspaceId": "target-workspace-id" }`; the target must exist and be trusted. To install or bind an isolated versioned slot for a single trusted workspace without disturbing other workspaces' active turns, pass `{ "scope": "workspace", "workspaceId": "target-workspace-id", "versioned": true, "declarationOwned": true }` (`declarationOwned` defaults to `true` when `versioned: true`; passing `versioned` or `declarationOwned` with `scope: "user"`, passing `declarationOwned` without `versioned: true`, or a declaration-owned install — `declarationOwned` omitted or `true` — from a credentialed Git source returns `400`; `declarationOwned: false` is the supported form for a credentialed Git source). Versioned installs target local workspaces; SSH workspace targets return `501`. The install scopes shared-artifact commit and declaration ownership leases to the target workspace, requests an immediate refresh only for that runtime, and returns the resolved identity fields (`extensionId`, `name`, `version`, and when present `versionKey`, `versionSlot`, and `sourceDigest`) in the terminal operation result. Optional `sourceDigest` accepts an opaque non-empty string (up to 256 UTF-8 bytes, no control characters) persisted per workspace binding for workspace installs (including idempotent slot reuse; omitting `sourceDigest` on a subsequent install or idempotent reuse for that workspace clears its previously stored digest) and echoed on `GET /workspaces/:workspace/extensions`. Other runtimes can still reconcile the shared store generation in the background. Requests without `versioned: true` keep the legacy shared-slot and all-runtime refresh behavior. Daemon installs accept GitHub, Git, and npm sources. When `extension_local_path_install` is advertised, they also accept an absolute path that exists on the daemon host. `ref` does not apply to npm, `ref` and `autoUpdate` do not apply to local sources, and `registry` applies only to npm. `ref`, `autoUpdate`, `allowPreRelease`, `registry`, and `sourceDigest` are optional.
 
 When `local_extension_atomic_update_v1` is advertised, replace an installed `local` extension via `POST /extensions/:extensionId/update-local`. Get the installed ID and version from `GET /extensions` and the trusted workspace ID from `GET /capabilities`. Stage a ZIP of at most 100 MiB under the workspace, named after its lowercase SHA-256. Supply all five fields, replacing the example path and digest with the canonical absolute path on the daemon host:
 
@@ -548,7 +555,7 @@ Global and workspace activation `PUT` requests use the same body:
 { "state": "enabled" }
 ```
 
-`state` is `enabled` or `disabled`. Update, uninstall, check-updates, clear-activation, and refresh requests have no required body.
+`state` is `enabled` or `disabled`. Update, uninstall, check-updates, clear-activation, and refresh requests have no required body. Clear-activation (`DELETE /workspaces/:workspace/extensions/:extensionId/activation`) accepts an optional boolean `suppressGlobalFallback` (via query string `?suppressGlobalFallback=true` or JSON body): when `true` on a versioned workspace binding, clearing the versioned binding also records a workspace `disabled` override on any same-named non-versioned global extension in the same workspace-scoped store transaction so the global extension is not silently revived while the versioned slot becomes eligible for pruning.
 
 Batch activation requests use Extension names:
 
@@ -559,7 +566,19 @@ Batch activation requests use Extension names:
 }
 ```
 
-The workspace batch also accepts `"state": "inherit"`. Terminal global results contain `name` and `defaultActivation`; workspace results contain `name`, `workspaceActivation` (`null` for inherit), and `effectiveActivation`. Malformed names reject the request; conflicts with existing Store identities fail atomically without a partial commit. An unknown `inherit` target is not persisted, because clearing an override must not manufacture a default-activation declaration or replace later install consent.
+The workspace batch also accepts `"state": "inherit"` (and optional `"suppressGlobalFallback": true` when `state` is `"inherit"`), and scopes turn-reader checks to the target workspace so active turns in sibling workspaces do not block it. Terminal global results contain `name` and `defaultActivation`; workspace results contain `name`, `workspaceActivation` (`null` for inherit, or `"disabled"` when `suppressGlobalFallback` disables a same-named global extension), and `effectiveActivation`. Malformed names reject the request; conflicts with existing Store identities fail atomically without a partial commit. An unknown `inherit` target is not persisted, because clearing an override must not manufacture a default-activation declaration or replace later install consent.
+
+When `versioned_workspace_extensions` is advertised, `POST /extensions/prune` reclaims unreferenced versioned slots under `<QWEN_HOME>/extension-versions/` (never primary global extensions under `<QWEN_HOME>/extensions/`). It accepts an optional JSON body:
+
+```json
+{
+  "dryRun": false,
+  "missingWorkspaces": true,
+  "pruneDisabled": false
+}
+```
+
+All three fields are optional booleans defaulting to `false`. `dryRun: true` previews reclaimable slots without modifying disk or store state. `missingWorkspaces: true` drops version bindings whose workspace directories no longer exist on disk before pruning. `pruneDisabled: true` detaches disabled-only versioned slots (slots with no enabled workspace reference), recording a workspace `disabled` override on any same-named non-versioned global extension so reclaiming a disabled slot never revives the global copy. Extensions declared in any registered trusted local workspace's `.qwen/extensions.json` are protected from pruning. The route returns `202` with a terminal result containing `status: "pruned"`, `dryRun`, `removedWorkspaceRefs`, and `pruned` (`[{ extensionId, name, versionSlot }]`), and honors `?waitForTurnDrainMs=...`.
 
 Every accepted asynchronous mutation returns:
 
