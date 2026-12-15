@@ -16,6 +16,7 @@ import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
@@ -7228,6 +7229,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
+  ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,

@@ -21,6 +21,7 @@ import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-me
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_AR } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_AR } from './components/overview/overview-messages.js';
 import { SESSION_STACK_MESSAGES_AR } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { WORKSPACE_PAGINATION_MESSAGES_AR } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_AR } from './components/dialogs/daemon-ops-messages.js';
 import { MONITOR_MESSAGES_AR } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_AR } from './components/dialogs/worktree-lock-messages.js';
@@ -48,6 +49,7 @@ export const AR: Messages = {
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_AR,
   ...OVERVIEW_MESSAGES_AR,
   ...SESSION_STACK_MESSAGES_AR,
+  ...WORKSPACE_PAGINATION_MESSAGES_AR,
   ...DAEMON_OPS_MESSAGES_AR,
   ...MONITOR_MESSAGES_AR,
   ...WORKTREE_LOCK_MESSAGES_AR,
