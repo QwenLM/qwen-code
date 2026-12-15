@@ -503,7 +503,7 @@ describe('useWorkspaceSessionPages', () => {
     expect(hook.current.loadingMore).toBe(true);
 
     hook.rerender({ ...base, reloadToken: 1, firstPageLoading: true });
-    expect(hook.current.loadingMore).toBe(false);
+    expect(hook.current.loadingMore).toBe(true);
 
     await act(async () => {
       staleGate.resolve({
@@ -566,5 +566,289 @@ describe('useWorkspaceSessionPages', () => {
     // Page 3 had a child session that counts as top-level because flat=true.
     expect(listPage).toHaveBeenCalledTimes(2);
     expect(res).toEqual({ addedSessions: 2, addedTopLevel: 1 });
+  });
+
+  it('keeps the returned object identity stable across unrelated parent re-renders', () => {
+    const client = {
+      workspaceByCwd: () => ({
+        listWorkspaceSessionsPage: vi.fn(),
+      }),
+    } as unknown as DaemonClient;
+    const base: UseWorkspaceSessionPagesOptions = {
+      client,
+      routeKind: 'qualified',
+      workspaceCwd: '/repo',
+      firstPageSessions: [makeSession('s1')],
+      firstPageNextCursor: 'c2',
+      enabled: true,
+      scopeKey: '/repo|stable',
+    };
+    const hook = mountHook(base);
+    const first = hook.current;
+    hook.rerender({ ...base });
+    expect(hook.current).toBe(first);
+  });
+
+  it('ignores loadMore while a mutation re-walk is in flight without cancelling the re-walk', async () => {
+    const rewalkGate = deferred<DaemonSessionListPage>();
+    const listPage = vi
+      .fn<
+        (opts?: DaemonSessionListPageOptions) => Promise<DaemonSessionListPage>
+      >()
+      .mockResolvedValueOnce({
+        sessions: [makeSession('s2', { displayName: 'Before' })],
+        nextCursor: 'c3',
+      })
+      .mockImplementationOnce(() => rewalkGate.promise);
+    const client = {
+      workspaceByCwd: () => ({ listWorkspaceSessionsPage: listPage }),
+    } as unknown as DaemonClient;
+    const base: UseWorkspaceSessionPagesOptions = {
+      client,
+      routeKind: 'qualified',
+      workspaceCwd: '/repo',
+      firstPageSessions: [makeSession('s1')],
+      firstPageNextCursor: 'c2',
+      firstPageLoading: false,
+      enabled: true,
+      scopeKey: '/repo|rewalk-race',
+      reloadToken: 0,
+    };
+    const hook = mountHook(base);
+    await act(async () => {
+      await hook.current.loadMore();
+    });
+    expect(listPage).toHaveBeenCalledTimes(1);
+
+    hook.rerender({ ...base, reloadToken: 1, firstPageLoading: true });
+    expect(hook.current.loadingMore).toBe(true);
+    await act(async () => {
+      hook.rerender({
+        ...base,
+        reloadToken: 1,
+        firstPageLoading: false,
+        firstPageNextCursor: 'c2-fresh',
+      });
+      await Promise.resolve();
+    });
+    expect(listPage).toHaveBeenCalledTimes(2);
+    expect(hook.current.loadingMore).toBe(true);
+
+    let blocked!: { addedSessions: number; addedTopLevel: number };
+    await act(async () => {
+      blocked = await hook.current.loadMore();
+    });
+    expect(blocked).toEqual({ addedSessions: 0, addedTopLevel: 0 });
+    expect(listPage).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      rewalkGate.resolve({
+        sessions: [makeSession('s2', { displayName: 'After' })],
+        nextCursor: undefined,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(
+      hook.current.sessions.map((s) => [s.sessionId, s.displayName]),
+    ).toEqual([
+      ['s1', 'Session s1'],
+      ['s2', 'After'],
+    ]);
+    expect(hook.current.loadingMore).toBe(false);
+  });
+
+  it('keeps a pending mutation re-walk when loadMore is called while page 1 loads', async () => {
+    const listPage = vi
+      .fn<
+        (opts?: DaemonSessionListPageOptions) => Promise<DaemonSessionListPage>
+      >()
+      .mockResolvedValueOnce({
+        sessions: [makeSession('s2', { displayName: 'Before' })],
+        nextCursor: 'c3',
+      })
+      .mockResolvedValueOnce({
+        sessions: [makeSession('s2', { displayName: 'After' })],
+        nextCursor: undefined,
+      });
+    const client = {
+      workspaceByCwd: () => ({ listWorkspaceSessionsPage: listPage }),
+    } as unknown as DaemonClient;
+    const base: UseWorkspaceSessionPagesOptions = {
+      client,
+      routeKind: 'qualified',
+      workspaceCwd: '/repo',
+      firstPageSessions: [makeSession('s1')],
+      firstPageNextCursor: 'c2',
+      firstPageLoading: false,
+      enabled: true,
+      scopeKey: '/repo|pending-reload',
+      reloadToken: 0,
+    };
+    const hook = mountHook(base);
+    await act(async () => {
+      await hook.current.loadMore();
+    });
+    expect(listPage).toHaveBeenCalledTimes(1);
+
+    hook.rerender({ ...base, reloadToken: 1, firstPageLoading: true });
+    expect(hook.current.loadingMore).toBe(true);
+    let blocked!: { addedSessions: number; addedTopLevel: number };
+    await act(async () => {
+      blocked = await hook.current.loadMore();
+    });
+    expect(blocked).toEqual({ addedSessions: 0, addedTopLevel: 0 });
+    expect(listPage).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      hook.rerender({
+        ...base,
+        reloadToken: 1,
+        firstPageLoading: false,
+        firstPageNextCursor: 'c2-fresh',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(listPage).toHaveBeenCalledTimes(2);
+    expect(listPage).toHaveBeenLastCalledWith({ cursor: 'c2-fresh' });
+    expect(
+      hook.current.sessions.map((s) => [s.sessionId, s.displayName]),
+    ).toEqual([
+      ['s1', 'Session s1'],
+      ['s2', 'After'],
+    ]);
+    expect(hook.current.loadingMore).toBe(false);
+  });
+
+  it('drops stale extra pages on a failed mutation re-walk, reports the error, and retries from fresh page 1', async () => {
+    const listPage = vi
+      .fn<
+        (opts?: DaemonSessionListPageOptions) => Promise<DaemonSessionListPage>
+      >()
+      .mockResolvedValueOnce({
+        sessions: [makeSession('s2', { displayName: 'Before' })],
+        nextCursor: 'c3',
+      })
+      .mockRejectedValueOnce(new Error('reload down'))
+      .mockResolvedValueOnce({
+        sessions: [makeSession('s2', { displayName: 'Recovered' })],
+        nextCursor: undefined,
+      });
+    const client = {
+      workspaceByCwd: () => ({ listWorkspaceSessionsPage: listPage }),
+    } as unknown as DaemonClient;
+    const base: UseWorkspaceSessionPagesOptions = {
+      client,
+      routeKind: 'qualified',
+      workspaceCwd: '/repo',
+      firstPageSessions: [makeSession('s1')],
+      firstPageNextCursor: 'c2',
+      firstPageLoading: false,
+      enabled: true,
+      scopeKey: '/repo|rewalk-error',
+      reloadToken: 0,
+    };
+    const hook = mountHook(base);
+    await act(async () => {
+      await hook.current.loadMore();
+    });
+    expect(hook.current.sessions.map((s) => s.sessionId)).toEqual(['s1', 's2']);
+
+    hook.rerender({ ...base, reloadToken: 1, firstPageLoading: true });
+    await act(async () => {
+      hook.rerender({
+        ...base,
+        reloadToken: 1,
+        firstPageLoading: false,
+        firstPageNextCursor: 'c2-fresh',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(listPage).toHaveBeenCalledTimes(2);
+    expect(hook.current.sessions.map((s) => s.sessionId)).toEqual(['s1']);
+    expect(hook.current.loadMoreError).toBe('reload down');
+    expect(hook.current.loadingMore).toBe(false);
+    expect(hook.current.nextCursor).toBe('c2-fresh');
+    expect(hook.current.hasMore).toBe(true);
+
+    await act(async () => {
+      await hook.current.loadMore();
+    });
+    expect(listPage).toHaveBeenLastCalledWith({ cursor: 'c2-fresh' });
+    expect(hook.current.loadMoreError).toBeUndefined();
+    expect(
+      hook.current.sessions.map((s) => [s.sessionId, s.displayName]),
+    ).toEqual([
+      ['s1', 'Session s1'],
+      ['s2', 'Recovered'],
+    ]);
+    expect(hook.current.hasMore).toBe(false);
+  });
+
+  it('re-walks the full loaded extra page count (two pages) after a mutation reload', async () => {
+    const listPage = vi
+      .fn<
+        (opts?: DaemonSessionListPageOptions) => Promise<DaemonSessionListPage>
+      >()
+      .mockResolvedValueOnce({
+        sessions: [makeSession('s2', { displayName: 'Before 2' })],
+        nextCursor: 'c3',
+      })
+      .mockResolvedValueOnce({
+        sessions: [makeSession('s3', { displayName: 'Before 3' })],
+        nextCursor: 'c4',
+      })
+      .mockResolvedValueOnce({
+        sessions: [makeSession('s2', { displayName: 'Fresh 2' })],
+        nextCursor: 'c3-fresh',
+      })
+      .mockResolvedValueOnce({
+        sessions: [makeSession('s3', { displayName: 'Fresh 3' })],
+        nextCursor: undefined,
+      });
+    const client = {
+      workspaceByCwd: () => ({ listWorkspaceSessionsPage: listPage }),
+    } as unknown as DaemonClient;
+    const base: UseWorkspaceSessionPagesOptions = {
+      client,
+      routeKind: 'qualified',
+      workspaceCwd: '/repo',
+      firstPageSessions: [makeSession('s1')],
+      firstPageNextCursor: 'c2',
+      firstPageLoading: false,
+      enabled: true,
+      scopeKey: '/repo|rewalk-two-pages',
+      reloadToken: 0,
+    };
+    const hook = mountHook(base);
+    await act(async () => {
+      await hook.current.loadMore();
+    });
+    await act(async () => {
+      await hook.current.loadMore();
+    });
+    expect(hook.current.nextCursor).toBe('c4');
+
+    hook.rerender({ ...base, reloadToken: 1, firstPageLoading: true });
+    await act(async () => {
+      hook.rerender({
+        ...base,
+        reloadToken: 1,
+        firstPageLoading: false,
+        firstPageNextCursor: 'c2-fresh',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(listPage).toHaveBeenCalledTimes(4);
+    expect(listPage).toHaveBeenNthCalledWith(3, { cursor: 'c2-fresh' });
+    expect(listPage).toHaveBeenNthCalledWith(4, { cursor: 'c3-fresh' });
+    expect(
+      hook.current.sessions.map((s) => [s.sessionId, s.displayName]),
+    ).toEqual([
+      ['s1', 'Session s1'],
+      ['s2', 'Fresh 2'],
+      ['s3', 'Fresh 3'],
+    ]);
+    expect(hook.current.nextCursor).toBeUndefined();
+    expect(hook.current.hasMore).toBe(false);
   });
 });

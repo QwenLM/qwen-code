@@ -329,4 +329,30 @@ describe('WorkspaceSection cursor pagination', () => {
     expect(container.querySelector('[data-testid="row-g1-2"]')).not.toBeNull();
     expect(findButtonByText('Load more')).toBeUndefined();
   });
+
+  it('reveals a page 2 larger than the local reveal step after a single Load more click', async () => {
+    catalogState.sessions = [makeSession('p1-1'), makeSession('p1-2')];
+    catalogState.nextCursor = 'cursor-large-page-2';
+    listWorkspaceSessionsPageMock.mockResolvedValueOnce({
+      sessions: Array.from({ length: 12 }, (_, i) =>
+        makeSession(`p2-${i + 1}`),
+      ),
+      nextCursor: undefined,
+    });
+
+    renderSection();
+
+    const loadMoreBtn = findButtonByText('Load more');
+    expect(loadMoreBtn).toBeTruthy();
+    await act(async () => {
+      loadMoreBtn!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    // All 12 fetched roots are immediately visible; the local +10 preview
+    // step must not hide the last two behind another "Show more" click.
+    expect(container.querySelector('[data-testid="row-p2-12"]')).not.toBeNull();
+    expect(findButtonByText('Show 2 more')).toBeUndefined();
+    expect(findButtonByText('Load more')).toBeUndefined();
+  });
 });

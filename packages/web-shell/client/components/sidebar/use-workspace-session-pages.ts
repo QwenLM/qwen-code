@@ -58,14 +58,6 @@ export interface UseWorkspaceSessionPagesOptions {
    * not count as newly revealed rows in the workspace body.
    */
   hidePinned?: boolean;
-  /**
-   * Optional custom override determining whether a newly fetched session
-   * contributes a visible top-level row in the caller's list.
-   */
-  countsAsTopLevelRow?: (
-    session: DaemonSessionSummary,
-    knownSessionIds: ReadonlySet<string>,
-  ) => boolean;
 }
 
 export interface UseWorkspaceSessionPagesResult {
@@ -112,6 +104,122 @@ function normalizeWorkspaceSessions(
   return sessions.map((session) =>
     session.workspaceCwd ? session : { ...session, workspaceCwd },
   );
+}
+
+interface WalkWorkspacePagesOptions {
+  client: DaemonClient;
+  routeKind: 'legacy' | 'qualified';
+  workspaceCwd: string;
+  pageOptions?: DaemonSessionListPageOptions;
+  startCursor: string;
+  maxPages: number;
+  knownIds: Set<string>;
+  generationRef: { current: number };
+  generation: number;
+  countsAsTopLevelRow?: (
+    session: DaemonSessionSummary,
+    knownSessionIds: ReadonlySet<string>,
+  ) => boolean;
+  shouldStop?: (state: {
+    addedTopLevel: number;
+    cursor: string | undefined;
+    pageSessions: number;
+  }) => boolean;
+}
+
+interface WalkWorkspacePagesResult {
+  status: 'ok' | 'cancelled' | 'error';
+  error?: unknown;
+  sessions: DaemonSessionSummary[];
+  cursor: string | undefined;
+  pagesFetched: number;
+  addedTopLevel: number;
+}
+
+async function walkWorkspacePages({
+  client,
+  routeKind,
+  workspaceCwd,
+  pageOptions,
+  startCursor,
+  maxPages,
+  knownIds,
+  generationRef,
+  generation,
+  countsAsTopLevelRow,
+  shouldStop,
+}: WalkWorkspacePagesOptions): Promise<WalkWorkspacePagesResult> {
+  const seenCursors = new Set<string>([startCursor]);
+  const collected: DaemonSessionSummary[] = [];
+  let cursor: string | undefined = startCursor;
+  let pagesFetched = 0;
+  let addedTopLevel = 0;
+
+  const result = (
+    status: WalkWorkspacePagesResult['status'],
+    error?: unknown,
+  ): WalkWorkspacePagesResult => ({
+    status,
+    ...(error !== undefined ? { error } : {}),
+    sessions: collected,
+    cursor,
+    pagesFetched,
+    addedTopLevel,
+  });
+
+  try {
+    while (cursor && pagesFetched < maxPages) {
+      const page = await fetchWorkspacePage(client, routeKind, workspaceCwd, {
+        ...pageOptions,
+        cursor,
+      });
+      if (generationRef.current !== generation) {
+        return result('cancelled');
+      }
+
+      const batchNew: DaemonSessionSummary[] = [];
+      for (const session of page.sessions) {
+        if (knownIds.has(session.sessionId)) continue;
+        knownIds.add(session.sessionId);
+        batchNew.push(session);
+      }
+      if (countsAsTopLevelRow) {
+        for (const session of batchNew) {
+          if (countsAsTopLevelRow(session, knownIds)) {
+            addedTopLevel += 1;
+          }
+        }
+      }
+      collected.push(...batchNew);
+      pagesFetched += 1;
+
+      const next =
+        page.nextCursor && !seenCursors.has(page.nextCursor)
+          ? page.nextCursor
+          : undefined;
+      if (next) seenCursors.add(next);
+      cursor = next;
+
+      if (
+        shouldStop?.({
+          addedTopLevel,
+          cursor,
+          pageSessions: page.sessions.length,
+        })
+      ) {
+        break;
+      }
+    }
+    return result('ok');
+  } catch (error) {
+    return result('error', error);
+  }
+}
+
+function loadMoreErrorMessage(error: unknown): string {
+  return error instanceof Error && error.message
+    ? error.message
+    : 'load_more_failed';
 }
 
 function canFetchWorkspacePage(
@@ -182,7 +290,6 @@ export function useWorkspaceSessionPages({
   reloadToken = 0,
   flat = false,
   hidePinned = false,
-  countsAsTopLevelRow,
 }: UseWorkspaceSessionPagesOptions): UseWorkspaceSessionPagesResult {
   const routeKind = query?.routeKind ?? routeKindOption ?? 'legacy';
   const workspaceCwd = query?.workspaceCwd ?? workspaceCwdOption;
@@ -195,21 +302,24 @@ export function useWorkspaceSessionPages({
   firstPageSessionsRef.current = firstPageSessions;
   const firstPageNextCursorRef = useRef(firstPageNextCursor);
   firstPageNextCursorRef.current = firstPageNextCursor;
+  const firstPageLoadingRef = useRef(firstPageLoading);
+  firstPageLoadingRef.current = firstPageLoading;
   const pageOptionsRef = useRef(pageOptions);
   pageOptionsRef.current = pageOptions;
-  const effectiveCountsAsTopLevelRow = useMemo(() => {
-    if (countsAsTopLevelRow) return countsAsTopLevelRow;
-    return (
-      session: DaemonSessionSummary,
-      knownSessionIds: ReadonlySet<string>,
-    ): boolean => {
-      if (hidePinned && session.isPinned) return false;
-      if (flat) return true;
-      return defaultCountsAsTopLevelRow(session, knownSessionIds);
-    };
-  }, [countsAsTopLevelRow, flat, hidePinned]);
-  const countsAsTopLevelRowRef = useRef(effectiveCountsAsTopLevelRow);
-  countsAsTopLevelRowRef.current = effectiveCountsAsTopLevelRow;
+  const countsAsTopLevelRow = useMemo(
+    () =>
+      (
+        session: DaemonSessionSummary,
+        knownSessionIds: ReadonlySet<string>,
+      ): boolean => {
+        if (hidePinned && session.isPinned) return false;
+        if (flat) return true;
+        return defaultCountsAsTopLevelRow(session, knownSessionIds);
+      },
+    [flat, hidePinned],
+  );
+  const countsAsTopLevelRowRef = useRef(countsAsTopLevelRow);
+  countsAsTopLevelRowRef.current = countsAsTopLevelRow;
 
   const generationRef = useRef(0);
   const loadingMoreRef = useRef(false);
@@ -253,10 +363,12 @@ export function useWorkspaceSessionPages({
         if (loadingMoreRef.current) {
           generationRef.current += 1;
           loadingMoreRef.current = false;
-          setState((prev) =>
-            prev.loadingMore ? { ...prev, loadingMore: false } : prev,
-          );
         }
+        setState((prev) => ({
+          ...prev,
+          loadingMore: true,
+          loadMoreError: undefined,
+        }));
       }
     }
     if (
@@ -280,57 +392,39 @@ export function useWorkspaceSessionPages({
     }
 
     const generation = ++generationRef.current;
-    loadingMoreRef.current = false;
+    loadingMoreRef.current = true;
 
     void (async () => {
-      const seenCursors = new Set<string>([firstPageNextCursor]);
-      const seenIds = new Set(
-        firstPageSessionsRef.current.map((s) => s.sessionId),
-      );
-      const collected: DaemonSessionSummary[] = [];
-      let cursor: string | undefined = firstPageNextCursor;
-      let walkedPages = 0;
-
-      try {
-        while (cursor && walkedPages < targetPages) {
-          const page = await fetchWorkspacePage(
-            client,
-            routeKind,
-            workspaceCwd,
-            {
-              ...pageOptionsRef.current,
-              cursor,
-            },
-          );
-          if (generationRef.current !== generation) return;
-          for (const session of page.sessions) {
-            if (seenIds.has(session.sessionId)) continue;
-            seenIds.add(session.sessionId);
-            collected.push(session);
-          }
-          walkedPages += 1;
-          const next =
-            page.nextCursor && !seenCursors.has(page.nextCursor)
-              ? page.nextCursor
-              : undefined;
-          if (next) seenCursors.add(next);
-          cursor = next;
-        }
-        if (generationRef.current !== generation) return;
-        setState({
-          extraSessions: collected,
-          hasLoadedExtra: true,
-          extraNextCursor: cursor,
-          loadedPageCount: walkedPages,
-          loadingMore: false,
-          loadMoreError: undefined,
-        });
-      } catch {
-        if (generationRef.current !== generation) return;
+      const walk = await walkWorkspacePages({
+        client,
+        routeKind,
+        workspaceCwd,
+        pageOptions: pageOptionsRef.current,
+        startCursor: firstPageNextCursor,
+        maxPages: targetPages,
+        knownIds: new Set(firstPageSessionsRef.current.map((s) => s.sessionId)),
+        generationRef,
+        generation,
+      });
+      if (walk.status === 'cancelled') return;
+      loadingMoreRef.current = false;
+      if (walk.status === 'error') {
         // Drop stale extra pages rather than leaving deleted/archived rows
-        // behind; the user can immediately reload from page 1's fresh cursor.
-        setState(INITIAL_STATE);
+        // behind; expose the failure so the footer offers a retry from page 1.
+        setState({
+          ...INITIAL_STATE,
+          loadMoreError: loadMoreErrorMessage(walk.error),
+        });
+        return;
       }
+      setState({
+        extraSessions: walk.sessions,
+        hasLoadedExtra: true,
+        extraNextCursor: walk.cursor,
+        loadedPageCount: walk.pagesFetched,
+        loadingMore: false,
+        loadMoreError: undefined,
+      });
     })();
   }, [
     reloadToken,
@@ -353,6 +447,10 @@ export function useWorkspaceSessionPages({
       ) {
         return { addedSessions: 0, addedTopLevel: 0 };
       }
+      // A pending mutation reload owns the cursor chain until page 1 settles.
+      if (pendingReloadPagesRef.current > 0 || firstPageLoadingRef.current) {
+        return { addedSessions: 0, addedTopLevel: 0 };
+      }
 
       const current = stateRef.current;
       const startCursor = current.hasLoadedExtra
@@ -364,7 +462,6 @@ export function useWorkspaceSessionPages({
 
       const generation = ++generationRef.current;
       loadingMoreRef.current = true;
-      pendingReloadPagesRef.current = 0;
       setState((prev) => ({
         ...prev,
         loadingMore: true,
@@ -379,92 +476,60 @@ export function useWorkspaceSessionPages({
         knownIds.add(session.sessionId);
       }
 
-      const seenCursors = new Set<string>([startCursor]);
-      const collected: DaemonSessionSummary[] = [];
-      let cursor: string | undefined = startCursor;
-      let pagesFetched = 0;
-      let addedTopLevel = 0;
+      const walk = await walkWorkspacePages({
+        client,
+        routeKind,
+        workspaceCwd,
+        pageOptions: pageOptionsRef.current,
+        startCursor,
+        maxPages: MAX_AUTO_ADVANCE_PAGES,
+        knownIds,
+        generationRef,
+        generation,
+        countsAsTopLevelRow: countsAsTopLevelRowRef.current,
+        shouldStop: ({ addedTopLevel, cursor, pageSessions }) =>
+          addedTopLevel > 0 || !cursor || pageSessions === 0,
+      });
 
-      try {
-        while (cursor && pagesFetched < MAX_AUTO_ADVANCE_PAGES) {
-          const page = await fetchWorkspacePage(
-            client,
-            routeKind,
-            workspaceCwd,
-            {
-              ...pageOptionsRef.current,
-              cursor,
-            },
-          );
-          if (generationRef.current !== generation) {
-            return { addedSessions: 0, addedTopLevel: 0 };
-          }
-
-          const batchNew: DaemonSessionSummary[] = [];
-          for (const session of page.sessions) {
-            if (knownIds.has(session.sessionId)) continue;
-            knownIds.add(session.sessionId);
-            batchNew.push(session);
-          }
-          for (const session of batchNew) {
-            if (countsAsTopLevelRowRef.current(session, knownIds)) {
-              addedTopLevel += 1;
-            }
-          }
-          collected.push(...batchNew);
-          pagesFetched += 1;
-
-          const next =
-            page.nextCursor && !seenCursors.has(page.nextCursor)
-              ? page.nextCursor
-              : undefined;
-          if (next) seenCursors.add(next);
-          cursor = next;
-
-          if (addedTopLevel > 0 || !cursor || page.sessions.length === 0) {
-            break;
-          }
-        }
-
-        if (generationRef.current !== generation) {
-          return { addedSessions: 0, addedTopLevel: 0 };
-        }
-
-        loadingMoreRef.current = false;
-        setState((prev) => ({
-          extraSessions:
-            collected.length > 0
-              ? [...prev.extraSessions, ...collected]
-              : prev.extraSessions,
-          hasLoadedExtra: true,
-          extraNextCursor: cursor,
-          loadedPageCount: prev.loadedPageCount + pagesFetched,
-          loadingMore: false,
-          loadMoreError: undefined,
-        }));
-        return { addedSessions: collected.length, addedTopLevel };
-      } catch (err) {
-        if (generationRef.current !== generation) {
-          return { addedSessions: 0, addedTopLevel: 0 };
-        }
-        loadingMoreRef.current = false;
-        const message =
-          err instanceof Error && err.message
-            ? err.message
-            : 'load_more_failed';
-        setState((prev) => ({
-          extraSessions:
-            collected.length > 0
-              ? [...prev.extraSessions, ...collected]
-              : prev.extraSessions,
-          hasLoadedExtra: pagesFetched > 0 ? true : prev.hasLoadedExtra,
-          extraNextCursor: pagesFetched > 0 ? cursor : prev.extraNextCursor,
-          loadedPageCount: prev.loadedPageCount + pagesFetched,
-          loadingMore: false,
-          loadMoreError: message,
-        }));
-        return { addedSessions: collected.length, addedTopLevel };
+      if (walk.status === 'cancelled') {
+        return { addedSessions: 0, addedTopLevel: 0 };
       }
+      loadingMoreRef.current = false;
+
+      if (walk.status === 'error') {
+        setState((prev) => ({
+          extraSessions:
+            walk.sessions.length > 0
+              ? [...prev.extraSessions, ...walk.sessions]
+              : prev.extraSessions,
+          hasLoadedExtra: walk.pagesFetched > 0 ? true : prev.hasLoadedExtra,
+          extraNextCursor:
+            walk.pagesFetched > 0 ? walk.cursor : prev.extraNextCursor,
+          loadedPageCount: prev.loadedPageCount + walk.pagesFetched,
+          loadingMore: false,
+          loadMoreError: loadMoreErrorMessage(walk.error),
+        }));
+        return {
+          addedSessions: walk.sessions.length,
+          addedTopLevel: walk.addedTopLevel,
+        };
+      }
+
+      setState((prev) => ({
+        extraSessions:
+          walk.sessions.length > 0
+            ? [...prev.extraSessions, ...walk.sessions]
+            : prev.extraSessions,
+        hasLoadedExtra: true,
+        extraNextCursor: walk.cursor,
+        loadedPageCount: prev.loadedPageCount + walk.pagesFetched,
+        loadingMore: false,
+        loadMoreError: undefined,
+      }));
+      return {
+        addedSessions: walk.sessions.length,
+        addedTopLevel: walk.addedTopLevel,
+      };
     }, [client, enabled, routeKind, workspaceCwd]);
 
   const sessions = useMemo(
@@ -487,13 +552,24 @@ export function useWorkspaceSessionPages({
     canFetchWorkspacePage(client, routeKind) &&
     Boolean(nextCursor);
 
-  return {
-    sessions,
-    nextCursor,
-    hasMore,
-    loadingMore: state.loadingMore,
-    loadMoreError: state.loadMoreError,
-    loadMore,
-    reset,
-  };
+  return useMemo(
+    () => ({
+      sessions,
+      nextCursor,
+      hasMore,
+      loadingMore: state.loadingMore,
+      loadMoreError: state.loadMoreError,
+      loadMore,
+      reset,
+    }),
+    [
+      sessions,
+      nextCursor,
+      hasMore,
+      state.loadingMore,
+      state.loadMoreError,
+      loadMore,
+      reset,
+    ],
+  );
 }

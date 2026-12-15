@@ -1459,7 +1459,7 @@ export function WorkspaceSection({
           Math.max(
             count,
             Math.max(previousRootCount, previousVisibleCount) +
-              SIDEBAR_SESSION_EXPAND_STEP,
+              result.addedTopLevel,
           ),
         );
       }

@@ -77,8 +77,7 @@ export function WorkspaceLoadMoreFooter({
                   onExpandVisible?.((count) =>
                     Math.max(
                       count,
-                      Math.max(prevRoot, prevVisible) +
-                        SIDEBAR_SESSION_EXPAND_STEP,
+                      Math.max(prevRoot, prevVisible) + result.addedTopLevel,
                     ),
                   );
                 }

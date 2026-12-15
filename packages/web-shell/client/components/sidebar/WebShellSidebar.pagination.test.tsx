@@ -58,7 +58,16 @@ const { WebShellSidebar } = await import('./WebShellSidebar');
 installSidebarDomShims();
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-function makeSession(id: string): DaemonSessionSummary {
+const flatCapabilities = { qwenCodeVersion: '0.30.0', features: [] };
+const organizationCapabilities = {
+  qwenCodeVersion: '0.30.0',
+  features: ['session_organization'],
+};
+
+function makeSession(
+  id: string,
+  overrides: Partial<DaemonSessionSummary> = {},
+): DaemonSessionSummary {
   return {
     sessionId: id,
     workspaceCwd: '/project',
@@ -68,6 +77,7 @@ function makeSession(id: string): DaemonSessionSummary {
     clientCount: 0,
     hasActivePrompt: false,
     isArchived: false,
+    ...overrides,
   };
 }
 
@@ -76,12 +86,21 @@ let root: Root;
 
 beforeEach(() => {
   localStorage.clear();
+  mocks.connection.capabilities = flatCapabilities;
+  mocks.workspace.capabilities = flatCapabilities;
+  mocks.workspaceActions.listSessionGroups
+    .mockReset()
+    .mockResolvedValue({ groups: [], colorOptions: [] });
   mocks.workspace.client.listWorkspaceSessionsPage.mockReset();
   mocks.active.sessions = Array.from({ length: 6 }, (_, i) =>
     makeSession(`p1-${i + 1}`),
   );
   mocks.active.data = mocks.active.sessions;
   mocks.active.nextCursor = 'primary-cursor-2';
+  mocks.pinned.sessions = [];
+  mocks.pinned.data = [];
+  mocks.archived.sessions = [];
+  mocks.archived.data = [];
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -93,6 +112,34 @@ afterEach(() => {
   });
   container.remove();
 });
+
+function renderSidebar(): void {
+  act(() => {
+    root.render(
+      <I18nProvider language="en">
+        <BrandProvider value={{}}>
+          <WebShellSidebar
+            collapsed={false}
+            onCollapsedChange={() => {}}
+            onOpenSettings={() => {}}
+            onOpenDaemonStatus={() => {}}
+            onOpenScheduledTasks={() => {}}
+            onOpenWorkflows={() => {}}
+            onOpenGoals={() => {}}
+            onOpenSessions={() => {}}
+            onOpenSplitView={() => {}}
+            onNewSession={() => false}
+            onLoadSession={vi.fn()}
+            onError={() => {}}
+            theme="dark"
+            onThemeChange={() => {}}
+            footer={{ items: ['version'] }}
+          />
+        </BrandProvider>
+      </I18nProvider>,
+    );
+  });
+}
 
 function findButtonByText(text: string): HTMLButtonElement | undefined {
   return Array.from(container.querySelectorAll('button')).find(
@@ -106,32 +153,7 @@ describe('WebShellSidebar primary workspace cursor pagination', () => {
       sessions: [makeSession('p2-1'), makeSession('p2-2')],
       nextCursor: undefined,
     });
-
-    act(() => {
-      root.render(
-        <I18nProvider language="en">
-          <BrandProvider value={{}}>
-            <WebShellSidebar
-              collapsed={false}
-              onCollapsedChange={() => {}}
-              onOpenSettings={() => {}}
-              onOpenDaemonStatus={() => {}}
-              onOpenScheduledTasks={() => {}}
-              onOpenWorkflows={() => {}}
-              onOpenGoals={() => {}}
-              onOpenSessions={() => {}}
-              onOpenSplitView={() => {}}
-              onNewSession={() => false}
-              onLoadSession={vi.fn()}
-              onError={() => {}}
-              theme="dark"
-              onThemeChange={() => {}}
-              footer={{ items: ['version'] }}
-            />
-          </BrandProvider>
-        </I18nProvider>,
-      );
-    });
+    renderSidebar();
 
     // Local preview shows 5 of 6 first-page sessions with "Show 1 more".
     expect(container.textContent).not.toContain('Primary p1-6');
@@ -173,8 +195,72 @@ describe('WebShellSidebar primary workspace cursor pagination', () => {
         sessions: [makeSession('p2-recovered')],
         nextCursor: undefined,
       });
+    renderSidebar();
 
-    act(() => {
+    await act(async () => {
+      findButtonByText('Load more')!.click();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Failed to load more sessions. Click to retry.',
+    );
+
+    await act(async () => {
+      findButtonByText('Load more')!.click();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('Primary p2-recovered');
+    expect(findButtonByText('Load more')).toBeUndefined();
+  });
+
+  it('reveals a page 2 larger than the local reveal step after a single Load more click', async () => {
+    mocks.active.sessions = [makeSession('p1-1'), makeSession('p1-2')];
+    mocks.active.data = mocks.active.sessions;
+    mocks.active.nextCursor = 'primary-large-cursor';
+    mocks.workspace.client.listWorkspaceSessionsPage.mockResolvedValueOnce({
+      sessions: Array.from({ length: 12 }, (_, i) =>
+        makeSession(`p2-${i + 1}`),
+      ),
+      nextCursor: undefined,
+    });
+    renderSidebar();
+
+    const loadMoreBtn = findButtonByText('Load more');
+    expect(loadMoreBtn).toBeTruthy();
+    await act(async () => {
+      loadMoreBtn!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(container.textContent).toContain('Primary p2-12');
+    expect(findButtonByText('Show 2 more')).toBeUndefined();
+    expect(findButtonByText('Load more')).toBeUndefined();
+  });
+
+  it('appends fetched grouped sessions into their group and drops the footer on exhaustion', async () => {
+    mocks.connection.capabilities = organizationCapabilities;
+    mocks.workspace.capabilities = organizationCapabilities;
+    mocks.workspaceActions.listSessionGroups.mockResolvedValue({
+      groups: [
+        {
+          id: 'grp-1',
+          name: 'PRs',
+          order: 0,
+          createdAt: '2026-12-15T00:00:00.000Z',
+          updatedAt: '2026-12-15T00:00:00.000Z',
+        },
+      ],
+      colorOptions: [],
+    });
+    mocks.active.sessions = [makeSession('g1-1', { groupId: 'grp-1' })];
+    mocks.active.data = mocks.active.sessions;
+    mocks.active.nextCursor = 'grouped-cursor-2';
+    mocks.workspace.client.listWorkspaceSessionsPage.mockResolvedValueOnce({
+      sessions: [makeSession('g1-2', { groupId: 'grp-1' })],
+      nextCursor: undefined,
+    });
+
+    await act(async () => {
       root.render(
         <I18nProvider language="en">
           <BrandProvider value={{}}>
@@ -198,21 +284,21 @@ describe('WebShellSidebar primary workspace cursor pagination', () => {
           </BrandProvider>
         </I18nProvider>,
       );
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    await act(async () => {
-      findButtonByText('Load more')!.click();
-      await Promise.resolve();
-    });
-    expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      'Failed to load more sessions. Click to retry.',
-    );
+    const group = container.querySelector('section[aria-label="PRs"]');
+    expect(group?.textContent).toContain('Primary g1-1');
+    const loadMoreBtn = findButtonByText('Load more');
+    expect(loadMoreBtn).toBeTruthy();
 
     await act(async () => {
-      findButtonByText('Load more')!.click();
-      await Promise.resolve();
+      loadMoreBtn!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(container.textContent).toContain('Primary p2-recovered');
+
+    const updatedGroup = container.querySelector('section[aria-label="PRs"]');
+    expect(updatedGroup?.textContent).toContain('Primary g1-2');
     expect(findButtonByText('Load more')).toBeUndefined();
   });
 });
