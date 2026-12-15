@@ -24,10 +24,22 @@ const { mockDebugLogger } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
-  createDebugLogger: () => mockDebugLogger,
-}));
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { applyReasoningEffort, normalizeReasoningEffort } = await import(
+    '@qwen-code/qwen-code-core/core/reasoning-effort.js'
+  );
+  const { loadUsageDashboard } = await import(
+    '@qwen-code/qwen-code-core/services/usage-dashboard-service.js'
+  );
+  return {
+    ...(await import('@qwen-code/qwen-code-core/config/mcp-server-config.js')),
+    ...(await import('@qwen-code/qwen-code-core/output/types.js')),
+    applyReasoningEffort,
+    normalizeReasoningEffort,
+    loadUsageDashboard,
+    createDebugLogger: () => mockDebugLogger,
+  };
+});
 
 vi.mock('../../../nonInteractiveCliCommands.js', () => ({
   getAvailableCommands: vi.fn(),
