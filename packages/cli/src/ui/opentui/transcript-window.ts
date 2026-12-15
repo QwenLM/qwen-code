@@ -71,23 +71,6 @@ export function windowContains(win: TranscriptWindow, index: number): boolean {
   return win.start <= index && index < win.end;
 }
 
-/**
- * Keep a window that would evict the pinned drag anchor at its last mounted
- * slice. A window that already contains the pin is returned unchanged; a
- * mounted window that has itself lost the pin is stale and must not be frozen,
- * so the caller gets the live window and clears the selection instead.
- */
-export function keepPinnedWindow(
-  win: TranscriptWindow,
-  pinnedIndex: number | undefined,
-  mounted: TranscriptWindow,
-): TranscriptWindow {
-  if (pinnedIndex === undefined || windowContains(win, pinnedIndex)) {
-    return win;
-  }
-  return windowContains(mounted, pinnedIndex) ? mounted : win;
-}
-
 /** Last index whose offset is <= target, or 0. */
 function lastOffsetAtMost(offsets: readonly number[], target: number): number {
   let lo = 0;

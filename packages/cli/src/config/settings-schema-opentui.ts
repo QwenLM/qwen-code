@@ -12,6 +12,16 @@ import type { SettingDefinition } from './settingsSchema.js';
  * setting used to occupy so generated schema order stays stable.
  */
 export const OPEN_TUI_SCROLLBAR_SETTINGS = {
+  showScrollbar: {
+    type: 'boolean',
+    label: 'Show Scrollbar (Virtualized History)',
+    category: 'UI',
+    requiresRestart: false,
+    default: true,
+    description:
+      'Show the auto-hiding scrollbar in the in-app scrollable viewport (Virtualized History). The bar appears while scrolling and fades out when idle. Disable to hide it entirely. The OpenTUI renderer does not read this setting; see ui.showOpenTuiScrollbar.',
+    showInDialog: true,
+  },
   showOpenTuiScrollbar: {
     type: 'boolean',
     label: 'Show Scrollbar (OpenTUI)',

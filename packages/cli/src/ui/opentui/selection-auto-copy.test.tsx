@@ -30,9 +30,9 @@ function setup() {
   const hook = renderHook(() =>
     useSelectionAutoCopy(renderer as never, onCopied),
   );
-  const emit = async (text: string) => {
+  const emit = async (text: string, isDragging = false) => {
     await act(async () => {
-      handler?.({ getSelectedText: () => text } as Selection);
+      handler?.({ getSelectedText: () => text, isDragging } as Selection);
       await Promise.resolve();
     });
   };
@@ -45,6 +45,17 @@ describe('useSelectionAutoCopy', () => {
     await emit('footer or dialog text');
     expect(copyText).toHaveBeenCalledWith('footer or dialog text');
     expect(onCopied).toHaveBeenCalledWith('footer or dialog text');
+  });
+
+  it('ignores a mid-drag selection and copies the completed one', async () => {
+    const { emit, onCopied } = setup();
+    await emit('mounted prefix', true);
+    expect(copyText).not.toHaveBeenCalled();
+    expect(onCopied).not.toHaveBeenCalled();
+
+    await emit('completed selection');
+    expect(copyText).toHaveBeenCalledWith('completed selection');
+    expect(onCopied).toHaveBeenCalledWith('completed selection');
   });
 
   it('ignores whitespace-only selections', async () => {

@@ -258,6 +258,7 @@ export default {
   'toolDisplayName.RecordSource': '記錄來源',
   'toolDisplayName.ReportFindings': '上報評審發現',
   'toolDisplayName.DisplayImage': '顯示圖片',
+  'toolDisplayName.PruneToolResult': '精簡工具結果',
   'toolDisplayName.Skill': '技能',
   'toolDisplayName.EnterPlanMode': '進入計畫模式',
   'toolDisplayName.ExitPlanMode': '退出計畫模式',

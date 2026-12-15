@@ -15,6 +15,7 @@ import {
 } from './hook-settings.js';
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
 import { OPEN_TUI_SCROLLBAR_SETTINGS } from './settings-schema-opentui.js';
+import { SERVE_OAUTH_SETTING_SCHEMA } from './serve-oauth-settings-schema.js';
 import type {
   MCPServerConfig,
   BugCommandSettings,
@@ -467,6 +468,7 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
+      oauth: SERVE_OAUTH_SETTING_SCHEMA,
     },
   },
 
@@ -1482,16 +1484,6 @@ const SETTINGS_SCHEMA = {
         default: true,
         description:
           'Render conversation history in an in-app scrollable viewport instead of the terminal scrollback buffer. Enabled by default in compatible interactive terminals to avoid flicker, scroll-storm, and interface freeze on long sessions, after Ctrl+O, after Ctrl+E / Ctrl+F (expand), after window resize, or when alt-tabbing back. Screen reader mode and non-interactive output such as piped stdout or CI use append-only terminal output instead. Scroll with Shift+↑/↓ (line), PgUp/PgDn (page), Ctrl+Home/End (top/bottom), or the mouse wheel. Also enables mouse interactions: click an option in a menu/dialog to select it, hover to highlight it, and click in the prompt to position the cursor. Does NOT use the host terminal scrollback while enabled. Drag to select text in the viewport (double/triple click selects a word/line), copied on release. To use the terminal’s own selection instead, hold Shift (or Option on macOS) while dragging. A single click opens an http(s) hyperlink under the pointer (other link schemes are copied to the clipboard). Ink right-click over a link or a text selection opens an in-app context menu; OpenTUI copies a completed selection, clears the transcript selection on right-click, or pastes the clipboard into the composer (see ui.mouseTracking). These mouse interactions are controlled by ui.mouseTracking; disable that setting to hand the mouse fully back to the terminal.',
-        showInDialog: true,
-      },
-      showScrollbar: {
-        type: 'boolean',
-        label: 'Show Scrollbar (Virtualized History)',
-        category: 'UI',
-        requiresRestart: false,
-        default: true,
-        description:
-          'Show the auto-hiding scrollbar in the in-app scrollable viewport (Virtualized History). The bar appears while scrolling and fades out when idle. Disable to hide it entirely. The OpenTUI renderer does not read this setting; see ui.showOpenTuiScrollbar.',
         showInDialog: true,
       },
       ...OPEN_TUI_SCROLLBAR_SETTINGS,

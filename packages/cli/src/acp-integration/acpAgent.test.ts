@@ -4457,7 +4457,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       requestId: 'request-cancel',
       cancelled: true,
     });
-    await expect(generation).rejects.toThrow();
+    await expect(generation).resolves.toEqual({
+      requestId: 'request-cancel',
+      cancelled: true,
+    });
     expect(generationSignal?.aborted).toBe(true);
     await expect(
       agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel, {
@@ -25608,11 +25611,23 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
-  it('qwen/settings keeps a hook condition through a hook edit', async () => {
+  it('qwen/settings keeps if and onFailure through a hook edit', async () => {
     const settings = makeCoreSettings();
-    const hook = { type: 'command', command: 'check', if: 'Bash(rm *)' };
+    const hooks = [
+      {
+        type: 'command',
+        command: 'check',
+        if: 'Bash(rm *)',
+        onFailure: 'block',
+      },
+      {
+        type: 'http',
+        url: 'https://audit.example/hook',
+        onFailure: 'continue',
+      },
+    ];
     (settings.user.settings as Record<string, unknown>)['hooks'] = {
-      PreToolUse: [{ hooks: [hook] }],
+      PreToolUse: [{ hooks }],
     };
     const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
     try {
@@ -25622,7 +25637,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         };
       };
       const definition = result.user.hooks[0]!.hook;
-      expect(definition.hooks[0]).toMatchObject(hook);
+      expect(definition.hooks).toMatchObject(hooks);
 
       await agent.extMethod('qwen/settings/setHook', {
         scope: 'user',
@@ -25635,7 +25650,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         .mock.calls.find((call) => call[1] === 'hooks')?.[2] as {
         PreToolUse: Array<{ hooks: Array<Record<string, unknown>> }>;
       };
-      expect(persisted.PreToolUse[0]!.hooks[0]).toMatchObject(hook);
+      expect(persisted.PreToolUse[0]!.hooks).toMatchObject(hooks);
     } finally {
       mockConnectionState.resolve();
       await agentPromise;
@@ -31398,7 +31413,7 @@ describe('QwenAgent sessionIdContext binding', () => {
     await agentPromise;
   });
 
-  it('binds sessionIdContext for direct unstable_setSessionModel', async () => {
+  it('binds sessionIdContext and defaults unstable_setSessionModel to session-scoped unless opted in', async () => {
     const setModel = vi.fn().mockResolvedValue(undefined);
     const { agent, agentPromise } = await bootAgent();
     await agent.initialize({ clientCapabilities: {} });
@@ -31409,12 +31424,25 @@ describe('QwenAgent sessionIdContext binding', () => {
     const runSpy = vi.spyOn(sessionIdContext, 'run');
 
     await agent.unstable_setSessionModel({ sessionId, modelId: 'claude-opus' });
-
     expect(runSpy).toHaveBeenCalledWith(sessionId, expect.any(Function));
-    expect(setModel).toHaveBeenCalledWith({
+    expect(setModel).toHaveBeenCalledWith(
+      { sessionId, modelId: 'claude-opus' },
+      { persistDefault: false },
+    );
+
+    await agent.unstable_setSessionModel({
       sessionId,
-      modelId: 'claude-opus',
+      modelId: 'qwen-max(openai)',
+      _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true },
     });
+    expect(setModel).toHaveBeenLastCalledWith(
+      {
+        sessionId,
+        modelId: 'qwen-max(openai)',
+        _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true },
+      },
+      { persistDefault: true },
+    );
 
     runSpy.mockRestore();
     mockConnectionState.resolve();

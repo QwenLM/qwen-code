@@ -28,7 +28,6 @@ import type {
   DaemonSessionArtifact,
 } from '@qwen-code/sdk/daemon';
 import type {
-  ToolGroupMessage as DaemonToolGroupMessage,
   ThinkingMessage as DaemonThinkingMessage,
   Message,
   ACPToolCall,
@@ -37,7 +36,6 @@ import type {
 import type { PermissionRequest } from '../adapters/types';
 import {
   groupParallelAgents as groupParallelAgentsBase,
-  isAgentOnlyToolGroup,
   type ParallelAgentDisplayItem,
 } from '../adapters/parallelAgentGrouping';
 import {
@@ -56,9 +54,7 @@ import {
   type WebShellSource,
 } from '../customization';
 import { useI18n } from '../i18n';
-import { formatContextTokens } from '../utils/formatTokenCount';
 import { isAutomaticTriggerSource } from '../utils/automatic-trigger';
-import { formatTurnDuration } from '../utils/turnDuration';
 import { formatDuration } from './messages/StatsMessage';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useTranscriptRenderMode } from '../transcriptRenderMode';
@@ -70,10 +66,21 @@ import {
 } from '../utils/assistantFeedback';
 import { MessageItem } from './MessageItem';
 import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
+import {
+  restoreTurnFolds,
+  useSessionReading,
+  type SessionReading,
+} from './session-reading';
 import { Checkbox } from './ui/checkbox';
 import { streamingTailUpdatePosition } from './streaming-tail';
 import type { MessageDeletionControls } from '../hooks/useMessageDeletion';
 import { summaryRunFirstMemberId, summaryRunId } from './summaryRunId';
+import {
+  mergeCompactToolGroups,
+  splitStandaloneToolGroups,
+} from './messages/compactToolGroups';
+import { OpenTrajectoryScope } from '../trajectory/TrajectoryLink';
+import type { ChatTarget } from '../trajectory/trajectory-links';
 import type { SessionContentGenerator } from './messages/AssistantMessage';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 import { collectHookStatisticsTurns } from './messages/hook-statistics-turns';
@@ -111,7 +118,7 @@ import {
   ToolRevealProvider,
   useToolRevealStore,
 } from '../toolRevealContext';
-import { TurnExecution } from './TurnExecution';
+import { TurnCollapseLabel } from './TurnExecution';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
@@ -139,6 +146,8 @@ const UNMATCHED_AGENT_COMPLETION_GRACE_MS = 5_000;
 export interface MessageListProps {
   deletion?: MessageDeletionControls;
   messages: Message[];
+  trajectorySessionId?: string;
+  trajectoryOpenFromChat?: (target: ChatTarget) => void;
   frozenViewport?: boolean;
   hookStatisticsSessionId?: string;
   activeHookPromptBlockId?: string;
@@ -178,6 +187,7 @@ export interface MessageListProps {
    * overrides, pagination keep-open, pending page snapshots and scroll anchor.
    */
   sessionKey?: string;
+  sessionReading?: SessionReading;
   transcriptBlockCount?: number;
   transcriptActivity?: {
     getSnapshot(): {
@@ -357,162 +367,6 @@ export interface SessionTimelineRange {
   startIndex: number;
   endIndex: number;
   currentIndex: number;
-}
-
-function isForceExpandGroup(
-  msg: Message,
-  pendingApproval: PermissionRequest | null,
-): boolean {
-  if (msg.role !== 'tool_group') return false;
-  if (
-    pendingApproval?.toolCallId &&
-    msg.tools.some((t) => toolContainsCallId(t, pendingApproval.toolCallId!))
-  )
-    return true;
-  return false;
-}
-
-function isStandaloneTool(tool: ACPToolCall): boolean {
-  return isCompletedAskUserQuestion(tool) || !!getMcpAppDisplay(tool.rawOutput);
-}
-
-function splitStandaloneToolGroups(messages: Message[]): Message[] {
-  const result: Message[] = [];
-  let changed = false;
-
-  for (const message of messages) {
-    if (
-      message.role !== 'tool_group' ||
-      message.tools.length < 2 ||
-      !message.tools.some(isStandaloneTool)
-    ) {
-      result.push(message);
-      continue;
-    }
-
-    changed = true;
-    let segment: ACPToolCall[] = [];
-    let segmentIndex = 0;
-    const pushSegment = (tools: ACPToolCall[]) => {
-      if (tools.length === 0) return;
-      result.push({
-        ...message,
-        id:
-          segmentIndex++ === 0
-            ? message.id
-            : `${message.id}-${tools[0]!.callId}`,
-        tools,
-      });
-    };
-
-    for (const tool of message.tools) {
-      if (isStandaloneTool(tool)) {
-        pushSegment(segment);
-        segment = [];
-        pushSegment([tool]);
-      } else {
-        segment.push(tool);
-      }
-    }
-    pushSegment(segment);
-  }
-
-  return changed ? result : messages;
-}
-
-function mergeCompactToolGroups(
-  messages: Message[],
-  pendingApproval: PermissionRequest | null,
-): Message[] {
-  const result: Message[] = [];
-  let i = 0;
-
-  const isMergedToolGroup = (m: Message): boolean =>
-    m.role === 'tool_group' &&
-    !isForceExpandGroup(m, pendingApproval) &&
-    !m.tools.some(isStandaloneTool);
-
-  while (i < messages.length) {
-    const msg = messages[i];
-    const isThinking = msg.role === 'thinking';
-
-    if (!isThinking && !isMergedToolGroup(msg)) {
-      result.push(msg);
-      i++;
-      continue;
-    }
-
-    // A run of thinking + adjacent tool groups aggregates into one summary,
-    // keeping the original interleaved order.
-    const run: Message[] = [];
-    let lastRunIdx = i - 1;
-    let j = i;
-    while (j < messages.length) {
-      const next = messages[j];
-      if (next.role === 'thinking' || isMergedToolGroup(next)) {
-        run.push(next);
-        lastRunIdx = j;
-        j++;
-        continue;
-      }
-      break;
-    }
-
-    const tools = run
-      .filter((m): m is DaemonToolGroupMessage => m.role === 'tool_group')
-      .flatMap((group) => group.tools);
-    if (
-      tools.length === 0 ||
-      run.length <= 1 ||
-      (run.length >= 2 && run.every(isAgentOnlyToolGroup))
-    ) {
-      // A lone thought or tool stays a standalone row: only multi-item runs
-      // aggregate into a summary. A parallel-agent-only run keeps its direct
-      // x/x row; it nests only when thinking or other tools join the run.
-      for (const item of run) result.push(item);
-      i = lastRunIdx + 1;
-      continue;
-    }
-
-    // Each thought remembers the tool that follows it. Consecutive agents may
-    // later render as one row anchored at the first agent; launch narration
-    // bound to later agents follows that aggregate row.
-    const thoughts: NonNullable<DaemonToolGroupMessage['thoughts']> = [];
-    const thoughtsAwaitingTool: Array<(typeof thoughts)[number]> = [];
-    for (const item of run) {
-      if (item.role === 'thinking') {
-        const thought = {
-          id: item.id,
-          content: item.content,
-          ...(item.isStreaming === true ? { isStreaming: true } : {}),
-          ...(item.parentToolCallId
-            ? { parentToolCallId: item.parentToolCallId }
-            : {}),
-        };
-        thoughts.push(thought);
-        thoughtsAwaitingTool.push(thought);
-      } else if (item.role === 'tool_group' && item.tools.length > 0) {
-        const firstToolCallId = item.tools[0]!.callId;
-        for (const thought of thoughtsAwaitingTool) {
-          thought.beforeToolCallId = firstToolCallId;
-        }
-        thoughtsAwaitingTool.length = 0;
-      }
-    }
-    result.push({
-      // Synthetic id so the aggregated group never collides with an original
-      // message key: React then remounts instead of carrying the expanded
-      // summary state into non-compact mode.
-      id: summaryRunId(run[0]!.id),
-      role: 'tool_group',
-      tools,
-      ...(thoughts.length > 0 ? { thoughts } : {}),
-      timestamp: run[0]!.timestamp,
-    });
-    i = lastRunIdx + 1;
-  }
-
-  return result;
 }
 
 function updateCompactStreamingThinkingTail(
@@ -2800,22 +2654,94 @@ export function applyBackgroundRoundCollapse(
   return changed ? result : items;
 }
 
-function findCollapsedBackgroundRoundGroupId(
+// A call id can repeat across loaded windows; the persisted records of the
+// hidden rows are what tell the two folded containers apart.
+function hiddenRecordsMatch(
+  hiddenMessageIdSet: ReadonlySet<string>,
+  records: readonly string[] | undefined,
+  recordSourceItems: readonly DisplayItem[] | undefined,
+): boolean {
+  if (!records?.length || !recordSourceItems) return true;
+  return recordSourceItems.some(
+    (entry) =>
+      entry.type === 'message' &&
+      hiddenMessageIdSet.has(entry.message.id) &&
+      entry.message.sourceRecordIds?.some((id) => records.includes(id)),
+  );
+}
+
+// Records live on the node that owns the call: a parent agent's records
+// exclude its sub-agent blocks, so a nested call id must be checked against
+// the sub-node's own records (id-only when the node carries none).
+function toolNodeMatchesCallId(
+  tool: ACPToolCall,
+  callId: string,
+  records?: readonly string[],
+): boolean {
+  if (tool.callId === callId) {
+    return (
+      !records?.length ||
+      !tool.sourceRecordIds?.length ||
+      tool.sourceRecordIds.some((id) => records.includes(id))
+    );
+  }
+  return (
+    tool.subTools?.some((sub) => toolNodeMatchesCallId(sub, callId, records)) ??
+    false
+  );
+}
+
+export function findCollapsedBackgroundRoundGroupId(
   items: readonly DisplayItem[],
   messageId: string,
   callId?: string,
+  records?: readonly string[],
+  recordSourceItems?: readonly DisplayItem[],
 ): string | null {
-  for (const item of items) {
+  const collapsedSummaries = items.filter(
+    (
+      item,
+    ): item is Extract<DisplayItem, { type: 'background_round_collapse' }> =>
+      item.type === 'background_round_collapse' &&
+      item.backgroundRoundCollapse.collapsed,
+  );
+  // The message id is the stronger identity: a call id can sit in several
+  // folded containers at once, so it only decides after no id matched.
+  for (const item of collapsedSummaries) {
+    const { groupId, hiddenMessageIdSet } = item.backgroundRoundCollapse;
     if (
-      item.type !== 'background_round_collapse' ||
-      !item.backgroundRoundCollapse.collapsed
+      messageId &&
+      hiddenMessageIdSet.has(messageId) &&
+      hiddenRecordsMatch(hiddenMessageIdSet, records, recordSourceItems)
     ) {
-      continue;
+      return groupId;
     }
+  }
+  for (const item of collapsedSummaries) {
     const { groupId, hiddenMessageIdSet, hiddenToolCallIdSet } =
       item.backgroundRoundCollapse;
-    if (callId && hiddenToolCallIdSet.has(callId)) return groupId;
-    if (messageId && hiddenMessageIdSet.has(messageId)) return groupId;
+    if (
+      callId &&
+      hiddenToolCallIdSet.has(callId) &&
+      hiddenRecordsMatch(hiddenMessageIdSet, records, recordSourceItems)
+    ) {
+      return groupId;
+    }
+  }
+  // A records-only target (folded thought, parallel agent) has neither id
+  // nor call id in the hidden sets; the hidden rows' records still name it.
+  if (records?.length) {
+    for (const item of collapsedSummaries) {
+      if (
+        hiddenRecordsMatch(
+          item.backgroundRoundCollapse.hiddenMessageIdSet,
+          records,
+          recordSourceItems,
+        )
+      ) {
+        return item.backgroundRoundCollapse.groupId;
+      }
+    }
   }
   return null;
 }
@@ -2828,50 +2754,102 @@ export function findDisplayItemIndex(
   items: readonly DisplayItem[],
   messageId: string,
   callId?: string,
+  records?: readonly string[],
 ): number {
+  const recordsMatch = (ids?: readonly string[]) =>
+    !records?.length || !!ids?.some((id) => records.includes(id));
+  // Call id first: splitting keeps the original id on segment 0, so an
+  // exact-id scan would land on the sibling segment. When the caller knows
+  // the persisted records, require them on every hit so a call id repeated
+  // across loaded windows cannot land on the wrong occurrence.
   if (callId) {
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       if (
-        (item.type === 'message' &&
-          item.message.role === 'tool_group' &&
-          item.message.tools.some((tool) =>
-            toolContainsCallId(tool, callId),
-          )) ||
-        (item.type === 'parallel_agents' &&
-          item.agents.some((agent) => toolContainsCallId(agent, callId)))
+        item.type === 'message' &&
+        item.message.role === 'tool_group' &&
+        item.message.tools.some((tool) => toolContainsCallId(tool, callId)) &&
+        recordsMatch(item.message.sourceRecordIds)
+      ) {
+        return i;
+      }
+      if (
+        item.type === 'parallel_agents' &&
+        item.agents.some((agent) =>
+          toolNodeMatchesCallId(agent, callId, records),
+        )
       ) {
         return i;
       }
     }
-    return -1;
   }
-
+  // The exact display identity outranks a records match: a thought or
+  // assistant row can share its record with the tool card that folded it,
+  // and a records-only scan would retarget the jump onto that card.
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (item.type === 'message' && item.message.id === messageId) {
       return i;
     }
   }
+  if (records?.length) {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (
+        item.type === 'message' &&
+        item.message.role === 'tool_group' &&
+        item.message.sourceRecordIds?.some((id) => records.includes(id))
+      ) {
+        return i;
+      }
+      if (
+        item.type === 'parallel_agents' &&
+        item.agents.some((agent) =>
+          agent.sourceRecordIds?.some((id) => records.includes(id)),
+        )
+      ) {
+        return i;
+      }
+    }
+  }
+  // A call id that matches nothing must not fall back to the message id:
+  // the id may name a sibling segment or another occurrence entirely.
+  if (callId) return -1;
   return -1;
 }
 
-function displayItemMatchesLocateTarget(
+export function displayItemMatchesLocateTarget(
   item: DisplayItem,
   target: LocateFlashTarget | null,
 ): boolean {
   if (!target) return false;
   const callId = target.callId;
+  const records = target.records;
+  const recordsMatch = (ids?: readonly string[]) =>
+    !records?.length || !!ids?.some((id) => records.includes(id));
+  const recordsHit = (ids?: readonly string[]) =>
+    !!records?.length && !!ids?.some((id) => records.includes(id));
   if (item.type === 'message') {
-    return callId
-      ? item.message.role === 'tool_group' &&
-          item.message.tools.some((tool) => toolContainsCallId(tool, callId))
-      : item.message.id === target.messageId;
+    if (callId) {
+      return (
+        item.message.role === 'tool_group' &&
+        item.message.tools.some((tool) => toolContainsCallId(tool, callId)) &&
+        recordsMatch(item.message.sourceRecordIds)
+      );
+    }
+    return (
+      item.message.id === target.messageId ||
+      (item.message.role === 'tool_group' &&
+        recordsHit(item.message.sourceRecordIds))
+    );
   }
   if (item.type === 'parallel_agents') {
-    return (
-      !!callId && item.agents.some((agent) => toolContainsCallId(agent, callId))
-    );
+    if (callId) {
+      return item.agents.some((agent) =>
+        toolNodeMatchesCallId(agent, callId, records),
+      );
+    }
+    return item.agents.some((agent) => recordsHit(agent.sourceRecordIds));
   }
   if (
     item.type === 'turn_outputs' ||
@@ -2920,6 +2898,7 @@ export interface MessageListHandle {
     messageId: string,
     callId?: string,
     searchMatch?: ConversationSearchMatch,
+    records?: readonly string[],
   ) => boolean;
   /** 定位持久化历史搜索结果；调用方可取消仍在加载的选择。 */
   scrollToSearchHit?: (
@@ -2947,56 +2926,8 @@ export function shouldUseVirtualScroll(
   return totalCount > threshold;
 }
 
-type Translate = (
-  key: string,
-  vars?: Record<string, string | number>,
-) => string;
-
-function durationMetricText(
-  elapsedMs: number | undefined,
-  t: Translate,
-): string {
-  return elapsedMs !== undefined && elapsedMs >= 0
-    ? formatTurnDuration(elapsedMs, t)
-    : '';
-}
-
-function tokenMetricText(collapse: TurnCollapseHead, t: Translate): string {
-  if (
-    collapse.inputTokens === undefined ||
-    collapse.outputTokens === undefined
-  ) {
-    return '';
-  }
-  const cachedTokens = collapse.cachedTokens ?? 0;
-  const cached =
-    cachedTokens > 0 && collapse.inputTokens > 0
-      ? ` (${formatContextTokens(cachedTokens)} ${t('turn.cached')}, ${Math.round(
-          (cachedTokens / collapse.inputTokens) * 100,
-        )}%)`
-      : '';
-  return `↑${formatContextTokens(collapse.inputTokens)}${cached} ↓${formatContextTokens(
-    collapse.outputTokens,
-  )}`;
-}
-
-function turnMetricsText(
-  collapse: TurnCollapseHead,
-  t: Translate,
-  duration: string,
-  includeCount = true,
-): string {
-  const parts: string[] = duration ? [duration] : [];
-  const tokenMetric = tokenMetricText(collapse, t);
-  if (tokenMetric) parts.push(tokenMetric);
-  if (includeCount && collapse.toolCallCount) {
-    parts.push(t('turn.toolCalls', { count: collapse.toolCallCount }));
-  }
-  if (collapse.thinkingCount !== undefined && collapse.thinkingCount > 0) {
-    parts.push(t('turn.thinkingCount', { count: collapse.thinkingCount }));
-  }
-  return parts.join(' · ');
-}
+/** Matches the `@container turn-status (max-width: 599px)` threshold (600 px + 40 px list horizontal padding). */
+const NARROW_TURN_HEADER_LIST_WIDTH = 640;
 
 function hasNonDurationMetrics(collapse: TurnCollapseHead): boolean {
   return (
@@ -3010,6 +2941,7 @@ interface TurnCollapseRowProps {
   tools: ACPToolCall[];
   turnCollapse: TurnCollapseHead;
   onToggleCollapse: (turnId: string, nextExpanded: boolean) => void;
+  narrow?: boolean;
 }
 
 function hasTurnMetadataRow(turn: TurnCollapseHead): boolean {
@@ -3024,6 +2956,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   tools,
   turnCollapse,
   onToggleCollapse,
+  narrow = false,
 }: TurnCollapseRowProps) {
   const { t } = useI18n();
   const hasToggle = turnCollapse.hiddenCount > 0;
@@ -3053,14 +2986,6 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   }
 
   if (!showMetadataRow) return null;
-  const duration = durationMetricText(displayElapsedMs, t);
-  const actionFirst = tools.length > 0 && liveStartedAt === undefined;
-  const summaryMetrics = turnMetricsText(
-    turnCollapse,
-    t,
-    actionFirst ? duration : '',
-    false,
-  );
   const toggleExpanded = () => {
     if (!hasToggle) return;
     const nextExpanded = turnCollapse.collapsed;
@@ -3117,27 +3042,13 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
           />
         </span>
       )}
-      <span
-        className={turnCollapseStyles.processedLabel}
-        title={turnMetricsText(turnCollapse, t, duration)}
-      >
-        {!actionFirst && (
-          <>
-            {liveStartedAt !== undefined
-              ? t('turn.processing')
-              : t('turn.processed')}
-            {duration && ` ${duration}`}
-            {tools.length > 0 && ' · '}
-          </>
-        )}
-        {tools.length > 0 && <TurnExecution tools={tools} />}
-        {summaryMetrics && (
-          <span className={turnCollapseStyles.summaryMetrics}>
-            {' '}
-            · {summaryMetrics}
-          </span>
-        )}
-      </span>
+      <TurnCollapseLabel
+        tools={tools}
+        turnCollapse={turnCollapse}
+        displayElapsedMs={displayElapsedMs}
+        isLive={liveStartedAt !== undefined}
+        narrow={narrow}
+      />
     </div>
   );
 });
@@ -3208,7 +3119,12 @@ const BackgroundRoundCollapseRow = memo(function BackgroundRoundCollapseRow({
       </span>
       {summary.label && (
         <>
-          <span aria-hidden="true">·</span>
+          <span
+            className={turnCollapseStyles.backgroundRoundSep}
+            aria-hidden="true"
+          >
+            ·
+          </span>
           <span
             className={turnCollapseStyles.backgroundRoundDetail}
             title={summary.label}
@@ -3686,10 +3602,13 @@ export const MessageList = memo(
     {
       messages,
       deletion,
+      trajectorySessionId,
+      trajectoryOpenFromChat,
       frozenViewport = false,
       hookStatisticsSessionId,
       activeHookPromptBlockId: activeHookPrompt,
       sessionKey,
+      sessionReading,
       terminalBackgroundShellTaskIds,
       pendingApproval,
       onShowContextDetail,
@@ -4435,6 +4354,12 @@ export const MessageList = memo(
       sessionId: sourceSessionId,
       options: assistantFeedback,
     });
+    const [narrowTurnHeader, setNarrowTurnHeader] = useState(false);
+    const syncNarrowTurnHeader = useCallback((el: HTMLElement | null) => {
+      if (!el) return;
+      const width = el.clientWidth;
+      setNarrowTurnHeader(width > 0 && width < NARROW_TURN_HEADER_LIST_WIDTH);
+    }, []);
     // Kept in a ref so a host passing the options object inline does not
     // invalidate the handler (and therefore every rendered message) per render.
     const assistantFeedbackOptionsRef = useRef(assistantFeedback);
@@ -4522,7 +4447,7 @@ export const MessageList = memo(
     const collapseEnabled = collapseCompletedTurns ?? true;
     const [collapseOverrides, setCollapseOverrides] = useState<
       ReadonlyMap<string, boolean>
-    >(() => new Map());
+    >(() => restoreTurnFolds(messages, sessionReading?.initial));
     const [backgroundRoundOverrides, setBackgroundRoundOverrides] = useState<
       ReadonlyMap<string, boolean>
     >(() => new Map());
@@ -5436,7 +5361,26 @@ export const MessageList = memo(
       [discardOlderHistoryAnchor, scrollToBottom, setShouldFollow],
     );
 
+    const pauseForReading = useCallback(() => {
+      pendingTranscriptBottomScroll.current = false;
+      followPausedByUserRef.current = true;
+      setShouldFollow(false);
+    }, [setShouldFollow]);
+    const initialReading = useSessionReading(
+      sessionReading,
+      containerRef,
+      messages,
+      collapseOverrides,
+      userScrollGeneration,
+      pauseForReading,
+      (id) => {
+        const index = findDisplayItemIndex(visibleItems, id);
+        return index < 0 ? -1 : index + headerOffset;
+      },
+      estimateItemSize,
+    );
     const virtualizer = useVirtualizer({
+      ...initialReading,
       count: totalCount,
       enabled: useVirtualScroll,
       getScrollElement,
@@ -5855,14 +5799,16 @@ export const MessageList = memo(
         messageId: string,
         callId?: string,
         searchMatch?: ConversationSearchMatch,
+        records?: readonly string[],
       ): boolean => {
         const { visibleItems, displayItems, headerOffset, performScrollToRow } =
           scrollToMessageState.current;
-        const target = { messageId, callId, searchMatch };
+        const target = { messageId, callId, searchMatch, records };
         const visibleIndex = findDisplayItemIndex(
           visibleItems,
           messageId,
           callId,
+          records,
         );
         if (visibleIndex >= 0) {
           pendingScrollRef.current = null;
@@ -5876,6 +5822,8 @@ export const MessageList = memo(
           visibleItems,
           messageId,
           callId,
+          records,
+          displayItems,
         );
         if (collapsedBgGroupId) {
           pendingScrollRef.current = target;
@@ -5887,10 +5835,32 @@ export const MessageList = memo(
           });
           return true;
         }
-        const fullIndex = findDisplayItemIndex(displayItems, messageId, callId);
+        const fullIndex = findDisplayItemIndex(
+          displayItems,
+          messageId,
+          callId,
+          records,
+        );
         if (fullIndex < 0) return false;
         const turnId = findTurnIdForIndex(displayItems, fullIndex);
         if (!turnId) return false;
+        // Expanding the turn cannot reveal a row a collapsed background
+        // round still hides; reporting success would arm a stale pending
+        // scroll that yanks the viewport later.
+        const hiddenByRound = visibleItems.some(
+          (item) =>
+            item.type === 'background_round_collapse' &&
+            item.backgroundRoundCollapse.collapsed &&
+            (item.backgroundRoundCollapse.hiddenMessageIdSet.has(messageId) ||
+              (!!callId &&
+                item.backgroundRoundCollapse.hiddenToolCallIdSet.has(callId) &&
+                hiddenRecordsMatch(
+                  item.backgroundRoundCollapse.hiddenMessageIdSet,
+                  records,
+                  displayItems,
+                ))),
+        );
+        if (hiddenByRound) return false;
         pendingScrollRef.current = target;
         setCollapseOverrides((prev) => {
           if (prev.get(turnId) === true) return prev;
@@ -5917,12 +5887,15 @@ export const MessageList = memo(
         visibleItems,
         pending.messageId,
         pending.callId,
+        pending.records,
       );
       if (idx < 0) {
         const collapsedBgGroupId = findCollapsedBackgroundRoundGroupId(
           visibleItems,
           pending.messageId,
           pending.callId,
+          pending.records,
+          scrollToMessageState.current.displayItems,
         );
         if (collapsedBgGroupId) {
           setBackgroundRoundOverrides((prev) => {
@@ -6410,11 +6383,16 @@ export const MessageList = memo(
       markUserScrollIntent,
     ]);
 
+    useLayoutEffect(() => {
+      syncNarrowTurnHeader(getScrollElement());
+    }, [getScrollElement, syncNarrowTurnHeader]);
+
     useEffect(() => {
       const el = getScrollElement();
       if (!el || typeof ResizeObserver === 'undefined') return;
       const observer = new ResizeObserver((entries) => {
         if (entries.some((entry) => entry.target === el)) {
+          syncNarrowTurnHeader(el);
           scheduleSessionTimelineRangeUpdate();
         }
         scheduleScrollOverflowReport();
@@ -6461,6 +6439,7 @@ export const MessageList = memo(
       scheduleSessionTimelineRangeUpdate,
       scrollToBottom,
       setShouldFollow,
+      syncNarrowTurnHeader,
     ]);
 
     // Clear screen (e.g. /clear) → reset to follow mode, drop stale per-turn
@@ -6719,6 +6698,7 @@ export const MessageList = memo(
                 tools={displayItem.tools}
                 turnCollapse={displayItem.turnCollapse}
                 onToggleCollapse={handleToggleCollapse}
+                narrow={narrowTurnHeader}
               />
             );
           }
@@ -6976,6 +6956,7 @@ export const MessageList = memo(
         onRetryFailedPrompt,
         onBranchSession,
         handleToggleCollapse,
+        narrowTurnHeader,
         handleToggleBackgroundRoundCollapse,
         sourceSessionId,
         onOpenArtifact,
@@ -7135,120 +7116,127 @@ export const MessageList = memo(
 
     const list = (
       <McpAppSessionContext.Provider value={mcpAppSessionId}>
-        <div className={styles.listFrame}>
-          <SessionTimeline
-            action={timelineAction}
-            entries={sessionTimelineEntries}
-            currentTurnId={currentTimelineTurnId}
-            currentRange={sessionTimelineRange}
-            hidden={
-              !isSessionTimelineVisible || !hasEnoughSessionTimelineEntries
-            }
-            onSelect={scrollToMessage}
-          />
-          <div
-            ref={containerRef}
-            className={joinClassNames(
-              styles.list,
-              deletion?.active ? styles.deletionMode : undefined,
-              hasHeader && centerWelcomeHeader
-                ? styles.listWithWelcomeHeader
-                : undefined,
-            )}
-            data-web-shell-message-list
-            onClickCapture={handleDisclosureClickCapture}
-          >
-            {showLoadingSkeleton && (
-              <LoadingTranscriptSkeleton label={t('editor.sessionLoading')} />
-            )}
-            {loadingOlderHistory &&
-              !showLoadingSkeleton &&
-              !suppressOlderHistoryLoadingStatus && (
+        <OpenTrajectoryScope
+          sessionId={trajectorySessionId}
+          openFromChat={trajectoryOpenFromChat}
+        >
+          <div className={styles.listFrame}>
+            <SessionTimeline
+              action={timelineAction}
+              entries={sessionTimelineEntries}
+              currentTurnId={currentTimelineTurnId}
+              currentRange={sessionTimelineRange}
+              hidden={
+                !isSessionTimelineVisible || !hasEnoughSessionTimelineEntries
+              }
+              onSelect={scrollToMessage}
+            />
+            <div
+              ref={containerRef}
+              className={joinClassNames(
+                styles.list,
+                deletion?.active ? styles.deletionMode : undefined,
+                hasHeader && centerWelcomeHeader
+                  ? styles.listWithWelcomeHeader
+                  : undefined,
+              )}
+              data-web-shell-message-list
+              onClickCapture={handleDisclosureClickCapture}
+            >
+              {showLoadingSkeleton && (
+                <LoadingTranscriptSkeleton label={t('editor.sessionLoading')} />
+              )}
+              {loadingOlderHistory &&
+                !showLoadingSkeleton &&
+                !suppressOlderHistoryLoadingStatus && (
+                  <div className={styles.historyStatus} role="status">
+                    {t('history.loadingEarlier')}
+                  </div>
+                )}
+              {historyCapacityReached && !showLoadingSkeleton && (
                 <div className={styles.historyStatus} role="status">
-                  {t('history.loadingEarlier')}
+                  {t('history.capacityReached')}
                 </div>
               )}
-            {historyCapacityReached && !showLoadingSkeleton && (
-              <div className={styles.historyStatus} role="status">
-                {t('history.capacityReached')}
-              </div>
-            )}
-            {historyPaginationError &&
-              !showLoadingSkeleton &&
-              !historyCapacityReached && (
-                <div className={styles.historyStatus}>
-                  <span role="status">{t('history.paginationError')}</span>
-                  {onLoadOlderHistory && (
-                    <button
-                      type="button"
-                      className={styles.historyRetryButton}
-                      onClick={retryOlderHistory}
-                    >
-                      {t('history.retry')}
-                    </button>
-                  )}
-                </div>
-              )}
-            {useVirtualScroll ? (
-              <div
-                ref={virtualizer.containerRef}
-                className={styles.virtualSizer}
-              >
-                {virtualItems.map((virtualRow) => (
-                  <div
-                    key={virtualRow.key}
-                    data-index={virtualRow.index}
-                    ref={measureVirtualRow}
-                    className={joinClassNames(
-                      styles.virtualRow,
-                      getRowClassName(
+              {historyPaginationError &&
+                !showLoadingSkeleton &&
+                !historyCapacityReached && (
+                  <div className={styles.historyStatus}>
+                    <span role="status">{t('history.paginationError')}</span>
+                    {onLoadOlderHistory && (
+                      <button
+                        type="button"
+                        className={styles.historyRetryButton}
+                        onClick={retryOlderHistory}
+                      >
+                        {t('history.retry')}
+                      </button>
+                    )}
+                  </div>
+                )}
+              {useVirtualScroll ? (
+                <div
+                  ref={virtualizer.containerRef}
+                  className={styles.virtualSizer}
+                >
+                  {virtualItems.map((virtualRow) => (
+                    <div
+                      key={virtualRow.key}
+                      data-index={virtualRow.index}
+                      ref={measureVirtualRow}
+                      className={joinClassNames(
+                        styles.virtualRow,
+                        getRowClassName(
+                          visibleItems[virtualRow.index - headerOffset],
+                        ),
+                      )}
+                      data-message-row-key={String(
+                        getItemKey(virtualRow.index),
+                      )}
+                      data-source-block-ids={displayItemSourceBlockIds(
                         visibleItems[virtualRow.index - headerOffset],
-                      ),
-                    )}
-                    data-message-row-key={String(getItemKey(virtualRow.index))}
-                    data-source-block-ids={displayItemSourceBlockIds(
-                      visibleItems[virtualRow.index - headerOffset],
-                      messages,
-                    )}
-                    data-web-shell-message-row
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                    }}
-                  >
-                    {renderSelection(
-                      visibleItems[virtualRow.index - headerOffset],
-                    )}
-                    {renderVirtualItem(virtualRow.index)}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              Array.from({ length: totalCount }, (_, index) => {
-                const key = getItemKey(index);
-                const item = visibleItems[index - headerOffset];
-                return (
-                  <div
-                    key={key}
-                    data-index={index}
-                    className={getRowClassName(item)}
-                    data-message-row-key={String(key)}
-                    data-source-block-ids={displayItemSourceBlockIds(
-                      item,
-                      messages,
-                    )}
-                    data-web-shell-message-row
-                  >
-                    {renderSelection(item)}
-                    {renderVirtualItem(index)}
-                  </div>
-                );
-              })
-            )}
+                        messages,
+                      )}
+                      data-web-shell-message-row
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                      }}
+                    >
+                      {renderSelection(
+                        visibleItems[virtualRow.index - headerOffset],
+                      )}
+                      {renderVirtualItem(virtualRow.index)}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                Array.from({ length: totalCount }, (_, index) => {
+                  const key = getItemKey(index);
+                  const item = visibleItems[index - headerOffset];
+                  return (
+                    <div
+                      key={key}
+                      data-index={index}
+                      className={getRowClassName(item)}
+                      data-message-row-key={String(key)}
+                      data-source-block-ids={displayItemSourceBlockIds(
+                        item,
+                        messages,
+                      )}
+                      data-web-shell-message-row
+                    >
+                      {renderSelection(item)}
+                      {renderVirtualItem(index)}
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
-        </div>
+        </OpenTrajectoryScope>
       </McpAppSessionContext.Provider>
     );
 

@@ -73,7 +73,6 @@ import {
   ESTIMATED_ITEM_ROWS,
   computeTranscriptWindow,
   itemOffsets,
-  keepPinnedWindow,
   windowContains,
   type TranscriptWindow,
 } from './transcript-window.js';
@@ -403,7 +402,7 @@ function useTranscriptWindow(
   trailingRowsRef.current = trailingRows;
 
   const pinnedIndex = selectionPinnedIndex();
-  let win = computeTranscriptWindow({
+  const win = computeTranscriptWindow({
     itemCount: items.length,
     offsets,
     scrollTop: scrollRef.current.top,
@@ -411,10 +410,9 @@ function useTranscriptWindow(
     trailingRows,
     pinnedIndex,
   });
-  // A drag farther than the mount cap can follow keeps its last mounted
-  // window rather than unmounting the anchor; the view catches up after the
-  // drag ends.
-  win = keepPinnedWindow(win, pinnedIndex, mountedRef.current);
+  // A drag farther than the mount cap can follow cannot retain the anchor;
+  // clear the selection so the viewport follows the scroll instead of copying
+  // a partial mounted prefix.
   const selectionPinLost =
     pinnedIndex !== undefined && !windowContains(win, pinnedIndex);
   useLayoutEffect(() => {
@@ -478,14 +476,9 @@ function useTranscriptWindow(
         pinnedIndex,
       });
       if (pinnedIndex !== undefined && !windowContains(next, pinnedIndex)) {
-        if (windowContains(mountedRef.current, pinnedIndex)) {
-          return false;
-        }
-        // Both the live viewport and the last mounted slice lost the anchor.
         // Clearing here is pre-commit: the next render follows the viewport
-        // instead of freezing on a stale range that paints nothing.
+        // instead of freezing on a stale range or copying a partial prefix.
         renderer?.clearSelection?.();
-        return !sameWindow(next, mountedRef.current, screenReader);
       }
       return !sameWindow(next, mountedRef.current, screenReader);
     };

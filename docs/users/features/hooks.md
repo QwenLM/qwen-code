@@ -197,6 +197,8 @@ HTTP hooks send hook input as POST requests to specified URLs. They support URL 
 | `onFailure`      | `"continue" \| "block"`  | No       | Use the event's blocking behavior                                                         |
 | `if`             | `string`                 | No       | Run only for matching tool calls                                                          |
 
+In skill frontmatter, `once` has another meaning, and command hooks accept it too: the hook is removed after its first successful run. See [Skills](skills.md).
+
 **Security Features:**
 
 - **URL Whitelist**: Configure allowed URL patterns via `allowedUrls`
@@ -635,7 +637,7 @@ Adding plain text to the model context applies only to a command hook's `stdout`
 
 Hook output supports three categories of fields:
 
-1. **Common Fields**: `continue`, `stopReason`, `suppressOutput`, `systemMessage`
+1. **Common Fields**: `continue`, `stopReason`, `suppressOutput`, `systemMessage`, `terminalSequence` (see [Terminal notifications from a hook](#terminal-notifications-from-a-hook))
 2. **Top-level Decision**: `decision`, `reason` (used by some events)
 3. **Event-specific Control**: `hookSpecificOutput` (must include `hookEventName`)
 
@@ -658,6 +660,18 @@ If a tool uses an Omni media policy while running or preparing its result, a hoo
   }
 }
 ```
+
+### Terminal notifications from a hook
+
+A hook runs without access to Qwen Code's terminal, so escape sequences it writes itself, for example to `/dev/tty`, do not reach the user. To show a desktop notification, set the window title or ring the bell, return the sequence in `terminalSequence` and Qwen Code writes it for the hook:
+
+```json
+{ "terminalSequence": "\u001b]777;notify;Qwen Code;Build finished\u0007" }
+```
+
+- The value may hold one or more OSC `0`, `1` or `2` (window and icon title), OSC `9` (iTerm2, ConEmu, Windows Terminal and WezTerm notifications), OSC `99` (Kitty), OSC `777` (Ghostty and urxvt) sequences and bare BEL characters. Each OSC sequence ends with BEL or ST. If the value contains anything else, the whole value is ignored.
+- It works on every event, including events that ignore the rest of a hook's output, such as `StopFailure`. Command hooks on `StopFailure`, `MessageDisplay` and `SessionDelete` run detached and their stdout is not read, so on those events only an HTTP hook can return it. When several hooks return it for one event, each value is checked and written on its own, so one invalid value does not drop the others.
+- The interactive terminal writes it while its UI is open. ACP clients receive it as a `qwen/notify/session/terminal-sequence` notification after the session registers its receiver. A `SessionStart` hook that runs during ACP initialization before registration still runs, but its sequence is dropped. Headless runs (`--prompt`), the OpenTUI renderer and the Hosted Harness ignore it, and so do async hooks.
 
 ### Individual Hook Event Details
 

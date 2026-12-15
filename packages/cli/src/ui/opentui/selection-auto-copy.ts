@@ -22,6 +22,9 @@ export function useSelectionAutoCopy(
 ): void {
   useEffect(() => {
     const onSelection = (selection: Selection) => {
+      // Copy only the completed selection. Mid-drag events can hold just the
+      // mounted prefix once auto-scroll reaches the window cap.
+      if (selection.isDragging) return;
       const text = selection.getSelectedText();
       if (text.trim().length === 0) return;
       void copyText(text).then((copied) => {
