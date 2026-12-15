@@ -68,6 +68,7 @@ export interface UseVoiceCaptureReturn {
   errorMessage: string | undefined;
   start: () => void;
   stop: () => void;
+  releaseHold: () => void;
   abort: () => void;
   /**
    * Stop an active capture and resolve with its final transcript once the
@@ -584,6 +585,14 @@ export function useVoiceCapture({
     finalize(ws, snapshot);
   }, [abort, clearTranscribeTimeout, finalize, teardownAudio]);
 
+  const releaseHold = useCallback(() => {
+    if (!snapshotRef.current) return;
+    // Before audio setup completes there is nothing to flush. Waiting for a
+    // suspended context to resume could leave the microphone live after release.
+    if (!resourcesRef.current.ws) abort();
+    else stop();
+  }, [abort, stop]);
+
   const flush = useCallback((): Promise<string> => {
     if (flushRef.current) return flushRef.current.promise;
     if (!snapshotRef.current) return Promise.resolve('');
@@ -635,6 +644,7 @@ export function useVoiceCapture({
     errorMessage,
     start,
     stop,
+    releaseHold,
     abort,
     flush,
   };
