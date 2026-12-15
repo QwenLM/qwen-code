@@ -886,15 +886,17 @@ describe('getSlashCommandCompletionResult', () => {
       getSlashCommandCompletionResult(text, text.length, commands)?.items.map(
         (item) => item.apply,
       );
+    // The exact name still moves to the front; the other tied matches keep the
+    // mixed-category order (curated non-Skills first, then Skills by name).
     expect(completions('/aut')).toEqual([
-      '/workflow-authoring ',
       '/author ',
       '/auth ',
+      '/workflow-authoring ',
     ]);
     expect(completions('/auth')).toEqual([
       '/auth ',
-      '/workflow-authoring ',
       '/author ',
+      '/workflow-authoring ',
     ]);
     expect(completions('/AUTH')).toEqual(completions('/auth'));
   });
