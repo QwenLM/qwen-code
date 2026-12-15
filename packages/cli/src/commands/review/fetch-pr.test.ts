@@ -381,6 +381,7 @@ vi.mock('./lib/gh.js', async (importOriginal) => {
     ...actual,
     ensureAuthenticated: vi.fn(),
     gh: producerMocks.gh,
+    ghApi: vi.fn(() => null),
     setGhHost: vi.fn(),
   };
 });

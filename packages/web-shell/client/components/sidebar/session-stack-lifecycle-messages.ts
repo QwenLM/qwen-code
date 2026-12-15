@@ -12,6 +12,8 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `Stack ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sidebar.sessionStackCurrent': 'current',
+  'sidebar.sessionStackMember': (v) =>
+    `Open stacked session: ${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) =>
     `Open upstream session: ${v?.['name'] ?? ''}`,
   'sidebar.stackSync.retarget': 'Upstream merged',
@@ -38,6 +40,7 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `堆叠 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sidebar.sessionStackCurrent': '当前',
+  'sidebar.sessionStackMember': (v) => `打开堆叠会话：${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) => `打开上游会话：${v?.['name'] ?? ''}`,
   'sidebar.stackSync.retarget': '上游已合入',
   'sidebar.stackSync.stale': '基线落后',
@@ -63,6 +66,7 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `堆疊 ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sidebar.sessionStackCurrent': '目前',
+  'sidebar.sessionStackMember': (v) => `開啟堆疊會話：${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) => `開啟上游會話：${v?.['name'] ?? ''}`,
   'sidebar.stackSync.retarget': '上游已合併',
   'sidebar.stackSync.stale': '基線落後',
@@ -88,6 +92,8 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `Стек ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sidebar.sessionStackCurrent': 'текущая',
+  'sidebar.sessionStackMember': (v) =>
+    `Открыть сессию стека: ${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) =>
     `Открыть вышестоящую сессию: ${v?.['name'] ?? ''}`,
   'sidebar.stackSync.retarget': 'Верхний PR слит',
@@ -114,6 +120,7 @@ export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>
     `المكدس ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
   'sidebar.sessionStackCurrent': 'الحالية',
+  'sidebar.sessionStackMember': (v) => `فتح جلسة المكدس: ${v?.['name'] ?? ''}`,
   'chatHeader.openStackUpstream': (v) =>
     `فتح جلسة الأساس: ${v?.['name'] ?? ''}`,
   'sidebar.stackSync.retarget': 'تم دمج المنبع',
