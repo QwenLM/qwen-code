@@ -1,0 +1,28 @@
+.summary {
+  max-height: 5.5em;
+  overflow: auto;
+  margin-block-end: 6px;
+  border-inline-start: 2px solid var(--primary);
+  padding-inline: 8px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.title {
+  flex: 1 1 9em;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--foreground);
+  font-weight: 500;
+}

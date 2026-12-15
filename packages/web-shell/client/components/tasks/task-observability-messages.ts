@@ -27,6 +27,9 @@ export const TASK_OBSERVABILITY_MESSAGES_EN: Record<string, MessageEntry> = {
   'tasks.obs.cpuTime': 'CPU time',
   'tasks.obs.cpuActive': (v) => `Active (+${v?.['delta'] ?? ''})`,
   'tasks.obs.cpuIdle': 'Idle',
+  'runningCommands.health.background': 'Background',
+  'runningCommands.health.output': (v) => `Last output ${v?.['duration']} ago`,
+  'runningCommands.health.idle': 'CPU idle',
   'tasks.obs.childProcesses': 'Child processes',
   'tasks.obs.childProcessesOf': (v) =>
     `Child processes (${v?.['shown'] ?? 0} of ${v?.['total'] ?? 0})`,
@@ -78,6 +81,9 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH: Record<string, MessageEntry> = {
   'tasks.obs.cpuTime': 'CPU 时间',
   'tasks.obs.cpuActive': (v) => `活跃 (+${v?.['delta'] ?? ''})`,
   'tasks.obs.cpuIdle': '静默',
+  'runningCommands.health.background': '后台',
+  'runningCommands.health.output': (v) => `上次输出 ${v?.['duration']} 前`,
+  'runningCommands.health.idle': 'CPU 静默',
   'tasks.obs.childProcesses': '子进程树',
   'tasks.obs.childProcessesOf': (v) =>
     `子进程树（显示 ${v?.['shown'] ?? 0}/${v?.['total'] ?? 0}）`,
@@ -129,6 +135,9 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'tasks.obs.cpuTime': 'CPU 時間',
   'tasks.obs.cpuActive': (v) => `活躍 (+${v?.['delta'] ?? ''})`,
   'tasks.obs.cpuIdle': '靜默',
+  'runningCommands.health.background': '背景',
+  'runningCommands.health.output': (v) => `上次輸出 ${v?.['duration']} 前`,
+  'runningCommands.health.idle': 'CPU 閒置',
   'tasks.obs.childProcesses': '子處理程序樹',
   'tasks.obs.childProcessesOf': (v) =>
     `子處理程序樹（顯示 ${v?.['shown'] ?? 0}/${v?.['total'] ?? 0}）`,
@@ -180,6 +189,9 @@ export const TASK_OBSERVABILITY_MESSAGES_RU: Record<string, MessageEntry> = {
   'tasks.obs.cpuTime': 'Время ЦП',
   'tasks.obs.cpuActive': (v) => `Активен (+${v?.['delta'] ?? ''})`,
   'tasks.obs.cpuIdle': 'Простой',
+  'runningCommands.health.background': 'В фоне',
+  'runningCommands.health.output': (v) => `Вывод ${v?.['duration']} назад`,
+  'runningCommands.health.idle': 'ЦП простаивает',
   'tasks.obs.childProcesses': 'Дочерние процессы',
   'tasks.obs.childProcessesOf': (v) =>
     `Дочерние процессы (${v?.['shown'] ?? 0} из ${v?.['total'] ?? 0})`,
@@ -233,6 +245,9 @@ export const TASK_OBSERVABILITY_MESSAGES_AR: Record<string, MessageEntry> = {
   'tasks.obs.cpuTime': 'وقت المعالج',
   'tasks.obs.cpuActive': (v) => `نشط (+${v?.['delta'] ?? ''})`,
   'tasks.obs.cpuIdle': 'خامل',
+  'runningCommands.health.background': 'في الخلفية',
+  'runningCommands.health.output': (v) => `آخر إخراج منذ ${v?.['duration']}`,
+  'runningCommands.health.idle': 'المعالج خامل',
   'tasks.obs.childProcesses': 'العمليات الفرعية',
   'tasks.obs.childProcessesOf': (v) =>
     `العمليات الفرعية (${v?.['shown'] ?? 0} من ${v?.['total'] ?? 0})`,

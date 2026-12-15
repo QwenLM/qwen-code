@@ -658,6 +658,11 @@ import {
 import { mergeCommands } from './hooks/daemonSessionMappers';
 import { useBackgroundTasks } from './hooks/useBackgroundTasks';
 import {
+  RunningShellHealth,
+  ShellHealthContext,
+  createShellHealthChannel,
+} from './components/tasks/RunningShellHealth';
+import {
   useSessionScheduledTasks,
   type SessionScheduledTask,
 } from './hooks/useSessionScheduledTasks';
@@ -9739,6 +9744,11 @@ export function App({
       hasLiveSessionSnapshot,
     ],
   );
+  const [taskSnapshotAt, setTaskSnapshotAt] = useState(0);
+  const shellHealth = useMemo(
+    () => createShellHealthChannel(connection.sessionId),
+    [connection.sessionId],
+  );
   const sessionTasks = useBackgroundTasks(
     connection.sessionId,
     taskActivityKey,
@@ -9748,6 +9758,7 @@ export function App({
     workflowsEnabled,
     sessionScheduledTasks.syncSessionTasks,
     scheduledTaskActivityKey,
+    setTaskSnapshotAt,
   );
   // Bumped after a `/send` so its chip shows without waiting for the event.
   const [subSessionTasksRefresh, setSubSessionTasksRefresh] = useState(0);
@@ -27254,6 +27265,7 @@ export function App({
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <ShellHealthContext.Provider value={shellHealth}>
           <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
             value={DAEMON_STATUS_CARD_RENDERERS}
@@ -30529,6 +30541,13 @@ export function App({
                             contextWindow={connection.contextWindow}
                           />
                         )}
+                        {!CustomFooter && connection.status === 'connected' && (
+                          <RunningShellHealth
+                            key={logicalSessionKey}
+                            tasks={sessionTasks}
+                            receivedAt={taskSnapshotAt}
+                          />
+                        )}
                         <div
                           ref={composerTaskListSlotRef}
                           className={styles.composerTaskListSlot}
@@ -31366,6 +31385,7 @@ export function App({
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
+        </ShellHealthContext.Provider>
         </WorkspaceRuntimeContext.Provider>
         </AutofixPrContext.Provider>
         </CompactModeContext.Provider>

@@ -50,6 +50,7 @@ export function useBackgroundTasks(
    * channel instead of opening an independent session-status request path.
    */
   scheduledTaskActivityKey = '',
+  onSnapshotReceived?: (at: number) => void,
 ): DaemonSessionTaskWithWorkflowStatus[] {
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -61,7 +62,7 @@ export function useBackgroundTasks(
   const onScheduledTasksRef = useRef(onScheduledTasks);
   onScheduledTasksRef.current = onScheduledTasks;
   const [tasks, setTasks] = useState<DaemonSessionTaskWithWorkflowStatus[]>([]);
-  const tasksOwnerRef = useRef(owner);
+  const tasksOwnerRef = useRef({ owner, sessionId });
   const [pollingActive, setPollingActive] = useState(false);
   const [tasksPanelActive, setTasksPanelActive] = useState(false);
   const emptyPollsRef = useRef(0);
@@ -70,7 +71,7 @@ export function useBackgroundTasks(
   const tasksRefreshInFlightRef = useRef<typeof owner | null>(null);
 
   useEffect(() => {
-    tasksOwnerRef.current = owner;
+    tasksOwnerRef.current = { owner, sessionId };
     setTasks([]);
     setPollingActive(false);
     emptyPollsRef.current = 0;
@@ -130,6 +131,7 @@ export function useBackgroundTasks(
           )
             return;
           setTasks(snapshot.tasks);
+          onSnapshotReceived?.(Date.now());
           if (snapshot.scheduledTasks !== undefined) {
             onScheduledTasksRef.current?.(snapshot.scheduledTasks);
             hasPendingSchedulesRef.current = snapshot.scheduledTasks.some(
@@ -194,6 +196,7 @@ export function useBackgroundTasks(
     availability,
     available,
     connected,
+    onSnapshotReceived,
     owner,
     pollingActive,
     scheduledTaskActivityKey,
@@ -224,5 +227,8 @@ export function useBackgroundTasks(
       window.removeEventListener(TASKS_STATUS_ACTIVE_EVENT, onTasksPanelActive);
   }, [sessionId]);
 
-  return tasksOwnerRef.current === owner ? tasks : [];
+  return tasksOwnerRef.current.owner === owner &&
+    tasksOwnerRef.current.sessionId === sessionId
+    ? tasks
+    : [];
 }

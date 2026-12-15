@@ -110,6 +110,8 @@ function monitor(
   };
 }
 
+const onSnapshotReceived = vi.fn();
+
 function Harness() {
   latestTasks = useBackgroundTasks(
     sessionId,
@@ -120,6 +122,7 @@ function Harness() {
     workflowsEnabled,
     scheduledTasksHandler,
     scheduledTaskActivityKey,
+    onSnapshotReceived,
   );
   return null;
 }
@@ -571,6 +574,7 @@ describe('useBackgroundTasks', () => {
   });
 
   it('ignores an old response and starts polling the new session immediately', async () => {
+    onSnapshotReceived.mockClear();
     const sessionA = deferred<DaemonSessionTasksStatus>();
     const sessionB = deferred<DaemonSessionTasksStatus>();
     const runningMonitor = monitor('monitor-b', 'running');
@@ -600,11 +604,13 @@ describe('useBackgroundTasks', () => {
       await sessionA.promise;
     });
     expect(latestTasks).toEqual([]);
+    expect(onSnapshotReceived).not.toHaveBeenCalled();
 
     await act(async () => {
       sessionB.resolve(snapshot('session-b', [runningMonitor]));
       await sessionB.promise;
     });
+    expect(onSnapshotReceived).toHaveBeenCalledExactlyOnceWith(Date.now());
 
     expect(latestTasks).toEqual([runningMonitor]);
 
