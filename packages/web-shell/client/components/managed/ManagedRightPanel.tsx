@@ -73,6 +73,7 @@ export interface ManagedRightPanelHost {
   running: boolean;
   sessionId: string;
   clientId: string;
+  currentModel?: string;
   compression?: ContextCompressionControls;
   contextRevision?: string;
   /** True while this keep-alive tab is the visible active tab. */
@@ -101,6 +102,7 @@ export interface ManagedRightPanelProps {
   running: boolean;
   sessionId: string;
   clientId: string;
+  currentModel?: string;
   compression?: ContextCompressionControls;
   contextRevision?: string;
   initialItemId?: string;
@@ -143,6 +145,7 @@ export function ManagedRightPanel({
   running,
   sessionId,
   clientId,
+  currentModel,
   compression,
   contextRevision,
   initialItemId,
@@ -265,6 +268,7 @@ export function ManagedRightPanel({
     running,
     sessionId,
     clientId,
+    currentModel,
     compression,
     contextRevision,
   };
@@ -323,6 +327,7 @@ export function ManagedRightPanel({
                     diagnostics={panelHost.provider.diagnostics}
                     sessionId={panelHost.sessionId}
                     clientId={panelHost.clientId}
+                    currentModel={panelHost.currentModel}
                     active={panelHost.active}
                   />
                 ) : null,

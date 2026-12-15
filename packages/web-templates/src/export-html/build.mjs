@@ -389,7 +389,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // over the 2,150,762 row above, all main's own. Main alone was not
 // re-measured. Both sides' ledger rows are kept. FORBIDDEN_DOCUMENT_INPUTS
 // passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_151_560;
+// Merging main 8bc317c6b625 on top of the table readability slice (which adds
+// the 5-locale markdownTable.readability.cellDialogTitle key and the
+// table-value-format module) measures 2,153,787 injected JS bytes on Node
+// 22.23.4 x64 (component CSS 1,969,505). Re-track to the merged measurement
+// with the same 713 / 1,713 margins so the hard ceiling clears.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_153_787;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
