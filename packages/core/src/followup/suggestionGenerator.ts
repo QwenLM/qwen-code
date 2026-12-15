@@ -784,19 +784,31 @@ export function getFilterReason(
     // Thai, Lao, Khmer and Myanmar are also written without spaces between
     // words, but their words are longer than CJK characters, so count words
     // with a dictionary-based segmenter instead of using CJK character bounds.
+    // Tibetan (also used by Dzongkha) has no word spaces either, but ICU
+    // breaks it at every tsheg (syllables, ~1.5-2 per word) rather than
+    // dictionary words, so a Tibetan-only suggestion gets a proportionally
+    // higher syllable/character cap (~10-12 words).
     // Only where the whitespace count cannot decide: a suggestion with spaces
     // (e.g. Thai plus a path or command) keeps the whitespace bounds.
     const hasSpacelessScript =
       /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.test(
         suggestion,
       );
-    if (hasSpacelessScript && !hasCJK && wordCount < 2) {
+    const hasTibetan = /\p{Script=Tibetan}/u.test(suggestion);
+    if ((hasSpacelessScript || hasTibetan) && !hasCJK && wordCount < 2) {
       if (suggestion.startsWith('/')) return null; // slash commands ok
       if (suggestion.length < 2) return 'too_few_words';
+      const tibetanOnly = hasTibetan && !hasSpacelessScript;
+      const maxSegments = tibetanOnly ? 20 : 12;
+      const maxFallbackChars = tibetanOnly ? 80 : 60;
       const words = countSegmentedWords(suggestion);
       // Without a segmenter, fall back to a character bound sized for these
-      // scripts' multi-character words.
-      if (words === null ? suggestion.length > 60 : words > 12) {
+      // scripts' multi-character words or Tibetan syllables.
+      if (
+        words === null
+          ? suggestion.length > maxFallbackChars
+          : words > maxSegments
+      ) {
         return 'too_many_words';
       }
     } else if (!hasCJK) {
@@ -815,6 +827,9 @@ export function getFilterReason(
   if (hasSentenceBoundary(suggestion)) return 'multiple_sentences';
   if (/[\n*]|\*\*/.test(suggestion)) return 'has_formatting';
 
+  // Deterministic fallback checks for evaluative and AI-voice phrasing.
+  // These match common English literals only; non-English suggestions rely
+  // on SUGGESTION_PROMPT rather than per-language substring lists.
   if (
     /\bthanks\b|\bthank you\b|\blooks good\b|\bsounds good\b|\bthat works\b|\bthat worked\b|\bthat's all\b|\bnice\b|\bgreat\b|\bperfect\b|\bmakes sense\b|\bawesome\b|\bexcellent\b/.test(
       lower,

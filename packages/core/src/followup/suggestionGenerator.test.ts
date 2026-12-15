@@ -1107,6 +1107,55 @@ describe('shouldFilterSuggestion', () => {
     ).toBeNull();
   });
 
+  it('counts syllables with a segmenter for Tibetan and Dzongkha suggestions', () => {
+    // Tibetan and Dzongkha use Tibetan script with tsheg syllable separators
+    // instead of spaces between words.
+    expect(getFilterReason('བོད་ཡིག་གི་ཚིག་སྦྱོར')).toBeNull(); // Tibetan (5 syllables)
+    expect(getFilterReason('རྫོང་ཁའི་ཚིག')).toBeNull(); // Dzongkha (3 syllables)
+    // 15 syllables / 64 characters: exceeds Thai's 12-word / 60-char caps,
+    // stays within Tibetan's 20-syllable / 80-char caps.
+    const tibetan15 =
+      'བོད་ཡིག་གི་ཚིག་སྦྱོར་དང་བརྡ་སྤྲོད་ཀྱི་རིག་པ་སློབ་སྦྱོང་བྱེད་དགོས';
+    expect(getFilterReason(tibetan15)).toBeNull();
+    // Exact upper boundary: 20 syllables / 79 characters.
+    expect(getFilterReason(Array(20).fill('བོད').join('་'))).toBeNull();
+    expect(getFilterReason('བ')).toBe('too_few_words');
+    // 21 syllables / 62 characters: under the 80-char fallback, over the
+    // 20-syllable cap (fails if segmenter is silently disabled).
+    const tibetan21 = Array(21).fill('བོ').join('་');
+    expect(getFilterReason(tibetan21)).toBe('too_many_words');
+    // 15 syllables / 89 characters: over the 80-char fallback, within 20
+    // syllables (passes with full ICU, rejected without it).
+    const tibetan89Chars15Syllables = Array(15).fill('སྦྱོར').join('་');
+    expect(getFilterReason(tibetan89Chars15Syllables)).toBeNull();
+    // Mixed CJK + Tibetan keeps CJK 30-char bounds (34 chars, 9 syllables).
+    expect(getFilterReason('好བོད་ཡིག་གི་ཚིག་སྦྱོར་དང་བརྡ་སྤྲོད')).toBe(
+      'too_many_words',
+    );
+    // Mixed Thai + Tibetan keeps Thai's stricter 12-word cap (13 segments).
+    expect(getFilterReason('กดปุ่มนี้แล้วรอสักครู่นะครับผมจะไปเองབོད')).toBe(
+      'too_many_words',
+    );
+    // Slash command exemption and spaced suggestions keep existing bounds.
+    const tibetanSlash = '/' + Array(21).fill('བོད').join('་');
+    expect(getFilterReason(tibetanSlash)).toBeNull();
+    expect(
+      getFilterReason('བོད་ཡིག་གི་ཚིག་སྦྱོར packages/core/src/followup'),
+    ).toBeNull();
+
+    // Without full ICU, Tibetan falls back to an 80-character bound.
+    _setWordSegmenterForTest(null);
+    try {
+      expect(getFilterReason(tibetan15)).toBeNull();
+      expect(getFilterReason(tibetan21)).toBeNull();
+      expect(getFilterReason(tibetan89Chars15Syllables)).toBe('too_many_words');
+      expect(getFilterReason('བ'.repeat(81))).toBe('too_many_words');
+      expect(getFilterReason(tibetanSlash)).toBeNull();
+    } finally {
+      _setWordSegmenterForTest(undefined);
+    }
+  });
+
   // Thai mixed with paths or commands: few whitespace words, but many
   // segments and over the 60-character fallback.
   const MIXED_WITH_SPACES = [
