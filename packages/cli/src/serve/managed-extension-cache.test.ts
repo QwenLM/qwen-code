@@ -133,4 +133,50 @@ describe('ManagedExtensionCache', () => {
     );
     expect(await fs.readdir(cachePath)).toEqual([]);
   });
+
+  it('probes cached packages and reuses pre-materialized templates while preserving isolation', async () => {
+    const { bytes, digest } = await archive();
+    const missingDigest = 'a'.repeat(64);
+    const cachePath = path.join(temporary, 'cache');
+    const cache = new ManagedExtensionCache(cachePath);
+    await cache.upload(digest, Readable.from(bytes));
+
+    const probed = await cache.probe([digest, missingDigest], {
+      prematerialize: true,
+    });
+    expect(probed).toEqual({
+      present: [digest],
+      missing: [missingDigest],
+    });
+    const templateDir = path.join(cachePath, 'materialized', digest);
+    expect((await fs.lstat(templateDir)).isDirectory()).toBe(true);
+
+    // Mutating a materialized session copy must never corrupt the shared template or sibling copies.
+    const first = await cache.materialize(digest);
+    const second = await cache.materialize(digest);
+    expect(first).not.toBe(second);
+    await fs.writeFile(path.join(first, 'skills/script.sh'), 'mutated');
+    expect(
+      await fs.readFile(path.join(templateDir, 'skills/script.sh'), 'utf8'),
+    ).toBe('echo test');
+    expect(
+      await fs.readFile(path.join(second, 'skills/script.sh'), 'utf8'),
+    ).toBe('echo test');
+
+    // A fresh cache instance reuses the on-disk pre-materialized template and detects archive corruption.
+    const freshCache = new ManagedExtensionCache(cachePath);
+    expect(await freshCache.probe([digest])).toEqual({
+      present: [digest],
+      missing: [],
+    });
+    const third = await freshCache.materialize(digest);
+    expect(
+      await fs.readFile(path.join(third, 'skills/script.sh'), 'utf8'),
+    ).toBe('echo test');
+    await fs.writeFile(path.join(cachePath, `${digest}.tar.gz`), 'corrupt');
+    expect(await freshCache.probe([digest])).toEqual({
+      present: [],
+      missing: [digest],
+    });
+  });
 });

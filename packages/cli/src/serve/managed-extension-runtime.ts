@@ -66,6 +66,14 @@ export const MANAGED_EXTENSION_FETCH_CAPABILITY_ROUTE = Object.freeze({
   method: 'HEAD',
   path: '/internal/managed-runtime/v3/extensions/packages/fetch-capability',
 });
+export const MANAGED_EXTENSION_PROBE_ROUTE = Object.freeze({
+  key: 'extension-package-probe',
+  method: 'POST',
+  path: '/internal/managed-runtime/v3/extensions/packages/probe',
+});
+const PACKAGE_DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
+const MAX_PROBE_DIGESTS = 256;
+const PREPARE_CONCURRENCY = 6;
 
 export type ManagedRuntimeExtensionPackage = ManagedExtensionPreparedPackage;
 
@@ -377,57 +385,66 @@ export class ManagedExtensionRuntime {
         throw new Error('Extension configuration revision conflicts.');
       if (!this.dependencies.idle(sessionId))
         throw new Error('Extension configuration requires an idle Session.');
-      const packages: ManagedRuntimeExtensionPackage[] = [];
-      try {
-        for (const pin of command.extensions) {
-          const unchanged = this.active
-            .get(sessionId)
-            ?.packages.find(
+      const activePackages = this.active.get(sessionId)?.packages ?? [];
+      const slots: Array<ManagedRuntimeExtensionPackage | undefined> =
+        new Array(command.extensions.length);
+      const newlyMaterialized: string[] = [];
+      let nextIndex = 0;
+      const workerCount = Math.min(
+        PREPARE_CONCURRENCY,
+        Math.max(1, command.extensions.length),
+      );
+      const results = await Promise.allSettled(
+        Array.from({ length: workerCount }, async () => {
+          while (true) {
+            const index = nextIndex++;
+            if (index >= command.extensions.length) return;
+            const pin = command.extensions[index]!;
+            const unchanged = activePackages.find(
               (entry) => JSON.stringify(entry.pin) === JSON.stringify(pin),
             );
-          const assetRoot =
-            unchanged?.assetRoot ??
-            (await this.cache.materialize(pin.packageDigest));
-          await this.cache.restoreMaterialized(pin.packageDigest, assetRoot);
-          packages.push({
-            pin,
-            assetRoot,
-            contributions: {
-              skills: [],
-              commands: [],
-              agents: [],
-              context: [],
-              mcpServers: {},
-              hooks: {},
-              settings: [],
-            },
-          });
-          const contributions = await this.dependencies.compile(
-            assetRoot,
-            pin,
-            base.settings?.[pin.extensionId] ?? {},
-            sessionId,
-            base.packageManifests?.[pin.extensionId],
-            publicBase.externalPackageChildMcpServers,
-          );
-          validateExtensionToolProfile(
-            this.admissionContributions(contributions, publicBase),
-            base.toolProfile,
-          );
-          packages[packages.length - 1] = { pin, assetRoot, contributions };
-        }
-      } catch (error) {
+            let assetRoot: string;
+            if (unchanged?.assetRoot) {
+              assetRoot = unchanged.assetRoot;
+              await this.cache.restoreMaterialized(
+                pin.packageDigest,
+                assetRoot,
+              );
+            } else {
+              assetRoot = await this.cache.materialize(pin.packageDigest);
+              newlyMaterialized.push(assetRoot);
+            }
+            const contributions = await this.dependencies.compile(
+              assetRoot,
+              pin,
+              base.settings?.[pin.extensionId] ?? {},
+              sessionId,
+              base.packageManifests?.[pin.extensionId],
+              publicBase.externalPackageChildMcpServers,
+            );
+            validateExtensionToolProfile(
+              this.admissionContributions(contributions, publicBase),
+              base.toolProfile,
+            );
+            slots[index] = { pin, assetRoot, contributions };
+          }
+        }),
+      );
+      const firstFailure = results.find(
+        (result): result is PromiseRejectedResult =>
+          result.status === 'rejected',
+      );
+      if (firstFailure) {
         await Promise.all(
-          packages.map((entry) =>
-            this.active
-              .get(sessionId)
-              ?.packages.some((active) => active.assetRoot === entry.assetRoot)
+          newlyMaterialized.map((assetRoot) =>
+            activePackages.some((active) => active.assetRoot === assetRoot)
               ? Promise.resolve()
-              : fs.rm(entry.assetRoot, { recursive: true, force: true }),
+              : fs.rm(assetRoot, { recursive: true, force: true }),
           ),
         );
-        throw error;
+        throw firstFailure.reason;
       }
+      const packages = slots as ManagedRuntimeExtensionPackage[];
       const catalogs = this.dependencies.stage
         ? await this.dependencies.stage(sessionId, command, packages, base)
         : { mcpServers: [], hookCatalog: null };
@@ -936,6 +953,51 @@ export function registerManagedExtensionRuntimeRoutes(
       }
       res.setHeader('X-Qwen-Managed-Extension-Fetch', '1');
       res.status(204).end();
+    },
+  );
+  app.post(
+    MANAGED_EXTENSION_PROBE_ROUTE.path,
+    managedRuntimeNoStore,
+    authorizeManagedRuntime(identity),
+    managedRuntimeJsonBody(64 * 1024),
+    async (req, res) => {
+      try {
+        const body = req.body as Record<string, unknown>;
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          throw new Error('Invalid probe request.');
+        }
+        const keys = Object.keys(body).sort().join(',');
+        if (
+          ![
+            'digests,protocolVersion',
+            'digests,prematerialize,protocolVersion',
+          ].includes(keys) ||
+          body['protocolVersion'] !== 1 ||
+          !Array.isArray(body['digests']) ||
+          body['digests'].length > MAX_PROBE_DIGESTS ||
+          (body['prematerialize'] !== undefined &&
+            typeof body['prematerialize'] !== 'boolean')
+        ) {
+          throw new Error('Invalid probe request.');
+        }
+        const digests: string[] = [];
+        for (const item of body['digests']) {
+          if (typeof item !== 'string' || !PACKAGE_DIGEST_PATTERN.test(item)) {
+            throw new Error('Invalid probe digest.');
+          }
+          digests.push(item);
+        }
+        const result = await runtime.cache.probe(digests, {
+          prematerialize: body['prematerialize'] === true,
+        });
+        res.json({
+          protocolVersion: 1,
+          present: result.present,
+          missing: result.missing,
+        });
+      } catch {
+        res.status(400).json({ code: 'managed_extension_probe_invalid' });
+      }
     },
   );
   app.post(

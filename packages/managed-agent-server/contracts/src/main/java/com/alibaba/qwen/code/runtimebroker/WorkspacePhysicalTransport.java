@@ -4,7 +4,9 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -16,6 +18,10 @@ public interface WorkspacePhysicalTransport extends RuntimeTransport {
 
     void configureExtensionPreparation(ExtensionPreparation preparation);
     CompletionStage<Map<String, Object>> installExtensionPackage(RuntimeBindingRecord runtime, String digest, Path archive);
+    default CompletionStage<Set<String>> probeExtensionPackages(
+            RuntimeBindingRecord runtime, Collection<String> digests, boolean prematerialize) {
+        return CompletableFuture.completedFuture(Set.of());
+    }
     default CompletionStage<Boolean> supportsExtensionFetch(RuntimeBindingRecord runtime) {
         return CompletableFuture.completedFuture(false);
     }

@@ -5,7 +5,12 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, promises as fs } from 'node:fs';
+import {
+  constants as fsConstants,
+  createReadStream,
+  createWriteStream,
+  promises as fs,
+} from 'node:fs';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { Transform } from 'node:stream';
@@ -19,8 +24,42 @@ import {
 
 export const MANAGED_EXTENSION_ARCHIVE_MAX_BYTES = 100 * 1024 * 1024;
 const DIGEST = /^[0-9a-f]{64}$/u;
+const MATERIALIZED_DIR = 'materialized';
+
+interface ArchiveFingerprint {
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly ino: bigint;
+}
+
+interface VerifiedTemplate {
+  readonly dir: string;
+  readonly integrity: string;
+  readonly archive: ArchiveFingerprint;
+}
+
+function sameFingerprint(
+  a: ArchiveFingerprint | undefined,
+  b: ArchiveFingerprint,
+): boolean {
+  return (
+    a !== undefined &&
+    a.size === b.size &&
+    a.mtimeNs === b.mtimeNs &&
+    a.ctimeNs === b.ctimeNs &&
+    a.ino === b.ino
+  );
+}
 
 export class ManagedExtensionCache {
+  private readonly verifiedArchives = new Map<string, ArchiveFingerprint>();
+  private readonly verifiedTemplates = new Map<string, VerifiedTemplate>();
+  private readonly templateInFlight = new Map<
+    string,
+    Promise<VerifiedTemplate>
+  >();
+
   constructor(readonly directory: string) {
     if (!path.isAbsolute(directory)) throw new Error('Invalid package cache.');
   }
@@ -51,10 +90,58 @@ export class ManagedExtensionCache {
       if (hash.digest('hex') !== digest)
         throw new Error('Package archive digest mismatch.');
       await this.validateArchive(temporary);
-      await fs.rename(temporary, this.archivePath(digest));
+      const target = this.archivePath(digest);
+      await fs.rename(temporary, target);
+      const fp = await this.statArchive(target);
+      if (fp) this.verifiedArchives.set(digest, fp);
     } finally {
       await fs.rm(temporary, { force: true });
     }
+  }
+
+  async hasArchive(digest: string): Promise<boolean> {
+    if (!DIGEST.test(digest)) return false;
+    try {
+      await this.verifyArchiveFile(digest);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async probe(
+    digests: readonly string[],
+    options: { readonly prematerialize?: boolean } = {},
+  ): Promise<{ present: string[]; missing: string[] }> {
+    const unique = [...new Set(digests)];
+    const present: string[] = [];
+    const missing: string[] = [];
+    await Promise.all(
+      unique.map(async (digest) => {
+        if (await this.hasArchive(digest)) {
+          if (options.prematerialize) {
+            try {
+              await this.ensureTemplate(digest);
+            } catch {
+              missing.push(digest);
+              return;
+            }
+          }
+          present.push(digest);
+        } else {
+          missing.push(digest);
+        }
+      }),
+    );
+    present.sort();
+    missing.sort();
+    return { present, missing };
+  }
+
+  async prematerialize(digest: string): Promise<string> {
+    this.assertDigest(digest);
+    const template = await this.ensureTemplate(digest);
+    return template.dir;
   }
 
   materialize(digest: string): Promise<string> {
@@ -63,33 +150,200 @@ export class ManagedExtensionCache {
   }
 
   private async extract(digest: string): Promise<string> {
-    const archive = this.archivePath(digest);
-    const hash = createHash('sha256');
-    for await (const chunk of createReadStream(archive)) hash.update(chunk);
-    if (hash.digest('hex') !== digest)
-      throw new Error('Cached package archive digest mismatch.');
-    await this.validateArchive(archive);
+    const template = await this.ensureTemplate(digest);
     // Each materialization has its own directory: a caller never replaces a
-    // directory another Session has pinned.
+    // directory another Session has pinned. Cloning from the verified template
+    // avoids redundant gzip decompression and treeDigest hashing per Session.
     const destination = path.join(this.directory, `${digest}-${randomUUID()}`);
     await fs.mkdir(destination, { mode: 0o700 });
     try {
-      await tar.x({
-        file: archive,
-        cwd: destination,
-        strict: true,
-        noChmod: true,
+      await this.cloneDirectory(template.dir, destination);
+      await fs.writeFile(`${destination}.integrity`, template.integrity, {
+        mode: 0o600,
+        flag: 'wx',
       });
-      await fs.writeFile(
-        `${destination}.integrity`,
-        await this.treeDigest(destination),
-        { mode: 0o600, flag: 'wx' },
-      );
       return destination;
     } catch (error) {
       await fs.rm(destination, { recursive: true, force: true });
+      await fs.rm(`${destination}.integrity`, { force: true });
       throw error;
     }
+  }
+
+  private async ensureTemplate(digest: string): Promise<VerifiedTemplate> {
+    const archiveFp = await this.verifyArchiveFile(digest);
+    const cached = this.verifiedTemplates.get(digest);
+    if (cached && sameFingerprint(cached.archive, archiveFp)) {
+      try {
+        if ((await fs.lstat(cached.dir)).isDirectory()) {
+          return cached;
+        }
+      } catch {
+        // Template vanished on disk; rebuild below.
+      }
+      this.verifiedTemplates.delete(digest);
+    }
+    const existing = this.templateInFlight.get(digest);
+    if (existing) {
+      const resolved = await existing;
+      if (sameFingerprint(resolved.archive, archiveFp)) return resolved;
+    }
+    const promise = this.buildOrLoadTemplate(digest, archiveFp);
+    this.templateInFlight.set(digest, promise);
+    try {
+      const resolved = await promise;
+      this.verifiedTemplates.set(digest, resolved);
+      return resolved;
+    } finally {
+      if (this.templateInFlight.get(digest) === promise) {
+        this.templateInFlight.delete(digest);
+      }
+    }
+  }
+
+  private async buildOrLoadTemplate(
+    digest: string,
+    archiveFp: ArchiveFingerprint,
+  ): Promise<VerifiedTemplate> {
+    const templateRoot = path.join(this.directory, MATERIALIZED_DIR);
+    await fs.mkdir(templateRoot, { recursive: true, mode: 0o700 });
+    const templateDir = path.join(templateRoot, digest);
+    const integrityPath = `${templateDir}.integrity`;
+    // Reuse a pre-materialized directory on disk (e.g. from container prewarm or
+    // prior Worker process) after verifying its treeDigest once per process.
+    try {
+      const stat = await fs.lstat(templateDir);
+      if (stat.isDirectory()) {
+        const expected = (await fs.readFile(integrityPath, 'utf8')).trim();
+        if (expected && (await this.treeDigest(templateDir)) === expected) {
+          return { dir: templateDir, integrity: expected, archive: archiveFp };
+        }
+      }
+    } catch {
+      // Fall through to clean extraction from the verified archive.
+    }
+    const stage = path.join(templateRoot, `.stage-${digest}-${randomUUID()}`);
+    await fs.mkdir(stage, { mode: 0o700 });
+    try {
+      await tar.x({
+        file: this.archivePath(digest),
+        cwd: stage,
+        strict: true,
+        noChmod: true,
+      });
+      const integrity = await this.treeDigest(stage);
+      const stageIntegrity = `${stage}.integrity`;
+      await fs.writeFile(stageIntegrity, integrity, {
+        mode: 0o600,
+        flag: 'wx',
+      });
+      // Replace any stale/corrupt template atomically via quarantine rename.
+      const stale = path.join(templateRoot, `.stale-${digest}-${randomUUID()}`);
+      await fs.rename(templateDir, stale).catch(() => undefined);
+      await fs
+        .rename(integrityPath, `${stale}.integrity`)
+        .catch(() => undefined);
+      try {
+        await fs.rename(stage, templateDir);
+        await fs.rename(stageIntegrity, integrityPath);
+      } catch (renameError) {
+        // Another process may have published the identical immutable template concurrently.
+        try {
+          const existingIntegrity = (
+            await fs.readFile(integrityPath, 'utf8')
+          ).trim();
+          if (
+            existingIntegrity &&
+            (await this.treeDigest(templateDir)) === existingIntegrity
+          ) {
+            return {
+              dir: templateDir,
+              integrity: existingIntegrity,
+              archive: archiveFp,
+            };
+          }
+        } catch {
+          // Propagate original rename error.
+        }
+        throw renameError;
+      } finally {
+        await fs
+          .rm(stale, { recursive: true, force: true })
+          .catch(() => undefined);
+        await fs
+          .rm(`${stale}.integrity`, { force: true })
+          .catch(() => undefined);
+      }
+      return { dir: templateDir, integrity, archive: archiveFp };
+    } finally {
+      await fs
+        .rm(stage, { recursive: true, force: true })
+        .catch(() => undefined);
+      await fs.rm(`${stage}.integrity`, { force: true }).catch(() => undefined);
+    }
+  }
+
+  private async verifyArchiveFile(digest: string): Promise<ArchiveFingerprint> {
+    const archive = this.archivePath(digest);
+    const fp = await this.statArchive(archive);
+    if (!fp) throw new Error('Cached package archive unavailable.');
+    if (sameFingerprint(this.verifiedArchives.get(digest), fp)) {
+      return fp;
+    }
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(archive)) hash.update(chunk);
+    if (hash.digest('hex') !== digest) {
+      this.verifiedArchives.delete(digest);
+      this.verifiedTemplates.delete(digest);
+      throw new Error('Cached package archive digest mismatch.');
+    }
+    await this.validateArchive(archive);
+    const after = await this.statArchive(archive);
+    if (!after || !sameFingerprint(fp, after)) {
+      throw new Error('Cached package archive changed during verification.');
+    }
+    this.verifiedArchives.set(digest, after);
+    return after;
+  }
+
+  private async statArchive(
+    archive: string,
+  ): Promise<ArchiveFingerprint | null> {
+    const stat = await fs.lstat(archive, { bigint: true });
+    if (
+      !stat.isFile() ||
+      stat.size <= 0n ||
+      stat.size > BigInt(MANAGED_EXTENSION_ARCHIVE_MAX_BYTES)
+    ) {
+      return null;
+    }
+    return {
+      size: stat.size,
+      mtimeNs: stat.mtimeNs,
+      ctimeNs: stat.ctimeNs,
+      ino: stat.ino,
+    };
+  }
+
+  private async cloneDirectory(
+    source: string,
+    destination: string,
+  ): Promise<void> {
+    const entries = await fs.readdir(source, { withFileTypes: true });
+    await Promise.all(
+      entries.map(async (entry) => {
+        const src = path.join(source, entry.name);
+        const dst = path.join(destination, entry.name);
+        if (entry.isDirectory()) {
+          await fs.mkdir(dst, { mode: 0o700 });
+          await this.cloneDirectory(src, dst);
+        } else if (entry.isFile()) {
+          await fs.copyFile(src, dst, fsConstants.COPYFILE_FICLONE);
+        } else {
+          throw new Error('Extension assets contain an unsafe entry.');
+        }
+      }),
+    );
   }
 
   async restoreMaterialized(digest: string, directory: string): Promise<void> {

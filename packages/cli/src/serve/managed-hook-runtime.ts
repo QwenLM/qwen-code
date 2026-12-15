@@ -801,8 +801,20 @@ export class ManagedHookRuntime {
         : { operationId: control.operationId, state: 'running' },
     };
     this.operations.set(key, entry);
-    if (!atRunningLimit)
-      entry.done = this.execute(entry, definition, control, directory);
+    if (!atRunningLimit) {
+      const done = this.execute(entry, definition, control, directory);
+      entry.done = done;
+      // Allow fast hooks to settle within a single HTTP RTT instead of forcing
+      // the Harness into a 100ms sleep + hook-status poll round-trip.
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 250);
+        timer.unref?.();
+        void done.finally(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
     return structuredClone(entry.view);
   }
 
