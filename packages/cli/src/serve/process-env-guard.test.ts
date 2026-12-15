@@ -151,6 +151,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/workspace-runtime-storage.ts',
+    {
+      reason:
+        'Snapshot registration uses each runtime effective environment. Only a runtime explicitly declared parent-process falls back to the daemon process environment when no effective environment is available.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/cli/src/serve/workspace-git-clone.ts',
     {
       reason:
