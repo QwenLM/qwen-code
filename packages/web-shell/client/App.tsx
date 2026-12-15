@@ -11987,7 +11987,8 @@ export function App({
   // when an embedded container disagrees with the viewport.
   const compactShell =
     sidebarLayoutWidth !== undefined && sidebarLayoutWidth <= 760;
-  useVisualViewportInset(appRootRef, compactShell);
+  const isCoarsePointer = useRef(isCoarsePointerDevice()).current;
+  useVisualViewportInset(appRootRef, compactShell || isCoarsePointer);
   const channelSidebarEnabled =
     sidebarOptions.enabled &&
     projectFeaturesAvailable &&

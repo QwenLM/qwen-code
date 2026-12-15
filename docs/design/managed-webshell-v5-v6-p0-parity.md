@@ -76,7 +76,10 @@ Shell and blocked daily use:
   `ManagedStandaloneSidebar`) to toggle `data-compact-sidebar` and enables
   `useVisualViewportInset` whenever compact or the raw device matches the
   coarse-pointer query (`isCoarsePointerDevice`), independent of the
-  `?composer=codemirror` editor backend override.
+  `?composer=codemirror` editor backend override. `App.tsx` enables the same
+  hook on `compactShell || isCoarsePointerDevice()` so the unified shell lifts
+  the composer on coarse-pointer tablets wider than 760px too, keeping the two
+  shells in parity.
 - In `App.module.css`, apply `--web-shell-visual-viewport-inset-bottom` to
   `.app[data-compact-sidebar] .chatPane` and
   `.app[data-visual-viewport-occluded] .chatPane`, and clear `padding-bottom: 0`
@@ -105,9 +108,11 @@ Shell and blocked daily use:
   `Cancel turn` button inside `composerFooter` renders only on non-touch
   viewports when draft text or attachments turn the primary composer button
   into Send, and keep the in-flow fallback outside `ChatSurface` when
-  `!composerVisible` (`workspaceTurns: false`). When a decision card hides the
-  composer during a running turn, `Cancel turn` renders in the session header
-  action row so it stays reachable without consuming vertical space; the
+  `!composerVisible && !pendingApproval` (`workspaceTurns: false`), so the
+  fallback and the header stop are mutually exclusive. When a decision card
+  hides the composer during a running turn, `Cancel turn` renders in the
+  session header action row so it stays reachable without consuming vertical
+  space; the
   single-pending-action strip stays on one line with a truncated prompt so
   mobile question `Submit` controls stay above the fold. Every running state
   renders exactly one reachable stop control. Task-cancel live-status spans

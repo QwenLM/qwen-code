@@ -1369,4 +1369,59 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       rightPanelButtons[0]!.closest('[class*="standaloneMetaRow"]'),
     ).toBeNull();
   });
+  it('R2-2: hidden-composer fallback and header stop stay mutually exclusive when an approval is active', async () => {
+    const pendingAction: ManagedAgentPendingAction = {
+      actionId: 'act-ws-stop',
+      sessionId: 's1',
+      turnId: 't-active',
+      functionCallId: 'fc-ws-stop',
+      toolName: 'run_shell_command',
+      inputRevision: 1,
+      policyRevision: 'hosted-tool-approval/1',
+      createdAt: Date.now() - 1000,
+      expiresAt: Date.now() + 60_000,
+      options: [
+        { id: 'deny', label: 'Deny' },
+        { id: 'allow', label: 'Allow once' },
+      ],
+    };
+    const summary = makeRunningSummary('s1', {
+      workspace: {
+        workspaceId: 'ws-1',
+        cwdRelative: 'packages/demo',
+        state: 'ready',
+      },
+      capabilities: {
+        canSend: false,
+        canCancel: true,
+        actions: true,
+        workspaceTurns: false,
+      },
+    });
+    const provider = makeProvider(summary, {
+      storageKey: 'test-v5-v6-ws-stop',
+      actions: {
+        listPending: vi.fn().mockResolvedValue([pendingAction]),
+        respond: vi.fn().mockResolvedValue(undefined),
+      },
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedSessionsPage
+            managedAgentProvider={provider}
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+      await flush();
+    });
+
+    const cancelButtons = [...container.querySelectorAll('button')].filter(
+      (button) => button.textContent === 'Cancel turn',
+    );
+    expect(cancelButtons.length).toBe(1);
+  });
 });
