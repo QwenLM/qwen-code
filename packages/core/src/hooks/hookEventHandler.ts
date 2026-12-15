@@ -19,6 +19,7 @@ import type {
 } from './sessionHooksManager.js';
 import { getSkillHookConfigKey } from './registerSkillHooks.js';
 import { hookRunsForIf } from './hook-if-condition.js';
+import { emitHookTerminalSequences } from './hook-terminal-sequence.js';
 import { formatCommandHook, HookEventName, HookType } from './types.js';
 import type {
   HookConfig,
@@ -1307,6 +1308,10 @@ export class HookEventHandler {
             signal,
             functionContext,
           );
+
+      // Before aggregation: events such as StopFailure discard every other
+      // output field, but a hook's terminalSequence still reaches the user.
+      emitHookTerminalSequences(this.config, results);
 
       // Aggregate results
       const aggregated = this.hookAggregator.aggregateResults(
