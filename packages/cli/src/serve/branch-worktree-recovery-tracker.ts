@@ -8,7 +8,7 @@ import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import { isWithinRoot } from '../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import type {
   WorkspaceGenerationGuard,
   WorkspaceRuntime,
