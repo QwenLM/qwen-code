@@ -15593,9 +15593,22 @@ export function createSessionControlPlane(
       );
       if (ModelTurnBoundary.requested(req)) {
         return entry.modelBoundary.select(entry, req, async (change) => {
-          assertLivePromptEntry(sessionId, entry);
-          if (entry.closing) throw new SessionNotFoundError(sessionId);
-          assertChannelAdmitsPrompts(entry);
+          try {
+            assertLivePromptEntry(sessionId, entry);
+            if (entry.closing) throw new SessionNotFoundError(sessionId);
+            assertChannelAdmitsPrompts(entry);
+          } catch (error) {
+            entry.events.publish({
+              type: 'model_switch_failed',
+              data: {
+                sessionId: entry.sessionId,
+                requestedModelId: req.modelId,
+                error: extractErrorMessage(error),
+              },
+              ...(originatorClientId ? { originatorClientId } : {}),
+            });
+            throw error;
+          }
           const source =
             originatorClientId && entry.clientIds.has(originatorClientId)
               ? context

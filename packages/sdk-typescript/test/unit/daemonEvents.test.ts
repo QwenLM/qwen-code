@@ -26,6 +26,34 @@ import type {
 } from '../../src/daemon/events.js';
 import type { DaemonEvent } from '../../src/daemon/types.js';
 
+it('recognizes model pending snapshots without counting them as unrecognized', () => {
+  const event: DaemonEvent = {
+    v: 1,
+    type: 'model_pending_changed',
+    data: {
+      sessionId: 'session',
+      epoch: 'epoch',
+      revision: 2,
+      id: 'intent',
+      modelId: 'next-model',
+      defaultScope: 'Workspace',
+    },
+  };
+  expect(DAEMON_KNOWN_EVENT_TYPE_VALUES).toContain('model_pending_changed');
+  expect(asKnownDaemonEvent(event)).toBe(event);
+  const state = reduceDaemonSessionEvent(createDaemonSessionViewState(), event);
+  expect(state.unrecognizedKnownEventCount).toBe(0);
+  expect(
+    asKnownDaemonEvent({
+      ...event,
+      data: { ...event.data, defaultScope: 'System' },
+    }),
+  ).toBeUndefined();
+  expect(
+    asKnownDaemonEvent({ ...event, data: { ...event.data, revision: -1 } }),
+  ).toBeUndefined();
+});
+
 it('accepts an explicitly cleared model after subscription logout', () => {
   const event: DaemonEvent = {
     v: 1,

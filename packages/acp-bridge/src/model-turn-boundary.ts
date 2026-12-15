@@ -75,18 +75,19 @@ export class ModelTurnBoundary {
     }
     if (meta?.['modelAtTurnBoundary'] !== true) return apply();
     const scope = meta['modelDefaultScope'];
-    if (
-      meta[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false &&
-      scope !== 'User' &&
-      scope !== 'Workspace'
-    ) {
+    const persistDefault =
+      meta[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false;
+    if (persistDefault && scope !== 'User' && scope !== 'Workspace') {
       throw new Error('Missing model default scope');
     }
     if (owner.promptActive || owner.goalTurnActive || owner.backgroundTurn) {
       this.pending = {
         id: randomUUID(),
         modelId: req.modelId,
-        defaultScope: typeof scope === 'string' ? scope : undefined,
+        defaultScope:
+          persistDefault && (scope === 'User' || scope === 'Workspace')
+            ? scope
+            : undefined,
         apply,
       };
       this.publish(owner);

@@ -5,6 +5,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { modelScopeProps, useModelScope } from './ModelScope';
 import { readModelBoundary } from '../daemon/session/model-selection';
+import { normalizeDaemonEvent } from '@qwen-code/sdk/daemon';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -68,6 +69,51 @@ describe('model selection scope', () => {
     } finally {
       act(() => root.unmount());
     }
+  });
+  it('hides scope controls when the daemon does not report the boundary capability', () => {
+    function Picker() {
+      const { scopeControl } = useModelScope(
+        { busy: true },
+        undefined,
+        false,
+        vi.fn(),
+        [],
+        false,
+      );
+      return <>{scopeControl ?? <span data-no-scope />}</>;
+    }
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <Picker />
+          </I18nProvider>,
+        );
+      });
+      expect(
+        container.querySelector('[data-web-shell-model-scope]'),
+      ).toBeNull();
+      expect(container.querySelector('[data-no-scope]')).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+  it('normalizes pending model events without adding transcript debug output', () => {
+    expect(
+      normalizeDaemonEvent({
+        v: 1,
+        type: 'model_pending_changed',
+        data: {
+          sessionId: 'session',
+          epoch: 'epoch',
+          revision: 1,
+          id: 'intent',
+          modelId: 'next-model',
+        },
+      } as Parameters<typeof normalizeDaemonEvent>[0]),
+    ).toEqual([]);
   });
   it('rejects stale pending snapshots and does not infer a scope from a workspace', () => {
     const cleared = { sessionId: 'a', epoch: 'old', revision: 2 };

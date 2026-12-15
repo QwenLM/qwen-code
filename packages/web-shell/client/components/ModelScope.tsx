@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   DaemonConnectionState,
   DaemonSessionActions,
@@ -16,19 +16,12 @@ export interface ModelScopeState {
   pending?: DaemonConnectionState['modelBoundary'];
 }
 
-export function modelScopeProps(
-  connection: DaemonConnectionState,
+function buildModelScopeProps(
+  boundary: DaemonConnectionState['modelBoundary'] | undefined,
+  scope: unknown,
   busy: boolean,
-  disabled = false,
+  disabled: boolean,
 ): { modelScope?: ModelScopeState; modelControlsDisabled?: boolean } {
-  const { sessionId, context, modelBoundary } = connection;
-  if (!sessionId) return {};
-  const scope =
-    context?.sessionId === sessionId
-      ? context.state._meta?.['modelDefaultScope']
-      : undefined;
-  const boundary =
-    modelBoundary?.sessionId === sessionId ? modelBoundary : undefined;
   return {
     modelControlsDisabled: disabled || (busy && !boundary),
     modelScope: {
@@ -40,6 +33,45 @@ export function modelScopeProps(
       pending: boundary,
     },
   };
+}
+
+function scopeInputs(connection: DaemonConnectionState) {
+  const { sessionId, context, modelBoundary } = connection;
+  return {
+    sessionId,
+    scope:
+      sessionId && context?.sessionId === sessionId
+        ? context.state?._meta?.['modelDefaultScope']
+        : undefined,
+    boundary:
+      sessionId && modelBoundary?.sessionId === sessionId
+        ? modelBoundary
+        : undefined,
+  };
+}
+
+export function modelScopeProps(
+  connection: DaemonConnectionState,
+  busy: boolean,
+  disabled = false,
+): { modelScope?: ModelScopeState; modelControlsDisabled?: boolean } {
+  const { sessionId, scope, boundary } = scopeInputs(connection);
+  if (!sessionId) return {};
+  return buildModelScopeProps(boundary, scope, busy, disabled);
+}
+
+export function useModelScopeProps(
+  connection: DaemonConnectionState,
+  busy: boolean,
+  disabled = false,
+): { modelScope?: ModelScopeState; modelControlsDisabled?: boolean } {
+  const { sessionId, scope, boundary } = scopeInputs(connection);
+  const hasSession = Boolean(sessionId);
+  return useMemo(
+    () =>
+      hasSession ? buildModelScopeProps(boundary, scope, busy, disabled) : {},
+    [hasSession, boundary, scope, busy, disabled],
+  );
 }
 
 export function useModelScope(
@@ -57,14 +89,27 @@ export function useModelScope(
   useEffect(() => {
     setDefaultTarget(undefined);
   }, [open, targetKey]);
+  const defaultScope = scope?.defaultScope;
+  const selectModel = useCallback(
+    (modelId: string) => {
+      if (persist) onSelect?.(modelId, { defaultScope });
+      else onSelect?.(modelId);
+      setDefaultTarget(undefined);
+    },
+    [defaultScope, onSelect, persist],
+  );
+  const showScopeControl = Boolean(
+    scope && (scope.defaultScope || scope.pending),
+  );
   return {
-    scopeControl: scope && (
-      <ModelScope
-        scope={scope}
-        checked={persist}
-        onChange={(value) => setDefaultTarget(value ? targetKey : undefined)}
-      />
-    ),
+    scopeControl:
+      showScopeControl && scope ? (
+        <ModelScope
+          scope={scope}
+          checked={persist}
+          onChange={(value) => setDefaultTarget(value ? targetKey : undefined)}
+        />
+      ) : undefined,
     pendingModel: scope?.pending?.id && (
       <PendingModel
         pending={scope.pending}
@@ -73,11 +118,7 @@ export function useModelScope(
         onSelect={onSelect}
       />
     ),
-    selectModel(modelId: string) {
-      if (persist) onSelect?.(modelId, { defaultScope: scope?.defaultScope });
-      else onSelect?.(modelId);
-      setDefaultTarget(undefined);
-    },
+    selectModel,
   };
 }
 

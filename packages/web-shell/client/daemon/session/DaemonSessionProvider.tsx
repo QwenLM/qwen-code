@@ -4068,11 +4068,16 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   : current.providers
                 : undefined,
               supportedCommands: supportedCommands ?? current.supportedCommands,
-              modelBoundary: readModelBoundary(
-                activeSession.sessionId,
-                context?.state?.['modelBoundary'],
-                current.modelBoundary,
-              ),
+              modelBoundary:
+                context?.state !== undefined
+                  ? readModelBoundary(
+                      activeSession.sessionId,
+                      context.state['modelBoundary'],
+                      current.modelBoundary,
+                    )
+                  : current.modelBoundary?.sessionId === activeSession.sessionId
+                    ? current.modelBoundary
+                    : undefined,
               context: nextContext
                 ? {
                     ...nextContext,

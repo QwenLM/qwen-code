@@ -105,6 +105,7 @@ describe('bridge session/set_model persistDefault metadata', () => {
           modelId,
           _meta: {
             modelAtTurnBoundary: true,
+            modelDefaultScope: 'User',
             cancelPendingModel,
             [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
           },
@@ -115,10 +116,11 @@ describe('bridge session/set_model persistDefault metadata', () => {
       const pending = async () =>
         (await bridge.getSessionContextStatus(sessionId)).state[
           'modelBoundary'
-        ] as { id?: string; modelId?: string };
+        ] as { id?: string; modelId?: string; defaultScope?: string };
       await select('a');
       const a = await pending();
       expect(a.modelId).toBe('a');
+      expect(a.defaultScope).toBeUndefined();
       await select('', a.id);
       expect((await pending()).id).toBeUndefined();
       await select('b');

@@ -293,7 +293,7 @@ import { DaemonStatusCardsContext } from './components/messages/daemon-status-ca
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
 import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
-import { modelScopeProps } from './components/ModelScope';
+import { useModelScopeProps } from './components/ModelScope';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
   type ComposerSubmitCommit,
@@ -27304,6 +27304,12 @@ export function App({
     closeArtifactPanel,
   );
 
+  const modelScopeProps = useModelScopeProps(
+    connection,
+    streamingState !== 'idle' || sessionHasActivePrompt,
+    modelActionBusy || sessionWriteBlocked,
+  );
+
   const embeddedChatPaneProps = {
     showResponseTokensPerSecond,
     modelManagement,
@@ -31018,7 +31024,7 @@ export function App({
                               ? () => setShowAuthDialog(true)
                               : undefined,
                           modelPickerScope,
-                          ...(!managedMode && modelScopeProps(connection, streamingState !== 'idle' || sessionHasActivePrompt, modelActionBusy || sessionWriteBlocked)),
+                          ...(!managedMode ? modelScopeProps : {}),
                           unavailableModels,
                           mountUnavailableModelTooltip,
                           onSelectMode: handleSetMode,

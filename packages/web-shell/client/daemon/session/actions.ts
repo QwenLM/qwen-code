@@ -457,6 +457,7 @@ export function getConnectionAfterSessionClear(
     // check refetch fresh data for the next session.
     delete next.supportedCommands;
     delete next.context;
+    delete next.modelBoundary;
     delete next.reasoning;
     delete next.workflowMode;
     delete next.workflowModePending;

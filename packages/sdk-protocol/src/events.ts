@@ -44,6 +44,7 @@ export const DAEMON_KNOWN_EVENT_TYPE_VALUES = [
   'permission_already_resolved',
   'model_switched',
   'model_switch_failed',
+  'model_pending_changed',
   'session_died',
   'session_closed',
   'session_metadata_updated',
@@ -282,6 +283,16 @@ export interface DaemonModelSwitchFailedData {
   sessionId: string;
   requestedModelId: string;
   error: string;
+  [key: string]: unknown;
+}
+
+export interface DaemonModelPendingChangedData {
+  sessionId: string;
+  epoch?: string;
+  revision: number;
+  id?: string;
+  modelId?: string;
+  defaultScope?: 'User' | 'Workspace';
   [key: string]: unknown;
 }
 
@@ -1067,6 +1078,10 @@ export type DaemonModelSwitchFailedEvent = DaemonEventEnvelope<
   'model_switch_failed',
   DaemonModelSwitchFailedData
 >;
+export type DaemonModelPendingChangedEvent = DaemonEventEnvelope<
+  'model_pending_changed',
+  DaemonModelPendingChangedData
+>;
 export type DaemonSessionDiedEvent = DaemonEventEnvelope<
   'session_died',
   DaemonSessionDiedData
@@ -1286,6 +1301,7 @@ export type DaemonSessionEvent =
   | DaemonSessionUpdateEvent
   | DaemonModelSwitchedEvent
   | DaemonModelSwitchFailedEvent
+  | DaemonModelPendingChangedEvent
   | DaemonSessionDiedEvent
   | DaemonSessionClosedEvent
   | DaemonSessionMetadataUpdatedEvent
@@ -1770,6 +1786,10 @@ export function asKnownDaemonEvent(
       return isModelSwitchFailedData(event.data)
         ? (event as DaemonModelSwitchFailedEvent)
         : undefined;
+    case 'model_pending_changed':
+      return isModelPendingChangedData(event.data)
+        ? (event as DaemonModelPendingChangedEvent)
+        : undefined;
     case 'session_died':
       return isSessionDiedData(event.data)
         ? (event as DaemonSessionDiedEvent)
@@ -2161,6 +2181,11 @@ export function reduceDaemonSessionEvent(
         ...base,
         sessionId: event.data.sessionId,
         lastModelSwitchFailure: event.data,
+      };
+    case 'model_pending_changed':
+      return {
+        ...base,
+        sessionId: event.data.sessionId,
       };
     case 'session_died':
       return {
@@ -2830,6 +2855,22 @@ function isModelSwitchFailedData(
     isNonEmptyString(value['sessionId']) &&
     isNonEmptyString(value['requestedModelId']) &&
     isNonEmptyString(value['error'])
+  );
+}
+
+function isModelPendingChangedData(
+  value: unknown,
+): value is DaemonModelPendingChangedData {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value['sessionId']) &&
+    isNonNegativeInteger(value['revision']) &&
+    (value['epoch'] === undefined || isNonEmptyString(value['epoch'])) &&
+    (value['id'] === undefined || isNonEmptyString(value['id'])) &&
+    (value['modelId'] === undefined || isNonEmptyString(value['modelId'])) &&
+    (value['defaultScope'] === undefined ||
+      value['defaultScope'] === 'User' ||
+      value['defaultScope'] === 'Workspace')
   );
 }
 
