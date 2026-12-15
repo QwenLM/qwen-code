@@ -117,6 +117,8 @@ export type DaemonWorkflowModeStatus =
 
 export interface DaemonConnectionState {
   status: DaemonConnectionStatus;
+  /** A saved worktree failed safety checks and needs user intervention. */
+  worktreeRestoreBlocked?: boolean;
   runtimeStopped?: boolean;
   runtimeStopPersistenceUnconfirmed?: boolean;
   capacityRecovery?: {

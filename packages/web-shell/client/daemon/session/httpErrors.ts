@@ -90,6 +90,20 @@ function conflictCode(error: unknown): unknown {
   return isRecord(error.body) ? error.body['code'] : undefined;
 }
 
+export function isWorktreeRestoreIntegrityError(error: unknown): boolean {
+  return [
+    'worktree_sidecar_invalid',
+    'worktree_workspace_unavailable',
+    'worktree_workspace_mismatch',
+    'worktree_checkout_unavailable',
+    'worktree_path_invalid',
+    'worktree_marker_invalid',
+    'worktree_marker_missing',
+    'worktree_active_session_conflict',
+    'worktree_relocation_rejected',
+  ].includes(String(conflictCode(error)));
+}
+
 /**
  * The daemon answers 409 `{ code: 'session_archived' }` for every active-route
  * load/resume/attach of an archived session. A plain 409 (for example a

@@ -30337,6 +30337,11 @@ export function App({
                         }
                         composerStatus={
                           <>
+                        {connection.worktreeRestoreBlocked && connection.error && (
+                          <div className={styles.composerActionTip} role="alert" data-testid="worktree-restore-blocked">
+                            <span className={styles.composerActionTipText}>{connection.error}</span>
+                          </div>
+                        )}
                         {connection.runtimeStopped && (
                           <div className={styles.composerActionTip} role="status" data-testid="workspace-runtime-stopped">
                             <span className={styles.composerActionTipText}>{t('capacityChoice.stopped')}

@@ -167,6 +167,10 @@ Each mode chooses its own injection mechanism, but the user-visible behavior is 
 
 The model is **not** automatically `chdir`'d into the worktree — the reminder is what keeps it routing edits through the worktree path.
 
+## Web Shell session restore
+
+When restoring a Web Shell session, Qwen Code checks that the saved worktree still belongs to the expected workspace and is available. If the checkout or its ownership information is missing, inaccessible, or inconsistent, the session stops instead of running in another directory. The Web Shell shows a recovery message; check the workspace and worktree before retrying, or archive the session. Restoring does not automatically recreate or delete the checkout.
+
 ## Sub-Agent Isolation
 
 The `agent` tool accepts an optional `isolation: "worktree"` parameter. When set, Qwen Code creates an ephemeral worktree under the configured `worktree.root` (default `<repoRoot>/.qwen/worktrees/agent-<7hex>/`) before the sub-agent starts, and:

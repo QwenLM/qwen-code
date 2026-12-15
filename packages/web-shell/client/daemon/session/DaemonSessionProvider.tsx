@@ -124,6 +124,7 @@ import {
   isClosingSessionLoadError,
   isRecord,
   isRestoreInProgressLoadError,
+  isWorktreeRestoreIntegrityError,
   isRetryablePayloadTooLargeHttpError,
   isSessionArchivedHttpError,
   isWorkspaceChangedHttpError,
@@ -2364,6 +2365,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               setConnection((current) => ({
                 ...current,
                 status: 'connecting',
+                worktreeRestoreBlocked: false,
                 error: undefined,
                 errorStatus: resolveConnectionErrorStatus(
                   undefined,
@@ -5154,11 +5156,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           // past them).
           flushTranscriptSync();
           const capacityRejected = isAcpChildCapacityError(error);
-          const message = capacityRejected
-            ? getTranslator('en')('daemon.capacity.exhausted')
-            : error instanceof Error
-              ? error.message
-              : String(error);
+          const worktreeIntegrityError = isWorktreeRestoreIntegrityError(error);
+          const message = worktreeIntegrityError
+            ? 'This session cannot be restored safely. Check the workspace and worktree before retrying, or archive the session.'
+            : capacityRejected
+              ? getTranslator('en')('daemon.capacity.exhausted')
+              : error instanceof Error
+                ? error.message
+                : String(error);
           const errorStatus = extractHttpStatus(error);
           if (
             activeSessionContextRef.current?.kind === 'standalone' &&
@@ -5308,6 +5313,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           }
           if (
             capacityRejected ||
+            worktreeIntegrityError ||
             (session === undefined &&
               activeSessionContextRef.current?.kind === 'standalone' &&
               isSessionWriterBlockedCode(getDaemonErrorCode(error))) ||
@@ -5323,6 +5329,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             setConnection((current) => ({
               ...current,
               status: 'error',
+              worktreeRestoreBlocked: worktreeIntegrityError,
               capacityRecovery:
                 capacityRejected && recoverySessionId
                   ? {
