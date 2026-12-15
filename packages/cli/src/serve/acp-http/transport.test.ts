@@ -42,14 +42,16 @@ import {
   SystemOverloadedError,
   TotalSessionLimitExceededError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import {
-  SessionOrganizationService,
-  SessionIdCaseConflictError,
-  SessionService,
-  Storage,
   readSessionPrs,
   upsertSessionPr,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  SessionIdCaseConflictError,
+  SessionService,
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   resetHomeEnvBootstrapForTesting,
   SettingScope,
@@ -9333,17 +9335,28 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
   });
 
   it('dispatches _qwen/workspace/voice', async () => {
+    const getSpy = vi.spyOn(fakeWorkspace, 'getWorkspaceVoiceStatus');
     const connId = await initialize();
     const connStream = await openStream(connId);
-    const got = takeFrames(connStream, 1);
+    const got = takeFrames(connStream, 2);
     await new Promise((r) => setTimeout(r, 50));
     await post(connId, {
       jsonrpc: '2.0',
       id: 219,
       method: '_qwen/workspace/voice',
-      params: {},
+      params: { includeModels: false },
     });
-    const frames = (await got) as Array<{ id: number; result?: unknown }>;
+    await post(connId, {
+      jsonrpc: '2.0',
+      id: 220,
+      method: '_qwen/workspace/voice',
+      params: { includeModels: 'no' },
+    });
+    const frames = (await got) as Array<{
+      id: number;
+      result?: unknown;
+      error?: { code: number; message: string };
+    }>;
     expect(frames[0]).toMatchObject({
       id: 219,
       result: {
@@ -9352,6 +9365,14 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         enabled: false,
       },
     });
+    expect(getSpy).toHaveBeenCalledWith(expect.anything(), {
+      includeModels: false,
+    });
+    expect(frames[1]).toMatchObject({
+      id: 220,
+      error: { code: -32602 },
+    });
+    getSpy.mockRestore();
   });
 
   it('dispatches _qwen/workspace/voice/set', async () => {

@@ -82,6 +82,10 @@ import {
   type WorkspaceOverviewSnapshot,
   type WorkspaceSessionStats,
 } from './workspaceOverviewModel';
+import {
+  useWorkspaceCreations,
+  type SidebarCreations,
+} from './PendingSessions';
 import styles from './WorkspaceSection.module.css';
 import sidebarStyles from './WebShellSidebar.module.css';
 import { useSessionCatalogQuery } from '../../session-catalog/session-catalog-hooks';
@@ -201,6 +205,7 @@ interface WorkspaceSectionProps {
       tree?: SessionTreeRenderOptions;
     },
   ) => ReactNode;
+  creations?: SidebarCreations;
   pendingSession?: {
     key: string;
     sessionId?: string;
@@ -352,6 +357,7 @@ export function WorkspaceSection({
   onExpandedChange,
   renderSessions = true,
   renderSession,
+  creations,
   pendingSession,
   mapSession,
   showSessionDetails = true,
@@ -534,7 +540,12 @@ export function WorkspaceSection({
     sessionsPage,
     sessionsStale,
   ]);
-  const sessions = sessionsResult.sessions;
+  const { sessions, pending, local } = useWorkspaceCreations(
+    sessionsEnabled ? creations : undefined,
+    workspace.cwd,
+    sourceType,
+    sessionsResult.sessions,
+  );
   const loadError =
     Boolean(sessionsResult.error) || (!available && !sessionsPage);
 
@@ -879,7 +890,9 @@ export function WorkspaceSection({
   );
   const searchedSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    const scoped = sessions.map((session) => mapSession?.(session) ?? session);
+    const scoped = sessions
+      .filter((session) => !session.scheduledTaskPending)
+      .map((session) => mapSession?.(session) ?? session);
     if (!query) return scoped;
     const localMatches = scoped.filter((session) => {
       const label = (session.displayName || '').toLowerCase();
@@ -1412,6 +1425,7 @@ export function WorkspaceSection({
   const showsEmpty =
     !loadError &&
     emptyCondition &&
+    !pending &&
     !pendingSession &&
     !(sessionsLoading && sessionsPage === undefined);
   const showsDirectList =
@@ -1484,15 +1498,21 @@ export function WorkspaceSection({
           : undefined
       }
     >
+      {pending}
       {pendingSession &&
       !pendingSessionMatched &&
       !fulfilledPendingSessions.current.has(pendingSession.key)
         ? pendingSession.node
         : null}
       {loadError ? (
-        <div className={styles.error} role="status">
-          {loadErrorLabel}
-        </div>
+        <>
+          {visibleSessions
+            .filter((row) => local.some((s) => s.sessionId === row.sessionId))
+            .map((row) => renderSessionWithSnippet(row))}
+          <div className={styles.error} role="status">
+            {loadErrorLabel}
+          </div>
+        </>
       ) : emptyCondition ? null : channelGroupEntries ? (
         <>
           {channelGroupEntries.map(({ group, tree, preview, groupLimited }) => (

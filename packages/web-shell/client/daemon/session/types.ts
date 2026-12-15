@@ -211,6 +211,16 @@ export interface DaemonConnectionState {
    * matches the current sessionId.
    */
   artifactCountHintSessionId?: string;
+  /**
+   * Session title captured from a list/search summary or handoff at switch
+   * time, shown in the header while the load response is in flight (and until
+   * status/catalog hydration settles on daemons that omit displayName from
+   * `/load`). Keyed to `displayNameHintSessionId` so a switch cannot leak the
+   * previous session's title.
+   */
+  displayNameHint?: string;
+  /** Session the displayNameHint belongs to. */
+  displayNameHintSessionId?: string;
   error?: string;
   /** Latest HTTP error status kept for diagnostics; use missingSession for UI. */
   errorStatus?: number;
@@ -434,6 +444,11 @@ export interface DaemonSessionNotice {
   message: string;
   debugMessage?: string;
   recoverable?: boolean;
+  gitLock?: {
+    stale: boolean;
+    lockPath: string;
+    ageMs?: number;
+  };
   sourceRetry?: () => Promise<void>;
   createdAt: number;
 }
@@ -689,6 +704,9 @@ export interface DaemonSessionActions {
       /** Artifact count from the clicked session's list summary, shown in
        * the header entry before the load response lands. Omit when unknown. */
       artifactCountHint?: number;
+      /** Display title from the clicked session's summary or handoff, shown
+       * in the header before the load response lands. Omit when unknown. */
+      displayNameHint?: string;
       /**
        * Hydrated client returned by restoreWorktreeSession. Ownership moves
        * to this load; the provider consumes its replay instead of loading again.

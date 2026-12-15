@@ -22,6 +22,7 @@ import {
   ToolDetailsContext,
   type ToolDetailsLoader,
 } from '../messages/tools/ToolDetailsContext';
+import { managedToolDetailsLoader } from './managed-tool-details';
 import { ChatSurface } from '../../chat-core/ChatSurface';
 import type { WorkspaceSelectorOption } from '../WorkspaceSelector';
 import { WelcomeHeader } from '../WelcomeHeader';
@@ -95,9 +96,11 @@ import {
   type ManagedArchivedSessionsStatus,
 } from './ManagedArchivedSessions';
 import { isManagedSessionRunning } from './managed-agent-provider';
-import { ManagedToolResultPanel } from './ManagedToolResultPanel';
+import { ManagedRightPanel } from './ManagedRightPanel';
+import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import { ManagedArtifactLibraryPage } from './ManagedArtifactLibraryPage';
 import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
+import { ManagedUpgrade } from './ManagedUpgrade';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
 import { useManagedTasks } from './use-managed-tasks';
 import { ManagedChildSessionView } from './ManagedChildSessionView';
@@ -233,6 +236,7 @@ export function ManagedSessionsPage({
   onSelectWorkspace,
   onSessionWorkspaceChange,
   managedAgentProvider,
+  enableDeploymentUpgrade,
   hostSessionOnly = false,
   navigationTarget,
   archivedNavigationTarget,
@@ -261,6 +265,7 @@ export function ManagedSessionsPage({
   onSelectWorkspace?: (workspaceId: string) => void;
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
   managedAgentProvider?: ManagedAgentProvider;
+  enableDeploymentUpgrade?: boolean;
   hostSessionOnly?: boolean;
   /** Null keeps home layout while its sidebar slot is temporarily unmounted. */
   navigationTarget?: HTMLElement | null;
@@ -295,6 +300,7 @@ export function ManagedSessionsPage({
         onSelectWorkspace={onSelectWorkspace}
         onSessionWorkspaceChange={onSessionWorkspaceChange}
         provider={managedAgentProvider}
+        showUpgrade={enableDeploymentUpgrade === true && !hostSessionOnly}
         hostSessionOnly={hostSessionOnly}
         cancellationEnabled={managedAgentProvider.canCancel}
         navigationTarget={navigationTarget}
@@ -404,6 +410,7 @@ function ManagedSessionsContent({
   onSelectWorkspace,
   onSessionWorkspaceChange,
   provider,
+  showUpgrade,
   hostSessionOnly,
   cancellationEnabled,
   navigationTarget,
@@ -433,6 +440,7 @@ function ManagedSessionsContent({
   onSelectWorkspace?: (workspaceId: string) => void;
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
   provider: ManagedAgentProvider;
+  showUpgrade: boolean;
   hostSessionOnly: boolean;
   cancellationEnabled: boolean;
   navigationTarget?: HTMLElement | null;
@@ -731,15 +739,106 @@ function ManagedSessionsContent({
       summary?.sessionId === sessionId && summary?.capabilities.recap === true,
   });
   const [pendingRestoreFailed, setPendingRestoreFailed] = useState(false);
+  const outputRequestSeq = useRef(0);
+  const outputTriggerRef = useRef<HTMLElement | null>(null);
+  const captureOutputTrigger = useCallback(() => {
+    const activeEl = getShadowAwareActiveElement(pageRef.current);
+    outputTriggerRef.current =
+      activeEl instanceof HTMLElement ? activeEl : null;
+  }, []);
+  const restoreOutputFocus = useCallback(() => {
+    const trigger = outputTriggerRef.current;
+    outputTriggerRef.current = null;
+    const target = trigger?.isConnected
+      ? trigger
+      : (sessionsNavRef.current ?? pageRef.current);
+    if (!target) return;
+    // Mark programmatic focus return so triggers with focus-open popovers
+    // (such as the context-usage ring) keep focus without re-popping a card
+    // immediately after the user dismissed the panel.
+    target.dataset.focusRestore = '1';
+    try {
+      target.focus();
+    } finally {
+      delete target.dataset.focusRestore;
+    }
+  }, []);
   const [outputTarget, setOutputTarget] = useState<{
     sessionId: string;
     itemId?: string;
+    kind?: string;
+    requestId: number;
   }>();
-  useEffect(() => setOutputTarget(undefined), [provider, sessionId]);
+  const openRightPanel = (target: {
+    sessionId: string;
+    itemId?: string;
+    kind?: string;
+  }) => {
+    captureOutputTrigger();
+    setOutputTarget({ ...target, requestId: ++outputRequestSeq.current });
+  };
   useEffect(() => {
-    if (detail.summary && !detail.summary.capabilities.artifacts)
+    setOutputTarget(undefined);
+    outputTriggerRef.current = null;
+  }, [provider, sessionId]);
+  useEffect(() => {
+    if (
+      detail.summary &&
+      !detail.summary.capabilities.artifacts &&
+      !detail.summary.capabilities.diagnostics
+    )
       setOutputTarget(undefined);
   }, [detail.summary]);
+  const canDockRightPanel = useIsLargeScreen('(min-width: 1001px)');
+  // Revision bumps briefly drop the summary while the panel stays mounted;
+  // keep the last known capabilities so the open tab and its gates survive
+  // the reload window instead of falling back to provider-wide readers.
+  // The owner keys ride in the ref and are matched at render time: an
+  // effect-only clear would leave the previous session's capabilities
+  // readable in the synchronous first frame of a session switch.
+  const lastCapabilitiesRef = useRef<{
+    provider: ManagedAgentProvider;
+    sessionId: string;
+    capabilities: ManagedAgentSessionSummary['capabilities'];
+  } | null>(null);
+  useEffect(() => {
+    if (summary && summary.sessionId === sessionId)
+      lastCapabilitiesRef.current = {
+        provider,
+        sessionId,
+        capabilities: summary.capabilities,
+      };
+  }, [summary, sessionId, provider]);
+  const knownCapabilities = lastCapabilitiesRef.current;
+  const panelCapabilities =
+    summary?.capabilities ??
+    (knownCapabilities &&
+    knownCapabilities.provider === provider &&
+    knownCapabilities.sessionId === sessionId
+      ? knownCapabilities.capabilities
+      : undefined);
+  // The right panel hosts capability-gated contributions (tool results,
+  // usage & time, context); either capability keeps it reachable. A transient
+  // failed summary read must not unmount the panel: the usage tab surfaces its
+  // own read failure, mirroring the tool-results branch.
+  const rightPanelAvailable = Boolean(
+    (panelCapabilities?.artifacts && provider.toolResults) ||
+      (panelCapabilities?.diagnostics && provider.diagnostics),
+  );
+  // Keep the right panel mounted across transient `interactive` dips (opening
+  // a side panel or view switch), mirroring ManagedTerminalPanel so opened
+  // tabs survive; `interactive` is forwarded to close any portaled drawer.
+  const outputPanelVisible = Boolean(
+    outputTarget &&
+      outputTarget.sessionId === sessionId &&
+      sessionId &&
+      (!summary || rightPanelAvailable) &&
+      (provider.toolResults || provider.diagnostics),
+  );
+  // The wide task panel owns the dock; the right panel floats over it rather
+  // than squeezing the chat column, mirroring the daemon split-view choice.
+  const rightPanelFloating = taskPanelOpen && wideTasks;
+  const rightPanelDocked = outputPanelVisible && canDockRightPanel;
   // The library belongs to the workspace, not the open session: it survives
   // session selection and clears only when the provider identity changes.
   const [artifactLibraryWorkspace, setArtifactLibraryWorkspace] = useState<{
@@ -750,25 +849,24 @@ function ManagedSessionsContent({
   const loadToolDetails = useMemo<ToolDetailsLoader | undefined>(() => {
     const reader = provider.toolDetails;
     if (!sessionId || !reader) return undefined;
-    return async (callId, signal) => {
-      const itemId = callId.slice(callId.lastIndexOf(':') + 1);
-      const detail = await reader.get(sessionId, itemId, { clientId, signal });
-      return {
-        args: detail.input ?? undefined,
-        rawOutput:
-          detail.shellResult ??
-          (detail.output === null
-            ? undefined
-            : detail.output +
-              (detail.truncated ? `\n${t('managed.truncated')}` : '')),
-      };
-    };
+    return managedToolDetailsLoader(
+      reader,
+      sessionId,
+      clientId,
+      t('managed.truncated'),
+    );
   }, [provider, sessionId, clientId, t]);
   const openResult = useCallback(
     (itemId: string) => {
-      if (sessionId) setOutputTarget({ sessionId, itemId });
+      if (!sessionId) return;
+      captureOutputTrigger();
+      setOutputTarget({
+        sessionId,
+        itemId,
+        requestId: ++outputRequestSeq.current,
+      });
     },
-    [sessionId],
+    [captureOutputTrigger, sessionId],
   );
   const pendingKey = `qwen-managed-pending:${provider.storageKey}:${clientId}${hostSessionOnly ? `:host:${sessionId ?? ''}` : ''}`;
   const [pending, setPending] = useState<PendingPrompt | undefined>(() =>
@@ -1982,6 +2080,9 @@ function ManagedSessionsContent({
       !detail.signals?.session &&
       provider.diagnostics,
   );
+  const contextUsageRevision = currentSummary
+    ? `${currentSummary.compactionRevision}:${currentSummary.modelSelection?.revision}:${currentSummary.workspace?.contextRevision}:${currentSummary.phase}:${currentSummary.activeTurnId}`
+    : undefined;
   const openDiagnostics = useCallback(
     (initialTab: ManagedDiagnosticsTab, trigger?: HTMLElement | null) => {
       if (!currentSummary || !diagnosticsAvailable) return;
@@ -2627,7 +2728,8 @@ function ManagedSessionsContent({
         />
       )}
       {(home || gateway) && (
-        <div className="flex justify-end">
+        <div className="flex flex-wrap justify-end">
+          {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
           <ManagedSurfaceDecisionsDialog />
         </div>
       )}
@@ -2637,6 +2739,7 @@ function ManagedSessionsContent({
             {t('managed.new')}
           </Button>
           <div className="flex flex-wrap items-center gap-2">
+            {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
             <ManagedSurfaceDecisionsDialog />
             <Button variant="ghost" onClick={refresh}>
               {t('managed.refresh')}
@@ -2675,14 +2778,24 @@ function ManagedSessionsContent({
       <div
         className={`grid min-h-0 flex-1 gap-4 ${home || gateway ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
         style={
-          taskPanelOpen && wideTasks
+          rightPanelFloating
             ? {
                 gridTemplateColumns:
                   home || gateway
                     ? 'minmax(0,1fr) 360px'
                     : 'minmax(180px,240px) minmax(0,1fr) 360px',
               }
-            : undefined
+            : rightPanelDocked
+              ? {
+                  // The sidebar grid child renders null for home/gateway, so
+                  // the docked template must drop its track too (same rule as
+                  // the floating branch above).
+                  gridTemplateColumns:
+                    home || gateway
+                      ? 'minmax(0,1fr) minmax(320px,420px)'
+                      : 'minmax(180px,240px) minmax(0,1fr) minmax(320px,420px)',
+                }
+              : undefined
         }
       >
         {hostSessionOnly || gateway
@@ -2755,14 +2868,18 @@ function ManagedSessionsContent({
                   setTaskPanelSession(taskPanelOpen ? undefined : sessionId)
                 }
                 rightPanelOpen={Boolean(outputTarget)}
-                rightPanelAvailable={Boolean(
-                  summary.capabilities.artifacts && provider.toolResults,
-                )}
-                onToggleRightPanel={() =>
-                  setOutputTarget(
-                    outputTarget ? undefined : { sessionId: summary.sessionId },
-                  )
-                }
+                rightPanelAvailable={rightPanelAvailable}
+                onToggleRightPanel={() => {
+                  if (outputTarget) {
+                    setOutputTarget(undefined);
+                    // Docked has no Radix FocusScope; drawer unmount restores
+                    // focus through ManagedRightPanel's onCloseAutoFocus hook.
+                    if (canDockRightPanel && !rightPanelFloating)
+                      restoreOutputFocus();
+                    return;
+                  }
+                  openRightPanel({ sessionId: summary.sessionId });
+                }}
               />
             </div>
           )}
@@ -2825,15 +2942,23 @@ function ManagedSessionsContent({
                   {t('managed.modelPreset')}: {displayedModel}
                 </span>
               )}
-              {summary.capabilities.artifacts && provider.toolResults && (
+              {rightPanelAvailable && (
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() =>
-                    setOutputTarget({ sessionId: summary.sessionId })
-                  }
+                  onClick={() => {
+                    openRightPanel({
+                      sessionId: summary.sessionId,
+                      kind:
+                        summary.capabilities.artifacts && provider.toolResults
+                          ? 'tool_results'
+                          : 'usage',
+                    });
+                  }}
                 >
-                  {t('managed.result.outputs')}
+                  {summary.capabilities.artifacts && provider.toolResults
+                    ? t('managed.result.outputs')
+                    : t('tokenUsage.title')}
                 </Button>
               )}
             </div>
@@ -3399,7 +3524,10 @@ function ManagedSessionsContent({
                     ? compression.controls
                     : undefined,
                   onOpenContextUsage: diagnosticsAvailable
-                    ? () => openDiagnostics('context')
+                    ? () => {
+                        if (sessionId)
+                          openRightPanel({ sessionId, kind: 'context' });
+                      }
                     : undefined,
                   currentMode: summary?.approvalMode ?? '',
                   planMode: summary?.planMode === true,
@@ -3764,21 +3892,6 @@ function ManagedSessionsContent({
             <div className="flex shrink-0 justify-end">{cancelButton}</div>
           )}
           {interactive &&
-            outputTarget &&
-            outputTarget.sessionId === sessionId &&
-            sessionId &&
-            (!summary || summary.capabilities.artifacts) &&
-            provider.toolResults && (
-              <ManagedToolResultPanel
-                key={`${sessionId}:${outputTarget.itemId ?? 'all'}`}
-                reader={provider.toolResults}
-                sessionId={sessionId}
-                clientId={clientId}
-                itemId={outputTarget.itemId}
-                onClose={() => setOutputTarget(undefined)}
-              />
-            )}
-          {interactive &&
             artifactLibraryWorkspace &&
             provider.workspaceArtifacts &&
             provider.toolResults && (
@@ -3828,6 +3941,36 @@ function ManagedSessionsContent({
             }}
           />
         )}
+        {outputPanelVisible &&
+          outputTarget &&
+          sessionId &&
+          (!summary || rightPanelAvailable) &&
+          (provider.toolResults || provider.diagnostics) && (
+            <ManagedRightPanel
+              key={sessionId}
+              reader={
+                panelCapabilities
+                  ? panelCapabilities.artifacts
+                    ? provider.toolResults
+                    : undefined
+                  : provider.toolResults
+              }
+              provider={provider}
+              capabilities={panelCapabilities}
+              running={Boolean(active)}
+              sessionId={sessionId}
+              clientId={clientId}
+              compression={compression.controls}
+              contextRevision={contextUsageRevision}
+              initialItemId={outputTarget.itemId}
+              openRequestId={outputTarget.requestId}
+              initialKind={outputTarget.kind}
+              onClose={() => setOutputTarget(undefined)}
+              floating={rightPanelFloating}
+              interactive={interactive}
+              restoreFocus={restoreOutputFocus}
+            />
+          )}
         {/* Keep the panel mounted while the user has it open, independent of
             transient dips: `interactive` goes false when a side panel opens and
             the summary is briefly absent during a reload. Unmounting here would

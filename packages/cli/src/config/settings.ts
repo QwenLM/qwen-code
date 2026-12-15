@@ -8,14 +8,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { homedir } from 'node:os';
 import process from 'node:process';
+import { isValidAdvisorMaxUses } from '@qwen-code/qwen-code-core/config/config-constants.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   FatalConfigError,
   getErrorMessage,
-  isValidAdvisorMaxUses,
-  Storage,
-  createDebugLogger,
-  stripRuntimeSnapshotPrefix,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/errors.js';
+import { stripRuntimeSnapshotPrefix } from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
 import type {
   MCPServerConfig,
   McpServerScope,
@@ -329,6 +329,20 @@ function getSettingsFileKeyWarnings(
     debugLogger.warn(
       `Unknown setting '${key}' will be ignored in ${settingsFilePath}.`,
     );
+  }
+
+  const autofixPr = settings['autofixPr'];
+  if (isPlainObject(autofixPr)) {
+    const allowed = new Set(
+      Object.keys(getSettingsSchema().autofixPr?.properties ?? {}),
+    );
+    for (const key of Object.keys(autofixPr)) {
+      if (!allowed.has(key)) {
+        const warning = `Warning: Unknown setting 'autofixPr.${key}' will be ignored in ${settingsFilePath}.`;
+        debugLogger.warn(warning);
+        warnings.push(warning);
+      }
+    }
   }
 
   return warnings;

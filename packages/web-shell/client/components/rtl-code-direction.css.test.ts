@@ -22,6 +22,7 @@ const LTR_CODE_SURFACES: Array<[string, string]> = [
   ['./dialogs/GitDiffDialog.module.css', '.diffLine'],
   ['./dialogs/DaemonStatusDialog.module.css', '.slowRoutesRoute'],
   ['./dialogs/DaemonStatusDialog.module.css', '.diskMountPath'],
+  ['./dialogs/worktree-cleanup/WorktreeCleanup.module.css', '.previewItemPath'],
   [
     './artifacts/ArtifactPanel.module.css',
     '.codeMirrorDiff :global(.cm-editor)',

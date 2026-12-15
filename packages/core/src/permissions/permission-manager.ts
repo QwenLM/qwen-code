@@ -28,6 +28,7 @@ import type { ToolRegistry } from '../tools/tool-registry.js';
 import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
 import {
+  classifyShellCommandSafetyInDirectory,
   isShellCommandReadOnlyAST,
   isShellCommandReadOnlyASTInDirectory,
 } from '../utils/shellAstParser.js';
@@ -1268,6 +1269,8 @@ export class PermissionManager {
     'cron_delete',
     'loop_wakeup',
     'create_sub_session',
+    'list_sub_sessions',
+    'wait_sub_sessions',
     'monitor',
     'autofix_pr',
   ]);
@@ -1359,6 +1362,8 @@ export class PermissionManager {
     return (
       canonicalName === ToolNames.STRUCTURED_OUTPUT ||
       PermissionManager.PLAN_LIFECYCLE_TOOLS.has(canonicalName) ||
+      canonicalName === ToolNames.ASK_USER_QUESTION_ASYNC ||
+      canonicalName === ToolNames.WAIT_FOR_USER_INPUT ||
       canonicalName === ToolNames.TASK_STOP ||
       canonicalName === ToolNames.TOOL_CALL ||
       canonicalName === ToolNames.TOOL_SEARCH ||
@@ -1395,6 +1400,8 @@ export class PermissionManager {
    *   `ask_user_question`): the plan-mode system reminder tells the model
    *   to call `exit_plan_mode` to present a plan, so their schemas must
    *   reach the model for the sanctioned plan flow to complete (#9827).
+   * - Foreground async questions: the host renders cards from direct calls.
+   *   ToolSearch wrapping would obscure the question and its call ID.
    * - `task_stop`: registered tools advertise it to the model —
    *   `run_shell_command`'s schema says to use `task_stop` to stop a
    *   background command (and not to use broad process-name kills), and
@@ -1980,6 +1987,66 @@ export class PermissionManager {
 
     const matches = this.createRuleMatcher(ctx, pathCtx);
     return askRules.some((rule) => matches(rule, true));
+  }
+
+  /**
+   * Returns true when the invocation is matched by an explicit `allow` rule
+   * (rather than falling through to a tool's default read-only permission).
+   * In an allowed compound command, an unmatched segment must be read-only.
+   *
+   * Partitioned data-sink heredocs conservatively require a tool-wide allow
+   * rule (`hasMatchingToolWideAllowRule`), matching `evaluate()`'s prefix-allow
+   * floor so partial outer-segment allow rules do not skip AUTO review.
+   */
+  async hasMatchingAllowRule(ctx: PermissionCheckContext): Promise<boolean> {
+    ctx = this.normalizePermissionContext(ctx);
+    const { toolName, command, cwd } = ctx;
+    const isShellTool = SHELL_TOOL_NAMES.has(toolName) && command !== undefined;
+
+    if (isShellTool) {
+      const pathCtx: PathMatchContext | undefined =
+        this.config.getProjectRoot && this.config.getCwd
+          ? {
+              projectRoot: this.config.getProjectRoot(),
+              cwd: cwd ?? this.config.getCwd(),
+            }
+          : undefined;
+      const cwdForOps = pathCtx?.cwd ?? process.cwd();
+      const cwdForPartition =
+        pathCtx?.cwd ?? cwd ?? this.config.getCwd?.() ?? process.cwd();
+      const heredocEntry = this.getHeredocPartitionEntry(
+        command,
+        toolName,
+        cwdForPartition,
+        cwdForOps,
+      );
+      if (heredocEntry.partition) {
+        return this.hasMatchingToolWideAllowRule(toolName, ctx.mcpIdentity);
+      }
+
+      const subCommands = splitCommandForRules(command, toolName);
+      if (subCommands.length > 1) {
+        const decisions = subCommands.map((subCmd) =>
+          this.evaluateSingle({ ...ctx, command: subCmd }),
+        );
+        if (!decisions.includes('allow')) return false;
+        for (const [index, decision] of decisions.entries()) {
+          if (decision === 'allow') continue;
+          if (
+            decision !== 'default' ||
+            (await classifyShellCommandSafetyInDirectory(
+              subCommands[index]!,
+              cwdForPartition,
+            )) !== 'read-only'
+          ) {
+            return false;
+          }
+        }
+        return true;
+      }
+    }
+
+    return this.evaluateSingle(ctx) === 'allow';
   }
 
   private hasAskRuleForTool(toolName: string): boolean {

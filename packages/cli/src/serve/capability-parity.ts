@@ -74,6 +74,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   // --- transport and daemon discovery: only the Control plane serves these ---
   health: LEGACY_ONLY('managed deploys behind its own probes, not /health'),
   daemon_status: LEGACY_ONLY('no daemon status document in Managed'),
+  daemon_status_lightweight: LEGACY_ONLY(
+    'no daemon status document in Managed',
+  ),
   daemon_update: LEGACY_ONLY('Managed upgrades are deployments'),
   capabilities: NO_MANAGED_EQUIVALENT(
     'no Managed capability document; this matrix is the closest surface',
@@ -117,6 +120,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_sub_session_send: NO_MANAGED_EQUIVALENT(
     'no Managed sub-session send surface',
   ),
+  session_sub_session_send_daemon: NO_MANAGED_EQUIVALENT(
+    'no Managed sends to linked daemons',
+  ),
   session_prompt: { standing: 'managed', evidence: 'surface:TURN_SUBMIT' },
   session_references: LEGACY_ONLY('references local persisted sessions'),
   session_retire_if_idle: NO_MANAGED_EQUIVALENT(
@@ -156,6 +162,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   },
   session_mid_turn_send_now: NO_MANAGED_EQUIVALENT(
     'Managed consumes queued guidance automatically at safe model boundaries',
+  ),
+  session_async_user_questions: NO_MANAGED_EQUIVALENT(
+    'The interactive daemon supports question cards with mid-turn replies',
   ),
   session_cancel: { standing: 'managed', evidence: 'surface:TURN_CANCEL' },
   session_events: { standing: 'managed', evidence: 'surface:TAIL_EVENTS' },

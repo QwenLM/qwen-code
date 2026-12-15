@@ -308,12 +308,20 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/streaming-tail.transcript-stub.ts',
     ],
     [
+      './client/components/session-reading.ts',
+      './client/components/session-reading.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/HookStatistics.tsx',
       './client/components/messages/HookStatistics.transcript-stub.tsx',
     ],
     [
       './client/components/message-deletion-messages.ts',
       './client/components/message-deletion-messages.transcript-stub.ts',
+    ],
+    [
+      './client/trajectory/TrajectoryLink.tsx',
+      './client/trajectory/TrajectoryLink.transcript-stub.tsx',
     ],
     [
       './client/trajectory/execution-messages.ts',
@@ -397,6 +405,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/artifacts/turn-output-snapshot-download.ts',
+      './client/components/artifacts/turn-output-snapshot-download.transcript-stub.ts',
+    ],
+    [
       './client/components/sidebar/archived-sessions-messages.ts',
       './client/components/sidebar/archived-sessions-messages.transcript-stub.ts',
     ],
@@ -405,12 +417,44 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/pr-attention-messages.transcript-stub.ts',
     ],
     [
+      './client/components/sidebar/session-stack-lifecycle-messages.ts',
+      './client/components/sidebar/session-stack-lifecycle-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/daemon-status-controls-messages.ts',
       './client/components/dialogs/daemon-status-controls-messages.transcript-stub.ts',
     ],
     [
       './client/components/dialogs/daemon-status-messages.ts',
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/artifacts/spreadsheet-messages.ts',
+      './client/components/artifacts/spreadsheet-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/markdown-table-controls-messages.ts',
+      './client/components/messages/markdown-table-controls-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/overview/overview-messages.ts',
+      './client/components/overview/overview-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/daemon-ops-messages.ts',
+      './client/components/dialogs/daemon-ops-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/managed/managed-local-ops-messages.ts',
+      './client/components/managed/managed-local-ops-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/monitor/monitor-messages.ts',
+      './client/components/monitor/monitor-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/worktree-lock-messages.ts',
+      './client/components/dialogs/worktree-lock-messages.transcript-stub.ts',
     ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],
@@ -493,6 +537,7 @@ export default defineConfig(({ mode }) => ({
     jsxDev: false,
   },
   build: {
+    reportCompressedSize: process.env['QWEN_CI_TEST_TREE'] !== '1',
     // Only the managed-host pass owns its outDir, so it can safely empty it;
     // the other passes share `dist/` with the app build.
     emptyOutDir: mode === 'managed-host',

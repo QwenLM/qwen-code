@@ -5,13 +5,15 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::thread;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use crate::json::{trim_ascii, write_json_str, write_opt_json_str, JsonParser};
 use crate::platform::{
     file_stamp, is_session_file_name, open_regular_nofollow, read_exact_at, system_time_to_ms,
     SafeOpen,
 };
+use crate::thread_pool::parallel_workers;
 
 const LITE_READ_BUF_SIZE: usize = 64 * 1024;
 const MAX_CATALOG_HEAD_BYTES: usize = 1024 * 1024;
@@ -19,7 +21,8 @@ const MAX_CATALOG_HEAD_BYTES: usize = 1024 * 1024;
 const MAX_PROMPT_SCAN_LINES: usize = 10;
 pub(crate) const DEFAULT_MAX_FILES: usize = 10_000;
 const PROMPT_CODE_POINT_CAP: usize = 201;
-const MAX_ANNOTATED_PROMPT_BYTES: usize = LITE_READ_BUF_SIZE;
+// The dual-track catalog contract caps serialized output independently of read buffering.
+const MAX_ANNOTATED_PROMPT_BYTES: usize = 64 * 1024;
 const MAX_TOTAL_ANNOTATED_BYTES: usize = 16 * 1024 * 1024;
 
 const SIDECAR_BIT_PR: u8 = 1 << 0;
@@ -1334,37 +1337,42 @@ fn scan_catalog_entries(
     let worker_count = threads.max(1).min(total.max(1));
     let chunk_size = (total + worker_count - 1) / worker_count;
 
-    let mut entries: Vec<CatalogEntry> = Vec::with_capacity(total);
-    thread::scope(|s| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for chunk in candidates.chunks(chunk_size.max(1)) {
-            let dir_ref = chats_dir;
-            let sidecars_ref = title_sidecars;
-            let recency_ref = recency_sidecars;
-            let masks_ref = sidecar_masks;
-            handles.push(s.spawn(move || {
-                let mut local = Vec::with_capacity(chunk.len());
-                let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE * 2);
-                for (name, mtime_ms) in chunk {
-                    local.push(scan_one_catalog_entry(
-                        dir_ref,
-                        name.clone(),
-                        *mtime_ms,
-                        sidecars_ref,
-                        recency_ref,
-                        masks_ref,
-                        &mut buf,
-                    ));
-                }
-                local
-            }));
-        }
-        for h in handles {
-            if let Ok(local) = h.join() {
-                entries.extend(local);
+    let chunks: Vec<&[(String, f64)]> = candidates.chunks(chunk_size.max(1)).collect();
+    let num_chunks = chunks.len();
+    let results: Vec<Mutex<Option<Vec<CatalogEntry>>>> =
+        (0..num_chunks).map(|_| Mutex::new(None)).collect();
+    let next_chunk = AtomicUsize::new(0);
+
+    parallel_workers(worker_count, || {
+        let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE * 2);
+        loop {
+            let ci = next_chunk.fetch_add(1, Ordering::Relaxed);
+            if ci >= num_chunks {
+                break;
             }
+            let chunk = chunks[ci];
+            let mut local = Vec::with_capacity(chunk.len());
+            for (name, mtime_ms) in chunk {
+                local.push(scan_one_catalog_entry(
+                    chats_dir,
+                    name.clone(),
+                    *mtime_ms,
+                    title_sidecars,
+                    recency_sidecars,
+                    sidecar_masks,
+                    &mut buf,
+                ));
+            }
+            *results[ci].lock().unwrap_or_else(|e| e.into_inner()) = Some(local);
         }
     });
+
+    let mut entries: Vec<CatalogEntry> = Vec::with_capacity(total);
+    for slot in results {
+        if let Some(local) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            entries.extend(local);
+        }
+    }
     entries
 }
 
@@ -1560,6 +1568,26 @@ fn scan_catalog_to_writer<W: Write>(
     out.write_all(b"]}\n")
 }
 
+pub(crate) fn cmd_scan_catalog_to<W: Write>(
+    dir: &str,
+    threads: usize,
+    max_files: usize,
+    cursor_mtime: Option<f64>,
+    has_cursor_name: bool,
+    sink: W,
+) -> io::Result<()> {
+    let mut out = BufWriter::with_capacity(256 * 1024, sink);
+    scan_catalog_to_writer(
+        dir,
+        threads,
+        max_files,
+        cursor_mtime,
+        has_cursor_name,
+        &mut out,
+    )?;
+    out.flush()
+}
+
 pub(crate) fn cmd_scan_catalog(
     dir: &str,
     threads: usize,
@@ -1692,12 +1720,23 @@ fn scan_one_project_id(chats_dir: &Path, name: String, buf: &mut Vec<u8>) -> Pro
 }
 
 pub(crate) fn cmd_scan_project_ids(dir: &str, threads: usize, max_files: usize) -> io::Result<()> {
+    let stdout = io::stdout();
+    cmd_scan_project_ids_to(dir, threads, max_files, stdout.lock())
+}
+
+pub(crate) fn cmd_scan_project_ids_to<W: Write>(
+    dir: &str,
+    threads: usize,
+    max_files: usize,
+    sink: W,
+) -> io::Result<()> {
     let chats_dir = PathBuf::from(dir);
     let read_dir = match fs::read_dir(&chats_dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            println!("{{\"version\":1,\"entries\":[]}}");
-            return Ok(());
+            let mut out = sink;
+            out.write_all(b"{\"version\":1,\"entries\":[]}\n")?;
+            return out.flush();
         }
         Err(e) => return Err(e),
     };
@@ -1721,29 +1760,36 @@ pub(crate) fn cmd_scan_project_ids(dir: &str, threads: usize, max_files: usize) 
     let worker_count = threads.max(1).min(total.max(1));
     let chunk_size = (total + worker_count - 1) / worker_count;
 
-    let mut entries: Vec<ProjectIdEntry> = Vec::with_capacity(total);
-    thread::scope(|s| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for chunk in names.chunks(chunk_size.max(1)) {
-            let dir_ref = &chats_dir;
-            handles.push(s.spawn(move || {
-                let mut local = Vec::with_capacity(chunk.len());
-                let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE);
-                for name in chunk {
-                    local.push(scan_one_project_id(dir_ref, name.clone(), &mut buf));
-                }
-                local
-            }));
-        }
-        for h in handles {
-            if let Ok(local) = h.join() {
-                entries.extend(local);
+    let chunks: Vec<&[String]> = names.chunks(chunk_size.max(1)).collect();
+    let num_chunks = chunks.len();
+    let results: Vec<Mutex<Option<Vec<ProjectIdEntry>>>> =
+        (0..num_chunks).map(|_| Mutex::new(None)).collect();
+    let next_chunk = AtomicUsize::new(0);
+
+    parallel_workers(worker_count, || {
+        let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE);
+        loop {
+            let ci = next_chunk.fetch_add(1, Ordering::Relaxed);
+            if ci >= num_chunks {
+                break;
             }
+            let chunk = chunks[ci];
+            let mut local = Vec::with_capacity(chunk.len());
+            for name in chunk {
+                local.push(scan_one_project_id(&chats_dir, name.clone(), &mut buf));
+            }
+            *results[ci].lock().unwrap_or_else(|e| e.into_inner()) = Some(local);
         }
     });
 
-    let stdout = io::stdout();
-    let mut out = BufWriter::with_capacity(128 * 1024, stdout.lock());
+    let mut entries: Vec<ProjectIdEntry> = Vec::with_capacity(total);
+    for slot in results {
+        if let Some(local) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            entries.extend(local);
+        }
+    }
+
+    let mut out = BufWriter::with_capacity(128 * 1024, sink);
     out.write_all(b"{\"version\":1,\"entries\":[")?;
     for (idx, e) in entries.iter().enumerate() {
         if idx > 0 {
@@ -2064,6 +2110,32 @@ mod tests {
         );
         charge_carriage_budget(&mut entry, &mut exhausted);
         assert_eq!(entry.status, "fallback");
+
+        // Both unannotated shapes must stay native once the budget is spent.
+        for (id_suffix, text, annotations) in [
+            ("113", "plain prompt", ""),
+            ("114", "empty annotations", r#","inputAnnotations":[]"#),
+        ] {
+            let plain_id = format!("11111111-1111-4111-8111-111111111{id_suffix}");
+            let plain_name = format!("{plain_id}.jsonl");
+            let plain_line = format!(
+                r#"{{"sessionId":"{plain_id}","cwd":"/work","timestamp":"2026-12-11T00:00:00.000Z","type":"user","systemPayload":{{"displayText":"{text}"{annotations}}}}}"#,
+            );
+            fs::write(dir.join(&plain_name), plain_line).unwrap();
+            let mut plain = scan_one_catalog_entry(
+                &dir.0,
+                plain_name,
+                1.0,
+                &titles,
+                &recencies,
+                &masks,
+                &mut Vec::new(),
+            );
+            assert!(plain.prompt_input_annotations.is_none());
+            charge_carriage_budget(&mut plain, &mut exhausted);
+            assert_eq!(plain.status, "ok");
+            assert_eq!(plain.prompt_text.as_deref(), Some(text));
+        }
     }
 
     #[test]

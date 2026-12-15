@@ -447,6 +447,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/__tests__/managed-runtime-session-worker-fixture.ts',
+    {
+      reason:
+        'The fixture launches a real Runtime worker CLI child and builds its environment from a snapshot of the test process environment minus VITEST_*; unlike the *.test.ts cases it was extracted from, this file is inside the scanned roots.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/cli/src/serve/managed-runtime-tool-executor.ts',
     {
       reason:
@@ -469,6 +477,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     {
       reason:
         'The certificate-loader oracle child inherits the daemon process environment so it uses the same OpenSSL configuration as channel workers, while stripping NODE_OPTIONS that can alter eval input or corrupt its protocol.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/cli/src/serve/remote-oauth/config.ts',
+    {
+      reason:
+        'OAuth configuration resolves clientSecretEnv variables from the process environment when embedded callers omit the environment argument; the serve bootstrap passes its frozen base environment explicitly.',
       accesses: { whole: 1 },
     },
   ],

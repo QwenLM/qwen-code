@@ -1244,7 +1244,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Durable model statistics owned by this Session, including Hook and compression calls. Child Session totals are separate. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access. */
+        /** @description Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access. */
         post: operations["querySessionDiagnosticModelStatistics"];
         delete?: never;
         options?: never;
@@ -1295,7 +1295,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Persisted execution diagnostics since the recorded collection start. Self scope; no Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access. */
+        /** @description Persisted execution diagnostics since the recorded collection start. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. No Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access. */
         post: operations["querySessionActivityStatistics"];
         delete?: never;
         options?: never;
@@ -2119,6 +2119,8 @@ export interface components {
                 snapshot_through_sequence?: number | null;
                 /** @description Names the definition field that cannot take effect on 409 agent_definition_unsupported; other errors may omit this field. */
                 field?: string;
+                /** @description Supported approval modes for the selected Agent/profile on 400 unsupported_approval_mode refusals; empty when selection requires a bound Workspace, and omitted on other errors. */
+                availableApprovalModes?: ("default" | "auto" | "auto-edit" | "yolo")[];
             };
         };
         /**
@@ -3380,6 +3382,7 @@ export interface components {
                 statusCode: number | null;
                 backoffRetryOrdinal: number;
             }[];
+            /** @description True when the model-name breakdown is incomplete. In a persisted self snapshot this means every model name was folded into overflow (models is empty). In a subtree rollup it also covers names dropped by the 16-key merge limit or by a descendant's own omission, even when named models survive; see the model_breakdown_truncated coverage reason. Totals remain exact either way. */
             modelBreakdownOmitted: boolean;
             samplesTruncated: boolean;
         };
@@ -3432,6 +3435,39 @@ export interface components {
             estimated: true;
             context: components["schemas"]["ManagedContextUsageSnapshot"] | null;
         };
+        ManagedDiagnosticTokenCounters: {
+            prompt: number;
+            candidates: number;
+            total: number;
+            cached: number;
+            thoughts: number;
+        };
+        ManagedDiagnosticAgentSource: {
+            id: string;
+            taskId: string;
+            sessionId: string | null;
+            name: string;
+            /** @enum {string} */
+            type: "child_agent" | "workflow";
+            depth: number;
+            /** @enum {string} */
+            availability: "available" | "partial" | "not_recorded" | "unsupported";
+            tokens: components["schemas"]["ManagedDiagnosticTokenCounters"];
+            usageKnown: components["schemas"]["ManagedDiagnosticTokenCounters"];
+            latencyMs: number;
+        };
+        ManagedDiagnosticStatsRollup: {
+            /** @constant */
+            scope: "subtree";
+            /** @enum {string} */
+            availability: "available" | "partial" | "not_recorded" | "unsupported";
+            coverageReasons: string[];
+            statistics: components["schemas"]["ManagedModelStatisticsSnapshot"] | null;
+            sources: components["schemas"]["ManagedDiagnosticAgentSource"][];
+            childSessionsIncluded: number;
+            childSessionsOmitted: number;
+            truncated: boolean;
+        };
         ManagedDiagnosticStats: {
             /** @constant */
             schemaVersion: 1;
@@ -3441,6 +3477,7 @@ export interface components {
             availability: "available" | "partial" | "not_recorded" | "unsupported";
             coverageReasons: string[];
             sourceSequence: string | null;
+            rollup?: components["schemas"]["ManagedDiagnosticStatsRollup"];
             statistics: components["schemas"]["ManagedModelStatisticsSnapshot"] | null;
         };
         ManagedDiagnosticSkill: {
@@ -3560,11 +3597,27 @@ export interface components {
             nextCursor: string | null;
             hasMore: boolean;
         };
+        WebShellDiagnosticStatsRequest: {
+            /** Format: uuid */
+            sessionId: string;
+            /**
+             * @description Only true requests a subtree rollup. Null and omission select self only.
+             * @default false
+             */
+            includeChildren?: boolean | null;
+        };
         WebShellDiagnosticTraceRequest: {
             /** Format: uuid */
             sessionId: string;
             cursor?: string | null;
             limit?: number | null;
+        };
+        ManagedDiagnosticDecimalCounter: string;
+        ManagedActivityTimingTotals: {
+            executionDurationMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            executionDurationSamples: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            attributedMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            overlapMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
         };
         ManagedActivityMetrics: {
             requested: number;
@@ -3590,6 +3643,7 @@ export interface components {
                 unknown: number;
             };
             measurements?: components["schemas"]["ManagedActivityMeasurementTotals"];
+            timing?: components["schemas"]["ManagedActivityTimingTotals"];
         };
         ManagedActivityFile: {
             /** @enum {string} */
@@ -3673,6 +3727,36 @@ export interface components {
             };
             measurementStartSequence?: string;
         };
+        ManagedDiagnosticToolRollup: {
+            key: string;
+            name: string;
+            count: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            success: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            fail: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            durationMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            measuredCount: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            attributedMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            overlapMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            timingComplete: boolean;
+        };
+        ManagedDiagnosticActivityRollup: {
+            /** @constant */
+            scope: "subtree";
+            /** @enum {string} */
+            availability: "available" | "partial" | "not_recorded" | "unsupported";
+            coverageReasons: string[];
+            tools: components["schemas"]["ManagedDiagnosticToolRollup"][];
+            otherTools?: components["schemas"]["ManagedDiagnosticToolRollup"];
+            totalCalls: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            totalSuccess: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            totalFail: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            totalDurationMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            totalAttributedMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            totalOverlapMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            childSessionsIncluded: number;
+            childSessionsOmitted: number;
+            truncated: boolean;
+        };
         ManagedDiagnosticActivityStats: {
             /** @constant */
             schemaVersion: 1;
@@ -3686,6 +3770,7 @@ export interface components {
             /** @enum {string} */
             availability: "available" | "partial" | "not_recorded" | "unsupported";
             coverageReasons: string[];
+            rollup?: components["schemas"]["ManagedDiagnosticActivityRollup"];
             statistics: components["schemas"]["ManagedActivityStatistics"] | null;
         };
         ManagedActivityToolsPage: {
@@ -6682,11 +6767,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["WebShellSessionRequest"];
+                "application/json": components["schemas"]["WebShellDiagnosticStatsRequest"];
             };
         };
         responses: {
-            /** @description Durable model statistics owned by this Session, including Hook and compression calls. Child Session totals are separate. Coverage gaps are retained. */
+            /** @description Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained. */
             200: {
                 headers: {
                     /** @description private, no-store */
@@ -6775,7 +6860,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["WebShellSessionRequest"];
+                "application/json": components["schemas"]["WebShellDiagnosticStatsRequest"];
             };
         };
         responses: {
