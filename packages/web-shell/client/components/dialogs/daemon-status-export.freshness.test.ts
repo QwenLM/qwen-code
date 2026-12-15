@@ -5,11 +5,13 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import type { DaemonDiskSpaceMountSnapshot } from '@qwen-code/web-shell';
 import { formatDaemonDiagnosticsSummary } from './daemon-status-export';
 import {
   ENGLISH_FRESHNESS_LABELS,
   formatDiskDiagnosticsText,
 } from './daemon-disk-copy';
+import { healthyMount } from './daemon-status-freshness-fixtures';
 import { makeDaemonStatusReport } from './daemon-status-test-fixtures';
 
 const makeSummaryReport = makeDaemonStatusReport;
@@ -270,11 +272,16 @@ describe('daemon-status-export disk freshness', () => {
     );
   });
 
-  it('reads every attempt phrase in the export from the shared table, not a local literal', () => {
+  it('reads every shared freshness phrase in the export from the table, not a local literal', () => {
     // The rendered strings are identical either way, so only a table edit can
-    // tell the wirings apart: re-inlining any of the three arms must fail here.
+    // tell the wirings apart: re-inlining any phrase the export reads must fail
+    // here. The table is also the English card table, so every assertion below
+    // reads the export's own output.
     const base = makeSummaryReport();
     const t0 = Date.parse('2026-12-10T09:59:59.000Z');
+    const t1 = t0 + 30_000;
+    const iso0 = '2026-12-10T09:59:59.000Z';
+    const iso1 = '2026-12-10T10:00:29.000Z';
     const render = (disk: Record<string, unknown>) =>
       formatDaemonDiagnosticsSummary({
         report: makeSummaryReport({
@@ -283,32 +290,25 @@ describe('daemon-status-export disk freshness', () => {
         effectiveStatus: 'ok',
         issues: [],
       });
-    const mount = {
-      deviceKey: 'dev:1',
-      probePath: '/tmp',
-      paths: ['/tmp'],
-      roles: ['tmpdir'],
-      level: 'ok',
-      reason: null,
-      freeBytes: 1,
-      totalBytes: 2,
-      freeRatio: 0.5,
-      freeInodes: null,
-      totalInodes: null,
-      freeInodeRatio: null,
-      warnEnterBytes: 1,
-      warnExitBytes: 1,
-      critEnterBytes: 1,
-      critExitBytes: 1,
-      warnEnterInodes: null,
-      warnExitInodes: null,
-      critEnterInodes: null,
-      critExitInodes: null,
+    // The shared fixture carries no per-mount stamp; newestReading is the max
+    // of the snapshot stamp and every mount stamp, so the reading needs one.
+    const mount: DaemonDiskSpaceMountSnapshot = {
+      ...healthyMount,
       sampledAtMs: t0,
     };
-    const original = ENGLISH_FRESHNESS_LABELS.lastAttempt;
-    ENGLISH_FRESHNESS_LABELS.lastAttempt = (iso) => `TABLE-OWNED ${iso}`;
+    const l = ENGLISH_FRESHNESS_LABELS;
+    const original = {
+      lastAttempt: l.lastAttempt,
+      noReadingSince: l.noReadingSince,
+      partial: l.partial,
+      lastComplete: l.lastComplete,
+    };
+    l.lastAttempt = (iso) => `ATTEMPT-TAG ${iso}`;
+    l.noReadingSince = (iso) => `SINCE-TAG ${iso}`;
+    l.partial = 'PARTIAL-TAG';
+    l.lastComplete = (iso) => `COMPLETE-TAG ${iso}`;
     try {
+      // Pending: only the attempt clock has advanced.
       expect(
         render({
           enabled: true,
@@ -317,9 +317,7 @@ describe('daemon-status-export disk freshness', () => {
           tickSampledAtMs: t0,
           mounts: [],
         }),
-      ).toContain(
-        'Level: not yet sampled (TABLE-OWNED 2026-12-10T09:59:59.000Z)',
-      );
+      ).toContain(`Level: not yet sampled (ATTEMPT-TAG ${iso0})`);
 
       // A completed sample at t0 with a later attempt clock: the stalled arm.
       expect(
@@ -327,12 +325,10 @@ describe('daemon-status-export disk freshness', () => {
           enabled: true,
           level: 'ok',
           sampledAtMs: t0,
-          tickSampledAtMs: t0 + 30_000,
+          tickSampledAtMs: t1,
           mounts: [mount],
         }),
-      ).toContain(
-        '(no reading since 2026-12-10T09:59:59.000Z; TABLE-OWNED 2026-12-10T10:00:29.000Z)',
-      );
+      ).toContain(`(SINCE-TAG ${iso0}; ATTEMPT-TAG ${iso1})`);
 
       // Never completed, one mount read at t0: the stalled-partial arm.
       expect(
@@ -340,14 +336,48 @@ describe('daemon-status-export disk freshness', () => {
           enabled: true,
           level: 'ok',
           sampledAtMs: 0,
-          tickSampledAtMs: t0 + 30_000,
+          tickSampledAtMs: t1,
           mounts: [mount],
         }),
-      ).toContain(
-        '(partial sample; no reading since 2026-12-10T09:59:59.000Z; TABLE-OWNED 2026-12-10T10:00:29.000Z)',
-      );
+      ).toContain(`(PARTIAL-TAG; SINCE-TAG ${iso0}; ATTEMPT-TAG ${iso1})`);
+
+      // A first tick that stamped its mount: the timed partial arm.
+      expect(
+        render({
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: 0,
+          tickSampledAtMs: t0,
+          mounts: [mount],
+        }),
+      ).toContain(`(PARTIAL-TAG; sampled ${iso0})`);
+
+      // Older daemons omit per-mount stamps: the bare partial arm.
+      expect(
+        render({
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: 0,
+          tickSampledAtMs: 0,
+          mounts: [healthyMount],
+        }),
+      ).toContain('(PARTIAL-TAG)');
+
+      // A mount re-read after the last complete sample: partialAfterComplete.
+      expect(
+        render({
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: t0,
+          tickSampledAtMs: t1,
+          mounts: [{ ...mount, sampledAtMs: t1 }],
+        }),
+      ).toContain(`(sampled ${iso1}; COMPLETE-TAG ${iso0})`);
     } finally {
-      ENGLISH_FRESHNESS_LABELS.lastAttempt = original;
+      l.lastAttempt = original.lastAttempt;
+      l.noReadingSince = original.noReadingSince;
+      l.partial = original.partial;
+      l.lastComplete = original.lastComplete;
     }
   });
 
