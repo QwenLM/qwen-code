@@ -37,19 +37,22 @@ seal 与 finish 还使用单次上传的期限来约束随捕获长度增长的�
 每次安装、扫描完成和 heartbeat 先核对操作行及当前 epoch，再检查期限与 claim。
 使用明确的 HTTP 409 错误码：
 
-| 条件                                     | 错误码                                       | 生产端动作                                   |
-| ---------------------------------------- | -------------------------------------------- | -------------------------------------------- |
-| 原有效操作期限已过                       | `managed_tool_publication_operation_expired` | 观察原操作；在既有次数上限内显式恢复 EXPIRED |
-| 当前 epoch 的 claim 已过期，但操作仍有效 | `managed_tool_publication_claim_expired`     | 观察；只有状态允许时才重试原请求             |
-| 其他 epoch 或活跃操作已隔离本次尝试      | `managed_tool_publication_claim_lost`        | 观察原操作；旧尝试不得安装                   |
-| 另一有效操作占用 publication             | `managed_tool_publication_busy`              | 有界观察或重试；不增加持久队列               |
+| 条件                                     | 错误码                                                  | 生产端动作                                   |
+| ---------------------------------------- | ------------------------------------------------------- | -------------------------------------------- |
+| 原有效操作期限已过                       | `managed_tool_publication_operation_expired`            | 观察原操作；在既有次数上限内显式恢复 EXPIRED |
+| 当前 epoch 的 claim 已过期，但操作仍有效 | `managed_tool_publication_claim_expired`                | 观察；只有状态允许时才重试原请求             |
+| 其他 epoch 或活跃操作已隔离本次尝试      | `managed_tool_publication_claim_lost`                   | 观察原操作；旧尝试不得安装                   |
+| 另一有效操作占用 publication             | `managed_tool_publication_busy`                         | 有界观察或重试；不增加持久队列               |
+| 既有发布超出收窄后的校验预算             | `managed_tool_publication_verification_budget_exceeded` | 终态拒绝；恢复足够预算前不重试也不截断窗口   |
 
 SUCCEEDED 返回原回执；PENDING 只观察；RETRYABLE 用新 claim 重发完全相同的
 请求字节；EXPIRED 进入显式恢复。其他 4xx（包括 invalid_request）不会仅因
 状态恰好是 EXPIRED 或 RETRYABLE 而改成可恢复。
 
 明确的 busy 拒绝（publication 竞争的 409 或入口竞争的 429）没有开始恢复尝试；
-等待后再观察，不消耗三次恢复额度。无法确定是否送达的传输故障仍消耗该额度。
+以有界指数退避加抖动等待后再观察，不消耗三次恢复额度。无法确定是否送达的
+传输故障仍消耗该额度。当固定 30 分钟观察窗口耗尽时，worker 报告安全的末次
+HTTP 状态／错误码或末次状态上下文，不暴露令牌或请求体。
 
 所有受影响路由继续属于原 capture，使用原 publication token。
 安装前仍执行原认证和冻结阶段约束。不增加 Session writer 或替代 Runtime 授权。
@@ -64,8 +67,9 @@ Java 标准摘要接口没有可移植的续算状态；此有界修复不需要
 - `qwen.managed-agent.tool-publication.verification-bytes-per-second`：正数，
   是对该部署中对象打开、读回、摘要计算及元数据遍历测得的保守吞吐下限。
 - `qwen.managed-agent.tool-publication.max-verification-timeout`：显式时间上限，
-  不小于基础操作期限，最多 25 分钟，为现有 30 分钟 worker 观察窗口留出时间。
-  两项均没有生产默认值。
+  不小于基础操作期限，最多 25 分钟（`ToolPublicationDataStore.MAX_VERIFICATION_TIMEOUT`），
+  与 worker 30 分钟单操作观察窗口（`ToolPublicationDataStore.OBSERVATION_TIMEOUT`／
+  `PUBLICATION_OBSERVATION_TIMEOUT_MS`）显式耦合。两项均没有生产默认值。
 
 扫描开始前只计算一次：
 
@@ -73,6 +77,12 @@ Java 标准摘要接口没有可移植的续算状态；此有界修复不需要
 window = operationTimeout + ceil(catalogWorkBytes / verificationBytesPerSecond) seconds
 deadline = databaseNow + window
 ```
+
+`window` 是**允许的最大扫描时长**，而非预期或最小耗时；“最多三次恢复”是单个操作
+固定 30 分钟观察预算内的尝试上限，不代表预留四个完整窗口。若按最坏满窗过期估算，
+需满足 `4 * window + 观察／重试开销 <= 30 分钟`，因此仅在 `window < 7m30s`（扣除开销前）
+时才可能容纳四个满窗。较大的上限（例如 15–25 分钟）在早期尝试快速失败或短暂停顿时
+仍可恢复，但不保证在 30 分钟内完成多次满窗重试。
 
 结果必须落在配置上限内。最大 capture 分配加 producer 预留仍无法在窗口内
 校验的配置，在启动时拒绝；不能把过大预算截成上限后宣称能够完成。
@@ -98,8 +108,12 @@ deadline = databaseNow + window
 FINISHING 保持冻结，不能接收新段或新 envelope。
 修改部署配置不会改变有效尝试已持久化的期限。
 
-历史行保留首次期限，下一次显式恢复可采用新校验策略。
-prefix 不能借 recovery 升级成新查询。启用 O2 却缺少显式预算配置时保持拒绝；
+历史行保留首次期限，下一次显式恢复可采用新校验策略。收窄
+`verification-bytes-per-second` 或 `max-verification-timeout` 前须先排空活跃发布；
+若既有较宽预留的发布在扫描或恢复时超出收窄后的预算，服务端记录结构化告警日志并以
+`409` `managed_tool_publication_verification_budget_exceeded` 失败关闭，不返回可重试的
+`507` 也不截断窗口，保留原有对象 key、身份、首次期限和已计费配额，待恢复足够预算后
+即可继续完成。prefix 不能借 recovery 升级成新查询。启用 O2 却缺少显式预算配置时保持拒绝；
 默认关闭的部署不受影响。启用前须同时升级 Java 服务和 worker。
 
 扫描仍用 64 KiB 缓冲，校验每个对象与整体摘要，不缓存完整流。
@@ -130,8 +144,10 @@ Session 的阻断与 Workspace 租约是独立状态。
 
 ## 7. 风险与后续
 
-吞吐下限是显式运维假设；过于乐观的值仍可能阻断大捕获。
-长校验占用一个入口并继续进行有界授权／claim 检查。
+吞吐下限是显式运维假设；过于乐观的值仍可能阻断大捕获。异步校验已在独立的
+有界 `ToolPublicationVerifier` 线程池中执行长扫描，避免 status／recovery 控制面入口
+被长扫描阻塞；已失败的 finish predecessor 会以 `managed_tool_publication_predecessor_failed`
+终态关闭，同时为仍在运行或可恢复的 predecessor 保留冻结的 `SUCCEEDED` 屏障。
 status 轮询不接管其工作。若实测部署无法满足有界窗口，可后续设计更复杂的可恢复校验。
 
 吞吐下限须以 O2 Shell 生产端的 1 MiB 分段、末尾短段以及元数据／对象打开成本
