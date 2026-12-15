@@ -4667,7 +4667,9 @@ class QwenAgent implements Agent {
       return { accepted: false };
     }
     return this.enqueueWorkspaceMcpDiscovery('initialization', async () => {
-      const settings = loadSettings(this.config.getTargetDir());
+      const settings = loadSettings(this.config.getTargetDir(), {
+        preserveInvalidWorkspaceSettings: true,
+      });
       await this.createWorkspaceMcpDiscoveryConfig(settings);
     });
   }
@@ -4681,7 +4683,9 @@ class QwenAgent implements Agent {
     accepted: boolean;
   } {
     return this.enqueueWorkspaceMcpDiscovery('reload', async () => {
-      const settings = loadSettings(this.config.getTargetDir());
+      const settings = loadSettings(this.config.getTargetDir(), {
+        preserveInvalidWorkspaceSettings: true,
+      });
       const discoveryConfig = this.workspaceMcpDiscoveryConfig;
       const sessions = this.getActiveSessions();
       const sessionConfigs = new Set(

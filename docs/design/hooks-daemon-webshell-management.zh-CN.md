@@ -323,7 +323,9 @@ runtime。bridge 会把重载转发给存活的兄弟 ACP 分片，并要求每�
 - 单 hook 卡片：健康徽章（`ok` / `warning` / `broken` 与原因文案）、写
   `hooks.disabled` 的启用/禁用 Switch（持久化在事件数组旁，外部重新注入也不会
   恢复启用）、对 `user` / `project` 条目的删除按钮，AlertDialog 二次确认说明将
-  从对应作用域设置中永久移除该条目；
+  从对应作用域设置中永久移除该条目。自动静默（`autoMuted`）的 hook 没有
+  `hooks.disabled` 条目，因此其 Switch 无需 `disabledScopes` 即可渲染；切换会
+  向其写入作用域持久化 `disable`（与 CLI 开关一致），把熔断状态转为显式禁用；
 - user 作用域写入走 primary 路由，workspace 作用域写入走该弹窗工作区的
   qualified 路由；禁用开关面向 settings 来源（user、project、system、
   extensions），session hooks 保持只读（持久列表不作用于临时条目）；删除仍

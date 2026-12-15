@@ -395,7 +395,11 @@ from each. Event publication failures are logged.
   copy), an enable/disable Switch writing `hooks.disabled` (persisted beside
   the event arrays so external re-injection cannot re-enable it), and a
   delete button for `user` / `project` entries with an AlertDialog
-  confirmation stating permanent removal from settings and the target scope;
+  confirmation stating permanent removal from settings and the target scope.
+  An `autoMuted` hook has no `hooks.disabled` entry, so its Switch renders
+  without `disabledScopes` and toggling it persists a `disable` for its write
+  scope (matching the CLI toggle), turning the breaker state into an explicit
+  persistent disable;
 - user-scope writes go through the primary route, workspace-scope writes
   through the qualified route for the dialog's workspace; the disable switch
   is offered for settings-backed sources (user, project, system, extensions),
