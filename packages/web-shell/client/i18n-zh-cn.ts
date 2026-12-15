@@ -36,10 +36,12 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markd
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH } from './components/dialogs/workspace-prs-s2-messages.js';
+import { WATCH_FLEET_MESSAGES_ZH } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
+import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -1292,11 +1294,12 @@ export const ZH: Messages = {
   'hooks.title': '钩子统计',
   'hooks.thisTurn': '本轮对话 · 主 Agent',
   'hooks.executions': '执行',
-  'hooks.blocked': '阻止',
+  'hooks.blocked': '拦截',
   'hooks.unsuccessful': '失败',
+  'hooks.count': (v) => `${v?.count ?? 0} 次`,
   'hooks.duration': '总耗时',
   'hooks.compactSummary': (v) =>
-    `${v?.executions ?? 0} 次执行 · ${v?.blocked ?? 0} 阻止 · ${v?.unsuccessful ?? 0} 失败 · ${v?.duration ?? '—'}`,
+    `执行 ${v?.executions ?? 0} 次 · 拦截 ${v?.blocked ?? 0} 次 · 失败 ${v?.unsuccessful ?? 0} 次 · 总耗时 ${v?.duration ?? '—'}`,
   'hooks.partial': '记录不完整，总计仅覆盖已记录的执行。',
   'hooks.more': '更多回复操作',
   'hooks.loading': '正在加载钩子…',
@@ -1314,7 +1317,7 @@ export const ZH: Messages = {
   'hooks.status.unknown': '结果未知',
   'hooks.status.dispatched': '已转后台',
   'hooks.status.success': '成功',
-  'hooks.status.blocked': '已阻止',
+  'hooks.status.blocked': '已拦截',
   'hooks.status.error': '失败',
   'hooks.status.timeout': '超时',
   'hooks.status.cancelled': '已取消',
@@ -5588,8 +5591,10 @@ export const ZH: Messages = {
   ...OVERVIEW_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH,
+  ...WATCH_FLEET_MESSAGES_ZH,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
   ...WORKTREE_LOCK_MESSAGES_ZH,
   ...TASK_OBSERVABILITY_MESSAGES_ZH,
+  ...EVENT_INBOX_MESSAGES_ZH,
 };
