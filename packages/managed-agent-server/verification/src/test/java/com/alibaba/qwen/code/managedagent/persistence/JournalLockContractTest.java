@@ -243,6 +243,15 @@ class JournalLockContractTest {
             assertThat(column("activation_lease_until", "ma_session_journal_tx")).isEqualTo(expiresAt);
             assertThat(column("activation_renewal_seq", "ma_session_journal_tx")).isEqualTo(2);
         }
+        // A writer without a boot row (older Harness or non-boot writer) must not be advertised a boot lease.
+        jdbc.update("UPDATE ma_session_head SET writer_boot_epoch = NULL WHERE tenant_id = ?", TENANT);
+        jdbc.update("DELETE FROM ma_harness_boot WHERE boot_id = 'writer'");
+        var unbounded = proxy.renewWriter(TENANT, SESSION, TOKEN,
+                new RenewWriterRequest("workspace", "writer", 1, 60_000L,
+                        new ActivationRenewal("current", 2, 3, 60_000L)));
+        assertThat(unbounded.activationLease()).isNotNull();
+        assertThat(unbounded.activationLease().renewalSeq()).isEqualTo(3);
+        assertThat(unbounded.bootLease()).isFalse();
     }
 
     private long column(String column, String table) {

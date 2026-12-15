@@ -72,10 +72,12 @@ class HarnessWorkPollBootLeaseTest {
     }
 
     // A write skipped inside the window hides no lapse, and a boot that keeps polling never lets its own
-    // lease lapse: the write window plus the longest poll wait stays below the boot lease.
+    // lease lapse: per design §4.2, the 60 s boot lease covers the skip window plus two idle polls and
+    // retry backoff, so the skip window plus two longest polls must stay strictly below the boot lease.
     @Test
     void theRenewalWindowAndTheLongestPollFitInsideTheBootLease() {
-        assertThat(TimeUnit.NANOSECONDS.toMillis(HarnessWorkPoll.BOOT_RENEW_NANOS) + HarnessWorkPoll.MAX_WAIT_MILLIS)
+        assertThat(TimeUnit.NANOSECONDS.toMillis(HarnessWorkPoll.BOOT_RENEW_NANOS)
+                + 2 * HarnessWorkPoll.MAX_WAIT_MILLIS)
                 .isLessThan(JdbcHarnessBootLeaseStore.BOOT_LEASE_MILLIS);
     }
 
