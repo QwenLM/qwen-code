@@ -774,6 +774,27 @@ describe('Settings Loading and Merging', () => {
       );
     });
 
+    it('warns about unknown autofixPr sub-keys', () => {
+      (mockFsExistsSync as Mock).mockImplementation(
+        (p: fs.PathLike) => p === USER_SETTINGS_PATH,
+      );
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) =>
+          p === USER_SETTINGS_PATH
+            ? JSON.stringify({
+                [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+                autofixPr: { maxPushs: 50 },
+              })
+            : '{}',
+      );
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+
+      expect(getSettingsWarnings(settings)).toEqual([
+        `Warning: Unknown setting 'autofixPr.maxPushs' will be ignored in ${USER_SETTINGS_PATH}.`,
+      ]);
+    });
+
     it.each([-1, 1.5, '5'])(
       'warns that an invalid advisorMaxUses %s is ignored',
       (advisorMaxUses) => {

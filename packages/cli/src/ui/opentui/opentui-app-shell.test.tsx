@@ -63,11 +63,11 @@ import {
   hasSlashCommandPathSeparator,
 } from '../utils/commandUtils.js';
 import {
-  ApprovalMode,
-  ToolConfirmationOutcome,
   getRuntimeContentGenerator,
   runWithRuntimeContentGenerator,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import type { LoadedSettings } from '../../config/settings.js';
 import type { SessionStatsState } from '../contexts/SessionContext.js';

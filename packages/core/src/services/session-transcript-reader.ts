@@ -1013,6 +1013,8 @@ function trimPromptTimeScopes(): void {
 // key protects cursor integrity across workspaces, not against a local adversary
 // who can already read the key file next to the transcripts it signs.
 const cursorHmacKeys = new Map<string, Buffer>();
+let configuredIndexCacheMaxBytes: number | undefined;
+let configuredIndexCacheOversizedMaxBytes: number | undefined;
 let indexCacheMaxBytesForTest: number | undefined;
 let indexCacheOversizedMaxBytesForTest: number | undefined;
 let maxIndexEstimateBytesForTest: number | undefined;
@@ -1719,11 +1721,32 @@ function sameFileIdentity(
 }
 
 function getIndexCacheMaxBytes(): number {
-  return indexCacheMaxBytesForTest ?? INDEX_CACHE_MAX_BYTES;
+  return (
+    indexCacheMaxBytesForTest ??
+    configuredIndexCacheMaxBytes ??
+    INDEX_CACHE_MAX_BYTES
+  );
 }
 
 function getIndexCacheOversizedMaxBytes(): number {
-  return indexCacheOversizedMaxBytesForTest ?? INDEX_CACHE_OVERSIZED_MAX_BYTES;
+  return (
+    indexCacheOversizedMaxBytesForTest ??
+    configuredIndexCacheOversizedMaxBytes ??
+    INDEX_CACHE_OVERSIZED_MAX_BYTES
+  );
+}
+
+export function configureSessionTranscriptIndexCacheLimits(limits: {
+  maxBytes?: number;
+  oversizedMaxBytes?: number;
+}): void {
+  if (limits.maxBytes !== undefined && limits.maxBytes > 0) {
+    configuredIndexCacheMaxBytes = limits.maxBytes;
+  }
+  if (limits.oversizedMaxBytes !== undefined && limits.oversizedMaxBytes > 0) {
+    configuredIndexCacheOversizedMaxBytes = limits.oversizedMaxBytes;
+  }
+  pruneCache();
 }
 
 function getMaxIndexEstimateBytes(): number {

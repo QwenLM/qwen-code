@@ -16,6 +16,7 @@ import {
 } from './hosted-harness-health.js';
 import {
   managedLocalJavaEnvironment,
+  resolveManagedLocalTenantId,
   runManagedLocalServe,
 } from './managed-local-serve.js';
 import type { ManagedLocalState } from './managed-local-state.js';
@@ -24,6 +25,14 @@ import path from 'node:path';
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   openState: vi.fn(),
+  signedManagedHeaders: vi.fn(
+    (_input: {
+      method: string;
+      path: string;
+      tenantId: string;
+      actorId: string;
+    }) => ({}),
+  ),
   startWeb: vi.fn(),
   stdout: vi.fn(),
   loadModels: vi.fn(),
@@ -41,7 +50,7 @@ vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
 }));
 vi.mock('./managed-local-web.js', () => ({
-  signedManagedHeaders: () => ({}),
+  signedManagedHeaders: mocks.signedManagedHeaders,
 }));
 vi.mock('./managed-local-models.js', () => ({
   loadManagedLocalModels: mocks.loadModels,
@@ -64,6 +73,11 @@ describe('Managed local service environment', () => {
     vi.stubEnv('SPRING_DATASOURCE_URL', 'jdbc:mysql://foreign/database');
     vi.stubEnv('QWEN_MANAGED_AGENT_AUTH_MODE', 'off');
     vi.stubEnv('QWEN_MANAGED_AGENT_RUNTIME_SSH_ENABLED', 'true');
+    vi.stubEnv('QWEN_MANAGED_AGENT_TELEMETRY_ENABLED', 'true');
+    vi.stubEnv(
+      'QWEN_MANAGED_AGENT_TELEMETRY_OTLP_ENDPOINT',
+      'http://127.0.0.1:4318',
+    );
     vi.stubEnv('QWEN_SERVER_TOKEN', 'foreign-token');
     const state: ManagedLocalState = {
       schemaVersion: 1,
@@ -141,6 +155,10 @@ describe('Managed local service environment', () => {
     expect(environment['QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY']).toBe(
       '/package/cli.js',
     );
+    expect(environment['QWEN_MANAGED_AGENT_TELEMETRY_ENABLED']).toBe('true');
+    expect(environment['QWEN_MANAGED_AGENT_TELEMETRY_OTLP_ENDPOINT']).toBe(
+      'http://127.0.0.1:4318',
+    );
   });
 });
 
@@ -173,7 +191,10 @@ describe('Managed local startup supervision', () => {
         installationId: 'installation',
         publicToken: 'public',
         harnessToken: 'harness',
+        brokerToken: 'broker',
         signingKey: 'signing',
+        writerBindingKey: 'writer',
+        runtimeCredentialKey: 'runtime-key',
         capabilityDigest: `sha256:${'a'.repeat(64)}`,
         javaPort: 5011,
         harnessPort: 5012,
@@ -185,6 +206,7 @@ describe('Managed local startup supervision', () => {
       mocks.loadModels.mockReturnValue({ models, defaultModelId });
       await mkdir(path.join(directory, 'logs'));
       mocks.stdout.mockClear();
+      mocks.signedManagedHeaders.mockClear();
       mocks.openState.mockResolvedValue({ state, directory, release });
       mocks.spawn.mockImplementation((_command, _args, options) => {
         const pid = 123_456 + children.length;
@@ -261,7 +283,22 @@ describe('Managed local startup supervision', () => {
             preheatBridge: false,
             managedLocalWeb: expect.objectContaining({
               javaUrl: 'http://127.0.0.1:5011',
+              tenantId: state.installationId,
               productScope: 'local:installation',
+              dataDirectory: directory,
+              localOps: expect.objectContaining({
+                startedAt: expect.any(String),
+                javaPid: children[1]!.pid,
+                harnessPid: children[0]!.pid,
+                redactedSecrets: expect.arrayContaining([
+                  state.publicToken,
+                  state.signingKey,
+                  state.harnessToken,
+                  state.brokerToken,
+                  state.writerBindingKey,
+                  state.runtimeCredentialKey,
+                ]),
+              }),
               modelPresets: defaultModelId
                 ? modelPresets
                 : [
@@ -269,6 +306,14 @@ describe('Managed local startup supervision', () => {
                     ...modelPresets,
                   ],
             }),
+          }),
+        );
+        expect(mocks.signedManagedHeaders).toHaveBeenCalledWith(
+          expect.objectContaining({
+            method: 'POST',
+            path: '/api/agent/web-shell/v1/workspaces/create',
+            tenantId: state.installationId,
+            actorId: 'local-user',
           }),
         );
         expect(mocks.spawn.mock.calls[0]![1]).not.toContain('--hostname');
@@ -282,6 +327,9 @@ describe('Managed local startup supervision', () => {
         expect(
           mocks.spawn.mock.calls[0]![2].env.QWEN_MANAGED_RUNTIME_BROKER_URL,
         ).toBe('http://127.0.0.1:5011');
+        expect(mocks.spawn.mock.calls[0]![2].env.OTEL_SERVICE_NAME).toBe(
+          'qwen-hosted-harness',
+        );
         expect(
           JSON.parse(mocks.spawn.mock.calls[1]![2].env.SPRING_APPLICATION_JSON)[
             'qwen.managed-agent.model-catalog'
@@ -291,6 +339,119 @@ describe('Managed local startup supervision', () => {
         expect(mocks.stdout.mock.calls.flat().join('\n')).not.toContain(
           'WebShell:',
         );
+      } finally {
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'derives a <=36-char Java/H2-safe tenantId from persisted UUID v4 state and keeps it stable across restarts',
+    async () => {
+      const { openManagedLocalState: realOpenManagedLocalState } =
+        await vi.importActual<typeof import('./managed-local-state.js')>(
+          './managed-local-state.js',
+        );
+      const directory = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-local-tenant-'),
+      );
+      const runWithPersistedState = async () => {
+        const stateHandle = await realOpenManagedLocalState(directory);
+        const children: ChildProcess[] = [];
+        mocks.loadModels.mockReturnValue({ models: [], defaultModelId: null });
+        mocks.stdout.mockClear();
+        mocks.signedManagedHeaders.mockClear();
+        mocks.startWeb.mockClear();
+        mocks.openState.mockResolvedValueOnce(stateHandle);
+        mocks.spawn.mockImplementation((_command, _args, options) => {
+          const pid = 223_456 + children.length;
+          const child = Object.assign(new EventEmitter(), {
+            pid,
+            exitCode: null as number | null,
+            signalCode: null as NodeJS.Signals | null,
+            kill: vi.fn(() => {
+              Object.assign(child, { signalCode: 'SIGTERM' });
+              child.emit('exit', null, 'SIGTERM');
+              return true;
+            }),
+          }) as unknown as ChildProcess;
+          if (children.length === 0) {
+            const runtimeDir = (
+              options as { env?: NodeJS.ProcessEnv } | undefined
+            )?.env?.['QWEN_RUNTIME_DIR'];
+            if (runtimeDir) {
+              mkdirSync(runtimeDir, { recursive: true });
+              writeFileSync(
+                path.join(runtimeDir, HOSTED_HARNESS_HEALTH_FILENAME),
+                JSON.stringify({
+                  format: HOSTED_HARNESS_HEALTH_FORMAT,
+                  pid,
+                  instanceId: 'managed-local',
+                  bootId: '11111111-1111-4111-8111-111111111111',
+                  state: 'ACCEPTING',
+                  pollStatus: 'ok',
+                  startedAt: Date.now(),
+                  lastPollAt: Date.now(),
+                  updatedAt: Date.now(),
+                }),
+              );
+            }
+          }
+          children.push(child);
+          return child;
+        });
+        vi.stubGlobal(
+          'fetch',
+          vi
+            .fn()
+            .mockResolvedValueOnce(new Response('ready'))
+            .mockResolvedValueOnce(new Response('{}')),
+        );
+        mocks.startWeb.mockResolvedValueOnce({
+          url: 'http://127.0.0.1:9001',
+          server: new EventEmitter(),
+          close: vi.fn(async () => {}),
+        });
+        const handle = await runManagedLocalServe({ port: 0 });
+        try {
+          const bootstrapCall = mocks.signedManagedHeaders.mock
+            .calls[0]?.[0] as { tenantId: string } | undefined;
+          const webOptions = mocks.startWeb.mock.calls[0]?.[1] as
+            | { managedLocalWeb: { tenantId: string; productScope: string } }
+            | undefined;
+          return {
+            installationId: stateHandle.state.installationId,
+            resolvedTenantId: resolveManagedLocalTenantId(stateHandle.state),
+            bootstrapTenantId: bootstrapCall?.tenantId,
+            webTenantId: webOptions?.managedLocalWeb.tenantId,
+            productScope: webOptions?.managedLocalWeb.productScope,
+          };
+        } finally {
+          await handle.close();
+        }
+      };
+
+      try {
+        const first = await runWithPersistedState();
+        const second = await runWithPersistedState();
+
+        expect(first.installationId).toMatch(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+        );
+        expect(first.resolvedTenantId).toBe(first.installationId);
+        expect(first.resolvedTenantId.length).toBeLessThanOrEqual(36);
+        expect(first.resolvedTenantId).toMatch(/^[A-Za-z0-9._:-]{1,36}$/u);
+        expect(first.bootstrapTenantId).toBe(first.resolvedTenantId);
+        expect(first.webTenantId).toBe(first.resolvedTenantId);
+        expect(first.productScope).toBe(`local:${first.installationId}`);
+
+        expect(second.installationId).toBe(first.installationId);
+        expect(second.resolvedTenantId).toBe(first.resolvedTenantId);
+        expect(second.bootstrapTenantId).toBe(first.bootstrapTenantId);
+        expect(second.webTenantId).toBe(first.webTenantId);
+        expect(second.productScope).toBe(first.productScope);
       } finally {
         vi.unstubAllEnvs();
         vi.unstubAllGlobals();

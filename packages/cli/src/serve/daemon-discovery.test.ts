@@ -189,4 +189,44 @@ describe('daemon discovery records', () => {
   it('reports liveness for the current process', () => {
     expect(isProcessAlive(process.pid)).toBe(true);
   });
+
+  it('round-trips managedLocal metadata and rejects secret or malformed managedLocal fields', () => {
+    const withDataDir = record({
+      managedLocal: {
+        enabled: true,
+        dataDirectory: path.join(dir, 'managed-local'),
+      },
+    });
+    const withoutDataDir = record({
+      port: 4171,
+      managedLocal: { enabled: true },
+    });
+    writeDaemonDiscovery(withDataDir, dir);
+    writeDaemonDiscovery(withoutDataDir, dir);
+
+    // Invalid managedLocal variants: disabled, relative path, NUL byte, or secret key.
+    const invalidPayloads: Array<[number, unknown]> = [
+      [4172, { enabled: false }],
+      [4173, { enabled: true, dataDirectory: 'relative/path' }],
+      [4174, { enabled: true, dataDirectory: '/tmp/bad\0dir' }],
+      [4175, { enabled: true, dataDirectory: '~/managed-local' }],
+      [4176, { enabled: true, signingKey: 'must-never-be-stored' }],
+      [4177, { enabled: true, publicToken: 'must-never-be-stored' }],
+    ];
+    for (const [port, managedLocal] of invalidPayloads) {
+      fs.writeFileSync(
+        path.join(dir, `daemon-${port}.json`),
+        JSON.stringify({ ...record({ port }), managedLocal }),
+      );
+    }
+
+    const { entries, invalid } = readDaemonDiscoveries(dir);
+    expect(entries.map((entry) => entry.record)).toEqual([
+      withDataDir,
+      withoutDataDir,
+    ]);
+    expect(invalid.map((item) => path.basename(item.path)).sort()).toEqual(
+      invalidPayloads.map(([port]) => `daemon-${port}.json`),
+    );
+  });
 });
