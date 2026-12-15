@@ -60,7 +60,7 @@ import {
   validateServeConnectionCaps,
   validateServeTuningBounds,
 } from './serve-option-validation.js';
-import { isWithinRoot } from '../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { readSshWorkspace } from './ssh-workspace-store.js';
 import {
   acquireSessionScannerWorkerMode,
@@ -2067,7 +2067,7 @@ function resolvedServeMaxSessionsPerChild(
   return resolved === Infinity ? undefined : resolved;
 }
 
-function currentServeFeaturesForRunQwenServe(
+export function currentServeFeaturesForRunQwenServe(
   opts: ServeOptions,
   sessionShellCommandEnabled: boolean,
   sessionArtifactsPersistenceAvailable: boolean,
@@ -2079,6 +2079,7 @@ function currentServeFeaturesForRunQwenServe(
   gitWorkspaceCloneAvailable: boolean,
 ): string[] {
   return getAdvertisedServeFeatures(undefined, {
+    hostedHarness: opts.profile === 'hosted-harness',
     requireAuth: opts.requireAuth === true,
     mcpPoolActive: opts.mcpPoolActive !== false,
     externalToolGuardActive: opts.externalToolGuard?.mode === 'required',
