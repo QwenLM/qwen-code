@@ -1724,8 +1724,8 @@ describe('SettingsMessage user-scope editing', () => {
       container.querySelectorAll<HTMLButtonElement>(
         '[data-slot="collapsible-trigger"]',
       ),
-    ).find((button) => button.textContent?.includes('Advanced settings'));
-    expect(advanced?.textContent).toContain('Advanced settings');
+    ).find((button) => button.textContent?.trim() === 'Advanced settings');
+    expect(advanced).toBeDefined();
     expect(container.textContent).not.toContain('Model Fallbacks');
     act(() => advanced?.click());
     expect(container.textContent).toContain('Model Fallbacks');
@@ -1763,8 +1763,7 @@ describe('SettingsMessage user-scope editing', () => {
   });
 
   it.each([
-    ['builtin:chat-width', 'UI', 'Chat width', 'Font size'],
-    ['builtin:font-size', 'UI', 'Font size', 'Chat width'],
+    ['builtin:chat-width', 'UI', 'Chat width', 'Task notifications'],
     ['builtin:browser-notifications', 'UI', 'Task notifications', 'Chat width'],
     ['builtin:read-aloud', 'UI', 'Read aloud', 'Chat width'],
     ['builtin:live-setup', 'Experimental', 'Qwen Live', undefined],
