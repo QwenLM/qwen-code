@@ -6,6 +6,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getEventListeners } from 'node:events';
+import { TurnBoundaryCompactionEngine } from './compactionEngine.js';
+import { hasAvailableSkillDetailBodies } from './available-commands-retention.js';
 import {
   DEFAULT_MAX_QUEUED_BYTES,
   EventBus,
@@ -27,12 +29,681 @@ async function collect(
 }
 
 describe('EventBus', () => {
+  it('keeps a projection boundary without inventing IDs for filtered events', () => {
+    const bus = new EventBus(10, 10, new TurnBoundaryCompactionEngine());
+    expect(bus.snapshotReplay()?.replayProjectionWatermark).toBe(0);
+    bus.publish({ type: 'text', data: 'full prefix' });
+    bus.setEventDetailMode('summary');
+    const nested = {
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'nested detail' },
+          _meta: { parentToolCallId: 'parent' },
+        },
+      },
+    };
+    expect(bus.publish(nested)).toBeUndefined();
+    expect(bus.publish(nested)).toBeUndefined();
+    expect(bus.snapshotReplay()).toMatchObject({
+      lastEventId: 1,
+      replayProjectionWatermark: 1,
+    });
+    expect(bus.publish({ type: 'text', data: 'summary root' })?.id).toBe(2);
+    expect(bus.snapshotReplay()?.replayProjectionWatermark).toBe(2);
+    bus.setEventDetailMode('full');
+    expect(bus.publish({ type: 'text', data: 'new full boundary' })?.id).toBe(
+      3,
+    );
+    expect(bus.snapshotReplay()?.replayProjectionWatermark).toBe(2);
+    expect(
+      bus.snapshotReplay('summary')?.replayProjectionWatermark,
+    ).toBeUndefined();
+    expect(bus.snapshotReplay()?.replayProjectionWatermark).toBe(2);
+    bus.resetReplay();
+    expect(bus.snapshotReplay()?.replayProjectionWatermark).toBe(2);
+    bus.close();
+  });
+
+  it('treats reseeded events as unverified even in a new epoch', () => {
+    const source = new EventBus(10, 10, new TurnBoundaryCompactionEngine());
+    source.setEventDetailMode('summary');
+    const projected = source.publish({
+      type: 'text',
+      data: 'projected source',
+    })!;
+    const { id: _id, v: _version, ...input } = projected;
+    source.resetReplay();
+    expect(source.seedReplayEvents([input])[0]?.id).toBe(2);
+    expect(source.snapshotReplay()?.replayProjectionWatermark).toBe(2);
+    source.seedReplayEvents([]);
+    expect(source.snapshotReplay()?.replayProjectionWatermark).toBe(2);
+    const target = new EventBus(10, 10, new TurnBoundaryCompactionEngine());
+    expect(target.epoch).not.toBe(source.epoch);
+    target.seedReplayEvents([input]);
+    expect(target.snapshotReplay()?.replayProjectionWatermark).toBe(1);
+    expect(target.publish({ type: 'text', data: 'full suffix' })?.id).toBe(2);
+    expect(target.snapshotReplay()?.replayProjectionWatermark).toBe(1);
+    source.close();
+    target.close();
+  });
+
+  it('reports the boundary before the first event without allocating an ID', () => {
+    const bus = new EventBus(10, 10, new TurnBoundaryCompactionEngine());
+    bus.setEventDetailMode('summary');
+    expect(
+      bus.publish({
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'filtered child' },
+            _meta: { parentToolCallId: 'parent' },
+          },
+        },
+      }),
+    ).toBeUndefined();
+    expect(bus.snapshotReplay()).toMatchObject({
+      lastEventId: 0,
+      replayProjectionWatermark: 0,
+    });
+    expect(bus.snapshotReplay('summary')).not.toHaveProperty(
+      'replayProjectionWatermark',
+    );
+    expect(bus.publish({ type: 'text', data: 'root' })?.id).toBe(1);
+    bus.close();
+  });
+
+  it('marks ordinary full seeds unverified across resets', () => {
+    const bus = new EventBus(10, 10, new TurnBoundaryCompactionEngine());
+    bus.seedReplayEvents([{ type: 'text', data: 'full history' }]);
+    expect(bus.snapshotReplay()?.replayProjectionWatermark).toBe(1);
+    bus.resetReplay();
+    expect(bus.snapshotReplay()?.replayProjectionWatermark).toBe(1);
+    bus.seedReplayEvents([{ type: 'text', data: 'next history' }]);
+    expect(bus.snapshotReplay()?.replayProjectionWatermark).toBe(2);
+    bus.close();
+  });
+
+  it('does not degrade an ordinary closed-bus publication', () => {
+    const onCompactionError = vi.fn();
+    const bus = new EventBus(10, 10, new TurnBoundaryCompactionEngine(), {
+      onCompactionError,
+    });
+    bus.close();
+    expect(bus.publish({ type: 'text', data: 'closed' })).toBeUndefined();
+    expect(bus.lastEventId).toBe(0);
+    expect(bus.snapshotReplay()?.degraded).toBeUndefined();
+    expect(onCompactionError).not.toHaveBeenCalled();
+  });
+
+  it('marks rejected publication degraded without consuming an ID', () => {
+    const onCompactionError = vi.fn();
+    const bus = new EventBus(10, 10, new TurnBoundaryCompactionEngine(), {
+      onCompactionError,
+    });
+    bus.publish({ type: 'text', data: 'retained' });
+    expect(bus.publish({ type: 'text', data: 1n })).toBeUndefined();
+    expect(bus.publish({ type: 'text', data: 2n })).toBeUndefined();
+    expect(bus.snapshotReplay()).toMatchObject({
+      lastEventId: 1,
+      degraded: true,
+      replayProjectionWatermark: 0,
+    });
+    expect(onCompactionError).toHaveBeenCalledTimes(1);
+    expect(bus.publish({ type: 'text', data: 'next' })?.id).toBe(2);
+    bus.close();
+  });
+
+  it('clears stale replay and keeps the compaction engine usable', async () => {
+    const bus = new EventBus(10, 10, new TurnBoundaryCompactionEngine());
+    bus.seedReplayEvents([{ type: 'old', data: { text: 'deleted' } }]);
+    expect(bus.snapshotReplay()?.compactedTurns).toHaveLength(1);
+    bus.resetReplay();
+    expect(bus.snapshotReplay()?.compactedTurns).toEqual([]);
+    expect(bus.lastEventId).toBe(1);
+    bus.seedReplayEvents([{ type: 'new', data: { text: 'retained' } }]);
+    expect(bus.snapshotReplay()?.compactedTurns).toMatchObject([
+      { id: 2, type: 'new', data: { text: 'retained' } },
+    ]);
+    const rewind = bus.publish({
+      type: 'session_rewound',
+      data: { replay: [] },
+    });
+    expect(rewind?.id).toBe(3);
+    expect(await collect(bus.subscribe({ lastEventId: 2 }), 1)).toEqual([
+      rewind,
+    ]);
+    const snapshot = bus.snapshotReplay()!;
+    expect(
+      [...snapshot.compactedTurns, ...snapshot.liveJournal].some(
+        (event) => event.type === 'session_rewound',
+      ),
+    ).toBe(false);
+    bus.resetReplay();
+    expect(bus.snapshotReplay()?.compactedTurns).toEqual([]);
+    expect(bus.snapshotReplay()?.liveJournal).toEqual([]);
+    expect(bus.lastEventId).toBe(3);
+    bus.close();
+  });
+
   beforeEach(() => {
     vi.spyOn(process.stderr, 'write').mockReturnValue(true);
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('retains only the latest skill body while preserving live frames and replay IDs', async () => {
+    const engine = new TurnBoundaryCompactionEngine();
+    const bus = new EventBus(100, undefined, engine);
+    const live = bus.subscribe()[Symbol.asyncIterator]();
+    const makeUpdate = (body: string) => ({
+      type: 'session_update',
+      data: {
+        sessionId: 's1',
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [{ name: 'skill', description: 'A skill' }],
+          _meta: {
+            availableSkills: ['skill'],
+            availableSkillDetails: [{ name: 'skill', body }],
+          },
+        },
+      },
+    });
+    const first = bus.publish(makeUpdate('old body'))!;
+    expect((await live.next()).value).toBe(first);
+    const second = bus.publish(makeUpdate('new body'))!;
+    expect((await live.next()).value).toBe(second);
+    const retained = engine.snapshot().liveJournal;
+    expect(JSON.stringify(retained)).not.toContain('availableSkillDetails');
+    expect(retained.map((event) => event.id)).toEqual([1, 2]);
+    const replay = await collect(bus.subscribe({ lastEventId: 0 }), 3);
+    expect(replay.map((event) => event.id)).toEqual([1, 2, undefined]);
+    expect(JSON.stringify(replay[0])).not.toContain('old body');
+    expect(replay[1]).toBe(second);
+    expect(bus.snapshotReplay()?.liveJournal[1]).toBe(second);
+    expect(bus.liveJournalSnapshot()?.[1]).toBe(second);
+    expect(bus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(
+      Buffer.byteLength(JSON.stringify(second)),
+    );
+    expect(first.data).toEqual(makeUpdate('old body').data);
+    await live.return?.();
+    bus.close();
+    expect(bus.retentionSnapshot()).toMatchObject({
+      ringCount: 0,
+      ringBytes: 0,
+      availableCommandsSnapshotBytes: 0,
+    });
+  });
+
+  it('projects seeded flat command snapshots and clears the latest full snapshot on reset', () => {
+    const engine = new TurnBoundaryCompactionEngine();
+    const bus = new EventBus(100, undefined, engine);
+    const seeded = bus.seedReplayEvents(
+      ['old', 'new'].map((body) => ({
+        type: 'session_update',
+        data: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+          _meta: { availableSkillDetails: [{ name: 'skill', body }] },
+        },
+      })),
+    );
+    expect(JSON.stringify(engine.snapshot())).not.toContain(
+      'availableSkillDetails',
+    );
+    expect(bus.snapshotReplay()?.compactedTurns[1]).toBe(seeded[1]);
+    expect(
+      JSON.stringify(bus.snapshotReplay()?.compactedTurns[0]),
+    ).not.toContain('old');
+    expect(bus.retentionSnapshot().ringCount).toBe(0);
+    expect(bus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(
+      Buffer.byteLength(JSON.stringify(seeded[1])),
+    );
+    bus.resetReplay();
+    expect(bus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(0);
+    expect(bus.snapshotReplay()?.compactedTurns).toEqual([]);
+    bus.close();
+  });
+
+  it('does not serialize ordinary history for command snapshot accounting', () => {
+    const bus = new EventBus();
+    const history = Array.from({ length: 200 }, () => ({
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'x'.repeat(4096) },
+        },
+      },
+    }));
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const seeded = bus.seedReplayEvents(history);
+    expect(stringify).not.toHaveBeenCalled();
+    expect(seeded).toHaveLength(200);
+    expect(bus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(0);
+    bus.close();
+  });
+
+  it('replaces full skill details with an empty command update', () => {
+    const bus = new EventBus(10, undefined, new TurnBoundaryCompactionEngine());
+    bus.publish({
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+          _meta: { availableSkillDetails: [{ body: 'private body' }] },
+        },
+      },
+    });
+    bus.publish({
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+        },
+      },
+    });
+    expect(bus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(0);
+    expect(JSON.stringify(bus.snapshotReplay())).not.toContain('private body');
+    bus.close();
+  });
+
+  it('retains compact body-free skill details once without duplicate snapshot or re-serialization', async () => {
+    const engine = new TurnBoundaryCompactionEngine();
+    const bus = new EventBus(100, undefined, engine);
+    const compactUpdate = {
+      type: 'session_update',
+      data: {
+        sessionId: 's1',
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [{ name: 'review', description: 'Review code' }],
+          _meta: {
+            availableSkills: ['review'],
+            availableSkillDetails: [
+              {
+                name: 'review',
+                description: 'Review code',
+                filePath: '/skills/review/SKILL.md',
+                level: 'project',
+                modelInvocable: true,
+              },
+            ],
+          },
+        },
+      },
+    };
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const published = bus.publish(compactUpdate)!;
+    // Publish serializes the compact event once for sizing; it must not run a
+    // second stringify pass for a stripped projection copy.
+    expect(stringify).toHaveBeenCalledTimes(1);
+    stringify.mockRestore();
+
+    const expectedBytes = Buffer.byteLength(JSON.stringify(published));
+    expect(bus.retentionSnapshot()).toMatchObject({
+      ringCount: 1,
+      ringBytes: expectedBytes,
+      availableCommandsSnapshotBytes: 0,
+    });
+    expect(engine.snapshot().liveJournal[0]).toBe(published);
+    expect(bus.snapshotReplay()?.liveJournal[0]).toBe(published);
+
+    const replay = await collect(bus.subscribe({ lastEventId: 0 }), 2);
+    expect(replay[0]).toBe(published);
+
+    const plainBus = new EventBus();
+    const plainSeedStringify = vi.spyOn(JSON, 'stringify');
+    plainBus.seedReplayEvents([compactUpdate]);
+    expect(plainSeedStringify).not.toHaveBeenCalled();
+    plainSeedStringify.mockRestore();
+    expect(plainBus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(0);
+    plainBus.close();
+
+    const seedStringify = vi.spyOn(JSON, 'stringify');
+    const seeded = bus.seedReplayEvents([compactUpdate]);
+    // Only the compaction engine sizes the seeded frame; retainCommandSnapshot
+    // must not serialize compact body-free snapshots a second time.
+    expect(seedStringify).toHaveBeenCalledTimes(1);
+    seedStringify.mockRestore();
+    expect(bus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(0);
+    expect(bus.snapshotReplay()?.compactedTurns[0]).toBe(seeded[0]);
+    bus.close();
+  });
+
+  it('evicts a legacy body-bearing snapshot when superseded by compact body-free skill details', () => {
+    const bus = new EventBus(10, undefined, new TurnBoundaryCompactionEngine());
+    bus.publish({
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+          _meta: {
+            availableSkillDetails: [{ name: 'review', body: 'legacy body' }],
+          },
+        },
+      },
+    });
+    expect(
+      bus.retentionSnapshot().availableCommandsSnapshotBytes,
+    ).toBeGreaterThan(0);
+
+    const compact = bus.publish({
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+          _meta: {
+            availableSkillDetails: [
+              { name: 'review', description: 'Review code', level: 'project' },
+            ],
+          },
+        },
+      },
+    })!;
+    expect(bus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(0);
+    expect(JSON.stringify(bus.snapshotReplay())).not.toContain('legacy body');
+    expect(bus.snapshotReplay()?.liveJournal.at(-1)).toBe(compact);
+    bus.close();
+  });
+
+  it('evicts a legacy body-bearing snapshot in the same seedReplayEvents batch when superseded by compact or no-meta updates', () => {
+    const legacyBodyFrame = {
+      type: 'session_update',
+      data: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'review', description: 'Review code' }],
+        _meta: {
+          availableSkills: ['review'],
+          availableSkillDetails: [
+            { name: 'review', body: 'seeded legacy body marker' },
+          ],
+        },
+      },
+    };
+    const compactFrame = {
+      type: 'session_update',
+      data: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'review', description: 'Review code' }],
+        _meta: {
+          availableSkills: ['review'],
+          availableSkillDetails: [
+            { name: 'review', description: 'Review code', level: 'project' },
+          ],
+        },
+      },
+    };
+    const noMetaFrame = {
+      type: 'session_update',
+      data: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'help', description: 'Help' }],
+      },
+    };
+
+    const compactBus = new EventBus(
+      10,
+      undefined,
+      new TurnBoundaryCompactionEngine(),
+    );
+    const seededCompact = compactBus.seedReplayEvents([
+      legacyBodyFrame,
+      compactFrame,
+    ]);
+    expect(compactBus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(
+      0,
+    );
+    expect(JSON.stringify(compactBus.snapshotReplay())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(JSON.stringify(compactBus.liveJournalSnapshot())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(compactBus.snapshotReplay()?.compactedTurns.at(-1)).toBe(
+      seededCompact[1],
+    );
+    compactBus.close();
+
+    const noMetaBus = new EventBus(
+      10,
+      undefined,
+      new TurnBoundaryCompactionEngine(),
+    );
+    const seededNoMeta = noMetaBus.seedReplayEvents([
+      legacyBodyFrame,
+      noMetaFrame,
+    ]);
+    expect(noMetaBus.retentionSnapshot().availableCommandsSnapshotBytes).toBe(
+      0,
+    );
+    expect(JSON.stringify(noMetaBus.snapshotReplay())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(JSON.stringify(noMetaBus.liveJournalSnapshot())).not.toContain(
+      'seeded legacy body marker',
+    );
+    expect(noMetaBus.snapshotReplay()?.compactedTurns.at(-1)).toBe(
+      seededNoMeta[1],
+    );
+    noMetaBus.close();
+  });
+
+  it('classifies body-bearing vs compact availableSkillDetails shapes fail-closed', () => {
+    const wrap = (availableSkillDetails: unknown) => ({
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+          _meta: { availableSkillDetails },
+        },
+      },
+    });
+    expect(
+      hasAvailableSkillDetailBodies(
+        wrap([
+          {
+            name: 'review',
+            description: 'Review code',
+            filePath: '/skills/review/SKILL.md',
+            level: 'project',
+            modelInvocable: true,
+          },
+        ]),
+      ),
+    ).toBe(false);
+    expect(
+      hasAvailableSkillDetailBodies(wrap({ review: { name: 'review' } })),
+    ).toBe(false);
+    expect(hasAvailableSkillDetailBodies(wrap([]))).toBe(false);
+    expect(hasAvailableSkillDetailBodies(wrap({}))).toBe(false);
+    expect(hasAvailableSkillDetailBodies(wrap(null))).toBe(false);
+    expect(
+      hasAvailableSkillDetailBodies(wrap([{ name: 'review', body: 'md' }])),
+    ).toBe(true);
+    expect(
+      hasAvailableSkillDetailBodies(wrap({ review: { body: 'md' } })),
+    ).toBe(true);
+    expect(
+      hasAvailableSkillDetailBodies(wrap([{ name: 'review', body: null }])),
+    ).toBe(true);
+    expect(hasAvailableSkillDetailBodies(wrap(['raw-body']))).toBe(true);
+    expect(hasAvailableSkillDetailBodies(wrap('raw-string'))).toBe(true);
+  });
+
+  it('bounds retained bytes and preserves eviction and replay watermarks', async () => {
+    const bus = new EventBus(100, undefined, undefined, { maxRingBytes: 500 });
+    const events = Array.from(
+      { length: 20 },
+      () => bus.publish({ type: 'text', data: { text: '你好'.repeat(20) } })!,
+    );
+    const state = bus.retentionSnapshot();
+    expect(state.ringBytes).toBeLessThanOrEqual(500);
+    expect(state.ringCount).toBeLessThan(20);
+    expect(state.evictedEvents).toBe(20 - state.ringCount);
+    expect(state.evictedBytes + state.ringBytes).toBe(
+      events.reduce(
+        (sum, event) => sum + Buffer.byteLength(JSON.stringify(event)),
+        0,
+      ),
+    );
+    const stale = await collect(bus.subscribe({ lastEventId: 0 }), 1);
+    expect(stale[0].data).toEqual({
+      reason: 'ring_evicted',
+      lastDeliveredId: 0,
+      earliestAvailableId: state.earliestEventId,
+    });
+    const current = await collect(
+      bus.subscribe({ lastEventId: state.earliestEventId! - 1 }),
+      state.ringCount + 1,
+    );
+    expect(current.slice(0, -1).map((event) => event.id)).toEqual(
+      events.slice(-state.ringCount).map((event) => event.id),
+    );
+    expect(current.at(-1)?.type).toBe('replay_complete');
+    const lifetimeEvictions = {
+      evictedEvents: state.evictedEvents,
+      evictedBytes: state.evictedBytes,
+    };
+    bus.resetReplay();
+    expect(bus.retentionSnapshot().ringBytes).toBe(0);
+    expect(bus.retentionSnapshot()).toMatchObject(lifetimeEvictions);
+    bus.seedReplayEvents([{ type: 'text', data: 'seeded history' }]);
+    expect(bus.retentionSnapshot()).toMatchObject(lifetimeEvictions);
+    bus.close();
+  });
+
+  it('retains a single oversized event until a newer event replaces it', () => {
+    const bus = new EventBus(100, undefined, undefined, { maxRingBytes: 100 });
+    bus.publish({ type: 'large', data: 'x'.repeat(1000) });
+    expect(bus.retentionSnapshot().ringCount).toBe(1);
+    expect(bus.retentionSnapshot().ringBytes).toBeGreaterThan(100);
+    bus.publish({ type: 'small', data: 1 });
+    expect(bus.retentionSnapshot()).toMatchObject({
+      ringCount: 1,
+      earliestEventId: 2,
+    });
+    expect(bus.retentionSnapshot().ringBytes).toBeLessThanOrEqual(100);
+    bus.close();
+  });
+
+  it('counts the latest full command snapshot against the ring budget', () => {
+    const bus = new EventBus(
+      1000,
+      undefined,
+      new TurnBoundaryCompactionEngine(),
+      { maxRingBytes: 2000 },
+    );
+    for (let i = 0; i < 100; i++) {
+      bus.publish({
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'available_commands_update',
+            availableCommands: [],
+            _meta: {
+              availableSkillDetails: [{ body: `body-${i}`.repeat(180) }],
+            },
+          },
+        },
+      });
+      expect(bus.retentionSnapshot().ringBytes).toBeLessThanOrEqual(2000);
+    }
+    for (let i = 0; i < 4; i++) {
+      bus.publish({ type: 'text', data: { text: 'x'.repeat(350) } });
+    }
+    expect(bus.retentionSnapshot().ringCount).toBe(1);
+    const replay = JSON.stringify(bus.snapshotReplay());
+    expect(replay.match(/availableSkillDetails/g)).toHaveLength(1);
+    expect(replay).toContain('body-99');
+    expect(replay).not.toContain('body-98');
+    bus.close();
+  });
+
+  it('retains at most one ring event when the full command snapshot exceeds the budget', () => {
+    const bus = new EventBus(100, undefined, undefined, { maxRingBytes: 2000 });
+    bus.publish({ type: 'text', data: 'before snapshot' });
+    bus.publish({
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'available_commands_update',
+          availableCommands: [],
+          _meta: { availableSkillDetails: [{ body: 'x'.repeat(3000) }] },
+        },
+      },
+    });
+    expect(bus.retentionSnapshot()).toMatchObject({
+      ringCount: 1,
+      earliestEventId: 2,
+    });
+    expect(
+      bus.retentionSnapshot().availableCommandsSnapshotBytes,
+    ).toBeGreaterThan(2000);
+    bus.publish({ type: 'text', data: 'after snapshot' });
+    expect(bus.retentionSnapshot()).toMatchObject({
+      ringCount: 1,
+      earliestEventId: 3,
+    });
+    expect(bus.retentionSnapshot().ringBytes).toBeGreaterThan(2000);
+    bus.close();
+  });
+
+  it.each([0, -1, 1.5, NaN, Infinity, 256 * 1024 * 1024 + 1])(
+    'rejects invalid ring byte limit %s',
+    (maxRingBytes) => {
+      expect(
+        () => new EventBus(10, undefined, undefined, { maxRingBytes }),
+      ).toThrow('eventRingMaxBytes');
+    },
+  );
+
+  it('rejects projection failures without consuming IDs or changing retention', () => {
+    const bus = new EventBus(10, undefined, new TurnBoundaryCompactionEngine());
+    const first = bus.publish({ type: 'text', data: 'retained' });
+    const before = bus.retentionSnapshot();
+    const data = {};
+    Object.defineProperty(data, 'update', {
+      get: () => {
+        throw new Error('projection failed');
+      },
+    });
+    expect(JSON.stringify(data)).toBe('{}');
+    expect(bus.publish({ type: 'session_update', data })).toBeUndefined();
+    expect(bus.snapshotReplay()?.degraded).toBe(true);
+    expect(bus.retentionSnapshot()).toEqual(before);
+    expect(bus.lastEventId).toBe(first?.id);
+    expect(bus.publish({ type: 'text', data: 'next' })?.id).toBe(2);
+    bus.close();
+  });
+
+  it('handles seeded projection failures as degraded replay without retaining partial full snapshots', () => {
+    const bus = new EventBus(10, undefined, new TurnBoundaryCompactionEngine());
+    const data = {};
+    Object.defineProperty(data, 'update', {
+      get: () => {
+        throw new Error('seed projection failed');
+      },
+    });
+    expect(() =>
+      bus.seedReplayEvents([{ type: 'session_update', data }]),
+    ).not.toThrow();
+    expect(bus.snapshotReplay()?.degraded).toBe(true);
+    expect(bus.retentionSnapshot()).toMatchObject({
+      ringCount: 0,
+      ringBytes: 0,
+    });
+    bus.close();
   });
 
   it('assigns monotonic ids and the right schema version', () => {
@@ -2014,6 +2685,335 @@ describe('EventBus', () => {
       });
       expect(() => bus.publish({ type: 'foo', data: 1 })).not.toThrow();
       expect(bus.snapshotReplay()?.degraded).toBe(true);
+    });
+  });
+
+  describe('client subscriber eviction and last-subscriber hook', () => {
+    it('closeClientSubscribers closes only subscriptions matching clientId without firing onLastSubscriberRemoved', async () => {
+      const onLastSubscriberRemoved = vi.fn();
+      const bus = new EventBus(10, undefined, undefined, {
+        onLastSubscriberRemoved,
+      });
+
+      const iterA = bus
+        .subscribe({ clientId: 'client-a' })
+        [Symbol.asyncIterator]();
+      const iterB = bus
+        .subscribe({ clientId: 'client-b' })
+        [Symbol.asyncIterator]();
+      const iterAnon = bus.subscribe()[Symbol.asyncIterator]();
+      expect(bus.subscriberCount).toBe(3);
+
+      expect(bus.closeClientSubscribers('client-a')).toBe(1);
+      expect(bus.subscriberCount).toBe(2);
+      expect(await iterA.next()).toEqual({ value: undefined, done: true });
+
+      bus.publish({ type: 'ping', data: 1 });
+      expect((await iterB.next()).value?.type).toBe('ping');
+      expect((await iterAnon.next()).value?.type).toBe('ping');
+
+      expect(bus.closeClientSubscribers('client-b')).toBe(1);
+      expect(bus.subscriberCount).toBe(1);
+      expect(await iterB.next()).toEqual({ value: undefined, done: true });
+      expect(onLastSubscriberRemoved).not.toHaveBeenCalled();
+
+      await iterAnon.return?.();
+      expect(bus.subscriberCount).toBe(0);
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+    });
+
+    it('fires onLastSubscriberRemoved only on live transition to zero, never on pre-aborted subscribe or bus.close()', () => {
+      const onLastSubscriberRemoved = vi.fn();
+      const bus = new EventBus(10, undefined, undefined, {
+        onLastSubscriberRemoved,
+      });
+
+      const preAborted = new AbortController();
+      preAborted.abort();
+      bus.subscribe({ signal: preAborted.signal });
+      expect(onLastSubscriberRemoved).not.toHaveBeenCalled();
+
+      const a = new AbortController();
+      const b = new AbortController();
+      bus.subscribe({ signal: a.signal });
+      bus.subscribe({ signal: b.signal });
+      a.abort();
+      expect(onLastSubscriberRemoved).not.toHaveBeenCalled();
+      b.abort();
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+
+      const c = new AbortController();
+      bus.subscribe({ signal: c.signal });
+      bus.close();
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+    });
+
+    it('defers onLastSubscriberRemoved until after publish fan-out completes on slow-client eviction', () => {
+      const order: string[] = [];
+      const onLastSubscriberRemoved = vi.fn(() => {
+        order.push('last-removed');
+        bus.close();
+      });
+      const bus = new EventBus(10, undefined, undefined, {
+        onLastSubscriberRemoved,
+      });
+
+      const slowA = new AbortController();
+      const slowB = new AbortController();
+      bus.subscribe({
+        maxQueued: 1,
+        signal: slowA.signal,
+        onSubscriberDiagnostic: (d) => {
+          if (d.type === 'client_evicted') order.push('evicted-a');
+          return true;
+        },
+      });
+      bus.subscribe({
+        maxQueued: 1,
+        signal: slowB.signal,
+        onSubscriberDiagnostic: (d) => {
+          if (d.type === 'client_evicted') order.push('evicted-b');
+          return true;
+        },
+      });
+      bus.publish({ type: 'fill', data: 1 });
+      // Second publish overflows both subscribers; `onLastSubscriberRemoved`
+      // must run only after fan-out finishes evicting every subscriber so
+      // calling `bus.close()` inside it never disrupts in-flight iteration.
+      const published = bus.publish({ type: 'overflow', data: 2 });
+      expect(published?.type).toBe('overflow');
+      expect(order).toEqual(['evicted-a', 'evicted-b', 'last-removed']);
+      expect(bus.subscriberCount).toBe(0);
+      expect(onLastSubscriberRemoved).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('bounded oversized-frame ring retention', () => {
+    it('caps cumulative oversized ring bytes without evicting healthy small frames behind a single newest oversized frame', () => {
+      const bus = new EventBus(100, 10, undefined, {
+        maxRingBytes: 8 * 1024 * 1024,
+        oversizedFrameThresholdBytes: 1024,
+        maxOversizedRingBytes: 2500,
+        oversizedFrameRetentionMs: Infinity,
+      });
+
+      const small1 = bus.publish({ type: 'small', data: 'ok' })!;
+      const big1 = bus.publish({ type: 'big', data: 'a'.repeat(3000) })!;
+      // Single newest oversized frame must NOT pointlessly drop small1.
+      expect(bus.retentionSnapshot().earliestEventId).toBe(small1.id);
+      expect(bus.retentionSnapshot().ringCount).toBe(2);
+
+      // Once a newer event arrives after big1, big1 (> maxOversizedRingBytes)
+      // and its prefix are evicted while keeping the newest event intact.
+      const small2 = bus.publish({ type: 'small', data: 'after' })!;
+      expect(bus.retentionSnapshot().earliestEventId).toBe(small2.id);
+      expect(bus.retentionSnapshot().ringCount).toBe(1);
+      expect(bus.retentionSnapshot().evictedEvents).toBe(2);
+      expect(big1.id).toBeLessThan(small2.id!);
+
+      // Two 1500B oversized frames exceed 2500B cap; older oversized frame drops.
+      const big2 = bus.publish({ type: 'big', data: 'b'.repeat(1500) })!;
+      const big3 = bus.publish({ type: 'big', data: 'c'.repeat(1500) })!;
+      expect(bus.retentionSnapshot().earliestEventId).toBe(big3.id);
+      expect(bus.retentionSnapshot().ringCount).toBe(1);
+      expect(big2.id).toBeLessThan(big3.id!);
+
+      bus.close();
+    });
+
+    it('evicts aged oversized frames after oversizedFrameRetentionMs while preserving ID contiguity and cleaning up timers on close', async () => {
+      vi.useFakeTimers();
+      try {
+        const bus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          maxOversizedRingBytes: 1024 * 1024,
+          oversizedFrameRetentionMs: 5_000,
+        });
+
+        const e1 = bus.publish({ type: 'small', data: 'before' })!;
+        const e2 = bus.publish({ type: 'big', data: 'x'.repeat(2048) })!;
+        const e3 = bus.publish({ type: 'small', data: 'after' })!;
+        expect(bus.retentionSnapshot().ringCount).toBe(3);
+
+        // Before TTL expires, e2 is still retained for immediate reconnect;
+        // streaming small events must not re-arm the expiry timer.
+        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+        for (let i = 0; i < 20; i += 1) {
+          bus.publish({ type: 'small', data: `chunk-${i}` });
+        }
+        expect(setTimeoutSpy).not.toHaveBeenCalled();
+        setTimeoutSpy.mockRestore();
+
+        vi.advanceTimersByTime(4_999);
+        expect(bus.retentionSnapshot().ringCount).toBe(23);
+
+        // At TTL boundary, contiguous prefix [e1, e2] is evicted, leaving [e3 + 20 chunks].
+        vi.advanceTimersByTime(1);
+        const snap = bus.retentionSnapshot();
+        expect(snap.ringCount).toBe(21);
+        expect(snap.earliestEventId).toBe(e3.id);
+        expect(snap.evictedEvents).toBe(2);
+        expect(snap.ringBytes).toBeLessThan(2048);
+
+        // Reconnect from before e3 gets state_resync_required cleanly.
+        const abort = new AbortController();
+        const iter = bus
+          .subscribe({
+            lastEventId: e1.id,
+            signal: abort.signal,
+          })
+          [Symbol.asyncIterator]();
+        const first = await iter.next();
+        expect(first.value?.type).toBe('state_resync_required');
+        abort.abort();
+        expect(e2.id).toBeLessThan(e3.id!);
+
+        // Publishing another oversized frame and calling close() cancels its timer.
+        bus.publish({ type: 'big', data: 'y'.repeat(2048) });
+        bus.close();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('re-arms the oversized expiry timer if a timer fires 1ms early relative to Date.now()', () => {
+      vi.useFakeTimers();
+      try {
+        let wallNow = 10_000;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallNow);
+        const bus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          maxOversizedRingBytes: 1024 * 1024,
+          oversizedFrameRetentionMs: 5_000,
+        });
+
+        bus.publish({ type: 'big', data: 'z'.repeat(2048) });
+        expect(vi.getTimerCount()).toBe(1);
+
+        // Simulate libuv waking 1ms before wall-clock Date.now() reaches TTL.
+        wallNow = 14_999;
+        vi.advanceTimersByTime(5_000);
+        // Frame is not yet expired, AND timer must still be re-armed (not dropped!).
+        expect(bus.retentionSnapshot().ringCount).toBe(1);
+        expect(vi.getTimerCount()).toBe(1);
+
+        // 1ms later wall clock crosses TTL and the re-armed timer evicts it.
+        wallNow = 15_000;
+        vi.advanceTimersByTime(1);
+        expect(bus.retentionSnapshot().ringCount).toBe(0);
+        expect(bus.retentionSnapshot().ringBytes).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+
+        bus.close();
+        nowSpy.mockRestore();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('advances oldestOversizedExpiresAt accurately across budget evictions and TTL expiries', () => {
+      vi.useFakeTimers();
+      try {
+        const bus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          maxOversizedRingBytes: 3500,
+          oversizedFrameRetentionMs: 5_000,
+        });
+
+        // Publish big1 at t=0, big2 at t=2000 (both fit under 3500B cap).
+        const big1 = bus.publish({ type: 'big', data: 'a'.repeat(1400) })!;
+        vi.advanceTimersByTime(2_000);
+        const big2 = bus.publish({ type: 'big', data: 'b'.repeat(1400) })!;
+        // Publish big3 at t=3000 -> exceeds 3500B cap, evicting big1 so big2 becomes oldest!
+        vi.advanceTimersByTime(1_000);
+        const big3 = bus.publish({ type: 'big', data: 'c'.repeat(1400) })!;
+        expect(bus.retentionSnapshot().earliestEventId).toBe(big2.id);
+
+        // At t=5000 (when big1 WOULD have expired), big2 is still fresh (expires at t=7000).
+        vi.advanceTimersByTime(2_000);
+        expect(bus.retentionSnapshot().earliestEventId).toBe(big2.id);
+        expect(bus.retentionSnapshot().ringCount).toBe(2);
+
+        // At t=7000, big2 expires, leaving big3 (expires at t=8000).
+        vi.advanceTimersByTime(2_000);
+        expect(bus.retentionSnapshot().earliestEventId).toBe(big3.id);
+        expect(bus.retentionSnapshot().ringCount).toBe(1);
+
+        // At t=8000, big3 expires.
+        vi.advanceTimersByTime(1_000);
+        expect(bus.retentionSnapshot().ringCount).toBe(0);
+        expect(big1.id).toBeLessThan(big2.id!);
+        bus.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('clamps oversized-expiry timer delay to signed 32-bit max and resets counters across resetReplay()', () => {
+      vi.useFakeTimers();
+      try {
+        // R1-5: >2^31-1 ms retention must clamp timer delay to 2_147_483_647.
+        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+        const longBus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          oversizedFrameRetentionMs: 3_000_000_000,
+        });
+        longBus.publish({ type: 'big', data: 'x'.repeat(2048) });
+        expect(setTimeoutSpy).toHaveBeenCalled();
+        const armedDelay = setTimeoutSpy.mock.calls.at(-1)?.[1];
+        expect(typeof armedDelay).toBe('number');
+        expect(armedDelay as number).toBeLessThanOrEqual(2_147_483_647);
+        longBus.close();
+        setTimeoutSpy.mockRestore();
+
+        // R1-10: resetReplay() clears oversizedRingBytes / oversizedRingCount
+        // so subsequent small publishes are not collapsed to 1 entry.
+        const resetBus = new EventBus(100, 10, undefined, {
+          oversizedFrameThresholdBytes: 1024,
+          maxOversizedRingBytes: 1500,
+          oversizedFrameRetentionMs: 60_000,
+        });
+        resetBus.publish({ type: 'big', data: 'y'.repeat(2048) });
+        resetBus.resetReplay();
+        resetBus.publish({ type: 'small', data: 's1' });
+        resetBus.publish({ type: 'small', data: 's2' });
+        expect(resetBus.retentionSnapshot().ringCount).toBe(2);
+        resetBus.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the expiry reschedule off the hot path for tail publishes that cannot move the oldest oversized frame', () => {
+      // Counted rather than timed: a wall-clock threshold would depend on
+      // machine speed and could pass without the guard ever being reached.
+      const proto = EventBus.prototype as unknown as {
+        rescheduleOversizedExpiryTimer: (now?: number) => void;
+      };
+      const rescheduleSpy = vi.spyOn(proto, 'rescheduleOversizedExpiryTimer');
+      const bus = new EventBus(100, 10, undefined, {
+        oversizedFrameThresholdBytes: 1024,
+        oversizedFrameRetentionMs: 60_000,
+      });
+      try {
+        bus.publish({ type: 'big', data: 'x'.repeat(2048) });
+        expect(rescheduleSpy).toHaveBeenCalledTimes(1);
+
+        for (let i = 0; i < 20; i += 1) {
+          bus.publish({ type: 'small', data: `s${i}` });
+        }
+        expect(rescheduleSpy).toHaveBeenCalledTimes(1);
+        expect(bus.retentionSnapshot().ringCount).toBe(21);
+
+        // Positive control: a second oversized publish must still reschedule,
+        // so the assertion above is not passing because the call site is dead.
+        bus.publish({ type: 'big', data: 'y'.repeat(2048) });
+        expect(rescheduleSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        bus.close();
+        rescheduleSpy.mockRestore();
+      }
     });
   });
 });

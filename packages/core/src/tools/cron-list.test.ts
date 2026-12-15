@@ -1,3 +1,4 @@
+import { runWithCodeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -163,6 +164,147 @@ describe('CronListTool', () => {
     expect(result.llmContent).toContain(
       'normal01 — 0 */2 * * * (recurring) [durable]: runs fine',
     );
+  });
+
+  it('prints a gated task with its gate and the gate status', async () => {
+    await writeCronTasks(tmpDir, [
+      {
+        ...makeDurableTask({ id: 'gated001', prompt: 'watch the PR' }),
+        gate: 'qwen autofix-pr snapshot --gate 15057',
+        gateStatus: {
+          lastAt: Date.UTC(2026, 9, 21, 5, 7),
+          lastOutcome: 'quiet',
+          quietSinceDelivery: 41,
+          lastDeliveredAt: Date.UTC(2026, 9, 21, 5, 5),
+          consecutiveFailures: 0,
+          lastError: 'not shown after recovery',
+        },
+      },
+    ]);
+    config._scheduler.create(
+      '*/2 * * * *',
+      'watch the repo',
+      true,
+      './probe.sh',
+    );
+
+    const invocation = tool.build({});
+    const result = await runWithCodeModeFields(() =>
+      invocation.execute(new AbortController().signal),
+    );
+    expect(result.codeModeData).toMatchObject({
+      fields: {
+        jobs: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'gated001',
+            gate_status: {
+              lastAt: Date.UTC(2026, 9, 21, 5, 7),
+              lastOutcome: 'quiet',
+              quietSinceDelivery: 41,
+              lastDeliveredAt: Date.UTC(2026, 9, 21, 5, 5),
+              consecutiveFailures: 0,
+            },
+          }),
+        ]),
+      },
+    });
+    expect(JSON.stringify(result.codeModeData)).not.toContain(
+      'not shown after recovery',
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.llmContent).toContain(
+      'gated001 — 0 */2 * * * (recurring) [durable]: watch the PR\n' +
+        '    gate: qwen autofix-pr snapshot --gate 15057 — last quiet at 2026-10-21T05:07:00.000Z, quiet ×41, last delivered 2026-10-21T05:05:00.000Z, 0 failures',
+    );
+    expect(result.llmContent).toContain(
+      '[session-only]: watch the repo\n    gate: ./probe.sh — not run yet',
+    );
+    expect(result.returnDisplay).toContain(
+      'gated001 Every 2 hours [durable, gated]',
+    );
+    expect(result.returnDisplay).toContain('[session-only, gated]');
+  });
+
+  it('keeps live gate status scoped to each durable owner', async () => {
+    await writeCronTasks(tmpDir, [
+      makeDurableTask({
+        id: 'shared',
+        sessionId: 'session-a',
+        prompt: 'owner-a',
+        gate: './probe-a',
+      }),
+      makeDurableTask({
+        id: 'shared',
+        sessionId: 'session-b',
+        prompt: 'owner-b',
+        gate: './probe-b',
+      }),
+    ]);
+    await config._scheduler.enableDurable('session-a');
+    for (const [sessionId, count] of [
+      ['session-a', 2],
+      ['session-b', 9],
+    ] as const) {
+      const job = config._scheduler
+        .list()
+        .find((candidate) => candidate.boundSessionId === sessionId);
+      job!.gateStatus = {
+        lastAt: 1,
+        lastOutcome: 'quiet',
+        quietSinceDelivery: count,
+        consecutiveFailures: 0,
+      };
+    }
+
+    const result = await tool.build({}).execute(new AbortController().signal);
+
+    expect(result.llmContent).toContain('owner-a\n    gate: ./probe-a');
+    expect(result.llmContent).toContain('quiet ×2');
+    expect(result.llmContent).toContain('owner-b\n    gate: ./probe-b');
+    expect(result.llmContent).toContain('quiet ×9');
+  });
+
+  it('does not let a same-id session-only job overwrite an unbound durable gate status', async () => {
+    await writeCronTasks(tmpDir, [
+      makeDurableTask({
+        id: 'shared-unbound',
+        prompt: 'durable-unbound',
+        gate: './probe-durable',
+      }),
+    ]);
+    await config._scheduler.enableDurable('session-a');
+    const durableJob = config._scheduler
+      .list()
+      .find(
+        (candidate) => candidate.durable && candidate.id === 'shared-unbound',
+      );
+    durableJob!.gateStatus = {
+      lastAt: 1,
+      lastOutcome: 'quiet',
+      quietSinceDelivery: 4,
+      consecutiveFailures: 0,
+    };
+    // Inject a same-id session-only job into the scheduler list without gateStatus.
+    const sessionOnly = config._scheduler.create(
+      '* * * * *',
+      'session-only-same-id',
+      true,
+    );
+    const jobsMap = (
+      config._scheduler as unknown as {
+        jobs: Map<string, typeof sessionOnly>;
+      }
+    ).jobs;
+    jobsMap.delete(sessionOnly.id);
+    sessionOnly.id = 'shared-unbound';
+    jobsMap.set('shared-unbound', sessionOnly);
+
+    const result = await tool.build({}).execute(new AbortController().signal);
+
+    expect(result.llmContent).toContain(
+      'durable-unbound\n    gate: ./probe-durable',
+    );
+    expect(result.llmContent).toContain('quiet ×4');
   });
 
   it('merges file-backed durable jobs with session-only jobs', async () => {

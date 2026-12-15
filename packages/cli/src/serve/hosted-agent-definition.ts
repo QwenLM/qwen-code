@@ -11,6 +11,7 @@ import {
   type ManagedSessionJsonValue,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-storage.js';
+import { HOSTED_SKILL_CATALOG_MAX_BYTES } from './hosted-skill-catalog.js';
 
 export interface HostedAgentDefinition {
   agentId: string;
@@ -18,6 +19,7 @@ export interface HostedAgentDefinition {
   digest: string;
   model?: { id: string };
   instructionsRef?: ManagedSessionDurableRef;
+  skillsRef?: ManagedSessionDurableRef;
 }
 
 export function parseHostedAgentDefinition(
@@ -29,7 +31,7 @@ export function parseHostedAgentDefinition(
     throw new Error('Invalid agent definition.');
   const pin = value as Record<string, unknown>;
   const fields = create
-    ? ['agentId', 'revision', 'digest', 'model', 'instructionsRef']
+    ? ['agentId', 'revision', 'digest', 'model', 'instructionsRef', 'skillsRef']
     : ['agentId', 'revision', 'digest'];
   if (
     Object.keys(pin).some((key) => !fields.includes(key)) ||
@@ -72,6 +74,19 @@ export function parseHostedAgentDefinition(
       throw new Error('Invalid agent instructions reference.');
     result.instructionsRef = ref;
   }
+  if (pin['skillsRef'] !== undefined) {
+    const ref = assertManagedSessionDurableRef(
+      pin['skillsRef'] as ManagedSessionJsonValue,
+      'agent skills',
+    );
+    if (
+      ref.kind !== 'managed-agent-skills' ||
+      ref.schemaVersion !== 1 ||
+      ref.byteLength > HOSTED_SKILL_CATALOG_MAX_BYTES
+    )
+      throw new Error('Invalid agent skills reference.');
+    result.skillsRef = ref;
+  }
   return result;
 }
 
@@ -90,7 +105,38 @@ export async function readHostedAgentInstructions(
   pin: HostedAgentDefinition | undefined,
   resources: Pick<ManagedSessionResourceStore, 'read'>,
 ): Promise<string | undefined> {
-  const ref = pin?.instructionsRef;
+  return readHostedInstructions(pin?.instructionsRef, resources);
+}
+
+const INSTRUCTION_KINDS = {
+  workspace: 'managed-workspace-instructions',
+  user: 'managed-user-instructions',
+} as const;
+
+/** One instruction layer the Session pinned; an absent ref is an empty layer. */
+export function parseHostedInstructionsRef(
+  value: unknown,
+  layer: keyof typeof INSTRUCTION_KINDS,
+): ManagedSessionDurableRef | undefined {
+  if (value === undefined) return undefined;
+  const ref = assertManagedSessionDurableRef(
+    value as ManagedSessionJsonValue,
+    `${layer} instructions`,
+  );
+  if (
+    ref.kind !== INSTRUCTION_KINDS[layer] ||
+    ref.schemaVersion !== 1 ||
+    ref.byteLength < 1 ||
+    ref.byteLength > 64 * 1024
+  )
+    throw new Error(`Invalid ${layer} instructions reference.`);
+  return ref;
+}
+
+export async function readHostedInstructions(
+  ref: ManagedSessionDurableRef | undefined,
+  resources: Pick<ManagedSessionResourceStore, 'read'>,
+): Promise<string | undefined> {
   if (!ref) return undefined;
   const bytes = await resources.read(ref);
   if (
@@ -98,7 +144,7 @@ export async function readHostedAgentInstructions(
     bytes.byteLength > 64 * 1024 ||
     createHash('sha256').update(bytes).digest('hex') !== ref.digest
   )
-    throw new Error('Agent instructions do not match their reference.');
+    throw new Error('Instructions do not match their reference.');
   return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 

@@ -441,6 +441,80 @@ describe('ToolRegistry', () => {
   );
 
   describe('registerTool', () => {
+    it('binds pooled Generated UI tools to their owning session without mutating the pool snapshot', async () => {
+      const uri = 'ui://qwen-code-generated-ui/view-v1.html';
+      const bootstrap = new Config(baseConfigParams);
+      let enabled = true;
+      vi.spyOn(config, 'isBundledGeneratedUiServer').mockImplementation(
+        (name) => name === 'generated-ui',
+      );
+      vi.spyOn(config, 'getBundledGeneratedUiStatus').mockImplementation(
+        () => ({
+          version: 1,
+          enabled,
+        }),
+      );
+      const client = {
+        callTool: vi.fn().mockResolvedValue({
+          content: [{ type: 'text', text: 'Saved calculation' }],
+        }),
+        readResource: vi.fn().mockResolvedValue({
+          contents: [
+            {
+              uri,
+              mimeType: 'text/html;profile=mcp-app',
+              text: '<main>Generated UI</main>',
+            },
+          ],
+        }),
+      };
+      const snapshot = new DiscoveredMCPTool(
+        createMockCallableTool([]),
+        'generated-ui',
+        'generated_ui_show',
+        'Generated UI',
+        { type: 'object', properties: {} },
+        false,
+        undefined,
+        bootstrap,
+        client,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        false,
+        uri,
+      );
+      toolRegistry.registerTool(snapshot);
+      const registered = toolRegistry.getTool(snapshot.name)!;
+      const signal = new AbortController().signal;
+      expect(registered).not.toBe(snapshot);
+      const declarations = () =>
+        toolRegistry
+          .getFunctionDeclarations({ includeDeferred: true })
+          .map((declaration) => declaration.name);
+      expect(declarations()).toContain(snapshot.name);
+      const result = await registered.build({}).execute(signal);
+      expect(result.returnDisplay).toMatchObject({
+        type: 'mcp_app',
+        requiredFeature: 'generated-ui',
+      });
+      const pending = registered.build({});
+      enabled = false;
+      expect(declarations()).not.toContain(snapshot.name);
+      await expect(pending.execute(signal)).rejects.toThrow(
+        'Bundled Generated UI is unavailable',
+      );
+      expect(client.callTool).toHaveBeenCalledOnce();
+      const unchanged = await snapshot.build({}).execute(signal);
+      expect(unchanged.returnDisplay).not.toHaveProperty('requiredFeature');
+      toolRegistry.removeMcpToolsByServer('generated-ui');
+      toolRegistry.registerTool(snapshot);
+      expect(declarations()).not.toContain(snapshot.name);
+      enabled = true;
+      expect(declarations()).toContain(snapshot.name);
+    });
+
     it('should register a new tool', () => {
       const tool = new MockTool({ name: 'mock-tool' });
       toolRegistry.registerTool(tool);
@@ -453,6 +527,26 @@ describe('ToolRegistry', () => {
       toolRegistry.unregisterTool('eager');
 
       expect(toolRegistry.getTool('eager')).toBeUndefined();
+    });
+
+    it('unregisters an unwarmed lazy factory and clears deferred state', async () => {
+      toolRegistry.registerPermissionDeferredFactory('lazy_tool', async () =>
+        deferred('lazy_tool'),
+      );
+      toolRegistry.revealDeferredTool('lazy_tool');
+      expect(toolRegistry.getAllToolNames()).toContain('lazy_tool');
+      expect(toolRegistry.isDeferredToolRevealed('lazy_tool')).toBe(true);
+
+      toolRegistry.unregisterTool('lazy_tool');
+
+      expect(toolRegistry.getAllToolNames()).not.toContain('lazy_tool');
+      expect(await toolRegistry.ensureTool('lazy_tool')).toBeUndefined();
+      expect(toolRegistry.isDeferredToolRevealed('lazy_tool')).toBe(false);
+
+      // Re-registering a non-deferred tool under the same name must not inherit
+      // the removed entry's permissionDeferred flag.
+      register(toolRegistry, 'lazy_tool');
+      expect(toolRegistry.isDeferredAndHidden('lazy_tool')).toBe(false);
     });
 
     it('renames an MCP tool whose name shadows a registered lazy factory', async () => {
@@ -1096,6 +1190,55 @@ describe('ToolRegistry', () => {
           expect.arrayContaining([alwaysLoadedTool.name, deferredTool.name]),
         );
       });
+
+      it.each(['create_sub_session', 'list_sub_sessions', 'wait_sub_sessions'])(
+        'counts an already-revealed %s schema toward the budget',
+        (name) => {
+          const subSession = deferred(name);
+          const ordinary = deferred('ordinary');
+          register(toolRegistry, subSession, ordinary);
+          toolRegistry.revealDeferredTool(name);
+
+          // Budget covers the ordinary tool alone; the revealed sub-session
+          // schema is declared this session, so it must keep the ordinary
+          // tool deferred rather than being declared-but-uncounted.
+          const revealed = toolRegistry.preloadDeferredToolsWithinBudget(
+            tokensFor(ordinary),
+          );
+
+          expect(revealed).toBe(0);
+          expect(toolRegistry.isDeferredToolRevealed('ordinary')).toBe(false);
+        },
+      );
+
+      it('does not ratchet past the budget across repeated calls with a revealed sub-session tool', () => {
+        const subSession = deferred('create_sub_session');
+        const ordinary = deferred('ordinary');
+        register(toolRegistry, subSession, ordinary);
+        toolRegistry.revealDeferredTool(subSession.name);
+
+        const budget = tokensFor(ordinary);
+        expect(toolRegistry.preloadDeferredToolsWithinBudget(budget)).toBe(0);
+        expect(toolRegistry.preloadDeferredToolsWithinBudget(budget)).toBe(0);
+        expect(toolRegistry.isDeferredToolRevealed('ordinary')).toBe(false);
+        expect(toolRegistry.isDeferredToolRevealed(subSession.name)).toBe(true);
+      });
+
+      it('does not count unrevealed sub-session schemas against the budget', () => {
+        const ordinary = deferred('ordinary');
+        register(
+          toolRegistry,
+          deferred('create_sub_session'),
+          deferred('list_sub_sessions'),
+          deferred('wait_sub_sessions'),
+          ordinary,
+        );
+
+        expect(
+          toolRegistry.preloadDeferredToolsWithinBudget(tokensFor(ordinary)),
+        ).toBe(1);
+        expect(toolRegistry.isDeferredToolRevealed('ordinary')).toBe(true);
+      });
     });
 
     const cronList = () =>
@@ -1258,32 +1401,30 @@ describe('ToolRegistry', () => {
       expect(declared(registry)).toContain('web_fetch');
     });
 
-    it('pinned reveal survives clearRevealedDeferredTools, discovered reveals do not', () => {
+    it('keeps sub-session schemas on demand at startup and after /clear', () => {
       const registry = registryFor();
-      register(registry, deferred('daemon-setup'), deferred('discovered'));
-      registry.revealDeferredTool('daemon-setup');
-      registry.pinDeferredToolReveal('daemon-setup');
-      registry.revealDeferredTool('discovered');
+      const names = [
+        'create_sub_session',
+        'list_sub_sessions',
+        'wait_sub_sessions',
+      ];
+      register(
+        registry,
+        deferred('ordinary'),
+        ...names.map((n) => deferred(n)),
+      );
 
+      expect(registry.preloadDeferredToolsWithinBudget(1_000_000)).toBe(1);
+      expect(declared(registry)).toEqual(['ordinary']);
+      expect(registry.getDeferredToolSummary().map((t) => t.name)).toEqual(
+        expect.arrayContaining(names),
+      );
+
+      for (const name of names) registry.revealDeferredTool(name);
+      expect(declared(registry)).toEqual(expect.arrayContaining(names));
       registry.clearRevealedDeferredTools();
-
-      // A transient reveal is dropped by the reset...
-      expect(registry.isDeferredToolRevealed('discovered')).toBe(false);
-      expect(declared(registry)).not.toContain('discovered');
-      // ...but the pinned session-setup reveal survives it, so the fresh
-      // session's declaration list still offers the tool (a `/clear` whose
-      // budget-based preload withholds it would otherwise strand it).
-      expect(registry.isDeferredToolRevealed('daemon-setup')).toBe(true);
-      expect(declared(registry)).toContain('daemon-setup');
-    });
-
-    it('pin for an unregistered tool reveals nothing on clear', () => {
-      const registry = registryFor();
-      registry.pinDeferredToolReveal('ghost');
-
-      registry.clearRevealedDeferredTools();
-
-      expect(registry.isDeferredToolRevealed('ghost')).toBe(false);
+      expect(registry.preloadDeferredToolsWithinBudget(1_000_000)).toBe(1);
+      expect(declared(registry)).toEqual(['ordinary']);
     });
   });
 

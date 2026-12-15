@@ -11,14 +11,20 @@
 ## 设计
 
 - 每个新建 Web Shell 会话都携带 `sourceType: 'default'`。
-- Sidebar 的 Tasks 目录、Session Overview、Split View 选择器，以及工作空间的
-  会话总数、运行数和待处理数，都使用 `sourceType: 'default'`。
+- Sidebar 的 Tasks 目录、Session Overview，以及工作空间的会话总数、运行数和
+  待处理数，都使用 `sourceType: 'default'`。
 - daemon 的公共 `sourceType=default` 过滤器包含 `sourceType: 'default'`、
   未设置 `sourceType` 的会话，以及 `qwen-live` 会话。其他来源过滤器仍然精确匹配。
   显式指定 `sourceId` 时，会在所选目录内进一步按标识符精确过滤。
 - Sidebar 将定时任务运行会话（`sourceType: 'default'` 且 `sourceId` 以
   `scheduled_task_run:` 开头）放入专用分组。绑定的控制会话使用
   `sourceType: 'scheduled_task'`，不属于默认目录。
+- Split View 选择器读取默认目录，并额外读取一份 `sourceType: 'scheduled_task'`
+  目录，合并两者后在客户端按 `isSplitViewSessionSource` 加 `qwen-live` 收窄 ——
+  即提供 default、legacy、子会话、定时任务和 live 会话，排除 channel、side-task
+  和 standalone 会话。它不会发起未过滤的读取：daemon 将每个列表限制为 100 行，
+  因此单页未过滤结果会让更新的被排除行挡住其后的可选会话。跨工作空间的 fan-out
+  采用同样的两次读取拆分。
 - 在支持组织结构的会话视图中提供来源过滤，避免过滤使分组、置顶或归档会话行为失效。
 - 将组织视图的分页游标绑定到生成该游标时使用的来源过滤器。
 
@@ -35,3 +41,15 @@ Web Shell 对 `qwen-live` 侧栏行隐藏删除和归档操作，并将这些任
 这是 UI 策略，不是授权边界：客户端声明的来源元数据不授予 daemon 变更保护。
 显式 REST 和 ACP close、delete、archive 保持既有行为，包括保护内置活动 Live
 通话拥有的会话。外部客户端仍负责自身任务生命周期；这些 API 调用可以终止其工作。
+
+## Standalone 会话
+
+Session Overview 与 workspace 会话并列展示 standalone（无工作区）会话，在
+`standalone_sessions_v1` 能力开关下从 standalone 客户端目录合并而来。
+standalone 行的目录 `workspaceCwd` 是 daemon 内部 Conversations 根目录，
+而不是产品工作区，因此面板将其重命名、导出、归档和删除操作路由到
+standalone 客户端接口；workspace 限定接口会打到 Conversations 工作区，
+绕过 standalone 生命周期（工作目录、删除日志、运行时保护）。
+该内部根目录不会作为项目展示：行的工作区标签、其 tooltip、Details 弹层以及
+Conversations 运行时对应的工作区筛选项都显示「无工作区」，与侧栏一致。
+宿主锁定的 shell 隐藏 standalone 目录，与侧栏的范围门控保持一致。

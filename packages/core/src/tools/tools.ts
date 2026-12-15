@@ -4,6 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ToolOutputSize } from './tool-output-size.js';
+import type { ApprovalMode } from '../config/approval-mode.js';
+import type { SubscriptionQuotaDisplay } from '../utils/subscription-quota.js';
+import type {
+  CodeModeData,
+  ProjectShellReceipt,
+} from '../code-mode/tool-call-runtime.js';
 import type { ShellResultDisplay } from '../utils/shell-result.js';
 import type { FunctionDeclaration, Part, PartListUnion } from '@google/genai';
 import { ToolErrorType } from './tool-error.js';
@@ -89,9 +96,15 @@ export interface ToolInvocation<
   canAutoApproveOnAllow?(): boolean;
 
   /**
-   * Constructs the confirmation dialog details for this invocation.
-   * Only called when the final permission decision is `'ask'` and the user
-   * needs to be prompted interactively.
+   * Whether an allow decision must still be reviewed by AUTO mode.
+   * This is independent of host interaction-payload forwarding.
+   */
+  requiresAutoReviewOnAllow?(): boolean;
+
+  /**
+   * Constructs confirmation details and optional automatic-approval hooks.
+   * A host may call this after a real automatic decision even when no human
+   * interaction is required.
    *
    * @param abortSignal Signal to cancel the operation.
    * @returns The confirmation details for the UI to display.
@@ -112,8 +125,17 @@ export interface ToolInvocation<
     shellExecutionConfig?: ShellExecutionConfig,
   ): Promise<TResult>;
 
-  /** Release prepared resources when the scheduler finalizes the call. */
+  /** Measured duration of work that is not recorded elsewhere. */
+  getAttributedDurationMs?(): number | undefined;
+
+  /**
+   * Release prepared resources when the call settles or drops this
+   * invocation for one built from new input; may be called more than once.
+   */
   release?(): Promise<void>;
+
+  /** Original model input for a wrapped shell result, never execution input. */
+  setOriginalShellCommand?(command: string | null): void;
 }
 
 /**
@@ -146,6 +168,10 @@ export abstract class BaseToolInvocation<
 
   canAutoApproveOnAllow(): boolean {
     return true;
+  }
+
+  requiresAutoReviewOnAllow(): boolean {
+    return false;
   }
 
   /**
@@ -300,6 +326,15 @@ export abstract class DeclarativeTool<
   TResult extends ToolResult,
 > implements ToolBuilder<TParams, TResult>
 {
+  declare readonly codeModeResultSignature?: string;
+  declare readonly codeModeResultKind?:
+    | 'paths'
+    | 'entries'
+    | 'matches'
+    | 'shell';
+  // Show the first line of the description before the model searches for this tool.
+  declare readonly alwaysListsWhenToUse?: boolean;
+
   constructor(
     readonly name: string,
     readonly displayName: string,
@@ -580,9 +615,22 @@ export interface ToolArtifact {
   mimeType?: string;
   sizeBytes?: number;
   metadata?: Record<string, string | number | boolean | null>;
+  /** Only refresh an artifact the session already has; never create one. */
+  updateOnly?: boolean;
 }
 
 export interface ToolResult {
+  codeModeData?: CodeModeData;
+  /** In-process projection used only after a nested shell call settles. */
+  projectCodeModeShell?: ProjectShellReceipt;
+  /** Numeric size before a producer reduces its semantic result. */
+  rawOutputSize?: ToolOutputSize | null;
+  /**
+   * Set when the producer bounded its own render: the returned body is
+   * shortened. `rawOutputSize` may still be `null` (the pre-reduction size is
+   * unrecoverable), but the truncation fact itself is known here.
+   */
+  truncatedByProducer?: boolean;
   /**
    * Content meant to be included in LLM history.
    * This should represent the factual outcome of the tool execution.
@@ -601,6 +649,9 @@ export interface ToolResult {
    */
   persistedOutputFiles?: string[];
 
+  /** Producer-owned reason and recovery handle, preserved as one unit. */
+  recoveryText?: string;
+
   /**
    * Internal runtime marker: the producer already sized `llmContent` against
    * its own declared character budget, whether or not anything was cut. Records
@@ -613,6 +664,20 @@ export interface ToolResult {
    * is bounding it alone. The aggregate batch budget applies on every path.
    */
   outputBudgetApplied?: boolean;
+
+  /**
+   * Set by a producer that knows its own work was cut short but reports that
+   * outcome as an ordinary result instead of throwing. The scheduler uses it to
+   * tell the model the call was interrupted rather than completed.
+   */
+  interruptedBeforeCompletion?: boolean;
+
+  /**
+   * Set when the result names work that keeps running after the call, such
+   * as a shell moved to the background for a user message. A call cancelled
+   * after this result keeps it, so the model still learns the task.
+   */
+  keptWhenCancelled?: boolean;
 
   /**
    * Markdown string for user display.
@@ -644,6 +709,9 @@ export interface ToolResult {
    */
   artifacts?: ToolArtifact[];
 
+  /** The tool returned a failure result. Its body is in llmContent. */
+  isError?: boolean;
+
   /**
    * If this property is present, the tool call is considered a failure.
    */
@@ -664,6 +732,12 @@ export interface ToolResult {
    * honored when the tool batch carries a Goal context; ignored otherwise.
    */
   terminateTurn?: boolean;
+
+  /**
+   * A tool hook of a call this tool ran (a Code Mode `exec` call) returned
+   * `continue: false`: the turn ends after this batch, with this reason.
+   */
+  hookStopReason?: string;
 }
 
 /**
@@ -837,6 +911,7 @@ export interface McpAppToolResult {
 /** A completed MCP tool call with an interactive MCP Apps resource. */
 export interface McpAppResultDisplay {
   type: 'mcp_app';
+  requiredFeature?: 'generated-ui';
   serverName: string;
   resourceUri: string;
   html: string;
@@ -910,6 +985,7 @@ export interface AskUserQuestionResultDisplay {
 }
 
 export type ToolResultDisplay =
+  | SubscriptionQuotaDisplay
   | ShellResultDisplay
   | string
   | AdvisorReviewDisplay
@@ -1178,6 +1254,8 @@ export interface ToolExecuteConfirmationDetails {
   hideAlwaysAllow?: boolean;
   command: string;
   rootCommand: string;
+  /** Plain-text approval details for clients that render tool call content. */
+  approvalText?: string;
   /** Permission rules extracted by extractCommandRules(), used for display and persistence. */
   permissionRules?: string[];
   /**
@@ -1231,7 +1309,9 @@ export interface AutoModeFallbackConfirmation {
     | 'consecutive_unavailable'
     | 'total_denial'
     | 'external_write'
-    | 'external_directory';
+    | 'external_directory'
+    // A human-only safety floor, currently the `git commit --amend` guard.
+    | 'safety_check';
   message: string;
 }
 
@@ -1245,6 +1325,11 @@ export type ToolCallConfirmationDetails = (
 ) & {
   /** Explains why an AUTO-mode call was routed to manual confirmation. */
   autoModeFallback?: AutoModeFallbackConfirmation;
+  /**
+   * Called instead of onConfirm for an automatic permission grant. This lets
+   * tools distinguish it from an explicit human approval at execution time.
+   */
+  onAutoConfirm?: (approvalMode: ApprovalMode) => Promise<void>;
 };
 
 export interface ToolPlanConfirmationDetails {
@@ -1270,6 +1355,7 @@ export interface ToolAskUserQuestionConfirmationDetails {
     options: Array<{
       label: string;
       description: string;
+      recommended?: boolean;
     }>;
     multiSelect?: boolean;
   }>;

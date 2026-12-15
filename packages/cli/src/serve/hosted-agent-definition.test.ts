@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
 import {
   parseHostedAgentDefinition,
+  parseHostedInstructionsRef,
   readHostedAgentInstructions,
   sameHostedAgentDefinition,
 } from './hosted-agent-definition.js';
@@ -88,5 +89,65 @@ it('checks instruction bytes and UTF-8 before returning the pinned section', asy
       ...identity,
       instructionsRef: { ...ref, byteLength: 65537 },
     }),
+  ).toThrow();
+});
+
+it('accepts each instruction layer only under its own kind and bounds', () => {
+  const ref = {
+    resourceId: 'layer',
+    kind: 'managed-workspace-instructions',
+    schemaVersion: 1,
+    byteLength: 1,
+    digest: 'c'.repeat(64),
+  };
+  expect(parseHostedInstructionsRef(undefined, 'workspace')).toBeUndefined();
+  expect(parseHostedInstructionsRef(ref, 'workspace')).toEqual(ref);
+  expect(
+    parseHostedInstructionsRef(
+      { ...ref, kind: 'managed-user-instructions', byteLength: 64 * 1024 },
+      'user',
+    ),
+  ).toMatchObject({ kind: 'managed-user-instructions' });
+  expect(() => parseHostedInstructionsRef(ref, 'user')).toThrow(
+    'Invalid user instructions reference.',
+  );
+  for (const invalid of [
+    { schemaVersion: 2 },
+    { byteLength: 0 },
+    { byteLength: 64 * 1024 + 1 },
+  ]) {
+    expect(() =>
+      parseHostedInstructionsRef({ ...ref, ...invalid }, 'workspace'),
+    ).toThrow('Invalid workspace instructions reference.');
+  }
+});
+
+it('accepts only bounded Skill resource references on create', () => {
+  const skillsRef = {
+    resourceId: 'skills',
+    kind: 'managed-agent-skills',
+    schemaVersion: 1,
+    byteLength: 100,
+    digest: 'c'.repeat(64),
+  };
+  for (const byteLength of [100, 48 * 1024 + 1, 2 * 1024 * 1024]) {
+    const ref = { ...skillsRef, byteLength };
+    expect(
+      parseHostedAgentDefinition({ ...identity, skillsRef: ref })?.skillsRef,
+    ).toEqual(ref);
+  }
+  for (const change of [
+    { kind: 'managed-agent-instructions' },
+    { schemaVersion: 2 },
+    { byteLength: 2 * 1024 * 1024 + 1 },
+  ])
+    expect(() =>
+      parseHostedAgentDefinition({
+        ...identity,
+        skillsRef: { ...skillsRef, ...change },
+      }),
+    ).toThrow('Invalid agent skills reference.');
+  expect(() =>
+    parseHostedAgentDefinition({ ...identity, skillsRef }, false),
   ).toThrow();
 });

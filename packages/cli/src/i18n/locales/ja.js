@@ -7,6 +7,57 @@
 // Japanese translations for Qwen Code CLI
 
 export default {
+  user: 'ユーザー',
+  assistant: 'アシスタント',
+  thinking: '思考',
+  task: 'タスク',
+  compaction: '圧縮',
+  info: '情報',
+  warning: '警告',
+  retry: '再試行',
+  'stop-hook': '停止フック',
+  'away-recap': '離席の要約',
+  'user-shell': 'ユーザーコマンド',
+  advisor: 'アドバイザー',
+  'arena-agent': 'アリーナエージェント',
+  'arena-session': 'アリーナセッション',
+  goal: '目標',
+  'Protected input': '保護された入力',
+  'Focused input. Cursor: {{position}}':
+    '入力にフォーカス。カーソル：{{position}}',
+  'Unfocused input.': '入力にフォーカスなし。',
+  'Focused Prompt: {{value}}': 'フォーカス中のプロンプト：{{value}}',
+  'Prompt: {{value}}': 'プロンプト：{{value}}',
+  'Focused Input: {{value}}': 'フォーカス中の入力：{{value}}',
+  'Input: {{value}}': '入力：{{value}}',
+  'Placeholder: {{value}}': 'プレースホルダー：{{value}}',
+  'Cursor: {{position}}': 'カーソル：{{position}}',
+  'Selected {{value}}': '選択済み {{value}}',
+  'Disabled {{value}}': '無効 {{value}}',
+  'Focused Toggle on: {{value}}': 'フォーカス中、オン：{{value}}',
+  'Focused Toggle off: {{value}}': 'フォーカス中、オフ：{{value}}',
+  'Toggle on: {{value}}': 'オン：{{value}}',
+  'Toggle off: {{value}}': 'オフ：{{value}}',
+  'Conversation cleared.': '会話を消去しました。',
+  '{{role}}: {{value}}': '{{role}}：{{value}}',
+  'Revision {{value}}': '修正 {{value}}',
+  Dialog: 'ダイアログ',
+  'Dialog closed. Focus: prompt.':
+    'ダイアログを閉じました。フォーカス：プロンプト。',
+  'Dialog closed.': 'ダイアログを閉じました。',
+  'Waiting for confirmation': '確認待ち',
+  'Working. Escape to cancel.': '処理中。Escape でキャンセル。',
+  'History items {{start}}-{{end}} of {{total}}':
+    '履歴 {{start}}-{{end}} / {{total}} 件。',
+  'Worktree: {{value}}': 'ワークツリー: {{value}}',
+  'Workflow mode: on': 'ワークフローモード: オン',
+  'Workflow mode: on (unavailable)': 'ワークフローモード: オン（利用不可）',
+  'Shift+Up/Down or PageUp/Down to read history; Ctrl+Home/End for first/latest.':
+    'Shift+上下または PageUp/PageDown で履歴を読み、Ctrl+Home/End で最初/最新へ移動。',
+  'Generated UI': 'Generated UI（生成 UI）',
+  'Enable bundled Generated UI in supported local sessions. Restart the owning session to apply changes.':
+    '対応するローカルセッションで内蔵 Generated UI を有効にします。変更を適用するには対象のセッションを再起動してください。',
+
   // ============================================================================
   // Help / UI Components
   // ============================================================================
@@ -63,6 +114,7 @@ export default {
   'submit a bug report': 'バグレポートを送信',
   Model: 'モデル',
   'Fast Model': '高速モデル',
+  'Agent Loop': 'エージェントループ',
   Sandbox: 'サンドボックス',
   'Session ID': 'セッションID',
   'Base URL': 'Base URL',
@@ -379,7 +431,6 @@ export default {
   'Screen Reader Mode': 'スクリーンリーダーモード',
   'Max Session Turns': '最大セッションターン数',
   'Skip Next Speaker Check': '次の発言者チェックをスキップ',
-  'Skip Loop Detection': 'ループ検出をスキップ',
   'Skip Startup Context': '起動時コンテキストをスキップ',
   'Enable OpenAI Logging': 'OpenAI ログを有効化',
   'OpenAI Logging Directory': 'OpenAI ログディレクトリ',
@@ -501,6 +552,8 @@ export default {
   'List all configured hooks': '設定済みのフックをすべて表示する',
   // Hooks - Dialog
   Hooks: 'フック',
+  'A hook stopped the turn: {{reason}}':
+    'フックがこのターンを終了しました：{{reason}}',
   'Loading hooks...': 'フックを読み込んでいます...',
   'Error loading hooks:': 'フックの読み込みエラー：',
   'Press Escape to close': 'Escape キーで閉じる',
@@ -512,8 +565,6 @@ export default {
   'No hook events found.': 'フックイベントが見つかりません。',
   '{{count}} hook configured': '{{count}} 件のフックが設定されています',
   '{{count}} hooks configured': '{{count}} 件のフックが設定されています',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'このメニューは読み取り専用です。フックを追加または変更するには、settings.json を直接編集するか、Qwen Code に尋ねてください。',
   'Reopen this menu to reload hook definitions.':
     'このメニューを再度開くと、フック定義を再読み込みできます。',
   'Hook controls and HTTP security settings require a restart.':
@@ -747,6 +798,27 @@ export default {
     '使い方: /forget <削除するメモリテキスト>',
   'No managed auto-memory entries matched: {{query}}':
     '一致するマネージド自動メモリエントリなし: {{query}}',
+  'Bind a GitHub pull request to this session':
+    'GitHub プルリクエストをこのセッションにバインド',
+  'Usage: /pr <number | url>': '使用法: /pr <番号 | url>',
+  'No PRs bound to this session.':
+    'このセッションにバインドされた PR はありません。',
+  'Bound PRs: {{list}}': 'バインド済み PR: {{list}}',
+  'Invalid PR reference. Usage: /pr <number | url>':
+    '無効な PR 参照です。使用法: /pr <番号 | url>',
+  'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
+    'gh で PR #{{number}} を解決できませんでした。完全な PR URL を指定してください。',
+  'Bound PR #{{number}} to this session: {{url}}':
+    'PR #{{number}} をこのセッションにバインドしました：{{url}}',
+  'PR #{{number}} is already bound to this session: {{url}}':
+    'PR #{{number}} はすでにこのセッションにバインドされています：{{url}}',
+  'Failed to bind PR #{{number}}.': 'PR #{{number}} のバインドに失敗しました。',
+  'Failed to bind PR #{{number}}: {{message}}':
+    'PR #{{number}} のバインドに失敗しました: {{message}}',
+  'Could not read the PR bindings for this session.':
+    'このセッションの PR バインドを読み取れませんでした。',
+  'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
+    'GitHub CLI (gh) が利用できないかタイムアウトしました。完全な PR URL を指定してバインドしてください。',
   'Consolidate managed auto-memory topic files.':
     'マネージド自動メモリトピックファイルを統合する。',
   'No MCP servers configured.': 'MCP servers が設定されていません',
@@ -830,6 +902,8 @@ export default {
     '圧縮サマリーが切り詰められたため、チャット履歴を圧縮できませんでした',
   'Could not compress chat history due to an API error.':
     'API エラーのため、チャット履歴を圧縮できませんでした',
+  'Could not compress chat history because it is too large for the context window.':
+    'チャット履歴がコンテキストウィンドウに収まらないため、圧縮できませんでした',
   // Directory
   'Configuration is not available.': '設定が利用できません',
   'Please provide at least one path to add.':
@@ -888,6 +962,8 @@ export default {
   'disabled (bare mode)': '無効（ベアモード）',
   'disabled (safe mode)': '無効（セーフモード）',
   'disabled (disableAllHooks)': '無効（disableAllHooks）',
+  'disabled (not approved)': '無効（未承認）',
+  'disabled (rejected)': '無効（拒否済み）',
   'disabled (folder not trusted)': '無効（フォルダーが信頼されていません）',
   'disabled (turned off for this session)': '無効（このセッションでオフ）',
   'Server:': 'サーバー:',
@@ -1062,10 +1138,6 @@ export default {
   'Press any key to return to authentication type selection.':
     '認証タイプ選択に戻るには任意のキーを押してください',
   'Waiting for Qwen OAuth authentication...': 'Qwen OAuth認証を待っています...',
-  'Authentication timed out. Please try again.':
-    '認証がタイムアウトしました。再度お試しください',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    '認証を待っています... (ESC または CTRL+C でキャンセル)',
   'Failed to authenticate. Message: {{message}}':
     '認証に失敗しました。メッセージ: {{message}}',
   'Authenticated successfully with {{authType}} credentials.':
@@ -1254,6 +1326,7 @@ export default {
   Reqs: 'リクエスト',
   'Input Tokens': '入力トークン',
   'Output Tokens': '出力トークン',
+  'Output (incl. Reasoning)': '出力（推論を含む）',
   'Savings Highlight:': '節約ハイライト:',
   'of input tokens were served from the cache, reducing costs.':
     '入力トークンがキャッシュから提供され、コストを削減しました',
@@ -1306,45 +1379,6 @@ export default {
   // Loading
   'Waiting for user confirmation...': 'ユーザーの確認を待っています...',
   // Witty Loading Phrases
-  WITTY_LOADING_PHRASES: [
-    '運任せで検索中...',
-    '中の人がタイピング中...',
-    'ロジックを最適化中...',
-    '電子の数を確認中...',
-    '宇宙のバグをチェック中...',
-    '大量の0と1をコンパイル中...',
-    'HDDと思い出をデフラグ中...',
-    'ビットをこっそり入れ替え中...',
-    'ニューロンの接続を再構築中...',
-    'どこかに行ったセミコロンを捜索中...',
-    'フラックスキャパシタを調整中...',
-    'フォースと交感中...',
-    'アルゴリズムをチューニング中...',
-    '白いウサギを追跡中...',
-    'カセットフーフー中...',
-    'ローディングメッセージを考え中...',
-    'ほぼ完了...多分...',
-    '最新のミームについて調査中...',
-    'この表示を改善するアイデアを思索中...',
-    'この問題を考え中...',
-    'それはバグでなく誰も知らない新機能だよ',
-    'ダイヤルアップ接続音が終わるのを待機中...',
-    'コードに油を追加中...',
-
-    // かなり意訳が入ってるもの
-    'イヤホンをほどき中...',
-    'カフェインをコードに変換中...',
-    '天動説を地動説に書き換え中...',
-    'プールで時計の完成を待機中...',
-    '笑撃的な回答を用意中...',
-    '適切なミームを記述中...',
-    'Aボタンを押して次へ...',
-    'コードにリックロールを仕込み中...',
-    'プログラマーが貧乏なのはキャッシュを使いすぎるから...',
-    'プログラマーがダークモードなのはバグを見たくないから...',
-    'コードが壊れた?叩けば治るさ',
-    'USBの差し込みに挑戦中...',
-  ],
 
   // ============================================================================
   // Custom API Key Configuration
@@ -1403,6 +1437,8 @@ export default {
   'System prompt': 'システムプロンプト',
   'Built-in tools': '組み込みツール',
   'MCP tools': 'MCP tools',
+  'Instruction files': '指示ファイル',
+  'Auto memory': '自動メモリ',
   'Memory files': 'メモリファイル',
   Skills: 'スキル',
   Messages: 'メッセージ',
@@ -1426,9 +1462,16 @@ export default {
   Cancel: 'キャンセル',
   'Your answers:': 'あなたの回答：',
   '(not answered)': '(未回答)',
+  '(Recommended)': '(推奨)',
   'Ready to submit your answers?': '回答を送信しますか？',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: ナビゲート | ←/→: タブ切り替え | Enter: 選択',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: ナビゲート | ←/→: タブ切り替え | Space: 切替 | Enter: 確定 | Esc: キャンセル',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: ナビゲート | ←/→: タブ切り替え | Enter: 選択 | Esc: キャンセル',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: ナビゲート | Space: 切替 | Enter: 確定 | Esc: キャンセル',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: ナビゲート | Enter: 選択 | Esc: キャンセル',
   'Authenticate using Qwen OAuth': 'Qwen OAuth で認証する',
@@ -1552,6 +1595,7 @@ export default {
   'Auto-connect to IDE': 'IDE に自動接続',
   'Language: UI': '言語: UI',
   'Language: Model': '言語: モデル',
+  'Language: Display Translation': '言語: 表示翻訳',
   'Show Line Numbers in Code': 'コードの行番号を表示',
   'Show Welcome Back Dialog': 'おかえりダイアログを表示',
   'Enable User Feedback': 'ユーザーフィードバックを有効化',
@@ -1619,6 +1663,8 @@ export default {
     'アドバイザーレビューに失敗しました：{{error}}',
   'No conversation context available for /advisor':
     '/advisor に使用できる会話コンテキストがありません',
+  'No conversation context available for /btw':
+    '/btw に使用できる会話コンテキストがありません',
   'Focus too long (max {{max}} chars)':
     'フォーカスが長すぎます（最大 {{max}} 文字）',
   'Another operation is in progress, wait for it to complete before running /advisor':
@@ -1810,6 +1856,7 @@ export default {
     '拡張機能 "{{name}}" には設定可能な項目がありません。',
   'Settings for "{{name}}":': '"{{name}}" の設定:',
   '(workspace)': '(ワークスペース)',
+  '(workspace default)': '(ワークスペースのデフォルト)',
   '(user)': '(ユーザー)',
   '[not set]': '[未設定]',
   '[value stored in keychain]': '[値はキーチェーンに保存されています]',
@@ -1907,6 +1954,10 @@ export default {
   'to retry last request': '最後のリクエストを再試行',
   'Invalid API key. Coding Plan API keys start with "sk-sp-". Please check.':
     '無効な API Key です。Coding Plan の API Key は "sk-sp-" で始まります。確認してください。',
+  'Invalid API key. Pay-as-you-go keys start with "sk-" or "sk-ws-". Token Plan keys ("sk-sp-") need the Token Plan entry instead.':
+    '無効な API Key です。従量課金キーは "sk-" または "sk-ws-" で始まります。Token Plan キー（"sk-sp-"）は Token Plan エントリを使用してください。',
+  'Invalid API key. Token Plan API keys start with "sk-sp-". Generate one from the Token Plan console, or use the Standard API Key entry for a pay-as-you-go key.':
+    '無効な API Key です。Token Plan API Key は "sk-sp-" で始まります。Token Plan コンソールから生成するか、Standard API Key エントリで従量課金キーを使用してください。',
   'Lock release warning': 'ロック解除の警告',
   'Metadata write warning': 'メタデータ書き込みの警告',
   "Subsequent dreams may be skipped as locked until the next session's staleness sweep cleans the file.":
@@ -1975,6 +2026,8 @@ export default {
   out: '出力',
   'In/Out': '入力/出力',
   // Update command
+  'Exact-version updates require a standalone installation. Install version {{version}} manually using your installation method.':
+    '指定バージョンへの更新にはスタンドアロン版が必要です。現在のインストール方法でバージョン {{version}} を手動インストールしてください。',
   'Check for Qwen Code updates and install if available':
     'Qwen Codeのアップデートを確認し、利用可能な場合はインストールします',
   'Qwen Code update available! {{current}} → {{latest}}':
@@ -1994,6 +2047,8 @@ export default {
     'アップデートを確認できません: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'アップデート成功！新バージョンは次回起動時に使用されます。',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    '更新が進行中です。完了後に Qwen Code を再起動してください。',
   'Update downloaded. It will be applied after you exit this session.':
     'アップデートをダウンロードしました。現在のセッション終了後に適用されます。',
   'Update failed: {{error}}': 'アップデート失敗：{{error}}',
@@ -2135,4 +2190,114 @@ export default {
   'Auto-skill curator changes are only available in trusted workspaces. Trust this folder via `/trust` and try again.':
     '自動スキル管理による変更は信頼済みのワークスペースでのみ利用できます。`/trust` でこのフォルダーを信頼してから、もう一度お試しください。',
   'Kept model as {{model}}': 'モデルは {{model}} のままです',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    '使用法: /hooks [list | doctor | disable <対象|--broken|--all> | enable <対象|--all> | remove <対象> [--scope <スコープ>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    '再読み込みできるアクティブな hook システムがありません。hook 設定の変更は、このセッションを再起動した後に有効になります。',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    '全 hook スイッチは保存されましたが、その値はセッションの初期化時に読み込まれます。適用するにはこのセッションを再起動してください。',
+  'Settings could not be read; the previous hooks are still active.':
+    '設定を読み込めませんでした。以前の hook が引き続き有効です。',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    'システム設定を読み込めませんでした（{{paths}}）。それらの hook は変更されず、他の hook 編集は適用されました。',
+  'Settings written to {{scope}} could not be reloaded.':
+    '{{scope}} に書き込まれた設定を再読み込みできませんでした。',
+  'Workspace settings are not active here; use --scope user.':
+    'ワークスペース設定はここでは有効ではありません。--scope user を使用してください。',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    '{{scope}} 設定に {{event}} hook は構成されていません。',
+  'The {{event}} definition no longer exists.':
+    '{{event}} 定義はもう存在しません。',
+  'Already disabled in user settings: {{key}}.':
+    'ユーザー設定ではすでに無効です: {{key}}。',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    '破損した {{count}} 件の hook はすべて、ユーザー設定ですでに無効です。',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    'hooks.disabled に {{key}} の一致するエントリは見つかりませんでした。',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    'hooks.disabled の名前エントリ {{name}} を保持しました: 別の hook がまだ使用しています。',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    '同じ hook がシステム設定で引き続き定義されており、実行され続けます。そのファイルは管理者が所有しています。',
+  'Remove: /hooks remove {{target}}': '削除: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'フック単位のスイッチは設定を保存します。実行中のセッションへの即時反映は保証しません。',
+  'A target is required.': 'ターゲットが必要です。',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'システムフックは管理者所有の設定ファイルにあり、ここでは削除できません。',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    '完全なキーがこのスコープ内の複数のフック定義に一致します。一意なフック名で削除するか settings.json を編集してください。',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    '完全なキーがスコープ間で異なるフック定義に一致します。--scope user または --scope workspace を指定するか、一意なフック名で削除してください。',
+  'Removed {{key}} from {{scope}} settings.':
+    '{{scope}} 設定から {{key}} を削除しました。',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" は複数のフックに一致します: {{candidates}}',
+  'No hook matches "{{target}}".':
+    '"{{target}}" に一致するフックはありません。',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
+    'フックの状態: 設定済み {{total}} 件、破損 {{broken}} 件、警告 {{warning}} 件。',
+  'No hook problems found.': 'フックの問題は見つかりませんでした。',
+  'Disable: /hooks disable {{key}}': '無効化: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    '破損したフックをすべて無効化: /hooks disable --broken',
+  'No broken hooks found.': '破損したフックは見つかりませんでした。',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    'ユーザー設定で {{count}} 件の破損フックを無効化しました。',
+  'A target is required, or use --broken or --all.':
+    'ターゲットを指定するか、--broken または --all を使用してください。',
+  'Added {{key}} to hooks.disabled in user settings.':
+    '{{key}} をユーザー設定の hooks.disabled に追加しました。',
+  'disableAllHooks set to false in user settings.':
+    'ユーザー設定の disableAllHooks を false に設定しました。',
+  'Another scope overrides disableAllHooks with false.':
+    '別のスコープが disableAllHooks を false で上書きしています。',
+  'disableAllHooks set to true in user settings.':
+    'ユーザー設定の disableAllHooks を true に設定しました。',
+  'Another scope still sets disableAllHooks: true.':
+    '別のスコープが引き続き disableAllHooks: true を設定しています。',
+  'A target is required, or use --all.':
+    'ターゲットを指定するか、--all を使用してください。',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    '次のスコープの hooks.disabled によって引き続き無効です: {{scopes}}。',
+  'Failed to update hooks: {{error}}': 'フックの更新に失敗しました: {{error}}',
+  'Hook definitions reloaded.': 'フック定義を再読み込みしました。',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'フックは保存されましたが、再読み込みに失敗しました: {{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'セッションフックは切り替えできません: このセッション用にのみ登録されています。',
+  'Hook enabled in {{scopes}} settings.':
+    '{{scopes}}設定でフックを有効化しました。',
+  'Hook disabled in {{scopes}} settings.':
+    '{{scopes}}設定でフックを無効化しました。',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    '{{scopes}}設定の hooks.disabled を変更しました。',
+  'All hooks are disabled by disableAllHooks.':
+    'disableAllHooks により、すべてのフックが無効になっています。',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'ワークスペースは信頼されていません: そのフックは一覧表示されますが実行されません。',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'すべてのフックは依然 disableAllHooks: true により無効です。',
+  'Failed to toggle hook: {{error}}':
+    'フックの切り替えに失敗しました: {{error}}',
+  'disabled (hooks.disabled)': '無効（hooks.disabled）',
+  'disabled (enabled: false)': '無効 (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'プロジェクトのフック設定はこのセッションでは利用できません。',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'このフックは拡張定義内の "enabled": false により無効です。再有効化するには拡張のフックファイルを編集してください。',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'このフックは定義内の "enabled": false により無効です。再有効化するには settings.json を編集してください。',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    '拡張定義内の "enabled": false により依然無効です。再有効化するには拡張のフックファイルを編集してください。',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    '定義内の "enabled": false により依然無効です。再有効化するには settings.json を編集してください。',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'Space または d で切り替え · Enter で選択 · Esc で戻る',
+  'Health:': '状態:',
+  'Press Space or d to toggle this hook.':
+    'Space または d を押してこのフックを切り替えます。',
+  'Space or d to toggle · Esc to go back':
+    'Space または d で切り替え · Esc で戻る',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'フックを追加または変更するには、settings.json を直接編集するか、Qwen Code に尋ねてください。',
 };

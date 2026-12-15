@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { CheckIcon, DownloadIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
+import { extractErrorDetail } from '../../utils/errorDetail';
 import { isSafeHref, Markdown } from '../messages/Markdown';
 import {
   getImageMimeTypeFromPath,
   readWorkspaceFileAsBlob,
+  workspaceFileName,
 } from './artifactUtils';
 import styles from './CodeReviewArtifactDetail.module.css';
 import type { ArtifactWorkspaceActions } from './useArtifactWorkspaceTarget';
+import { useWorkspaceFileDownload } from './WorkspaceFileDownloadBar';
 
 // Hand-duplicated from the CLI's canonical lists in
 // packages/cli/src/commands/review/findings.ts. The parser below fails closed
@@ -42,6 +46,11 @@ interface ReviewFinding {
   /** The executed evidence that settled the verdict, or its `not run` line. */
   witness?: string;
   suggestedFix?: string;
+  /**
+   * The acceptance criterion the suggested fix owes: the test that must go
+   * red if the fix is removed.
+   */
+  fixWitness?: string;
   category?: string;
   locations: FindingLocation[];
   /** Local evidence paths; rendered as workspace images where possible. */
@@ -217,6 +226,9 @@ function parseFinding(value: unknown, index: number): ReviewFinding {
     ...(optionalString(source['suggestedFix'], `${label}.suggestedFix`)
       ? { suggestedFix: source['suggestedFix'] as string }
       : {}),
+    ...(optionalString(source['fixWitness'], `${label}.fixWitness`)
+      ? { fixWitness: source['fixWitness'] as string }
+      : {}),
     ...(optionalString(source['category'], `${label}.category`)
       ? { category: source['category'] as string }
       : {}),
@@ -325,6 +337,7 @@ export function CodeReviewArtifactDetail({
   const [reportContent, setReportContent] = useState<string | null>(null);
   const [reportError, setReportError] = useState<string | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | undefined>();
   const reportRequest = useRef(0);
 
   // `t` is deliberately NOT a dependency: i18n memoizes it per language, and
@@ -403,19 +416,35 @@ export function CodeReviewArtifactDetail({
   if (reportContent !== null || reportError) {
     return (
       <div className={styles.report}>
-        <button
-          type="button"
-          className={styles.secondaryButton}
-          onClick={() => {
-            reportRequest.current += 1;
-            setReportPath(null);
-            setReportContent(null);
-            setReportError(null);
-            setReportLoading(false);
-          }}
-        >
-          {t('codeReview.back')}
-        </button>
+        <div className={styles.actionRow}>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            onClick={() => {
+              reportRequest.current += 1;
+              setReportPath(null);
+              setReportContent(null);
+              setReportError(null);
+              setReportLoading(false);
+              setDownloadError(undefined);
+            }}
+          >
+            {t('codeReview.back')}
+          </button>
+          {reportPath && (
+            <CodeReviewDownloadButton
+              workspacePath={reportPath}
+              workspaceActions={workspaceActions}
+              mimeType="text/markdown"
+              onError={setDownloadError}
+            />
+          )}
+        </div>
+        {downloadError && (
+          <div className={styles.error} role="alert">
+            {downloadError}
+          </div>
+        )}
         <div className={styles.path}>{reportPath}</div>
         {reportError ? (
           <div className={styles.error} role="alert">
@@ -445,17 +474,30 @@ export function CodeReviewArtifactDetail({
           <strong>{t('codeReview.loadErrorTitle')}</strong>
           <span>{loadFailure ?? parsed?.error}</span>
         </div>
-        {fallbackReport && (
-          <button
-            type="button"
-            className={styles.secondaryButton}
-            onClick={() => openReport(fallbackReport)}
-            disabled={reportLoading}
-          >
-            {reportLoading
-              ? t('codeReview.loadingReport')
-              : t('codeReview.openReport')}
-          </button>
+        <div className={styles.actionRow}>
+          {fallbackReport && (
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => openReport(fallbackReport)}
+              disabled={reportLoading}
+            >
+              {reportLoading
+                ? t('codeReview.loadingReport')
+                : t('codeReview.openReport')}
+            </button>
+          )}
+          <CodeReviewDownloadButton
+            workspacePath={workspacePath}
+            workspaceActions={workspaceActions}
+            mimeType="application/json"
+            onError={setDownloadError}
+          />
+        </div>
+        {downloadError && (
+          <div className={styles.error} role="alert">
+            {downloadError}
+          </div>
         )}
       </div>
     );
@@ -488,17 +530,30 @@ export function CodeReviewArtifactDetail({
             })}
           </div>
         </div>
-        <button
-          type="button"
-          className={styles.primaryButton}
-          onClick={() => openReport(reviewDocument.markdownReportPath)}
-          disabled={reportLoading}
-        >
-          {reportLoading
-            ? t('codeReview.loadingReport')
-            : t('codeReview.openReport')}
-        </button>
+        <div className={styles.actionRow}>
+          <button
+            type="button"
+            className={styles.primaryButton}
+            onClick={() => openReport(reviewDocument.markdownReportPath)}
+            disabled={reportLoading}
+          >
+            {reportLoading
+              ? t('codeReview.loadingReport')
+              : t('codeReview.openReport')}
+          </button>
+          <CodeReviewDownloadButton
+            workspacePath={workspacePath}
+            workspaceActions={workspaceActions}
+            mimeType="application/json"
+            onError={setDownloadError}
+          />
+        </div>
       </section>
+      {downloadError && (
+        <div className={styles.error} role="alert">
+          {downloadError}
+        </div>
+      )}
 
       <section
         className={styles.metrics}
@@ -605,6 +660,12 @@ export function CodeReviewArtifactDetail({
                 <Detail
                   label={t('codeReview.suggestedFix')}
                   value={finding.suggestedFix}
+                />
+              )}
+              {finding.fixWitness && (
+                <Detail
+                  label={t('codeReview.fixWitness')}
+                  value={finding.fixWitness}
                 />
               )}
               {finding.outcome && (
@@ -738,5 +799,46 @@ function Detail({ label, value }: { label: string; value: string }) {
       <strong>{label}</strong>
       <p>{value}</p>
     </div>
+  );
+}
+
+function CodeReviewDownloadButton({
+  workspacePath,
+  workspaceActions,
+  mimeType,
+  onError,
+}: {
+  workspacePath: string;
+  workspaceActions: ArtifactWorkspaceActions;
+  mimeType: string;
+  onError: (message: string | undefined) => void;
+}) {
+  const { t } = useI18n();
+  const { downloading, downloaded, startDownload } = useWorkspaceFileDownload({
+    workspacePath,
+    workspaceActions,
+    mimeType,
+    formatError: (reason) =>
+      t('common.downloadFailed', { message: extractErrorDetail(reason) }),
+    onError,
+  });
+  const filename = workspaceFileName(workspacePath) ?? workspacePath;
+
+  return (
+    <button
+      type="button"
+      className={styles.secondaryButton}
+      disabled={downloading}
+      data-downloaded={downloaded ? 'true' : undefined}
+      aria-label={t('artifact.downloadFile', { name: filename })}
+      onClick={startDownload}
+    >
+      {downloaded ? (
+        <CheckIcon size={14} aria-hidden="true" />
+      ) : (
+        <DownloadIcon size={14} aria-hidden="true" />
+      )}
+      {t(downloading ? 'common.downloading' : 'common.download')}
+    </button>
   );
 }

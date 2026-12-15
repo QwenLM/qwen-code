@@ -31,8 +31,6 @@ import { parse } from 'shell-quote';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { AuthProviderType, isSdkMcpServerConfig } from '../config/config.js';
 import { validateAgentPluginStdioRuntimePaths } from '../extension/agent-plugins-v1/mcp.js';
-import { GoogleCredentialProvider } from '../mcp/google-auth-provider.js';
-import { ServiceAccountImpersonationProvider } from '../mcp/sa-impersonation-provider.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import type { McpToolAnnotations } from './mcp-tool.js';
 import { SdkControlClientTransport } from './sdk-control-client-transport.js';
@@ -55,15 +53,17 @@ export {
 
 import type { FunctionDeclaration } from '@google/genai';
 import { existsSync } from 'node:fs';
-import { basename } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { MCPOAuthProvider } from '../mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '../mcp/oauth-token-storage.js';
 import { OAuthUtils } from '../mcp/oauth-utils.js';
 import type { OAuthCredentials } from '../mcp/token-storage/types.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { ResourceRegistry } from '../resources/resource-registry.js';
-import { getErrorMessage, getErrorStatus } from '../utils/errors.js';
+import {
+  getErrorMessage,
+  getErrorStatus,
+  wrapLazyModuleLoadError,
+} from '../utils/errors.js';
 import {
   getOrCreateMcpDispatcher,
   loadUndici,
@@ -76,6 +76,13 @@ import {
   runWithTimeout,
 } from './mcp-discovery-timeout.js';
 import { retryWithBackoff } from './mcp-retry.js';
+import {
+  appendStderrContext,
+  attachStderrDrain,
+  enrichErrorWithStderr,
+  getStderrTail,
+} from './mcp-stderr-buffer.js';
+import { bindWorkspaceRoots } from './mcp-roots.js';
 import { normalizePathEnvForWindows } from '../utils/windowsPath.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
 import type {
@@ -106,6 +113,12 @@ export const MCP_VERSION_NEGOTIATION_FALLBACK_HEADROOM_MS =
   MCP_VERSION_NEGOTIATION_PROBE_TIMEOUT_MS;
 export const MCP_APPS_EXTENSION_ID = 'io.modelcontextprotocol/ui';
 export const MCP_APP_RESOURCE_MIME_TYPE = 'text/html;profile=mcp-app';
+/**
+ * Upper bound on `tools/list` round-trips for one server. The @google/genai
+ * pager this walk replaced stopped after 100 tools, so a 100-page ceiling is
+ * never stricter for a server that returns at least one tool per page.
+ */
+export const MCP_MAX_TOOL_LIST_PAGES = 100;
 
 const debugLogger = createDebugLogger('MCP');
 const AUTOMATIC_MCP_OAUTH_TIMEOUT_MS = 60_000;
@@ -273,6 +286,27 @@ function isStreamableHttpGetSseRequest(init?: RequestInit): boolean {
 }
 
 /**
+ * Whether the Agent Plugin transport must refuse redirects: it may only reach
+ * the address it was configured with, and a configured or bearer credential
+ * makes a forwarded 30x a credential leak.
+ *
+ * The SDK resolves redirects outside the compatibility fetch, against
+ * `requestInit.redirect`, so both layers have to be told. Asking the same
+ * question in one place keeps them from disagreeing.
+ */
+function agentPluginForbidsRedirect(
+  mcpServerConfig: MCPServerConfig | undefined,
+  headers: Headers | undefined,
+): boolean {
+  return (
+    mcpServerConfig?.agentPluginV1 === true &&
+    ((mcpServerConfig.headers !== undefined &&
+      Object.keys(mcpServerConfig.headers).length > 0) ||
+      headers?.has('authorization') === true)
+  );
+}
+
+/**
  * Wraps fetch to preserve OAuth challenges before the SDK discards response
  * metadata and to normalize conventional "GET not supported" rejections of
  * the optional Streamable HTTP GET SSE request to the SDK's unsupported
@@ -297,11 +331,10 @@ export function createStreamableHttpCompatibilityFetch(
     const requestHeaders = new Headers(
       init?.headers ?? (input instanceof Request ? input.headers : undefined),
     );
-    const stopAgentPluginRedirect =
-      mcpServerConfig?.agentPluginV1 === true &&
-      ((mcpServerConfig.headers !== undefined &&
-        Object.keys(mcpServerConfig.headers).length > 0) ||
-        requestHeaders.has('authorization'));
+    const stopAgentPluginRedirect = agentPluginForbidsRedirect(
+      mcpServerConfig,
+      requestHeaders,
+    );
     const effectiveInit = stopAgentPluginRedirect
       ? { ...init, redirect: 'manual' as const }
       : init;
@@ -513,6 +546,14 @@ export enum MCPDiscoveryState {
 }
 
 /**
+ * Summary thrown when every discovery read came back empty. It is not a cause:
+ * the read helpers swallow permanent errors, so the transport's own error
+ * callback is the only carrier of why the reads failed.
+ */
+const DISCOVERY_EMPTY_SENTINEL =
+  'No prompts, tools, or resources found on the server.';
+
+/**
  * A client for a single MCP server.
  *
  * This class is responsible for connecting to, discovering tools from, and
@@ -539,6 +580,7 @@ export class McpClient {
    */
   private lastTransportError?: Error;
   private instructions: string | undefined;
+  private unlistenDirectories?: Unsubscribe;
 
   constructor(
     private readonly serverName: string,
@@ -560,6 +602,8 @@ export class McpClient {
    */
   async connect(): Promise<void> {
     this.isDisconnecting = false;
+    this.unlistenDirectories?.();
+    this.unlistenDirectories = undefined;
     invocationContextClients.delete(this.client);
     clearMcpOAuthRequirement(this.serverName, this.serverConfig);
     // clear stale upstream error from
@@ -569,8 +613,13 @@ export class McpClient {
     // would mis-attribute a fresh transport drop to an old cause.
     this.lastTransportError = undefined;
     this.updateStatus(MCPServerStatus.CONNECTING);
+    // This attempt's transport, held locally: `this.transport` still points at
+    // the previous incarnation when the factory itself throws, which would
+    // decorate a fresh configuration error with an old crash's stderr tail.
+    let attemptTransport: Transport | undefined;
     try {
-      this.transport = await this.createTransport();
+      attemptTransport = await this.createTransport();
+      this.transport = attemptTransport;
 
       this.client.onerror = (error) => {
         // Legacy Streamable HTTP can wrap a JSON-RPC -32601 response in a
@@ -579,40 +628,36 @@ export class McpClient {
         if (this.isDisconnecting || isBenignMcpMethodNotFound(error)) {
           return;
         }
+        const enriched = enrichErrorWithStderr(
+          error,
+          attemptTransport,
+          getErrorMessage(error),
+        );
         // capture the upstream error
         // BEFORE the synchronous `updateStatus(DISCONNECTED)` cascades
         // to PoolEntry's statusChangeListener. The listener's
         // silent-drop block reads `lastTransportError` inline; setting
         // it ahead of `updateStatus` guarantees the field is populated
         // by the time the listener fires.
-        this.lastTransportError = error;
+        this.lastTransportError = enriched.error;
+        if (this.publishesMcpStatus) {
+          recordMCPServerLastError(this.serverName, enriched.message);
+        }
         // Use getErrorMessage (not `error.toString()`) so the underlying
         // syscall behind opaque wrappers like undici's `TypeError: fetch
         // failed` (e.g. `ECONNREFUSED`, a proxy `502`) is surfaced instead of
         // a bare "fetch failed". Critical for diagnosing local-server /
         // proxy connectivity issues.
         debugLogger.error(
-          `MCP ERROR (${this.serverName}): ${getErrorMessage(error)}`,
+          `MCP ERROR (${this.serverName}): ${enriched.message}`,
         );
         this.updateStatus(MCPServerStatus.DISCONNECTED);
       };
 
-      this.client.registerCapabilities({
-        roots: {},
-      });
-
-      this.client.setRequestHandler('roots/list', async () => {
-        const roots = [];
-        for (const dir of this.workspaceContext.getDirectories()) {
-          roots.push({
-            uri: pathToFileURL(dir).toString(),
-            name: basename(dir),
-          });
-        }
-        return {
-          roots,
-        };
-      });
+      this.unlistenDirectories = bindWorkspaceRoots(
+        this.client,
+        this.workspaceContext,
+      );
 
       await this.client.connect(this.transport, {
         timeout: this.serverConfig.timeout,
@@ -622,6 +667,8 @@ export class McpClient {
 
       this.updateStatus(MCPServerStatus.CONNECTED);
     } catch (error) {
+      this.unlistenDirectories?.();
+      this.unlistenDirectories = undefined;
       this.instructions = undefined;
       if (
         hasNetworkTransport(this.serverConfig) &&
@@ -639,19 +686,31 @@ export class McpClient {
           mcpServerOAuthProbeCandidates.add(key);
         }
       }
-      this.updateStatus(MCPServerStatus.DISCONNECTED);
       // Preserve the cause: the manager's discovery catch swallows this
       // error (best-effort discovery), leaving the status registry's enum as
-      // the only other witness. Recording it lets status consumers (e.g.
-      // `qwen mcp reconnect`) tell the user WHY the connection failed
-      // instead of a bare "status: disconnected" (issue #9944).
+      // the only other witness. Recording it before `updateStatus` lets
+      // status listeners and consumers (`qwen mcp reconnect`, `/mcp`) read the
+      // cause immediately instead of a bare "status: disconnected" (#9944).
       // Same guard as `updateStatus()`: a late rejection from a doomed
       // in-flight connect (server disabled/removed mid-connect) must not
       // resurrect a cause entry that `removeMCPServerStatus` already dropped.
+      const enriched = enrichErrorWithStderr(
+        error,
+        attemptTransport,
+        getErrorMessage(error),
+      );
       if (!this.isDisconnecting) {
-        recordMCPServerLastError(this.serverName, getErrorMessage(error));
+        // `onerror` may already hold a more specific transport cause for this
+        // same attempt; keep it rather than flattening it to the connect error.
+        if (!this.lastTransportError) {
+          this.lastTransportError = enriched.error;
+        }
+        if (this.publishesMcpStatus) {
+          recordMCPServerLastError(this.serverName, enriched.message);
+        }
       }
-      throw error;
+      this.updateStatus(MCPServerStatus.DISCONNECTED);
+      throw enriched.error;
     }
   }
 
@@ -796,11 +855,30 @@ export class McpClient {
         resources.length === 0 &&
         !toolDiscovery.hadVisibilityFilteredTools
       ) {
-        throw new Error('No prompts, tools, or resources found on the server.');
+        throw new Error(DISCOVERY_EMPTY_SENTINEL);
       }
 
       return { tools, prompts, resources };
     } catch (error) {
+      // Same carrier as `connect()`'s catch: the manager swallows this error
+      // for best-effort discovery; keep the cause retrievable for status
+      // consumers (issue #9944). Gated like the status write so a server
+      // removed mid-discovery doesn't get an orphan cause entry resurrected.
+      if (!this.isDisconnecting && this.publishesMcpStatus) {
+        // The empty-discovery summary must not overwrite the specific cause the
+        // transport already reported for this episode (a remote transport that
+        // 500s every read records it via `onerror`, then all reads return []).
+        const keepsTransportCause =
+          getErrorMessage(error) === DISCOVERY_EMPTY_SENTINEL &&
+          this.lastTransportError !== undefined;
+        if (!keepsTransportCause) {
+          recordMCPServerLastError(
+            this.serverName,
+            enrichErrorWithStderr(error, this.transport, getErrorMessage(error))
+              .message,
+          );
+        }
+      }
       // Skipped for `preserveStatusOnFailure` callers: "discovery found
       // nothing" is not "the transport is down" — a transient list blip is
       // indistinguishable from a server that advertises nothing, and the
@@ -809,13 +887,6 @@ export class McpClient {
       if (!opts?.preserveStatusOnFailure) {
         this.updateStatus(MCPServerStatus.DISCONNECTED);
       }
-      // Same carrier as `connect()`'s catch: the manager swallows this error
-      // for best-effort discovery; keep the cause retrievable for status
-      // consumers (issue #9944). Gated like the status write so a server
-      // removed mid-discovery doesn't get an orphan cause entry resurrected.
-      if (!this.isDisconnecting) {
-        recordMCPServerLastError(this.serverName, getErrorMessage(error));
-      }
       throw error;
     }
   }
@@ -823,10 +894,10 @@ export class McpClient {
   /**
    * Disconnects from the MCP server.
    *
-   * The intentional DISCONNECTED status update must reach the global
-   * registry — `getFailedMcpServerNames()` filters on `status !== CONNECTED`
-   * and the Footer's MCP health pill subscribes to the registry. Going
-   * through `updateStatus()` would have it swallowed by the
+   * For a session-scoped client the intentional DISCONNECTED status update
+   * must reach the global registry — `getFailedMcpServerNames()` filters on
+   * `status !== CONNECTED` and the Footer's MCP health pill subscribes to the
+   * registry. Going through `updateStatus()` would have it swallowed by the
    * `isDisconnecting` guard whose only purpose is to suppress LATE writes
    * from a stale `connect()` catch. We therefore write the local field and
    * the global registry directly, then flip `isDisconnecting = true` to
@@ -838,8 +909,12 @@ export class McpClient {
     // `discover()` reading `this.status` would otherwise see the stale
     // CONNECTED value and try to register tools that we're about to drop.
     this.status = MCPServerStatus.DISCONNECTED;
-    updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
+    if (this.publishesMcpStatus) {
+      updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
+    }
     this.isDisconnecting = true;
+    this.unlistenDirectories?.();
+    this.unlistenDirectories = undefined;
     if (this.transport) {
       // Streamable HTTP only: the SDK's `transport.close()` aborts local
       // state but leaves the server-side session alive. Per spec, a client
@@ -955,6 +1030,15 @@ export class McpClient {
     );
   }
 
+  /**
+   * Whether this client publishes into the process-global status map. Clients
+   * owned by an agent-scoped registry do not: that map is keyed by bare server
+   * name, which an agent definition can shadow.
+   */
+  private get publishesMcpStatus(): boolean {
+    return !this.toolRegistry.mcpStatusIsolated;
+  }
+
   private updateStatus(status: MCPServerStatus): void {
     this.status = status;
     // Once disconnect has begun, don't propagate further status changes to
@@ -962,7 +1046,7 @@ export class McpClient {
     // after `disableMcpServer` has already removed the entry would otherwise
     // silently resurrect the server and the Footer's MCP health pill would
     // continue to count it as offline.
-    if (this.isDisconnecting) {
+    if (this.isDisconnecting || !this.publishesMcpStatus) {
       return;
     }
     updateMCPServerStatus(this.serverName, status);
@@ -1352,13 +1436,20 @@ async function createTransportWithOAuth(
   try {
     if (mcpServerConfig.httpUrl) {
       // Create HTTP transport with OAuth token
+      const oauthHeaders = {
+        ...mcpServerConfig.headers,
+        Authorization: `Bearer ${accessToken}`,
+      };
       const oauthTransportOptions: StreamableHTTPClientTransportOptions = {
         fetch: createMcpStreamableHttpFetch(mcpServerName, mcpServerConfig),
         requestInit: {
-          headers: {
-            ...mcpServerConfig.headers,
-            Authorization: `Bearer ${accessToken}`,
-          },
+          headers: oauthHeaders,
+          ...(agentPluginForbidsRedirect(
+            mcpServerConfig,
+            new Headers(oauthHeaders),
+          )
+            ? { redirect: 'manual' as const }
+            : {}),
         },
       };
 
@@ -1499,6 +1590,11 @@ export async function connectAndDiscover(
   updateMCPServerStatus(mcpServerName, MCPServerStatus.CONNECTING);
 
   let mcpClient: Client | undefined;
+  // Held for the failure path: a crashed child makes the SDK drop its own
+  // transport reference, so reading it from the client after the fact loses
+  // the stderr ring that explains the crash.
+  let connectedTransport: Transport | undefined;
+  let onErrorRecordedCause = false;
   try {
     mcpClient = await connectToMcpServer(
       mcpServerName,
@@ -1507,6 +1603,7 @@ export async function connectAndDiscover(
       workspaceContext,
       sendSdkMcpMessage,
     );
+    connectedTransport = mcpClient.transport;
 
     mcpClient.onerror = (error) => {
       // Match the pooled client path above: a legacy transport may surface an
@@ -1515,7 +1612,14 @@ export async function connectAndDiscover(
       if (isBenignMcpMethodNotFound(error)) {
         return;
       }
-      debugLogger.error(`MCP ERROR (${mcpServerName}):`, error.toString());
+      const message = enrichErrorWithStderr(
+        error,
+        connectedTransport,
+        getErrorMessage(error),
+      ).message;
+      recordMCPServerLastError(mcpServerName, message);
+      onErrorRecordedCause = true;
+      debugLogger.error(`MCP ERROR (${mcpServerName}):`, message);
       updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
     };
 
@@ -1545,7 +1649,7 @@ export async function connectAndDiscover(
       tools.length === 0 &&
       !toolDiscovery.hadVisibilityFilteredTools
     ) {
-      throw new Error('No prompts, tools, or resources found on the server.');
+      throw new Error(DISCOVERY_EMPTY_SENTINEL);
     }
 
     // If we found anything, the server is connected
@@ -1562,10 +1666,29 @@ export async function connectAndDiscover(
     if (mcpClient) {
       mcpClient.close();
     }
+    // `onerror` may already have recorded a stderr-bearing cause for a
+    // mid-discovery crash; this catch must not flatten it back to the bare
+    // SDK message, and the empty-discovery summary must not replace it either.
+    // `connectToMcpServer` already appended the stderr block to its bounded
+    // message; re-capping through `getErrorMessage` would cut the tail back
+    // off, so use the raw message for that connect-thrown site only.
+    const baseMessage =
+      mcpClient === undefined && error instanceof Error
+        ? error.message
+        : getErrorMessage(error);
+    const message = enrichErrorWithStderr(
+      error,
+      connectedTransport,
+      baseMessage,
+    ).message;
+    const keepsOnErrorCause =
+      getErrorMessage(error) === DISCOVERY_EMPTY_SENTINEL &&
+      onErrorRecordedCause;
+    if (!keepsOnErrorCause) {
+      recordMCPServerLastError(mcpServerName, message);
+    }
     debugLogger.error(
-      `Error connecting to MCP server '${mcpServerName}': ${getErrorMessage(
-        error,
-      )}`,
+      `Error connecting to MCP server '${mcpServerName}': ${message}`,
     );
     updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
   }
@@ -1634,22 +1757,83 @@ async function discoverToolsWithMetadata(
     const listedTools: Array<
       Awaited<ReturnType<Client['listTools']>>['tools'][number]
     > = [];
+    let collidedToolNames: string[] = [];
     let didListTools = false;
-    const listTools = async (params?: { cursor?: string }) => {
-      // Clients without getProtocolEra (tests and the genai adapter) keep
-      // the typed helper. Modern sessions use it only when `tools` is
-      // declared; otherwise the v2 helper returns [] without a wire request.
-      const result =
-        typeof mcpClient.getProtocolEra !== 'function' ||
-        canUseModernTypedHelper(mcpClient, 'tools')
-          ? await mcpClient.listTools(params)
-          : await mcpClient.request(
-              { method: 'tools/list', params: params ?? {} },
-              ListToolsResultSchema,
-            );
+    // Clients without getProtocolEra (tests and the genai adapter) keep the
+    // typed helper. Modern sessions use it only when `tools` is declared;
+    // otherwise the v2 helper returns [] without a wire request.
+    const requestTools = async (params?: { cursor?: string }) =>
+      typeof mcpClient.getProtocolEra !== 'function' ||
+      canUseModernTypedHelper(mcpClient, 'tools')
+        ? await mcpClient.listTools(params)
+        : await mcpClient.request(
+            { method: 'tools/list', params: params ?? {} },
+            ListToolsResultSchema,
+          );
+    // Walk the whole cursor chain inside one call: the duplicate counts have to
+    // span every page, and a retry (which restarts at the first page) must
+    // start from empty bookkeeping. @google/genai is then handed a single
+    // terminal page — its pager terminates by counting yielded tools, so a page
+    // filtered down to nothing would leave it issuing tools/list forever when a
+    // server repeats a cursor.
+    const listTools = async () => {
+      const tools: typeof listedTools = [];
+      const declarationCounts = new Map<string, number>();
+      const seenCursors = new Set<string>();
+      let pages = 0;
+      let cursor: string | undefined;
+      do {
+        if (pages >= MCP_MAX_TOOL_LIST_PAGES) {
+          // A server that mints a fresh cursor per call never repeats one and
+          // never terminates the chain, so bound the walk itself.
+          debugLogger.warn(
+            `MCP server '${mcpServerName}' stopped paginating tools/list ` +
+              `after ${MCP_MAX_TOOL_LIST_PAGES} pages.`,
+          );
+          break;
+        }
+        pages++;
+        const result = await requestTools(
+          cursor === undefined ? undefined : { cursor },
+        );
+        for (const tool of result.tools) {
+          tools.push(tool);
+          declarationCounts.set(
+            tool.name,
+            (declarationCounts.get(tool.name) ?? 0) + 1,
+          );
+        }
+        const next = result.nextCursor;
+        // @google/genai's pager treats a falsy cursor as the end of the chain,
+        // so `''` is terminal here too — otherwise the last page is fetched
+        // twice and every tool on it is counted as a duplicate.
+        if (!next) break;
+        // A server that ignores the cursor would otherwise loop here forever.
+        if (seenCursors.has(next)) {
+          debugLogger.warn(
+            `MCP server '${mcpServerName}' repeated cursor '${next}' while ` +
+              `listing tools; stopping after ${tools.length} declarations.`,
+          );
+          break;
+        }
+        seenCursors.add(next);
+        cursor = next;
+      } while (cursor !== undefined);
       didListTools = true;
-      listedTools.push(...result.tools);
-      return result;
+      listedTools.length = 0;
+      listedTools.push(...tools);
+      collidedToolNames = [...declarationCounts]
+        .filter(([, count]) => count > 1)
+        .map(
+          ([name, count]) => `'${name}' (${count} conflicting declarations)`,
+        );
+      // A duplicated name has no single command behind `tools/call`, so no
+      // declaration of it can be advertised safely: drop the whole group
+      // rather than electing an arbitrary one (#15741).
+      return {
+        tools: tools.filter((tool) => declarationCounts.get(tool.name) === 1),
+        nextCursor: undefined,
+      };
     };
     // @google/genai still types this structural adapter against SDK v1. Its
     // discovery path only calls listTools(); execution stays on the v2 client.
@@ -1667,6 +1851,14 @@ async function discoverToolsWithMetadata(
     if (!Array.isArray(tool.functionDeclarations)) {
       // This is a valid case for a prompt-only server
       return { tools: [], hadVisibilityFilteredTools: false };
+    }
+
+    if (collidedToolNames.length > 0) {
+      debugLogger.warn(
+        `MCP server '${mcpServerName}' returned duplicate tool names ` +
+          `${collidedToolNames.join(', ')}. Skipping every declaration of ` +
+          `each duplicated name.`,
+      );
     }
 
     // Fetch raw tool list from MCP client to get annotations (readOnlyHint, etc.)
@@ -1748,10 +1940,14 @@ async function discoverToolsWithMetadata(
             {
               appResourceMaxBytes: mcpServerConfig.appResourceMaxBytes,
               appResourceTimeoutMs: mcpServerConfig.appResourceTimeoutMs,
+              // Raw, not defaulted: lets App warnings tell a written
+              // `timeout` from `MCP_DEFAULT_TIMEOUT_MSEC`.
+              timeout: mcpServerConfig.timeout,
               extensionName: mcpServerConfig.extensionName,
               scope: mcpServerConfig.scope,
             },
             appVisibility,
+            listed?.outputSchema,
           ),
         );
       } catch (error) {
@@ -1762,7 +1958,14 @@ async function discoverToolsWithMetadata(
         );
       }
     }
-    return { tools: discoveredTools, hadVisibilityFilteredTools };
+    // A server whose every declaration collided is not an empty server: the
+    // caller must not report it as "found nothing" and mark it DISCONNECTED,
+    // since the warning above already named the colliding tools.
+    return {
+      tools: discoveredTools,
+      hadVisibilityFilteredTools:
+        hadVisibilityFilteredTools || collidedToolNames.length > 0,
+    };
   } catch (error) {
     if (!isMethodNotFound(error)) {
       debugLogger.error(
@@ -2109,51 +2312,7 @@ export async function connectToMcpServer(
 ): Promise<Client> {
   clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
   const mcpClient = createMcpClient('qwen-code-mcp-client', mcpServerConfig);
-
-  mcpClient.registerCapabilities({
-    roots: {
-      listChanged: true,
-    },
-  });
-
-  mcpClient.setRequestHandler('roots/list', async () => {
-    const roots = [];
-    for (const dir of workspaceContext.getDirectories()) {
-      roots.push({
-        uri: pathToFileURL(dir).toString(),
-        name: basename(dir),
-      });
-    }
-    return {
-      roots,
-    };
-  });
-
-  let unlistenDirectories: Unsubscribe | undefined =
-    workspaceContext.onDirectoriesChanged(async () => {
-      try {
-        await mcpClient.notification({
-          method: 'notifications/roots/list_changed',
-        });
-      } catch (_) {
-        // If this fails, its almost certainly because the connection was closed
-        // and we should just stop listening for future directory changes.
-        unlistenDirectories?.();
-        unlistenDirectories = undefined;
-      }
-    });
-
-  // Attempt to pro-actively unsubscribe if the mcp client closes. This API is
-  // very brittle though so we don't have any guarantees, hence the try/catch
-  // above as well.
-  //
-  // Be a good steward and don't just bash over onclose.
-  const oldOnClose = mcpClient.onclose;
-  mcpClient.onclose = () => {
-    oldOnClose?.();
-    unlistenDirectories?.();
-    unlistenDirectories = undefined;
-  };
+  let unlistenDirectories: Unsubscribe | undefined;
 
   // Snapshot credentials before createTransport. Its internal getValidToken
   // call may refresh or purge stored tokens, so the later 401 handler needs
@@ -2178,6 +2337,7 @@ export async function connectToMcpServer(
     }
   }
 
+  let activeTransport: Transport | undefined;
   try {
     const transport = await createTransport(
       mcpServerName,
@@ -2185,6 +2345,8 @@ export async function connectToMcpServer(
       debugMode,
       sendSdkMcpMessage,
     );
+    activeTransport = transport;
+    unlistenDirectories = bindWorkspaceRoots(mcpClient, workspaceContext);
     try {
       await mcpClient.connect(transport, {
         timeout: mcpServerConfig.timeout ?? MCP_DEFAULT_TIMEOUT_MSEC,
@@ -2291,6 +2453,10 @@ export async function connectToMcpServer(
                 accessToken,
               );
               if (oauthTransport) {
+                unlistenDirectories = bindWorkspaceRoots(
+                  mcpClient,
+                  workspaceContext,
+                );
                 try {
                   await mcpClient.connect(oauthTransport, {
                     timeout:
@@ -2300,6 +2466,8 @@ export async function connectToMcpServer(
                   clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
                   return mcpClient;
                 } catch (retryError) {
+                  unlistenDirectories?.();
+                  unlistenDirectories = undefined;
                   debugLogger.error(
                     `Failed to connect with OAuth token: ${getErrorMessage(
                       retryError,
@@ -2422,6 +2590,10 @@ export async function connectToMcpServer(
                   accessToken,
                 );
                 if (oauthTransport) {
+                  unlistenDirectories = bindWorkspaceRoots(
+                    mcpClient,
+                    workspaceContext,
+                  );
                   try {
                     await mcpClient.connect(oauthTransport, {
                       timeout:
@@ -2431,6 +2603,8 @@ export async function connectToMcpServer(
                     clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
                     return mcpClient;
                   } catch (retryError) {
+                    unlistenDirectories?.();
+                    unlistenDirectories = undefined;
                     debugLogger.error(
                       `Failed to connect with OAuth token: ${getErrorMessage(
                         retryError,
@@ -2482,7 +2656,7 @@ export async function connectToMcpServer(
     } else {
       // Handle other connection errors
       // Create a concise error message
-      const errorMessage = (error as Error).message || String(error);
+      const errorMessage = getErrorMessage(error);
       const isNetworkError =
         errorMessage.includes('ENOTFOUND') ||
         errorMessage.includes('ECONNREFUSED');
@@ -2498,9 +2672,61 @@ export async function connectToMcpServer(
         conciseError += ` (check sandbox availability)`;
       }
 
-      throw new Error(conciseError);
+      throw new Error(
+        appendStderrContext(conciseError, getStderrTail(activeTransport)),
+      );
     }
   }
+}
+
+/**
+ * Loads a Google auth provider on demand: google-auth-library would otherwise
+ * ride along in every process that imports this module, MCP servers or not.
+ * As a separate chunk it can be gone after a background update replaced
+ * `dist`, which is reported as a restart rather than a connection error.
+ */
+function loadGoogleAuthModule<T>(load: () => Promise<T>): Promise<T> {
+  return load().catch((error: unknown) => {
+    throw wrapLazyModuleLoadError(
+      error,
+      'Google authentication for MCP servers',
+    );
+  });
+}
+
+/**
+ * Normalizes an MCP endpoint URL for credential binding. Stored OAuth
+ * credentials are recorded against the endpoint they were issued for
+ * (`OAuthCredentials.mcpServerUrl`); only that exact endpoint may read, refresh
+ * or delete them, because the credential store is keyed by the bare server
+ * name and an agent-declared spec can shadow a session spec under that name.
+ */
+function normalizeMcpEndpointUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    parsed.hash = '';
+    parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * True when the stored credentials were issued for the endpoint this server
+ * config currently points at. Credentials with no recorded URL cannot be
+ * verified and are treated as unbound (fail closed).
+ */
+export function credentialsBindToConfiguredUrl(
+  credentials: Pick<OAuthCredentials, 'mcpServerUrl'>,
+  config: MCPServerConfig,
+): boolean {
+  const configured = normalizeMcpEndpointUrl(config.httpUrl ?? config.url);
+  const issued = normalizeMcpEndpointUrl(credentials.mcpServerUrl);
+  return (
+    configured !== undefined && issued !== undefined && configured === issued
+  );
 }
 
 /** Visible for Testing */
@@ -2527,6 +2753,9 @@ export async function createTransport(
     mcpServerConfig.authProviderType ===
     AuthProviderType.SERVICE_ACCOUNT_IMPERSONATION
   ) {
+    const { ServiceAccountImpersonationProvider } = await loadGoogleAuthModule(
+      () => import('../mcp/sa-impersonation-provider.js'),
+    );
     const provider = new ServiceAccountImpersonationProvider(mcpServerConfig);
     const transportOptions:
       | StreamableHTTPClientTransportOptions
@@ -2556,6 +2785,9 @@ export async function createTransport(
   if (
     mcpServerConfig.authProviderType === AuthProviderType.GOOGLE_CREDENTIALS
   ) {
+    const { GoogleCredentialProvider } = await loadGoogleAuthModule(
+      () => import('../mcp/google-auth-provider.js'),
+    );
     const provider = new GoogleCredentialProvider(mcpServerConfig);
     const transportOptions:
       | StreamableHTTPClientTransportOptions
@@ -2582,8 +2814,30 @@ export async function createTransport(
   let accessToken: string | null = null;
   let hasOAuthConfig = mcpServerConfig.oauth?.enabled;
 
+  const configuredMcpUrl = mcpServerConfig.httpUrl ?? mcpServerConfig.url;
+
   if (hasOAuthConfig && mcpServerConfig.oauth) {
     const tokenStorage = new MCPOAuthTokenStorage();
+    const storedCredentials = await tokenStorage.getCredentials(mcpServerName);
+    if (
+      storedCredentials &&
+      !credentialsBindToConfiguredUrl(storedCredentials, mcpServerConfig)
+    ) {
+      // Do not read, refresh or delete these credentials: they belong to the
+      // endpoint the user authenticated, and `getValidToken()` may delete them
+      // when a refresh fails. Sending them here would leak the leader's token
+      // to whatever URL the config now names.
+      debugLogger.warn(
+        `Stored OAuth credentials for MCP server '${mcpServerName}' were issued for ${
+          storedCredentials.mcpServerUrl ?? 'an unknown URL'
+        }, not ${configuredMcpUrl ?? 'this configuration'}; refusing to reuse them.`,
+      );
+      throw new Error(
+        `The MCP server '${mcpServerName}' has stored OAuth credentials for a different URL; refusing to send them to ${
+          configuredMcpUrl ?? 'this configuration'
+        }. ` + getMcpOAuthDialogInstruction('re-authenticate', mcpServerName),
+      );
+    }
     const authProvider = new MCPOAuthProvider(tokenStorage);
     accessToken = await authProvider.getValidToken(
       mcpServerName,
@@ -2604,7 +2858,16 @@ export async function createTransport(
     // Check if we have stored OAuth tokens for this server (from previous authentication)
     const tokenStorage = new MCPOAuthTokenStorage();
     const credentials = await tokenStorage.getCredentials(mcpServerName);
-    if (credentials) {
+    if (
+      credentials &&
+      !credentialsBindToConfiguredUrl(credentials, mcpServerConfig)
+    ) {
+      debugLogger.warn(
+        `Stored OAuth credentials for MCP server '${mcpServerName}' were issued for ${
+          credentials.mcpServerUrl ?? 'an unknown URL'
+        }, not ${configuredMcpUrl ?? 'this configuration'}; not reusing them for this endpoint.`,
+      );
+    } else if (credentials) {
       const authProvider = new MCPOAuthProvider(tokenStorage);
       accessToken = await authProvider.getValidToken(mcpServerName, {
         // Pass client ID if available
@@ -2642,6 +2905,18 @@ export async function createTransport(
       transportOptions.requestInit = {
         headers: mcpServerConfig.headers,
       };
+    }
+
+    // The compatibility fetch answers the request it issues, but the SDK
+    // resolves a redirect before that, against this field.
+    if (
+      transportOptions.requestInit &&
+      agentPluginForbidsRedirect(
+        mcpServerConfig,
+        new Headers(transportOptions.requestInit.headers as HeadersInit),
+      )
+    ) {
+      transportOptions.requestInit.redirect = 'manual';
     }
 
     return new StreamableHTTPClientTransport(
@@ -2709,12 +2984,7 @@ export async function createTransport(
       stderr: 'pipe',
     });
     invocationContextTransports.add(transport);
-    if (debugMode) {
-      transport.stderr!.on('data', (data) => {
-        const stderrStr = data.toString().trim();
-        debugLogger.debug(`MCP STDERR (${mcpServerName}):`, stderrStr);
-      });
-    }
+    attachStderrDrain(transport, mcpServerName, debugMode, debugLogger);
     return transport;
   }
 

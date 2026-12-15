@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import postcss, { type ChildNode, type Rule } from 'postcss';
 import { describe, expect, it } from 'vitest';
+import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
 
 // jsdom does not compute the cascade, so pin the stylesheet's source shape
 // instead. The Plan chip's close mark is stacked over the Plan icon and the
@@ -192,5 +193,417 @@ describe('Plan chip close mark', () => {
     });
     expect(generic).toBeGreaterThan(0);
     expect(tint).toBeGreaterThan(generic);
+  });
+});
+
+describe('Composer tag trailing inset', () => {
+  // The label and value carry no trailing padding of their own, and the remove
+  // button closes the chip when the tag has one. A chip whose tag is not
+  // removable has no such button, so it ends on `.tagContent`, which is the box
+  // that has to carry the inset itself (issue #11997). Moving the inset onto
+  // the text, or dropping this rule, is what the pair of assertions below
+  // rules out.
+  it('puts the inset on the content box that ends the chip', () => {
+    expect(
+      sorted(entries((selector) => selector === '.tagContent:last-child')),
+    ).toEqual([
+      {
+        at: '',
+        selectors: ['.tagContent:last-child'],
+        decls: ['padding-inline-end: 7px'],
+      },
+    ]);
+  });
+
+  it('leaves the text boxes without trailing padding of their own', () => {
+    const inlinePaddings = entries((selector) =>
+      /^\.tag(Label|Value)$/.test(selector),
+    )
+      .map((entry) =>
+        entry.decls.find((decl) => decl.startsWith('padding-inline:')),
+      )
+      .filter((decl): decl is string => decl !== undefined);
+    expect(inlinePaddings).toEqual([
+      'padding-inline: 7px 0',
+      'padding-inline: 0.5ch 0',
+    ]);
+  });
+
+  it('keeps the vertical half of the chip padding on both text boxes', () => {
+    const blockPaddings = entries((selector) =>
+      /^\.tag(Label|Value)$/.test(selector),
+    )
+      .map((entry) =>
+        entry.decls.find((decl) => decl.startsWith('padding-block:')),
+      )
+      .filter((decl): decl is string => decl !== undefined);
+    expect(blockPaddings).toEqual(['padding-block: 3px', 'padding-block: 3px']);
+  });
+});
+
+describe('Model picker labels', () => {
+  it('wraps long model names so distinguishing suffixes remain visible', () => {
+    expect(
+      entries((selector) => selector === '.dropdownCheck .dropdownItemLabel'),
+    ).toEqual([
+      {
+        at: '',
+        selectors: ['.dropdownCheck .dropdownItemLabel'],
+        decls: ['overflow-wrap: anywhere', 'white-space: normal'],
+      },
+    ]);
+  });
+});
+
+describe('Model sheet touch floor', () => {
+  // The sheet also stands in for the popover in narrow desktop windows, so
+  // every sizing rule it carries must stay behind the same pointer query the
+  // search field is gated on in JS. Restating the query here would let the two
+  // drift apart silently; hoisting a rule out of the block would size a
+  // mouse-driven window for touch.
+  const sizing = entries(
+    (selector) =>
+      selector.includes('[data-web-shell-model-sheet]') &&
+      !selector.endsWith('.dropdownItemLabel'),
+  ).filter((entry) =>
+    entry.decls.some((decl) =>
+      /^(min-height|min-width|inset-block):/.test(decl),
+    ),
+  );
+
+  it('has sizing rules to gate', () => {
+    expect(sizing.length).toBeGreaterThan(0);
+  });
+
+  it('keeps every sizing rule inside the shared touch query', () => {
+    expect(sizing.map((entry) => entry.at)).toEqual(
+      sizing.map(() => `@media ${TOUCH_COMPOSER_QUERY}`),
+    );
+  });
+
+  it('covers the rows, action buttons, effort trigger and switch', () => {
+    const selectors = sizing.flatMap((entry) => entry.selectors).join(' ');
+    for (const marker of [
+      '.dropdownItem',
+      '.reasoningThinkingRow',
+      '.reasoningEffortRow',
+      '[data-web-shell-model-sheet-retry]',
+      '[data-web-shell-model-sheet-done]',
+      '.dropdownSubmenuTrigger',
+      '[data-web-shell-thinking-toggle]::after',
+    ]) {
+      expect(selectors).toContain(marker);
+    }
+  });
+});
+
+describe('Mode sheet touch floor', () => {
+  const sizing = entries(
+    (selector) =>
+      selector.includes('[data-web-shell-mode-sheet]') &&
+      !selector.endsWith('.dropdownItemLabel') &&
+      !selector.endsWith('.dropdownItemDesc'),
+  ).filter((entry) =>
+    entry.decls.some((decl) => /^(min-height|min-width):/.test(decl)),
+  );
+
+  it('keeps every mode sheet sizing rule inside the shared touch query', () => {
+    expect(sizing.length).toBeGreaterThan(0);
+    expect(sizing.map((entry) => entry.at)).toEqual(
+      sizing.map(() => `@media ${TOUCH_COMPOSER_QUERY}`),
+    );
+    const selectors = sizing.flatMap((entry) => entry.selectors).join(' ');
+    expect(selectors).toContain('.dropdownItem');
+    expect(selectors).toContain('[data-web-shell-mode-sheet-done]');
+  });
+
+  it('preserves destructive warning styling for danger mode rows inside the mode sheet', () => {
+    const dangerEntries = entries(
+      (selector) =>
+        selector.includes('[data-web-shell-mode-sheet]') &&
+        selector.includes('.dropdownItemDanger'),
+    );
+    const selectors = dangerEntries.flatMap((entry) => entry.selectors);
+    expect(selectors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('.dropdownItemIcon'),
+        expect.stringContaining('.dropdownItemLabel'),
+        expect.stringContaining('.dropdownItemDesc'),
+      ]),
+    );
+    for (const entry of dangerEntries) {
+      expect(entry.decls).toContain('color: var(--destructive)');
+    }
+  });
+});
+
+describe('Mobile expanded editor keyboard clearance', () => {
+  it('caps the dialog height to the visible viewport above the keyboard', () => {
+    // The whole rule: a dropped inset term, a stray override or a moved
+    // guard would let the expanded textarea fall back behind the iOS
+    // software keyboard, which overlays without resizing the layout
+    // viewport. Whitespace is normalized because the formatter may wrap
+    // the long min()/calc() value.
+    const found = entries(
+      (selector) => selector === '.mobileExpandedEditor',
+    ).map((entry) => ({
+      ...entry,
+      decls: entry.decls.map((decl) =>
+        decl.replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')'),
+      ),
+    }));
+    expect(found).toEqual([
+      {
+        at: '',
+        selectors: ['.mobileExpandedEditor'],
+        decls: [
+          'display: flex',
+          'width: calc(100% - 16px)',
+          'max-width: 720px',
+          'height: min(85dvh, calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px) - 16px))',
+          'max-height: 100%',
+          'flex-direction: column',
+          'padding: 12px',
+          'gap: 8px',
+        ],
+      },
+    ]);
+  });
+});
+
+describe('Compact git badge visibility', () => {
+  it('hides .gitBranchBadgeDot by default and shows it in compact chips', () => {
+    expect(entries((selector) => selector === '.gitBranchBadgeDot')).toEqual([
+      {
+        at: '',
+        selectors: ['.gitBranchBadgeDot'],
+        decls: expect.arrayContaining(['display: none']),
+      },
+    ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector === ".gitBranchBadgeDot[data-compact='true']" ||
+          selector === ".gitBranchBadgeDot[data-details-collapsed='true']" ||
+          selector === '.gitBranchChipCompact .gitBranchBadgeDot',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          ".gitBranchBadgeDot[data-compact='true']",
+          ".gitBranchBadgeDot[data-details-collapsed='true']",
+          '.gitBranchChipCompact .gitBranchBadgeDot',
+        ],
+        decls: ['display: block'],
+      },
+    ]);
+  });
+});
+
+describe('Mobile new-session controls row', () => {
+  it('renders ellipsis-capable block labels and preserves the keyboard attachments cap', () => {
+    // `.toolBtnText` uses `display: inline-flex` in the default toolbar, which
+    // prevents CSS ellipsis on direct text nodes in WebKit and Chromium.
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .toolBtnText',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .toolBtnText',
+        ],
+        decls: [
+          'display: block',
+          'min-width: 0',
+          'flex: 1 1 auto',
+          'overflow: hidden',
+          'text-overflow: ellipsis',
+          'white-space: nowrap',
+        ],
+      },
+    ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow) .attachments',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow) .attachments',
+        ],
+        decls: ['min-height: 56px'],
+      },
+    ]);
+
+    // The composer height cap must not squeeze the row below its 44px touch
+    // floor: overflow-x:auto zeroes the automatic minimum block size.
+    expect(entries((selector) => selector === '.mobileControlsRow')).toEqual([
+      {
+        at: '',
+        selectors: ['.mobileControlsRow'],
+        decls: [
+          'display: flex',
+          'align-items: center',
+          'gap: 4px',
+          'min-width: 0',
+          'max-width: 100%',
+          'flex-wrap: nowrap',
+          'flex: 0 0 auto',
+          'min-height: 44px',
+          'overflow-x: auto',
+          'scrollbar-width: none',
+        ],
+      },
+    ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow)',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow)',
+        ],
+        decls: ['--chat-editor-attachments-max-height: 96px'],
+      },
+    ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .dropdownWrapper:has(.modeToolBtn):not(:last-child)',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .dropdownWrapper:has(.modeToolBtn):not(:last-child)',
+        ],
+        decls: ['flex-shrink: 0', 'max-width: 48%'],
+      },
+    ]);
+
+    // jsdom's nwsapi selector engine throws on `:has(~ ...)` when
+    // getComputedStyle walks up to <html>; keep sibling checks `:has(~`-free.
+    expect(entries((selector) => /:has\(\s*~/.test(selector))).toEqual([]);
+
+    // `.mobileControlsRow .dropdownWrapper` ties `.dropdownWrapper:not(.dropdownWrapperCompact)`
+    // on specificity (0,4,0), so it must appear later in source order to keep
+    // its 44px touch target floor.
+    const allSelectors: string[] = [];
+    root.walkRules((rule) => {
+      for (const selector of rule.selectors) allSelectors.push(tidy(selector));
+    });
+    const genericIndex = allSelectors.indexOf(
+      '.editorShell[data-web-shell-mobile-composer] .dropdownWrapper:not(.dropdownWrapperCompact)',
+    );
+    const controlsRowIndex = allSelectors.indexOf(
+      '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .dropdownWrapper',
+    );
+    expect(genericIndex).toBeGreaterThan(-1);
+    expect(controlsRowIndex).toBeGreaterThan(genericIndex);
+  });
+});
+
+describe('Composer shell alignment and compact icon contrast', () => {
+  it('keeps top-level rules free of native CSS nesting for jsdom CSSOM', () => {
+    const topLevelNested: string[] = [];
+    for (const node of root.nodes) {
+      if (node.type !== 'rule') continue;
+      node.walkRules((nested) => {
+        topLevelNested.push(
+          `${tidy(node.selector)} -> ${tidy(nested.selector)}`,
+        );
+      });
+    }
+    expect(topLevelNested).toEqual([]);
+  });
+
+  it('raises compact mode/model icon contrast while preserving danger mode', () => {
+    const contrastRules = entries((selector) =>
+      selector.includes('.toolBtnCompact'),
+    ).filter((entry) =>
+      entry.decls.some((decl) => decl.startsWith('color: color-mix(')),
+    );
+    expect(contrastRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn) .toolBtnText",
+          ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact",
+        ],
+        decls: [
+          'color: color-mix(in srgb, var(--foreground) 76%, var(--background))',
+        ],
+      },
+    ]);
+
+    const compactHoverRules = entries(
+      (selector) =>
+        selector.includes('.toolBtnCompact') && selector.includes(':hover'),
+    );
+    expect(compactHoverRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact:not( :disabled ):not([data-disabled]):hover",
+        ],
+        decls: ['color: var(--chat-editor-text-primary)'],
+      },
+    ]);
+  });
+
+  it('reserves 88px for 2 idle touch actions and 132px when collapse is present', () => {
+    const idleArea = entries(
+      (selector) => selector === '& ~ .inputRow .editorArea',
+    );
+    expect(idleArea).toEqual([
+      {
+        at: '@container (min-width: 270px)',
+        selectors: ['& ~ .inputRow .editorArea'],
+        decls: ['margin-inline-end: 88px', '<nested rule>'],
+      },
+    ]);
+
+    const collapseArea = entries(
+      (selector) =>
+        selector ===
+        '&:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea',
+    );
+    expect(collapseArea).toEqual([
+      {
+        at: '@container (min-width: 270px)',
+        selectors: [
+          '&:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea',
+        ],
+        decls: ['margin-inline-end: 132px'],
+      },
+    ]);
+
+    const idleHitReset = entries(
+      (selector) => selector === '& .mobileEditingActionBtn::before',
+    );
+    expect(idleHitReset).toEqual([
+      {
+        at: '@container (min-width: 270px)',
+        selectors: ['& .mobileEditingActionBtn::before'],
+        decls: ['inset: -4px 0'],
+      },
+    ]);
   });
 });

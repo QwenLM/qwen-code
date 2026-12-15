@@ -17,6 +17,7 @@ import { matchesHookPattern } from '@qwen-code/qwen-code-core/hooks/hook-matcher
 import {
   HookEventName,
   HookType,
+  StopHookOutput,
   createHookOutput,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type {
@@ -27,9 +28,12 @@ import type {
   PromptHookConfig,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
-import type {
-  ManagedSessionDurableRef,
-  ManagedSessionSubject,
+import {
+  assertManagedSessionDurableRef,
+  type ManagedSessionDurableRef,
+  type ManagedSessionJsonValue,
+  type ManagedSessionKey,
+  type ManagedSessionSubject,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { managedHookRestoreActivationId } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
@@ -53,11 +57,13 @@ import type {
   ManagedHookResult,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import {
+  fencedMountHandback,
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
 } from './hosted-workspace-broker.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
+import { hostedShellInputError } from './hosted-shell-input.js';
 
 export class HostedHookRecoveryRequiredError extends Error {
   constructor() {
@@ -78,17 +84,197 @@ export type HostedPromptHookRunner = (
   signal: AbortSignal,
 ) => Promise<HookExecutionResult>;
 
+/**
+ * Marks the PreToolUse and PermissionRequest plans of a tool call whose
+ * PermissionRequest ran on the input PreToolUse left. An untagged plan
+ * belongs to the earlier order, which ran PermissionRequest first.
+ */
+export const HOSTED_TOOL_INPUT_ORDER = 'pre-permission/2';
+export type HostedToolInputOrder = typeof HOSTED_TOOL_INPUT_ORDER;
+
 interface HookPlan {
   readonly registrationId: string;
-  readonly input: HookInput;
+  readonly input?: HookInput;
+  readonly inputRef?: ManagedSessionDurableRef;
   readonly hooks: readonly ManagedHookDescriptor[];
   readonly sequential: boolean;
   readonly messagesRef?: ManagedSessionDurableRef;
   readonly refusedInputDigest?: string;
+  readonly toolInputOrder?: HostedToolInputOrder;
+}
+
+const HOOK_RESOURCE_LIMIT_BYTES = 60 * 1024;
+const HOOK_PAYLOAD_MAX_BYTES = MANAGED_HOOK_MAX_REQUEST_BYTES - 256 * 1024;
+const MANAGED_HOOK_INPUT_KIND = 'managed-hook-input';
+const MANAGED_HOOK_INPUT_CHUNKS_KIND = 'managed-hook-input-chunks';
+const MANAGED_HOOK_INPUT_PART_KIND = 'managed-hook-input-part';
+
+export async function readHostedHookInput<T = HookInput>(
+  resources: Pick<ManagedSession['resources'], 'read'>,
+  ref: ManagedSessionDurableRef,
+): Promise<T> {
+  if (ref.kind !== MANAGED_HOOK_INPUT_CHUNKS_KIND) {
+    return JSON.parse(
+      new TextDecoder('utf-8', { fatal: true }).decode(
+        await resources.read(ref),
+      ),
+    ) as T;
+  }
+  const manifest: unknown = JSON.parse(
+    new TextDecoder('utf-8', { fatal: true }).decode(await resources.read(ref)),
+  );
+  const parts =
+    manifest !== null &&
+    typeof manifest === 'object' &&
+    !Array.isArray(manifest)
+      ? (manifest as { parts?: unknown }).parts
+      : undefined;
+  if (!Array.isArray(parts) || parts.length === 0) {
+    throw new Error('Hosted Hook input manifest is invalid.');
+  }
+  const buffers: Buffer[] = [];
+  for (const part of parts) {
+    const partRef = assertManagedSessionDurableRef(
+      part as ManagedSessionJsonValue,
+      'Hook input part',
+    );
+    if (partRef.kind !== MANAGED_HOOK_INPUT_PART_KIND) {
+      throw new Error('Hosted Hook input manifest part kind is invalid.');
+    }
+    buffers.push(await resources.read(partRef));
+  }
+  return JSON.parse(
+    new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(buffers)),
+  ) as T;
+}
+
+export async function readHostedHookPlanInput<T = HookInput>(
+  resources: Pick<ManagedSession['resources'], 'read'>,
+  plan: {
+    readonly input?: unknown;
+    readonly inputRef?: ManagedSessionDurableRef;
+  },
+): Promise<T> {
+  if (plan.inputRef !== undefined) {
+    if (plan.input !== undefined) {
+      throw new Error('Hosted Hook plan cannot carry both input and inputRef.');
+    }
+    const inputRef = assertManagedSessionDurableRef(
+      plan.inputRef as unknown as ManagedSessionJsonValue,
+      'Hook plan inputRef',
+    );
+    if (
+      inputRef.kind !== MANAGED_HOOK_INPUT_KIND &&
+      inputRef.kind !== MANAGED_HOOK_INPUT_CHUNKS_KIND
+    ) {
+      throw new Error('Hosted Hook plan input reference kind is invalid.');
+    }
+    return readHostedHookInput<T>(resources, inputRef);
+  }
+  if (plan.input === undefined) {
+    throw new Error('Hosted Hook plan input is missing.');
+  }
+  return plan.input as T;
+}
+
+function isSynchronousCommand(hook: ManagedHookDescriptor): boolean {
+  return !hook.async && hook.config.type === HookType.Command;
+}
+
+function synchronousCommandOrdinals(plan: HookPlan): number[] {
+  return plan.hooks.flatMap((hook, index) =>
+    isSynchronousCommand(hook) ? [index + 1] : [],
+  );
+}
+
+function isLegacyCommandStopBlock(receipt: ManagedHookResult): boolean {
+  // Older Stop consumers used the continue flag to recognize this block.
+  return (
+    !receipt.success &&
+    receipt.outcome === 'blocking' &&
+    receipt.output?.continue === false
+  );
+}
+
+function asyncAdmission(): ManagedHookResult {
+  return { success: true, outcome: 'success', duration: 0 };
+}
+
+function isCommandCompletion(result: ManagedHookResult): boolean {
+  // The runner also synthesizes a deny decision for a silent exit 2.
+  return (
+    !result.notStarted &&
+    (result.success ||
+      result.stdout !== undefined ||
+      result.stderr !== undefined ||
+      (result.outcome === 'blocking' && result.output?.decision === 'deny'))
+  );
+}
+
+function hookExecutionResult(
+  result: ManagedHookResult,
+  hook: ManagedHookDescriptor,
+  event: HookEventName,
+): HookExecutionResult {
+  // A saved async receipt may settle after the occurrence was admitted.
+  const { error, ...receipt } =
+    event === HookEventName.Stop && hook.async && isCommandCompletion(result)
+      ? asyncAdmission()
+      : result;
+  const output = receipt.output;
+  if (
+    event === HookEventName.Stop &&
+    isSynchronousCommand(hook) &&
+    isLegacyCommandStopBlock(result) &&
+    output?.decision !== 'block' &&
+    output?.decision !== 'deny'
+  ) {
+    receipt.output = { ...output, decision: 'deny' };
+  }
+  return {
+    ...receipt,
+    hookConfig: hook.config as HookConfig,
+    eventName: event,
+    ...(error ? { error: new Error(error) } : {}),
+  };
+}
+
+const CONFIG_SCOPED_OWNER_PREFIX = 'extensions-components-';
+const HOOK_COMMIT_OPERATION = 'commitHookRecord';
+const HOOK_DRAIN_POLL_WINDOW_MS = 10_000;
+
+/**
+ * The config-scoped owner an active extension bundle names. The same id is
+ * recomputed on every load of that configRevision, so a terminal release
+ * tombstones the id a later load must re-acquire (R13-1). One builder for every
+ * producer, so the predicate below cannot silently stop recognising an owner
+ * the Harness still constructs.
+ */
+export function hostedConfigScopedOwnerId(
+  sessionKey: ManagedSessionKey,
+  configRevision: number,
+): string {
+  return `${CONFIG_SCOPED_OWNER_PREFIX}${digest([sessionKey, configRevision])}`;
+}
+
+/**
+ * Recognises an id built by `hostedConfigScopedOwnerId`. Only trustworthy
+ * for ids the Harness constructed: a channel `inputId` is client-chosen and
+ * carries no prefix rule, so shape alone never proves ownership.
+ */
+export function isHostedConfigScopedOwner(runtimeSessionId: string): boolean {
+  return runtimeSessionId.startsWith(CONFIG_SCOPED_OWNER_PREFIX);
 }
 
 function exceedsHookResourceLimit(value: unknown): boolean {
-  return Buffer.byteLength(JSON.stringify(value)) > 60 * 1024;
+  return Buffer.byteLength(JSON.stringify(value)) > HOOK_RESOURCE_LIMIT_BYTES;
+}
+
+function exceedsHookInputBudget(value: unknown, reservedBytes = 0): boolean {
+  return (
+    Buffer.byteLength(JSON.stringify(value)) + reservedBytes >
+    HOOK_PAYLOAD_MAX_BYTES
+  );
 }
 
 function byteLimitOutput(event: HookEventName): HookOutput {
@@ -115,18 +301,74 @@ function sequentialInput(
   if (!result.success || !result.output) return input;
   const effective = applyHookOutputToInput(input, result.output, event);
   const output = result.output.hookSpecificOutput;
+  const decision =
+    event === HookEventName.PermissionRequest
+      ? (output?.['decision'] as { updatedInput?: unknown } | undefined)
+      : undefined;
+  const updatedInput = decision?.updatedInput ?? output?.['updatedInput'];
   return {
     ...effective,
     // PreToolUse replacements are validated by the shared helper above.
     ...(event !== HookEventName.PreToolUse &&
-    output?.['updatedInput'] &&
-    typeof output['updatedInput'] === 'object'
-      ? { tool_input: output['updatedInput'] }
+    updatedInput &&
+    typeof updatedInput === 'object'
+      ? { tool_input: updatedInput }
       : {}),
     ...(typeof output?.['updatedPrompt'] === 'string'
       ? { prompt: output['updatedPrompt'] }
       : {}),
   };
+}
+
+function malformedShellInput(input: HookInput, event: HookEventName): boolean {
+  return (
+    (event === HookEventName.PreToolUse ||
+      event === HookEventName.PermissionRequest) &&
+    'tool_name' in input &&
+    'tool_input' in input &&
+    hostedShellInputError(input['tool_name'], input['tool_input']) !== undefined
+  );
+}
+
+function shellRefusalOutput(
+  output: HookOutput | undefined,
+  input: HookInput,
+  event: HookEventName,
+): HookOutput | undefined {
+  if (
+    !('tool_name' in input) ||
+    !('tool_input' in input) ||
+    !malformedShellInput(input, event)
+  )
+    return output;
+  const specific = { ...output?.hookSpecificOutput };
+  delete specific['tool_input'];
+  delete specific['updatedInput'];
+  const refusal = {
+    ...output,
+    hookSpecificOutput: {
+      ...specific,
+      ...(event === HookEventName.PermissionRequest
+        ? {
+            decision: {
+              ...(specific?.['decision'] as
+                | Record<string, unknown>
+                | undefined),
+              updatedInput: input['tool_input'],
+            },
+          }
+        : { updatedInput: input['tool_input'] }),
+    },
+  };
+  return exceedsHookResourceLimit({ output: refusal })
+    ? {
+        ...byteLimitOutput(event),
+        stopReason: hostedShellInputError(
+          input['tool_name'],
+          input['tool_input'],
+        ),
+      }
+    : refusal;
 }
 
 function semanticInput(value: object): Record<string, unknown> {
@@ -143,7 +385,7 @@ function semanticInput(value: object): Record<string, unknown> {
   return JSON.parse(JSON.stringify(fields)) as Record<string, unknown>;
 }
 
-function semanticInputDigest(value: object): string {
+export function semanticInputDigest(value: object): string {
   return createHash('sha256')
     .update(
       JSON.stringify(semanticInput(value), (_key, item: unknown) =>
@@ -157,6 +399,40 @@ function semanticInputDigest(value: object): string {
       ),
     )
     .digest('hex');
+}
+
+export function recordedToolHookFields(
+  plan: { input: Record<string, unknown>; refusedInputDigest?: string },
+  fields: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const modes = plan.refusedInputDigest
+    ? ['default', 'auto-edit', 'yolo']
+    : [plan.input['permission_mode']];
+  for (const mode of modes) {
+    if (
+      typeof mode !== 'string' ||
+      !['default', 'auto-edit', 'yolo'].includes(mode)
+    )
+      continue;
+    const candidate = { ...fields, permission_mode: mode };
+    if (
+      (plan.refusedInputDigest ?? semanticInputDigest(plan.input)) ===
+      semanticInputDigest(candidate)
+    )
+      return candidate;
+  }
+  return undefined;
+}
+
+/** Whether a saved plan was made for these event fields. */
+function plannedFor(
+  plan: HookPlan,
+  planInput: HookInput,
+  fields: object,
+): boolean {
+  return plan.refusedInputDigest
+    ? plan.refusedInputDigest === semanticInputDigest(fields)
+    : isDeepStrictEqual(semanticInput(planInput), semanticInput(fields));
 }
 
 function cancelledResult(): ManagedHookResult {
@@ -253,7 +529,7 @@ export function parseHostedHookPin(value: unknown): ManagedHookCatalogPin {
 
 export class HostedHookSession {
   readonly broker: HostedWorkspaceBroker;
-  private readonly ownsBroker: boolean;
+  private ownsBroker: boolean;
   private acquired = false;
   private acquiring?: Promise<void>;
   private readonly aggregator = new HookAggregator();
@@ -275,12 +551,16 @@ export class HostedHookSession {
     string,
     {
       input: Record<string, unknown>;
+      toolInputOrder?: HostedToolInputOrder;
       result: Promise<HookOutput | undefined>;
     }
   >();
   private writes: Promise<void> = Promise.resolve();
   private occurrenceQueue: Promise<void> = Promise.resolve();
-  private readonly stopPlanPrompts = new Map<string, unknown>();
+  private readonly stopPlans = new Map<
+    string,
+    { promptId: unknown; commandOrdinals: number[] }
+  >();
   private children?: {
     readonly sequence: number;
     readonly byOccurrence: Map<string, HookExecution[]>;
@@ -298,6 +578,7 @@ export class HostedHookSession {
     private readonly initialPin: ManagedHookCatalogPin,
     broker?: HostedWorkspaceBroker,
     private readonly lifecycleV2: () => boolean = () => false,
+    runtimeSessionId?: string,
   ) {
     this.ownsBroker = broker === undefined;
     const previous = lifecycleV2()
@@ -308,9 +589,10 @@ export class HostedHookSession {
       new HostedWorkspaceBroker(
         options,
         this.key,
-        previous
-          ? parseHookExecution(previous.record).runtimeSessionId
-          : `hooks-activation-${digest([session.activation.activationId, session.activation.epoch])}`,
+        runtimeSessionId ??
+          (previous
+            ? parseHookExecution(previous.record).runtimeSessionId
+            : `hooks-activation-${digest([session.activation.activationId, session.activation.epoch])}`),
       );
   }
 
@@ -343,6 +625,20 @@ export class HostedHookSession {
       0,
       signal,
     );
+  }
+
+  get selectedPin(): ManagedHookCatalogPin {
+    const latest = this.session.authority
+      .extensionRecordsInDomain('hook_registration')
+      .filter((entry) => entry.run.state === 'settled')
+      .at(-1);
+    if (!latest) return this.initialPin;
+    const registration = parseHookRegistration(latest.record);
+    return {
+      catalogId: registration.catalogId,
+      catalogRevision: registration.catalogRevision,
+      definitionDigest: registration.run.definition!.definitionDigest,
+    };
   }
 
   async acquire(): Promise<void> {
@@ -527,6 +823,58 @@ export class HostedHookSession {
   }
 
   /**
+   * The config-scoped owner an active extension bundle names at construction
+   * (`extensions-components-<hash(sessionKey, configRevision)>`). Unlike a
+   * per-load `hooks-activation-*` owner, the same id is recomputed on every
+   * load of the same configRevision, so a terminal release would tombstone
+   * the id a later load must re-acquire (R13-1).
+   */
+  private get deterministicOwner(): boolean {
+    return isHostedConfigScopedOwner(this.broker.runtimeSessionId);
+  }
+
+  delegateBrokerToMcp(): void {
+    if (this.mountWorkUnproven()) throw new HostedHookRecoveryRequiredError();
+    this.ownsBroker = false;
+  }
+
+  /**
+   * The recovery-blocked turn's handback of this Session-scoped mount
+   * (#13800), under the claim of the acquire that holds it now. Only Hook
+   * work proven settled or never dispatched lets it go — the Broker cannot
+   * see a Hook run — and the next acquire claims the mount again. The
+   * owner's lease stays booked, so close() still runs the full release.
+   */
+  mountHandback(): (() => Promise<void>) | undefined {
+    const claim = this.broker.mountClaim();
+    if (!this.ownsBroker || claim === undefined) return undefined;
+    return async () => {
+      if (!this.ownsBroker) return;
+      if (this.mountWorkUnproven())
+        throw new Error('Hook work on the Workspace mount is unproven.');
+      await this.broker.releaseMount(claim);
+      if (this.broker.mountClaim() === claim) this.acquired = false;
+    };
+  }
+
+  /** Whether a Hook run on this owner's mount may still be running. */
+  mountWorkUnproven(): boolean {
+    return (
+      this.acquiring !== undefined ||
+      this.pending.size > 0 ||
+      this.occurrences.size > 0 ||
+      this.executions().some(
+        (record) =>
+          record.runtimeSessionId === this.broker.runtimeSessionId &&
+          record.hookId !== '__plan__' &&
+          !record.resultRef &&
+          record.run.execution !== 'not_started_proven' &&
+          record.run.execution !== 'intent',
+      )
+    );
+  }
+
+  /**
    * Whether this Session's Hook catalog holds an eligible non-prompt Hook
    * on a tool-result event. Any such Hook acquires the Session-owned mount
    * when its results complete — possibly after child-agent admission — so a
@@ -644,7 +992,15 @@ export class HostedHookSession {
     );
   }
 
-  async wasStopBlocked(promptId: string): Promise<boolean> {
+  async getStopContinuationOccurrences(
+    promptId: string,
+    latestGuidanceId?: string,
+  ): Promise<Set<string>> {
+    const guidanceSequence = latestGuidanceId
+      ? this.session.authority.committedEvent(`message:${latestGuidanceId}`)
+          ?.sequence
+      : undefined;
+    const occurrences = new Set<string>();
     for (const record of this.executions()) {
       if (
         record.hookId !== '__plan__' ||
@@ -655,19 +1011,43 @@ export class HostedHookSession {
       // A plan never changes, so each one is read once rather than on
       // every turn of a long Session.
       const planId = record.planRef.resourceId;
-      if (!this.stopPlanPrompts.has(planId))
-        this.stopPlanPrompts.set(
-          planId,
-          (await this.read<HookPlan>(record.planRef)).input.prompt_id,
+      let cached = this.stopPlans.get(planId);
+      if (!cached) {
+        const plan = await this.read<HookPlan>(record.planRef);
+        const planInput = await readHostedHookPlanInput(
+          this.session.resources,
+          plan,
         );
-      if (this.stopPlanPrompts.get(planId) !== promptId) continue;
-      const result = await this.read<{ output?: HookOutput }>(record.resultRef);
-      const output =
-        result.output && createHookOutput(HookEventName.Stop, result.output);
-      if (output?.isBlockingDecision() || output?.shouldStopExecution())
-        return true;
+        cached = {
+          promptId: planInput.prompt_id,
+          commandOrdinals: synchronousCommandOrdinals(plan),
+        };
+        this.stopPlans.set(planId, cached);
+      }
+      if (cached.promptId !== promptId) continue;
+      if (guidanceSequence !== undefined) {
+        const opening = this.session.authority.committedExtensionOperation(
+          HOOK_COMMIT_OPERATION,
+          record.occurrenceId,
+        );
+        if (
+          opening?.kind === 'record' &&
+          opening.result.receipt.firstSequence < guidanceSequence
+        )
+          continue;
+      }
+      const output = await this.readOccurrenceOutput(
+        record.occurrenceId,
+        record.resultRef,
+        cached.commandOrdinals,
+      );
+      if (
+        output &&
+        new StopHookOutput(output).getContinuationReason() !== undefined
+      )
+        occurrences.add(record.occurrenceId);
     }
-    return false;
+    return occurrences;
   }
 
   async needsPromptRunner(
@@ -802,29 +1182,48 @@ export class HostedHookSession {
       });
   }
 
+  /**
+   * `earlier` holds the fields an earlier release built for the same
+   * occurrence. A saved plan made for them is resumed as saved; a new
+   * occurrence is always planned for `fields`. `toolInputOrder` is saved
+   * on a new plan, and a saved or running occurrence must carry the same.
+   */
   async fire(
     event: HookEventName,
     occurrenceId: string,
     fields: Record<string, unknown>,
     signal: AbortSignal,
     prompt?: HostedPromptHookRunner,
+    earlier?: Record<string, unknown>,
+    toolInputOrder?: HostedToolInputOrder,
   ): Promise<HookOutput | undefined> {
     const key = hostedHookOccurrenceId(event, occurrenceId);
     const input = semanticInput(fields);
     const running = this.occurrences.get(key);
     if (running) {
-      if (!isDeepStrictEqual(running.input, input))
+      if (
+        !isDeepStrictEqual(running.input, input) ||
+        running.toolInputOrder !== toolInputOrder
+      )
         throw new HostedHookInputConflictError();
       return running.result;
     }
     const promise = this.occurrenceQueue.then(() =>
-      this.fireOccurrence(event, key, fields, signal, prompt),
+      this.fireOccurrence(
+        event,
+        key,
+        fields,
+        signal,
+        prompt,
+        earlier,
+        toolInputOrder,
+      ),
     );
     this.occurrenceQueue = promise.then(
       () => undefined,
       () => undefined,
     );
-    this.occurrences.set(key, { input, result: promise });
+    this.occurrences.set(key, { input, toolInputOrder, result: promise });
     try {
       return await promise;
     } finally {
@@ -838,6 +1237,8 @@ export class HostedHookSession {
     fields: Record<string, unknown>,
     signal: AbortSignal,
     prompt?: HostedPromptHookRunner,
+    earlier?: Record<string, unknown>,
+    toolInputOrder?: HostedToolInputOrder,
   ): Promise<HookOutput | undefined> {
     await this.ensureReady(signal);
     const previous = this.session.authority.extensionRecord(
@@ -846,20 +1247,25 @@ export class HostedHookSession {
     );
     let marker: HookExecution;
     let plan: HookPlan;
+    let planInput: HookInput;
     if (previous) {
       marker = parseHookExecution(previous.record);
       plan = await this.read<HookPlan>(marker.planRef);
+      planInput = await readHostedHookPlanInput(this.session.resources, plan);
       if (
-        plan.refusedInputDigest
-          ? plan.refusedInputDigest !== semanticInputDigest(fields)
-          : !isDeepStrictEqual(semanticInput(plan.input), semanticInput(fields))
+        (!plannedFor(plan, planInput, fields) &&
+          !(earlier && plannedFor(plan, planInput, earlier))) ||
+        plan.toolInputOrder !== toolInputOrder
       )
         throw new HostedHookInputConflictError();
       if (marker.run.execution === 'not_started_proven')
         return cancelledResult().output;
       if (marker.resultRef)
-        return (await this.read<{ output?: HookOutput }>(marker.resultRef))
-          .output;
+        return this.readOccurrenceOutput(
+          occurrenceId,
+          marker.resultRef,
+          event === HookEventName.Stop ? synchronousCommandOrdinals(plan) : [],
+        );
     } else {
       if (this.hasPendingOperations) {
         // A recovery fence is not terminal: once an abandoned module
@@ -938,15 +1344,19 @@ export class HostedHookSession {
               (candidate) => candidate.onceKey === hook.onceKey,
             ) === index,
         );
-      plan = {
+      const inputBytes = Buffer.from(JSON.stringify(input));
+      const basePlan = {
         registrationId: this.registration!.registrationId,
-        input,
         hooks,
         sequential: hooks.some((hook) => hook.sequential),
+        ...(toolInputOrder ? { toolInputOrder } : {}),
       };
-      let messagesLimitExceeded = false;
+      let limitExceeded =
+        inputBytes.length > HOOK_PAYLOAD_MAX_BYTES ||
+        exceedsHookResourceLimit(basePlan);
+      let messagesRef: ManagedSessionDurableRef | undefined;
       if (
-        !exceedsHookResourceLimit(plan) &&
+        !limitExceeded &&
         hooks.some((hook) => hook.config.type === HookType.Function)
       ) {
         const messages =
@@ -962,33 +1372,71 @@ export class HostedHookSession {
           );
         const bytes = Buffer.from(JSON.stringify(messages));
         // Reserve space for the plan, input, chunk manifest and record closure.
-        messagesLimitExceeded =
-          bytes.length > MANAGED_HOOK_MAX_REQUEST_BYTES - 256 * 1024;
-        if (!messagesLimitExceeded)
-          plan = {
-            ...plan,
-            messagesRef: await this.publishMessages(bytes),
-          };
+        limitExceeded =
+          inputBytes.length + bytes.length > HOOK_PAYLOAD_MAX_BYTES;
+        if (!limitExceeded) messagesRef = await this.publishMessages(bytes);
       }
-      if (messagesLimitExceeded || exceedsHookResourceLimit(plan)) {
-        plan = {
-          registrationId: plan.registrationId,
-          refusedInputDigest: semanticInputDigest(input),
-          input: {
-            session_id: input.session_id,
-            transcript_path: '',
-            cwd: '',
-            hook_event_name: event,
-            timestamp: input.timestamp,
-            ...(typeof input.prompt_id === 'string' &&
-            Buffer.byteLength(input.prompt_id) <= 512
-              ? { prompt_id: input.prompt_id }
-              : {}),
+      let resolved:
+        | {
+            plan: HookPlan;
+            planInput: HookInput;
+            inputRef: ManagedSessionDurableRef;
+          }
+        | undefined;
+      if (!limitExceeded) {
+        const inlinePlan: HookPlan = {
+          ...basePlan,
+          input,
+          ...(messagesRef ? { messagesRef } : {}),
+        };
+        if (!exceedsHookResourceLimit(inlinePlan)) {
+          resolved = {
+            plan: inlinePlan,
+            planInput: input,
+            inputRef: await this.session.resources.publish(
+              MANAGED_HOOK_INPUT_KIND,
+              inputBytes,
+            ),
+          };
+        } else {
+          const inputRef = await this.publishHookInput(inputBytes);
+          const refPlan: HookPlan = {
+            ...basePlan,
+            inputRef,
+            ...(messagesRef ? { messagesRef } : {}),
+          };
+          if (!exceedsHookResourceLimit(refPlan)) {
+            resolved = { plan: refPlan, planInput: input, inputRef };
+          }
+        }
+      }
+      if (!resolved) {
+        const minimalInput: HookInput = {
+          session_id: input.session_id,
+          transcript_path: '',
+          cwd: '',
+          hook_event_name: event,
+          timestamp: input.timestamp,
+          ...(typeof input.prompt_id === 'string' &&
+          Buffer.byteLength(input.prompt_id) <= 512
+            ? { prompt_id: input.prompt_id }
+            : {}),
+        };
+        resolved = {
+          plan: {
+            registrationId: this.registration!.registrationId,
+            refusedInputDigest: semanticInputDigest(input),
+            input: minimalInput,
+            hooks: [],
+            sequential: false,
+            ...(toolInputOrder ? { toolInputOrder } : {}),
           },
-          hooks: [],
-          sequential: false,
+          planInput: minimalInput,
+          inputRef: await this.publish(MANAGED_HOOK_INPUT_KIND, minimalInput),
         };
       }
+      plan = resolved.plan;
+      planInput = resolved.planInput;
       const planRef = await this.publish('managed-hook-plan', plan);
       marker = {
         hookExecutionId: occurrenceId,
@@ -999,7 +1447,7 @@ export class HostedHookSession {
         ordinal: 0,
         hookId: '__plan__',
         planRef,
-        inputRef: await this.publish('managed-hook-input', plan.input),
+        inputRef: resolved.inputRef,
         resultRef: null,
         onceKey: null,
         cancelRequested: false,
@@ -1017,8 +1465,9 @@ export class HostedHookSession {
     }
     const results: HookExecutionResult[] = [];
     let effectiveInput: HookInput = {
-      ...structuredClone(plan.input),
+      ...structuredClone(planInput),
     };
+    let inputModified = false;
     let inputLimitExceeded = plan.refusedInputDigest !== undefined;
     const execute = async (
       hook: ManagedHookDescriptor,
@@ -1028,26 +1477,31 @@ export class HostedHookSession {
         marker,
         hook,
         index + 1,
-        plan.sequential ? effectiveInput : plan.input,
+        plan.sequential ? effectiveInput : planInput,
         signal,
         prompt,
+        !plan.sequential || !inputModified ? marker.inputRef : undefined,
       );
-      return {
-        ...result,
-        hookConfig: hook.config as HookConfig,
-        eventName: event,
-        ...(result.error ? { error: new Error(result.error) } : {}),
-      } as HookExecutionResult;
+      return hookExecutionResult(result, hook, event);
     };
     if (plan.sequential) {
+      const reservedBytes = await this.messagesByteLength(plan.messagesRef);
       for (const [index, hook] of plan.hooks.entries()) {
-        if (exceedsHookResourceLimit(effectiveInput)) {
+        if (exceedsHookInputBudget(effectiveInput, reservedBytes)) {
           inputLimitExceeded = true;
           break;
         }
         const result = await execute(hook, index);
         results.push(result);
-        effectiveInput = sequentialInput(effectiveInput, result, event);
+        const nextInput = sequentialInput(effectiveInput, result, event);
+        if (
+          !inputModified &&
+          nextInput !== effectiveInput &&
+          !isDeepStrictEqual(nextInput, effectiveInput)
+        )
+          inputModified = true;
+        effectiveInput = nextInput;
+        if (malformedShellInput(effectiveInput, event)) break;
       }
     } else {
       const settled = await Promise.allSettled(plan.hooks.map(execute));
@@ -1062,7 +1516,11 @@ export class HostedHookSession {
       ? cancelledResult().output
       : inputLimitExceeded
         ? byteLimitOutput(event)
-        : this.aggregateOutput(results, event);
+        : shellRefusalOutput(
+            this.aggregateOutput(results, event),
+            effectiveInput,
+            event,
+          );
     const resultRef = await this.publish('managed-hook-result', {
       ...(output ? { output: createHookOutput(event, output) } : {}),
     });
@@ -1086,6 +1544,7 @@ export class HostedHookSession {
     input: HookInput,
     signal: AbortSignal,
     prompt?: HostedPromptHookRunner,
+    reusedInputRef?: ManagedSessionDurableRef,
   ): Promise<ManagedHookResult> {
     const id = `hook-${digest([marker.occurrenceId, ordinal])}`;
     const existing = this.session.authority.extensionRecord(
@@ -1106,7 +1565,9 @@ export class HostedHookSession {
           hookExecutionId: id,
           ordinal,
           hookId: hook.hookId,
-          inputRef: await this.publish('managed-hook-input', input),
+          inputRef:
+            reusedInputRef ??
+            (await this.publishHookInput(Buffer.from(JSON.stringify(input)))),
           resultRef: null,
           onceKey: hook.onceKey,
           run: {
@@ -1131,7 +1592,7 @@ export class HostedHookSession {
         pending.admitted.then(() => null),
         pending.result,
       ]);
-      return completed ?? this.asyncAdmission();
+      return completed ?? asyncAdmission();
     }
     const abort = new AbortController();
     const executionSignal = hook.async
@@ -1198,7 +1659,10 @@ export class HostedHookSession {
         )
           return cancelBeforeDispatch();
         if (hook.config.type === HookType.Prompt) {
-          const originalInput = await this.read<HookInput>(record.inputRef);
+          const originalInput = await readHostedHookInput<HookInput>(
+            this.session.resources,
+            record.inputRef,
+          );
           const result = await prompt!(
             hook.config,
             marker.eventName as HookEventName,
@@ -1224,7 +1688,10 @@ export class HostedHookSession {
             },
           };
         } else {
-          const originalInput = await this.read<HookInput>(record.inputRef);
+          const originalInput = await readHostedHookInput<HookInput>(
+            this.session.resources,
+            record.inputRef,
+          );
           const plan = await this.read<HookPlan>(record.planRef);
           const messages =
             hook.config.type === HookType.Function && plan.messagesRef
@@ -1337,7 +1804,7 @@ export class HostedHookSession {
     void result.catch(() => undefined).finally(() => this.pending.delete(id));
     if (!hook.async) return result;
     const completed = await Promise.race([admitted.then(() => null), result]);
-    return completed ?? this.asyncAdmission();
+    return completed ?? asyncAdmission();
   }
 
   private cancelRequested(id: string): boolean {
@@ -1460,10 +1927,6 @@ export class HostedHookSession {
     return this.read<ManagedHookResult>(committed.resultRef!);
   }
 
-  private asyncAdmission(): ManagedHookResult {
-    return { success: true, outcome: 'success', duration: 0 };
-  }
-
   private async lookup(
     record: HookExecution,
     cancel = false,
@@ -1544,7 +2007,11 @@ export class HostedHookSession {
       throw new HostedHookRecoveryRequiredError();
   }
 
-  async status(id: string, cancel = false): Promise<HookExecution> {
+  async status(
+    id: string,
+    cancel = false,
+    drainDeadline?: number,
+  ): Promise<HookExecution> {
     const direct = this.session.authority.extensionRecord('hook_execution', id);
     const matches = direct
       ? [parseHookExecution(direct.record)]
@@ -1581,7 +2048,9 @@ export class HostedHookSession {
       const children = this.childrenOf(id);
       if (cancel || record.cancelRequested) {
         const settled = await Promise.all(
-          children.map((child) => this.status(child.hookExecutionId, true)),
+          children.map((child) =>
+            this.status(child.hookExecutionId, true, drainDeadline),
+          ),
         );
         if (
           !terminal &&
@@ -1644,10 +2113,17 @@ export class HostedHookSession {
       }
       return record;
     }
-    const response = await this.lookup(
-      record,
-      cancel || record.cancelRequested,
-    );
+    let response = await this.lookup(record, cancel || record.cancelRequested);
+    // The background poller can be fenced when lifecycle admission closes.
+    // Continue observing a cancellation the original Runtime says is running.
+    while (
+      response.state === 'running' &&
+      drainDeadline !== undefined &&
+      Date.now() < drainDeadline
+    ) {
+      await delay(100);
+      response = await this.lookup(record);
+    }
     if (
       response.state === 'settled' &&
       response.result &&
@@ -1683,10 +2159,19 @@ export class HostedHookSession {
     const plan = await this.read<HookPlan>(record.planRef);
     const results: HookExecutionResult[] = [];
     const event = record.eventName as HookEventName;
-    let effectiveInput = plan.input;
+    let effectiveInput = await readHostedHookPlanInput(
+      this.session.resources,
+      plan,
+    );
     let inputLimitExceeded = plan.refusedInputDigest !== undefined;
+    const reservedBytes = plan.sequential
+      ? await this.messagesByteLength(plan.messagesRef)
+      : 0;
     for (const [index, hook] of plan.hooks.entries()) {
-      if (plan.sequential && exceedsHookResourceLimit(effectiveInput)) {
+      if (
+        plan.sequential &&
+        exceedsHookInputBudget(effectiveInput, reservedBytes)
+      ) {
         inputLimitExceeded = true;
         break;
       }
@@ -1708,14 +2193,12 @@ export class HostedHookSession {
       const result = child.resultRef
         ? await this.read<ManagedHookResult>(child.resultRef)
         : cancelledResult();
-      results.push({
-        ...result,
-        hookConfig: hook.config as HookConfig,
-        eventName: record.eventName as HookEventName,
-        ...(result.error ? { error: new Error(result.error) } : {}),
-      } as HookExecutionResult);
-      if (plan.sequential)
-        effectiveInput = sequentialInput(effectiveInput, result, event);
+      const execution = hookExecutionResult(result, hook, event);
+      results.push(execution);
+      if (plan.sequential) {
+        effectiveInput = sequentialInput(effectiveInput, execution, event);
+        if (malformedShellInput(effectiveInput, event)) break;
+      }
     }
     if (record.run.execution === 'intent') {
       await this.commit('hook_execution', record.hookExecutionId, (latest) =>
@@ -1733,7 +2216,11 @@ export class HostedHookSession {
     }
     const output = inputLimitExceeded
       ? byteLimitOutput(event)
-      : this.aggregateOutput(results, event);
+      : shellRefusalOutput(
+          this.aggregateOutput(results, event),
+          effectiveInput,
+          event,
+        );
     const resultRef = await this.publish('managed-hook-result', {
       ...(output ? { output } : {}),
     });
@@ -1769,6 +2256,32 @@ export class HostedHookSession {
       : output;
   }
 
+  private async readOccurrenceOutput(
+    occurrenceId: string,
+    resultRef: ManagedSessionDurableRef,
+    commandOrdinals: readonly number[],
+  ): Promise<HookOutput | undefined> {
+    const { output } = await this.read<{ output?: HookOutput }>(resultRef);
+    if (
+      commandOrdinals.length === 0 ||
+      output?.continue !== false ||
+      output?.decision === 'block' ||
+      output?.decision === 'deny'
+    )
+      return output;
+
+    // Older aggregate results lack the decision for a command's exit 2.
+    // A detached command can settle after the Stop decision was committed.
+    for (const child of this.childrenOf(occurrenceId)) {
+      if (!child.resultRef || !commandOrdinals.includes(child.ordinal))
+        continue;
+      const receipt = await this.read<ManagedHookResult>(child.resultRef);
+      if (isLegacyCommandStopBlock(receipt))
+        return { ...output, decision: 'deny' };
+    }
+    return output;
+  }
+
   async drain(
     excludedOccurrences: ReadonlySet<string> = new Set(),
   ): Promise<void> {
@@ -1787,14 +2300,23 @@ export class HostedHookSession {
     await Promise.allSettled(
       [...this.occurrences.values()].map((occurrence) => occurrence.result),
     );
+    const drainDeadline = Date.now() + HOOK_DRAIN_POLL_WINDOW_MS;
     for (const record of prior()) {
-      const latest = await this.status(record.hookExecutionId, true);
+      const latest = await this.status(
+        record.hookExecutionId,
+        true,
+        drainDeadline,
+      );
       if (!latest.resultRef && latest.run.execution !== 'not_started_proven')
         throw new HostedHookRecoveryRequiredError();
     }
   }
 
-  async close(): Promise<void> {
+  async close(opts: { terminal?: boolean } = {}): Promise<void> {
+    // A detach keeps the deterministic owner re-acquirable (R13-1).
+    // Public close/delete opt into terminal release after lifecycle effects;
+    // applying it to a detach would fence every later same-revision load.
+    const terminal = opts.terminal ?? false;
     await this.drain();
     // The close is the drain arm. A Hook-configured Shell turn shares this
     // broker and its `finish()` skips the release, so a background run that
@@ -1823,10 +2345,76 @@ export class HostedHookSession {
     // before releasing the Session's own owner: the Session stays attached
     // with it, so a later turn can still run and retry the fenced release.
     if (this.fencedOwners.size > 0) throw new HostedHookRecoveryRequiredError();
-    if (this.ownsBroker && this.mountHeld) {
+    // A DELETE must terminally release the deterministic owner even when this
+    // instance never acquired it (R15-4): a reload builds a fresh instance whose
+    // mountHeld stays false until a Hook turn acquires, so keying the terminal
+    // arm off the transient mount hold alone would orphan the owner on every
+    // load -> detach -> reload -> delete cycle. broker.release() resolves stored
+    // rows and needs no prior acquisition.
+    if (
+      this.ownsBroker &&
+      (this.mountHeld || (terminal && this.deterministicOwner))
+    ) {
+      if (!terminal && this.deterministicOwner) {
+        // R13-1: a detach hands the mount back but keeps the deterministic
+        // config-scoped owner re-acquirable. A terminal release here would
+        // persist a RELEASED tombstone under the id the next load recomputes
+        // from (sessionKey, configRevision), and acquireNewSession refuses any
+        // non-ACQUIRING row, so every Hook after the reload would fail. The
+        // mount is the scarce shared resource; releasing it lets other
+        // Sessions acquire while this owner's row stays re-acquirable.
+        const claim = this.broker.mountClaim();
+        if (claim !== undefined) {
+          try {
+            await this.broker.releaseMount(claim);
+          } catch (cause) {
+            // The handback sweeps nothing, so live or unproven work refuses
+            // it (R14-2). Name that condition the way the terminal arm names
+            // its hold fence: the Session stays attached and retryable rather
+            // than letting a bare Broker rejection escape as a close failure.
+            if (!fencedMountHandback(cause)) throw cause;
+            writeStderrLineSafe(
+              `qwen serve: Hook owner mount handback held by unfinished work: ${
+                this.broker.runtimeSessionId
+              } ${
+                cause instanceof HostedWorkspaceBrokerRejection
+                  ? `${cause.status} ${cause.code}`
+                  : String(cause)
+              }`,
+            );
+            throw new HostedHookRecoveryRequiredError();
+          }
+        }
+        this.acquired = false;
+        return;
+      }
       try {
         await this.broker.release({ drain: true });
       } catch (cause) {
+        // A DELETE of a never-acquired deterministic owner can answer 404 (no
+        // stored row exists) or, after a Broker restart, 503 reconciliation-
+        // required. Both are benign for an un-acquired owner: book it released
+        // exactly as releaseOwner does, instead of letting the refusal escape
+        // close() and wedge the session undeletable (R17-1). An acquired mount
+        // keeps the strict behavior — a missing row there is not routine. The
+        // release itself still runs, so a stored ACQUIRING row of a reloaded
+        // instance is terminally released as before (R15-4).
+        const rejection =
+          cause instanceof HostedWorkspaceBrokerRejection ? cause : undefined;
+        if (
+          !this.mountHeld &&
+          rejection !== undefined &&
+          ((rejection.status === 404 &&
+            rejection.code === 'runtime_session_not_found') ||
+            (rejection.status === 503 &&
+              rejection.code === 'runtime_reconciliation_required'))
+        ) {
+          debugLogger.debug(
+            `qwen serve: Hook owner terminal release ${rejection.status} ${rejection.code} (owner un-acquired, booked released): ${this.broker.runtimeSessionId}`,
+          );
+          this.acquired = false;
+          return;
+        }
         // A Runtime that settled an abandoned module evaluation as cancelled
         // lets drain() pass while the evaluation still runs, so this release
         // can be hold-fenced. Name that condition instead of letting a bare
@@ -1874,20 +2462,53 @@ export class HostedHookSession {
       Buffer.from(JSON.stringify(value)),
     );
   }
-  private async publishMessages(
+  private async publishChunked(
     bytes: Buffer,
+    inlineKind: string,
+    partKind: string,
+    chunksKind: string,
   ): Promise<ManagedSessionDurableRef> {
-    if (bytes.length <= 60 * 1024)
-      return this.session.resources.publish('managed-hook-messages', bytes);
+    if (bytes.length <= HOOK_RESOURCE_LIMIT_BYTES)
+      return this.session.resources.publish(inlineKind, bytes);
     const parts: ManagedSessionDurableRef[] = [];
-    for (let offset = 0; offset < bytes.length; offset += 60 * 1024)
+    for (
+      let offset = 0;
+      offset < bytes.length;
+      offset += HOOK_RESOURCE_LIMIT_BYTES
+    )
       parts.push(
         await this.session.resources.publish(
-          'managed-hook-message-part',
-          bytes.subarray(offset, offset + 60 * 1024),
+          partKind,
+          bytes.subarray(offset, offset + HOOK_RESOURCE_LIMIT_BYTES),
         ),
       );
-    return this.publish('managed-hook-message-chunks', { parts });
+    return this.publish(chunksKind, { parts });
+  }
+  private publishHookInput(bytes: Buffer): Promise<ManagedSessionDurableRef> {
+    return this.publishChunked(
+      bytes,
+      MANAGED_HOOK_INPUT_KIND,
+      MANAGED_HOOK_INPUT_PART_KIND,
+      MANAGED_HOOK_INPUT_CHUNKS_KIND,
+    );
+  }
+  private async messagesByteLength(
+    ref: ManagedSessionDurableRef | undefined,
+  ): Promise<number> {
+    if (!ref) return 0;
+    if (ref.kind !== 'managed-hook-message-chunks') return ref.byteLength;
+    const { parts } = await this.read<{ parts: ManagedSessionDurableRef[] }>(
+      ref,
+    );
+    return parts.reduce((total, part) => total + part.byteLength, 0);
+  }
+  private publishMessages(bytes: Buffer): Promise<ManagedSessionDurableRef> {
+    return this.publishChunked(
+      bytes,
+      'managed-hook-messages',
+      'managed-hook-message-part',
+      'managed-hook-message-chunks',
+    );
   }
   private async readMessages(ref: ManagedSessionDurableRef): Promise<unknown> {
     if (ref.kind !== 'managed-hook-message-chunks') return this.read(ref);
@@ -1928,7 +2549,7 @@ export class HostedHookSession {
       if (previous && isDeepStrictEqual(previous.record, next)) return;
       await this.session.authority.commitExtensionRecord(
         {
-          operation: 'commitHookRecord',
+          operation: HOOK_COMMIT_OPERATION,
           commandId: previous ? `${id}:${previous.revision + 1}` : id,
           sessionKey: this.key,
           contentDigest: digest(next),

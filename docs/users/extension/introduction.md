@@ -101,7 +101,7 @@ Gemini extensions are automatically converted to Qwen Code format during install
 
 #### From Qoder Plugins
 
-Qwen Code supports [Qoder plugins](https://docs.qoder.com/en/cli/sdk/plugins) that contain a `.qoder-plugin/plugin.json` manifest. Install a local directory, archive, Git repository, archive URL, or scoped npm package with the existing `qwen extensions install` command:
+Qwen Code supports [Qoder plugins](https://docs.qoder.com/en/cli/sdk/plugins) that contain a `.qoder-plugin/plugin.json` manifest. Install a local directory, archive, Git repository, archive URL, or npm package with the existing `qwen extensions install` command:
 
 ```bash
 qwen extensions install ./sample-qoder-plugin
@@ -127,25 +127,28 @@ The portable runtime supports Agent Skills plus stdio and Streamable HTTP MCP se
 
 #### From npm Registry
 
-Qwen Code supports installing extensions from npm registries using scoped package names. This is ideal for teams with private registries that already have auth, versioning, and publishing infrastructure in place.
+Qwen Code supports installing extensions from npm registries using scoped or unscoped package names. This is ideal for teams with private registries that already have auth, versioning, and publishing infrastructure in place.
 
 ```bash
 # Install the latest version
 qwen extensions install @scope/my-extension
 
+# Install an unscoped package
+qwen extensions install my-extension
+
 # Install a specific version
-qwen extensions install @scope/my-extension@1.2.0
+qwen extensions install my-extension@1.2.0
 
 # Install from a custom registry
 qwen extensions install @scope/my-extension --registry https://your-registry.com
 ```
 
-Only scoped packages (`@scope/package-name`) are supported to avoid ambiguity with the `owner/repo` GitHub shorthand format.
+Both `package-name` and `@scope/package-name` are supported, with optional `@version` or `@tag` suffixes. Existing local files and directories take precedence; use an explicit path such as `./my-extension` when a local source is intended. The `owner/repo` form remains a GitHub shorthand.
 
 **Registry resolution** follows this priority:
 
 1. `--registry` CLI flag (explicit override)
-2. Scoped registry from `.npmrc` (e.g. `@scope:registry=https://...`)
+2. Scoped registry from `.npmrc` (scoped packages only, e.g. `@scope:registry=https://...`)
 3. Default registry from `.npmrc`
 4. Fallback: `https://registry.npmjs.org/`
 
@@ -299,7 +302,7 @@ The `qwen-extension.json` file contains the configuration for the extension. The
 - `mcpServers`: A map of MCP servers to configure. The key is the name of the server, and the value is the server configuration. These servers will be loaded on startup just like MCP servers configured in a [`settings.json` file](../configuration/settings.md). If both an extension and a `settings.json` file configure an MCP server with the same name, the server defined in the `settings.json` file takes precedence.
   - Note that all MCP server configuration options are supported except for `trust`.
 - `channels`: A map of custom channel adapters. The key is the channel type name, and the value has an `entry` (path to compiled JS entry point) and optional `displayName`. The entry point must export a `plugin` object conforming to the `ChannelPlugin` interface. See [Channel Plugins](../features/channels/plugins) for a full guide.
-- `contextFileName`: The name of the file that contains the context for the extension. This will be used to load the context from the extension directory. If this property is not used but a `QWEN.md` file is present in your extension directory, then that file will be loaded.
+- `contextFileName` accepts a filename or ordered list of filenames to load as context from the extension directory. When this field is omitted or empty, native extensions load `QWEN.md` followed by `AGENTS.md` if those files exist at the extension root. A non-empty selection replaces these defaults.
 - `commands`: The directory containing custom commands (default: `commands`). Commands are `.md` files that define prompts.
 - `skills`: The directory containing custom skills (default: `skills`). Skills are discovered automatically and become available via the `/skills` command.
 - `agents`: The directory containing custom subagents (default: `agents`). Subagents are `.yaml` or `.md` files that define specialized AI assistants.
@@ -327,12 +330,13 @@ qwen extensions settings set <extension-name> <setting-name> [--scope user|works
 qwen extensions settings list <extension-name>
 ```
 
-Settings can be configured at two levels:
+Settings can be configured at two levels, and an extension can also declare a non-sensitive default:
 
 - **User level** (default): Settings apply across all projects (`~/.qwen/.env`)
 - **Workspace level**: Settings apply only to the current project (`.qwen/.env`)
+- **Declared default**: An extension may declare a non-sensitive default in the workspace's `.qwen/extensions.json`. It is shown as `(workspace default)` in `qwen extensions settings list`, sits above the user level and below the workspace level, and is ignored for `sensitive: true` settings.
 
-Workspace settings take precedence over user settings. Sensitive settings are stored securely and never displayed in plain text.
+Workspace settings take precedence over declared defaults, which take precedence over user settings. Sensitive settings are stored securely and never displayed in plain text.
 
 When Qwen Code starts, it loads all the extensions and merges their configurations. If there are any conflicts, the workspace configuration takes precedence.
 

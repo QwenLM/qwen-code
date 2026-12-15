@@ -40,9 +40,9 @@ export function createExecutionWorkerEnvironment(
     deferTelemetryInitialization: true,
     usageStatisticsEnabled: false,
     mcpServers: {},
+    // The host does not register worker artifacts.
+    artifactRecordingSupported: false,
   });
-  // The host does not register worker artifacts, regardless of image env flags.
-  config.isRecordArtifactEnabled = () => false;
   if (options.outputDirectory) {
     config.storage.getProjectTempDir = () => options.outputDirectory!;
     config.storage.getToolResultsDir = () => options.outputDirectory!;
@@ -83,8 +83,11 @@ export async function runExecutionWorker(
           signal,
         );
       case 'execute':
-        return environment.execute(request.invocationId, signal, (update) =>
-          reply({ id, update }),
+        return environment.execute(
+          request.invocationId,
+          signal,
+          (update) => reply({ id, update }),
+          request.originalShellCommand,
         );
       case 'modificationContent':
         return environment.modificationContent(

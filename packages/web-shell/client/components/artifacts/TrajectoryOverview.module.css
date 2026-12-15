@@ -11,6 +11,9 @@
   --traj-ttft: color-mix(in srgb, var(--traj-request) 45%, var(--background));
 
   position: relative;
+  /* Span stacking (up to 1002 for the selected one) stays inside the strip
+     rather than rising over popovers opened from the summary bar. */
+  isolation: isolate;
   flex: none;
   box-sizing: border-box;
   height: 128px;
@@ -29,16 +32,16 @@
 
 .labels {
   position: relative;
-  border-right: 1px solid var(--border);
-  font-size: 10px;
+  border-inline-end: 1px solid var(--border);
+  font-size: 11px;
   line-height: 1.05;
   color: var(--muted-foreground);
 }
 
 .labels span {
   position: absolute;
-  left: 5px;
-  right: 2px;
+  inset-inline-start: 5px;
+  inset-inline-end: 2px;
   height: 18px;
   display: flex;
   align-items: center;
@@ -54,6 +57,21 @@
 
 .labels span:nth-child(3) {
   top: 39px;
+}
+
+.overview[data-lanes='2'] {
+  .labels span:first-child {
+    top: 6px;
+  }
+  .labels span:nth-child(2) {
+    top: 36px;
+  }
+  .span[data-lane='0'] {
+    --lane-offset: 5px;
+  }
+  .span[data-lane='1'] {
+    --lane-offset: 35px;
+  }
 }
 
 .plot {
@@ -90,7 +108,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: var(--left);
+  inset-inline-start: var(--left);
   width: var(--width);
   min-width: 1px;
   box-sizing: border-box;
@@ -105,7 +123,7 @@
   position: absolute;
   top: 2px;
   bottom: 2px;
-  left: var(--left);
+  inset-inline-start: var(--left);
   width: 1px;
   background: var(--border);
   pointer-events: none;
@@ -119,7 +137,7 @@
      last record would not be drawn or clickable at all. Held inside instead.
      Any span wider than the floor already ends inside, so this moves no
      other. */
-  left: min(var(--left), calc(100% - 3px));
+  inset-inline-start: min(var(--left), calc(100% - 3px));
   width: max(3px, var(--width));
   height: 8px;
   z-index: var(--stack, 1);
@@ -158,6 +176,16 @@
   );
 }
 
+:global([dir='rtl']) .span[data-lane='0'][data-ttft='true'] {
+  background: linear-gradient(
+    to left,
+    var(--traj-ttft) 0,
+    var(--traj-ttft) var(--ttft),
+    var(--traj-request) var(--ttft),
+    var(--traj-request) 100%
+  );
+}
+
 .span[data-error='true'] {
   background: var(--destructive);
 }
@@ -178,7 +206,7 @@
   justify-content: space-between;
   align-items: center;
   padding: 0 6px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
@@ -210,7 +238,7 @@
   padding: 2px 5px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: 11px;
   cursor: pointer;
 }
 
@@ -228,7 +256,7 @@
   overflow: hidden;
   padding: 0 6px;
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: 11px;
   white-space: nowrap;
 }
 
@@ -272,25 +300,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
+  width: 24px;
+  height: 24px;
   padding: 0;
-  border: none;
-  border-radius: 3px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
   background: transparent;
-  color: var(--muted-foreground);
+  color: var(--foreground);
   cursor: pointer;
-}
-
-/* A 24px target around the 14px box. */
-.zoomButton::after {
-  content: '';
-  position: absolute;
-  inset: -5px;
-}
-
-.zoomButton:last-of-type {
-  margin-right: 0;
 }
 
 .srOnly {

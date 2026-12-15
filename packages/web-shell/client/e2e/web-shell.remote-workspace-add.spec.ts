@@ -4,7 +4,7 @@ import {
   type Locator,
   type Page,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -129,7 +129,7 @@ async function gotoSourceShell(page: Page): Promise<string> {
 }
 
 function addWorkspaceDialog(page: Page) {
-  return page.locator('[data-web-shell-dialog-title="Add Workspace"]');
+  return page.locator('[data-web-shell-dialog-title="Add workspace"]');
 }
 
 async function openFolderBrowser(page: Page): Promise<void> {
@@ -205,7 +205,6 @@ test('Settings adds a verified computer and returns to Connections @smoke', asyn
   );
 
   const sourceUrl = await gotoSourceShell(page);
-  await page.getByRole('button', { name: 'More', exact: true }).click();
   await page
     .getByRole('button', { name: 'Settings', exact: true })
     .first()
@@ -215,17 +214,29 @@ test('Settings adds a verified computer and returns to Connections @smoke', asyn
     .getByRole('button', { name: /^Connections/ })
     .click();
   await page.getByLabel('Daemon address').fill(REMOTE_ORIGIN);
-  await page.getByRole('button', { name: 'Add connection' }).click();
+  await Promise.all([
+    page.waitForURL(
+      (url) =>
+        url.origin === new URL(sourceUrl).origin &&
+        url.pathname === '/settings' &&
+        url.searchParams.get('settings') === 'Connections',
+    ),
+    page.getByRole('button', { name: 'Add connection' }).click(),
+  ]);
 
   // `?fanout=` names the hosts this document may reach; the shell keeps it in
   // the URL so the next load's CSP still covers them, so compare without it.
   await expect
-    .poll(() => {
-      const landed = new URL(page.url());
-      landed.searchParams.delete('fanout');
-      return landed.href;
-    })
-    .toBe(new URL('/settings', sourceUrl).href);
+    .poll(
+      () => {
+        const landed = new URL(page.url());
+        landed.searchParams.delete('fanout');
+        return landed.href;
+      },
+      // Verification and return each reload the shell before the marker clears.
+      { timeout: 30_000 },
+    )
+    .toBe(new URL('/settings?category=Connections', sourceUrl).href);
   await expect(
     page
       .getByRole('navigation', { name: 'Settings' })

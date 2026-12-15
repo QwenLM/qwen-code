@@ -1,4 +1,10 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -32,22 +38,40 @@ const fixture = [
   ),
 ].join('\n');
 
+const tooltipFixture = [
+  '## Fullscreen table acceptance',
+  '',
+  '| Team | Detailed project label with an intentionally wide header |',
+  '| --- | --- |',
+  ...Array.from(
+    { length: 8 },
+    (_, index) =>
+      `| Team ${index + 1} ${'Additional project ownership and deployment details. '.repeat(3)} | Project ${index + 1} |`,
+  ),
+].join('\n');
+
+async function clickAtCenter(page: Page, control: Locator) {
+  const box = (await control.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
+
 async function openFixture(
   page: Page,
   testInfo: TestInfo,
   options: {
-    narrow?: boolean;
+    width?: number;
     shadow?: boolean;
     theme?: 'light' | 'dark';
+    language?: 'en' | 'zh-CN';
+    markdown?: string;
   } = {},
 ) {
-  await page.setViewportSize(
-    options.narrow ? { width: 390, height: 844 } : { width: 1280, height: 800 },
-  );
+  const { width = 1280, language = 'en' } = options;
+  await page.setViewportSize({ width, height: width < 768 ? 844 : 800 });
   const scenario = createWebShellDaemonScenario({
     events: [
       userTextEvent('Show a wide and tall table.', { id: 1 }),
-      assistantTextEvent(fixture, { id: 2 }),
+      assistantTextEvent(options.markdown ?? fixture, { id: 2 }),
       turnCompleteEvent('prompt-table', { id: 3 }),
     ],
   });
@@ -60,7 +84,7 @@ async function openFixture(
     );
   } else {
     await page.goto(
-      `/session/${encodeURIComponent(scenario.sessionId)}?theme=${options.theme ?? 'dark'}&lang=en`,
+      `/session/${encodeURIComponent(scenario.sessionId)}?theme=${options.theme ?? 'dark'}&lang=${language}`,
     );
   }
   await daemon.sse.waitForConnection(scenario.sessionId);
@@ -73,11 +97,13 @@ async function openFixture(
   await expect(
     page.getByRole('heading', { name: 'Fullscreen table acceptance' }),
   ).toBeVisible();
-  await expect(
-    page.getByRole('button', { name: 'Copy table', exact: true }),
-  ).toBeVisible();
+  const copy = page.locator('[data-selection-copy-table]').getByRole('button', {
+    name: language === 'zh-CN' ? '复制' : 'Copy',
+    exact: true,
+  });
+  await expect(copy).toBeVisible();
   await page
-    .getByRole('button', { name: 'Copy table', exact: true })
+    .locator('[data-selection-copy-table] > [data-selection-copy-ignore]')
     .scrollIntoViewIfNeeded();
   return { daemon, scenario };
 }
@@ -103,6 +129,162 @@ test.describe('enhanced table fullscreen', () => {
     'After-change acceptance only.',
   );
 
+  test('auto-fits text symbols against rendered glyphs rather than a fixed narrow width @smoke', async ({
+    page,
+  }, testInfo) => {
+    const symbols = ['✓', '⚠', '☺', '⛹'];
+    await openFixture(page, testInfo, {
+      markdown: `## Fullscreen table acceptance\n\n| A | B | C | D |\n| --- | --- | --- | --- |\n| ${symbols.map((s) => s.repeat(12)).join(' | ')} |`,
+    });
+    for (const [index, label] of ['A', 'B', 'C', 'D'].entries()) {
+      const cell = page.locator(`td[data-column-index="${index}"]`).first();
+      const rendered = await cell.evaluate((td) => {
+        const span = document.createElement('span');
+        span.style.cssText = 'position:absolute;white-space:nowrap';
+        span.textContent = td.textContent;
+        td.appendChild(span);
+        const width = span.getBoundingClientRect().width;
+        span.remove();
+        return width;
+      });
+      expect(rendered).toBeGreaterThan(0);
+      await page
+        .getByRole('separator', { name: `Resize ${label}`, exact: true })
+        .dblclick();
+      const fitted = await page
+        .locator('col')
+        .nth(index + 1)
+        .evaluate((col) => parseFloat(col.style.width));
+      expect(
+        Math.abs(fitted - (rendered + 24)),
+        symbols[index],
+      ).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test('resizes a flexible column wider than the manual cap without snapping back', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo, {
+      markdown: `## Fullscreen table acceptance\n\n| A | B |\n| --- | --- |\n| x | ${'X'.repeat(200)} |`,
+    });
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    const handle = page.getByRole('separator', {
+      name: 'Resize B',
+      exact: true,
+    });
+    const header = page.locator('th').filter({ has: handle });
+    const width = () =>
+      header.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    const initial = await width();
+    expect(initial).toBeGreaterThan(640);
+    await expect(handle).toHaveAttribute('aria-valuenow', String(initial));
+    await expect(handle).toHaveAttribute('aria-valuemax', String(initial));
+    const box = (await handle.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 10, y);
+    await page.mouse.up();
+    expect(await width()).toBe(initial);
+    await handle.press('ArrowRight');
+    expect(await width()).toBe(initial);
+    await handle.press('ArrowLeft');
+    await expect.poll(width).toBe(initial - 16);
+  });
+
+  test('keeps the sort button clickable while a cell tooltip is open @smoke', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo);
+    await page.locator('tbody [data-overflow-tooltip="cell"]').first().hover();
+    await expect(
+      page.locator('[data-overflow-tooltip-content]'),
+    ).toBeInViewport();
+
+    const sort = page.getByRole('button', { name: /^Sort by Description/ });
+    await expect(sort).toHaveAttribute('data-sort-direction', 'none');
+    await clickAtCenter(page, sort);
+    await expect(sort).toHaveAttribute('data-sort-direction', 'asc');
+  });
+
+  for (const { action, target, control } of [
+    {
+      action: 'the density menu',
+      target: '[data-overflow-tooltip="header"][data-column-index="1"]',
+      control: /^Table density$/,
+    },
+    {
+      action: 'row details',
+      target: '[data-row-index="2"] [data-overflow-tooltip="cell"]',
+      control: /details for row 2$/,
+    },
+  ]) {
+    test(`keeps ${action} clickable while a nearby tooltip is open @smoke`, async ({
+      page,
+    }, testInfo) => {
+      await openFixture(page, testInfo, {
+        width: 1000,
+        markdown: tooltipFixture,
+      });
+      const button = page.getByRole('button', { name: control });
+      await expect(button).toHaveAttribute('aria-expanded', 'false');
+      await page.locator(target).hover();
+      await expect(
+        page.locator('[data-overflow-tooltip-content]'),
+      ).toBeInViewport();
+
+      await clickAtCenter(page, button);
+      await expect(button).toHaveAttribute('aria-expanded', 'true');
+    });
+  }
+
+  test('selects or opens a data cell covered by a tooltip @smoke', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo, {
+      width: 1000,
+      markdown: tooltipFixture,
+    });
+    const target = page.locator(
+      'td[data-row-index="2"] [data-overflow-tooltip="cell"]',
+    );
+    const covered = page.locator(
+      'td[data-row-index="1"][data-column-index="0"]',
+    );
+    const tooltip = page.locator('[data-overflow-tooltip-content]');
+
+    const openCoveringTooltip = async () => {
+      await target.hover();
+      await expect(tooltip).toBeInViewport();
+      await expect
+        .poll(() =>
+          covered.evaluate((cell) => {
+            const { x, y, width, height } = cell.getBoundingClientRect();
+            return Boolean(
+              document
+                .elementFromPoint(x + width / 2, y + height / 2)
+                ?.closest('[data-overflow-tooltip-content]'),
+            );
+          }),
+        )
+        .toBe(true);
+    };
+
+    await openCoveringTooltip();
+    await clickAtCenter(page, covered);
+    await expect(covered).toHaveClass(/selectedCell/);
+    await expect(tooltip).toHaveCount(0);
+
+    await openCoveringTooltip();
+    const box = (await covered.boundingBox())!;
+    await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(
+      page.getByRole('dialog', { name: 'Current field value', exact: true }),
+    ).toContainText('Team 2 Additional project ownership');
+  });
+
   test('fills the viewport, scrolls both axes, and restores inline focus and position', async ({
     page,
   }, testInfo) => {
@@ -117,7 +299,7 @@ test.describe('enhanced table fullscreen', () => {
     await fullscreen.scrollIntoViewIfNeeded();
     const chatTop = await chat.evaluate((element) => element.scrollTop);
     await scroller.evaluate((element) => {
-      element.scrollLeft = 240;
+      element.scrollLeft = 180;
       element.scrollTop = 300;
     });
     const before = await scroller.evaluate((element) => ({
@@ -154,18 +336,26 @@ test.describe('enhanced table fullscreen', () => {
         ),
       )
       .toBe(true);
-    await scroller.evaluate((element) => {
-      element.scrollLeft = 280;
+    // Measure the reachable extent explicitly so the assertion pins the
+    // table's real overflow rather than any maximum above the precondition.
+    const maxScrollLeft = await scroller.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    );
+    expect(maxScrollLeft).toBeGreaterThanOrEqual(before.left);
+    const after = await scroller.evaluate((element) => {
+      element.scrollLeft = Math.min(
+        280,
+        element.scrollWidth - element.clientWidth,
+      );
       element.scrollTop = 350;
+      return {
+        left: element.scrollLeft,
+        top: element.scrollTop,
+      };
     });
-    await expect
-      .poll(() =>
-        scroller.evaluate((element) => ({
-          left: element.scrollLeft,
-          top: element.scrollTop,
-        })),
-      )
-      .toEqual({ left: 280, top: 350 });
+    expect(after.left).toBe(Math.min(280, maxScrollLeft));
+    expect(after.left).toBeGreaterThan(before.left);
+    expect(after.top).toBe(350);
     await page.screenshot({
       path: testInfo.outputPath('table-fullscreen-light.png'),
     });
@@ -179,7 +369,7 @@ test.describe('enhanced table fullscreen', () => {
           top: element.scrollTop,
         })),
       )
-      .toEqual({ left: 280, top: 350 });
+      .toEqual(after);
     await expect
       .poll(() => chat.evaluate((element) => element.scrollTop))
       .toBe(chatTop);
@@ -203,9 +393,9 @@ test.describe('enhanced table fullscreen', () => {
     const filter = page.getByRole('dialog', { name: 'Category', exact: true });
     await filter.getByRole('checkbox', { name: /Beta/ }).uncheck();
     await filter.getByRole('button', { name: 'Confirm', exact: true }).click();
-    await page.getByRole('combobox', { name: 'Table density' }).click();
+    await page.getByRole('button', { name: 'Table density' }).click();
     await page
-      .getByRole('option', { name: 'Comfortable', exact: true })
+      .getByRole('menuitemradio', { name: 'Comfortable', exact: true })
       .click();
     await page
       .getByRole('button', { name: 'Custom columns', exact: true })
@@ -226,6 +416,12 @@ test.describe('enhanced table fullscreen', () => {
       .getByRole('button', { name: 'View details for row 1', exact: true })
       .click();
     await page.locator('td[data-row-index="0"][data-column-index="0"]').click();
+    const selectedScroller = page.getByRole('table').locator('..');
+    await expect(selectedScroller).toHaveAttribute(
+      'data-pointer-focus',
+      'true',
+    );
+    await expect(selectedScroller).toHaveCSS('outline-style', 'none');
     const assertState = async () => {
       await expect(
         page.locator('td[data-row-index="0"][data-column-index="0"]'),
@@ -238,7 +434,7 @@ test.describe('enhanced table fullscreen', () => {
       ).toBeVisible();
       await expect(page.locator('td[data-column-index="0"]')).toHaveCount(40);
       await expect(
-        page.getByRole('combobox', { name: 'Table density' }),
+        page.getByRole('button', { name: 'Table density' }),
       ).toContainText('Comfortable');
       await expect(resize).toHaveAttribute('aria-valuenow', columnWidth!);
       await expect(
@@ -251,17 +447,23 @@ test.describe('enhanced table fullscreen', () => {
         }),
       ).toBeVisible();
       await expect(
-        page.getByRole('button', { name: 'Copy TSV', exact: true }),
+        page.getByRole('button', { name: 'Copy text', exact: true }),
       ).toBeVisible();
     };
     await assertState();
     await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
     await assertState();
-    await page.getByRole('button', { name: 'Copy TSV', exact: true }).click();
+    await page.getByRole('button', { name: 'Copy text', exact: true }).click();
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))
       .toBe('Item 79');
-    await page.getByRole('button', { name: 'Copy table', exact: true }).click();
+    await page
+      .locator('[data-selection-copy-table]')
+      .getByRole('button', { name: 'Copy', exact: true })
+      .click();
+    await page
+      .getByRole('menuitem', { name: 'Copy text', exact: true })
+      .click();
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))
       .toContain('Item 79');
@@ -303,10 +505,14 @@ test.describe('enhanced table fullscreen', () => {
     await page.keyboard.press('Escape');
     await expect(cell).toHaveCount(0);
     await expect(dialog).toBeVisible();
-    await page.getByRole('combobox', { name: 'Table density' }).click();
-    await expect(page.getByRole('listbox')).toBeVisible();
+    await page.getByRole('button', { name: 'Table density' }).click();
+    await expect(
+      page.getByRole('menu', { name: 'Table density' }),
+    ).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(page.getByRole('listbox')).toHaveCount(0);
+    await expect(page.getByRole('menu', { name: 'Table density' })).toHaveCount(
+      0,
+    );
     await expect(dialog).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
@@ -319,6 +525,169 @@ test.describe('enhanced table fullscreen', () => {
     ).toEqual([]);
   });
 
+  test('@smoke keeps the inline toolbar from overlapping after selecting a cell in a narrow window', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo, {
+      width: 620,
+      language: 'zh-CN',
+      theme: 'light',
+    });
+    const table = page.locator('[data-selection-copy-table]');
+    const rowCount = table.getByText('共80行', { exact: true });
+    const copySelection = table.getByRole('button', { name: '复制文本' });
+    const density = table.getByRole('button', { name: '表格密度' });
+    const copyTable = table.getByRole('button', { name: '复制', exact: true });
+    const rowCountBefore = (await rowCount.boundingBox())!;
+    await expect(copySelection).toHaveCount(0);
+
+    await table.getByRole('cell', { name: 'Item 01', exact: true }).click();
+
+    await expect(copySelection).toBeVisible();
+    const selectionBox = (await copySelection.boundingBox())!;
+    const densityBox = (await density.boundingBox())!;
+    expect(selectionBox.x + selectionBox.width).toBeLessThanOrEqual(
+      densityBox.x,
+    );
+    expect((await rowCount.boundingBox())!.height).toBe(rowCountBefore.height);
+    await expect(copyTable).toBeInViewport({ ratio: 1 });
+  });
+
+  test('@smoke keeps English numeric selection actions visible in a narrow window', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo, { width: 570, theme: 'light' });
+    const table = page.locator('[data-selection-copy-table]');
+    const toolbar = table.locator(':scope > [data-selection-copy-ignore]');
+    const statistics = toolbar.getByRole('group', {
+      name: 'Numeric selection statistics',
+      includeHidden: true,
+    });
+
+    await table.getByRole('cell', { name: '80', exact: true }).click();
+
+    for (const width of [570, 600]) {
+      await test.step(`check the toolbar at ${width} px`, async () => {
+        await page.setViewportSize({ width, height: 844 });
+        await toolbar.scrollIntoViewIfNeeded();
+        await expect(
+          toolbar.getByText('Selected 1', { exact: true }),
+        ).toBeInViewport({ ratio: 1 });
+        await expect(
+          toolbar.getByText('Non-empty 1', { exact: true }),
+        ).toBeHidden();
+        await expect(
+          toolbar.getByText('Numeric 1', { exact: true }),
+        ).toBeHidden();
+        await expect(
+          toolbar.getByRole('button', { name: 'Copy text', exact: true }),
+        ).toBeInViewport({ ratio: 1 });
+        await expect(
+          toolbar.getByRole('button', { name: 'Copy', exact: true }),
+        ).toBeInViewport({ ratio: 1 });
+        expect(
+          await toolbar.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBe(0);
+        await expect(statistics).toHaveCount(1);
+        await expect(statistics).toBeHidden();
+      });
+    }
+  });
+
+  test('@smoke keeps the English toolbar actions in view without a selection', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo, { width: 1010, theme: 'light' });
+    const table = page.locator('[data-selection-copy-table]');
+    const toolbar = table.locator(':scope > [data-selection-copy-ignore]');
+
+    await expect(
+      toolbar.getByRole('button', { name: 'Copy', exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    expect(
+      await toolbar.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBe(0);
+  });
+
+  test('@smoke compacts the mid-width toolbar only while cells are selected', async ({
+    page,
+  }, testInfo) => {
+    // The desktop chrome leaves the toolbar container ~500px narrower than
+    // the page; 1280 lands it in the 620–1200px band that hides labels only
+    // while a selection exists (700 lands below 620px, always compact).
+    await openFixture(page, testInfo, { width: 1280, theme: 'light' });
+    const table = page.locator('[data-selection-copy-table]');
+    const toolbar = table.locator(':scope > [data-selection-copy-ignore]');
+    const copy = toolbar.getByRole('button', { name: 'Copy', exact: true });
+    const copyLabel = copy.getByText('Copy', { exact: true });
+    await expect(copyLabel).toBeVisible();
+
+    await table.getByRole('cell', { name: '80', exact: true }).click();
+
+    await expect(copyLabel).toBeHidden();
+    await expect(copy).toBeInViewport({ ratio: 1 });
+    expect(
+      await toolbar.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBe(0);
+
+    await page
+      .getByRole('heading', { name: 'Fullscreen table acceptance' })
+      .click();
+    await expect(copyLabel).toBeVisible();
+  });
+
+  test('@smoke keeps every toolbar action in view after selecting a numeric cell at desktop width', async ({
+    page,
+  }, testInfo) => {
+    const longScore = '1234567890.123456';
+    await openFixture(page, testInfo, {
+      width: 1280,
+      theme: 'light',
+      markdown: fixture.replace(' | 79 | ', ` | ${longScore} | `),
+    });
+    const table = page.locator('[data-selection-copy-table]');
+    const statistics = table.getByRole('group', {
+      name: 'Numeric selection statistics',
+    });
+    const expectActionsInView = async () => {
+      await expect(table.getByText('Numeric 1', { exact: true })).toBeVisible();
+      for (const name of [
+        'Copy text',
+        'Table density',
+        'Custom columns',
+        'Expand text',
+        'Copy',
+      ]) {
+        await expect(
+          table.getByRole('button', { name, exact: true }),
+        ).toBeInViewport({ ratio: 1 });
+      }
+    };
+
+    await table.getByRole('cell', { name: '80', exact: true }).click();
+    await expect(
+      statistics.getByText('Sum 80', { exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    await expectActionsInView();
+
+    await table.getByRole('cell', { name: longScore, exact: true }).click();
+    await expectActionsInView();
+    await statistics.press('ArrowRight');
+    await expect
+      .poll(() => statistics.evaluate((element) => element.scrollLeft))
+      .toBeGreaterThan(0);
+    await expectActionsInView();
+
+    await table
+      .getByRole('button', { name: 'Fullscreen', exact: true })
+      .click();
+    await expect(
+      page.getByRole('dialog', { name: 'Fullscreen' }).getByText('Copy', {
+        exact: true,
+      }),
+    ).toBeVisible();
+  });
+
   test('keeps narrow-screen controls and Shadow DOM portals usable', async ({
     page,
   }, testInfo) => {
@@ -326,13 +695,36 @@ test.describe('enhanced table fullscreen', () => {
       process.env['TABLE_FULLSCREEN_BUILT'] === '1',
       'The production bundle does not include test-only host harnesses.',
     );
-    await openFixture(page, testInfo, { narrow: true, shadow: true });
+    await openFixture(page, testInfo, { width: 390, shadow: true });
+    const copy = page
+      .locator('[data-selection-copy-table]')
+      .getByRole('button', { name: 'Copy', exact: true });
+    const expand = page.getByRole('button', {
+      name: 'Expand text',
+      exact: true,
+    });
+    await expect(copy.locator('span')).toBeHidden();
+    await expect(expand.locator('span')).toBeHidden();
+    await expect(copy.locator('svg').first()).toBeVisible();
+    await expect(expand.locator('svg')).toBeVisible();
+    await expand.click();
+    await expect(
+      page.getByRole('button', { name: 'Collapse text', exact: true }),
+    ).toBeVisible();
+    await page
+      .getByRole('button', { name: 'Collapse text', exact: true })
+      .click();
+    await page.screenshot({
+      path: testInfo.outputPath('table-toolbar-narrow-inline.png'),
+    });
     await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
     const dialog = page.getByRole('dialog', {
       name: 'Fullscreen',
       exact: true,
     });
     await expect(dialog).toBeVisible();
+    await expect(copy.locator('span')).toBeHidden();
+    await expect(expand.locator('span')).toBeHidden();
     const bounds = await dialog.boundingBox();
     expect(bounds!.x).toBeCloseTo(0, 0);
     expect(bounds!.y).toBeCloseTo(0, 0);
@@ -390,7 +782,7 @@ test.describe('enhanced table fullscreen', () => {
     await expect(page.getByRole('table').locator('..')).toBeFocused();
     await page.locator('td[data-row-index="0"][data-column-index="0"]').click();
     await expect(
-      page.getByRole('button', { name: 'Copy TSV', exact: true }),
+      page.getByRole('button', { name: 'Copy text', exact: true }),
     ).toHaveCount(1);
     await page
       .getByRole('button', { name: 'Filter Name', exact: true })
@@ -432,4 +824,552 @@ test.describe('enhanced table fullscreen', () => {
       page.getByRole('button', { name: 'Fullscreen', exact: true }),
     ).toBeFocused();
   });
+
+  test('keeps header controls beside the label and auto-scrolls while dragging', async ({
+    page,
+    context,
+  }, testInfo) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await openFixture(page, testInfo);
+    await expect(
+      page
+        .getByRole('button', { name: 'Expand text', exact: true })
+        .locator('svg'),
+    ).toBeVisible();
+    await page
+      .locator('[data-selection-copy-table]')
+      .getByRole('button', { name: 'Copy', exact: true })
+      .click();
+    const copyMenu = page.getByRole('menu', { name: 'Copy' });
+    await expect(copyMenu).toBeVisible();
+    expect((await copyMenu.boundingBox())!.width).toBeLessThan(220);
+    await page
+      .getByRole('menuitem', { name: 'Copy Markdown', exact: true })
+      .click();
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toContain('| Name | Category |');
+    await expect(
+      page
+        .locator('[data-selection-copy-table]')
+        .getByRole('button', { name: 'Copy', exact: true }),
+    ).toContainText('Copy');
+    await page
+      .locator('[data-selection-copy-table]')
+      .getByRole('button', { name: 'Copy', exact: true })
+      .click();
+    await page.keyboard.press('ArrowDown');
+    await expect(
+      page.getByRole('menuitem', { name: 'Copy text', exact: true }),
+    ).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(
+      page.getByRole('menuitem', { name: 'Copy Markdown', exact: true }),
+    ).toBeFocused();
+    await page.evaluate(() => navigator.clipboard.writeText(''));
+    await page.keyboard.press('Enter');
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toContain('| Name | Category |');
+    await page
+      .locator('[data-selection-copy-table]')
+      .getByRole('button', { name: 'Copy', exact: true })
+      .click();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+    await expect(
+      page
+        .locator('[data-selection-copy-table]')
+        .getByRole('button', { name: 'Copy', exact: true }),
+    ).toBeFocused();
+    const header = page.getByRole('columnheader', { name: /^Name/ });
+    const headerText = header.locator('span').first();
+    const filter = page.getByRole('button', {
+      name: 'Filter Name',
+      exact: true,
+    });
+    const headerTextBox = await headerText.boundingBox();
+    const filterBox = await filter.boundingBox();
+    expect(headerTextBox).not.toBeNull();
+    expect(filterBox).not.toBeNull();
+    const gap = filterBox!.x - (headerTextBox!.x + headerTextBox!.width);
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThan(24);
+
+    const sortPathColors = (label: string) =>
+      page
+        .getByRole('button', { name: label, exact: true })
+        .locator('svg path')
+        .evaluateAll((paths) =>
+          paths.map((path) => getComputedStyle(path).stroke),
+        );
+    const sortButton = page.getByRole('button', {
+      name: 'Sort by Name',
+      exact: true,
+    });
+    await expect(sortButton.locator('svg')).toHaveCount(1);
+    await sortButton.click();
+    const ascendingColors = await sortPathColors('Sort by Name, ascending');
+    expect(ascendingColors).toHaveLength(4);
+    expect(ascendingColors[0]).toBe(ascendingColors[1]);
+    expect(ascendingColors[2]).toBe(ascendingColors[3]);
+    expect(ascendingColors[0]).not.toBe(ascendingColors[3]);
+    await page
+      .getByRole('button', { name: 'Sort by Name, ascending', exact: true })
+      .click();
+    const descendingColors = await sortPathColors('Sort by Name, descending');
+    expect(descendingColors[0]).toBe(ascendingColors[3]);
+    expect(descendingColors[2]).toBe(ascendingColors[0]);
+    await page
+      .getByRole('button', { name: 'Sort by Name, descending', exact: true })
+      .click();
+
+    const scroller = page.getByRole('table').locator('..');
+    await scroller.scrollIntoViewIfNeeded();
+    await scroller.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    const cell = page.locator('td[data-row-index="0"][data-column-index="0"]');
+    const cellBox = await cell.boundingBox();
+    const scrollerBox = await scroller.boundingBox();
+    expect(cellBox).not.toBeNull();
+    expect(scrollerBox).not.toBeNull();
+    await page.mouse.move(
+      cellBox!.x + cellBox!.width / 2,
+      cellBox!.y + cellBox!.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      scrollerBox!.x + scrollerBox!.width / 2,
+      scrollerBox!.y + scrollerBox!.height - 10,
+      { steps: 12 },
+    );
+    await expect
+      .poll(() => scroller.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(0);
+    const selectedRows = () =>
+      page
+        .locator('td[data-row-index][class*="selectedCell"]')
+        .evaluateAll((cells) =>
+          Math.max(
+            ...cells.map((cell) =>
+              Number((cell as HTMLElement).dataset.rowIndex),
+            ),
+          ),
+        );
+    const initialEnd = await selectedRows();
+    await expect.poll(selectedRows).toBeGreaterThan(initialEnd);
+    await page.mouse.up();
+    const stoppedAt = await scroller.evaluate((element) => element.scrollTop);
+    await page.waitForTimeout(100);
+    expect(await scroller.evaluate((element) => element.scrollTop)).toBe(
+      stoppedAt,
+    );
+  });
+
+  test('uses a non-color cue for sort direction in forced colors', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo);
+    await page.emulateMedia({ forcedColors: 'active' });
+    const header = page.getByRole('columnheader', { name: /^Name/ });
+    const opacities = () =>
+      header
+        .locator('button[aria-label^="Sort by"] svg path')
+        .evaluateAll((paths) =>
+          paths.map((path) => getComputedStyle(path).opacity),
+        );
+    await page
+      .getByRole('button', { name: 'Sort by Name', exact: true })
+      .click();
+    await expect.poll(opacities).toEqual(['0.35', '0.35', '1', '1']);
+    await page
+      .getByRole('button', { name: 'Sort by Name, ascending', exact: true })
+      .click();
+    await expect.poll(opacities).toEqual(['1', '1', '0.35', '0.35']);
+    await page.screenshot({
+      path: testInfo.outputPath('table-sort-forced-colors.png'),
+    });
+  });
+
+  for (const fullscreen of [false, true]) {
+    test(`supports toolbar menus with a Shadow DOM portal, fullscreen=${fullscreen}`, async ({
+      page,
+      context,
+    }, testInfo) => {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await openFixture(page, testInfo, { shadow: true });
+      if (fullscreen)
+        await page
+          .getByRole('button', { name: 'Fullscreen', exact: true })
+          .click();
+      const density = page.getByRole('button', { name: 'Table density' });
+      await density.focus();
+      await page.keyboard.press('ArrowDown');
+      const standard = page.getByRole('menuitemradio', {
+        name: 'Standard',
+        exact: true,
+      });
+      const compact = page.getByRole('menuitemradio', {
+        name: 'Compact',
+        exact: true,
+      });
+      await expect(
+        page.getByRole('menu', { name: 'Table density', exact: true }),
+      ).toBeVisible();
+      await expect(standard).toBeFocused();
+      await expect(standard).toHaveAttribute('aria-checked', 'true');
+      await page.keyboard.press('ArrowDown');
+      await expect(compact).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(density).toContainText('Compact density');
+      await expect(density).toBeFocused();
+      await page.keyboard.press('ArrowDown');
+      await expect(compact).toHaveAttribute('aria-checked', 'true');
+      await expect(standard).toHaveAttribute('aria-checked', 'false');
+      await page.keyboard.press('Escape');
+      await expect(density).toBeFocused();
+      await expect(page.getByRole('menu')).toHaveCount(0);
+      const copy = page
+        .locator('[data-selection-copy-table]')
+        .getByRole('button', {
+          name: 'Copy',
+          exact: true,
+        });
+      await copy.focus();
+      await page.keyboard.press('ArrowDown');
+      const tsv = page.getByRole('menuitem', {
+        name: 'Copy text',
+        exact: true,
+      });
+      const markdown = page.getByRole('menuitem', {
+        name: 'Copy Markdown',
+        exact: true,
+      });
+      await expect(
+        page.getByRole('menu', { name: 'Copy', exact: true }),
+      ).toBeVisible();
+      await expect(tsv).toBeFocused();
+      await page.keyboard.press('ArrowDown');
+      await expect(markdown).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toContain('| Name | Category |');
+      await expect(
+        page.locator('[data-selection-copy-table]').getByRole('status'),
+      ).toContainText('Copied!');
+      await copy.focus();
+      await page.keyboard.press('ArrowDown');
+      await expect(
+        page.getByRole('menu', { name: 'Copy', exact: true }),
+      ).toBeVisible();
+      await expect(tsv).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(copy).toBeFocused();
+      await expect(page.getByRole('menu')).toHaveCount(0);
+      if (fullscreen)
+        await expect(
+          page.getByRole('dialog', { name: 'Fullscreen', exact: true }),
+        ).toBeVisible();
+    });
+  }
+
+  for (const shadow of [false, true]) {
+    for (const fullscreen of [false, true]) {
+      test(`keeps table controls nonmodal, shadow=${shadow}, fullscreen=${fullscreen}`, async ({
+        page,
+      }, testInfo) => {
+        await openFixture(page, testInfo, { shadow });
+        if (fullscreen)
+          await page
+            .getByRole('button', { name: 'Fullscreen', exact: true })
+            .click();
+        const pageModality = () =>
+          page.evaluate(() => ({
+            pointerEvents: document.body.style.pointerEvents,
+            scrollLock: document.body.getAttribute('data-scroll-locked'),
+          }));
+        const baseline = await pageModality();
+        expect(baseline.scrollLock).toBe(fullscreen ? '1' : null);
+        const density = page.getByRole('button', { name: 'Table density' });
+        const copy = page
+          .locator('[data-selection-copy-table]')
+          .getByRole('button', { name: 'Copy', exact: true });
+        await copy.click();
+        await expect(page.getByRole('menu', { name: 'Copy' })).toBeVisible();
+        await expect.poll(pageModality).toEqual(baseline);
+        await density.click();
+        await expect(page.getByRole('menu', { name: 'Copy' })).toHaveCount(0);
+        await expect(
+          page.getByRole('menu', { name: 'Table density' }),
+        ).toBeVisible();
+        await expect.poll(pageModality).toEqual(baseline);
+        await page
+          .getByRole('menuitemradio', { name: 'Compact', exact: true })
+          .click();
+        await expect(density).toContainText('Compact density');
+        await density.click();
+        await expect(
+          page.getByRole('menu', { name: 'Table density' }),
+        ).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(density).toBeFocused();
+        await expect(page.getByRole('menu')).toHaveCount(0);
+        await copy.click();
+        await page
+          .getByRole('menuitem', { name: 'Copy text', exact: true })
+          .click();
+        await copy.click();
+        await expect(page.getByRole('menu', { name: 'Copy' })).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(copy).toBeFocused();
+        await expect(page.getByRole('menu')).toHaveCount(0);
+
+        const columns = page.getByRole('button', {
+          name: 'Custom columns',
+          exact: true,
+        });
+        await columns.click();
+        await expect(
+          page.getByText('Columns shown in the table', { exact: true }),
+        ).toBeVisible();
+        await expect.poll(pageModality).toEqual(baseline);
+        await page.keyboard.press('Escape');
+
+        for (const [column, operatorName, optionName] of [
+          ['Category', 'Text filter for Category', 'Equals'],
+          ['Score', 'Number filter for Score', 'Between'],
+        ]) {
+          await page
+            .getByRole('button', { name: `Filter ${column}`, exact: true })
+            .click();
+          const filter = page.getByRole('dialog', {
+            name: column,
+            exact: true,
+          });
+          await expect(filter).toBeVisible();
+          await expect.poll(pageModality).toEqual(baseline);
+          const operator = filter.getByRole('button', {
+            name: operatorName,
+            exact: true,
+          });
+          await operator.focus();
+          await page.keyboard.press('ArrowDown');
+          await expect(page.getByRole('menu')).toBeVisible();
+          await expect.poll(pageModality).toEqual(baseline);
+          await page.keyboard.press('End');
+          await expect(page.getByRole('menuitemradio').last()).toBeFocused();
+          if (column === 'Category') {
+            await page.keyboard.press('Home');
+            await expect(page.getByRole('menuitemradio').first()).toBeFocused();
+            await page.keyboard.press('ArrowDown');
+          }
+          await expect(
+            page.getByRole('menuitemradio', { name: optionName, exact: true }),
+          ).toBeFocused();
+          await page.keyboard.press('Enter');
+          await expect(operator).toContainText(optionName);
+          await expect(operator).toBeFocused();
+          await expect(filter).toBeVisible();
+          await operator.click();
+          await expect(
+            page.getByRole('menuitemradio', { name: optionName, exact: true }),
+          ).toHaveAttribute('aria-checked', 'true');
+          await page.keyboard.press('Escape');
+          await expect(page.getByRole('menu')).toHaveCount(0);
+          await expect(filter).toBeVisible();
+          await expect(operator).toBeFocused();
+          await operator.click();
+          const input = filter.getByRole('textbox').first();
+          await input.click();
+          await expect(page.getByRole('menu')).toHaveCount(0);
+          await expect(filter).toBeVisible();
+          await expect(input).toBeFocused();
+          await filter
+            .getByRole('button', { name: 'Cancel', exact: true })
+            .click();
+          await expect(filter).toHaveCount(0);
+          await expect.poll(pageModality).toEqual(baseline);
+        }
+        if (fullscreen)
+          await expect(
+            page.getByRole('dialog', { name: 'Fullscreen', exact: true }),
+          ).toBeVisible();
+      });
+    }
+  }
+
+  for (const fullscreen of [false, true]) {
+    test(`copies through the legacy clipboard fallback, fullscreen=${fullscreen}`, async ({
+      page,
+      context,
+    }, testInfo) => {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await openFixture(page, testInfo, { shadow: fullscreen });
+      if (fullscreen)
+        await page
+          .getByRole('button', { name: 'Fullscreen', exact: true })
+          .click();
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: undefined,
+        });
+      });
+      const probe = await context.newPage();
+      await probe.route('**/clipboard-probe', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          body: '<title>Clipboard probe</title>',
+        }),
+      );
+      await probe.goto('/clipboard-probe');
+      for (const [label, expectedHeader] of [
+        ['Copy text', headers.join('\t')],
+        ['Copy Markdown', `| ${headers.join(' | ')} |`],
+      ]) {
+        await probe.bringToFront();
+        await probe.evaluate(() =>
+          navigator.clipboard.writeText('before copy'),
+        );
+        await page.bringToFront();
+        await page
+          .locator('[data-selection-copy-table]')
+          .getByRole('button', { name: 'Copy', exact: true })
+          .click();
+        await page.getByRole('menuitem', { name: label, exact: true }).click();
+        await expect(page.getByRole('menu')).toHaveCount(0);
+        await probe.bringToFront();
+        await expect
+          .poll(() => probe.evaluate(() => navigator.clipboard.readText()))
+          .toContain(expectedHeader);
+        expect(
+          await probe.evaluate(() => navigator.clipboard.readText()),
+        ).toContain('Item 01');
+      }
+      await probe.close();
+    });
+  }
+
+  test('keeps later columns reachable when a wide frozen header outgrows a narrow pane @smoke', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo, {
+      markdown:
+        '## Fullscreen table acceptance\n\n| 这是一个用于展示自适应列宽冻结行为的超长中文表头 | 状态 | 编号 |\n| --- | --- | --- |\n| Alpha | Done | 001 |\n| Beta | Pending | 002 |',
+    });
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    await page.getByRole('button', { name: 'Table density' }).click();
+    await page.getByRole('menuitemradio', { name: 'Comfortable' }).click();
+    const table = page.getByRole('table');
+    const first = table.locator('thead th').nth(1);
+    await first.click({ button: 'right' });
+    await page
+      .getByRole('menuitem', { name: 'Freeze first column', exact: true })
+      .click();
+    const scroller = table.locator('..');
+    await scroller.evaluate((el) => {
+      el.style.width = '320px';
+      el.scrollLeft = el.scrollWidth;
+    });
+    expect(await scroller.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    await expect(first).toHaveCSS('position', 'sticky');
+    const pane = (await scroller.boundingBox())!;
+    expect((await first.boundingBox())!.x - pane.x).toBeCloseTo(40, 0);
+    const last = table.locator('td[data-column-index="2"]').first();
+    const box = (await last.boundingBox())!;
+    await page.mouse.click(pane.x + pane.width - 32, box.y + box.height / 2);
+    await expect(last).toHaveClass(/selectedCell/);
+    await scroller.evaluate((el) => {
+      el.style.width = '800px';
+    });
+    const width = async () => Math.round((await first.boundingBox())!.width);
+    await expect.poll(width).toBeGreaterThan(320);
+    const handle = first.getByRole('separator');
+    const manual = (await width()) - 16;
+    await handle.press('ArrowLeft');
+    await expect.poll(width).toBe(manual);
+    const resize = (px: number) =>
+      scroller.evaluate((el, value) => {
+        el.style.width = `${value}px`;
+      }, px);
+    await resize(320);
+    await expect(handle).toHaveAttribute('aria-valuemax', '200');
+    await handle.press('ArrowRight');
+    await resize(800);
+    await expect.poll(width).toBe(manual);
+    await resize(320);
+    await handle.press('ArrowLeft');
+    await expect.poll(width).toBe(184);
+    const grip = (await handle.boundingBox())!;
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(
+      grip.x + grip.width / 2 - 24,
+      grip.y + grip.height / 2,
+    );
+    await page.mouse.up();
+    await expect.poll(width).toBe(160);
+    // Only the pane changes size: observing the header alone misses the new limit.
+    await expect(handle).toHaveAttribute('aria-valuemax', '200');
+    await resize(360);
+    await expect(handle).toHaveAttribute('aria-valuemax', '240');
+    expect(await width()).toBe(160);
+    await resize(180);
+    await expect.poll(width).toBe(80);
+    await expect(handle).toHaveAttribute('aria-valuemax', '80');
+  });
+
+  for (const freeze of [false, true]) {
+    test(`extends selection through the left action gutter while scrolling, frozen=${freeze}`, async ({
+      page,
+    }, testInfo) => {
+      await openFixture(page, testInfo);
+      await page
+        .getByRole('button', { name: 'Fullscreen', exact: true })
+        .click();
+      if (freeze) {
+        await page
+          .getByRole('columnheader', { name: /^Name/ })
+          .click({ button: 'right' });
+        await page
+          .getByRole('menuitem', { name: 'Freeze first column', exact: true })
+          .click();
+      }
+      const scroller = page.getByRole('table').locator('..');
+      const anchor = await page
+        .locator('td[data-row-index="3"][data-column-index="0"]')
+        .boundingBox();
+      const bounds = (await scroller.boundingBox())!;
+      await page.mouse.move(
+        anchor!.x + anchor!.width / 2,
+        anchor!.y + anchor!.height / 2,
+      );
+      await page.mouse.down();
+      await page.mouse.move(bounds.x + 1, bounds.y + bounds.height - 10, {
+        steps: 4,
+      });
+      const endRow = () =>
+        page
+          .locator('td[data-row-index][class*="selectedCell"]')
+          .evaluateAll((cells) =>
+            Math.max(
+              ...cells.map((cell) =>
+                Number((cell as HTMLElement).dataset.rowIndex),
+              ),
+            ),
+          );
+      const initialEnd = await endRow();
+      await expect.poll(endRow).toBeGreaterThan(initialEnd + 3);
+      await page.mouse.up();
+      const stoppedAt = await scroller.evaluate((element) => element.scrollTop);
+      const finalEnd = await endRow();
+      await page.waitForTimeout(100);
+      expect(await scroller.evaluate((element) => element.scrollTop)).toBe(
+        stoppedAt,
+      );
+      expect(await endRow()).toBe(finalEnd);
+    });
+  }
 });

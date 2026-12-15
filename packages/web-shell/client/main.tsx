@@ -3,12 +3,16 @@ import './styles/globals.css';
 import React from 'react';
 import { scheduleServiceWorkerRegistration } from './pwa-registration.js';
 import { StandaloneContext } from './config/standalone';
+import {
+  ALL_CHAT_HEADER_ITEMS,
+  type WebShellChatHeaderItem,
+} from './customization';
 import { WorkspaceHostsEnabled } from './config/workspace-hosts';
 import { isKnownDaemonTarget } from './config/daemon';
 import { isRemoteConnectionKnown } from './config/remote-connections';
 import { exchangePairingCode } from './config/pairing';
 import ReactDOM from 'react-dom/client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DaemonWorkspaceProvider } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   DaemonTargetProvider,
@@ -21,6 +25,10 @@ import { createJavaManagedAgentProvider } from './components/managed/java-manage
 import { managedDevelopmentOptions } from './components/managed/managed-development-options';
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 import { StandaloneAuth } from './components/StandaloneAuth';
+import {
+  hasManagedAppMarker,
+  ManagedStandaloneApp,
+} from './ManagedStandaloneApp';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { WorkspaceSessionProvider } from './components/WorkspaceSessionProvider';
 import {
@@ -30,23 +38,28 @@ import {
   removeDaemonTokenFromUrl,
   waitForDaemonTokenMessage,
 } from './config/daemon';
-import { normalizeLanguage, type WebShellLanguage } from './i18n';
+import {
+  languageDirection,
+  loadLanguage,
+  normalizeLanguage,
+  type WebShellLanguage,
+} from './i18n';
 import { WebShellThemeId, type WebShellTheme } from './themeContext';
 import { DEFAULT_BRAND_NAME, type WebShellResolvedBrand } from './brandContext';
 import { inferStandaloneBasePath } from './utils/sessionPath';
-import { isDesktopShell } from './utils/externalOpen';
 import {
-  DEFAULT_FOOTER_ITEMS,
   DEFAULT_PRIMARY_NAV_ITEMS,
-  DESKTOP_DEFAULT_FOOTER_ITEMS,
+  resolveDefaultFooterItems,
 } from './components/sidebar/WebShellSidebar';
 
 import 'katex/dist/katex.min.css';
 import './styles/standalone.css';
 
-const DAEMON_BASE_URL = getDaemonBaseUrl();
+const MANAGED_APP = hasManagedAppMarker();
+const DAEMON_BASE_URL = MANAGED_APP ? '' : getDaemonBaseUrl();
 const REQUESTED_DAEMON_TARGET =
-  new URLSearchParams(window.location.search).get('daemon') || '';
+  (!MANAGED_APP && new URLSearchParams(window.location.search).get('daemon')) ||
+  '';
 const INVALID_DAEMON_TARGET =
   Boolean(REQUESTED_DAEMON_TARGET) && !DAEMON_BASE_URL;
 // A `?daemon=` link can name any origin; one this browser has never connected
@@ -242,8 +255,17 @@ function FocusedDaemonWorkspaceProvider({
   );
 }
 
-export function StandaloneApp({ daemonToken }: { daemonToken?: string }) {
+export function StandaloneApp({
+  daemonToken,
+  managedAgentProvider: providedManagedAgentProvider,
+  enableDeploymentUpgrade,
+}: {
+  enableDeploymentUpgrade?: boolean;
+  daemonToken?: string;
+  managedAgentProvider?: ManagedAgentProvider;
+}) {
   const macosOverlayTitlebar = hasMacOSOverlayTitlebar();
+  const defaultFooterItems = useMemo(() => resolveDefaultFooterItems(), []);
   // The entry's own opinion — an explicit URL param or a stored in-app
   // choice. Passed down as the `theme`/`language` host props; `undefined`
   // lets App resolve the daemon's effective settings instead (#11955).
@@ -267,9 +289,13 @@ export function StandaloneApp({ daemonToken }: { daemonToken?: string }) {
   const [navigationBasePath] = useState(() =>
     inferStandaloneBasePath(window.location.pathname),
   );
-  const [managedAgentProvider] = useState(() =>
-    getDevelopmentManagedAgentProvider(),
+  const [developmentManagedAgentProvider] = useState(() =>
+    providedManagedAgentProvider
+      ? undefined
+      : getDevelopmentManagedAgentProvider(),
   );
+  const managedAgentProvider =
+    providedManagedAgentProvider ?? developmentManagedAgentProvider;
   // One-shot ?theme=/?language=/?lang= params are consumed by the useState
   // initializers above; strip them once mounted so a bookmarked URL cannot
   // keep overriding stored preferences on later loads. (The reload retry
@@ -301,6 +327,11 @@ export function StandaloneApp({ daemonToken }: { daemonToken?: string }) {
       );
     }
   }, [documentTheme]);
+  useEffect(() => {
+    const root = document.documentElement;
+    root.lang = documentLanguage;
+    root.dir = languageDirection(documentLanguage);
+  }, [documentLanguage]);
   // A user's in-app choice becomes the entry's own opinion: it overrides
   // settings on later loads and is persisted for the pre-paint script.
   const handleThemeChange = useCallback((nextTheme: WebShellTheme) => {
@@ -396,6 +427,7 @@ export function StandaloneApp({ daemonToken }: { daemonToken?: string }) {
                     onLanguageResolved: handleLanguageResolved,
                     onBrandResolved: handleBrandResolved,
                     managedAgentProvider,
+                    enableDeploymentUpgrade,
                     sidebar: {
                       enabled: true,
                       showLive: true,
@@ -406,9 +438,7 @@ export function StandaloneApp({ daemonToken }: { daemonToken?: string }) {
                         items: DEFAULT_PRIMARY_NAV_ITEMS,
                       },
                       footer: {
-                        items: isDesktopShell()
-                          ? DESKTOP_DEFAULT_FOOTER_ITEMS
-                          : DEFAULT_FOOTER_ITEMS,
+                        items: defaultFooterItems,
                       },
                     },
                     showToolCalls: true,
@@ -417,15 +447,16 @@ export function StandaloneApp({ daemonToken }: { daemonToken?: string }) {
                       : undefined,
                     header: {
                       showMobileAccess: true,
-                      items: [
-                        'title',
-                        'environment',
-                        'rightPanel',
-                        'tokenUsage',
-                        'contextUsage',
-                      ],
+                      // Built from the tsc-checked exhaustive record so a new
+                      // union member cannot be silently unreachable here.
+                      items: Object.keys(
+                        ALL_CHAT_HEADER_ITEMS,
+                      ) as WebShellChatHeaderItem[],
                     },
                     rightPanel: {
+                      // Every WebShellRightPanelItem, so a newly added entry
+                      // is not silently unreachable in the standalone shell
+                      // (main.test.tsx pins the completeness of this list).
                       items: [
                         'files',
                         'review',
@@ -433,6 +464,7 @@ export function StandaloneApp({ daemonToken }: { daemonToken?: string }) {
                         'terminal',
                         'webPreview',
                         'trajectory',
+                        'changeOverview',
                       ],
                     },
                     environmentPanel: {
@@ -440,7 +472,9 @@ export function StandaloneApp({ daemonToken }: { daemonToken?: string }) {
                         'environment',
                         'sources',
                         'subagents',
+                        'subSessions',
                         'backgroundTasks',
+                        'scheduledTasks',
                         'attachments',
                         'artifacts',
                       ],
@@ -461,6 +495,12 @@ export function StandaloneApp({ daemonToken }: { daemonToken?: string }) {
 }
 
 async function main() {
+  if (MANAGED_APP) {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('daemon');
+    url.searchParams.delete('fanout');
+    window.history.replaceState(window.history.state, '', url);
+  }
   const baseUrl = DAEMON_BASE_URL || window.location.origin;
   const storedToken = INVALID_DAEMON_TARGET
     ? undefined
@@ -483,15 +523,19 @@ async function main() {
     document.documentElement.hasAttribute('data-web-shell-unsupported-browser')
   )
     return;
-  const pairing = await exchangePairingCode(
-    INVALID_DAEMON_TARGET ? '' : baseUrl,
-  );
+  const bootLanguage =
+    getInitialLanguage() ?? normalizeLanguage(navigator.language);
+  const localeReady = loadLanguage(bootLanguage);
+  const pairing = MANAGED_APP
+    ? undefined
+    : await exchangePairingCode(INVALID_DAEMON_TARGET ? '' : baseUrl);
   const daemonToken =
     pairing?.token ??
     storedToken ??
     (!INVALID_DAEMON_TARGET && baseUrl === window.location.origin
       ? await waitForDaemonTokenMessage()
       : undefined);
+  if (localeReady) await localeReady;
 
   const container = document.getElementById('root');
   // Boot can outlast the watchdog's grace period (a slow daemon, a token
@@ -510,13 +554,27 @@ async function main() {
         // The auth gate renders before settings are reachable, so it keeps
         // the browser-locale default; the app itself now receives "no
         // opinion" (undefined) and lets the daemon's settings win.
-        language={getInitialLanguage() ?? normalizeLanguage(navigator.language)}
+        language={bootLanguage}
         initialAddress={REQUESTED_DAEMON_TARGET || baseUrl}
         theme={getInitialTheme()}
         invalidTarget={INVALID_DAEMON_TARGET}
         unconfirmedTarget={UNCONFIRMED_DAEMON_TARGET}
       >
-        {(token) => <StandaloneApp daemonToken={token} />}
+        {(token) =>
+          MANAGED_APP ? (
+            <ManagedStandaloneApp daemonToken={token} language={bootLanguage}>
+              {(managedAgentProvider, enableDeploymentUpgrade) => (
+                <StandaloneApp
+                  enableDeploymentUpgrade={enableDeploymentUpgrade}
+                  daemonToken={token}
+                  managedAgentProvider={managedAgentProvider}
+                />
+              )}
+            </ManagedStandaloneApp>
+          ) : (
+            <StandaloneApp daemonToken={token} />
+          )
+        }
       </StandaloneAuth>
     </React.StrictMode>,
   );

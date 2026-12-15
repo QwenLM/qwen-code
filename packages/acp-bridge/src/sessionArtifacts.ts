@@ -8,29 +8,35 @@ import { createHash } from 'node:crypto';
 import { promises as fs, type BigIntStats, type Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  collectRecordableWorkspaceFiles,
-  deleteArtifactSnapshot,
-  retainArtifactSnapshot,
-  Storage,
-  isOfficeDocumentExtension,
   isPrototypeMetadataKey,
-  isRecordableDerivedChild,
   isAdoptableContentFingerprintKey,
   isReservedWorkspaceMetadataKey,
   getWebPreviewSnapshotId,
-  MAX_DIRECTORY_ARTIFACT_DEPTH,
-  MAX_DIRECTORY_ARTIFACT_FILES,
+  isNonSnapshotPublishedFileUrl,
+  MAX_PERSISTED_TURN_ATTRIBUTIONS,
   PUBLISHED_CONTENT_SHA256_METADATA_KEY,
   metadataBudgetBytes,
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
-  pathHasSkippedDirectoryComponent,
   sessionArtifactIdentityKey,
   stableSessionArtifactId,
   WORKSPACE_CONTENT_MTIME_MS_METADATA_KEY,
   WORKSPACE_CONTENT_SHA256_METADATA_KEY,
   WORKSPACE_CONTENT_SIZE_BYTES_METADATA_KEY,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
+import {
+  deleteArtifactSnapshot,
+  retainArtifactSnapshot,
+} from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
+import { isRecordableDerivedChild } from '@qwen-code/qwen-code-core/tools/artifact/derived-child.js';
+import {
+  collectRecordableWorkspaceFiles,
+  isOfficeDocumentExtension,
+  MAX_DIRECTORY_ARTIFACT_DEPTH,
+  MAX_DIRECTORY_ARTIFACT_FILES,
+  pathHasSkippedDirectoryComponent,
+} from '@qwen-code/qwen-code-core/utils/workspace-artifact-directory.js';
 import type {
   PersistedSessionArtifact,
   RebuiltSessionArtifactSnapshot,
@@ -39,6 +45,8 @@ import type {
   SessionArtifactRestoreState,
   SessionArtifactRetention,
   SessionArtifactSnapshotRecordPayload,
+  SessionArtifactTurnAction,
+  SessionArtifactTurnAttribution,
 } from '@qwen-code/qwen-code-core';
 import {
   isUnverifiableIdentityError,
@@ -71,6 +79,14 @@ export type DaemonSessionArtifactRetention = Exclude<
   SessionArtifactRetention,
   'pinned'
 >;
+export type DaemonSessionArtifactTurnAction = SessionArtifactTurnAction;
+export type DaemonSessionArtifactTurnAttribution =
+  SessionArtifactTurnAttribution;
+
+export interface SessionArtifactListFilter {
+  turnId?: string;
+  turnIds?: readonly string[];
+}
 
 const SOURCE_RESERVATIONS: Record<DaemonSessionArtifactSource, number> = {
   tool: 100,
@@ -84,6 +100,12 @@ const MAX_SNAPSHOT_BACKOFF_MULTIPLIER = 4;
 const MAX_TOMBSTONED_IDS = 500;
 const MAX_STICKY_EPHEMERAL_IDS = 500;
 const MAX_WORKSPACE_HASH_BYTES = 100 * 1024 * 1024;
+// Built-in file-write tools whose results auto-record workspace artifacts.
+const WORKSPACE_AUTO_RECORD_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'write_file',
+  'edit',
+  'notebook_edit',
+]);
 const SECRET_TOKEN_VALUE_PATTERN =
   /(?:^|\s)(?:bearer\s+\S{8,}|sk-[A-Za-z0-9_-]{12,}|(?:gh[pousr]|github_pat)_[A-Za-z0-9_/-]{12,}|[a-f0-9]{40,}|[A-Za-z0-9+/]{48,}={0,2})(?:$|\s)/i;
 const RESTORE_FAILED_WARNING_PREFIX = 'artifact snapshot restore failed';
@@ -114,14 +136,28 @@ export interface SessionArtifactInput extends ToolArtifactLike {
   source?: DaemonSessionArtifactSource;
   retention?: DaemonSessionArtifactRetention;
   clientRetained?: boolean;
+  turnId?: string;
+  /**
+   * Internal session-scoped monotonic ordering sequence captured when the turn
+   * or deferred batch arrived, used to prevent out-of-order replays from
+   * regressing latest `turnId`. Never exposed on public wire payloads.
+   */
+  turnOrder?: number;
   toolCallId?: string;
   toolName?: string;
   hookEventName?: string;
   clientId?: string;
+  /**
+   * Refresh an existing workspace artifact at `workspacePath`; never create
+   * one. Dropped when `workspacePath` is absent.
+   */
+  updateOnly?: boolean;
 }
 
 type RestoreSessionArtifactInput = Omit<SessionArtifactInput, 'retention'> & {
   retention?: SessionArtifactRetention;
+  revision?: number;
+  turnAttributions?: DaemonSessionArtifactTurnAttribution[];
 };
 
 export interface DaemonSessionArtifact {
@@ -145,6 +181,9 @@ export interface DaemonSessionArtifact {
   clientRetained: boolean;
   createdAt: string;
   updatedAt: string;
+  turnId?: string;
+  revision?: number;
+  turnAttributions?: DaemonSessionArtifactTurnAttribution[];
   toolCallId?: string;
   toolName?: string;
   hookEventName?: string;
@@ -239,6 +278,14 @@ interface SessionArtifactStoreOptions {
   runtimeBaseDir?: string;
   maxArtifacts?: number;
   persistence?: SessionArtifactPersistence;
+  /**
+   * Configured `worktree.root` (or lazy resolver) for the owning workspace so
+   * dot-prefixed custom roots (such as `.worktrees/<slug>/...`) do not trip
+   * the skipped-directory gate during directory artifact expansion.
+   */
+  worktreeRoot?:
+    | string
+    | (() => string | undefined | Promise<string | undefined>);
 }
 
 interface NormalizedArtifact extends DaemonSessionArtifact {
@@ -247,6 +294,7 @@ interface NormalizedArtifact extends DaemonSessionArtifact {
   retentionExplicit: boolean;
   retentionSource: DaemonSessionArtifactSource;
   trustedPublisher: boolean;
+  latestTurnOrder?: number;
   lastStatAt?: number;
 }
 
@@ -272,12 +320,18 @@ export class SessionArtifactStore {
   private readonly runtimeBaseDir: string;
   private readonly maxArtifacts: number;
   private readonly persistence?: SessionArtifactPersistence;
+  private readonly worktreeRootOption?:
+    | string
+    | (() => string | undefined | Promise<string | undefined>);
   private readonly artifacts = new Map<string, StoredArtifact>();
   private receivedSeq = 0;
   private insertSeq = 0;
   private persistenceSeq = 0;
   private durableEventsSinceSnapshot = 0;
   private consecutiveSnapshotFailures = 0;
+  private readonly turnOrderByTurnId = new Map<string, number>();
+  private nextTurnOrder = 0;
+  private nextReplayTurnOrder = Number.MIN_SAFE_INTEGER;
   private realWorkspaceCwdPromise?: Promise<string>;
   private operationQueue: Promise<void> = Promise.resolve();
   private readonly tombstonedIds = new Set<string>();
@@ -299,26 +353,102 @@ export class SessionArtifactStore {
     this.runtimeBaseDir = options.runtimeBaseDir ?? Storage.getRuntimeBaseDir();
     this.maxArtifacts = options.maxArtifacts ?? 200;
     this.persistence = options.persistence;
+    this.worktreeRootOption = options.worktreeRoot;
+  }
+
+  private async resolveConfiguredWorktreeRoot(): Promise<string | undefined> {
+    if (this.worktreeRootOption === undefined) return undefined;
+    try {
+      const value =
+        typeof this.worktreeRootOption === 'function'
+          ? await this.worktreeRootOption()
+          : this.worktreeRootOption;
+      return typeof value === 'string' && value.length > 0 ? value : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   inputBatchLimit(): number {
     return this.maxArtifacts * 2;
   }
 
+  resolveTurnOrder(turnId: string, source: 'live' | 'replay' = 'live'): number {
+    const existing = this.turnOrderByTurnId.get(turnId);
+    if (existing !== undefined) {
+      return existing;
+    }
+    // Replay still needs relative order when rebuilding artifacts without a
+    // snapshot, but cannot outrank restored (zero) or live (positive) turns.
+    const assigned =
+      source === 'replay' ? ++this.nextReplayTurnOrder : ++this.nextTurnOrder;
+    this.turnOrderByTurnId.set(turnId, assigned);
+    return assigned;
+  }
+
+  private recordTurnOrder(turnId: string, explicitOrder?: number): number {
+    const existing = this.turnOrderByTurnId.get(turnId);
+    if (existing !== undefined) return existing;
+    if (explicitOrder !== undefined) {
+      this.turnOrderByTurnId.set(turnId, explicitOrder);
+      if (explicitOrder > this.nextTurnOrder) {
+        this.nextTurnOrder = explicitOrder;
+      }
+      return explicitOrder;
+    }
+    return this.resolveTurnOrder(turnId);
+  }
+
+  private seedRestoredTurnOrders(): void {
+    // Snapshot timestamps are write times, not admission order. Restored turns
+    // tie at zero so they cannot displace another artifact's persisted latest
+    // turn, but admitted live turns (including deferred writes) still can.
+    for (const artifact of this.artifacts.values()) {
+      for (const { turnId } of artifact.turnAttributions ?? []) {
+        if (!this.turnOrderByTurnId.has(turnId)) {
+          this.turnOrderByTurnId.set(turnId, 0);
+        }
+      }
+      if (artifact.turnId) {
+        const order = Math.max(
+          this.turnOrderByTurnId.get(artifact.turnId) ?? 0,
+          0,
+        );
+        this.turnOrderByTurnId.set(artifact.turnId, order);
+        artifact.latestTurnOrder = order;
+      }
+    }
+  }
+
   resetWorkspaceResolutionCache(): void {
     this.realWorkspaceCwdPromise = undefined;
   }
 
-  async list(): Promise<SessionArtifactsEnvelope> {
+  // Synchronous public projection shared by list() and listRestored(). It must
+  // stay plain (no enqueue): listRestored() calls it from inside its own
+  // enqueue, and a nested enqueue would queue behind the outer one and never
+  // resolve.
+  private snapshotPublicArtifacts(): DaemonSessionArtifact[] {
+    return Array.from(this.artifacts.values())
+      .sort((a, b) => a.insertSeq - b.insertSeq)
+      .map(toPublicArtifact);
+  }
+
+  async list(
+    filter?: SessionArtifactListFilter,
+  ): Promise<SessionArtifactsEnvelope> {
+    const normalizedFilter = normalizeSessionArtifactListFilter(filter);
     return this.enqueue(async () => {
       await this.refreshWorkspaceStatuses();
       await this.forgetVanishedAutoRecordedArtifacts();
+      const allArtifacts = this.snapshotPublicArtifacts();
+      const artifacts = normalizedFilter
+        ? filterArtifactsByTurn(allArtifacts, normalizedFilter)
+        : allArtifacts;
       return {
         v: 1,
         sessionId: this.sessionId,
-        artifacts: Array.from(this.artifacts.values())
-          .sort((a, b) => a.insertSeq - b.insertSeq)
-          .map(toPublicArtifact),
+        artifacts,
         generatedAt: new Date().toISOString(),
         limits: { maxArtifacts: this.maxArtifacts },
         ...(this.lastRestoreWarnings.length > 0
@@ -329,6 +459,20 @@ export class SessionArtifactStore {
           : {}),
       };
     });
+  }
+
+  // Restored-snapshot read for the load/resume response. Skips the workspace
+  // status refresh so it adds no stat/hash latency to session restore; the
+  // client's normal gated list() refreshes status shortly after.
+  async listRestored(): Promise<DaemonSessionArtifact[]> {
+    return this.enqueue(async () => this.snapshotPublicArtifacts());
+  }
+
+  // Synchronous live public artifact count for session summaries. Reads the
+  // committed map size without enqueueing or refreshing workspace status, so
+  // the synchronous summary projection can call it on the list path.
+  count(): number {
+    return this.artifacts.size;
   }
 
   async get(artifactId: string): Promise<DaemonSessionArtifact | undefined> {
@@ -368,6 +512,12 @@ export class SessionArtifactStore {
       const warningDetails: SessionArtifactWarningDetail[] = [];
       for (const input of inputs) {
         try {
+          if (await this.isUnmatchedWorkspaceUpdate(input)) {
+            writeStderrLine(
+              `[artifacts] session=${this.sessionId} action=dropped reason="unmatched workspace update" workspacePath=${JSON.stringify(input.workspacePath ?? '')}`,
+            );
+            continue;
+          }
           const expanded = await this.expandWorkspaceDirectoryInput(input);
           for (const item of expanded.inputs) {
             try {
@@ -443,9 +593,13 @@ export class SessionArtifactStore {
           }
 
           try {
-            this.denyCrossClientMutation('upsert', existing.id, existing, {
-              clientId: artifact.clientId,
-            });
+            // Agent file writes keep a client-owned artifact's content in
+            // sync; the merge never takes over its title, source, or owner.
+            if (!isWorkspaceAutoRecordInput(artifact)) {
+              this.denyCrossClientMutation('upsert', existing.id, existing, {
+                clientId: artifact.clientId,
+              });
+            }
           } catch (error) {
             if (validationStrict) {
               throw error;
@@ -456,7 +610,16 @@ export class SessionArtifactStore {
             }
             throw error;
           }
-          const updated = mergeArtifact(existing, artifact);
+          const admittedOrder = existing.turnId
+            ? this.turnOrderByTurnId.get(existing.turnId)
+            : undefined;
+          const updated = mergeArtifact(
+            admittedOrder === undefined ||
+              admittedOrder === existing.latestTurnOrder
+              ? existing
+              : { ...existing, latestTurnOrder: admittedOrder },
+            artifact,
+          );
           if (updated.changed) {
             const supersededHosted =
               updated.artifact.id === existing.id &&
@@ -664,8 +827,43 @@ export class SessionArtifactStore {
     return undefined;
   }
 
+  /**
+   * An `updateOnly` input, or an auto-recorded file write whose artifact the
+   * user deleted, may only refresh an artifact that already exists. Resolved
+   * before the input is stat'd or hashed so unknown files cost nothing.
+   */
+  private async isUnmatchedWorkspaceUpdate(
+    input: SessionArtifactInput,
+  ): Promise<boolean> {
+    const updateOnly = input.updateOnly === true;
+    if (!updateOnly && !isWorkspaceAutoRecordInput(input)) {
+      return false;
+    }
+    if (!input.workspacePath) {
+      return updateOnly;
+    }
+    const workspacePath = normalizeWorkspacePath(
+      input.workspacePath,
+      await this.getRealWorkspaceCwdForValidation(),
+    );
+    const id = stableSessionArtifactId(
+      this.sessionId,
+      buildIdentityKey({ workspacePath }),
+    );
+    if (!updateOnly && !this.tombstonedIds.has(id)) {
+      return false;
+    }
+    return (
+      !this.artifacts.has(id) &&
+      !this.findPublishedWorkspaceTarget({
+        storage: 'workspace',
+        workspacePath,
+      })
+    );
+  }
+
   private findPublishedWorkspaceTarget(
-    artifact: NormalizedArtifact,
+    artifact: Pick<NormalizedArtifact, 'storage' | 'workspacePath'>,
   ): StoredArtifact | undefined {
     if (artifact.storage !== 'workspace' || !artifact.workspacePath) {
       return undefined;
@@ -685,10 +883,77 @@ export class SessionArtifactStore {
     return undefined;
   }
 
+  async readPersistedLibrary(
+    snapshot: RebuiltSessionArtifactSnapshot,
+  ): Promise<SessionArtifactsEnvelope> {
+    const artifacts: DaemonSessionArtifact[] = [];
+    const warnings = [...snapshot.warnings];
+    for (const artifact of snapshot.artifacts) {
+      if (this.dropLegacyLocalPublished(artifact)) continue;
+      if (artifact.retention === 'pinned') {
+        warnings.push(
+          `pinned artifact ${artifact.id} downgraded to restorable; runtime does not support pinned retention`,
+        );
+      }
+      try {
+        const normalized = await this.normalizeInput(
+          {
+            ...persistedArtifactToInput(artifact),
+            retention:
+              artifact.retention === 'pinned'
+                ? 'restorable'
+                : artifact.retention,
+          },
+          0,
+          artifact.storage === 'published' &&
+            !isNonSnapshotFileLocator(artifact),
+          {
+            metadataBudget: 'persisted',
+            workspaceAccess: 'metadata-only',
+            workspaceStatus: artifact.status,
+            hashWorkspaceContent: false,
+            fromRestore: true,
+          },
+        );
+        if (normalized.id !== artifact.id)
+          throw new Error('Artifact identity mismatch');
+        artifacts.push(
+          toPublicArtifact({
+            ...normalized,
+            createdAt: artifact.createdAt,
+            updatedAt: artifact.updatedAt,
+            persistedAt: artifact.persistedAt,
+            restoreState: 'restored',
+            persistenceWarning:
+              normalized.status !== 'available'
+                ? 'metadata_only_restore'
+                : undefined,
+          }),
+        );
+      } catch {
+        warnings.push(`artifact ${artifact.id} is unavailable`);
+      }
+    }
+    return {
+      v: 1,
+      sessionId: this.sessionId,
+      artifacts,
+      generatedAt: new Date().toISOString(),
+      limits: { maxArtifacts: this.maxArtifacts },
+      ...(warnings.length ? { warnings } : {}),
+    };
+  }
+
   async remove(
     artifactId: string,
-    options?: { clientId?: string },
+    options?: { clientId?: string; workspaceOwner?: boolean; turnId?: string },
   ): Promise<SessionArtifactMutationResult> {
+    const removedTurnId = normalizeString(
+      options?.turnId,
+      'turnId',
+      200,
+      false,
+    );
     return this.enqueue(async () => {
       const existing = this.artifacts.get(artifactId);
       if (!existing) {
@@ -697,11 +962,14 @@ export class SessionArtifactStore {
       // Client-created artifacts with an owner require the same client id.
       // Tool/hook artifacts are session-scoped outputs and may be removed by
       // any caller that already passed session mutation auth.
-      this.denyCrossClientMutation('remove', artifactId, existing, options);
+      // Management routes act for the authenticated workspace owner; legacy
+      // client routes cannot grant this authority.
+      if (!options?.workspaceOwner)
+        this.denyCrossClientMutation('remove', artifactId, existing, options);
       const removedAt = new Date().toISOString();
       const removedArtifact = isNonSnapshotPublishedFileUrl(existing)
         ? undefined
-        : toRemovedPublicArtifact(existing, removedAt);
+        : toRemovedPublicArtifact(existing, removedAt, removedTurnId);
       const removeChange: InternalSessionArtifactChange = {
         action: 'removed',
         artifactId,
@@ -842,6 +1110,7 @@ export class SessionArtifactStore {
               metadataBudget: 'persisted',
               workspaceExpected: workspaceExpectedFromArtifact(artifact),
               hashWorkspaceContent: false,
+              fromRestore: true,
               ...(options.workspaceAccess === 'metadata-only'
                 ? {
                     workspaceAccess: 'metadata-only' as const,
@@ -953,6 +1222,7 @@ export class SessionArtifactStore {
           insertSeq: ++this.insertSeq,
         });
       }
+      this.seedRestoredTurnOrders();
       this.legacyOnlyRestore = restoredCount === 0 && expectedExpiredDrops > 0;
       this.logLegacyLocalPublishedDrops(
         droppedLegacyIds.filter((id) => !this.artifacts.has(id)),
@@ -1089,6 +1359,7 @@ export class SessionArtifactStore {
           metadataBudget: 'persisted',
           workspaceExpected: workspaceExpectedFromArtifact(artifact),
           hashWorkspaceContent: false,
+          fromRestore: true,
           ...(metadataOnly
             ? {
                 workspaceAccess: 'metadata-only' as const,
@@ -1241,6 +1512,10 @@ export class SessionArtifactStore {
     }
 
     const sequence = this.persistenceSeq + 1;
+    let restorableCount = 0;
+    for (const artifact of this.artifacts.values()) {
+      if (isRestorableArtifact(artifact)) restorableCount++;
+    }
     const payload: SessionArtifactEventRecordPayload = {
       v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
       sessionId: this.sessionId,
@@ -1249,6 +1524,7 @@ export class SessionArtifactStore {
       changes: durableChanges.map((change) =>
         toPersistedChange(change, recordedAt),
       ),
+      artifactCount: restorableCount,
     };
 
     try {
@@ -1324,11 +1600,7 @@ export class SessionArtifactStore {
     sequence: number,
   ): SessionArtifactSnapshotRecordPayload {
     const artifacts = Array.from(this.artifacts.values())
-      .filter(
-        (artifact) =>
-          artifact.retention !== 'ephemeral' &&
-          !isNonSnapshotPublishedFileUrl(artifact),
-      )
+      .filter(isRestorableArtifact)
       .sort((a, b) => a.insertSeq - b.insertSeq)
       .map((artifact) => toPersistedArtifact(artifact, recordedAt));
     const stickyEphemeralIds = Array.from(this.stickyEphemeralIds).filter(
@@ -1595,11 +1867,14 @@ export class SessionArtifactStore {
         'workspacePath',
       );
     }
+    const configuredWorktreeRoot = await this.resolveConfiguredWorktreeRoot();
     if (
       pathHasSkippedDirectoryComponent(
         resolvedRelative.split(path.sep).join('/'),
+        configuredWorktreeRoot,
       ) ||
-      (walkRelative && pathHasSkippedDirectoryComponent(walkRelative))
+      (walkRelative &&
+        pathHasSkippedDirectoryComponent(walkRelative, configuredWorktreeRoot))
     ) {
       throw new SessionArtifactValidationError(
         'workspacePath is a skipped directory and cannot be recorded',
@@ -1714,6 +1989,7 @@ export class SessionArtifactStore {
       hashWorkspaceContent?: boolean;
       workspaceAccess?: 'metadata-only';
       workspaceStatus?: DaemonSessionArtifactStatus;
+      fromRestore?: boolean;
     } = {},
   ): Promise<NormalizedArtifact> {
     if (!input || typeof input !== 'object') {
@@ -1825,6 +2101,43 @@ export class SessionArtifactStore {
       );
     }
 
+    const toolCallId = normalizeString(
+      input.toolCallId,
+      'toolCallId',
+      200,
+      false,
+    );
+    const hookEventName = normalizeString(
+      input.hookEventName,
+      'hookEventName',
+      200,
+      false,
+    );
+    // Only explicit turnId from the ingress path stamps attribution; never fall
+    // back to ambient promptIdContext (which spans background continuations in
+    // `qwen serve` and can diverge from the session's active turn).
+    const turnId = normalizeString(input.turnId, 'turnId', 200, false);
+    const explicitTurnOrder = normalizeTurnOrder(input.turnOrder);
+    const latestTurnOrder =
+      turnId && !options.fromRestore
+        ? source === 'client'
+          ? this.turnOrderByTurnId.get(turnId)
+          : this.recordTurnOrder(turnId, explicitTurnOrder)
+        : undefined;
+    const revision = options.fromRestore ? input.revision : 1;
+    const turnAttributions = options.fromRestore
+      ? cloneTurnAttributions(input.turnAttributions)
+      : turnId
+        ? [
+            buildTurnAttribution(turnId, 'created', 1, now, {
+              toolCallId,
+              toolName,
+              source,
+              hookEventName,
+            }),
+          ]
+        : undefined;
+
     return {
       id,
       identityKey,
@@ -1832,6 +2145,7 @@ export class SessionArtifactStore {
       retentionExplicit,
       retentionSource: source,
       trustedPublisher,
+      ...(latestTurnOrder !== undefined ? { latestTurnOrder } : {}),
       kind,
       storage,
       source,
@@ -1864,14 +2178,12 @@ export class SessionArtifactStore {
           : true),
       createdAt: now,
       updatedAt: now,
-      toolCallId: normalizeString(input.toolCallId, 'toolCallId', 200, false),
+      ...(turnId ? { turnId } : {}),
+      ...(revision !== undefined ? { revision } : {}),
+      ...(turnAttributions ? { turnAttributions } : {}),
+      toolCallId,
       toolName,
-      hookEventName: normalizeString(
-        input.hookEventName,
-        'hookEventName',
-        200,
-        false,
-      ),
+      hookEventName,
       clientId: normalizeString(input.clientId, 'clientId', 200, false),
     };
   }
@@ -2242,6 +2554,15 @@ function mergeBatchArtifact(
     existing.storage !== 'published' &&
     next.storage === 'published' &&
     next.trustedPublisher;
+  const hasExistingTurn =
+    existing.turnId !== undefined ||
+    (existing.turnAttributions !== undefined &&
+      existing.turnAttributions.length > 0);
+  const advanceTurn = shouldAdvanceLatestTurnId(
+    existing,
+    next.turnId,
+    next.latestTurnOrder,
+  );
   if (publishedUpgrade) {
     const merged: NormalizedArtifact = {
       ...existing,
@@ -2268,6 +2589,20 @@ function mergeBatchArtifact(
         existing.persistenceWarning ?? next.persistenceWarning,
       persistedAt: existing.persistedAt ?? next.persistedAt,
       clientRetained: existing.clientRetained || next.clientRetained,
+      turnId: advanceTurn ? next.turnId : existing.turnId,
+      latestTurnOrder: advanceTurn
+        ? (next.latestTurnOrder ?? existing.latestTurnOrder)
+        : existing.latestTurnOrder,
+      revision: existing.revision ?? next.revision,
+      turnAttributions: next.turnId
+        ? mergeTurnAttributions(
+            existing,
+            next,
+            hasExistingTurn ? 'updated' : 'created',
+            existing.revision ?? next.revision ?? 1,
+            next.updatedAt,
+          )
+        : cloneTurnAttributions(existing.turnAttributions),
       lastStatAt: undefined,
     };
     delete merged.workspacePath;
@@ -2288,7 +2623,15 @@ function mergeBatchArtifact(
     toolName: refreshDisplay ? next.toolName : existing.toolName,
     source: refreshDisplay ? next.source : existing.source,
     hookEventName: refreshDisplay ? next.hookEventName : existing.hookEventName,
-    toolCallId: refreshDisplay ? next.toolCallId : existing.toolCallId,
+    toolCallId:
+      refreshDisplay || isLatestWorkspaceWrite(existing, next)
+        ? next.toolCallId
+        : existing.toolCallId,
+    turnId: advanceTurn ? next.turnId : existing.turnId,
+    latestTurnOrder: advanceTurn
+      ? (next.latestTurnOrder ?? existing.latestTurnOrder)
+      : existing.latestTurnOrder,
+    revision: existing.revision ?? next.revision,
     status: next.status,
     sizeBytes: mergeSizeBytes(existing, next),
     metadata: stripDerivedFromTitleMarker(
@@ -2301,6 +2644,24 @@ function mergeBatchArtifact(
     lastStatAt: next.lastStatAt ?? existing.lastStatAt,
   };
   coerceNonSnapshotPublishedFile(merged);
+  const contentChanged = !artifactRevisionFieldsEqual(
+    toPublicArtifact(existing),
+    toPublicArtifact(merged),
+  );
+  const batchAction: DaemonSessionArtifactTurnAction = !hasExistingTurn
+    ? 'created'
+    : contentChanged
+      ? 'updated'
+      : 'referenced';
+  merged.turnAttributions = next.turnId
+    ? mergeTurnAttributions(
+        existing,
+        next,
+        batchAction,
+        existing.revision ?? next.revision ?? 1,
+        next.updatedAt,
+      )
+    : cloneTurnAttributions(existing.turnAttributions);
   return merged;
 }
 
@@ -2405,8 +2766,67 @@ function mergeArtifact(
       stripExpandedFromDirectoryMarker(next.metadata),
     );
   }
+  if (isLatestWorkspaceWrite(existing, incoming)) {
+    next.toolCallId = incoming.toolCallId;
+  }
 
   coerceMergedPublishedFile(next, wasDurablyJournaled(existing));
+
+  const contentChanged = !artifactRevisionFieldsEqual(
+    toPublicArtifact(existing),
+    toPublicArtifact(next),
+  );
+  if (contentChanged) {
+    const nextRevision = (existing.revision ?? 1) + 1;
+    next.revision = nextRevision;
+    if (incoming.turnId) {
+      if (
+        shouldAdvanceLatestTurnId(
+          existing,
+          incoming.turnId,
+          incoming.latestTurnOrder,
+        )
+      ) {
+        next.turnId = incoming.turnId;
+        next.latestTurnOrder =
+          incoming.latestTurnOrder ?? existing.latestTurnOrder;
+      }
+      next.turnAttributions = mergeTurnAttributions(
+        existing,
+        incoming,
+        'updated',
+        nextRevision,
+        now,
+      );
+    } else {
+      next.turnAttributions = cloneTurnAttributions(existing.turnAttributions);
+    }
+  } else if (incoming.turnId) {
+    if (
+      shouldAdvanceLatestTurnId(
+        existing,
+        incoming.turnId,
+        incoming.latestTurnOrder,
+      )
+    ) {
+      next.turnId = incoming.turnId;
+      next.latestTurnOrder =
+        incoming.latestTurnOrder ?? existing.latestTurnOrder;
+    }
+    if (!hasTurnAttribution(existing, incoming.turnId)) {
+      const currentRevision = existing.revision ?? 1;
+      next.revision = currentRevision;
+      next.turnAttributions = mergeTurnAttributions(
+        existing,
+        incoming,
+        'referenced',
+        currentRevision,
+        now,
+      );
+    }
+  } else {
+    next.turnAttributions = cloneTurnAttributions(existing.turnAttributions);
+  }
 
   const changed = !publicArtifactsEqual(
     toPublicArtifact(existing),
@@ -2484,7 +2904,7 @@ function shouldRefreshWorkspaceDisplay(
   );
 }
 
-export function publicArtifactsEqual(
+function artifactRevisionFieldsEqual(
   a: DaemonSessionArtifact,
   b: DaemonSessionArtifact,
 ): boolean {
@@ -2492,8 +2912,6 @@ export function publicArtifactsEqual(
     a.id === b.id &&
     a.kind === b.kind &&
     a.storage === b.storage &&
-    a.source === b.source &&
-    a.status === b.status &&
     a.title === b.title &&
     a.description === b.description &&
     a.workspacePath === b.workspacePath &&
@@ -2501,7 +2919,18 @@ export function publicArtifactsEqual(
     a.url === b.url &&
     a.mimeType === b.mimeType &&
     a.sizeBytes === b.sizeBytes &&
-    metadataEqual(a.metadata, b.metadata) &&
+    metadataEqual(a.metadata, b.metadata)
+  );
+}
+
+export function publicArtifactsEqual(
+  a: DaemonSessionArtifact,
+  b: DaemonSessionArtifact,
+): boolean {
+  return (
+    artifactRevisionFieldsEqual(a, b) &&
+    a.source === b.source &&
+    a.status === b.status &&
     a.retention === b.retention &&
     a.restoreState === b.restoreState &&
     a.persistenceWarning === b.persistenceWarning &&
@@ -2512,7 +2941,246 @@ export function publicArtifactsEqual(
     a.toolCallId === b.toolCallId &&
     a.toolName === b.toolName &&
     a.hookEventName === b.hookEventName &&
-    a.clientId === b.clientId
+    a.clientId === b.clientId &&
+    a.turnId === b.turnId &&
+    a.revision === b.revision &&
+    turnAttributionsEqual(a.turnAttributions, b.turnAttributions)
+  );
+}
+
+function turnAttributionsEqual(
+  a: readonly DaemonSessionArtifactTurnAttribution[] | undefined,
+  b: readonly DaemonSessionArtifactTurnAttribution[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  // Intentionally ignore `updatedAt` so an unchanged same-turn re-record later
+  // in the same turn stays an idempotent no-op without emitting a timestamp-only
+  // journal event.
+  return a.every((left, index) => {
+    const right = b[index];
+    return (
+      right !== undefined &&
+      left.turnId === right.turnId &&
+      left.action === right.action &&
+      left.revision === right.revision &&
+      left.toolCallId === right.toolCallId &&
+      left.toolName === right.toolName &&
+      left.source === right.source &&
+      left.hookEventName === right.hookEventName
+    );
+  });
+}
+
+function buildTurnAttribution(
+  turnId: string,
+  action: DaemonSessionArtifactTurnAction,
+  revision: number,
+  updatedAt: string,
+  details: Partial<
+    Pick<
+      DaemonSessionArtifact,
+      'toolCallId' | 'toolName' | 'source' | 'hookEventName'
+    >
+  >,
+): DaemonSessionArtifactTurnAttribution {
+  return {
+    turnId,
+    action,
+    revision,
+    updatedAt,
+    ...(details.toolCallId ? { toolCallId: details.toolCallId } : {}),
+    ...(details.toolName ? { toolName: details.toolName } : {}),
+    ...(details.source ? { source: details.source } : {}),
+    ...(details.hookEventName ? { hookEventName: details.hookEventName } : {}),
+  };
+}
+
+function cloneTurnAttributions(
+  attributions: readonly DaemonSessionArtifactTurnAttribution[] | undefined,
+): DaemonSessionArtifactTurnAttribution[] | undefined {
+  if (!attributions || attributions.length === 0) return undefined;
+  return attributions.map((entry) => ({ ...entry }));
+}
+
+function hasTurnAttribution(
+  artifact: Pick<DaemonSessionArtifact, 'turnId' | 'turnAttributions'>,
+  turnId: string,
+): boolean {
+  if (artifact.turnAttributions && artifact.turnAttributions.length > 0) {
+    return artifact.turnAttributions.some((entry) => entry.turnId === turnId);
+  }
+  return artifact.turnId === turnId;
+}
+
+function normalizeTurnOrder(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw)) {
+    throw new SessionArtifactValidationError(
+      'turnOrder must be a safe integer',
+      'turnOrder',
+    );
+  }
+  return raw;
+}
+
+// A delayed upsert from an earlier turn must not regress latest `turnId`
+// backward from a newer turn that owns the artifact. Prefer the monotonic
+// session turn order over membership in the bounded attribution list so
+// unattributed delayed replays also keep the newer latest `turnId`.
+function shouldAdvanceLatestTurnId(
+  existing: Pick<
+    NormalizedArtifact,
+    'turnId' | 'latestTurnOrder' | 'turnAttributions'
+  >,
+  incomingTurnId: string | undefined,
+  incomingTurnOrder: number | undefined,
+): incomingTurnId is string {
+  if (!incomingTurnId) return false;
+  if (!existing.turnId || existing.turnId === incomingTurnId) return true;
+  if (existing.latestTurnOrder !== undefined) {
+    return (
+      incomingTurnOrder !== undefined &&
+      incomingTurnOrder > existing.latestTurnOrder
+    );
+  }
+  return (
+    incomingTurnOrder !== undefined ||
+    !hasTurnAttribution(existing, incomingTurnId)
+  );
+}
+
+function mergeTurnAttributions(
+  existing: Pick<
+    DaemonSessionArtifact,
+    | 'turnId'
+    | 'revision'
+    | 'updatedAt'
+    | 'createdAt'
+    | 'turnAttributions'
+    | 'toolCallId'
+    | 'toolName'
+    | 'source'
+    | 'hookEventName'
+  >,
+  incoming: Partial<
+    Pick<
+      DaemonSessionArtifact,
+      'turnId' | 'toolCallId' | 'toolName' | 'source' | 'hookEventName'
+    >
+  >,
+  action: DaemonSessionArtifactTurnAction,
+  revision: number,
+  updatedAt: string,
+): DaemonSessionArtifactTurnAttribution[] | undefined {
+  const turnId = incoming.turnId;
+  if (!turnId) {
+    return cloneTurnAttributions(existing.turnAttributions);
+  }
+  const list = cloneTurnAttributions(existing.turnAttributions) ?? [];
+  if (list.length === 0 && existing.turnId) {
+    list.push(
+      buildTurnAttribution(
+        existing.turnId,
+        'created',
+        existing.revision ?? 1,
+        existing.createdAt,
+        existing,
+      ),
+    );
+  }
+  const index = list.findIndex((entry) => entry.turnId === turnId);
+  if (index >= 0) {
+    const previous = list[index]!;
+    const mergedAction: DaemonSessionArtifactTurnAction =
+      action === 'removed'
+        ? 'removed'
+        : previous.action === 'created'
+          ? 'created'
+          : previous.action === 'updated' || action === 'updated'
+            ? 'updated'
+            : action;
+    list[index] = buildTurnAttribution(
+      turnId,
+      mergedAction,
+      revision,
+      updatedAt,
+      {
+        toolCallId: incoming.toolCallId ?? previous.toolCallId,
+        toolName: incoming.toolName ?? previous.toolName,
+        source: incoming.source ?? previous.source,
+        hookEventName: incoming.hookEventName ?? previous.hookEventName,
+      },
+    );
+  } else {
+    list.push(
+      buildTurnAttribution(turnId, action, revision, updatedAt, incoming),
+    );
+  }
+  if (list.length <= MAX_PERSISTED_TURN_ATTRIBUTIONS) {
+    return list;
+  }
+  const created = list.find((entry) => entry.action === 'created');
+  const tail = list.slice(-MAX_PERSISTED_TURN_ATTRIBUTIONS);
+  if (created && !tail.some((entry) => entry.turnId === created.turnId)) {
+    return [created, ...tail.slice(1)];
+  }
+  return tail;
+}
+
+export function normalizeSessionArtifactListFilter(raw?: {
+  turnId?: unknown;
+  turnIds?: unknown;
+}): SessionArtifactListFilter | undefined {
+  if (!raw) return undefined;
+  const turnId = normalizeString(raw.turnId, 'turnId', 200, false);
+  let turnIds: string[] | undefined;
+  if (raw.turnIds !== undefined && raw.turnIds !== null) {
+    if (typeof raw.turnIds !== 'string' && !Array.isArray(raw.turnIds)) {
+      throw new SessionArtifactValidationError(
+        'turnIds must be a string or array of strings',
+        'turnIds',
+      );
+    }
+    const rawItems: unknown[] = Array.isArray(raw.turnIds)
+      ? raw.turnIds
+      : [raw.turnIds];
+    if (rawItems.length > MAX_PERSISTED_TURN_ATTRIBUTIONS) {
+      throw new SessionArtifactValidationError(
+        `turnIds must contain at most ${MAX_PERSISTED_TURN_ATTRIBUTIONS} entries`,
+        'turnIds',
+      );
+    }
+    const unique = new Set<string>();
+    for (const item of rawItems) {
+      unique.add(normalizeString(item, 'turnIds', 200, true));
+    }
+    if (unique.size > 0) {
+      turnIds = Array.from(unique);
+    }
+  }
+  if (!turnId && !turnIds) {
+    return undefined;
+  }
+  return {
+    ...(turnId ? { turnId } : {}),
+    ...(turnIds ? { turnIds } : {}),
+  };
+}
+
+function filterArtifactsByTurn(
+  artifacts: readonly DaemonSessionArtifact[],
+  filter: SessionArtifactListFilter,
+): DaemonSessionArtifact[] {
+  const allowed = new Set<string>();
+  if (filter.turnId) allowed.add(filter.turnId);
+  for (const id of filter.turnIds ?? []) allowed.add(id);
+  if (allowed.size === 0) return [...artifacts];
+  return artifacts.filter(
+    (artifact) =>
+      (artifact.turnId !== undefined && allowed.has(artifact.turnId)) ||
+      (artifact.turnAttributions?.some((entry) => allowed.has(entry.turnId)) ??
+        false),
   );
 }
 
@@ -2573,10 +3241,12 @@ function mergeMetadata(
   existing: DaemonSessionArtifact,
   incoming: NormalizedArtifact,
 ): Record<string, string | number | boolean | null> | undefined {
+  // A file write from another producer only re-baselines the content.
+  const fingerprintsOnly = incoming.source !== existing.source;
   if (
     !incoming.metadata ||
     incoming.source === 'hook' ||
-    incoming.source !== existing.source
+    (fingerprintsOnly && !isWorkspaceAutoRecordInput(incoming))
   ) {
     return existing.metadata;
   }
@@ -2586,7 +3256,7 @@ function mergeMetadata(
     if (isAdoptableContentFingerprintKey(key) && merged[key] !== value) {
       merged[key] = value;
       changed = true;
-    } else if (!Object.hasOwn(merged, key)) {
+    } else if (!fingerprintsOnly && !Object.hasOwn(merged, key)) {
       merged[key] = value;
       changed = true;
     }
@@ -2623,11 +3293,41 @@ function countByRetentionSource(
   return counts;
 }
 
+function isWorkspaceAutoRecordInput(
+  artifact: Pick<SessionArtifactInput, 'source' | 'toolName'>,
+): boolean {
+  return (
+    (artifact.source ?? 'tool') === 'tool' &&
+    isWorkspaceAutoRecordToolName(artifact.toolName)
+  );
+}
+
+/**
+ * The latest file write owns the turn attribution even when it may not
+ * refresh the display fields of an artifact another producer created.
+ */
+function isLatestWorkspaceWrite(
+  existing: Pick<NormalizedArtifact, 'storage'>,
+  incoming: NormalizedArtifact,
+): boolean {
+  return (
+    existing.storage === 'workspace' &&
+    isWorkspaceAutoRecordInput(incoming) &&
+    Boolean(incoming.toolCallId)
+  );
+}
+
+function isWorkspaceAutoRecordToolName(toolName: string | undefined): boolean {
+  return (
+    toolName !== undefined && WORKSPACE_AUTO_RECORD_TOOL_NAMES.has(toolName)
+  );
+}
+
 function isVanishedAutoRecordedWorkspaceArtifact(
   artifact: StoredArtifact,
 ): boolean {
   return (
-    artifact.toolName === 'write_file' &&
+    isWorkspaceAutoRecordToolName(artifact.toolName) &&
     artifact.workspacePath !== undefined &&
     artifact.status === 'missing' &&
     artifact.missingFromStatError !== true &&
@@ -2657,7 +3357,7 @@ function needsWorkspaceStatusRefresh(
 
 function shouldRecheckWriteFilePresence(artifact: StoredArtifact): boolean {
   return (
-    artifact.toolName === 'write_file' &&
+    isWorkspaceAutoRecordToolName(artifact.toolName) &&
     (artifact.status === 'available' ||
       (artifact.status === 'missing' &&
         artifact.missingFromStatError !== true &&
@@ -2747,10 +3447,14 @@ function toPublicArtifact(
     clientRetained,
     createdAt,
     updatedAt,
+    turnId,
+    revision,
+    turnAttributions,
     toolCallId,
     toolName,
     hookEventName,
   } = artifact;
+  const clonedTurnAttributions = cloneTurnAttributions(turnAttributions);
   return {
     id,
     kind,
@@ -2772,6 +3476,11 @@ function toPublicArtifact(
     clientRetained,
     createdAt,
     updatedAt,
+    ...(turnId ? { turnId } : {}),
+    ...(revision !== undefined ? { revision } : {}),
+    ...(clonedTurnAttributions
+      ? { turnAttributions: clonedTurnAttributions }
+      : {}),
     ...(toolCallId ? { toolCallId } : {}),
     ...(toolName ? { toolName } : {}),
     ...(hookEventName ? { hookEventName } : {}),
@@ -2781,8 +3490,27 @@ function toPublicArtifact(
 function toRemovedPublicArtifact(
   artifact: StoredArtifact,
   removedAt: string = new Date().toISOString(),
+  removedTurnId?: string,
 ): DaemonSessionArtifact {
-  return { ...toPublicArtifact(artifact), updatedAt: removedAt };
+  const base = toPublicArtifact(artifact);
+  if (!removedTurnId) {
+    return { ...base, updatedAt: removedAt };
+  }
+  const nextRevision = (artifact.revision ?? 1) + 1;
+  const turnAttributions = mergeTurnAttributions(
+    artifact,
+    { turnId: removedTurnId },
+    'removed',
+    nextRevision,
+    removedAt,
+  );
+  return {
+    ...base,
+    updatedAt: removedAt,
+    turnId: removedTurnId,
+    revision: nextRevision,
+    ...(turnAttributions ? { turnAttributions } : {}),
+  };
 }
 
 function persistedArtifactToInput(
@@ -2802,6 +3530,9 @@ function persistedArtifactToInput(
     source: artifact.source,
     retention: artifact.retention,
     clientRetained: artifact.clientRetained,
+    turnId: artifact.turnId,
+    revision: artifact.revision,
+    turnAttributions: cloneTurnAttributions(artifact.turnAttributions),
     toolCallId: artifact.toolCallId,
     toolName: artifact.toolName,
     hookEventName: artifact.hookEventName,
@@ -2862,6 +3593,11 @@ function toPersistedArtifact(
     createdAt: artifact.createdAt,
     updatedAt: artifact.updatedAt,
     persistedAt: artifact.persistedAt ?? recordedAt,
+    ...(artifact.turnId ? { turnId: artifact.turnId } : {}),
+    ...(artifact.revision !== undefined ? { revision: artifact.revision } : {}),
+    ...(artifact.turnAttributions && artifact.turnAttributions.length > 0
+      ? { turnAttributions: cloneTurnAttributions(artifact.turnAttributions) }
+      : {}),
     ...(artifact.toolCallId ? { toolCallId: artifact.toolCallId } : {}),
     ...(artifact.toolName ? { toolName: artifact.toolName } : {}),
     ...(artifact.hookEventName
@@ -2885,10 +3621,22 @@ function isNonSnapshotFileLocator(
   return isFileArtifactUrl(artifact.url) && !getWebPreviewSnapshotId(artifact);
 }
 
-function isNonSnapshotPublishedFileUrl(
-  artifact: Partial<PersistedSessionArtifact>,
-): boolean {
-  return artifact.storage === 'published' && isNonSnapshotFileLocator(artifact);
+// The restorable set: what a cold open rebuilds from the journal on the
+// happy path. Shared by the snapshot payload and the event payload's
+// summary count; the exclusion itself is the core predicate the load-time
+// sidecar seed also calls, so the two counts cannot drift. The count can
+// lag the journal on the designed persistence-failure path: a live-only
+// downgrade keeps a previously journaled artifact restorable in the
+// journal while the live map holds it ephemeral, so a later event stamps
+// the live restorable set (without it) until the next snapshot converges
+// the journal or the load-time seed heals the sidecar from the rebuilt
+// snapshot. Best-effort metadata: the lag costs a list count, never
+// correctness.
+function isRestorableArtifact(artifact: StoredArtifact): boolean {
+  return (
+    artifact.retention !== 'ephemeral' &&
+    !isNonSnapshotPublishedFileUrl(artifact)
+  );
 }
 
 function artifactIdMatchesIdentity(
@@ -3096,6 +3844,9 @@ function cloneStoredArtifact(artifact: StoredArtifact): StoredArtifact {
   return {
     ...artifact,
     ...(artifact.metadata ? { metadata: { ...artifact.metadata } } : {}),
+    ...(artifact.turnAttributions
+      ? { turnAttributions: cloneTurnAttributions(artifact.turnAttributions) }
+      : {}),
   };
 }
 
@@ -3920,6 +4671,38 @@ function isNoFollowSymlinkError(error: unknown): boolean {
     return false;
   }
   return (error as { code?: unknown }).code === 'ELOOP';
+}
+
+export function makeClientArtifactInput(
+  artifact: SessionArtifactInput,
+  clientId: string | undefined,
+  defaultTurnId: string | undefined,
+): SessionArtifactInput {
+  const input: SessionArtifactInput = {
+    title: artifact.title,
+    kind: artifact.kind,
+    storage: artifact.storage,
+    description: artifact.description,
+    workspacePath: artifact.workspacePath,
+    managedId: artifact.managedId,
+    url: artifact.url,
+    mimeType: artifact.mimeType,
+    sizeBytes: artifact.sizeBytes,
+    metadata: artifact.metadata,
+    retention: artifact.retention,
+    clientRetained: artifact.clientRetained,
+    turnId: normalizeString(
+      artifact.turnId ?? defaultTurnId,
+      'turnId',
+      200,
+      false,
+    ),
+    source: 'client',
+  };
+  if (clientId) {
+    input.clientId = clientId;
+  }
+  return input;
 }
 
 function isOutsidePath(relative: string): boolean {

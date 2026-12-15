@@ -8,9 +8,11 @@ import { describe, it, expect } from 'vitest';
 import {
   countReasoningItems,
   isEncryptedReasoningRejection,
+  downgradeEncryptedReasoningItems,
   downgradeRejectedReasoningItems,
   parseReasoningIdRejection,
 } from './responses-reasoning-rejection.js';
+import { cleanOrphanedFunctionCalls } from './responses-converter.js';
 import type { ResponsesApiInputItem } from './types.js';
 
 // Contract matrices for the classifier and the downgrade, written after the
@@ -493,6 +495,406 @@ describe('downgradeRejectedReasoningItems', () => {
     ).toEqual([keep]);
   });
 
+  it('drops the call unit whose signature-only reasoning is dropped', () => {
+    const keep = userItem('hi');
+    const after = userItem('bye');
+    const items = Object.freeze([
+      keep,
+      reasoningItem(LONG, []),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c1',
+        name: 'f',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c1',
+        output: 'ok',
+      }),
+      after,
+    ]) as ResponsesApiInputItem[];
+    expect(
+      downgradeRejectedReasoningItems(items, { namedIndex: 1, maxLength: 64 }),
+    ).toEqual([keep, after]);
+  });
+
+  it('drops the whole call group whose signature-only reasoning is dropped', () => {
+    const keep = userItem('hi');
+    const after = userItem('bye');
+    const items = Object.freeze([
+      keep,
+      reasoningItem(LONG, []),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c1',
+        name: 'f',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c2',
+        name: 'g',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c1',
+        output: 'ok',
+      }),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c2',
+        output: 'ok',
+      }),
+      after,
+    ]) as ResponsesApiInputItem[];
+    expect(
+      downgradeRejectedReasoningItems(items, { namedIndex: 1, maxLength: 64 }),
+    ).toEqual([keep, after]);
+  });
+
+  it('drops the custom_tool_call unit whose signature-only reasoning is dropped', () => {
+    // The group scan covers custom_tool_call too, so the over-length head
+    // takes its calls and their outputs; keeping them would orphan the calls
+    // on the retry wire (#13233).
+    const keep = userItem('hi');
+    const after = userItem('bye');
+    const items = Object.freeze([
+      keep,
+      reasoningItem(LONG, []),
+      Object.freeze({
+        type: 'custom_tool_call',
+        call_id: 'x1',
+        name: 'exec',
+        input: 'ls',
+      }),
+      Object.freeze({
+        type: 'custom_tool_call_output',
+        call_id: 'x1',
+        output: 'ok',
+      }),
+      after,
+    ]) as ResponsesApiInputItem[];
+    expect(
+      downgradeRejectedReasoningItems(items, { namedIndex: 1, maxLength: 64 }),
+    ).toEqual([keep, after]);
+  });
+
+  it('drops the call group when the reasoning downgrades to a message', () => {
+    // The endpoint's pairing error names the reasoning item specifically, so
+    // an assistant message in its place does not satisfy a following
+    // function_call; keeping the group would retry into the same 400 (#11665).
+    const keep = userItem('hi');
+    const items = Object.freeze([
+      keep,
+      reasoningItem(LONG, ['thought']),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c1',
+        name: 'f',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c1',
+        output: 'ok',
+      }),
+    ]) as ResponsesApiInputItem[];
+    expect(
+      downgradeRejectedReasoningItems(items, { namedIndex: 1, maxLength: 64 }),
+    ).toEqual([
+      keep,
+      { type: 'message', role: 'assistant', content: 'thought' },
+    ]);
+  });
+
+  it('downgrades the kept adjacent episode whose call group the rejected episode owned', () => {
+    // Two signed episodes replay adjacently and only the second is over the
+    // maximum. The first episode's group scan breaks on the second reasoning
+    // item, so the rejected episode's unit drop removes the only call group
+    // in the turn. A bare reasoning item in the retry 400s the same way, so
+    // the kept episode downgrades too, preserving its summary as a message.
+    const keep = userItem('hi');
+    const after = userItem('bye');
+    const items = Object.freeze([
+      keep,
+      reasoningItem('rs_short', ['first thought']),
+      reasoningItem(LONG, []),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c1',
+        name: 'f',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c1',
+        output: 'ok',
+      }),
+      after,
+    ]) as ResponsesApiInputItem[];
+    expect(
+      downgradeRejectedReasoningItems(items, { namedIndex: 2, maxLength: 64 }),
+    ).toEqual([
+      keep,
+      { type: 'message', role: 'assistant', content: 'first thought' },
+      after,
+    ]);
+  });
+
+  it('keeps the adjacent episode whose signature-only sibling owned no call group', () => {
+    // The sibling is dropped for carrying no summary, but it owned no call
+    // group, so its removal leaves no pairing debt; the kept episode's
+    // encrypted_content, which the endpoint accepted and never named,
+    // survives the retry.
+    const keep = userItem('hi');
+    const sibling = reasoningItem('rs_short', ['second thought']);
+    const after = userItem('continue');
+    const items = Object.freeze([
+      keep,
+      reasoningItem(LONG, ['first thought']),
+      sibling,
+      reasoningItem(`rs_${'b'.repeat(80)}`, []),
+      after,
+    ]) as ResponsesApiInputItem[];
+    expect(
+      downgradeRejectedReasoningItems(items, { namedIndex: 1, maxLength: 64 }),
+    ).toEqual([
+      keep,
+      { type: 'message', role: 'assistant', content: 'first thought' },
+      sibling,
+      after,
+    ]);
+  });
+
+  it('cascades the sweep through a chain of summary-less episodes', () => {
+    // rs_x80's unit drop removes the only call group. rs_b loses its
+    // successor to that drop, and rs_a in turn loses rs_b; without the
+    // sweep recording each summary-less removal, rs_a survives bare.
+    const keep = userItem('hi');
+    const after = userItem('bye');
+    const items = Object.freeze([
+      keep,
+      reasoningItem('rs_a', []),
+      reasoningItem('rs_b', []),
+      reasoningItem(`rs_${'x'.repeat(80)}`, []),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c1',
+        name: 'f',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c1',
+        output: 'ok',
+      }),
+      after,
+    ]) as ResponsesApiInputItem[];
+    expect(
+      downgradeRejectedReasoningItems(items, { namedIndex: 3, maxLength: 64 }),
+    ).toEqual([keep, after]);
+  });
+
+  it('scopes the unit drop to the rejected reasoning group only', () => {
+    // A second call group later in the turn must survive the first group's
+    // drop intact.
+    const keep = userItem('hi');
+    const after = userItem('bye');
+    const items = Object.freeze([
+      keep,
+      reasoningItem(LONG, []),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c1',
+        name: 'f',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c1',
+        output: 'ok',
+      }),
+      reasoningItem('rs_short', ['kept']),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c2',
+        name: 'g',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c2',
+        output: 'ok',
+      }),
+      after,
+    ]) as ResponsesApiInputItem[];
+    expect(
+      downgradeRejectedReasoningItems(items, { namedIndex: 1, maxLength: 64 }),
+    ).toEqual([keep, items[4], items[5], items[6], after]);
+  });
+
+  it('drops the whole unit on the encrypted-content recovery path', () => {
+    // downgradeEncryptedReasoningItems reports no maximum, so every signed
+    // reasoning item exceeds and its call group goes with it.
+    const items = Object.freeze([
+      reasoningItem(LONG, ['thought']),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c1',
+        name: 'f',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c1',
+        output: 'ok',
+      }),
+    ]) as ResponsesApiInputItem[];
+    expect(downgradeEncryptedReasoningItems(items)).toEqual([
+      { type: 'message', role: 'assistant', content: 'thought' },
+    ]);
+  });
+
+  it('drops the tool-media follow-up whose call the unit drop removed', () => {
+    // The converter flushes tool-returned media as a captioned user message
+    // after the turn's outputs; with the call group gone the caption points
+    // nowhere.
+    const mediaFollowUp = Object.freeze({
+      type: 'message',
+      role: 'user',
+      content: [
+        {
+          type: 'input_text',
+          text: '(attached media from previous tool call)',
+        },
+        { type: 'input_image', image_url: 'data:image/png;base64,AAA' },
+      ],
+    }) as unknown as ResponsesApiInputItem;
+    const items = Object.freeze([
+      reasoningItem(LONG, []),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c1',
+        name: 'f',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c1',
+        output: 'ok',
+      }),
+      mediaFollowUp,
+      userItem('next'),
+    ]) as ResponsesApiInputItem[];
+    expect(
+      downgradeRejectedReasoningItems(cleanOrphanedFunctionCalls(items), {
+        namedIndex: 0,
+        maxLength: 64,
+      }),
+    ).toEqual([items[4]]);
+  });
+
+  it("drops every parallel output's media follow-up when the unit drop removes them", () => {
+    // Both outputs share a single wire follow-up after cleanup.
+    const media = (data: string) =>
+      Object.freeze({
+        type: 'message',
+        role: 'user',
+        content: [
+          {
+            type: 'input_text',
+            text: '(attached media from previous tool call)',
+          },
+          { type: 'input_image', image_url: `data:image/png;base64,${data}` },
+        ],
+      }) as unknown as ResponsesApiInputItem;
+    const items = Object.freeze([
+      reasoningItem(LONG, []),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c1',
+        name: 'f',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c2',
+        name: 'g',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c1',
+        output: 'one',
+      }),
+      media('AAA'),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c2',
+        output: 'two',
+      }),
+      media('BBB'),
+      userItem('next'),
+    ]) as ResponsesApiInputItem[];
+    expect(
+      downgradeRejectedReasoningItems(cleanOrphanedFunctionCalls(items), {
+        namedIndex: 0,
+        maxLength: 64,
+      }),
+    ).toEqual([items[7]]);
+  });
+
+  it('keeps only the surviving call media in a grouped retry follow-up', () => {
+    const media = (data: string): ResponsesApiInputItem => ({
+      type: 'message',
+      role: 'user',
+      content: [
+        {
+          type: 'input_text',
+          text: '(attached media from previous tool call)',
+        },
+        { type: 'input_image', image_url: `data:image/png;base64,${data}` },
+      ],
+    });
+    const keptMedia = media('KEPT');
+    const items = Object.freeze([
+      reasoningItem(LONG, []),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c1',
+        name: 'f',
+        arguments: '{}',
+      }),
+      reasoningItem('rs_short', ['kept']),
+      Object.freeze({
+        type: 'function_call',
+        call_id: 'c2',
+        name: 'g',
+        arguments: '{}',
+      }),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c1',
+        output: 'removed on retry',
+      }),
+      media('REMOVED'),
+      Object.freeze({
+        type: 'function_call_output',
+        call_id: 'c2',
+        output: 'ok',
+      }),
+      keptMedia,
+    ]) as ResponsesApiInputItem[];
+    expect(
+      downgradeRejectedReasoningItems(cleanOrphanedFunctionCalls(items), {
+        namedIndex: 0,
+        maxLength: 64,
+      }),
+    ).toEqual([items[2], items[3], items[6], keptMedia]);
+  });
+
   it('downgrades every reasoning item when no maximum is reported', () => {
     const items = Object.freeze([
       reasoningItem(LONG, ['long']),
@@ -507,6 +909,36 @@ describe('downgradeRejectedReasoningItems', () => {
     ).toEqual([
       { type: 'message', role: 'assistant', content: 'long' },
       { type: 'message', role: 'assistant', content: 'short' },
+      items[2],
+    ]);
+  });
+
+  it('preserves plaintext reasoning_text content when downgrading summary-empty reasoning items', () => {
+    const plaintextReasoning = Object.freeze({
+      type: 'reasoning',
+      id: LONG,
+      status: 'completed',
+      summary: [],
+      content: [
+        { type: 'reasoning_text', text: 'first plain step' },
+        { type: 'reasoning_text', text: 'second plain step' },
+      ],
+    }) as ResponsesApiInputItem;
+    const keep = userItem('hi');
+    const items = Object.freeze([
+      keep,
+      plaintextReasoning,
+      userItem('bye'),
+    ]) as ResponsesApiInputItem[];
+    expect(
+      downgradeRejectedReasoningItems(items, { namedIndex: 1, maxLength: 64 }),
+    ).toEqual([
+      keep,
+      {
+        type: 'message',
+        role: 'assistant',
+        content: 'first plain step\nsecond plain step',
+      },
       items[2],
     ]);
   });

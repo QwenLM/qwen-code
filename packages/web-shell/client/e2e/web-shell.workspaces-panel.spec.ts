@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -152,7 +152,7 @@ test('lists every workspace with its health from the Projects entry', async ({
   // The secondary row shows its own MCP facet, not the primary's.
   await expect(secondaryRow.getByText('1/1')).toBeVisible();
   await expect(
-    secondaryRow.getByRole('button', { name: 'New task' }),
+    secondaryRow.getByRole('button', { name: 'New session' }),
   ).toBeEnabled();
 
   // The back arrow returns to the chat view.

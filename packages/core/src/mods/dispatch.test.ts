@@ -4,48 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
-import { ModRuntime } from './runtime.js';
-import type { ModLog } from './types.js';
-
-const signal = () => new AbortController().signal;
-const provider = `let count = 0;
-export function register(on) {
-  on('session.start', async ($, e, next) => { await $.command.register({name:'hello',description:'Hello'}); return next(e); });
-  on('command.run', {command:'hello'}, ($, e) => { $.ui.log('effect:' + ++count); return {text: count + ':' + e.args}; });
-}`;
-const wrapper = (body: string, recovery = '') => `export function register(on) {
-  on('command.run', {command:'hello'}, async ($, e, next) => { ${body} })${recovery ? `.catch(async ($, e, next) => { ${recovery} })` : ''};
-}`;
+import { describe, expect, it } from 'vitest';
+import { jsonDepth, validateInput, validateResult } from './dispatch.js';
+import {
+  provider,
+  setupDispatchTests,
+  signal,
+} from './dispatch-test-fixtures.js';
 
 describe('Mod middleware through real isolated realms', () => {
-  const runtimes: ModRuntime[] = [];
-  const logs: Array<ModLog & { plugin: string }> = [];
-  const group = async (...sources: string[]) => {
-    const runtime = await ModRuntime.createGroup(
-      sources.map((source, i) => ({
-        id: 'id' + i,
-        name: 'plugin' + i,
-        options: {},
-        source: {
-          root: '/fixture' + i,
-          entry: '/fixture' + i + '/mod.js',
-          source,
-        },
-      })),
-      '/workspace',
-      (entry, plugin) => logs.push({ ...entry, plugin }),
-      signal(),
-    );
-    runtimes.push(runtime);
-    return runtime;
-  };
-  const effects = () =>
-    logs.filter((log) => log.text.startsWith('effect:')).map((log) => log.text);
-  afterEach(async () => {
-    await Promise.all(runtimes.splice(0).map((runtime) => runtime.dispose()));
-    logs.length = 0;
-  });
+  const { group, logs, effects } = setupDispatchTests();
 
   it('registers every plugin before startup, preserves ownership, and wraps another plugin', async () => {
     const runtime = await group(
@@ -71,6 +39,71 @@ describe('Mod middleware through real isolated realms', () => {
     expect(runtime.getCommands('id1')).toEqual([]);
     expect(await runtime.runCommand('hello', '', signal())).toBe('1:');
     expect(logs.some((log) => /already registered/.test(log.text))).toBe(true);
+  });
+
+  it('takes the command fields of Claude Code 2.1.332 and keeps the ones it runs', async () => {
+    const runtime = await group(`export function register(on) {
+      on('session.start', async ($, e, next) => {
+        await $.command.register({
+          name: 'hello', description: 'Hello', aliases: ['hi', 'Hey'],
+          immediate: true, isHidden: true, isTerminalOnly: true, isWorkspaceFree: true,
+        });
+        return next(e);
+      });
+      on('command.run', {command:'hello'}, ($, e) => ({text: e.command, isTextDisplayOnly: true}));
+    }`);
+    expect(runtime.getCommands('id0')).toEqual([
+      {
+        name: 'hello',
+        description: 'Hello',
+        aliases: ['hi', 'Hey'],
+        isTerminalOnly: true,
+      },
+    ]);
+    expect(await runtime.runCommand('hello', '', signal())).toBe('hello');
+  });
+
+  it.each([
+    ['an unknown field', `{name:'x',description:'X',color:'red'}`],
+    ['a flag that is not true', `{name:'x',description:'X',isHidden:false}`],
+    ['an alias with a space', `{name:'x',description:'X',aliases:['a b']}`],
+    [
+      'more than eight aliases',
+      `{name:'x',description:'X',aliases:['a','b','c','d','e','f','g','h','i']}`,
+    ],
+  ])('refuses a command specification with %s', async (_, spec) => {
+    const runtime = await group(`export function register(on) {
+      on('session.start', async ($, e, next) => {
+        try { await $.command.register(${spec}); } catch (error) { $.ui.log(error.message); }
+        return next(e);
+      });
+    }`);
+    expect(runtime.getCommands('id0')).toEqual([]);
+    expect(logs.map((log) => log.text)).toEqual([
+      'Error: Invalid Mod command specification.',
+    ]);
+  });
+
+  it('refuses an alias another Mod command holds, in any case', async () => {
+    const register = (spec: string) => `export function register(on) {
+      on('session.start', async ($, e, next) => {
+        try { await $.command.register(${spec}); } catch (error) { $.ui.log(error.message); }
+        return next(e);
+      });
+    }`;
+    const runtime = await group(
+      register(`{name:'hello',description:'Hello',aliases:['hi']}`),
+      register(`{name:'other',description:'Other',aliases:['HELLO']}`),
+      register(`{name:'HI',description:'Upper'}`),
+      register(`{name:'third',description:'Third',aliases:['third-x']}`),
+    );
+    expect(runtime.getCommands('id1')).toEqual([]);
+    expect(runtime.getCommands('id2')).toEqual([]);
+    expect(runtime.getCommands('id3')).toHaveLength(1);
+    expect(logs.map((log) => log.text)).toEqual([
+      'Error: Mod command name already registered: HELLO',
+      'Error: Mod command name already registered: HI',
+    ]);
   });
 
   it('registers and logs at the group and command capacity', async () => {
@@ -177,203 +210,6 @@ describe('Mod middleware through real isolated realms', () => {
     ).rejects.toThrow();
   });
 
-  it.each([
-    'throw new Error("before")',
-    'return undefined',
-    'return {context:[]}',
-    'return next({...e,command:"other"})',
-  ])(
-    'skips failed middleware without poisoning the session: %s',
-    async (body) => {
-      const runtime = await group(wrapper(body), provider);
-      expect(await runtime.runCommand('hello', 'one', signal())).toBe('1:one');
-      expect(await runtime.runCommand('hello', 'two', signal())).toBe('2:two');
-      expect(effects()).toEqual(['effect:1', 'effect:2']);
-      expect(logs.filter((log) => log.to === 'debug')).toHaveLength(2);
-    },
-  );
-
-  it.each([
-    [
-      "new Error('upload interrupted by server')",
-      'Error: upload interrupted by server',
-    ],
-    ["new Error('interrupted')", 'Error: interrupted'],
-    [
-      "Object.assign(new Error('upload interrupted'), {name:'InternalError'})",
-      'InternalError: upload interrupted',
-    ],
-  ])('preserves guest-thrown error metadata for %s', async (error, message) => {
-    const runtime = await group(
-      wrapper(
-        `throw ${error};`,
-        `return {text: next.error.kind + ':' + next.error.message};`,
-      ),
-      provider,
-    );
-    expect(await runtime.runCommand('hello', '', signal())).toBe(
-      'throw:' + message,
-    );
-    expect(effects()).toEqual([]);
-  });
-
-  it('keeps an outer failure distinct from a nested reentry timeout in the same realm', async () => {
-    const runtime = await group(
-      `export function register(on) {
-        on('*', async ($, e, next) => {
-          const result = await next(e);
-          if (next.event === 'command.run') throw new Error('outer unrelated failure');
-          return result;
-        }).catch(($, e, next) => {
-          if (next.error.kind === 're-entry' && next.event === 'ui.log') while (true) {}
-          if (next.event === 'command.run') return {text: next.error.kind + ':' + next.error.message};
-          return next(e);
-        });
-      }`,
-      provider,
-    );
-    expect(await runtime.runCommand('hello', '', signal())).toBe(
-      'throw:Error: outer unrelated failure',
-    );
-    expect(effects()).toEqual(['effect:1']);
-  });
-
-  it.each(['throw new Error("after")', 'return undefined', 'return {text:3}'])(
-    'retains the last normal next result after %s',
-    async (ending) => {
-      const runtime = await group(
-        wrapper(
-          `await next({...e,args:'first'}); await next({...e,args:'last'}); ${ending}`,
-        ),
-        provider,
-      );
-      expect(await runtime.runCommand('hello', '', signal())).toBe('2:last');
-      expect(effects()).toEqual(['effect:1', 'effect:2']);
-    },
-  );
-
-  it('replays only the last started next in catch and does not inspect replay arguments', async () => {
-    const runtime = await group(
-      wrapper(
-        `await Promise.all([next({...e,args:'first'}),next({...e,args:'last'})]); throw new Error('boom');`,
-        `if (!next.called || next.error.kind!=='throw') throw new Error('metadata'); const a=await next({get args(){throw new Error('must not read')}}); const b=await next(); return {text:a.text+'|'+b.text};`,
-      ),
-      provider,
-    );
-    expect(await runtime.runCommand('hello', '', signal())).toBe(
-      '2:last|2:last',
-    );
-    expect(effects()).toEqual(['effect:1', 'effect:2']);
-  });
-
-  it.each([
-    'return b',
-    'throw new Error("catch failed")',
-    'return undefined',
-    'return {wrong:true}',
-  ])(
-    'catch before next executes downstream at most once when %s',
-    async (ending) => {
-      const runtime = await group(
-        wrapper(
-          'throw new Error("before")',
-          `if (next.called) throw new Error('called'); const a=await next({...e,args:'catch'}); const b=await next({...e,args:'ignored'}); ${ending}`,
-        ),
-        provider,
-      );
-      expect(await runtime.runCommand('hello', '', signal())).toBe('1:catch');
-      expect(effects()).toEqual(['effect:1']);
-    },
-  );
-
-  it('contains throwing catches and allows a catch to answer without next', async () => {
-    const runtime = await group(
-      wrapper(
-        'throw new Error("before")',
-        'return {text:next.error.kind+":"+next.called}',
-      ),
-      provider,
-    );
-    expect(await runtime.runCommand('hello', '', signal())).toBe('throw:false');
-    expect(effects()).toEqual([]);
-  });
-
-  it('folds same-plugin hooks and tries catches in registration order with each passed input', async () => {
-    const runtime = await group(
-      `export function register(on) {
-      on('command.run', {command:'hello'}, ($,e,next)=>next({...e,args:'inner'})).catch(($,e,next)=>{ if(next.called) throw new Error('must be false'); $.ui.log('outer:'+e.args); });
-      on('command.run', {command:'hello'}, ()=>{throw new Error('inner');}).catch(($,e,next)=>{ $.ui.log('inner:'+e.args); return next({...e,args:'recovered'}); });
-    }`,
-      provider,
-    );
-    expect(await runtime.runCommand('hello', 'original', signal())).toBe(
-      '1:recovered',
-    );
-    expect(logs.map((log) => log.text)).toEqual([
-      'outer:original',
-      'inner:inner',
-      'effect:1',
-    ]);
-  });
-
-  it.each([
-    ['return {wrong:true};', '1:', true],
-    ['return {text:"first catch recovered"};', 'first catch recovered', false],
-    ['return undefined;', 'second catch recovered', false],
-    ['throw new Error("catch failed");', 'second catch recovered', false],
-    ['await next(e); throw new Error("catch failed");', '1:', true],
-    ['await next(e); return {wrong:true};', '1:', true],
-    ['await next(e);', '1:', true],
-  ])(
-    'stops catch selection after an answer or a replay: %s',
-    async (body, expected, called) => {
-      const runtime = await group(
-        `export function register(on) {
-        on('command.run', {}, ($,e,next)=>next(e)).catch(async ($,e,next)=>{${body}});
-        on('command.run', {}, ()=>{throw new Error('inner');}).catch(()=>({text:'second catch recovered'}));
-      }`,
-        provider,
-      );
-      expect(await runtime.runCommand('hello', '', signal())).toBe(expected);
-      expect(effects()).toEqual(called ? ['effect:1'] : []);
-    },
-  );
-
-  it.each([false, true])(
-    'retains catch replay when normal next was called: %s',
-    async (called) => {
-      const runtime = await group(
-        `export function register(on) {
-        on('command.run', {}, ($,e,next)=>next(e)).catch(async ($,e,next)=>{await next({...e,args:'first'}); throw new Error('catch failed');});
-        on('command.run', {}, async ($,e,next)=>{${called ? "await next({...e,args:'normal'});" : ''} throw new Error('inner');}).catch(($,e,next)=>{$.ui.log('unexpected later catch'); return next(e);});
-      }`,
-        provider,
-      );
-      const result = called ? '1:normal' : '1:first';
-      expect(await runtime.runCommand('hello', '', signal())).toBe(result);
-      expect(
-        logs.filter((log) => log.to === 'transcript').map((log) => log.text),
-      ).toEqual(['effect:1']);
-    },
-  );
-
-  it.each(['undefined', 'null', 'false'])(
-    'rejects a missing same-plugin next result before an outer hook can wrap it: %s',
-    async (result) => {
-      const runtime = await group(
-        `export function register(on) {
-        on('command.run', {}, async ($,e,next)=>({text:'outer accepted '+String(await next(e))})).catch(()=>({text:'caught missing result'}));
-        on('command.run', {}, ()=>${result});
-      }`,
-        provider,
-      );
-      expect(await runtime.runCommand('hello', '', signal())).toBe(
-        'caught missing result',
-      );
-      expect(effects()).toEqual([]);
-    },
-  );
-
   it('exposes frozen data, origin/is metadata, a fresh budget snapshot and void log API events', async () => {
     const runtime = await group(
       `export function register(on) {
@@ -461,140 +297,133 @@ describe('Mod middleware through real isolated realms', () => {
     expect(await runtime.runCommand('hello', 'later', signal())).toBe('closed');
     expect(effects()).toEqual([]);
   });
+});
 
-  it('keeps pending and rejected downstream calls in the recovery ledger', async () => {
-    const runtime = await group(
-      wrapper(
-        `next(e); throw new Error('after starting next');`,
-        `const a=await next(e).then(()=>false,()=>true); const b=await next({...e,args:'retry'}).then(()=>false,()=>true); return {text:String(next.called)+':'+a+':'+b};`,
-      ),
-      provider.replace(
-        "return {text: count + ':' + e.args};",
-        "throw new Error('provider failed');",
-      ),
-    );
-    expect(await runtime.runCommand('hello', '', signal())).toBe(
-      'true:true:true',
-    );
-    expect(effects()).toEqual(['effect:1']);
+describe('Mod API event shapes', () => {
+  const usage = { startedAt: 1, context: { window: 0 }, rateLimits: [] };
+  it.each([
+    ['clock.now', 0, true],
+    ['clock.now', -1, false],
+    ['clock.sleep', undefined, true],
+    ['clock.sleep', 0, false],
+    ['session.id', 'abc', true],
+    ['session.model', 1, false],
+    ['session.turns', 3, true],
+    ['session.turns', 1.5, false],
+    ['session.surfaces', ['terminal', 'vscode'], true],
+    ['session.surfaces', ['web'], false],
+    ['session.surface', null, true],
+    ['session.surface', 'web', false],
+    ['session.usage', usage, true],
+    [
+      'session.usage',
+      {
+        startedAt: 1,
+        context: { tokens: 5, window: 10, percent: 50, breakdown: {} },
+        rateLimits: [{ kind: 'five_hour', percentUsed: 12.5, resetsAt: 'x' }],
+        cost: { usd: 0.5 },
+      },
+      true,
+    ],
+    [
+      'session.usage',
+      { ...usage, context: { window: 10, percent: 100 } },
+      true,
+    ],
+    [
+      'session.usage',
+      { ...usage, context: { window: 10, percent: 33.5 } },
+      false,
+    ],
+    [
+      'session.usage',
+      { ...usage, context: { window: 10, percent: 101 } },
+      false,
+    ],
+    ['session.usage', { ...usage, extra: 1 }, false],
+    ['session.usage', { ...usage, context: {} }, false],
+    ['session.usage', { ...usage, rateLimits: [{ kind: 'x' }] }, false],
+    ['session.usage', { ...usage, cost: { usd: -1 } }, false],
+    ['turn.abort', undefined, true],
+    ['turn.abort', true, false],
+  ] as const)('checks a %s answer of %j', (event, value, valid) => {
+    const check = () => validateResult(event, { value });
+    if (valid) expect(check).not.toThrow();
+    else expect(check).toThrow('Unsupported ' + event + ' result fields.');
   });
 
-  it('abandons unawaited downstream work when an outer hook answers early', async () => {
-    const runtime = await group(
-      wrapper(
-        `if(e.args==='short'){void next(e).catch(()=>{}); return {text:'short'};} return next(e);`,
-      ),
-      provider.replace(
-        "$.ui.log('effect:' + ++count); return {text: count + ':' + e.args};",
-        "if(e.args==='short') return new Promise(()=>{}); $.ui.log('effect:'+ ++count); return {text:'alive'};",
-      ),
-    );
-    const start = Date.now();
-    expect(await runtime.runCommand('hello', 'short', signal())).toBe('short');
-    expect(Date.now() - start).toBeLessThan(2000);
-    expect(await runtime.runCommand('hello', 'ok', signal())).toBe('alive');
-    expect(effects()).toEqual(['effect:1']);
+  it.each([
+    ['clock.sleep', { ms: 0 }, true],
+    ['clock.sleep', { ms: -1 }, false],
+    ['clock.sleep', { ms: Infinity }, false],
+    ['clock.sleep', { ms: 1, signal: {} }, false],
+    ['session.usage', {}, true],
+    ['session.usage', { breakdown: 'full', columns: 80 }, true],
+    ['session.usage', { columns: 0 }, false],
+    ['session.usage', { mode: 'full' }, false],
+    ['session.id', {}, true],
+    ['session.id', { force: true }, false],
+    ['turn.abort', { turnId: 'turn-1' }, true],
+    ['turn.abort', {}, false],
+    ['turn.abort', { turnId: 1 }, false],
+    ['turn.abort', { turnId: 'turn-1', reason: 'x' }, false],
+  ] as const)('checks %s arguments %j', (event, value, valid) => {
+    const check = () => validateInput(event, value, {});
+    if (valid) expect(check).not.toThrow();
+    else expect(check).toThrow();
   });
 
-  it('cancels without falling through to provider effects and keeps later commands working', async () => {
-    const runtime = await group(
-      wrapper(
-        `if(e.args==='cancel') await new Promise(()=>{}); return next(e);`,
-      ),
-      provider,
-    );
-    await expect(
-      runtime.runCommand('hello', 'cancel', AbortSignal.timeout(100)),
-    ).rejects.toThrow(/cancelled/);
-    expect(effects()).toEqual([]);
-    expect(await runtime.runCommand('hello', 'ok', signal())).toBe('1:ok');
+  const turnUsage = {
+    input_tokens: 1,
+    output_tokens: 2,
+    cache_read_input_tokens: 3,
+    cache_creation_input_tokens: 0,
+    model: 'qwen-max',
+  };
+  it.each([
+    ['turn.start', { turnId: 'turn-1' }, true],
+    ['turn.start', { turnId: 'turn-1', text: 'x' }, false],
+    ['turn.start', {}, false],
+    ['turn.complete', { text: '' }, true],
+    ['turn.complete', { text: 'TL;DR', usage: turnUsage }, true],
+    ['turn.complete', { text: 'x', extra: 1 }, false],
+    ['turn.complete', { usage: turnUsage }, false],
+    ['turn.complete', { text: 'x', usage: { ...turnUsage, model: 1 } }, false],
+    [
+      'turn.complete',
+      { text: 'x', usage: { ...turnUsage, output_tokens: 1.5 } },
+      false,
+    ],
+    [
+      'turn.complete',
+      { text: 'x', usage: { ...turnUsage, cache_read_input_tokens: -1 } },
+      false,
+    ],
+  ] as const)('checks a %s result of %j', (event, value, valid) => {
+    const check = () => validateResult(event, value);
+    if (valid) expect(check).not.toThrow();
+    else expect(check).toThrow('Unsupported ' + event + ' result fields.');
   });
 
-  it('falls back once when catch exceeds its grace after calling next', async () => {
-    const runtime = await group(
-      wrapper(
-        'throw new Error("before")',
-        "await next({...e,args:'once'}); await new Promise(()=>{});",
-      ),
-      provider,
-    );
-    expect(await runtime.runCommand('hello', '', signal())).toBe('1:once');
-    expect(effects()).toEqual(['effect:1']);
+  it('pins the turn events against a rewritten input', () => {
+    const start = { text: 'Fix it', turnId: 'turn-1' };
+    expect(() =>
+      validateInput('turn.start', { ...start }, start),
+    ).not.toThrow();
+    expect(() =>
+      validateInput('turn.start', { ...start, text: 'other' }, start),
+    ).toThrow('Mod hook changed pinned event fields.');
   });
+});
 
-  it('charges catch execution while a void log notification is pending', async () => {
-    const runtime = await group(
-      wrapper(
-        'throw new Error("before")',
-        `$.ui.log('hold'); await Promise.resolve(); await Promise.resolve();
-        const start=Date.now(); while(Date.now()-start<1600){}
-        return {text:'catch escaped its budget'};`,
-      ),
-      `export function register(on) {
-        on('ui.log', {text:'hold'}, ()=>new Promise(()=>{}));
-      }`,
-      provider,
-    );
-    expect(await runtime.runCommand('hello', '', signal())).toBe('1:');
-    expect(effects()).toEqual(['effect:1']);
-  }, 20_000);
-
-  it('skips immediate self reentry and recovers ancestor reentry with an inert API', async () => {
-    const runtime = await group(
-      `export function register(on) {
-      on('*', ($,e,next)=>next(e)).catch(async ($,e,next)=>{
-        if(next.error.kind!=='re-entry'||next.called) throw new Error('bad reentry');
-        let blocked=false; try {await $.command.register({name:'bad',description:'bad'});} catch {blocked=true;}
-        if(!blocked) throw new Error('reentry API was allowed');
-        const a=await next({...e,text:'must be ignored'}); const b=await next(e); return b;
-      });
-      on('ui.log', ($,e,next)=>next({...e,text:'seen:'+e.text}));
-    }`,
-      provider,
-    );
-    expect(await runtime.runCommand('hello', 'ok', signal())).toBe('1:ok');
-    expect(
-      logs.filter((log) => log.to === 'transcript').map((log) => log.text),
-    ).toEqual(['seen:effect:1']);
-    expect(runtime.getCommands('id0')).toEqual([]);
+describe('Mod value depth', () => {
+  it.each([
+    ['1', 0],
+    ['"[{"', 0],
+    ['{"a":"\\"[{"}', 1],
+    ['[[1],[[2]]]', 3],
+    ['{"a":{"b":[{}]}}', 4],
+  ])('counts the nesting of %s without parsing it', (json, depth) => {
+    expect(jsonDepth(json)).toBe(depth);
   });
-
-  it('replays invalid reentry catch results through the remaining same-plugin hooks', async () => {
-    const runtime = await group(
-      `let reentryBudget; export function register(on) {
-      on('ui.log', {}, ($,e,next)=>{if(e.text==='outer') $.ui.log('nested-a'); return next(e);}).catch(($,e,next)=>{reentryBudget=next.error.budget; return {wrong:true};});
-      on('ui.log', {text:'ancestor'}, ($,e,next)=>next({...e,text:'SIBLING:'+e.text}));
-      on('command.run', {args:'inspect'}, ()=>({text:String(reentryBudget)}));
-    }`,
-      `export function register(on) {
-      on('session.start', async ($,e,next)=>{await $.command.register({name:'hello',description:'Hello'}); return next(e);});
-      on('ui.log', ($,e,next)=>{if(e.text==='nested-a') $.ui.log('ancestor'); return next(e);});
-      on('command.run', ($,e)=>{$.ui.log('outer'); return {text:'done'};});
-    }`,
-    );
-    expect(await runtime.runCommand('hello', '', signal())).toBe('done');
-    expect(
-      logs.filter((log) => log.to === 'transcript').map((log) => log.text),
-    ).toEqual(['outer', 'nested-a', 'SIBLING:ancestor']);
-    expect(await runtime.runCommand('hello', 'inspect', signal())).toBe('1000');
-  });
-
-  it.each(['while(true){}', 'await new Promise(()=>{})'])(
-    'recovers from a timeout and retains the realm: %s',
-    async (body) => {
-      const runtime = await group(
-        wrapper(
-          `if(e.args==='timeout'){${body}} return next(e);`,
-          `if(next.error.kind!=='timeout'||next.budget.ms!==1000||next.signal.aborted) throw new Error('bad catch metadata'); return {text:'recovered'};`,
-        ),
-        provider,
-      );
-      expect(await runtime.runCommand('hello', 'timeout', signal())).toBe(
-        'recovered',
-      );
-      expect(await runtime.runCommand('hello', 'ok', signal())).toBe('1:ok');
-      expect(effects()).toEqual(['effect:1']);
-    },
-    20_000,
-  );
 });

@@ -1,10 +1,11 @@
 .root {
-  margin: 8px 0 12px;
+  margin: 24px 0 12px;
   display: grid;
   gap: 8px;
 }
 
 .card {
+  container-type: inline-size;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--background);
@@ -101,8 +102,22 @@
 
 .actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
+}
+
+.artifactSummary {
+  grid-template-columns: 36px minmax(0, 1fr) fit-content(55%);
+}
+
+.artifactSummary .actions {
+  min-width: 0;
+}
+
+.artifactSummaryNoActions {
+  grid-template-columns: 36px minmax(0, 1fr);
 }
 
 .openButtonWrapper {
@@ -149,7 +164,7 @@
   gap: 10px;
   align-items: center;
   padding: 7px 14px;
-  text-align: left;
+  text-align: start;
 }
 
 .fileRow:hover {
@@ -212,5 +227,18 @@
 .artifactMeta {
   color: var(--muted-foreground);
   font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@container (max-width: 420px) {
+  .artifactSummary {
+    grid-template-columns: 36px minmax(0, 1fr);
+  }
+
+  .artifactSummary .actions {
+    grid-column: 2;
+    justify-self: end;
+  }
 }

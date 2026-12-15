@@ -23,11 +23,9 @@
 import { render } from 'ink-testing-library';
 import { StrictMode, useEffect } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  AgentStatus,
-  ApprovalMode,
-  type AgentInteractive,
-} from '@qwen-code/qwen-code-core';
+import type { AgentInteractive } from '@qwen-code/qwen-code-core';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   AgentViewProvider,
   useAgentViewActions,
@@ -88,6 +86,7 @@ function makeFakeAgent(): AgentInteractive {
     getError: vi.fn(),
     getLastRoundError: vi.fn(),
     getCore: () => ({
+      modelConfig: {},
       runtimeContext: {
         getApprovalMode: () => ApprovalMode.DEFAULT,
         setApprovalMode: vi.fn(),

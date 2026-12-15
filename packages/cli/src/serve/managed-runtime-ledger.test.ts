@@ -31,7 +31,7 @@ import {
   sweepWorkerLedger,
   testInternals,
 } from './managed-runtime-ledger.js';
-import { isUnprovenSweepReport } from '../runtime/managed-quarantine-report.js';
+import { isUnprovenSweepReport } from '@qwen-code/serve/support/runtime/managed-quarantine-report.js';
 
 /**
  * A controllable rmSync for the unlink-failure paths: enrolled paths throw
@@ -199,11 +199,23 @@ async function settledGroupTable(pgid: number): Promise<void> {
   // a busy host; an old stranger member would read the young leader's record
   // as 'ours'. Wait until the table shows this group alone before an age
   // judgement runs against it.
+  //
+  // The leader's elapsed column must also be datable: on some hosts ps
+  // reports a just-born process with the negative-elapsed wraparound (e.g.
+  // 441077234-00:18:40, which parsePsElapsed rightly rejects) until it ages
+  // past the glitch, and an undatable row judges 'unknown' — never 'ours',
+  // never 'recycled' — so a sweep that must identify the process holds it
+  // instead of killing it.
   await waitFor(() => {
     const members = [...queryProcessTable().values()].filter(
       (row) => row.pgid === pgid,
     );
-    return members.length === 1 && members[0]!.pid === pgid ? true : undefined;
+    const leader = members[0];
+    return members.length === 1 &&
+      leader!.pid === pgid &&
+      leader!.runningMs !== undefined
+      ? true
+      : undefined;
   });
 }
 
@@ -485,10 +497,7 @@ describe('Managed Runtime ledger', () => {
       async () => {
         // Three outstanding groups judged at once must cost ONE blocking ps
         // consult (plus the prune's own): a poll per waiter would fork the
-        // same ps three times ahead of the budget's first await. The counts
-        // are exact because the pass settles inside one liveness interval:
-        // the prune consults once, the fanout's shared reader once more —
-        // never a per-group refresh.
+        // same ps three times ahead of the budget's first await.
         const workFile = path.join(root, 'ledger.json');
         const ledger = ManagedRuntimeLedger.create({
           workFile,
@@ -513,8 +522,11 @@ describe('Managed Runtime ledger', () => {
           });
         }
         try {
+          // Keep the shared snapshot in its first interval while real timers
+          // give the OS time to reap the children on a busy runner.
+          vi.spyOn(Date, 'now').mockReturnValue(Date.now());
           const before = psExecCount.count;
-          await ledger.killOutstanding(600);
+          await ledger.killOutstanding(10_000);
           expect(ledger.outstandingGroups()).toEqual([]);
           expect(psExecCount.count - before).toBe(2);
         } finally {
@@ -524,6 +536,7 @@ describe('Managed Runtime ledger', () => {
           }
         }
       },
+      20_000,
     );
 
     it.skipIf(!POSIX)(
@@ -791,16 +804,18 @@ describe('Managed Runtime ledger', () => {
     it('parses table rows, skips the unparseable, and keeps the undatable', () => {
       const rows = testInternals.parseProcessTable(
         [
-          '  123   100 00:05 node worker.js managed-runtime-worker',
-          '  456   100 01:02:03 sleep 300',
+          '  123   100 00:05 S node worker.js managed-runtime-worker',
+          '  456   100 01:02:03 S sleep 300',
           'garbage line',
-          '  789   100 not-a-time whatever',
-          '  790   100 441077234-00:18:40 node wrapped.js',
+          '  789   100 not-a-time S whatever',
+          '  790   100 441077234-00:18:40 S node wrapped.js',
+          '  791   100 00:07 Z node zombie.js',
         ].join('\n'),
       );
       expect(rows.get(123)).toMatchObject({
         pgid: 100,
         runningMs: 5_000,
+        state: 'S',
         args: 'node worker.js managed-runtime-worker',
       });
       expect(rows.get(456)?.args).toBe('sleep 300');
@@ -812,6 +827,7 @@ describe('Managed Runtime ledger', () => {
         runningMs: undefined,
         args: 'node wrapped.js',
       });
+      expect(rows.get(791)).toMatchObject({ pgid: 100, state: 'Z' });
     });
 
     it.skipIf(!POSIX)(
@@ -820,6 +836,7 @@ describe('Managed Runtime ledger', () => {
         const table = queryProcessTable();
         const row = table.get(process.pid);
         expect(row).toBeDefined();
+        expect(row!.state).toBeDefined();
         expect(row!.args.length).toBeGreaterThan(0);
         expect(row!.runningMs).toBeGreaterThanOrEqual(0);
       },
@@ -972,6 +989,9 @@ describe('Managed Runtime ledger', () => {
         if (!ours.pid) throw new Error('spawn failed');
         strays.add(ours);
         const oursPid = ours.pid;
+        // The sweep must date the worker's row to judge it ours; see
+        // settledGroupTable.
+        await settledGroupTable(oursPid);
         const ourFile = path.join(root, 'ours.json');
         makeLedgerFile(ourFile, { pid: oursPid });
         await sweepWorkerLedger(ourFile, {});
@@ -1088,6 +1108,9 @@ describe('Managed Runtime ledger', () => {
         worker.on('exit', () => undefined);
         if (!worker.pid) throw new Error('spawn failed');
         strays.add(worker);
+        // The sweep must date the worker's row to judge it ours; see
+        // settledGroupTable.
+        await settledGroupTable(worker.pid);
         const workFile = path.join(root, 'ledger.json');
         testInternals.writeLedgerDocument(
           workFile,
@@ -1502,6 +1525,215 @@ describe('Managed Runtime ledger', () => {
       expect(signal).not.toHaveBeenCalledWith(202, 'SIGKILL');
       expect(existsSync(workFile)).toBe(false);
     });
+
+    it('resolves a group whose only member is a zombie', async () => {
+      // In a container whose ACP host is PID 1, a SIGKILLed group's members
+      // are reaped by no one and stay zombies: kill(-pgid, 0) answers
+      // 'alive' forever. A zombie runs nothing, so the identity judge proves
+      // the group gone instead of holding the engine quarantined for the
+      // container's life.
+      const workFile = path.join(root, 'ledger.json');
+      makeLedgerFile(workFile, { pid: 42424246 }, [
+        { pgid: 202, startedAt: Date.now() - 150_000 },
+      ]);
+      const signal = vi.fn(() => 'sent' as const);
+      await sweepWorkerLedger(workFile, {
+        sys: {
+          platform: 'linux',
+          liveness: (id) => (id === 202 ? 'alive' : 'gone'),
+          signal,
+          table: () =>
+            new Map([
+              [
+                202,
+                {
+                  pid: 202,
+                  pgid: 202,
+                  runningMs: 150_000,
+                  state: 'Z',
+                  args: 'defunct',
+                },
+              ],
+            ]),
+        },
+      });
+      expect(signal).not.toHaveBeenCalled();
+      expect(existsSync(workFile)).toBe(false);
+    });
+
+    it('keeps a live survivor accountable beside a zombie leader', async () => {
+      // Filtering zombies must not drop the group's still-running members:
+      // a zombie leader beside an old-enough survivor is still the recorded
+      // group and keeps its kill-and-prove path.
+      const workFile = path.join(root, 'ledger.json');
+      makeLedgerFile(workFile, { pid: 42424246 }, [
+        { pgid: 202, startedAt: Date.now() - 150_000 },
+      ]);
+      const signal = vi.fn(() => 'sent' as const);
+      await expect(
+        sweepWorkerLedger(workFile, {
+          proofTimeoutMs: 300,
+          sys: {
+            platform: 'linux',
+            liveness: (id) => (id === 202 ? 'alive' : 'gone'),
+            signal,
+            table: () =>
+              new Map([
+                [
+                  202,
+                  {
+                    pid: 202,
+                    pgid: 202,
+                    runningMs: 150_000,
+                    state: 'Z',
+                    args: 'defunct',
+                  },
+                ],
+                [
+                  303,
+                  {
+                    pid: 303,
+                    pgid: 202,
+                    runningMs: 147_000,
+                    args: 'node our-shell-child.js',
+                  },
+                ],
+              ]),
+          },
+        }),
+      ).rejects.toMatchObject({ remaining: [202] });
+      expect(signal).toHaveBeenCalledWith(202, 'SIGKILL');
+      expect(existsSync(workFile)).toBe(true);
+    });
+
+    it('keeps a multithreaded zombie leader accountable', async () => {
+      // EXIT_ZOMBIE with live sibling threads: procps prints `Zl` for the
+      // leader, and the group still runs work, so it must not be dropped as
+      // a plain zombie.
+      const workFile = path.join(root, 'ledger.json');
+      makeLedgerFile(workFile, { pid: 42424246 }, [
+        { pgid: 202, startedAt: Date.now() - 150_000 },
+      ]);
+      const signal = vi.fn(() => 'sent' as const);
+      await expect(
+        sweepWorkerLedger(workFile, {
+          proofTimeoutMs: 300,
+          sys: {
+            platform: 'linux',
+            liveness: (id) => (id === 202 ? 'alive' : 'gone'),
+            signal,
+            table: () =>
+              new Map([
+                [
+                  202,
+                  {
+                    pid: 202,
+                    pgid: 202,
+                    runningMs: 150_000,
+                    state: 'Zl',
+                    args: 'node our-shell-leader.js',
+                  },
+                ],
+              ]),
+          },
+        }),
+      ).rejects.toMatchObject({ remaining: [202] });
+      expect(signal).toHaveBeenCalledWith(202, 'SIGKILL');
+      expect(existsSync(workFile)).toBe(true);
+    });
+
+    it("keeps a zombie leader's age when a live survivor is younger", async () => {
+      // The zombie leader's start time still proves this is the recorded
+      // group; a child created after the record must not turn it 'unknown'
+      // and leave it running.
+      const workFile = path.join(root, 'ledger.json');
+      makeLedgerFile(workFile, { pid: 42424246 }, [
+        { pgid: 202, startedAt: Date.now() - 150_000 },
+      ]);
+      const signal = vi.fn(() => 'sent' as const);
+      await expect(
+        sweepWorkerLedger(workFile, {
+          proofTimeoutMs: 300,
+          sys: {
+            platform: 'linux',
+            liveness: (id) => (id === 202 ? 'alive' : 'gone'),
+            signal,
+            table: () =>
+              new Map([
+                [
+                  202,
+                  {
+                    pid: 202,
+                    pgid: 202,
+                    runningMs: 150_000,
+                    state: 'Z',
+                    args: 'defunct',
+                  },
+                ],
+                [
+                  303,
+                  {
+                    pid: 303,
+                    pgid: 202,
+                    runningMs: 30_000,
+                    args: 'node young-child.js',
+                  },
+                ],
+              ]),
+          },
+        }),
+      ).rejects.toMatchObject({ remaining: [202] });
+      expect(signal).toHaveBeenCalledWith(202, 'SIGKILL');
+      expect(existsSync(workFile)).toBe(true);
+    });
+
+    it.each([false, true])(
+      'treats a reused pgid with a young zombie leader as recycled (witnessed=%s)',
+      async (exitWitnessed) => {
+        // A younger zombie leader on the recorded pgid proves the original
+        // group is gone; without the leader row the verdict would be
+        // 'unknown', signalling an unrelated child in witnessed mode or
+        // holding the stale ledger in unwitnessed mode.
+        const workFile = path.join(root, 'ledger.json');
+        makeLedgerFile(workFile, { pid: 42424246 }, [
+          { pgid: 202, startedAt: Date.now() - 150_000 },
+        ]);
+        const signal = vi.fn(() => 'sent' as const);
+        await sweepWorkerLedger(workFile, {
+          proofTimeoutMs: 300,
+          ...(exitWitnessed ? { exitWitnessed: true } : {}),
+          sys: {
+            platform: 'linux',
+            liveness: (id) => (id === 202 ? 'alive' : 'gone'),
+            signal,
+            table: () =>
+              new Map([
+                [
+                  202,
+                  {
+                    pid: 202,
+                    pgid: 202,
+                    runningMs: 30_000,
+                    state: 'Z',
+                    args: 'defunct',
+                  },
+                ],
+                [
+                  303,
+                  {
+                    pid: 303,
+                    pgid: 202,
+                    runningMs: 10_000,
+                    args: 'node unrelated.js',
+                  },
+                ],
+              ]),
+          },
+        });
+        expect(signal).not.toHaveBeenCalled();
+        expect(existsSync(workFile)).toBe(false);
+      },
+    );
 
     it('holds a leaderless group whose survivors are all younger than the record', async () => {
       // No live leader to date the group by and no survivor old enough to
@@ -2755,6 +2987,9 @@ describe('Managed Runtime ledger', () => {
         const proc = spawnGroupLeader();
         strays.add(proc);
         const shell = proc.pid!;
+        // The sweep must date the group's row to judge it the record's; see
+        // settledGroupTable.
+        await settledGroupTable(shell);
         makeLedgerFile(path.join(directory, 'good.json'), { pid: 42424241 }, [
           { pgid: shell, startedAt: Date.now() },
         ]);
@@ -2800,6 +3035,9 @@ describe('Managed Runtime ledger', () => {
         const proc = spawnGroupLeader();
         strays.add(proc);
         const shell = proc.pid!;
+        // The sweep must date the group's row to judge it the record's; see
+        // settledGroupTable.
+        await settledGroupTable(shell);
         makeLedgerFile(
           path.join(directory, 'remaining.json'),
           { pid: 42424242 },
@@ -2937,6 +3175,9 @@ describe('Managed Runtime ledger', () => {
         const proc = spawnGroupLeader();
         strays.add(proc);
         const live = proc.pid!;
+        // The second sweep below must date the group's row to judge it the
+        // record's; see settledGroupTable.
+        await settledGroupTable(live);
         const workFile = path.join(directory, 'own.json');
         makeLedgerFile(workFile, { pid: 42424244 }, [
           { pgid: live, startedAt: Date.now() },

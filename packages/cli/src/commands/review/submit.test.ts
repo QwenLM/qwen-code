@@ -216,7 +216,7 @@ function args(over: Record<string, unknown> = {}) {
     userAuthorized: false,
     dryRun: false,
     ...over,
-  } as never;
+  };
 }
 
 /**
@@ -835,6 +835,59 @@ describe('authorization — URL-shaped host and repo binding at the submit call 
         repo: 'o/r',
       }).recordedHost,
     ).toBeUndefined();
+  });
+
+  it('a prose re-review record never authorises posting — the resolution is not a record', () => {
+    // Review P2 on #15998: the skill's conversational routing resolves a
+    // prose request to a PR for the REVIEW, but this gate re-parses the
+    // CLI's verbatim record on purpose — a model-written resolution file
+    // is not an authorization source. The prose record names no PR, so
+    // posting refuses with `unbound` even though the resolved invocation
+    // parses as an effective --comment PR run; the skill must present that
+    // invocation and ask for an explicit re-run instead of completing a
+    // review whose submission is already refused.
+    const prose = authFor('有更新了，重新评审 --comment', { pr: 15998 });
+    expect(prose.ok).toBe(false);
+    expect(prose.cls).toBe('unbound');
+    expect(prose.why).toContain('do not name a pull request');
+    // The explicit re-invocation the skill presents authorises normally.
+    expect(authFor('15998 --comment', { pr: 15998 }).ok).toBe(true);
+    // The setting-driven arm refuses the same way: the record, not the
+    // flag, is what names no PR.
+    const bySetting = authFor('有更新了，重新评审', {
+      pr: 15998,
+      defaultComment: true,
+    });
+    expect(bySetting.ok).toBe(false);
+    expect(bySetting.cls).toBe('unbound');
+  });
+
+  it('a promoted count never authorises posting to the PR it names (R2-1 Critical)', () => {
+    // The exact witness from the review: the sentence names #15998, but the
+    // classifier promotes the count "2" to the target. Before the authority
+    // withdrawal the gate authorised posting to PR #2 — a PR the user never
+    // named. The parser now withholds comment.effective for a promoted bare
+    // number, and the gate refuses with the promotion-specific cause.
+    const count = authFor('--comment the 2 follow-ups to 15998', { pr: 2 });
+    expect(count.ok).toBe(false);
+    expect(count.cls).toBe('unbound');
+    expect(count.why).toContain('promoted from prose');
+    expect(count.why).toContain('re-invoke with the number first');
+    // The sentence-final count is the same hazard, and the setting-driven
+    // arm needs no flag at all — both refuse.
+    expect(authFor('review the last 3 --comment', { pr: 3 }).ok).toBe(false);
+    expect(
+      authFor('review the last 3', { pr: 3, defaultComment: true }).ok,
+    ).toBe(false);
+    // The explicit re-invocation — number typed first — authorises normally.
+    expect(authFor('2 --comment', { pr: 2 }).ok).toBe(true);
+    // A PR URL is an explicit target even beside prose: authority intact.
+    expect(
+      authFor('重新评审 https://github.com/o/r/pull/15998 --comment', {
+        pr: 15998,
+        repo: 'o/r',
+      }).ok,
+    ).toBe(true);
   });
 });
 
@@ -1670,13 +1723,6 @@ describe('the posting gate', () => {
       }),
     );
 
-    expect(ghMock).not.toHaveBeenCalled();
-    expect(process.exitCode).toBe(3);
-  });
-
-  it('refuses when the arguments name no pull request at all', () => {
-    // `--comment` on a local review is not authorisation to post anywhere.
-    runSubmit(args({ skillArgs: file('skill-args.txt', '--comment') }));
     expect(ghMock).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(3);
   });
@@ -3386,6 +3432,286 @@ describe('payload consistency — refuse before GitHub sees it', () => {
     expect(sent.event).toBe('COMMENT');
     expect(sent.body.length).toBeGreaterThan(0);
   });
+
+  it('downgrades a verified blocking review to COMMENT in the publisher', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    const review = file('comment-only-critical.json', {
+      ...REVIEW,
+      state: { ...REVIEW.state, planPath: verifiedPlan() },
+      comments: [
+        { path: 'a.ts', line: 12, body: '**[Critical]** Drops the error.' },
+      ],
+    });
+    // The trusted publisher supplies explicit authorization and --host.
+    withVerifyEnv(() =>
+      runSubmit({
+        ...authorized({ review, commentOnly: true }),
+        host: 'github.com',
+        skillArgs: undefined,
+      }),
+    );
+    expect(ghMock).toHaveBeenCalledOnce();
+    expect(posted().event).toBe('COMMENT');
+  });
+});
+
+describe('trusted CI COMMENT-only publication', () => {
+  /**
+   * The fork agent's draft contract (Run review's FORK_DRAFT_PROMPT): the
+   * fetched commit_id, the drafted comments and the compose input as state —
+   * no event, no body. It is data for the publisher, which strips and
+   * re-submits it with --comment-only.
+   */
+  function forkDraft(over: Record<string, unknown> = {}) {
+    return {
+      commit_id: 'abc123',
+      comments: [
+        { path: 'a.ts', line: 12, body: '**[Suggestion]** Drops the error.' },
+      ],
+      state: { suggestionsDiscarded: 1, modelId: 'qwen3.7-max' },
+      ...over,
+    };
+  }
+
+  it.each([false, true])(
+    'requires authorization for a draft with an explicit host (COMMENT-only: %s)',
+    (commentOnly) => {
+      runSubmit({
+        ...args({ commentOnly }),
+        review: file(`review-${seq++}.json`, JSON.stringify(forkDraft())),
+        host: 'github.com',
+        skillArgs: undefined,
+      });
+      expect(process.exitCode).toBe(3);
+      expect(ghMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('accepts the fork lane draft under COMMENT-only', () => {
+    // Refusing this shape here means every fork review dies after the agent
+    // finished, throwing in the trusted publisher instead of posting (R3-7).
+    // The publisher's own invocation (review-publish-comment.mjs) passes no
+    // --skill-args: the fork agent's session recording never reaches the
+    // trusted checkout, so the journal is absent — exactly as shipped.
+    // The thread read the inline lifecycle performs is stubbed because this
+    // case is about acceptance, not about carried findings.
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    ghViewMock.mockImplementation(() =>
+      JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              reviewThreads: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [],
+              },
+            },
+          },
+        },
+      }),
+    );
+    runSubmit({
+      ...args({ userAuthorized: true, commentOnly: true }),
+      review: file(`review-${seq++}.json`, JSON.stringify(forkDraft())),
+      host: 'github.com',
+      skillArgs: undefined,
+    });
+    expect(process.exitCode).toBeUndefined();
+    expect(ghMock).toHaveBeenCalledOnce();
+    const sent = JSON.parse(ghMock.mock.calls[0][0] as string);
+    expect(sent.event).toBe('COMMENT');
+    expect(sent.body.length).toBeGreaterThan(0);
+    expect(sent.body).toContain('<!-- qwen-review-ledger ');
+    expect(sent.body).toContain('"round":1');
+    expect(sent.body).not.toContain('"sha":');
+    expect(sent.body).toContain(
+      'Isolated fork review — published as comment-only; coverage receipts and incremental anchors are intentionally withheld across the fork isolation boundary.',
+    );
+    expect(sent.body).toContain(
+      'isolated fork publication omits untrusted container plan and transcript artifacts, so diff coverage, plan-backed deterministic gates, and incremental review anchors are intentionally not certified',
+    );
+    expect(sent.body).not.toContain('no plan was given');
+    expect(sent.body).not.toContain(
+      '⚠️ This run could not certify that any of this diff was reviewed.',
+    );
+    expect(sent.comments).toHaveLength(1);
+    expect(String(sent.comments[0].body)).toMatch(
+      /^\*\*\[Suggestion\]\*\* R1-1: Drops the error\./,
+    );
+    ghViewMock.mockImplementation(() => '');
+  });
+
+  it('preserves cross-round ledger ids and ignores state-injected ledger overrides under COMMENT-only', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    const prevReviews = file(
+      `prev-reviews-${seq++}.json`,
+      JSON.stringify([
+        {
+          id: 101,
+          submitted_at: '2026-12-01T00:00:00Z',
+          body: 'Round 1.\n\n<!-- qwen-review-ledger {"v":1,"round":1,"findings":[{"id":"R1-1","sev":"S","file":"a.ts","line":12,"title":"Drops the error."}]} -->',
+        },
+      ]),
+    );
+    runSubmit({
+      ...args({ userAuthorized: true, commentOnly: true, prevReviews }),
+      review: file(
+        `review-${seq++}.json`,
+        JSON.stringify(
+          forkDraft({
+            comments: [
+              {
+                path: 'a.ts',
+                line: 12,
+                body: '**[Suggestion]** R1-1: still stands at HEAD.',
+              },
+              {
+                path: 'b.ts',
+                line: 20,
+                body: '**[Suggestion]** Leaks the file descriptor.',
+              },
+            ],
+            state: {
+              suggestionsDiscarded: 0,
+              modelId: 'qwen3.7-max',
+              ledgerPrNumber: 999999,
+              prevLedger: { round: 99, findings: [] },
+            },
+          }),
+        ),
+      ),
+      host: 'github.com',
+      skillArgs: undefined,
+    });
+    expect(process.exitCode).toBeUndefined();
+    expect(ghMock).toHaveBeenCalledOnce();
+    const sent = JSON.parse(ghMock.mock.calls[0][0] as string);
+    expect(sent.event).toBe('COMMENT');
+    expect(sent.body).toContain('<!-- qwen-review-ledger ');
+    expect(sent.body).toContain('"round":2');
+    expect(sent.body).not.toContain('"round":100');
+    expect(sent.body).not.toContain('"sha":');
+    expect(sent.body).not.toContain('Mechanism health:');
+    expect(sent.body).not.toContain('re-reads the whole diff');
+    expect(sent.comments).toHaveLength(2);
+    expect(String(sent.comments[0].body)).toMatch(
+      /^\*\*\[Suggestion\]\*\* R1-1: still stands/,
+    );
+    expect(String(sent.comments[1].body)).toMatch(
+      /^\*\*\[Suggestion\]\*\* R2-1: Leaks the file descriptor\./,
+    );
+    const stderr = writeStderrSpy.mock.calls.map((c) => String(c[0])).join('');
+    expect(stderr).toContain(
+      'COMMENT-only publication re-posts 1 carried finding(s) as new threads; the earlier threads stay open.',
+    );
+  });
+
+  it('ignores state-injected isolatedForkPublication outside COMMENT-only publication', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    runSubmit({
+      ...args({ userAuthorized: true, commentOnly: false }),
+      review: file(
+        `review-${seq++}.json`,
+        JSON.stringify(
+          forkDraft({
+            state: {
+              suggestionsDiscarded: 0,
+              modelId: 'qwen3.7-max',
+              isolatedForkPublication: true,
+            },
+          }),
+        ),
+      ),
+      host: 'github.com',
+      skillArgs: undefined,
+    });
+    expect(process.exitCode).toBeUndefined();
+    expect(ghMock).toHaveBeenCalledOnce();
+    const sent = JSON.parse(ghMock.mock.calls[0][0] as string);
+    expect(sent.body).toContain('no plan was given');
+    expect(sent.body).toContain(
+      '⚠️ This run could not certify that any of this diff was reviewed.',
+    );
+    expect(sent.body).not.toContain('Isolated fork review');
+  });
+
+  it('still refuses a hand-typed verdict under COMMENT-only', () => {
+    // The one thing the evidence guards: a draft stating its own event is
+    // exactly the forgery the trusted publisher exists to prevent.
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    runSubmit(
+      args({
+        userAuthorized: true,
+        commentOnly: true,
+        review: file(
+          `review-${seq++}.json`,
+          JSON.stringify(forkDraft({ event: 'APPROVE' })),
+        ),
+      }),
+    );
+    expect(process.exitCode).toBe(3);
+    expect(ghMock).not.toHaveBeenCalled();
+  });
+
+  it('discloses fixed rulings left unapplied under COMMENT-only publication', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    runSubmit(
+      args({
+        userAuthorized: true,
+        commentOnly: true,
+        review: file(
+          `review-${seq++}.json`,
+          JSON.stringify({
+            ...REVIEW,
+            state: {
+              ...REVIEW.state,
+              fixedFindings: [{ id: 'R1-1', by: 'the reworked guard' }],
+            },
+          }),
+        ),
+      }),
+    );
+    expect(process.exitCode).toBeUndefined();
+    const stderr = writeStderrSpy.mock.calls.map((c) => String(c[0])).join('');
+    expect(stderr).toContain(
+      'COMMENT-only publication leaves 1 historical thread(s) unchanged; resolve them separately.',
+    );
+  });
+
+  it('discloses carried findings re-posted as new threads under COMMENT-only', () => {
+    // The lane never reaches the thread lifecycle, so a carried id still
+    // rides the new COMMENT review and opens a SECOND thread per finding.
+    // Saying so is the only thing that keeps the duplicate visible.
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    runSubmit(
+      args({
+        userAuthorized: true,
+        commentOnly: true,
+        review: file(
+          `review-${seq++}.json`,
+          JSON.stringify({
+            ...REVIEW,
+            comments: [
+              {
+                path: 'src/foo.ts',
+                line: 12,
+                body: '**[Suggestion]** R1-2: still stands at HEAD',
+              },
+            ],
+            state: {
+              ...REVIEW.state,
+              fixedFindings: [{ id: 'R1-1', by: 'the reworked guard' }],
+            },
+          }),
+        ),
+      }),
+    );
+    expect(process.exitCode).toBeUndefined();
+    const stderr = writeStderrSpy.mock.calls.map((c) => String(c[0])).join('');
+    expect(stderr).toContain(
+      'COMMENT-only publication re-posts 1 carried finding(s) as new threads; the earlier threads stay open.',
+    );
+  });
 });
 
 // The failure this whole change exists for.
@@ -3940,10 +4266,21 @@ describe('submit receipt (producer half of the audit contract)', () => {
   it('accumulates ids across two submits in the same window (drift restart)', () => {
     ghMock.mockImplementationOnce(() => JSON.stringify({ id: 42 }));
     runSubmit(authorizedPost());
+    // A real drift restart posts the NEW head — the same-commit tripwire
+    // refuses a re-post at the commit already reviewed (PR #15853), so the
+    // second leg carries the moved head's payload, as the restart would.
     ghMock.mockImplementationOnce(() => JSON.stringify({ id: 43 }));
-    runSubmit(authorizedPost());
+    runSubmit(
+      authorizedPost({
+        review: file('review-restart.json', {
+          ...REVIEW,
+          commit_id: 'def456',
+        }),
+      }),
+    );
     const receipt = JSON.parse(readFileSync(receiptPath(), 'utf8'));
     expect(receipt.reviewIds).toEqual([42, 43]);
+    expect(receipt.lastCommitId).toBe('def456');
   });
 
   it('migrates a legacy single-id receipt on the next submit', () => {
@@ -3982,6 +4319,74 @@ describe('submit receipt (producer half of the audit contract)', () => {
     const tmpDir = join(dir, '.qwen', 'tmp');
     const leftovers = readdirSync(tmpDir).filter((f) => f.endsWith('.tmp'));
     expect(leftovers).toEqual([]);
+  });
+
+  it('records the posted commit — the same-commit retry tripwire key', () => {
+    ghMock.mockImplementationOnce(() => JSON.stringify({ id: 42 }));
+    runSubmit(authorizedPost());
+    const receipt = JSON.parse(readFileSync(receiptPath(), 'utf8'));
+    expect(receipt.lastCommitId).toBe(REVIEW.commit_id);
+  });
+
+  it('refuses a re-submit at the commit already posted (PR #15853)', () => {
+    // The retry that replied to itself: the first submit lands the review,
+    // the second finds this round's own roots and would reply a duplicate
+    // of every finding into its own thread. The tripwire refuses before
+    // any write — exit 3, the one refusal shape, nothing posted.
+    ghMock.mockImplementationOnce(() => JSON.stringify({ id: 42 }));
+    runSubmit(authorizedPost());
+    ghMock.mockClear();
+    process.exitCode = undefined;
+    runSubmit(authorizedPost());
+    expect(process.exitCode).toBe(3);
+    expect(ghMock).not.toHaveBeenCalled();
+    const out = JSON.parse(writeStdoutSpy.mock.calls.at(-1)![0] as string) as {
+      posted: boolean;
+      reason: string;
+    };
+    expect(out).toEqual({
+      posted: false,
+      reason: 'already-posted-this-commit',
+    });
+    const stderr = writeStderrSpy.mock.calls
+      .map((c) => String(c[0]))
+      .join('\n');
+    expect(stderr).toContain('already posted from this workspace');
+    expect(stderr).toContain('review 42');
+  });
+
+  it('a dry-run over a landed commit previews the refusal, writes nothing', () => {
+    ghMock.mockImplementationOnce(() => JSON.stringify({ id: 42 }));
+    runSubmit(authorizedPost());
+    ghMock.mockClear();
+    process.exitCode = undefined;
+    runSubmit(authorizedPost({ dryRun: true }));
+    expect(process.exitCode).toBeUndefined();
+    expect(ghMock).not.toHaveBeenCalled();
+    const out = JSON.parse(writeStdoutSpy.mock.calls.at(-1)![0] as string) as {
+      posted: boolean;
+      wouldPost: boolean;
+      reason: string;
+    };
+    expect(out.posted).toBe(false);
+    expect(out.wouldPost).toBe(false);
+    expect(out.reason).toBe('already-posted-this-commit');
+  });
+
+  it('a legacy receipt without lastCommitId does not trip the wire', () => {
+    // Receipts written before the tripwire carry no commit — the guard is
+    // inert for them (it is a retry tripwire, not a migration refusal).
+    mkdirSync(join(dir, '.qwen', 'tmp'), { recursive: true });
+    writeFileSync(
+      receiptPath(),
+      JSON.stringify({ reviewIds: [7], event: 'COMMENT', postedAt: 'x' }),
+    );
+    ghMock.mockImplementationOnce(() => JSON.stringify({ id: 8 }));
+    runSubmit(authorizedPost());
+    expect(process.exitCode).toBeUndefined();
+    const receipt = JSON.parse(readFileSync(receiptPath(), 'utf8'));
+    expect(receipt.reviewIds).toEqual([7, 8]);
+    expect(receipt.lastCommitId).toBe(REVIEW.commit_id);
   });
 });
 

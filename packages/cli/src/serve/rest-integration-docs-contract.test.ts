@@ -7,19 +7,30 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  APPROVAL_MODES,
-  SESSION_TRANSCRIPT_MAX_LIMIT,
-  REASONING_EFFORT_TIERS,
-} from '@qwen-code/qwen-code-core';
-import { DaemonClient } from '@qwen-code/sdk/daemon';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { DaemonClient, WorkspaceDaemonClient } from '@qwen-code/sdk/daemon';
 import * as ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { SERVE_CAPABILITY_REGISTRY } from './capabilities.js';
 import {
+  DEFAULT_HEARTBEAT_INTERVAL_MS,
+  MAX_SUBSCRIPTIONS_PER_MUX_STREAM,
+  SUBSCRIPTION_ID_RE,
+  WRITER_IDLE_FORCE_CLOSE_GRACE_MS,
+} from './routes/sse-events-multiplex.js';
+import {
   RESTORE_LOAD_REQUEST_FIELDS,
   RESTORE_RESUME_REQUEST_FIELDS,
 } from './routes/restore-request-fields.js';
+import {
+  MAX_BATCH_WORKSPACES,
+  MAX_CATALOG_BATCH_WORKSPACES,
+  MAX_MEMBER_BYTES,
+  MAX_SELECTOR_CHARS,
+  MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
+} from './workspace-route-runtime.js';
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -45,6 +56,7 @@ const SERVE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const GUIDE_OPERATIONS: readonly string[] = [
   'GET /health',
   'GET /capabilities',
+  'POST /sessions/catalog',
   'POST /session',
   'DELETE /session/:id',
   'POST /session/:id/prompt',
@@ -73,6 +85,7 @@ const GUIDE_OPERATIONS: readonly string[] = [
 const SDK_METHOD_BY_OPERATION: Readonly<Record<string, string>> = {
   'GET /health': 'DaemonClient.health',
   'GET /capabilities': 'DaemonClient.capabilities',
+  'POST /sessions/catalog': 'DaemonClient.listSessionsCatalog',
   'POST /session': 'DaemonClient.createOrAttachSession',
   'DELETE /session/:id': 'DaemonClient.closeSession',
   'POST /session/:id/load': 'DaemonClient.loadSession',
@@ -345,10 +358,10 @@ function resolvesPointer(document: unknown, ref: string): boolean {
 }
 
 /** Every member the client exposes, including inherited accessors. */
-function sdkMethods(): Set<string> {
+function sdkMethods(root: object = DaemonClient.prototype): Set<string> {
   const names = new Set<string>();
   for (
-    let proto: object | null = DaemonClient.prototype;
+    let proto: object | null = root;
     proto && proto !== Object.prototype;
     proto = Object.getPrototypeOf(proto) as object | null
   ) {
@@ -360,6 +373,8 @@ function sdkMethods(): Set<string> {
 }
 
 describe('REST integration documentation contract', () => {
+  const registered = registeredOperations();
+
   it('keeps the guide, OpenAPI document, and daemon registrations aligned', () => {
     const expected = [...GUIDE_OPERATIONS].sort();
     expect(guideOperations().sort()).toEqual(expected);
@@ -369,7 +384,6 @@ describe('REST integration documentation contract', () => {
       routeRows.filter((row) => rowToOperations(row).length === 0),
     ).toEqual([]);
 
-    const registered = registeredOperations();
     expect(GUIDE_OPERATIONS.filter((entry) => !registered.has(entry))).toEqual(
       [],
     );
@@ -566,6 +580,118 @@ describe('REST integration documentation contract', () => {
       expect(cells[4]).toBe(`\`${operation['x-qwen-sdk-method']}\``);
     }
     expect([...operations.keys()].filter((key) => !seen.has(key))).toEqual([]);
+  });
+
+  it('pins the grouped reference rows to registered capabilities and SDK methods', () => {
+    // The grouped "Additional documented APIs" rows begin with an Area name
+    // rather than a link, so the OpenAPI row check above never sees them.
+    const capabilities = new Set(Object.keys(SERVE_CAPABILITY_REGISTRY));
+    const sdkMethodSets = {
+      DaemonClient: sdkMethods(DaemonClient.prototype),
+      WorkspaceDaemonClient: sdkMethods(WorkspaceDaemonClient.prototype),
+    };
+    const lines = readFileSync(REFERENCE, 'utf8').split('\n');
+    // Header-derived column indices make a column insert or reorder fail
+    // loudly instead of silently emptying both assertion loops.
+    const headerIndex = lines.findIndex((line) => /^\| Area\s*\|/.test(line));
+    const headerCells = (lines[headerIndex] ?? '')
+      .split('|')
+      .map((cell) => cell.trim());
+    const capabilityColumn = headerCells.indexOf('Capability and scope');
+    const sdkColumn = headerCells.indexOf('TypeScript SDK');
+    expect(
+      capabilityColumn,
+      'grouped table must have a "Capability and scope" column',
+    ).toBeGreaterThanOrEqual(0);
+    expect(
+      sdkColumn,
+      'grouped table must have a "TypeScript SDK" column',
+    ).toBeGreaterThanOrEqual(0);
+    // Rows come from the body of that one table rather than a document-wide
+    // line shape, so a row the shape heuristic would skip is still checked
+    // and another table's rows are never read at these columns.
+    const rows: string[] = [];
+    for (const line of lines.slice(headerIndex + 2)) {
+      if (!line.startsWith('|')) {
+        break;
+      }
+      rows.push(line);
+    }
+    expect(rows.length).toBeGreaterThan(0);
+    // Deriving the qualifier alternation from sdkMethodSets keeps a third
+    // client class from silently going un-asserted.
+    const sdkToken = new RegExp(
+      `\`(?:(${Object.keys(sdkMethodSets).join('|')})\\.)?([A-Za-z0-9_]+)\``,
+      'g',
+    );
+    const backtickSpans = /`[^`]*`/g;
+    for (const row of rows) {
+      const cells = row.split('|').map((cell) => cell.trim());
+      const area = cells[1];
+      expect(
+        cells.length,
+        `${area}: grouped row must have ${headerCells.length} columns`,
+      ).toBe(headerCells.length);
+      const capabilityCell = cells[capabilityColumn] ?? '';
+      let capabilityMatched = 0;
+      for (const match of capabilityCell.matchAll(/`([a-z][a-z0-9_]*)`/g)) {
+        capabilityMatched += 1;
+        expect(
+          capabilities.has(match[1]),
+          `${area}: \`${match[1]}\` is not a registered serve capability`,
+        ).toBe(true);
+      }
+      expect(
+        capabilityMatched,
+        `${area}: row must name at least one backticked capability`,
+      ).toBeGreaterThan(0);
+      expect(
+        capabilityMatched,
+        `${area}: capability cell has backticked spans this test cannot read`,
+      ).toBe([...capabilityCell.matchAll(backtickSpans)].length);
+      // A bare method name continues the class the cell last qualified; one
+      // cell can switch classes mid-way. A bare name that exists on more
+      // than one client routes differently per client, so it must always be
+      // qualified.
+      let sdkClass: keyof typeof sdkMethodSets | undefined;
+      const sdkCell = cells[sdkColumn] ?? '';
+      // A conditional route without a typed SDK method is available via HTTP.
+      if (sdkCell === 'Raw REST') continue;
+      let sdkMatched = 0;
+      for (const match of sdkCell.matchAll(sdkToken)) {
+        const [, className, method] = match;
+        if (className) {
+          sdkClass = className as keyof typeof sdkMethodSets;
+        } else {
+          expect(
+            sdkClass,
+            `${area}: \`${method}\` must follow a class-qualified SDK method`,
+          ).toBeDefined();
+          const owners = Object.values(sdkMethodSets).filter((methods) =>
+            methods.has(method),
+          ).length;
+          expect(
+            owners,
+            `${area}: \`${method}\` exists on more than one SDK client and must be qualified`,
+          ).toBeLessThanOrEqual(1);
+        }
+        sdkMatched += 1;
+        if (sdkClass) {
+          expect(
+            sdkMethodSets[sdkClass].has(method),
+            `${area}: \`${method}\` is not an SDK method`,
+          ).toBe(true);
+        }
+      }
+      expect(
+        sdkMatched,
+        `${area}: row must name at least one backticked SDK method`,
+      ).toBeGreaterThan(0);
+      expect(
+        sdkMatched,
+        `${area}: SDK cell has backticked spans this test cannot read`,
+      ).toBe([...sdkCell.matchAll(backtickSpans)].length);
+    }
   });
 
   it('indexes every operation with a dedicated protocol section', () => {
@@ -855,7 +981,54 @@ describe('REST integration documentation contract', () => {
     expect(transcriptLimit?.schema?.maximum).toBe(SESSION_TRANSCRIPT_MAX_LIMIT);
   });
 
+  it('publishes the runtime-owned batch bounds in the protocol prose', () => {
+    const protocol = readFileSync(PROTOCOL, 'utf8');
+    expect(protocol).toContain(
+      `1–${MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES} explicitly selected registered workspaces`,
+    );
+    expect(protocol).toContain(`more than ${MAX_BATCH_WORKSPACES} selectors`);
+    expect(protocol).toContain(
+      `more than ${MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES} selectors`,
+    );
+    expect(protocol).toContain(
+      `1–${MAX_CATALOG_BATCH_WORKSPACES} \`{ workspace, cursor?, etag? }\` entries`,
+    );
+    expect(protocol).toContain(
+      `more than ${MAX_CATALOG_BATCH_WORKSPACES} entries`,
+    );
+    expect(protocol).toContain(`longer than ${MAX_SELECTOR_CHARS} characters`);
+    expect(protocol).toContain(`exceeding ${MAX_MEMBER_BYTES / 1024} KiB`);
+  });
+
+  it('publishes the runtime-owned multiplex bounds in the protocol prose', () => {
+    const protocol = readFileSync(PROTOCOL, 'utf8');
+    expect(protocol).toContain(SUBSCRIPTION_ID_RE.source);
+    expect(protocol).toContain(`over-long (\`> ${MAX_SELECTOR_CHARS}\` chars)`);
+    expect(protocol).toContain(
+      `per stream at \`${MAX_SUBSCRIPTIONS_PER_MUX_STREAM}\``,
+    );
+    expect(protocol).toContain(
+      `${DEFAULT_HEARTBEAT_INTERVAL_MS / 1000} s \`: heartbeat\``,
+    );
+    expect(protocol).toContain(
+      `${WRITER_IDLE_FORCE_CLOSE_GRACE_MS / 1000} s forced-close backstop`,
+    );
+  });
+
+  it('documents when future subscriptions can retry multiplexing', () => {
+    const design = path.join(
+      REPO_ROOT,
+      'docs/design/2026-12-10-web-shell-split-view-sse-multiplex',
+    );
+    expect(readFileSync(`${design}.md`, 'utf8')).toContain(
+      'A successful legacy handshake re-arms the mux probe',
+    );
+    expect(readFileSync(`${design}.zh-CN.md`, 'utf8')).toContain(
+      '单会话 SSE 握手成功后，在通知 ready 回调前允许后续订阅重新探测多路复用',
+    );
+  });
+
   it('still sees the bulk of the route surface', () => {
-    expect(registeredOperations().size).toBeGreaterThan(100);
+    expect(registered.size).toBeGreaterThan(100);
   });
 });

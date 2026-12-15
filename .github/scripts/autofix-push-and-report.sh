@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # PR/REPO/BRANCH/ISSUE/WORKDIR come from the review-address job env, AUTOFIX_BOT/MAX_ROUNDS/TAKEOVER_* from the workflow env, and OUTCOME/CHECKED_OUT_HEAD/NEWEST/KISS_AUDIT/RESANITIZE_SHA256/TRUSTED_PATH/GROWTH_BASE_* from the 'Push and report' step env in qwen-autofix.yml; RUNNER_TEMP/GITHUB_RUN_ID/GITHUB_STEP_SUMMARY are runner-provided.
 # Push the round's commit to the PR head and post the round report.
 #
 # The body below is the 'Push and report' step of review-address in
@@ -35,12 +36,13 @@
 # step outputs unguarded, and adding `-u` would change behaviour rather than
 # preserve it.
 #
-# SHELLCHECK: `scripts/lint.js --shellcheck` adds `--enable=all` on top of
-# `--severity=style`, which every script here trips (26 findings for
-# run-autofix-review-verification.sh, 9 for upsert-deferred-issue.sh, 32 here)
-# and which the lane cannot fail on — its pipeline ends in `sed`. This file is
-# clean at the lane's severity WITHOUT `--enable=all`, which is the bar its
-# siblings meet, and the three codes below are what that bar reports:
+# SHELLCHECK: the lane now runs at `--severity=warning` (no `--enable=all`)
+# and gates on the aggregate xargs exit status, so a finding here really does
+# fail the lane — the old `--severity=style` + `--enable=all` + `sed` downgrade
+# pipe, which let every finding pass, is gone. The file-wide SC2154 disable at
+# the top of this file covers the workflow-injected variables; the three codes
+# below are what the warning floor still reports here and why each is
+# suppressed:
 #   SC1007 — the empty prefix assignments before the clean-child launches
 #            (`VAR= VAR= cmd`) clear those variables for one command. That is
 #            the intent, not a mistyped assignment. Spelled generically here
@@ -679,7 +681,7 @@ if [[ "${OUTCOME}" == "fixed" ]]; then
     echo "---"
     echo "🧠 Handled by **Qwen Code** · model/模型 \`${MODEL_DISPLAY}\`${CLI_DISPLAY}"
     echo
-    echo "<!-- autofix-eval ts=${NEWEST} acted=true round=${NEXT_ROUND} win=${WINDOW:-none} -->"
+    echo "<!-- autofix-eval ts=${NEWEST} acted=true round=${NEXT_ROUND} win=${WINDOW:-none} run=${GITHUB_RUN_ID} -->"
     echo "<!-- autofix-redcheck head=${REPORT_HEAD} -->"
     # Regression accounting (af-157). Two distinct facts, both keyed to the
     # eval marker's window so the consecutive-failure walk reads them with
@@ -742,7 +744,7 @@ else
     echo "---"
     echo "🧠 Handled by **Qwen Code** · model/模型 \`${MODEL_DISPLAY}\`${CLI_DISPLAY}"
     echo
-    echo "<!-- autofix-eval ts=${NEWEST} acted=false round=${ROUND} win=${WINDOW:-none} -->"
+    echo "<!-- autofix-eval ts=${NEWEST} acted=false round=${ROUND} win=${WINDOW:-none} run=${GITHUB_RUN_ID} -->"
     echo "<!-- autofix-redcheck head=${REPORT_HEAD} -->"
     # No autofix-push marker: a no-op round pushed nothing that could
     # regress. The regression it OBSERVED still has to be recorded here.
@@ -798,9 +800,9 @@ for attempt in 1 2 3; do
         # no number makes the NEXT round reuse it (the brake's
         # regression-round walk then charges two rounds as one).
         if [[ -n "${PUSHED_HEAD:-}" ]]; then
-          echo "<!-- autofix-eval ts=${NEWEST} acted=true round=${NEXT_ROUND} win=${WINDOW:-none} -->"
+          echo "<!-- autofix-eval ts=${NEWEST} acted=true round=${NEXT_ROUND} win=${WINDOW:-none} run=${GITHUB_RUN_ID} -->"
         else
-          echo "<!-- autofix-eval ts=${NEWEST} acted=false round=${ROUND} win=${WINDOW:-none} -->"
+          echo "<!-- autofix-eval ts=${NEWEST} acted=false round=${ROUND} win=${WINDOW:-none} run=${GITHUB_RUN_ID} -->"
         fi
         if [[ -n "${PUSHED_HEAD:-}" ]]; then
           echo "<!-- autofix-push round=${NEXT_ROUND} head=${PUSHED_HEAD} pre=${PUSH_PRE} key=${WINDOW:-none} -->"
@@ -838,7 +840,7 @@ if [[ "${OUTCOME}" == "fixed" && "${MAX_ROUNDS}" == "${TAKEOVER_MAX_ROUNDS}" ]] 
       [.[] | select((.user.login // "") == $ab)
            | select((.body // "") | contains("<!-- autofix-eval "))
            | select(
-               ([ ((.body // "") | scan("<!-- autofix-eval ts=[^ ]+ acted=[^ ]+ round=[0-9]+(?: win=([^ ]+))? -->")) ] | map(.[0] // "none")) as $wins
+               ([ ((.body // "") | scan("<!-- autofix-eval ts=[^ ]+ acted=[^ ]+ round=[0-9]+(?: win=([^ ]+))?(?: run=[^ ]+)? -->")) ] | map(.[0] // "none")) as $wins
                | ($wins | length) > 0 and (($wins | last) == $win))]
       | sort_by(.created_at) | .[]
       | (.body | gsub("\r"; "") | split("\n")[0])' "${WORKDIR}/ic.json" 2> /dev/null || true)"

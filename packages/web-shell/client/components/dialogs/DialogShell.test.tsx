@@ -280,13 +280,34 @@ describe('DialogShell', () => {
     ).toBe(true);
   });
 
+  // Collapse formatter whitespace (including the spaces Prettier leaves
+  // inside wrapped min()/calc() values) so the pins track the expressions,
+  // not the line breaks.
+  const normalizedCss = () =>
+    readFileSync(resolve(__dirname, 'DialogShell.module.css'), 'utf8')
+      .replace(/\s+/g, ' ')
+      .replace(/\( /g, '(')
+      .replace(/ \)/g, ')');
+
   it('keeps the fullscreen panel height on the dynamic viewport', () => {
-    const css = readFileSync(
-      resolve(__dirname, 'DialogShell.module.css'),
-      'utf8',
+    expect(normalizedCss()).toMatch(
+      /@supports \(height: 100dvh\) \{[\s\S]*?\.viewportPanel\[data-fullscreen\] \{ height: calc\(100dvh - 32px - var\(--web-shell-visual-viewport-inset-bottom, 0px\)\); max-height: calc\(100dvh - 32px - var\(--web-shell-visual-viewport-inset-bottom, 0px\)\);/,
+    );
+  });
+
+  it('reserves the software-keyboard inset in the panel height caps', () => {
+    const css = normalizedCss();
+    expect(css).toMatch(
+      /\.viewportPanel \{ max-height: min\(80vh, calc\(100vh - 48px - var\(--web-shell-visual-viewport-inset-bottom, 0px\)\)\); \}/,
     );
     expect(css).toMatch(
-      /@supports \(height: 100dvh\)[\s\S]*\.viewportPanel\[data-fullscreen\][\s\S]*height: calc\(100dvh - 32px\);[\s\S]*max-height: calc\(100dvh - 32px\);/,
+      /@supports \(height: 100dvh\) \{ \.viewportPanel \{ max-height: min\(80dvh, calc\(100dvh - 48px - var\(--web-shell-visual-viewport-inset-bottom, 0px\)\)\); \}/,
+    );
+  });
+
+  it('reserves the inset in the base vh fullscreen pair too', () => {
+    expect(normalizedCss()).toMatch(
+      /\.viewportPanel\[data-fullscreen\] \{ height: calc\(100vh - 32px - var\(--web-shell-visual-viewport-inset-bottom, 0px\)\); max-height: calc\(100vh - 32px - var\(--web-shell-visual-viewport-inset-bottom, 0px\)\); \}/,
     );
   });
 });

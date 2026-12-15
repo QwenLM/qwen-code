@@ -33,37 +33,56 @@
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { isDeepStrictEqual } from 'node:util';
 import { access } from 'node:fs/promises';
+import { changeLink, lifecycleView } from './pr-link-lifecycle.js';
+import type {
+  CronGateStatus,
+  CronRunSessionOutcome,
+  CronTaskDelivery,
+  CronTaskDeletionObservation,
+  DurableCronTask,
+  CronTaskRun,
+} from '@qwen-code/qwen-code-core';
 import {
   readCronTasks,
   getCronFilePath,
   cronTaskSessionDeletionId,
+  cronTaskLegacyDeletionId,
+  isCronTaskDeletionObservationIntact,
   updateCronTasks,
   generateCronTaskId,
   appendCronRun,
   annotateCronRunSession,
   taskHasLegacyCondition,
+  withTaskGate,
+  isValidCronTaskRoutingId,
+  MAX_CRON_TASK_ROUTING_ID_LENGTH,
+  cronTaskDeliveryFields,
+  getCronTaskDeliveries,
+  isValidCronTaskDeliveries,
+  MAX_SCHEDULED_TASK_DELIVERIES,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { gateCommandError } from '@qwen-code/qwen-code-core/services/cron-gate.js';
+import {
   parseCron,
   nextFireTime,
-  nextDurableFireMs,
-  SessionService,
-  Storage,
-  stripTerminalControlSequences,
-  isValidCronTaskRoutingId,
-  MAX_JOBS,
-  MAX_CRON_TASK_ROUTING_ID_LENGTH,
-  type CronRunSessionOutcome,
-  type CronTaskDelivery,
-  type DurableCronTask,
-  type CronTaskRun,
-} from '@qwen-code/qwen-code-core';
-import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
-import { parseCallerSuppliedSessionId } from '../../config/session-id.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
-import { isChannelDeliveryError } from '../../runtime/channel-delivery-ipc.js';
+} from '@qwen-code/qwen-code-core/utils/cronParser.js';
 import {
-  parseChannelDelivery,
-  type PublicChannelDelivery,
-} from '../../runtime/channel-delivery.js';
+  nextDurableFireMs,
+  MAX_JOBS,
+} from '@qwen-code/qwen-code-core/services/cronScheduler.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
+import {
+  SessionNotFoundError,
+  SystemOverloadedError,
+} from '@qwen-code/acp-bridge/bridgeErrors';
+import type {
+  BridgeClientRequestContext,
+  CloseSessionOpts,
+} from '@qwen-code/acp-bridge';
+import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
+import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import type { ChannelDeliveryAuthorizationStore } from '../channel-delivery-authorization.js';
 import type {
   WorkspaceRegistry,
@@ -73,6 +92,7 @@ import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeWithLiveCompatibilityFromParam,
   sendConversationRuntimeUnavailable,
+  sendDaemonDrainingError as sendActivityGateError,
   sendGenerationClosedError,
 } from '../workspace-route-runtime.js';
 import type { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
@@ -81,7 +101,7 @@ import {
   scheduledTaskRunSessionName,
   scheduledTaskRunSourceId,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
-} from '../../runtime/scheduled-task-run.js';
+} from '@qwen-code/serve/support/runtime/scheduled-task-run.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
 
 // The per-file create cap, shared with the scheduler's MAX_JOBS. The scheduler
@@ -116,7 +136,11 @@ export interface ScheduledTasksSessionBridge {
     signal?: AbortSignal,
     context?: { onPromptAdmitted?: () => void },
   ): Promise<unknown>;
-  closeSession(sessionId: string): Promise<unknown>;
+  closeSession(
+    sessionId: string,
+    context?: BridgeClientRequestContext,
+    opts?: CloseSessionOpts,
+  ): Promise<unknown>;
   /** Persist a restorable transcript anchor for an eligible default session. */
   ensureDefaultSessionPersisted?(sessionId: string): Promise<void>;
   /** Advance the in-memory session-catalog revision after a successful
@@ -202,6 +226,9 @@ export interface ExistingSessionScheduledTaskCreateInput {
   groupId?: string;
   name?: string;
   delivery?: CronTaskDelivery;
+  deliveries?: CronTaskDelivery[];
+  /** Shell command run at each fire outside the model (a scheduled-task gate). */
+  gate?: string;
 }
 
 export class ExistingSessionScheduledTaskCreateError extends Error {
@@ -352,6 +379,24 @@ export async function createScheduledTaskWithExistingSession(
       'The scheduled-task prompt is invalid',
     );
   }
+  const gate = input.gate?.trim();
+  if (gate !== undefined) {
+    const gateError = gateCommandError(gate);
+    if (gateError) {
+      throw new ExistingSessionScheduledTaskCreateError(
+        400,
+        'invalid_gate',
+        `The scheduled-task gate ${gateError}`,
+      );
+    }
+    if (!input.recurring) {
+      throw new ExistingSessionScheduledTaskCreateError(
+        400,
+        'gate_requires_recurring',
+        GATE_REQUIRES_RECURRING_MESSAGE,
+      );
+    }
+  }
   const allowActivePrompt = options.source === 'cron-tool';
   const assertCallerPromptActive =
     options.source === 'cron-tool'
@@ -398,26 +443,30 @@ export async function createScheduledTaskWithExistingSession(
   }
 
   const now = Date.now();
-  const task: DurableCronTask = {
-    id: generateCronTaskId(),
-    cron: input.cron,
-    prompt,
-    recurring: input.recurring,
-    createdAt: now,
-    lastFiredAt: now - (now % 60_000),
-    enabled: input.enabled !== false,
-    sessionId: input.sessionId,
-    sessionOwnedByTask: false,
-    sessionMode: input.sessionMode === 'per_run' ? 'per_run' : 'persistent',
-    ...(input.sessionMode === 'per_run' && input.modelServiceId !== undefined
-      ? { modelServiceId: input.modelServiceId }
-      : {}),
-    ...(input.sessionMode === 'per_run' && input.groupId !== undefined
-      ? { groupId: input.groupId }
-      : {}),
-    ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
-    ...(input.name !== undefined ? { name: input.name } : {}),
-  };
+  // withTaskGate keeps the downgrade fuse (`condition`) in step with the gate.
+  const task: DurableCronTask = withTaskGate(
+    {
+      id: generateCronTaskId(),
+      cron: input.cron,
+      prompt,
+      recurring: input.recurring,
+      createdAt: now,
+      lastFiredAt: now - (now % 60_000),
+      enabled: input.enabled !== false,
+      sessionId: input.sessionId,
+      sessionOwnedByTask: false,
+      sessionMode: input.sessionMode === 'per_run' ? 'per_run' : 'persistent',
+      ...(input.sessionMode === 'per_run' && input.modelServiceId !== undefined
+        ? { modelServiceId: input.modelServiceId }
+        : {}),
+      ...(input.sessionMode === 'per_run' && input.groupId !== undefined
+        ? { groupId: input.groupId }
+        : {}),
+      ...cronTaskDeliveryFields(getCronTaskDeliveries(input)),
+      ...(input.name !== undefined ? { name: input.name } : {}),
+    },
+    gate,
+  );
   let before: DurableCronTask[] | undefined;
   let after: DurableCronTask[] | undefined;
   await runWithScheduledTaskTarget(target, () =>
@@ -430,6 +479,13 @@ export async function createScheduledTaskWithExistingSession(
           allowActivePrompt,
           assertCallerPromptActive,
         );
+        if (tasks.some((candidate) => candidate.id === task.id)) {
+          throw new ExistingSessionScheduledTaskCreateError(
+            409,
+            'scheduled_task_id_conflict',
+            'The generated scheduled-task id already exists; retry creation',
+          );
+        }
         if (
           tasks.some((candidate) => candidate.sessionId === input.sessionId)
         ) {
@@ -509,25 +565,56 @@ async function restoreConsumedOneShot(
   target: ScheduledTaskTarget,
   before: DurableCronTask[] | undefined,
   failedTask: DurableCronTask,
-  removalGenerations: ReadonlyMap<string, number> | undefined,
+  removalObservation: CronTaskDeletionObservation | undefined,
   route: string,
+  deletionGuardId?: string,
 ): Promise<void> {
   const id = failedTask.id;
-  const index = before?.findIndex((t) => t.id === id) ?? -1;
+  const guardId = deletionGuardId ?? cronTaskLegacyDeletionId(id);
+  const guardIds = [
+    ...new Set([
+      guardId,
+      scheduledTaskDeletionGuardId(id, {
+        provided: true,
+        sessionId: failedTask.sessionId ?? null,
+      }),
+      cronTaskLegacyDeletionId(id),
+      ...(failedTask.sessionId
+        ? [cronTaskSessionDeletionId(failedTask.sessionId)]
+        : []),
+    ]),
+  ];
+  const index =
+    before?.findIndex(
+      (task) =>
+        task.id === id &&
+        (task.sessionId ?? null) === (failedTask.sessionId ?? null),
+    ) ?? -1;
   const original = index === -1 ? undefined : before![index];
-  if (!original || !removalGenerations) return;
-  let restoreGenerations: ReadonlyMap<string, number> | undefined;
+  if (!original || !removalObservation) return;
+  let restoreObservation: CronTaskDeletionObservation | undefined;
   await runWithScheduledTaskTarget(target, () =>
     updateCronTasks(
       target.workspaceCwd,
       (tasks) => {
         if (
-          [...removalGenerations].some(
-            ([key, generation]) => restoreGenerations?.get(key) !== generation,
+          !isCronTaskDeletionObservationIntact(
+            removalObservation,
+            restoreObservation,
+            guardIds,
           )
-        )
+        ) {
           return tasks;
-        if (tasks.some((t) => t.id === id)) return tasks;
+        }
+        if (
+          tasks.some(
+            (task) =>
+              task.id === id &&
+              (task.sessionId ?? null) === (failedTask.sessionId ?? null),
+          )
+        ) {
+          return tasks;
+        }
         const restored = [...tasks];
         restored.splice(Math.min(index, restored.length), 0, {
           ...failedTask,
@@ -536,9 +623,9 @@ async function restoreConsumedOneShot(
         return restored;
       },
       {
-        observeDeletionIds: [...removalGenerations.keys()],
-        onDeletionGenerations: (generations) => {
-          restoreGenerations = generations;
+        observeDeletionIds: guardIds,
+        onDeletionGenerations: (generations, history) => {
+          restoreObservation = { generations, history };
         },
       },
     ),
@@ -621,6 +708,7 @@ async function dispatchTaskToFreshSession(
               prompt: task.prompt,
               triggeredAt,
               trigger: 'manual',
+              ...(task.gate ? { gate: task.gate } : {}),
             }),
           },
         ],
@@ -736,24 +824,10 @@ async function runWithScheduledTaskTarget<T>(
   return (await result) as Awaited<T>;
 }
 
-function sendActivityGateError(res: Response, error: unknown): boolean {
-  if (
-    !error ||
-    typeof error !== 'object' ||
-    (error as { code?: unknown }).code !== 'daemon_draining'
-  ) {
-    return false;
-  }
-  res.status(503).json({
-    error: 'The daemon is draining and no longer accepts work.',
-    code: 'daemon_draining',
-  });
-  return true;
-}
-
 /** On-the-wire task shape — normalizes the optional on-disk fields so the
  * client never has to special-case `undefined` name/enabled/runs. */
 interface ScheduledTaskView {
+  lifecycle?: ReturnType<typeof lifecycleView>;
   id: string;
   name: string | null;
   cron: string;
@@ -769,7 +843,15 @@ interface ScheduledTaskView {
   groupId: string | null;
   runs: CronTaskRun[];
   delivery?: CronTaskDelivery;
+  deliveries: CronTaskDelivery[];
+  /** The gate command, or null for an ungated task. */
+  gate: string | null;
+  /** Summary of the gate's recent runs; null until the gate first ran. */
+  gateStatus: CronGateStatus | null;
 }
+
+const GATE_REQUIRES_RECURRING_MESSAGE =
+  'A gate needs a recurring task: a one-shot whose gate prints nothing would be consumed with nothing delivered';
 
 /** Next scheduled fire (epoch ms) for an enabled task, or null when the task
  * is disabled (it won't fire) or its cron can't be projected. A GET-time
@@ -785,7 +867,9 @@ function computeNextRunAt(task: DurableCronTask): number | null {
 }
 
 function toView(task: DurableCronTask): ScheduledTaskView {
+  const lifecycle = lifecycleView(task);
   return {
+    ...(lifecycle ? { lifecycle } : {}),
     id: task.id,
     name:
       typeof task.name === 'string' && task.name.length > 0 ? task.name : null,
@@ -814,8 +898,55 @@ function toView(task: DurableCronTask): ScheduledTaskView {
     // Absent runs (tool-created / never-fired) normalizes to [] so the client
     // never special-cases undefined.
     runs: Array.isArray(task.runs) ? task.runs : [],
+    deliveries: getCronTaskDeliveries(task),
     ...(task.delivery !== undefined ? { delivery: task.delivery } : {}),
+    gate:
+      typeof task.gate === 'string' && task.gate.length > 0 ? task.gate : null,
+    gateStatus: task.gateStatus ?? null,
   };
+}
+
+function parseScheduledTaskDeliveries(
+  body: Record<string, unknown>,
+  mode: 'create' | 'update',
+):
+  | { value?: CronTaskDelivery[]; error?: never }
+  | { error: string; value?: never } {
+  if ('deliveries' in body) {
+    if ('delivery' in body) {
+      return { error: 'Specify either delivery or deliveries.' };
+    }
+    if (!isValidCronTaskDeliveries(body['deliveries'])) {
+      return {
+        error: `deliveries must be an array of at most ${MAX_SCHEDULED_TASK_DELIVERIES} valid Channel destinations, with one per Channel instance.`,
+      };
+    }
+    return { value: body['deliveries'] };
+  }
+  if (!('delivery' in body)) return {};
+  if (body['delivery'] === null && mode === 'update') return { value: [] };
+  const single = [body['delivery']];
+  if (!isValidCronTaskDeliveries(single)) {
+    return { error: 'Invalid channel delivery.' };
+  }
+  return { value: single };
+}
+
+export function registerScheduledTaskDelivery(
+  store: ChannelDeliveryAuthorizationStore | undefined,
+  workspaceCwd: string,
+  task: DurableCronTask,
+): void {
+  if (!store || !task.sessionId) return;
+  const deliveries = getCronTaskDeliveries(task);
+  if (deliveries.length === 0) return;
+  store.registerScheduledTask(workspaceCwd, {
+    sessionId: task.sessionId,
+    taskId: task.id,
+    targets: deliveries.map((delivery) => delivery.target),
+    recurring: task.recurring,
+    lastFiredAt: task.lastFiredAt ?? undefined,
+  });
 }
 
 // Same validation cron_create runs: parseCron rejects malformed syntax,
@@ -857,6 +988,97 @@ function canonicalCron(cron: string): string | null {
   } catch {
     return null;
   }
+}
+
+interface ExpectedScheduledTaskOwner {
+  provided: boolean;
+  sessionId: string | null;
+}
+
+function readExpectedScheduledTaskOwner(
+  req: Request,
+  res: Response,
+): ExpectedScheduledTaskOwner | undefined {
+  const hasBracketedSelector = Object.keys(req.query).some((key) =>
+    key.startsWith('expectedSessionId['),
+  );
+  const value = req.query['expectedSessionId'];
+  if (hasBracketedSelector) {
+    res.status(400).json({
+      error: 'expectedSessionId must be a single session id or an empty value',
+      code: 'invalid_expected_session_id',
+    });
+    return undefined;
+  }
+  if (value === undefined) return { provided: false, sessionId: null };
+  if (typeof value !== 'string') {
+    res.status(400).json({
+      error: 'expectedSessionId must be a single session id or an empty value',
+      code: 'invalid_expected_session_id',
+    });
+    return undefined;
+  }
+  return { provided: true, sessionId: value || null };
+}
+
+function scheduledTaskDeletionGuardId(
+  id: string,
+  expectedOwner: ExpectedScheduledTaskOwner,
+): string {
+  return expectedOwner.provided
+    ? JSON.stringify([expectedOwner.sessionId, id])
+    : cronTaskLegacyDeletionId(id);
+}
+
+function findScheduledTaskIndex(
+  tasks: readonly DurableCronTask[],
+  id: string,
+  expectedOwner: ExpectedScheduledTaskOwner,
+): { index: number; ambiguous: boolean } {
+  let index = -1;
+  let matches = 0;
+  for (const [candidateIndex, task] of tasks.entries()) {
+    if (task.id !== id) continue;
+    if (
+      expectedOwner.provided &&
+      (task.sessionId ?? null) !== expectedOwner.sessionId
+    ) {
+      continue;
+    }
+    index = candidateIndex;
+    matches += 1;
+  }
+  return { index: matches === 1 ? index : -1, ambiguous: matches > 1 };
+}
+
+function sendAmbiguousScheduledTaskIdError(
+  res: Response,
+  ambiguous: boolean,
+): boolean {
+  if (!ambiguous) return false;
+  res.status(409).json({
+    error: 'Scheduled task id is ambiguous; retry with its expectedSessionId',
+    code: 'ambiguous_scheduled_task_id',
+  });
+  return true;
+}
+
+function sendScheduledTaskOverload(
+  res: Response,
+  error: SystemOverloadedError,
+  route: string,
+): void {
+  writeStderrLine(
+    `qwen serve: ${route} load admission rejected (reason=${error.reason}, loadRatio=${error.loadRatio}, eventLoopLagP99Ms=${error.eventLoopLagP99Ms})`,
+  );
+  res.set('Retry-After', '15');
+  res.status(503).json({
+    error: error.message,
+    code: 'system_overloaded',
+    reason: error.reason,
+    loadRatio: error.loadRatio,
+    eventLoopLagP99Ms: error.eventLoopLagP99Ms,
+  });
 }
 
 function registerScheduledTaskCrudRoutes(
@@ -923,6 +1145,79 @@ function registerScheduledTaskCrudRoutes(
           code: 'scheduled_tasks_read_failed',
         });
       }
+    }),
+  );
+
+  app.post(
+    `${base}/:id/pr-lifecycle`,
+    mutate(),
+    withTarget(async (req, res, target) => {
+      const { action, sessionId, revision } = safeBody(req);
+      if (
+        (action !== 'link' &&
+          action !== 'pause' &&
+          action !== 'resume' &&
+          action !== 'stop') ||
+        typeof sessionId !== 'string' ||
+        !sessionId ||
+        typeof revision !== 'string'
+      ) {
+        res.status(400).json({ error: 'Invalid lifecycle request' });
+        return;
+      }
+      const resolve = target.resolveLiveSessionOwner;
+      try {
+        const owner = resolve?.(sessionId);
+        if (
+          !resolve ||
+          owner?.kind !== 'found' ||
+          owner.runtime.bridge !== target.bridge ||
+          owner.runtime.workspaceCwd !== target.workspaceCwd ||
+          !owner.runtime.trusted ||
+          owner.runtime.provenance === 'live-conversation'
+        ) {
+          res.status(409).json({ error: 'Live watch owner unavailable' });
+          return;
+        }
+        target.assertGenerationOpen?.();
+        const changed = await runWithScheduledTaskTarget(target, () =>
+          changeLink(
+            owner.runtime,
+            (id) => {
+              target.assertGenerationOpen?.();
+              return resolve(id);
+            },
+            {
+              id: String(req.params['id']),
+              sessionId,
+              revision,
+              action,
+            },
+          ),
+        );
+        if (changed) {
+          res.sendStatus(204);
+          return;
+        }
+      } catch (error) {
+        if (sendActivityGateError(res, error)) return;
+        if (sendGenerationClosedError(res, error)) return;
+        writeStderrLine(
+          `qwen serve: POST ${base}/${req.params['id']}/pr-lifecycle failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        res.status(500).json({
+          error: 'Failed to update scheduled task',
+          code: 'scheduled_tasks_write_failed',
+        });
+        return;
+      }
+      // 409 is overloaded on this route: the owner-unavailable refusal above
+      // shares the status, so the client needs a discriminator to localize
+      // only the stale-revision race.
+      res.status(409).json({
+        error: 'Watch ownership or schedule changed. Refresh the watch.',
+        code: 'pr_lifecycle_stale_revision',
+      });
     }),
   );
 
@@ -1062,17 +1357,16 @@ function registerScheduledTaskCrudRoutes(
         parsedSessionId.kind === 'valid'
           ? parsedSessionId.sessionId
           : undefined;
-      let delivery: PublicChannelDelivery | undefined;
-      if (body['delivery'] !== undefined) {
-        try {
-          delivery = parseChannelDelivery(body['delivery']);
-        } catch (err) {
-          if (!isChannelDeliveryError(err)) throw err;
-          res.status(400).json({ error: err.message, code: err.code });
-          return;
-        }
+      const parsedDeliveries = parseScheduledTaskDeliveries(body, 'create');
+      if (parsedDeliveries.error) {
+        res.status(400).json({
+          error: parsedDeliveries.error,
+          code: 'channel_delivery_invalid',
+        });
+        return;
       }
-      if (sessionMode === 'per_run' && delivery !== undefined) {
+      const deliveries = parsedDeliveries.value ?? [];
+      if (sessionMode === 'per_run' && deliveries.length > 0) {
         res.status(400).json({
           error: 'Per-run sessions do not support channel delivery',
           code: 'session_mode_delivery_unsupported',
@@ -1086,6 +1380,24 @@ function registerScheduledTaskCrudRoutes(
       }
       const recurring = body['recurring'] !== false;
       const enabled = body['enabled'] !== false;
+      let gate: string | undefined;
+      if (body['gate'] !== undefined && body['gate'] !== null) {
+        const gateError = gateCommandError(body['gate']);
+        if (gateError) {
+          res
+            .status(400)
+            .json({ error: `\`gate\` ${gateError}`, code: 'invalid_gate' });
+          return;
+        }
+        gate = (body['gate'] as string).trim();
+        if (!recurring) {
+          res.status(400).json({
+            error: GATE_REQUIRES_RECURRING_MESSAGE,
+            code: 'gate_requires_recurring',
+          });
+          return;
+        }
+      }
       const taskId = generateCronTaskId();
 
       if (sessionMode === 'per_run' && (!bridge || !bridge.sendPrompt)) {
@@ -1109,22 +1421,19 @@ function registerScheduledTaskCrudRoutes(
               sessionMode,
               ...(typeof modelServiceId === 'string' ? { modelServiceId } : {}),
               ...(typeof groupId === 'string' ? { groupId } : {}),
-              ...(delivery !== undefined ? { delivery } : {}),
+              deliveries,
               ...(nameResult.value !== undefined
                 ? { name: nameResult.value }
                 : {}),
+              ...(gate !== undefined ? { gate } : {}),
             },
             { source: 'rest' },
           );
-          if (task.delivery && task.sessionId) {
-            channelDeliveryAuthorizations?.registerScheduledTask(workspaceCwd, {
-              sessionId: task.sessionId,
-              taskId: task.id,
-              target: task.delivery.target,
-              recurring: task.recurring,
-              lastFiredAt: task.lastFiredAt ?? undefined,
-            });
-          }
+          registerScheduledTaskDelivery(
+            channelDeliveryAuthorizations,
+            workspaceCwd,
+            task,
+          );
           res.status(201).json(toView(task));
         } catch (error) {
           if (error instanceof ExistingSessionScheduledTaskCreateError) {
@@ -1198,6 +1507,10 @@ function registerScheduledTaskCrudRoutes(
         } catch (err) {
           if (sendActivityGateError(res, err)) return;
           if (sendGenerationClosedError(res, err)) return;
+          if (err instanceof SystemOverloadedError) {
+            sendScheduledTaskOverload(res, err, `POST ${base}`);
+            return;
+          }
           writeStderrLine(
             `qwen serve: POST ${base} failed to create the task's session: ${err instanceof Error ? err.message : String(err)}`,
           );
@@ -1210,27 +1523,31 @@ function registerScheduledTaskCrudRoutes(
       }
 
       const now = Date.now();
-      const task: DurableCronTask = {
-        id: taskId,
-        cron,
-        prompt,
-        recurring,
-        createdAt: now,
-        // Pin to the creation minute so the scheduler can't fire during the
-        // minute the task was created — same guard cronScheduler.create uses.
-        lastFiredAt: now - (now % 60_000),
-        enabled,
-        sessionMode,
-        ...(typeof modelServiceId === 'string' ? { modelServiceId } : {}),
-        ...(typeof groupId === 'string' ? { groupId } : {}),
-        ...(delivery !== undefined ? { delivery } : {}),
-        ...(boundSessionId !== undefined
-          ? {
-              sessionId: boundSessionId,
-            }
-          : {}),
-        ...(nameResult.value !== undefined ? { name: nameResult.value } : {}),
-      };
+      // withTaskGate keeps the downgrade fuse (`condition`) in step with the gate.
+      const task: DurableCronTask = withTaskGate(
+        {
+          id: taskId,
+          cron,
+          prompt,
+          recurring,
+          createdAt: now,
+          // Pin to the creation minute so the scheduler can't fire during the
+          // minute the task was created — same guard cronScheduler.create uses.
+          lastFiredAt: now - (now % 60_000),
+          enabled,
+          sessionMode,
+          ...(typeof modelServiceId === 'string' ? { modelServiceId } : {}),
+          ...(typeof groupId === 'string' ? { groupId } : {}),
+          ...cronTaskDeliveryFields(deliveries),
+          ...(boundSessionId !== undefined
+            ? {
+                sessionId: boundSessionId,
+              }
+            : {}),
+          ...(nameResult.value !== undefined ? { name: nameResult.value } : {}),
+        },
+        gate,
+      );
 
       // Best-effort teardown of the just-minted session when the create can't be
       // committed. closeSession only tears down the live child; removeSession also
@@ -1245,6 +1562,7 @@ function registerScheduledTaskCrudRoutes(
       };
 
       let overCap = false;
+      let duplicateId = false;
       let rollbackBefore: DurableCronTask[] | undefined;
       let rollbackAfter: DurableCronTask[] | undefined;
       try {
@@ -1252,6 +1570,10 @@ function registerScheduledTaskCrudRoutes(
           updateCronTasks(
             workspaceCwd,
             (tasks) => {
+              if (tasks.some((candidate) => candidate.id === task.id)) {
+                duplicateId = true;
+                return tasks;
+              }
               // Cap check under the write lock so two concurrent creates can't both
               // slip past a stale count. Returning the input unchanged is a no-op
               // (no write), which the flag below turns into a 409.
@@ -1294,6 +1616,15 @@ function registerScheduledTaskCrudRoutes(
           throw error;
         }
       }
+      if (duplicateId) {
+        await rollbackSession();
+        res.status(409).json({
+          error:
+            'The generated scheduled-task id already exists; retry creation',
+          code: 'scheduled_task_id_conflict',
+        });
+        return;
+      }
       if (overCap) {
         await rollbackSession();
         res.status(409).json({
@@ -1302,15 +1633,11 @@ function registerScheduledTaskCrudRoutes(
         });
         return;
       }
-      if (task.delivery && task.sessionId) {
-        channelDeliveryAuthorizations?.registerScheduledTask(workspaceCwd, {
-          sessionId: task.sessionId,
-          taskId: task.id,
-          target: task.delivery.target,
-          recurring: task.recurring,
-          lastFiredAt: task.lastFiredAt ?? undefined,
-        });
-      }
+      registerScheduledTaskDelivery(
+        channelDeliveryAuthorizations,
+        workspaceCwd,
+        task,
+      );
       res.status(201).json(toView(task));
     }),
   );
@@ -1328,6 +1655,8 @@ function registerScheduledTaskCrudRoutes(
           .json({ error: 'Task id is required', code: 'invalid_id' });
         return;
       }
+      const expectedOwner = readExpectedScheduledTaskOwner(req, res);
+      if (!expectedOwner) return;
       const body = safeBody(req);
 
       // Pre-validate every provided field OUTSIDE the write lock — cron parsing
@@ -1335,9 +1664,9 @@ function registerScheduledTaskCrudRoutes(
       // would mean holding the lock to reject a bad request.
       const patch: Partial<DurableCronTask> = {};
       let clearName = false;
-      let clearDelivery = false;
       let clearModelServiceId = false;
       let clearGroupId = false;
+      let clearGate = false;
       let missingGroupId: string | undefined;
 
       const removedPatchField = findRemovedTaskField(body);
@@ -1462,25 +1791,37 @@ function registerScheduledTaskCrudRoutes(
           patch.groupId = value;
         }
       }
-      if ('delivery' in body) {
-        if (body['delivery'] === null) {
-          clearDelivery = true;
+      const parsedDeliveries = parseScheduledTaskDeliveries(body, 'update');
+      if (parsedDeliveries.error) {
+        res.status(400).json({
+          error: parsedDeliveries.error,
+          code: 'channel_delivery_invalid',
+        });
+        return;
+      }
+      const deliveries = parsedDeliveries.value;
+      if ('gate' in body) {
+        if (body['gate'] === null || body['gate'] === '') {
+          clearGate = true;
         } else {
-          try {
-            patch.delivery = parseChannelDelivery(body['delivery']);
-          } catch (err) {
-            if (!isChannelDeliveryError(err)) throw err;
-            res.status(400).json({ error: err.message, code: err.code });
+          const gateError = gateCommandError(body['gate']);
+          if (gateError) {
+            res.status(400).json({
+              error: `\`gate\` must be null or a shell command; it ${gateError}`,
+              code: 'invalid_gate',
+            });
             return;
           }
+          patch.gate = (body['gate'] as string).trim();
         }
       }
       if (
         Object.keys(patch).length === 0 &&
         !clearName &&
-        !clearDelivery &&
+        deliveries === undefined &&
         !clearModelServiceId &&
-        !clearGroupId
+        !clearGroupId &&
+        !clearGate
       ) {
         res.status(400).json({
           error: 'No updatable fields provided',
@@ -1490,10 +1831,13 @@ function registerScheduledTaskCrudRoutes(
       }
 
       let found = false;
+      let ambiguousId = false;
       let updated: DurableCronTask | undefined;
       let blockedByArchive = false;
       let blockedLegacy = false;
+      let blockedGateOneShot = false;
       let blockedSessionModeDelivery = false;
+      let blockedLegacyDeliveryWrite = false;
       let blockedSessionModeUnavailable = false;
       let blockedSessionModeUnbound = false;
       let blockedGroupNotFound = false;
@@ -1504,7 +1848,12 @@ function registerScheduledTaskCrudRoutes(
           updateCronTasks(
             workspaceCwd,
             (tasks) => {
-              const idx = tasks.findIndex((t) => t.id === id);
+              const match = findScheduledTaskIndex(tasks, id, expectedOwner);
+              if (match.ambiguous) {
+                ambiguousId = true;
+                return tasks;
+              }
+              const idx = match.index;
               if (idx === -1) return tasks; // not found → no write
               found = true;
               const current = tasks[idx]!;
@@ -1544,6 +1893,16 @@ function registerScheduledTaskCrudRoutes(
                 blockedLegacy = true;
                 return tasks; // no write
               }
+              // A legacy guarded task's `condition` is its own fail-closed
+              // marker, not a gate's downgrade fuse: clearing a gate would strip
+              // it (always-run), and setting one would dress it up as a gate.
+              if (
+                (patch.gate !== undefined || clearGate) &&
+                taskHasLegacyCondition(current)
+              ) {
+                blockedLegacy = true;
+                return tasks; // no write
+              }
               // A task disabled BY archiving its session (`disabledByArchive`) can't
               // be re-enabled through this generic PATCH: its bound session is still
               // archived and can't fire, so flipping `enabled: true` here would show
@@ -1558,19 +1917,52 @@ function registerScheduledTaskCrudRoutes(
                 blockedByArchive = true;
                 return tasks; // no write
               }
-              const next: DurableCronTask = { ...current, ...patch };
+              let next: DurableCronTask = { ...current, ...patch };
               // `name: null/""` clears the field rather than storing an empty name,
               // so toView reports it as unnamed and isValidTask never sees a "".
               if (clearName) delete next.name;
-              if (clearDelivery) delete next.delivery;
+              if (deliveries !== undefined) {
+                if ('delivery' in body && current.deliveries) {
+                  blockedLegacyDeliveryWrite = true;
+                  return tasks;
+                }
+                delete next.delivery;
+                delete next.deliveries;
+                Object.assign(next, cronTaskDeliveryFields(deliveries));
+              }
               if (clearModelServiceId) delete next.modelServiceId;
               if (clearGroupId) delete next.groupId;
               if (next.sessionMode !== 'per_run') {
                 delete next.modelServiceId;
                 delete next.groupId;
               }
-              if (next.sessionMode === 'per_run' && next.delivery) {
+              if (
+                next.sessionMode === 'per_run' &&
+                getCronTaskDeliveries(next).length > 0
+              ) {
                 blockedSessionModeDelivery = true;
+                return tasks;
+              }
+              // The downgrade fuse (`condition`) moves with the gate, and a
+              // changed or cleared gate starts its status over: the summary
+              // described a different command.
+              if (clearGate || patch.gate !== undefined) {
+                next = withTaskGate(next, clearGate ? undefined : patch.gate);
+                if (clearGate || patch.gate !== current.gate) {
+                  delete next.gateStatus;
+                }
+              }
+              // Refused only when this edit makes the combination (sets a
+              // gate, or turns the task one-shot): a task already in it, from
+              // an older daemon or a hand edit, keeps its other edits and can
+              // still clear the gate.
+              if (
+                next.gate !== undefined &&
+                !next.recurring &&
+                ((patch.gate !== undefined && patch.gate !== current.gate) ||
+                  (patch.recurring === false && current.recurring !== false))
+              ) {
+                blockedGateOneShot = true;
                 return tasks;
               }
               // Re-seat the task's schedule anchor to "now" whenever an edit would
@@ -1633,6 +2025,7 @@ function registerScheduledTaskCrudRoutes(
                   next.lastFiredAt = minute;
                 }
               }
+              delete next.prLink;
               updated = next;
               rollbackBefore = tasks;
               rollbackAfter = tasks.map((t, i) => (i === idx ? next : t));
@@ -1653,6 +2046,7 @@ function registerScheduledTaskCrudRoutes(
         });
         return;
       }
+      if (sendAmbiguousScheduledTaskIdError(res, ambiguousId)) return;
       if (rollbackBefore && rollbackAfter) {
         try {
           target.assertGenerationOpen?.();
@@ -1715,10 +2109,25 @@ function registerScheduledTaskCrudRoutes(
         });
         return;
       }
+      if (blockedLegacyDeliveryWrite) {
+        res.status(409).json({
+          error:
+            'This task has multiple Channel destinations. Use deliveries to update them.',
+          code: 'scheduled_task_multi_delivery_required',
+        });
+        return;
+      }
       if (blockedSessionModeDelivery) {
         res.status(409).json({
           error: 'Per-run sessions do not support channel delivery',
           code: 'session_mode_delivery_unsupported',
+        });
+        return;
+      }
+      if (blockedGateOneShot) {
+        res.status(400).json({
+          error: GATE_REQUIRES_RECURRING_MESSAGE,
+          code: 'gate_requires_recurring',
         });
         return;
       }
@@ -1755,16 +2164,12 @@ function registerScheduledTaskCrudRoutes(
           // non-critical — the schedule change already persisted
         }
       }
-      if (updated.delivery && updated.sessionId) {
-        channelDeliveryAuthorizations?.registerScheduledTask(workspaceCwd, {
-          sessionId: updated.sessionId,
-          taskId: updated.id,
-          target: updated.delivery.target,
-          recurring: updated.recurring,
-          lastFiredAt: updated.lastFiredAt ?? undefined,
-        });
-      }
-      if (clearDelivery && updated.sessionId) {
+      registerScheduledTaskDelivery(
+        channelDeliveryAuthorizations,
+        workspaceCwd,
+        updated,
+      );
+      if (deliveries?.length === 0 && updated.sessionId) {
         channelDeliveryAuthorizations?.revokeScheduledTask(
           workspaceCwd,
           updated.sessionId,
@@ -1788,6 +2193,8 @@ function registerScheduledTaskCrudRoutes(
           .json({ error: 'Task id is required', code: 'invalid_id' });
         return;
       }
+      const expectedOwner = readExpectedScheduledTaskOwner(req, res);
+      if (!expectedOwner) return;
       // Single atomic read-modify-write: capture the task's bound session AND
       // remove it in one cycle, closing the TOCTOU window a separate
       // read-then-remove would open (and cutting three file reads to one). A
@@ -1795,6 +2202,7 @@ function registerScheduledTaskCrudRoutes(
       let boundSessionId: string | undefined;
       let sessionOwnedByTask = true;
       let removed = false;
+      let ambiguousId = false;
       let rollbackBefore: DurableCronTask[] | undefined;
       let rollbackAfter: DurableCronTask[] | undefined;
       try {
@@ -1808,7 +2216,16 @@ function registerScheduledTaskCrudRoutes(
           await updateCronTasks(
             workspaceCwd,
             (tasks) => {
-              const idx = tasks.findIndex((t) => t.id === id);
+              const selection = findScheduledTaskIndex(
+                tasks,
+                id,
+                expectedOwner,
+              );
+              if (selection.ambiguous) {
+                ambiguousId = true;
+                return tasks;
+              }
+              const idx = selection.index;
               if (idx === -1) return tasks; // not found → no write
               const match = tasks[idx]!.sessionId;
               if (typeof match === 'string' && match.length > 0) {
@@ -1822,7 +2239,12 @@ function registerScheduledTaskCrudRoutes(
             },
             {
               assertCanCommit: target.assertGenerationOpen,
-              deletionIds: [id],
+              // Rejected owners and ambiguous ids cannot veto restoration.
+              // A bound-owner intent also records a consumed task's deletion.
+              deletionIds: () =>
+                ambiguousId
+                  ? []
+                  : [scheduledTaskDeletionGuardId(id, expectedOwner)],
             },
           );
         });
@@ -1838,6 +2260,7 @@ function registerScheduledTaskCrudRoutes(
         });
         return;
       }
+      if (sendAmbiguousScheduledTaskIdError(res, ambiguousId)) return;
       if (rollbackBefore && rollbackAfter) {
         try {
           target.assertGenerationOpen?.();
@@ -1858,11 +2281,16 @@ function registerScheduledTaskCrudRoutes(
           .json({ error: 'Task not found', code: 'task_not_found' });
         return;
       }
-      // Stop the now-orphaned session (keeps its transcript on disk as history).
+      // Remove the now-orphaned live session only after its child confirms that
+      // no background work still owns it. The idle reaper retries after holds
+      // clear; the transcript remains on disk as history either way.
       if (boundSessionId && sessionOwnedByTask && bridge) {
         try {
           await runWithScheduledTaskTarget(target, () =>
-            bridge.closeSession(boundSessionId!),
+            bridge.closeSession(boundSessionId!, undefined, {
+              closeIfUnheld: true,
+              reason: 'scheduled_task_deleted',
+            }),
           );
         } catch (error) {
           if (sendActivityGateError(res, error)) return;
@@ -1895,25 +2323,34 @@ function registerScheduledTaskCrudRoutes(
           .json({ error: 'Task id is required', code: 'invalid_id' });
         return;
       }
+      const expectedOwner = readExpectedScheduledTaskOwner(req, res);
+      if (!expectedOwner) return;
       // A manual run is stamped at its exact instant (not minute-rounded like a
       // scheduler fire): the scheduler compares slots as `slot > lastFiredAt`, so
       // a precise timestamp behaves correctly, and — unlike rounding — it can't
       // collide with the creation-minute anchor that describeLastRun reads as
       // "never run" when a task is run manually within its creation minute.
       const now = Date.now();
+      const runId = generateCronTaskId();
       let found = false;
+      let ambiguousId = false;
       let blockedDisabled = false;
       let blockedLegacy = false;
       let updated: DurableCronTask | undefined;
       let rollbackBefore: DurableCronTask[] | undefined;
       let rollbackAfter: DurableCronTask[] | undefined;
-      let removalGenerations: ReadonlyMap<string, number> | undefined;
+      let removalObservation: CronTaskDeletionObservation | undefined;
       try {
         await runWithScheduledTaskTarget(target, () =>
           updateCronTasks(
             workspaceCwd,
             (tasks) => {
-              const idx = tasks.findIndex((t) => t.id === id);
+              const match = findScheduledTaskIndex(tasks, id, expectedOwner);
+              if (match.ambiguous) {
+                ambiguousId = true;
+                return tasks;
+              }
+              const idx = match.index;
               if (idx === -1) return tasks; // not found → no write
               found = true;
               const current = tasks[idx]!;
@@ -1941,6 +2378,7 @@ function registerScheduledTaskCrudRoutes(
                 lastFiredAt: now,
                 runs: appendCronRun(current.runs, {
                   at: now,
+                  runId,
                   kind: 'manual',
                   ...(current.sessionMode !== 'per_run' && current.sessionId
                     ? { sessionId: current.sessionId }
@@ -1962,13 +2400,27 @@ function registerScheduledTaskCrudRoutes(
             {
               assertCanCommit: target.assertGenerationOpen,
               observeDeletionIds: (tasks) => {
-                const task = tasks.find((task) => task.id === id);
-                return task?.sessionId
-                  ? [id, cronTaskSessionDeletionId(task.sessionId)]
-                  : [id];
+                const match = findScheduledTaskIndex(tasks, id, expectedOwner);
+                if (match.ambiguous || match.index < 0) return [];
+                const task = tasks[match.index]!;
+                const generationGuards = [
+                  ...new Set([
+                    scheduledTaskDeletionGuardId(id, {
+                      provided: true,
+                      sessionId: task.sessionId ?? null,
+                    }),
+                    cronTaskLegacyDeletionId(id),
+                  ]),
+                ];
+                if (task.sessionId) {
+                  generationGuards.push(
+                    cronTaskSessionDeletionId(task.sessionId),
+                  );
+                }
+                return generationGuards;
               },
-              onDeletionGenerations: (generations) => {
-                removalGenerations = generations;
+              onDeletionGenerations: (generations, history) => {
+                removalObservation = { generations, history };
               },
             },
           ),
@@ -1985,6 +2437,7 @@ function registerScheduledTaskCrudRoutes(
         });
         return;
       }
+      if (sendAmbiguousScheduledTaskIdError(res, ambiguousId)) return;
       if (rollbackBefore && rollbackAfter) {
         try {
           target.assertGenerationOpen?.();
@@ -2029,8 +2482,9 @@ function registerScheduledTaskCrudRoutes(
               workspaceCwd,
               (tasks) =>
                 tasks.map((task) =>
-                  task.id === id
-                    ? annotateCronRunSession(task, now, outcome)
+                  task.id === updated!.id &&
+                  (task.sessionId ?? null) === (updated!.sessionId ?? null)
+                    ? annotateCronRunSession(task, now, outcome, runId)
                     : task,
                 ),
               { assertCanCommit: target.assertGenerationOpen },
@@ -2041,9 +2495,12 @@ function registerScheduledTaskCrudRoutes(
         try {
           childSessionId = await dispatchTaskToFreshSession(target, updated);
         } catch (error) {
-          updated = annotateCronRunSession(updated, now, {
-            dispatchFailed: true,
-          });
+          updated = annotateCronRunSession(
+            updated,
+            now,
+            { dispatchFailed: true },
+            runId,
+          );
           if (updated.recurring) {
             await persistOutcome({ dispatchFailed: true }).catch(
               (persistError) => {
@@ -2064,9 +2521,14 @@ function registerScheduledTaskCrudRoutes(
               target,
               rollbackBefore,
               updated,
-              removalGenerations,
+              removalObservation,
               `POST ${base}/${id}/run fresh-session dispatch`,
+              scheduledTaskDeletionGuardId(id, expectedOwner),
             );
+          }
+          if (error instanceof SystemOverloadedError) {
+            sendScheduledTaskOverload(res, error, `POST ${base}/${id}/run`);
+            return;
           }
           writeStderrLine(
             `qwen serve: POST ${base}/${id}/run could not create a fresh session: ${error instanceof Error ? error.message : String(error)}`,
@@ -2077,9 +2539,12 @@ function registerScheduledTaskCrudRoutes(
           });
           return;
         }
-        updated = annotateCronRunSession(updated, now, {
-          sessionId: childSessionId,
-        });
+        updated = annotateCronRunSession(
+          updated,
+          now,
+          { sessionId: childSessionId },
+          runId,
+        );
         await persistOutcome({ sessionId: childSessionId }).catch((error) => {
           writeStderrLine(
             `qwen serve: POST ${base}/${id}/run could not attribute fresh session ${childSessionId}: ${error instanceof Error ? error.message : String(error)}`,

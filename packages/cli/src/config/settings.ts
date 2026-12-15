@@ -8,14 +8,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { homedir } from 'node:os';
 import process from 'node:process';
+import { isValidAdvisorMaxUses } from '@qwen-code/qwen-code-core/config/config-constants.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   FatalConfigError,
   getErrorMessage,
-  isValidAdvisorMaxUses,
-  Storage,
-  createDebugLogger,
-  stripRuntimeSnapshotPrefix,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/errors.js';
+import { stripRuntimeSnapshotPrefix } from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
 import type {
   MCPServerConfig,
   McpServerScope,
@@ -25,6 +25,7 @@ import {
   parseExecutionSandboxSettings,
   readBareModeOperatorSettings,
   readOperatorSandboxSettings,
+  selectOperatorCatalogRefresh,
   selectOperatorExecutionSandbox,
   stripUtf8Bom,
 } from './execution-sandbox-settings.js';
@@ -37,8 +38,11 @@ import {
   type SettingDefinition,
   getSettingsSchema,
 } from './settingsSchema.js';
-import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
+import { applyVerifyPrCoordinateEnv } from './verify-pr-coordinates.js';
+import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/envVarResolver';
 import {
+  deleteNestedPropertySafe,
+  getNestedProperty,
   setNestedPropertySafe,
   WORKSPACE_NON_OVERRIDING_SETTINGS,
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
@@ -211,6 +215,30 @@ export enum SettingScope {
   SystemDefaults = 'SystemDefaults',
 }
 
+function mergeTrustCheckSettings(
+  systemDefaults: Settings,
+  user: Settings,
+  system: Settings,
+): Settings {
+  return customDeepMerge(
+    getMergeStrategyForPath,
+    {},
+    systemDefaults,
+    user,
+    system,
+  ) as Settings;
+}
+
+export function getOperatorTrustSettings(
+  settings: Pick<LoadedSettings, 'forScope'>,
+): Settings {
+  return mergeTrustCheckSettings(
+    settings.forScope(SettingScope.SystemDefaults).settings,
+    settings.forScope(SettingScope.User).settings,
+    settings.forScope(SettingScope.System).settings,
+  );
+}
+
 export interface CheckpointingSettings {
   enabled?: boolean;
 }
@@ -231,6 +259,8 @@ export interface SettingsFile {
   path: string;
   rawJson?: string;
 }
+
+const REMOVED_MODEL_SETTINGS = ['loopProtection', 'skipLoopDetection'];
 
 function getSettingsFileKeyWarnings(
   settings: Record<string, unknown>,
@@ -268,8 +298,19 @@ function getSettingsFileKeyWarnings(
 
     ignoredLegacyKeys.add(oldKey);
     warnings.push(
-      `Warning: Legacy setting '${oldKey}' will be ignored in ${settingsFilePath}. Please use '${newPath}' instead.`,
+      REMOVED_MODEL_SETTINGS.some((key) => newPath === `model.${key}`)
+        ? `Warning: Legacy setting '${oldKey}' was removed (loop detection no longer exists) and will be ignored in ${settingsFilePath}.`
+        : `Warning: Legacy setting '${oldKey}' will be ignored in ${settingsFilePath}. Please use '${newPath}' instead.`,
     );
+  }
+
+  const model = settings['model'];
+  for (const key of REMOVED_MODEL_SETTINGS) {
+    if (isPlainObject(model) && model[key] !== undefined) {
+      warnings.push(
+        `Warning: Setting 'model.${key}' was removed (loop detection no longer exists) and will be ignored in ${settingsFilePath}.`,
+      );
+    }
   }
 
   // Unknown top-level keys — log silently to debug output.
@@ -288,6 +329,20 @@ function getSettingsFileKeyWarnings(
     debugLogger.warn(
       `Unknown setting '${key}' will be ignored in ${settingsFilePath}.`,
     );
+  }
+
+  const autofixPr = settings['autofixPr'];
+  if (isPlainObject(autofixPr)) {
+    const allowed = new Set(
+      Object.keys(getSettingsSchema().autofixPr?.properties ?? {}),
+    );
+    for (const key of Object.keys(autofixPr)) {
+      if (!allowed.has(key)) {
+        const warning = `Warning: Unknown setting 'autofixPr.${key}' will be ignored in ${settingsFilePath}.`;
+        debugLogger.warn(warning);
+        warnings.push(warning);
+      }
+    }
   }
 
   return warnings;
@@ -607,6 +662,27 @@ function tightenOnlyVerdict(
 }
 
 /**
+ * The merge's verdict for a candidate workspace write of a tighten-only key,
+ * or `undefined` when the key is not tighten-only. Shares `tightenOnlyVerdict`
+ * with the merge so a write guard and the strip cannot disagree about a value.
+ */
+export function workspaceTightenOnlyVerdict(
+  key: string,
+  value: unknown,
+  scopes: { system: Settings; systemDefaults: Settings; user: Settings },
+): TightenOnlyVerdict | undefined {
+  const entry = WORKSPACE_TIGHTEN_ONLY_SETTINGS.find(
+    (candidate) => `${candidate.section}.${candidate.key}` === key,
+  );
+  if (!entry) return undefined;
+  return tightenOnlyVerdict(
+    entry,
+    { [entry.section]: { [entry.key]: value } } as Settings,
+    scopes,
+  );
+}
+
+/**
  * Drop the workspace's tighten-only values that would not make the
  * setting stricter than the operator scopes already have it.
  */
@@ -621,6 +697,28 @@ function stripWorkspaceLoosenings(
       return verdict !== undefined && !verdict.kept;
     }),
   );
+}
+
+type ToolSettings = NonNullable<Settings['tools']>;
+
+export function resolveToolMode(tools: ToolSettings | undefined) {
+  if (tools?.mode !== undefined) return tools.mode;
+  if (typeof tools?.codeModeOnly !== 'boolean') return undefined;
+  return tools.codeModeOnly ? 'code_mode' : 'direct';
+}
+
+function normalizeLegacyToolMode(settings: Settings): Settings {
+  const tools: ToolSettings | undefined = settings.tools;
+  if (
+    tools &&
+    typeof tools === 'object' &&
+    Object.hasOwn(tools, 'codeModeOnly')
+  ) {
+    const mode = resolveToolMode(tools);
+    if (mode !== undefined) tools.mode = mode;
+    delete tools.codeModeOnly;
+  }
+  return settings;
 }
 
 function mergeSettings(
@@ -727,6 +825,22 @@ function mergeSettings(
   } else if (merged.tools && typeof merged.tools === 'object') {
     delete merged.tools.executionSandbox;
   }
+  const operatorCatalogRefresh = selectOperatorCatalogRefresh(
+    systemDefaults,
+    user,
+    system,
+  );
+  // Same shape as the executionSandbox restore: a project that replaces the
+  // whole `model` section cannot reset the operator's refresh opt-out.
+  if (operatorCatalogRefresh !== undefined) {
+    const model = merged.model;
+    merged.model = {
+      ...(model && typeof model === 'object' && !Array.isArray(model)
+        ? model
+        : {}),
+      catalogRefresh: operatorCatalogRefresh,
+    } as Settings['model'];
+  }
   return merged;
 }
 
@@ -801,7 +915,7 @@ export class LoadedSettings {
 
   setValue(
     scope: SettingScope,
-    key: string,
+    key: string | readonly string[],
     value: unknown,
     assertCanCommit?: () => void,
     opts: { throwOnWriteFailure?: boolean } = {},
@@ -823,12 +937,31 @@ export class LoadedSettings {
         },
       );
     }
-    setNestedPropertySafe(settingsFile.settings, key, value);
-    setNestedPropertySafe(settingsFile.originalSettings, key, value);
+    if (value === undefined) {
+      deleteNestedPropertySafe(settingsFile.settings, key, {
+        pruneEmptyParents: true,
+      });
+      deleteNestedPropertySafe(settingsFile.originalSettings, key, {
+        pruneEmptyParents: true,
+      });
+    } else {
+      setNestedPropertySafe(settingsFile.settings, key, value);
+      setNestedPropertySafe(settingsFile.originalSettings, key, value);
+    }
     this._merged = this.computeMergedSettings();
     if (!opts.throwOnWriteFailure) {
       saveSettings(settingsFile, createSettingsUpdate(key, value), replacePath);
     }
+  }
+
+  setTopLevelValues(scope: SettingScope, values: Partial<Settings>): void {
+    const settingsFile = this.forScope(scope);
+    saveSettings(settingsFile, values, [], { throwOnWriteFailure: true });
+    for (const [key, value] of Object.entries(values)) {
+      setNestedPropertySafe(settingsFile.settings, key, value);
+      setNestedPropertySafe(settingsFile.originalSettings, key, value);
+    }
+    this._merged = this.computeMergedSettings();
   }
 
   setValues(
@@ -840,24 +973,55 @@ export class LoadedSettings {
     onScopeCommitted?: (scope: SettingScope) => void,
     assertCanCommit?: () => void,
   ): void {
-    const scopes = new Set<SettingScope>();
+    const dirtyScopes = new Set<SettingScope>();
+    const prunedWrites = new Set<string>();
     for (const write of writes) {
       const value =
         write.key === 'model.name' && typeof write.value === 'string'
           ? stripRuntimeSnapshotPrefix(write.value)
           : write.value;
       const settingsFile = this.forScope(write.scope);
-      setNestedPropertySafe(settingsFile.settings, write.key, value);
-      setNestedPropertySafe(settingsFile.originalSettings, write.key, value);
-      scopes.add(write.scope);
+      if (value === undefined) {
+        deleteNestedPropertySafe(settingsFile.settings, write.key, {
+          pruneEmptyParents: true,
+        });
+        if (
+          getNestedProperty(
+            settingsFile.originalSettings as Record<string, unknown>,
+            write.key,
+          ) !== undefined
+        ) {
+          // The batched disk update needs the explicit undefined to remove the key.
+          setNestedPropertySafe(
+            settingsFile.originalSettings,
+            write.key,
+            undefined,
+          );
+          prunedWrites.add(`${write.scope}\0${write.key}`);
+          dirtyScopes.add(write.scope);
+        }
+      } else {
+        setNestedPropertySafe(settingsFile.settings, write.key, value);
+        setNestedPropertySafe(settingsFile.originalSettings, write.key, value);
+        dirtyScopes.add(write.scope);
+      }
     }
     this._merged = this.computeMergedSettings();
-    const scopeList = Array.from(scopes);
+    const scopeList = Array.from(dirtyScopes);
+    if (scopeList.length === 0) {
+      assertCanCommit?.();
+      return;
+    }
     for (let i = 0; i < scopeList.length; i++) {
       const scope = scopeList[i]!;
       try {
         assertCanCommit?.();
-        saveSettings(this.forScope(scope), undefined, undefined, {
+        const replacePath = writes.some(
+          (write) => write.scope === scope && write.key === 'model.preferences',
+        )
+          ? ['model', 'preferences']
+          : undefined;
+        saveSettings(this.forScope(scope), undefined, replacePath, {
           throwOnWriteFailure: true,
         });
       } catch (err) {
@@ -865,6 +1029,18 @@ export class LoadedSettings {
           this.reloadScopeFromDisk(uncommittedScope);
         }
         throw err;
+      }
+      const committedFile = this.forScope(scope);
+      for (const write of writes) {
+        if (
+          write.scope === scope &&
+          write.value === undefined &&
+          prunedWrites.has(`${scope}\0${write.key}`)
+        ) {
+          deleteNestedPropertySafe(committedFile.originalSettings, write.key, {
+            pruneEmptyParents: true,
+          });
+        }
       }
       onScopeCommitted?.(scope);
     }
@@ -899,8 +1075,9 @@ export class LoadedSettings {
         if (scope !== SettingScope.Workspace) {
           parseExecutionSandboxSettings(parsed.tools?.executionSandbox);
         }
-        const resolved = resolveEnvVarsInObject(
-          parsed as Settings,
+        const normalized = normalizeLegacyToolMode(parsed as Settings);
+        const resolved = resolveEnvVarsInObjectWithHooks(
+          normalized,
           getHomeEnvFallbackVars((message) => debugLogger.warn(message)),
         );
         file.settings = resolved;
@@ -1003,6 +1180,7 @@ export function createMinimalSettings(): LoadedSettings {
         }
       : {}),
     ...(operator.privacy ? { privacy: operator.privacy } : {}),
+    ...(operator.model ? { model: operator.model } : {}),
   };
   const emptySettingsFile: SettingsFile = {
     path: '',
@@ -1115,9 +1293,10 @@ export function readSettingsSnapshot(
   options: {
     environment: Readonly<NodeJS.ProcessEnv>;
     workspaceTrusted: boolean;
+    tolerateUnsupportedVersion?: boolean;
   },
 ): LoadedSettings {
-  const { environment } = options;
+  const { environment, tolerateUnsupportedVersion } = options;
   if (typeof environment !== 'object' || environment === null) {
     throw new TypeError('A settings snapshot needs an environment.');
   }
@@ -1129,7 +1308,7 @@ export function readSettingsSnapshot(
       skipWorkspaceSettings: !options.workspaceTrusted,
       workspaceTrusted: options.workspaceTrusted,
     },
-    { environment },
+    { environment, tolerateUnsupportedVersion },
   );
 }
 
@@ -1145,7 +1324,10 @@ export function resolveHomeDirectory(home: string = homedir()): string {
 function readSettingsLayers(
   workspaceDir: string,
   opts: LoadSettingsOptions,
-  snapshotOf?: { readonly environment: Readonly<NodeJS.ProcessEnv> },
+  snapshotOf?: {
+    readonly environment: Readonly<NodeJS.ProcessEnv>;
+    readonly tolerateUnsupportedVersion?: boolean;
+  },
 ): LoadedSettings {
   // A snapshot reads through the given environment and writes nothing. Every
   // step below that writes a file or `process.env` must be skipped when
@@ -1189,8 +1371,15 @@ function readSettingsLayers(
     // This is okay. The path might not exist yet, and that's a valid state.
   }
 
-  // We expect homedir to always exist and be resolvable.
-  const realHomeDir = resolveHomeDirectory();
+  // The home directory may not exist (e.g. a container user created without
+  // `-m`); like the workspace path above, that's a valid state. Fall back to
+  // the unresolved path so the home-vs-workspace comparison still works.
+  let realHomeDir = path.resolve(homedir());
+  try {
+    realHomeDir = resolveHomeDirectory();
+  } catch (_e) {
+    // This is okay. The path might not exist yet, and that's a valid state.
+  }
 
   const workspaceSettingsPath = new Storage(
     workspaceDir,
@@ -1380,6 +1569,7 @@ function readSettingsLayers(
           typeof versionValue === 'number' && versionValue < SETTINGS_VERSION;
         if (
           snapshot &&
+          !snapshotOf.tolerateUnsupportedVersion &&
           hasVersionKey &&
           !(Number.isInteger(versionValue) && (versionValue as number) >= 1)
         ) {
@@ -1453,14 +1643,18 @@ function readSettingsLayers(
           snapshot &&
           settingsObject[SETTINGS_VERSION_KEY] !== SETTINGS_VERSION
         ) {
-          throw new Error(
-            `Settings file has an unsupported ${SETTINGS_VERSION_KEY}.`,
-          );
+          if (snapshotOf.tolerateUnsupportedVersion) {
+            settingsObject[SETTINGS_VERSION_KEY] = SETTINGS_VERSION;
+          } else {
+            throw new Error(
+              `Settings file has an unsupported ${SETTINGS_VERSION_KEY}.`,
+            );
+          }
         }
 
         // Attach corruption state propagated from the parent via env vars.
         const result: ReturnType<typeof loadAndMigrate> = {
-          settings: settingsObject as Settings,
+          settings: normalizeLegacyToolMode(settingsObject as Settings),
           rawJson: content,
           migrationWarnings: migrationWarnings ?? [],
         };
@@ -1518,22 +1712,22 @@ function readSettingsLayers(
     ? spawnedEnvironmentView(snapshotOf.environment)
     : getHomeEnvFallbackVars((message) => debugLogger.warn(message));
   const resolveOptions = { processEnvFallback: !snapshot };
-  systemSettings = resolveEnvVarsInObject(
+  systemSettings = resolveEnvVarsInObjectWithHooks(
     systemResult.settings,
     homeEnvFallback,
     resolveOptions,
   );
-  systemDefaultSettings = resolveEnvVarsInObject(
+  systemDefaultSettings = resolveEnvVarsInObjectWithHooks(
     systemDefaultsResult.settings,
     homeEnvFallback,
     resolveOptions,
   );
-  userSettings = resolveEnvVarsInObject(
+  userSettings = resolveEnvVarsInObjectWithHooks(
     userResult.settings,
     homeEnvFallback,
     resolveOptions,
   );
-  workspaceSettings = resolveEnvVarsInObject(
+  workspaceSettings = resolveEnvVarsInObjectWithHooks(
     workspaceResult.settings,
     homeEnvFallback,
     resolveOptions,
@@ -1557,20 +1751,15 @@ function readSettingsLayers(
   // answer the final merged settings (and `loadCliConfig`'s `trustedFolder`)
   // use; the workspace scope stays out, since a workspace file that only a
   // trusted workspace may contribute cannot decide its own trust.
-  const initialTrustCheckSettings = customDeepMerge(
-    getMergeStrategyForPath,
-    {},
+  const initialTrustCheckSettings = mergeTrustCheckSettings(
     systemDefaultSettings,
     userSettings,
     systemSettings,
   );
   const isTrusted =
     opts.workspaceTrusted ??
-    isWorkspaceTrusted(
-      initialTrustCheckSettings as Settings,
-      undefined,
-      realWorkspaceDir,
-    ).isTrusted ??
+    isWorkspaceTrusted(initialTrustCheckSettings, undefined, realWorkspaceDir)
+      .isTrusted ??
     false;
 
   // Create a temporary merged settings object to pass to loadEnvironment.
@@ -1586,6 +1775,9 @@ function readSettingsLayers(
   // the settings to avoid a cycle
   if (!opts.skipLoadEnvironment) {
     loadEnvironment(tempMergedSettings, workspaceDir);
+    // `verifyPr` is a workspace-restricted root, so the merged value already
+    // excludes a cloned repository's choice of publishing target.
+    applyVerifyPrCoordinateEnv(tempMergedSettings.verifyPr);
   }
 
   // Create LoadedSettings first
@@ -1643,7 +1835,7 @@ function readSettingsLayers(
 }
 
 function createSettingsUpdate(
-  key: string,
+  key: string | readonly string[],
   value: unknown,
 ): Record<string, unknown> {
   const root: Record<string, unknown> = {};
@@ -1667,6 +1859,21 @@ export function saveSettings(
       fs.mkdirSync(dirPath, { recursive: true });
     }
 
+    // Retire the on-disk alias when writing or clearing the canonical key.
+    const tools = updates['tools'];
+    if (
+      typeof tools === 'object' &&
+      tools !== null &&
+      Object.hasOwn(tools, 'mode')
+    ) {
+      updates = {
+        ...updates,
+        tools: {
+          ...tools,
+          codeModeOnly: undefined,
+        },
+      };
+    }
     // Use the format-preserving update function
     const written = updateSettingsFilePreservingFormat(
       settingsFile.path,

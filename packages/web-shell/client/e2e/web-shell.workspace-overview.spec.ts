@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -84,6 +84,7 @@ function createScenario(): WebShellDaemonScenario {
         {
           kind: 'mcp_server',
           name: 'github',
+          configOrigin: 'workspace_settings',
           status: 'ok',
           transport: 'stdio',
           disabled: false,
@@ -160,7 +161,11 @@ async function gotoSession(
   );
 }
 
-/** Facet names requested for one workspace, in request order. */
+/**
+ * Facet names requested for one workspace, in request order. `hooks` stays
+ * out: the project-hooks approval card probes it once per mount, which is not
+ * sidebar overview traffic and would break the exact facet counts below.
+ */
 function overviewRequests(
   daemon: MockDaemonController,
   workspaceCwd: string,
@@ -171,7 +176,7 @@ function overviewRequests(
       (request) =>
         request.method === 'GET' &&
         request.path.startsWith(prefix) &&
-        /\/(mcp|skills|extensions|channels|memory|hooks)$/.test(request.path),
+        /\/(mcp|skills|extensions|channels|memory)$/.test(request.path),
     )
     .map((request) => request.path.slice(prefix.length));
 }
@@ -288,16 +293,37 @@ test('shows workspace details on hover and no counts in the header', async ({
   expect(overviewRequests(daemon, PRIMARY_CWD)).toHaveLength(settled);
 });
 
-test('opens the workspace menu with management entries on the primary workspace only', async ({
+test('opens workspace menus with management entries for trusted workspaces', async ({
   page,
 }, testInfo) => {
   const scenario = createScenario();
   const daemon = await installScenario(page, scenario, testInfo);
+  const runtime = `**/workspaces/${encodeURIComponent(PRIMARY_CWD)}/runtime`;
+  await page.route(`${runtime}/{ensure,status}`, (route) =>
+    route.fulfill({
+      json: {
+        v: 1,
+        workspaceCwd: PRIMARY_CWD,
+        state: 'active',
+        runtimeLive: true,
+        runtimeEpoch: 1,
+        capabilities: {
+          mcp: { state: 'ready', revision: 1, runtimeEpoch: 1 },
+        },
+      },
+    }),
+  );
+  await page.route(`${runtime}/mcp`, (route) =>
+    route.fulfill({
+      json: { ...scenario.mcp, source: 'live', runtimeEpoch: 1 },
+    }),
+  );
   await gotoSession(page, scenario, daemon);
 
   const sidebar = page.getByRole('complementary');
 
-  // A secondary workspace has no management entries yet, but can be removed.
+  // A trusted secondary workspace exposes the management entries supported by
+  // its capabilities and can still be removed.
   const secondaryRow = sidebar
     .getByRole('button', { name: /^qwen-api-service/ })
     .locator('..');
@@ -306,15 +332,19 @@ test('opens the workspace menu with management entries on the primary workspace 
   const secondaryMenu = page.getByRole('menu');
   await expect(secondaryMenu.getByRole('menuitem')).toHaveText([
     'Copy path',
-    'New task',
-    'New worktree task',
+    'New session',
+    'New worktree session',
+    'Move up',
+    'MCP0',
+    'Extensions0',
+    'Settings',
     'Reload runtime',
     'Remove workspace',
   ]);
-  // "New worktree task" opens a draft in that workspace with the composer's
+  // "New worktree session" opens a draft in that workspace with the composer's
   // git mode armed for a worktree.
   await secondaryMenu
-    .getByRole('menuitem', { name: 'New worktree task' })
+    .getByRole('menuitem', { name: 'New worktree session' })
     .click();
   await expect(secondaryMenu).toBeHidden();
   await expect(page.getByRole('button', { name: 'Worktree' })).toBeVisible();
@@ -327,8 +357,9 @@ test('opens the workspace menu with management entries on the primary workspace 
   const menu = page.getByRole('menu');
   await expect(menu.getByRole('menuitem')).toHaveText([
     'Copy path',
-    'New task',
-    'New worktree task',
+    'New session',
+    'New worktree session',
+    'Move down',
     'MCP1/2',
     'Skills1',
     'Extensions0',
@@ -337,7 +368,11 @@ test('opens the workspace menu with management entries on the primary workspace 
     'Reload runtime',
   ]);
   await menu.getByRole('menuitem', { name: /^MCP/ }).click();
-  await expect(page.getByRole('region', { name: 'MCP Servers' })).toBeVisible();
+  const panel = page.getByRole('tabpanel', { name: 'MCP' });
+  await expect(
+    panel.getByRole('heading', { name: 'MCP Servers' }),
+  ).toBeVisible();
+  await expect(panel.getByText('github', { exact: true })).toBeVisible();
 });
 
 test('reads workspace metadata only while details or its menu are open @smoke', async ({

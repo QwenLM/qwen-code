@@ -222,7 +222,7 @@ describe('fleet shepherd workflow', () => {
     // queued is deferred, and an unreadable run snapshot defers every
     // conflict dispatch because busy-state is then UNKNOWN.
     expect(workflow).toContain(
-      'capture("^review-address \\\\((?<pr>[0-9]+),") | .pr',
+      'capture("^(autofix / )?review-address \\\\((?<pr>[0-9]+),") | .pr',
     );
     expect(workflow).toMatch(
       /if \[\[ "\$\{BUSY_OK\}" != "true" \]\]; then[\s\S]{0,300}elif \[\[ "\$\{SHEP_BUSY\}" == \*" \$\{PR\} "\* \]\]; then/,
@@ -497,18 +497,24 @@ exit 1`;
         const gh = join(dir, 'gh');
         writeFileSync(gh, `#!/bin/bash\n${ghScript}\n`);
         chmodSync(gh, 0o755);
-        writeFileSync('/tmp/scan-runs.json', JSON.stringify(runs));
+        writeFileSync(join(dir, 'scan-runs.json'), JSON.stringify(runs));
         const out = execFileSync(
           'bash',
           [
             '-c',
-            `${busyWalk.replace(/\n {10}/g, '\n')}\nprintf '%s|%s' "$BUSY_OK" "$SHEP_BUSY"`,
+            `${busyWalk
+              .replace(/\n {10}/g, '\n')
+              .replace(
+                '/tmp/scan-runs.json',
+                '"$SCAN_RUNS_FILE"',
+              )}\nprintf '%s|%s' "$BUSY_OK" "$SHEP_BUSY"`,
           ],
           {
             env: {
               ...process.env,
               PATH: `${dir}:${process.env.PATH}`,
               SCAN_RUNS_OK: 'true',
+              SCAN_RUNS_FILE: join(dir, 'scan-runs.json'),
               ACTIONS_TOKEN: 'x',
               REPO: 'QwenLM/qwen-code',
             },
@@ -518,7 +524,6 @@ exit 1`;
         return out.split('\n').at(-1);
       } finally {
         rmSync(dir, { recursive: true, force: true });
-        rmSync('/tmp/scan-runs.json', { force: true });
       }
     };
     const live = [{ databaseId: 101, status: 'in_progress' }];
@@ -528,7 +533,7 @@ exit 1`;
     expect(
       runBusyWalk({
         runs: live,
-        ghScript: `printf '%s' '{"jobs":[{"status":"queued","name":"review-address (7127, ci/autofix-concurrent-fanout)"},{"status":"completed","name":"review-address (7000, x)"}]}'`,
+        ghScript: `printf '%s' '{"jobs":[{"status":"queued","name":"autofix / review-address (7127, ci/autofix-concurrent-fanout)"},{"status":"completed","name":"review-address (7000, x)"}]}'`,
       }),
     ).toBe('true| 7127 ');
     // No live runs → known-empty busy-set, dispatches stay enabled.
@@ -1247,6 +1252,32 @@ exit 1`;
     expect(
       computeResume({ comments: [cmd('2026-08-06T00:00:00Z', 'wenshao')] }).ts,
     ).toBe('2026-08-06T00:00:00Z');
+    // …and the parameterized forms route accepts count too (R4-3): without
+    // these two arms a `for N` / `from N` command between the maintainer's
+    // comment and the ack leaves the shepherd blind, and it auto-releases a
+    // PR that was just re-engaged.
+    expect(
+      computeResume({
+        comments: [
+          cmd('2026-08-06T00:00:00Z', 'wenshao', '@qwen-code /takeover for 2'),
+        ],
+      }).ts,
+    ).toBe('2026-08-06T00:00:00Z');
+    expect(
+      computeResume({
+        comments: [
+          cmd('2026-08-06T00:00:00Z', 'wenshao', '@qwen-code /takeover from 4'),
+        ],
+      }).ts,
+    ).toBe('2026-08-06T00:00:00Z');
+    // A near-miss is not a command: the number is part of the grammar.
+    expect(
+      computeResume({
+        comments: [
+          cmd('2026-08-06T00:00:00Z', 'wenshao', '@qwen-code /takeover for'),
+        ],
+      }).ts,
+    ).toBe('');
     // …but a stranger's command does not (R4-14)…
     expect(
       computeResume({
@@ -2513,7 +2544,7 @@ exit 1`;
     // API filter is server-side on every gh version. The REST envelope's run
     // id field is `id`, NOT the gh CLI's `databaseId`.
     expect(workflow).toMatch(
-      /env GITHUB_TOKEN="\$\{ACTIONS_TOKEN\}" gh api \\\n\s+"repos\/\$\{REPO\}\/actions\/workflows\/qwen-autofix\.yml\/runs\?status=\$\{st\}&per_page=100" \\\n\s+--jq '\.workflow_runs\[\]\.id' 2>> \/tmp\/noop-live-err/,
+      /env GITHUB_TOKEN="\$\{ACTIONS_TOKEN\}" gh api \\\n\s+"repos\/\$\{REPO\}\/actions\/workflows\/\$\{autofix_workflow\}\/runs\?status=\$\{st\}&per_page=100" \\\n\s+--jq '\.workflow_runs\[\]\.id' 2>> \/tmp\/noop-live-err/,
     );
     expect(workflow).toMatch(
       /address_runs_live\(\) \{[\s\S]{0,200}NOOP_LIVE_PRS='unknown'\n(?:\s+#[^\n]*\n)*\s+for st in/,
@@ -2950,6 +2981,7 @@ exit 1`;
             // ?status=<st>&per_page=100. Emulate the server's documented
             // status enum — a value outside it fails the replay the way the
             // API's 422 fails production, never "no live runs".
+            '  "api repos/QwenLM/qwen-code/actions/workflows/qwen-autofix-pr.yml/runs?status="*) [[ "$GITHUB_TOKEN" == workflow-token ]] || exit 1; st="${2#*status=}"; f="$FIX/runs-pr-${st%%&*}"; [[ -f "$f" ]] && cat "$f"; exit 0 ;;',
             '  "api repos/QwenLM/qwen-code/actions/workflows/qwen-autofix.yml/runs?status="*) [[ "$GITHUB_TOKEN" == workflow-token ]] || exit 1; st="${2#*status=}"; st="${st%%&*}"; [[ " in_progress queued pending waiting requested completed action_required cancelled failure neutral skipped stale startup_failure success timed_out " == *" $st "* ]] || { echo "gh: invalid status $st" >&2; exit 1; }; [[ "$RUNS_FAIL" == "$st" ]] && { echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; }; n=$(( $(cat "$FIX/calls-$st" 2> /dev/null || echo 0) + 1 )); echo "$n" > "$FIX/calls-$st"; f="$FIX/runs-$st"; [[ "$n" -ge 2 && -f "$f.2" ]] && f="$f.2"; [[ -f "$f" ]] && cat "$f"; exit 0 ;;',
             // Failure arms carry a stderr line, like gh: the rail keeps it
             // and the tick warning names its first line (R2-3).
@@ -3254,6 +3286,16 @@ exit 1`;
     // ARE live, not by looking through a window of recent ones.
     const job = (name, status = 'in_progress') => ({ name, status });
     const BUSY = 'review-address in flight — deferring the no-op lever';
+    r = run({
+      comments: [bot(NOTICE)],
+      liveRuns: {
+        'pr-queued': [
+          { id: 912, jobs: [job('autofix / review-address (7, branch)')] },
+        ],
+      },
+    });
+    expect(r.note).toBe(BUSY);
+    expect(r.writes).toHaveLength(0);
     for (const status of ['in_progress', 'queued', 'pending']) {
       for (const comments of [[bot(NOTICE)], []]) {
         r = run({
@@ -3289,10 +3331,10 @@ exit 1`;
         expect(r.note).toBe(BUSY);
         expect(r.writes).toHaveLength(0);
         expect(r.views).toBe(0);
-        // The sweep lists every status out and back (nine listings) before
+        // The sweep lists every status out and back for both workflows before
         // the first jobs read, and reads each run once although the second
         // pass lists it again.
-        expect(r.runOrder).toBe(`${'list,'.repeat(9)}view,view,view,view`);
+        expect(r.runOrder).toBe(`${'list,'.repeat(18)}view,view,view,view`);
       }
     }
     // …and when THIS PR's job is the LAST of its run's jobs, so stopping at a
@@ -3362,11 +3404,11 @@ exit 1`;
     // write — and ANY failed or unparsable read is unknown busy-state, which
     // defers (fail closed), never "nothing is running".
     r = run({ comments: [bot(NOTICE)] });
-    expect(r.runReads).toBe(9);
+    expect(r.runReads).toBe(18);
     // …but only ONCE per tick: the next PR that needs the answer reuses it.
     r = run({ comments: [bot(NOTICE)], after: 'noop_must_wait 8 || true' });
     expect(r.note).toBe('closed as no-op');
-    expect(r.runReads).toBe(9);
+    expect(r.runReads).toBe(18);
     const UNKNOWN =
       'live autofix runs unreadable — busy-state unknown, deferring the no-op lever';
     for (const broken of [
@@ -3426,7 +3468,7 @@ exit 1`;
     expect(r.runOrder).not.toContain('view');
     r = run({ comments: [bot(NOTICE)], liveRuns: { queued: manyRuns(99) } });
     expect(r.note).toBe('closed as no-op');
-    expect(r.runReads).toBe(9 + 99);
+    expect(r.runReads).toBe(18 + 99);
   });
 
   it('behaviorally proves the no-op lever defers on every parked, unreadable, budgeted or moved state', () => {

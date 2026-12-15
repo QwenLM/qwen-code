@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
   buildPermissionRequestContent,
   interactionMetaFields,
@@ -295,6 +295,23 @@ describe('permissionUtils', () => {
         onConfirm: async () => undefined,
       }),
     ).toEqual([]);
+  });
+
+  it('forwards explicit execution approval details without changing other exec approvals', () => {
+    const confirmation = {
+      type: 'exec' as const,
+      title: 'Delegate to another workspace',
+      command: 'Summarize the README.\nInclude the version.',
+      rootCommand: 'create_sub_session',
+      onConfirm: async () => undefined,
+    };
+    const approvalText = `Workspace: "/repos/b"\n\n${confirmation.command}`;
+    expect(
+      buildPermissionRequestContent({ ...confirmation, approvalText }),
+    ).toEqual([
+      { type: 'content', content: { type: 'text', text: approvalText } },
+    ]);
+    expect(buildPermissionRequestContent(confirmation)).toEqual([]);
   });
 
   it('places warnings before edit diff content', () => {

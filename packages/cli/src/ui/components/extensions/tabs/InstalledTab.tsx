@@ -9,26 +9,28 @@ import { Box, Text } from 'ink';
 import { theme } from '../../../semantic-colors.js';
 import { ICON } from '../../../constants.js';
 import { useKeypress } from '../../../hooks/useKeypress.js';
-import { useTerminalSize } from '../../../hooks/useTerminalSize.js';
+import { useDialogSize } from '../../../contexts/DialogSizeContext.js';
 import { keyMatchers, Command } from '../../../keyMatchers.js';
 import { t } from '../../../../i18n/index.js';
 import { stripUnsafeCharacters } from '../../../utils/textUtils.js';
+import type {
+  Config,
+  Extension,
+  ExtensionScope,
+  MCPServerConfig,
+} from '@qwen-code/qwen-code-core';
+import { SettingScope } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import {
-  type Config,
-  type Extension,
-  type ExtensionScope,
-  type MCPServerConfig,
-  SettingScope,
   MCPServerStatus,
   getMCPServerStatus,
   removeMCPServerStatus,
   addMCPStatusChangeListener,
   removeMCPStatusChangeListener,
-  mcpServerRequiresOAuth,
-  MCPOAuthTokenStorage,
-  createDebugLogger,
-  matchesAnyServerPattern,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import {
   loadSettings,
   SettingScope as CliSettingScope,
@@ -347,10 +349,13 @@ export const InstalledTab = ({
     return () => removeMCPStatusChangeListener(listener);
   }, []);
 
-  const { rows: terminalRows } = useTerminalSize();
-  // One line per display row; reserve space for the dialog border, tab bar,
-  // scroll hints, status line (which may wrap) and footer around this tab.
-  const visibleCount = Math.max(6, (terminalRows || 24) - 12);
+  const { rows: terminalRows, isDialog } = useDialogSize();
+  // One line per display row. Dialog bounds already exclude the parent
+  // chrome, leaving only this tab's scroll hints to reserve.
+  const visibleCount = Math.max(
+    isDialog ? 1 : 6,
+    (terminalRows || 24) - (isDialog ? 2 : 12),
+  );
   const [scrollOffset, setScrollOffset] = useState(0);
 
   // Flatten the grouped list into display rows (headers, items, gaps) so the
@@ -391,7 +396,10 @@ export const InstalledTab = ({
       (r) => r.type === 'item' && r.item.key === selectedItem?.key,
     );
     if (idx < 0) return;
-    const top = displayRows[idx - 1]?.type === 'header' ? idx - 1 : idx;
+    const top =
+      visibleCount > 1 && displayRows[idx - 1]?.type === 'header'
+        ? idx - 1
+        : idx;
     if (top < scrollOffset) {
       setScrollOffset(top);
     } else if (idx >= scrollOffset + visibleCount) {
@@ -748,7 +756,12 @@ export const InstalledTab = ({
         }
         if (row.type === 'header') {
           return (
-            <Text key={`header-${row.group}`} color={theme.text.accent} bold>
+            <Text
+              key={`header-${row.group}`}
+              color={theme.text.accent}
+              bold
+              wrap="truncate-end"
+            >
               {groupLabel(row.group)} ({row.count})
             </Text>
           );
@@ -804,7 +817,10 @@ export const InstalledTab = ({
               </Text>
             </Box>
             <Box flexGrow={1}>
-              <Text color={isSelected ? theme.text.accent : theme.text.primary}>
+              <Text
+                color={isSelected ? theme.text.accent : theme.text.primary}
+                wrap="truncate-end"
+              >
                 {isChild ? '  └ ' : ''}
                 {item.name}
               </Text>
@@ -812,10 +828,16 @@ export const InstalledTab = ({
                 <Text color={theme.status.warning}> {ICON.STAR}</Text>
               ) : null}
             </Box>
-            <Text color={isSelected ? theme.text.accent : theme.text.secondary}>
+            <Text
+              color={isSelected ? theme.text.accent : theme.text.secondary}
+              wrap="truncate-end"
+            >
               {kindBadge}{' '}
             </Text>
-            <Text color={isSelected ? theme.text.accent : statusColor}>
+            <Text
+              color={isSelected ? theme.text.accent : statusColor}
+              wrap="truncate-end"
+            >
               ({statusLabel})
             </Text>
           </Box>

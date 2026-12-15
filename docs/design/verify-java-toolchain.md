@@ -14,8 +14,7 @@ executed depends on whether that round's agent spends its own time budget
 downloading a toolchain. Some rounds do, some do not, and a later round can
 silently stop executing Java that an earlier round executed.
 
-`sdk-java.yml` already builds and tests Java on `pull_request`. The gap is
-the verify agent's own verdict, not CI coverage.
+`sdk-java.yml` defines Java build and test lanes. The gap here is the verify agent's own verdict.
 
 ## Current state
 
@@ -25,10 +24,9 @@ the verify agent's own verdict, not CI coverage.
 - The agent starts with `env -i` and a fresh `HOME` under `$RUNNER_TEMP`.
   `~/.m2` is always empty. Anything the agent should see has to be passed in
   that environment.
-- The four Java modules publish fixed versions (`0.1.0-alpha`,
+- The Java modules publish fixed versions (`0.1.0-alpha`,
   `0.0.1-alpha` for `acp-sdk`), not SNAPSHOT. `qwen-managed-agent-server`
-  depends on `qwencode-sdk` and `qwen-managed-runtime-broker`, including the
-  broker test-jar. A stale jar left in the local repository is what Maven
+  depends on `qwencode-sdk`; Broker sources and tests are compiled in the server module. A stale jar left in the local repository is what Maven
   resolves.
 - `actions/cache` identifies an entry by the literal `path` plus the
   compression method. This image ships no `zstd`. The working precedent is
@@ -39,16 +37,15 @@ the verify agent's own verdict, not CI coverage.
 
 ## Goals
 
-When a pull request diff touches `packages/sdk-java/`, the agent starts with
-JDK 21, Maven 3.9.11, a warmed local repository, and `qwencode` plus
-`runtime-broker` installed from the merge ref. Other pull requests pay
+When a pull request diff touches `packages/sdk-java/` or `packages/managed-agent-server/`, the agent starts with
+JDK 21, Maven 3.9.11, a warmed local repository, and `qwencode` installed from the merge ref. Other pull requests pay
 nothing. The skill's environment contract states what the lane provides.
 
 ## Non-goals
 
 Left under _Not covered_ in the skill, and still owned by `sdk-java.yml`:
 
-- MariaDB / MySQL failsafe integration tests and the hosted harness. Those
+- MySQL 8.4 failsafe integration tests and the hosted harness. Those
   need a database and a bundled `dist/cli.js`.
 - The Java 11 and Java 17 matrix.
 - Re-running Java tests through the flakiness gate.
@@ -56,7 +53,7 @@ Left under _Not covered_ in the skill, and still owned by `sdk-java.yml`:
 ## Proposed solution
 
 The resolver already paginates the full changed-file list into `$files`
-before checkout. When that list matches `^packages/sdk-java/`, it sets the
+before checkout. When that list matches `^packages/(sdk-java|managed-agent-server)/`, it sets the
 `java=true` output. Later steps require both `decision == 'run'` and
 `java == 'true'`.
 
@@ -80,15 +77,18 @@ as `node`, with GitHub and Actions credentials stripped.
 ### Toolchain
 
 `Install Java toolchain` runs as root, after `Install verify runner tools`
-and before `Checkout PR merge ref`. It downloads a pinned Temurin 21 x64
-tarball (sha256) and Maven 3.9.11 from `repo.maven.apache.org` (sha512, the
-same `MAVEN_VERSION` and `MAVEN_SHA512` as `sdk-java.yml`). Both archives
+and before `Checkout PR merge ref`. It downloads the pinned Temurin 21 tarball matching the runner architecture
+(x64 or aarch64; sha256 is pinned per architecture) and Maven 3.9.11 from
+`repo.maven.apache.org` (sha512, the same `MAVEN_VERSION` and
+`MAVEN_SHA512` as `sdk-java.yml`). Both archives
 are unpacked to `/opt/verify-java/{jdk,maven}`, mode `a+rX`, owned by root.
 `/opt/verify-java/ready` is written only after both checksums and
 `java -version` / `mvn -version` succeed. `JAVA_HOME` and `PATH` are
 exported before `mvn -version`: the Maven launcher does not search the
-unpacked JDK on its own, and without that it exits before `ready` exists. `curl` uses `--max-time 300` and
-retries. Failure removes the prefix, emits a warning, and exits 0.
+unpacked JDK on its own, and without that it exits before `ready` exists. Each
+download runs `curl --retry 2 --retry-delay 2 --max-time 120` under an outer
+`timeout -k 5 300` ceiling (305s total). Failure removes the prefix, emits a
+warning, and exits 0.
 
 `/opt` is container-local and root-owned, so the `node` user cannot plant
 `ready`. The container is new per job, so `ready` cannot leak from a
@@ -97,18 +97,18 @@ previous run.
 ### Maven repository cache
 
 `.github/workflows/verify-maven-repo.yml` is the producer. It runs on push
-to `main` when `packages/sdk-java/*/pom.xml` or the workflow file itself
+to `main` when `packages/sdk-java/*/pom.xml`, `packages/managed-agent-server/pom.xml` or the workflow file itself
 changes, and on `workflow_dispatch`. It uses the verify job's `runs-on` and
 `node:22-bookworm` with `--init --user node`, and saves
 `${{ runner.temp }}/verify-maven-repo` with `actions/cache/save` at the same
 SHA pin as the pnpm store. The key is
-`verify-maven-repo-${{ hashFiles('packages/sdk-java/*/pom.xml') }}`.
+`verify-maven-repo-${{ hashFiles('packages/sdk-java/*/pom.xml', 'packages/managed-agent-server/pom.xml') }}`.
 
-The producer installs `qwencode` and `runtime-broker` with `-DskipTests`,
+The producer installs `qwencode` with `-DskipTests`,
 then runs `-DskipTests verify` on `managed-agent-server` and `client` so
 compile, test, and lifecycle plugins land in the repository. Before saving,
 it deletes `com/alibaba/<artifactId>` for every module under
-`packages/sdk-java/*/pom.xml`. Those versions are not SNAPSHOT; leaving
+`packages/sdk-java/*/pom.xml` and `packages/managed-agent-server/pom.xml`. Those versions are not SNAPSHOT; leaving
 main's jars in the cache would let a failed sibling install resolve the
 main build.
 
@@ -127,10 +127,9 @@ repository to `node` and runs, each under `timeout -k 30 300` and `runuser
 -u node` with credentials stripped:
 
 - `mvn -f packages/sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true install`
-- `mvn -f packages/sdk-java/runtime-broker/pom.xml -DskipTests -Dspotbugs.skip=true install`
 
-Both use `-Dmaven.repo.local=$RUNNER_TEMP/verify-maven-repo`. Root appends
-`qwencode=<exit> runtime-broker=<exit>` to
+The command uses `-Dmaven.repo.local=$RUNNER_TEMP/verify-maven-repo`. Root appends
+`qwencode=<exit>` to
 `$RUNNER_TEMP/verify-context/java-prepare.log` and writes the cache hit to
 the step summary. The step always exits 0 and never writes a verdict.
 
@@ -157,11 +156,22 @@ database-backed integration tests under _Not covered_. A Java diff without
 The budget comment adds at most ~20 minutes for the toolchain, the restore,
 and the two capped `mvn install`s, and only on a Java diff. Worst case goes
 from ~180 minutes to ~200 minutes. `timeout-minutes` becomes 210, leaving
-the same 10 minutes of headroom.
+the same 10 minutes of headroom. The deepen-history step later added its own
+3-minute row (213), and the path-gated Playwright WebKit install for
+`packages/web-shell/` diffs added at most ~10 minutes (5 minutes capped for
+apt deps + 5 minutes capped for binary download), so the worst case reached
+~213 minutes and the job limit 223. The verify agent budget was later raised
+to 260 minutes (skill soft budget ≈250); the Java downloads kept `--retry` for
+resilience but under an outer `timeout -k 5 300` (305s ceiling per download,
+~16m row), and both Chromium legs gained `timeout -k 30 300` (330s per leg,
+~11m row). Install/build is capped at 30m (~14.5m median / ~14.8m p90 across
+23 verify jobs on 2026-11-30) so its install retry can complete; apt and global
+npm installs are capped at 330s each. Counting each `-k` leg at its TERM+KILL
+ceiling, the worst case is now ~397 minutes and the job limit is 405.
 
 ## Design decisions
 
-- **Path gate is `packages/sdk-java/` only.** `sdk-java.yml` also triggers
+- **Path gate covers `packages/sdk-java/` and `packages/managed-agent-server/`.** `sdk-java.yml` also triggers
   on broad core and CLI paths. Provisioning Java for those diffs would
   download the toolchain for most core pull requests, whose cross-language
   tests still need MySQL and a bundle that this lane does not provide.
@@ -209,9 +219,11 @@ the same 10 minutes of headroom.
   checksums, Maven pins shared with `sdk-java.yml` and the producer, the
   restore-only cache (same path, key, runner, and container), the stripped
   artifact set, `runuser` plus `timeout`, conditional agent environment, and
-  the 210-minute job limit.
-- `.github/scripts/qwen-triage-workflow.test.mjs` requires
-  `timeout-minutes >= 210`.
+  the job limit (now 405 minutes).
+- `.github/scripts/qwen-triage-workflow.test.mjs` derives
+  `timeout-minutes > AGENT_BUDGET_M + 137` from the agent budget, prepare cap,
+  and each budget row, rather than a hand-summed literal. It also reconciles
+  the documented worst case, job cap and remaining headroom with those values.
 - A local `node:22-bookworm` rehearsal runs the download, the sibling
   install as `node`, and `mvn test` with only the agent environment.
 - After merge: two `/verify` runs on the same Java pull request. The second
@@ -220,13 +232,13 @@ the same 10 minutes of headroom.
 
 ## Acceptance criteria
 
-- A diff outside `packages/sdk-java/` does not download a JDK, restore the
+- A diff outside `packages/sdk-java/` and `packages/managed-agent-server/` does not download a JDK, restore the
   Maven repository, or install siblings.
 - A Java diff reaches the agent with `QWEN_VERIFY_JAVA=1`, `JAVA_HOME`, and
   `MAVEN_ARGS` set, or, when the download fails, without those variables and
   with a warning. The job still runs the agent.
 - The verify job never saves the Maven cache.
 - The producer's stripped artifact ids are exactly the artifact ids of
-  `packages/sdk-java/*/pom.xml`.
+  `packages/sdk-java/*/pom.xml` and `packages/managed-agent-server/pom.xml`.
 - The second verify run on `main`, after the producer has saved, reports a
   cache hit.

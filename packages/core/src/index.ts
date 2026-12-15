@@ -121,6 +121,7 @@ export * from './tools/tools.js';
 
 // Individual tools — MCP/SDK infrastructure only (tool classes are lazy-loaded)
 export * from './tools/mcp-client.js';
+export * from './tools/mcp-stderr-buffer.js';
 export * from './tools/mcp-client-manager.js';
 // Shared MCP resource content formatter (used by the `@` injection path and
 // the read_mcp_resource tool).
@@ -215,6 +216,15 @@ export type {
   ShellToolInvocation,
 } from './tools/shell.js';
 export type { SkillTool, SkillParams } from './tools/skill.js';
+export {
+  getSkillSource,
+  getTurnSkillSnapshot,
+  prepareTurnSkillSnapshot,
+  hasTurnResourceWork,
+  runWithTurnSkillSnapshot,
+  type TurnSkillSnapshot,
+  type TurnSkillSnapshotLease,
+} from './skills/turn-skill-snapshot.js';
 export type { AgentTool, AgentParams } from './tools/agent/agent.js';
 export { FORK_SUBAGENT_TYPE } from './tools/agent/fork-subagent.js';
 export type {
@@ -246,11 +256,26 @@ export type { WriteFileTool, WriteFileToolParams } from './tools/write-file.js';
 export {
   buildRecordArtifactReminder,
   buildWorkspaceArtifactMetadata,
-} from './tools/write-file.js';
+} from './tools/artifact/workspace-auto-record.js';
 export {
   resolveBoundWorkspaceRoot,
   toCanonicalWorkspaceArtifactPath,
 } from './utils/workspace-artifact-path.js';
+export {
+  DEFAULT_WORKTREE_ROOT,
+  DEFAULT_WORKTREE_ROOT_SEGMENTS,
+  WORKTREE_ROOT_MAX_LENGTH,
+  InvalidWorktreeRootError,
+  assertWorktreeRootContainment,
+  assertWorktreeRootContainmentSync,
+  extractWorktreeFromPath,
+  getWorktreeRootPrefixes,
+  isPathInsideWorktreeRoot,
+  parseWorktreeRoot,
+  resolveWorktreeRootPath,
+  validateWorktreeRoot,
+  type ParsedWorktreeRoot,
+} from './utils/worktree-root.js';
 export {
   MAX_DIRECTORY_ARTIFACT_DEPTH,
   MAX_DIRECTORY_ARTIFACT_FILES,
@@ -298,11 +323,16 @@ export type {
   ReportFindingsLevel,
 } from './tools/report-findings.js';
 export { CreateSubSessionTool } from './tools/create-sub-session.js';
+export {
+  ListSubSessionsTool,
+  WaitSubSessionsTool,
+} from './tools/sub-session-query.js';
 export type {
   ArtifactPublisher,
   PublishArtifactInput,
   PublishedArtifact,
 } from './tools/artifact/publisher.js';
+export type { AutofixPrTool, AutofixPrParams } from './tools/autofix-pr.js';
 export type { CronCreateTool, CronCreateParams } from './tools/cron-create.js';
 export type {
   CurrentSessionScheduledTaskCreateRequest,
@@ -340,6 +370,7 @@ export * from './providers/index.js';
 
 export {
   computeThresholds,
+  isBelowCompactionWarn,
   type CompactionThresholds,
 } from './services/chatCompressionService.js';
 export { estimateContextTextTokens } from './services/tokenEstimation.js';
@@ -350,7 +381,6 @@ export {
 export { isClearedMediaPlaceholder } from './services/microcompaction/microcompact.js';
 export {
   isApiUserPrompt,
-  findApiRewindCutPoint,
   countApiUserPrompts,
   type ApiUserPromptOptions,
 } from './services/api-user-prompt.js';
@@ -359,13 +389,21 @@ export * from './services/branch-points.js';
 export * from './services/cronScheduler.js';
 export type {
   CronTaskDelivery,
+  CronTaskDeletionHistory,
+  CronTaskDeletionObservation,
   DurableCronTask,
   CronTaskRun,
   CronRunSessionOutcome,
+  CronGateStatus,
+  CronGateOutcome,
+  CronGateRunOutcome,
 } from './services/cronTasksFile.js';
 export {
   readCronTasks,
+  withTaskGate,
   cronTaskSessionDeletionId,
+  cronTaskLegacyDeletionId,
+  isCronTaskDeletionObservationIntact,
   updateCronTasks,
   removeCronTasks,
   getCronFilePath,
@@ -376,9 +414,14 @@ export {
   MAX_TASK_RUNS,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
   isValidCronTaskRoutingId,
+  cronTaskDeliveryFields,
+  getCronTaskDeliveries,
+  isValidCronTaskDeliveries,
+  MAX_SCHEDULED_TASK_DELIVERIES,
   MAX_CHANNEL_DELIVERY_NAME_LENGTH,
   MAX_CHANNEL_DELIVERY_TARGET_ID_LENGTH,
 } from './services/cronTasksFile.js';
+export { MAX_CRON_GATE_CHARS, gateCommandError } from './services/cron-gate.js';
 export * from './services/fileDiscoveryService.js';
 export * from './services/fileHistoryService.js';
 export * from './services/fileReadCache.js';
@@ -396,18 +439,14 @@ export {
 export type { ReadTextRangeResult } from './utils/read-text-range.js';
 export { isUtf8CompatibleEncoding } from './utils/encoding.js';
 export * from './services/gitWorktreeService.js';
-export {
-  DEFAULT_MAX_TOOL_CALLS_PER_TURN,
-  GLOBAL_DUPLICATE_THRESHOLD,
-  getToolCallRepeatKey,
-  shouldHaltOnTurnToolCallCap,
-} from './services/loopDetectionService.js';
 export * from './services/visionBridge/vision-bridge-service.js';
 export * from './services/visionBridge/tool-result-vision-bridge.js';
 export * from './services/visionBridge/image-part-utils.js';
 export * from './services/visionBridge/image-capability.js';
 export * from './services/sessionRecap.js';
 export * from './services/session-artifact-persistence.js';
+export * from './services/session-artifact-summary-sidecar.js';
+export * from './services/generated-ui-state.js';
 export * from './services/session-reference-service.js';
 export * from './ipc/inbound-gate.js';
 export * from './ipc/peer-admission.js';
@@ -468,10 +507,21 @@ export type {
   SessionTranscriptSnapshotState,
   SessionTranscriptTurnIndexPage,
 } from './services/session-transcript-reader.js';
+export {
+  classifySessionPromptReconciliation,
+  isSessionPromptReconciliationResult,
+  isSessionPromptReconciliationTarget,
+  SESSION_PROMPT_RECONCILIATION_META_KEY,
+} from './services/session-prompt-reconciliation.js';
+export type {
+  SessionPromptReconciliationResult,
+  SessionPromptReconciliationTarget,
+} from './services/session-prompt-reconciliation.js';
 export * from './utils/conversation-chain.js';
 export * from './utils/transcript-records.js';
 export * from './utils/conversation-branches.js';
 export * from './services/sessionTitle.js';
+export * from './services/session-title-inputs.js';
 export * from './services/sleepInhibitor.js';
 // Named exports keep @internal test helpers out of the barrel.
 export {
@@ -480,11 +530,15 @@ export {
   formatTokenUsageSummaryAsCsv,
   formatTokenUsageSummaryAsJson,
   getTokenUsageFilePath,
+  loadTokenUsageDailyByModel,
   queryTokenUsage,
   recordTokenUsageFromApiResponse,
   recordTokenUsageFromApiResponseBestEffort,
 } from './services/tokenUsageService.js';
 export type {
+  TokenUsageCompletedMonthCache,
+  TokenUsageDailyByModel,
+  TokenUsageDayModelTotals,
   TokenUsageExportFormat,
   TokenUsageExportOptions,
   TokenUsageGroupSummary,
@@ -495,7 +549,9 @@ export type {
   TokenUsageTotals,
 } from './services/tokenUsageService.js';
 export * from './services/worktreeSessionService.js';
+export * from './services/worktree-snapshot-service.js';
 export * from './services/session-pr-service.js';
+export * from './services/session-goal-sidecar.js';
 export {
   stripTerminalControlSequences,
   stripDisplayControlChars,
@@ -564,6 +620,7 @@ export * from './utils/toolResultDisplayCompaction.js';
 // Production code: config.getMemoryManager().method(...)
 // Tests: new MemoryManager()
 export * from './memory/manager.js';
+export { getExtractNoopSkipTurns } from './memory/extract-cadence.js';
 
 // Foundational utilities (paths, storage scaffold, type definitions, constants)
 // that are legitimately needed by UI code (MemoryDialog, commands, etc.)
@@ -650,7 +707,6 @@ export {
   logExtensionEnable,
   logIdeConnection,
   logLoopDetected,
-  logRepeatedToolFailureGuard,
   logModelSlashCommand,
   logPromptSuggestion,
   logSpeculation,
@@ -667,8 +723,8 @@ export {
   IdeConnectionEvent,
   IdeConnectionType,
   LoopDetectedEvent,
+  LoopReason,
   LoopType,
-  RepeatedToolFailureGuardEvent,
   ModelSlashCommandEvent,
   PromptSuggestionEvent,
   SpeculationEvent,
@@ -676,6 +732,7 @@ export {
   WorkflowRunEvent,
   WorkflowSizeWarningEvent,
 } from './telemetry/types.js';
+export type { LoopStopDetail } from './telemetry/types.js';
 
 // ============================================================================
 // Extensions, Skills, Subagents & Agents
@@ -794,8 +851,10 @@ export { finalizeToolResponses } from './tools/tool-response-finalizer.js';
 export * from './utils/workspaceContext.js';
 export { parse, stringify } from './utils/yaml-parser.js';
 export * from './utils/btwUtils.js';
+export * from './agents/btw-session.js';
 export * from './agents/forkedAgent.js';
 export * from './utils/sideQuery.js';
+export * from './utils/output-language-table.js';
 
 // ============================================================================
 // OAuth & Authentication
@@ -855,6 +914,23 @@ export type {
   HooksListingOrigin,
   HooksListingRow,
 } from './hooks/hooks-listing.js';
+export {
+  collectDisabledHookEntries,
+  computeHookKey,
+  isHookDisabledByList,
+  matchesHookIdentifier,
+} from './hooks/hook-key.js';
+export { inspectHookHealth } from './hooks/hook-health.js';
+export type { HookHealthStatus } from './hooks/hook-health.js';
+export {
+  HookCircuitBreaker,
+  DEFAULT_HOOK_FAILURE_THRESHOLD,
+  getCircuitBreakerKey,
+} from './hooks/hook-circuit-breaker.js';
+export type {
+  HookMuteReason,
+  HookMuteState,
+} from './hooks/hook-circuit-breaker.js';
 export {
   DEFAULT_STOP_HOOK_BLOCK_CAP,
   STOP_HOOK_BLOCK_CAP_ENV,

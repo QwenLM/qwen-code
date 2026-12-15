@@ -1,4 +1,4 @@
-import { isShellResultDisplay } from '@qwen-code/sdk/daemon';
+import { isShellResultDisplay } from '../../../utils/shell-result-display';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckIcon,
@@ -19,6 +19,7 @@ import { writeClipboardText } from '../../../utils/clipboard';
 import { Button } from '../../ui/button';
 import {
   extractText,
+  hasRecordedOutput,
   getToolDescription,
   isActiveToolStatus,
   localizeToolDisplayName,
@@ -79,6 +80,9 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
       : [{ text: output }];
   }, [live, result, text, active, tool.rawOutput]);
   const output = segments?.map((seg) => seg.text).join('') ?? '';
+  const emptyOutput = t(
+    hasRecordedOutput(tool) ? 'shell.result.empty' : 'shell.result.unavailable',
+  );
   const outputRef = useRef<HTMLPreElement>(null);
   const following = useRef(true);
   useLayoutEffect(() => {
@@ -153,8 +157,11 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
           </span>
         </div>
         <div className={styles.expandedCardBody}>
-          <pre className={styles.expandedOutput}>
-            {output ? sanitizeControlChars(output) : t('shell.result.empty')}
+          <pre
+            className={styles.expandedOutput}
+            dir={output ? 'ltr' : undefined}
+          >
+            {output ? sanitizeControlChars(output) : emptyOutput}
           </pre>
         </div>
       </div>
@@ -196,7 +203,10 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
           <div className={styles.shellSection}>
             <details open>
               <summary>{t('shell.result.command')}</summary>
-              <pre className={`${styles.expandedOutput} ${styles.shellOutput}`}>
+              <pre
+                className={`${styles.expandedOutput} ${styles.shellOutput}`}
+                dir="ltr"
+              >
                 {sanitizeControlChars(command)}
               </pre>
             </details>
@@ -234,6 +244,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                   el.scrollHeight - el.scrollTop - el.clientHeight < 24;
               }}
               className={`${styles.expandedOutput} ${styles.shellOutput}`}
+              dir={output ? 'ltr' : undefined}
             >
               {output
                 ? segments?.map((seg, i) => (
@@ -241,7 +252,9 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                       {sanitizeControlChars(seg.text)}
                     </span>
                   ))
-                : t(active ? 'shell.result.waiting' : 'shell.result.empty')}
+                : active
+                  ? t('shell.result.waiting')
+                  : emptyOutput}
             </pre>
           </details>
           {!documentMode && (
@@ -270,7 +283,10 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
         {result && result.notices.length > 0 && (
           <details className={styles.shellDetails} open>
             <summary>{t('shell.result.notices')}</summary>
-            <pre className={`${styles.expandedOutput} ${styles.shellOutput}`}>
+            <pre
+              className={`${styles.expandedOutput} ${styles.shellOutput}`}
+              dir="ltr"
+            >
               {sanitizeControlChars(result.notices.join('\n\n'))}
             </pre>
           </details>
@@ -281,14 +297,19 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
           </div>
         )}
         {result?.error && (
-          <pre className={styles.shellFailure}>{result.error}</pre>
+          <pre className={styles.shellFailure} dir="ltr">
+            {result.error}
+          </pre>
         )}
         {!!result?.signal && (
           <div className={styles.shellFailure}>
             {t('shell.result.signal')}: {result.signal}
           </div>
         )}
-        {(result || showTimeout || live || elapsed) && (
+        {(result ||
+          showTimeout ||
+          live?.totalLines !== undefined ||
+          live?.totalBytes !== undefined) && (
           <details className={styles.shellDetails} open={documentMode}>
             <summary>{t('shell.result.details')}</summary>
             <dl>
@@ -318,7 +339,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
               {result && (
                 <>
                   <dt>{t('shell.result.directory')}</dt>
-                  <dd>{sanitizeControlChars(result.directory)}</dd>
+                  <dd dir="ltr">{sanitizeControlChars(result.directory)}</dd>
                 </>
               )}
               {result?.exitCode != null &&
@@ -333,7 +354,9 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
               {result && result.outputFiles.length > 0 && (
                 <>
                   <dt>{t('shell.result.outputFiles')}</dt>
-                  <dd>{sanitizeControlChars(result.outputFiles.join('\n'))}</dd>
+                  <dd dir="ltr">
+                    {sanitizeControlChars(result.outputFiles.join('\n'))}
+                  </dd>
                 </>
               )}
               {result?.pid && (

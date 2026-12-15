@@ -19,6 +19,7 @@ import {
   SESSION_PR_ISSUE_LIST_LIMIT,
   buildPullRequestIssuesQuery,
   fetchGitHubPullRequestIssues,
+  isGhRepoUnresolvedMessage,
   parsePullRequestIssuesResponse,
 } from './github-pr-issues.js';
 
@@ -235,7 +236,7 @@ describe('fetchGitHubPullRequestIssues', () => {
       ]),
     });
     expect(mockExecFile).toHaveBeenCalledWith(
-      'gh',
+      expect.stringMatching(/(?:^|[/\\])gh$/),
       [
         'api',
         'graphql',
@@ -254,7 +255,7 @@ describe('fetchGitHubPullRequestIssues', () => {
       expect.any(Function),
     );
     expect(mockExecFile).toHaveBeenCalledWith(
-      'gh',
+      expect.stringMatching(/(?:^|[/\\])gh$/),
       expect.any(Array),
       expect.objectContaining({
         env: expect.not.objectContaining({ GH_REPO: 'other/repo' }),
@@ -262,6 +263,23 @@ describe('fetchGitHubPullRequestIssues', () => {
       expect.any(Function),
     );
   });
+  it('spawns the fallback gh when PATH cannot resolve it', async () => {
+    fs.mkdirSync(path.join(dir, '.git'));
+    const home = path.join(dir, 'home');
+    const binary = path.join(home, '.local', 'bin', 'gh');
+    fs.mkdirSync(path.dirname(binary), { recursive: true });
+    fs.writeFileSync(binary, '');
+    mockGh(() => ({ stdout: ghOutput({ p42: prNode(42, []) }) }));
+
+    await fetchGitHubPullRequestIssues(
+      dir,
+      { PATH: '/nonexistent', HOME: home },
+      [42],
+    );
+
+    expect(mockExecFile.mock.calls[0]?.[0]).toBe(binary);
+  });
+
   it('derives GH_CONFIG_DIR from XDG_CONFIG_HOME without exposing it', async () => {
     // gh's credentials live at $XDG_CONFIG_HOME/gh; the scrubbed env must
     // re-derive GH_CONFIG_DIR (as github-prs does) or gh falls back to
@@ -465,5 +483,128 @@ describe('fetchGitHubPullRequestIssues', () => {
     });
 
     expect(await fetchIssues(overOneBatch())).toEqual(failed('timeout'));
+  });
+});
+
+describe('isGhRepoUnresolvedMessage', () => {
+  it('classifies the structural wordings and leaves transient ones alone', () => {
+    expect(isGhRepoUnresolvedMessage('no git remotes found')).toBe(true);
+    expect(
+      isGhRepoUnresolvedMessage(
+        'none of the git remotes configured for this repository point to a known GitHub host',
+      ),
+    ).toBe(true);
+    // An environment problem and a platform hiccup must stay transient: the
+    // caller retries the workspace's own repository instead of retiring it.
+    expect(
+      isGhRepoUnresolvedMessage(
+        'none of the git remotes configured for this repository correspond to the GH_HOST environment variable',
+      ),
+    ).toBe(false);
+    expect(isGhRepoUnresolvedMessage('HTTP 502: Bad Gateway')).toBe(false);
+  });
+});
+
+describe('fetchGitHubPullRequestIssues with an explicit repository', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'github-pr-issues-repo-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const ghArgs = () => mockExecFile.mock.calls[0]?.[1] as string[];
+
+  it('looks up a repository outside any git repository, without placeholders', async () => {
+    // `gh api` takes no --repo, and {owner}/{repo} only resolve from a
+    // checkout's remotes — an explicit repository must travel as literals.
+    mockGh(() => ({
+      stdout: ghOutput({ p42: prNode(42, [{ number: 7, state: 'OPEN' }]) }),
+    }));
+
+    const result = await fetchGitHubPullRequestIssues(
+      dir,
+      undefined,
+      [42],
+      'o/r',
+    );
+
+    expect(result.kind).toBe('ok');
+    expect(ghArgs()).toEqual([
+      'api',
+      'graphql',
+      '-f',
+      'owner=o',
+      '-f',
+      'name=r',
+      '-f',
+      `query=${buildPullRequestIssuesQuery([42])}`,
+    ]);
+    expect(mockExecFile).toHaveBeenCalledWith(
+      expect.stringMatching(/(?:^|[/\\])gh$/),
+      expect.any(Array),
+      expect.objectContaining({ cwd: dir }),
+      expect.any(Function),
+    );
+  });
+
+  it('keeps an Enterprise host on the request', async () => {
+    mockGh(() => ({ stdout: ghOutput({ p42: prNode(42, []) }) }));
+
+    await fetchGitHubPullRequestIssues(
+      dir,
+      undefined,
+      [42],
+      'ghe.example.com/o/r',
+    );
+
+    expect(ghArgs().slice(0, 6)).toEqual([
+      'api',
+      'graphql',
+      '--hostname',
+      'ghe.example.com',
+      '-f',
+      'owner=o',
+    ]);
+  });
+
+  it('still runs at the git root when the workspace has one', async () => {
+    fs.mkdirSync(path.join(dir, '.git'));
+    const nested = path.join(dir, 'sub');
+    fs.mkdirSync(nested);
+    mockGh(() => ({ stdout: ghOutput({ p42: prNode(42, []) }) }));
+
+    await fetchGitHubPullRequestIssues(nested, undefined, [42], 'o/r');
+
+    expect(mockExecFile).toHaveBeenCalledWith(
+      expect.stringMatching(/(?:^|[/\\])gh$/),
+      expect.any(Array),
+      expect.objectContaining({ cwd: dir }),
+      expect.any(Function),
+    );
+  });
+
+  it('refuses a repository that could introduce flags or name another path', async () => {
+    for (const repo of [
+      '--repo=evil/repo',
+      'o/r/extra',
+      'https://github.com/o/r',
+      'o /r',
+      'o/r\n--hostname=evil',
+    ]) {
+      mockExecFile.mockClear();
+      expect(
+        await fetchGitHubPullRequestIssues(dir, undefined, [42], repo),
+      ).toEqual({
+        kind: 'failed',
+        message: 'invalid pull request repository',
+        gitRoot: dir,
+      });
+      expect(mockExecFile).not.toHaveBeenCalled();
+    }
   });
 });

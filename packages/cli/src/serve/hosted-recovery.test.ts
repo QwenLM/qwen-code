@@ -12,12 +12,14 @@ import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/ma
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { ManagedHookActivationController } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
+import { collectNestedResourceRefs } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { LlmPreparedRequest } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import type { Part } from '@google/genai';
 import {
   hostedRuntimeSessionId,
   HostedWorkspaceBroker,
 } from './hosted-workspace-broker.js';
+import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
 import { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
 import { HostedApprovalWaiters } from './hosted-tool-approval.js';
 import {
@@ -32,7 +34,10 @@ import {
   publishHostedModelRequest,
 } from './hosted-model-recovery.js';
 import { HostedTextDeltaStream } from './hosted-text-deltas.js';
-import { HOSTED_WORKSPACE_FILE_PROFILE } from './hosted-workspace-profiles.js';
+import {
+  HOSTED_WORKSPACE_FILE_PROFILE,
+  HOSTED_WORKSPACE_READ_PROFILE,
+} from './hosted-workspace-profiles.js';
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -155,14 +160,14 @@ it.each(['ordinary-prompt', 'monitor:wake:run'])(
           f.brokerOptions,
           'other-prompt',
         ),
-      ).toEqual(new Map());
+      ).toEqual({ states: new Map(), held: new Map() });
       expect(
         await reconcileHostedTurnCleanup(
           f.session,
           f.brokerOptions,
           f.promptId,
         ),
-      ).toEqual(new Map([[f.promptId, 'owed']]));
+      ).toEqual({ states: new Map([[f.promptId, 'owed']]), held: new Map() });
       expect(release).not.toHaveBeenCalled();
       await f.terminal();
       expect(
@@ -171,7 +176,10 @@ it.each(['ordinary-prompt', 'monitor:wake:run'])(
           f.brokerOptions,
           f.promptId,
         ),
-      ).toEqual(new Map([[f.promptId, 'confirmed']]));
+      ).toEqual({
+        states: new Map([[f.promptId, 'confirmed']]),
+        held: new Map(),
+      });
       expect(release).toHaveBeenCalledOnce();
       await reconcileHostedTurnCleanup(f.session, f.brokerOptions, f.promptId);
       expect(release).toHaveBeenCalledOnce();
@@ -353,52 +361,6 @@ it.each([244, 245])(
   },
 );
 
-it.each([undefined, 'already loaded'])(
-  'refreshes saved-batch context only when missing (%s)',
-  async (context) => {
-    const f = await fixture();
-    try {
-      vi.spyOn(f.broker, 'acquire').mockResolvedValue();
-      const fetchWorkspaceContext = vi.fn().mockResolvedValue(undefined);
-      const receiver = {
-        session: f.session,
-        broker: f.broker,
-        warmed: Promise.resolve(),
-        promptId: f.promptId,
-        declarations: vi.fn().mockResolvedValue([]),
-        executeNative: vi.fn().mockResolvedValue([]),
-        fetchWorkspaceContext,
-        context: { read: () => context, write: vi.fn() },
-      };
-      await Reflect.apply(
-        HostedWorkspaceToolTurn.prototype.resumeSavedNativeBatch,
-        receiver,
-        [
-          {
-            plan: {
-              promptId: f.promptId,
-              calls: [],
-              runtime: { runtimeSessionId: f.promptId, ...f.broker.runtime },
-              round: 1,
-              model: 'fixture',
-            },
-            inputs: [],
-            parts: [],
-          },
-          0,
-          new AbortController().signal,
-        ],
-      );
-      expect(fetchWorkspaceContext).toHaveBeenCalledTimes(
-        context === undefined ? 1 : 0,
-      );
-      expect(receiver.declarations).toHaveBeenCalledOnce();
-    } finally {
-      await f.session.close();
-    }
-  },
-);
-
 it('retains terminal cleanup debt across a failed release and a cold replacement', async () => {
   const f = await fixture();
   await oweHostedTurnCleanup(f.session, f.promptId, f.broker);
@@ -447,12 +409,29 @@ it.each([
   'retired-read-only',
   'retired-write-history-missing',
   'retired-multi-batch',
+  // #13753 I3: a snapshot child's read profile resumes the same way.
+  'retired-read-profile',
+  'retired-read-profile-new-call',
 ])(
   'retains original cleanup through committed-result recovery (%s)',
   async (mode) => {
     const f = await fixture();
+    const readProfile = mode.startsWith('retired-read-profile');
+    const profile = readProfile
+      ? HOSTED_WORKSPACE_READ_PROFILE
+      : HOSTED_WORKSPACE_FILE_PROFILE;
+    const readOnly = mode === 'retired-read-only' || readProfile;
     try {
       let runtime = f.broker.runtime;
+      vi.spyOn(
+        HostedWorkspaceBroker.prototype,
+        'capabilityDigest',
+        'get',
+      ).mockReturnValue(WORKSPACE_CAPABILITY_DIGEST);
+      vi.spyOn(
+        HostedWorkspaceBroker.prototype,
+        'resolveCapabilities',
+      ).mockResolvedValue();
       vi.spyOn(HostedWorkspaceBroker.prototype, 'warm').mockImplementation(
         async function (this: HostedWorkspaceBroker) {
           this.runtime = runtime;
@@ -543,15 +522,14 @@ it.each([
           settings: { mode: 'yolo', timeoutMs: 15 },
           waiters: new HostedApprovalWaiters(),
         },
-        { profile: HOSTED_WORKSPACE_FILE_PROFILE },
+        { profile },
       );
       const call = {
-        name: mode === 'retired-read-only' ? 'read_file' : 'write_file',
+        name: readOnly ? 'read_file' : 'write_file',
         callId: 'original-call',
-        args:
-          mode === 'retired-read-only'
-            ? { file_path: 'original.txt' }
-            : { file_path: 'original.txt', content: 'written once' },
+        args: readOnly
+          ? { file_path: 'original.txt' }
+          : { file_path: 'original.txt', content: 'written once' },
         isClientInitiated: false,
         prompt_id: f.promptId,
       };
@@ -598,7 +576,7 @@ it.each([
       expect(authorization.status).toBe('runnable');
       if (authorization.status !== 'runnable') throw new Error('Not runnable');
       expect(authorization.checkpoint.continuation.phase).toBe('results_ready');
-      if (mode === 'retired-read-only')
+      if (readOnly)
         expect(
           f.session.authority.domainRecord('file_history'),
         ).toBeUndefined();
@@ -640,7 +618,7 @@ it.each([
         undefined,
         undefined,
         undefined,
-        { profile: HOSTED_WORKSPACE_FILE_PROFILE },
+        { profile },
       );
       if (
         mode === 'retired-release-lost' ||
@@ -664,7 +642,10 @@ it.each([
       }
       await replacement.resumeCommittedResults(new AbortController().signal);
       await replacement.consumeResults();
-      if (mode === 'retired-new-call') {
+      if (
+        mode === 'retired-new-call' ||
+        mode === 'retired-read-profile-new-call'
+      ) {
         const next = { ...call, callId: 'new-call' };
         await expect(
           replacement.execute(
@@ -720,16 +701,84 @@ const prepared: LlmPreparedRequest = {
   promptTokensForClamp: 12,
 };
 
+it('declares the nested refs the commit would parse from a model request', async () => {
+  const f = await fixture();
+  const publish = vi.spyOn(f.session.resources, 'publish');
+  try {
+    const ref = await publishHostedModelRequest(
+      f.session,
+      createHostedModelRequest(
+        f.session,
+        f.promptId,
+        prepared,
+        0,
+        false,
+        undefined,
+        { bootId: 'source-boot', eventEpoch: 'source-epoch' },
+      ),
+    );
+    const [kind, bytes, , nestedRefs] = publish.mock.calls[0]!;
+    expect(kind).toBe('hosted-model-request');
+    const header = f.session.authority.sessionHeader;
+    expect(nestedRefs).toEqual([header.definitionRef, header.rootSnapshotRef]);
+    expect(nestedRefs).toEqual(collectNestedResourceRefs(ref!, bytes));
+  } finally {
+    await f.session.close();
+  }
+});
+
+it('restores a screenshot-sized model request from a cold session owner', async () => {
+  const f = await fixture();
+  const data = Buffer.alloc(5 * 1024 * 1024, 0x61).toString('base64');
+  const content = {
+    role: 'user',
+    parts: [{ inlineData: { mimeType: 'image/png', data } }],
+  };
+  const request = createHostedModelRequest(
+    f.session,
+    f.promptId,
+    {
+      ...prepared,
+      history: [content],
+      request: { ...prepared.request, contents: [content] },
+    },
+    0,
+    false,
+    undefined,
+    { bootId: 'source-boot', eventEpoch: 'source-epoch' },
+  );
+  await new ManagedHookActivationController(f.session).runTurn(
+    f.promptId,
+    async (scope) => {
+      const ref = await publishHostedModelRequest(f.session, request);
+      expect(ref?.byteLength).toBeGreaterThan(8 * 1024 * 1024);
+      await scope.beginMainAttempt('fixture', ref);
+    },
+  );
+  await f.session.close();
+  const replacement = await f.reopen();
+  try {
+    expect(await findHostedModelRequest(replacement, f.promptId)).toEqual(
+      request,
+    );
+  } finally {
+    await replacement.close();
+  }
+});
+
 it.each(
   [false, true].flatMap((finished) =>
-    [undefined, false, true].map((allowPersistentRetry) => ({
-      finished,
-      allowPersistentRetry,
-    })),
+    [0, 16].flatMap((round) =>
+      [undefined, false, true].map((allowPersistentRetry) => ({
+        finished,
+        allowPersistentRetry,
+        round,
+      })),
+    ),
   ),
 )(
   'restores an unfinished request even when stream Finished was recorded (%s)',
-  async ({ finished, allowPersistentRetry }) => {
+  async ({ finished, allowPersistentRetry, round }) => {
     const f = await fixture();
     const request = createHostedModelRequest(
       f.session,
@@ -737,8 +786,16 @@ it.each(
       {
         ...prepared,
         ...(allowPersistentRetry === undefined ? {} : { allowPersistentRetry }),
+        ...(allowPersistentRetry === undefined
+          ? {}
+          : {
+              contextPrefixLength: allowPersistentRetry ? 5 : 0,
+              history: allowPersistentRetry
+                ? Array.from({ length: 5 }, () => prepared.history[0]!)
+                : prepared.history,
+            }),
       },
-      0,
+      round,
       false,
       undefined,
       { bootId: 'source-boot', eventEpoch: 'source-epoch' },
@@ -772,6 +829,38 @@ it.each(
   },
 );
 
+it.each([-1, 6, 0.5])(
+  'rejects an invalid saved context prefix %s',
+  async (contextPrefixLength) => {
+    const f = await fixture();
+    try {
+      const request = createHostedModelRequest(
+        f.session,
+        f.promptId,
+        { ...prepared, contextPrefixLength },
+        0,
+        false,
+        undefined,
+        { bootId: 'source-boot', eventEpoch: 'source-epoch' },
+      );
+      await new ManagedHookActivationController(f.session).runTurn(
+        f.promptId,
+        async (scope) => {
+          await scope.beginMainAttempt(
+            'fixture',
+            await publishHostedModelRequest(f.session, request),
+          );
+        },
+      );
+      await expect(
+        findHostedModelRequest(f.session, f.promptId),
+      ).rejects.toThrow('Invalid saved model request');
+    } finally {
+      await f.session.close();
+    }
+  },
+);
+
 it('does not reuse an older snapshot after a newer unsupported attempt', async () => {
   const f = await fixture();
   try {
@@ -798,7 +887,7 @@ it('does not reuse an older snapshot after a newer unsupported attempt', async (
     expect(
       await publishHostedModelRequest(f.session, {
         ...request,
-        workspaceContext: 'x'.repeat(64 * 1024),
+        workspaceContext: 'x'.repeat(32 * 1024 * 1024),
       }),
     ).toBeUndefined();
   } finally {
@@ -848,11 +937,11 @@ it('retracts only the original streamed message after replacement, once', async 
   const f = await fixture();
   const prior = new HostedTextDeltaStream(f.session, f.promptId);
   await prior.delta('committed earlier round');
-  const priorId = prior.takeMessageId();
+  const priorId = await prior.takeMessageId();
   const orphan = new HostedTextDeltaStream(f.session, f.promptId);
   await orphan.delta('orphan one');
   await orphan.delta('orphan two');
-  const id = orphan.takeMessageId()!;
+  const id = (await orphan.takeMessageId())!;
   const source = {
     sourceActivation: f.session.activation,
     sourceBootId: 'old-boot',

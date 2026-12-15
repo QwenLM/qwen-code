@@ -51,6 +51,20 @@ describe('isShellCommandReadOnlyAST', () => {
     ['rejects command substitution', false, 'echo $(touch file)'],
   ])('%s', (_title, want, ...commands) => expectReadOnly(want, ...commands));
 
+  it.each([
+    ["cat <<'END'\nnotes\nEND", 'read-only'],
+    ["cat <<'END' | wc -l\nnotes\nEND", 'read-only'],
+    ["cat <<'END' | node\nvoid 0\nEND", 'unknown'],
+    ["cat <<'END' && npm test\nnotes\nEND", 'unknown'],
+    ["cat <<'END' || npm test\nnotes\nEND", 'unknown'],
+    ["cat <<'END' > notes.out\nnotes\nEND", 'write'],
+  ])(
+    'classifies a heredoc and its header operations: %j',
+    async (command, safety) => {
+      expect(await classifyShellCommandSafety(command)).toBe(safety);
+    },
+  );
+
   it('rejects the two substitution forms from issue #8582', async () => {
     for (const command of [
       'echo "$\\\n(touch /tmp/pwned)"',
@@ -632,6 +646,8 @@ describe('classifyShellCommandSafety', () => {
     'find . -exec rm --help \\;',
     'sed -f script.sed file',
     'sed -fscript.sed file',
+    "sed --posix 's/a/b/' file",
+    "sed --follow-symlinks 's/a/b/' file",
     "sed --in-pl=.bak 's/a/b/' file",
     'sed --f script.sed file',
     'sed -newout input',

@@ -7,6 +7,7 @@
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import type { ProjectMemoryOwner } from './paths.js';
 import {
   MAX_USAGE_SCENARIO_CHARS,
   rereadAutoMemoryDocument,
@@ -125,8 +126,23 @@ function normalizeRecallText(text: string): string {
   return text.normalize('NFKC').toLowerCase();
 }
 
-function tokenize(text: string): string[] {
-  const normalized = normalizeRecallText(text);
+function* recallTokenRuns(text: string): Generator<string> {
+  for (const match of normalizeRecallText(text).matchAll(RECALL_TOKEN_RUN)) {
+    const run = match[0];
+    if (!CJK_RUN_START.test(run)) {
+      yield run;
+      continue;
+    }
+    let previous = '';
+    for (const codePoint of run) {
+      if (previous) yield previous + codePoint;
+      previous = codePoint;
+    }
+  }
+}
+
+/** Distinct query tokens, bounded to the head and tail of a short query. */
+export function tokenizeMemoryRecallText(text: string): string[] {
   const edgeSize = MAX_HEURISTIC_QUERY_TOKENS / 2;
   const headTokens = new Set<string>();
   const tailTokens = new Set<string>();
@@ -147,20 +163,17 @@ function tokenize(text: string): string[] {
     }
   };
 
-  for (const match of normalized.matchAll(RECALL_TOKEN_RUN)) {
-    const run = match[0];
-    if (CJK_RUN_START.test(run)) {
-      let previous = '';
-      for (const codePoint of run) {
-        if (previous) addToken(previous + codePoint);
-        previous = codePoint;
-      }
-    } else {
-      addToken(run);
-    }
-  }
-
+  for (const run of recallTokenRuns(text)) addToken(run);
   return [...headTokens, ...tailTokens];
+}
+
+/**
+ * Every distinct token in a document. The bounded query tokenizer would evict
+ * tokens from the middle of an imported source, so document matching uses this
+ * uncapped view instead.
+ */
+export function tokenizeMemoryRecallTerms(text: string): Set<string> {
+  return new Set(recallTokenRuns(text));
 }
 
 function normalizeBody(body: string): string {
@@ -359,7 +372,7 @@ function isStrongFastMatch(
 ): boolean {
   if (matchesTitleOrKeyword(query, doc)) return true;
 
-  const queryTokens = tokenize(query);
+  const queryTokens = tokenizeMemoryRecallText(query);
   const metadata = normalizeRecallText(
     [doc.title, doc.description, ...doc.keywords, ...doc.usageScenarios].join(
       ' ',
@@ -382,7 +395,7 @@ export function selectRelevantAutoMemoryDocuments(
   limit = MAX_RELEVANT_DOCS,
   useStructuredMetadata = true,
 ): ScannedAutoMemoryDocument[] {
-  const queryTokens = tokenize(query);
+  const queryTokens = tokenizeMemoryRecallText(query);
   if (queryTokens.length === 0) {
     return [];
   }
@@ -563,8 +576,11 @@ function filterExcludedAutoMemoryDocuments(
 
 async function rereadSelectedDocuments(
   docs: readonly ScannedAutoMemoryDocument[],
+  owner?: ProjectMemoryOwner,
 ): Promise<ScannedAutoMemoryDocument[]> {
-  const reread = await Promise.all(docs.map(rereadAutoMemoryDocument));
+  const reread = await Promise.all(
+    docs.map((doc) => rereadAutoMemoryDocument(doc, owner)),
+  );
   const dropped = docs.filter((_, index) => reread[index] === null);
   if (dropped.length > 0) {
     debugLogger.warn(
@@ -632,6 +648,7 @@ export async function resolveRelevantAutoMemoryPromptForQuery(
   const legacy =
     (options.config?.getMemoryRecallMode?.() ?? 'legacy') === 'legacy';
   const teamMemoryEnabled = options.config?.getTeamMemoryEnabled?.() ?? false;
+  const projectMemoryOwner = options.config?.getProjectMemoryOwner?.();
   const snapshot = legacy
     ? await Promise.all([
         scanAllAutoMemoryTopicDocuments(
@@ -641,6 +658,7 @@ export async function resolveRelevantAutoMemoryPromptForQuery(
           // Recall must not lose every scope to one unlistable root; forget
           // keeps the default strict scan because it deletes on the result.
           true,
+          projectMemoryOwner,
         ),
         scanAllUserAutoMemoryTopicDocuments(options.documentCache).catch(
           (error: unknown) => {
@@ -667,6 +685,7 @@ export async function resolveRelevantAutoMemoryPromptForQuery(
         scopes: teamMemoryEnabled ? [...AUTO_MEMORY_SCOPES] : undefined,
         teamMemoryEnabled,
         trustedProject: options.config?.isTrustedFolder?.() ?? false,
+        projectMemoryOwner,
         // Match the legacy branch's uncapped universe: capping here would
         // drop the oldest memories from every structured recall surface.
         uncapped: true,
@@ -788,8 +807,9 @@ export async function resolveRelevantAutoMemoryPromptForQuery(
             matchesTitleOrKeyword(query, doc) ||
             matchesTitleOrKeyword(query, doc, true),
         ).length === 1 &&
-        (await rereadSelectedDocuments([uniqueStrongHit]))[0]?.mtimeMs ===
-          uniqueStrongHit.mtimeMs &&
+        (
+          await rereadSelectedDocuments([uniqueStrongHit], projectMemoryOwner)
+        )[0]?.mtimeMs === uniqueStrongHit.mtimeMs &&
         !bodyPresentVersions?.has(toAutoMemoryRef(uniqueStrongHit)) &&
         !options.abortSignal?.aborted
       ) {
@@ -822,7 +842,7 @@ export async function resolveRelevantAutoMemoryPromptForQuery(
       selectorDurationMs = Date.now() - selectorStartedAt;
       const selectedDocs = legacy
         ? modelSelectedDocs
-        : await rereadSelectedDocuments(modelSelectedDocs);
+        : await rereadSelectedDocuments(modelSelectedDocs, projectMemoryOwner);
       const strategy: RelevantAutoMemoryPromptResult['strategy'] =
         selectedDocs.length > 0 ? 'model' : 'none';
       const result = createRecallResult(
@@ -889,7 +909,7 @@ export async function resolveRelevantAutoMemoryPromptForQuery(
     );
   const freshSelectedDocs = legacy
     ? selectedDocs
-    : await rereadSelectedDocuments(selectedDocs);
+    : await rereadSelectedDocuments(selectedDocs, projectMemoryOwner);
   const strategy: RelevantAutoMemoryPromptResult['strategy'] =
     freshSelectedDocs.length > 0 ? 'heuristic' : 'none';
   const result = createRecallResult(

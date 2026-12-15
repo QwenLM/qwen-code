@@ -5,9 +5,100 @@
  */
 
 import type {
+  ResponsesApiContentPart,
+  ResponsesApiFunctionCallItem,
   ResponsesApiInputItem,
+  ResponsesApiMessageItem,
   ResponsesApiReasoningItem,
 } from './types.js';
+import { createDebugLogger } from '../../utils/debugLogger.js';
+
+const debugLogger = createDebugLogger('RESPONSES_REASONING_REJECTION');
+
+const TOOL_MEDIA_CAPTION = '(attached media from previous tool call)';
+
+type ToolMediaMessage = ResponsesApiMessageItem & {
+  content: ResponsesApiContentPart[];
+};
+
+export interface ToolMediaFollowUp {
+  outputKey: string;
+  message: ToolMediaMessage;
+}
+
+// The retry sees the grouped wire items. Retain the original output ownership
+// locally so it can drop just those media parts whose tool calls it removes.
+const toolMediaGroups = new WeakMap<
+  ResponsesApiInputItem,
+  ToolMediaFollowUp[]
+>();
+
+export function groupToolMediaFollowUps(
+  followUps: ToolMediaFollowUp[],
+): ToolMediaMessage {
+  const first = followUps[0]!.message;
+  let message = first;
+  if (followUps.length > 1) {
+    const content: ResponsesApiContentPart[] = [];
+    for (const { message } of followUps) {
+      for (const part of message.content) content.push(part);
+    }
+    message = { ...first, content };
+  }
+  toolMediaGroups.set(message, followUps);
+  return message;
+}
+
+export function isToolMediaFollowUp(
+  item: ResponsesApiInputItem | undefined,
+): item is ToolMediaMessage {
+  if (
+    typeof item !== 'object' ||
+    item === null ||
+    !('type' in item) ||
+    item.type !== 'message' ||
+    !('role' in item) ||
+    item.role !== 'user'
+  ) {
+    return false;
+  }
+  const content = (item as { content?: unknown }).content;
+  if (!Array.isArray(content) || content.length === 0) return false;
+  const first = content[0] as { type?: unknown; text?: unknown };
+  return first?.type === 'input_text' && first?.text === TOOL_MEDIA_CAPTION;
+}
+
+/**
+ * The call group immediately following `index`: the maximal run of
+ * `function_call` / `custom_tool_call` items, each with its type so callers
+ * can match the right output type. The endpoint pairs a replayed reasoning
+ * item with the call group that follows it, so the reasoning and that run
+ * stand or fall as one unit (#11665).
+ */
+export function followingCallGroup(
+  items: ResponsesApiInputItem[],
+  index: number,
+): Array<{ type: 'function_call' | 'custom_tool_call'; callId: string }> {
+  const calls: Array<{
+    type: 'function_call' | 'custom_tool_call';
+    callId: string;
+  }> = [];
+  for (let i = index + 1; i < items.length; i++) {
+    const item = items[i];
+    if (
+      typeof item !== 'object' ||
+      item === null ||
+      (item.type !== 'function_call' && item.type !== 'custom_tool_call')
+    ) {
+      break;
+    }
+    calls.push({
+      type: item.type,
+      callId: (item as ResponsesApiFunctionCallItem).call_id,
+    });
+  }
+  return calls;
+}
 
 /**
  * A 400 in which the endpoint named one replayed `input[N].id` as being over
@@ -168,10 +259,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /**
  * Replace the reasoning items the endpoint will refuse with the ordinary
- * assistant messages their summaries carry, preserving position and leaving
- * every other item byte-exact and identical by reference. Returns `items`
- * itself when nothing is downgraded, so the caller can detect a no-op by
- * identity. Never mutates `items` or anything inside it.
+ * assistant messages their summaries carry, preserving position. The endpoint
+ * pairs a reasoning item with the function_call run that follows it, so a
+ * removed or downgraded reasoning item takes its call group and the group's
+ * outputs with it; every other item stays byte-exact and identical by
+ * reference. Returns `items` itself when nothing is downgraded, so the caller
+ * can detect a no-op by identity. Never mutates `items` or anything inside it.
  */
 export function downgradeRejectedReasoningItems(
   items: ResponsesApiInputItem[],
@@ -189,23 +282,118 @@ export function downgradeRejectedReasoningItems(
 
   const rewritten: ResponsesApiInputItem[] = [];
   let changed = false;
-  for (const item of items) {
+  // call ids of calls removed together with their dropped or downgraded
+  // reasoning; their outputs must follow or the retry leaves an orphan
+  // output (#11665). Keys carry the output item type: `<type>_output:<id>`.
+  const droppedCallIds = new Set<string>();
+  // Originals a unit drop actually removed: the rejected reasoning (when no
+  // representation of it survives) and its calls. The bare-episode sweep
+  // below reads only this set, not every removal — a sibling dropped for
+  // carrying no summary leaves no pairing debt, because the endpoint pairs a
+  // reasoning item with its call group, not with a neighbouring reasoning.
+  const unitDroppedOriginals = new Set<ResponsesApiInputItem>();
+  let droppedUnits = 0;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (
+      typeof item === 'object' &&
+      item !== null &&
+      (item.type === 'function_call_output' ||
+        item.type === 'custom_tool_call_output') &&
+      'call_id' in item &&
+      droppedCallIds.has(`${item.type}:${item.call_id}`)
+    ) {
+      changed = true;
+      continue;
+    }
+    const media =
+      droppedCallIds.size > 0 ? toolMediaGroups.get(item) : undefined;
+    if (media?.some(({ outputKey }) => droppedCallIds.has(outputKey))) {
+      changed = true;
+      const kept = media.filter(
+        ({ outputKey }) => !droppedCallIds.has(outputKey),
+      );
+      if (kept.length > 0) rewritten.push(groupToolMediaFollowUps(kept));
+      continue;
+    }
     if (!isReasoningItem(item) || !exceedsMax(item, maxLength)) {
       rewritten.push(item);
       continue;
     }
     changed = true;
-    const summary = readSummaryTexts(item);
+    const fallbackTexts = extractReasoningFallbackTexts(item);
+    // The endpoint pairs the reasoning item with the call group that follows
+    // it, so removing the reasoning removes the whole group and its outputs.
+    // Keeping any member would retry into a call without its required
+    // reasoning item, and every later send would repeat the failure (#11665).
+    const unitCalls = followingCallGroup(items, i);
+    if (unitCalls.length > 0) {
+      for (const call of unitCalls) {
+        droppedCallIds.add(`${call.type}_output:${call.callId}`);
+      }
+      for (let k = 1; k <= unitCalls.length; k++) {
+        unitDroppedOriginals.add(items[i + k]);
+      }
+      i += unitCalls.length;
+      droppedUnits++;
+    }
     // A signature-only item has nothing human-readable to preserve; keeping
     // it as an empty assistant message would add a blank turn.
-    if (summary.length === 0) continue;
+    if (fallbackTexts.length === 0) {
+      if (unitCalls.length > 0) {
+        unitDroppedOriginals.add(item);
+      }
+      continue;
+    }
     rewritten.push({
       type: 'message',
       role: 'assistant',
-      content: summary.join('\n'),
+      content: fallbackTexts.join('\n'),
     });
   }
-  return changed ? rewritten : items;
+  // A kept reasoning item can still end up bare: two episodes replay
+  // adjacently over one call group, and the later episode's unit drop removes
+  // the item the earlier episode was followed by. The endpoint pairs such a
+  // replayed reasoning with the call group that followed it, so a bare one
+  // 400s the retry the same way. Downgrade such an episode like a rejected
+  // one, keeping its summary text; an episode whose follower survived (even
+  // as a downgraded message) or whose follower owed no call group stays.
+  // Scan right to left so a chain of adjacent episodes settles in one pass.
+  const finalized: ResponsesApiInputItem[] = [];
+  for (let j = rewritten.length - 1; j >= 0; j--) {
+    const item = rewritten[j];
+    if (!isReasoningItem(item)) {
+      finalized.push(item);
+      continue;
+    }
+    const originalIndex = items.indexOf(item);
+    const successor =
+      originalIndex >= 0 && originalIndex + 1 < items.length
+        ? items[originalIndex + 1]
+        : undefined;
+    if (successor !== undefined && unitDroppedOriginals.has(successor)) {
+      changed = true;
+      const fallbackTexts = extractReasoningFallbackTexts(item);
+      if (fallbackTexts.length > 0) {
+        finalized.push({
+          type: 'message',
+          role: 'assistant',
+          content: fallbackTexts.join('\n'),
+        });
+      } else {
+        unitDroppedOriginals.add(item);
+      }
+      continue;
+    }
+    finalized.push(item);
+  }
+  finalized.reverse();
+  if (droppedUnits > 0) {
+    debugLogger.debug(
+      `Downgrade removed ${droppedUnits} reasoning/call unit(s); their tool calls and results are not part of the retry.`,
+    );
+  }
+  return changed ? finalized : items;
 }
 
 function exceedsMax(
@@ -227,18 +415,41 @@ function isReasoningItem(
   );
 }
 
-function readSummaryTexts(item: ResponsesApiReasoningItem): string[] {
-  if (!Array.isArray(item.summary)) return [];
+/**
+ * Extracts human-readable fallback text when a rejected or orphaned `reasoning`
+ * item is downgraded into a plain assistant message. Prefers `summary_text`
+ * entries (encrypted OpenAI reasoning items) and falls back to plaintext
+ * `reasoning_text` entries in `item.content` when `summary` is empty so
+ * plaintext reasoning items preserve their context instead of being dropped.
+ */
+function extractReasoningFallbackTexts(
+  item: ResponsesApiReasoningItem,
+): string[] {
   const texts: string[] = [];
-  for (const entry of item.summary) {
-    if (
-      typeof entry === 'object' &&
-      entry !== null &&
-      entry.type === 'summary_text' &&
-      typeof entry.text === 'string' &&
-      entry.text.length > 0
-    ) {
-      texts.push(entry.text);
+  if (Array.isArray(item.summary)) {
+    for (const entry of item.summary) {
+      if (
+        typeof entry === 'object' &&
+        entry !== null &&
+        entry.type === 'summary_text' &&
+        typeof entry.text === 'string' &&
+        entry.text.length > 0
+      ) {
+        texts.push(entry.text);
+      }
+    }
+  }
+  if (texts.length === 0 && Array.isArray(item.content)) {
+    for (const entry of item.content) {
+      if (
+        typeof entry === 'object' &&
+        entry !== null &&
+        entry.type === 'reasoning_text' &&
+        typeof entry.text === 'string' &&
+        entry.text.length > 0
+      ) {
+        texts.push(entry.text);
+      }
     }
   }
   return texts;

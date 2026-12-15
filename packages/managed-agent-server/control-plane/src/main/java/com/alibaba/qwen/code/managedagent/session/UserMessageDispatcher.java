@@ -1,0 +1,42 @@
+package com.alibaba.qwen.code.managedagent.session;
+
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+@Component
+public class UserMessageDispatcher {
+    private static final Logger LOG = LoggerFactory.getLogger(UserMessageDispatcher.class);
+    // Closing a Session withdraws its queued messages in the same transaction, so the retirement round only
+    // repairs what that missed and need not run on every tick.
+    private static final int RETIREMENT_TICKS = 10;
+    private final ManagedUserMessageStore messages;
+    private final ManagedAgentService sessions;
+    private int ticks;
+
+    public UserMessageDispatcher(ManagedUserMessageStore messages, ManagedAgentService sessions) {
+        this.messages = messages;
+        this.sessions = sessions;
+    }
+
+    @Scheduled(scheduler = "managedAgentScheduler", fixedDelay = 1000)
+    public void dispatch() {
+        if (ticks++ % RETIREMENT_TICKS == 0) {
+            messages.retireClosed();
+        }
+        for (var session : messages.readySessions()) {
+            try {
+                messages.startNext(session.get("tenant"), session.get("session"), sessions::submitTurn);
+            } catch (ManagedAgentException unavailable) {
+                LOG.debug("User message dispatch deferred for Session {}", session.get("session"), unavailable);
+            } catch (RuntimeException failure) {
+                LOG.warn("User message dispatch failed for Session {}", session.get("session"), failure);
+            } finally {
+                messages.attempted(session.get("tenant"), session.get("session"));
+            }
+        }
+    }
+}

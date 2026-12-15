@@ -124,6 +124,54 @@ export interface SessionRouterOptions {
   recoveryMode?: SessionRecoveryMode;
 }
 
+/**
+ * The routing key a `single` scope builds for a channel: one context shared by
+ * every group and every direct message. Exported so consumers that reason about
+ * persisted keys (a channel's legacy-route purge, for one) name the same string
+ * the router does instead of re-deriving it.
+ */
+export function singleScopeRoutingKey(channelName: string): string {
+  return `${channelName}:__single__`;
+}
+
+/**
+ * The persisted form of a message route's routing key. A per-message route
+ * (`resolve` with `routeKey`) wraps its chat-level key in a fixed two-element
+ * tuple so a message route can never collide with a chat route; the wrap and
+ * the unwrap below are the only two places that shape is encoded.
+ */
+export function wrapMessageRoutingKey(
+  baseKey: string,
+  routeKey: string,
+): string {
+  return JSON.stringify([baseKey, routeKey]);
+}
+
+/**
+ * The chat-level key inside a routing key, for a caller that was handed keys
+ * from the router without their shape (the purge's orphan predicates). A
+ * channel name may legitimately start with `[`, so an unparsable or
+ * non-wrapper `[` string is returned unchanged rather than discarded: every
+ * purging caller must fail toward inspecting the route, never toward skipping
+ * one it cannot classify.
+ */
+export function unwrapMessageRoutingKey(key: string): string {
+  if (!key.startsWith('[')) return key;
+  try {
+    const parsed: unknown = JSON.parse(key);
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === 'string'
+    ) {
+      return parsed[0];
+    }
+  } catch {
+    // Fall through: treat it as a base key that merely starts with '['.
+  }
+  return key;
+}
+
 export class SessionRouter {
   private toSession: Map<string, string> = new Map(); // routing key → session ID
   private toTarget: Map<string, SessionTarget> = new Map(); // session ID → target
@@ -135,7 +183,11 @@ export class SessionRouter {
   private rotationActivity = new Map<string, (sessionId: string) => boolean>();
   private rotationListeners = new Map<
     string,
-    (sessionId: string, target: SessionTarget) => void
+    (
+      sessionId: string,
+      target: SessionTarget,
+      limit: SessionRotationConfig,
+    ) => void
   >();
   private toManagedMeta: Map<
     string,
@@ -218,7 +270,11 @@ export class SessionRouter {
 
   setRotationListener(
     channelName: string,
-    listener: (sessionId: string, target: SessionTarget) => void,
+    listener: (
+      sessionId: string,
+      target: SessionTarget,
+      limit: SessionRotationConfig,
+    ) => void,
   ): void {
     this.rotationListeners.set(channelName, listener);
   }
@@ -230,17 +286,27 @@ export class SessionRouter {
     else this.routingLeases.set(sessionId, count - 1);
   }
 
-  private shouldRotate(channelName: string, sessionId: string): boolean {
+  private reachedRotationLimit(
+    channelName: string,
+    sessionId: string,
+  ): SessionRotationConfig | undefined {
     const rotation = this.channelRotations.get(channelName);
-    if (!rotation) return false;
+    if (!rotation) return undefined;
+    if (
+      rotation.maxTurns !== undefined &&
+      (this.toTurns.get(sessionId) ?? 0) >= rotation.maxTurns
+    ) {
+      return { maxTurns: rotation.maxTurns };
+    }
     const startedAt = this.toStartedAt.get(sessionId);
-    return (
-      (rotation.maxTurns !== undefined &&
-        (this.toTurns.get(sessionId) ?? 0) >= rotation.maxTurns) ||
-      (rotation.maxAgeHours !== undefined &&
-        startedAt !== undefined &&
-        Date.now() - startedAt >= rotation.maxAgeHours * 60 * 60 * 1000)
-    );
+    if (
+      rotation.maxAgeHours !== undefined &&
+      startedAt !== undefined &&
+      Date.now() - startedAt >= rotation.maxAgeHours * 60 * 60 * 1000
+    ) {
+      return { maxAgeHours: rotation.maxAgeHours };
+    }
+    return undefined;
   }
 
   private recordRoutedUse(
@@ -279,9 +345,10 @@ export class SessionRouter {
     sessionId: string,
     channelName: string,
     target: SessionTarget,
+    limit: SessionRotationConfig,
   ): void {
     try {
-      this.rotationListeners.get(channelName)?.(sessionId, target);
+      this.rotationListeners.get(channelName)?.(sessionId, target, limit);
     } catch (error) {
       process.stderr.write(
         `[SessionRouter] Rotation cleanup failed for ${sanitizeLogText(sessionId, 128)}: ${sanitizeLogText(error instanceof Error ? error.message : String(error), 512)}\n`,
@@ -318,10 +385,10 @@ export class SessionRouter {
     routeKey?: string,
   ): string {
     if (routeKey !== undefined) {
-      return JSON.stringify([
+      return wrapMessageRoutingKey(
         this.routingKey(channelName, senderId, chatId, threadId),
         routeKey,
-      ]);
+      );
     }
     const scope = this.channelScopes.get(channelName) || this.defaultScope;
     switch (scope) {
@@ -332,7 +399,7 @@ export class SessionRouter {
           ? `${channelName}:${chatId}:${threadId}`
           : `${channelName}:${chatId}`;
       case 'single':
-        return `${channelName}:__single__`;
+        return singleScopeRoutingKey(channelName);
       case 'user':
       default:
         return `${channelName}:${senderId}:${chatId}`;
@@ -390,12 +457,14 @@ export class SessionRouter {
         !this.creatingSessions.has(key) &&
         !this.toManagedMeta.has(existing) &&
         (this.routingLeases.get(existing) ?? 0) === 0 &&
-        !this.rotationActivity.get(channelName)?.(existing) &&
-        this.shouldRotate(channelName, existing)
+        !this.rotationActivity.get(channelName)?.(existing)
       ) {
-        retiring = { sessionId: existing, bridge: this.bridge };
-        this.rotateRoute(key, existing, channelName, input);
-        existing = undefined;
+        const limit = this.reachedRotationLimit(channelName, existing);
+        if (limit) {
+          retiring = { sessionId: existing, bridge: this.bridge };
+          this.rotateRoute(key, existing, channelName, input, limit);
+          existing = undefined;
+        }
       }
       if (existing && this.isLive(existing)) {
         this.promoteTargetToGroup(existing, isGroup);

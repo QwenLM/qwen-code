@@ -1,15 +1,18 @@
 import {
   createContext,
+  useCallback,
   useEffect,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { ExpandIcon, ShrinkIcon, XIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useTheme, WebShellThemeId } from '../../themeContext';
 import { Button } from '../ui/button';
+import { isFocusUnclaimed } from '../../utils/dom';
 import {
   Dialog,
   DialogClose,
@@ -28,6 +31,9 @@ interface DialogShellProps {
   size?: DialogSize;
   allowFullscreen?: boolean;
   dismissible?: boolean;
+  modal?: boolean;
+  modalRestoreFocusRef?: RefObject<HTMLElement | null>;
+  'aria-busy'?: boolean;
   onClose: () => void;
   children: ReactNode;
 }
@@ -82,6 +88,9 @@ export function DialogShell({
   size = 'md',
   allowFullscreen = false,
   dismissible = true,
+  modal = true,
+  modalRestoreFocusRef,
+  'aria-busy': ariaBusy,
   onClose,
   children,
 }: DialogShellProps) {
@@ -89,6 +98,22 @@ export function DialogShell({
   const theme = useTheme();
   const [fullscreen, setFullscreen] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const scrollPositionRef = useRef({ top: 0, left: 0 });
+  const restoreModalFocusRef = useRef(false);
+  const setBodyRef = useCallback((node: HTMLDivElement | null) => {
+    if (bodyRef.current) {
+      scrollPositionRef.current = {
+        top: bodyRef.current.scrollTop,
+        left: bodyRef.current.scrollLeft,
+      };
+    }
+    bodyRef.current = node;
+    if (node) {
+      node.scrollTop = scrollPositionRef.current.top;
+      node.scrollLeft = scrollPositionRef.current.left;
+    }
+  }, []);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const [previouslyFocused] = useState<HTMLElement | null>(() =>
@@ -104,6 +129,9 @@ export function DialogShell({
   useEffect(() => {
     const shellId = shellIdRef.current!;
     shellStack.push(shellId);
+    // Captured at mount: the caller's restore target (e.g. the row menu
+    // trigger) is already set by the gesture that opened this dialog.
+    const restoreTarget = modalRestoreFocusRef?.current ?? null;
     const preserveImeEscape = (event: KeyboardEvent) => {
       if (
         event.key !== 'Escape' ||
@@ -136,7 +164,14 @@ export function DialogShell({
       const index = shellStack.indexOf(shellId);
       if (index >= 0) shellStack.splice(index, 1);
       if (shellStack.length === 0) {
-        previouslyFocused?.focus?.();
+        // Prefer the caller's explicit restore target over whatever happened
+        // to be focused at mount, which for a menu-handoff dialog is the
+        // about-to-unmount menu item.
+        const target =
+          restoreTarget?.isConnected && !restoreTarget.hasAttribute('disabled')
+            ? restoreTarget
+            : previouslyFocused;
+        target?.focus?.();
         return;
       }
       const scopes = Array.from(
@@ -148,7 +183,7 @@ export function DialogShell({
       );
       (preferred ?? topPanel)?.focus();
     };
-  }, [previouslyFocused]);
+  }, [modalRestoreFocusRef, previouslyFocused]);
 
   const handleBackdropMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
     backdropPressStartedRef.current = event.target === event.currentTarget;
@@ -175,6 +210,7 @@ export function DialogShell({
   return (
     <Dialog
       open
+      modal={modal}
       onOpenChange={(open) => {
         if (!open && dismissible) onClose();
       }}
@@ -196,11 +232,12 @@ export function DialogShell({
               : sizeClass[size]
           }`}
           aria-label={title}
+          aria-busy={ariaBusy}
           data-keyboard-scope
           data-web-shell-dialog
           data-fullscreen={fullscreen ? 'true' : undefined}
           data-web-shell-dialog-title={title}
-          onPointerDownOutside={(event) => event.preventDefault()}
+          onInteractOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
             if (event.defaultPrevented) return;
             if (event.isComposing || event.keyCode === 229) {
@@ -214,6 +251,24 @@ export function DialogShell({
           }}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
+            if (!modal) {
+              restoreModalFocusRef.current = true;
+              const panel = panelRef.current;
+              if (panel && isFocusUnclaimed(panel.getRootNode())) {
+                panel.focus({ preventScroll: true });
+              }
+              return;
+            }
+            if (restoreModalFocusRef.current) {
+              restoreModalFocusRef.current = false;
+              const target = modalRestoreFocusRef?.current;
+              const focusTarget =
+                target?.isConnected && !target.hasAttribute('disabled')
+                  ? target
+                  : panelRef.current;
+              focusTarget?.focus({ preventScroll: true });
+              return;
+            }
             const preferred = getFocusable(panelRef.current).find(
               (element) => !element.hasAttribute('data-dialog-close'),
             );
@@ -221,7 +276,7 @@ export function DialogShell({
           }}
           onCloseAutoFocus={(event) => event.preventDefault()}
         >
-          <DialogHeader className="flex-row items-center gap-2 border-b px-4 py-2.5 text-left">
+          <DialogHeader className="flex-row items-center gap-2 border-b px-4 py-2.5 text-start">
             <div className="min-w-0 flex-1">
               <DialogTitle>{title}</DialogTitle>
               {subtitle && (
@@ -263,6 +318,7 @@ export function DialogShell({
             )}
           </DialogHeader>
           <div
+            ref={setBodyRef}
             className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4"
             data-dialog-fullscreen={fullscreen ? '' : undefined}
           >

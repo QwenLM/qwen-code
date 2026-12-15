@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
@@ -55,9 +56,14 @@ import type {
   ModifiableDeclarativeTool,
   ModifyContext,
 } from './modifiable-tool.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { checkTeamMemorySecrets } from '../memory/team-memory-secret-guard.js';
+import {
+  buildWorkspaceArtifactCandidate,
+  formatRecordArtifactReminder,
+} from './artifact/workspace-auto-record.js';
+import { backgroundFixHolding } from './autofix-pr-grants.js';
+import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 
 const debugLogger = createDebugLogger('NOTEBOOK_EDIT');
 
@@ -69,6 +75,12 @@ export interface NotebookEditToolParams {
   new_source?: string;
   cell_type?: EditableNotebookCellType;
   edit_mode?: NotebookEditMode;
+
+  /**
+   * When false, do not create a session artifact for this edit. An artifact
+   * the session already has for this path is still refreshed.
+   */
+  record_as_artifact?: boolean;
 }
 
 interface NotebookEditModifyMetadata {
@@ -449,6 +461,19 @@ class NotebookEditInvocation extends BaseToolInvocation<
     return 'ask';
   }
 
+  /**
+   * A write into the worktree of a fix of /autofix-pr running in the
+   * background, by anyone but its own agent, is the user's to approve: that
+   * agent builds and runs what is there without asking.
+   */
+  override requiresUserInteraction(): boolean {
+    return (
+      // As written: resolved as the kernel will.
+      backgroundFixHolding(this.params.notebook_path, getCurrentAgentId()) !==
+      undefined
+    );
+  }
+
   override async getConfirmationDetails(
     abortSignal: AbortSignal,
   ): Promise<ToolCallConfirmationDetails> {
@@ -640,15 +665,19 @@ class NotebookEditInvocation extends BaseToolInvocation<
       });
 
       if (!this.modifyMetadata?.modifiedByUser) {
-        CommitAttributionService.getInstance().recordEdit(
-          this.params.notebook_path,
-          prepared.originalContent,
-          prepared.updatedContent,
-        );
+        this.config
+          .getCommitAttributionService?.()
+          .recordEdit(
+            this.params.notebook_path,
+            prepared.originalContent,
+            prepared.updatedContent,
+          );
       }
 
+      let postWriteSizeBytes: number | undefined;
       try {
         const postWriteStats = fs.statSync(this.params.notebook_path);
+        postWriteSizeBytes = postWriteStats.size;
         const cache = this.config.getFileReadCache();
         if (prepared.requiresReadAfterWrite) {
           cache.invalidate(postWriteStats);
@@ -703,10 +732,22 @@ class NotebookEditInvocation extends BaseToolInvocation<
         diffStat,
       };
 
+      const artifact = buildWorkspaceArtifactCandidate(
+        this.config,
+        this.params.notebook_path,
+        {
+          recordAsArtifact: this.params.record_as_artifact,
+          sizeBytes: postWriteSizeBytes,
+        },
+      );
+      const reminder =
+        artifact && !artifact.updateOnly
+          ? ` ${formatRecordArtifactReminder(artifact.workspacePath)}`
+          : '';
       const llmContent =
         this.modifyMetadata?.modifiedNotebookContent !== undefined
-          ? `Notebook ${this.params.notebook_path} has been updated. Notebook content was modified by the user before approval; the final saved notebook may differ from the original ${prepared.mode} cell ${prepared.editedCellId} proposal.`
-          : `Notebook ${this.params.notebook_path} has been updated. ${prepared.mode} cell ${prepared.editedCellId}.${
+          ? `Notebook ${this.params.notebook_path} has been updated.${reminder} Notebook content was modified by the user before approval; the final saved notebook may differ from the original ${prepared.mode} cell ${prepared.editedCellId} proposal.`
+          : `Notebook ${this.params.notebook_path} has been updated.${reminder} ${prepared.mode} cell ${prepared.editedCellId}.${
               prepared.mode === 'delete'
                 ? ''
                 : `\n\nUpdated source:\n\n---\n\n${normalizeSource(this.params.new_source ?? '')}`
@@ -714,7 +755,11 @@ class NotebookEditInvocation extends BaseToolInvocation<
       return {
         llmContent,
         returnDisplay: displayResult,
+        ...(this.modifyMetadata?.modifiedNotebookContent === undefined &&
+          prepared.mode !== 'delete' &&
+          codeModeFields(() => ({ cellId: prepared.editedCellId }))),
         resultFilePaths: [this.params.notebook_path],
+        ...(artifact ? { artifacts: [artifact] } : {}),
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -735,6 +780,7 @@ export class NotebookEditTool
   implements ModifiableDeclarativeTool<NotebookEditToolParams>
 {
   static readonly Name = ToolNames.NOTEBOOK_EDIT;
+  override readonly codeModeResultSignature = 'cellId?: string';
   private readonly modifyMetadataByParams = new WeakMap<
     NotebookEditToolParams,
     NotebookEditModifyMetadata
@@ -748,7 +794,7 @@ export class NotebookEditTool
     super(
       NotebookEditTool.Name,
       ToolDisplayNames.NOTEBOOK_EDIT,
-      `Edits a Jupyter notebook (.ipynb) safely at the cell level. Use this instead of ${ToolNames.EDIT} or ${ToolNames.WRITE_FILE} for notebook cells. Supports replacing, inserting, and deleting cells. Always read the notebook first with ${ToolNames.READ_FILE}; then use the cell IDs shown in that output.`,
+      `Edits a Jupyter notebook (.ipynb). Use this instead of ${ToolNames.EDIT} or ${ToolNames.WRITE_FILE} for cells. Always read the notebook first with ${ToolNames.READ_FILE}, then use the cell IDs from that output.`,
       Kind.Edit,
       {
         properties: {
@@ -778,11 +824,20 @@ export class NotebookEditTool
             type: 'string',
             enum: ['replace', 'insert', 'delete'],
           },
+          record_as_artifact: {
+            description: 'Refresh existing only.',
+            type: 'boolean',
+          },
         },
         required: ['notebook_path'],
         additionalProperties: false,
         type: 'object',
       },
+      true, // isOutputMarkdown
+      false, // canUpdateOutput
+      true, // shouldDefer
+      false, // alwaysLoad
+      'jupyter ipynb cell cells',
     );
   }
 

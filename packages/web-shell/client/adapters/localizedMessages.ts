@@ -20,7 +20,10 @@
  * asserts that `dist/transcript.js` carries no daemon provider code.
  */
 
-import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonLoopStop,
+  DaemonTranscriptBlock,
+} from '@qwen-code/sdk/daemon';
 import { transcriptBlocksToDaemonMessages } from './transcriptToMessages';
 import type { Message } from './types';
 
@@ -42,6 +45,30 @@ export function transcriptBlocksToLocalizedMessages(
       branchSuccess: (name) => t('branch.success', { name }),
       modelStreamInterrupted: t('error.modelStreamInterrupted'),
       loopDetected: t('error.loopDetected'),
+      loopDetectedFor: (loop) => localizeLoopStop(loop, t),
     },
   });
+}
+
+// Causes the daemon can stop a turn for. Other or incomplete details, such as
+// the causes an older session recorded, fall back to the generic loop text.
+function localizeLoopStop(
+  loop: DaemonLoopStop,
+  t: Translator,
+): string | undefined {
+  const limit = loop.toolCallLimit;
+  if (
+    loop.loopType === 'turn_tool_call_cap' &&
+    loop.loopReason === 'explicit_cap' &&
+    limit !== undefined
+  ) {
+    return t('error.loopDetected.explicitCap', { limit });
+  }
+  if (
+    loop.loopType === 'global_tool_call_duplicate' &&
+    loop.loopReason === 'provider_duplicate_id'
+  ) {
+    return t('error.loopDetected.providerDuplicateId');
+  }
+  return undefined;
 }

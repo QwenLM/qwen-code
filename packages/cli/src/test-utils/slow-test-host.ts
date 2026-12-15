@@ -4,17 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as os from 'node:os';
-
-/**
- * RUNNER_NAME identifies the shared ECS pool in ordinary CI, but the
- * review-address verification gate re-runs package tests through an
- * `env -i` child that does not carry it. Fall back to measured saturation
- * so the raised slow-host budgets still apply on an overloaded runner.
- */
-export function isSlowTestHost(): boolean {
-  if (process.env['RUNNER_NAME']?.startsWith('ecs-qwen-')) {
-    return true;
-  }
-  return os.loadavg()[0] >= os.availableParallelism();
-}
+// Moved to the serve package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/serve/support/test-utils/slow-test-host.js';

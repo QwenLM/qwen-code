@@ -29,7 +29,6 @@ import {
   readdirSync,
 } from 'node:fs';
 import { tmpdir, platform } from 'node:os';
-import { copyBrowserUseAssets } from './copy-browser-use-assets.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
@@ -57,31 +56,6 @@ if (existsSync(userDocsTarget) && !existsSync(qcHelperDocsLink)) {
     symlinkSync(userDocsTarget, qcHelperDocsLink);
   } catch {
     // Symlink may fail on some systems; non-critical for dev
-  }
-}
-
-// Stage the Browser Use skill runtime next to its SKILL.md for dev mode. The
-// bundle step does the same into dist/bundled; only dev mode reads the skill
-// from the source tree, so this copy exists nowhere else (it is git-ignored,
-// and no build step writes it). It needs the built browser-use package. The
-// informational passthrough flags never reach a skill, so they skip the copy
-// and stay a fast path.
-const passthroughArgs = process.argv.slice(2);
-const informationalOnly = passthroughArgs.some((argument) =>
-  ['--version', '-v', '--help', '-h'].includes(argument),
-);
-if (!informationalOnly) {
-  try {
-    copyBrowserUseAssets(
-      root,
-      join(root, 'packages', 'core', 'src', 'skills', 'bundled', 'browser-use'),
-    );
-  } catch (error) {
-    console.warn(
-      `Browser Use skill runtime not staged for dev mode: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
   }
 }
 
@@ -154,14 +128,32 @@ for (const name of readdirSync(join(root, 'packages', 'channels'))) {
   coreSubpathSourceUrls[channel.name] = pathToFileURL(entry).href;
 }
 
+coreSubpathSourceUrls['@qwen-code/channel-base/markdown-chunks'] =
+  pathToFileURL(
+    join(root, 'packages/channels/base/src/markdown-chunks.ts'),
+  ).href;
+
+// Packages imported by deep path (`<package>/<path under src>.js`), each with
+// its source directory.
+const deepSourceRoots = [
+  [`${coreSpecifier}/`, coreSrcUrl],
+  [
+    '@qwen-code/serve/',
+    pathToFileURL(join(root, 'packages', 'serve', 'src') + '/').href,
+  ],
+  [
+    '@qwen-code/settings/',
+    pathToFileURL(join(root, 'packages', 'settings', 'src') + '/').href,
+  ],
+];
+
 const loaderCode = `
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const coreSourceUrl = '${coreSourceUrl}';
 const coreSubpathSourceUrls = ${JSON.stringify(coreSubpathSourceUrls, null, 2)};
-const coreSrcUrl = '${coreSrcUrl}';
-const corePrefix = '${coreSpecifier}/';
+const deepSourceRoots = ${JSON.stringify(deepSourceRoots)};
 
 export function resolve(specifier, context, nextResolve) {
   const url =
@@ -175,11 +167,12 @@ export function resolve(specifier, context, nextResolve) {
       format: 'module',
     };
   }
-  if (specifier.startsWith(corePrefix)) {
-    // Deep paths mirror packages/core/src; leave missing files to Node.
-    const sub = specifier.slice(corePrefix.length).replace(/\\.js$/, '');
+  for (const [prefix, srcUrl] of deepSourceRoots) {
+    if (!specifier.startsWith(prefix)) continue;
+    // Deep paths mirror the package's src; leave missing files to Node.
+    const sub = specifier.slice(prefix.length).replace(/\\.js$/, '');
     for (const ext of ['.ts', '.tsx']) {
-      const candidate = new URL(sub + ext, coreSrcUrl);
+      const candidate = new URL(sub + ext, srcUrl);
       if (existsSync(fileURLToPath(candidate))) {
         return { shortCircuit: true, url: candidate.href, format: 'module' };
       }

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -29,6 +30,20 @@ import type {
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolErrorType } from './tool-error.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
+import {
+  ARTIFACT_TITLE_MAX_LENGTH,
+  ARTIFACT_WORKSPACE_PATH_MAX_LENGTH,
+  hasControlCharacter,
+  hasUnsafeDisplayPayload,
+  isRecordableDerivedChild,
+} from './artifact/derived-child.js';
+export {
+  ARTIFACT_TITLE_MAX_LENGTH,
+  ARTIFACT_WORKSPACE_PATH_MAX_LENGTH,
+  hasControlCharacter,
+  hasUnsafeDisplayPayload,
+  isRecordableDerivedChild,
+} from './artifact/derived-child.js';
 
 export interface RecordArtifactParams {
   title: string;
@@ -43,14 +58,11 @@ export interface RecordArtifactParams {
   metadata?: Record<string, string | number | boolean | null>;
 }
 
-const DESCRIPTION = `Registers a session artifact so clients can show it in an artifacts panel. Use it after creating a useful file, URL, image, report, notebook, or other intermediate result that the user may want to open later, unless the producing tool already returned artifact metadata. For example, write_file automatically records HTML, image, PDF, notebook, CSV, and office documents it writes inside the workspace, so do not call record_artifact again for the same workspacePath; still call it for other formats such as Markdown, JSON, and plain text, and for files produced outside write_file. When the session creates a remote resource, such as a pull request, issue, or comment submitted via gh, record its URL with kind "link" and the url locator so the user can reopen it later.
+const DESCRIPTION = `Registers a session artifact so clients can show it in an artifacts panel. Use it after creating a useful file, URL, image, report, notebook, or other intermediate result that the user may want to open later, unless the producing tool already returned artifact metadata. write_file, edit, and notebook_edit already record artifact-like workspace files (csv, html, sql, py, md, json, images, pdf, notebooks, and office documents), so do not call record_artifact again for those paths. Do call it when a shell command created or rewrote such a file, and for other formats such as plain text. When the session creates a remote resource, such as a pull request, issue, or comment submitted via gh, record its URL with kind "link" and the url locator so the user can reopen it later.
 
 Provide exactly one locator: workspacePath, managedId, or url. Do not use the old "path" field.
 
 For workspace files, workspacePath must be relative to the current execution directory (for example "report.csv" or "reports/summary.html") or an absolute path inside the bound workspace. Do not add workspace folder prefixes such as "w/agent/", and do not use ".." to walk up from a worktree. This tool resolves the path and verifies it stays inside the workspace. A regular file is stored as one workspace-root-relative canonical workspacePath. A directory is never stored as an artifact; each recordable file inside it is recorded separately. Word, Excel, PowerPoint, and other office documents use kind "document". A successful file result includes status=available, the canonical workspacePath, and resolvedPath. A successful directory result lists the expanded files instead of "Recorded artifact". If verification fails, the tool returns an error — do not tell the user the artifact can be opened or downloaded.`;
-
-export const ARTIFACT_TITLE_MAX_LENGTH = 200;
-export const ARTIFACT_WORKSPACE_PATH_MAX_LENGTH = 500;
 
 const WORKSPACE_PATH_HINT =
   '"workspacePath" must be relative to the current execution directory (for example "report.csv") or an absolute path inside the workspace. Do not add workspace folder prefixes such as "w/agent/".';
@@ -151,6 +163,11 @@ class RecordArtifactInvocation extends BaseToolInvocation<
         llmContent: formatWorkspaceSuccess(artifact.title, locator),
         returnDisplay: formatWorkspaceSuccess(artifact.title, locator),
         artifacts: [artifact],
+        ...codeModeFields(() => ({
+          title: artifact.title,
+          workspacePath: locator.workspacePath,
+          resolvedPath: locator.resolvedPath,
+        })),
       };
     }
 
@@ -168,6 +185,7 @@ class RecordArtifactInvocation extends BaseToolInvocation<
 
     return {
       llmContent: `Recorded artifact "${artifact.title}".`,
+      ...codeModeFields(() => ({ title: artifact.title })),
       returnDisplay: `Recorded artifact **${artifact.title}**.`,
       artifacts: [artifact],
     };
@@ -176,7 +194,8 @@ class RecordArtifactInvocation extends BaseToolInvocation<
   private async expandDirectoryLocator(
     locator: WorkspaceLocatorSuccess,
   ): Promise<ToolResult> {
-    if (pathHasSkippedDirectoryComponent(locator.workspacePath)) {
+    const worktreeRoot = this.config.getWorktreeRoot?.();
+    if (pathHasSkippedDirectoryComponent(locator.workspacePath, worktreeRoot)) {
       const message = [
         `Failed to record artifact: "${locator.workspacePath}" is a skipped directory and cannot be recorded.`,
         WORKSPACE_PATH_HINT,
@@ -279,6 +298,18 @@ class RecordArtifactInvocation extends BaseToolInvocation<
     return {
       llmContent: message,
       returnDisplay: message,
+      ...codeModeFields(() => ({
+        workspacePath: locator.workspacePath,
+        resolvedPath: locator.resolvedPath,
+        files: collected.files,
+        truncated:
+          collected.truncated ||
+          Boolean(
+            collected.depthLimited ||
+              collected.unreadable ||
+              collected.skippedUnrecordable,
+          ),
+      })),
       artifacts,
     };
   }
@@ -288,6 +319,8 @@ export class RecordArtifactTool extends BaseDeclarativeTool<
   RecordArtifactParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'title?: string; workspacePath?: string; resolvedPath?: string; files?: string[]';
   static readonly Name: string = ToolNames.RECORD_ARTIFACT;
 
   constructor(private readonly config: Config) {
@@ -449,6 +482,7 @@ export class RecordArtifactTool extends BaseDeclarativeTool<
       const workspacePathError = validateWorkspacePath(
         params.workspacePath,
         this.config.getTargetDir(),
+        this.config.getWorktreeRoot?.(),
       );
       if (workspacePathError) {
         return workspacePathError;
@@ -561,43 +595,11 @@ function isDisplayField(field: string): boolean {
   );
 }
 
-export function hasControlCharacter(
+function validateWorkspacePath(
   value: string,
-  allowLineWhitespace = false,
-): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (
-      allowLineWhitespace &&
-      (code === 0x09 || code === 0x0a || code === 0x0d)
-    ) {
-      continue;
-    }
-    if (
-      code <= 0x1f ||
-      code === 0x7f ||
-      (code >= 0x200b && code <= 0x200f) ||
-      code === 0x2028 ||
-      code === 0x2029 ||
-      (code >= 0x202a && code <= 0x202e) ||
-      (code >= 0x2066 && code <= 0x2069) ||
-      code === 0xfeff
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function hasUnsafeDisplayPayload(value: string): boolean {
-  return (
-    /<\s*\/?[a-z!]|&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);|javascript\s*:|data\s*:\s*(?:text\/(?:html|javascript)|application\/javascript|image\/svg\+xml)/i.test(
-      value,
-    ) || /(?:^|[\s"'`<])on[a-z][a-z0-9-]*\s*=/i.test(value)
-  );
-}
-
-function validateWorkspacePath(value: string, cwd: string): string | null {
+  cwd: string,
+  worktreeRoot?: string,
+): string | null {
   const trimmed = value.trim();
   if (!trimmed) {
     return 'Missing or empty "workspacePath"';
@@ -616,6 +618,7 @@ function validateWorkspacePath(value: string, cwd: string): string | null {
     }
     const root = resolveBoundWorkspaceRoot(
       tryResolveForContainment(path.resolve(cwd)) ?? path.resolve(cwd),
+      worktreeRoot,
     );
     const comparable = tryResolveForContainment(path.resolve(trimmed));
     if (comparable && !isWithinRoot(comparable, root)) {
@@ -802,26 +805,6 @@ function metadataExceedsBudget(
   return Buffer.byteLength(JSON.stringify(withMarker), 'utf8') > 4096;
 }
 
-export function isRecordableDerivedChild(
-  title: string,
-  workspacePath: string,
-): boolean {
-  const trimmedTitle = title.trim();
-  const trimmedPath = workspacePath.trim();
-  if (title !== trimmedTitle || workspacePath !== trimmedPath) {
-    return false;
-  }
-  return (
-    trimmedTitle.length > 0 &&
-    trimmedTitle.length <= ARTIFACT_TITLE_MAX_LENGTH &&
-    trimmedPath.length <= ARTIFACT_WORKSPACE_PATH_MAX_LENGTH &&
-    !hasControlCharacter(trimmedTitle) &&
-    !hasUnsafeDisplayPayload(trimmedTitle) &&
-    !hasControlCharacter(trimmedPath) &&
-    !hasUnsafeDisplayPayload(trimmedPath)
-  );
-}
-
 function locatorFailure(
   type: ToolErrorType,
   message: string,
@@ -923,8 +906,11 @@ async function resolveWorkspaceArtifactLocator(
   rawPath: string,
   config: Config,
 ): Promise<WorkspaceLocatorResult> {
+  const worktreeRoot = config.getWorktreeRoot?.();
   const cwd = await resolveExistingDir(config.getTargetDir());
-  const root = await resolveExistingDir(resolveBoundWorkspaceRoot(cwd));
+  const root = await resolveExistingDir(
+    resolveBoundWorkspaceRoot(cwd, worktreeRoot),
+  );
   const first = workspacePathCandidate(rawPath, cwd, root, true);
   if (!first.ok) {
     return first;
@@ -934,6 +920,7 @@ async function resolveWorkspaceArtifactLocator(
     rawPath,
     cwd,
     root,
+    worktreeRoot,
   );
   if (
     inspected.ok ||
@@ -947,7 +934,13 @@ async function resolveWorkspaceArtifactLocator(
   if (!fallback.ok || fallback.path === first.path) {
     return inspected;
   }
-  return inspectWorkspaceCandidate(fallback.path, rawPath, cwd, root);
+  return inspectWorkspaceCandidate(
+    fallback.path,
+    rawPath,
+    cwd,
+    root,
+    worktreeRoot,
+  );
 }
 
 function workspacePathCandidate(
@@ -986,6 +979,7 @@ async function inspectWorkspaceCandidate(
   rawPath: string,
   cwd: string,
   root: string,
+  worktreeRoot?: string,
 ): Promise<WorkspaceLocatorResult> {
   if (pathHasRedirectorHop(candidate)) {
     return locatorFailure(
@@ -1049,7 +1043,11 @@ async function inspectWorkspaceCandidate(
     );
   }
 
-  const workspacePath = toCanonicalWorkspaceArtifactPath(resolved, cwd);
+  const workspacePath = toCanonicalWorkspaceArtifactPath(
+    resolved,
+    cwd,
+    worktreeRoot,
+  );
   if (!workspacePath) {
     if (st.isDirectory()) {
       return locatorFailure(

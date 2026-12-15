@@ -14,6 +14,10 @@ import {
 import { HistoricalTranscriptPageTable } from '../daemon/session/transcript-page-table';
 import type { MessageListHandle, MessageListProps } from './MessageList';
 
+vi.mock('../hooks/useMessageDeletion', () => ({
+  useMessageDeletion: () => undefined,
+}));
+
 const observed = vi.hoisted(() => ({
   store: undefined as DaemonHistoryNavigationStore | undefined,
   props: undefined as MessageListProps | undefined,
@@ -21,7 +25,9 @@ const observed = vi.hoisted(() => ({
   hideRows: false,
 }));
 vi.mock('../daemon/session/DaemonSessionProvider', () => ({
+  useDaemonConnection: () => ({ sessionId: 'session' }),
   useDaemonHistoryNavigationStore: () => observed.store,
+  useOptionalDaemonHistoryNavigationStore: () => observed.store,
 }));
 vi.mock('../i18n', () => {
   const t = (key: string) => key;
@@ -66,6 +72,7 @@ vi.mock('./MessageList', () => ({
   ),
 }));
 const { TranscriptViewport } = await import('./TranscriptViewport');
+const { DaemonTranscriptViewport } = await import('./DaemonTranscriptViewport');
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 afterEach(() => {
@@ -244,6 +251,7 @@ async function setup(
     act(() =>
       root!.render(
         <TranscriptViewport
+          sessionViewportComponent={DaemonTranscriptViewport}
           messages={[
             { id: 'live', role: 'user', content: 'live', timestamp: 1 },
           ]}

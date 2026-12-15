@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from 'react';
 import { ChevronDownIcon, ChevronUpIcon } from 'lucide-react';
+import type { DaemonSessionContextUsageStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
-  DaemonContextMemoryDetail,
-  DaemonContextSkillDetail,
-  DaemonContextToolDetail,
-  DaemonSessionContextUsageStatus,
-} from '@qwen-code/web-shell/daemon-react-sdk';
+  ContextUsageMemoryDetail,
+  ContextUsageReading,
+  ContextUsageSkillDetail,
+  ContextUsageToolDetail,
+} from '../artifacts/contextUsageView';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { getContextUsageLevel } from '../../utils/contextUsage';
@@ -116,6 +117,7 @@ function CategoryRow({
   isOverLimit,
   children,
   compact = false,
+  hideRatio = false,
 }: {
   label: string;
   tokens: number;
@@ -124,6 +126,7 @@ function CategoryRow({
   isOverLimit?: boolean;
   children?: ReactNode;
   compact?: boolean;
+  hideRatio?: boolean;
 }) {
   const row = (
     <span className={styles.row}>
@@ -136,9 +139,11 @@ function CategoryRow({
         className={`${styles.value}${isOverLimit ? ` ${styles.error}` : ''}`}
       >
         {formatTokens(tokens)}{' '}
-        <span className={styles.ratio}>
-          ({formatPercentage(tokens, contextWindowSize)}%)
-        </span>
+        {!hideRatio && (
+          <span className={styles.ratio}>
+            ({formatPercentage(tokens, contextWindowSize)}%)
+          </span>
+        )}
       </span>
     </span>
   );
@@ -179,17 +184,30 @@ function DetailRow({
   name,
   tokens,
   tokenLabel,
+  onOpen,
 }: {
   name: string;
   tokens: number;
   tokenLabel: string;
+  onOpen?: () => void;
 }) {
   return (
     <div className={styles.detailRow}>
       <span className={styles.secondary}>{'\u2514'} </span>
-      <span className={styles.detailName} title={name}>
-        {name}
-      </span>
+      {onOpen ? (
+        <button
+          type="button"
+          className={styles.detailNameButton}
+          title={name}
+          onClick={onOpen}
+        >
+          {name}
+        </button>
+      ) : (
+        <span className={styles.detailName} title={name}>
+          {name}
+        </span>
+      )}
       <span className={styles.value}>
         {formatTokens(tokens)} {tokenLabel}
       </span>
@@ -201,25 +219,34 @@ function DetailSection({
   items,
   getName,
   tokenLabel,
+  onOpen,
 }: {
-  items: readonly (DaemonContextToolDetail | DaemonContextMemoryDetail)[];
-  getName: (
-    item: DaemonContextToolDetail | DaemonContextMemoryDetail,
-  ) => string;
+  items: readonly (ContextUsageToolDetail | ContextUsageMemoryDetail)[];
+  getName: (item: ContextUsageToolDetail | ContextUsageMemoryDetail) => string;
   tokenLabel: string;
+  onOpen?: (item: ContextUsageMemoryDetail) => void;
 }) {
   const sorted = sortByTokens(items);
   if (sorted.length === 0) return null;
   return (
     <>
-      {sorted.map((item) => (
-        <DetailRow
-          key={getName(item)}
-          name={getName(item)}
-          tokens={item.tokens}
-          tokenLabel={tokenLabel}
-        />
-      ))}
+      {sorted.map((item) => {
+        // Only real files (those carrying an absolute path) are openable;
+        // synthetic aggregates such as the auto-memory prompt are not.
+        const handleOpen =
+          onOpen && 'absolutePath' in item && item.absolutePath
+            ? () => onOpen(item)
+            : undefined;
+        return (
+          <DetailRow
+            key={getName(item)}
+            name={getName(item)}
+            tokens={item.tokens}
+            tokenLabel={tokenLabel}
+            onOpen={handleOpen}
+          />
+        );
+      })}
     </>
   );
 }
@@ -228,7 +255,7 @@ function SkillsSection({
   skills,
   labels,
 }: {
-  skills: readonly DaemonContextSkillDetail[];
+  skills: readonly ContextUsageSkillDetail[];
   labels: {
     bodyLoaded: string;
     tokens: string;
@@ -272,29 +299,34 @@ export function ContextUsageMessage({
   status,
   onShowDetail,
   compact = false,
+  onOpenMemoryFile,
 }: {
-  status: DaemonSessionContextUsageStatus;
+  status: ContextUsageReading;
   /** Run /context detail, exactly like typing it. */
   onShowDetail?: () => void;
   compact?: boolean;
+  /** Open a memory file row in a read-only preview. */
+  onOpenMemoryFile?: (file: ContextUsageMemoryDetail) => void;
 }) {
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
   const { usage } = status;
   const { breakdown, contextWindowSize } = usage;
   const hasTokenCount = usage.totalTokens > 0;
+  const windowUnknown = usage.contextWindowKnown === false;
   const percentage =
     contextWindowSize > 0 ? (usage.totalTokens / contextWindowSize) * 100 : 0;
   const isOverLimit = percentage > 100;
   const bufferPercentage =
     contextWindowSize > 0
-      ? (breakdown.autocompactBuffer / contextWindowSize) * 100
+      ? ((breakdown.autocompactBuffer ?? 0) / contextWindowSize) * 100
       : 0;
 
   const categoryProps = {
     contextWindowSize,
     compact,
     symbolClassName: styles.accent,
+    hideRatio: windowUnknown,
   };
   const hasDetails = usage.showDetails;
 
@@ -344,35 +376,43 @@ export function ContextUsageMessage({
               ? t('contextUsage.estimatedUsage')
               : t('contextUsage.estimatedOverhead')}
           </div>
-          <div className={styles.metaLine}>
-            {t('contextUsage.contextWindow')}: {formatTokens(contextWindowSize)}{' '}
-            {t('contextUsage.tokens')}
-          </div>
+          {!windowUnknown && (
+            <div className={styles.metaLine}>
+              {t('contextUsage.contextWindow')}:{' '}
+              {formatTokens(contextWindowSize)} {t('contextUsage.tokens')}
+            </div>
+          )}
         </>
       ) : (
         <>
           <div className={styles.overview}>
             <span className={styles.total}>
               <strong>{formatTokens(usage.totalTokens)}</strong>
-              <span className={styles.secondary}>
-                {' '}
-                / {formatTokens(contextWindowSize)} {t('contextUsage.tokens')}
+              {!windowUnknown && (
+                <span className={styles.secondary}>
+                  {' '}
+                  / {formatTokens(contextWindowSize)} {t('contextUsage.tokens')}
+                </span>
+              )}
+            </span>
+            {!windowUnknown && (
+              <span
+                className={styles.percentage}
+                data-level={getContextUsageLevel(percentage)}
+              >
+                {percentage.toFixed(1)}%
               </span>
-            </span>
-            <span
-              className={styles.percentage}
-              data-level={getContextUsageLevel(percentage)}
-            >
-              {percentage.toFixed(1)}%
-            </span>
-            <span className={styles.remaining}>
-              {t('contextUsage.remaining')}{' '}
-              <strong>
-                {formatTokens(
-                  Math.max(0, contextWindowSize - usage.totalTokens),
-                )}
-              </strong>
-            </span>
+            )}
+            {!windowUnknown && (
+              <span className={styles.remaining}>
+                {t('contextUsage.remaining')}{' '}
+                <strong>
+                  {formatTokens(
+                    Math.max(0, contextWindowSize - usage.totalTokens),
+                  )}
+                </strong>
+              </span>
+            )}
           </div>
           {usage.isEstimated && (
             <div className={styles.estimateHint}>
@@ -382,10 +422,12 @@ export function ContextUsageMessage({
           {isOverLimit && (
             <div className={styles.error}>{t('contextUsage.overLimit')}</div>
           )}
-          <ProgressBar
-            usedPercentage={Math.min(percentage, 100)}
-            bufferPercentage={bufferPercentage}
-          />
+          {!windowUnknown && (
+            <ProgressBar
+              usedPercentage={Math.min(percentage, 100)}
+              bufferPercentage={bufferPercentage}
+            />
+          )}
           <CategoryRow
             {...categoryProps}
             label={t('contextUsage.used')}
@@ -402,18 +444,22 @@ export function ContextUsageMessage({
               symbolClassName={styles.secondary}
             />
           )}
-          <CategoryRow
-            {...categoryProps}
-            label={t('contextUsage.free')}
-            tokens={breakdown.freeSpace}
-            symbolClassName={styles.secondary}
-          />
-          <CategoryRow
-            {...categoryProps}
-            label={t('contextUsage.autocompactBuffer')}
-            tokens={breakdown.autocompactBuffer}
-            symbolClassName={styles.warning}
-          />
+          {breakdown.freeSpace !== undefined && (
+            <CategoryRow
+              {...categoryProps}
+              label={t('contextUsage.free')}
+              tokens={breakdown.freeSpace}
+              symbolClassName={styles.secondary}
+            />
+          )}
+          {breakdown.autocompactBuffer !== undefined && (
+            <CategoryRow
+              {...categoryProps}
+              label={t('contextUsage.autocompactBuffer')}
+              tokens={breakdown.autocompactBuffer}
+              symbolClassName={styles.warning}
+            />
+          )}
         </>
       )}
       <details className={styles.advanced} open={!compact || !hasTokenCount}>
@@ -454,9 +500,29 @@ export function ContextUsageMessage({
               ) : undefined}
             </CategoryRow>
           )}
+          {breakdown.instructionFiles !== undefined && (
+            <CategoryRow
+              {...categoryProps}
+              label={t('contextUsage.instructionFiles')}
+              tokens={breakdown.instructionFiles}
+            >
+              {hasDetails && (usage.instructionFiles?.length ?? 0) > 0 ? (
+                <DetailSection
+                  items={usage.instructionFiles!}
+                  getName={(item) => ('path' in item ? item.path : item.name)}
+                  tokenLabel={t('contextUsage.tokens')}
+                  onOpen={onOpenMemoryFile}
+                />
+              ) : undefined}
+            </CategoryRow>
+          )}
           <CategoryRow
             {...categoryProps}
-            label={t('contextUsage.memoryFiles')}
+            label={t(
+              breakdown.instructionFiles === undefined
+                ? 'contextUsage.memoryFiles'
+                : 'contextUsage.autoMemory',
+            )}
             tokens={breakdown.memoryFiles}
           >
             {hasDetails && usage.memoryFiles.length > 0 ? (
@@ -464,6 +530,7 @@ export function ContextUsageMessage({
                 items={usage.memoryFiles}
                 getName={(item) => ('path' in item ? item.path : item.name)}
                 tokenLabel={t('contextUsage.tokens')}
+                onOpen={onOpenMemoryFile}
               />
             ) : undefined}
           </CategoryRow>
@@ -494,14 +561,6 @@ export function ContextUsageMessage({
               {...categoryProps}
               label={t('contextUsage.messages')}
               tokens={breakdown.messages}
-            />
-          )}
-          {hasTokenCount && (breakdown.unattributed ?? 0) > 0 && (
-            <CategoryRow
-              {...categoryProps}
-              label={t('contextUsage.unattributed')}
-              tokens={breakdown.unattributed!}
-              symbolClassName={styles.secondary}
             />
           )}
         </div>

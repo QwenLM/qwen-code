@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { Part } from '@google/genai';
 import type { Config } from '../config/config.js';
@@ -61,7 +62,12 @@ describe('ReadMcpResourceTool', () => {
       server_name: 'asys-mcp-http',
       uri: 'asight://skills/analyze_interconnect_desync.md',
     });
-    const result = await invocation.execute(signal);
+    const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+      invocation.execute(signal),
+    );
+    expect(result.codeModeData).toEqual({
+      fields: { texts: ['resource body'], truncated: false },
+    });
 
     expect(readMcpResource).toHaveBeenCalledWith(
       'asys-mcp-http',
@@ -205,6 +211,43 @@ describe('ReadMcpResourceTool', () => {
   it('overrides maxOutputChars so the scheduler does not slice the frame', () => {
     const tool = new ReadMcpResourceTool(configWith(vi.fn()));
     expect(tool.maxOutputChars).toBeGreaterThan(MAX_MCP_RESOURCE_TEXT_CHARS);
+  });
+
+  it('declares the raw size unknown only when it capped the body', async () => {
+    const readMcpResource = vi
+      .fn()
+      .mockResolvedValueOnce({
+        contents: [
+          { uri: 'x://big', text: 'a'.repeat(MAX_MCP_RESOURCE_TEXT_CHARS + 1) },
+        ],
+      })
+      .mockResolvedValueOnce({
+        contents: [{ uri: 'x://small', text: 'resource body' }],
+      });
+    const tool = new ReadMcpResourceTool(configWith(readMcpResource));
+    const signal = new AbortController().signal;
+
+    // The formatter dropped the tail, so this body is not the raw one; an
+    // undeclared size would let the scheduler measure the capped frame and
+    // report raw == injected with truncated: false.
+    const capped = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+      tool.build({ server_name: 'srv', uri: 'x://big' }).execute(signal),
+    );
+    expect(capped.codeModeData).toEqual({
+      fields: {
+        texts: ['a'.repeat(MAX_MCP_RESOURCE_TEXT_CHARS)],
+        truncated: true,
+      },
+    });
+    expect(capped.rawOutputSize).toBeNull();
+    expect(capped.truncatedByProducer).toBe(true);
+
+    // Nothing was dropped, so the scheduler's own measurement is the truth.
+    const intact = await tool
+      .build({ server_name: 'srv', uri: 'x://small' })
+      .execute(signal);
+    expect(intact.rawOutputSize).toBeUndefined();
+    expect(intact.truncatedByProducer).toBeUndefined();
   });
 
   it('shares a per-turn blob budget across calls on the same signal', async () => {

@@ -25,6 +25,10 @@ import {
   useWorkspaceSessionLiveState,
 } from './workspace-session-live-state';
 
+import { DaemonAvailabilityContext } from '../daemon/availability-context.js';
+import { DaemonUnavailableError } from '../daemon/availability.js';
+import { offlineDaemon } from '../daemon/availability.test-fixtures.js';
+
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 function liveState(
@@ -145,14 +149,17 @@ describe('useWorkspaceSessionLiveState', () => {
     organizationEnabled = false,
     sourceType?: string,
     pollIntervalMs?: number,
+    availability?: ReturnType<typeof offlineDaemon>['availability'],
   ): Promise<void> {
     await act(async () => {
       root.render(
-        <Probe
-          organizationEnabled={organizationEnabled}
-          sourceType={sourceType}
-          pollIntervalMs={pollIntervalMs}
-        />,
+        <DaemonAvailabilityContext.Provider value={availability}>
+          <Probe
+            organizationEnabled={organizationEnabled}
+            sourceType={sourceType}
+            pollIntervalMs={pollIntervalMs}
+          />
+        </DaemonAvailabilityContext.Provider>,
       );
       await Promise.resolve();
       await Promise.resolve();
@@ -635,6 +642,40 @@ describe('useWorkspaceSessionLiveState', () => {
     expect(container.textContent).toBe('false:false:no-group');
   });
 
+  it('expires live authority during a sustained shared outage without sending requests', async () => {
+    const { availability, server } = offlineDaemon();
+    getLiveState.mockResolvedValue(liveState(1, true));
+    try {
+      await renderProbe(false, undefined, undefined, availability);
+      const store = getSessionCatalogStore(client);
+      const expiry =
+        SESSION_LIVE_STATE_STALE_AFTER_FAILURES *
+        SESSION_LIVE_STATE_ERROR_RETRY_MS;
+      await act(async () => availability.check(true));
+      const reads = getLiveState.mock.calls.length;
+      await act(async () => vi.advanceTimersByTimeAsync(expiry - 1));
+      expect(store.hasLiveSessions('/work')).toBe(true);
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(store.hasLiveSessions('/work')).toBe(false);
+      expect(getLiveState).toHaveBeenCalledTimes(reads);
+      expect(store.getSnapshot(query).page?.sessions[0].displayName).toBe(
+        'Session A',
+      );
+      server.healthy = true;
+      await act(async () => availability.check(true));
+      expect(store.hasLiveSessions('/work')).toBe(true);
+      server.healthy = false;
+      await act(async () => availability.check(true));
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      server.healthy = true;
+      await act(async () => availability.check(true));
+      await act(async () => vi.advanceTimersByTimeAsync(expiry));
+      expect(store.hasLiveSessions('/work')).toBe(true);
+    } finally {
+      availability.dispose();
+    }
+  });
+
   it('drops the retained snapshot once the channel stops answering', async () => {
     // A blip keeps the last-known state — one failed request must not disturb a
     // running turn. Sustained failure is different: retaining the snapshot lets
@@ -1097,5 +1138,648 @@ describe('useWorkspaceSessionLiveState', () => {
     });
     expect(getLiveState).not.toHaveBeenCalled();
     expect(listSessions).not.toHaveBeenCalled();
+  });
+
+  describe('batched multi-workspace live-state polling', () => {
+    function batchSnapshot(
+      cwd: string,
+      revision: number,
+      hasActivePrompt = false,
+    ) {
+      return {
+        workspace: cwd,
+        workspaceId: `ws-${cwd}`,
+        cwd,
+        ...liveState(revision, hasActivePrompt),
+      };
+    }
+
+    it('sends one batched POST /sessions/live-state per periodic interval across multiple workspaces and updates catalog live state', async () => {
+      const cwds = ['/work/a', '/work/b', '/work/c'];
+      let activeOnB = false;
+      const getSessionsLiveState = vi.fn().mockImplementation(async (req) => ({
+        workspaces: req.workspaces.map((cwd: string) =>
+          batchSnapshot(cwd, 1, cwd === '/work/b' ? activeOnB : false),
+        ),
+      }));
+      const batchClient = {
+        ...client,
+        getSessionsLiveState,
+        workspaceByCwd: vi.fn((cwd: string) => ({
+          listWorkspaceSessionsPage: vi.fn().mockResolvedValue({
+            sessions: [
+              {
+                sessionId: 'session-a',
+                workspaceCwd: cwd,
+                displayName: 'Session A',
+                clientCount: 0,
+                hasActivePrompt: false,
+              },
+            ],
+          }),
+          listSessionGroups: listGroups,
+        })),
+      } as unknown as DaemonClient;
+
+      const queryB: SessionCatalogQuery = {
+        routeKind: 'qualified',
+        workspaceCwd: '/work/b',
+        options: { pageSize: 100, archiveState: 'active' },
+      };
+      let latestActive = false;
+
+      function MultiProbe() {
+        const snap = useSessionCatalogQuery(batchClient, queryB);
+        useWorkspaceSessionLiveState(batchClient, {
+          enabled: true,
+          batchEnabled: true,
+          workspaceCwds: cwds,
+          groupWorkspaceCwds: [],
+        });
+        latestActive = snap.sessions[0]?.hasActivePrompt ?? false;
+        return <div>{String(latestActive)}</div>;
+      }
+
+      await act(async () => {
+        root.render(<MultiProbe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(1);
+      expect(getSessionsLiveState).toHaveBeenCalledWith({ workspaces: cwds });
+      expect(latestActive).toBe(false);
+      const singleCallsAfterMount = getLiveState.mock.calls.length;
+
+      // Steady-state periodic polls must use a single batch POST and zero per-workspace GETs,
+      // and apply updated live state into SessionCatalogStore.
+      activeOnB = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SESSION_LIVE_STATE_POLL_MS);
+      });
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(2);
+      expect(getLiveState).toHaveBeenCalledTimes(singleCallsAfterMount);
+      expect(latestActive).toBe(true);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SESSION_LIVE_STATE_POLL_MS);
+      });
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(3);
+      expect(getLiveState).toHaveBeenCalledTimes(singleCallsAfterMount);
+    });
+
+    it('chunks batches past 20 workspaces and uses single GET for a 1-workspace tail', async () => {
+      const cwds = Array.from(
+        { length: 21 },
+        (_, i) => `/work/ws-${String(i + 1).padStart(2, '0')}`,
+      );
+      const getSessionsLiveState = vi.fn().mockImplementation(async (req) => ({
+        workspaces: req.workspaces.map((cwd: string) => batchSnapshot(cwd, 1)),
+      }));
+      const batchClient = {
+        ...client,
+        getSessionsLiveState,
+      } as unknown as DaemonClient;
+
+      function ManyProbe() {
+        useWorkspaceSessionLiveState(batchClient, {
+          enabled: true,
+          batchEnabled: true,
+          workspaceCwds: cwds,
+          groupWorkspaceCwds: [],
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<ManyProbe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(1);
+      expect(getSessionsLiveState.mock.calls[0]?.[0]).toEqual({
+        workspaces: cwds.slice(0, 20),
+      });
+      expect(getLiveState).toHaveBeenCalledWith(cwds[20]);
+    });
+
+    it('falls back to single GET for a batch member returning 413 live_state_response_too_large without disabling batching', async () => {
+      const cwds = ['/work/a', '/work/huge'];
+      const getSessionsLiveState = vi.fn().mockImplementation(async (req) => ({
+        workspaces: req.workspaces.map((cwd: string) =>
+          cwd === '/work/huge'
+            ? {
+                workspace: cwd,
+                workspaceId: 'ws-huge',
+                cwd,
+                error: {
+                  code: 'live_state_response_too_large',
+                  message: 'Member exceeds 512 KiB batch cap.',
+                  status: 413,
+                },
+              }
+            : batchSnapshot(cwd, 1),
+        ),
+      }));
+      const batchClient = {
+        ...client,
+        getSessionsLiveState,
+      } as unknown as DaemonClient;
+
+      function OversizedMemberProbe() {
+        useWorkspaceSessionLiveState(batchClient, {
+          enabled: true,
+          batchEnabled: true,
+          workspaceCwds: cwds,
+          groupWorkspaceCwds: [],
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<OversizedMemberProbe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(1);
+      expect(getLiveState).toHaveBeenCalledWith('/work/huge');
+
+      const singleCallsAfterMount = getLiveState.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SESSION_LIVE_STATE_POLL_MS);
+      });
+      // Next tick still batches both workspaces and falls back only for /work/huge.
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(2);
+      expect(getLiveState).toHaveBeenCalledTimes(singleCallsAfterMount + 1);
+      expect(getLiveState).toHaveBeenLastCalledWith('/work/huge');
+    });
+
+    it('isolates per-member batch errors so healthy workspaces keep polling while the failing one backs off', async () => {
+      const cwds = ['/work/a', '/work/b', '/work/c'];
+      const getSessionsLiveState = vi.fn().mockImplementation(async (req) => ({
+        workspaces: req.workspaces.map((cwd: string) =>
+          cwd === '/work/b'
+            ? {
+                workspace: cwd,
+                workspaceId: 'ws-b',
+                cwd,
+                error: {
+                  code: 'workspace_runtime_unavailable',
+                  message: 'Workspace runtime is not active.',
+                  status: 503,
+                },
+              }
+            : batchSnapshot(cwd, 1),
+        ),
+      }));
+      const batchClient = {
+        ...client,
+        getSessionsLiveState,
+      } as unknown as DaemonClient;
+
+      function PartialFailureProbe() {
+        useWorkspaceSessionLiveState(batchClient, {
+          enabled: true,
+          batchEnabled: true,
+          workspaceCwds: cwds,
+          groupWorkspaceCwds: [],
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<PartialFailureProbe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(1);
+      expect(getSessionsLiveState).toHaveBeenLastCalledWith({
+        workspaces: cwds,
+      });
+
+      // Next 5s tick skips /work/b while it is in 30s error backoff, still batching /work/a and /work/c.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SESSION_LIVE_STATE_POLL_MS);
+      });
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(2);
+      expect(getSessionsLiveState).toHaveBeenLastCalledWith({
+        workspaces: ['/work/a', '/work/c'],
+      });
+
+      // Once the 30s error retry window elapses (5s already elapsed above), /work/b rejoins the batch.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(
+          SESSION_LIVE_STATE_ERROR_RETRY_MS - SESSION_LIVE_STATE_POLL_MS,
+        );
+      });
+      expect(getSessionsLiveState).toHaveBeenLastCalledWith({
+        workspaces: cwds,
+      });
+    });
+
+    it('falls back to per-workspace GET when POST /sessions/live-state returns 404', async () => {
+      const cwds = ['/work/a', '/work/b'];
+      const notFound = Object.assign(new Error('Not Found'), { status: 404 });
+      const getSessionsLiveState = vi.fn().mockRejectedValue(notFound);
+      const batchClient = {
+        ...client,
+        getSessionsLiveState,
+      } as unknown as DaemonClient;
+
+      function FallbackProbe() {
+        useWorkspaceSessionLiveState(batchClient, {
+          enabled: true,
+          batchEnabled: true,
+          workspaceCwds: cwds,
+          groupWorkspaceCwds: [],
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<FallbackProbe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Batch attempted once, immediately fell back to per-workspace GET.
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(1);
+      expect(getLiveState).toHaveBeenCalledWith('/work/a');
+      expect(getLiveState).toHaveBeenCalledWith('/work/b');
+
+      const singleCallsAfterFallback = getLiveState.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SESSION_LIVE_STATE_POLL_MS);
+      });
+      // Subsequent ticks stay on single-workspace GET without re-hitting 404.
+      expect(getSessionsLiveState).toHaveBeenCalledTimes(1);
+      expect(getLiveState).toHaveBeenCalledTimes(singleCallsAfterFallback + 2);
+    });
+
+    it('keeps per-workspace GET when batchEnabled is false', async () => {
+      const cwds = ['/work/a', '/work/b'];
+      const getSessionsLiveState = vi.fn();
+      const batchClient = {
+        ...client,
+        getSessionsLiveState,
+      } as unknown as DaemonClient;
+
+      function LegacyProbe() {
+        useWorkspaceSessionLiveState(batchClient, {
+          enabled: true,
+          batchEnabled: false,
+          workspaceCwds: cwds,
+          groupWorkspaceCwds: [],
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<LegacyProbe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(getSessionsLiveState).not.toHaveBeenCalled();
+      expect(getLiveState).toHaveBeenCalledWith('/work/a');
+      expect(getLiveState).toHaveBeenCalledWith('/work/b');
+    });
+
+    it('invokes onCatalogVersionChange only after an accepted catalogVersion changes, not on initial load or steady ticks', async () => {
+      vi.useFakeTimers();
+      let revision = 1;
+      const getLiveState = vi.fn(async () => liveState(revision));
+      const client = {
+        getWorkspaceSessionLiveState: getLiveState,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions: [] }),
+        workspaceByCwd: vi.fn(() => ({
+          listWorkspaceSessionsPage: vi
+            .fn()
+            .mockResolvedValue({ sessions: [] }),
+          listSessionGroups: vi.fn().mockResolvedValue({
+            groups: [],
+            colorOptions: [],
+          }),
+        })),
+      } as unknown as DaemonClient;
+      const onCatalogVersionChange = vi.fn();
+
+      function Probe() {
+        useWorkspaceSessionLiveState(client, {
+          enabled: true,
+          workspaceCwds: ['/work/a'],
+          groupWorkspaceCwds: [],
+          onCatalogVersionChange,
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<Probe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+      // Steady tick with same revision does not notify.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+      // Advancing revision triggers reconcile and notifies once with the workspace cwd.
+      revision = 2;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(onCatalogVersionChange).toHaveBeenCalledTimes(1);
+      expect(onCatalogVersionChange).toHaveBeenCalledWith('/work/a');
+
+      // Subsequent steady ticks do not fire again.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(onCatalogVersionChange).toHaveBeenCalledTimes(1);
+    });
+
+    it('invokes onCatalogVersionChange when volatile live session state changes with an unchanged catalogVersion, but ignores clientCount-only churn', async () => {
+      vi.useFakeTimers();
+      let liveSessions: DaemonWorkspaceSessionLiveState['sessions'] = [
+        {
+          sessionId: 's1',
+          clientCount: 1,
+          hasActivePrompt: false,
+          isWaitingForPermission: false,
+          isWaitingForUserQuestion: false,
+          updatedAt: '2026-10-20T10:00:00Z',
+          recencyAt: '2026-10-20T10:00:00Z',
+        },
+      ];
+      const getLiveState = vi.fn(async () => ({
+        v: 1 as const,
+        catalogVersion: { generation: 'generation-a', revision: 1 },
+        sessions: liveSessions,
+      }));
+      const client = {
+        getWorkspaceSessionLiveState: getLiveState,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions: [] }),
+        workspaceByCwd: vi.fn(() => ({
+          listWorkspaceSessionsPage: vi
+            .fn()
+            .mockResolvedValue({ sessions: [] }),
+          listSessionGroups: vi.fn().mockResolvedValue({
+            groups: [],
+            colorOptions: [],
+          }),
+        })),
+      } as unknown as DaemonClient;
+      const onCatalogVersionChange = vi.fn();
+
+      function Probe() {
+        useWorkspaceSessionLiveState(client, {
+          enabled: true,
+          workspaceCwds: ['/work/a'],
+          groupWorkspaceCwds: [],
+          onCatalogVersionChange,
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<Probe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+      // clientCount-only change must NOT wake RecentSessions.
+      liveSessions = [{ ...liveSessions[0]!, clientCount: 3 }];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+      // Starting a prompt (without bumping catalogVersion) must notify once.
+      liveSessions = [
+        {
+          ...liveSessions[0]!,
+          hasActivePrompt: true,
+          recencyAt: '2026-10-20T10:05:00Z',
+        },
+      ];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(onCatalogVersionChange).toHaveBeenCalledTimes(1);
+      expect(onCatalogVersionChange).toHaveBeenCalledWith('/work/a');
+
+      // Steady while still running does not re-notify.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(onCatalogVersionChange).toHaveBeenCalledTimes(1);
+
+      // Entering permission wait notifies once.
+      liveSessions = [{ ...liveSessions[0]!, isWaitingForPermission: true }];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+      });
+      expect(onCatalogVersionChange).toHaveBeenCalledTimes(2);
+    });
+
+    it('guards volatile live-state notifications on reconcile failure against disposal and daemon outage, while still notifying when active', async () => {
+      vi.useFakeTimers();
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        let revision = 1;
+        let hasActivePrompt = false;
+        let holdLiveB = false;
+        let rejectLiveB: ((err: Error) => void) | undefined;
+
+        const makeClient = () => {
+          let callInTick = 0;
+          return {
+            getWorkspaceSessionLiveState: vi.fn(() => {
+              callInTick += 1;
+              if (holdLiveB && callInTick === 2) {
+                return new Promise<DaemonWorkspaceSessionLiveState>(
+                  (_resolve, reject) => {
+                    rejectLiveB = reject;
+                  },
+                );
+              }
+              return Promise.resolve({
+                v: 1 as const,
+                catalogVersion: { generation: 'gen-a', revision },
+                sessions: [
+                  {
+                    sessionId: 's1',
+                    clientCount: 1,
+                    hasActivePrompt,
+                    isWaitingForPermission: false,
+                    isWaitingForUserQuestion: false,
+                    updatedAt: '2026-10-20T10:00:00Z',
+                  },
+                ],
+              });
+            }),
+            listWorkspaceSessionsPage: vi
+              .fn()
+              .mockResolvedValue({ sessions: [] }),
+            workspaceByCwd: vi.fn(() => ({
+              listWorkspaceSessionsPage: vi
+                .fn()
+                .mockResolvedValue({ sessions: [] }),
+              listSessionGroups: vi.fn().mockResolvedValue({
+                groups: [],
+                colorOptions: [],
+              }),
+            })),
+            resetTick: () => {
+              callInTick = 0;
+            },
+          };
+        };
+
+        const clientA = makeClient();
+        const clientB = makeClient();
+        const onCatalogVersionChange = vi.fn();
+
+        function Probe({ activeClient }: { activeClient: DaemonClient }) {
+          useWorkspaceSessionLiveState(activeClient, {
+            enabled: true,
+            workspaceCwds: ['/work/a'],
+            groupWorkspaceCwds: [],
+            onCatalogVersionChange,
+          });
+          return null;
+        }
+
+        // 1. Prime initial reconcile on clientA
+        await act(async () => {
+          root.render(
+            <Probe activeClient={clientA as unknown as DaemonClient} />,
+          );
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+        // 2. Wait past the 10s reconcile cooldown while idle, then mutate BOTH
+        //    revision and liveDigest on a single 5s poll tick so it enters reconcile
+        //    immediately and holds on liveB. Switch to clientB (disposing clientA)
+        //    before rejecting clientA's liveB: must NOT fire onCatalogVersionChange.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10_000);
+        });
+        expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+        clientA.resetTick();
+        holdLiveB = true;
+        revision = 2;
+        hasActivePrompt = true;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5_000);
+        });
+        expect(rejectLiveB).toBeDefined();
+        const rejectClientA = rejectLiveB!;
+        rejectLiveB = undefined;
+        holdLiveB = false;
+
+        await act(async () => {
+          root.render(
+            <Probe activeClient={clientB as unknown as DaemonClient} />,
+          );
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        await act(async () => {
+          rejectClientA(new Error('transport closed'));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+        // 3. On live clientB, wait past cooldown while idle, then enter reconcile
+        //    and reject with DaemonUnavailableError: must NOT notify.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10_000);
+        });
+        expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+        clientB.resetTick();
+        holdLiveB = true;
+        revision = 3;
+        hasActivePrompt = false;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5_000);
+        });
+        expect(rejectLiveB).toBeDefined();
+        const rejectOutage = rejectLiveB!;
+        rejectLiveB = undefined;
+        await act(async () => {
+          rejectOutage(new DaemonUnavailableError());
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+        // 4. Positive control: wait past cooldown while idle (matching clientB's
+        //    retained digest), then enter reconcile with a volatile change and
+        //    reject with a 500 error: MUST still notify once.
+        holdLiveB = false;
+        revision = 2;
+        hasActivePrompt = true;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10_000);
+        });
+        expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+        clientB.resetTick();
+        holdLiveB = true;
+        revision = 4;
+        hasActivePrompt = false;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5_000);
+        });
+        expect(rejectLiveB).toBeDefined();
+        const reject500 = rejectLiveB!;
+        rejectLiveB = undefined;
+        await act(async () => {
+          reject500(Object.assign(new Error('server error'), { status: 500 }));
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        expect(onCatalogVersionChange).toHaveBeenCalledTimes(1);
+        expect(onCatalogVersionChange).toHaveBeenCalledWith('/work/a');
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
   });
 });

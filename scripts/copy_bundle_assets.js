@@ -39,7 +39,6 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { glob } from 'glob';
 import fs from 'node:fs';
-import { copyBrowserUseAssets } from './copy-browser-use-assets.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const defaultRoot = join(__dirname, '..');
@@ -472,6 +471,37 @@ export function copyOpenTuiAssets({
   return copied;
 }
 
+export function copyGeneratedUiAssets({
+  root = defaultRoot,
+  distDir = join(root, 'dist'),
+} = {}) {
+  const sourceDir = join(root, 'integrations', 'generated-ui', 'dist');
+  if (!existsSync(join(sourceDir, '..', 'package.json'))) return;
+  const files = [
+    ['bundled-main.js', 'main.js'],
+    ['app.html', 'app.html'],
+    ['skills/generated-ui/SKILL.md', 'skills/generated-ui/SKILL.md'],
+    ['THIRD_PARTY_NOTICES.txt', 'THIRD_PARTY_NOTICES.txt'],
+  ];
+  for (const [source] of files) {
+    if (
+      !statSync(join(sourceDir, source), { throwIfNoEntry: false })?.isFile()
+    ) {
+      throw new Error(
+        `Generated UI asset not found: ${join(sourceDir, source)}. ` +
+          'Run npm run build --workspace=@qwen-code/generated-ui first.',
+      );
+    }
+  }
+  const targetDir = join(distDir, 'generated-ui');
+  fs.rmSync(targetDir, { recursive: true, force: true });
+  for (const [source, target] of files) {
+    const destination = join(targetDir, target);
+    mkdirSync(dirname(destination), { recursive: true });
+    copyFileSync(join(sourceDir, source), destination);
+  }
+}
+
 export function copyBundleAssets({ root = defaultRoot } = {}) {
   const distDir = join(root, 'dist');
   const coreVendorDir = join(root, 'packages', 'core', 'vendor');
@@ -480,6 +510,8 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   if (!existsSync(distDir)) {
     mkdirSync(distDir);
   }
+
+  copyGeneratedUiAssets({ root, distDir });
 
   // Find and copy all .sb files from packages to the root of the dist directory
   const sbFiles = glob.sync('packages/**/*.sb', { cwd: root });
@@ -493,7 +525,20 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   console.log('Copying vendor directory...');
   if (existsSync(coreVendorDir)) {
     const destVendorDir = join(distDir, 'vendor');
-    copyRecursiveSync(coreVendorDir, destVendorDir);
+    const vendorHelperBuildEntries = new Set([
+      'src',
+      'target',
+      'Cargo.toml',
+      'Cargo.lock',
+      '.gitignore',
+    ]);
+    copyRecursiveSync(coreVendorDir, destVendorDir, {
+      // Source trees and Cargo manifests/build outputs under vendor/<helper>/
+      // (session-scan, landlock-run) are build inputs, not runtime assets.
+      skipEntry: (entry, sourcePath) =>
+        vendorHelperBuildEntries.has(entry) &&
+        dirname(dirname(sourcePath)) === coreVendorDir,
+    });
     console.log('Copied vendor directory to dist/');
   } else {
     console.warn(`Warning: Vendor directory not found at ${coreVendorDir}`);
@@ -520,11 +565,9 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
       skipEntry: (entry, sourcePath) =>
         isBundledSkillTestFile(entry) ||
         entry === 'DESIGN.md' ||
-        sourcePath === join(bundledSkillsDir, 'browser-use', 'runtime'),
+        sourcePath === join(bundledSkillsDir, 'browser-use') ||
+        sourcePath === join(bundledSkillsDir, 'computer-use'),
     });
-    if (existsSync(join(bundledSkillsDir, 'browser-use', 'SKILL.md'))) {
-      copyBrowserUseAssets(root, join(destBundledDir, 'browser-use'));
-    }
     console.log('Copied bundled skills to dist/bundled/');
   } else {
     console.warn(
@@ -612,46 +655,6 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
       `Warning: Web Shell assets not found at ${webShellDistDir}; ` +
         'dist/web-shell/ will be absent and `qwen serve` runs API-only. ' +
         'Run a full `npm run build` before bundling to include the UI.',
-    );
-  }
-
-  const exportTranscriptRenderer = join(
-    root,
-    'packages',
-    'web-templates',
-    'src',
-    'export-html',
-    'dist',
-    'export-transcript-document.js',
-  );
-  const exportTranscriptCss = join(
-    root,
-    'packages',
-    'web-templates',
-    'src',
-    'export-html',
-    'dist',
-    'export-transcript-document.css',
-  );
-  if (existsSync(exportTranscriptRenderer) && existsSync(exportTranscriptCss)) {
-    copyFileSync(
-      exportTranscriptRenderer,
-      join(distDir, 'export-transcript-document.js'),
-    );
-    copyFileSync(
-      exportTranscriptCss,
-      join(distDir, 'export-transcript-document.css'),
-    );
-    console.log('Copied HTML export renderer to dist/');
-  } else {
-    const missingExportTranscriptAssets = [
-      exportTranscriptRenderer,
-      exportTranscriptCss,
-    ].filter((assetPath) => !existsSync(assetPath));
-    console.warn(
-      `Warning: HTML export renderer assets not found at ${missingExportTranscriptAssets.join(', ')}; ` +
-        'dist/ will carry no HTML export renderer. ' +
-        'Run a full `npm run build` before bundling to include it.',
     );
   }
 

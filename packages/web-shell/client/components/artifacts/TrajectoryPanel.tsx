@@ -14,18 +14,15 @@ import {
   useState,
 } from 'react';
 import {
+  ArrowDownIcon,
   ChevronRightIcon,
   ChevronDownIcon,
   CornerDownRightIcon,
-  RefreshCwIcon,
-  XIcon,
 } from 'lucide-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import type {
-  DaemonTranscriptBlock,
-  DaemonTurnUsage,
-} from '@qwen-code/sdk/daemon';
+import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { isFocusUnclaimed } from '../../utils/dom';
 import { formatDuration } from '../messages/StatsMessage';
 import {
   useTrajectoryWindow,
@@ -48,8 +45,21 @@ import {
   type TimelineRange,
 } from '../../trajectory/timelineRange';
 import { summarizeTrajectory } from '../../trajectory/summarizeTrajectory';
-import { TrajectoryOverview } from './TrajectoryOverview';
-import { TrajectoryInspector } from './TrajectoryInspector';
+import { formatTimelinePoint, TrajectoryOverview } from './TrajectoryOverview';
+import { TrajectoryDetail } from './TrajectoryDetail';
+import { TrajectoryTrends } from './TrajectoryTrends';
+import {
+  trajectoryTarget,
+  type TrajectoryNavigation,
+} from '../../trajectory/trajectory-links';
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from '../ui/resizable';
+import { TrajectoryExecutions } from './TrajectoryExecutions';
+import { projectTrajectoryExecutions } from '../../trajectory/project-trajectory-executions';
+import { trajectoryLoaderIdentity } from '../../trajectory/transcriptPageLoader';
 import styles from './TrajectoryPanel.module.css';
 import {
   buildTrajectoryLayout,
@@ -60,7 +70,15 @@ import {
 } from '../../trajectory/buildTrajectoryLayout';
 import { useTimelineViewport } from '../../trajectory/useTimelineViewport';
 import { TrajectoryWaterfallCell } from './TrajectoryWaterfallCell';
-import { TrajectoryFilters } from './TrajectoryFilters';
+import { TrajectoryToolbar } from './TrajectoryToolbar';
+import { TrajectorySummaryBar, compactTokens } from './TrajectorySummaryBar';
+import {
+  isRetryableFailure,
+  trajectoryFailureText,
+  trajectoryPillState,
+  trajectoryTopBoundary,
+  trajectoryWarnings,
+} from '../../trajectory/trajectory-status';
 import {
   buildTrajectorySearchIndex,
   filterTrajectory,
@@ -76,7 +94,8 @@ function filtering(filter: TrajectoryFilter) {
   return (
     filter.query.trim() !== '' ||
     filter.type !== 'all' ||
-    filter.status !== 'all'
+    filter.status !== 'all' ||
+    filter.slow !== undefined
   );
 }
 function filterSignature(
@@ -88,6 +107,7 @@ function filterSignature(
     filter.query.trim().toLowerCase(),
     filter.type,
     filter.status,
+    filter.slow,
     range?.start,
     range?.end,
     mode,
@@ -97,6 +117,12 @@ function filterSignature(
 /** Every row is one line and every row is this tall, turn headers included. */
 const ROW_HEIGHT = 34;
 
+/** From this panel width details sit beside the list instead of over it. */
+const SIDE_DETAIL_MIN_WIDTH = 960;
+
+/** Matches the `@container trajectory (max-width: 479px)` compact header tier. */
+const NARROW_PANEL_MAX_WIDTH = 479;
+
 export interface TrajectoryPanelProps {
   /**
    * Fetches transcript pages for this tab's session. Absent while a restored
@@ -104,20 +130,29 @@ export interface TrajectoryPanelProps {
    */
   loadPage?: TrajectoryPageLoader;
   historyGapRevision?: number;
+  navigation?: TrajectoryNavigation;
+  /**
+   * Increment to re-read the latest window once the current read settles.
+   * The Managed view bumps it when a turn settles so measured tool overlays
+   * land without a manual refresh; a reader paged into an older window is
+   * returned to latest, as the panel's own refresh action does. The daemon
+   * entry passes nothing and keeps its existing behavior.
+   */
+  refreshRevision?: number;
+  /** False when the backend never records per-request rows (Managed). */
+  requestRecordsAvailable?: boolean;
 }
 
 /**
- * Thresholds are the rounded boundary, not the raw one: 999,950 tokens is
- * `1.0M`, because `999.9k` is what the next unit down rounds away from.
+ * A zero-filled unreported side is kept distinct from a measured zero.
  */
-function compactTokens(value: number): string {
-  if (value >= 999_950) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
-  return String(value);
-}
-
-function usageSummary(usage: DaemonTurnUsage): string {
-  return `${compactTokens(usage.inputTokens)} → ${compactTokens(usage.outputTokens)}`;
+function tokensForRow(row: TrajectoryRequestRow): string {
+  if (!row.usage) return '';
+  const noInput = row.missingUsage === 'input' || row.missingUsage === 'both';
+  const noOutput = row.missingUsage === 'output' || row.missingUsage === 'both';
+  const input = noInput ? '—' : compactTokens(row.usage.inputTokens);
+  const output = noOutput ? '—' : compactTokens(row.usage.outputTokens);
+  return `${input} → ${output}`;
 }
 
 /**
@@ -154,7 +189,7 @@ function firstLine(text: string): string {
   return end === -1 ? trimmed : trimmed.slice(0, end);
 }
 
-/** Right-hand metrics for one row; an empty list renders as an em dash. */
+/** Timing comes first so it stays readable ahead of usage and rollups. */
 function metricsOf(
   row: TrajectoryRow,
   t: (key: string, vars?: Record<string, string | number>) => string,
@@ -166,7 +201,7 @@ function metricsOf(
         t('trajectory.ttft', { duration: formatDuration(row.timing.ttftMs) }),
       );
     }
-    if (row.usage) parts.push(usageSummary(row.usage));
+    if (row.usage && row.missingUsage !== 'both') parts.push(tokensForRow(row));
     return parts;
   }
   if (row.kind === 'tool') {
@@ -320,8 +355,48 @@ function hasAnyTiming(trajectory: Trajectory): boolean {
 export function TrajectoryPanel({
   loadPage,
   historyGapRevision = 0,
+  navigation: chat,
+  refreshRevision,
+  requestRecordsAvailable,
 }: TrajectoryPanelProps) {
-  const { t } = useI18n();
+  const navigation = chat?.loader === loadPage ? chat : undefined;
+  const { t, language, isRtl } = useI18n();
+  const panelRef = useRef<HTMLDivElement>(null);
+  // The same tier the container queries pick, for the code that has to choose
+  // between covering the list and sitting beside it.
+  const [wide, setWide] = useState(false);
+  const [narrow, setNarrow] = useState(false);
+  useLayoutEffect(() => {
+    const element = panelRef.current;
+    if (!element) return;
+    const update = () => {
+      const width = element.clientWidth;
+      setWide(width >= SIDE_DETAIL_MIN_WIDTH);
+      setNarrow(width > 0 && width <= NARROW_PANEL_MAX_WIDTH);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const committedLoaderRef = useRef(loadPage);
+  useLayoutEffect(() => {
+    committedLoaderRef.current = loadPage;
+  }, [loadPage]);
+  const focusRecentExecutions = useCallback(() => {
+    if (committedLoaderRef.current !== loadPage) return;
+    const section = panelRef.current?.querySelector<HTMLElement>(
+      '[data-testid="trajectory-executions"]',
+    );
+    // The strip is empty once its executions are gone; the records are the
+    // nearest place left to land.
+    (
+      section?.querySelector<HTMLElement>('[role="grid"]') ??
+      section?.querySelector<HTMLButtonElement>('button') ??
+      scrollRef.current
+    )?.focus({ preventScroll: true });
+  }, [loadPage]);
   const {
     trajectory,
     lifecycle,
@@ -338,12 +413,42 @@ export function TrajectoryPanel({
     mode: windowMode,
     navigationVersion,
     navigationError,
+    loadingKind,
     canRefresh,
     canOlder,
     canNewer,
     historyReleased,
-    bookmarks,
   } = useTrajectoryWindow(loadPage);
+  const [followState, setFollowState] = useState<{
+    loader: typeof loadPage;
+    paused: boolean;
+    pending?: { of: typeof trajectory };
+  }>({ loader: loadPage, paused: false });
+  if (followState.loader !== loadPage)
+    setFollowState({ loader: loadPage, paused: false });
+  const pauseFollowing = useCallback(() => {
+    setFollowState((current) =>
+      current.loader !== loadPage || (current.paused && !current.pending)
+        ? current
+        : { loader: loadPage, paused: true },
+    );
+  }, [loadPage]);
+  const previousLive = useRef({ loader: loadPage, status: lifecycle.status });
+  useLayoutEffect(() => {
+    const previous = previousLive.current;
+    previousLive.current = { loader: loadPage, status: lifecycle.status };
+    if (
+      previous.loader === loadPage &&
+      previous.status === 'live' &&
+      lifecycle.status !== 'live'
+    )
+      pauseFollowing();
+  }, [loadPage, lifecycle.status, pauseFollowing]);
+  const following =
+    followState.loader === loadPage &&
+    !followState.paused &&
+    windowMode === 'latest';
+  const returning = followState.loader === loadPage && !!followState.pending;
   const [refreshedGap, setRefreshedGap] = useState({
     loader: loadPage,
     revision: 0,
@@ -355,6 +460,38 @@ export function TrajectoryPanel({
     pendingGapRefresh.current = { revision: historyGapRevision, trajectory };
     refreshWindow();
   }, [historyGapRevision, trajectory, refreshWindow]);
+  const lastRefreshRevision = useRef({
+    loader: loadPage,
+    revision: refreshRevision,
+  });
+  useEffect(() => {
+    if (lastRefreshRevision.current.loader !== loadPage) {
+      lastRefreshRevision.current = {
+        loader: loadPage,
+        revision: refreshRevision,
+      };
+      return;
+    }
+    if (refreshRevision === undefined) return;
+    // A read that started before the settlement need not carry it, so the
+    // revision stays unseen while loading and the refresh lands once idle.
+    if (status === 'loading') return;
+    const previous = lastRefreshRevision.current.revision;
+    lastRefreshRevision.current = {
+      loader: loadPage,
+      revision: refreshRevision,
+    };
+    if (refreshRevision !== previous) refreshWindow();
+  }, [loadPage, refreshRevision, status, refreshWindow]);
+  const returnToLatest = useCallback(() => {
+    if (!canRefresh) return;
+    setFollowState({
+      loader: loadPage,
+      paused: true,
+      pending: { of: trajectory },
+    });
+    refresh();
+  }, [canRefresh, loadPage, trajectory, refresh]);
   useEffect(() => {
     pendingGapRefresh.current = undefined;
   }, [loadPage]);
@@ -374,14 +511,17 @@ export function TrajectoryPanel({
   const historyStale =
     historyGapRevision >
     (refreshedGap.loader === loadPage ? refreshedGap.revision : 0);
-  const windowNavigationRef = useRef<HTMLDivElement | null>(null);
-  const pendingWindowFocusRef = useRef(false);
   const pendingWindowScrollRef = useRef(false);
   const [windowScope, setWindowScope] = useState({
     loader: loadPage,
     version: navigationVersion,
     selectionLost: false,
   });
+  const [executionsUpdated, setExecutionsUpdated] = useState(false);
+  // Jump to latest floats over the rows, so it only appears once the reader
+  // has moved away from the tail: shown at the tail, it would land under the
+  // very click that paused following.
+  const [awayFromTail, setAwayFromTail] = useState(false);
 
   const [filterState, setFilterState] = useState({
     loader: loadPage,
@@ -399,16 +539,18 @@ export function TrajectoryPanel({
     filterState.loader === loadPage ? filterState.value : EMPTY_FILTER;
   const changeFilter = useCallback(
     (value: TrajectoryFilter) => {
+      pauseFollowing();
       setFilterState((current) =>
         current.loader === loadPage &&
         current.value.query === value.query &&
         current.value.type === value.type &&
-        current.value.status === value.status
+        current.value.status === value.status &&
+        current.value.slow === value.slow
           ? current
           : { loader: loadPage, value, scope: current.scope },
       );
     },
-    [loadPage],
+    [loadPage, pauseFollowing],
   );
   const clearFilter = useCallback(
     () => changeFilter(EMPTY_FILTER),
@@ -430,10 +572,31 @@ export function TrajectoryPanel({
     | { of: Trajectory | undefined; loader: TrajectoryPageLoader; key: string }
     | undefined
   >();
+  const executions = useMemo(
+    () =>
+      projectTrajectoryExecutions(
+        lifecycle,
+        trajectoryLoaderIdentity(loadPage),
+      ),
+    [lifecycle, loadPage],
+  );
+  const [executionSelection, setExecutionSelection] = useState<{
+    loader: TrajectoryPageLoader | undefined;
+    key: string;
+  }>();
+  const selectedExecution =
+    executionSelection?.loader === loadPage
+      ? executions.rows.find((row) => row.key === executionSelection?.key)
+      : undefined;
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  useEffect(() => {
+    if (executionSelection && !selectedExecution)
+      setExecutionSelection(undefined);
+  }, [executionSelection, selectedExecution]);
   useEffect(() => {
     setInspectorOpen(false);
     setInspectorSelection(undefined);
+    setExecutionSelection(undefined);
   }, [loadPage]);
   useEffect(() => {
     if (
@@ -497,13 +660,14 @@ export function TrajectoryPanel({
       : undefined;
   const setRange = useCallback(
     (next: TimelineRange | undefined) => {
+      pauseFollowing();
       setRangeState(
         next !== undefined && trajectory !== undefined
           ? { range: next, of: trajectory, mode }
           : undefined,
       );
     },
-    [trajectory, mode],
+    [trajectory, mode, pauseFollowing],
   );
 
   useEffect(() => {
@@ -523,6 +687,15 @@ export function TrajectoryPanel({
   const layout = useMemo(
     () => (trajectory ? buildTrajectoryLayout(trajectory) : undefined),
     [trajectory],
+  );
+  const turnsByKey = useMemo(
+    () =>
+      new Map(
+        (layout?.rows ?? []).flatMap((entry) =>
+          entry.kind === 'turn' ? [[entry.key, entry.turn] as const] : [],
+        ),
+      ),
+    [layout],
   );
   const [collapseState, setCollapseState] = useState<{
     of: TrajectoryLayout;
@@ -630,28 +803,47 @@ export function TrajectoryPanel({
     return counts;
   }, [layout, rangeRows]);
 
+  // The boundary rows sit in the virtualizer's padding rather than in its
+  // items, so keyboard selection and the grid's row indices skip them. The top
+  // one is always there while records are, so its height never moves a row.
+  const bottomBoundary = windowMode === 'history';
   const virtualizer = useVirtualizer({
     count: visualRows.length,
     getScrollElement: () => scrollRef.current,
     getItemKey: (index) => visualRows[index]?.key ?? index,
     estimateSize: () => ROW_HEIGHT,
+    paddingStart: ROW_HEIGHT,
+    paddingEnd: bottomBoundary ? ROW_HEIGHT : 0,
     overscan: 12,
   });
+  // The first row's start is below the top boundary, so aligning to it would
+  // scroll that boundary, and the way to earlier records, out of view.
+  const scrollRowIntoView = useCallback(
+    (index: number) => {
+      if (index === 0) virtualizer.scrollToOffset(0);
+      else virtualizer.scrollToIndex(index, { align: 'auto' });
+    },
+    [virtualizer],
+  );
 
   const toggleGroup = useCallback(
     (key: string) => {
       if (!trajectory || !layout?.groups.has(key)) return;
+      pauseFollowing();
       const element = scrollRef.current;
       if (element) {
-        const index = Math.min(
-          visualRows.length - 1,
-          Math.floor(element.scrollTop / ROW_HEIGHT),
+        // Negative while the top boundary is in view, so restoring the anchor
+        // keeps that boundary where it was rather than scrolling past it.
+        const top = element.scrollTop - ROW_HEIGHT;
+        const index = Math.max(
+          0,
+          Math.min(visualRows.length - 1, Math.floor(top / ROW_HEIGHT)),
         );
         const entry = visualRows[index];
         if (entry)
           pendingAnchorRef.current = {
             key: entry.key,
-            offset: element.scrollTop - index * ROW_HEIGHT,
+            offset: top - index * ROW_HEIGHT,
           };
       }
       const keys = new Set(collapsed);
@@ -678,6 +870,7 @@ export function TrajectoryPanel({
       filterActive,
       signature,
       currentOverrides,
+      pauseFollowing,
     ],
   );
 
@@ -688,7 +881,7 @@ export function TrajectoryPanel({
     const key = visibleTrajectoryAncestor(layout, anchor.key, visibleKeys);
     const index = visualRows.findIndex((entry) => entry.key === key);
     if (index >= 0)
-      scrollTo(scrollRef.current, index * ROW_HEIGHT + anchor.offset);
+      scrollTo(scrollRef.current, (index + 1) * ROW_HEIGHT + anchor.offset);
   }, [layout, visualRows, visibleKeys, scrollTo]);
 
   // Hiding an element resets its scroll offset to zero without a scroll event,
@@ -745,23 +938,32 @@ export function TrajectoryPanel({
     const selectedIndex = activeIndexRef.current;
     if (!inspectorOpen || selectedIndex < 0) return;
     const frame = requestAnimationFrame(() => {
-      virtualizer.scrollToIndex(selectedIndex, { align: 'auto' });
+      scrollRowIntoView(selectedIndex);
     });
     return () => cancelAnimationFrame(frame);
-  }, [inspectorOpen, virtualizer]);
+  }, [inspectorOpen, scrollRowIntoView]);
 
   const moveSelection = useCallback(
     (nextIndex: number) => {
       if (visualRows.length === 0) return;
+      pauseFollowing();
       const clamped = Math.min(Math.max(nextIndex, 0), visualRows.length - 1);
       const key = visualRows[clamped]!.key;
+      setExecutionSelection(undefined);
       setSelectedKey(key);
       if (inspectorOpen && trajectory && loadPage) {
         setInspectorSelection({ of: trajectory, loader: loadPage, key });
       }
-      virtualizer.scrollToIndex(clamped, { align: 'auto' });
+      scrollRowIntoView(clamped);
     },
-    [inspectorOpen, loadPage, trajectory, virtualizer, visualRows],
+    [
+      inspectorOpen,
+      loadPage,
+      trajectory,
+      scrollRowIntoView,
+      visualRows,
+      pauseFollowing,
+    ],
   );
 
   /**
@@ -769,21 +971,34 @@ export function TrajectoryPanel({
    * click has to hand focus back to it: the rows themselves are not focusable,
    * and leaving focus on the document would strand the arrow keys.
    */
+  const detailOpen = inspectorOpen || !!selectedExecution;
+  const detailPresentation = wide ? 'side' : 'drill-in';
+  const recordsInert = detailOpen && detailPresentation === 'drill-in';
   const selectRow = useCallback(
     (key: string, focus = true) => {
+      pauseFollowing();
+      setExecutionSelection(undefined);
       setSelectedKey(key);
       if (inspectorOpen && trajectory && loadPage) {
         setInspectorSelection({ of: trajectory, loader: loadPage, key });
       }
-      if (focus) scrollRef.current?.focus({ preventScroll: true });
+      // In drill-in the grid stays mounted but inert beneath the inspector,
+      // and focus() on an inert subtree is ignored; hand focus to the panel
+      // instead so it never strands on body.
+      if (focus)
+        (recordsInert ? panelRef.current : scrollRef.current)?.focus({
+          preventScroll: true,
+        });
     },
-    [inspectorOpen, trajectory, loadPage],
+    [inspectorOpen, trajectory, loadPage, pauseFollowing, recordsInert],
   );
 
   const openInspector = useCallback(
     (key = selectedKey) => {
       if (!trajectory || !loadPage || !key) return;
-      if (!trajectory.rowIndexByKey.has(key)) return;
+      if (!trajectory.rowIndexByKey.has(key) && !turnsByKey.has(key)) return;
+      pauseFollowing();
+      setExecutionSelection(undefined);
       setInspectorSelection({
         of: trajectory,
         loader: loadPage,
@@ -792,17 +1007,58 @@ export function TrajectoryPanel({
       setSelectedKey(key);
       setInspectorOpen(true);
     },
-    [trajectory, loadPage, selectedKey],
+    [trajectory, loadPage, selectedKey, pauseFollowing, turnsByKey],
   );
+
+  /** A click selects the row and opens its details. */
+  const openRow = useCallback(
+    (key: string) => {
+      selectRow(key);
+      openInspector(key);
+    },
+    [selectRow, openInspector],
+  );
+
+  // Docked, details cover the records and the records are inert beneath them,
+  // so focus can only go back once they are live again.
+  const recordsRef = useRef<HTMLDivElement>(null);
+  const pendingRecordsFocusRef = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => {
+    // An attribute rather than the prop: React 18 does not know `inert`.
+    recordsRef.current?.toggleAttribute('inert', recordsInert);
+    const focus = pendingRecordsFocusRef.current;
+    if (recordsInert || !focus) return;
+    pendingRecordsFocusRef.current = undefined;
+    focus();
+  }, [recordsInert, detailOpen]);
+  const focusRecords = useCallback((focus: () => void) => {
+    pendingRecordsFocusRef.current = focus;
+  }, []);
+  const focusGrid = useCallback(() => {
+    scrollRef.current?.focus({ preventScroll: true });
+  }, []);
 
   const closeInspector = useCallback(() => {
     setInspectorOpen(false);
     setInspectorSelection(undefined);
-    scrollRef.current?.focus({ preventScroll: true });
-  }, []);
+    focusRecords(focusGrid);
+  }, [focusRecords, focusGrid]);
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
+      // Keys pressed on a control inside the grid, such as a boundary row's
+      // button, belong to that control, except the ones that move through the
+      // records: those hand focus back to the grid. A row's own buttons are out
+      // of the tab order and only hold focus because they were clicked; the
+      // grid keeps their keys.
+      if (
+        event.target !== event.currentTarget &&
+        (event.target as HTMLElement).tabIndex >= 0
+      ) {
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key))
+          return;
+        event.currentTarget.focus({ preventScroll: true });
+      }
       if (event.key === 'Escape') {
         // Only claimed when there is a selection to drop; otherwise Escape is
         // left to whatever encloses the panel.
@@ -815,10 +1071,7 @@ export function TrajectoryPanel({
       if (visualRows.length === 0) return;
       if (event.key === 'Enter') {
         event.preventDefault();
-        if (activeVisualKey) {
-          selectRow(activeVisualKey);
-          openInspector(activeVisualKey);
-        }
+        if (activeVisualKey) openRow(activeVisualKey);
         return;
       }
       if (
@@ -827,7 +1080,8 @@ export function TrajectoryPanel({
         layout?.groups.has(activeVisualKey) &&
         (hiddenCounts.get(activeVisualKey) ?? 0) > 0
       ) {
-        const wantsCollapsed = event.key === 'ArrowLeft';
+        const wantsCollapsed =
+          event.key === (isRtl ? 'ArrowRight' : 'ArrowLeft');
         if (collapsed.has(activeVisualKey) !== wantsCollapsed) {
           event.preventDefault();
           toggleGroup(activeVisualKey);
@@ -847,12 +1101,17 @@ export function TrajectoryPanel({
       } else if (event.key === 'End') {
         event.preventDefault();
         moveSelection(visualRows.length - 1);
+      } else if (
+        event.key === 'PageUp' ||
+        event.key === 'PageDown' ||
+        event.key === ' '
+      ) {
+        pauseFollowing();
       }
     },
     [
       moveSelection,
-      openInspector,
-      selectRow,
+      openRow,
       range,
       selectedIndex,
       setRange,
@@ -861,7 +1120,9 @@ export function TrajectoryPanel({
       layout,
       hiddenCounts,
       collapsed,
+      isRtl,
       toggleGroup,
+      pauseFollowing,
     ],
   );
 
@@ -869,7 +1130,6 @@ export function TrajectoryPanel({
     () => (trajectory ? summarizeTrajectory(trajectory) : undefined),
     [trajectory],
   );
-  const selectedEntry = layout?.rows.find((entry) => entry.key === selectedKey);
   const inspectorCurrent =
     inspectorSelection !== undefined &&
     inspectorSelection.of === trajectory &&
@@ -877,39 +1137,23 @@ export function TrajectoryPanel({
   const inspectorIndex = inspectorCurrent
     ? trajectory?.rowIndexByKey.get(inspectorSelection.key)
     : undefined;
-  const inspectorRow =
-    inspectorIndex === undefined ? undefined : trajectory?.rows[inspectorIndex];
-  const selectedTitle = selectedEntry
-    ? selectedEntry.kind === 'turn'
-      ? t('trajectory.turn', { index: selectedEntry.turn.index })
-      : labelOf(selectedEntry.row, t).text
-    : t('trajectory.selected.none');
-  const selectedTiming =
-    selectedEntry?.kind === 'row' &&
-    (selectedEntry.row.kind === 'request' || selectedEntry.row.kind === 'tool')
-      ? selectedEntry.row.timing
-      : undefined;
-  const selectedTtft =
-    selectedEntry?.kind === 'row' && selectedEntry.row.kind === 'request'
-      ? selectedTiming?.ttftMs
-      : undefined;
-  const selectedMeta = selectedEntry
-    ? selectedEntry.kind === 'turn'
-      ? t('trajectory.turnSummary', {
-          requests: selectedEntry.turn.requestCount,
-          tools: selectedEntry.turn.toolCount,
-          duration:
-            selectedEntry.turn.requestCount > 0
-              ? formatDuration(selectedEntry.turn.requestMs)
-              : t('trajectory.unrecorded'),
-        })
-      : selectedEntry.row.kind === 'request' ||
-          selectedEntry.row.kind === 'tool'
-        ? `${selectedTiming === undefined ? t('trajectory.unrecorded') : formatDuration(selectedTiming.durationMs)}${selectedTtft === undefined ? '' : ` · ${t('trajectory.ttft', { duration: formatDuration(selectedTtft) })}`}`
-        : t('trajectory.selected.noTiming')
+  const inspectorTurn = inspectorCurrent
+    ? turnsByKey.get(inspectorSelection.key)
     : undefined;
-
-  const empty = status === 'ready' && visualRows.length === 0;
+  const inspectorRow = inspectorTurn
+    ? inspectorTurn.userRowKey === undefined
+      ? undefined
+      : trajectory?.rows[
+          trajectory.rowIndexByKey.get(inspectorTurn.userRowKey) ?? -1
+        ]
+    : inspectorIndex === undefined
+      ? undefined
+      : trajectory?.rows[inspectorIndex];
+  // A refresh that failed keeps the window it replaced, so an empty one is
+  // still empty rather than loading.
+  const empty =
+    (status === 'ready' || (status === 'error' && trajectory !== undefined)) &&
+    visualRows.length === 0;
   const timingAbsent =
     trajectory !== undefined &&
     trajectory.rows.length > 0 &&
@@ -948,13 +1192,6 @@ export function TrajectoryPanel({
   ) {
     const changedSession = windowScope.loader !== loadPage;
     pendingWindowScrollRef.current = !changedSession;
-    const focused = document.activeElement;
-    pendingWindowFocusRef.current = Boolean(
-      !changedSession &&
-        windowNavigationRef.current?.contains(focused) &&
-        focused?.getAttribute('data-testid') !== 'trajectory-window-older' &&
-        focused?.getAttribute('data-testid') !== 'trajectory-window-newer',
-    );
     setWindowScope({
       loader: loadPage,
       version: navigationVersion,
@@ -978,11 +1215,84 @@ export function TrajectoryPanel({
       virtualizer.scrollToOffset(0);
       scrollTo(scrollRef.current, 0);
     }
-    if (pendingWindowFocusRef.current) {
-      pendingWindowFocusRef.current = false;
-      windowNavigationRef.current?.focus({ preventScroll: true });
-    }
   }, [navigationVersion, hasRows, virtualizer, scrollTo]);
+
+  const pendingLatestScroll = useRef(false);
+  useEffect(() => {
+    const pending = followState.loader === loadPage && followState.pending;
+    if (!pending || status === 'loading') return;
+    if (error || olderFailure || navigationError) {
+      pauseFollowing();
+    } else if (
+      status === 'ready' &&
+      trajectory !== pending.of &&
+      windowMode === 'latest'
+    ) {
+      pendingLatestScroll.current = true;
+      setFollowState({ loader: loadPage, paused: false });
+      setSelectedKey(undefined);
+      setExecutionSelection(undefined);
+      setInspectorOpen(false);
+      setInspectorSelection(undefined);
+      setFilterState((current) => ({ ...current, value: EMPTY_FILTER }));
+      setRangeState(undefined);
+    }
+  }, [
+    followState,
+    loadPage,
+    status,
+    error,
+    olderFailure,
+    navigationError,
+    trajectory,
+    windowMode,
+    pauseFollowing,
+  ]);
+  useLayoutEffect(() => {
+    if (!pendingLatestScroll.current) return;
+    pendingLatestScroll.current = false;
+    const element = scrollRef.current;
+    if (!element) return;
+    scrollTo(element, element.scrollHeight);
+    // The control that asked for the return may be gone with the state it
+    // showed; the records are where the reader lands.
+    if (isFocusUnclaimed(element.getRootNode()))
+      element.focus({ preventScroll: true });
+  }, [following, visualRows, scrollTo]);
+
+  // Moving the window re-renders the boundary rows, and when a filter empties
+  // the list they move out of the grid; focus follows the button pressed.
+  const pendingBoundaryFocusRef = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const testId = pendingBoundaryFocusRef.current;
+    const panel = panelRef.current;
+    if (!testId || !panel || status === 'loading') return;
+    pendingBoundaryFocusRef.current = undefined;
+    if (!isFocusUnclaimed(panel.getRootNode())) return;
+    // At the start of the session there is nothing earlier to load, and the
+    // button is gone; the records take focus instead.
+    (
+      panel.querySelector<HTMLElement>(`[data-testid="${testId}"]`) ??
+      scrollRef.current
+    )?.focus({ preventScroll: true });
+  }, [navigationVersion, status, hasRows]);
+
+  // Measured again whenever the rows grow or the grid comes and goes, since
+  // neither fires a scroll event: rows added below a paused reader move the
+  // tail away, and a grid replaced by a placeholder has no tail at all.
+  const measureTail = useCallback(() => {
+    const element = scrollRef.current;
+    setAwayFromTail(
+      !!element &&
+        element.scrollHeight - element.clientHeight - element.scrollTop >
+          ROW_HEIGHT,
+    );
+  }, []);
+  const totalSize = virtualizer.getTotalSize();
+  const gridShown = visualRows.length > 0;
+  useLayoutEffect(() => {
+    measureTail();
+  }, [measureTail, totalSize, gridShown]);
 
   /** A span stands for one row: select it and bring it into view. */
   const selectSpan = useCallback(
@@ -1021,7 +1331,7 @@ export function TrajectoryPanel({
         return;
       }
       selectRow(rowKey);
-      if (index >= 0) virtualizer.scrollToIndex(index, { align: 'auto' });
+      if (index >= 0) scrollRowIntoView(index);
     },
     [
       trajectory,
@@ -1039,7 +1349,7 @@ export function TrajectoryPanel({
       loadPage,
       selectRow,
       setRange,
-      virtualizer,
+      scrollRowIntoView,
       visualRows,
     ],
   );
@@ -1093,6 +1403,37 @@ export function TrajectoryPanel({
     ],
   );
 
+  const [missingTarget, setMissingTarget] = useState(false);
+  useEffect(() => setMissingTarget(false), [trajectory]);
+  useEffect(() => {
+    if (selectedKey) setMissingTarget(false);
+  }, [selectedKey]);
+  const consumed = useRef<TrajectoryNavigation['target']>(undefined);
+  useEffect(() => {
+    // Rows are the precondition, not a clean status: a failed first read has
+    // nothing to search, and spending the jump there would leave the retry
+    // with no target. A failed refresh over retained rows can still locate.
+    if (
+      !navigation?.target ||
+      navigation.target === consumed.current ||
+      !trajectory?.rows.length
+    )
+      return;
+    consumed.current = navigation.target;
+    const key = trajectoryTarget(trajectory.rows, navigation.target);
+    navigation.consume();
+    setInspectorOpen(false);
+    setMissingTarget(!key);
+    if (key) selectSpan(key);
+    else {
+      setSelectedKey(undefined);
+      // Only the docked inspector replaces the table, so only there would a
+      // kept execution selection leave the list inert with no way back. Beside
+      // the table it is the reader's own selection and stays.
+      if (!wide) setExecutionSelection(undefined);
+    }
+  }, [navigation, trajectory, selectSpan, wide]);
+
   useLayoutEffect(() => {
     const key = pendingRevealRef.current;
     if (key === undefined) return;
@@ -1101,8 +1442,8 @@ export function TrajectoryPanel({
     // change, long after the press that asked for it.
     pendingRevealRef.current = undefined;
     const index = visualRows.findIndex((row) => row.key === key);
-    if (index >= 0) virtualizer.scrollToIndex(index, { align: 'auto' });
-  }, [virtualizer, visualRows]);
+    if (index >= 0) scrollRowIntoView(index);
+  }, [scrollRowIntoView, visualRows]);
 
   // Named the way the row reads, which already says a failed request failed
   // in words — the red of the span is never the only signal.
@@ -1119,10 +1460,17 @@ export function TrajectoryPanel({
         );
       }
       parts.push(formatDuration(span.end - span.start));
-      if (span.ttftEnd !== undefined) {
+      const ttftMs =
+        span.row.kind === 'request' ? span.row.timing.ttftMs : undefined;
+      if (
+        span.ttftEnd !== undefined &&
+        ttftMs !== undefined &&
+        ttftMs >= 0 &&
+        ttftMs <= span.end - span.start
+      ) {
         parts.push(
           t('trajectory.ttft', {
-            duration: formatDuration(span.ttftEnd - span.start),
+            duration: formatDuration(ttftMs),
           }),
         );
       }
@@ -1131,616 +1479,605 @@ export function TrajectoryPanel({
     [t],
   );
 
-  return (
-    <div className={styles.panel} data-testid="trajectory-panel">
-      <div className={styles.header}>
-        <div className={styles.summary}>
-          {summary ? (
-            <span data-testid="trajectory-totals">
-              {t('trajectory.totals', {
-                turns: summary.turnCount,
-                requests: summary.requestCount,
-                tools: summary.toolCount,
-              })}
-            </span>
-          ) : (
-            <span>{t('trajectory.title')}</span>
-          )}
-        </div>
-        <div className={styles.headerActions}>
-          {range !== undefined && (
+  // The strip stays mounted while it has nothing to show, so the first
+  // execution of a session still counts as news; a list that has since
+  // emptied has no news left to jump to.
+  const newExecutions = executionsUpdated && executions.rows.length > 0;
+  const pill = trajectoryPillState({
+    windowMode,
+    following,
+    returning,
+    liveStatus: lifecycle.status,
+  });
+  const warnings = trajectoryWarnings({
+    hasTrajectory: trajectory !== undefined,
+    error,
+    navigationError,
+    historyStale,
+    // Without a live stream there is no lifecycle to be incomplete: the
+    // projection reports that case as incomplete, and saying so on every
+    // finished session would be noise.
+    lifecycleIncomplete:
+      (lifecycle.incomplete && lifecycle.status !== 'unavailable') ||
+      lifecycle.truncated,
+  });
+  const topBoundary = trajectoryTopBoundary({
+    truncated,
+    // A refresh of the latest window leaves the start of it where it is.
+    loading: status === 'loading' && loadingKind !== 'latest',
+    olderFailure,
+  });
+  const rangeLabel =
+    range && timeline
+      ? `${formatTimelinePoint(timeline, range.start, range.end - range.start, language)} – ${formatTimelinePoint(timeline, range.end, range.end - range.start, language)}`
+      : undefined;
+  const boundaryRow = (
+    // A live region rather than role="status": inside the grid, a role other
+    // than row would break the grid's ownership rules.
+    <div
+      className={styles.boundary}
+      aria-live="polite"
+      data-testid="trajectory-older-bar"
+      data-state={topBoundary}
+    >
+      {topBoundary === 'failed' ? (
+        <>
+          <span
+            className={`${styles.boundaryText} ${styles.toneError}`}
+            data-testid="trajectory-older-failed"
+            title={olderFailureText}
+          >
+            {olderFailureText}
+          </span>
+          <button
+            type="button"
+            className={styles.boundaryButton}
+            onClick={() => {
+              if (status !== 'loading') retry();
+            }}
+            // Not `disabled`: a disabled button drops the focus of a reader
+            // who just pressed it, and this one goes busy as it is pressed.
+            aria-disabled={
+              status === 'loading' ||
+              (olderFailure !== undefined && !isRetryableFailure(olderFailure))
+            }
+            data-testid="trajectory-older-retry"
+          >
+            {t('common.retry')}
+          </button>
+        </>
+      ) : topBoundary === 'loading' || topBoundary === 'earlier' ? (
+        <>
+          <span
+            className={styles.boundaryText}
+            {...(topBoundary === 'earlier'
+              ? { 'data-testid': 'trajectory-truncated' }
+              : {})}
+          >
+            {topBoundary === 'loading'
+              ? t('trajectory.loadingPages', { pages: loadedPages })
+              : windowMode === 'history'
+                ? t('trajectory.window.outside')
+                : t('trajectory.boundary.earlier')}
+          </span>
+          {truncated && (
             <button
               type="button"
-              className={styles.iconButton}
-              onClick={() => setRange(undefined)}
-              title={t('trajectory.range.clear')}
-              aria-label={t('trajectory.range.clear')}
-              data-testid="trajectory-range-clear"
+              className={styles.boundaryButton}
+              aria-disabled={!canOlder}
+              onClick={() => {
+                if (!canOlder) return;
+                pauseFollowing();
+                pendingBoundaryFocusRef.current = 'trajectory-window-older';
+                older();
+              }}
+              data-testid="trajectory-window-older"
             >
-              <XIcon size={14} strokeWidth={1.6} />
+              {t('trajectory.boundary.loadEarlier')}
             </button>
           )}
-          {windowMode === 'latest' && (
-            <button
-              type="button"
-              className={styles.iconButton}
-              onClick={refresh}
-              disabled={!canRefresh}
-              title={t('common.refresh')}
-              aria-label={t('common.refresh')}
-            >
-              <RefreshCwIcon size={14} strokeWidth={1.6} />
-            </button>
-          )}
-        </div>
-      </div>
+        </>
+      ) : (
+        <span className={styles.boundaryText}>
+          {t('trajectory.boundary.start')}
+        </span>
+      )}
+    </div>
+  );
 
-      <div className={styles.overviewMetrics} data-testid="trajectory-metrics">
-        {(
-          [
-            ['elapsed', summary?.elapsedMs],
-            ['active', summary?.activeMs],
-            ['main', summary?.mainRequestMs],
-          ] as const
-        ).map(([key, value]) => (
-          <div className={styles.metric} key={key}>
-            <span>{t(`trajectory.metric.${key}`)}</span>
-            <strong
-              aria-label={
-                value === undefined ? t('trajectory.unrecorded') : undefined
-              }
-              title={
-                value === undefined ? t('trajectory.unrecorded') : undefined
-              }
-            >
-              {value === undefined ? '—' : formatDuration(value)}
-            </strong>
-          </div>
-        ))}
-        <div
-          className={styles.failureCounts}
-          data-has-failures={
-            summary && summary.requestFailures + summary.toolFailures > 0
-              ? 'true'
-              : undefined
-          }
-        >
-          {summary
-            ? t('trajectory.failures', {
-                requests: summary.requestFailures,
-                tools: summary.toolFailures,
-              })
-            : '—'}
-        </div>
-        <details className={styles.metricHelp}>
-          <summary>{t('trajectory.metric.help')}</summary>
-          <div className={styles.metricHelpContent}>
-            <p>{t('trajectory.metric.scope')}</p>
-            <p>{t('trajectory.metric.elapsed.help')}</p>
-            <p>{t('trajectory.metric.active.help')}</p>
-            <p>{t('trajectory.metric.main.help')}</p>
-            <p>{t('trajectory.metric.missing.help')}</p>
-          </div>
-        </details>
-      </div>
+  const newerRow = (
+    <div className={styles.boundary}>
+      <button
+        type="button"
+        className={styles.boundaryButton}
+        aria-disabled={!canNewer}
+        onClick={() => {
+          if (!canNewer) return;
+          pauseFollowing();
+          pendingBoundaryFocusRef.current = 'trajectory-window-newer';
+          newer();
+        }}
+        data-testid="trajectory-window-newer"
+      >
+        {t('trajectory.boundary.newer')}
+      </button>
+      {/* Newer stops a window short of the latest, at the first bookmark or
+          once bookmarks are released, so the way back sits beside it. */}
+      <button
+        type="button"
+        className={styles.boundaryButton}
+        aria-disabled={!canRefresh}
+        onClick={() => {
+          if (!canRefresh) return;
+          pendingBoundaryFocusRef.current = 'trajectory-window-latest';
+          returnToLatest();
+        }}
+        data-testid="trajectory-window-latest"
+      >
+        {t('trajectory.window.return')}
+      </button>
+      {historyReleased &&
+        !canNewer &&
+        status !== 'loading' &&
+        !navigationError &&
+        !error &&
+        !olderFailure && (
+          <span className={styles.boundaryText}>
+            {t('trajectory.window.released')}
+          </span>
+        )}
+    </div>
+  );
+
+  const inspectorHidden = inspectorRow && !inspectorTurn;
+  const detail = selectedExecution ? (
+    <TrajectoryDetail
+      requestRecordsAvailable={requestRecordsAvailable}
+      key={selectedExecution.key}
+      presentation={detailPresentation}
+      execution={selectedExecution}
+      title={selectedExecution.name}
+      onClose={() => {
+        setExecutionSelection(undefined);
+        focusRecords(focusRecentExecutions);
+      }}
+      onFocusedUnmount={focusRecentExecutions}
+      onLocateExecution={
+        selectedExecution.historyRowKey
+          ? () => {
+              const key = selectedExecution.historyRowKey!;
+              selectSpan(key);
+              openInspector(key);
+            }
+          : undefined
+      }
+    />
+  ) : inspectorOpen &&
+    inspectorSelection !== undefined &&
+    inspectorSelection.loader === loadPage ? (
+    <TrajectoryDetail
+      requestRecordsAvailable={requestRecordsAvailable}
+      presentation={detailPresentation}
+      row={inspectorRow}
+      rows={trajectory?.rows}
+      onLocateChat={navigation?.locate}
+      turn={inspectorTurn}
+      lifecycle={
+        inspectorCurrent && inspectorRow && !inspectorTurn
+          ? lifecycle.byRowKey.get(inspectorRow.key)
+          : undefined
+      }
+      stale={!inspectorCurrent}
+      title={
+        inspectorTurn
+          ? t(
+              inspectorTurn.partial
+                ? 'trajectory.turnPartial'
+                : 'trajectory.turn',
+              {
+                index: inspectorTurn.index,
+              },
+            )
+          : inspectorRow
+            ? labelOf(inspectorRow, t).text
+            : undefined
+      }
+      hiddenByRange={
+        !!(
+          range &&
+          inspectorHidden &&
+          !rangeKeys.has(inspectorRow.key) &&
+          !inRange?.has(inspectorRow.key)
+        )
+      }
+      hiddenByFilter={
+        !!(
+          filterActive &&
+          inspectorHidden &&
+          !rangeKeys.has(inspectorRow.key) &&
+          !matchKeys.has(inspectorRow.key)
+        )
+      }
+      onClearFilter={clearFilter}
+      hiddenByCollapse={
+        !!(
+          inspectorHidden &&
+          layout?.ancestors
+            .get(inspectorRow.key)
+            ?.some((key) => collapsed.has(key))
+        )
+      }
+      onReveal={() => {
+        if (inspectorRow) selectSpan(inspectorRow.key);
+      }}
+      onClearRange={() => setRange(undefined)}
+      onClose={closeInspector}
+      onStep={(direction) => moveSelection(selectedIndex + direction)}
+      onFocusedUnmount={focusGrid}
+    />
+  ) : undefined;
+
+  return (
+    <div
+      ref={panelRef}
+      tabIndex={-1}
+      className={styles.panel}
+      data-testid="trajectory-panel"
+    >
+      {missingTarget && navigation && !selectedKey && (
+        <div role="status">{t('trajectory.link.missing')}</div>
+      )}
+      <TrajectorySummaryBar
+        summary={summary}
+        onLocate={selectSpan}
+        requestStatsAvailable={requestRecordsAvailable}
+        pill={pill}
+        onPill={() => {
+          if (pill === 'paused' || pill === 'history') returnToLatest();
+          else pauseFollowing();
+        }}
+        warnings={warnings}
+        onRetry={retry}
+        onRefresh={() => {
+          pauseFollowing();
+          refresh();
+        }}
+        onReturnToLatest={returnToLatest}
+        canRefresh={canRefresh}
+        history={windowMode === 'history'}
+        failuresOn={filter.status === 'error'}
+        onToggleFailures={() =>
+          changeFilter({
+            ...filter,
+            status: filter.status === 'error' ? 'all' : 'error',
+          })
+        }
+        about={{
+          pages: windowPages,
+          searchExcluded: searchIndex?.truncatedCount ?? 0,
+          executionsOmitted: executions.omitted,
+          executionsOutside: lifecycle.outsideWindow.length,
+        }}
+      />
 
       {/* Mounted from the start at a fixed height, whatever it holds: it is a
           flex sibling of the scrolled rows, so a box that appeared or grew
           would move every row under the reader. The no-timing notice lives
           inside it for the same reason. */}
-      <TrajectoryOverview
-        model={timeline}
-        viewportControl={viewportControl}
-        {...(timingAbsent || allStartsMissing
-          ? {
-              notice: t(
-                allStartsMissing ? 'trajectory.noStart' : 'trajectory.noTiming',
-              ),
-            }
-          : {})}
-        selectedKey={selectedKey}
+      <TrajectoryTrends
+        rows={trajectory?.rows}
         onSelect={selectSpan}
-        describe={describeSpan}
-        {...(range !== undefined ? { range } : {})}
-        onRangeChange={setRange}
-        onModeChange={setMode}
-      />
-
-      <div className={styles.context}>
-        <div className={styles.selectedLine}>
-          <div
-            className={styles.selectedInfo}
-            data-testid="trajectory-selected"
-            aria-live="polite"
-          >
-            <span className={styles.selectedLabel}>
-              {t('trajectory.selected.label')}
-            </span>
-            <span className={styles.selectedName} title={selectedTitle}>
-              {selectedTitle}
-            </span>
-            {selectedMeta && (
-              <span className={styles.selectedMeta} title={selectedMeta}>
-                {selectedMeta}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            className={styles.detailsButton}
-            onClick={() => openInspector()}
-            disabled={
-              !trajectory ||
-              !loadPage ||
-              !selectedKey ||
-              !trajectory.rowIndexByKey.has(selectedKey)
-            }
-          >
-            {t('trajectory.inspector.open')}
-            <ChevronRightIcon size={13} aria-hidden="true" />
-          </button>
-        </div>
-        <div
-          className={styles.contextNotice}
-          data-testid="trajectory-context-notice"
-          title={[
-            summary?.missingStartCount
-              ? t('trajectory.missingStart', {
-                  count: summary.missingStartCount,
-                })
-              : '',
-            summary?.missingTimingCount
-              ? t('trajectory.missingTiming', {
-                  count: summary.missingTimingCount,
-                })
-              : '',
-            truncated
-              ? t(
-                  windowMode === 'history'
-                    ? 'trajectory.window.outside'
-                    : 'trajectory.truncated',
-                )
-              : '',
-            historyStale ? t('trajectory.historyGap') : '',
-            lifecycle.incomplete || lifecycle.truncated
-              ? t('trajectory.lifecycleIncomplete')
-              : '',
-            error && trajectory ? t('trajectory.refreshStale') : '',
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        >
-          {rangeCounts && (
-            <span data-testid="trajectory-range-status" role="status">
-              {t('trajectory.range.status', rangeCounts)}
-            </span>
-          )}
-          {rangeCounts ? ' · ' : ''}
-          {[
-            olderFailureText,
-            historyStale ? t('trajectory.historyGap') : '',
-            lifecycle.incomplete || lifecycle.truncated
-              ? t('trajectory.lifecycleIncomplete')
-              : '',
-            error && trajectory ? t('trajectory.refreshStale') : '',
-            truncated && !olderFailureText
-              ? t(
-                  windowMode === 'history'
-                    ? 'trajectory.window.outside'
-                    : 'trajectory.truncated',
-                )
-              : '',
-            summary &&
-            (summary.missingStartCount > 0 || summary.missingTimingCount > 0)
-              ? t('trajectory.unplotted', {
-                  starts: summary.missingStartCount,
-                  timing: summary.missingTimingCount,
-                })
-              : '',
-          ]
-            .filter(Boolean)
-            .join(' · ') || (rangeCounts ? '' : '\u00a0')}
-        </div>
-      </div>
-      <div className={styles.errorSlot}>
-        {error !== undefined && (
-          <div className={styles.error} role="alert">
-            <span>
-              {trajectory ? `${t('trajectory.refreshStale')} · ` : ''}
-              {error.kind === 'partial'
-                ? t('trajectory.partial')
-                : error.kind === 'unreadable'
-                  ? t('trajectory.loadFailed', { message: error.message })
-                  : t(`trajectory.window.${error.kind}`)}
-            </span>
-            <button
-              type="button"
-              className={styles.headerButton}
-              onClick={retry}
-              disabled={
-                status === 'loading' ||
-                (error.kind !== 'partial' && error.kind !== 'unreadable')
+        selectedKey={selectedKey}
+      >
+        <TrajectoryOverview
+          model={timeline}
+          viewportControl={{
+            ...viewportControl,
+            applyViewport: (next) => {
+              pauseFollowing();
+              viewportControl.applyViewport(next);
+            },
+          }}
+          {...(timingAbsent || allStartsMissing
+            ? {
+                notice: t(
+                  allStartsMissing
+                    ? 'trajectory.noStart'
+                    : 'trajectory.noTiming',
+                ),
               }
-            >
-              {t('common.retry')}
-            </button>
-          </div>
-        )}
-      </div>
+            : {})}
+          selectedKey={selectedKey}
+          onSelect={selectSpan}
+          describe={describeSpan}
+          {...(range !== undefined ? { range } : {})}
+          onRangeChange={setRange}
+          onModeChange={(next) => {
+            pauseFollowing();
+            setMode(next);
+          }}
+        />
+      </TrajectoryTrends>
 
-      {trajectory && (
-        <div
-          className={styles.windowNavigation}
-          ref={windowNavigationRef}
-          tabIndex={-1}
-          role="group"
-          aria-label={t('trajectory.window.navigation')}
-          data-testid="trajectory-window-navigation"
-          data-bookmarks={bookmarks}
+      <ResizablePanelGroup
+        className={styles.split}
+        orientation="horizontal"
+        data-testid="trajectory-split"
+      >
+        <ResizablePanel
+          id="trajectory-records"
+          className={styles.recordsPanel}
+          minSize={320}
         >
-          <div
-            className={styles.windowStatus}
-            role="status"
-            aria-live="polite"
-            data-testid="trajectory-window-status"
-          >
-            {t(`trajectory.window.${windowMode}`)} ·{' '}
-            {t('trajectory.window.pages', { pages: windowPages })}
-            <span>{t('trajectory.window.scope')}</span>
-            <span className={styles.windowNotice}>
-              {[
-                status === 'loading'
-                  ? t('trajectory.loadingPages', { pages: loadedPages })
-                  : !truncated
-                    ? t('trajectory.window.start')
-                    : '',
-                historyReleased &&
-                !canNewer &&
-                status !== 'loading' &&
-                !navigationError &&
-                !error &&
-                !olderFailure
-                  ? t('trajectory.window.released')
-                  : '',
-                windowScope.selectionLost && !selectedKey
-                  ? t('trajectory.window.changed')
-                  : '',
-              ]
-                .filter(Boolean)
-                .join(' · ') || '\u00a0'}
-            </span>
-          </div>
-          <div className={styles.windowButtons}>
-            <button
-              type="button"
-              className={styles.headerButton}
-              aria-disabled={!canOlder}
-              onClick={older}
-              data-testid="trajectory-window-older"
-            >
-              {t('trajectory.window.older')}
-            </button>
-            <button
-              type="button"
-              className={styles.headerButton}
-              aria-disabled={!canNewer}
-              onClick={newer}
-              data-testid="trajectory-window-newer"
-            >
-              {t('trajectory.window.newer')}
-            </button>
-            {olderFailure && !hasRows && (
-              <button
-                type="button"
-                className={styles.headerButton}
-                data-testid="trajectory-older-retry"
-                onClick={retry}
-                aria-disabled={
-                  status === 'loading' ||
-                  (olderFailure.kind !== 'partial' &&
-                    olderFailure.kind !== 'unreadable')
+          <div ref={recordsRef} className={styles.records}>
+            {trajectory && trajectory.rows.length > 0 && (
+              <TrajectoryToolbar
+                key={filterState.scope}
+                value={filter}
+                onChange={changeFilter}
+                onNavigate={navigateResult}
+                onClear={clearFilter}
+                count={filterActive ? resultKeys.length : 0}
+                position={
+                  filterActive && selectedKey
+                    ? resultKeys.indexOf(selectedKey) + 1
+                    : 0
                 }
-              >
-                {t('common.retry')}
-              </button>
+                truncatedCount={searchIndex?.truncatedCount ?? 0}
+                {...(rangeLabel !== undefined ? { range: rangeLabel } : {})}
+                onClearRange={() => setRange(undefined)}
+                {...(rangeCounts
+                  ? { status: t('trajectory.range.status', rangeCounts) }
+                  : {})}
+              />
             )}
-            {windowMode === 'history' && (
-              <button
-                type="button"
-                className={styles.headerButton}
-                onClick={() => {
-                  if (canRefresh) refresh();
-                }}
-                aria-disabled={!canRefresh}
-                data-testid="trajectory-window-latest"
+
+            <TrajectoryExecutions
+              key={`executions-${filterState.scope}`}
+              rows={executions.rows}
+              selectedKey={selectedExecution?.key}
+              following={following}
+              liveStatus={lifecycle.status}
+              historySnapshot={trajectory}
+              onPause={pauseFollowing}
+              onUpdatedChange={setExecutionsUpdated}
+              onFocusLost={() =>
+                scrollRef.current?.focus({ preventScroll: true })
+              }
+              onSelect={(key) => {
+                pauseFollowing();
+                setSelectedKey(undefined);
+                setInspectorOpen(false);
+                setExecutionSelection({ loader: loadPage, key });
+              }}
+            />
+
+            <div className={styles.tableWrap}>
+              {/* Moving the window drops the selection and closes its
+                  details; a reader who cannot see that happen is told here.
+                  Outside the grid, which a filter can replace with a
+                  placeholder. */}
+              <span
+                className={styles.srOnly}
+                role="status"
+                data-testid="trajectory-window-changed"
               >
-                {t('trajectory.window.return')}
-              </button>
-            )}
-          </div>
-          {navigationError && (
-            <div className={styles.windowFailure} role="alert">
-              <span>
-                {t('trajectory.window.failed')}{' '}
-                {navigationError.kind === 'partial'
-                  ? t('trajectory.partial')
-                  : navigationError.kind === 'unreadable'
-                    ? t('trajectory.loadFailed', {
-                        message: navigationError.message,
-                      })
-                    : t(`trajectory.window.${navigationError.kind}`)}
+                {windowScope.selectionLost && !selectedKey
+                  ? t('trajectory.window.changed')
+                  : ''}
               </span>
-              {(navigationError.kind === 'partial' ||
-                navigationError.kind === 'unreadable') && (
+              {visualRows.length === 0 ? (
+                <>
+                  {trajectory && boundaryRow}
+                  {status === 'error' && error && !trajectory ? (
+                    <div className={styles.placeholder} role="alert">
+                      <span>{trajectoryFailureText(error, t)}</span>{' '}
+                      {isRetryableFailure(error) && (
+                        <button
+                          type="button"
+                          className={styles.headerButton}
+                          onClick={retry}
+                        >
+                          {t('common.retry')}
+                        </button>
+                      )}
+                    </div>
+                  ) : filterActive ? (
+                    <div
+                      className={styles.placeholder}
+                      data-testid="trajectory-filter-empty"
+                    >
+                      <span>{t('trajectory.filter.empty')}</span>{' '}
+                      <button
+                        type="button"
+                        className={styles.headerButton}
+                        onClick={clearFilter}
+                      >
+                        {t('trajectory.filter.clear')}
+                      </button>
+                    </div>
+                  ) : range !== undefined ? (
+                    // Real time keeps the gaps between turns on the axis, and a
+                    // stretch dragged inside one has nothing in it. Said here, with
+                    // the way back beside it, rather than left as a blank table.
+                    <div
+                      className={styles.placeholder}
+                      data-testid="trajectory-range-empty"
+                    >
+                      <span>{t('trajectory.range.empty')}</span>{' '}
+                      <button
+                        type="button"
+                        className={styles.headerButton}
+                        onClick={() => setRange(undefined)}
+                      >
+                        {t('trajectory.range.clear')}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className={styles.placeholder} role="status">
+                      {empty
+                        ? t('trajectory.empty')
+                        : loadedPages > 0
+                          ? t('trajectory.loadingPages', { pages: loadedPages })
+                          : t('common.loading')}
+                    </div>
+                  )}
+                  {trajectory && bottomBoundary && newerRow}
+                </>
+              ) : (
+                <div
+                  ref={scrollRef}
+                  className={styles.scroll}
+                  role="grid"
+                  tabIndex={0}
+                  aria-label={t('trajectory.title')}
+                  aria-rowcount={visualRows.length}
+                  aria-activedescendant={
+                    virtualizer
+                      .getVirtualItems()
+                      .some((item) => item.index === selectedIndex)
+                      ? rowDomId(selectedIndex)
+                      : undefined
+                  }
+                  onKeyDown={handleKeyDown}
+                  onWheel={pauseFollowing}
+                  onPointerDown={pauseFollowing}
+                  onScroll={(event) => {
+                    scrollTopRef.current = event.currentTarget.scrollTop;
+                    measureTail();
+                  }}
+                  data-testid="trajectory-rows"
+                >
+                  <div
+                    className={styles.virtualBody}
+                    style={{ height: `${virtualizer.getTotalSize()}px` }}
+                  >
+                    <div className={styles.virtualBoundary}>{boundaryRow}</div>
+                    {virtualizer.getVirtualItems().map((item) => {
+                      const entry = visualRows[item.index]!;
+                      return (
+                        <div
+                          key={item.key}
+                          id={rowDomId(item.index)}
+                          className={styles.virtualRow}
+                          style={{
+                            height: `${ROW_HEIGHT}px`,
+                            transform: `translateY(${item.start}px)`,
+                          }}
+                          role="row"
+                          aria-rowindex={item.index + 1}
+                        >
+                          {entry.kind === 'turn' ? (
+                            <TurnHeaderRow
+                              requestRecordsAvailable={requestRecordsAvailable}
+                              compactSummary={narrow}
+                              turn={entry.turn}
+                              prompt={
+                                entry.turn.userRowKey &&
+                                !visibleKeys.has(entry.turn.userRowKey)
+                                  ? trajectory?.rows[
+                                      trajectory.rowIndexByKey.get(
+                                        entry.turn.userRowKey,
+                                      ) ?? -1
+                                    ]
+                                  : undefined
+                              }
+                              collapsed={collapsed.has(entry.key)}
+                              hiddenCount={hiddenCounts.get(entry.key) ?? 0}
+                              onToggle={() => toggleGroup(entry.key)}
+                              selected={entry.key === activeVisualKey}
+                              onSelect={() => openRow(entry.key)}
+                            />
+                          ) : (
+                            <RecordRow
+                              row={entry.row}
+                              grouped={
+                                (layout?.ancestors.get(entry.key)?.length ??
+                                  0) > 1
+                              }
+                              unresolvedParent={
+                                layout?.unresolvedParents.has(entry.key) ??
+                                false
+                              }
+                              fold={
+                                layout?.groups.has(entry.key) &&
+                                (hiddenCounts.get(entry.key) ?? 0) > 0
+                                  ? {
+                                      collapsed: collapsed.has(entry.key),
+                                      hiddenCount:
+                                        hiddenCounts.get(entry.key) ?? 0,
+                                      onToggle: () => toggleGroup(entry.key),
+                                    }
+                                  : undefined
+                              }
+                              span={spansByKey.get(entry.key)}
+                              total={timeline?.total ?? 0}
+                              viewport={viewportControl.viewport}
+                              range={range}
+                              context={!!hits && !hits.has(entry.key)}
+                              selected={entry.key === activeVisualKey}
+                              onSelect={() => openRow(entry.key)}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                    {bottomBoundary && (
+                      <div
+                        className={styles.virtualBoundary}
+                        style={{
+                          transform: `translateY(${virtualizer.getTotalSize() - ROW_HEIGHT}px)`,
+                        }}
+                      >
+                        {newerRow}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+              {pill === 'paused' && (awayFromTail || newExecutions) && (
                 <button
                   type="button"
-                  className={styles.headerButton}
-                  onClick={retry}
-                  aria-disabled={status === 'loading'}
+                  className={styles.jumpLatest}
+                  aria-disabled={!canRefresh}
+                  onClick={() => {
+                    if (canRefresh) returnToLatest();
+                  }}
+                  data-testid="trajectory-jump-latest"
                 >
-                  {t('common.retry')}
+                  <ArrowDownIcon size={13} aria-hidden="true" />
+                  {t('trajectory.jumpLatest')}
+                  {newExecutions && (
+                    <span
+                      className={styles.updatedDot}
+                      role="img"
+                      aria-label={t('trajectory.jumpLatest.updated')}
+                    />
+                  )}
                 </button>
               )}
             </div>
-          )}
-        </div>
-      )}
-
-      {trajectory && trajectory.rows.length > 0 && (
-        <TrajectoryFilters
-          key={filterState.scope}
-          value={filter}
-          onChange={changeFilter}
-          onNavigate={navigateResult}
-          onClear={clearFilter}
-          count={filterActive ? resultKeys.length : 0}
-          position={
-            filterActive && selectedKey
-              ? resultKeys.indexOf(selectedKey) + 1
-              : 0
-          }
-          truncatedCount={searchIndex?.truncatedCount ?? 0}
-        />
-      )}
-      <div
-        className={`${styles.tableWrap} ${inspectorOpen ? styles.tableWrapWithInspector : ''}`}
-      >
-        {visualRows.length === 0 ? (
-          // An error with nothing folded is already stated by the alert above;
-          // repeating it here as a placeholder would say it twice.
-          status === 'error' ? null : filterActive ? (
-            <div
-              className={styles.placeholder}
-              data-testid="trajectory-filter-empty"
-            >
-              <span>{t('trajectory.filter.empty')}</span>{' '}
-              <button
-                type="button"
-                className={styles.headerButton}
-                onClick={clearFilter}
-              >
-                {t('trajectory.filter.clear')}
-              </button>
-            </div>
-          ) : range !== undefined ? (
-            // Real time keeps the gaps between turns on the axis, and a
-            // stretch dragged inside one has nothing in it. Said here, with
-            // the way back beside it, rather than left as a blank table. Not
-            // a live region: the header's row count, which changes in the
-            // same render, already says it, and two would say it twice.
-            <div
-              className={styles.placeholder}
-              data-testid="trajectory-range-empty"
-            >
-              <span>{t('trajectory.range.empty')}</span>{' '}
-              <button
-                type="button"
-                className={styles.headerButton}
-                onClick={() => setRange(undefined)}
-              >
-                {t('trajectory.range.clear')}
-              </button>
-            </div>
-          ) : (
-            <div className={styles.placeholder} role="status">
-              {empty
-                ? t('trajectory.empty')
-                : loadedPages > 0
-                  ? t('trajectory.loadingPages', { pages: loadedPages })
-                  : t('common.loading')}
-            </div>
-          )
-        ) : (
+          </div>
+          {detailPresentation === 'drill-in' && detail}
+        </ResizablePanel>
+        {detailPresentation === 'side' && detailOpen && (
           <>
-            {/* Outside the scrolled box on purpose: inside it, its height
-                would offset every virtual row from the coordinates the
-                virtualizer computes. And always here, at one fixed height,
-                whatever it says: it is a flex sibling of the scrolled box, so
-                a bar that came and went with `truncated` would move every row
-                the moment a refresh changed its answer. */}
-            <div
-              className={styles.olderBar}
-              role="status"
-              data-testid="trajectory-older-bar"
+            <ResizableHandle
+              className={styles.splitHandle}
+              aria-label={t('trajectory.detail.resize')}
+            />
+            <ResizablePanel
+              id="trajectory-detail-panel"
+              className={styles.detailPanel}
+              defaultSize="40%"
+              minSize={320}
+              maxSize="60%"
             >
-              {olderFailure !== undefined ? (
-                <>
-                  <span
-                    className={`${styles.olderNotice} ${styles.toneError}`}
-                    data-testid="trajectory-older-failed"
-                    title={olderFailureText}
-                  >
-                    {olderFailureText}
-                  </span>
-                  <button
-                    type="button"
-                    className={styles.headerButton}
-                    onClick={() => {
-                      if (status !== 'loading') retry();
-                    }}
-                    // Not `disabled`: a disabled button drops the focus of a
-                    // reader who just pressed it, and this one is pressed
-                    // exactly when it is about to go busy.
-                    aria-disabled={
-                      status === 'loading' ||
-                      (olderFailure.kind !== 'partial' &&
-                        olderFailure.kind !== 'unreadable')
-                    }
-                    data-testid="trajectory-older-retry"
-                  >
-                    {t('common.retry')}
-                  </button>
-                </>
-              ) : truncated ? (
-                <span
-                  className={styles.olderNotice}
-                  data-testid="trajectory-truncated"
-                >
-                  {t(
-                    windowMode === 'history'
-                      ? 'trajectory.window.outside'
-                      : 'trajectory.truncated',
-                  )}
-                </span>
-              ) : null}
-            </div>
-            <div
-              ref={scrollRef}
-              className={styles.scroll}
-              role="grid"
-              tabIndex={0}
-              aria-label={t('trajectory.title')}
-              aria-rowcount={visualRows.length}
-              aria-activedescendant={
-                virtualizer
-                  .getVirtualItems()
-                  .some((item) => item.index === selectedIndex)
-                  ? rowDomId(selectedIndex)
-                  : undefined
-              }
-              onKeyDown={handleKeyDown}
-              onScroll={(event) => {
-                scrollTopRef.current = event.currentTarget.scrollTop;
-              }}
-              data-testid="trajectory-rows"
-            >
-              <div
-                className={styles.virtualBody}
-                style={{ height: `${virtualizer.getTotalSize()}px` }}
-              >
-                {virtualizer.getVirtualItems().map((item) => {
-                  const entry = visualRows[item.index]!;
-                  return (
-                    <div
-                      key={item.key}
-                      id={rowDomId(item.index)}
-                      className={styles.virtualRow}
-                      style={{
-                        height: `${ROW_HEIGHT}px`,
-                        transform: `translateY(${item.start}px)`,
-                      }}
-                      role="row"
-                      aria-rowindex={item.index + 1}
-                    >
-                      {entry.kind === 'turn' ? (
-                        <TurnHeaderRow
-                          turn={entry.turn}
-                          prompt={
-                            entry.turn.userRowKey
-                              ? trajectory?.rows[
-                                  trajectory.rowIndexByKey.get(
-                                    entry.turn.userRowKey,
-                                  ) ?? -1
-                                ]
-                              : undefined
-                          }
-                          collapsed={collapsed.has(entry.key)}
-                          hiddenCount={hiddenCounts.get(entry.key) ?? 0}
-                          onToggle={() => toggleGroup(entry.key)}
-                          selected={entry.key === activeVisualKey}
-                          onSelect={() => selectRow(entry.key)}
-                        />
-                      ) : (
-                        <RecordRow
-                          row={entry.row}
-                          grouped={
-                            (layout?.ancestors.get(entry.key)?.length ?? 0) > 1
-                          }
-                          unresolvedParent={
-                            layout?.unresolvedParents.has(entry.key) ?? false
-                          }
-                          fold={
-                            layout?.groups.has(entry.key) &&
-                            (hiddenCounts.get(entry.key) ?? 0) > 0
-                              ? {
-                                  collapsed: collapsed.has(entry.key),
-                                  hiddenCount: hiddenCounts.get(entry.key) ?? 0,
-                                  onToggle: () => toggleGroup(entry.key),
-                                }
-                              : undefined
-                          }
-                          span={spansByKey.get(entry.key)}
-                          total={timeline?.total ?? 0}
-                          viewport={viewportControl.viewport}
-                          range={range}
-                          context={!!hits && !hits.has(entry.key)}
-                          selected={entry.key === activeVisualKey}
-                          onSelect={() => selectRow(entry.key)}
-                        />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+              {detail}
+            </ResizablePanel>
           </>
         )}
-      </div>
-      {inspectorOpen &&
-        inspectorSelection !== undefined &&
-        inspectorSelection.loader === loadPage && (
-          <TrajectoryInspector
-            row={inspectorRow}
-            lifecycle={
-              inspectorCurrent && inspectorRow
-                ? lifecycle.byRowKey.get(inspectorRow.key)
-                : undefined
-            }
-            stale={!inspectorCurrent}
-            turnSelected={selectedEntry?.kind === 'turn'}
-            title={inspectorRow ? labelOf(inspectorRow, t).text : undefined}
-            hiddenByRange={
-              !!(
-                range &&
-                inspectorRow &&
-                !rangeKeys.has(inspectorRow.key) &&
-                !inRange?.has(inspectorRow.key)
-              )
-            }
-            hiddenByFilter={
-              !!(
-                filterActive &&
-                inspectorRow &&
-                !rangeKeys.has(inspectorRow.key) &&
-                !matchKeys.has(inspectorRow.key)
-              )
-            }
-            onClearFilter={clearFilter}
-            hiddenByCollapse={
-              !!(
-                inspectorRow &&
-                layout?.ancestors
-                  .get(inspectorRow.key)
-                  ?.some((key) => collapsed.has(key))
-              )
-            }
-            onReveal={() => {
-              if (inspectorRow) selectSpan(inspectorRow.key);
-            }}
-            onClearRange={() => setRange(undefined)}
-            onClose={closeInspector}
-          />
-        )}
+      </ResizablePanelGroup>
     </div>
   );
 }
@@ -1753,6 +2090,8 @@ function TurnHeaderRow({
   onToggle,
   selected,
   onSelect,
+  requestRecordsAvailable,
+  compactSummary = false,
 }: {
   turn: TrajectoryTurn;
   prompt?: TrajectoryRow;
@@ -1761,12 +2100,34 @@ function TurnHeaderRow({
   onToggle: () => void;
   selected: boolean;
   onSelect: () => void;
+  requestRecordsAvailable?: boolean;
+  compactSummary?: boolean;
 }) {
   const { t } = useI18n();
-  // A header has no action of its own — it states what the turn cost. The
-  // click only moves the selection, which is what every other row does, and
-  // deliberately not a <button>: the grid keeps a single tab stop, and a
-  // focusable header would let DOM focus and the selection drift apart.
+  const summaryKey =
+    requestRecordsAvailable === false
+      ? 'trajectory.turnSummaryNoRequests'
+      : 'trajectory.turnSummary';
+  const compactSummaryKey =
+    requestRecordsAvailable === false
+      ? 'trajectory.turnSummaryNoRequestsCompact'
+      : 'trajectory.turnSummaryCompact';
+  const summaryVars: Record<string, string | number> =
+    requestRecordsAvailable === false
+      ? { tools: turn.toolCount, duration: '—' }
+      : {
+          requests: turn.requestCount,
+          tools: turn.toolCount,
+          duration:
+            turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
+        };
+  const fullSummary = t(summaryKey, summaryVars);
+  const summaryText = compactSummary
+    ? t(compactSummaryKey, summaryVars)
+    : fullSummary;
+  // A click selects the turn and opens its details, as on every other row,
+  // and is deliberately not a <button>: the grid keeps a single tab stop, and
+  // a focusable header would let DOM focus and the selection drift apart.
   return (
     <div
       className={`${styles.turnHeader} ${selected ? styles.selected : ''}`}
@@ -1799,13 +2160,8 @@ function TurnHeaderRow({
           {t('trajectory.collapsed', { count: hiddenCount })}
         </span>
       )}
-      <span className={styles.turnSummary}>
-        {t('trajectory.turnSummary', {
-          requests: turn.requestCount,
-          tools: turn.toolCount,
-          duration:
-            turn.requestCount > 0 ? formatDuration(turn.requestMs) : '—',
-        })}
+      <span className={styles.turnSummary} title={fullSummary}>
+        {summaryText}
       </span>
     </div>
   );
@@ -1839,6 +2195,21 @@ function RecordRow({
   const { t } = useI18n();
   const label = labelOf(row, t);
   const metrics = metricsOf(row, t);
+  // Keep in step with metricsOf: the usage metric is omitted when neither
+  // side was reported, so only subtract it when it is actually rendered.
+  const hasUsageMetric =
+    row.kind === 'request' && !!row.usage && row.missingUsage !== 'both';
+  const timingCount =
+    hasUsageMetric || (row.kind === 'tool' && row.subagentSummary)
+      ? metrics.length - 1
+      : metrics.length;
+  const toolTitle = row.kind === 'tool' ? row.block.title : undefined;
+  const repeatsTool =
+    row.kind === 'tool' &&
+    !!row.block.toolName &&
+    (!toolTitle ||
+      toolTitle.split(':', 1)[0]!.trim().replaceAll('_', '').toLowerCase() ===
+        row.block.toolName.replaceAll('_', '').toLowerCase());
   return (
     <div
       className={`${styles.record} ${selected ? styles.selected : ''}`}
@@ -1869,10 +2240,15 @@ function RecordRow({
           aria-hidden="true"
         />
       )}
-      <span className={`${styles.badge} ${label.badgeTone ?? ''}`}>
-        {label.badge}
-      </span>
-      <span className={`${styles.text} ${label.faint ? styles.faint : ''}`}>
+      {!repeatsTool && (
+        <span className={`${styles.badge} ${label.badgeTone ?? ''}`}>
+          {label.badge}
+        </span>
+      )}
+      <span
+        className={`${styles.text} ${label.faint ? styles.faint : ''} ${repeatsTool ? (label.badgeTone ?? '') : ''}`}
+        title={repeatsTool ? label.badge : undefined}
+      >
         {label.text}
       </span>
       {unresolvedParent && (
@@ -1905,7 +2281,8 @@ function RecordRow({
         data-testid="trajectory-row-metrics"
         title={metrics.length > 0 ? metrics.join(' · ') : undefined}
       >
-        {metrics.length > 0 ? metrics.join(' · ') : '—'}
+        {metrics.slice(0, timingCount).join(' · ')}
+        {metrics.length > timingCount && <span>{metrics[timingCount]}</span>}
       </span>
     </div>
   );
@@ -1936,7 +2313,11 @@ function FoldButton({
       }}
     >
       {collapsed ? (
-        <ChevronRightIcon size={13} aria-hidden="true" />
+        <ChevronRightIcon
+          size={13}
+          className="rtl:-scale-x-100"
+          aria-hidden="true"
+        />
       ) : (
         <ChevronDownIcon size={13} aria-hidden="true" />
       )}

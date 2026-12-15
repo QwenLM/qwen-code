@@ -10,6 +10,7 @@ import {
   extractAtPathCommands,
   handleAtCommand,
 } from './atCommandProcessor.js';
+import { parseSessionRef } from './session-mention-ref.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import {
   FileDiscoveryService,
@@ -31,6 +32,21 @@ describe('extractAtPathCommands', () => {
     expect(extractAtPathCommands('hello')).toEqual([]);
     expect(extractAtPathCommands('@foo')).toEqual(['foo']);
     expect(extractAtPathCommands('@foo @bar')).toEqual(['foo', 'bar']);
+  });
+
+  it('extracts adjacent session references without splitting @ inside titles', () => {
+    expect(extractAtPathCommands('@session:Notes@Work@session:Prior')).toEqual([
+      'session:Notes@Work',
+      'session:Prior',
+    ]);
+  });
+
+  it('keeps a session marker after an escaped space in the title', () => {
+    expect(
+      extractAtPathCommands(
+        '@session:Notes\\ @session:Work @session:Prior',
+      ).map(parseSessionRef),
+    ).toEqual([{ title: 'Notes @session:Work' }, { title: 'Prior' }]);
   });
 
   // The punctuation terminators exist to stop a filesystem path at a sentence

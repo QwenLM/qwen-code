@@ -23,7 +23,7 @@ describe('Managed CSI checkpoint evidence entry', () => {
     try {
       if (kind !== 'missing') {
         writeFileSync(file, kind === 'malformed' ? '{' : '{}');
-        if (kind === 'oversized') truncateSync(file, 48 * 1024 * 1024 + 1);
+        if (kind === 'oversized') truncateSync(file, 192 * 1024 * 1024 + 1);
       }
       const result = spawnSync(
         process.execPath,
@@ -39,6 +39,8 @@ describe('Managed CSI checkpoint evidence entry', () => {
           cwd: fileURLToPath(new URL('../..', import.meta.url)),
           env: {
             ...process.env,
+            NODE_OPTIONS:
+              `${process.env['NODE_OPTIONS'] ?? ''} --disable-warning=UNDICI-EHPA`.trim(),
             TSX_TSCONFIG_PATH: fileURLToPath(
               new URL('../../tsconfig.json', import.meta.url),
             ),

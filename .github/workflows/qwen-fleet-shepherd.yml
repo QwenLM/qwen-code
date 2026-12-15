@@ -396,6 +396,12 @@ jobs:
             fi
           fi
 
+          if ! env GITHUB_TOKEN="${ACTIONS_TOKEN}" gh run list --repo "${REPO}" --workflow qwen-autofix-pr.yml \
+            --limit 50 --json status,databaseId >> /tmp/scan-runs.json 2> /dev/null; then
+            SCAN_RUNS_OK=false
+            echo "::warning::autofix PR run-list read failed; conflict dispatches skipped this tick"
+          fi
+
           # Busy-set for the conflict lever, built HERE so the shepherd does
           # not depend on any unmerged autofix-side dedup: a PR whose
           # review-address job is running or queued in a live autofix run must
@@ -416,7 +422,7 @@ jobs:
           while IFS= read -r LIVE_RUN; do
             [[ -z "${LIVE_RUN}" ]] && continue
             if ! RUN_JOBS="$(env GITHUB_TOKEN="${ACTIONS_TOKEN}" gh run view "${LIVE_RUN}" --repo "${REPO}" --json jobs 2> /dev/null)" \
-              || ! MATCHED="$(jq -r '.jobs[] | select(.status != "completed") | .name | capture("^review-address \\((?<pr>[0-9]+),") | .pr' <<< "${RUN_JOBS}" 2> /dev/null)"; then
+              || ! MATCHED="$(jq -r '.jobs[] | select(.status != "completed") | .name | capture("^(autofix / )?review-address \\((?<pr>[0-9]+),") | .pr' <<< "${RUN_JOBS}" 2> /dev/null)"; then
               BUSY_OK=false
               echo "::warning::jobs read failed for run ${LIVE_RUN}; busy-state unknown — conflict dispatches deferred this tick"
               break
@@ -540,8 +546,12 @@ jobs:
             # R6-3).
             local cands cts cauthor cage cperm reads=0
             cands="$(jq -r --arg tc "${TAKEOVER_COMMAND}" --arg rc "${RETRY_COMMAND}" '
-              [ .[] | select(((.body // "") | gsub("^\\s+|\\s+$"; "")) == $tc
-                             or ((.body // "") | gsub("^\\s+|\\s+$"; "")) == $rc)
+              [ .[] | ((.body // "") | gsub("^\\s+|\\s+$"; "")) as $b
+                | ($b | ltrimstr($tc + " for ")) as $fn
+                | ($b | ltrimstr($tc + " from ")) as $sn
+                | select($b == $tc or $b == $rc
+                         or ($fn != $b and ($fn | test("^[0-9]{1,2}$")) and (($fn | tonumber) >= 1))
+                         or ($sn != $b and ($sn | test("^[0-9]{1,2}$"))))
                 | {ts: (.created_at // ""), login: (.user.login // "")} ]
               | group_by(.login) | map(max_by(.ts)) | sort_by(.ts) | reverse | .[] | "\(.ts)\t\(.login)"' "${ic}")"
             while IFS=$'\t' read -r cts cauthor; do
@@ -816,15 +826,17 @@ jobs:
             # probe's /tmp/noop-err): the tick warning below names its first
             # line, so a dead rail never reads as the benign full-page case.
             for st in in_progress queued pending waiting requested waiting pending queued in_progress; do
-              if ! page="$(env GITHUB_TOKEN="${ACTIONS_TOKEN}" gh api \
-                "repos/${REPO}/actions/workflows/qwen-autofix.yml/runs?status=${st}&per_page=100" \
-                --jq '.workflow_runs[].id' 2>> /tmp/noop-live-err)"; then
-                return 0
-              fi
-              if [[ "$(grep -c . <<< "${page}" || true)" -ge 100 ]]; then
-                return 0
-              fi
-              ids="${ids}${page}"$'\n'
+              for autofix_workflow in qwen-autofix.yml qwen-autofix-pr.yml; do
+                if ! page="$(env GITHUB_TOKEN="${ACTIONS_TOKEN}" gh api \
+                  "repos/${REPO}/actions/workflows/${autofix_workflow}/runs?status=${st}&per_page=100" \
+                  --jq '.workflow_runs[].id' 2>> /tmp/noop-live-err)"; then
+                  return 0
+                fi
+                if [[ "$(grep -c . <<< "${page}" || true)" -ge 100 ]]; then
+                  return 0
+                fi
+                ids="${ids}${page}"$'\n'
+              done
             done
             ids="$(sort -u <<< "${ids}")" || return 0
             while IFS= read -r id; do
@@ -832,7 +844,7 @@ jobs:
                 continue
               fi
               if ! jobs="$(env GITHUB_TOKEN="${ACTIONS_TOKEN}" gh run view "${id}" --repo "${REPO}" --json jobs 2>> /tmp/noop-live-err)" \
-                || ! prs="$(jq -r '.jobs[] | select(.status != "completed") | .name | capture("^review-address \\((?<pr>[0-9]+),") | .pr' <<< "${jobs}" 2> /dev/null)"; then
+                || ! prs="$(jq -r '.jobs[] | select(.status != "completed") | .name | capture("^(autofix / )?review-address \\((?<pr>[0-9]+),") | .pr' <<< "${jobs}" 2> /dev/null)"; then
                 return 0
               fi
               while IFS= read -r p; do

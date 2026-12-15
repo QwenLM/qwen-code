@@ -284,6 +284,24 @@ describe('acpRouteTable – matchRoute', () => {
     expect(result!.mapping.method).toBe('session/set_model');
   });
 
+  it.each([
+    { configId: 'workflow_mode', value: 'off' },
+    { configId: 'reasoning_effort', value: 'high', persist: false },
+  ])(
+    'maps config options without dropping server validation fields: %j',
+    (body) => {
+      const result = matchRoute('/session/owner%2FB/config-option', 'POST');
+      expect(result?.mapping.method).toBe('session/set_config_option');
+      expect(
+        result?.mapping.extractParams(
+          result.segments,
+          { ...body, sessionId: 'forged-owner' },
+          'POST',
+        ),
+      ).toEqual({ ...body, sessionId: 'owner/B' });
+    },
+  );
+
   // ---- Vendor session extensions (_qwen/ prefix) ----------------------
 
   it('PATCH /session/:id/metadata maps to _qwen/session/update_metadata', () => {
@@ -380,6 +398,18 @@ describe('acpRouteTable – matchRoute', () => {
     expect(
       result!.mapping.extractParams(result!.segments, undefined, 'GET'),
     ).toEqual({ sessionId: 's8' });
+    expect(
+      result!.mapping.extractParams(
+        result!.segments,
+        undefined,
+        'GET',
+        new URLSearchParams('turnId=turn-1&turnIds=turn%2C2&turnIds=turn-3'),
+      ),
+    ).toEqual({
+      sessionId: 's8',
+      turnId: 'turn-1',
+      turnIds: ['turn,2', 'turn-3'],
+    });
   });
 
   it('POST /session/:id/artifacts maps to _qwen/session/artifacts/add', () => {
@@ -455,10 +485,11 @@ describe('acpRouteTable – matchRoute', () => {
     expect(result!.mapping.method).toBe('session/fork');
   });
 
-  it('POST /session/:id/detach maps to _qwen/session/detach', () => {
+  it('POST /session/:id/detach maps to _qwen/session/detach with 204 status', () => {
     const result = matchRoute('/session/s14/detach', 'POST');
     expect(result).not.toBeNull();
     expect(result!.mapping.method).toBe('_qwen/session/detach');
+    expect(result!.mapping.responseStatus).toBe(204);
   });
 
   // ---- Session diagnostic routes (_qwen/ prefix) ----------------------
@@ -689,6 +720,22 @@ describe('acpRouteTable – matchRoute', () => {
     const result = matchRoute('/workspace/voice', 'GET');
     expect(result).not.toBeNull();
     expect(result!.mapping.method).toBe('_qwen/workspace/voice');
+    expect(
+      result!.mapping.extractParams(
+        result!.segments,
+        undefined,
+        'GET',
+        new URLSearchParams(),
+      ),
+    ).toEqual({});
+    expect(
+      result!.mapping.extractParams(
+        result!.segments,
+        undefined,
+        'GET',
+        new URLSearchParams('includeModels=false'),
+      ),
+    ).toEqual({ includeModels: false });
   });
 
   it('POST /workspace/voice maps to _qwen/workspace/voice/set', () => {
