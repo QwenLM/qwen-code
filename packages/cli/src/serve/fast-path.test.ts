@@ -35,7 +35,7 @@ import {
   preResolveServeFastPathHomeEnvOverrides,
   resetServeFastPathHomeEnvBootstrapForTesting,
 } from './fast-path-settings.js';
-import { resetLoaderKeyRejectionReportingForTesting } from '../config/shared-env-keys.js';
+import { resetLoaderKeyRejectionReportingForTesting } from '@qwen-code/settings/config/shared-env-keys.js';
 import {
   isWorkspaceSourcedEnvKey,
   resetEnvironmentTrackingForTesting,
