@@ -19,15 +19,19 @@ let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 let latest: UseComposerCoreReturn | null = null;
 
+const noopSubmit = vi.fn();
+
 function Harness({
   atWorkspaceCwd,
   sessionId,
+  onSubmit = noopSubmit,
 }: {
   atWorkspaceCwd: string;
   sessionId: string;
+  onSubmit?: ReturnType<typeof vi.fn>;
 }) {
   latest = useComposerCore({
-    onSubmit: vi.fn(),
+    onSubmit,
     commands: [],
     editorTheme: {},
     atWorkspaceCwd,
@@ -49,7 +53,10 @@ function makeAltKeyEvent(key: string, code: string, shiftKey = false) {
   } as unknown as React.KeyboardEvent<HTMLInputElement>;
 }
 
-async function mount(workspaceCwd: string) {
+async function mount(
+  workspaceCwd: string,
+  onSubmit?: ReturnType<typeof vi.fn>,
+) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -60,6 +67,7 @@ async function mount(workspaceCwd: string) {
           <Harness
             atWorkspaceCwd={workspaceCwd}
             sessionId="session-search-controls"
+            onSubmit={onSubmit}
           />
         </I18nProvider>
       </WebShellPortalRootContext.Provider>,
@@ -83,6 +91,27 @@ afterEach(() => {
   root = null;
   container = null;
   latest = null;
+});
+
+it('submits the active match on desktop Enter', async () => {
+  const workspaceCwd = '/workspace/desktop-enter';
+  localStorage.setItem(
+    getPromptHistoryStorageKey(workspaceCwd),
+    JSON.stringify(['desktop previous prompt']),
+  );
+  const onSubmit = vi.fn();
+  await mount(workspaceCwd, onSubmit);
+  act(() => latest!.searchState.openHistorySearch());
+  const enter = {
+    key: 'Enter',
+    ctrlKey: false,
+    nativeEvent: { isComposing: false },
+    preventDefault: vi.fn(),
+  } as unknown as React.KeyboardEvent<HTMLInputElement>;
+  act(() => latest!.searchState.handleSearchKeyDown(enter));
+  expect(enter.preventDefault).toHaveBeenCalled();
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onSubmit.mock.calls[0][0]).toBe('desktop previous prompt');
 });
 
 it('navigates history search with ArrowDown/ArrowUp, supports multi-token queries, and updates on pin/delete', async () => {
