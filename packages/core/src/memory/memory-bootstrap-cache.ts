@@ -97,22 +97,25 @@ function greatestCommonDivisor(a: bigint, b: bigint): bigint {
   while (b !== 0n) {
     [a, b] = [b, a % b];
   }
-  return a;
+  return a < 0n ? -a : a;
 }
 
 // Coarse-granularity filesystems store timestamps in quanta (e.g. 100 ms,
 // 250 ms, 1 s, or 2 s for FAT), so an edit landing just after load start can
 // truncate below the 50 ms clock-lag window and still carry a stale quantum.
 // A timestamp's gcd with one second is a lower bound on any sub-second
-// quantization dividing that second; require at least that much separation
-// from the load start (and hence from now). Whole-second timestamps can still
-// come from 2 s FAT-style quantization, so they require a 2 s window.
+// quantization dividing that second; require that quantum plus the clock-lag
+// window from the load start (and hence from now). Whole-second timestamps can
+// still come from 2 s FAT-style quantization, so they require a 2 s window
+// plus the clock lag.
 function timestampCoherenceSeparationMs(timestampNs: bigint): number {
-  if (timestampNs % 1_000_000_000n === 0n) return 2_000;
+  if (timestampNs % 1_000_000_000n === 0n) {
+    return 2_000 + MIN_RACY_FILE_AGE_MS;
+  }
   const alignedMs = Number(
     greatestCommonDivisor(timestampNs, 1_000_000_000n) / 1_000_000n,
   );
-  return Math.max(MIN_RACY_FILE_AGE_MS, alignedMs);
+  return MIN_RACY_FILE_AGE_MS + alignedMs;
 }
 
 export async function statPathFingerprint(
