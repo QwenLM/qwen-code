@@ -517,6 +517,8 @@ import {
   type AutofixPrInSessionRequest,
   type AutofixPrStartSessionRequest,
 } from './components/autofixPr/AutofixPrContext';
+import { useAutofixPrFleet } from './components/autofixPr/use-autofix-pr-fleet';
+import { startDetachedAutofixPrompt } from './components/autofixPr/autofix-pr-detached-prompt';
 import {
   autofixPrWatchesKey,
   useSharedAutofixPrWatches,
@@ -21281,9 +21283,11 @@ export function App({
           if (isScheduledTaskCancellation(error)) {
             reportScheduledTaskError(error, t('autofixPrWatches.startFailed'));
           }
+          if (request.surfaceFailure) throw error;
           return;
         }
         reportError(error, t('autofixPrWatches.startFailed'));
+        if (request.surfaceFailure) throw error;
       }
     },
     [reportError, reportScheduledTaskError, startAutofixPrInNewSession, t],
@@ -21291,6 +21295,10 @@ export function App({
   const startAutofixPrInSession = useCallback(
     async (request: AutofixPrInSessionRequest): Promise<void> => {
       try {
+        if (request.keepView) {
+          await startDetachedAutofixPrompt(workspace.client, request);
+          return;
+        }
         await runTaskManually(
           request.prompt,
           request.sessionId,
@@ -21306,9 +21314,10 @@ export function App({
           error,
           request.failureFallback ?? t('autofixPrWatches.startFailed'),
         );
+        if (request.surfaceFailure) throw error;
       }
     },
-    [reportScheduledTaskError, runTaskManually, t],
+    [reportScheduledTaskError, runTaskManually, t, workspace.client],
   );
   const openAutofixPrWatch = useCallback(
     async (entry: IndexedAutofixPrWatch): Promise<void> => {
@@ -21369,6 +21378,18 @@ export function App({
       workspaceActions,
     ],
   );
+  const autofixPrFleet = useAutofixPrFleet({
+    enabled: autofixPrEnabled,
+    activeView: mainView === 'prWatches' || mainView === 'scheduledTasks',
+    baseUrl: workspace.baseUrl,
+    token: workspace.token,
+    client: workspace.client,
+    workspaces: autofixPrOperableWorkspaces,
+    fallbackPrimaryCwd: workspace.capabilities?.workspaceCwd,
+    reloadWatches: sharedAutofixPrWatches.reload,
+    fallbackStartInSession: startAutofixPrInSession,
+    fallbackStartInNewSession: startAutofixPrFromAction,
+  });
   const autofixPrContextValue = useMemo<AutofixPrContextValue | null>(
     () =>
       autofixPrEnabled
@@ -21385,10 +21406,12 @@ export function App({
             startInSession: startAutofixPrInSession,
             openWatch: openAutofixPrWatch,
             openPrLinks: openPrWatches,
+            fleet: autofixPrFleet,
           }
         : null,
     [
       autofixPrEnabled,
+      autofixPrFleet,
       autofixPrWatchIndex,
       canStartAutofixInWorkspace,
       getAutofixWatchListForWorkspace,

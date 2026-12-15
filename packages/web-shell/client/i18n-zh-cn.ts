@@ -36,6 +36,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markd
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
 import { WORKSPACE_PRS_S1_MESSAGES_ZH } from './components/dialogs/workspace-prs-s1-messages.js';
+import { WATCH_FLEET_MESSAGES_ZH } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
@@ -5589,6 +5590,7 @@ export const ZH: Messages = {
   ...OVERVIEW_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
   ...WORKSPACE_PRS_S1_MESSAGES_ZH,
+  ...WATCH_FLEET_MESSAGES_ZH,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
   ...WORKTREE_LOCK_MESSAGES_ZH,
