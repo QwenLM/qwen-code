@@ -5451,13 +5451,16 @@ describe('createAcpSessionBridge', () => {
     await expect(
       bridge.getSessionTasksStatus(session.sessionId, {
         includeWorkflows: true,
+        includeMonitorEvents: true,
       }),
     ).resolves.toMatchObject({
       sessionId: session.sessionId,
       tasks: [],
     });
     await expect(
-      bridge.getSessionTaskRuntime(session.sessionId, 'bg_1'),
+      bridge.getSessionTaskRuntime(session.sessionId, 'bg_1', {
+        tailBytes: 65536,
+      }),
     ).resolves.toMatchObject({
       sessionId: session.sessionId,
       taskId: 'bg_1',
@@ -5510,6 +5513,12 @@ describe('createAcpSessionBridge', () => {
     expect(handles[0]?.agent.extMethodCalls[2]?.params).toMatchObject({
       sessionId: session.sessionId,
       includeWorkflows: true,
+      includeMonitorEvents: true,
+    });
+    expect(handles[0]?.agent.extMethodCalls[3]?.params).toMatchObject({
+      sessionId: session.sessionId,
+      taskId: 'bg_1',
+      tailBytes: 65536,
     });
 
     await bridge.shutdown();

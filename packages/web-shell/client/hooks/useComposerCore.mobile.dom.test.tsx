@@ -661,6 +661,30 @@ describe('useComposerCore mobile textarea backend', () => {
     expect(latest!.mobileComposer!.value).toBe('');
   });
 
+  it('restores a history match instead of sending when the touch keyboard presses Enter', async () => {
+    mockTouchDevice();
+    const { onSubmit } = await mount();
+    typeText('saved prompt');
+    act(() => latest!.submitText());
+    onSubmit.mockClear();
+    act(() => latest!.setText('working draft'));
+
+    act(() => latest!.searchState.openHistorySearch());
+    expect(latest!.searchState.searchMode).toBe(true);
+    const enter = {
+      key: 'Enter',
+      ctrlKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault: vi.fn(),
+    } as unknown as React.KeyboardEvent<HTMLInputElement>;
+    act(() => latest!.searchState.handleSearchKeyDown(enter));
+
+    expect(enter.preventDefault).toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(latest!.searchState.searchMode).toBe(false);
+    expect(latest!.mobileComposer!.value).toBe('saved prompt');
+  });
+
   it('notifies onInputTextChange on programmatic draft changes', async () => {
     // The CodeMirror updateListener fires for programmatic dispatches too;
     // the textarea backend must match, or parent trackers go stale after
