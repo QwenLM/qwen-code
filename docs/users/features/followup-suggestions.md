@@ -141,11 +141,11 @@ The fast model is also shown in `/about` output under "Fast Model".
 
 Suggestions go through quality filters to ensure they are useful:
 
-- Must be 2-12 words (CJK: 2-30 characters), under 100 characters total. Thai, Lao, Khmer and Myanmar text written without spaces is counted by dictionary word segmentation instead (up to 12 words). On Node builds without full ICU, the 12-word window for these scripts is replaced by a 60-character bound
-- Cannot be evaluative ("looks good", "thanks")
-- Cannot use AI voice ("Let me...", "I'll...")
+- Must be 2-12 words (CJK: 2-30 characters), under 100 characters total. Space-free Thai, Lao, Khmer and Myanmar text is counted by dictionary word segmentation instead (up to 12 words), and space-free Tibetan and Dzongkha text is counted by syllable segmentation (up to 20 syllables). On Node builds without full ICU, these segment windows are replaced by character bounds (60 characters for Thai, Lao, Khmer and Myanmar; 80 characters for Tibetan and Dzongkha)
+- Prompted to avoid evaluative phrases ("looks good", "thanks") across all languages; the deterministic filter rejects common English evaluative phrases
+- Prompted to avoid AI voice ("Let me...", "I'll...") across all languages; the deterministic filter rejects common English AI-voice prefixes
 - Cannot be multiple sentences or contain formatting (markdown, newlines)
 - Cannot be meta-commentary ("nothing to suggest", "silence")
 - Cannot be error messages or prefixed labels ("Suggestion: ...")
-- In space-delimited scripts, single-word suggestions are only allowed for common commands (yes, commit, push, etc.). A single word in Thai, Lao, Khmer or Myanmar is allowed
+- In space-delimited scripts, single-word suggestions are only allowed for common commands (yes, commit, push, etc.). A single word or syllable in Thai, Lao, Khmer, Myanmar, Tibetan or Dzongkha is allowed
 - Slash commands (e.g., `/commit`) are always allowed as single-word suggestions

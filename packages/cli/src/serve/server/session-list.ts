@@ -108,7 +108,7 @@ import {
 } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 
 const DEFAULT_SESSION_PAGE_SIZE = 20;
-const MAX_SESSION_PAGE_SIZE = 100;
+export const MAX_SESSION_PAGE_SIZE = 500;
 const MAX_ORGANIZED_SESSIONS = 50_000;
 const PAGE_SIDECAR_CONCURRENCY = 8;
 const PROMPT_TIME_ENRICH_CONCURRENCY = 16;
@@ -1217,6 +1217,16 @@ function mergeLiveSessionSummary(
       };
     } else {
       merged.worktree = worktree;
+    }
+    // Both surfaces publish the dependency list, so the durable owner picked
+    // above has to win on the nested copy too. Otherwise one row can name two
+    // different upstreams and a consumer reading `worktree` renders a link the
+    // sidecar says was cleared.
+    if (merged.dependsOnSessionIds !== undefined) {
+      merged.worktree = {
+        ...merged.worktree,
+        dependsOnSessionIds: merged.dependsOnSessionIds,
+      };
     }
   }
   // Work in flight supersedes the persisted cut-off evidence: the running
