@@ -309,7 +309,7 @@ for (const theme of ['light', 'dark']) {
 
     await hover
       .getByRole('button', { name: 'View details', exact: true })
-      .click();
+      .press('Enter');
     await compress.click();
     await expect.poll(() => submitted.length).toBe(2);
     await ring.hover();
@@ -338,7 +338,7 @@ for (const theme of ['light', 'dark']) {
     await expect(hover.getByRole('alert')).toHaveCSS('color', errorColor);
     await hover
       .getByRole('button', { name: 'View details', exact: true })
-      .click();
+      .press('Enter');
     await expect(compress).toBeEnabled();
     await expect(ring).toHaveAttribute('aria-label', '20.0% context used');
 
