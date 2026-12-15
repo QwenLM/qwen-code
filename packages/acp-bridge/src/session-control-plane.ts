@@ -13,7 +13,10 @@ import {
 import {
   applySessionStartupConfig,
   assertStartupPlanModeApplied,
+  confirmStartupAutomaticMemory,
+  extractAutomaticMemoryMeta,
   parseStartupOptions,
+  stripInternalAutomaticMemoryMeta,
   type SessionStartupConfig,
 } from './session-startup-config.js';
 import {
@@ -940,6 +943,7 @@ interface SessionEntry {
    * normal prompt FIFO if it remains undrained at idle.
    */
   midTurnMessageQueue: MidTurnQueueEntry[];
+  wakeUserInputWait?: () => void;
   /** Drains that took messages and have not answered the child yet. */
   midTurnDrainsAnswering?: number;
   /** A send-now request held until those drains have answered. */
@@ -1122,6 +1126,8 @@ interface SessionEntry {
   generatedUi?: BridgeSession['generatedUi'];
   generatedUiReceiptKnown?: true;
   generatedUiRefreshGeneration?: number;
+  automaticMemory?: 'on' | 'off';
+  automaticMemoryOptOut?: boolean;
   /** Response-mode `session/load` can return a partial replay prefix. */
   restoreReplayPartial?: true;
   restoreReplayError?: string;
@@ -3665,6 +3671,7 @@ export function createSessionControlPlane(
    */
   function settleActivePromptState(entry: SessionEntry, promptId: string) {
     if (entry.activePromptId !== promptId) return;
+    entry.wakeUserInputWait?.();
     entry.events.setEventDetailMode('full');
     delete entry.activePromptId;
     delete entry.activePromptOriginatorClientId;
@@ -5334,6 +5341,7 @@ export function createSessionControlPlane(
         /* bus already closed */
       }
       if (sessEntry.promptActive) {
+        sessEntry.wakeUserInputWait?.();
         sessEntry.promptActive = false;
         activePromptCounter--;
         touchActivity(sessEntry);
@@ -5699,7 +5707,8 @@ export function createSessionControlPlane(
     mcpServers?: BridgeSpawnRequest['mcpServers'],
     worktreeInit?: BridgeSpawnRequest,
   ): Promise<BridgeSession> {
-    const { initialCwd, onFailedSpawnTeardown, planMode } = worktreeInit ?? {};
+    const { initialCwd, onFailedSpawnTeardown, planMode, automaticMemory } =
+      worktreeInit ?? {};
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -5816,6 +5825,7 @@ export function createSessionControlPlane(
                         startupSubscriptionModel,
                     }
                   : {}),
+                ...(automaticMemory ? { automaticMemory } : {}),
               },
             });
             const newSessionRequest = harness.withWorktreeInitialization(
@@ -6021,6 +6031,17 @@ export function createSessionControlPlane(
       sessionRegistered = true;
       onSessionRegistered?.();
       seedSnapshotCaches(entry, newSessionResp);
+      await confirmStartupAutomaticMemory(
+        automaticMemory,
+        entry,
+        async () => {
+          await closeSessionImpl(entry.sessionId, undefined, {
+            reason: 'automatic_memory_not_honored',
+          });
+          sessionRemovedDuringInitialization = true;
+        },
+        () => onFailedSpawnTeardown?.(Promise.resolve(false)),
+      );
       const clientId = registerClient(entry, requestedClientId);
       // Persist the parent lineage into the child's transcript so it survives a
       // daemon restart (rehydrated by `listSessions`). The live `SessionEntry`
@@ -6207,6 +6228,9 @@ export function createSessionControlPlane(
         clientId,
         createdAt: entry.createdAt,
         ...(entry.generatedUi ? { generatedUi: entry.generatedUi } : {}),
+        ...(entry.automaticMemory
+          ? { automaticMemory: entry.automaticMemory }
+          : {}),
         ...(entry.sourceType ? { sourceType: entry.sourceType } : {}),
         ...(entry.sourceId !== undefined ? { sourceId: entry.sourceId } : {}),
         ...(entry.sourceType
@@ -7883,6 +7907,7 @@ export function createSessionControlPlane(
       entry.generatedUiReceiptKnown = true;
       entry.generatedUi = generatedUi;
     }
+    Object.assign(entry, extractAutomaticMemoryMeta(resp._meta));
     const model = resp.models?.currentModelId;
     if (typeof model === 'string' && model.length > 0) {
       entry.currentModelId = model;
@@ -8071,7 +8096,7 @@ export function createSessionControlPlane(
       artifactSnapshotUnavailable: _artifactSnapshotUnavailable,
       ...publicState
     } = state;
-    return publicState;
+    return stripInternalAutomaticMemoryMeta(publicState);
   };
 
   async function withSessionReadControl<T>(
@@ -8146,6 +8171,9 @@ export function createSessionControlPlane(
   function entryMetadataFields(entry: SessionEntry) {
     return {
       ...(entry.generatedUi ? { generatedUi: entry.generatedUi } : {}),
+      ...(entry.automaticMemory
+        ? { automaticMemory: entry.automaticMemory }
+        : {}),
       ...(entry.sourceType ? { sourceType: entry.sourceType } : {}),
       ...(entry.sourceId !== undefined ? { sourceId: entry.sourceId } : {}),
       ...(entry.displayName !== undefined
@@ -9656,6 +9684,7 @@ export function createSessionControlPlane(
         entry.hasRunningBackgroundTasks =
           state._meta['hasRunningBackgroundTasks'];
       }
+      Object.assign(entry, extractAutomaticMemoryMeta(state._meta));
       if (replayPartial === true) {
         entry.restoreReplayPartial = true;
       }
@@ -10133,6 +10162,7 @@ export function createSessionControlPlane(
     // Agent-owned state, including the writer lease, is gone before bridge
     // visibility is removed. A failed strict close remains retryable.
     if (entry.promptActive) {
+      entry.wakeUserInputWait?.();
       entry.promptActive = false;
       activePromptCounter--;
       touchActivity(entry);
@@ -11144,6 +11174,9 @@ export function createSessionControlPlane(
         ...(req.approvalMode !== undefined
           ? { approvalMode: req.approvalMode }
           : {}),
+        ...(req.automaticMemory
+          ? { automaticMemory: req.automaticMemory }
+          : {}),
       };
       const state = { dispatched: false };
       trustedStandaloneSpawnRequests.set(spawnRequest, state);
@@ -12150,6 +12183,9 @@ export function createSessionControlPlane(
                   delete meta[CHANNEL_OUTPUT_MODE_META_KEY];
                   delete meta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
                   delete meta['qwen.goalProposalApproval'];
+                  const asyncQuestions =
+                    meta['qwen.asyncUserQuestions'] === true;
+                  delete meta['qwen.asyncUserQuestions'];
                   if (
                     originatorClientId !== undefined &&
                     entry.clientIds.has(originatorClientId) &&
@@ -12158,6 +12194,7 @@ export function createSessionControlPlane(
                     !isRestoreAskUserQuestion
                   ) {
                     meta['qwen.goalProposalApproval'] = true;
+                    if (asyncQuestions) meta['qwen.asyncUserQuestions'] = true;
                   }
                   if (isRetry) {
                     meta[DAEMON_RETRY_META_KEY] = true;
@@ -14426,6 +14463,7 @@ export function createSessionControlPlane(
         workspaceCwd: entry.workspaceCwd,
         effectiveCwd: entry.effectiveCwd,
         ...(entry.worktree ? { worktree: { ...entry.worktree } } : {}),
+        ...(entry.automaticMemoryOptOut ? { automaticMemoryOptOut: true } : {}),
       };
     },
 
@@ -14990,6 +15028,7 @@ export function createSessionControlPlane(
       const entryBeforeTasks = byId.get(sessionId);
       return resolveSessionTasksStatus({
         includeWorkflows: reqOpts?.includeWorkflows === true,
+        includeMonitorEvents: reqOpts?.includeMonitorEvents === true,
         request: (p) =>
           requestSessionStatus<SessionTasksResponseWithAnchor>(
             sessionId,
@@ -15002,11 +15041,13 @@ export function createSessionControlPlane(
       });
     },
 
-    async getSessionTaskRuntime(sessionId, taskId) {
+    async getSessionTaskRuntime(sessionId, taskId, options) {
       return requestSessionStatus<ServeSessionTaskRuntimeStatus>(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
-        { taskId },
+        options?.tailBytes !== undefined
+          ? { taskId, tailBytes: options.tailBytes }
+          : { taskId },
       );
     },
 
@@ -16441,6 +16482,7 @@ export function createSessionControlPlane(
           : {}),
       };
       entry.midTurnMessageQueue.push(queuedMessage);
+      if (!queuedMessage.queueOnly) entry.wakeUserInputWait?.();
       // UI enqueues only: an anonymous enqueue (live steering) is an internal
       // delegation prompt — publishing it would surface its raw text in every
       // attached client's queue view and reconciliation snapshot.
@@ -18076,6 +18118,7 @@ export function createSessionControlPlane(
         throw error;
       }
       if (entry.promptActive) {
+        entry.wakeUserInputWait?.();
         entry.promptActive = false;
         activePromptCounter--;
         touchActivity(entry);

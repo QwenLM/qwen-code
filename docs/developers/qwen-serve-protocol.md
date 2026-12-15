@@ -222,6 +222,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'unstable_session_resume',
  'session_list', 'session_last_user_prompt_sort', 'session_recency_sort', 'session_created_at_sort', 'session_catalog_batch', 'session_info', 'session_prompt', 'session_mid_turn_message_mutation',
  'session_mid_turn_send_now',
+ 'session_async_user_questions',
  'session_cancel', 'session_events', 'session_events_multiplex',
  'slow_client_warning', 'typed_event_schema',
  'session_set_model', 'client_identity', 'client_heartbeat',
@@ -259,7 +260,7 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'workspace_display_name', 'workspace_runtime_removal', 'workspace_runtime',
  'workspace_qualified_rest_core', 'workspace_qualified_voice',
  'workspace_qualified_memory', 'extension_management_v2', 'extension_git_credentials',
- 'extension_local_path_install',
+ 'extension_local_path_install', 'versioned_workspace_extensions',
  'workspace_persisted_transcript',
  'workspace_session_export', 'workspace_archived_session_export',
  'workspace_session_live_state', 'workspace_session_live_state_batch',
@@ -400,6 +401,8 @@ The same tag also exposes workspace-qualified project-agent CRUD at `/workspaces
 
 `extension_activation_explicit_refresh` means singular and batch activation operations finish after the durable policy commit without directly refreshing active sessions. Callers that need immediate application should wait for activation success and then submit either the synchronous primary-workspace `POST /workspace/extensions/refresh`, which returns refresh counts directly, or the selected workspace's asynchronous `POST /workspaces/:workspace/extensions/refresh`, which returns a separate operation handle. The two forms are not interchangeable: the asynchronous operation records the applied generation when its full runtime reconciliation completes, while the synchronous route records nothing, so the generation reconciler still treats that workspace as pending and refreshes its sessions again on its next pass. Callers that can address a specific workspace should prefer the asynchronous form. A refresh failure does not roll back or downgrade the activation result. Daemons without this capability already include runtime refresh in activation, so compatibility clients must not submit a second refresh. The independent 30-second generation reconciler remains enabled and normally applies the committed policy by its next pass; failed reconciliation is retried by later passes.
 
+`versioned_workspace_extensions` advertises the complete versioned workspace extension HTTP contract: `POST /extensions/install` with `activation.versioned: true`, optional opaque `sourceDigest` persistence and echoing on `GET /workspaces/:workspace/extensions` alongside `versionKey` and `versionSlot`, workspace-scoped turn-reader isolation for `PUT /workspaces/:workspace/extensions/activation`, optional `suppressGlobalFallback` on workspace unbind (`DELETE /workspaces/:workspace/extensions/:extensionId/activation` and batch `state: "inherit"`), and `POST /extensions/prune`. Clients running across mixed daemon versions must preflight this tag before sending `activation.versioned: true`, `sourceDigest`, `suppressGlobalFallback`, or `POST /extensions/prune`.
+
 ### Extension Management V2 wire contract
 
 All routes use the daemon bearer authentication rules above. `X-Qwen-Client-Id` is optional for the V2 mutation routes; when supplied, it must identify a client registered with one of the mutation's target workspace runtimes. `:extensionId` is the lowercase 64-hex extension identity. `:workspace` resolves as an exact workspace id first and otherwise as a URL-encoded absolute cwd after canonicalization.
@@ -410,6 +413,7 @@ All routes use the daemon bearer authentication rules above. `X-Qwen-Client-Id` 
 | `PUT /extensions/activation`                                       | `202` global default-activation batch operation                                              |
 | `PUT /extensions/:extensionId/activation`                          | `202` global default-activation operation                                                    |
 | `POST /extensions/install`                                         | `202` install operation                                                                      |
+| `POST /extensions/prune`                                           | `202` prune unreferenced versioned slots operation (`versioned_workspace_extensions`)        |
 | `POST /extensions/check-updates`                                   | `202` update-check operation                                                                 |
 | `POST /extensions/:extensionId/update-local`                       | `202` update from a verified local ZIP when `local_extension_atomic_update_v1` is advertised |
 | `POST /extensions/:extensionId/update`                             | `202` update operation                                                                       |
@@ -496,6 +500,9 @@ The workspace projection response is:
       "extensionId": "<64 lowercase hex characters>",
       "name": "demo",
       "version": "1.2.3",
+      "versionKey": "content:demo:<sha256>",
+      "versionSlot": "1.2.3-a1b2c3d4",
+      "sourceDigest": "sha256:<opaque-caller-digest>",
       "defaultActivation": "enabled",
       "workspaceActivation": "disabled",
       "effectiveActivation": "disabled",
@@ -505,7 +512,7 @@ The workspace projection response is:
 }
 ```
 
-`workspaceActivation` is `enabled`, `disabled`, or `null` for inheritance. `activationSource` is `default`, `workspace_override`, `legacy_path_rule`, or `cli_override`. `desiredGeneration` is the durable store generation advanced by a per-workspace revision-bump offset that lives in the daemon process and resets on restart, so clients should compare generations for equality rather than assume monotonic growth. `appliedGeneration` is the latest generation the controller recorded as applied to that workspace runtime and can temporarily lag. `desiredManifestRevision` is a 16-hex token derived from the trusted workspace's `.qwen/extensions.json`: its SHA-256 prefix when the file is confined and readable, and a digest of an `invalid:` error otherwise. `appliedManifestRevision` is the revision the runtime last applied, `null` before its first reconciliation and lagging a manifest edit until the next refresh. Both revision fields are `null` when the manifest is absent or the workspace is untrusted; when the manifest is removed, `desiredManifestRevision` becomes `null` immediately while `appliedManifestRevision` keeps its prior value until the next successful refresh.
+`versionKey` and `versionSlot` are included when the selected extension is a versioned slot (and `versionKey` whenever install metadata carries one). `sourceDigest` is echoed when supplied by the caller on `POST /extensions/install` for that workspace binding (or global install for non-versioned entries). `workspaceActivation` is `enabled`, `disabled`, or `null` for inheritance. `activationSource` is `default`, `workspace_override`, `legacy_path_rule`, or `cli_override`. `desiredGeneration` is the durable store generation advanced by a per-workspace revision-bump offset that lives in the daemon process and resets on restart, so clients should compare generations for equality rather than assume monotonic growth. `appliedGeneration` is the latest generation the controller recorded as applied to that workspace runtime and can temporarily lag. `desiredManifestRevision` is a 16-hex token derived from the trusted workspace's `.qwen/extensions.json`: its SHA-256 prefix when the file is confined and readable, and a digest of an `invalid:` error otherwise. `appliedManifestRevision` is the revision the runtime last applied, `null` before its first reconciliation and lagging a manifest edit until the next refresh. Both revision fields are `null` when the manifest is absent or the workspace is untrusted; when the manifest is removed, `desiredManifestRevision` becomes `null` immediately while `appliedManifestRevision` keeps its prior value until the next successful refresh.
 
 Install requires explicit consent and an initial activation:
 
@@ -517,11 +524,12 @@ Install requires explicit consent and an initial activation:
   "ref": "optional-git-ref",
   "autoUpdate": true,
   "allowPreRelease": false,
-  "registry": "https://registry.npmjs.org"
+  "registry": "https://registry.npmjs.org",
+  "sourceDigest": "sha256:optional-opaque-caller-digest"
 }
 ```
 
-For workspace-only initial activation use `{ "scope": "workspace", "workspaceId": "target-workspace-id" }`; the target must exist and be trusted. To install or bind an isolated versioned slot for a single trusted workspace without disturbing other workspaces' active turns, pass `{ "scope": "workspace", "workspaceId": "target-workspace-id", "versioned": true, "declarationOwned": true }` (`declarationOwned` defaults to `true` when `versioned: true`; passing `versioned` or `declarationOwned` with `scope: "user"`, passing `declarationOwned` without `versioned: true`, or a declaration-owned install — `declarationOwned` omitted or `true` — from a credentialed Git source returns `400`; `declarationOwned: false` is the supported form for a credentialed Git source). Versioned installs target local workspaces; SSH workspace targets return `501`. The install scopes shared-artifact commit and declaration ownership leases to the target workspace, requests an immediate refresh only for that runtime, and returns the resolved identity fields (`extensionId`, `name`, `version`, and when present `versionKey` and `versionSlot`) in the terminal operation result. Other runtimes can still reconcile the shared store generation in the background. Requests without `versioned: true` keep the legacy shared-slot and all-runtime refresh behavior. Daemon installs accept GitHub, Git, and npm sources. When `extension_local_path_install` is advertised, they also accept an absolute path that exists on the daemon host. `ref` does not apply to npm, `ref` and `autoUpdate` do not apply to local sources, and `registry` applies only to npm. `ref`, `autoUpdate`, `allowPreRelease`, and `registry` are optional.
+For workspace-only initial activation use `{ "scope": "workspace", "workspaceId": "target-workspace-id" }`; the target must exist and be trusted. To install or bind an isolated versioned slot for a single trusted workspace without disturbing other workspaces' active turns, pass `{ "scope": "workspace", "workspaceId": "target-workspace-id", "versioned": true, "declarationOwned": true }` (`declarationOwned` defaults to `true` when `versioned: true`; passing `versioned` or `declarationOwned` with `scope: "user"`, passing `declarationOwned` without `versioned: true`, or a declaration-owned install — `declarationOwned` omitted or `true` — from a credentialed Git source returns `400`; `declarationOwned: false` is the supported form for a credentialed Git source). Versioned installs target local workspaces; SSH workspace targets return `501`. The install scopes shared-artifact commit and declaration ownership leases to the target workspace, requests an immediate refresh only for that runtime, and returns the resolved identity fields (`extensionId`, `name`, `version`, and when present `versionKey`, `versionSlot`, and `sourceDigest`) in the terminal operation result. Optional `sourceDigest` accepts an opaque non-empty string (up to 256 UTF-8 bytes, no control characters) persisted per workspace binding for workspace installs (including idempotent slot reuse; omitting `sourceDigest` on a subsequent install or idempotent reuse for that workspace clears its previously stored digest) and echoed on `GET /workspaces/:workspace/extensions`. Other runtimes can still reconcile the shared store generation in the background. Requests without `versioned: true` keep the legacy shared-slot and all-runtime refresh behavior. Daemon installs accept GitHub, Git, and npm sources. When `extension_local_path_install` is advertised, they also accept an absolute path that exists on the daemon host. `ref` does not apply to npm, `ref` and `autoUpdate` do not apply to local sources, and `registry` applies only to npm. `ref`, `autoUpdate`, `allowPreRelease`, `registry`, and `sourceDigest` are optional.
 
 When `local_extension_atomic_update_v1` is advertised, replace an installed `local` extension via `POST /extensions/:extensionId/update-local`. Get the installed ID and version from `GET /extensions` and the trusted workspace ID from `GET /capabilities`. Stage a ZIP of at most 100 MiB under the workspace, named after its lowercase SHA-256. Supply all five fields, replacing the example path and digest with the canonical absolute path on the daemon host:
 
@@ -547,7 +555,7 @@ Global and workspace activation `PUT` requests use the same body:
 { "state": "enabled" }
 ```
 
-`state` is `enabled` or `disabled`. Update, uninstall, check-updates, clear-activation, and refresh requests have no required body.
+`state` is `enabled` or `disabled`. Update, uninstall, check-updates, clear-activation, and refresh requests have no required body. Clear-activation (`DELETE /workspaces/:workspace/extensions/:extensionId/activation`) accepts an optional boolean `suppressGlobalFallback` (via query string `?suppressGlobalFallback=true` or JSON body): when `true` on a versioned workspace binding, clearing the versioned binding also records a workspace `disabled` override on any same-named non-versioned global extension in the same workspace-scoped store transaction so the global extension is not silently revived while the versioned slot becomes eligible for pruning.
 
 Batch activation requests use Extension names:
 
@@ -558,7 +566,19 @@ Batch activation requests use Extension names:
 }
 ```
 
-The workspace batch also accepts `"state": "inherit"`. Terminal global results contain `name` and `defaultActivation`; workspace results contain `name`, `workspaceActivation` (`null` for inherit), and `effectiveActivation`. Malformed names reject the request; conflicts with existing Store identities fail atomically without a partial commit. An unknown `inherit` target is not persisted, because clearing an override must not manufacture a default-activation declaration or replace later install consent.
+The workspace batch also accepts `"state": "inherit"` (and optional `"suppressGlobalFallback": true` when `state` is `"inherit"`), and scopes turn-reader checks to the target workspace so active turns in sibling workspaces do not block it. Terminal global results contain `name` and `defaultActivation`; workspace results contain `name`, `workspaceActivation` (`null` for inherit, or `"disabled"` when `suppressGlobalFallback` disables a same-named global extension), and `effectiveActivation`. Malformed names reject the request; conflicts with existing Store identities fail atomically without a partial commit. An unknown `inherit` target is not persisted, because clearing an override must not manufacture a default-activation declaration or replace later install consent.
+
+When `versioned_workspace_extensions` is advertised, `POST /extensions/prune` reclaims unreferenced versioned slots under `<QWEN_HOME>/extension-versions/` (never primary global extensions under `<QWEN_HOME>/extensions/`). It accepts an optional JSON body:
+
+```json
+{
+  "dryRun": false,
+  "missingWorkspaces": true,
+  "pruneDisabled": false
+}
+```
+
+All three fields are optional booleans defaulting to `false`. `dryRun: true` previews reclaimable slots without modifying disk or store state. `missingWorkspaces: true` drops version bindings whose workspace directories no longer exist on disk before pruning. `pruneDisabled: true` detaches disabled-only versioned slots (slots with no enabled workspace reference), recording a workspace `disabled` override on any same-named non-versioned global extension so reclaiming a disabled slot never revives the global copy. Extensions declared in any registered trusted local workspace's `.qwen/extensions.json` are protected from pruning. The route returns `202` with a terminal result containing `status: "pruned"`, `dryRun`, `removedWorkspaceRefs`, and `pruned` (`[{ extensionId, name, versionSlot }]`), and honors `?waitForTurnDrainMs=...`.
 
 Every accepted asynchronous mutation returns:
 
@@ -726,6 +746,21 @@ Clients pre-flight `autofix_pr_watches_batch` once before batching polls and
 retain the single-workspace `GET` routes for single-workspace daemons and older
 daemons.
 
+**Autofix PR fleet control (`process-global` scope).** The daemon also mounts
+three authenticated process-global routes governing the shared autofix PR
+repair concurrency gate (`serve.autofixPr`):
+
+- `GET /autofix-pr/fleet` (`read` rate-limit tier, `Cache-Control: no-store`):
+  returns `{ v: 1, paused, maxConcurrentRounds, centralDriverEnabled, running, queued }`
+  where each `running` entry carries `{ prKey, sessionId, workspaceCwd, startedAt }`
+  and each `queued` entry carries `{ prKey, sessionId, workspaceCwd, enqueuedAt, reason }`.
+- `POST /autofix-pr/fleet/pause` (`mutation` rate-limit tier): idempotently
+  freezes further dispatches from the wait queue without interrupting rounds
+  already running, answering `200` `{ ok: true, paused: true }`.
+- `POST /autofix-pr/fleet/resume` (`mutation` rate-limit tier): idempotently
+  clears the pause and drains queued PRs in FIFO order up to
+  `maxConcurrentRounds`, answering `200` `{ ok: true, paused: false }`.
+
 **Conditional tags.** These feature tags are advertised only when their deployment toggle, runtime wiring, or availability condition is active. Tag presence means the documented behavior is available; absence means either an older daemon predating the tag or a current daemon where that condition is false. Currently:
 
 <!-- conditional-serve-features:start -->
@@ -756,6 +791,7 @@ daemons.
 | `standalone_sessions_v1`                 | the daemon has installed the complete standalone-session runtime, lifecycle coordinator, durable deletion journal, managed-directory implementation, and `/standalone/sessions` route family. Direct embeds without the complete dependency graph omit both the routes and this tag.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `standalone_session_options_v1`          | the complete standalone-session runtime is installed (same condition as `standalone_sessions_v1`), so the read-only, sessionless `GET /standalone/session-options` route is registered on the internal Conversations runtime.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `session_pr_refresh`                     | the session PR refresh coordinator is active (`QWEN_SESSION_PR_REFRESH_MINUTES` not `0` and `sessionPrRefreshBound` installed on `app.locals`), so `POST /workspaces/:workspace/session/:id/prs/:number/refresh` can refresh one bound pull request on demand for a selected trusted workspace runtime. Independent from `workspace_qualified_rest_core` so older daemons or daemons with PR refresh disabled omit the tag.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `session_pr_actions`                     | the private Hosted Harness profile is not active. Exposes selected-runtime trusted-workspace GitHub pull request actions (`POST /workspaces/:workspace/session/:id/prs/:number/update-branch`, `GET /workspaces/:workspace/session/:id/prs/:number/blocking-reviews`, and `POST /workspaces/:workspace/session/:id/prs/:number/reviews/:reviewId/dismiss`) restricted to open GitHub PR bindings on allowed hosts, with best-effort post-action refresh when `sessionPrRefreshBound` is available.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `session_artifacts_persistence`          | session artifact persistence is wired for the runtime.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `session_artifact_library`               | Session artifact persistence is wired; supports trusted workspace-owner reads/removal of live, cold, and archived registrations via `/workspaces/:workspace/session/:id/artifact-library`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `workspace_artifact_library`             | Persisted workspace-wide artifact queries, batch session queries and explicit-pair removal via `/workspaces/:workspace/artifact-library`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -998,6 +1034,74 @@ minutes cannot have its payload pulled out from under it.
 Clicking the button in the ready state explicitly restarts the entire daemon
 and interrupts its active sessions.
 
+### `GET /daemon/cleanup` and `POST /daemon/cleanup`
+
+Authenticated operator control of the daemon's background disk reclaim,
+independent of the selected workspace. Like `/daemon/update` these are
+process-global routes: they sweep global `~/.qwen` storage and every registered
+workspace, and they are restricted to the primary listener and its daemon
+runtime token (or the explicitly trusted loopback deployment without a token).
+Any other listener or credential returns `403 cleanup_connection_unsupported`.
+POST additionally passes the strict mutation gate's daemon operator authority.
+
+The controller owns exactly three categories, in this order: `tool-results`
+(aged direct file children of each runtime base's `tool-results/` directories),
+`updates` (old managed npm version directories, keeping the newest
+`serve.cleanup.keepUpdateVersions` plus the active and lease-protected ones),
+and `agent-worktrees` (stale ephemeral `agent-<7hex>` worktrees under each
+workspace repository's configured worktree root). Session-scoped sweeping and
+LRU eviction belong to the housekeeping engine driven by
+`general.cleanupPeriodDays`, not to this surface.
+
+`GET` returns `{ categories, cleanupStatus }` with `Cache-Control: no-store`.
+`categories` is the fixed ordered list above; `cleanupStatus` is the same
+projection as `runtime.cleanup` on `/daemon/status`: `enabled`, `running`,
+`intervalMs`, and `lastRun` (`null` until a pass that did work finishes, then
+`reason`, `startedAt`, `finishedAt`, `durationMs`, `totalRemoved`,
+`totalReclaimedBytes`, `totalErrors`).
+
+`POST` runs one pass and returns `{ cleanup, cleanupStatus }`. The body is
+optional JSON: `{ "dryRun": true }` previews without deleting, and
+`{ "categories": ["updates"] }` limits the pass to a subset. An absent body is a
+real, all-category run. Unknown keys, a non-boolean `dryRun`, an empty or unknown
+category list, and an array payload return `400 invalid_cleanup_request`. Scalar
+JSON (`123`, `null`, `true`, a bare string) is refused earlier by the daemon's
+strict body parser with a plain `400`, before the route's own validation runs. A
+body that is present but not parsed as JSON — a form-encoded or chunked
+non-JSON request — returns `415 unsupported_cleanup_media_type` rather than
+being read as "no parameters", so `curl -d '{"dryRun":true}'` can never become a
+forced destructive sweep. A second mutating pass while one is in flight returns
+`409 cleanup_in_progress`; dry-run previews are still allowed during a run. An
+unexpected failure returns `500 daemon_cleanup_failed`.
+
+Each `cleanup` report carries `dryRun`, `reason`, `startedAt`, `finishedAt`,
+`durationMs`, per-category rows (`category`, `removed`, `reclaimedBytes`,
+`errors`, and optional `skipped` / `skipReason`), and the totals. A category
+that could not enumerate or delete everything reports `skipped: true` with a
+reason such as `enumeration_incomplete` or `managed_updates_unreadable`; a
+scheduled pass that is still inside its throttle window reports
+`throttled_fresh`. Manual POST passes force a run and ignore that window.
+
+Scheduling is driven by `serve.cleanup.*` (`enabled`, `intervalHours`,
+`keepUpdateVersions`, `staleAgentWorktreeDays`). The resolver re-reads settings
+on every pass, so edits apply without a restart; only user/system scope applies,
+and workspace settings are stripped and warned about like other restricted
+`serve.*` keys. `intervalHours` must be an integer in 1–596 (the largest whole
+hour whose millisecond delay stays below Node's `setTimeout` ceiling); invalid
+values fall back to the defaults rather than being clamped. A scheduled pass
+stamps a per-primary-workspace throttle marker only when every requested
+category completed with zero errors, so a failed or partially enumerated pass
+retries on the next tick instead of being sealed for a full interval. Disk
+pressure reported by the shared disk-space monitor can force an extra pass after
+a startup delay, subject to its own cooldown.
+
+The CLI equivalent is `qwen daemon cleanup [--dry-run] [--category <list>]
+[--port <port>] [--json]`. It discovers the sole local daemon (or the one named
+by `--port`), verifies the listener identity, and sends the same POST with the
+sidecar runtime token. It exits `1` when the report carries errors or when every
+requested category was skipped, and prints `Daemon cleanup incomplete (every
+category was skipped)` in that case rather than claiming a completed reclaim.
+
 ### `GET /daemon/status`
 
 Read-only operator diagnostics. Unlike `/health`, this is a normal daemon API:
@@ -1191,6 +1295,8 @@ runtime routes return `503`.
 `limits.maxRegisteredWorkspaces` is additive and reports the resolved user registration cap (default 256, configurable from 1 through 256). `limits.maxChannelControlWorkspaces` reports the independent control/recovery owner cap of 25 on the standard daemon, even while channels are disabled. Custom controllers advertise that field only when they enforce it. These fields are present on both bootstrap and ready responses; older daemons may omit them. The channel controller rejects transitional owner unions over its cap with `409 channel_control_workspace_limit_reached` before constructing candidate workers; an initial boot-time union over the cap fails startup before the listener is published, so it has no HTTP surface. Registration capacity does not determine the SDK channel timeout.
 
 `limits.maxTotalSessions` is additive. `null` means the effective daemon-wide fresh-session cap is disabled. When the resolved registration capacity (default 256, configurable through `QWEN_SERVE_MAX_WORKSPACES` or embedded `maxRegisteredWorkspaces`) exceeds 25 and `--max-total-sessions` is omitted, the standard daemon uses a fixed total of 800, even with one startup workspace. At registration capacities of 25 or less, several startup/restored workspaces with a finite `maxSessionsPerWorkspace` derive the effective total once as `maxSessionsPerWorkspace * workspaceCount` over that same startup-plus-restored count; one startup or restored workspace retains an unlimited default. Explicit total limits, including disabled values, take precedence. Later dynamic registration does not recompute the total. Direct `createServeApp` embeds must supply their own shared admission policy. When set, it limits fresh session creation across the daemon and reports total-limit failures with the existing `session_limit_exceeded` error shape plus `scope: "total"`.
+
+`runtime.cleanup` is additive and reports the background disk-reclaim controller: `enabled` (the resolved `serve.cleanup.enabled`), `running` (a pass is in flight), `intervalMs` (the resolved scheduled interval), and `lastRun` — `null` until a pass that did work finishes, then `reason` (`scheduled`, `manual`, or `pressure`), `startedAt`, `finishedAt`, `durationMs`, `totalRemoved`, `totalReclaimedBytes`, and `totalErrors`. A pass whose every category was skipped leaves `lastRun` unchanged, so a stale `lastRun` never reads as a fresh reclaim. The block is present on ready responses when the controller is wired; the bootstrap projection and the hosted-harness profile omit it, so its absence is not "cleanup disabled" — read `enabled` when the block is present. The same projection is returned as `cleanupStatus` by [`GET /daemon/cleanup`](#get-daemoncleanup-and-post-daemoncleanup), which also documents the categories, scheduling, and throttle contract. The SDK mirror carries it as an additive optional member.
 
 `runtime.channel.live` reports the ACP bridge channel inside the daemon. When
 one or more managed workspace runtimes (including draining, transitioning, and
@@ -3121,6 +3227,16 @@ top-level session). Agents launched by the top-level session omit
 `parentAgentId` and `parentName`; clients should treat all three fields as
 optional and fall back to a flat list when they are absent.
 
+Monitor tasks may carry optional `cwd`, `maxEvents`, `idleTimeoutMs`, and a
+bounded `recentEvents` ring (`{ at, line }[]`, at most 50 sanitized entries).
+Running monitors include `recentEvents` in the default snapshot once their
+bounded ring buffer (capped at 50 events and 8 KiB aggregate UTF-8 text) is
+non-empty; settled monitors omit it unless the request passes
+`?includeMonitorEvents=true` (ACP `_qwen/session/tasks` parameter
+`includeMonitorEvents`) so a client with an open monitor detail panel can still
+inspect the final buffered events without re-sending settled rings on every
+list poll.
+
 With `?includeSubSessions=true` (capability `session_sub_session_send`), the
 response also carries `subSessions`: the `sent` launches the daemon reports
 back to this session, from `POST /session/:id/sub-sessions` or from the
@@ -3146,13 +3262,17 @@ re-read this route.
 
 ### `GET /session/:id/tasks/:taskId/runtime`
 
-On-demand detail for one shell task. `GET /session/:id/tasks` carries lifecycle
-facts only; this route reads the captured output file and probes the process
-tree, so an open detail panel asks for it separately.
+On-demand detail for one shell task. `GET /session/:id/tasks` carries task
+lifecycle metadata (plus bounded `recentEvents` rings for monitors as noted
+above), without reading shell output files or probing shell process trees; this
+route reads the captured output file and probes the process tree, so an open
+shell detail panel asks for it separately.
 
 The ACP method is `_qwen/session/task_runtime`, with `sessionId` and `taskId`
-parameters. Both transports resolve the live session owner; ACP also requires
-the connection to own the session.
+parameters and an optional positive integer `tailBytes` (HTTP query
+`?tailBytes=`). Invalid `tailBytes` values return HTTP 400 or ACP
+`INVALID_PARAMS` naming `tailBytes`. Both transports resolve the live session
+owner; ACP also requires the connection to own the session.
 
 The path's `taskId` is resolved against the session's own shell registry;
 callers never pass a file path. When a completed, failed, or cancelled shell
@@ -3172,8 +3292,21 @@ is sampled only while running):
   "taskId": "bg_0123abcd",
   "runtime": {
     "memoryBytes": 104857600,
+    "processState": "R",
+    "cpuTimeMs": 14250,
+    "childProcesses": [
+      {
+        "pid": 4012,
+        "command": "node gh-pr-watch.mjs 20309",
+        "state": "R"
+      }
+    ],
+    "childProcessCount": 1,
+    "processSampledAt": 1700000001200,
+    "outputRedirectedTarget": "/tmp/watch.log",
     "outputBytes": 65536,
     "outputModifiedAt": 1700000000000,
+    "outputAgeMs": 1200,
     "outputTail": "ready in 120ms\n",
     "outputTailTruncated": true
   }
@@ -3223,10 +3356,24 @@ render evicted tasks without widening `GET /session/:id/tasks`. `runtime` is
 sidecar on disk, or is not a shell task. `memoryBytes` is the resident set of
 the shell's process tree, sampled only while the task is running; shared pages
 are counted once per process, and a container sandbox may expose only the
-wrapper process. `outputTail` is capped at the same 8 KiB limit used by the
-completion notification, and `outputTailTruncated` marks a tail that starts
-mid-file. `outputError` is set when the file cannot be read; fields from a part
-that did succeed may still be present.
+wrapper process. `processState` is a normalized active-state code (`R`, `S`,
+`D`, `T`, `Z`) chosen across the process tree; `cpuTimeMs` is cumulative
+process-tree CPU time; `childProcesses` is a bounded summary (at most five
+descendants) while `childProcessCount` reports the total descendant count.
+Process-tree samples are cached for a short minimum interval (with in-flight
+single-flight deduplication) so repeated read-only polls (for example detail
+polling plus a download click) do not respawn the OS probe; `processSampledAt`
+reports the epoch ms when the process sample was collected so clients can
+distinguish fresh CPU samples from cached ones. `outputAgeMs` is the age of
+the captured file at sample time so clients do not compare browser and daemon
+clocks. `outputRedirectedTarget`
+is a purely static heuristic hint derived from the command string (it never
+opens or reads the target path), and `outputTail` is capped at the same 8 KiB
+limit used by the completion notification unless `?tailBytes=<positive-int>`
+(`tailBytes` in ACP) asks for more; requests are clamped to 64 KiB and
+`outputTailTruncated` marks a tail that starts mid-file. `outputError` is set
+when the file cannot be read; fields from a part that did succeed may still be
+present.
 
 ### `POST /session/:id/tasks/:taskId/workflow-action`
 
@@ -3988,7 +4135,7 @@ Query parameters:
 | -------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `archiveState` | no       | `active` (default) or `archived`. Any other value returns `400 { code: "invalid_archive_state" }`.                                                                                              |
 | `cursor`       | no       | Pagination cursor from the previous response.                                                                                                                                                   |
-| `size`         | no       | Page size. Invalid values return `400 { code: "invalid_cursor" }` or the existing page-size validation.                                                                                         |
+| `size`         | no       | Page size (default 20, clamped to 1–500). Invalid values return `400 { code: "invalid_cursor" }` or the existing page-size validation.                                                          |
 | `view`         | no       | Omit for the legacy recent list. `organized` opts into server-side pinned/group ordering and adds optional organization fields. Any other value returns `400 { code: "invalid_session_view" }`. |
 | `group`        | no       | Only meaningful with `view=organized`. `all` (default), `pinned`, `ungrouped`, or a custom group id. Unknown group ids return `404 { code: "group_not_found" }`.                                |
 | `liveOnly`     | no       | `1` lists only sessions currently live in the workspace bridge, ignoring persisted history. Requires a trusted workspace and rejects the incompatibilities described above.                     |
@@ -4346,6 +4493,24 @@ If a crash during a move left both transcripts, session deletion can reclaim res
 When `multi_workspace_sessions` is advertised, live-session operations identify their workspace from the `sessionId`; clients do not add a workspace selector to the URL. In addition to the existing owner-routed lifecycle operations, this applies to `PATCH /session/:id/metadata`, `POST /session/:id/recap`, `POST /session/:id/mod-row`, `POST /session/:id/generate`, `POST /session/:id/btw`, `POST /session/:id/btw/stream`, `DELETE /session/:id/btw/stream/:requestId`, `POST /session/:id/mid-turn-message`, `GET /session/:id/mid-turn-messages`, `POST /session/:id/mid-turn-messages/send-now`, `DELETE /session/:id/mid-turn-messages/:messageId`, `POST /session/:id/tasks/:taskId/cancel`, `POST /session/:id/goal/clear`, `POST /session/:id/continue`, `POST /session/:id/language`, `POST /session/:id/artifacts`, `DELETE /session/:id/artifacts/:artifactId`, `GET /session/:id/sources`, `POST /session/:id/sources`, `DELETE /session/:id/sources/:sourceId`, `GET /session/:id/generated-ui/state/:cardId`, and `PUT /session/:id/generated-ui/state/:cardId`. The daemon routes each request to the trusted runtime that owns the live session. An untrusted non-primary owner returns `403 untrusted_workspace`, a missing live owner returns `404 session_not_found`, and an ambiguous owner fails closed with `500 ambiguous_session_owner`.
 
 This rule is live-session-only and does not make every workspace-less session route multi-workspace-aware. Persisted or archived operations use their documented workspace-qualified routes. `POST /session/:id/branch`, `POST /session/:id/fork`, and `POST /session/:id/cd` intentionally remain primary-only and return `non_primary_session_route_not_supported` for non-primary owners.
+
+### Asynchronous user questions
+
+With `session_async_user_questions`, an attached interactive client can send
+`_meta["qwen.asyncUserQuestions"] = true` on a prompt. Render the questions
+in the completed `ask_user_question_async` tool call's input. The tool result
+acknowledges publication only. Use the normal mid-turn message queue for a
+reply during execution, or a regular prompt after the session becomes idle.
+Send the following user text with the original tool call ID and zero-based
+question index. Escape `<` as `\u003c` inside the JSON so answer text cannot
+close the envelope. A reply never approves a tool or a plan.
+
+```text
+<ask_user_reply>{"toolUseId":"call_1","answers":[{"questionIndex":0,"answer":"Customers"}]}</ask_user_reply>
+```
+
+`wait_for_user_input` waits up to 30 seconds for user input. The ordinary
+tool boundary delivers it. A timeout supplies no answer.
 
 ### Mid-turn messages
 

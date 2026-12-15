@@ -104,6 +104,7 @@ import {
   resolveContentGeneratorConfigWithSources,
 } from '../core/contentGenerator.js';
 import { tokenLimit } from '../core/tokenLimits.js';
+import { applyLocalServerContextWindowProbe } from '../providers/model-discovery.js';
 import {
   getRuntimeContentGenerator,
   isTopLevelSession,
@@ -155,9 +156,11 @@ import {
   type SendSdkMcpMessage,
 } from '../tools/mcp-client.js';
 import { setMemoryFilename } from '../utils/memory-constants.js';
+import type { SessionAutomaticMemoryPolicy } from '../memory/automatic-memory-policy.js';
 import { canUseRipgrep } from '../utils/ripgrepUtils.js';
 import { recordStartupEvent } from '../utils/startupEventSink.js';
 import { ToolRegistry, type ToolFactory } from '../tools/tool-registry.js';
+import * as interaction from './interaction-tools.js';
 import type { McpBudgetEvent } from '../tools/mcp-client-manager.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
@@ -349,6 +352,7 @@ import {
 } from '../utils/sessionIdContext.js';
 import { Storage } from './storage.js';
 import { SESSION_RECENCY_SUFFIX } from '../services/session-recency.js';
+import { SESSION_CWD_SIDECAR_SUFFIX } from '../services/session-cwd-sidecar.js';
 import {
   ChatRecordingService,
   type ChatRecordingFailureEvent,
@@ -879,6 +883,8 @@ export interface ExtensionInstallMetadata {
   installId?: string;
   /** Deterministic version locator key for multi-version store entries. */
   versionKey?: string;
+  /** Optional opaque caller-supplied source digest (e.g. archive SHA-256). */
+  sourceDigest?: string;
   credentialPersistence?: 'stored';
   originSource?: ExtensionOriginSource;
   releaseTag?: string; // Only present for github-release and npm installs.
@@ -1125,7 +1131,7 @@ export interface ConfigParameters {
    * `'full'` renders name + description (default for direct Config construction,
    * preserving existing behavior); `'names'` renders names only, with
    * descriptions discovered on demand via the Skill tool's `query` parameter.
-   * Sourced from `settings.skills.listing` (product default `'names'`).
+   * Sourced from `settings.skills.listing` (product default `'full'`).
    */
   skillListingMode?: 'full' | 'names';
   /**
@@ -1597,6 +1603,7 @@ export interface ConfigParameters {
   worktree?: WorktreeSettings;
   /** Enable managed auto-memory background extraction and dream. Defaults to true. */
   enableManagedAutoMemory?: boolean;
+  automaticMemory?: SessionAutomaticMemoryPolicy;
   /** Enable managed auto-dream consolidation separately from extraction. Defaults to true. */
   enableManagedAutoDream?: boolean;
   /**
@@ -3090,6 +3097,8 @@ export class Config {
   private readonly executionShutdown = new AbortController();
   private executionCleanupPromise?: Promise<void>;
   private readonly modelProposedGoals: ModelProposedGoalsMode;
+  private asyncUserQuestionHostSupported = false;
+  private asyncUserQuestionWaiter?: interaction.Waiter;
   private goalProposalHostSupported = false;
   private goalProposalTurnKey: string | undefined;
   private readonly skipWorkflowUsageWarning: boolean = false;
@@ -3166,6 +3175,7 @@ export class Config {
   private readonly plansDirectoryConfigured: boolean;
   private readonly defaultFileEncoding: FileEncodingType | undefined;
   private readonly enableManagedAutoMemory: boolean;
+  private automaticMemoryPolicy: SessionAutomaticMemoryPolicy;
   private readonly enableManagedAutoDream: boolean;
   private readonly enableTeamMemory: boolean;
   private readonly enableTeamMemorySync: boolean;
@@ -3854,6 +3864,7 @@ export class Config {
       proxy: this.proxy,
     });
     this.enableManagedAutoMemory = params.enableManagedAutoMemory ?? true;
+    this.automaticMemoryPolicy = params.automaticMemory ?? 'default';
     this.enableManagedAutoDream = params.enableManagedAutoDream ?? true;
     this.enableTeamMemory = params.enableTeamMemory ?? false;
     this.enableTeamMemorySync = params.enableTeamMemorySync ?? false;
@@ -4074,6 +4085,7 @@ export class Config {
           : undefined,
       );
       await this.bindSessionExecutionEngine();
+      await this.bindSessionAutomaticMemory();
       // Overlap ACP's binary health check with resource I/O in this request.
       if (
         this.getExperimentalZedIntegration() &&
@@ -4158,6 +4170,15 @@ export class Config {
     // A Managed Session log records its owner itself, before its header.
     if (this.managedSession) return;
     await this.chatRecordingService?.recordExecutionEngine(engine);
+  }
+
+  private async bindSessionAutomaticMemory(): Promise<void> {
+    if (this.sessionRestoreProjectionSource || this.sessionData) {
+      if (this.chatRecordingService?.getSessionAutomaticMemory() === 'off')
+        this.automaticMemoryPolicy = 'off';
+    } else if (this.automaticMemoryPolicy === 'off') {
+      await this.chatRecordingService?.recordSessionAutomaticMemory('off');
+    }
   }
 
   private async initializeInternal(
@@ -5386,7 +5407,11 @@ export class Config {
     return (
       this.getContentGeneratorConfig()?.contextWindowSize ??
       this.modelsConfig.getGenerationConfig().contextWindowSize ??
-      tokenLimit(this.getModel(), 'input')
+      tokenLimit(this.getModel(), 'input', {
+        baseUrl:
+          this.getContentGeneratorConfig()?.baseUrl ??
+          this.modelsConfig.getGenerationConfig().baseUrl,
+      })
     );
   }
 
@@ -5829,6 +5854,12 @@ export class Config {
     );
     const newContentGeneratorConfig = config;
     const requestModel = getRequestModel(newContentGeneratorConfig);
+    await applyLocalServerContextWindowProbe(
+      newContentGeneratorConfig,
+      sources,
+      authMethod,
+      requestModel,
+    );
     const deepSeekRoute =
       getBuiltinDeepSeekReasoning({
         ...priorGeneration,
@@ -6842,7 +6873,11 @@ export class Config {
   getModelPreferenceContextLimit(): number {
     return (
       this.modelPreferenceDefaults?.contextWindowSize ??
-      tokenLimit(stripRuntimeSnapshotPrefix(this.getModel()), 'input')
+      tokenLimit(stripRuntimeSnapshotPrefix(this.getModel()), 'input', {
+        baseUrl:
+          this.getContentGeneratorConfig()?.baseUrl ??
+          this.modelsConfig.getGenerationConfig().baseUrl,
+      })
     );
   }
 
@@ -6905,7 +6940,9 @@ export class Config {
       const contextWindow = preference?.contextWindow;
       const contextLimit =
         defaults.contextWindowSize ??
-        tokenLimit(stripRuntimeSnapshotPrefix(config.model), 'input');
+        tokenLimit(stripRuntimeSnapshotPrefix(config.model), 'input', {
+          baseUrl: config.baseUrl,
+        });
       config.contextWindowSize = defaults.contextWindowSize;
       sources['contextWindowSize'] = defaults.contextWindowSource;
       if (
@@ -8005,6 +8042,7 @@ export class Config {
       `${this.sessionId}.artifacts.json`,
       `${this.sessionId}.goal.json`,
       `${this.sessionId}.attribution.json`,
+      `${this.sessionId}${SESSION_CWD_SIDECAR_SUFFIX}`,
     ].map((fileName) => ({
       from: path.join(oldStorage.getProjectDir(), 'chats', fileName),
       to: path.join(newStorage.getProjectDir(), 'chats', fileName),
@@ -8182,6 +8220,13 @@ export class Config {
     }
     this.targetDir = expected;
     this.cwd = expected;
+    const recorder = this.chatRecordingService;
+    if (
+      recorder &&
+      typeof recorder.writeWorkingDirectoryMarker === 'function'
+    ) {
+      recorder.writeWorkingDirectoryMarker(expected);
+    }
     await this.hookSystem?.refreshFileWatchingForWorkingDirectory();
     resetPreloadedContentGenerator(this.contentGenerator);
     await this.refreshCurrentRuntimeStatus(expected);
@@ -9751,11 +9796,13 @@ export class Config {
 
   /** Managed-memory policy for the system prompt, without legacy indexes. */
   getAutoMemoryPrompt(): string {
+    if (this.automaticMemoryPolicy === 'off') return '';
     return this.autoMemoryPrompt;
   }
 
   /** Latest legacy catalog; scoped maintenance configs suppress it. */
   getAutoMemoryContext(): string {
+    if (this.automaticMemoryPolicy === 'off') return '';
     // Scoped maintenance configs override the policy getter to suppress session
     // memory. Respect that override rather than inheriting the parent's catalog.
     return this.memoryRecallMode === 'legacy' && this.getAutoMemoryPrompt()
@@ -11710,6 +11757,28 @@ export class Config {
     this.mcpAppHostSupported = supported;
   }
 
+  setAsyncUserQuestionHostSupported(supported: boolean): void {
+    this.asyncUserQuestionHostSupported = supported;
+  }
+
+  getAsyncUserQuestionHostSupported(): boolean {
+    return (
+      this.asyncUserQuestionHostSupported &&
+      this.getExperimentalZedIntegration() &&
+      !this.isWorkspaceAgentSession()
+    );
+  }
+
+  setAsyncUserQuestionWaiter(waiter: interaction.Waiter | undefined): boolean {
+    const changed = !!this.asyncUserQuestionWaiter !== !!waiter;
+    this.asyncUserQuestionWaiter = waiter;
+    return changed;
+  }
+
+  getAsyncUserQuestionWaiter() {
+    return interaction.getWaiter(this, this.asyncUserQuestionWaiter);
+  }
+
   setGoalProposalHostSupported(supported: boolean): void {
     this.goalProposalHostSupported = supported;
   }
@@ -12141,8 +12210,20 @@ export class Config {
     return this.stopHookBlockingCap;
   }
 
+  getAutomaticMemoryPolicy(): SessionAutomaticMemoryPolicy {
+    return this.automaticMemoryPolicy;
+  }
+  getEffectiveAutomaticMemory(): 'on' | 'off' {
+    return this.isManagedMemoryAvailable() && this.getManagedAutoMemoryEnabled()
+      ? 'on'
+      : 'off';
+  }
+  private isAutoMemoryOff(): boolean {
+    return !!this.shellExecutionSandbox || this.automaticMemoryPolicy === 'off';
+  }
+
   getManagedAutoMemoryEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     return (
       this.enableManagedAutoMemory && !this.getBareMode() && !this.isSafeMode()
     );
@@ -12154,7 +12235,7 @@ export class Config {
    * for tests / power users ('0' forces off, '1' forces on).
    */
   getTeamMemoryEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     if (this.getBareMode() || this.provisionalWorkspace) {
       return false;
     }
@@ -12175,7 +12256,7 @@ export class Config {
    * Off by default since it mutates the repo and pushes. Inert in bare mode.
    */
   getTeamMemorySyncEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     if (this.getBareMode() || this.provisionalWorkspace) {
       return false;
     }
@@ -12203,7 +12284,7 @@ export class Config {
    * consolidation for the life of the process.
    */
   getStructuredMemoryRecallEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     if (this.getBareMode() || this.isSafeMode()) return false;
     const override = process.env['QWEN_CODE_MEMORY_STRUCTURED_RECALL'];
     if (override === '0') {
@@ -12216,12 +12297,12 @@ export class Config {
   }
 
   isManagedMemoryAvailable(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     return this.enableManagedAutoMemory && !this.getBareMode();
   }
 
   getManagedAutoDreamEnabled(): boolean {
-    if (this.shellExecutionSandbox) return false;
+    if (this.isAutoMemoryOff()) return false;
     return (
       this.enableManagedAutoDream && !this.getBareMode() && !this.isSafeMode()
     );
@@ -14075,14 +14156,7 @@ export class Config {
         const { LSTool } = await import('../tools/ls.js');
         return new LSTool(this);
       });
-      if (resolveInteractionMode(this) !== 'headless') {
-        await registerLazy(ToolNames.ASK_USER_QUESTION, async () => {
-          const { AskUserQuestionTool } = await import(
-            '../tools/askUserQuestion.js'
-          );
-          return new AskUserQuestionTool(this);
-        });
-      }
+      await interaction.registerTools(this, registry, registerLazy, options);
       await registerExecIfEnabled();
       await registerStructuredOutputIfRequested();
       return registry;
@@ -14250,27 +14324,7 @@ export class Config {
       );
       return new ReportFindingsTool();
     });
-    const supportsUserInteraction = resolveInteractionMode(this) !== 'headless';
-    if (supportsUserInteraction) {
-      await registerLazy(ToolNames.ASK_USER_QUESTION, async () => {
-        const { AskUserQuestionTool } = await import(
-          '../tools/askUserQuestion.js'
-        );
-        return new AskUserQuestionTool(this);
-      });
-    }
-    if (!this.sdkMode && (supportsUserInteraction || options?.forSubAgent)) {
-      await registerLazy(ToolNames.EXIT_PLAN_MODE, async () => {
-        const { ExitPlanModeTool } = await import('../tools/exitPlanMode.js');
-        return new ExitPlanModeTool(this);
-      });
-    }
-    if (!this.sdkMode && supportsUserInteraction) {
-      await registerLazy(ToolNames.ENTER_PLAN_MODE, async () => {
-        const { EnterPlanModeTool } = await import('../tools/enterPlanMode.js');
-        return new EnterPlanModeTool(this);
-      });
-    }
+    await interaction.registerTools(this, registry, registerLazy, options);
     await registerLazy(ToolNames.ENTER_WORKTREE, async () => {
       const { EnterWorktreeTool } = await import('../tools/enter-worktree.js');
       return new EnterWorktreeTool(this);

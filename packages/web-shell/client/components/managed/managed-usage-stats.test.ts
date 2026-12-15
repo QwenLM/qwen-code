@@ -37,12 +37,209 @@ describe('managedDiagnosticStatsToUsageSnapshot', () => {
       expect(totals.cached).toBe(20);
       expect(totals.output).toBe(10);
       expect(totals.requests).toBe(1);
-      expect(totals.legacySpeed).toBe(true);
+      expect(totals.legacySpeed).toBe(false);
       expect(outputSpeed(totals.generation, totals.legacySpeed)).toBeCloseTo(
-        (10 * 1000) / 900,
+        (10 * 1000) / 1_000,
         5,
       );
     }
+  });
+
+  it('matches Daemon effective output speed (outputTokens / (ttftMs + generationMs)) from recent samples and aligned buckets', () => {
+    const base = diagnosticStats.statistics!;
+    const modelKey = 'a'.repeat(64);
+    const alignedBucket = {
+      ...base.totals,
+      requests: {
+        total: 3,
+        success: 3,
+        error: 0,
+        cancelled: 0,
+        interrupted: 0,
+      },
+      tokens: {
+        prompt: 3_000,
+        candidates: 600,
+        total: 3_600,
+        cached: 1_500,
+        thoughts: 0,
+      },
+      usageKnown: {
+        prompt: 3,
+        candidates: 3,
+        total: 3,
+        cached: 3,
+        thoughts: 3,
+      },
+      latencyMs: 9_600,
+      timing: {
+        ttftCount: 3,
+        totalTtftMs: 3_600,
+        generationCount: 3,
+        totalGenerationMs: 6_000,
+        throughputOutputTokens: 600,
+      },
+    };
+    const stats: ManagedDiagnosticStats = {
+      ...diagnosticStats,
+      statistics: {
+        ...base,
+        totals: alignedBucket,
+        models: [
+          {
+            key: modelKey,
+            name: 'model-a',
+            nameTruncated: false,
+            metrics: alignedBucket,
+          },
+        ],
+        recent: [1, 2, 3].map((idx) => ({
+          executionId: `00000000-0000-4000-8000-00000000000${idx}`,
+          source: 'main' as const,
+          modelKey,
+          at: idx * 5_000,
+          outcome: 'success' as const,
+          durationMs: 3_200,
+          ttftMs: 1_200,
+          generationMs: 2_000,
+          outputTokens: 200,
+          failureKind: null,
+          statusCode: null,
+          backoffRetryOrdinal: 0,
+        })),
+        samplesTruncated: false,
+      },
+    };
+    const composer = summarizeSessionUsage(
+      managedDiagnosticStatsToUsageSnapshot(stats),
+    );
+    const panel = summarizeSessionUsage(
+      managedDiagnosticStatsToPanelSnapshot(stats),
+    );
+    expect(composer.legacySpeed).toBe(false);
+    expect(panel.legacySpeed).toBe(false);
+    expect(outputSpeed(composer.generation, composer.legacySpeed)).toBeCloseTo(
+      62.5,
+      5,
+    );
+    expect(outputSpeed(panel.generation, panel.legacySpeed)).toBeCloseTo(
+      62.5,
+      5,
+    );
+  });
+
+  it('uses recent samples for exact effective speed even when a short reply had generationMs < 100ms', () => {
+    const base = diagnosticStats.statistics!;
+    const modelKey = 'a'.repeat(64);
+    const mixedBucket = {
+      ...base.totals,
+      requests: {
+        total: 2,
+        success: 2,
+        error: 0,
+        cancelled: 0,
+        interrupted: 0,
+      },
+      timing: {
+        ttftCount: 2,
+        totalTtftMs: 1_500,
+        generationCount: 1,
+        totalGenerationMs: 2_000,
+        throughputOutputTokens: 200,
+      },
+    };
+    const stats: ManagedDiagnosticStats = {
+      ...diagnosticStats,
+      statistics: {
+        ...base,
+        totals: mixedBucket,
+        models: [
+          {
+            key: modelKey,
+            name: 'model-a',
+            nameTruncated: false,
+            metrics: mixedBucket,
+          },
+        ],
+        recent: [
+          {
+            executionId: '00000000-0000-4000-8000-000000000001',
+            source: 'main',
+            modelKey,
+            at: 5_000,
+            outcome: 'success',
+            durationMs: 3_200,
+            ttftMs: 1_200,
+            generationMs: 2_000,
+            outputTokens: 200,
+            failureKind: null,
+            statusCode: null,
+            backoffRetryOrdinal: 0,
+          },
+          {
+            executionId: '00000000-0000-4000-8000-000000000002',
+            source: 'main',
+            modelKey,
+            at: 8_000,
+            outcome: 'success',
+            durationMs: 350,
+            ttftMs: 300,
+            generationMs: 50,
+            outputTokens: 10,
+            failureKind: null,
+            statusCode: null,
+            backoffRetryOrdinal: 0,
+          },
+        ],
+        samplesTruncated: false,
+      },
+    };
+    const panel = summarizeSessionUsage(
+      managedDiagnosticStatsToPanelSnapshot(stats),
+    );
+    expect(panel.legacySpeed).toBe(false);
+    // (200 + 10) / ((1200 + 2000 + 300 + 50) / 1000) = 210 / 3.55
+    expect(outputSpeed(panel.generation, panel.legacySpeed)).toBeCloseTo(
+      (210 * 1000) / 3_550,
+      5,
+    );
+  });
+
+  it('falls back to legacy generation-only speed when truncated buckets have misaligned ttftCount and generationCount', () => {
+    const base = diagnosticStats.statistics!;
+    const misaligned = {
+      ...base.totals,
+      timing: {
+        ttftCount: 5,
+        totalTtftMs: 1_000,
+        generationCount: 2,
+        totalGenerationMs: 400,
+        throughputOutputTokens: 100,
+      },
+    };
+    const snapshot = managedDiagnosticStatsToPanelSnapshot({
+      ...diagnosticStats,
+      statistics: {
+        ...base,
+        totals: misaligned,
+        models: [
+          {
+            key: 'a'.repeat(64),
+            name: 'model-a',
+            nameTruncated: false,
+            metrics: misaligned,
+          },
+        ],
+        samplesTruncated: true,
+        recent: [],
+      },
+    });
+    const totals = summarizeSessionUsage(snapshot);
+    expect(totals.legacySpeed).toBe(true);
+    expect(outputSpeed(totals.generation, totals.legacySpeed)).toBeCloseTo(
+      250,
+      5,
+    );
   });
 
   it('reads statistics.totals even when per-model breakdown is omitted or overflowed', () => {
@@ -55,19 +252,28 @@ describe('managedDiagnosticStatsToUsageSnapshot', () => {
       },
     });
     expect(summarizeSessionUsage(snapshot).total).toBe(110);
+    // The fallback aggregate bucket keeps the complete session totals.
+    expect(snapshot.models.totals?.api.totalRequests).toBe(1);
+    expect(snapshot.models.totals?.tokens.total).toBe(110);
+    expect(snapshot.models.totals?.generation?.timedRequests).toBe(1);
   });
 
   it('marks cacheHitUnknown and zeroes cached when no request reported cached usage', () => {
     const base = diagnosticStats.statistics!;
+    const unknownCache = {
+      ...base.totals,
+      tokens: { ...base.totals.tokens, cached: 50 },
+      usageKnown: { ...base.totals.usageKnown, cached: 0 },
+    };
     const snapshot = managedDiagnosticStatsToUsageSnapshot({
       ...diagnosticStats,
       statistics: {
         ...base,
-        totals: {
-          ...base.totals,
-          tokens: { ...base.totals.tokens, cached: 50 },
-          usageKnown: { ...base.totals.usageKnown, cached: 0 },
-        },
+        totals: unknownCache,
+        models: base.models.map((model) => ({
+          ...model,
+          metrics: unknownCache,
+        })),
       },
     });
     expect(snapshot.cacheHitUnknown).toBe(true);
@@ -589,11 +795,12 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
       totalLatencyMs: 5_000,
     });
     const composer = managedDiagnosticStatsToUsageSnapshot(stats);
-    expect(composer.models.totals!.api).toEqual({
+    expect(composer.models[modelKey]!.api).toEqual({
       totalRequests: 10,
       totalErrors: 4,
       totalLatencyMs: 5_000,
     });
+    expect(composer.models.totals).toBeUndefined();
   });
 
   it.each([
@@ -684,8 +891,10 @@ describe('managedDiagnosticStatsToPanelSnapshot', () => {
       totalThroughputOutputTokens: 100,
     });
     const composer = managedDiagnosticStatsToUsageSnapshot(stats);
-    expect(composer.models.totals!.generation!.timedRequests).toBe(5);
-    expect(composer.models.totals!.generation!.generationWindowCount).toBe(2);
+    expect(composer.models[modelKey]!.generation!.timedRequests).toBe(5);
+    expect(composer.models[modelKey]!.generation!.generationWindowCount).toBe(
+      2,
+    );
   });
 
   it('carries the trimmed observation window flag and retained recent size', () => {

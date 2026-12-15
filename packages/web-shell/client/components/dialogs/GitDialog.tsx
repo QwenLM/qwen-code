@@ -709,8 +709,24 @@ export function GitDialog({
           ) : (
             <GitHubPrsContent
               workspaceCwd={workspaceCwd}
+              sessionId={sessionId}
+              onOpenSession={
+                onOpenSession
+                  ? (targetSessionId) => {
+                      onClose();
+                      onOpenSession(targetSessionId);
+                    }
+                  : undefined
+              }
+              onNewWorktreeSession={
+                onNewWorktreeSession
+                  ? () => {
+                      onClose();
+                      onNewWorktreeSession();
+                    }
+                  : undefined
+              }
               onSubtitleChange={setSubtitle}
-              onActionTriggered={onClose}
             />
           )}
         </div>

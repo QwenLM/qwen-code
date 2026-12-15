@@ -71,10 +71,81 @@
             }
           }
         },
+        "cleanup": {
+          "description": "Automatic background cleanup for qwen serve. Honored from user, system, and system-defaults settings only — workspace settings cannot alter daemon-wide retention policies. Re-read on every pass, so changes take effect without restarting the daemon.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Run periodic safe cleanup in qwen serve (expired tool-result payloads, unreferenced managed npm update versions, and stale clean agent worktrees). Session-scoped sweeps such as file-history, debug logs, subagents, and empty project directories belong to the daemon housekeeping engine and are not controlled by this key.",
+              "type": "boolean",
+              "default": true
+            },
+            "intervalHours": {
+              "description": "Hours between scheduled daemon cleanup passes, measured from the previous pass completion. An integer from 1 through 596 — the largest whole hour below the Node 32-bit timer maximum; invalid values fall back to the default.",
+              "type": "integer",
+              "default": 6,
+              "minimum": 1,
+              "maximum": 596
+            },
+            "keepUpdateVersions": {
+              "description": "Number of newest managed npm update versions to retain per launcher, in addition to the active version, the pinned running version, versions held by a live cross-process lease, and versions modified within the last 24 hours.",
+              "type": "integer",
+              "default": 2,
+              "minimum": 1
+            },
+            "staleAgentWorktreeDays": {
+              "description": "Age in days before clean, merged ephemeral agent-<7hex> worktrees are eligible for automatic removal by the daemon. Dirty or unmerged worktrees and registered workspace roots are always preserved.",
+              "type": "integer",
+              "default": 7,
+              "minimum": 1
+            }
+          }
+        },
         "oauth": {
           "description": "Built-in third-party OAuth (GitHub and standard OIDC) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
           "type": "object",
           "additionalProperties": true
+        },
+        "autofixPr": {
+          "description": "Daemon-wide autofix PR concurrency cap, central watch driver, and post-merge closeout policy. Honored from operator scopes only.",
+          "type": "object",
+          "properties": {
+            "maxConcurrentRounds": {
+              "description": "Maximum number of autofix PR repair rounds allowed to run concurrently across the daemon (integer 1-16, default 2).",
+              "type": "integer",
+              "default": 2,
+              "minimum": 1,
+              "maximum": 16
+            },
+            "centralDriver": {
+              "description": "Drive bounded autofix rounds from the daemon central PR watch scheduler with a global concurrency cap. Legacy per-session durable watch crons are removed separately by Slices 1 and 2 and are not disabled by this setting.",
+              "type": "boolean",
+              "default": false
+            },
+            "onMerged": {
+              "description": "Post-merge handling when an observed PR transitions to merged: notify_only (default) or safe_closeout (one-shot per PR/workspace; refused closeouts are not retried until restart, while error sub-results retry). Options: notify_only, safe_closeout",
+              "enum": [
+                "notify_only",
+                "safe_closeout"
+              ],
+              "default": "notify_only"
+            },
+            "deleteMergedBranch": {
+              "description": "In safe_closeout mode, delete the merged local branch via its pinned OID and any origin branch still at that same OID (--force-with-lease) after detaching a clean dedicated linked worktree.",
+              "type": "boolean",
+              "default": false
+            }
+          }
+        }
+      }
+    },
+    "managed": {
+      "description": "Local Managed Agent launcher settings. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored.",
+      "type": "object",
+      "properties": {
+        "javaHome": {
+          "description": "Path to a local Java 21 installation directory (JAVA_HOME) used by `qwen serve --managed` when the JAVA_HOME environment variable is unset. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored so a repository cannot redirect Java execution.",
+          "type": "string"
         }
       }
     },
@@ -1411,12 +1482,12 @@
       "type": "object",
       "properties": {
         "listing": {
-          "description": "Tier for the session-start <available_skills> listing. 'names' (default) renders skill names only; descriptions are discovered on demand via the Skill tool's `query` parameter (select:<name> or keywords), cutting the resident listing by ~85%. 'full' renders name + description for every skill as before. Event-driven deltas (skills enabled mid-session or activated by file access) always carry full descriptions in either mode. Options: names, full",
+          "description": "Tier for the session-start <available_skills> listing. 'full' (default) includes skill names and descriptions. 'names' lists only names to reduce context usage; the model can request descriptions via the Skill tool's `query` parameter (select:<name> or keywords). Event-driven deltas (skills enabled mid-session or activated by file access) always carry full descriptions in either mode. Options: names, full",
           "enum": [
             "names",
             "full"
           ],
-          "default": "names"
+          "default": "full"
         },
         "disabledLevels": {
           "description": "Skill discovery levels to skip entirely. Supported levels are project, user, extension, and bundled. UNION-merged across settings scopes.",
@@ -5493,6 +5564,43 @@
           "default": 15,
           "minimum": 0,
           "maximum": 9007199254740991
+        }
+      }
+    },
+    "autofixPr": {
+      "description": "Operator defaults for /autofix-pr watch loops, read from user-level settings.json only (never a PR repository checkout): default round instructions, first-round proactive self-audit, configurable push budget, context-compression threshold, and trusted bot report markers.",
+      "type": "object",
+      "properties": {
+        "defaultInstructions": {
+          "description": "Default round instructions applied when scheduling an /autofix-pr watch without explicit instructions.",
+          "type": "string",
+          "default": ""
+        },
+        "auditOnStart": {
+          "description": "When true, a fresh first round with no external CI failures or review comments emits proactiveAuditDue.",
+          "type": "boolean",
+          "default": false
+        },
+        "maxPushes": {
+          "description": "Maximum fix pushes an /autofix-pr watch may make (default 20, bounded 1..100).",
+          "type": "integer",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 100
+        },
+        "autoCompressContextRatio": {
+          "description": "Context usage ratio threshold at which round-begin recommends running /compress (default 0.65, bounded 0.2..0.95).",
+          "type": "number",
+          "default": 0.65,
+          "minimum": 0.2,
+          "maximum": 0.95
+        },
+        "trustedBotReportMarkers": {
+          "description": "Additional trusted HTML comment markers for bot issue_comment reports (each 4..200 chars, up to 32 markers).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },

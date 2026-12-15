@@ -590,4 +590,258 @@ claim 载荷模式与配置的保留层级保持不变；claim 文件名现在�
    含 integration 的根类型检查均通过。
 8. **旧式归档保留、诊断与删除成本的边界：** 剪枝语法仍只识别数字 generation stem，但恢复选择器同时接受 `older` 这类合法的非数字 stem。删除会话锚点前，异步检查 active 与 archive 两个目录。保留由既有剪枝谓词识别的 regular 成员、不能被当成无意义 metadata 的实际 regular archive、以及未知快照状态对应的 ref。单独的误导性 notes JSON、快照形状目录或 symlink 不单独钉住 ref；仅有名字前缀相同并不构成可恢复性证明。未知目录状态现在通过既有 preserve 通道并明确以 snapshot anchor 为 subject，记录 session ID、经过现有长度限制的 directory 表示与错误；目录和错误分别有界，避免合并到单个通用 reason 后截掉实际错误。形成 cleanup plan 时若省略 runtime，也记录 runtime 不可用而保锚的决定。原 checkout 保留日志不变，也不扩大全局日志长度。一份删除前实际存在且可被选择的 legacy 快照对，在删除后仍可选择，并在激进 Git GC 后逐字恢复。移除新的保锚判断会让同一个真实 ref 断言重新失败，而非只观察 mock 调用。
 
-   新增 cleanup 后扫描先按 sessionId 精确前缀缩小候选，再异步读取目录和 archive。干净删除回归发现 cleanup 后新增的 `readdirSync` 调用为零。既有 core sidecar 删除路径自己的同步目录读取仍然存在，不能宣称一并消除；也不使用 cleanup 前的旧缓存证明 cleanup 未产生新的归档。普通 archive 归属和 symlink 拒绝均由独立的真实文件系统夹具验证。重点 CLI 套件通过 **189/189**，两个 core 快照套件通过 **106/106**；新增判断落地前，legacy 用例确实产生了真实 ref 缺失。保锚测试在删除前用真实 capture API 创建快照对，并在激进 GC 后验证 tracked 修改、tracked 删除和 untracked 二进制内容。目录读取失败是往异步 fs 边界注入的故障，不冒充操作系统权限故障实测。平台执行仅覆盖 Linux；文件系统 symlink 用例在 Windows 上跳过。
+   新增 cleanup 后扫描先按 sessionId 精确前缀缩小候选；目录枚举和 legacy archive 的 lstat 异步执行，每个候选的归属 stat 仍同步执行，但受过滤后的候选数量限制。干净删除回归断言不会新增仓库根探测。既有 core sidecar 删除路径自己的同步目录读取仍然存在，不能宣称一并消除；也不使用 cleanup 前的旧缓存证明 cleanup 未产生新的归档。普通 archive 归属和 symlink 拒绝均由独立的真实文件系统夹具验证。重点 CLI 套件通过 **189/189**，两个 core 快照套件通过 **106/106**；新增判断落地前，legacy 用例确实产生了真实 ref 缺失。保锚测试在删除前用真实 capture API 创建快照对，并在激进 GC 后验证 tracked 修改、tracked 删除和 untracked 二进制内容。目录读取失败是往异步 fs 边界注入的故障，不冒充操作系统权限故障实测。平台执行仅覆盖 Linux；文件系统 symlink 用例在 Windows 上跳过。
+
+9. **删除与剪枝的完整锚生命周期：** 后续对抗审查确认，只保护已经形成
+   cleanup-plan 的分支并不充分。每条成功删除会话记录的路径现在都统一检查
+   active/archive 的快照后再释放锚点，包括无 sidecar 的快路径和无法形成
+   cleanup plan 的回退路径；此前披露的快路径无消费者 ref 遗留也一并闭合。
+   无 sidecar 快路径与无 cleanup plan 回退路径同样必须给出显式 runtime
+   才能删除 ref，不能回退到
+   service 推导的仓库根来取得授权。形成 plan 的既有 containment 规则不变。
+
+   共享谓词由 core 负责，识别既有数字成员和普通 legacy archive；prune 的
+   删除语法仍限于数字 stem。未知普通 archive，包括损坏或缺 metadata 的
+   legacy artifact，是刻意 fail-closed 的保锚理由，并不证明它可恢复，也不证明
+   可以安全丢弃它的基座。单独的误导性 notes metadata、目录和 symlink 仍不
+   钉住锚点。删除符合条件的数字快照组后，prune 的删除后检查对每个配置目录
+   读取一次，而非每个被删 session 一次。这样，与已剪枝数字快照并存的 legacy
+   快照对仍保留其基座 ref。目录或成员读取发生非 ENOENT 错误时，prune 拒绝
+   继续并经由既有 `snapshot prune failed` 维护问题上报；初次扫描和删除后扫描
+   都不能把这种错误当成空存储。既有部分 unlink 失败的记账逻辑保持不变。
+
+   形成 plan 的路径会在既有 worktree 锁内等待保锚检查与释放完成。回归用例
+   观察到异步扫描让出时清理锁仍未释放，去掉这个等待必须击中锁生命周期断言。
+   在前一个 head 上，扩充后的 CLI、core 定向套件各自先复现了三处失败，再完成
+   上述修正。CLI 覆盖无 cleanup plan 的 legacy 快照对、无法删除的数字 archive
+   以及无 sidecar 回收；core 使用真实 detached capture，证明混合 stem 保留后
+   仍可选择并在激进 GC 后恢复，而删除后的 `readdir`、`lstat` 两类失败均保留
+   幸存 legacy artifact 及其 ref。CLI 的未知目录状态通过用普通文件替换快照
+   目录制造真实读取失败，不把它表述成 mock 的权限错误。平台执行仍仅覆盖 Linux。
+
+10. **精确 sibling 归属与部分剪枝一致性：** legacy 兜底排除所有可解析为
+    数字快照的文件名。因此带点的 session 前缀不能借用另一个 session 的
+    numeric archive：`foo.bar.2.1` 属于 `foo.bar` 而非 `foo`，同时该文件对其
+    精确 owner 仍会被识别。无法解析的非数字普通 archive 继续遵循有意
+    fail-closed 的保锚策略。
+
+    删除后扫描失败现在携带实际 unlink 的组数、文件数与字节数，保留原始错误
+    原因和 errno，并报告实际部分剪枝的结果，而不冒充全量成功。retention 消费
+    这个类型化错误，记录真实计数，使 active/archived 的 workspace 会话目录
+    缓存失效，并通知 bridge 目录已变化。更早发生且没有部分清理的扫描失败不
+    冒充产生了这些效果。定向回归只有在过期数字快照对确实已消失后才触发读取
+    失败，再断言幸存 legacy 文件及 ref、单条 issue、真实 unlink 记账和缓存
+    通知。sibling 回归分别验证精确 owner 与无关前缀，并以合法 legacy 保锚作为
+    正对照。
+
+    本轮四个受影响 CLI 套件通过 **284/284**，两个完整 core 快照
+    套件通过 **110/110**。锁见证在保留等待时通过，去掉等待的变异被杀死，
+    临时修改的生产源码逐字还原。
+
+11. **共享消费者、顺序化 ref 操作与重试生命周期：** 撤除锚点前，coordinator
+    检查当前 workspace 的 active/archive chats、同一仓库可定位的
+    active/draining workspace，以及已移除 workspace 留下的持久化快照消费者
+    目录。沿用现有 workspace registration store，并按 daemon primary owner
+    隔离其作用域，只记录 Git common-dir key 和 active/archive 目录对，不保存
+    存活 bridge 或激活权限。注册写入与读取侧锚点操作按 registry/common-dir
+    串行协调。协调器在旧 runtime 被构建失败或释放之前捕获 store，并在首次
+    应用快照之前登记当时的 active/archive 消费者目录。这样即使重试换用了
+    不同的 session runtime base directory，旧目录中的恢复证据仍会被检查。
+    primary 替换不依赖 transitioning 或 blocked 状态下不可用的活动 getter。旧 JSON 或未知配置没有完整历史证明，
+    不能授权撤锚；resolver 缺失、blocked/transitioning、目录读取失败或无法确定
+    registry/拓扑状态同样必须保锚。
+    - capture、prune、archive move 的锚点检查、写入和删除按 common-dir key
+      进入同一个进程内串行队列。成员变更先持久化消费者目录，再改变活动状态。
+      intent 在整个 mutation 完成或失败前始终存在，因此已到达的注册不会被
+      较早的目录扫描遮住。Git 后端不可用是未知状态，而非确认非 Git，需标记
+      历史不完整。以上仍只是进程内协调，不冒充跨 daemon 文件锁。
+    - 在允许撤锚前保存 ref 当前的 object name。如果异步 `update-ref -d`
+      期间出现新的成员 intent，就在离开成员队列前把原对象写回；后续注册只有
+      在恢复证据再次存在后才开始。没有保存 object name 就没有无依据的删除。
+      清理包装层处理普通保留错误时，已经欠下的恢复本身也可能失败。这个类型化的
+      `SnapshotAnchorRestoreError` 必须越过包装层向外传播，不能被当作记录日志后的保留结果吞掉；
+      只有这样才能进入 membership 队列等待下一次操作重试。其他不可读状态错误仍保持尽力保留语义，
+      不得误报为已完成清理。
+    - age 阶段只删除部分成员的 group，仍可能占用后续 size 阶段的预算。
+      按实际仍存活的成员重新计算文件和字节，只在首次真正 unlink 成功时
+      计数一次 group，并把共享目录发现失败纳入类型化的部分剪枝报告。
+      部分失败重试和临时 `ENOENT` 都不能使真实释放量或计数翻倍。共享目录
+      检查不把其他 workspace 的字节纳入本 workspace 的容量预算。
+    - 删除失败但已经证明 checkout 仍完整时，本次快照对是冗余的。只有两个
+      显式 unlink 都成功后，才通过共享消费者检查释放刚创建的 detached 锚点。
+      orphan 回滚入口传入所选 runtime 的 CWD，不从 service root 或未经核验
+      的 sidecar 坐标推导撤锚权限。
+
+    linked-workspace 回归把有效的 legacy 快照对放在另一注册 runtime 的归档
+    目录。只检查本地目录的对照会丢失 ref，而基于 registry 的检查保锚，并在
+    激进 Git GC 后逐字恢复 tracked 修改、tracked 删除和 untracked 二进制内容。
+    core 的 legacy-prune/GC 用例同样只通过 `withSnapshotConsumers` 才能定位幸存
+    快照对。注册在真实 Git 删除进行中到来时，先保存旧 object name，并在
+    该注册向消费者发布之前恢复它，再核查后续 GC 恢复。失败删除回归分别验证没有幸存者时释放 ref，以及 legacy 幸存者仍在
+    时保留 ref。本增量下两个完整 core 快照套件通过 **114/114**。单测故障注入
+    不冒充真实操作系统权限拒绝或跨 daemon 同步；绑定最终 head 的 daemon 验证
+    仍是独立的执行要求。
+
+12. **恢复记账与信任隔离分离：** 无法持久化初始消费者目录，不能在已经
+    确定降权时继续保留旧 trusted runtime。需在内存中将该 registry 的历史标为
+    不可用，尽力持久化 `complete:false` 并报告原始错误。后续策略应用允许执行
+    已确定的降权隔离，但不允许信任提升。blocked 重试和替换激活仍需要可用的
+    成员历史存储；持续写入失败应令其保持 blocked 且没有 current runtime，不能
+    绕过登记，也不能继续保留旧权限。历史不可用时，若激活前最新策略 revision
+    已变化，应携带新 revision 重新规划，但先中止本次 replacement 并保持 blocked，
+    不能按新决策继续构建 trusted candidate。历史已知时仍保留原重试和重规划行为。
+    不宣称不完整历史会自动变为完整。
+
+    quarantine 已经释放资源后，adapter 的 `completeDrain` 失败单独记录，不能
+    阻止 registry 的 `completeDrain` 和移除通知；汇总结果仍报告 adapter 失败。
+    回归先移除这个 catch，确认 registry 回调消失，再用修复后的实现验证两项
+    独立收尾均已完成。
+
+    两项评审覆盖缺口均有负向见证：capture 中的不可豁免空目录被删除，以及
+    capture 之外新增的空目录，都必须使 delta 验证失败；不变 checkout 使用 capture
+    中记录的真实分支，并要求正对照通过。整组快照在扫描与 unlink 之间消失时，
+    只计入容量抵扣，不计入实际 unlink 或已删除组数；后续被引用的快照对仍保留，
+    并直接查询确认 detached ref 已释放。测试适配器先真实删除文件，再返回 ENOENT，
+    不会让仍留在盘上的文件在删除后扫描中伪造保锚理由。这些是确定性的文件系统
+    故障适配，不冒充真实跨进程竞态、跨 daemon 同步或操作系统权限拒绝。
+
+13. **后续生命周期加固：** 注册在 canonicalize 各自仓库之后、创建 runtime、
+    写入注册状态或等待发布校验之前，即建立 pending consumer intent。此 intent 在
+    Git 确定 common directory 前属于未解析状态；解析后只保护同一个 common directory。
+    对未解析 intent，撤锚流程可以先谨慎保锚，但会先释放当前锁和 anchor 操作再等待。
+    归属解析后，会按已确定的仓库重新评估撤锚，不再仅因无关仓库忙碌就永久保留 ref。
+    这是进程内协调，不冒充多 daemon 或跨文件系统互斥锁。
+
+    初始化写入成功本身不证明消费者历史完整。信任协调器随后读取持久化完整性：
+    历史不可用或不完整时禁止提升权限，但已确定的安全降权仍会 drain/dispose 旧 runtime。
+    缺少可选 `effectiveEnv` 的 `parent-process` runtime 使用实际进程环境；缺少该字段的
+    overlay 不继承宿主路径。非 Git workspace 不可能持有快照 ref，不产生虚假的保锚告警。
+    没有 worktree 快照副作用的 archive/unarchive 移动，在 Git 可执行文件缺失时也照常
+    完成；真正的 ref 或存储错误仍保锚或返回类型化部分剪枝错误。
+
+    既有 ref 恢复失败按 registry、common directory 和 ref 留存。下一次 membership
+    操作在记录消费者或发布 runtime 之前，先重试恢复。不同、过期或失败的注册不能在旧
+    ref 缺失时发布。runtime 已处置而消费者记录失败时，quarantine 在进程内保留已处置
+    标记，并只针对 registry 中同一 runtime 实例重试收尾；workspace 删除则向外报告错误，
+    不报告虚假成功，并保留 committed-removal 的重试上下文。重试该已提交删除会复用待处理
+    上下文，只重试消费者持久化，不重复已完成的 drain/移除通知。待恢复的 compare-and-swap
+    失败时会重读 ref；已有更新的锚点即视为恢复义务已满足，不保留过期恢复。已消失的
+    workspace 目录走仓库本地安静路径，不持久化 registry 全局历史不可用，但其已知 chats
+    目录仍作为每个仓库扫描的保守消费者。待恢复对象已不存在时，本次报告一次不可重试失败，
+    不永久重新入队。重试已提交移除不会把已经持久化为不完整的完整性标记重建为完整。此内存
+    重试标记不承诺 daemon 重启后的 quarantine 恢复。
+
+    注册回归分别覆盖等待发布校验、无关仓库的已知 intent，以及未解析 intent 变成已知。
+    观察的是激进 Git GC 前后的真实 ref 和 detached 对象，而非只数回调。恢复失败对照还
+    通过真实临时 Git 可执行文件验证。去掉排队恢复后，相同见证在发布前观察到 ref 缺失。
+    这些路由与文件系统见证是补充，不替代最终提交上真实构建 daemon 的 HTTP、重启与恢复
+    验证。多进程互斥、非 Linux 原生行为以及未知归档或不完整历史的可恢复性不在承诺内。
+
+14. **注册失败与历史持久性：** intent 探测失败且拒绝注册时，必须释放未解析或已绑定
+    仓库的 intent。HTTP 注册收尾覆盖 intent 获取、runtime 创建和发布，使失败探测不会
+    永久占用该 workspace 的在途操作或 daemon 的活动操作计数。其他 Git 错误拒绝请求，
+    但不能泄漏状态。已确认的非 Git 后端可立即释放 intent；Git 可执行文件确实缺失时，
+    则在 runtime 创建和发布期间保留未解析 intent，本次尝试由 HTTP 收尾释放，安全退化
+    同时记录不完整历史。
+
+    历史存储文件不存在不等于消费者集合为空。公开读取结果必须是不完整历史，包括此前
+    写过的存储文件丢失后的情况。在存储写锁内，新存储仅在 mutation 实际写入注册存储时记录
+    `pending` 初始化来源，使空 no-op 不丧失首次记录资格。已存在但没有消费者历史的存储记录
+    `legacy`。pending 期间存储丢失，或即使内容不变也显式声明历史不可用，都将其终结为 legacy。
+    普通注册可以保留 pending，随后的首次显式消费者记录可建立完整初始历史并将其消费为
+    `recorded`，因此存储丢失后不能重放首次初始化。
+    legacy、recorded、缺失历史字段或不可用标记均不授权重新初始化；普通更新也不能消费
+    pending 或宣称丢失的历史完整。即使无关注册或排序写入了新目录项，重建存储仍保持不完整。
+    标记只用于防止假定丢失的历史为空，不承诺遗失历史可以重建。历史未知时，已移除消费者的
+    锚点必须在删除和激进 GC 后仍可恢复，并在显式重新注册后重新可定位、恢复。
+
+    workspace 的持久化删除一旦提交，在 committed-removal 收尾完成之前，runtime promotion
+    不能重新创建该注册。冲突必须报告 removal in progress。重试删除保留已提交上下文，
+    完成尚缺的收尾，不再产生新的注册 addition。
+
+    覆盖使用真实损坏的 Git 配置及其修复后的成功重试、HTTP 删除失败 / promotion / 删除重试
+    序列，以及删除存储后的真实 ref、激进 GC 和重新注册后的恢复。这些见证不推导跨进程原子性，
+    也不声称可以恢复未知归档。这些场景都先有完整的快照对和 detached 锚点，不承诺捕获文件
+    创建与 Git ref 创建的原子性，不证明锚点写入前的崩溃恢复，也不协调独立进程调用的 `git gc`。
+
+15. **后端分类、ref 恢复与批次清理：** 已确认不是 Git 仓库的 workspace 不可能持有快照 ref，
+    走仓库本地的静默路径。目录仍存在但 Git 可执行文件不可用时，状态必须是 unknown：仅文件的
+    注册、归档和删除仍可完成，但消费者历史必须退化为不完整，不能声称已确认不是 Git，也不能让陈旧
+    的完整历史继续授权释放其他消费者的 ref。其他 Git 发现错误仍然是失败，不可据此推断任一状态。
+
+    消费者历史写入失败会将进程内历史标记为 unknown，默认不把已注册成功的 runtime 变成“仍留在
+    registry、却已被销毁”的 runtime。常规注册和 scratch 路径继续完成，但不凭空拼凑完整消费者列表。
+    committed removal 与 quarantine 显式选择在 mutation 完成后抛出：drain 收尾和移除通知先执行，
+    随后再报告原存储错误。此策略只针对历史写入路径，其他校验或 runtime 失败仍沿用原错误处理。
+    无法持久化的 unknown 标记不承诺崩溃原子性，也不承诺 daemon 重启后重建已丢失的历史。
+
+    初始消费者历史登记失败后可以重试，不能因为缓存了一次失败就永久禁止信任提升：
+    初始探测失败只保留在进程内，不写入持久化不完整标记，而注册与移除 mutation 继续保留
+    fail-closed 的持久标记。从未建立过 store 的写入失败不凭空制造 legacy 初始化标记；
+    首次历史标记只在它描述的 store 写入成功之后才落盘，因此首次 store 写入失败不会消耗
+    该作用域唯一的初始化机会。记录前会按解析端规则校验 active/archive 目录对，并把目录
+    列表限制在 workspace 上限内；溢出时丢弃未注册及更旧条目，并在同一次 mutation 置
+    `complete:false`，解析端也拒绝超限列表。后续真实登记成功时只清除
+    进程内的 unavailable 标记，信任协调器仍在允许提升前重读持久化完整性。已有的 legacy
+    或不完整历史继续 fail-closed，不能通过清除内存标志把它提升为完整。信任降低已经销毁
+    旧 candidate 时，激活仍在 history mutation 后抛出存储错误，禁止带着不可用历史继续激活。
+    registration containment 仍负责实际 registry add 的 ownership 校验，consumer-history
+    mutation 只包住这次 add，不包住先前的校验等待。
+
+    剪枝产生的聚合错误及其 `WorktreeSnapshotPruneError.cause` 都会逐 ref 保存类型化恢复失败，
+    包括仓库、会话、ref 和先前对象。即使历史未知，下一次 membership 也会在记录消费者或发布 runtime
+    之前处理已欠下的恢复。未知历史禁止新的撤锚，但不能抹掉已有的恢复义务。原始剪枝错误及部分文件
+    计数仍原样向外传递；多个并发 ref 错误不会退化为任意第一项错误或未经类型化的 Git 异常。
+    恢复会递归遍历 prune wrapper 与嵌套 `AggregateError.errors`，因此批量聚合包含
+    `WorktreeSnapshotPruneError` 时，不会把类型化的 ref 恢复义务漏在外层包装之后。原始聚合错误及
+    部分文件计数仍原样向外传递。
+
+    批次释放只在单次请求内按解析得到的 Git common directory 分组，无法解析的仓库保持分离，不使用
+    无限期的仓库根缓存。仓库身份探测失败时，即使稍后内层检查解析到 Git common directory，该组也
+    仍视为身份未确认，不得把此结果当作放行依据。每组共享一次消费者操作及该仓库的目录项缓存。原先每个会话清理时取得的
+    ownership lock 会一直保持到该组的检查与恢复完成，所有延后释放都在 `finally` 中执行。未通过 ownership
+    核验的路径不进入延后阶段，直接释放原锁。记录删除与各组撤锚都先落定，再向外传播批次失败，draining
+    或其他清理错误不会遗留未释放的 ownership lock。分组时捕获的 common directory 会在取得仓库锁后再次
+    验证；若身份已变化，该组不得对另一个仓库执行释放。目录读取只在
+    一次消费者操作内缓存；因未决 membership intent 重试时会清空并重新读取，避免用旧目录项删除新捕获
+    快照仍需要的 ref。每个 ref 仍分别核对当前快照成员和 membership guard。这些保证约束协作中的 daemon
+    操作，不覆盖其他 daemon 的任意写入器，也不协调独立进程的外部 GC。
+
+    创建必需的 detached 锚点是破坏性清理的安全前提，而不是可以吞错的最佳努力装饰。锚点写入失败会在
+    `removeUserWorktree` 之前向外传播，保留 checkout 与救援快照。新增真实 Git 见证覆盖锚点写入失败、
+    实际 ref 删除后类型化恢复失败，以及重试期间到达的新捕获。它们与真实存储写入、ownership 检查及
+    最终构建 daemon 验证互补，不承诺捕获与 ref 创建的原子性，也不承诺未知归档的可恢复性。
+
+    尝试 generation commit 之前，前置失败仍可 cancel drain 并回滚已捕获 claims。
+    一旦该 commit 可能已经关闭 generation guard，entry 必须保持 draining 并保留 durable claims，
+    直至 registry removal 真正完成；cancel 与 rollback 不能重建不可证明的生命周期。
+    blocked entry 根据保留的 runtime 重新计算 containment 决策，不能固定为 `decrease=false`。
+    无关的历史写入失败不得阻止已确定的信任降级或其 disposal containment 重试。
+    激活时使用实际 candidate 的 `trusted` 值决定历史持久化严格程度，因此已确定降级之外的
+    非受信 fallback 可以在未知历史下继续完成，而不是反过来销毁自己并使工作区阻塞。
+
+    欠下的 ref 恢复绝不覆盖已经存在的 ref，包括同 session id 的新捕获。ref 不存在时，
+    Git `update-ref` 将原对象作为新值、零对象名作为期望旧值执行原子 compare-and-swap，
+    即使检查存在性后才发布另一个捕获，也不会覆盖它。期间发布的新捕获取代了旧的待恢复义务；
+    不得强制把陈旧对象写回 ref，使新对象变为可被 GC 回收。
+
+    快照注册 store 沿用普通 store 自己的 `resolveConfigPathLite(qwenHome)` 归一化，不把相对
+    `QWEN_HOME` 再从 workspace 内重新解释。相对目录因而与普通注册 store 及其既有 legacy 文件
+    使用同一 current-process base 解析，不能再从 workspace 本身派生另一份历史位置。
+    `HOME` 中的空路径分量会被忽略，不会当作进程工作目录。提示捕获时显式指定的 worktree
+    配置会覆盖该 home；其 legacy 列表是权威来源，条目缺失时不会回退到 `QWEN_HOME`。
+
+    每次激活 trusted runtime 前，还要重新读取持久化历史完整性。`initializedConsumers` 曾成功，
+    不能替代 activation 时的检查，更不能在写入已使 store 不完整后充当长期授权。普通目录记录，
+    包括重复目录或不再抛错的写入，不能被提升为完整性证明。`false` 仍拒绝提升；`undefined` 仅保留
+    既有 non-Git 或已删除根的安静路径。可用的非受信 fallback 不证明后续 grant 可以绕过该检查。
+
+    **首次注册持久化失败。** 首次注册持久化早于消费者目录写入。非 committed 失败发生时，
+    必须保留候选工作区原有的 repository-scoped intent，以精确的 workspace CWD 和 Git common directory
+    为键，只在同一工作区完成目录记录和注册发布后才释放。不能把这个失败升级成整个 registry 的
+    history 不可用：无关仓库仍须可以正常回收。无法确定仓库身份时，继续采用全局 fail-closed，不得
+    授权移除。除两类容忍错误之外的直接 Git 发现错误仍是失败；共享锚点操作包装层对
+    非基础设施的探测失败会不加锁执行纯文件操作，而不是跳过操作，也不据此分类 workspace。
+    批量删除在聚合错误之前优先传播 `DaemonDrainingError`，并把每个仓库组的释放失败按
+    参与会话报告，同时在结果中保留成功的移除。已提交注册和 runtime 发布仍走既有完成路径，
+    顺序不变。

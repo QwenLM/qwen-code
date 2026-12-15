@@ -330,20 +330,50 @@ const expectedServeSrcTargets = {
 // entries.
 const expectedSettingsSrcTargets = {
   ...expectedSrcTargets,
+  '@qwen-code/qwen-code-core/config/approval-mode.js':
+    'packages/core/src/config/approval-mode.ts',
+  '@qwen-code/qwen-code-core/config/clearContextDefaults.js':
+    'packages/core/src/config/clearContextDefaults.ts',
+  '@qwen-code/qwen-code-core/config/config-constants.js':
+    'packages/core/src/config/config-constants.ts',
+  '@qwen-code/qwen-code-core/config/goal-limits.js':
+    'packages/core/src/config/goal-limits.ts',
+  '@qwen-code/qwen-code-core/config/subagent-limits.js':
+    'packages/core/src/config/subagent-limits.ts',
+  '@qwen-code/qwen-code-core/core/reasoning-effort.js':
+    'packages/core/src/core/reasoning-effort.ts',
+  '@qwen-code/qwen-code-core/hooks/stopHookCap.js':
+    'packages/core/src/hooks/stopHookCap.ts',
+  '@qwen-code/qwen-code-core/memory/extract-cadence.js':
+    'packages/core/src/memory/extract-cadence.ts',
+  '@qwen-code/qwen-code-core/output/types.js':
+    'packages/core/src/output/types.ts',
+  '@qwen-code/qwen-code-core/telemetry/constants.js':
+    'packages/core/src/telemetry/constants.ts',
+  '@qwen-code/qwen-code-core/tools/web-search-constants.js':
+    'packages/core/src/tools/web-search-constants.ts',
   '@qwen-code/qwen-code-core/utils/bundlePaths.js':
     'packages/core/src/utils/bundlePaths.ts',
   '@qwen-code/qwen-code-core/utils/debugLogger.js':
     'packages/core/src/utils/debugLogger.ts',
+  '@qwen-code/qwen-code-core/utils/errors.js':
+    'packages/core/src/utils/errors.ts',
   '@qwen-code/qwen-code-core/utils/gitUtils.js':
     'packages/core/src/utils/gitUtils.ts',
+  '@qwen-code/qwen-code-core/utils/openaiLogger.js':
+    'packages/core/src/utils/openaiLogger.ts',
   '@qwen-code/qwen-code-core/utils/output-language-table.js':
     'packages/core/src/utils/output-language-table.ts',
   '@qwen-code/qwen-code-core/utils/paths.js':
     'packages/core/src/utils/paths.ts',
+  '@qwen-code/qwen-code-core/utils/qwenIgnoreParser.js':
+    'packages/core/src/utils/qwenIgnoreParser.ts',
   '@qwen-code/qwen-code-core/utils/runtime-info.js':
     'packages/core/src/utils/runtime-info.ts',
   '@qwen-code/qwen-code-core/utils/sanitize-child-env.js':
     'packages/core/src/utils/sanitize-child-env.ts',
+  '@qwen-code/qwen-code-core/utils/worktree-root.js':
+    'packages/core/src/utils/worktree-root.ts',
 };
 
 describe.each([

@@ -114,21 +114,27 @@ function HookSummary({
   return (
     <div className="grid gap-1 text-xs">
       <dl className="grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-4">
-        <div className="flex items-baseline justify-between gap-1">
+        <div className="flex items-baseline gap-1.5">
           <dt className="text-muted-foreground">{t('hooks.executions')}</dt>
-          <dd className="font-medium">{summary.totalExecutions}</dd>
-        </div>
-        <div className="flex items-baseline justify-between gap-1">
-          <dt className="text-muted-foreground">{t('hooks.blocked')}</dt>
-          <dd className="font-medium">{summary.counts.blocked}</dd>
-        </div>
-        <div className="flex items-baseline justify-between gap-1">
-          <dt className="text-muted-foreground">{t('hooks.unsuccessful')}</dt>
           <dd className="font-medium">
-            {summary.counts.error + summary.counts.timeout}
+            {t('hooks.count', { count: summary.totalExecutions })}
           </dd>
         </div>
-        <div className="flex items-baseline justify-between gap-1">
+        <div className="flex items-baseline gap-1.5">
+          <dt className="text-muted-foreground">{t('hooks.blocked')}</dt>
+          <dd className="font-medium">
+            {t('hooks.count', { count: summary.counts.blocked })}
+          </dd>
+        </div>
+        <div className="flex items-baseline gap-1.5">
+          <dt className="text-muted-foreground">{t('hooks.unsuccessful')}</dt>
+          <dd className="font-medium">
+            {t('hooks.count', {
+              count: summary.counts.error + summary.counts.timeout,
+            })}
+          </dd>
+        </div>
+        <div className="flex items-baseline gap-1.5">
           <dt className="text-muted-foreground">{t('hooks.duration')}</dt>
           <dd className="font-medium">{duration(summary.durationMs)}</dd>
         </div>

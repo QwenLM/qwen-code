@@ -16,19 +16,28 @@ import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_EN } from './settings/messages.js';
 import { MANAGED_TASK_MESSAGES_EN } from './components/managed/managed-task-messages.js';
 import { BROWSER_NOTIFICATION_MESSAGES_EN } from './browser-notifications/messages.js';
+import { READ_ALOUD_MESSAGES_EN } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
+import { CARE_MODE_MESSAGES_EN } from './care-mode/care-mode-messages.js';
+import { SPREADSHEET_MESSAGES_EN } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
+import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
+import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
+import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
+import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
+import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -1266,6 +1275,7 @@ const EN: Messages = {
   'hooks.executions': 'Runs',
   'hooks.blocked': 'Blocked',
   'hooks.unsuccessful': 'Failed',
+  'hooks.count': (v) => String(v?.count ?? 0),
   'hooks.duration': 'Total time',
   'hooks.compactSummary': (v) =>
     `${v?.executions ?? 0} runs · ${v?.blocked ?? 0} blocked · ${v?.unsuccessful ?? 0} failed · ${v?.duration ?? '—'}`,
@@ -1357,33 +1367,39 @@ const EN: Messages = {
   'composer.dropChoice.reference': 'Attach to message',
   'composer.dropChoice.moreFiles': (v) => `and ${v?.count ?? 0} more files`,
   'composerAdd.trigger': 'Add to message',
-  'composerMobile.expand': 'Expand editor',
-  'composerMobile.advancedMode': 'Switch to advanced mode',
-  'composerMobile.simpleMode': 'Switch to simple mode',
-  'composerMobile.hideKeyboard': 'Hide keyboard',
-  'composerMobile.collapseComposer': 'Hide input',
-  'composerMobile.expandComposer': 'Show input',
-  'composerMobile.expandComposerWithDraft': 'Show input (unsent draft)',
-  'composerMobile.expandComposerRunning': 'Show input (response in progress)',
-  'composerMobile.expandComposerRunningWithDraft':
-    'Show input (response in progress, unsent draft)',
-  'composerMobile.done': 'Done',
-  'composerMobile.photos': 'Photos',
-  'composerMobile.camera': 'Take photo',
-  'composerMobile.files': 'Attach files',
-  'composerMobile.commands': 'All commands',
-  'composerMobile.searchCommands': 'Search commands',
-  'composerMobile.history': 'Input history',
-  'composerMobile.acceptFollowup': 'Accept suggestion',
-  'composerMobile.dismissFollowup': 'Dismiss suggestion',
-  'composerMobile.caretUp': 'Move cursor up',
-  'composerMobile.caretDown': 'Move cursor down',
-  'composerMobile.caretRight': 'Move cursor right',
-  'composerMobile.insertSlash': 'Insert slash',
-  'composerMobile.insertAt': 'Insert @',
-  'composerMobile.stop': 'Stop',
-  'composerMobile.attachments': (v) =>
-    `Attached files/images: ${v?.count ?? 0}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'composerMobile.expand': 'Expand editor',
+        'composerMobile.tapOrHold': 'Type or hold to talk',
+        'composerMobile.advancedMode': 'Switch to advanced mode',
+        'composerMobile.simpleMode': 'Switch to simple mode',
+        'composerMobile.hideKeyboard': 'Hide keyboard',
+        'composerMobile.collapseComposer': 'Hide input',
+        'composerMobile.expandComposer': 'Show input',
+        'composerMobile.expandComposerWithDraft': 'Show input (unsent draft)',
+        'composerMobile.expandComposerRunning':
+          'Show input (response in progress)',
+        'composerMobile.expandComposerRunningWithDraft':
+          'Show input (response in progress, unsent draft)',
+        'composerMobile.done': 'Done',
+        'composerMobile.photos': 'Photos',
+        'composerMobile.camera': 'Take photo',
+        'composerMobile.files': 'Attach files',
+        'composerMobile.commands': 'All commands',
+        'composerMobile.searchCommands': 'Search commands',
+        'composerMobile.history': 'Input history',
+        'composerMobile.acceptFollowup': 'Accept suggestion',
+        'composerMobile.dismissFollowup': 'Dismiss suggestion',
+        'composerMobile.caretUp': 'Move cursor up',
+        'composerMobile.caretDown': 'Move cursor down',
+        'composerMobile.caretRight': 'Move cursor right',
+        'composerMobile.insertSlash': 'Insert slash',
+        'composerMobile.insertAt': 'Insert @',
+        'composerMobile.stop': 'Stop',
+        'composerMobile.attachments': (v) =>
+          `Attached files/images: ${v?.count ?? 0}`,
+      } satisfies Messages)),
   'composerAdd.emptyState': 'No add actions are available here',
   'composerAdd.noResults': 'No results',
   'composerAdd.loadError': 'Failed to load results',
@@ -1699,6 +1715,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Hide details for row ${v?.index ?? ''}`,
   'markdownTable.detailsHeader': 'Row details',
   'markdownTable.cellDialogTitle': 'Current field value',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `Current field value · ${v.column}` : 'Current field value',
   'markdownTable.copyCell': 'Copy',
   'markdownTable.close': 'Close',
   'markdownTable.actions': 'Actions',
@@ -1776,6 +1794,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.skills': 'Skills',
   'contextUsage.systemPrompt': 'System prompt',
   'contextUsage.title': 'Context Usage',
+  'contextUsage.sampledAt': (v) => `Read at ${v?.time}`,
+  'contextUsage.samples': (v) => `Last ${v?.count} readings`,
+  'contextUsage.beforeCompression': 'Until auto-compression',
+  'contextUsage.composition': 'Estimated breakdown',
+  'contextUsage.ofUsed': '% of used tokens',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': 'Used',
   'contextUsage.accessibleUsage': (v) =>
@@ -2138,6 +2161,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'editor.historyUnpin': 'Unpin',
   'editor.historySend': 'Send now',
   'editor.historyDelete': 'Remove from history',
+  'editor.historyMore': 'More actions',
+  'editor.historyCancel': 'Cancel',
+  'editor.historyDeletePrompt': 'Remove this entry from history?',
+  'editor.historyDeleteConfirm': 'Remove',
   'editor.newSessionSuggestionTitle': 'This looks like a new topic',
   'editor.newSessionSuggestionStart': 'Send in new session',
   'editor.btwSuggestionTitle': 'This looks like a side question',
@@ -2513,7 +2540,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'autofixPr.action.needsHuman': (v) => `Needs you (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `Open the /autofix-pr watch for PR #${v?.number ?? ''}`,
-  'autofixPr.sessionTitle': (v) => `Autofix PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `Watch PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': 'Watch a pull request',
   'autofixPr.dialog.workspace': 'Workspace',
   'autofixPr.dialog.prLabel': 'Pull request',
@@ -2534,13 +2561,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'autofixPr.dialog.instructionsPlaceholder':
     'e.g. Keep the public API unchanged',
   'autofixPr.dialog.cancel': 'Cancel',
-  'autofixPr.dialog.submit': 'Start autofix',
+  'autofixPr.dialog.submit': 'Start watching',
   'autofixPr.dialog.openWatch': 'Open watch',
   'autofixPr.dialog.alreadyWatched':
     'This pull request already has an active watch.',
   'autofixPr.error.workspaceUnavailable':
     'The selected workspace is unavailable or untrusted.',
-  'autofixPr.menu.resume': (v) => `Resume autofix PR #${v?.number ?? ''}`,
+  'autofixPr.menu.resume': (v) => `Resume watch on PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `PR #${v?.number ?? ''} watch (${v?.status ?? ''})`,
   'sidebar.prWatchesActive': (v) => `PR watches · ${v?.count ?? 0} active`,
@@ -2687,6 +2714,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Local file access is blocked inside a cross-origin frame. Open the Web Shell in its own browser tab to connect a directory.',
   'localFiles.blocker.unsupportedBrowser':
     'This browser has no File System Access API. Use Chrome or Edge to connect a local directory.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'localFiles.blocker.mobileUnsupported':
+          'This mobile browser cannot mount a local directory. Use the Web Shell on a desktop computer with Chrome or Edge.',
+        'localFiles.blocker.mobileInsecureContext':
+          'This page is not a secure context, so the browser will not grant local file access. Open Web Shell over https in Chrome 132+ on Android, or use Chrome or Edge on desktop (iOS browsers do not support directory access).',
+      } satisfies Messages)),
   'localFiles.blocker.workspaceIneligible':
     "This conversation's workspace cannot host a local directory (untrusted or live workspace). Use a session in a trusted, regular workspace instead.",
   'localFiles.blocker.workspaceResolving':
@@ -3538,6 +3573,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.approvalMode': 'Change approval mode',
   'local.auth': 'Connect an LLM provider',
   'auth.title': 'Connect a Provider',
+  'auth.connectModel': 'Connect model',
+  'auth.required': 'Connect a model before sending your message.',
+  'auth.saved': 'Model configuration saved.',
   'auth.step.group': 'Type',
   'auth.step.authorization': 'Authorization',
   'auth.step.provider': 'Provider',
@@ -3547,6 +3585,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'auth.step.apiKey': 'API Key',
   'auth.step.models': 'Model IDs',
   'auth.step.advanced': 'Advanced Config',
+  'auth.format': 'API format',
+  'auth.optionalAdvanced': 'Advanced Config (optional)',
+  'auth.reviewConfig': 'Review configuration',
   'auth.protocol.openai': 'OpenAI-compatible',
   'auth.protocol.openaiDesc': 'Standard OpenAI API format (most common)',
   'auth.protocol.anthropic': 'Anthropic-compatible',
@@ -3556,7 +3597,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key cannot be empty.',
-  'auth.baseUrlInvalid': 'Base URL must start with http:// or https://.',
+  'auth.baseUrlInvalid': 'Enter a valid HTTP or HTTPS URL without credentials.',
   'auth.baseUrlPrompt': 'Enter the API endpoint for this protocol.',
   'auth.baseUrlRequired': 'Base URL cannot be empty.',
   'auth.documentation': 'Documentation',
@@ -3623,6 +3664,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.goal': 'Set a goal and keep working until it is met',
   'local.recap': 'Generate a session recap',
   'recap.label': 'Recap',
+  'recap.title': 'Last turn recap',
   'recap.dismiss': 'Dismiss recap',
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
@@ -5100,10 +5142,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'thinking.inputTokens': (v) => `Input tokens: ${v?.count ?? '--'}`,
   'thinking.outputTokens': (v) => `Output tokens: ${v?.count ?? '--'}`,
   'sessionsOverview.current': 'Current',
-  'sessionsOverview.empty': 'No sessions yet',
+  'sessionsOverview.empty':
+    'Send a message to start a session and track its status here.',
+  'changeOverview.emptyUncommitted':
+    'After editing a workspace file, refresh to see uncommitted changes.',
   'sessionsOverview.loadFailed': 'Failed to load sessions',
   'sessionsOverview.loading': 'Loading sessions…',
-  'sessionsOverview.noData': 'No data',
+  'sessionsOverview.noData': 'No matching sessions',
   'sessionsOverview.openInSplit': 'Open in split',
   'sessionsOverview.openInSplitHint':
     'Show the selected sessions side by side in this window',
@@ -5843,6 +5888,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localControl.disabledHint':
     'Local Control is off. Turn it on in Settings to pair a phone on the same network.',
   'localControl.openSettings': 'Open Settings',
+  'localControl.guide': 'HTTPS and home screen setup',
   'welcome.changeModel': '(/model to change)',
   'welcome.defaultModel': 'unknown model',
   'welcome.exitShellForSuggestion': 'Exit shell mode to use a task suggestion.',
@@ -5850,9 +5896,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'welcome.placeholder': 'Describe a task or use @ to reference a file',
   'welcome.prompt': 'What would you like to do?',
   'welcome.taskSuggestions': 'Task suggestions',
+  'welcome.explore': 'Explore project',
+  'welcome.explorePrompt':
+    'Explain what this project does and point out its main files. Do not change any files.',
+  'welcome.run': 'How to run',
+  'welcome.runPrompt':
+    'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,
+  ...READ_ALOUD_MESSAGES_EN,
   ...MCP_APP_MESSAGES_EN,
   ...VOICE_MESSAGES_EN,
   ...LIVE_MESSAGES_EN,
@@ -5871,13 +5924,21 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
   ...SESSION_STACK_MESSAGES_EN,
+  ...WORKSPACE_PAGINATION_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
+  ...CARE_MODE_MESSAGES_EN,
+  ...SPREADSHEET_MESSAGES_EN,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
   ...OVERVIEW_MESSAGES_EN,
   ...DAEMON_OPS_MESSAGES_EN,
+  ...WORKSPACE_PRS_S2_MESSAGES_EN,
+  ...WATCH_FLEET_MESSAGES_EN,
+  ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,
+  ...TASK_OBSERVABILITY_MESSAGES_EN,
+  ...EVENT_INBOX_MESSAGES_EN,
 };
 
 /**

@@ -34,7 +34,7 @@ export function LocalControlQrButton({
   onOpenSettings,
   className,
 }: LocalControlQrButtonProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const availability = useDaemonAvailabilityController();
   const { baseUrl, token, client } = useWorkspace();
   const [open, setOpen] = useState(false);
@@ -185,7 +185,10 @@ export function LocalControlQrButton({
           <QrCodeIcon aria-hidden="true" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-80">
+      <PopoverContent
+        align="end"
+        className="max-h-(--radix-popover-content-available-height) w-80 overflow-y-auto"
+      >
         {!status && !error && !paused && <Spinner />}
         {status?.active && status.url && remaining !== 0 && (
           <div className="flex flex-col items-center gap-3">
@@ -312,6 +315,18 @@ export function LocalControlQrButton({
             </Button>
           </div>
         )}
+        <a
+          className="self-start py-1 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+          href={
+            language.startsWith('zh')
+              ? 'https://github.com/QwenLM/qwen-code/blob/main/docs/users/qwen-serve-mobile.zh-CN.md'
+              : 'https://github.com/QwenLM/qwen-code/blob/main/docs/users/qwen-serve-mobile.md'
+          }
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {t('localControl.guide')}
+        </a>
       </PopoverContent>
     </Popover>
   );
