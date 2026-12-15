@@ -11,6 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  MAX_PR_FILES_PAGES,
   MAX_SLOW_CASES_PER_FILE,
   SLOW_CASE_SECONDS,
   SLOW_FILE_SECONDS,
@@ -183,7 +184,7 @@ test('discoverJunitFiles finds expected workspace junit.xml paths without traver
 
 test('fetchChangedFiles paginates and skips removed files', async () => {
   const pages = [];
-  const files = await fetchChangedFiles({
+  const { files, truncated } = await fetchChangedFiles({
     fetchJson: async (path) => {
       pages.push(path);
       return [
@@ -198,6 +199,50 @@ test('fetchChangedFiles paginates and skips removed files', async () => {
     '/repos/QwenLM/qwen-code/pulls/123/files?per_page=100&page=1',
   ]);
   assert.deepEqual(files, ['packages/core/src/a.test.ts']);
+  assert.equal(truncated, false);
+});
+
+test('fetchChangedFiles keeps requesting pages while a page is full', async () => {
+  const fullPage = (page) =>
+    Array.from({ length: 100 }, (_, i) => ({
+      filename: `packages/core/src/p${page}-${i}.test.ts`,
+      status: 'modified',
+    }));
+  const pages = [];
+  const { files, truncated } = await fetchChangedFiles({
+    fetchJson: async (path) => {
+      const page = Number(/page=(\d+)$/.exec(path)[1]);
+      pages.push(page);
+      return page === 3 ? fullPage(page).slice(0, 2) : fullPage(page);
+    },
+    repo: 'QwenLM/qwen-code',
+    prNumber: '123',
+  });
+  assert.deepEqual(pages, [1, 2, 3]);
+  assert.equal(files.length, 202);
+  assert.equal(files[100], 'packages/core/src/p2-0.test.ts');
+  assert.equal(files[201], 'packages/core/src/p3-1.test.ts');
+  assert.equal(truncated, false);
+});
+
+test('fetchChangedFiles reports incomplete coverage at the page cap', async () => {
+  // The cap must cover every file GitHub's files endpoint can return (3,000).
+  assert.ok(MAX_PR_FILES_PAGES * 100 >= 3000);
+  let calls = 0;
+  const { files, truncated } = await fetchChangedFiles({
+    fetchJson: async () => {
+      calls += 1;
+      return Array.from({ length: 100 }, (_, i) => ({
+        filename: `packages/core/src/c${calls}-${i}.test.ts`,
+        status: 'modified',
+      }));
+    },
+    repo: 'QwenLM/qwen-code',
+    prNumber: '123',
+  });
+  assert.equal(calls, MAX_PR_FILES_PAGES);
+  assert.equal(files.length, MAX_PR_FILES_PAGES * 100);
+  assert.equal(truncated, true);
 });
 
 test('ci.yml wires Report PR test durations in test job and registers test in HELPER_TESTS', () => {

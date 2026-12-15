@@ -26,7 +26,8 @@ export const SLOW_CASE_SECONDS = 3;
 export const MAX_SLOW_CASES_PER_FILE = 3;
 export const TOP_SLOWEST_LIMIT = 5;
 
-const MAX_PR_FILES_PAGES = 5;
+// The files endpoint returns at most 3,000 files, so 30 pages of 100 covers it.
+export const MAX_PR_FILES_PAGES = 30;
 
 function decodeXmlEntities(text) {
   return text
@@ -292,21 +293,23 @@ export function renderSummary(report, { shard = '' } = {}) {
 }
 
 export async function fetchChangedFiles({ fetchJson, repo, prNumber }) {
-  if (!prNumber) return [];
+  if (!prNumber) return { files: [], truncated: false };
   const files = [];
   for (let page = 1; page <= MAX_PR_FILES_PAGES; page++) {
     const batch = await fetchJson(
       `/repos/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`,
     );
-    if (!Array.isArray(batch) || batch.length === 0) break;
+    if (!Array.isArray(batch) || batch.length === 0) {
+      return { files, truncated: false };
+    }
     for (const entry of batch) {
       if (entry?.filename && entry.status !== 'removed') {
         files.push(entry.filename);
       }
     }
-    if (batch.length < 100) break;
+    if (batch.length < 100) return { files, truncated: false };
   }
-  return files;
+  return { files, truncated: true };
 }
 
 async function main() {
@@ -334,11 +337,17 @@ async function main() {
   let changedFiles = [];
   if (GITHUB_TOKEN && GITHUB_REPOSITORY && PR_NUMBER) {
     try {
-      changedFiles = await fetchChangedFiles({
+      const { files, truncated } = await fetchChangedFiles({
         fetchJson: (path) => curlJson(path, GITHUB_TOKEN),
         repo: GITHUB_REPOSITORY,
         prNumber: PR_NUMBER,
       });
+      changedFiles = files;
+      if (truncated) {
+        console.log(
+          `::warning::test duration: PR file list capped at ${MAX_PR_FILES_PAGES * 100} files; PR-touched test detection may be incomplete`,
+        );
+      }
     } catch (error) {
       const reason = String(error.message).split('\n')[0];
       console.log(
