@@ -607,6 +607,10 @@ describe('checkHookHealth (read-only static)', () => {
       `node --no-warnings ${foreign}`,
       `node --require helper.js ${foreign}`,
       `cmd /c ${foreign}`,
+      `cmd /k ${foreign}`,
+      `cmd /K ${foreign}`,
+      `cmd -c ${foreign}`,
+      `cmd -k ${foreign}`,
       ...(process.platform === 'win32'
         ? []
         : [`sh "${foreign}"`, `cmd /c "${foreign}"`]),
@@ -625,11 +629,9 @@ describe('checkHookHealth (read-only static)', () => {
         code: 'platform_path_mismatch',
       });
     }
-    if (process.platform === 'win32') {
-      expect(
-        checkHookHealth({ type: 'command', command: 'cmd /c echo hi' }, dir),
-      ).toEqual({ status: 'ok' });
-    }
+    expect(
+      checkHookHealth({ type: 'command', command: 'cmd /c echo hi' }, dir),
+    ).toEqual({ status: 'ok' });
     fs.writeFileSync(path.join(dir, 'check.js'), '');
     fs.writeFileSync(path.join(dir, 'run.sh'), '');
     fs.chmodSync(path.join(dir, 'run.sh'), 0o755);
