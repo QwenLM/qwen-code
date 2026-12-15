@@ -743,4 +743,20 @@ describe('content-only component degradation', () => {
       'Session profile does not admit extension Shell execution.',
     );
   });
+
+  it('returns lightweight prepared status from operationStatus without bulky package contributions', async () => {
+    const deps = dependencies();
+    const runtime = new ManagedExtensionRuntime(deps);
+    const input = command();
+    await runtime.prepare('a', input);
+    const status = await runtime.operationStatus('a', input.operationId);
+    expect(status).toMatchObject({
+      operationId: input.operationId,
+      state: 'prepared',
+      expectedRevision: 0,
+      revision: 1,
+      executionMode: 'developer-process-group',
+    });
+    expect(status).not.toHaveProperty('packages');
+  });
 });

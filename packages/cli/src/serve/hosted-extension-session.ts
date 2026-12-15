@@ -289,7 +289,7 @@ export class HostedExtensionSession {
       enableAckRefs: [],
       error: null,
     });
-    await this.continue(command.operationId);
+    await this.continue(command.operationId, broker);
   }
 
   async bootstrap(value: unknown): Promise<void> {
@@ -307,7 +307,10 @@ export class HostedExtensionSession {
       throw new HostedExtensionRecoveryRequired();
   }
 
-  async continue(operationId: string): Promise<void> {
+  async continue(
+    operationId: string,
+    existingBroker?: HostedWorkspaceBroker,
+  ): Promise<void> {
     let latest = this.history.at(-1);
     if (!latest || latest.command.operationId !== operationId)
       throw new HostedExtensionRecoveryRequired();
@@ -317,7 +320,9 @@ export class HostedExtensionSession {
     )
       return;
     if (latest.phase === 'failed') throw new HostedExtensionRecoveryRequired();
-    const broker = await this.runtime(operationId, latest.rootSnapshotRef);
+    const broker =
+      existingBroker ??
+      (await this.runtime(operationId, latest.rootSnapshotRef));
     let preparedInPass = false;
     if (latest.phase === 'preparing') {
       try {
@@ -369,28 +374,45 @@ export class HostedExtensionSession {
             ? current.command.mcpChange?.serverId
             : undefined,
         );
-        await broker.extensionControl({
+        const activated = await broker.extensionControl({
           kind: 'extension-activate',
           operationId: phaseOperationId,
           expectedRevision: current.previousConfigRevision,
           revision: current.configRevision,
         });
+        const expectedMode = this.executionMode(broker);
+        const enabled =
+          activated['state'] === 'active' &&
+          activated['revision'] === current.configRevision &&
+          activated['executionMode'] === expectedMode
+            ? activated
+            : await broker.extensionControl({
+                kind: 'extension-status',
+                operationId: phaseOperationId,
+              });
+        if (
+          enabled['state'] !== 'active' ||
+          enabled['revision'] !== current.configRevision ||
+          enabled['executionMode'] !== expectedMode
+        )
+          throw new HostedExtensionRecoveryRequired();
       } else if (
         status['state'] !== 'active' ||
         status['revision'] !== current.configRevision
       ) {
         throw new HostedExtensionRecoveryRequired();
+      } else {
+        const enabled = await broker.extensionControl({
+          kind: 'extension-status',
+          operationId: phaseOperationId,
+        });
+        if (
+          enabled['state'] !== 'active' ||
+          enabled['revision'] !== current.configRevision ||
+          enabled['executionMode'] !== this.executionMode(broker)
+        )
+          throw new HostedExtensionRecoveryRequired();
       }
-      const enabled = await broker.extensionControl({
-        kind: 'extension-status',
-        operationId: phaseOperationId,
-      });
-      if (
-        enabled['state'] !== 'active' ||
-        enabled['revision'] !== current.configRevision ||
-        enabled['executionMode'] !== this.executionMode(broker)
-      )
-        throw new HostedExtensionRecoveryRequired();
       const bundle = await this.bundle(current.bundleRef!);
       await this.callbacks.enable(
         bundle,

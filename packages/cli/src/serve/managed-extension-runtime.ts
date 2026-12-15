@@ -274,7 +274,14 @@ export class ManagedExtensionRuntime {
       this.prepared.get(this.preparedKey(sessionId, operationId)) ??
       (await this.loadPrepared(sessionId, operationId));
     if (prepared && !current.pendingOperationId)
-      return this.preparedView(prepared);
+      return {
+        operationId: prepared.command.operationId,
+        state: 'prepared' as const,
+        expectedRevision: prepared.command.expectedRevision,
+        revision: prepared.command.expectedRevision + 1,
+        executionMode: this.dependencies.executionMode,
+        extensions: prepared.command.extensions,
+      };
     return { ...current, state: 'outcome_unknown' as const, operationId };
   }
 

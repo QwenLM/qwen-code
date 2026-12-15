@@ -70,6 +70,7 @@ import {
   parseHostedRecoveryResource,
 } from './hosted-recovery-records.js';
 import { MANAGED_EXTENSION_RECORD_BODIES } from './managed-extension-projection.js';
+import { VerifiedResourceCache } from './http-managed-session-store-resource-cache.js';
 import { managedSessionStoreFetch } from './managed-session-store-fetch.js';
 import {
   MANAGED_MODEL_STATISTICS_RESOURCE_KINDS,
@@ -1051,6 +1052,7 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     string,
     { ref: ManagedSessionDurableRef; nested: ManagedSessionDurableRef[] }
   >();
+  private readonly cached = new VerifiedResourceCache();
   private client: ManagedSessionStoreHttpClient | undefined;
 
   bind(client: ManagedSessionStoreHttpClient): void {
@@ -1103,12 +1105,19 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
       requireSameRef(staged.ref, validated);
       return Buffer.from(staged.bytes);
     }
+    const cached = this.cached.get(validated.resourceId);
+    if (cached !== undefined) {
+      requireSameRef(cached.ref, validated);
+      return Buffer.from(cached.bytes);
+    }
     if (this.client === undefined) {
       throw new ManagedSessionRecordError(
         'the HTTP Managed Session resource store is not bound.',
       );
     }
-    return this.client.readResource(validated);
+    const bytes = await this.client.readResource(validated);
+    this.cached.set(validated, bytes);
+    return Buffer.from(bytes);
   }
 
   async readMessageBodies(
@@ -1133,18 +1142,28 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
       new Set(validated.map((ref) => ref.resourceId)).size === validated.length
     ) {
       const bodies = await this.client.readMessageBatch(validated);
-      if (bodies) return bodies;
+      if (bodies) {
+        for (let i = 0; i < validated.length; i++) {
+          this.cached.set(validated[i]!, bodies[i]!);
+        }
+        return bodies.map((body) => Buffer.from(body));
+      }
     }
     const bodies: Buffer[] = [];
     for (const ref of validated) bodies.push(await this.read(ref));
     return bodies;
   }
 
-  // Existence probe for the commit-side closure walk: a staged resource is
-  // present; a persisted one is present unless the store answers 404. Any other
-  // failure stays fatal (R6-1).
+  // Existence probe for the commit-side closure walk: a staged or cached
+  // resource is present; a persisted one is present unless the store answers
+  // 404. Any other failure stays fatal (R6-1).
   private async has(ref: ManagedSessionDurableRef): Promise<boolean> {
     if (this.staged.has(ref.resourceId)) return true;
+    const cached = this.cached.peek(ref.resourceId);
+    if (cached !== undefined) {
+      requireSameRef(cached.ref, ref);
+      return true;
+    }
     try {
       await this.read(ref);
       return true;
@@ -1187,15 +1206,18 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
           ref.kind === CHECKPOINT_HISTORY_KIND
             ? nested.filter((child) => this.staged.has(child.resourceId))
             : nested;
-        for (const child of children) {
+        const present = await Promise.all(
+          children.map(async (child) =>
+            LEGACY_EXTENSION_CLOSURE_KINDS.has(child.kind)
+              ? await this.has(child)
+              : true,
+          ),
+        );
+        for (let i = 0; i < children.length; i++) {
           // A re-staged legacy bundle may name a contributions child (or part)
           // that was never uploaded; degrade it like the persisted arm (R7-1).
-          if (
-            LEGACY_EXTENSION_CLOSURE_KINDS.has(child.kind) &&
-            !(await this.has(child))
-          )
-            continue;
-          pending.push(child);
+          if (!present[i]) continue;
+          pending.push(children[i]!);
         }
       } else if (
         ref.kind !== CHECKPOINT_HISTORY_KIND &&
@@ -1206,17 +1228,20 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
         const children =
           known?.nested ?? collectNestedResourceRefs(ref, await this.read(ref));
         this.remember(ref, children);
-        for (const nested of children) {
+        const present = await Promise.all(
+          children.map(async (nested) =>
+            LEGACY_EXTENSION_CLOSURE_KINDS.has(nested.kind)
+              ? await this.has(nested)
+              : true,
+          ),
+        );
+        for (let i = 0; i < children.length; i++) {
           // A legacy bundle may name a contributions child (or part) that was
           // never staged — the commit-side counterpart of the read-side
           // tolerance (R6-1 / R7-1). Drop only an absent one from the closure;
           // a present or conflicting one stays fatal.
-          if (
-            LEGACY_EXTENSION_CLOSURE_KINDS.has(nested.kind) &&
-            !(await this.has(nested))
-          )
-            continue;
-          pending.push(nested);
+          if (!present[i]) continue;
+          pending.push(children[i]!);
         }
       }
     }
@@ -1248,6 +1273,7 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   clear(): void {
     this.staged.clear();
     this.known.clear();
+    this.cached.clear();
   }
 
   private remember(

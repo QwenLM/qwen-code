@@ -1209,6 +1209,20 @@ describe('HTTP Managed Session store', () => {
           requestUrl(url).includes(`/resources/${definitionRef.resourceId}`),
       ),
     ).toHaveLength(1);
+    // Subsequent direct reads of the verified persisted resource hit the
+    // bounded LRU cache without extra HTTP GETs and return defensive copies.
+    const cached1 = await session.resources.read(definitionRef);
+    const originalFirstByte = cached1[0];
+    cached1[0] = (originalFirstByte ?? 0) ^ 0xff;
+    const cached2 = await session.resources.read(definitionRef);
+    expect(cached2[0]).toBe(originalFirstByte);
+    expect(
+      server.fetch.mock.calls.filter(
+        ([url, init]) =>
+          (init?.method ?? 'GET') === 'GET' &&
+          requestUrl(url).includes(`/resources/${definitionRef.resourceId}`),
+      ),
+    ).toHaveLength(1);
     await session.close();
   });
 
