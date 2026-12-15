@@ -80,6 +80,7 @@ import {
   getLatestUserBlockId,
 } from './utils/userBlocks';
 import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
+import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
   createRef,
   useCallback,
@@ -367,6 +368,11 @@ import {
 import { ModelFallbacksDialog } from './components/dialogs/ModelFallbacksDialog';
 import { WorkspaceHooksDialog } from './components/dialogs/WorkspaceHooksDialog';
 import { ManagedSessionsPage } from './components/managed/ManagedSessionsPage';
+import type { ManagedArchivedSessionsStatus } from './components/managed/ManagedArchivedSessions';
+import type {
+  ManagedSidebarHostFilters,
+  ManagedSidebarSnapshot,
+} from './components/managed/managed-sidebar-bridge';
 import type {
   ManagedAgentProvider,
   ManagedAgentWorkspace,
@@ -3825,11 +3831,16 @@ export function App({
     useState<HTMLElement | null>(null);
   const [managedArchivedNavigationTarget, setManagedArchivedNavigationTarget] =
     useState<HTMLDivElement | null>(null);
-  const [managedArchivedStatus, setManagedArchivedStatus] = useState({
-    count: 0,
-    loading: false,
-    error: false,
-  });
+  const [managedArchivedStatus, setManagedArchivedStatus] =
+    useState<ManagedArchivedSessionsStatus>({
+      count: 0,
+      loading: false,
+      error: false,
+    });
+  const [managedSidebarSnapshot, setManagedSidebarSnapshot] =
+    useState<ManagedSidebarSnapshot>();
+  const [managedSidebarHostFilters, setManagedSidebarHostFilters] =
+    useState<ManagedSidebarHostFilters>();
   const [managedNavigationSearch, setManagedNavigationSearch] = useState('');
   const [managedWorkspaceId, setManagedWorkspaceId] = useState<string | null>();
   const [managedWorkspaceCreationOpen, setManagedWorkspaceCreationOpen] =
@@ -26270,21 +26281,36 @@ export function App({
     workspacesByOrigin,
   });
   const [composerSubmitBlocked, setComposerSubmitBlocked] = useState(false);
-  const { tailContent: transcriptTail, tailKey: transcriptTailKey } =
+  const tailDisabled =
+    composerSubmitBlocked ||
+    isDisabled ||
+    interactionBlocked ||
+    approvalOverlayActive ||
+    isStartingNewSessionSuggestion ||
+    (collaborationAvailable && agentChatEntry.pending);
+  const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
       leadingTail: sessionAgentTail,
       leadingTailKey: 'session-agent-runs',
       suggestions: followupSuggestions,
-      disabled:
-        composerSubmitBlocked ||
-        isDisabled ||
-        interactionBlocked ||
-        approvalOverlayActive ||
-        isStartingNewSessionSuggestion ||
-        (collaborationAvailable && agentChatEntry.pending),
+      disabled: tailDisabled,
       editorRef,
       onCommitFollowup: clearFollowup,
     });
+  const transcriptTail = useAsyncUserQuestionTail({
+    blocks: getLatestBlocks(),
+    sessionId: connection.sessionId,
+    queuedPrompts,
+    enqueuePrompt: rawEnqueuePrompt,
+    onError: reportError,
+    disabled:
+      tailDisabled ||
+      !connected ||
+      connection.runtimeStopped ||
+      connection.catchingUp,
+    customInputLabel: askUserFreeTextLabel,
+    tail: followupTail,
+  });
   const composerAtProviders = useMemo(
     () =>
       collaborationAvailable
@@ -27984,6 +28010,14 @@ export function App({
                       <div ref={setManagedNavigationTarget} />
                     ) : undefined
                   }
+                  managedSidebarSnapshot={
+                    managedAgentProvider ? managedSidebarSnapshot : undefined
+                  }
+                  onManagedHostFiltersChange={
+                    managedAgentProvider
+                      ? setManagedSidebarHostFilters
+                      : undefined
+                  }
                   archivedSessionsTarget={archivedSessionsTarget}
                   managedArchivedSessions={
                     managedAgentProvider?.lifecycle
@@ -28892,6 +28926,9 @@ export function App({
                         }
                         onOpenSession={handleOpenSessionFromOverview}
                         currentSessionId={connection.sessionId ?? undefined}
+                        managedLocalOpsEnabled={
+                          managedAgentProvider !== undefined || undefined
+                        }
                       />
                     ) : activePanel === 'extensions' ? (
                       <ExtensionsManagerPage
@@ -29793,6 +29830,8 @@ export function App({
                       }
                       archivedNavigationTarget={managedArchivedNavigationTarget}
                       onArchivedSessionsStatusChange={setManagedArchivedStatus}
+                      sidebarHostFilters={managedSidebarHostFilters}
+                      onSidebarSnapshotChange={setManagedSidebarSnapshot}
                     />
                   </WebShellCustomizationProvider>
                 </div>

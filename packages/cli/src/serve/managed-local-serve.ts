@@ -299,7 +299,8 @@ export async function runManagedLocalServe(
       },
       true,
     );
-    start(
+    const startedAt = new Date().toISOString();
+    const serverChild = start(
       'server',
       runtime.java,
       ['-jar', runtime.serverJar],
@@ -402,6 +403,20 @@ export async function runManagedLocalServe(
           productScope: `local:${state.installationId}`,
           agentId: 'qwen-code',
           modelPresets,
+          dataDirectory: directory,
+          localOps: {
+            startedAt,
+            javaPid: serverChild.pid,
+            harnessPid: harnessChild.pid,
+            redactedSecrets: [
+              state.publicToken,
+              state.signingKey,
+              state.harnessToken,
+              state.brokerToken,
+              state.writerBindingKey,
+              state.runtimeCredentialKey,
+            ],
+          },
         },
       },
     );

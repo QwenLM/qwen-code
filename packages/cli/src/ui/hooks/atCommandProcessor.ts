@@ -8,18 +8,22 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Part, PartListUnion } from '@google/genai';
 import type { Config, Extension } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { shouldRunVisionBridge } from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
 import {
-  getErrorMessage,
-  isNodeError,
-  Storage,
-  isSubpath,
-  unescapePath,
-  readManyFiles,
-  shouldRunVisionBridge,
   emptyMcpResourceText,
   formatMcpResourceContents,
   summarizeMcpResource,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/mcp-resource-content.js';
+import { readManyFiles } from '@qwen-code/qwen-code-core/tools/readManyFiles.js';
+import {
+  getErrorMessage,
+  isNodeError,
+} from '@qwen-code/qwen-code-core/utils/errors.js';
+import {
+  isSubpath,
+  unescapePath,
+} from '@qwen-code/qwen-code-core/utils/paths.js';
 import { normalizeSessionIdForLookup } from '../../config/session-id.js';
 import {
   createSessionReferencePart,
