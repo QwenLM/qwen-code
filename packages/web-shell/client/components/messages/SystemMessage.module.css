@@ -89,19 +89,6 @@
   border: 0;
 }
 
-.recap {
-  gap: 0;
-  padding: 8px 12px;
-  border: 1px solid color-mix(in srgb, var(--agent-blue-500) 22%, var(--border));
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--agent-blue-100) 42%, var(--background));
-  color: var(--agent-blue-500);
-}
-
-.recap::before {
-  display: none;
-}
-
 .modelSwitch {
   color: var(--foreground);
 }

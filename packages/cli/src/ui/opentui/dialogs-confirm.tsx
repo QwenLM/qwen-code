@@ -65,6 +65,7 @@ import {
 } from './dialogs-shared.js';
 import { renderDiffBody } from './diff-render.js';
 import {
+  CONFIRMATION_MAX_BODY_ROWS,
   headWindowPhysical,
   hiddenLinesLabel,
   hiddenTailLinesLabel,
@@ -105,7 +106,7 @@ export interface PendingToolConfirmation {
 }
 
 /** Max body rows before the tail window truncates (keeps dialogs bounded). */
-const MAX_BODY_ROWS = 20;
+const MAX_BODY_ROWS = CONFIRMATION_MAX_BODY_ROWS;
 
 /**
  * Cells the free-text answer row may draw. ink holds this exact field in a

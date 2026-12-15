@@ -1,9 +1,19 @@
 package com.alibaba.qwen.code.managedagent.config;
 
+import com.alibaba.druid.pool.DruidDataSource;
+import com.alibaba.qwen.code.managedagent.api.RequestIdFilter;
+import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.security.PublicSurface;
+import com.alibaba.qwen.code.runtimebroker.http.RuntimeBrokerHttpController;
+import io.micrometer.common.KeyValue;
+import io.micrometer.common.KeyValues;
 import io.micrometer.core.instrument.Clock;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.binder.MeterBinder;
 import io.micrometer.core.ipc.http.HttpUrlConnectionSender;
 import io.micrometer.observation.ObservationPredicate;
 import io.micrometer.registry.otlp.OtlpConfig;
@@ -23,11 +33,13 @@ import io.opentelemetry.exporter.otlp.trace.OtlpGrpcSpanExporter;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.resources.Resource;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.SpanProcessor;
 import io.opentelemetry.sdk.trace.data.LinkData;
 import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
 import io.opentelemetry.sdk.trace.samplers.Sampler;
 import io.opentelemetry.sdk.trace.samplers.SamplingResult;
+import jakarta.servlet.http.HttpServletRequest;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -36,17 +48,24 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
+import org.springframework.http.server.observation.DefaultServerRequestObservationConvention;
 import org.springframework.http.server.observation.ServerRequestObservationContext;
+import org.springframework.http.server.observation.ServerRequestObservationConvention;
+import org.springframework.web.servlet.HandlerMapping;
+
+import javax.sql.DataSource;
 
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Built-in optional OpenTelemetry tracing and OTLP metrics auto-configuration.
@@ -64,6 +83,14 @@ public class ManagedTelemetryConfiguration {
     private static final Duration EXPORTER_TIMEOUT = Duration.ofSeconds(10);
     private static final int BATCH_MAX_QUEUE_SIZE = 2048;
     private static final int BATCH_MAX_EXPORT_SIZE = 512;
+    private static final Pattern PUBLIC_EVENTS_SSE =
+            Pattern.compile("^/v1/agents/sessions/[^/]+/events$");
+    private static final Pattern PUBLIC_SIDE_QUERY_EVENTS_SSE =
+            Pattern.compile("^/v1/agents/sessions/[^/]+/side-queries/[^/]+/events$");
+    private static final Pattern SESSION_STORE_NOISY =
+            Pattern.compile("^/internal/managed-session-store/v1/sessions/[^/]+/(writers:renew|user-messages:claim|events:ingest)$");
+    private static final Pattern CHANNEL_DELIVERIES_CLAIM =
+            Pattern.compile("^/internal/managed-channels/v1/channels/[^/]+/deliveries:claim$");
 
     @Bean
     @ConditionalOnMissingBean(ManagedTracer.class)
@@ -133,34 +160,48 @@ public class ManagedTelemetryConfiguration {
         }
 
         @Bean(destroyMethod = "close")
+        @ConditionalOnMissingBean(BatchSpanProcessor.class)
+        BatchSpanProcessor managedOtelSpanProcessor(ObjectProvider<SpanExporter> exporters) {
+            List<SpanExporter> allExporters = exporters.orderedStream().toList();
+            SpanExporter combined = allExporters.isEmpty()
+                    ? SpanExporter.composite()
+                    : allExporters.size() == 1
+                            ? allExporters.getFirst()
+                            : SpanExporter.composite(allExporters);
+            return BatchSpanProcessor.builder(combined)
+                    .setMaxQueueSize(BATCH_MAX_QUEUE_SIZE)
+                    .setMaxExportBatchSize(BATCH_MAX_EXPORT_SIZE)
+                    .setExporterTimeout(EXPORTER_TIMEOUT)
+                    .build();
+        }
+
+        @Bean(destroyMethod = "close")
         @ConditionalOnMissingBean(SdkTracerProvider.class)
         SdkTracerProvider managedSdkTracerProvider(
                 Resource resource,
                 Sampler sampler,
-                ObjectProvider<SpanExporter> exporters) {
-            List<SpanExporter> allExporters = exporters.orderedStream().toList();
+                ObjectProvider<SpanProcessor> spanProcessors) {
             var builder = SdkTracerProvider.builder()
                     .setResource(resource)
                     .setSampler(sampler);
-            if (!allExporters.isEmpty()) {
-                SpanExporter combined = allExporters.size() == 1
-                        ? allExporters.getFirst()
-                        : SpanExporter.composite(allExporters);
-                builder.addSpanProcessor(BatchSpanProcessor.builder(combined)
-                        .setMaxQueueSize(BATCH_MAX_QUEUE_SIZE)
-                        .setMaxExportBatchSize(BATCH_MAX_EXPORT_SIZE)
-                        .setExporterTimeout(EXPORTER_TIMEOUT)
-                        .build());
-            }
+            spanProcessors.orderedStream().forEach(builder::addSpanProcessor);
             return builder.build();
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(ContextPropagators.class)
+        ContextPropagators managedOtelContextPropagators() {
+            return ContextPropagators.create(W3CTraceContextPropagator.getInstance());
         }
 
         @Bean(destroyMethod = "")
         @ConditionalOnMissingBean(OpenTelemetry.class)
-        OpenTelemetry managedOpenTelemetry(SdkTracerProvider tracerProvider) {
+        OpenTelemetry managedOpenTelemetry(
+                SdkTracerProvider tracerProvider,
+                ContextPropagators contextPropagators) {
             return OpenTelemetrySdk.builder()
                     .setTracerProvider(tracerProvider)
-                    .setPropagators(ContextPropagators.create(W3CTraceContextPropagator.getInstance()))
+                    .setPropagators(contextPropagators)
                     .build();
         }
 
@@ -262,8 +303,74 @@ public class ManagedTelemetryConfiguration {
 
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnClass(name = {
+        "io.micrometer.core.instrument.MeterRegistry",
+        "com.alibaba.druid.pool.DruidDataSource"
+    })
+    static class DruidMetrics {
+        @Bean
+        MeterBinder managedDruidDataSourceMeterBinder(ObjectProvider<DataSource> dataSources) {
+            return registry -> {
+                int index = 0;
+                for (DataSource candidate : dataSources.orderedStream().toList()) {
+                    DruidDataSource druid = unwrapDruid(candidate);
+                    if (druid == null) {
+                        continue;
+                    }
+                    String poolName = StringUtils.defaultIfBlank(
+                            druid.getName(), index == 0 ? "managedAgentDataSource" : "managedAgentDataSource-" + index);
+                    index++;
+                    Gauge.builder("jdbc.connections.active", druid, DruidDataSource::getActiveCount)
+                            .description("Current number of active JDBC connections")
+                            .tag("name", poolName)
+                            .register(registry);
+                    Gauge.builder("jdbc.connections.idle", druid, DruidDataSource::getPoolingCount)
+                            .description("Current number of idle pooled JDBC connections")
+                            .tag("name", poolName)
+                            .register(registry);
+                    Gauge.builder("jdbc.connections.max", druid, DruidDataSource::getMaxActive)
+                            .description("Maximum allowed JDBC connections")
+                            .tag("name", poolName)
+                            .register(registry);
+                    Gauge.builder("jdbc.connections.min", druid, DruidDataSource::getMinIdle)
+                            .description("Minimum idle JDBC connections")
+                            .tag("name", poolName)
+                            .register(registry);
+                    Gauge.builder("druid.connections.wait_threads", druid, DruidDataSource::getWaitThreadCount)
+                            .description("Threads currently waiting for a Druid JDBC connection")
+                            .tag("name", poolName)
+                            .register(registry);
+                    Gauge.builder("druid.connections.connect_error_count", druid,
+                                    DruidDataSource::getConnectErrorCount)
+                            .description("Cumulative Druid JDBC connection errors")
+                            .tag("name", poolName)
+                            .register(registry);
+                }
+            };
+        }
+
+        private static DruidDataSource unwrapDruid(DataSource source) {
+            if (source instanceof DruidDataSource druid) {
+                return druid;
+            }
+            if (source == null) {
+                return null;
+            }
+            try {
+                if (source.isWrapperFor(DruidDataSource.class)) {
+                    return source.unwrap(DruidDataSource.class);
+                }
+            } catch (SQLException ignored) {
+                return null;
+            }
+            return null;
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = {
         "io.micrometer.observation.ObservationPredicate",
-        "org.springframework.http.server.observation.ServerRequestObservationContext"
+        "org.springframework.http.server.observation.ServerRequestObservationContext",
+        "org.springframework.http.server.observation.DefaultServerRequestObservationConvention"
     })
     @ConditionalOnProperty(prefix = "qwen.managed-agent.telemetry", name = "enabled", havingValue = "true")
     static class NoiseFiltering {
@@ -273,22 +380,137 @@ public class ManagedTelemetryConfiguration {
                 if (context instanceof ServerRequestObservationContext serverContext) {
                     var request = serverContext.getCarrier();
                     if (request != null) {
-                        return !isNoisyPath(request.getRequestURI());
+                        return !isNoisyRequest(request.getMethod(), routedPath(request));
                     }
                 }
                 return true;
             };
         }
+
+        @Bean
+        @ConditionalOnMissingBean(ServerRequestObservationConvention.class)
+        ServerRequestObservationConvention managedServerRequestObservationConvention() {
+            return new ManagedServerRequestObservationConvention();
+        }
+    }
+
+    static String routedPath(HttpServletRequest request) {
+        try {
+            String path = PublicSurface.pathWithinApplication(request);
+            if (StringUtils.isNotBlank(path)) {
+                return path;
+            }
+        } catch (RuntimeException ignored) {
+            // Fall back to raw URI if ServletRequestPathUtils cannot parse mock/malformed requests.
+        }
+        return request.getRequestURI();
     }
 
     static boolean isNoisyPath(String path) {
+        return isNoisyRequest(null, path);
+    }
+
+    static boolean isNoisyRequest(String method, String path) {
         if (StringUtils.isBlank(path)) {
             return false;
         }
-        return path.equals("/actuator/health")
+        if (path.equals("/actuator/health")
                 || path.startsWith("/actuator/health/")
+                || path.equals("/actuator/info")
                 || path.equals("/internal/managed-harness-work/v1/poll")
-                || path.endsWith("/heartbeat");
+                || path.endsWith("/heartbeat")
+                || path.equals(RuntimeBrokerHttpController.ROUTE_PREFIX)
+                || path.startsWith(RuntimeBrokerHttpController.ROUTE_PREFIX + "/")
+                || path.equals("/api/agent/web-shell/v1/events/stream")
+                || path.equals("/api/agent/web-shell/v1/session-side-queries/stream")
+                || path.equals("/api/agent/web-shell/v1/client-files/requests/stream")
+                || SESSION_STORE_NOISY.matcher(path).matches()
+                || CHANNEL_DELIVERIES_CLAIM.matcher(path).matches()) {
+            return true;
+        }
+        boolean isGet = method == null || "GET".equalsIgnoreCase(method);
+        if (isGet && (path.equals("/acp")
+                || PUBLIC_EVENTS_SSE.matcher(path).matches()
+                || PUBLIC_SIDE_QUERY_EVENTS_SSE.matcher(path).matches())) {
+            return true;
+        }
+        return false;
+    }
+
+    static String classifySurface(String path) {
+        if (StringUtils.isBlank(path)) {
+            return "other";
+        }
+        if (path.startsWith("/internal/")) {
+            return "internal";
+        }
+        if (path.startsWith("/api/agent/web-shell/")) {
+            return "webshell";
+        }
+        if (path.equals("/acp") || path.startsWith("/acp/")) {
+            return "acp";
+        }
+        if (path.startsWith("/v1/")) {
+            return "public";
+        }
+        return "other";
+    }
+
+    static final class ManagedServerRequestObservationConvention
+            extends DefaultServerRequestObservationConvention {
+        @Override
+        public KeyValues getLowCardinalityKeyValues(ServerRequestObservationContext context) {
+            KeyValues base = super.getLowCardinalityKeyValues(context);
+            HttpServletRequest request = context.getCarrier();
+            if (request == null) {
+                return base;
+            }
+            return base.and(KeyValue.of("managed_agent.surface", classifySurface(routedPath(request))));
+        }
+
+        @Override
+        public KeyValues getHighCardinalityKeyValues(ServerRequestObservationContext context) {
+            KeyValues values = super.getHighCardinalityKeyValues(context);
+            HttpServletRequest request = context.getCarrier();
+            if (request == null) {
+                return values;
+            }
+            String requestId = RequestIdFilter.current(request);
+            if (StringUtils.isNotBlank(requestId)) {
+                values = values.and(KeyValue.of("managed_agent.request_id", requestId));
+            }
+            String tenantId = resolveTenantId(request);
+            if (StringUtils.isNotBlank(tenantId)) {
+                values = values.and(KeyValue.of("managed_agent.tenant_id", tenantId));
+            }
+            String sessionId = resolveSessionId(request);
+            if (StringUtils.isNotBlank(sessionId)) {
+                values = values.and(KeyValue.of("session.id", sessionId));
+            }
+            return values;
+        }
+
+        private static String resolveTenantId(HttpServletRequest request) {
+            Object attr = request.getAttribute(TenantContextFilter.ATTRIBUTE);
+            if (attr instanceof TenantContext tenant && StringUtils.isNotBlank(tenant.tenantId())) {
+                return tenant.tenantId();
+            }
+            return null;
+        }
+
+        private static String resolveSessionId(HttpServletRequest request) {
+            Object attr = request.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE);
+            if (attr instanceof Map<?, ?> variables) {
+                Object sessionId = variables.get("sessionId");
+                if (sessionId == null) {
+                    sessionId = variables.get("harnessSessionId");
+                }
+                if (sessionId instanceof String value && StringUtils.isNotBlank(value)) {
+                    return value;
+                }
+            }
+            return null;
+        }
     }
 
     static Map<String, String> resolveResourceAttributes(
