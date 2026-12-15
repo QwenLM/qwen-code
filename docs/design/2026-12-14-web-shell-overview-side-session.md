@@ -76,6 +76,7 @@ To keep `App.tsx` and `SessionOverviewPanel.tsx` well within the repository file
 - **Bulk / single archive or delete:** When an archive or delete succeeds for the currently previewed session identity, the side pane automatically closes cleanly to avoid dangling SSE attaches after destructive cleanup.
 - **Live voice sessions:** Always fall back to `onOpenSession` so real-time voice sessions open in their dedicated full surface.
 - **Removed worktrees:** Continue to go through `restoreWorktree` (requiring explicit recovery before attaching).
+- **Managed Agent fleet tabs:** In the Managed shell the overview aggregates Local daemon sessions and Managed Agent sessions under provider tabs. Local rows keep the side-pane behavior, while Managed rows keep their own direct-open routing. The Managed-only tab hides the Local queue, so selecting it closes any open side pane (its Previous/Next queue would otherwise walk rows the user cannot see) and hides the **Side panel** toggle; returning to All/Local leaves the pane closed until a row is clicked again.
 - **Keyboard ergonomics:** `Alt+ArrowUp` / `Alt+ArrowDown` step through the queue while a side session is open; `Escape` closes only the side pane and stops the event before App's global `activePanel` Escape handler can also close the underlying overview panel. Both shortcuts yield to editable fields, composers, terminals, menus/popovers, and open modal surfaces (including modals inside shadow-root portal roots), checking the keyboard event's composed path so interactions inside shadow DOM keep their own key handling.
 
 ## Design Decisions and Rationale
@@ -104,6 +105,7 @@ To keep `App.tsx` and `SessionOverviewPanel.tsx` well within the repository file
 2. **Static & build gates:** `npm run build`, `npm run typecheck`, `scripts/ts-file-size-ratchet.mjs`, Prettier, ESLint.
 3. **Real browser verification (Playwright / Chromium):**
    - Updated and expanded `web-shell.session-overview.spec.ts` running against production-built Web Shell.
+   - `web-shell.managed-fleet-overview.spec.ts` covers the Managed shell interplay: Local rows open in the side pane, and the Managed-only tab closes it and hides the toggle.
    - Capture before/after real Chromium screenshots (resting full-width overview vs. desktop side-by-side interactive session pane + narrow overlay) for PR documentation.
 
 ## Acceptance Criteria

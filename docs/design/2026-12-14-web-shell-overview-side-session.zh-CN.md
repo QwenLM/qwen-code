@@ -76,6 +76,7 @@
 - **归档 / 删除同步**：单条或批量归档/删除成功后，若包含当前右侧打开的会话身份，自动干净地关闭右侧面板，避免残留失效连接报错。
 - **实时语音会话**：始终回退调用 `onOpenSession`，在主窗口完整语音界面中打开。
 - **已移除 Worktree 会话**：继续走现有 `restoreWorktree` 恢复流程。
+- **Managed Agent 机群来源页签**：Managed 形态下总览按来源页签聚合本地 Daemon 会话与 Managed Agent 会话。本地行保留右侧打开行为，Managed 行沿用各自的直接打开路由。切到「仅 Managed」页签会隐藏本地队列，因此此时自动关闭已打开的右侧面板（否则其上一条/下一条会在用户看不见的行之间切换），并隐藏**右侧打开**开关；切回「全部/本地」后保持关闭，直到再次点击某一行。
 - **键盘效率**：右侧会话打开期间支持 `Alt+ArrowUp` / `Alt+ArrowDown` 快速切换队列条目；按 `Escape` 仅关闭右侧会话，并阻止事件继续触发 App 全局 `activePanel` 的 Escape 关闭逻辑（避免一并关掉底层会话总览）。两个快捷键都会让位于输入框、编辑器、终端、菜单/浮层以及打开的弹层表面（包含 shadow root portal 内的弹层），并通过键盘事件的 composed path 判定，确保 shadow DOM 内部控件保留自己的按键处理。
 
 ## 设计决策与权衡
@@ -104,6 +105,7 @@
 2. **静态与构建门禁**：`npm run build`、`npm run typecheck`、`scripts/ts-file-size-ratchet.mjs`、Prettier、ESLint。
 3. **真实浏览器验证（Playwright / Chromium）**：
    - 更新并扩充 `web-shell.session-overview.spec.ts`，在构建后的真实 Web Shell 中验证。
+   - `web-shell.managed-fleet-overview.spec.ts` 覆盖 Managed 形态的交互：本地行在右侧打开，切到「仅 Managed」页签关闭右侧面板并隐藏开关。
    - 使用真实 Chromium 采集前后对比截图（宽表静息态、桌面右侧交互分栏态与窄屏覆盖态）用于 PR 说明。
 
 ## 验收标准
