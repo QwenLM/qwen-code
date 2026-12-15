@@ -83,6 +83,7 @@ import { useMessagesFromBlocks } from '../hooks/useMessages';
 import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
 import { ReportedArtifactRegistration } from './ReportedArtifactRegistration';
 import { useFollowupTranscriptTail } from './FollowupSuggestions';
+import { useAsyncUserQuestionTail } from './messages/AsyncUserQuestions';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
 import { isNamedSubSessionApproval } from '../adapters/toolClassification';
@@ -929,18 +930,19 @@ export function ChatPane({
   );
   const isResponding = streamingState !== 'idle';
   const [composerSubmitBlocked, setComposerSubmitBlocked] = useState(false);
+  const tailDisabled =
+    composerSubmitBlocked ||
+    approvalActive ||
+    connection.runtimeStopped ||
+    shouldBlockComposerSubmit({
+      connectionStatus: connection.status,
+      hasSession: Boolean(connection.sessionId),
+    });
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
       suggestions: followupSuggestions,
       hidden: readOnly,
-      disabled:
-        composerSubmitBlocked ||
-        approvalActive ||
-        connection.runtimeStopped ||
-        shouldBlockComposerSubmit({
-          connectionStatus: connection.status,
-          hasSession: Boolean(connection.sessionId),
-        }),
+      disabled: tailDisabled,
       editorRef,
       onCommitFollowup: clearFollowup,
     });
@@ -1018,6 +1020,20 @@ export function ChatPane({
     editorRef,
     reportError,
     t,
+  });
+  const transcriptTail = useAsyncUserQuestionTail({
+    blocks,
+    sessionId: readOnly ? undefined : connection.sessionId,
+    queuedPrompts,
+    enqueuePrompt,
+    onError: reportError,
+    disabled:
+      tailDisabled ||
+      connection.status !== 'connected' ||
+      connection.loadingTranscript ||
+      connection.catchingUp,
+    customInputLabel: askUserFreeTextLabel,
+    tail: followupTailContent,
   });
 
   // Anchor the streaming timer to the turn's own start (the last user message's
@@ -2752,7 +2768,7 @@ export function ChatPane({
                       catchingUp: connection.catchingUp,
                       transcriptBlockCount: blocks.length,
                       transcriptActivity: store,
-                      tailContent: followupTailContent,
+                      tailContent: transcriptTail,
                       tailKey: followupTailKey,
                       onReloadTranscript: transcriptReloadSupported
                         ? reloadTranscript
