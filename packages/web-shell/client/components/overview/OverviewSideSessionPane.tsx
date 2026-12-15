@@ -304,10 +304,16 @@ export function OverviewSideSessionPane({
     // the pane region so Escape and Alt+Arrow work immediately on open and
     // after stepping to another session instead of being swallowed by the
     // editable-target guard; the user can still tab or click into the composer.
+    // Only the composer is handed off: an approval or question control that
+    // takes focus belongs to the decision at hand.
     const pane = paneRef.current;
     if (!pane) return;
     const active = deepActiveElement(document);
-    if (active && pane.contains(active) && isEditableTarget(active)) {
+    if (
+      active &&
+      pane.contains(active) &&
+      active.closest('[data-composer]') !== null
+    ) {
       pane.focus({ preventScroll: true });
     }
   }, [identity]);

@@ -83,6 +83,7 @@ const mountedProviderHistory: ProviderMountRecord[] = [];
 const unmountedSessionIds: string[] = [];
 let mockNestedSessionStatus: 'connected' | 'disconnected' = 'connected';
 let mockNestedSessionArchived = false;
+let mockApprovalAutofocus = false;
 const suspendSseCalls: boolean[] = [];
 
 const sessionCatalogController = vi.hoisted(() => ({
@@ -210,8 +211,12 @@ vi.mock('../ChatPane', () => ({
   }) => {
     // Mirror ChatEditor, which focuses its composer when ChatPane mounts.
     const inputRef = React.useRef<HTMLInputElement | null>(null);
+    const approvalRef = React.useRef<HTMLInputElement | null>(null);
     React.useEffect(() => {
       inputRef.current?.focus();
+    }, []);
+    React.useEffect(() => {
+      if (mockApprovalAutofocus) approvalRef.current?.focus();
     }, []);
     return React.createElement(
       'div',
@@ -224,9 +229,21 @@ vi.mock('../ChatPane', () => ({
       React.createElement('span', null, `ChatPane:${title ?? sessionId}`),
       React.createElement('input', {
         ref: inputRef,
+        'data-composer': '',
         'data-testid': 'mock-composer-input',
         'aria-label': 'Composer input',
       }),
+      mockApprovalAutofocus
+        ? React.createElement(
+            'div',
+            { 'data-web-shell-ask-panel': '' },
+            React.createElement('input', {
+              ref: approvalRef,
+              'data-testid': 'mock-approval-input',
+              'aria-label': 'Approval input',
+            }),
+          )
+        : null,
     );
   },
 }));
@@ -298,6 +315,7 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     mockContainerWidth = 1280;
     mockNestedSessionStatus = 'connected';
     mockNestedSessionArchived = false;
+    mockApprovalAutofocus = false;
     activeProviders.clear();
     mountedProviderHistory.length = 0;
     unmountedSessionIds.length = 0;
@@ -649,6 +667,15 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       sidePane()?.getAttribute('data-web-shell-overview-side-session-id'),
     ).toBe('s-current');
     expect(document.activeElement).toBe(sidePane());
+  });
+
+  it('leaves focus on an approval control that claims it instead of the composer', async () => {
+    mockApprovalAutofocus = true;
+    await renderPanel();
+    act(() => click(titleButton('Approve work')));
+    expect(document.activeElement).toBe(
+      container!.querySelector('[data-testid="mock-approval-input"]'),
+    );
   });
 
   it('maintains a single active provider on switch, traverses queue with buttons and Alt+Arrows skipping voice, and suspends outer SSE only for matching current session', async () => {
