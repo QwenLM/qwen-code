@@ -1503,6 +1503,12 @@ export function logPromptSuggestion(
   if (event.similarity !== undefined) {
     attributes['similarity'] = event.similarity;
   }
+  if (event.generation_ms !== undefined) {
+    attributes['generation_ms'] = event.generation_ms;
+  }
+  if (event.generated_count !== undefined) {
+    attributes['generated_count'] = event.generated_count;
+  }
   if (event.was_focused_when_shown !== undefined) {
     attributes['was_focused_when_shown'] = event.was_focused_when_shown;
   }

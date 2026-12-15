@@ -8,10 +8,12 @@ import type { Content } from '@google/genai';
 
 const API_HISTORY_PROMPT_ID = Symbol('apiHistoryPromptId');
 const DIRECTORY_CONTEXT = Symbol('directoryContext');
+const DELIVERED_NOTIFICATION_TURN = Symbol('deliveredNotificationTurn');
 
 type IdentifiedContent = Content & {
   [API_HISTORY_PROMPT_ID]?: string;
   [DIRECTORY_CONTEXT]?: boolean;
+  [DELIVERED_NOTIFICATION_TURN]?: boolean;
 };
 
 export function markApiHistoryDirectoryContext(content: Content): Content {
@@ -29,6 +31,22 @@ export function isApiHistoryDirectoryContext(content: Content): boolean {
     (content as IdentifiedContent)[DIRECTORY_CONTEXT] === true &&
     content.parts?.every((part) => typeof part.text === 'string') === true &&
     getApiHistoryPromptId(content) === undefined
+  );
+}
+
+export function markApiHistoryDeliveredNotificationTurn(
+  content: Content,
+): Content {
+  (content as IdentifiedContent)[DELIVERED_NOTIFICATION_TURN] = true;
+  return content;
+}
+
+export function isApiHistoryDeliveredNotificationTurn(
+  content: Content,
+): boolean {
+  return (
+    content.role === 'user' &&
+    (content as IdentifiedContent)[DELIVERED_NOTIFICATION_TURN] === true
   );
 }
 

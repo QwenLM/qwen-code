@@ -199,6 +199,9 @@ describe('createQwenAcpAdapter', () => {
 
     await vi.waitFor(() => expect(turn.promptId).toBeDefined());
     // The stop signal reaches the bridge with the prompt.
+    expect(bridge.sendPrompt.mock.calls[0]![1]).toMatchObject({
+      _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+    });
     expect(bridge.sendPrompt.mock.calls[0]![2]).toBe(controller.signal);
     feed.push(permissionEvent('p1'));
     await vi.waitFor(() => expect(asked).toEqual(['p1']));

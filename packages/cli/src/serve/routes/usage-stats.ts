@@ -31,6 +31,8 @@ import type { Application } from 'express';
 import {
   buildUsageDashboard,
   loadUsageDashboardSources,
+  localDateKey,
+  type UsageDashboard,
   type UsageDashboardSources,
 } from '@qwen-code/qwen-code-core/services/usage-dashboard-service.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
@@ -39,6 +41,8 @@ const DEFAULT_HEATMAP_DAYS = 183;
 const MIN_HEATMAP_DAYS = 1;
 const MAX_HEATMAP_DAYS = 366;
 const DEFAULT_CACHE_TTL_MS = 60_000;
+const DEFAULT_STALE_WHILE_REVALIDATE_MS = 10 * 60_000;
+const MAX_CACHED_DASHBOARDS_PER_SNAPSHOT = 32;
 
 // The summary window the UI toggle exposes (Today / 7D / 30D). A subset of
 // core's `TimeRange`; core maps week→7 days and month→30 days.
@@ -50,6 +54,12 @@ export interface RegisterUsageStatsRoutesDeps {
   loadSources?: () => Promise<UsageDashboardSources>;
   /** Coalescing/refresh window for the cached sources. Defaults to 60s. */
   cacheTtlMs?: number;
+  /**
+   * Window after `cacheTtlMs` during which a settled snapshot is served
+   * immediately while a single background refresh updates it. Disabled (`0`)
+   * whenever `cacheTtlMs` is `0`.
+   */
+  staleWhileRevalidateMs?: number;
   /** Resolved ledger roots for the current daemon's registered workspaces. */
   getLedgerRuntimeBaseDirs?: () => readonly string[];
 }
@@ -71,58 +81,142 @@ function parseHeatmapDays(raw: unknown): number {
   return Math.min(MAX_HEATMAP_DAYS, Math.max(MIN_HEATMAP_DAYS, value));
 }
 
+function parseRefresh(raw: unknown): boolean {
+  return raw === '1' || raw === 'true';
+}
+
+function serializeRootsKey(
+  roots: readonly string[] | undefined,
+): string | null {
+  if (roots === undefined) return null;
+  return JSON.stringify([...new Set(roots)].sort());
+}
+
 export function registerUsageStatsRoutes(
   app: Application,
   deps: RegisterUsageStatsRoutesDeps = {},
 ): void {
-  const loadSources =
-    deps.loadSources ??
-    (() => loadUsageDashboardSources(deps.getLedgerRuntimeBaseDirs?.()));
   const ttlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+  const staleTtlMs =
+    ttlMs > 0
+      ? Math.max(
+          0,
+          deps.staleWhileRevalidateMs ??
+            Math.max(ttlMs * 10, DEFAULT_STALE_WHILE_REVALIDATE_MS),
+        )
+      : 0;
 
   // Closure-scoped, range-independent source cache (one daemon per process).
-  // A pending load is always reused regardless of age, so concurrent requests
-  // share one load even when it runs longer than the TTL (the slow transcript-
-  // replay path). The TTL window only starts once the load settles; a rejected
-  // load clears the cache so the next request retries (and is consumed here so
-  // a failed load never surfaces as an unhandled rejection).
-  interface SourcesCache {
-    promise: Promise<UsageDashboardSources>;
-    settledAt: number | null;
+  // Concurrent cold requests coalesce onto one in-flight load for the same
+  // resolved ledger root set. Once a snapshot settles, requests within `ttlMs`
+  // hit memory directly, and requests within `staleTtlMs` after `ttlMs` return
+  // the last settled snapshot immediately while kicking off one background
+  // refresh so opening the Usage tab never stalls behind a multi-second
+  // transcript rescan. If `getLedgerRuntimeBaseDirs` changes (e.g. workspace
+  // trust is revoked), the cached snapshot is treated as expired immediately.
+  // Passing `?refresh=1` waits for a fresh load.
+  interface SettledSources {
+    sources: UsageDashboardSources;
+    settledAt: number;
+    rootsKey: string | null;
+    dashboards: Map<string, UsageDashboard>;
   }
-  let cache: SourcesCache | null = null;
+  interface InFlightRefresh {
+    promise: Promise<SettledSources>;
+    rootsKey: string | null;
+  }
+  let settled: SettledSources | null = null;
+  let settledSeq = 0;
+  let nextLoadSeq = 0;
+  const inFlightByRootsKey = new Map<string | null, InFlightRefresh>();
 
-  const getSources = (): Promise<UsageDashboardSources> => {
-    const now = Date.now();
-    const fresh =
-      cache !== null &&
-      (cache.settledAt === null || now - cache.settledAt < ttlMs);
-    if (!fresh) {
-      const entry: SourcesCache = { promise: loadSources(), settledAt: null };
-      cache = entry;
-      entry.promise.then(
-        () => {
-          if (cache === entry) entry.settledAt = Date.now();
-        },
-        () => {
-          if (cache === entry) cache = null;
-        },
-      );
+  const startRefresh = (
+    background: boolean,
+    roots: readonly string[] | undefined,
+    rootsKey: string | null,
+  ): Promise<SettledSources> => {
+    const existing = inFlightByRootsKey.get(rootsKey);
+    if (existing) return existing.promise;
+    const seq = ++nextLoadSeq;
+    const loadPromise = deps.loadSources
+      ? deps.loadSources()
+      : loadUsageDashboardSources(roots, { persistCacheInBackground: true });
+    const pending = loadPromise.then((sources) => {
+      const entry: SettledSources = {
+        sources,
+        settledAt: Date.now(),
+        rootsKey,
+        dashboards: new Map(),
+      };
+      if (seq >= settledSeq) {
+        settled = entry;
+        settledSeq = seq;
+      }
+      return entry;
+    });
+    const entryRef: InFlightRefresh = { promise: pending, rootsKey };
+    const tracked = pending.finally(() => {
+      if (inFlightByRootsKey.get(rootsKey) === entryRef) {
+        inFlightByRootsKey.delete(rootsKey);
+      }
+    });
+    entryRef.promise = tracked;
+    inFlightByRootsKey.set(rootsKey, entryRef);
+    if (background) {
+      void tracked.catch((err) => {
+        writeStderrLine(
+          `qwen serve: background /usage/dashboard refresh failed: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      });
     }
-    return cache!.promise;
+    return tracked;
+  };
+
+  const getSourcesEntry = (forceRefresh: boolean): Promise<SettledSources> => {
+    const roots = deps.getLedgerRuntimeBaseDirs?.();
+    const rootsKey = serializeRootsKey(roots);
+    if (forceRefresh) {
+      return startRefresh(false, roots, rootsKey);
+    }
+    const inFlight = inFlightByRootsKey.get(rootsKey);
+    if (inFlight && (settled === null || settled.rootsKey !== rootsKey)) {
+      return inFlight.promise;
+    }
+    if (settled !== null && settled.rootsKey === rootsKey) {
+      const age = Date.now() - settled.settledAt;
+      if (age < ttlMs) {
+        return Promise.resolve(settled);
+      }
+      if (staleTtlMs > 0 && age < ttlMs + staleTtlMs) {
+        void startRefresh(true, roots, rootsKey);
+        return Promise.resolve(settled);
+      }
+    }
+    return startRefresh(false, roots, rootsKey);
   };
 
   app.get('/usage/dashboard', async (req, res) => {
     const range = parseRange(req.query['range']);
     const heatmapDays = parseHeatmapDays(req.query['heatmapDays']);
+    const forceRefresh = parseRefresh(req.query['refresh']);
     try {
-      const { records, ledgerDaily, runtimeScopes } = await getSources();
-      const dashboard = buildUsageDashboard(
-        records,
-        { range, heatmapDays },
-        ledgerDaily,
-        runtimeScopes,
-      );
+      const entry = await getSourcesEntry(forceRefresh);
+      const cacheKey = `${localDateKey(Date.now())}\0${range}\0${heatmapDays}`;
+      let dashboard = entry.dashboards.get(cacheKey);
+      if (!dashboard) {
+        dashboard = buildUsageDashboard(
+          entry.sources.records,
+          { range, heatmapDays },
+          entry.sources.ledgerDaily,
+          entry.sources.runtimeScopes,
+        );
+        if (entry.dashboards.size >= MAX_CACHED_DASHBOARDS_PER_SNAPSHOT) {
+          entry.dashboards.clear();
+        }
+        entry.dashboards.set(cacheKey, dashboard);
+      }
       res.status(200).json(dashboard);
     } catch (err) {
       writeStderrLine(

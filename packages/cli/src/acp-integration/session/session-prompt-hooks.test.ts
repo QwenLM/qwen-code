@@ -219,13 +219,15 @@ describe('Session', () => {
       describe('PermissionDenied hook', () => {
         it('fires PermissionDenied hooks for AUTO classifier blocks', async () => {
           const hookSystem = {
-            firePermissionDeniedEvent: vi.fn().mockResolvedValue(undefined),
+            firePermissionDeniedEvent: vi
+              .fn()
+              .mockResolvedValue({ hookSpecificOutput: { retry: true } }),
           };
           mockConfig.getHookSystem = vi.fn().mockReturnValue(hookSystem);
           mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
           const signal = new AbortController().signal;
 
-          await fireSessionPermissionDeniedForAutoMode(
+          const outcome = await fireSessionPermissionDeniedForAutoMode(
             mockConfig,
             {
               via: 'classifier',
@@ -254,6 +256,9 @@ describe('Session', () => {
             signal,
             'auto-denied-acp',
           );
+          expect(outcome).toMatchObject({
+            errorMessage: expect.stringMatching(/^blocked\nA PermissionDenied/),
+          });
         });
 
         it('does not fire PermissionDenied hooks for classifier unavailability', async () => {
@@ -1230,9 +1235,12 @@ describe('Session', () => {
             sessionId: 'test-session-id',
             update: {
               sessionUpdate: 'agent_message_chunk',
-              content: {
-                type: 'text',
-                text: 'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason:
+                  'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
               },
             },
           });
@@ -1245,6 +1253,7 @@ describe('Session', () => {
               output: {
                 decision: 'block',
                 reason: 'Continue after Stop hook',
+                systemMessage: 'Warning: bash: /gone/hook.sh: not found',
               },
             }),
           };
@@ -1278,9 +1287,24 @@ describe('Session', () => {
             sessionId: 'test-session-id',
             update: {
               sessionUpdate: 'agent_message_chunk',
-              content: {
-                type: 'text',
-                text: 'Stop hook blocked continuation 1 consecutive time; overriding and ending the turn.',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason:
+                  'Stop hook blocked continuation 1 consecutive time; overriding and ending the turn.',
+              },
+            },
+          });
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
+            sessionId: 'test-session-id',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: '' },
+              _meta: {
+                source: 'stop_hook_notice',
+                qwenDiscreteMessage: true,
+                stopReason: 'Warning: bash: /gone/hook.sh: not found',
               },
             },
           });
