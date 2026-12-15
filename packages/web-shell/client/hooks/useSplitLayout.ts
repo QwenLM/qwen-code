@@ -314,14 +314,21 @@ export function useSplitLayout(
   paneIds: readonly string[],
   getContainerWidth?: () => number | undefined,
   renderedPaneWidths?: readonly number[],
+  isMaximized = false,
 ): UseSplitLayoutResult {
   const [layoutMode, setLayoutModeState] = useState<SplitLayoutMode>(() =>
     loadSplitLayoutMode(),
+  );
+  const effectiveLayout = resolveEffectiveLayoutMode(
+    layoutMode,
+    paneIds.length,
+    isMaximized,
   );
   const [rawWeights, setRawWeights] = useState<Record<string, number>>({});
   const measuredMembersRef = useRef<readonly string[]>(paneIds);
   const lastContainerWidthRef = useRef<number | null>(null);
   const previousPaneIdsRef = useRef<readonly string[]>(paneIds);
+  const previousEffectiveLayoutRef = useRef(effectiveLayout);
 
   const weights = useMemo(
     () => reconcilePaneWeights(paneIds, rawWeights),
@@ -331,10 +338,18 @@ export function useSplitLayout(
   useEffect(() => {
     const previous = previousPaneIdsRef.current;
     previousPaneIdsRef.current = paneIds;
+    const previousLayout = previousEffectiveLayoutRef.current;
+    previousEffectiveLayoutRef.current = effectiveLayout;
     // Every membership change persists the visible survivor proportions.
-    // Only an addition may re-apply the pixel floor.
+    // Only an addition, or returning to a column layout, may re-apply the
+    // pixel floor.
     setRawWeights((current) => reconcilePaneWeights(paneIds, current));
-    if (!paneIds.some((id) => !previous.includes(id))) return;
+    if (effectiveLayout !== 'columns') return;
+    const returnedToColumns =
+      previousLayout !== 'columns' && paneIds.length > 1;
+    if (!returnedToColumns && !paneIds.some((id) => !previous.includes(id))) {
+      return;
+    }
     // Measure at the moment the pane set changes: ref updates only happen in
     // gestures, so a viewport/sidebar shrink must not divide with old geometry.
     const measuredWidth = getContainerWidth?.();
@@ -354,7 +369,7 @@ export function useSplitLayout(
         containerWidth: width,
       }),
     );
-  }, [paneIds, getContainerWidth]);
+  }, [paneIds, getContainerWidth, effectiveLayout]);
 
   useEffect(() => {
     const widths = renderedPaneWidths;

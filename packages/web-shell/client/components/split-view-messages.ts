@@ -35,6 +35,10 @@ export const SPLIT_VIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'splitView.newSessionNotAdopted': 'The host did not accept the new pane.',
   'splitView.newSessionUnsupportedHost':
     'New panes are not supported for this session host.',
+  'splitView.newSessionOverloadPaused':
+    'System overloaded — new sessions paused',
+  'splitView.newSessionUntrustedWorkspace':
+    'No trusted workspace is available for a new pane.',
   'splitView.copyLink': 'Copy split link',
   'splitView.linkCopied': 'Split link copied',
   'splitView.copyLinkFailed': 'Failed to copy split link',
@@ -63,6 +67,9 @@ export const SPLIT_VIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'splitView.newSessionControlledReadonly': '此受控窗格列表不能接纳新窗格。',
   'splitView.newSessionNotAdopted': '宿主未接纳新窗格。',
   'splitView.newSessionUnsupportedHost': '此会话宿主不支持新建窗格。',
+  'splitView.newSessionOverloadPaused': '系统过载 — 新建会话已暂停',
+  'splitView.newSessionUntrustedWorkspace':
+    '没有可用于新建窗格的受信任工作区。',
   'splitView.copyLink': '复制分屏链接',
   'splitView.linkCopied': '已复制分屏链接',
   'splitView.copyLinkFailed': '复制分屏链接失败',
@@ -90,6 +97,9 @@ export const SPLIT_VIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'splitView.newSessionControlledReadonly': '此受控窗格清單不能接納新窗格。',
   'splitView.newSessionNotAdopted': '宿主未接納新窗格。',
   'splitView.newSessionUnsupportedHost': '此工作階段宿主不支援新增窗格。',
+  'splitView.newSessionOverloadPaused': '系統過載 — 新建會話已暫停',
+  'splitView.newSessionUntrustedWorkspace':
+    '沒有可用於新增窗格的受信任工作區。',
   'splitView.copyLink': '複製分屏連結',
   'splitView.linkCopied': '已複製分屏連結',
   'splitView.copyLinkFailed': '複製分屏連結失敗',
@@ -121,6 +131,10 @@ export const SPLIT_VIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'splitView.newSessionNotAdopted': 'Хост не принял новую панель.',
   'splitView.newSessionUnsupportedHost':
     'В этом хосте новые панели не поддерживаются.',
+  'splitView.newSessionOverloadPaused':
+    'Система перегружена — создание новых сессий приостановлено',
+  'splitView.newSessionUntrustedWorkspace':
+    'Нет доверенной рабочей области для новой панели.',
   'splitView.copyLink': 'Копировать ссылку на разделение',
   'splitView.linkCopied': 'Ссылка на разделение скопирована',
   'splitView.copyLinkFailed': 'Не удалось скопировать ссылку на разделение',
@@ -153,6 +167,10 @@ export const SPLIT_VIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'splitView.newSessionNotAdopted': 'لم يقبل المضيف الجزء الجديد.',
   'splitView.newSessionUnsupportedHost':
     'إنشاء أجزاء جديدة غير مدعوم في مضيف الجلسة هذا.',
+  'splitView.newSessionOverloadPaused':
+    'النظام محمّل بشكل زائد — تم إيقاف الجلسات الجديدة مؤقتًا',
+  'splitView.newSessionUntrustedWorkspace':
+    'لا توجد مساحة عمل موثوقة متاحة لجزء جديد.',
   'splitView.copyLink': 'نسخ رابط العرض المقسم',
   'splitView.linkCopied': 'تم نسخ رابط العرض المقسم',
   'splitView.copyLinkFailed': 'تعذر نسخ رابط العرض المقسم',

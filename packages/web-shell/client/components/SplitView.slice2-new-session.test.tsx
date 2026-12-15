@@ -1045,11 +1045,13 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
       onPanesChange: vi.fn(),
       overloadPaused: true,
     });
-    expect(
-      container.querySelector<HTMLButtonElement>(
-        '[data-testid="split-new-session"]',
-      )!.disabled,
-    ).toBe(true);
+    const overloadedTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(overloadedTrigger.disabled).toBe(true);
+    expect(overloadedTrigger.title).toBe(
+      'System overloaded — new sessions paused',
+    );
 
     connectionState = {
       sessionId: 's1',
@@ -1071,11 +1073,94 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
       onPanesChange: vi.fn(),
       overloadPaused: false,
     });
-    expect(
-      container.querySelector<HTMLButtonElement>(
-        '[data-testid="split-new-session"]',
-      )!.disabled,
-    ).toBe(true);
+    const untrustedTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(untrustedTrigger.disabled).toBe(true);
+    expect(untrustedTrigger.title).toBe(
+      'No trusted workspace is available for a new pane.',
+    );
+  });
+
+  it('refuses a workspace whose trust was revoked before the menu click reaches creation', async () => {
+    connectionState = {
+      sessionId: 's1',
+      workspaceCwd: '/repo/primary',
+      capabilities: {
+        features: [],
+        workspaces: [
+          { id: 'w1', cwd: '/repo/primary', primary: true, trusted: true },
+          { id: 'w2', cwd: '/repo/backend', primary: false, trusted: true },
+        ],
+      },
+    };
+    workspaceClient.createOrAttachSession.mockResolvedValue({
+      sessionId: 's-revoked',
+      clientId: 'revoked-client',
+      workspaceCwd: '/repo/backend',
+    });
+    const onPanesChange = vi.fn();
+    renderSplit({ sessionIds: ['s1', 's2'], onPanesChange });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    act(() => {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Enter',
+        }),
+      );
+    });
+    const menuItems = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-testid="split-new-session-menu"] [role="menuitem"]',
+      ),
+    );
+    expect(menuItems.map((b) => b.title)).toEqual([
+      '/repo/primary',
+      '/repo/backend',
+    ]);
+    connectionState.capabilities.workspaces[1].trusted = false;
+    await act(async () => {
+      menuItems[1]!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
+    expect(onPanesChange).not.toHaveBeenCalled();
+  });
+
+  it('refuses creation when no target cwd resolves instead of falling back to primary', async () => {
+    connectionState = {
+      sessionId: 's1',
+      workspaceCwd: '',
+      capabilities: {
+        features: [],
+        workspaces: [
+          { id: 'w1', cwd: '/repo/primary', primary: true, trusted: true },
+        ],
+      },
+    };
+    const onPanesChange = vi.fn();
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange,
+      includeOtherWorkspaces: false,
+    });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(trigger.disabled).toBe(false);
+    await act(async () => {
+      trigger.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
+    expect(onPanesChange).not.toHaveBeenCalled();
   });
 
   it('allows a locked trusted workspace from the merged list before the capability snapshot includes it', async () => {

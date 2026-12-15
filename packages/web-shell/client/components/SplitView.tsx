@@ -702,7 +702,12 @@ export function SplitView({
     nudgeDivider,
     jumpDividerExtreme,
     resetWeights,
-  } = useSplitLayout(paneIds, getContainerWidth, renderedPaneWidths);
+  } = useSplitLayout(
+    paneIds,
+    getContainerWidth,
+    renderedPaneWidths,
+    maximizedPaneId !== null,
+  );
   const [creatingPane, setCreatingPane] = useState(false);
   const creatingPaneRef = useRef(false);
   const pendingPanePreparationRef = useRef<PendingPanePreparation | null>(null);
@@ -1233,6 +1238,18 @@ export function SplitView({
       };
       const targetCwd =
         workspaceCwd ?? requestedWorkspaceCwd ?? workspace.workspaceCwd;
+      const targetWorkspace = advertisedWorkspaces?.find(
+        (candidate) => candidate.cwd === targetCwd,
+      );
+      const targetCwdTrusted = Boolean(
+        targetCwd &&
+          (!advertisedWorkspaces ||
+            (targetWorkspace?.kind !== 'live' &&
+              targetWorkspace?.trusted === true)),
+      );
+      if (!targetCwd || !targetCwdTrusted) {
+        return false;
+      }
       const paneClientId = `split-pane:${instanceId}:new:${++createSeqRef.current}`;
 
       creatingPaneRef.current = true;
@@ -1241,7 +1258,7 @@ export function SplitView({
         .createOrAttachSession(
           {
             sessionScope: 'thread',
-            ...(targetCwd ? { workspaceCwd: targetCwd } : {}),
+            workspaceCwd: targetCwd,
           },
           paneClientId,
         )
@@ -1479,6 +1496,7 @@ export function SplitView({
         });
     },
     [
+      advertisedWorkspaces,
       canCreateInTrustedWorkspace,
       hasSessionAdapter,
       readOnlyPaneList,
@@ -1600,16 +1618,20 @@ export function SplitView({
   // whose own provider parked on the terminal `session_archived` answer is
   // pruned on that answer alone, whatever the page state.
   useEffect(() => {
+    const terminalIds = paneIds.filter(
+      (id) => id !== seedSessionId && terminalArchivedIds.has(id),
+    );
     if (
       activeSessionPage === undefined ||
       otherSessionsLoading ||
       otherTaskSessionsLoading
     ) {
+      if (terminalIds.length === 0) return;
+      const next = paneIds.filter((id) => !terminalIds.includes(id));
+      if (sessionIdsControlled) onPanesChange?.(next);
+      else setStatePaneIds(next);
       return;
     }
-    const terminalIds = paneIds.filter(
-      (id) => id !== seedSessionId && terminalArchivedIds.has(id),
-    );
     const listInferenceOff =
       activeSessionTruncated ||
       activeSessionNextCursor !== undefined ||
@@ -2087,7 +2109,11 @@ export function SplitView({
                 ? t('splitView.newSessionUnsupportedHost')
                 : readOnlyPaneList || !canAdd
                   ? t('splitView.newSessionControlledReadonly')
-                  : undefined
+                  : overloadPaused
+                    ? t('splitView.newSessionOverloadPaused')
+                    : !canCreateInTrustedWorkspace
+                      ? t('splitView.newSessionUntrustedWorkspace')
+                      : undefined
             }
             onCreateSession={createNewPaneSession}
           />
@@ -2136,11 +2162,12 @@ export function SplitView({
             // When one pane is maximized, the rest stay mounted (their sessions
             // keep streaming) but are hidden via CSS — a purely visual solo.
             const isHidden = maximizedPaneId !== null && !isMaximized;
-            // A known locked cwd is already scoped before catalog discovery;
-            // only an unknown target needs a corrective remount when found.
-            const paneKey = scopePanesByWorkspace
-              ? `${sessionId}:${paneWorkspaceCwd ?? workspaceCwd ?? ''}`
-              : sessionId;
+            // Key panes by their resolved owner, falling back to the inherited
+            // workspace cwd so a late primary catalog (or a capability refresh
+            // that enables multi-workspace scoping) does not remount a pane
+            // whose owner never changed. Only a discovered different owner
+            // flips the key and triggers the corrective remount.
+            const paneKey = `${sessionId}:${paneWorkspaceCwd ?? workspaceCwd ?? workspace.workspaceCwd ?? ''}`;
             const paneTitle = titleById.get(sessionId) ?? sessionId.slice(0, 8);
             const paneWeight = weights[sessionId] ?? 1;
             const nextSessionId = paneIds[index + 1];

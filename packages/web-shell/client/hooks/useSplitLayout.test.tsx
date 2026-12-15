@@ -239,6 +239,7 @@ describe('useSplitLayout hook', () => {
     paneIds: string[],
     readWidth?: () => number | undefined,
     renderedPaneWidths?: readonly number[],
+    isMaximized = false,
   ): {
     latest: () => UseSplitLayoutResult;
     rerender: (next: string[], nextWidths?: readonly number[]) => void;
@@ -251,7 +252,7 @@ describe('useSplitLayout hook', () => {
       ids: string[];
       widths?: readonly number[];
     }) {
-      latest = useSplitLayout(ids, readWidth, widths);
+      latest = useSplitLayout(ids, readWidth, widths, isMaximized);
       return null;
     }
     act(() =>
@@ -483,6 +484,31 @@ describe('useSplitLayout hook', () => {
     hook.rerender(['l', 'r'], [300, 300]);
     expect(hook.latest().weights.l).toBeCloseTo(1.5, 6);
     expect(hook.latest().weights.r).toBeCloseTo(0.5, 6);
+  });
+
+  it('keeps tuned column weights intact when a pane is added while grid is active', () => {
+    const hook = mountHook(['s1', 's2', 's3'], () => 1600);
+    act(() => hook.latest().jumpDividerExtreme(0, 'max', 1600));
+    const tuned = hook.latest().weights;
+    expect(tuned.s1).toBeGreaterThan(tuned.s2!);
+    act(() => hook.latest().setLayoutMode('grid'));
+    expect(hook.latest().layoutMode).toBe('grid');
+
+    hook.rerender(['s1', 's2', 's3', 's4']);
+    const added = hook.latest().weights;
+    expect(added.s1! / added.s2!).toBeCloseTo(tuned.s1! / tuned.s2!, 6);
+    expect(added.s3).toBeCloseTo(tuned.s3!, 6);
+    expect(added.s4).toBeCloseTo(1, 6);
+    expect(added.s1! + added.s2! + added.s3! + added.s4!).toBeCloseTo(4, 6);
+
+    act(() => hook.latest().setLayoutMode('columns'));
+    const returned = hook.latest().weights;
+    const columnEffectiveWidth = 1600 - 3 * SPLIT_DIVIDER_WIDTH_PX;
+    for (const id of ['s1', 's2', 's3', 's4']) {
+      expect((returned[id]! / 4) * columnEffectiveWidth).toBeGreaterThanOrEqual(
+        SPLIT_MIN_PANE_WIDTH_PX - 1e-6,
+      );
+    }
   });
 
   it('reconciles the raw survivor record before the next pane add', () => {
