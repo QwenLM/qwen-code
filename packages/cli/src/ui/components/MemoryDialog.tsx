@@ -24,6 +24,7 @@ import { useKeypress } from '../hooks/useKeypress.js';
 import { keyMatchers, Command } from '../keyMatchers.js';
 import { theme } from '../semantic-colors.js';
 import { formatRelativeTime } from '../utils/formatters.js';
+import { getMemoryAdvisoryNotice } from '../utils/memory-advisory.js';
 import { t } from '../../i18n/index.js';
 
 type MemoryDialogTarget = 'project' | 'global';
@@ -542,6 +543,10 @@ export function MemoryDialog({ onClose }: MemoryDialogProps) {
             </Box>
           );
         })}
+      </Box>
+
+      <Box marginTop={1}>
+        <Text color={theme.text.secondary}>{getMemoryAdvisoryNotice()}</Text>
       </Box>
 
       <Box marginTop={1}>

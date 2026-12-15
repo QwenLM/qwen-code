@@ -43,6 +43,7 @@ import {
   toolResultEvent,
 } from './event-adapter.js';
 import { flattenModelsBySource } from '../utils/modelsBySource.js';
+import { formatMemorySavedText } from '../utils/memory-advisory.js';
 import {
   billableOutputTokens,
   calculateCost,
@@ -858,7 +859,7 @@ export function projectMemorySaved(
   writtenCount: number,
   verb?: string,
 ): string {
-  return `${verb ?? 'Saved'} ${writtenCount} ${writtenCount === 1 ? 'memory' : 'memories'}`;
+  return formatMemorySavedText(writtenCount, verb);
 }
 
 /** Parity of messages/CompressionMessage. */

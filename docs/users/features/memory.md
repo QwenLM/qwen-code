@@ -6,6 +6,8 @@ Every Qwen Code session starts with a fresh context window. Three mechanisms car
 - **Auto-memory** — notes Qwen writes itself based on what it learns from you
 - **External memory (`context_search`)** — an optional MCP tool Qwen calls on demand to search Mem0 or a local session index
 
+> **Memory is advisory context, not an enforcement gate.** `QWEN.md` and auto-memory guide the model through prompt context, but they do not block or intercept tool calls. If the model ignores a stored rule, actions still follow the normal approval flow. For standing restrictions that must hold deterministically (such as blocking shell commands or requiring explicit confirmation before certain tool calls), use [`permissions.deny` / `permissions.ask`](../configuration/settings.md#permissions) (or `/permissions`) or [`PreToolUse` hooks](./hooks.md).
+
 ---
 
 ## QWEN.md: your instructions to Qwen
@@ -301,6 +303,8 @@ Immediately saves something to auto-memory without waiting for Qwen to pick it u
 /remember the staging environment is at staging.example.com
 ```
 
+Entries saved with `/remember` are advisory context, not enforced rules. For restrictions that must be enforced before a tool runs, use `/permissions` ([`permissions.deny`](../configuration/settings.md#permissions)) or [`PreToolUse` hooks](./hooks.md).
+
 ### `/forget <text>`
 
 Removes auto-memory entries that match your description:
@@ -399,4 +403,4 @@ Run `/memory` and select **Open auto-memory folder**. All saved memories are rea
 
 If auto-memory is on but Qwen doesn't seem to remember things across sessions, try running `/dream` to force a cleanup pass. Also check `/memory` to confirm both toggles are enabled.
 
-For things you always want Qwen to remember, add them to QWEN.md instead — auto-memory is best-effort, QWEN.md is guaranteed.
+For guidance you always want loaded into context, add it to QWEN.md instead — auto-memory recall is best-effort, whereas QWEN.md is always loaded. Both remain advisory context rather than enforced rules; for restrictions that must hold even if the model ignores instructions, configure [permissions](../configuration/settings.md#permissions) or [hooks](./hooks.md).

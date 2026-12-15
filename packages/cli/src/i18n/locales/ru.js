@@ -3216,4 +3216,8 @@ export default {
     'Пробел или d — переключить · Esc — назад',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Чтобы добавить или изменить хуки, отредактируйте settings.json напрямую или спросите Qwen Code.',
+  'Memories are advisory context, not enforced rules. Use /permissions or hooks for rules that must be enforced.':
+    'Записи памяти — это рекомендательный контекст, а не обязательные правила. Для правил, которые должны строго соблюдаться, используйте /permissions или хуки.',
+  'advisory context only; use /permissions or hooks for enforced rules':
+    'только рекомендательный контекст; для обязательных правил используйте /permissions или хуки',
 };

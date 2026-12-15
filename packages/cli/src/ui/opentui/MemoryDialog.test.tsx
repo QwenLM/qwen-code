@@ -239,6 +239,11 @@ describe('Native Memory', () => {
       screen.getByText(/Confirm auto-skills before saving: off/),
     ).toBeTruthy();
     expect(screen.getByText(/Auto-skill: on/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Memories are advisory context, not enforced rules\. Use \/permissions or hooks/,
+      ),
+    ).toBeTruthy();
   });
   it('keeps local state and live Config unchanged when the settings writer rejects', async () => {
     const f = await open();
