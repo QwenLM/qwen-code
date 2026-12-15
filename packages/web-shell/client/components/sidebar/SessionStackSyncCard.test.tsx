@@ -362,7 +362,7 @@ describe('SessionStackSyncCard confirmation gate', () => {
     };
     catalog.sessions = [upstream, downstream, second];
     const onSend = vi.fn().mockResolvedValue(undefined);
-    const { trigger, button, panel } = renderCard(upstream, {
+    const { trigger, button, panel, rerender } = renderCard(upstream, {
       onSendSyncFollowUp: onSend,
     });
     act(() => trigger()!.click());
@@ -386,6 +386,38 @@ describe('SessionStackSyncCard confirmation gate', () => {
     });
     expect(onSend).toHaveBeenCalledTimes(2);
     expect(onSend.mock.calls[1]?.[0]).toBe('z-downstream');
+
+    // Every member is sent. Falling back to the first item would remount a
+    // fresh panel for a target already synced and offer the same instruction
+    // again, so the card must stay on the last send with no confirm button.
+    // Close whatever is open first, so a remount cannot hide behind a stale
+    // open panel.
+    const cancel = button('session-stack-sync-cancel');
+    if (cancel) act(() => cancel.click());
+    act(() => trigger()!.click());
+    expect(panel()?.textContent).toContain('Second slice');
+    expect(panel()?.textContent).toContain('Sync request sent');
+    expect(button('session-stack-sync-confirm')).toBeNull();
+    expect(onSend).toHaveBeenCalledTimes(2);
+    // Nothing is pending, so the badge must not advertise a member.
+    expect(trigger()?.textContent).not.toContain('+1');
+    expect(trigger()?.getAttribute('aria-label')).not.toContain('+1');
+
+    // A later upstream head advance makes the same members actionable again:
+    // the queue records decisions, not bare session ids.
+    upstream.prs = [
+      pr(11, {
+        headRefName: 'feat/up',
+        baseRefName: 'main',
+        activity: { observedAt: OBSERVED_AT, headSha: THIRD_SHA },
+      }),
+    ];
+    rerender({ ...upstream });
+    expect(trigger()?.textContent).toContain('+1');
+    expect(trigger()?.getAttribute('aria-label')).toContain('+1');
+    act(() => trigger()!.click());
+    expect(panel()?.textContent).toContain('Downstream slice');
+    expect(button('session-stack-sync-confirm')).not.toBeNull();
   });
 
   it('offers no send for a blocked upstream and lists the blockers', () => {

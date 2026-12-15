@@ -173,6 +173,7 @@ import {
   useSidebarSessionTree,
 } from './SessionTreeControls';
 import type { SessionStackInfo } from './session-stack';
+import { deriveSidebarStacks } from './session-stack-map';
 import { WorkspaceMenu, type WorkspaceMenuActions } from './WorkspaceMenu';
 import {
   moveWorkspace,
@@ -195,8 +196,8 @@ import {
   type WebShellSidebarFooterItem,
 } from './footerDefaults';
 import {
-  useSessionPrRefreshFactory,
-  resolveSessionPrWorkspaceScope,
+  resolveHostSessionPrWorkspaceScope,
+  useHostSessionPrRefreshFactory,
   type SessionPrWorkspaceScope,
 } from './session-pr-refresh';
 import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
@@ -504,6 +505,7 @@ export interface WebShellSidebarLockedWorkspace {
 export type WebShellSidebarPrimaryNavItem =
   | 'newTask'
   | 'liveMonitor'
+  | 'eventInbox'
   | 'agents'
   | 'plugins'
   | 'channels'
@@ -619,6 +621,7 @@ export const DEFAULT_PRIMARY_NAV_ITEMS: readonly WebShellSidebarPrimaryNavItem[]
   [
     'newTask',
     'liveMonitor',
+    'eventInbox',
     'agents',
     'plugins',
     'channels',
@@ -695,6 +698,7 @@ interface WebShellSidebarProps {
   /** Opens the cross-Channel event timeline; absent when the host does not
    * offer it. */
   onOpenChannelEvents?: () => void;
+  onOpenEventInbox?: () => void;
   onOpenLive?: () => void;
   onLiveVoiceSlotChange?: (element: HTMLDivElement | null) => void;
   onOpenManagedSessions?: () => void;
@@ -1249,6 +1253,7 @@ export function WebShellSidebar({
   onOpenPlugins,
   onOpenChannels,
   onOpenChannelEvents,
+  onOpenEventInbox,
   onOpenLive,
   onLiveVoiceSlotChange,
   onOpenManagedSessions,
@@ -1440,6 +1445,7 @@ export function WebShellSidebar({
         primaryNavItems.has('channels') ||
         (primaryNavItems.has('channelEvents') &&
           Boolean(onOpenChannelEvents)) ||
+        (primaryNavItems.has('eventInbox') && Boolean(onOpenEventInbox)) ||
         (showLive && primaryNavItems.has('live') && Boolean(onOpenLive)) ||
         primaryNavItems.has('scheduledTasks') ||
         (primaryNavItems.has('prWatches') && Boolean(onOpenPrWatches)) ||
@@ -2261,6 +2267,7 @@ export function WebShellSidebar({
     | 'standalone'
     | 'workspaceLabel'
     | 'childSessionCount'
+    | 'stack'
   > | null>(null);
   const [actionSheetGroupsLoading, setActionSheetGroupsLoading] =
     useState(false);
@@ -3094,18 +3101,19 @@ export function WebShellSidebar({
   );
   const resolveSessionWorkspaceScope = useCallback(
     (session: DaemonSessionSummary): SessionWorkspaceScope =>
-      resolveSessionPrWorkspaceScope({
+      resolveHostSessionPrWorkspaceScope({
         sessionWorkspaceCwd: session.workspaceCwd,
         workspaces,
-        workspaceCatalogAdvertised,
-        primaryWorkspaceCwd,
+        workspaceCapabilities: workspace.capabilities,
+        connectionCapabilities: connection.capabilities,
+        connectionWorkspaceCwd: connection.workspaceCwd,
         lockedWorkspaceCwd,
-        allowImplicitPrimaryFallback: true,
       }),
     [
+      connection.capabilities,
+      connection.workspaceCwd,
       lockedWorkspaceCwd,
-      primaryWorkspaceCwd,
-      workspaceCatalogAdvertised,
+      workspace.capabilities,
       workspaces,
     ],
   );
@@ -4946,8 +4954,12 @@ export function WebShellSidebar({
       workspace.client,
     ],
   );
-  const getSessionPrRefreshAction = useSessionPrRefreshFactory({
-    resolveScope: resolveSessionWorkspaceScope,
+  const getSessionPrRefreshAction = useHostSessionPrRefreshFactory({
+    workspaces,
+    workspaceCapabilities: workspace.capabilities,
+    connectionCapabilities: connection.capabilities,
+    connectionWorkspaceCwd: connection.workspaceCwd,
+    lockedWorkspaceCwd,
     features:
       connection.capabilities?.features ?? workspace.capabilities?.features,
     client: workspace.client,
@@ -6219,6 +6231,15 @@ export function WebShellSidebar({
         ),
     [applyOptimisticPin, selectedSessionSource, rows],
   );
+  const { stackSessions, stacksById } = useMemo(
+    () =>
+      deriveSidebarStacks(
+        sourceScopedSessions,
+        pinnedSessions,
+        getIdentityForSession,
+      ),
+    [getIdentityForSession, pinnedSessions, sourceScopedSessions],
+  );
   const isPinnedSectionMember = useCallback(
     (session: DaemonSessionSummary) =>
       pinnedSectionIdentities.has(getIdentityForSession(session)),
@@ -6607,7 +6628,7 @@ export function WebShellSidebar({
   });
 
   const getSessionStackDetails = useSessionStackDetails({
-    knownSessions: sessions,
+    knownSessions: stackSessions,
     untitledLabel: t('sidebar.untitledSession'),
     resolveWorkspaceScope: resolveSessionWorkspaceScope,
     lockedWorkspaceCwd,
@@ -7102,7 +7123,7 @@ export function WebShellSidebar({
               childSessionCount={tree?.childCount || undefined}
               stack={getSessionStackDetails(
                 session,
-                tree?.stack,
+                tree?.stack ?? stacksById.get(session.sessionId),
                 resolvedCwd,
                 detailsReadOnly,
               )}
@@ -7426,7 +7447,7 @@ export function WebShellSidebar({
           ambiguousId: options.ambiguousId,
           workspaceLabel: standalone ? t('sidebar.noWorkspace') : undefined,
           childSessionCount: tree?.childCount || undefined,
-          stack: tree?.stack,
+          stack: tree?.stack ?? stacksById.get(session.sessionId),
           returnFocusEl: triggerEl ?? null,
         });
       };
@@ -7794,6 +7815,11 @@ export function WebShellSidebar({
                                                 : undefined,
                                               childSessionCount:
                                                 tree?.childCount || undefined,
+                                              stack:
+                                                tree?.stack ??
+                                                stacksById.get(
+                                                  session.sessionId,
+                                                ),
                                             });
                                           },
                                         },
@@ -7874,6 +7900,7 @@ export function WebShellSidebar({
       sessionSort,
       getParentSessionDetails,
       getSessionStackDetails,
+      stacksById,
       language,
       t,
     ],
@@ -8812,6 +8839,19 @@ export function WebShellSidebar({
         onClick: () => openNavigation(onOpenLiveMonitor),
       });
   }
+  if (
+    projectFeaturesEnabled &&
+    onOpenEventInbox &&
+    primaryNavItems.has('eventInbox')
+  ) {
+    primaryNavEntries.push({
+      key: 'event-inbox',
+      label: t('eventInbox.navTitle'),
+      active: activePage === 'event-inbox',
+      icon: <InboxIcon size={16} strokeWidth={1.2} />,
+      onClick: () => openNavigation(onOpenEventInbox),
+    });
+  }
   if (projectFeaturesEnabled && onOpenAgents && primaryNavItems.has('agents')) {
     primaryNavEntries.push({
       key: 'agents',
@@ -9296,9 +9336,21 @@ export function WebShellSidebar({
     };
   })();
 
-  const detailsDialogModel = detailsDialogTarget
-    ? resolveSessionDetailsModel(detailsDialogTarget)
-    : null;
+  const detailsDialogModel = (() => {
+    if (!detailsDialogTarget) return null;
+    const resolved = resolveSessionDetailsModel(detailsDialogTarget);
+    // The hover card and the touch sheet both carry the chain; the desktop
+    // dialog is the same details surface and must not drop it.
+    return {
+      ...resolved,
+      stack: getSessionStackDetails(
+        resolved.rawSession,
+        detailsDialogTarget.stack,
+        resolved.session.workspaceCwd,
+        resolved.readOnly,
+      ),
+    };
+  })();
 
   const statusBadge = collapsedSessionStatus ? (
     <span
@@ -9542,6 +9594,7 @@ export function WebShellSidebar({
                 workspaceLabel={detailsDialogModel.workspaceLabel}
                 parentSession={detailsDialogModel.parentSession}
                 childSessionCount={detailsDialogModel.childSessionCount}
+                stack={detailsDialogModel.stack}
                 readOnly={detailsDialogModel.readOnly}
                 onRefreshPr={detailsDialogModel.onRefreshPr}
                 variant="sheet"

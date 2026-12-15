@@ -128,17 +128,14 @@ directory name case-insensitively.
 
 Automatic extraction is instructed to leave pinned records and their valid
 index entries unchanged, while Dream is instructed to skip `pinned/` during
-consolidation. Both automatic extraction and forked Dream workers, including
-background cleanup, enforce the pinned-file boundary on their write and edit
-tools, including paths that resolve through a symlink into `pinned/`.
-Command-line deletion is closed off too: only the project Dream worker holds a
-shell, and its policy is read-only, while automatic extraction and the
-user-memory Dream worker hold no shell at all. You still control
-these files directly and can remove them with an explicit `/forget` request.
-
-> **Note:** The visible `/dream` slash command runs on the main Agent. It
-> receives the same skip instruction, but does not yet receive the forked
-> worker's deterministic per-turn tool gate.
+consolidation. Automatic extraction, background Dream, and the manual `/dream`
+slash command all run through scoped workers that enforce the pinned-file
+boundary on their write and edit tools, including paths that resolve through a
+symlink into `pinned/`. Command-line deletion is closed off too: only the
+project Dream worker holds a shell, and its policy is read-only, while
+automatic extraction and the user-memory Dream worker hold no shell at all. You
+still control these files directly and can remove them with an explicit
+`/forget` request.
 
 #### Archiving and pruning memory
 
