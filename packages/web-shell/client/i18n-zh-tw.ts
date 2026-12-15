@@ -2309,7 +2309,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPr.action.needsHuman': (v) => `待決定 (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `開啟 PR #${v?.number ?? ''} 的 /autofix-pr 監視`,
-  'autofixPr.sessionTitle': (v) => `自動修復 PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `監視 PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': '新增 PR 監視',
   'autofixPr.dialog.workspace': '工作區',
   'autofixPr.dialog.prLabel': '拉取請求',
@@ -2328,7 +2328,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPr.dialog.instructions': '附加指令（可選）',
   'autofixPr.dialog.instructionsPlaceholder': '例如：不要修改公共 API',
   'autofixPr.dialog.cancel': '取消',
-  'autofixPr.dialog.submit': '啟動自動修復',
+  'autofixPr.dialog.submit': '開始監視',
   'autofixPr.dialog.openWatch': '檢視監視',
   'autofixPr.dialog.alreadyWatched': '該拉取請求已有正在執行的監視。',
   'autofixPr.error.workspaceUnavailable': '所選工作區不可用或未受信任。',
