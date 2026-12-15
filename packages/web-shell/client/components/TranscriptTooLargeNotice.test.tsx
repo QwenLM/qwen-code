@@ -1,4 +1,9 @@
 // @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
 
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -206,6 +211,12 @@ describe('TranscriptTooLargeNotice', () => {
     expect(state.exportMock).toHaveBeenCalledWith('big-1', 'html');
     expect(URL.createObjectURL).toHaveBeenCalledOnce();
     expect(anchorClickSpy).toHaveBeenCalledOnce();
+    // The shared download helper defers the revoke: revoking synchronously
+    // after click() can abort a download the browser resolves asynchronously.
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    });
     expect(URL.revokeObjectURL).toHaveBeenCalledOnce();
   });
 
@@ -386,6 +397,21 @@ describe('TranscriptTooLargeNotice', () => {
     ).toContain('no automatically reclaimable redundant snapshots');
     expect(query('transcript-too-large-compact')).toBeNull();
     expect(state.loadSession).not.toHaveBeenCalled();
+  });
+
+  it('offers the export escape once compaction has nothing left to reclaim', async () => {
+    state.compactMock.mockResolvedValue({
+      kind: 'success',
+      data: { ...COMPACTED, status: 'already_compact' },
+    });
+    await mount();
+    await click('transcript-too-large-compact');
+    // Reopening lands on the same 413 forever, so the card must still offer a
+    // way out instead of looping between reopen and already_compact.
+    expect(query('transcript-too-large-download')).not.toBeNull();
+    await click('transcript-too-large-download');
+    expect(state.exportMock).toHaveBeenCalledWith('big-1', 'html');
+    expect(anchorClickSpy).toHaveBeenCalledOnce();
   });
 
   it('surfaces session_busy with a retry action', async () => {

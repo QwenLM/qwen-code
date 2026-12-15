@@ -80,6 +80,22 @@ export function parseTranscriptTooLargeError(
   };
 }
 
+/**
+ * Keep the recovery flag while the session it describes is being (re)loaded.
+ * The recovery card owns the only inline error surface for a failed reopen, so
+ * clearing the flag when that load starts — or when it fails with a non-413
+ * error — unmounts the card and leaves the user with no diagnostic at all.
+ * A different session, a successful load, or an explicit clear still drops it.
+ */
+export function retainTranscriptTooLarge(
+  current: TranscriptTooLargeInfo | undefined,
+  sessionId: string | undefined,
+): TranscriptTooLargeInfo | undefined {
+  return sessionId !== undefined && current?.sessionId === sessionId
+    ? current
+    : undefined;
+}
+
 const BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB'] as const;
 
 /**

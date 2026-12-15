@@ -20,6 +20,7 @@ import {
   compactAndReloadSession,
   formatTranscriptBytes,
 } from '../daemon/session/transcript-too-large';
+import { triggerBlobDownload } from './artifacts/artifact-download-utils';
 import { Alert, AlertDescription, AlertTitle } from './ui/alert';
 import { Button } from './ui/button';
 import { Spinner } from './ui/spinner';
@@ -37,8 +38,10 @@ const COMPACT_FEEDBACK_HOLD_MS = 900;
 
 /**
  * Recovery card for a terminal `413 transcript_too_large`. Renders only while
- * the connection carries structured transcript-too-large state; a successful
- * load/switch clears that state and unmounts the card. The connection is passed
+ * the connection carries structured transcript-too-large state; a fulfilled
+ * load or a switch to another session clears it and unmounts the card, while a
+ * failed reopen of the same session keeps this card as its error surface. The
+ * connection is passed
  * in by the mounting surface; actions and workspace are read from optional
  * contexts so the card degrades gracefully outside a live session provider.
  */
@@ -230,17 +233,7 @@ export function TranscriptTooLargeNotice({
       const blob = new Blob([result.content], {
         type: result.mimeType || 'text/html',
       });
-      const url = URL.createObjectURL(blob);
-      try {
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = result.filename;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-      } finally {
-        URL.revokeObjectURL(url);
-      }
+      triggerBlobDownload(blob, result.filename);
     } catch (error) {
       setExportError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -274,6 +267,23 @@ export function TranscriptTooLargeNotice({
           : '';
 
   const busy = phase === 'compacting';
+  const downloadButton = canExport ? (
+    <Button
+      type="button"
+      variant="outline"
+      className="h-11 min-h-11 px-4"
+      disabled={exporting}
+      onClick={() => void handleExport()}
+      data-testid="transcript-too-large-download"
+    >
+      {exporting ? <Spinner /> : <DownloadIcon aria-hidden="true" />}
+      <span>
+        {exporting
+          ? t('transcriptTooLarge.downloading')
+          : t('transcriptTooLarge.download')}
+      </span>
+    </Button>
+  ) : null;
 
   return (
     <Alert
@@ -369,6 +379,9 @@ export function TranscriptTooLargeNotice({
                   </span>
                 </Button>
               )}
+            {/* Nothing reclaimable is left, so reopening lands on the same 413
+                forever; the export is the only way off this card. */}
+            {phase === 'already_compact' && downloadButton}
             <Button
               type="button"
               variant="outline"
@@ -387,27 +400,7 @@ export function TranscriptTooLargeNotice({
               <span>{t('transcriptTooLarge.upgradeHint')}</span>
             )}
             <span className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-              {canExport && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="h-11 min-h-11 px-4"
-                  disabled={exporting}
-                  onClick={() => void handleExport()}
-                  data-testid="transcript-too-large-download"
-                >
-                  {exporting ? (
-                    <Spinner />
-                  ) : (
-                    <DownloadIcon aria-hidden="true" />
-                  )}
-                  <span>
-                    {exporting
-                      ? t('transcriptTooLarge.downloading')
-                      : t('transcriptTooLarge.download')}
-                  </span>
-                </Button>
-              )}
+              {downloadButton}
               <Button
                 type="button"
                 className="h-11 min-h-11 px-4"
@@ -418,13 +411,13 @@ export function TranscriptTooLargeNotice({
                 <span>{t('transcriptTooLarge.reopen')}</span>
               </Button>
             </span>
-            {exportError && (
-              <span data-testid="transcript-too-large-export-error">
-                {t('transcriptTooLarge.downloadFailed', {
-                  reason: exportError,
-                })}
-              </span>
-            )}
+          </span>
+        )}
+        {exportError && (
+          <span data-testid="transcript-too-large-export-error">
+            {t('transcriptTooLarge.downloadFailed', {
+              reason: exportError,
+            })}
           </span>
         )}
       </AlertDescription>

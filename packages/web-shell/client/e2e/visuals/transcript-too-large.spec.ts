@@ -53,6 +53,8 @@ interface SetupOptions {
    * eventually; a never-resolving handler can stall Playwright's interception.
    */
   compactDelayMs?: number;
+  /** Answer every load after the first with this status instead of the 413. */
+  reopenStatus?: number;
 }
 
 async function setup413(
@@ -76,8 +78,17 @@ async function setup413(
 
   // The mock daemon answers `/events` in-page from its init-script fetch shim,
   // so only the network `/load` route can produce the 413 these captures drive.
-  const tooLarge = (route: Route) =>
-    route.fulfill({ status: 413, json: TOO_LARGE_BODY });
+  let loads = 0;
+  const tooLarge = (route: Route) => {
+    loads += 1;
+    if (options.reopenStatus !== undefined && loads > 1) {
+      return route.fulfill({
+        status: options.reopenStatus,
+        json: { error: 'reopen exploded' },
+      });
+    }
+    return route.fulfill({ status: 413, json: TOO_LARGE_BODY });
+  };
   await page.route(/\/session\/[^/]+\/load(?:\?|$)/, tooLarge);
 
   const compact = async (route: Route) => {
@@ -232,6 +243,26 @@ test('session_busy asks the user to retry shortly', async ({
     page.locator('[data-testid="transcript-too-large-busy"]'),
   ).toBeVisible();
   await captureScreenshot(page, 'transcript-too-large-busy');
+});
+
+test('a failed reopen keeps the card and names the reason', async ({
+  page,
+}, testInfo) => {
+  await setup413(page, resolveBaseURL(testInfo), {
+    capability: true,
+    reopenStatus: 500,
+  });
+  await goto413(page, 'dark');
+  await page.locator('[data-testid="transcript-too-large-reopen"]').click();
+  // The card owns the only inline error surface for this failure: dropping it
+  // on the load error left the user on a blank chat with no diagnostic at all.
+  const error = page.locator('[data-testid="transcript-too-large-error"]');
+  await expect(error).toContainText('Reopen failed');
+  await expect(error).toContainText('reopen exploded');
+  await expect(
+    page.locator('[data-testid="transcript-too-large-notice"]'),
+  ).toBeVisible();
+  await captureScreenshot(page, 'transcript-too-large-reopen-failed');
 });
 
 test('mobile 390px EN keeps the card readable', async ({

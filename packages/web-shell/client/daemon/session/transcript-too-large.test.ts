@@ -11,6 +11,7 @@ import {
   formatTranscriptBytes,
   parseTranscriptTooLargeError,
   requestSessionTranscriptCompact,
+  retainTranscriptTooLarge,
 } from './transcript-too-large.js';
 
 const { createRestMock, restMock } = vi.hoisted(() => ({
@@ -35,6 +36,26 @@ function tooLargeError(body: Record<string, unknown>): DaemonHttpError {
     typeof body['error'] === 'string' ? body['error'] : 'too large',
   );
 }
+
+describe('retainTranscriptTooLarge', () => {
+  const info = parseTranscriptTooLargeError(
+    tooLargeError({
+      error: 'too large',
+      code: 'transcript_too_large',
+      sessionId: 'big-1',
+    }),
+  );
+
+  it('keeps the flag while the same session is reloaded', () => {
+    expect(retainTranscriptTooLarge(info, 'big-1')).toBe(info);
+  });
+
+  it('drops the flag for a different session or an unknown target', () => {
+    expect(retainTranscriptTooLarge(info, 'other')).toBeUndefined();
+    expect(retainTranscriptTooLarge(info, undefined)).toBeUndefined();
+    expect(retainTranscriptTooLarge(undefined, 'big-1')).toBeUndefined();
+  });
+});
 
 describe('parseTranscriptTooLargeError', () => {
   it('extracts the structured metadata from a 413 transcript_too_large', () => {

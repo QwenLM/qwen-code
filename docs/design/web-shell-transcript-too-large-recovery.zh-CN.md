@@ -89,9 +89,12 @@ Transcript snapshot for session ... is too large to index (1358873327 bytes, max
 ### Provider 接线（极简）
 
 `DaemonConnectionState` 新增 `transcriptTooLarge?: TranscriptTooLargeInfo`。
-`DaemonSessionProvider.tsx` 在既有的终态 413 `setConnection` 处设置它；在会话
-load/切换开始、会话清空、新建会话、workspace 会话创建、可重试断连处清空；
-此后每个错误分支都会重算或清空该标记，使标记始终描述当前错误。Provider 对齐
+`DaemonSessionProvider.tsx` 在既有的终态 413 `setConnection` 处设置它；在 load
+成功、会话清空、新建会话、workspace 会话创建处清空；此后每个错误分支都会重算或
+清空该标记，使标记始终描述当前错误。load「发起」不算清空：action 的切换起点与
+provider 的 load 起点都会在目标就是该标记所描述的会话时保留它
+（`retainTranscriptTooLarge`），非终态 load 错误分支同样保留。否则重开失败会把
+承载唯一内联错误面的卡片一起卸载，用户只剩空白聊天页、没有任何诊断。Provider 对齐
 `sessionArchived` 的生命周期，并保持在 diff-scoped 生产棘轮内（既有超过 5,000 行
 的文件最多净增 30 行）；恢复动作放在新模块/组件中，而不是继续撑大已逼近上限的
 `actions.ts`（其中新增的清空编辑后仍低于 5,000 行）。
@@ -111,13 +114,15 @@ load/切换开始、会话清空、新建会话、workspace 会话创建、可�
    - 主操作「无损压缩并重新打开」，压缩中带 spinner 与禁用态，防止重复点击。
    - `compacted`：展示 `压缩前 -> 压缩后` 反馈并自动重新加载会话；重开失败时展示
      重开失败文案，而不是吞掉 rejection。
-   - `already_compact`：说明不存在可自动回收的冗余快照、会话仍超上限；不再诱导压缩。
+   - `already_compact`：说明不存在可自动回收的冗余快照、会话仍超上限；不再诱导
+     压缩，改为提供导出——因为重开只会永远落回同一个 413，否则卡片无路可走。
    - `409 session_busy`：说明正被其他客户端写入；提供重试。
    - 其它错误：展示失败原因并保留重试按钮。
 3. 当 daemon 不支持该 capability 时：升级提示 + 「下载会话记录」动作（复用现有
    session export，把活跃会话记录以 HTML 附件返回，活跃会话导出无体积上限，因此在
    当前 daemon 上即可用）+「重新尝试打开」按钮；导出失败在卡片内联展示。不打印
-   尚未注册的离线 CLI 命令。
+   尚未注册的离线 CLI 命令。下载本身走共享 `triggerBlobDownload`：它延后释放
+   object URL，并阻止 click 冒泡，避免宿主把下载替换成导航。
 4. 可重试 / `replay` 维度的情形提供重开（可用时也提供下载），而非压缩。
 
 窗格错误横幅的隐藏范围收窄到 413 本身：同一窗格后来出现的无关连接错误仍会渲染
@@ -136,9 +141,10 @@ pack 与空的 `.transcript-stub.ts`，spread 进每个 locale 目录并在
 - **结构化状态放 connection，动作放模块。** `actions.ts` 已接近 5000 行硬上限、
   provider 已超过上限，因此恢复动作在新模块/组件中组合，避免继续撑大两个热点
   文件；actions 中的清空编辑仍保持在 5000 行以内。
-- **对齐 `sessionArchived`。** 它是生命周期相同的既有终态错误标志；在相同位置
-  （外加会话创建/清空路径）清空 `transcriptTooLarge` 可保持状态机一致，同时窗格
-  横幅条件只隐藏 413 本身。
+- **对齐 `sessionArchived`，但在「尝试」期间刻意不同。** 它是既有终态错误标志，
+  清空位置（外加会话创建/清空路径）共用，可保持状态机一致。唯一刻意分歧是 load
+  尝试：`sessionArchived` 在 load 发起时即丢弃，而 `transcriptTooLarge` 对同一会话
+  保留，好让承载重开失败文案的卡片仍挂载着把话说出来。窗格横幅条件只隐藏 413 本身。
 - **用今天可用的降级，而不是未来命令。** CLI 子命令由兄弟后端 PR 负责，因此无
   capability 分支提供今天即可用的导出/下载，而不是让用户执行未注册的命令。
 - **在边界校验 wire。** 压缩 2xx 响应体与 404 code 在驱动 UI 阶段前先校验，避免
@@ -155,14 +161,15 @@ pack 与空的 `.transcript-stub.ts`，spread 进每个 locale 目录并在
 - diff-scoped 测试体积门禁：新测试放新 `.test.ts(x)` 文件，不塞进超大的既有套件。
 - Web Shell UI 规范：共享 `ui` 原语、语义 token、React 18/19 ref 兼容、>= 44px
   触摸目标、390px 可读性。
-- 新截图 spec 登记进视觉基线采集白名单。
+- 新截图 spec 登记进视觉基线采集白名单，并由 workflow meta-test 钉住该成员资格
+  与每个被列出 spec 的存在性（删掉一行会静默把这些视图从基线臂移除）。
 
 ## 风险
 
 - compact 路由/capability 由 PR 1 交付；在那之前 notice 走无 capability 的下载/
   重开降级。契约在此钉住以保持逐字一致。
-- 压缩成功后重开失败会再次浮现 notice，并展示重开失败文案；reload 路径仅在 load
-  真正开始时清空状态。
+- 压缩成功后重开失败会保持 notice 挂载并展示重开失败文案；状态由 load 成功 retire，
+  而不是由 load 发起 retire。保留以 sessionId 为键，切到别的会话仍立即清掉卡片。
 - 导出路由不可用时（旧 daemon/代理）内联展示失败，同时保留重开动作。
 
 ## 验证计划
@@ -173,8 +180,9 @@ pack 与空的 `.transcript-stub.ts`，spread 进每个 locale 目录并在
   体积渲染、导出的降级与失败、provider 设置/清空生命周期、窗格横幅分流。
 - 真实浏览器（Playwright Chromium）在 1280px 与 390px、挂满生产主题根属性下做
   视觉验证：改前（原始英文 413）vs 改后（本地化诊断卡片、压缩中、压缩完成自动
-  重开），以及无 capability 下载路径、`already_compact`、`409 session_busy` 态。
-  前后对比截图贴入 PR。
+  重开），以及无 capability 下载路径、`already_compact`、`409 session_busy`，
+  以及重开失败（HTTP 500）必须保留卡片并点名原因。前后对比截图贴入 PR。
+- 针对基线采集白名单成员资格与文件存在性的 workflow meta-test。
 
 ## 验收标准
 
@@ -182,9 +190,11 @@ pack 与空的 `.transcript-stub.ts`，spread 进每个 locale 目录并在
 - 有 capability 且非 retryable、非 replay 时，主操作压缩并重开；
   `already_compact`、`session_busy`、一般失败各自渲染独立文案，不循环也不卡在
   spinner。
-- 无 capability 时渲染升级提示 + 今天可用的下载导出动作 + 重开动作。
+- 无 capability 时渲染升级提示 + 今天可用的下载导出动作 + 重开动作；
+  `already_compact` 同样提供导出，卡片不会成为死路。
+- 重开失败时卡片保持挂载并展示重开失败原因，而不是留下空白聊天页。
 - standalone/Live 会话重开/压缩不携带 `workspaceCwd`；普通 404 保留重试动作；
-  随后的无关连接错误仍然可见；会话清空/新建/切换时清空标记。
+  随后的无关连接错误仍然可见；load 成功、会话清空/新建、切到别的会话时清空标记。
 - 所有新文案存在于每个 locale 目录，具备逐 locale parity 与非英语组件渲染用例；
   provider 保持在棘轮内。
 

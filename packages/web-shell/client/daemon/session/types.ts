@@ -235,7 +235,8 @@ export interface DaemonConnectionState {
   /**
    * Structured metadata for a terminal `413 transcript_too_large` answer, so
    * the view can render a localized recovery card instead of the raw daemon
-   * string. Cleared when a session load/switch starts or the session clears.
+   * string. Survives a reload of the same session so a failed reopen keeps its
+   * card; retired by a fulfilled load, a session clear, or a different session.
    */
   transcriptTooLarge?: TranscriptTooLargeInfo;
 }

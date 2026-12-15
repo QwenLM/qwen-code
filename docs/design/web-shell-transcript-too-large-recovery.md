@@ -100,10 +100,14 @@ is effectively bricked from the UI.
 
 `DaemonConnectionState` gains `transcriptTooLarge?: TranscriptTooLargeInfo`.
 `DaemonSessionProvider.tsx` sets it in the existing terminal-413 `setConnection`.
-It is cleared at session load/switch start, session clear, new session, workspace
-session creation, the retriable-disconnect site, and every later error branch
-recomputes or clears it so the flag always describes the current error. The
-provider mirrors the `sessionArchived` lifecycle and stays within the diff-scoped
+It is cleared on a fulfilled load, session clear, new session, workspace session
+creation, and every later error branch recomputes or clears it so the flag always
+describes the current error. A load _attempt_ is not a clear: both the action's
+switch start and the provider's load start retain the flag while the target is the
+session it describes (`retainTranscriptTooLarge`), and the non-terminal load-error
+branches retain it too. Otherwise a failed reopen unmounts the card that owns its
+only inline error surface, leaving the user on a blank chat with no diagnostic.
+The provider mirrors the `sessionArchived` lifecycle and stays within the diff-scoped
 production ratchet (an existing file above 5,000 lines may grow by at most +30 net
 lines); the recovery action lives in the new module/component rather than growing
 the already-near-ceiling `actions.ts`, and the added clears there keep it
@@ -132,14 +136,18 @@ is React 18/19 compatible, and keeps touch targets >= 44px. It renders only when
      swallowing the rejection.
    - `already_compact`: explain that no automatically reclaimable redundant
      snapshots exist and the session still exceeds the ceiling; stop offering
-     compaction.
+     compaction and offer the export instead, because reopening lands on the same
+     413 forever and the card would otherwise have no way out.
    - `409 session_busy`: explain another client is writing; offer retry.
    - other errors: show the failure reason and keep a retry button.
 3. When the daemon does not support the capability: upgrade hint + a
    "Download transcript" action (the existing session export returns the active
    transcript as an HTML attachment with no active-session size cap, so it works
    against today's daemon) + a "Try reopening" button. Export failures surface
-   inline. No non-existent offline CLI command is printed.
+   inline. No non-existent offline CLI command is printed. The download itself
+   goes through the shared `triggerBlobDownload` helper, which defers the object-URL
+   revoke and stops click propagation so embedding hosts cannot turn the download
+   into a navigation.
 4. Retryable / `replay`-dimension cases offer reopening (and the download action
    when available) rather than compaction.
 
@@ -162,9 +170,12 @@ non-English (zh-CN) locale.
   just below the 5000-line hard ceiling and the provider is already over it, so the
   recovery action is composed in the new module/component instead of growing
   either hot file; the actions clear edits stay under the ceiling.
-- **Mirror `sessionArchived`.** It is the existing terminal-error flag with the
-  same lifecycle; clearing `transcriptTooLarge` at the same sites (plus session
-  create/clear) keeps the state machine consistent, and the pane banner condition
+- **Mirror `sessionArchived`, except across the attempt.** It is the existing
+  terminal-error flag and the clear sites (plus session create/clear) are shared,
+  which keeps the state machine consistent. The one deliberate divergence is the
+  load attempt: `sessionArchived` is dropped when a load starts, while
+  `transcriptTooLarge` is retained for the same session so the card that owns the
+  reopen-failure message is still mounted to show it. The pane banner condition
   only hides the 413 itself.
 - **Working fallback over a future command.** The sibling backend PR owns the CLI
   subcommand, so the no-capability branch offers export/download that exists today
@@ -187,16 +198,19 @@ non-English (zh-CN) locale.
   oversized existing suites.
 - Web Shell UI conventions: shared `ui` primitives, semantic tokens, React 18/19
   ref compatibility, >= 44px touch targets, 390px readability.
-- New screenshot spec registered in the visuals base-capture allowlist.
+- New screenshot spec registered in the visuals base-capture allowlist, with a
+  workflow meta-test pinning that membership and the existence of every listed
+  spec (a dropped line would silently remove the views from the base arm).
 
 ## Risks
 
 - The compact route/capability ship in PR 1; until then the notice exercises the
   no-capability download/reopen fallback. The contract is pinned here to stay
   verbatim-aligned.
-- A successful compact followed by a failed reopen re-surfaces the notice with a
-  reopen-failure message; the reload path clears the state only when a load
-  actually starts.
+- A successful compact followed by a failed reopen keeps the notice mounted with a
+  reopen-failure message; the state is retired by a fulfilled load, not by the
+  attempt. Retention is keyed on the session id, so switching to a different
+  session still drops the card immediately.
 - An export route that is unavailable (older daemon/proxy) surfaces an inline
   failure while leaving reopen available.
 
@@ -210,8 +224,10 @@ non-English (zh-CN) locale.
 - Real-browser (Playwright Chromium) visual verification at 1280px and 390px with
   the production theme root attributes: before (raw English 413) vs after
   (localized diagnostic card, compacting, compacted auto-reopen), plus the
-  no-capability download path, `already_compact`, and `409 session_busy` states.
-  Before/after screenshots are attached to the PR.
+  no-capability download path, `already_compact`, `409 session_busy`, and a failed
+  reopen (HTTP 500) that must keep the card and name the reason. Before/after
+  screenshots are attached to the PR.
+- A workflow meta-test for the base-capture allowlist membership and file existence.
 
 ## Acceptance criteria
 
@@ -221,10 +237,14 @@ non-English (zh-CN) locale.
   action compacts and reopens; `already_compact`, `session_busy`, and generic
   failures each render their distinct copy and do not loop or stick on a spinner.
 - Without the capability, the upgrade hint + working download/export action +
-  reopen action render.
+  reopen action render. `already_compact` also offers the export, so the card is
+  never a dead end.
+- A failed reopen keeps the card mounted and shows the reopen-failure reason
+  instead of leaving a blank chat.
 - Standalone/Live sessions keep `workspaceCwd` unset on reopen/compact; a generic
   404 keeps the retry action; later unrelated connection errors remain visible; and
-  the flag is cleared on session clear/new/switch.
+  the flag is cleared on a fulfilled load, session clear/new, and a switch to a
+  different session.
 - All new strings exist in every locale catalog with per-locale parity and a
   non-English component rendering case; the provider stays within the ratchet.
 
