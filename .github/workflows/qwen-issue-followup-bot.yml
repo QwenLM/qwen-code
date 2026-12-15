@@ -311,13 +311,13 @@ jobs:
                 {
                   "issueNumber": 12345,
                   "addLabels": ["type/bug"],
-                  "comment": "<!-- qwen-issue-bot:needs-info -->\n\nPlease share the reproduction steps."
+                  "comment": "<marker>\n\n<visible body>"
                 }
               ]
             }
             ```
 
-            Each `comment` string holds the marker, then `\n\n`, then the body text; body text glued onto the marker's line renders as raw source in the posted comment.
+            `<marker>` is exactly one of the three hidden markers listed above and `<visible body>` is the text the reporter reads. Body text glued onto the marker's line renders as raw source in the posted comment, and a comment with no visible body is rejected.
 
             If no issue needs follow-up, write `{"actions":[]}`.
         run: |-
