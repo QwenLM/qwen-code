@@ -1,5 +1,7 @@
 .panel {
   min-width: 0;
+  max-width: 720px;
+  margin-inline: auto;
   font-size: var(
     --web-shell-text-sm,
     calc(13px * var(--web-shell-font-scale, 1))
@@ -21,6 +23,25 @@
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.samples,
+.trend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.samples {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
 }
 
 .feedback {

@@ -101,7 +101,7 @@ describe('qwen daemon command', () => {
     expect(typeof daemonCommand.handler).toBe('function');
   });
 
-  it('registers start, status, logs, stop, restart, token and link subcommands', () => {
+  it('registers start, status, logs, stop, restart, token, cleanup and link subcommands', () => {
     const mockYargs = {
       command: vi.fn().mockReturnThis(),
       demandCommand: vi.fn().mockReturnThis(),
@@ -114,7 +114,16 @@ describe('qwen daemon command', () => {
     builder(mockYargs as unknown as Argv);
 
     expect(mockYargs.command.mock.calls.map((call) => call[0].command)).toEqual(
-      ['start', 'status', 'logs', 'stop', 'restart', 'token', 'link'],
+      [
+        'start',
+        'status',
+        'logs',
+        'stop',
+        'restart',
+        'token',
+        'cleanup',
+        'link',
+      ],
     );
   });
 
