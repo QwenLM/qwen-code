@@ -3682,6 +3682,15 @@ export function createDaemonSessionActions({
       }
     },
 
+    async getContextPreview(request, opts) {
+      const session = sessionRef.current;
+      if (!session) throw new Error('Daemon session is not connected');
+      return await withActionTimeout(
+        session.contextPreview(request, opts),
+        'Load context preview timed out',
+      );
+    },
+
     async renameSession(displayName) {
       const session = requireSessionForAction(
         addNotice,

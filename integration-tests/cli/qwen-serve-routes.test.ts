@@ -472,6 +472,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_preflight',
       'session_context',
       'session_context_usage',
+      'session_context_preview',
       'session_supported_commands',
       'session_tasks',
       'session_agents',

@@ -30,6 +30,8 @@ import type {
   DaemonRemovePendingPromptResult,
   DaemonSessionContextStatus,
   DaemonSessionSavedWorkflowDetail,
+  DaemonSessionContextPreviewRequest,
+  DaemonSessionContextPreviewStatus,
   DaemonSessionContextUsageStatus,
   DaemonSessionRecapResult,
   DaemonRewindResult,
@@ -808,6 +810,11 @@ export interface DaemonSessionActions {
      * surfaces that re-collect automatically and report failures inline. */
     silent?: boolean;
   }): Promise<DaemonSessionContextUsageStatus>;
+  /** Fetch one on-demand read-only context item preview for the current session. */
+  getContextPreview?(
+    request: DaemonSessionContextPreviewRequest,
+    opts?: { signal?: AbortSignal },
+  ): Promise<DaemonSessionContextPreviewStatus>;
   renameSession(displayName: string): Promise<SessionMetadataResult>;
   /** Manually bind a GitHub PR to the current session (supplementary registration). */
   bindSessionPr(

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RefreshCwIcon } from 'lucide-react';
 import type {
   DaemonContextMemoryDetail,
@@ -14,6 +14,11 @@ import type {
   ContextCompressionControls,
   ContextUsageControls,
 } from '../../hooks/useContextUsageControls';
+import { ContextInspectorPreviewDialog } from './ContextInspectorPreviewDialog';
+import type {
+  ContextInspectorReader,
+  ContextInspectorTarget,
+} from './contextInspectorTypes';
 import type {
   ContextUsageReading,
   ContextUsageSource,
@@ -83,6 +88,8 @@ export function ContextUsagePanel({
   controls,
   onOpenMemoryFile,
   source,
+  inspectorReader,
+  canInspectContextPreview,
   notices,
 }: {
   sessionActions?: DaemonSessionActions;
@@ -95,6 +102,10 @@ export function ContextUsagePanel({
   ) => void;
   /** Backend-neutral reader; replaces the daemon transport when present. */
   source?: ContextUsageSource;
+  /** Optional backend-neutral preview reader for P0/P1/P2 inspection. */
+  inspectorReader?: ContextInspectorReader;
+  /** Whether the active host advertised `session_context_preview`. */
+  canInspectContextPreview?: boolean;
   /** Backend-specific honesty annotations rendered above the reading. */
   notices?: ReactNode;
 }) {
@@ -103,6 +114,25 @@ export function ContextUsagePanel({
   const [status, setStatus] = useState<ContextUsageReading | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<false | 'transient' | 'hard'>(false);
+  const [activeInspectTarget, setActiveInspectTarget] =
+    useState<ContextInspectorTarget | null>(null);
+
+  const getContextPreview = sessionActions?.getContextPreview;
+  const activeInspectorReader = useMemo<
+    ContextInspectorReader | undefined
+  >(() => {
+    if (inspectorReader) return inspectorReader;
+    if (source || canInspectContextPreview === false) return undefined;
+    if (!getContextPreview) return undefined;
+    return {
+      readPreview: (request, opts) => getContextPreview(request, opts),
+    };
+  }, [inspectorReader, source, canInspectContextPreview, getContextPreview]);
+  const hasInspectorReader = Boolean(activeInspectorReader);
+
+  useEffect(() => {
+    setActiveInspectTarget(null);
+  }, [sessionId, hasInspectorReader]);
   const compressionRevision = useRef(0);
   const refreshRef = useRef<(queue?: boolean) => void>(() => {});
   // Outlives the effect closure so a StrictMode-replayed mount reuses the
@@ -400,9 +430,20 @@ export function ContextUsagePanel({
                 }
               : undefined
           }
+          onInspectTarget={
+            activeInspectorReader ? setActiveInspectTarget : undefined
+          }
         />
       ) : (
         <div className={styles.state}>{t('contextUsage.unavailable')}</div>
+      )}
+      {activeInspectorReader && activeInspectTarget && (
+        <ContextInspectorPreviewDialog
+          sessionId={sessionId}
+          target={activeInspectTarget}
+          reader={activeInspectorReader}
+          onClose={() => setActiveInspectTarget(null)}
+        />
       )}
     </div>
   );

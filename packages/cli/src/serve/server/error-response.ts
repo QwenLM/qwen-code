@@ -1309,6 +1309,20 @@ export function sendBridgeError(
         });
         return;
       }
+      if (kind === 'context_preview_not_found') {
+        res.status(404).json({
+          error: errorMessage(err),
+          code: 'context_preview_not_found',
+        });
+        return;
+      }
+      if (kind === 'invalid_context_preview_request') {
+        res.status(400).json({
+          error: errorMessage(err),
+          code: 'invalid_context_preview_request',
+        });
+        return;
+      }
       if (kind === 'mcp_budget_would_exceed') {
         const d = data as { serverName?: string };
         res.status(409).json({

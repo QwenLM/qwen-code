@@ -477,6 +477,14 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/tasks/task-observability-messages.transcript-stub.ts',
     ],
     [
+      './client/components/artifacts/context-inspector-messages.ts',
+      './client/components/artifacts/context-inspector-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/ContextUsageInspectorDetails.tsx',
+      './client/components/messages/ContextUsageInspectorDetails.transcript-stub.tsx',
+    ],
+    [
       './client/components/tasks/ShellTaskDetail.tsx',
       './client/components/tasks/ShellTaskDetail.transcript-stub.tsx',
     ],

@@ -14987,6 +14987,17 @@ export function createSessionControlPlane(
       );
     },
 
+    async getSessionContextPreviewStatus(sessionId, request, opts) {
+      return requestSessionStatus(
+        sessionId,
+        SERVE_STATUS_EXT_METHODS.sessionContextPreview,
+        {
+          ...request,
+          ...(opts?.trusted !== undefined ? { trusted: opts.trusted } : {}),
+        },
+      );
+    },
+
     async getSessionSupportedCommandsStatus(sessionId) {
       return requestSessionStatus(
         sessionId,

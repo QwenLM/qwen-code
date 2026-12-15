@@ -39,6 +39,7 @@ import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-loca
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
+import { CONTEXT_INSPECTOR_MESSAGES_ZH } from './components/artifacts/context-inspector-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -5595,4 +5596,5 @@ export const ZH: Messages = {
   ...MONITOR_MESSAGES_ZH,
   ...WORKTREE_LOCK_MESSAGES_ZH,
   ...TASK_OBSERVABILITY_MESSAGES_ZH,
+  ...CONTEXT_INSPECTOR_MESSAGES_ZH,
 };
