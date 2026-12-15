@@ -632,6 +632,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   extension_local_path_install: NO_MANAGED_EQUIVALENT(
     'Managed packages use a separate Session-pinned lifecycle contract',
   ),
+  versioned_workspace_extensions: NO_MANAGED_EQUIVALENT(
+    'Managed packages use a separate Session-pinned lifecycle contract',
+  ),
   workspace_persisted_transcript: {
     standing: 'managed',
     evidence: 'surface:TRANSCRIPT_QUERY',
@@ -788,6 +791,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'STORE_EXECUTION_AUTHORIZE',
   'STORE_LIFECYCLE_AUTHORIZE',
   'STORE_RECOVERY_BLOCK',
+  'STORE_RECOVERY_IMAGE_GET',
+  'STORE_RECOVERY_IMAGE_PUBLISH',
   'STORE_RESOURCE_GET',
   'STORE_RESOURCE_ALLOCATE',
   'STORE_RESOURCE_UPLOAD',

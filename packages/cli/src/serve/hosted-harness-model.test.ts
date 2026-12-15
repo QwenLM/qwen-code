@@ -2939,7 +2939,7 @@ describe('Hosted Harness model boundary', () => {
     },
   );
 
-  it('buffers discarded Stop drafts until the final answer is accepted', async () => {
+  it('streams Stop drafts and retracts a blocked draft before continuing', async () => {
     const model = config([]);
     const hooks = hostedHooks([HookEventName.Stop]);
     let attempts = 0;
@@ -2975,7 +2975,17 @@ describe('Hosted Harness model boundary', () => {
       ],
       model: 'test-model',
     });
-    expect(textDeltas.delta).not.toHaveBeenCalled();
+    expect(textDeltas.delta.mock.calls).toEqual([
+      ['discarded draft'],
+      ['accepted answer'],
+    ]);
+    expect(textDeltas.retract).toHaveBeenCalledOnce();
+    expect(textDeltas.retract.mock.invocationCallOrder[0]).toBeGreaterThan(
+      textDeltas.delta.mock.invocationCallOrder[0],
+    );
+    expect(textDeltas.retract.mock.invocationCallOrder[0]).toBeLessThan(
+      textDeltas.delta.mock.invocationCallOrder[1],
+    );
     expect(model.sendMessageStream).toHaveBeenCalledTimes(2);
   });
 
