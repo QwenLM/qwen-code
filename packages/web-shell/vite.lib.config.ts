@@ -445,6 +445,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/monitor/monitor-messages.transcript-stub.ts',
     ],
     [
+      './client/components/dialogs/worktree-lock-messages.ts',
+      './client/components/dialogs/worktree-lock-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/triage/triage-messages.ts',
       './client/components/triage/triage-messages.transcript-stub.ts',
     ],
