@@ -285,11 +285,7 @@ import {
   SessionExecutionEngineError,
   type SessionExecutionEngine,
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
-import {
-  readBackgroundShellOutputTail,
-  readEvictedShellTaskFromDisk,
-} from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
-import { sampleProcessTreeRssBytes } from '@qwen-code/qwen-code-core/utils/process-resources.js';
+import { buildShellTaskRuntimeStatus } from './session/shell-task-runtime.js';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
 import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
@@ -461,10 +457,7 @@ import {
   installManagedSkill,
   setManagedSkillEnabled,
 } from './skill-management.js';
-import {
-  buildSessionAgentsStatus,
-  serializeShellTask,
-} from './session/tasksSnapshot.js';
+import { buildSessionAgentsStatus } from './session/tasksSnapshot.js';
 import {
   collectHistoryReplayUpdates,
   copyCumulativeUsage,
@@ -548,7 +541,6 @@ import {
   type ServeSessionResourcesStatus,
   type ServeSessionSavedWorkflowDetail,
   type ServeSessionSavedWorkflowStatus,
-  type ServeSessionShellTaskRuntime,
   type ServeSessionTaskRuntimeStatus,
   type ServeSessionTasksStatus,
   type ServeStatus,
@@ -9416,7 +9408,9 @@ class QwenAgent implements Agent {
           ...(model.description !== undefined
             ? { description: model.description }
             : {}),
-          contextLimit: model.contextWindowSize ?? tokenLimit(effectiveModelId),
+          contextLimit:
+            model.contextWindowSize ??
+            tokenLimit(effectiveModelId, 'input', { baseUrl: model.baseUrl }),
           ...(model.modalities !== undefined
             ? { modalities: model.modalities }
             : {}),
@@ -10044,6 +10038,7 @@ class QwenAgent implements Agent {
     sessionId: string,
     includeWorkflows = false,
     includeWorkflowHistory = true,
+    includeMonitorEvents = false,
   ): Promise<ServeSessionTasksStatus> {
     const session = this.sessionOrThrow(sessionId);
     return buildSessionTasksStatusForAgent({
@@ -10051,6 +10046,7 @@ class QwenAgent implements Agent {
       config: session.getConfig(),
       includeWorkflows,
       includeWorkflowHistory,
+      includeMonitorEvents,
       recoverInterruptedWorkflows: () =>
         this.recoverInterruptedWorkflows(session),
       refreshWorkflowHistory: () => session.refreshWorkflowHistory(),
@@ -10078,83 +10074,18 @@ class QwenAgent implements Agent {
     }
   }
 
-  /**
-   * On-demand detail for one shell task. Kept separate from the tasks list
-   * because both parts cost more than a snapshot read: the output tail reads
-   * the captured file, and the memory number spawns a platform process probe.
-   * Only an open detail panel asks for it, and only while it is visible.
-   */
   private async buildSessionTaskRuntimeStatus(
     sessionId: string,
     taskId: string,
+    options?: { tailBytes?: number },
   ): Promise<ServeSessionTaskRuntimeStatus> {
     const session = this.sessionOrThrow(sessionId);
-    const config = session.getConfig();
-    const liveEntry = config.getBackgroundShellRegistry().get(taskId);
-    const evictedEntry = liveEntry
-      ? null
-      : readEvictedShellTaskFromDisk(
-          path.join(
-            config.storage.getProjectTempDir(),
-            'background-shells',
-            config.getSessionId(),
-          ),
-          taskId,
-        );
-    const entry = liveEntry ?? evictedEntry;
-    if (!entry) {
-      return {
-        v: STATUS_SCHEMA_VERSION,
-        sessionId,
-        taskId,
-        runtime: null,
-      };
-    }
-
-    const runtime: ServeSessionShellTaskRuntime = {};
-    if (
-      liveEntry &&
-      liveEntry.status === 'running' &&
-      liveEntry.pid !== undefined
-    ) {
-      const memoryBytes = await sampleProcessTreeRssBytes(liveEntry.pid);
-      if (memoryBytes !== undefined) runtime.memoryBytes = memoryBytes;
-    }
-
-    try {
-      const stat = await fs.lstat(entry.outputFile);
-      if (stat.isFile()) {
-        runtime.outputBytes = stat.size;
-        runtime.outputModifiedAt = stat.mtimeMs;
-      }
-    } catch (error) {
-      // A missing file is the normal state before the first write; anything
-      // else is worth surfacing instead of pretending there is no output.
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        runtime.outputError =
-          error instanceof Error ? error.message : String(error);
-      }
-    }
-
-    const tail = readBackgroundShellOutputTail(entry.outputFile);
-    if (tail) {
-      if ('error' in tail) {
-        runtime.outputError ??= tail.error;
-      } else {
-        runtime.outputTail = tail.text;
-        if (tail.truncated) runtime.outputTailTruncated = true;
-      }
-    }
-
-    return {
-      v: STATUS_SCHEMA_VERSION,
+    return await buildShellTaskRuntimeStatus(
       sessionId,
+      session.getConfig(),
       taskId,
-      runtime,
-      ...(evictedEntry
-        ? { task: serializeShellTask(evictedEntry, Date.now()) }
-        : {}),
-    };
+      options,
+    );
   }
 
   private async buildSessionAgentsStatus(
@@ -11241,11 +11172,13 @@ class QwenAgent implements Agent {
           params['includeWorkflows'] === true &&
             this.canUseWorkflowControls(session.getConfig()),
           params['includeWorkflowHistory'] !== false,
+          params['includeMonitorEvents'] === true,
         )) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.sessionTaskRuntime: {
         const sessionId = params['sessionId'];
         const taskId = params['taskId'];
+        const tailBytes = params['tailBytes'];
         if (
           typeof sessionId !== 'string' ||
           sessionId.length === 0 ||
@@ -11257,9 +11190,21 @@ class QwenAgent implements Agent {
             'Invalid or missing sessionId/taskId',
           );
         }
+        if (
+          tailBytes !== undefined &&
+          (typeof tailBytes !== 'number' ||
+            !Number.isSafeInteger(tailBytes) ||
+            tailBytes <= 0)
+        ) {
+          throw RequestError.invalidParams(
+            undefined,
+            '`tailBytes` must be a positive integer',
+          );
+        }
         return (await this.buildSessionTaskRuntimeStatus(
           sessionId,
           taskId,
+          tailBytes !== undefined ? { tailBytes } : undefined,
         )) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.sessionAgents: {
@@ -19053,7 +18998,9 @@ class QwenAgent implements Agent {
       name: model.label,
       description: model.description ?? null,
       _meta: {
-        contextLimit: model.contextWindowSize ?? tokenLimit(model.id),
+        contextLimit:
+          model.contextWindowSize ??
+          tokenLimit(model.id, 'input', { baseUrl: model.baseUrl }),
         authType: model.authType,
         baseModelId: model.id,
         ...(model.modalities !== undefined
