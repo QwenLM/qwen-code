@@ -12,7 +12,11 @@ export type SessionSort =
   | 'recencyAt'
   | 'createdAt';
 export type SessionGroupBy = 'workspace' | 'activityDate';
-export type WorkspaceFilter = 'all' | 'standalone' | `workspace:${string}`;
+export type WorkspaceFilter =
+  | 'all'
+  | 'standalone'
+  | `workspace:${string}`
+  | `managed:${string}`;
 
 export function sessionSortStamp(
   session: DaemonSessionSummary,
