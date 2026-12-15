@@ -43,12 +43,12 @@ Create `packages/core/src/utils/github-pr-merge.ts`, reusing shared URL parsing,
    - Runs a read-only `gh api graphql` query (`15_000 ms` timeout) fetching `viewer { login }`, repository merge settings (`mergeCommitAllowed`, `squashMergeAllowed`, `rebaseMergeAllowed`, `autoMergeAllowed`), and `pullRequest(number)` (`state`, `isDraft`, `title`, `headRefOid`, `headRefName`, `baseRefName`, `mergeable`, `mergeStateStatus`, `viewerCanMergeAsAdmin`, `autoMergeRequest { enabledAt mergeMethod enabledBy { login } }`).
    - Returns normalized `allowedMergeMethods`, bounded sanitized `title`, normalized `mergeable`/`mergeStateStatus`, and `autoMergeRequest`.
 2. `mergeGitHubPullRequest(url, cwd, options)`:
-   - Validates `method` (`'merge' | 'squash' | 'rebase'`), required `expectedHeadSha` (`/^[0-9a-f]{7,64}$/i`), and optional `commitTitle` (`1..256` chars, no control chars or newlines) / `commitMessage` (`0..4000` chars, no disallowed control chars; disallowed when `method === 'rebase'`).
+   - Validates `method` (`'merge' | 'squash' | 'rebase'`), required full-length `expectedHeadSha` (`/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i`), and optional `commitTitle` (`1..256` chars, no control chars or newlines) / `commitMessage` (`0..4000` chars, no disallowed control chars; disallowed when `method === 'rebase'`).
    - Calls REST `PUT repos/{owner}/{repo}/pulls/{number}/merge` (`30_000 ms` timeout) with `-f merge_method=<method>` and `-f sha=<expectedHeadSha>`, so GitHub enforces both repo/PR path binding and head-SHA optimistic concurrency.
 3. `enableGitHubPullRequestAutoMerge(url, cwd, options)`:
-   - Validates `method`, required `expectedHeadSha`, and optional `commitTitle`/`commitMessage` (disallowed for `rebase`).
-   - Resolves the session-bound PR's GraphQL `id` server-side while verifying `state === 'OPEN'`, `!isDraft`, `repository.autoMergeAllowed`, repository method allowlist, and `headRefOid` prefix/full match against `expectedHeadSha`.
-   - Calls GraphQL `enablePullRequestAutoMerge(input: { pullRequestId, mergeMethod, expectedHeadOid, commitHeadline?, commitBody? })` (`30_000 ms` timeout).
+   - Validates `method`, required full-length `expectedHeadSha`, and optional `commitTitle`/`commitMessage` (disallowed for `rebase`).
+   - Resolves the session-bound PR's GraphQL `id` server-side (passing string variables with `-f` to prevent `gh -F` type coercion on numeric/keyword repo names or SHAs, and classifying GraphQL `NOT_FOUND` / `Could not resolve to a Repository|PullRequest` as `not_found`) while verifying `state === 'OPEN'`, `!isDraft`, `repository.autoMergeAllowed`, repository method allowlist, present live `headRefOid`, and strict full-SHA equality against `expectedHeadSha`.
+   - Calls GraphQL `enablePullRequestAutoMerge(input: { pullRequestId, mergeMethod, expectedHeadOid, commitHeadline?, commitBody? })` (`30_000 ms` timeout) forwarding the client-confirmed `expectedHeadSha` via `-f expectedHeadOid=...`.
 4. `disableGitHubPullRequestAutoMerge(url, cwd, options)`:
    - Resolves the session-bound PR's GraphQL `id` server-side while verifying `state === 'OPEN'` and `autoMergeRequest != null`.
    - Calls GraphQL `disablePullRequestAutoMerge(input: { pullRequestId })` (`30_000 ms` timeout).
@@ -79,7 +79,7 @@ All four routes share `resolveBoundSessionPr`, `createRequestAbortScope`, and `s
 
 - `packages/sdk-typescript/src/daemon/capabilities.ts`, `index.ts`, `src/index.ts`: export `SESSION_PR_MERGE_CAPABILITY`.
 - `packages/sdk-typescript/src/daemon/session-pr-types.ts`: add merge & auto-merge request/response types.
-- `packages/sdk-protocol/src/session-pr-merge.ts` (re-exported from `index.ts`): runtime response validation guards.
+- `packages/sdk-protocol/src/session-pr.ts` (re-exported from `index.ts`): runtime response validation guards.
 - `packages/sdk-typescript/src/daemon/session-pr.ts` & `DaemonClient.ts`: add `getSessionPrMergeInfo`, `mergeSessionPr`, `enableSessionPrAutoMerge`, `disableSessionPrAutoMerge` using `SESSION_PR_ACTION_TIMEOUT_MS` (`60_000 ms`) for mutations and tuple `...args` forwarding in `DaemonClient.ts`.
 
 ### Web Shell UI
@@ -94,7 +94,7 @@ All four routes share `resolveBoundSessionPr`, `createRequestAbortScope`, and `s
    - Fetches live merge info on open; handles loading, retryable error, and terminal-PR states.
    - Displays PR number, title, `head -> base`, short SHA, `viewerLogin`, live mergeability status, and existing Auto-merge banner (if enabled) with **Disable auto-merge**.
    - Lists only `allowedMergeMethods` (defaults to `squash` when allowed, otherwise first allowed method); provides optional commit title/message fields for `squash`/`merge`.
-   - Disables **Merge now** when draft, conflicting, or no method is allowed; warns clearly when checks/reviews are still blocking and offers **Enable auto-merge** when `autoMergeAllowed && !autoMergeRequest && !isDraft`.
+   - Disables **Merge now** and **Enable auto-merge** when draft or conflicting (and disables **Merge now** when no method is allowed); warns clearly when checks/reviews are still blocking and offers **Enable auto-merge** when `autoMergeAllowed && !autoMergeRequest && !isDraft && !hasConflict`.
    - Applies returned `result.pr` immediately and surfaces bounded 4s feedback via `showFeedback`.
 4. **Localization**:
    - All new strings live in `pr-attention-messages.ts` (EN / ZH / RU), `i18n-zh-tw.ts`, and `i18n/ar-interactive.ts` (`0 B` document export bundle delta).
@@ -103,14 +103,14 @@ All four routes share `resolveBoundSessionPr`, `createRequestAbortScope`, and `s
 
 - **Accidental / stale-head merge**: Mitigated by mandatory confirmation dialog displaying live title/refs/SHA + mandatory `expectedHeadSha` enforced by GitHub REST/GraphQL.
 - **Cross-PR node-ID confusion on GraphQL auto-merge**: Mitigated by never accepting a client-supplied node ID; the daemon always resolves `pullRequest.id` from the uniquely bound sidecar PR URL.
-- **TS file size ratchet**: New logic lives in dedicated modules (`github-pr-merge.ts`, `session-pr-merge-route.ts`, `session-pr-merge.ts`, `MergePrDialog.tsx`), keeping `routes/session.ts` (+2 lines) and `DaemonClient.ts` (<= +20 lines) well under limits.
+- **TS file size ratchet**: New logic lives in dedicated modules (`github-pr-merge.ts`, `session-pr-merge-route.ts`, `MergePrDialog.tsx`) and existing `packages/sdk-protocol/src/session-pr.ts`, keeping `routes/session.ts` (+7 lines) and `DaemonClient.ts` (+20 lines) well under limits.
 
 ## Validation Plan and Acceptance Criteria
 
-1. **Core unit tests** (`github-pr-merge.test.ts`): GraphQL merge-info parsing, REST merge payload & `expectedHeadSha`/method/title/message validation, rebase commit-field rejection, GraphQL enable/disable auto-merge server-side node-ID resolution, draft/disallowed/head-mismatch guards, host dispatch, timeout & `AbortSignal` cancellation, error classification.
-2. **Daemon route & capability tests** (`session-pr-merge-route.test.ts`, `server.test.ts`, `qwen-serve-routes.test.ts`): trusted workspace isolation, strict mutation enforcement, unknown-field/bad-SHA/bad-method 400s, unbound/URL-number-mismatch/disallowed-host/terminal fail-closed guards, 409 `pr_head_mismatch`, post-action refresh + fallback, error sanitization, `AbortSignal`, and `session_pr_merge` advertisement (excluded on `hosted-harness`).
-3. **SDK tests** (`DaemonClient.session-pr-merge.test.ts`, `daemon-public-surface.test.ts`): request shapes, 60s mutation timeout, strict protocol response guards, `SESSION_PR_MERGE_CAPABILITY` export.
-4. **Web Shell tests** (`MergePrDialog.test.tsx`, `session-pr-actions.test.ts`, `SessionPrActionControls.test.tsx`, `SessionPrActionOverlays.test.tsx`, `i18n.test.ts`): independent `session_pr_merge` capability gating, inline `Merge…` visibility on ready PRs, overflow menu access on non-ready PRs, allowed-method filtering, immediate merge / enable auto-merge / disable auto-merge flows, draft/conflict disabled states, popover z-index & hover keep-alive, all 5 locales.
+1. **Core unit tests** (`github-pr-merge.test.ts`): GraphQL merge-info parsing, `-f` string-variable safety (including numeric repo names like `2048`), REST merge payload & full-SHA/method/title/message validation, rebase commit-field rejection, GraphQL enable/disable auto-merge server-side node-ID resolution, missing-`headRefOid` fail-closed guard, draft/disallowed/head-mismatch guards, host dispatch, GraphQL `NOT_FOUND` classification, timeout & `AbortSignal` cancellation, error classification.
+2. **Daemon route & capability tests** (`session-pr-merge-route.test.ts`, shared `session-pr-actions-route.test.ts` / `session-pr-actions-route-guards.test.ts`, `server.test.ts`, `qwen-serve-routes.test.ts`): trusted workspace isolation, strict mutation enforcement, unknown-field/bad-SHA/short-SHA/bad-method 400s, unbound/URL-number-mismatch/disallowed-host/terminal fail-closed guards, 409 `pr_head_mismatch`, post-action refresh, error sanitization, shared generation/abort guards, and `session_pr_merge` advertisement (excluded on `hosted-harness`).
+3. **SDK tests** (`DaemonClient.session-pr-merge.test.ts`, `daemon-public-surface.test.ts`): request shapes, explicit 60s mutation timeout (`timeoutMs: 60_000`), strict protocol response guards, `SESSION_PR_MERGE_CAPABILITY` export.
+4. **Web Shell tests** (`MergePrDialog.test.tsx`, `session-pr-actions.test.ts`, `SessionPrActionControls.test.tsx`, `i18n.test.ts`): independent `session_pr_merge` capability gating, inline `Merge…` visibility on ready PRs, overflow menu access on blocked PRs (and absence when `merge` handlers are omitted), allowed-method filtering, immediate merge / enable auto-merge / disable auto-merge flows, draft & conflicting disabled states, terminal-state feedback retention, popover z-index, all 5 locales.
 5. **Real-environment verification**: isolated real `dist/cli.js serve` + fake `gh` shim exercising all 4 routes end-to-end plus real headless Chromium Playwright driving the built Web Shell through Merge, Enable Auto-merge, and Disable Auto-merge flows.
 6. **Repository gates**: build, bundle, typecheck, Prettier, ESLint, TS file-size ratchet, diff-scoped test size gate, and document export budget (`0 B` delta).
 

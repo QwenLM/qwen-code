@@ -224,13 +224,33 @@ describe('github-pr-merge', () => {
     expect(args).toContain('commit_message=Merged from Daemon Web Shell');
   });
 
-  it('rejects bad expectedHeadSha or rebase commit overrides without spawning gh', async () => {
+  it('rejects bad or abbreviated expectedHeadSha and rebase commit overrides without spawning gh', async () => {
     const badSha = await mergeGitHubPullRequest(
       'https://github.com/QwenLM/qwen-code/pull/42',
       tmpDir,
       { method: 'squash', expectedHeadSha: 'not-a-sha' },
     );
     expect(badSha).toMatchObject({ kind: 'error', reason: 'invalid_input' });
+
+    const shortShaMerge = await mergeGitHubPullRequest(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'abcdef1' },
+    );
+    expect(shortShaMerge).toMatchObject({
+      kind: 'error',
+      reason: 'invalid_input',
+    });
+
+    const shortShaAuto = await enableGitHubPullRequestAutoMerge(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'abcdef1' },
+    );
+    expect(shortShaAuto).toMatchObject({
+      kind: 'error',
+      reason: 'invalid_input',
+    });
 
     const badRebase = await mergeGitHubPullRequest(
       'https://github.com/QwenLM/qwen-code/pull/42',
@@ -424,5 +444,196 @@ describe('github-pr-merge', () => {
       reason: 'unprocessable',
       message: 'Pull request is in clean status',
     });
+  });
+
+  it('uses -f (not -F) for all string GraphQL variables including numeric repo names like 2048', async () => {
+    mockExecOnce({ stdout: makeMergeInfoGraphqlPayload() });
+    const info = await fetchGitHubPullRequestMergeInfo(
+      'https://github.com/true/2048/pull/7',
+      tmpDir,
+    );
+    expect(info.kind).toBe('ok');
+    const infoArgs = vi.mocked(execFile).mock.calls[0]?.[1] as string[];
+    const pairAt = (args: string[], value: string) =>
+      args[args.indexOf(value) - 1];
+    expect(pairAt(infoArgs, 'owner=true')).toBe('-f');
+    expect(pairAt(infoArgs, 'repo=2048')).toBe('-f');
+    expect(pairAt(infoArgs, 'number=7')).toBe('-F');
+
+    const numericSha = '1'.repeat(40);
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({ headRefOid: numericSha }),
+    });
+    mockExecOnce({
+      stdout: JSON.stringify({
+        data: {
+          enablePullRequestAutoMerge: {
+            pullRequest: {
+              autoMergeRequest: {
+                enabledAt: '2026-12-15T12:34:56Z',
+                mergeMethod: 'SQUASH',
+              },
+            },
+          },
+        },
+      }),
+    });
+    const enabled = await enableGitHubPullRequestAutoMerge(
+      'https://github.com/true/2048/pull/7',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: numericSha },
+    );
+    expect(enabled.kind).toBe('ok');
+    const enableArgs = vi.mocked(execFile).mock.calls[2]?.[1] as string[];
+    expect(pairAt(enableArgs, 'pullRequestId=PR_kwDO_test_42')).toBe('-f');
+    expect(pairAt(enableArgs, 'mergeMethod=SQUASH')).toBe('-f');
+    expect(pairAt(enableArgs, `expectedHeadOid=${numericSha}`)).toBe('-f');
+
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({
+        autoMergeRequest: {
+          enabledAt: '2026-12-15T12:00:00Z',
+          mergeMethod: 'SQUASH',
+        },
+      }),
+    });
+    mockExecOnce({
+      stdout: JSON.stringify({
+        data: {
+          disablePullRequestAutoMerge: {
+            pullRequest: { id: 'PR_kwDO_test_42' },
+          },
+        },
+      }),
+    });
+    const disabled = await disableGitHubPullRequestAutoMerge(
+      'https://github.com/true/2048/pull/7',
+      tmpDir,
+    );
+    expect(disabled.kind).toBe('ok');
+    const disableArgs = vi.mocked(execFile).mock.calls[4]?.[1] as string[];
+    expect(pairAt(disableArgs, 'pullRequestId=PR_kwDO_test_42')).toBe('-f');
+  });
+
+  it('fails closed when merge-info omits or corrupts headRefOid during enable auto-merge', async () => {
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({ headRefOid: 'not-a-sha' }),
+    });
+    const res = await enableGitHubPullRequestAutoMerge(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    );
+    expect(res).toMatchObject({ kind: 'error', reason: 'failed' });
+    expect(execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('classifies GraphQL NOT_FOUND / Could not resolve errors as not_found', async () => {
+    mockExecOnce({
+      stdout: JSON.stringify({
+        errors: [
+          {
+            type: 'NOT_FOUND',
+            message:
+              "Could not resolve to a Repository with the name 'QwenLM/missing'.",
+          },
+        ],
+      }),
+    });
+    const missingRepo = await fetchGitHubPullRequestMergeInfo(
+      'https://github.com/QwenLM/missing/pull/42',
+      tmpDir,
+    );
+    expect(missingRepo).toMatchObject({ kind: 'error', reason: 'not_found' });
+
+    mockExecOnce({
+      error: new Error('exit 1'),
+      stdout: JSON.stringify({
+        errors: [
+          {
+            message:
+              'Could not resolve to a PullRequest with the number of 999.',
+          },
+        ],
+      }),
+      stderr: 'gh: Could not resolve to a PullRequest with the number of 999.',
+    });
+    const missingPr = await fetchGitHubPullRequestMergeInfo(
+      'https://github.com/QwenLM/qwen-code/pull/999',
+      tmpDir,
+    );
+    expect(missingPr).toMatchObject({ kind: 'error', reason: 'not_found' });
+  });
+
+  it('classifies timeouts and honors pre-aborted and in-flight AbortSignal cancellation', async () => {
+    mockExecOnce({
+      error: Object.assign(new Error('Command timed out'), { killed: true }),
+    });
+    const timedOut = await mergeGitHubPullRequest(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    );
+    expect(timedOut).toMatchObject({ kind: 'error', reason: 'timed_out' });
+    expect(execFile).toHaveBeenCalledTimes(1);
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const skipped = await fetchGitHubPullRequestMergeInfo(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { signal: preAborted.signal },
+    );
+    expect(skipped).toMatchObject({ kind: 'error', reason: 'failed' });
+    expect(execFile).toHaveBeenCalledTimes(1);
+
+    const inFlight = new AbortController();
+    const exitListeners: Array<() => void> = [];
+    const killSpy = vi.fn(() => {
+      for (const listener of exitListeners.splice(0)) listener();
+      return true;
+    });
+    let capturedCb: ExecCallback | undefined;
+    vi.mocked(execFile).mockImplementationOnce(((
+      _file: string,
+      _args: readonly string[] | undefined,
+      _options: Record<string, unknown> | undefined,
+      cb?: ExecCallback,
+    ) => {
+      capturedCb =
+        typeof _options === 'function' ? (_options as ExecCallback) : cb;
+      return {
+        exitCode: null,
+        signalCode: null,
+        once: (event: string, listener: () => void) => {
+          if (event === 'exit' || event === 'close') {
+            exitListeners.push(listener);
+          }
+        },
+        kill: killSpy,
+      } as unknown as ReturnType<typeof execFile>;
+    }) as unknown as typeof execFile);
+
+    const pending = mergeGitHubPullRequest(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      {
+        method: 'squash',
+        expectedHeadSha: 'a'.repeat(40),
+        signal: inFlight.signal,
+      },
+    );
+    inFlight.abort();
+    expect(killSpy).toHaveBeenCalledWith('SIGTERM');
+    capturedCb?.(
+      Object.assign(new Error('Aborted'), {
+        name: 'AbortError',
+        code: 'ABORT_ERR',
+      }),
+      '',
+      '',
+    );
+    const aborted = await pending;
+    expect(aborted).toMatchObject({ kind: 'error', reason: 'failed' });
   });
 });

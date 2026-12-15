@@ -5,13 +5,13 @@
  */
 
 import type { Application, Request, RequestHandler, Response } from 'express';
-import { isValidGitHubHeadSha } from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
 import {
   disableGitHubPullRequestAutoMerge,
   enableGitHubPullRequestAutoMerge,
   fetchGitHubPullRequestMergeInfo,
   GITHUB_PR_MERGE_MESSAGE_MAX,
   GITHUB_PR_MERGE_TITLE_MAX,
+  isValidGitHubFullHeadSha,
   isValidGitHubMergeMethod,
   mergeGitHubPullRequest,
   normalizeMergeCommitMessage,
@@ -69,14 +69,19 @@ function parseMergeOrAutoMergeBody(
   req: Request,
   res: Response,
 ): ValidatedMergeRequestBody | null {
-  const rawBody = safeBody(req);
-  if (rawBody === null || Array.isArray(rawBody)) {
+  if (
+    req.body !== undefined &&
+    (typeof req.body !== 'object' ||
+      req.body === null ||
+      Array.isArray(req.body))
+  ) {
     res.status(400).json({
       error: 'Request body must be a JSON object',
       code: 'invalid_pr_action',
     });
     return null;
   }
+  const rawBody = safeBody(req);
   const unknownKeys = Object.keys(rawBody).filter(
     (key) => !MERGE_ALLOWED_KEYS.has(key),
   );
@@ -100,10 +105,11 @@ function parseMergeOrAutoMergeBody(
   const rawHeadSha = rawBody['expectedHeadSha'];
   if (
     typeof rawHeadSha !== 'string' ||
-    !isValidGitHubHeadSha(rawHeadSha.trim())
+    !isValidGitHubFullHeadSha(rawHeadSha.trim())
   ) {
     res.status(400).json({
-      error: '`expectedHeadSha` must be a valid git commit SHA',
+      error:
+        '`expectedHeadSha` must be a full 40- or 64-character git commit SHA',
       code: 'invalid_pr_action',
     });
     return null;
@@ -450,14 +456,19 @@ export function registerSessionPrMergeRoutes(
       const prNumber = parsePrNumberParam(req, res);
       if (prNumber === null) return;
 
-      const rawBody = safeBody(req);
-      if (rawBody === null || Array.isArray(rawBody)) {
+      if (
+        req.body !== undefined &&
+        (typeof req.body !== 'object' ||
+          req.body === null ||
+          Array.isArray(req.body))
+      ) {
         res.status(400).json({
           error: 'Request body must be a JSON object',
           code: 'invalid_pr_action',
         });
         return;
       }
+      const rawBody = safeBody(req);
       const unknownKeys = Object.keys(rawBody);
       if (unknownKeys.length > 0) {
         res.status(400).json({

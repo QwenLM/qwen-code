@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
 
 interface RecordedCall {
@@ -173,5 +173,55 @@ describe('WorkspaceDaemonClient session PR merge & auto-merge', () => {
       method: 'POST',
       body: JSON.stringify({}),
     });
+  });
+
+  it('passes explicit 60s mutation timeout to merge, enableAutoMerge, and disableAutoMerge', async () => {
+    const { fetch } = recordingFetch((call) => {
+      if (call.url.endsWith('/merge')) {
+        return jsonResponse(200, {
+          merged: true,
+          method: 'squash',
+          message: 'Merged.',
+        });
+      }
+      if (call.url.endsWith('/auto-merge')) {
+        return jsonResponse(200, { autoMergeEnabled: true, method: 'squash' });
+      }
+      return jsonResponse(200, { autoMergeDisabled: true });
+    });
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const reqSpy = vi.spyOn(client, 'workspaceJsonRequest');
+
+    await client.workspaceById('ws-1').mergeSessionPr('s-1', 42, {
+      method: 'squash',
+      expectedHeadSha: 'a'.repeat(40),
+    });
+    await client.workspaceById('ws-1').enableSessionPrAutoMerge('s-1', 42, {
+      method: 'squash',
+      expectedHeadSha: 'a'.repeat(40),
+    });
+    await client.workspaceById('ws-1').disableSessionPrAutoMerge('s-1', 42);
+
+    expect(reqSpy).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      '/session/s-1/prs/42/merge',
+      expect.any(String),
+      expect.objectContaining({ timeoutMs: 60_000 }),
+    );
+    expect(reqSpy).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      '/session/s-1/prs/42/auto-merge',
+      expect.any(String),
+      expect.objectContaining({ timeoutMs: 60_000 }),
+    );
+    expect(reqSpy).toHaveBeenNthCalledWith(
+      3,
+      expect.anything(),
+      '/session/s-1/prs/42/auto-merge/disable',
+      expect.any(String),
+      expect.objectContaining({ timeoutMs: 60_000 }),
+    );
   });
 });

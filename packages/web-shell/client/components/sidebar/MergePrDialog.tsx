@@ -140,7 +140,7 @@ export function MergePrDialog({
     }
   };
 
-  const headSha = data?.headSha ?? pr.activity?.headSha;
+  const headSha = data?.headSha;
   const allowedMethods = data?.allowedMergeMethods ?? [];
   const activeMethod =
     selectedMethod && allowedMethods.includes(selectedMethod)
@@ -168,6 +168,7 @@ export function MergePrDialog({
   const canEnableAutoMerge =
     isOpenPr &&
     !isDraft &&
+    !hasConflict &&
     data?.autoMergeAllowed === true &&
     data?.autoMergeRequest === null &&
     Boolean(activeMethod) &&

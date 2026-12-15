@@ -282,7 +282,11 @@ export function classifyGhFailure(
       ...binaryField,
     };
   }
-  if (/\bHTTP 404\b|not found/i.test(message)) {
+  if (
+    /\bHTTP 404\b|not found|could not resolve to a (?:repository|pullrequest)/i.test(
+      message,
+    )
+  ) {
     return {
       kind: 'error',
       reason: 'not_found',

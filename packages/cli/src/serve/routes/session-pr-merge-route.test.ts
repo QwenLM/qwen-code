@@ -288,6 +288,20 @@ describe('session-pr-merge-route', () => {
       .send({ method: 'squash' });
     expect(missingSha.status).toBe(400);
 
+    const malformedSha = await request(app)
+      .post(
+        `/workspaces/${primary.workspaceId}/session/${sessionId}/prs/42/merge`,
+      )
+      .send({ method: 'squash', expectedHeadSha: 'not-a-sha' });
+    expect(malformedSha.status).toBe(400);
+
+    const shortSha = await request(app)
+      .post(
+        `/workspaces/${primary.workspaceId}/session/${sessionId}/prs/42/auto-merge`,
+      )
+      .send({ method: 'squash', expectedHeadSha: 'abcdef1' });
+    expect(shortSha.status).toBe(400);
+
     const unknownField = await request(app)
       .post(
         `/workspaces/${primary.workspaceId}/session/${sessionId}/prs/42/auto-merge`,
@@ -316,6 +330,13 @@ describe('session-pr-merge-route', () => {
       )
       .send({ pullRequestId: 'forged' });
     expect(badDisable.status).toBe(400);
+
+    const arrayDisable = await request(app)
+      .post(
+        `/workspaces/${primary.workspaceId}/session/${sessionId}/prs/42/auto-merge/disable`,
+      )
+      .send(['forged']);
+    expect(arrayDisable.status).toBe(400);
 
     expect(mergePr).not.toHaveBeenCalled();
     expect(enableAutoMerge).not.toHaveBeenCalled();
@@ -413,5 +434,67 @@ describe('session-pr-merge-route', () => {
     expect(terminalRes.body.code).toBe('pr_terminal');
 
     expect(mergePr).not.toHaveBeenCalled();
+
+    // Disallowed host fails closed with 403 pr_host_not_allowed and zero gh calls.
+    const hostDeniedApp = createApp({
+      runtimes: [primary],
+      mergePr,
+      isAllowedHost: async () => false,
+    }).app;
+    seedSessionWithPrs(primary, sessionId, [
+      {
+        number: 45,
+        url: 'https://ghe.untrusted.example/QwenLM/qwen-code/pull/45',
+        state: 'open',
+      },
+    ]);
+    const disallowedHostRes = await request(hostDeniedApp)
+      .post(
+        `/workspaces/${primary.workspaceId}/session/${sessionId}/prs/45/merge`,
+      )
+      .send({ method: 'squash', expectedHeadSha: headSha });
+    expect(disallowedHostRes.status).toBe(403);
+    expect(disallowedHostRes.body.code).toBe('pr_host_not_allowed');
+    expect(mergePr).not.toHaveBeenCalled();
+  });
+
+  it('maps head_mismatch to 409 pr_head_mismatch on merge and auto-merge routes', async () => {
+    const primary = createRuntimeWithDirs(tmpRoot, 'primary', true, true);
+    seedSessionWithPrs(primary, sessionId, [
+      {
+        number: 42,
+        url: 'https://github.com/QwenLM/qwen-code/pull/42',
+        state: 'open',
+      },
+    ]);
+    const { app } = createApp({
+      runtimes: [primary],
+      mergePr: vi.fn(async () => ({
+        kind: 'error' as const,
+        reason: 'head_mismatch' as const,
+        message: 'Head branch was modified.',
+      })),
+      enableAutoMerge: vi.fn(async () => ({
+        kind: 'error' as const,
+        reason: 'head_mismatch' as const,
+        message: 'The pull request head commit changed.',
+      })),
+    });
+
+    const mergeRes = await request(app)
+      .post(
+        `/workspaces/${primary.workspaceId}/session/${sessionId}/prs/42/merge`,
+      )
+      .send({ method: 'squash', expectedHeadSha: headSha });
+    expect(mergeRes.status).toBe(409);
+    expect(mergeRes.body.code).toBe('pr_head_mismatch');
+
+    const autoRes = await request(app)
+      .post(
+        `/workspaces/${primary.workspaceId}/session/${sessionId}/prs/42/auto-merge`,
+      )
+      .send({ method: 'squash', expectedHeadSha: headSha });
+    expect(autoRes.status).toBe(409);
+    expect(autoRes.body.code).toBe('pr_head_mismatch');
   });
 });

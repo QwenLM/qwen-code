@@ -305,6 +305,31 @@ describe('MergePrDialog', () => {
       )?.disabled,
     ).toBe(true);
 
+    const conflicting = renderDialog({
+      mergeInfo: makeMergeInfo({
+        mergeable: 'conflicting',
+        mergeStateStatus: 'dirty',
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      conflicting.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-conflict-hint]',
+      ),
+    ).not.toBeNull();
+    expect(
+      conflicting.portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-merge-pr-submit]',
+      )?.disabled,
+    ).toBe(true);
+    expect(
+      conflicting.portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-merge-pr-enable-auto]',
+      )?.disabled,
+    ).toBe(true);
+
     const open = renderDialog({
       mergeInfo: makeMergeInfo({ autoMergeAllowed: false }),
     });

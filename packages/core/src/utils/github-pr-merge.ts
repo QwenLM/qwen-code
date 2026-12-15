@@ -200,6 +200,12 @@ mutation($pullRequestId: ID!) {
 }
 `.trim();
 
+const FULL_HEAD_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+
+export function isValidGitHubFullHeadSha(value: string): boolean {
+  return FULL_HEAD_SHA_RE.test(value);
+}
+
 export function isValidGitHubMergeMethod(
   value: unknown,
 ): value is GitHubPullRequestMergeMethod {
@@ -351,10 +357,18 @@ function normalizeLogin(raw: unknown): string | undefined {
   return trimmed;
 }
 
-function extractGraphqlErrorsMessage(parsed: unknown): string | undefined {
+function extractGraphqlError(
+  parsed: unknown,
+): { message: string; isNotFound: boolean } | undefined {
   if (!parsed || typeof parsed !== 'object') return undefined;
   const errors = (parsed as { errors?: unknown }).errors;
   if (!Array.isArray(errors) || errors.length === 0) return undefined;
+  const isNotFound = errors.some(
+    (entry) =>
+      entry &&
+      typeof entry === 'object' &&
+      (entry as { type?: unknown }).type === 'NOT_FOUND',
+  );
   const messages = errors
     .map((entry) =>
       entry && typeof entry === 'object'
@@ -365,16 +379,42 @@ function extractGraphqlErrorsMessage(parsed: unknown): string | undefined {
       (msg): msg is string => typeof msg === 'string' && msg.trim().length > 0,
     )
     .map((msg) => msg.trim());
-  return messages.length > 0 ? messages.join('; ') : 'GitHub GraphQL error.';
+  return {
+    message:
+      messages.length > 0 ? messages.join('; ') : 'GitHub GraphQL error.',
+    isNotFound,
+  };
+}
+
+function classifyGraphqlPayloadError(
+  gqlErr: { message: string; isNotFound: boolean },
+  commandLabel: string,
+  timeoutMs: number,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  cwd: string,
+) {
+  if (gqlErr.isNotFound) {
+    return {
+      kind: 'error' as const,
+      reason: 'not_found' as const,
+      message: gqlErr.message,
+      ...fallbackBinaryField(ghEnv(env), cwd),
+    };
+  }
+  return classifyGhFailure(
+    new Error(gqlErr.message),
+    commandLabel,
+    timeoutMs,
+    env,
+    cwd,
+  );
 }
 
 function headShaMatches(
   actualHeadSha: string,
   expectedHeadSha: string,
 ): boolean {
-  const actual = actualHeadSha.toLowerCase();
-  const expected = expectedHeadSha.toLowerCase();
-  return actual === expected || actual.startsWith(expected);
+  return actualHeadSha.toLowerCase() === expectedHeadSha.toLowerCase();
 }
 
 interface ParsedMergeInfoPayload {
@@ -419,9 +459,9 @@ async function fetchMergeInfoInternal(
     'graphql',
     '-f',
     `query=${MERGE_INFO_GRAPHQL_QUERY}`,
-    '-F',
+    '-f',
     `owner=${target.owner}`,
-    '-F',
+    '-f',
     `repo=${target.repo}`,
     '-F',
     `number=${target.number}`,
@@ -432,10 +472,10 @@ async function fetchMergeInfoInternal(
     if (raw.stdout.trim().length > 0) {
       try {
         const parsedErr = JSON.parse(raw.stdout) as unknown;
-        const gqlErr = extractGraphqlErrorsMessage(parsedErr);
+        const gqlErr = extractGraphqlError(parsedErr);
         if (gqlErr) {
-          return classifyGhFailure(
-            new Error(gqlErr),
+          return classifyGraphqlPayloadError(
+            gqlErr,
             'gh api graphql',
             timeoutMs,
             options?.env,
@@ -468,10 +508,10 @@ async function fetchMergeInfoInternal(
     };
   }
 
-  const gqlErr = extractGraphqlErrorsMessage(parsed);
+  const gqlErr = extractGraphqlError(parsed);
   if (gqlErr) {
-    return classifyGhFailure(
-      new Error(gqlErr),
+    return classifyGraphqlPayloadError(
+      gqlErr,
       'gh api graphql',
       timeoutMs,
       options?.env,
@@ -542,7 +582,9 @@ async function fetchMergeInfoInternal(
 
   const headShaRaw =
     typeof pr.headRefOid === 'string' ? pr.headRefOid.trim() : '';
-  const headSha = isValidGitHubHeadSha(headShaRaw) ? headShaRaw : undefined;
+  const headSha = isValidGitHubFullHeadSha(headShaRaw)
+    ? headShaRaw.toLowerCase()
+    : undefined;
   const title =
     typeof pr.title === 'string'
       ? sanitizeBoundedText(pr.title, MERGE_PR_TITLE_MAX)
@@ -696,12 +738,13 @@ export async function mergeGitHubPullRequest(
       message: 'Merge method must be one of `merge`, `squash`, or `rebase`.',
     };
   }
-  const expectedHeadSha = options.expectedHeadSha.trim();
-  if (!isValidGitHubHeadSha(expectedHeadSha)) {
+  const expectedHeadSha = options.expectedHeadSha.trim().toLowerCase();
+  if (!isValidGitHubFullHeadSha(expectedHeadSha)) {
     return {
       kind: 'error',
       reason: 'invalid_input',
-      message: 'Expected head SHA must be a valid git commit SHA.',
+      message:
+        'Expected head SHA must be a full 40- or 64-character git commit SHA.',
     };
   }
   const overrides = validateCommitOverrides(
@@ -817,12 +860,13 @@ export async function enableGitHubPullRequestAutoMerge(
       message: 'Merge method must be one of `merge`, `squash`, or `rebase`.',
     };
   }
-  const expectedHeadSha = options.expectedHeadSha.trim();
-  if (!isValidGitHubHeadSha(expectedHeadSha)) {
+  const expectedHeadSha = options.expectedHeadSha.trim().toLowerCase();
+  if (!isValidGitHubFullHeadSha(expectedHeadSha)) {
     return {
       kind: 'error',
       reason: 'invalid_input',
-      message: 'Expected head SHA must be a valid git commit SHA.',
+      message:
+        'Expected head SHA must be a full 40- or 64-character git commit SHA.',
     };
   }
   const overrides = validateCommitOverrides(
@@ -868,7 +912,15 @@ export async function enableGitHubPullRequestAutoMerge(
       message: `Merge method \`${options.method}\` is not allowed by this repository.`,
     };
   }
-  if (info.headSha && !headShaMatches(info.headSha, expectedHeadSha)) {
+  if (!info.headSha) {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: 'GitHub returned merge-info without a valid head commit SHA.',
+      ...fallbackBinaryField(ghEnv(options.env), cwd),
+    };
+  }
+  if (!headShaMatches(info.headSha, expectedHeadSha)) {
     return {
       kind: 'error',
       reason: 'head_mismatch',
@@ -883,12 +935,12 @@ export async function enableGitHubPullRequestAutoMerge(
     'graphql',
     '-f',
     `query=${ENABLE_AUTO_MERGE_GRAPHQL_MUTATION}`,
-    '-F',
+    '-f',
     `pullRequestId=${pullRequestId}`,
-    '-F',
+    '-f',
     `mergeMethod=${toGraphqlMergeMethod(options.method)}`,
-    '-F',
-    `expectedHeadOid=${info.headSha ?? expectedHeadSha}`,
+    '-f',
+    `expectedHeadOid=${expectedHeadSha}`,
   ];
   if (overrides.commitTitle) {
     args.push('-f', `commitHeadline=${overrides.commitTitle}`);
@@ -908,10 +960,10 @@ export async function enableGitHubPullRequestAutoMerge(
     if (raw.stdout.trim().length > 0) {
       try {
         const parsedErr = JSON.parse(raw.stdout) as unknown;
-        const gqlErr = extractGraphqlErrorsMessage(parsedErr);
+        const gqlErr = extractGraphqlError(parsedErr);
         if (gqlErr) {
-          return classifyGhFailure(
-            new Error(gqlErr),
+          return classifyGraphqlPayloadError(
+            gqlErr,
             'gh api graphql enablePullRequestAutoMerge',
             GH_ACTION_TIMEOUT_MS,
             options.env,
@@ -943,10 +995,10 @@ export async function enableGitHubPullRequestAutoMerge(
       ...fallbackBinaryField(ghEnv(options.env), cwd),
     };
   }
-  const gqlErr = extractGraphqlErrorsMessage(parsed);
+  const gqlErr = extractGraphqlError(parsed);
   if (gqlErr) {
-    return classifyGhFailure(
-      new Error(gqlErr),
+    return classifyGraphqlPayloadError(
+      gqlErr,
       'gh api graphql enablePullRequestAutoMerge',
       GH_ACTION_TIMEOUT_MS,
       options.env,
@@ -1032,7 +1084,7 @@ export async function disableGitHubPullRequestAutoMerge(
     'graphql',
     '-f',
     `query=${DISABLE_AUTO_MERGE_GRAPHQL_MUTATION}`,
-    '-F',
+    '-f',
     `pullRequestId=${pullRequestId}`,
   ];
 
@@ -1047,10 +1099,10 @@ export async function disableGitHubPullRequestAutoMerge(
     if (raw.stdout.trim().length > 0) {
       try {
         const parsedErr = JSON.parse(raw.stdout) as unknown;
-        const gqlErr = extractGraphqlErrorsMessage(parsedErr);
+        const gqlErr = extractGraphqlError(parsedErr);
         if (gqlErr) {
-          return classifyGhFailure(
-            new Error(gqlErr),
+          return classifyGraphqlPayloadError(
+            gqlErr,
             'gh api graphql disablePullRequestAutoMerge',
             GH_ACTION_TIMEOUT_MS,
             options?.env,
@@ -1082,10 +1134,10 @@ export async function disableGitHubPullRequestAutoMerge(
       ...fallbackBinaryField(ghEnv(options?.env), cwd),
     };
   }
-  const gqlErr = extractGraphqlErrorsMessage(parsed);
+  const gqlErr = extractGraphqlError(parsed);
   if (gqlErr) {
-    return classifyGhFailure(
-      new Error(gqlErr),
+    return classifyGraphqlPayloadError(
+      gqlErr,
       'gh api graphql disablePullRequestAutoMerge',
       GH_ACTION_TIMEOUT_MS,
       options?.env,
