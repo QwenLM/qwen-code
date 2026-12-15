@@ -357,8 +357,13 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/managed-local-serve.ts',
     {
       reason:
-        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children.',
-      accesses: { 'key:QWEN_SERVER_TOKEN': 1, whole: 2 },
+        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, and derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children.',
+      accesses: {
+        'key:OTEL_SERVICE_NAME': 2,
+        'key:QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME': 1,
+        'key:QWEN_SERVER_TOKEN': 1,
+        whole: 2,
+      },
     },
   ],
   [

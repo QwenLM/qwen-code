@@ -41,6 +41,14 @@ import {
 
 export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
 
+// Java TenantContextFilter, BrokerValues.requireTenantId, and ma_*.tenant_id
+// all enforce a 36-character tenant budget; bare UUID v4 installationId fits.
+export function resolveManagedLocalTenantId(
+  state: Pick<ManagedLocalState, 'installationId'>,
+): string {
+  return state.installationId;
+}
+
 export function managedLocalJavaEnvironment(
   state: ManagedLocalState,
   directory: string,
@@ -54,7 +62,8 @@ export function managedLocalJavaEnvironment(
       ([name]) =>
         !name.startsWith('SPRING_') &&
         !name.startsWith('SERVER_') &&
-        !name.startsWith('QWEN_MANAGED_AGENT_') &&
+        (!name.startsWith('QWEN_MANAGED_AGENT_') ||
+          name.startsWith('QWEN_MANAGED_AGENT_TELEMETRY_')) &&
         !name.startsWith('QWEN_HOSTED_') &&
         name !== 'QWEN_SERVER_TOKEN',
     ),
@@ -298,6 +307,11 @@ export async function runManagedLocalServe(
       ],
       {
         ...process.env,
+        OTEL_SERVICE_NAME:
+          process.env['QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME'] ??
+          (process.env['OTEL_SERVICE_NAME']
+            ? `${process.env['OTEL_SERVICE_NAME']}-harness`
+            : 'qwen-hosted-harness'),
         QWEN_SERVER_TOKEN: state.harnessToken,
         QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: state.capabilityDigest,
         QWEN_HOSTED_HARNESS_INSTANCE_ID: 'managed-local',
@@ -308,7 +322,8 @@ export async function runManagedLocalServe(
       },
       true,
     );
-    start(
+    const startedAt = new Date().toISOString();
+    const serverChild = start(
       'server',
       runtime.java,
       ['-jar', runtime.serverJar],
@@ -346,7 +361,7 @@ export async function runManagedLocalServe(
           body.pollStatus === 'ok',
       );
     });
-    const tenantId = `local-${state.installationId}`;
+    const tenantId = resolveManagedLocalTenantId(state);
     const actorId = 'local-user';
     const modelPresets: Array<{
       agentId: string;
@@ -413,6 +428,20 @@ export async function runManagedLocalServe(
           productScope: `local:${state.installationId}`,
           agentId: 'qwen-code',
           modelPresets,
+          dataDirectory: directory,
+          localOps: {
+            startedAt,
+            javaPid: serverChild.pid,
+            harnessPid: harnessChild.pid,
+            redactedSecrets: [
+              state.publicToken,
+              state.signingKey,
+              state.harnessToken,
+              state.brokerToken,
+              state.writerBindingKey,
+              state.runtimeCredentialKey,
+            ],
+          },
         },
       },
     );

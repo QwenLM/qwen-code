@@ -19,7 +19,8 @@ import {
 import * as os from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import * as ts from 'typescript';
-import { QWEN_DIR, Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 
 import {
   bootstrapServeFastPathEnvironment,
