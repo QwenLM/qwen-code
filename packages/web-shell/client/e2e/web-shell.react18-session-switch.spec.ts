@@ -4,22 +4,50 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readdirSync, statSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { expect, test } from './utils/test';
 import {
+  assistantTextEvent,
   createWebShellDaemonScenario,
   installMockDaemon,
   userTextEvent,
 } from './utils/mockDaemon';
 import { completeReplay } from './visuals/harness';
 
+const root = fileURLToPath(new URL('../../', import.meta.url));
+
+test.beforeAll(() => {
+  const built = statSync(join(root, 'dist/index.js'), {
+    throwIfNoEntry: false,
+  });
+  // CI restores a separate build artifact whose timestamps predate checkout.
+  const client = join(root, 'client');
+  if (
+    !built ||
+    (!process.env['GITHUB_ACTIONS'] &&
+      readdirSync(client, { recursive: true, encoding: 'utf8' }).some(
+        (file) =>
+          !file.startsWith(`e2e${sep}`) &&
+          /\.(tsx?|css)$/.test(file) &&
+          statSync(join(client, file)).mtimeMs > built.mtimeMs,
+      ))
+  ) {
+    throw new Error('Run npm run build --workspace=@qwen-code/web-shell first');
+  }
+});
+
 test('React 18 host shows the returning session before history arrives @smoke', async ({
   page,
 }) => {
   const scenario = createWebShellDaemonScenario({
     sessionId: 'first',
-    events: [userTextEvent('first conversation', { sessionId: 'first' })],
+    events: Array.from({ length: 12 }, (_, i) => [
+      userTextEvent(`Question ${i}`, { sessionId: 'first' }),
+      assistantTextEvent(`Answer ${i}`, { sessionId: 'first' }),
+    ]).flat(),
     branch: {
       sessionId: 'second',
       displayName: 'Second',
@@ -27,7 +55,6 @@ test('React 18 host shows the returning session before history arrives @smoke', 
     },
   });
   const daemon = await installMockDaemon(page, scenario);
-  const root = fileURLToPath(new URL('../../', import.meta.url));
   // Resolve the host, Web Shell and all their dependencies to a single React 18.
   const bundle = await build({
     absWorkingDir: root,
@@ -84,7 +111,17 @@ test('React 18 host shows the returning session before history arrives @smoke', 
   await expect(host).toHaveAttribute('data-react-dom', /^18\./);
   const live = page.locator('[data-history-viewport="live"]');
   await completeReplay(page, daemon, 'first');
-  await expect(live.getByText('first conversation')).toBeVisible();
+  const marker = live.getByText('Question 6', { exact: true });
+  await marker.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await expect(marker).toBeInViewport();
+  const top = await marker.evaluate((el) => el.getBoundingClientRect().top);
+  const list = live.locator('[data-web-shell-message-list]');
+  expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  expect(
+    await list.evaluate(
+      (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+    ),
+  ).toBeGreaterThan(1);
   await host.getByText('Show second').click();
   await completeReplay(page, daemon, 'second');
   await expect(live.getByText('second conversation')).toBeVisible();
@@ -100,7 +137,11 @@ test('React 18 host shows the returning session before history arrives @smoke', 
   try {
     await host.getByText('Show first').click();
     await loading;
-    await expect(preview.getByText('first conversation')).toBeVisible();
+    const restored = preview.getByText('Question 6', { exact: true });
+    await expect(restored).toBeInViewport();
+    await expect
+      .poll(() => restored.evaluate((el) => el.getBoundingClientRect().top))
+      .toBeCloseTo(top, 0);
     await expect(page.getByTestId('message-list-loading-skeleton')).toHaveCount(
       0,
     );
