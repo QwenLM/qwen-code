@@ -132,8 +132,8 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
 
-  const lastModel = list.locator('[data-model-id="qwen-8"]');
-  await lastModel.press('Enter');
+  const selectedModel = list.locator('[data-model-id="qwen-8"]');
+  await selectedModel.press('Enter');
   await expect.poll(() => daemon.modelRequests().length).toBe(1);
   await expect(
     sheet.locator('[data-web-shell-model-sheet-footer]'),
@@ -144,6 +144,14 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   await trigger.press('ArrowRight');
   await expect(submenu).toBeFocused();
   await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Shift+Tab');
+  const lastModel = list.locator('[data-model-id]:visible').last();
+  const lastModelStar = lastModel
+    .locator('xpath=..')
+    .locator('[data-model-favorite]');
+  await expect(lastModelStar).toHaveCount(1);
+  await expect(lastModel).not.toHaveAttribute('data-model-id', 'qwen-8');
+  await expect(lastModelStar).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(lastModel).toBeFocused();
   await expect(submenu).toBeHidden();
