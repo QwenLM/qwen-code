@@ -104,6 +104,7 @@ import taskStyles from '../dialogs/ScheduledTasksDialog.module.css';
 import {
   artifactKindLabel,
   canPreviewWorkspaceArtifact,
+  delimitedPreviewKind,
   downloadWorkspaceFile,
   fileExtensionLabel,
   formatArtifactSize,
@@ -115,8 +116,11 @@ import {
   isAutomationSnapshotArtifact,
   isCodeReviewArtifact,
   isDownloadOnlyWorkspaceArtifact,
+  isDelimitedTableFile,
   isDocxFile,
   isExcelFile,
+  isHtmlArtifact,
+  isMarkdownArtifact,
   isPdfArtifact,
   isWebPreviewSnapshotArtifact,
   MAX_WORKSPACE_FILE_BLOB_BYTES,
@@ -149,6 +153,7 @@ import {
   WorkspaceFileDownloadFrame,
 } from './WorkspaceFileDownloadBar';
 import DocxPreview from './DocxPreview';
+import DelimitedTablePreview from './DelimitedTablePreview';
 import { SubagentDetail } from './SubagentDetail';
 import { AgentWorkflow } from './AgentWorkflow';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
@@ -1655,7 +1660,12 @@ export function ArtifactPanel({
               }
               previewKind={
                 sourceHtmlPreview ||
-                (activeTab.previewOnly && !attachmentPreview)
+                (activeTab.previewOnly &&
+                  !attachmentPreview &&
+                  !isDelimitedTableFile(
+                    activeTab.workspacePath,
+                    activeTab.previewMimeType || activeTab.previewData?.type,
+                  ))
                   ? 'source'
                   : undefined
               }
@@ -3923,6 +3933,7 @@ export function ArtifactDetail({
       isDownloadOnlyWorkspaceArtifact(artifact) ||
       ((isDocxFile(artifact.workspacePath, artifact.mimeType) ||
         isExcelFile(artifact.workspacePath, artifact.mimeType) ||
+        isDelimitedTableFile(artifact.workspacePath, artifact.mimeType) ||
         isPdfArtifact(artifact)) &&
         artifact.status !== 'available' &&
         artifact.status !== 'changed')
@@ -3956,7 +3967,10 @@ export function ArtifactDetail({
               ? 'markdown'
               : imageMimeType
                 ? 'image'
-                : 'source'
+                : delimitedPreviewKind(
+                    artifact.workspacePath,
+                    artifact.mimeType,
+                  )
         }
       />
     );
@@ -4126,27 +4140,6 @@ function CodeReviewWorkspaceRequired() {
     <div className={styles.previewError} role="alert">
       {t('codeReview.workspaceRequired')}
     </div>
-  );
-}
-
-function isHtmlArtifact(artifact: DaemonSessionArtifact) {
-  const path = artifact.workspacePath?.toLowerCase() ?? '';
-  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
-  return (
-    artifact.kind === 'html' ||
-    path.endsWith('.html') ||
-    path.endsWith('.htm') ||
-    mimeType === 'text/html'
-  );
-}
-
-function isMarkdownArtifact(artifact: DaemonSessionArtifact) {
-  const path = artifact.workspacePath?.toLowerCase() ?? '';
-  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
-  return (
-    path.endsWith('.md') ||
-    path.endsWith('.markdown') ||
-    mimeType === 'text/markdown'
   );
 }
 
@@ -4499,7 +4492,7 @@ function WorkspaceFilePreview({
   previewData?: Blob;
   previewMimeType?: string;
   imageMimeType?: string;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   previewOnly?: boolean;
   showDownloadBar?: boolean;
   onLoadError?: (error: string) => void;
@@ -4601,7 +4594,7 @@ function WorkspaceFilePreview({
         ? 'markdown'
         : resolvedImageMimeType
           ? 'image'
-          : 'source');
+          : delimitedPreviewKind(workspacePath, previewMimeType));
   if (resolvedPreviewKind === 'image' && resolvedImageMimeType) {
     return (
       <ImageArtifactPreview
@@ -4632,6 +4625,20 @@ function WorkspaceFilePreview({
         {...commonProps}
         previewSizeBytes={previewSizeBytes}
       />
+    ) : resolvedPreviewKind === 'delimited' ? (
+      <DelimitedTablePreview
+        {...commonProps}
+        previewSizeBytes={previewSizeBytes}
+        mimeType={previewMimeType}
+        renderSource={(rawContent) => (
+          <FileArtifactPreview
+            {...commonProps}
+            previewContent={rawContent}
+            previewOnly
+            sourceRenderer={sourceRenderer}
+          />
+        )}
+      />
     ) : (
       <FileArtifactPreview {...commonProps} sourceRenderer={sourceRenderer} />
     );
@@ -4661,7 +4668,7 @@ function AttachmentBlobPreview({
   workspaceActions: ArtifactWorkspaceActions;
   data: Blob;
   mimeType?: string;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   onLoadError?: (error: string) => void;
 }) {
   const resolvedMimeType = (mimeType || data.type || 'application/octet-stream')
@@ -4691,6 +4698,7 @@ function AttachmentBlobPreview({
       workspacePath={workspacePath}
       workspaceActions={workspaceActions}
       data={data}
+      mimeType={resolvedMimeType}
       previewKind={previewKind}
       onLoadError={onLoadError}
     />
@@ -4701,13 +4709,15 @@ function TextAttachmentPreview({
   workspacePath,
   workspaceActions,
   data,
+  mimeType,
   previewKind,
   onLoadError,
 }: {
   workspacePath: string;
   workspaceActions: ArtifactWorkspaceActions;
   data: Blob;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  mimeType?: string;
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
@@ -4738,6 +4748,7 @@ function TextAttachmentPreview({
       workspaceActions={workspaceActions}
       previewContent={content}
       previewSizeBytes={data.size}
+      previewMimeType={mimeType}
       previewOnly
       previewKind={previewKind}
     />

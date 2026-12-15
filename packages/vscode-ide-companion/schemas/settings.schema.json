@@ -5496,6 +5496,43 @@
         }
       }
     },
+    "autofixPr": {
+      "description": "Operator defaults for /autofix-pr watch loops, read from user-level settings.json only (never a PR repository checkout): default round instructions, first-round proactive self-audit, configurable push budget, context-compression threshold, and trusted bot report markers.",
+      "type": "object",
+      "properties": {
+        "defaultInstructions": {
+          "description": "Default round instructions applied when scheduling an /autofix-pr watch without explicit instructions.",
+          "type": "string",
+          "default": ""
+        },
+        "auditOnStart": {
+          "description": "When true, a fresh first round with no external CI failures or review comments emits proactiveAuditDue.",
+          "type": "boolean",
+          "default": false
+        },
+        "maxPushes": {
+          "description": "Maximum fix pushes an /autofix-pr watch may make (default 20, bounded 1..100).",
+          "type": "integer",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 100
+        },
+        "autoCompressContextRatio": {
+          "description": "Context usage ratio threshold at which round-begin recommends running /compress (default 0.65, bounded 0.2..0.95).",
+          "type": "number",
+          "default": 0.65,
+          "minimum": 0.2,
+          "maximum": 0.95
+        },
+        "trustedBotReportMarkers": {
+          "description": "Additional trusted HTML comment markers for bot issue_comment reports (each 4..200 chars, up to 32 markers).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "omni": {
       "description": "Omni multimodal experiment (omni-experiment branch): upload-based media delivery via the DashScope temporary upload channel. Requires ffmpeg/ffprobe on PATH when enabled.",
       "type": "object",

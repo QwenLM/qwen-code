@@ -217,6 +217,10 @@ class JournalLockContractTest {
         jdbc.update("UPDATE ma_session_head SET journal_revision = 1, activation_epoch = 2, activation_id = 'current',"
                 + " activation_phase = 'active', activation_event_epoch = 2, activation_expires_at = 1000,"
                 + " activation_head_revision = 1 WHERE tenant_id = ?", TENANT);
+        // A boot-bounded writer: the activation branch advertises the boot lease like a plain renewal.
+        jdbc.update("INSERT INTO ma_harness_boot (boot_id, instance_id, lease_until, lease_epoch, gmt_create,"
+                + " gmt_modified) VALUES ('writer', 'pod', 4102444800000, 1, 1, 1)");
+        jdbc.update("UPDATE ma_session_head SET writer_boot_epoch = 1 WHERE tenant_id = ?", TENANT);
         var renewal = new RenewWriterRequest("workspace", "writer", 1, 60_000L, new ActivationRenewal("current", 2, 2, 60_000L));
         long expiresAt = -1;
         // The second call repeats an applied renewal: it extends only the writer lease.
@@ -233,11 +237,21 @@ class JournalLockContractTest {
                 assertThat(expiresAt).isGreaterThan(1000);
             }
             assertThat(grant.activationLease()).isEqualTo(new ActivationLease("current", 2, 2, expiresAt));
+            assertThat(grant.bootLease()).isTrue();
             assertThat(column("writer_lease_until", "ma_session_head")).isEqualTo(grant.leaseUntil());
             assertThat(column("activation_expires_at", "ma_session_head")).isEqualTo(expiresAt);
             assertThat(column("activation_lease_until", "ma_session_journal_tx")).isEqualTo(expiresAt);
             assertThat(column("activation_renewal_seq", "ma_session_journal_tx")).isEqualTo(2);
         }
+        // A writer without a boot row (older Harness or non-boot writer) must not be advertised a boot lease.
+        jdbc.update("UPDATE ma_session_head SET writer_boot_epoch = NULL WHERE tenant_id = ?", TENANT);
+        jdbc.update("DELETE FROM ma_harness_boot WHERE boot_id = 'writer'");
+        var unbounded = proxy.renewWriter(TENANT, SESSION, TOKEN,
+                new RenewWriterRequest("workspace", "writer", 1, 60_000L,
+                        new ActivationRenewal("current", 2, 3, 60_000L)));
+        assertThat(unbounded.activationLease()).isNotNull();
+        assertThat(unbounded.activationLease().renewalSeq()).isEqualTo(3);
+        assertThat(unbounded.bootLease()).isFalse();
     }
 
     private long column(String column, String table) {

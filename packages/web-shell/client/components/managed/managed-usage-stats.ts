@@ -46,6 +46,105 @@ function hasIncompleteCacheCoverage(
   return buckets.some((b) => b.tokens.prompt > 0 && !bucketCacheKnown(b));
 }
 
+function bucketOutputSpeedWindow(
+  bucket: ManagedModelBucket,
+  recent: readonly ManagedRecentCall[],
+  matches: (modelKey: string) => boolean,
+  samplesTruncated: boolean,
+):
+  | { totalOutputSpeedTokens: number; totalOutputSpeedDurationMs: number }
+  | undefined {
+  const { timing } = bucket;
+  if (timing.ttftCount === 0 && timing.generationCount === 0) {
+    return { totalOutputSpeedTokens: 0, totalOutputSpeedDurationMs: 0 };
+  }
+  if (!samplesTruncated && timing.ttftCount > 0) {
+    const matched = recent.filter((call) => matches(call.modelKey));
+    const matchedTtftCount = matched.filter(
+      (call) => call.ttftMs !== null && call.ttftMs >= 0,
+    ).length;
+    if (matchedTtftCount >= timing.ttftCount) {
+      let totalOutputSpeedTokens = 0;
+      let totalOutputSpeedDurationMs = 0;
+      for (const call of matched) {
+        if (
+          call.ttftMs !== null &&
+          call.ttftMs >= 0 &&
+          call.generationMs !== null &&
+          call.generationMs >= 0 &&
+          call.outputTokens !== null &&
+          call.outputTokens > 0
+        ) {
+          totalOutputSpeedTokens += call.outputTokens;
+          totalOutputSpeedDurationMs += call.ttftMs + call.generationMs;
+        }
+      }
+      return { totalOutputSpeedTokens, totalOutputSpeedDurationMs };
+    }
+  }
+  // When every TTFT-timed request in the bucket also recorded a generation
+  // window, both sums span the same request population and their sum equals
+  // the Daemon effective-speed denominator (TTFT + generation).
+  if (
+    timing.ttftCount > 0 &&
+    timing.ttftCount === timing.generationCount &&
+    timing.throughputOutputTokens > 0 &&
+    timing.totalGenerationMs > 0
+  ) {
+    return {
+      totalOutputSpeedTokens: timing.throughputOutputTokens,
+      totalOutputSpeedDurationMs: timing.totalTtftMs + timing.totalGenerationMs,
+    };
+  }
+  return undefined;
+}
+
+export function managedBucketOutputSpeed(
+  bucket: ManagedModelBucket,
+  recent: readonly ManagedRecentCall[] = [],
+  matches: (modelKey: string) => boolean = () => true,
+  samplesTruncated = false,
+): number | undefined {
+  const effective = bucketOutputSpeedWindow(
+    bucket,
+    recent,
+    matches,
+    samplesTruncated,
+  );
+  if (effective !== undefined) {
+    return effective.totalOutputSpeedDurationMs > 0
+      ? (effective.totalOutputSpeedTokens * 1000) /
+          effective.totalOutputSpeedDurationMs
+      : undefined;
+  }
+  return bucket.timing.totalGenerationMs > 0
+    ? (bucket.timing.throughputOutputTokens * 1000) /
+        bucket.timing.totalGenerationMs
+    : undefined;
+}
+
+function bucketGenerationMetrics(
+  bucket: ManagedModelBucket,
+  recent: readonly ManagedRecentCall[],
+  matches: (modelKey: string) => boolean,
+  samplesTruncated: boolean,
+): NonNullable<SessionUsageModelMetrics['generation']> {
+  const effective = bucketOutputSpeedWindow(
+    bucket,
+    recent,
+    matches,
+    samplesTruncated,
+  );
+  return {
+    timedRequests: bucket.timing.ttftCount,
+    generationWindowCount: bucket.timing.generationCount,
+    totalTtftMs: bucket.timing.totalTtftMs,
+    totalGenerationDurationMs: bucket.timing.totalGenerationMs,
+    totalThroughputOutputTokens: bucket.timing.throughputOutputTokens,
+    ...(effective ?? {}),
+  };
+}
+
 /**
  * Projects a Managed session's diagnostic statistics envelope onto the
  * backend-neutral snapshot consumed by {@link ComposerUsageStats}.
@@ -92,6 +191,7 @@ export function managedDiagnosticStatsToUsageSnapshot(
           model.metrics,
           statistics.recent,
           (key) => key === model.key,
+          statistics.samplesTruncated,
         ),
         label: model.name
           ? model.nameTruncated
@@ -105,11 +205,17 @@ export function managedDiagnosticStatsToUsageSnapshot(
         statistics.overflow,
         statistics.recent,
         (key) => !keys.has(key),
+        statistics.samplesTruncated,
       );
     }
   }
   if (Object.keys(models).length === 0) {
-    models.totals = bucketMetrics(totals, statistics.recent, () => true);
+    models.totals = bucketMetrics(
+      totals,
+      statistics.recent,
+      () => true,
+      statistics.samplesTruncated,
+    );
   }
   return {
     sessionId: stats.sessionId,
@@ -187,6 +293,7 @@ function bucketMetrics(
   bucket: ManagedModelBucket,
   recent: ManagedRecentCall[],
   matches: (modelKey: string) => boolean,
+  samplesTruncated: boolean,
 ): SessionUsageModelMetrics {
   const samples = timedSamples(recent, matches);
   const failures = bucketFailures(bucket, recent, matches);
@@ -201,17 +308,12 @@ function bucketMetrics(
     },
     tokens: bucketTokens(bucket),
     ...(bucketCacheKnown(bucket) ? {} : { cacheHitUnknown: true }),
-    // Generation-window timing only; omitting totalOutputSpeedDurationMs
-    // selects the matching legacy rate formula, as in the composer snapshot.
-    // timedRequests keeps the TTFT sum's population; the generation-window
-    // count rides separately so each average divides by its own population.
-    generation: {
-      timedRequests: bucket.timing.ttftCount,
-      generationWindowCount: bucket.timing.generationCount,
-      totalTtftMs: bucket.timing.totalTtftMs,
-      totalGenerationDurationMs: bucket.timing.totalGenerationMs,
-      totalThroughputOutputTokens: bucket.timing.throughputOutputTokens,
-    },
+    generation: bucketGenerationMetrics(
+      bucket,
+      recent,
+      matches,
+      samplesTruncated,
+    ),
     ...(samples.length > 0 ? { timingSamples: samples } : {}),
     ...(failures ? { failures } : {}),
   };
@@ -259,6 +361,7 @@ export function managedDiagnosticStatsToPanelSnapshot(
           model.metrics,
           statistics.recent,
           (key) => key === model.key,
+          statistics.samplesTruncated,
         ),
         label: model.name
           ? model.nameTruncated
@@ -273,13 +376,19 @@ export function managedDiagnosticStatsToPanelSnapshot(
           statistics.overflow,
           statistics.recent,
           (key) => !keys.has(key),
+          statistics.samplesTruncated,
         ),
         ...(labels?.overflow ? { label: labels.overflow } : {}),
       };
     }
   } else {
     models.totals = {
-      ...bucketMetrics(totals, statistics.recent, () => true),
+      ...bucketMetrics(
+        totals,
+        statistics.recent,
+        () => true,
+        statistics.samplesTruncated,
+      ),
       ...(labels?.aggregate ? { label: labels.aggregate } : {}),
     };
   }
