@@ -629,7 +629,6 @@ export class SessionCatalogStore {
     return bySessionId;
   }
 
-
   getEmptySnapshot(): SessionCatalogSnapshot {
     return EMPTY_SNAPSHOT;
   }
