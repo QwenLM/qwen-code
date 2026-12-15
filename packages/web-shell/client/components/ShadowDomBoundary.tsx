@@ -9,6 +9,7 @@ import { createPortal } from 'react-dom';
 import { applyCareModeAttribute } from '../care-mode/care-mode.js';
 import { useCareMode } from '../care-mode/useCareMode.js';
 import { installWebShellShadowStyles } from '../shadowDom';
+import { PageBoundary } from './PageBoundary';
 
 interface ShadowDomBoundaryProps {
   children: ReactNode;
@@ -17,7 +18,29 @@ interface ShadowDomBoundaryProps {
   themeClassName: string;
   styles?: string;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  onBack?: () => void;
   careMode?: boolean;
+}
+
+// Mount inside Suspense so the page's styles and focus target exist.
+function PanelContent({
+  children,
+  hostRef,
+  styles,
+  initialFocusRef,
+}: Pick<ShadowDomBoundaryProps, 'children' | 'styles' | 'initialFocusRef'> & {
+  hostRef: RefObject<HTMLDivElement | null>;
+}) {
+  useLayoutEffect(() => {
+    const root = hostRef.current?.shadowRoot;
+    if (root) return installWebShellShadowStyles(root, styles);
+  }, [hostRef, styles]);
+
+  useLayoutEffect(() => {
+    initialFocusRef?.current?.focus();
+  }, [initialFocusRef]);
+
+  return children;
 }
 
 export function ShadowDomBoundary({
@@ -27,6 +50,7 @@ export function ShadowDomBoundary({
   themeClassName,
   styles,
   initialFocusRef,
+  onBack,
   careMode: careModeOverride,
 }: ShadowDomBoundaryProps) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -47,14 +71,13 @@ export function ShadowDomBoundary({
     nextMount.dataset.webShellRoot = '';
     nextMount.dataset.webShellShadcn = '';
     nextMount.dataset.webShellShadowRoot = 'plugins';
-    const removeStyles = installWebShellShadowStyles(root, styles);
     root.appendChild(nextMount);
     setMount(nextMount);
     return () => {
       nextMount.remove();
-      removeStyles();
       setMount(null);
     };
+    // Host style changes recreate the mount; PanelContent installs the styles.
   }, [enabled, styles]);
 
   useLayoutEffect(() => {
@@ -68,15 +91,22 @@ export function ShadowDomBoundary({
     applyCareModeAttribute([mount], careMode);
   }, [careMode, mount]);
 
-  useLayoutEffect(() => {
-    if (mount) initialFocusRef?.current?.focus();
-  }, [initialFocusRef, mount]);
-
-  if (!enabled) return children;
+  const content = (
+    <PanelContent
+      hostRef={hostRef}
+      styles={styles}
+      initialFocusRef={initialFocusRef}
+    >
+      {children}
+    </PanelContent>
+  );
 
   return (
-    <div ref={hostRef} data-web-shell-shadow-host="plugins">
-      {mount ? createPortal(children, mount) : null}
-    </div>
+    <>
+      {enabled && <div ref={hostRef} data-web-shell-shadow-host="plugins" />}
+      <PageBoundary onBack={onBack}>
+        {enabled ? mount && createPortal(content, mount) : content}
+      </PageBoundary>
+    </>
   );
 }
