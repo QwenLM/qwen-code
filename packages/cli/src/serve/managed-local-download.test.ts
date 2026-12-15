@@ -199,6 +199,101 @@ describe('Managed server first-use download', () => {
     expect(await readdir(path.dirname(directory))).toEqual([]);
   });
 
+  it('reports unpublished release artifacts clearly when OSS returns 403 and GitHub returns 404', async () => {
+    fetchMock.mockImplementation(async (url) =>
+      String(url).includes('aliyuncs.com')
+        ? new Response('', { status: 403 })
+        : new Response('', { status: 404 }),
+    );
+    await expect(install()).rejects.toThrow(
+      /not published yet.*HTTP 403.*HTTP 404.*QWEN_MANAGED_LOCAL_RUNTIME_DIR.*npm run dev:managed-local/,
+    );
+  });
+
+  it('does not claim a release is unpublished when both mirrors return HTTP 403', async () => {
+    fetchMock.mockResolvedValue(new Response('', { status: 403 }));
+    const err = await install().catch((error: unknown) => error);
+    expect(err).toBeInstanceOf(Error);
+    const message = (err as Error).message;
+    expect(message).toContain(
+      `Could not install Managed runtime for CLI ${version}, ${target}`,
+    );
+    expect(message).not.toContain('not published yet');
+    expect(message).toMatch(/HTTP 403.*proxy\/firewall|rate limit/i);
+    expect(message).toContain('Check your network/proxy settings');
+  });
+
+  it('distinguishes network failures from unpublished releases and provides offline/dev guidance', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    await expect(install()).rejects.toThrow(
+      /due to a network or mirror error.*Check your network\/proxy.*QWEN_MANAGED_LOCAL_RUNTIME_DIR.*npm run dev:managed-local/,
+    );
+  });
+
+  it('reports mixed 404 and network errors without misclassifying either', async () => {
+    fetchMock.mockImplementation(async (url) => {
+      if (String(url).includes('aliyuncs.com')) {
+        return new Response('', { status: 404 });
+      }
+      throw new TypeError('connect ECONNREFUSED');
+    });
+    await expect(install()).rejects.toThrow(
+      /not found on one mirror and another failed with a network error.*npm run dev:managed-local/,
+    );
+  });
+
+  it('reports mixed OSS 403 and GitHub network errors without claiming 403 means not found', async () => {
+    fetchMock.mockImplementation(async (url) => {
+      if (String(url).includes('aliyuncs.com')) {
+        return new Response('', { status: 403 });
+      }
+      throw new TypeError('connect ECONNREFUSED');
+    });
+    const err = await install().catch((error: unknown) => error);
+    expect(err).toBeInstanceOf(Error);
+    const message = (err as Error).message;
+    expect(message).not.toContain('not found on one mirror');
+    expect(message).toContain('HTTP 403');
+    expect(message).toContain('Check your network/proxy settings');
+  });
+
+  it('reports local filesystem write failures as local errors rather than network errors', async () => {
+    fetchMock.mockImplementation(async (url) => {
+      // Plant a directory at the temporary checksum destination so createWriteStream fails with a real local FS error (works even as root).
+      const parent = path.dirname(directory);
+      const entries = await readdir(parent);
+      const tempDir = entries.find((entry) =>
+        entry.startsWith(`.${target}-download-`),
+      );
+      if (tempDir) {
+        await mkdir(path.join(parent, tempDir, 'checksum'), {
+          recursive: true,
+        });
+      }
+      return response(String(url));
+    });
+    const err = await install().catch((error: unknown) => error);
+    expect(err).toBeInstanceOf(Error);
+    const message = (err as Error).message;
+    expect(message).toContain(
+      `Could not install Managed runtime for CLI ${version}, ${target}`,
+    );
+    expect(message).toContain('local filesystem error');
+    expect(message).toContain('free disk space and directory permissions');
+    expect(message).not.toContain('network or mirror error');
+  });
+
+  it('classifies checksum verification errors distinctly from unpublished or network errors', async () => {
+    fetchMock.mockImplementation(async (url) =>
+      String(url).endsWith('.sha256')
+        ? new Response(`${'0'.repeat(64)}  ${name}\n`)
+        : response(String(url)),
+    );
+    await expect(install()).rejects.toThrow(
+      /downloaded artifacts failed verification.*Server checksum mismatch.*QWEN_MANAGED_LOCAL_RUNTIME_DIR/,
+    );
+  });
+
   it.each(['../escape', 'latest', 'v0.25.3', '0.25.3/escape'])(
     'refuses unsafe or unversioned release %s before filesystem or network changes',
     async (invalid) => {

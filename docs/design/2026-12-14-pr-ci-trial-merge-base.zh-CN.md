@@ -60,11 +60,12 @@ sizes`、`Report test growth`、增量 Lint、workflow 体积棘轮）的精确�
 
 ### 2. 基于 `git merge-tree` 的确定性 O(1) 试合并
 
-新增复用型 composite action `.github/actions/merge-base-tip/action.yml` 与脚本
-`.github/scripts/ci/merge-base-tip.sh`，在全部 5 个 Linux PR job
-（`test_build`、`test`、`lint_and_static`、`web_shell_e2e_smoke`、
-`integration_no_ak`）中紧随 `Verify checkout includes expected head commit` 之后
-运行：
+在全部 5 个 Linux PR job（`test_build`、`test`、`lint_and_static`、
+`web_shell_e2e_smoke`、`integration_no_ak`）中，紧随
+`Verify checkout includes expected head commit` 之后通过内联 `bash` 步骤调用
+`.github/scripts/ci/merge-base-tip.sh`（若 PR head 尚未包含该脚本，则先拉取
+`BASE_TIP_SHA` 并以 `git show "${BASE_TIP_SHA}:.github/scripts/ci/merge-base-tip.sh" | bash`
+引导执行）：
 
 1. 校验 `HEAD_SHA`、`BASE_TIP_SHA`、`MERGE_BASE_SHA` 均为合法 40 位小写 hex
    SHA，并断言当前 `git rev-parse HEAD == HEAD_SHA`。
