@@ -29350,6 +29350,31 @@ export function App({
                             ? appLiveStateWorkspaceCwds
                             : undefined
                         }
+                        sideSessionHost={{
+                          customization,
+                          mcpAppsVisible: !artifactPanelFullscreen,
+                          onError: reportError,
+                          onImageIngestionNotice: pushToast,
+                          onSlashCommand,
+                          modelManagement,
+                          unavailableModels,
+                          mountUnavailableModelTooltip,
+                          onOpenGoals: openGoals,
+                          onRightPanelOpen: handleTurnOutputOpen,
+                          onOpenMonitor: openMonitorPanel,
+                          onPaneArtifactsChange: handlePaneArtifactsChange,
+                          registerContextUsageControls,
+                          onBeforeContextCompress: preparePaneContextCompression,
+                          onOpenContextUsage: openPaneContextUsagePanel,
+                          messageTurnOutputs,
+                          restartSseOnPrompt,
+                          historyPageSize,
+                          sessionWorkflowEnabled,
+                          showResponseTokensPerSecond,
+                          planControlVisible:
+                            visibleComposerToolbarActions.includes('plan'),
+                          onAssistantTurnSettled,
+                        }}
                         managedFleet={
                           managedAgentProvider
                             ? {
