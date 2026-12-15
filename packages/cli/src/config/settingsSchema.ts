@@ -14,8 +14,10 @@ import {
   DISABLED_HOOKS_SETTING,
 } from './hook-settings.js';
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
+import { MANAGED_SETTINGS_SCHEMA } from './managed-settings-schema.js';
 import { SERVE_AUTOFIX_PR_SETTING } from './serve-autofix-pr-schema.js';
 import { SERVE_OAUTH_SETTING_SCHEMA } from './serve-oauth-settings-schema.js';
+import { AUTOFIX_PR_SETTINGS_SCHEMA } from './settings-schema-autofix-pr.js';
 import type {
   MCPServerConfig,
   BugCommandSettings,
@@ -472,6 +474,8 @@ const SETTINGS_SCHEMA = {
       autofixPr: SERVE_AUTOFIX_PR_SETTING,
     },
   },
+
+  managed: MANAGED_SETTINGS_SCHEMA,
 
   // Model providers configuration grouped by provider id
   modelProviders: {
@@ -5013,6 +5017,8 @@ const SETTINGS_SCHEMA = {
       },
     },
   },
+
+  autofixPr: AUTOFIX_PR_SETTINGS_SCHEMA,
 
   omni: {
     type: 'object',
