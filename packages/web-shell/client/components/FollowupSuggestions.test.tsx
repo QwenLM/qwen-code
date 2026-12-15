@@ -426,8 +426,8 @@ describe('useFollowupTranscriptTail', () => {
   });
 
   it('does not refocus the editor when keyboard activation is refused by submit guards', () => {
-    editor.selectFollowupChip.mockReturnValueOnce(false);
     mount({ suggestions: ['A'] });
+    editor.selectFollowupChip.mockReturnValueOnce(false);
     const chip = container!.querySelector<HTMLButtonElement>(
       '[data-web-shell-followup-chip]',
     )!;
