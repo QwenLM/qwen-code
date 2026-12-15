@@ -28,7 +28,6 @@ import {
   readHostedTurnApprovalSelection,
   type HostedApprovalSelection,
 } from '../hosted-approval-selection.js';
-import { readHostedTurnHostActions } from '../hosted-turn-host-actions.js';
 import {
   commitHostedFileHistory,
   dropPendingHostedFileHistoryTurn,
@@ -502,10 +501,6 @@ export function registerHostedTakeoverRoutes({
               return message.uuid;
             };
             const workspaceContext = { read: () => session.workspaceContext };
-            const turnHostActions = await readHostedTurnHostActions(
-              session.managed,
-              promptId,
-            );
             toolTurn = new HostedWorkspaceToolTurn(
               brokerOptions,
               session.managed,
@@ -531,14 +526,6 @@ export function registerHostedTakeoverRoutes({
                 memoryOnly: !session.toolProfile,
                 mcp: session.mcp,
                 clientFiles: session.clientFiles,
-                hostActions: turnHostActions
-                  ? {
-                      actions: turnHostActions,
-                      ...(session.stores
-                        ? { writer: () => session.stores!.publication.owner() }
-                        : {}),
-                    }
-                  : undefined,
                 skills: session.skills,
                 skillGrants: await refreshHostedSkillGrants(session),
                 extensionConfig: session.extensionBundle

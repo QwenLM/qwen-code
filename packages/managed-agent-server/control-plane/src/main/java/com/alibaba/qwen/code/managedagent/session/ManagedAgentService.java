@@ -5,9 +5,6 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
-import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionReceipt;
-import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionSpec;
-import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore;
 import com.alibaba.qwen.code.managedagent.contracts.memory.MemoryRepository;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
@@ -146,12 +143,6 @@ public class ManagedAgentService implements UserMessagePolicy {
     private RuntimeWarmer runtimeWarmer;
     private SessionWorktreeService sessionWorktrees;
     private ExtensionPackages extensionPackages;
-    private HostTurnActionStore hostActions;
-
-    @Autowired(required = false)
-    public void setHostActions(HostTurnActionStore value) {
-        this.hostActions = value;
-    }
 
     @Autowired(required = false)
     public void setExtensionPackages(@Lazy
@@ -684,7 +675,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             String memoryStoreId, String requestedToolProfile) {
         return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
                 metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
-                worktree, modelConfig, memoryStoreId, requestedToolProfile, null, null);
+                worktree, modelConfig, memoryStoreId, requestedToolProfile, null);
     }
 
     /**
@@ -699,31 +690,6 @@ public class ManagedAgentService implements UserMessagePolicy {
             List<ManagedExtensionPackages.Pin> extensionPins,
             SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
             String memoryStoreId, String requestedToolProfile, String sessionId) {
-        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
-                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
-                worktree, modelConfig, memoryStoreId, requestedToolProfile, null, sessionId);
-    }
-
-    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
-            String agentId, String agentRevision, String title, Map<String, Object> metadata,
-            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
-            List<Map<String, Object>> skills, String modelId,
-            List<ManagedExtensionPackages.Pin> extensionPins,
-            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
-            String memoryStoreId, String requestedToolProfile, List<HostTurnActionSpec> turnHostActions) {
-        return createWorkspaceSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
-                metadata, blocks, selection, approvalMode, planMode, skills, modelId, extensionPins,
-                worktree, modelConfig, memoryStoreId, requestedToolProfile, turnHostActions, null);
-    }
-
-    public CommandAdmission createWorkspaceSession(String tenantId, String actorId, String idempotencyKey,
-            String agentId, String agentRevision, String title, Map<String, Object> metadata,
-            List<InputBlock> blocks, WorkspaceSelection selection, String approvalMode, Boolean planMode,
-            List<Map<String, Object>> skills, String modelId,
-            List<ManagedExtensionPackages.Pin> extensionPins,
-            SessionWorktreeService.Request worktree, SessionModelConfig modelConfig,
-            String memoryStoreId, String requestedToolProfile, List<HostTurnActionSpec> turnHostActions,
-            String sessionId) {
         validateIdempotencyKey(idempotencyKey);
         if (sessionId != null && !SESSION_ID.matcher(sessionId).matches()) {
             throw new ManagedAgentException(400, "invalid_session_id",
@@ -731,7 +697,6 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         validateMemoryBinding(actorId, memoryStoreId);
         requireRequestedToolProfile(agentId, requestedToolProfile);
-        List<HostTurnActionSpec> validatedHostActions = validateHostActions(turnHostActions);
         if (modelId != null && modelConfig != null) {
             throw new ManagedAgentException(400, "invalid_model_config", "Choose either a model ID or a complete configuration.");
         }
@@ -741,10 +706,6 @@ public class ManagedAgentService implements UserMessagePolicy {
                     "actor_required", "A trusted actor is required.");
         }
         List<Map<String, Object>> input = inputPolicy.input(blocks, false);
-        if (!validatedHostActions.isEmpty() && input.isEmpty()) {
-            throw new ManagedAgentException(400, "invalid_host_actions",
-                    "Turn-scoped host actions require initial Turn input.");
-        }
         String effectiveTitle = metadataTitle(title, metadata);
         Map<String, Object> semantic = new LinkedHashMap<>();
         semantic.put("agentId", agentId);
@@ -784,10 +745,6 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (worktree != null) {
             semantic.put("worktree", worktree.baseRef() == null ? Map.of() : Map.of("baseRef", worktree.baseRef()));
         }
-        if (!validatedHostActions.isEmpty()) {
-            semantic.put("hostActions", validatedHostActions.stream()
-                    .map(HostTurnActionSpec::semanticValue).toList());
-        }
         if (sessionId != null) {
             semantic.put("sessionId", sessionId);
         }
@@ -802,21 +759,9 @@ public class ManagedAgentService implements UserMessagePolicy {
             dispatch(tenantId, recorded.get(), true);
             return response(recorded.get());
         }
-        if (!validatedHostActions.isEmpty() && requestedToolProfile != null
-                && !WorkspaceToolProfiles.EXTERNAL_FILES.equals(requestedToolProfile)) {
-            throw new ManagedAgentException(409, "host_actions_profile_unsupported",
-                    "Turn-scoped host actions are supported only on hosted-workspace-external-files/1 Sessions.");
-        }
         requireToolProfileAvailability(requestedToolProfile);
         requireMemoryConfiguration(memoryStoreId);
         requireModelConfiguration(modelConfig);
-        if (!validatedHostActions.isEmpty()) {
-            if (!externalFilesConfiguration) {
-                throw new ManagedAgentException(409, "host_actions_profile_unsupported",
-                        "Turn-scoped host actions are supported only on hosted-workspace-external-files/1 Sessions.");
-            }
-            requireHostActionSupport();
-        }
         if (externalFilesConfiguration && !workspaces.externalFilesAvailable() && !externalExecutionConfiguration
                 && !((!"qwen-code".equals(agentId) || WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile))
                         && workspaces.externalShellAvailable())) {
@@ -834,7 +779,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         // resolved profile, lifecycle negotiation or import readiness cannot
         // admit pins, skip discovery and keep the legacy creation behavior
         // instead of importing packages a later gate would refuse.
-        if (validatedHostActions.isEmpty() && !WorkspaceToolProfiles.isExternal(requestedToolProfile)
+        if (!WorkspaceToolProfiles.isExternal(requestedToolProfile)
                 && extensionPins == null && additions.isEmpty() && extensionPackages != null && extensionPackages.hasSkillCatalog()
                 && harness.supportsSessionExtensions()
                 && (input.isEmpty() || harness.isWorkspaceFilesAvailable())
@@ -916,8 +861,6 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         boolean approvalSelectionSupported = harness.supportsApprovalSelection()
                 && ("qwen-code".equals(agentId) || harness.supportsAgentDefinitionApprovalSelection());
-        String effectiveToolProfile = !validatedHostActions.isEmpty() && "qwen-code".equals(agentId)
-                ? WorkspaceToolProfiles.EXTERNAL_FILES : requestedToolProfile;
         try {
             SessionCreationCommand creationCommand = SessionCreationCommand.builder()
                     .tenantId(tenantId)
@@ -944,21 +887,10 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .worktree(worktreePlan)
                     .modelConfig(modelConfig)
                     .memoryStoreId(memoryStoreId)
-                    .requestedToolProfile(effectiveToolProfile)
+                    .requestedToolProfile(requestedToolProfile)
                     .sessionId(sessionId)
                     .build();
-            if (validatedHostActions.isEmpty()) {
-                admission = store.insertWorkspaceSessionCommand(creationCommand);
-            } else {
-                admission = hostActions.inTransaction(() -> {
-                    Admission created = store.insertWorkspaceSessionCommand(creationCommand);
-                    if (!created.replayed() && created.turnId() != null) {
-                        hostActions.saveForTurn(tenantId, created.sessionId(),
-                                created.turnId(), validatedHostActions);
-                    }
-                    return created;
-                });
-            }
+            admission = store.insertWorkspaceSessionCommand(creationCommand);
         } catch (DuplicateKeyException error) {
             // A duplicate without this key's receipt is the requested Session ID itself.
             admission = sessionId == null
@@ -1136,19 +1068,13 @@ public class ManagedAgentService implements UserMessagePolicy {
     public CommandAdmission submitTurn(String tenantId, String actorId,
             String idempotencyKey, String sessionId,
             List<InputBlock> blocks) {
-        return submitTurn(tenantId, actorId, idempotencyKey, sessionId, blocks, null);
-    }
-
-    public CommandAdmission submitTurn(String tenantId, String actorId,
-            String idempotencyKey, String sessionId,
-            List<InputBlock> blocks, List<HostTurnActionSpec> turnHostActions) {
         try (var span = tracer.spanBuilder("managed_agent.turn.admit")
                 .attribute("managed_agent.tenant_id", tenantId)
                 .attribute("session.id", sessionId)
                 .start()) {
             try {
                 CommandAdmission admitted = submitTurnInner(
-                        tenantId, actorId, idempotencyKey, sessionId, blocks, turnHostActions);
+                        tenantId, actorId, idempotencyKey, sessionId, blocks);
                 span.setAttribute("managed_agent.turn_id", admitted.turnId());
                 span.setAttribute("managed_agent.replayed", admitted.replayed());
                 return admitted;
@@ -1161,18 +1087,11 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     private CommandAdmission submitTurnInner(String tenantId, String actorId,
             String idempotencyKey, String sessionId,
-            List<InputBlock> blocks, List<HostTurnActionSpec> turnHostActions) {
+            List<InputBlock> blocks) {
         validateIdempotencyKey(idempotencyKey);
-        List<HostTurnActionSpec> validatedHostActions = validateHostActions(turnHostActions);
         List<Map<String, Object>> input = inputPolicy.input(blocks, true);
-        Map<String, Object> digestInput = new LinkedHashMap<>();
-        digestInput.put("sessionId", sessionId);
-        digestInput.put("input", input);
-        if (!validatedHostActions.isEmpty()) {
-            digestInput.put("hostActions", validatedHostActions.stream()
-                    .map(HostTurnActionSpec::semanticValue).toList());
-        }
-        String requestDigest = digests.digest(digestInput);
+        String requestDigest = digests.digest(Map.of(
+                "sessionId", sessionId, "input", input));
         SessionRecord session = store.requireSession(tenantId, sessionId);
         // The role gate stays above the replay: an idempotency key answers
         // its recorded outcome only to an actor authorized for the Session.
@@ -1208,32 +1127,12 @@ public class ManagedAgentService implements UserMessagePolicy {
         inputPolicy.requireSubmitterFacts(session, actorId);
         requireReadyWorktree(session);
         requireHarness();
-        if (!validatedHostActions.isEmpty()) {
-            if (!WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())) {
-                throw new ManagedAgentException(409, "host_actions_profile_unsupported",
-                        "Turn-scoped host actions are supported only on hosted-workspace-external-files/1 Sessions.");
-            }
-            requireHostActionSupport();
-        }
         String payloadDigest = harnessRules.payloadDigest(input);
         Admission admission;
         try {
-            if (validatedHostActions.isEmpty()) {
-                admission = store.insertTurnCommand(tenantId, SUBMIT,
-                        idempotencyKey, requestDigest, sessionId, input,
-                        payloadDigest, actorId);
-            } else {
-                admission = hostActions.inTransaction(() -> {
-                    Admission inserted = store.insertTurnCommand(tenantId, SUBMIT,
-                            idempotencyKey, requestDigest, sessionId, input,
-                            payloadDigest, actorId);
-                    if (!inserted.replayed()) {
-                        hostActions.saveForTurn(tenantId, sessionId,
-                                inserted.turnId(), validatedHostActions);
-                    }
-                    return inserted;
-                });
-            }
+            admission = store.insertTurnCommand(tenantId, SUBMIT,
+                    idempotencyKey, requestDigest, sessionId, input,
+                    payloadDigest, actorId);
         } catch (DuplicateKeyException error) {
             admission = replayVisibleCommand(tenantId, actorId, SUBMIT, idempotencyKey, requestDigest);
         }
@@ -1244,34 +1143,6 @@ public class ManagedAgentService implements UserMessagePolicy {
         CommandAdmission body = response(tenantId, admission);
         dispatch(tenantId, admission, session.workspace() != null);
         return body;
-    }
-
-    public List<HostTurnActionReceipt> listTurnHostActionReceipts(String tenantId,
-            String actorId, String sessionId, String turnId) {
-        requireReadableSession(tenantId, actorId, sessionId);
-        if (hostActions == null) {
-            return List.of();
-        }
-        return hostActions.listReceipts(tenantId, sessionId, turnId);
-    }
-
-    private static List<HostTurnActionSpec> validateHostActions(List<HostTurnActionSpec> specs) {
-        try {
-            return HostTurnActionSpec.validateList(specs);
-        } catch (IllegalArgumentException invalid) {
-            throw new ManagedAgentException(400, "invalid_host_actions", invalid.getMessage());
-        }
-    }
-
-    private void requireHostActionSupport() {
-        if (hostActions == null || !hostActions.isAvailable()) {
-            throw new ManagedAgentException(409, "host_actions_unavailable",
-                    "Turn-scoped host actions require an enabled Runtime Broker and a HostTurnActionExecutor.");
-        }
-        if (!harness.supportsTurnHostActions()) {
-            throw new ManagedAgentException(409, "unsupported_feature",
-                    "The Hosted Harness does not support Turn-scoped host actions.");
-        }
     }
 
     public CommandAdmission cancelTurn(String tenantId, String actorId,

@@ -985,11 +985,6 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
-    public boolean supportsTurnHostActions() {
-        return feature(HarnessFeature.TURN_HOST_ACTIONS);
-    }
-
-    @Override
     public boolean supportsClientFiles(SessionRecord session) {
         return feature(HarnessFeature.CLIENT_FILES) && sessionProfiles.clientFilesProfile(session);
     }

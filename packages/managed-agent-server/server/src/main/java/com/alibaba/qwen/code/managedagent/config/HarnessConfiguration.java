@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
-import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
@@ -59,17 +58,14 @@ public class HarnessConfiguration {
             JdbcManagedSessionSkills skills, JdbcManagedSessionInstructions instructions,
             @Qualifier("managedAgentObjectMapper") ObjectMapper json,
             JdbcManagedExtensionRecordStore extensionRecords, ObjectProvider<ToolPublicationObjectStore> objects,
-            ObjectProvider<HostTurnActionStore> hostActions,
             ObjectProvider<ManagedTracer> tracerProvider,
             ObjectProvider<ManagedMetrics> metricsProvider) {
         BrokerSecurity.checkHarnessTransport(properties);
-        var hostActionStore = hostActions == null ? null : hostActions.getIfAvailable();
         var pooled = new HarnessPoolConnector(properties, placements, requests,
                 () -> {
                     var connector = new QwenHostedHarnessConnector(properties, sessions, workspaceExecution,
                             actions, definitions, resources, ssh);
                     connector.configureExtensionResources(extensionRecords, json);
-                    connector.configureHostActions(hostActionStore);
                     connector.configureSessionInstructions(instructions);
                     return connector;
                 }, skills);

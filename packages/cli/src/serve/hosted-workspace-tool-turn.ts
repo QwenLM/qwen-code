@@ -126,12 +126,6 @@ import {
   type HostedDeliverablePublishContext,
 } from './hosted-deliverable-publisher.js';
 import {
-  type HostedTurnHostActionLane,
-  type HostedTurnHostActionSpec,
-  hostedTurnHostActionDeclarations,
-  validateHostedTurnHostActionArgs,
-} from './hosted-turn-host-actions.js';
-import {
   LoopWakeupError,
   type HostedLoopSession,
 } from './hosted-loop-session.js';
@@ -1712,7 +1706,6 @@ interface HostedPreparedRequest {
   inputDigest?: string;
   mcp: boolean;
   clientFiles?: boolean;
-  hostAction?: boolean;
   payloadJson: string;
   inputBytes: Buffer;
   digest: string;
@@ -1757,8 +1750,7 @@ function skipsRuntimeBroker(request: HostedPreparedRequest): boolean {
       request.cronDelete ||
       request.memory ||
       request.workflow ||
-      request.clientFiles ||
-      request.hostAction,
+      request.clientFiles,
   );
 }
 
@@ -1891,8 +1883,6 @@ export class HostedWorkspaceToolTurn {
   private readonly hookAllowed = new Set<string>();
   private readonly mcp?: HostedMcpSession;
   private readonly clientFiles?: HostedClientFilesSession;
-  private readonly hostActions?: HostedTurnHostActionLane;
-  private readonly hostActionMap: ReadonlyMap<string, HostedTurnHostActionSpec>;
   // Client-files tool names captured when declarations were built, so a call
   // to a since-revoked registration is refused even though resolve() now
   // returns nothing (the declarations snapshot still advertises the name).
@@ -2000,7 +1990,6 @@ export class HostedWorkspaceToolTurn {
       memoryOnly?: boolean;
       mcp?: HostedMcpSession;
       clientFiles?: HostedClientFilesSession;
-      hostActions?: HostedTurnHostActionLane;
       hooks?: HostedHookSession;
       profile?: string;
       foregroundOnly?: boolean;
@@ -2106,11 +2095,6 @@ export class HostedWorkspaceToolTurn {
           ? 'External Shell profile requires a publication and no other lanes.'
           : 'External files profile does not support optional lanes.',
       );
-    if (
-      extras?.hostActions !== undefined &&
-      extras?.profile !== HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE
-    )
-      throw new Error('Turn host actions require the external files profile.');
     this.configuredOptions = options;
     this.memory = extras?.memory;
     this.memoryOnly = extras?.memoryOnly === true;
@@ -2120,13 +2104,6 @@ export class HostedWorkspaceToolTurn {
     this.foregroundOnly = extras?.foregroundOnly === true;
     this.mcp = this.foregroundOnly ? undefined : extras?.mcp;
     this.clientFiles = this.foregroundOnly ? undefined : extras?.clientFiles;
-    this.hostActions =
-      this.foregroundOnly || !extras?.hostActions?.actions.length
-        ? undefined
-        : extras.hostActions;
-    this.hostActionMap = new Map(
-      (this.hostActions?.actions ?? []).map((spec) => [spec.name, spec]),
-    );
     this.hooks = this.foregroundOnly ? undefined : extras?.hooks;
     this.profile = extras?.profile;
     this.childRuns = this.foregroundOnly ? undefined : extras?.childRuns;
@@ -2498,9 +2475,6 @@ export class HostedWorkspaceToolTurn {
           !this.fileBackupsEnabled,
         ),
         ...(skill ? [skill] : []),
-        ...(this.hostActions
-          ? hostedTurnHostActionDeclarations(this.hostActions.actions)
-          : []),
       ];
       return this.advertised;
     }
@@ -3151,7 +3125,7 @@ export class HostedWorkspaceToolTurn {
                 'edit',
                 'glob',
                 ...(this.profile === HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE
-                  ? [...this.hostActionMap.keys()]
+                  ? []
                   : ['web_fetch']),
               ].includes(item.toolName),
           ) &&
@@ -3160,11 +3134,10 @@ export class HostedWorkspaceToolTurn {
               [
                 'read_file',
                 'glob',
-                ...(isHostedWorkspaceReadProfile(this.profile)
+                ...(isHostedWorkspaceReadProfile(this.profile) ||
+                this.profile === HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE
                   ? []
-                  : this.profile === HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE
-                    ? [...this.hostActionMap.keys()]
-                    : ['web_fetch']),
+                  : ['web_fetch']),
               ].includes(item.toolName),
             )) &&
           (await canSettleHostedFileHistory(this.session, {
@@ -4627,10 +4600,6 @@ export class HostedWorkspaceToolTurn {
           mcpInput === undefined
             ? this.clientFiles?.resolve(call.name)
             : undefined;
-        const hostActionSpec =
-          mcpInput === undefined && clientFilesTool === undefined
-            ? this.hostActionMap.get(call.name)
-            : undefined;
         const isShell = call.name === 'run_shell_command';
         const skill =
           mcpInput === undefined &&
@@ -4746,13 +4715,6 @@ export class HostedWorkspaceToolTurn {
           input = { ...mcpInput.input };
         } else if (clientFilesTool) {
           input = { ...call.args };
-        } else if (hostActionSpec) {
-          const checked = validateHostedTurnHostActionArgs(
-            hostActionSpec,
-            call.args,
-          );
-          input = checked.input;
-          if (checked.error) validationError = checked.error;
         } else if (this.clientFilesDeclaredNames.has(call.name)) {
           // The declarations snapshot still advertises this client-files tool,
           // but the registration was revoked before the call ran. Refuse it
@@ -5529,7 +5491,6 @@ export class HostedWorkspaceToolTurn {
           mcp: mcpInput !== undefined,
           spanMeta: extractHostedMcpSpanMeta(mcpInput?.input),
           clientFiles: clientFilesTool !== undefined,
-          hostAction: hostActionSpec !== undefined,
           ...encoded,
           argsDigest,
           publicationId:
@@ -5665,7 +5626,6 @@ export class HostedWorkspaceToolTurn {
           !request.todo &&
           !request.memory &&
           !request.clientFiles &&
-          !request.hostAction &&
           !request.loop &&
           !request.cronCreate &&
           !request.cronList &&
@@ -5695,7 +5655,6 @@ export class HostedWorkspaceToolTurn {
           !request.todo &&
           !request.memory &&
           request.clientFiles !== true &&
-          request.hostAction !== true &&
           !request.loop &&
           !request.cronCreate &&
           !request.cronList &&
@@ -7313,10 +7272,6 @@ export class HostedWorkspaceToolTurn {
     }
     if (request.clientFiles) {
       responses.push(...(await this.acceptClientFiles(request, model, signal)));
-      return;
-    }
-    if (request.hostAction) {
-      responses.push(...(await this.acceptHostAction(request, model, signal)));
       return;
     }
     const executionCallId = reserved.get(index)!;
@@ -10296,7 +10251,6 @@ export class HostedWorkspaceToolTurn {
           // cron_create rides the same arm-time review for its schedule.
           request.loop ||
           request.cronCreate ||
-          request.hostAction === true ||
           !hostedApprovalAsks(settings, request.call.name, globProfile)
         ) {
           this.toolSpans.recordApproval(
@@ -11035,76 +10989,6 @@ export class HostedWorkspaceToolTurn {
     if (!this.messageFitsInline('tool_result', parts, model))
       throw new Error(
         'Hosted client files result exceeds the inline Session Store limit.',
-      );
-    await this.commit('tool_result', parts, model);
-    return parts;
-  }
-
-  private async acceptHostAction(
-    request: HostedPreparedRequest,
-    model: string,
-    signal: AbortSignal,
-  ): Promise<Part[]> {
-    const spec = this.hostActionMap.get(request.call.name);
-    const response: Record<string, unknown> = {
-      callId: request.call.callId,
-      executionStatus: 'error',
-    };
-    if (!spec || !request.argsDigest) {
-      response['error'] = 'The host action is not authorized for this Turn.';
-    } else {
-      try {
-        signal.throwIfAborted();
-        const writer = await this.hostActions?.writer?.();
-        const result = await this.broker.executeHostAction(
-          {
-            promptId: this.promptId,
-            callId: request.call.callId,
-            actionName: spec.name,
-            arguments: request.input,
-            argsDigest: request.argsDigest,
-            ...(writer ? { writer } : {}),
-          },
-          signal,
-        );
-        signal.throwIfAborted();
-        response['output'] = result.output;
-        response['turnId'] = result.turnId;
-        if (result.isError) {
-          response['error'] =
-            result.text ?? 'The host action reported an error.';
-        } else {
-          if (result.text !== undefined) response['text'] = result.text;
-          response['executionStatus'] = 'success';
-        }
-      } catch (cause) {
-        if (signal.aborted) throw cause;
-        if (cause instanceof HostedWorkspaceBrokerRejection) {
-          response['error'] = cause.reason ?? cause.message;
-          if (cause.code === 'host_action_outcome_unknown')
-            response['executionStatus'] = 'unknown';
-        } else {
-          response['executionStatus'] = 'unknown';
-          response['error'] =
-            'The host action outcome is unknown. Reconcile it with the host before retrying.';
-        }
-      }
-    }
-    let parts: Part[] = [
-      {
-        functionResponse: {
-          id: request.call.callId,
-          name: request.call.name,
-          response,
-        },
-      },
-    ];
-    if (!this.messageFitsInline('tool_result', parts, model))
-      parts = convertToFunctionErrorResponse(
-        request.call.name,
-        request.call.callId,
-        [],
-        'Host action result exceeds the inline limit. Reconcile its outcome with the host.',
       );
     await this.commit('tool_result', parts, model);
     return parts;

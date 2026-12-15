@@ -119,8 +119,7 @@ public final class ManagedSchemaContract {
         EXTERNAL_WORKSPACE,
         MEMORY,
         SIDE_QUERY,
-        RESOURCE_ALLOCATE,
-        HOST_TURN_ACTION
+        RESOURCE_ALLOCATE
     }
 
     public enum ReceiptScope {

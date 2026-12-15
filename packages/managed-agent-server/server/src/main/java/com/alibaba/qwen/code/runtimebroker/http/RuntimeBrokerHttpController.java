@@ -1,7 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.http;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
-import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
@@ -33,10 +32,10 @@ public final class RuntimeBrokerHttpController implements AutoCloseable {
     private final AtomicBoolean closing = new AtomicBoolean();
 
     public RuntimeBrokerHttpController(ManagedAgentProperties properties,
-            RuntimeBrokerService service, ObjectProvider<HostTurnActionStore> hostActions,
+            RuntimeBrokerService service,
             ChildResultRelayStore childRelays, ObjectProvider<ManagedTracer> tracer) {
         this.protocol = new RuntimeBrokerHttpProtocol(
-                properties.getRuntimeBroker().getToken(), service, hostActions.getIfAvailable(), childRelays,
+                properties.getRuntimeBroker().getToken(), service, childRelays,
                 tracer.getIfAvailable(() -> ManagedTracer.NOOP));
     }
 

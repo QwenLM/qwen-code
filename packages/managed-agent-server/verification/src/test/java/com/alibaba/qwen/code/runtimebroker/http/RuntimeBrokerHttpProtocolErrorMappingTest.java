@@ -3,7 +3,6 @@ package com.alibaba.qwen.code.runtimebroker.http;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
-import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
@@ -44,7 +43,7 @@ class RuntimeBrokerHttpProtocolErrorMappingTest {
                 eq("pub-1"), eq("tok-1")))
                 .thenReturn(CompletableFuture.failedFuture(new ManagedAgentException(
                         503, "tenant_guard_contended", GUARD_MESSAGE, Map.of("guard", "placement"))));
-        try (var protocol = new RuntimeBrokerHttpProtocol(TOKEN, service, null, null, ManagedTracer.NOOP)) {
+        try (var protocol = new RuntimeBrokerHttpProtocol(TOKEN, service, null, ManagedTracer.NOOP)) {
             RecordedResponse response = send(protocol,
                     "/internal/runtime-broker/v1/executions/exec-1:start",
                     "{\"protocolVersion\":1,\"requestId\":\"req-1\",\"harnessSessionId\":\"sess-1\","
@@ -64,7 +63,7 @@ class RuntimeBrokerHttpProtocolErrorMappingTest {
         RuntimeBrokerService service = mock(RuntimeBrokerService.class);
         when(service.authorizeLifecycle(eq("sess-1"), any()))
                 .thenThrow(new ManagedAgentException(503, "tenant_guard_contended", "   "));
-        try (var protocol = new RuntimeBrokerHttpProtocol(TOKEN, service, null, null, ManagedTracer.NOOP)) {
+        try (var protocol = new RuntimeBrokerHttpProtocol(TOKEN, service, null, ManagedTracer.NOOP)) {
             RecordedResponse response = send(protocol,
                     "/internal/runtime-broker/v1/runtimes:authorize-lifecycle",
                     "{\"protocolVersion\":1,\"requestId\":\"req-2\",\"harnessSessionId\":\"sess-1\","
@@ -89,8 +88,7 @@ class RuntimeBrokerHttpProtocolErrorMappingTest {
         properties.getRuntimeBroker().setToken(TOKEN);
         var absentBeans = new StaticListableBeanFactory();
         try (var controller = new RuntimeBrokerHttpController(properties, service,
-                absentBeans.getBeanProvider(HostTurnActionStore.class), null,
-                absentBeans.getBeanProvider(ManagedTracer.class))) {
+                null, absentBeans.getBeanProvider(ManagedTracer.class))) {
             var request = new MockHttpServletRequest("POST",
                     RuntimeBrokerHttpController.ROUTE_PREFIX + "/executions/exec-2:start");
             request.setAsyncSupported(true);
@@ -121,7 +119,7 @@ class RuntimeBrokerHttpProtocolErrorMappingTest {
         when(service.authorizeLifecycle(eq("sess-1"), any()))
                 .thenReturn(CompletableFuture.failedFuture(new ManagedAgentException(
                         503, "memory_disabled", "secret-detail")));
-        try (var protocol = new RuntimeBrokerHttpProtocol(TOKEN, service, null, null, ManagedTracer.NOOP)) {
+        try (var protocol = new RuntimeBrokerHttpProtocol(TOKEN, service, null, ManagedTracer.NOOP)) {
             RecordedResponse response = send(protocol,
                     "/internal/runtime-broker/v1/runtimes:authorize-lifecycle",
                     "{\"protocolVersion\":1,\"requestId\":\"req-4\",\"harnessSessionId\":\"sess-1\","

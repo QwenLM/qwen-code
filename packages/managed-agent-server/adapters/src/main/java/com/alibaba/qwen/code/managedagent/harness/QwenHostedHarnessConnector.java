@@ -22,7 +22,6 @@ import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
 import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
-import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.ManagedSessionInstructions;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.AgentDefinitionCompiler;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
@@ -125,12 +124,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     public void configureSessionSkills(ManagedSessionSkills skills) {
         this.sessionSkills = skills;
-    }
-
-    private HostTurnActionStore hostActions;
-
-    public void configureHostActions(HostTurnActionStore store) {
-        this.hostActions = store;
     }
 
     public void configureSessionInstructions(ManagedSessionInstructions instructions) {
@@ -1250,11 +1243,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         return sessionStore.isEnabled() && feature(HarnessFeature.MODEL_CONFIGURATION);
     }
 
-    @Override
-    public boolean supportsTurnHostActions() {
-        return feature(HarnessFeature.TURN_HOST_ACTIONS);
-    }
-
     private String modelConfigDigest(SessionRecord session) {
         if (session.modelConfigDigest() != null && !supportsModelConfiguration()) {
             throw new IllegalStateException("Hosted Session model configuration is unavailable");
@@ -1296,16 +1284,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         if (input.stream().anyMatch(block -> "image".equals(block.get("type")) || "resource".equals(block.get("type")))
                 && !supportsInputAttachments()) {
             throw new IllegalStateException("Hosted input attachments are unavailable");
-        }
-        var turnHostActions = hostActions == null
-                ? null
-                : hostActions.wireActionsForPrompt(tenantId, sessionId, promptId);
-        if (turnHostActions != null && !turnHostActions.isEmpty()) {
-            if (!WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())
-                    || !supportsTurnHostActions()) {
-                throw new IllegalStateException("Hosted Turn host actions are unavailable");
-            }
-            builder.hostActions(turnHostActions);
         }
         input.forEach(builder::addContent);
         if (ingestTurnId != null) {

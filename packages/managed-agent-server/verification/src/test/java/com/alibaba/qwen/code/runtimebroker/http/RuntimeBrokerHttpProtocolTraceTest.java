@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.runtimebroker.http;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.ManagedTelemetryConfiguration;
-import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
@@ -79,7 +78,7 @@ class RuntimeBrokerHttpProtocolTraceTest {
                     ManagedTracer tracer = context.getBean(ManagedTracer.class);
                     RuntimeBrokerService service = mock(RuntimeBrokerService.class);
                     RuntimeBrokerHttpProtocol protocol = new RuntimeBrokerHttpProtocol(
-                            "broker-secret", service, null, null, tracer);
+                            "broker-secret", service, null, tracer);
                     try {
                         CountDownLatch closed = new CountDownLatch(1);
                         AtomicInteger status = new AtomicInteger();
@@ -168,7 +167,7 @@ class RuntimeBrokerHttpProtocolTraceTest {
                         return new CompletableFuture<>();
                     });
                     RuntimeBrokerHttpProtocol protocol = new RuntimeBrokerHttpProtocol(
-                            "broker-secret", service, null, null, tracer);
+                            "broker-secret", service, null, tracer);
                     CountDownLatch closed = new CountDownLatch(1);
                     AtomicInteger status = new AtomicInteger();
                     ByteArrayOutputStream responseBody = new ByteArrayOutputStream();
@@ -255,8 +254,7 @@ class RuntimeBrokerHttpProtocolTraceTest {
         properties.getRuntimeBroker().setToken("broker-secret");
         var absentBeans = new StaticListableBeanFactory();
         try (var controller = new RuntimeBrokerHttpController(properties, mock(RuntimeBrokerService.class),
-                absentBeans.getBeanProvider(HostTurnActionStore.class), null,
-                absentBeans.getBeanProvider(ManagedTracer.class))) {
+                null, absentBeans.getBeanProvider(ManagedTracer.class))) {
             for (String token : List.of("broker-secret", "wrong")) {
                 var request = new MockHttpServletRequest("GET", RuntimeBrokerHttpController.ROUTE_PREFIX + "/executions");
                 request.setQueryString("x=%zz");
