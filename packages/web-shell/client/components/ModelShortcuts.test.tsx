@@ -74,10 +74,11 @@ function render(
   available = models,
   disabled = false,
   routes?: ReadonlyMap<string, string>,
+  language: 'zh-CN' | 'ar' = 'zh-CN',
 ) {
   act(() =>
     root.render(
-      <I18nProvider language="zh-CN">
+      <I18nProvider language={language}>
         <Picker
           scope={scope}
           available={available}
@@ -107,7 +108,7 @@ afterEach(() => {
 });
 
 describe('model shortcuts', () => {
-  it('pins by route in insertion order across catalog refresh and reload without selecting', () => {
+  it('pins in insertion order across catalog refresh and reload without selecting', () => {
     render(key);
     expect(stars()).toHaveLength(6);
     expect(shortcuts()).toHaveLength(0);
@@ -206,9 +207,16 @@ describe('model shortcuts', () => {
       ).toBe(
         modelShortcutKey({ daemonBaseUrl: '/service', workspaceCwd: '/p' }),
       );
+      const sameOrigin = modelShortcutKey({
+        daemonBaseUrl: window.location.origin,
+        workspaceCwd: '/p',
+      });
+      expect(modelShortcutKey({ daemonBaseUrl: '', workspaceCwd: '/p' })).toBe(
+        sameOrigin,
+      );
       expect(
         modelShortcutKey({ daemonBaseUrl: '  ', workspaceCwd: '/p' }),
-      ).toBeUndefined();
+      ).toBe(sameOrigin);
     } finally {
       window.history.pushState({}, '', original || '/');
     }
@@ -327,6 +335,19 @@ describe('model shortcuts', () => {
     expect(route({ baseUrl: 'https://one.example/v2' })).not.toBe(original);
     expect(route({ authType: 'other' })).not.toBe(original);
     expect(route({ envKey: 'SECOND' })).not.toBe(original);
+  });
+  it('renders Arabic group labels and favorite actions', () => {
+    render(key, models, false, undefined, 'ar');
+    act(() => stars()[1].click());
+    expect(container.textContent).toContain('المفضلة');
+    expect(stars()[0].getAttribute('aria-label')).toBe(
+      'إزالة من المفضلة: Same',
+    );
+    expect(
+      container
+        .querySelector('[data-model-shortcuts]')
+        ?.getAttribute('aria-label'),
+    ).toBe('اختصارات النماذج');
   });
   it('keeps selection available when storage is malformed or blocked', () => {
     localStorage.setItem(key, '{');

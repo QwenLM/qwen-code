@@ -9,7 +9,11 @@ const digest = (value: string) => bytesToHex(sha256(value));
 
 function normalizeDaemonBaseUrl(baseUrl: string): [string, string] | undefined {
   const trimmed = baseUrl.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed) {
+    return typeof window === 'undefined'
+      ? undefined
+      : [window.location.origin, ''];
+  }
   try {
     const url = new URL(trimmed, window.location.href);
     return [url.origin, url.pathname.replace(/\/+$/, '')];

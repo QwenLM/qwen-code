@@ -67,6 +67,7 @@ test('pins and selects models in the touch bottom sheet while keeping the draft 
   await expect.poll(() => scenario.currentModel).toBe(other);
   await page.locator('[data-web-shell-model-sheet-done]').tap();
   await expect(sheet).toHaveCount(0);
+  await expect(modelButton).toBeFocused();
   await expect(textarea).toHaveValue('Keep this mobile draft');
   await expect(page.locator('[data-model-shortcuts]')).toHaveCount(0);
   await page.screenshot({

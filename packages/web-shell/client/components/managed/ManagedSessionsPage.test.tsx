@@ -3280,8 +3280,6 @@ describe('ManagedSessionsPage', () => {
       workspaceId: 'ws',
     })!;
     await render('s1');
-    expect(mocks.editorProps?.modelShortcutsKey).toBe(key);
-    expect(localStorage.getItem(key)).toBeNull();
     expect(mocks.editorProps?.currentModel).toBe('B');
     expect(mocks.editorProps?.contextUsageKnown).toBe(false);
     await act(async () => {

@@ -3269,6 +3269,8 @@ export const ChatEditor = memo(
         onSelectModel?.(modelId);
         if (source === 'sheet') return;
         setModelDropdownOpen(false);
+        core.closeSlashMenu();
+        core.closeAtMenu();
         core.focus();
       },
       [onSelectModel, core, modelControlsDisabled, modelItems],

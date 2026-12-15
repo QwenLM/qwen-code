@@ -10,6 +10,7 @@ import {
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
+import { completeReplay } from './visuals/harness';
 
 test('pins favorite models and switches from desktop shortcuts without losing the draft @smoke', async ({
   page,
@@ -24,6 +25,10 @@ test('pins favorite models and switches from desktop shortcuts without losing th
       { modelId: current, name: 'Same' },
       { modelId: second, name: 'Same' },
       { modelId: other, name: 'Other' },
+      ...Array.from({ length: 7 }, (_, index) => ({
+        modelId: `extra-${index + 1}(openai)`,
+        name: `Extra ${index + 1}`,
+      })),
     ],
   };
   const daemon = await installMockDaemon(page, scenario, {
@@ -37,28 +42,58 @@ test('pins favorite models and switches from desktop shortcuts without losing th
   const modelButton = page.locator('[data-web-shell-model-button]');
   await expect(modelButton).toBeVisible();
   await modelButton.click();
-  const rows = page.locator('[data-model-id]:visible');
-  await expect(rows).toHaveCount(3);
+  const picker = page.locator('[data-web-shell-toolbar-popover]').first();
+  const rows = picker.locator('[data-model-id]:visible');
+  await expect(rows).toHaveCount(10);
   const rowId = (index: number) =>
     rows.nth(index).evaluate((row) => row.getAttribute('data-model-id'));
   expect(await rowId(0)).toBe(current);
   expect(await rowId(1)).toBe(second);
   expect(await rowId(2)).toBe(other);
+  const starFor = (id: string) =>
+    page
+      .locator(`[data-model-id="${id}"]:visible`)
+      .locator('xpath=..')
+      .locator('[data-model-favorite]');
 
-  const stars = page.locator('[data-model-favorite]:visible');
-  await stars.nth(1).click();
-  await expect(rows).toHaveCount(3);
-  expect(await rowId(0)).toBe(second);
-  await stars.nth(1).click();
-  await expect(
-    page.locator('[data-model-favorite][aria-pressed="true"]:visible'),
-  ).toHaveCount(2);
+  await starFor(second).focus();
+  await page.keyboard.press('Space');
+  await expect(starFor(second)).toHaveAttribute('aria-pressed', 'true');
+  expect(scenario.currentModel).toBe(current);
+  await expect(picker).toBeVisible();
+
+  await starFor(current).click();
+  await expect(starFor(current)).toHaveAttribute('aria-pressed', 'true');
+  await expect(starFor(other)).toHaveAttribute('aria-pressed', 'false');
+  await starFor(other).focus();
+  await page.keyboard.press('Enter');
+  await expect(starFor(other)).toHaveAttribute('aria-pressed', 'true');
+  expect(scenario.currentModel).toBe(current);
+  await expect(picker).toBeVisible();
+  await starFor(other).focus();
+  await page.keyboard.press('Enter');
+  await expect(starFor(other)).toHaveAttribute('aria-pressed', 'false');
   expect(await rowId(0)).toBe(second);
   expect(await rowId(1)).toBe(current);
-  await expect(page.getByText('Favorites', { exact: true })).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath('desktop-model-favorites.png'),
   });
+
+  const search = picker.locator('input[type="search"]');
+  await expect(search).toBeVisible();
+  await search.fill('Same');
+  await expect(rows).toHaveCount(2);
+  expect(await rowId(0)).toBe(second);
+  expect(await rowId(1)).toBe(current);
+  await expect(picker.getByText('Favorites', { exact: true })).toBeVisible();
+  await expect(starFor(second)).toHaveAttribute('aria-pressed', 'true');
+  await search.fill('Other');
+  await expect(rows).toHaveCount(1);
+  expect(await rowId(0)).toBe(other);
+  await expect(picker.getByText('Model', { exact: true })).toBeVisible();
+  await expect(picker.getByText('Favorites', { exact: true })).toHaveCount(0);
+  await search.fill('');
+  await expect(rows).toHaveCount(10);
   await page.keyboard.press('Escape');
 
   const shortcuts = page.locator('[data-model-shortcuts] button');
@@ -67,10 +102,24 @@ test('pins favorite models and switches from desktop shortcuts without losing th
 
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
   await editor.click();
+  await page.keyboard.type('/');
+  const slashMenu = page.locator('[data-web-shell-slash-menu]');
+  await expect(slashMenu).toBeVisible();
+  await shortcuts.nth(0).click();
+  await expect.poll(() => scenario.currentModel).toBe(second);
+  await expect(slashMenu).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  await page.keyboard.press('Backspace');
   await page.keyboard.type('Keep this desktop draft');
   await expect(editor).toHaveText('Keep this desktop draft');
 
-  await shortcuts.nth(0).click();
+  await shortcuts.nth(1).click();
+  await expect.poll(() => scenario.currentModel).toBe(current);
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveText('Keep this desktop draft');
+
+  await shortcuts.nth(0).focus();
+  await page.keyboard.press('Enter');
   await expect.poll(() => scenario.currentModel).toBe(second);
   await expect(editor).toBeFocused();
   await expect(editor).toHaveText('Keep this desktop draft');
@@ -84,7 +133,10 @@ test('pins favorite models and switches from desktop shortcuts without losing th
   await expect(editor).toHaveText('Keep this desktop draft');
 
   await modelButton.click();
-  await page
+  await expect(rows).toHaveCount(10);
+  await search.fill('Other');
+  await expect(rows).toHaveCount(1);
+  await picker
     .locator('[data-model-id]:visible')
     .filter({ hasText: 'Other' })
     .click();
@@ -109,4 +161,54 @@ test('pins favorite models and switches from desktop shortcuts without losing th
   for (const id of [...parsed.favorites, ...parsed.recent]) {
     expect(id).toMatch(/^[a-f0-9]{64}$/);
   }
+});
+
+test('keeps pinned available rows ahead of unavailable rows without pin controls @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  const params = new URLSearchParams({
+    sessionId: scenario.sessionId,
+    theme: 'light',
+    sidebar: 'false',
+    unavailableModels: '1',
+  });
+  await page.goto(`/e2e/settings-harness.html?${params}`);
+  await completeReplay(page, daemon, scenario.sessionId);
+  const modelButton = page.locator('[data-web-shell-model-button]');
+  await expect(modelButton).toBeVisible();
+  await modelButton.click();
+  const picker = page.locator('[data-web-shell-toolbar-popover]').first();
+  const rows = picker.locator('[data-model-id]:visible');
+  await expect(rows).toHaveCount(4);
+  const rowId = (index: number) =>
+    rows.nth(index).evaluate((row) => row.getAttribute('data-model-id'));
+  expect(await rowId(0)).toBe('qwen-test');
+  expect(await rowId(1)).toBe('qwen-test-alt');
+  expect(await rowId(2)).toBe('qwen-max');
+  expect(await rowId(3)).toBe('gpt-5');
+  const stars = picker.locator('[data-model-favorite]:visible');
+  await expect(stars).toHaveCount(2);
+
+  await picker
+    .locator('[data-model-id="qwen-test-alt"]')
+    .locator('xpath=..')
+    .locator('[data-model-favorite]')
+    .click();
+  await expect(rows).toHaveCount(4);
+  expect(await rowId(0)).toBe('qwen-test-alt');
+  expect(await rowId(1)).toBe('qwen-test');
+  expect(await rowId(2)).toBe('qwen-max');
+  expect(await rowId(3)).toBe('gpt-5');
+  await expect(stars).toHaveCount(2);
+  await expect(picker.getByText('Favorites', { exact: true })).toBeVisible();
+  await expect(
+    picker.locator('[data-web-shell-unavailable-model]'),
+  ).toHaveCount(2);
+  await page.screenshot({
+    path: testInfo.outputPath('desktop-model-shortcuts-unavailable.png'),
+  });
 });
