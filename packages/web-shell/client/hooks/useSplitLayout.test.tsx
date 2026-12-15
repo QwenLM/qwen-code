@@ -563,6 +563,65 @@ describe('useSplitLayout hook', () => {
     );
   });
 
+  it('keeps the pending column floor when another pane is removed while maximized', () => {
+    const width = 1000;
+    const hook = mountHook(['s1', 's2', 's3'], () => width);
+    act(() => hook.latest().jumpDividerExtreme(0, 'min', width));
+    act(() => hook.latest().jumpDividerExtreme(1, 'min', width));
+    hook.rerender(['s1', 's2', 's3'], undefined, true);
+    hook.rerender(['s1', 's2', 's3', 's4'], undefined, true);
+    hook.rerender(['s2', 's3', 's4'], undefined, true);
+    hook.rerender(['s2', 's3', 's4'], undefined, false);
+    const after = hook.latest().weights;
+    const effectiveWidth = width - 2 * SPLIT_DIVIDER_WIDTH_PX;
+    for (const id of ['s2', 's3', 's4']) {
+      expect((after[id]! / 3) * effectiveWidth).toBeGreaterThanOrEqual(
+        SPLIT_MIN_PANE_WIDTH_PX - 1e-6,
+      );
+    }
+  });
+
+  it('does not floor when only the pane added while maximized is removed', () => {
+    let width = 1600;
+    const hook = mountHook(['s1', 's2'], () => width);
+    act(() => hook.latest().jumpDividerExtreme(0, 'max', width));
+    const tuned = hook.latest().weights;
+    hook.rerender(['s1', 's2'], undefined, true);
+    hook.rerender(['s1', 's2', 's3'], undefined, true);
+    width = 1000;
+    hook.rerender(['s1', 's2'], undefined, true);
+    hook.rerender(['s1', 's2'], undefined, false);
+    const after = hook.latest().weights;
+    expect(after.s1! / after.s2!).toBeCloseTo(tuned.s1! / tuned.s2!, 6);
+  });
+
+  it('applies the column floor on an explicit grid to columns switch without an add', () => {
+    let width = 1600;
+    const hook = mountHook(['s1', 's2', 's3'], () => width);
+    act(() => hook.latest().jumpDividerExtreme(0, 'max', width));
+    act(() => hook.latest().setLayoutMode('grid'));
+    width = 1000;
+    act(() => hook.latest().setLayoutMode('columns'));
+    const after = hook.latest().weights;
+    const effectiveWidth = width - 2 * SPLIT_DIVIDER_WIDTH_PX;
+    for (const id of ['s1', 's2', 's3']) {
+      expect((after[id]! / 3) * effectiveWidth).toBeGreaterThanOrEqual(
+        SPLIT_MIN_PANE_WIDTH_PX - 1e-6,
+      );
+    }
+  });
+
+  it('does not floor when restoring columns after maximize without adding panes', () => {
+    const width = 1200;
+    const hook = mountHook(['s1', 's2', 's3'], () => width);
+    act(() => hook.latest().jumpDividerExtreme(0, 'max', width));
+    const tuned = hook.latest().weights;
+    hook.rerender(['s1', 's2', 's3'], undefined, true);
+    hook.rerender(['s1', 's2', 's3'], undefined, false);
+    const after = hook.latest().weights;
+    expect(after.s1! / after.s2!).toBeCloseTo(tuned.s1! / tuned.s2!, 6);
+  });
+
   it('does not re-floor when switching preference to columns at two panes', () => {
     let width = 1200;
     const hook = mountHook(['s1', 's2'], () => width);

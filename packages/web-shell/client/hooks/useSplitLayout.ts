@@ -330,7 +330,7 @@ export function useSplitLayout(
   const previousPaneIdsRef = useRef<readonly string[]>(paneIds);
   const previousLayoutModeRef = useRef(layoutMode);
   const previousEffectiveLayoutRef = useRef(effectiveLayout);
-  const pendingColumnFloorRef = useRef(false);
+  const pendingColumnFloorIdsRef = useRef<Set<string>>(new Set());
 
   const weights = useMemo(
     () => reconcilePaneWeights(paneIds, rawWeights),
@@ -345,29 +345,38 @@ export function useSplitLayout(
     const previousEffectiveLayout = previousEffectiveLayoutRef.current;
     previousEffectiveLayoutRef.current = effectiveLayout;
     const addedPane = paneIds.some((id) => !previous.includes(id));
-    const removedPane = previous.some((id) => !paneIds.includes(id));
+    const pendingFloorIds = pendingColumnFloorIdsRef.current;
     // Every membership change persists the visible survivor proportions.
-    // Only an addition, or returning to column layout from another layout,
-    // may re-apply the pixel floor.
+    // Only an addition, or returning to column layout from another layout
+    // that still has a pane added while non-columnar, may re-apply the pixel
+    // floor.
     setRawWeights((current) => reconcilePaneWeights(paneIds, current));
     if (effectiveLayout !== 'columns') {
-      if (addedPane) pendingColumnFloorRef.current = true;
-      else if (removedPane) pendingColumnFloorRef.current = false;
+      for (const id of paneIds) {
+        if (!previous.includes(id)) pendingFloorIds.add(id);
+      }
+      for (const id of previous) {
+        if (!paneIds.includes(id)) pendingFloorIds.delete(id);
+      }
       return;
     }
+    const hadPendingFloor = pendingFloorIds.size > 0;
+    pendingFloorIds.clear();
+    const returnedFromSolo =
+      previousEffectiveLayout === 'solo' && paneIds.length > 1;
     const returnedToColumns =
       layoutMode === 'columns' &&
       previousLayoutMode !== 'columns' &&
       previousEffectiveLayout !== 'columns' &&
       paneIds.length > 1;
-    if (removedPane && !addedPane && !returnedToColumns) {
-      pendingColumnFloorRef.current = false;
-      return;
-    }
+    const autoDroppedFromGrid =
+      previousEffectiveLayout === 'grid' &&
+      layoutMode !== 'columns' &&
+      effectiveLayout === 'columns';
+    if (autoDroppedFromGrid) return;
     const shouldFloor =
-      addedPane || returnedToColumns || pendingColumnFloorRef.current;
+      addedPane || returnedToColumns || (returnedFromSolo && hadPendingFloor);
     if (!shouldFloor) return;
-    pendingColumnFloorRef.current = false;
     // Measure at the moment the pane set changes: ref updates only happen in
     // gestures, so a viewport/sidebar shrink must not divide with old geometry.
     const measuredWidth = getContainerWidth?.();
