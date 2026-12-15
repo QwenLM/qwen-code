@@ -32268,6 +32268,22 @@ describe('createServeApp', () => {
       expect(bridge.setModelCalls[0]?.req.modelId).toBe('qwen3-coder');
     });
 
+    it('only accepts an empty selector for intent cancellation', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      for (const id of [null, '', 'intent']) {
+        const res = await request(app)
+          .post('/session/session-A/model')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ modelId: '', _meta: { cancelPendingModel: id } });
+        expect(res.status).toBe(id ? 200 : 400);
+      }
+      expect(bridge.setModelCalls).toHaveLength(1);
+      expect(bridge.setModelCalls[0]?.req._meta).toMatchObject({
+        cancelPendingModel: 'intent',
+      });
+    });
+
     it('passes client identity context into bridge.setSessionModel', async () => {
       const bridge = fakeBridge();
       const app = createServeApp(baseOpts, undefined, { bridge });

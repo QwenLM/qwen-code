@@ -179,6 +179,11 @@ import {
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import { Input } from './ui/input';
 import { Button } from './ui/button';
+import {
+  useModelScope,
+  type ModelSelection,
+  type ModelScopeState,
+} from './ModelScope';
 import { Switch } from './ui/switch';
 import {
   Dialog,
@@ -391,7 +396,8 @@ interface ChatEditorProps {
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   onSelectMode?: (mode: string) => void;
-  onSelectModel?: (model: string) => void;
+  modelScope?: ModelScopeState;
+  onSelectModel?: (model: string, selection?: ModelSelection) => void;
   workflowMode?: DaemonWorkflowMode;
   workflowModeStatus?: DaemonWorkflowModeStatus;
   workflowModePending?: boolean;
@@ -1054,7 +1060,9 @@ function ToolbarPopover({
   itemTooltipMount,
   modelPicker,
   pickerContext,
+  scopeControl,
 }: {
+  scopeControl?: ReactNode;
   open: boolean;
   items: DropdownItem[];
   activeId: string;
@@ -1157,6 +1165,7 @@ function ToolbarPopover({
         </div>
       )}
       {pickerHeader}
+      {scopeControl}
       {pickerContext && (
         <div className={styles.modelSectionTitle}>{t('model.section')}</div>
       )}
@@ -2149,6 +2158,7 @@ export const ChatEditor = memo(
       contextUsageControls,
       modelRefresh,
       modelPickerScope,
+      modelScope,
       availableModels = [],
       unavailableModels,
       mountUnavailableModelTooltip,
@@ -3217,18 +3227,26 @@ export const ChatEditor = memo(
       core.focus();
     }, [onTogglePlan, core, planControlsDisabled]);
 
+    const { scopeControl, selectModel, pendingModel } = useModelScope(
+      modelScope,
+      modelPickerScope,
+      modelDropdownOpen,
+      onSelectModel,
+      modelItems,
+      modelControlsDisabled,
+    );
     const handleModelSelect = useCallback(
       (modelId: string, source?: 'sheet') => {
         if (modelControlsDisabled) return;
         if (modelItems.some((item) => item.id === modelId && item.disabled)) {
           return;
         }
-        onSelectModel?.(modelId);
+        selectModel(modelId);
         if (source === 'sheet') return;
         setModelDropdownOpen(false);
         core.focus();
       },
-      [onSelectModel, core, modelControlsDisabled, modelItems],
+      [selectModel, core, modelControlsDisabled, modelItems],
     );
     const showCancelButton = isRunning && !core.hasContent;
     // While a dictation is active the send intent wins over the stop role:
@@ -4356,15 +4374,16 @@ export const ChatEditor = memo(
               compact={compactOverlays}
               open={modelDropdownOpen}
               items={modelItems}
-              modelRefresh={modelRefresh}
+              modelRefresh={modelScope?.busy ? undefined : modelRefresh}
               activeId={currentModel}
               onOpenChange={(open) => {
                 setModelDropdownOpen(open);
                 if (open) {
                   setModeDropdownOpen(false);
-                  void modelRefresh?.refresh?.();
+                  if (!modelScope?.busy) void modelRefresh?.refresh?.();
                 }
               }}
+              scopeControl={scopeControl}
               onSelect={handleModelSelect}
               itemTooltipMount={mountUnavailableModelTooltip}
               modelPicker={modelPicker}
@@ -4898,6 +4917,7 @@ export const ChatEditor = memo(
         onDragOver={cancelShellFileDrag}
         onDrop={cancelShellFileDrag}
       >
+        {pendingModel}
         {fileUpload.uploads.length > 0 && (
           <div className={styles.uploadStrip} data-web-shell-upload-strip>
             {/* One live region per strip, fed only by terminal transitions:

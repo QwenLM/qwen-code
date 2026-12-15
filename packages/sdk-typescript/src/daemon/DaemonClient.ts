@@ -7364,7 +7364,17 @@ export class DaemonClient {
     sessionId: string,
     modelId: string,
     clientId?: string,
-    options?: { persistDefault: false },
+    options?:
+      | {
+          persistDefault: false;
+          atTurnBoundary?: boolean;
+          cancelPending?: string;
+        }
+      | {
+          persistDefault: true;
+          atTurnBoundary: true;
+          defaultScope: 'User' | 'Workspace';
+        },
   ): Promise<SetModelResult> {
     return await this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/model`,
@@ -7372,10 +7382,21 @@ export class DaemonClient {
         method: 'POST',
         headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
         body: JSON.stringify({
-          modelId,
-          ...(options?.persistDefault === false
-            ? { _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false } }
-            : {}),
+          modelId:
+            options?.persistDefault === false &&
+            options.cancelPending !== undefined
+              ? ''
+              : modelId,
+          _meta: options && {
+            [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: options.persistDefault,
+            modelAtTurnBoundary: options.atTurnBoundary,
+            modelDefaultScope: options.persistDefault
+              ? options.defaultScope
+              : undefined,
+            cancelPendingModel: !options.persistDefault
+              ? options.cancelPending
+              : undefined,
+          },
         }),
       },
       async (res) => {

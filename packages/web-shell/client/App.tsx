@@ -293,6 +293,7 @@ import { DaemonStatusCardsContext } from './components/messages/daemon-status-ca
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
 import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
+import { modelScopeProps } from './components/ModelScope';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
   type ComposerSubmitCommit,
@@ -25002,7 +25003,10 @@ export function App({
     composerPlaceholders?.[composerPlaceholderState];
 
   const handleModelSelect = useCallback(
-    (modelId: string) => {
+    (
+      modelId: string,
+      selection?: Parameters<DaemonSessionActions['setModel']>[1],
+    ) => {
       if (sessionWriteBlocked) return;
       if (!connectionRef.current.sessionId) {
         selectWelcomeModel(modelId);
@@ -25016,11 +25020,7 @@ export function App({
       const modelActionToken = ++modelActionTokenRef.current;
       setModelActionBusy(true);
       sessionActions
-        .setModel(modelId)
-        .then(() => {
-          if (!owner.isCurrent()) return;
-          setPendingModel(modelId);
-        })
+        .setModel(modelId, selection ?? {})
         .catch((error: unknown) => {
           if (!owner.isCurrent()) return;
           reportError(error, t('model.switch'));
@@ -25036,7 +25036,6 @@ export function App({
       reportError,
       sessionActions,
       sessionOwnerGuard,
-      setPendingModel,
       selectWelcomeModel,
       t,
     ],
@@ -30939,6 +30938,7 @@ export function App({
                           modelRefresh,
                           availableModels,
                           modelPickerScope,
+                          ...(!managedMode && modelScopeProps(connection, streamingState !== 'idle' || sessionHasActivePrompt, modelActionBusy || sessionWriteBlocked)),
                           unavailableModels,
                           mountUnavailableModelTooltip,
                           onSelectMode: handleSetMode,

@@ -13173,7 +13173,14 @@ export function registerSessionRoutes(
       async (req, res, sessionId, runtime) => {
         const body = safeBody(req);
         const modelId = body['modelId'];
-        if (typeof modelId !== 'string' || !modelId) {
+        const meta = body['_meta'];
+        const cancelling =
+          meta &&
+          typeof meta === 'object' &&
+          'cancelPendingModel' in meta &&
+          typeof meta.cancelPendingModel === 'string' &&
+          meta.cancelPendingModel.length > 0;
+        if (typeof modelId !== 'string' || (!modelId && !cancelling)) {
           res.status(400).json({
             error: '`modelId` is required and must be a non-empty string',
           });

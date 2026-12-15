@@ -58,6 +58,7 @@ import { MonitorDetailsProvider } from '../monitorDetailsContext';
 import { WorkflowDetailsProvider } from '../workflowDetailsContext';
 import { useI18n } from '../i18n';
 import { getWorkflowModeMessages } from './workflow-mode-messages';
+import { modelScopeProps } from './ModelScope';
 import {
   McpAppReadOnlyContext,
   McpAppVisibilityContext,
@@ -2206,9 +2207,12 @@ export function ChatPane({
     void setComposerMode(executionMode, !planMode);
   }, [setComposerMode, executionMode, planMode]);
   const handleSelectModel = useCallback(
-    (modelId: string) => {
+    (
+      modelId: string,
+      selection?: Parameters<DaemonSessionActions['setModel']>[1],
+    ) => {
       actions
-        .setModel(modelId)
+        .setModel(modelId, selection ?? {})
         .catch((error: unknown) =>
           reportError(error, 'Failed to switch model'),
         );
@@ -2965,6 +2969,10 @@ export function ChatPane({
                       modelRefresh,
                       availableModels,
                       modelPickerScope,
+                      ...modelScopeProps(
+                        connection,
+                        streamingState !== 'idle' || sessionHasActivePrompt,
+                      ),
                       unavailableModels,
                       mountUnavailableModelTooltip,
                       onSelectMode: handleSelectMode,

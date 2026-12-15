@@ -4001,6 +4001,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.invalidVisionTimeout': (v) =>
     `無效的 --timeout 值 "${v?.value ?? ''}"。請使用正整數秒數，例如 60、60s 或 90000ms。`,
   'model.switch': '切換模型',
+  'model.thisSession': '預設僅切換目前工作階段',
+  'model.afterTurn': '本輪結束後切換',
+  'model.alsoDefault': (v) => `同時設為預設模型（${v?.scope}）`,
+  'model.pending': (v) => `下輪生效：${v?.model}`,
   'model.unknown': '未知',
   'resume.current': '當前',
   'resume.activePrompt': '正在執行',

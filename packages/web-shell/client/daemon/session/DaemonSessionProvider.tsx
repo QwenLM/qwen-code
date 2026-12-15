@@ -180,6 +180,7 @@ import {
   selectGoalStateFromRead,
   updateConnectionFromDaemonEvent,
 } from './mappers.js';
+import { readModelBoundary } from './model-selection.js';
 import {
   selectDaemonActiveTodoList,
   selectDaemonPendingPermissions,
@@ -3839,6 +3840,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               : Promise.resolve(undefined);
           const readRecovery =
             !canReuseSessionMetadata ||
+            !!connectionRef.current.modelBoundary ||
             !!connectionRef.current.context?.recovery;
           const recoveryGeneration = readRecovery
             ? advanceSessionRecoveryGeneration(
@@ -4066,6 +4068,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   : current.providers
                 : undefined,
               supportedCommands: supportedCommands ?? current.supportedCommands,
+              modelBoundary: readModelBoundary(
+                activeSession.sessionId,
+                context?.state?.['modelBoundary'],
+                current.modelBoundary,
+              ),
               context: nextContext
                 ? {
                     ...nextContext,

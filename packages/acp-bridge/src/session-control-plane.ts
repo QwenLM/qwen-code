@@ -44,6 +44,7 @@ import {
   type SessionTitleSuggestionDeps,
 } from './session-title-suggestion.js';
 import { randomUUID } from 'node:crypto';
+import { ModelTurnBoundary } from './model-turn-boundary.js';
 import { forwardPrompt } from './channel-connection.js';
 import * as path from 'node:path';
 import {
@@ -958,6 +959,7 @@ interface SessionEntry {
    * swallowed at the tail like `promptQueue`.
    */
   modelChangeQueue: Promise<void>;
+  modelBoundary: ModelTurnBoundary;
   /**
    * True while the bridge is driving a model roundtrip
    * (`setSessionModel` / `applyModelServiceId`) for this session. The
@@ -1734,6 +1736,7 @@ const REFRESH_APPEND_BOOKKEEPING_EVENT_TYPES = new Set([
   'prompt_cancelled',
   'model_switched',
   'model_switch_failed',
+  'model_pending_changed',
   'approval_mode_changed',
   'language_changed',
   'session_metadata_updated',
@@ -3672,6 +3675,7 @@ export function createSessionControlPlane(
     delete entry.activePromptOriginatorClientId;
     if (entry.promptActive) {
       entry.promptActive = false;
+      entry.modelBoundary.drain(entry);
       activePromptCounter--;
       entry.sessionLastSeenAt = Date.now();
       touchActivity(entry);
@@ -5080,6 +5084,7 @@ export function createSessionControlPlane(
         const entry = byId.get(sessionId);
         if (entry?.channel !== channel) return;
         statusCache.invalidateContextAndStats(entry.events);
+        entry.modelBoundary.drain(entry);
         settleMidTurnQueueAfterAutomaticTurn(sessionId);
         drainQuarantinedChannelFor(entry);
       },
@@ -5103,6 +5108,7 @@ export function createSessionControlPlane(
           return false;
         if (preceding && preceding.promptId === afterPromptId)
           await preceding.promise;
+        while (entry.modelBoundary.applying) await entry.modelBoundary.applying;
         if (
           byId.get(sessionId) !== entry ||
           entry.closing ||
@@ -7519,6 +7525,7 @@ export function createSessionControlPlane(
       settledMidTurnMessageIds: [],
       promotedMidTurnMessageIds: [],
       modelChangeQueue: Promise.resolve(),
+      modelBoundary: new ModelTurnBoundary(),
       approvalModeQueue: Promise.resolve(),
       modelPublishGeneration: 0,
       approvalModePublishGeneration: 0,
@@ -12230,6 +12237,8 @@ export function createSessionControlPlane(
                   }
                   return copy;
                 })();
+                while (entry.modelBoundary.applying)
+                  await entry.modelBoundary.applying;
                 // Resolving attachments can yield; a quarantine that began
                 // meanwhile still refuses the prompt before it is sent.
                 assertChannelAdmitsPrompts(entry);
@@ -14948,12 +14957,17 @@ export function createSessionControlPlane(
     },
 
     async getSessionContextStatus(sessionId) {
-      return statusCache.read(sessionId, 'context', () =>
-        requestSessionStatus(
+      const entry = byId.get(sessionId);
+      const status = await statusCache.read(sessionId, 'context', () =>
+        requestSessionStatus<ServeSessionContextStatus>(
           sessionId,
           SERVE_STATUS_EXT_METHODS.sessionContext,
         ),
       );
+      if (!entry || byId.get(sessionId) !== entry)
+        throw new SessionNotFoundError(sessionId);
+      const modelBoundary = entry.modelBoundary.snapshot();
+      return { ...status, state: { ...status.state, modelBoundary } };
     },
 
     captureSessionApprovalModeGuard(sessionId) {
@@ -15577,6 +15591,18 @@ export function createSessionControlPlane(
         entry,
         context?.clientId,
       );
+      if (ModelTurnBoundary.requested(req)) {
+        return entry.modelBoundary.select(entry, req, async (change) => {
+          assertLivePromptEntry(sessionId, entry);
+          if (entry.closing) throw new SessionNotFoundError(sessionId);
+          assertChannelAdmitsPrompts(entry);
+          const source =
+            originatorClientId && entry.clientIds.has(originatorClientId)
+              ? context
+              : undefined;
+          return bridgeApi.setSessionModel(sessionId, change, source);
+        });
+      }
       const persistDefault =
         req._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false;
       const normalized: SetSessionModelRequest = {

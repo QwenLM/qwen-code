@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from './bridgeTypes.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 
@@ -56,6 +56,88 @@ describe('bridge session/set_model persistDefault metadata', () => {
         },
       ]);
     } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('cancels only the selected intent and fences an already queued prompt on the replacement', async () => {
+    let finish!: () => void;
+    let release!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const switching = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const order: string[] = [];
+    const handle = makeChannel({
+      promptImpl: async () => {
+        order.push('prompt');
+        await turn;
+        return { stopReason: 'end_turn' };
+      },
+      extMethodImpl: async (_method, params) => ({
+        v: 1,
+        sessionId: params['sessionId'],
+        workspaceCwd: WS_A,
+        state: {},
+      }),
+    });
+    Object.assign(handle.agent, {
+      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
+        order.push(req.modelId);
+        await switching;
+        order.push('confirmed');
+        return {};
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const { sessionId } = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const send = () =>
+        bridge.sendPrompt(sessionId, {
+          sessionId,
+          prompt: [{ type: 'text', text: 'test' }],
+        });
+      const select = (modelId: string, cancelPendingModel?: string) =>
+        bridge.setSessionModel(sessionId, {
+          sessionId,
+          modelId,
+          _meta: {
+            modelAtTurnBoundary: true,
+            cancelPendingModel,
+            [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+          },
+        });
+      const first = send();
+      await vi.waitFor(() => expect(order).toEqual(['prompt']));
+      const second = send();
+      const pending = async () =>
+        (await bridge.getSessionContextStatus(sessionId)).state[
+          'modelBoundary'
+        ] as { id?: string; modelId?: string };
+      await select('a');
+      const a = await pending();
+      expect(a.modelId).toBe('a');
+      await select('', a.id);
+      expect((await pending()).id).toBeUndefined();
+      await select('b');
+      await select('c');
+      await select('', a.id);
+      expect((await pending()).modelId).toBe('c');
+      expect(handle.agent.cancelCalls).toHaveLength(0);
+      expect(order).toEqual(['prompt']);
+      finish();
+      await first;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(order).toEqual(['prompt', 'c']);
+      release();
+      await second;
+      expect(order).toEqual(['prompt', 'c', 'confirmed', 'prompt']);
+      expect((await pending()).id).toBeUndefined();
+    } finally {
+      finish();
+      release();
       await bridge.shutdown();
     }
   });

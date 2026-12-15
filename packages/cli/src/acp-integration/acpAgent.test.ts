@@ -2908,7 +2908,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       experimental.generatedUi = false;
       await expect(context()).resolves.toMatchObject({
         sessionId: 'ui-owner-session',
-        state: { _meta: { generatedUi } },
+        state: { _meta: { generatedUi, modelDefaultScope: 'User' } },
       });
       effectiveGeneratedUi = {
         version: 1,
@@ -6816,6 +6816,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       ) => {
         const sessionMock = {
           sessionId: createdSessionId,
+          getModelDefaultScope: () => 'User',
           getRecoveryStatusForClient: vi.fn().mockReturnValue({
             kind: 'clean',
             canContinue: false,

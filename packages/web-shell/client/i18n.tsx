@@ -4248,6 +4248,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
 
   'model.setVision': 'Set Vision Model',
   'model.switch': 'Switch Model',
+  'model.thisSession': 'This session by default',
+  'model.afterTurn': 'Switch after this turn',
+  'model.alsoDefault': (v) => `Also set as default (${v?.scope})`,
+  'model.pending': (v) => `Next turn: ${v?.model}`,
   'model.unknown': 'unknown',
   'resume.current': 'current',
   'resume.activePrompt': 'active prompt',

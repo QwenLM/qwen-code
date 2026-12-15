@@ -4473,7 +4473,7 @@ describe('ChatPane', () => {
         new MouseEvent('click', { bubbles: true }),
       ),
     );
-    expect(setModel).toHaveBeenCalledWith('gpt-x');
+    expect(setModel).toHaveBeenCalledWith('gpt-x', {});
   });
 
   it("reflects the pane session's current mode and model", () => {

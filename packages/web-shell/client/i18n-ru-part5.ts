@@ -245,6 +245,10 @@ export const RU_PART5: Record<
   'model.invalidVisionTimeout': (v) =>
     `Недопустимое значение --timeout "${v?.value ?? ''}". Укажите целое положительное число секунд, например 60, 60s или 90000ms.`,
   'model.switch': 'Сменить модель',
+  'model.thisSession': 'По умолчанию только этот сеанс',
+  'model.afterTurn': 'Сменить после этого хода',
+  'model.alsoDefault': (v) => `Также задать по умолчанию (${v?.scope})`,
+  'model.pending': (v) => `Следующий ход: ${v?.model}`,
   'model.unknown': 'неизвестно',
   'resume.current': 'текущая',
   'resume.activePrompt': 'активный запрос',

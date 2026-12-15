@@ -126,6 +126,40 @@ describe('Subscription transport', () => {
     ).toEqual([{}, { settingsScope: 'provider' }]);
   });
 
+  it('sends boundary and scope metadata and fails closed on legacy cancellation', async () => {
+    const { client, fetch } = clientWith(200, {});
+    await client.setSessionModel('s', 'a', 'c', {
+      persistDefault: true,
+      atTurnBoundary: true,
+      defaultScope: 'Workspace',
+    });
+    await client.setSessionModel('s', 'a', 'c', {
+      persistDefault: false,
+      atTurnBoundary: true,
+      cancelPending: 'intent',
+    });
+    expect(
+      fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
+    ).toEqual([
+      {
+        modelId: 'a',
+        _meta: {
+          'qwen.session.modelPersistDefault': true,
+          modelAtTurnBoundary: true,
+          modelDefaultScope: 'Workspace',
+        },
+      },
+      {
+        modelId: '',
+        _meta: {
+          'qwen.session.modelPersistDefault': false,
+          modelAtTurnBoundary: true,
+          cancelPendingModel: 'intent',
+        },
+      },
+    ]);
+  });
+
   it('can switch a live session without saving defaults again', async () => {
     const { client, fetch } = clientWith(200, {});
     const modelId = 'qwen3.8-max(qwen-subscription)';

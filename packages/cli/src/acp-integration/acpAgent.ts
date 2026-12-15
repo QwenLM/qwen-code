@@ -9906,6 +9906,7 @@ class QwenAgent implements Agent {
         _meta: {
           ...(generatedUi ? { generatedUi } : {}),
           authType: config.getAuthType(),
+          modelDefaultScope: session.getModelDefaultScope(),
         },
         models: this.buildAvailableModels(config),
         modes: this.buildModesData(config),

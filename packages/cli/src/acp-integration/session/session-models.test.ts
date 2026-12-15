@@ -393,6 +393,7 @@ describe('Session', () => {
           })),
         };
         mockSettings.merged.modelProviders = owner.settings.modelProviders;
+        expect(session.getModelDefaultScope()).toBe(scope);
         const models = wires
           .filter((wire) => wire !== 'invalid')
           .map((wire) => ({
@@ -787,6 +788,19 @@ describe('Session', () => {
         }),
       ).rejects.toThrow('Unknown or stale model route');
 
+      expect(mockConfig.switchModel).not.toHaveBeenCalled();
+      expect(mockSettings.setValue).not.toHaveBeenCalled();
+    });
+
+    it('rejects a stale default target before switching', async () => {
+      expect(session.getModelDefaultScope()).toBe(SettingScope.User);
+      await expect(
+        session.setModel({
+          sessionId: 'test-session-id',
+          modelId: 'qwen3-coder-flash',
+          _meta: { modelDefaultScope: 'Workspace' },
+        }),
+      ).rejects.toThrow('scope changed');
       expect(mockConfig.switchModel).not.toHaveBeenCalled();
       expect(mockSettings.setValue).not.toHaveBeenCalled();
     });
