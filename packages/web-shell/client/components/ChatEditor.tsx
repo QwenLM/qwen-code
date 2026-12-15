@@ -42,11 +42,8 @@ import type {
   SlashArgumentCompleter,
 } from '../completions/slashCompletion';
 import { useI18n } from '../i18n';
-import {
-  reasoningPreviewSupports,
-  useComposerEffort,
-  type SelectionResult,
-} from './use-composer-effort';
+import { ComposerReasoningControls } from './ComposerReasoningControls';
+import { useComposerEffort, type SelectionResult } from './use-composer-effort';
 import type {
   DaemonReasoningControls,
   DaemonWorkflowMode,
@@ -1434,74 +1431,6 @@ function ToolbarPopover({
         )}
       </PopoverContent>
     </Popover>
-  );
-}
-
-function ModelReasoningControls({
-  reasoning,
-  onSelect,
-  busy,
-}: {
-  reasoning: DaemonReasoningControls;
-  onSelect?: ChatEditorProps['onSelectReasoningEffort'];
-  busy: boolean;
-}) {
-  const { t } = useI18n();
-  const select = (value: ReasoningSelection, source?: 'toggle') => {
-    if (!busy) void onSelect?.(value, source);
-  };
-
-  return (
-    <div data-web-shell-model-reasoning>
-      <div className={styles.reasoningThinkingRow} data-web-shell-thinking-row>
-        <span>{t('reasoning.thinking')}</span>
-        <Switch
-          checked={reasoning.enabled}
-          aria-disabled={busy || undefined}
-          disabled={
-            !onSelect ||
-            reasoning.canDisable === false ||
-            (!reasoning.enabled && reasoning.canEnable === false)
-          }
-          aria-label={t('reasoning.thinking')}
-          data-web-shell-thinking-toggle
-          onCheckedChange={(enabled) =>
-            void select(
-              enabled
-                ? (reasoning.enableValue ??
-                    reasoning.defaultEffort ??
-                    'default')
-                : 'none',
-              'toggle',
-            )
-          }
-        />
-      </div>
-      <div
-        className={styles.effortSegments}
-        role="group"
-        aria-label={t('reasoning.effort')}
-      >
-        {reasoning.efforts.map((effort) => (
-          <button
-            key={effort}
-            type="button"
-            className={`${styles.reasoningEffortRow}${
-              reasoning.enabled && reasoning.effort === effort
-                ? ` ${styles.reasoningEffortRowActive}`
-                : ''
-            }`}
-            aria-pressed={reasoning.enabled && reasoning.effort === effort}
-            data-web-shell-effort={effort}
-            disabled={!onSelect || !reasoningPreviewSupports(reasoning, effort)}
-            aria-disabled={busy || undefined}
-            onClick={() => select(effort)}
-          >
-            {t(`reasoning.effort.${effort}`)}
-          </button>
-        ))}
-      </div>
-    </div>
   );
 }
 
@@ -3258,7 +3187,7 @@ export const ChatEditor = memo(
       })
       .slice(0, 3);
     const reasoningControls = reasoning && (
-      <ModelReasoningControls
+      <ComposerReasoningControls
         reasoning={reasoning}
         busy={choices.busy || modelControlsDisabled}
         onSelect={onSelectReasoningEffort ? choices.selectEffort : undefined}
