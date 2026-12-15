@@ -419,7 +419,9 @@ describe('worktree-git-cache metadata fingerprinting & invalidation', () => {
   });
 
   it('stats each git config path exactly once per fingerprint', async () => {
-    const gitDir = git(repo, 'rev-parse', '--absolute-git-dir');
+    const gitDir = fs.realpathSync(
+      git(repo, 'rev-parse', '--absolute-git-dir'),
+    );
     const configPath = join(gitDir, 'config');
     const worktreeConfigPath = join(gitDir, 'config.worktree');
     const lstatSpy = vi.spyOn(fs.promises, 'lstat');
@@ -591,6 +593,36 @@ describe('worktree-git-cache metadata fingerprinting & invalidation', () => {
       rmSync(symlinkDir, { recursive: true, force: true });
     }
   });
+
+  it.each(['config', 'config.worktree'])(
+    'fails closed without caching when git %s stat errors',
+    async (configName) => {
+      const gitDir = fs.realpathSync(
+        git(repo, 'rev-parse', '--absolute-git-dir'),
+      );
+      const configPath = join(gitDir, configName);
+      const realLstat = fs.promises.lstat.bind(fs.promises);
+      vi.spyOn(fs.promises, 'lstat').mockImplementation(async (p) => {
+        if (String(p) === configPath) {
+          throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        }
+        return realLstat(p as Parameters<typeof realLstat>[0], undefined);
+      });
+
+      const fp = await readWorktreeGitMetaFingerprint(repo);
+      expect(fp.kind).toBe('unreadable');
+
+      const cache = new WorktreeGitCache();
+      let loads = 0;
+      const load = async () => ({
+        status: makeStatus(`config-stat-${++loads}`),
+        computedAt: Date.now(),
+      });
+      await cache.getStatus(repo, load);
+      await cache.getStatus(repo, load);
+      expect(loads).toBe(2);
+    },
+  );
 });
 
 describe('git-ignored 300s cache & single-flight coalescing', () => {
