@@ -13,6 +13,9 @@ import { computeTypographyTokens, type TypographyTokens } from './font-scale';
  * operand cannot move the standard-preset line box unnoticed.
  */
 const COMPONENTS_DIR = new URL('../components/', import.meta.url);
+const GLOBALS_CSS = fileURLToPath(
+  new URL('../styles/globals.css', import.meta.url),
+);
 const STANDARD_TOKENS = computeTypographyTokens(1);
 
 const TOKEN_FIELD_BY_CSS_VAR: Record<string, keyof TypographyTokens> = {
@@ -326,5 +329,36 @@ describe('standard preset line-box baseline', () => {
     expect(ratio).not.toBeNull();
     expect(fontPx! * ratio!).toBeGreaterThanOrEqual(20);
     expect(fontPx! * ratio! - 20).toBeLessThanOrEqual(TOLERANCE_PX);
+  });
+
+  it('keeps the globals.css typography token defaults scale-aware', () => {
+    const declarations = new Map<string, string>();
+    postcss.parse(readFileSync(GLOBALS_CSS, 'utf8')).walkRules((rule) => {
+      if (
+        !rule.selector.includes('[data-web-shell-root]') ||
+        rule.selector.includes('.dark')
+      ) {
+        return;
+      }
+      const hasScale = rule.nodes.some(
+        (node) =>
+          node.type === 'decl' && node.prop === '--web-shell-font-scale',
+      );
+      if (!hasScale) return;
+      rule.each((node) => {
+        if (node.type === 'decl') {
+          declarations.set(node.prop, node.value.replace(/\s+/g, ' ').trim());
+        }
+      });
+    });
+    expect(declarations.get('--web-shell-font-scale')).toBe('1');
+    for (const [cssVar, field] of Object.entries(TOKEN_FIELD_BY_CSS_VAR)) {
+      expect(
+        declarations.get(cssVar),
+        `${cssVar} default must scale with --web-shell-font-scale`,
+      ).toBe(
+        `calc(${STANDARD_TOKENS[field]} * var(--web-shell-font-scale, 1))`,
+      );
+    }
   });
 });

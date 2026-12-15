@@ -127,6 +127,7 @@ async function readTypography(page: Page) {
       rootZoom: root ? getComputedStyle(root).zoom : null,
       rootAttr: root?.getAttribute('data-web-shell-font-scale') ?? null,
       portalAttr: portal?.getAttribute('data-web-shell-font-scale') ?? null,
+      rootFontSize: px(root),
       rootBaseVar: root
         ? getComputedStyle(root)
             .getPropertyValue('--web-shell-text-base')
@@ -160,6 +161,7 @@ test('standard preset keeps the reading baseline and restores heading hierarchy 
   expect(m.portalAttr).toBe('standard');
   expect(m.body).toBeCloseTo(14, 1);
   expect(m.rootBaseVar).toBe('14px');
+  expect(m.rootFontSize).toBeCloseTo(14, 1);
   expect(m.inlineCode).toBeCloseTo(13, 1);
   expect(m.composer).toBeCloseTo(14, 1);
   // Surfaces that used to inherit keep inheriting: pinning them smaller would
@@ -206,6 +208,10 @@ test('quick switcher scales every core surface without touching the host root @s
   expect(largest.rootAttr).toBe('xxlarge');
   expect(largest.body).toBeCloseTo(21, 1);
   expect(largest.rootBaseVar).toBe('21px');
+  // The shell root itself must carry the scaled base size so CSS Module text
+  // that inherits (e.g. the sidebar New session label) scales too.
+  expect(largest.rootFontSize).toBeCloseTo(21, 1);
+  expect(largest.newTaskButton).toBeCloseTo(21, 1);
   expect(largest.inlineCode).toBeCloseTo(19.2, 1);
   expect(largest.inlineCode!).toBeGreaterThan(base.inlineCode!);
   expect(largest.h1!).toBeGreaterThan(largest.body!);
