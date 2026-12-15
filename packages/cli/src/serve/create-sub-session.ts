@@ -37,7 +37,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import type { DaemonSubSessionSendResult } from '@qwen-code/sdk/daemon';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
@@ -2132,25 +2132,27 @@ export function createSubSessionLauncher(
       );
       if (recordedCwd !== undefined) {
         let recordedInWorktree = false;
-        try {
-          recordedInWorktree =
-            extractWorktreeFromPath(
-              recordedCwd,
-              worktreeRoot,
-              boundWorkspace,
-            ) !== null ||
-            extractWorktreeFromPath(recordedCwd, worktreeRoot) !== null;
-          if (!recordedInWorktree) {
-            try {
-              recordedInWorktree = lstatSync(
-                join(recordedCwd, '.git'),
-              ).isFile();
-            } catch {
-              // A missing checkout cannot expose its linked-worktree marker.
+        if (resolve(recordedCwd) !== resolve(boundWorkspace)) {
+          try {
+            recordedInWorktree =
+              extractWorktreeFromPath(
+                recordedCwd,
+                worktreeRoot,
+                boundWorkspace,
+              ) !== null ||
+              extractWorktreeFromPath(recordedCwd, worktreeRoot) !== null;
+            if (!recordedInWorktree) {
+              try {
+                recordedInWorktree = lstatSync(
+                  join(recordedCwd, '.git'),
+                ).isFile();
+              } catch {
+                // A missing checkout cannot expose its linked-worktree marker.
+              }
             }
+          } catch {
+            recordedInWorktree = true;
           }
-        } catch {
-          recordedInWorktree = recordedCwd !== boundWorkspace;
         }
         if (recordedInWorktree) {
           throw new Error(

@@ -324,6 +324,31 @@ it('refuses a missing sidecar when the recorded cwd is under another repository 
   }
 });
 
+it('allows an ordinary cold session whose bound workspace is itself a linked worktree', async () => {
+  const fixture = await worktreeFixture();
+  try {
+    await writeFile(
+      path.join(fixture.workspaceCwd, '.git'),
+      'gitdir: /elsewhere\n',
+      'utf8',
+    );
+    await rm(fixture.sidecarPath);
+    const result = await fixture.followUp();
+    expect(result).toMatchObject({
+      sessionId: fixture.sessionId,
+      result: 'ok',
+    });
+    expect(fixture.resumeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: fixture.sessionId,
+        workspaceCwd: fixture.workspaceCwd,
+      }),
+    );
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 it('refuses a missing ownership marker without healing it', async () => {
   const fixture = await worktreeFixture();
   try {
