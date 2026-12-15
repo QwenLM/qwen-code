@@ -485,6 +485,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/tasks/task-observability-messages.transcript-stub.ts',
     ],
     [
+      './client/components/triage/triage-messages.ts',
+      './client/components/triage/triage-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/tasks/ShellTaskDetail.tsx',
       './client/components/tasks/ShellTaskDetail.transcript-stub.tsx',
     ],
