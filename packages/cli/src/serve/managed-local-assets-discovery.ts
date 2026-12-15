@@ -219,16 +219,15 @@ function unsupportedMcpFieldError(
   return undefined;
 }
 
-function extractMcpExtras(raw: Record<string, unknown>):
-  | {
-      extras: {
-        timeoutMs?: number;
-        discoveryTimeoutMs?: number;
-        description?: string;
-        includeTools?: readonly string[];
-      };
-    }
-  | { error: string } {
+function extractMcpExtras(raw: Record<string, unknown>): {
+  extras: {
+    timeoutMs?: number;
+    discoveryTimeoutMs?: number;
+    description?: string;
+    includeTools?: readonly string[];
+  };
+  error?: string;
+} {
   const extras: {
     timeoutMs?: number;
     discoveryTimeoutMs?: number;
@@ -243,6 +242,7 @@ function extractMcpExtras(raw: Record<string, unknown>):
       timeoutMs > MAX_REQUEST_TIMEOUT_MS
     ) {
       return {
+        extras,
         error:
           'MCP timeout must be a positive integer within Managed Runtime limits.',
       };
@@ -257,6 +257,7 @@ function extractMcpExtras(raw: Record<string, unknown>):
       discoveryTimeoutMs > MANAGED_MCP_MAX_DISCOVERY_TIMEOUT_MS
     ) {
       return {
+        extras,
         error:
           'MCP discoveryTimeoutMs must be an integer within Managed Runtime limits.',
       };
@@ -271,6 +272,7 @@ function extractMcpExtras(raw: Record<string, unknown>):
       Buffer.byteLength(description, 'utf8') > MANAGED_MCP_MAX_DESCRIPTION_BYTES
     ) {
       return {
+        extras,
         error: 'MCP description must be a bounded string without NUL bytes.',
       };
     }
@@ -279,6 +281,7 @@ function extractMcpExtras(raw: Record<string, unknown>):
   if (raw['includeTools'] !== undefined) {
     if (!isManagedMcpToolList(raw['includeTools'])) {
       return {
+        extras,
         error: 'MCP includeTools must be an array of non-empty strings.',
       };
     }
@@ -394,8 +397,9 @@ export function discoverUserMcpServers(
           'stdio',
         );
         const extrasResult = extractMcpExtras(raw);
-        if (fieldsError || 'error' in extrasResult) {
-          error = fieldsError ?? extrasResult.error;
+        const combinedError = fieldsError ?? extrasResult.error;
+        if (combinedError) {
+          error = combinedError;
         } else {
           const baseFields = {
             serverId,
@@ -437,8 +441,9 @@ export function discoverUserMcpServers(
             transport,
           );
           const extrasResult = extractMcpExtras(raw);
-          if (fieldsError || 'error' in extrasResult) {
-            error = fieldsError ?? extrasResult.error;
+          const combinedError = fieldsError ?? extrasResult.error;
+          if (combinedError) {
+            error = combinedError;
           } else {
             const baseFields = {
               serverId,
