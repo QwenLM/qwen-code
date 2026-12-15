@@ -791,23 +791,24 @@ BODY
     ossutil_config="${tmp_dir}/.ossutilconfig"
     trap 'rm -rf -- "${tmp_dir}"' EXIT
 
-    if ! command -v ossutil >/dev/null 2>&1; then
-      curl -fsSL --connect-timeout 15 --max-time 300 "${ossutil_url}" -o "${tmp_dir}/ossutil.zip"
-      echo "${ossutil_sha256}  ${tmp_dir}/ossutil.zip" | sha256sum -c -
-      unzip -q "${tmp_dir}/ossutil.zip" -d "${tmp_dir}/unzipped"
-      ossutil_path="$(find "${tmp_dir}/unzipped" -type f \( -name 'ossutil' -o -name 'ossutil64' \) -print -quit)"
-      if [[ -z "${ossutil_path}" ]]; then
-        echo "::error::ossutil binary not found in downloaded archive"
-        exit 1
-      fi
-      chmod +x "${ossutil_path}"
-      mkdir -p "${HOME}/.local/bin"
-      install -m 0755 "${ossutil_path}" "${HOME}/.local/bin/ossutil"
-      export PATH="${HOME}/.local/bin:${PATH}"
+    # This hands ossutil the STS token, and the self-hosted pool keeps $HOME and
+    # PATH between jobs, so run only the pinned, checksum-verified download from
+    # this job's temp dir — never an ambient binary, and install nothing global.
+    curl -fsSL --connect-timeout 15 --max-time 300 "${ossutil_url}" -o "${tmp_dir}/ossutil.zip"
+    echo "${ossutil_sha256}  ${tmp_dir}/ossutil.zip" | sha256sum -c -
+    unzip -q "${tmp_dir}/ossutil.zip" -d "${tmp_dir}/unzipped"
+    ossutil_path="$(find "${tmp_dir}/unzipped" -type f \( -name 'ossutil' -o -name 'ossutil64' \) -print -quit)"
+    if [[ -z "${ossutil_path}" ]]; then
+      echo "::error::ossutil binary not found in downloaded archive"
+      exit 1
     fi
+    ossutil_bin="${tmp_dir}/bin/ossutil"
+    mkdir -p "${tmp_dir}/bin"
+    install -m 0755 "${ossutil_path}" "${ossutil_bin}"
+    export PATH="${tmp_dir}/bin:${PATH}" # the publisher spawns `ossutil` by name
 
     umask 077
-    ossutil config \
+    "${ossutil_bin}" config \
       -e 'https://oss-cn-hangzhou.aliyuncs.com' \
       -i "${ALIBABA_CLOUD_ACCESS_KEY_ID}" \
       -k "${ALIBABA_CLOUD_ACCESS_KEY_SECRET}" \
