@@ -341,14 +341,16 @@ export function useSplitLayout(
     const previousEffectiveLayout = previousEffectiveLayoutRef.current;
     previousEffectiveLayoutRef.current = effectiveLayout;
     const addedPane = paneIds.some((id) => !previous.includes(id));
-    // Every membership change persists the visible survivor proportions.
-    // Additions and returning to column layout both re-apply the pixel floor
-    // so the weight model can never land below the CSS 300px clamp.
+    const removedPane = previous.some((id) => !paneIds.includes(id));
+    // Every membership change persists the visible survivor proportions, then
+    // re-applies the pixel floor so the weight model can never land below the
+    // CSS 300px clamp. Returning to column layout at the current width does
+    // the same; already-above-floor ratios are preserved by the floor itself.
     setRawWeights((current) => reconcilePaneWeights(paneIds, current));
     if (effectiveLayout !== 'columns') return;
     const returnedToColumns =
       previousEffectiveLayout !== 'columns' && paneIds.length > 1;
-    if (!addedPane && !returnedToColumns) return;
+    if (!addedPane && !removedPane && !returnedToColumns) return;
     // Measure at the moment the pane set changes: ref updates only happen in
     // gestures, so a viewport/sidebar shrink must not divide with old geometry.
     const measuredWidth = getContainerWidth?.();

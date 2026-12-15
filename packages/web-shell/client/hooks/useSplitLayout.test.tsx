@@ -472,21 +472,35 @@ describe('useSplitLayout hook', () => {
     expect(narrowed.s2).toBeCloseTo(2 - widened.s2!, 6);
   });
 
-  it('preserves tuned survivor ratios when removing a pane at a narrow viewport where floor math would reset', () => {
+  it('resets to equal widths when removing a pane at a viewport that cannot fit the floor', () => {
     let viewportWidth = 1600;
     const hook = mountHook(['s1', 's2', 's3'], () => viewportWidth);
     act(() => hook.latest().nudgeDivider(0, 1, 1600));
-    const beforeRemove = hook.latest().weights;
-    expect(beforeRemove.s1).toBeGreaterThan(beforeRemove.s2!);
 
-    // At 610px for 2 panes (effective width 600px, minBound === 1), calling
-    // enforcePaneWidthFloor on removal would fall into resetPaneWeights ({1,1}).
+    // At 610px for 2 panes (effective width 600px, minBound === 1), the floor
+    // falls back to equal widths so model and the CSS-clamped layout agree.
     viewportWidth = 610;
     hook.rerender(['s1', 's2']);
     const afterRemove = hook.latest().weights;
-    expect(afterRemove.s1! + afterRemove.s2!).toBeCloseTo(2, 6);
-    expect(afterRemove.s1).toBeGreaterThan(afterRemove.s2!);
-    expect(afterRemove.s1).toBeCloseTo(beforeRemove.s1!, 6);
+    expect(afterRemove.s1).toBeCloseTo(1, 6);
+    expect(afterRemove.s2).toBeCloseTo(1, 6);
+  });
+
+  it('floors a below-minimum survivor when removal follows a viewport shrink', () => {
+    let width = 1544;
+    const hook = mountHook(['a', 'b', 'c'], () => width);
+    act(() => hook.latest().jumpDividerExtreme(0, 'max', width));
+
+    width = 948;
+    hook.rerender(['a', 'b']);
+    const after = hook.latest().weights;
+    const effectiveWidth = width - SPLIT_DIVIDER_WIDTH_PX;
+    const minimum = (SPLIT_MIN_PANE_WIDTH_PX / effectiveWidth) * 2;
+    expect(after.b).toBeCloseTo(minimum, 6);
+    expect(after.a).toBeCloseTo(2 - minimum, 6);
+    expect((after.b! / 2) * effectiveWidth).toBeGreaterThanOrEqual(
+      SPLIT_MIN_PANE_WIDTH_PX - 1e-6,
+    );
   });
 
   it('reconciles the split position before a keyboard nudge after viewport shrink', () => {
@@ -501,13 +515,13 @@ describe('useSplitLayout hook', () => {
     expect(hook.latest().weights.r).toBeCloseTo((345 / 890) * 2, 6);
   });
 
-  it('preserves survivor proportions rather than CSS-clamped removal widths', () => {
+  it('floors survivor weights to the rendered layout when removal shrinks the viewport', () => {
     let width = 1920;
     const hook = mountHook(['l', 'r', 'outlier'], () => width, [900, 300, 700]);
     width = 610;
     hook.rerender(['l', 'r'], [300, 300]);
-    expect(hook.latest().weights.l).toBeCloseTo(1.5, 6);
-    expect(hook.latest().weights.r).toBeCloseTo(0.5, 6);
+    expect(hook.latest().weights.l).toBeCloseTo(1, 6);
+    expect(hook.latest().weights.r).toBeCloseTo(1, 6);
   });
 
   it('keeps tuned column weights intact when a pane is added while grid is active', () => {
@@ -567,7 +581,7 @@ describe('useSplitLayout hook', () => {
     );
   });
 
-  it('keeps the pending column floor when another pane is removed while maximized', () => {
+  it('applies the column floor when another pane is removed while maximized', () => {
     const width = 1000;
     const hook = mountHook(['s1', 's2', 's3'], () => width);
     act(() => hook.latest().jumpDividerExtreme(0, 'min', width));
@@ -639,13 +653,13 @@ describe('useSplitLayout hook', () => {
     let width = 1600;
     const hook = mountHook(['s1', 's2'], () => width);
     act(() => hook.latest().jumpDividerExtreme(0, 'max', width));
+    width = 1000;
     hook.rerender(['s1', 's2'], undefined, true);
-    width = 900;
-    hook.rerender(['s1', 's2'], undefined, false);
+    hook.rerender(['s1', 's2', 's3'], undefined, false);
     const after = hook.latest().weights;
-    const effectiveWidth = width - SPLIT_DIVIDER_WIDTH_PX;
-    for (const id of ['s1', 's2']) {
-      expect((after[id]! / 2) * effectiveWidth).toBeGreaterThanOrEqual(
+    const effectiveWidth = width - 2 * SPLIT_DIVIDER_WIDTH_PX;
+    for (const id of ['s1', 's2', 's3']) {
+      expect((after[id]! / 3) * effectiveWidth).toBeGreaterThanOrEqual(
         SPLIT_MIN_PANE_WIDTH_PX - 1e-6,
       );
     }
