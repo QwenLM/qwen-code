@@ -21,6 +21,7 @@ import { COLLAB_MESSAGES_ZH } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_ZH } from './settings/messages.js';
 import { MANAGED_TASK_MESSAGES_ZH } from './components/managed/managed-task-messages.js';
 import { BROWSER_NOTIFICATION_MESSAGES_ZH } from './browser-notifications/messages.js';
+import { READ_ALOUD_MESSAGES_ZH } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_ZH } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
@@ -30,6 +31,7 @@ import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-li
 import { BACKGROUND_STATUS_MESSAGES_ZH } from './components/background-status-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
+import { CARE_MODE_MESSAGES_ZH } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
@@ -5547,6 +5549,7 @@ export const ZH: Messages = {
   'welcome.titlePrefix': '欢迎使用',
   'welcome.tipLabel': '提示：',
   ...BROWSER_NOTIFICATION_MESSAGES_ZH,
+  ...READ_ALOUD_MESSAGES_ZH,
   ...MCP_APP_MESSAGES_ZH,
   ...VOICE_MESSAGES_ZH,
   ...LIVE_MESSAGES_ZH,
@@ -5568,6 +5571,7 @@ export const ZH: Messages = {
   ...BACKGROUND_STATUS_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
+  ...CARE_MODE_MESSAGES_ZH,
   ...SPREADSHEET_MESSAGES_ZH,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH,
   ...OVERVIEW_MESSAGES_ZH,
