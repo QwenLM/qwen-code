@@ -48,8 +48,7 @@ function parseAttributes(tagAttrs) {
 }
 
 /**
- * Resolves a Vitest `<testsuite name="...">` relative to the directory holding
- * its `junit.xml`, normalized to a POSIX repo-relative path.
+ * Resolves a Vitest suite name relative to its test root.
  */
 export function resolveSuitePath(suiteName, junitRelPath) {
   const cleanSuite = suiteName.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -63,6 +62,9 @@ export function resolveSuitePath(suiteName, junitRelPath) {
     return posix.normalize(cleanSuite);
   }
   const baseDir = posix.dirname(junitRelPath.replace(/\\/g, '/'));
+  if (baseDir === 'packages/web-shell') {
+    return posix.join(baseDir, 'client', cleanSuite);
+  }
   if (!baseDir || baseDir === '.') return posix.normalize(cleanSuite);
   return posix.normalize(posix.join(baseDir, cleanSuite));
 }

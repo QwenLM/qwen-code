@@ -31,6 +31,10 @@ test('resolveSuitePath maps Vitest suite names to repo-relative POSIX paths', ()
     'packages/core/src/ide/ide-client.test.ts',
   );
   assert.equal(
+    resolveSuitePath('App.test.tsx', 'packages/web-shell/junit.xml'),
+    'packages/web-shell/client/App.test.tsx',
+  );
+  assert.equal(
     resolveSuitePath(
       'src/ChannelBase.test.ts',
       'packages/channels/base/junit.xml',
