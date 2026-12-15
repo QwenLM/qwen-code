@@ -9668,12 +9668,16 @@ export class WorkspaceDaemonClient {
     );
   }
 
-  workspaceGitHubPullRequests(): Promise<DaemonGitHubPullRequestList> {
+  workspaceGitHubPullRequests(options?: {
+    refresh?: boolean;
+    signal?: AbortSignal;
+  }): Promise<DaemonGitHubPullRequestList> {
+    const suffix = options?.refresh ? '/github/prs?refresh=1' : '/github/prs';
     return this.client.workspaceJsonRequest<DaemonGitHubPullRequestList>(
       this.workspaceSelector,
-      '/github/prs',
+      suffix,
       'GET /workspaces/:workspace/github/prs',
-      { mode: 'rest' },
+      { mode: 'rest', ...(options?.signal ? { signal: options.signal } : {}) },
     );
   }
 

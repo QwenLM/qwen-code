@@ -4,6 +4,143 @@
   min-height: 50vh;
 }
 
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.toolbarMeta {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.toolbarButton,
+.retryButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+
+.toolbarButton:hover:not(:disabled),
+.retryButton:hover:not(:disabled) {
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.08));
+}
+
+.toolbarButton:focus-visible,
+.retryButton:focus-visible {
+  outline: 2px solid var(--agent-blue-500);
+  outline-offset: 2px;
+}
+
+.toolbarButton:disabled,
+.retryButton:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.spinIcon {
+  animation: prsToolbarSpin 0.9s linear infinite;
+}
+
+@keyframes prsToolbarSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinIcon {
+    animation: none;
+  }
+}
+
+.refreshErrorBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 8px 10px 4px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--error-color) 40%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--error-color) 10%, transparent);
+  color: var(--foreground);
+  font-size: 12px;
+}
+
+.refreshErrorBody {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.errorIcon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--error-color);
+}
+
+.refreshErrorText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.refreshErrorTitle {
+  font-weight: 500;
+  color: var(--error-color);
+}
+
+.errorState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px 16px;
+  text-align: center;
+}
+
+.errorTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--foreground);
+  white-space: pre-wrap;
+}
+
+.errorDetail {
+  margin: 0;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .placeholder {
   padding: 24px 12px;
   text-align: center;
@@ -117,6 +254,23 @@
   color: var(--muted-foreground);
 }
 
+.prStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.prRowActions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.prRowActions:empty {
+  display: none;
+}
+
 .prMeta {
   padding-inline-start: 20px;
   font-size: 11px;
@@ -124,4 +278,79 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .toolbar {
+    padding: 6px 8px 10px;
+  }
+
+  .refreshErrorBanner {
+    flex-direction: column;
+    align-items: flex-start;
+    margin: 8px 8px 4px;
+  }
+
+  .prRow {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 10px 8px;
+  }
+
+  .prMain {
+    width: 100%;
+  }
+
+  .prLine {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .stateOpen,
+  .stateDraft {
+    margin-top: 4px;
+  }
+
+  .prTitle {
+    flex: 1 1 calc(100% - 22px);
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .prStatus {
+    flex-basis: 100%;
+    padding-inline-start: 18px;
+  }
+
+  .prMeta {
+    padding-inline-start: 18px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .prRowActions {
+    padding-inline-start: 18px;
+  }
+}
+
+@media (pointer: coarse) {
+  .toolbarButton,
+  .retryButton {
+    min-height: 44px;
+    padding: 8px 14px;
+  }
+
+  .prMain {
+    min-height: 44px;
+    justify-content: center;
+    padding-block: 4px;
+  }
+
+  .prRowActions button {
+    min-height: 44px;
+  }
 }

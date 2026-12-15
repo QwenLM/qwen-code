@@ -32,6 +32,7 @@ import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-me
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
+import { WORKSPACE_PRS_S1_MESSAGES_ZH } from './components/dialogs/workspace-prs-s1-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
@@ -5563,5 +5564,6 @@ export const ZH: Messages = {
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH,
   ...OVERVIEW_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
+  ...WORKSPACE_PRS_S1_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
 };

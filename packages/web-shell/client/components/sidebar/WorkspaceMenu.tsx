@@ -22,6 +22,7 @@ import {
   FolderOpenIcon,
   GitBranchIcon,
   GitForkIcon,
+  GitPullRequestIcon,
   PencilIcon,
   PlusIcon,
   PlugIcon,
@@ -64,6 +65,7 @@ export interface WorkspaceMenuActions {
   openTerminal?: () => void;
   newSession?: () => void;
   newWorktreeSession?: () => void;
+  openPullRequests?: () => void;
   createGroup?: () => void;
   moveUp?: () => void;
   moveDown?: () => void;
@@ -131,6 +133,7 @@ export function hasWorkspaceMenuActions(
       actions.openTerminal ||
       actions.newSession ||
       actions.newWorktreeSession ||
+      actions.openPullRequests ||
       actions.createGroup ||
       actions.moveUp ||
       actions.moveDown ||
@@ -255,6 +258,19 @@ export function WorkspaceMenu({
       >
         <GitForkIcon />
         {t('sidebar.newWorktreeTask')}
+      </DropdownMenuItem>,
+    );
+  }
+  if (actions.openPullRequests) {
+    primary.push(
+      <DropdownMenuItem
+        key="pull-requests"
+        className={itemClass}
+        data-web-shell-workspace-menu-prs
+        onSelect={actions.openPullRequests}
+      >
+        <GitPullRequestIcon />
+        {t('githubPrs.title')}
       </DropdownMenuItem>,
     );
   }

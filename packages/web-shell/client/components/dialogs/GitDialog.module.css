@@ -10,6 +10,8 @@
   padding: 0 0 8px;
   margin-bottom: 8px;
   border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .tab {
@@ -21,6 +23,23 @@
   cursor: pointer;
   font: inherit;
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (pointer: coarse) {
+  .tab {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    padding: 8px 10px;
+  }
+}
+
+@media (max-width: 640px) {
+  .tab {
+    padding-inline: 8px;
+  }
 }
 
 .tab:hover,

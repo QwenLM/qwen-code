@@ -108,8 +108,15 @@ function pr(overrides: Partial<DaemonGitHubPullRequest> = {}) {
 function listPayload(
   pullRequests: DaemonGitHubPullRequest[],
   available = true,
+  fetchedAt?: number,
 ) {
-  return { v: 1 as const, workspaceCwd: '/repo', available, pullRequests };
+  return {
+    v: 1 as const,
+    workspaceCwd: '/repo',
+    available,
+    pullRequests,
+    ...(fetchedAt !== undefined ? { fetchedAt } : {}),
+  };
 }
 
 describe('GitHubPrsContent', () => {
@@ -375,5 +382,245 @@ describe('GitHubPrsContent', () => {
     expect(openWatch).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'watching' }),
     );
+  });
+
+  it('shows the updated timestamp and refreshes without blanking existing PRs', async () => {
+    const initialFetchedAt = Date.now() - 120_000;
+    let resolveRefresh!: (value: ReturnType<typeof listPayload>) => void;
+    workspaceGitHubPullRequests
+      .mockResolvedValueOnce(listPayload([pr()], true, initialFetchedAt))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRefresh = resolve;
+          }),
+      );
+
+    mount();
+    await flush();
+
+    expect(
+      document.body.querySelector('[data-testid="github-prs-updated-at"]')
+        ?.textContent,
+    ).toContain('Updated 2 minutes ago');
+
+    const refreshBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="github-prs-refresh"]',
+    )!;
+    expect(refreshBtn).toBeTruthy();
+
+    await act(async () => {
+      refreshBtn.click();
+    });
+
+    expect(workspaceGitHubPullRequests).toHaveBeenLastCalledWith({
+      refresh: true,
+      signal: expect.any(AbortSignal),
+    });
+    expect(refreshBtn.disabled).toBe(true);
+    expect(refreshBtn.getAttribute('aria-busy')).toBe('true');
+    expect(refreshBtn.textContent).toContain('Refreshing…');
+    // Existing list must stay rendered while refreshing.
+    expect(document.body.textContent).toContain('Fix the flaky test');
+
+    const nextFetchedAt = Date.now();
+    await act(async () => {
+      resolveRefresh(
+        listPayload(
+          [pr(), pr({ number: 99, title: 'Newly opened PR' })],
+          true,
+          nextFetchedAt,
+        ),
+      );
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(refreshBtn.disabled).toBe(false);
+    expect(refreshBtn.getAttribute('aria-busy')).toBeNull();
+    expect(document.body.textContent).toContain('Newly opened PR');
+    expect(
+      document.body.querySelector('[data-testid="github-prs-updated-at"]')
+        ?.textContent,
+    ).toContain('Updated now');
+  });
+
+  it('keeps existing PRs visible and shows a non-blocking sanitized error banner when refresh fails', async () => {
+    workspaceGitHubPullRequests
+      .mockResolvedValueOnce(listPayload([pr()], true, Date.now() - 60_000))
+      .mockRejectedValueOnce({
+        body: {
+          code: 'github_prs_failed',
+          error: 'API rate limit exceeded for <workspace>',
+        },
+      })
+      .mockResolvedValueOnce(
+        listPayload(
+          [pr(), pr({ number: 55, title: 'Recovered PR' })],
+          true,
+          Date.now(),
+        ),
+      );
+
+    mount();
+    await flush();
+
+    const refreshBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="github-prs-refresh"]',
+    )!;
+    await act(async () => {
+      refreshBtn.click();
+    });
+    await flush();
+
+    const banner = document.body.querySelector(
+      '[data-testid="github-prs-refresh-error"]',
+    );
+    expect(banner?.getAttribute('role')).toBe('alert');
+    expect(banner?.textContent).toContain('Failed to refresh pull requests');
+    expect(
+      banner?.querySelector('[data-testid="github-prs-error-detail"]')
+        ?.textContent,
+    ).toBe('API rate limit exceeded for <workspace>');
+    // Existing PR remains visible beneath the banner.
+    expect(document.body.textContent).toContain('Fix the flaky test');
+
+    const retryBtn = banner?.querySelector<HTMLButtonElement>(
+      '[data-testid="github-prs-retry"]',
+    );
+    expect(retryBtn).toBeTruthy();
+    await act(async () => {
+      retryBtn!.click();
+    });
+    await flush();
+
+    expect(
+      document.body.querySelector('[data-testid="github-prs-refresh-error"]'),
+    ).toBeNull();
+    expect(document.body.textContent).toContain('Recovered PR');
+  });
+
+  it('shows sanitized diagnostic text and a working retry button on initial load failure', async () => {
+    workspaceGitHubPullRequests
+      .mockRejectedValueOnce({
+        body: {
+          code: 'github_prs_failed',
+          error:
+            'gh: To get started with GitHub CLI, please run: gh auth login',
+        },
+      })
+      .mockResolvedValueOnce(listPayload([pr()], true, Date.now()));
+
+    mount();
+    await flush();
+
+    expect(document.body.textContent).toContain('Failed to load pull requests');
+    expect(
+      document.body.querySelector('[data-testid="github-prs-error-detail"]')
+        ?.textContent,
+    ).toBe('gh: To get started with GitHub CLI, please run: gh auth login');
+
+    const retryBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="github-prs-retry"]',
+    )!;
+    await act(async () => {
+      retryBtn.click();
+    });
+    await flush();
+
+    expect(workspaceGitHubPullRequests).toHaveBeenLastCalledWith({
+      refresh: true,
+      signal: expect.any(AbortSignal),
+    });
+    expect(document.body.textContent).toContain('Fix the flaky test');
+  });
+
+  it('shows sanitized detail and retry button when gh CLI is unavailable', async () => {
+    workspaceGitHubPullRequests
+      .mockRejectedValueOnce({
+        body: {
+          code: 'github_cli_unavailable',
+          error: 'gh binary missing on host',
+        },
+      })
+      .mockResolvedValueOnce(listPayload([pr()], true, Date.now()));
+
+    mount();
+    await flush();
+
+    expect(document.body.textContent).toContain(
+      'GitHub CLI (gh) is not installed',
+    );
+    expect(
+      document.body.querySelector('[data-testid="github-prs-error-detail"]')
+        ?.textContent,
+    ).toBe('gh binary missing on host');
+
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="github-prs-retry"]')!
+        .click();
+    });
+    await flush();
+
+    expect(document.body.textContent).toContain('Fix the flaky test');
+  });
+
+  it('keeps the toolbar and refresh action available on an empty PR list', async () => {
+    workspaceGitHubPullRequests
+      .mockResolvedValueOnce(listPayload([], true, Date.now() - 60_000))
+      .mockResolvedValueOnce(listPayload([pr()], true, Date.now()));
+
+    mount();
+    await flush();
+
+    expect(document.body.textContent).toContain('No open pull requests');
+    const refreshBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="github-prs-refresh"]',
+    )!;
+    expect(refreshBtn).toBeTruthy();
+
+    await act(async () => {
+      refreshBtn.click();
+    });
+    await flush();
+
+    expect(document.body.textContent).toContain('Fix the flaky test');
+  });
+
+  it('aborts an in-flight pull requests fetch when unmounted', async () => {
+    let observedSignal: AbortSignal | undefined;
+    workspaceGitHubPullRequests.mockImplementationOnce(
+      (opts?: { signal?: AbortSignal }) => {
+        observedSignal = opts?.signal;
+        return new Promise(() => {});
+      },
+    );
+
+    mount();
+    await flush();
+
+    expect(observedSignal).toBeDefined();
+    expect(observedSignal?.aborted).toBe(false);
+
+    act(() => root.unmount());
+    expect(observedSignal?.aborted).toBe(true);
+  });
+
+  it('localizes the toolbar labels in zh-CN', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(
+      listPayload([pr()], true, Date.now() - 120_000),
+    );
+    mount('zh-CN');
+    await flush();
+
+    expect(
+      document.body.querySelector('[data-testid="github-prs-updated-at"]')
+        ?.textContent,
+    ).toContain('更新于');
+    expect(
+      document.body.querySelector('[data-testid="github-prs-refresh"]')
+        ?.textContent,
+    ).toBe('刷新');
   });
 });

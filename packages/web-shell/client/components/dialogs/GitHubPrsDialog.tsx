@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   CheckIcon,
   ClockIcon,
@@ -22,19 +28,13 @@ import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
+import {
+  GitHubPrsErrorState,
+  GitHubPrsToolbar,
+  parsePrsLoadError,
+  type PrsLoadError,
+} from './GitHubPrsToolbar';
 import styles from './GitHubPrsDialog.module.css';
-
-function errorCode(error: unknown): string | null {
-  const body =
-    error && typeof error === 'object'
-      ? (error as { body?: unknown }).body
-      : undefined;
-  const code =
-    body && typeof body === 'object'
-      ? (body as { code?: unknown }).code
-      : undefined;
-  return typeof code === 'string' ? code : null;
-}
 
 function ChecksIcon({ checks }: { checks: DaemonGitHubPullRequestChecks }) {
   const { t } = useI18n();
@@ -102,9 +102,13 @@ function PullRequestRow({
     ) : null;
   const needsAutofixAttention =
     pr.checks === 'failing' || pr.reviewDecision === 'changes_requested';
+  const hasChecks =
+    pr.checks === 'passing' ||
+    pr.checks === 'failing' ||
+    pr.checks === 'pending';
 
   return (
-    <div className={styles.prRow}>
+    <div className={styles.prRow} data-testid={`github-pr-row-${pr.number}`}>
       <a
         href={pr.url}
         target="_blank"
@@ -121,8 +125,12 @@ function PullRequestRow({
             }
           />
           <span className={styles.prTitle}>{pr.title}</span>
-          {reviewBadge}
-          <ChecksIcon checks={pr.checks} />
+          {(reviewBadge || hasChecks) && (
+            <span className={styles.prStatus}>
+              {reviewBadge}
+              <ChecksIcon checks={pr.checks} />
+            </span>
+          )}
         </span>
         <span className={styles.prMeta}>
           #{pr.number} · {pr.headRefName}
@@ -130,14 +138,16 @@ function PullRequestRow({
           {timeAgo(pr.updatedAt, now, language)}
         </span>
       </a>
-      <AutofixPrActionButton
-        prNumber={pr.number}
-        prUrl={pr.url}
-        prState={pr.state}
-        workspaceCwd={workspaceCwd}
-        prominent={needsAutofixAttention}
-        onTriggered={onActionTriggered}
-      />
+      <div className={styles.prRowActions}>
+        <AutofixPrActionButton
+          prNumber={pr.number}
+          prUrl={pr.url}
+          prState={pr.state}
+          workspaceCwd={workspaceCwd}
+          prominent={needsAutofixAttention}
+          onTriggered={onActionTriggered}
+        />
+      </div>
     </div>
   );
 }
@@ -155,34 +165,88 @@ export function GitHubPrsContent({
   const { t } = useI18n();
   const [list, setList] = useState<DaemonGitHubPullRequestList | null>(null);
   const [loading, setLoading] = useState(true);
-  const [failure, setFailure] = useState<string | null>(null);
-  const [now, setNow] = useState(Date.now() / 1000);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<PrsLoadError | null>(null);
+  const [refreshError, setRefreshError] = useState<PrsLoadError | null>(null);
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  const listRef = useRef<DaemonGitHubPullRequestList | null>(null);
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now() / 1000), 60_000);
     return () => clearInterval(id);
   }, []);
 
+  const loadPullRequests = useCallback(
+    (mode: 'initial' | 'refresh') => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const seq = ++requestSeqRef.current;
+
+      if (mode === 'initial') {
+        listRef.current = null;
+        setList(null);
+        setLoading(true);
+        setRefreshing(false);
+        setError(null);
+        setRefreshError(null);
+      } else if (listRef.current === null) {
+        setLoading(true);
+        setRefreshing(false);
+        setError(null);
+        setRefreshError(null);
+      } else {
+        setRefreshing(true);
+        setRefreshError(null);
+      }
+
+      const options =
+        mode === 'refresh'
+          ? { refresh: true, signal: controller.signal }
+          : { signal: controller.signal };
+
+      void client
+        .workspaceByCwd(workspaceCwd)
+        .workspaceGitHubPullRequests(options)
+        .then((result) => {
+          if (requestSeqRef.current !== seq || controller.signal.aborted) {
+            return;
+          }
+          listRef.current = result;
+          setList(result);
+          setNow(Date.now() / 1000);
+          setError(null);
+          setRefreshError(null);
+          setLoading(false);
+          setRefreshing(false);
+        })
+        .catch((err: unknown) => {
+          if (requestSeqRef.current !== seq || controller.signal.aborted) {
+            return;
+          }
+          const parsed = parsePrsLoadError(err);
+          if (listRef.current !== null) {
+            setRefreshError(parsed);
+          } else {
+            setError(parsed);
+          }
+          setLoading(false);
+          setRefreshing(false);
+        });
+    },
+    [client, workspaceCwd],
+  );
+
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setFailure(null);
-    client
-      .workspaceByCwd(workspaceCwd)
-      .workspaceGitHubPullRequests()
-      .then((result) => {
-        if (!cancelled) setList(result);
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) setFailure(errorCode(error) ?? 'unknown');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    loadPullRequests('initial');
     return () => {
-      cancelled = true;
+      requestSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
     };
-  }, [client, workspaceCwd]);
+  }, [loadPullRequests]);
 
   const subtitle = list?.available
     ? t('githubPrs.subtitle', { count: list.pullRequests.length })
@@ -192,34 +256,44 @@ export function GitHubPrsContent({
     onSubtitleChange?.(subtitle);
   }, [onSubtitleChange, subtitle]);
 
+  const handleRefresh = useCallback(() => {
+    loadPullRequests('refresh');
+  }, [loadPullRequests]);
+
   let body: ReactNode;
-  if (loading) {
+  if (loading && !list) {
     body = <div className={styles.placeholder}>{t('githubPrs.loading')}</div>;
-  } else if (failure === 'github_cli_unavailable') {
-    body = (
-      <div className={styles.placeholder}>{t('githubPrs.cliUnavailable')}</div>
-    );
-  } else if (failure !== null) {
-    body = <div className={styles.placeholder}>{t('githubPrs.error')}</div>;
+  } else if (error && !list) {
+    body = <GitHubPrsErrorState error={error} onRetry={handleRefresh} />;
   } else if (!list || !list.available) {
     body = (
       <div className={styles.placeholder}>{t('githubPrs.unavailable')}</div>
     );
-  } else if (list.pullRequests.length === 0) {
-    body = <div className={styles.placeholder}>{t('githubPrs.empty')}</div>;
   } else {
     body = (
-      <div className={styles.prList}>
-        {list.pullRequests.map((pr) => (
-          <PullRequestRow
-            key={pr.number}
-            pr={pr}
-            now={now}
-            workspaceCwd={workspaceCwd}
-            onActionTriggered={onActionTriggered}
-          />
-        ))}
-      </div>
+      <>
+        <GitHubPrsToolbar
+          fetchedAt={list.fetchedAt}
+          refreshing={refreshing}
+          refreshError={refreshError}
+          onRefresh={handleRefresh}
+        />
+        {list.pullRequests.length === 0 ? (
+          <div className={styles.placeholder}>{t('githubPrs.empty')}</div>
+        ) : (
+          <div className={styles.prList}>
+            {list.pullRequests.map((pr) => (
+              <PullRequestRow
+                key={pr.number}
+                pr={pr}
+                now={now}
+                workspaceCwd={workspaceCwd}
+                onActionTriggered={onActionTriggered}
+              />
+            ))}
+          </div>
+        )}
+      </>
     );
   }
 

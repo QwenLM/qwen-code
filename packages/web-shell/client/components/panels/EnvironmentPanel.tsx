@@ -89,6 +89,7 @@ interface EnvironmentPanelProps {
   onOpenGitCommit?: () => void;
   onOpenGitWorktrees?: () => void;
   onOpenGitLog?: () => void;
+  onOpenGitPrs?: () => void;
   onOpenAgent?: (task: DaemonSessionAgentTaskStatus) => void;
   onOpenAgentWorkflow?: () => void;
   onOpenSubSession?: (task: DaemonSessionSubSessionTaskStatus) => void;
@@ -241,6 +242,7 @@ export function EnvironmentPanel({
   onOpenGitCommit,
   onOpenGitWorktrees,
   onOpenGitLog,
+  onOpenGitPrs,
   onOpenAgent,
   onOpenAgentWorkflow,
   onOpenSubSession,
@@ -542,6 +544,7 @@ export function EnvironmentPanel({
                   onOpenCommit={onOpenGitCommit}
                   onOpenWorktrees={onOpenGitWorktrees}
                   onOpenLog={onOpenGitLog}
+                  onOpenPrs={onOpenGitPrs}
                 >
                   <button
                     type="button"

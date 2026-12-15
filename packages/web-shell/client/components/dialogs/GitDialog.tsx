@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
+import { workspaceLabelForCwd } from '../../utils/workspace';
 import { Markdown } from '../messages/Markdown';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { DialogShell } from './DialogShell';
@@ -637,10 +638,18 @@ export function GitDialog({
     t,
   ]);
 
+  const workspaceLabel = workspaceCwd
+    ? workspaceLabelForCwd(workspaceCwd, capabilities?.workspaces)
+    : undefined;
+  const dialogSubtitle =
+    workspaceLabel && subtitle
+      ? `${workspaceLabel} · ${subtitle}`
+      : (workspaceLabel ?? subtitle);
+
   return (
     <DialogShell
       title={t(TITLE_KEYS[isCommit ? 'commit' : clampedTab])}
-      subtitle={subtitle}
+      subtitle={dialogSubtitle}
       size="xl"
       allowFullscreen
       onClose={onClose}

@@ -1317,4 +1317,43 @@ describe('GitDialog', () => {
       sessionTitle: 'Autofix PR #108',
     });
   });
+
+  it('includes the workspace label in the dialog subtitle for Pull requests', async () => {
+    mockState.capabilities = {
+      features: ['workspace_github_prs'],
+      workspaces: [
+        {
+          id: 'ws-1',
+          cwd: '/repo',
+          displayName: 'Core API',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    };
+    workspaceGitHubPullRequests.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      fetchedAt: Date.now(),
+      pullRequests: [
+        {
+          number: 42,
+          title: 'PR one',
+          url: 'https://github.com/o/r/pull/42',
+          author: 'octocat',
+          headRefName: 'feat/one',
+          state: 'open',
+          reviewDecision: 'approved',
+          checks: 'passing',
+          updatedAt: Math.floor(Date.now() / 1000) - 60,
+        },
+      ],
+    });
+    mount('prs');
+    await flush();
+
+    const dialog = document.body.querySelector('[data-web-shell-dialog]');
+    expect(dialog?.textContent).toContain('Core API · 1 open');
+  });
 });

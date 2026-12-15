@@ -15264,6 +15264,16 @@ export function App({
       view: 'log',
     });
   }, [connection.sessionId, gitDiffWorkspaceCwd, sessionWorktree]);
+  const handleOpenPrs = useCallback(() => {
+    if (!gitDiffWorkspaceCwd) return;
+    setGitDialog({
+      workspaceCwd: gitDiffWorkspaceCwd,
+      gitCwd: sessionWorktree?.path,
+      view: 'prs',
+    });
+  }, [gitDiffWorkspaceCwd, sessionWorktree?.path]);
+  const currentGitPrsHandler =
+    gitDiffWorkspaceCwd && gitHubPrsSupported ? handleOpenPrs : undefined;
   // "Create branch here": the daemon branches the detached checkout in
   // place; only the local branch metadata changes.
   const handleCreateWorktreeBranch = useCallback(
@@ -28108,6 +28118,12 @@ export function App({
                           })
                       : undefined
                   }
+                  onOpenGitPrs={
+                    projectFeaturesAvailable && gitHubPrsSupported
+                      ? (workspaceCwd) =>
+                          setGitDialog({ workspaceCwd, view: 'prs' })
+                      : undefined
+                  }
                   onOpenAddWorkspace={
                     dynamicWorkspaceRegistrationSupported ||
                     hasRemoteWorkspaceLocation ||
@@ -30781,6 +30797,7 @@ export function App({
                           onOpenLog: gitDiffWorkspaceCwd
                             ? handleOpenLog
                             : undefined,
+                          onOpenPrs: currentGitPrsHandler,
                           onCreateWorktreeBranch:
                             sessionWorktree &&
                             !sessionWorktree.branch &&
@@ -31061,6 +31078,9 @@ export function App({
                   workspaceContextActive && gitDiffWorkspaceCwd
                     ? handleOpenLog
                     : undefined
+                }
+                onOpenGitPrs={
+                  workspaceContextActive ? currentGitPrsHandler : undefined
                 }
                 onOpenAgent={openEnvironmentAgent}
                 onOpenAgentWorkflow={

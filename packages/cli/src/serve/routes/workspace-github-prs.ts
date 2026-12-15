@@ -21,6 +21,7 @@ import {
   type FetchGitHubPullRequestFilesResult,
   type FetchGitHubPullRequestsResult,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
 import { safeBody } from '../server/request-helpers.js';
@@ -115,47 +116,82 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
 ): void {
   const ttlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
 
-  // Closure-scoped, per-workspace PR cache (one daemon per process). `gh pr
-  // list` with CI rollup is the slow part (multi-second GitHub round-trips),
-  // and the panel is glanceable, so a short TTL turns repeat opens instant.
-  // A pending load is reused regardless of age, so concurrent opens share one
-  // `gh` spawn even when it outlives the TTL; the window starts once the load
-  // settles. Only `ok` results are cached — `cli_unavailable` / `failed` /
-  // `not_a_repo` clear the entry so the next open retries (gh may since have
-  // been installed or authed, or the workspace may have become a repo).
+  // Closure-scoped, git-root-normalized PR cache (one daemon per process).
+  // `gh pr list` with CI rollup is the slow part (multi-second GitHub
+  // round-trips), so normalizing keys via `findGitRoot` lets checkouts and
+  // subdirectories of the same repository share one warm snapshot and save gh
+  // quota. A pending load is reused regardless of age or `?refresh=1`, so
+  // concurrent opens or refreshes coalesce onto one `gh` spawn. Only `ok`
+  // results are cached; failures, `not_a_repo`, and aborted loads clear the
+  // entry immediately.
+  interface CachedPrsOutcome {
+    result: FetchGitHubPullRequestsResult;
+    fetchedAt: number;
+  }
   interface PrsCacheEntry {
-    promise: Promise<FetchGitHubPullRequestsResult>;
+    promise: Promise<CachedPrsOutcome>;
+    settled: boolean;
     settledAt: number | null;
+    abortController: AbortController;
+    activeSubscribers: number;
   }
   const cache = new Map<string, PrsCacheEntry>();
 
-  const getPullRequests = (
+  const resolvePrCacheKey = (cwd: string): string => findGitRoot(cwd) ?? cwd;
+
+  const invalidatePrsCache = (cwd: string): void => {
+    cache.delete(resolvePrCacheKey(cwd));
+  };
+
+  const acquirePullRequestsEntry = (
     workspaceCwd: string,
-    env?: Readonly<Record<string, string | undefined>>,
-  ): Promise<FetchGitHubPullRequestsResult> => {
+    env: Readonly<Record<string, string | undefined>> | undefined,
+    refresh: boolean,
+  ): { cacheKey: string; entry: PrsCacheEntry } => {
+    const cacheKey = resolvePrCacheKey(workspaceCwd);
     const now = Date.now();
-    const existing = cache.get(workspaceCwd);
-    const fresh =
+    const existing = cache.get(cacheKey);
+    const reusable =
       existing !== undefined &&
-      (existing.settledAt === null || now - existing.settledAt < ttlMs);
-    if (!fresh) {
-      const entry: PrsCacheEntry = {
-        promise: fetchGitHubPullRequests(workspaceCwd, env),
-        settledAt: null,
-      };
-      cache.set(workspaceCwd, entry);
-      entry.promise.then(
-        (result) => {
-          if (cache.get(workspaceCwd) !== entry) return;
-          if (result.kind === 'ok') entry.settledAt = Date.now();
-          else cache.delete(workspaceCwd);
-        },
-        () => {
-          if (cache.get(workspaceCwd) === entry) cache.delete(workspaceCwd);
-        },
-      );
+      (!existing.settled ||
+        (!refresh &&
+          existing.settledAt !== null &&
+          now - existing.settledAt < ttlMs));
+    if (reusable) {
+      return { cacheKey, entry: existing };
     }
-    return cache.get(workspaceCwd)!.promise;
+
+    const abortController = new AbortController();
+    const entry: PrsCacheEntry = {
+      promise: Promise.resolve({
+        result: { kind: 'not_a_repo' },
+        fetchedAt: 0,
+      }),
+      settled: false,
+      settledAt: null,
+      abortController,
+      activeSubscribers: 0,
+    };
+    entry.promise = fetchGitHubPullRequests(workspaceCwd, env, {
+      signal: abortController.signal,
+    }).then(
+      (result) => {
+        const fetchedAt = Date.now();
+        entry.settled = true;
+        if (cache.get(cacheKey) === entry) {
+          if (result.kind === 'ok') entry.settledAt = fetchedAt;
+          else cache.delete(cacheKey);
+        }
+        return { result, fetchedAt };
+      },
+      (err) => {
+        entry.settled = true;
+        if (cache.get(cacheKey) === entry) cache.delete(cacheKey);
+        throw err;
+      },
+    );
+    cache.set(cacheKey, entry);
+    return { cacheKey, entry };
   };
 
   // In-flight coalescing for the files route: concurrent requests for the same
@@ -193,13 +229,52 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     );
     if (!runtime) return;
     if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
+    try {
+      runtime.generationGuard?.assertOpen();
+    } catch (err) {
+      if (sendGenerationClosedError(res, err)) return;
+      deps.sendBridgeError(res, err, { route });
+      return;
+    }
+    if (res.writableEnded || res.destroyed) return;
+
+    const refresh =
+      req.query['refresh'] === '1' || req.query['refresh'] === 'true';
 
     applyReadHeaders(res);
+    let releaseSubscriber: ((disconnected: boolean) => void) | undefined;
     try {
-      const result = await getPullRequests(
+      const { cacheKey, entry } = acquirePullRequestsEntry(
         runtime.workspaceCwd,
         runtime.env.effectiveEnv,
+        refresh,
       );
+
+      const subscribed = !entry.settled;
+      let released = false;
+      const onClose = (): void => {
+        if (!res.writableEnded) {
+          releaseSubscriber?.(true);
+        }
+      };
+      releaseSubscriber = (disconnected: boolean): void => {
+        if (!subscribed || released) return;
+        released = true;
+        res.off('close', onClose);
+        entry.activeSubscribers = Math.max(0, entry.activeSubscribers - 1);
+        if (disconnected && !entry.settled && entry.activeSubscribers === 0) {
+          if (cache.get(cacheKey) === entry) cache.delete(cacheKey);
+          entry.abortController.abort();
+        }
+      };
+      if (subscribed) {
+        entry.activeSubscribers += 1;
+        res.on('close', onClose);
+      }
+
+      const { result, fetchedAt } = await entry.promise;
+      runtime.generationGuard?.assertOpen();
+      if (res.writableEnded || res.destroyed) return;
       switch (result.kind) {
         case 'ok':
           res.status(200).json({
@@ -207,6 +282,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
             workspaceCwd: runtime.workspaceCwd,
             available: true,
             pullRequests: result.pullRequests,
+            fetchedAt,
           });
           return;
         case 'not_a_repo':
@@ -258,7 +334,11 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           );
       }
     } catch (err) {
+      if (sendGenerationClosedError(res, err)) return;
+      if (res.writableEnded || res.destroyed) return;
       deps.sendBridgeError(res, err, { route });
+    } finally {
+      releaseSubscriber?.(false);
     }
   });
 
@@ -589,6 +669,10 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         );
         switch (result.kind) {
           case 'ok':
+            invalidatePrsCache(runtime.workspaceCwd);
+            if (cwd !== runtime.workspaceCwd) {
+              invalidatePrsCache(cwd);
+            }
             res.status(201).json({ url: result.url, number: result.number });
             return;
           case 'not_a_repo':
