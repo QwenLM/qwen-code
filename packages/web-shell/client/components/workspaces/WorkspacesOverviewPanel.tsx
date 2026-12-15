@@ -55,6 +55,7 @@ import { WorkspaceRemovalDialog } from './WorkspaceRemovalDialog';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { DataTable, type DataTableColumnMeta } from '../ui/data-table';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { TooltipProvider } from '../ui/tooltip';
 import styles from './WorkspacesOverviewPanel.module.css';
 
@@ -293,6 +294,8 @@ export interface WorkspacesOverviewPanelProps {
   /** Opens the existing Add-workspace dialog; hidden when not registered. */
   onAddWorkspace?: () => void;
   onError?: (error: unknown, message: string) => void;
+  /** Non-fatal warnings about an action that did commit; falls back to `onError`. */
+  onWarning?: (message: string) => void;
   initialFocusRef?: Ref<HTMLHeadingElement>;
 }
 
@@ -306,6 +309,7 @@ export function WorkspacesOverviewPanel({
   onNewSession,
   onAddWorkspace,
   onError,
+  onWarning,
   initialFocusRef,
 }: WorkspacesOverviewPanelProps) {
   const { t } = useI18n();
@@ -351,7 +355,8 @@ export function WorkspacesOverviewPanel({
     },
     onError: reportError,
     errorMessage: t('sidebar.removeWorkspaceError'),
-    onWarning: (message) => reportError(new Error(message), message),
+    onWarning: (message) =>
+      onWarning ? onWarning(message) : reportError(new Error(message), message),
     discoveryRecordWarningMessage: t(
       'sidebar.removeWorkspaceDiscoveryRecordWarning',
     ),
@@ -489,17 +494,29 @@ export function WorkspacesOverviewPanel({
                   <Trash2Icon />
                 </Button>
               ) : removeDisabledReason ? (
-                <span className="inline-flex" title={removeDisabledReason}>
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    aria-label={`${t('workspacesOverview.remove')}: ${removeDisabledReason}`}
-                    title={removeDisabledReason}
-                    disabled
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <span className="inline-flex" title={removeDisabledReason}>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="pointer-events-none"
+                        aria-label={`${t('workspacesOverview.remove')}: ${removeDisabledReason}`}
+                        title={removeDisabledReason}
+                        disabled
+                      >
+                        <Trash2Icon />
+                      </Button>
+                    </span>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    side="top"
+                    align="end"
+                    className="w-auto max-w-xs text-xs"
                   >
-                    <Trash2Icon />
-                  </Button>
-                </span>
+                    {removeDisabledReason}
+                  </PopoverContent>
+                </Popover>
               ) : null}
             </span>
           );

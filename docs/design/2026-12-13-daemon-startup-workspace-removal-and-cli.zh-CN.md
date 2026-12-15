@@ -51,9 +51,10 @@
 - **以明确禁用态替代静默隐藏：**
   - 为 `WorkspaceMenuActions`（`packages/web-shell/client/components/sidebar/WorkspaceMenu.tsx`）新增 `removeDisabledReason?: string`。当缺少 `actions.remove` 但存在 `actions.removeDisabledReason` 时，渲染禁用的“移除工作区”菜单项，并在菜单项内以弱化副文本及 `title` 显示原因（保证移动端触控无 hover 时也清晰可见）。
   - 在 `packages/web-shell/client/components/workspaces/useWorkspaceRemoval.ts` 提供共享辅助函数，保证 `WebShellSidebar.tsx` 不突破 diff 级 TS 文件体积预算，同时在启用 `workspace_runtime_removal` 时为 `primary` 及不可移除行传入 `removeDisabledReason`。
-  - 在 `packages/web-shell/client/components/workspaces/WorkspacesOverviewPanel.tsx` 中，当启用 `workspace_runtime_removal` 时，为不可移除行渲染禁用的移除图标按钮，并通过 tooltip 与 `aria-label` 说明不可移除原因。
+  - 在 `packages/web-shell/client/components/workspaces/WorkspacesOverviewPanel.tsx` 中，当启用 `workspace_runtime_removal` 时，为不可移除行渲染禁用的移除图标按钮，并通过 tooltip 与 `aria-label` 说明不可移除原因；外层 span 同时作为 Popover 触发器（禁用按钮设为 `pointer-events-none`，点按落到 span），触控用户点按即可看到原因文本。
 - **移除确认弹窗中的启动项提示：**
   - 在 `packages/web-shell/client/components/workspaces/WorkspaceRemovalDialog.tsx` 中，当 `candidate.startup === true` 时展示提示：移除后会立即卸载且不再由 `qwen daemon restart` 恢复；若外部脚本或服务固定传入了 `--workspace`，重启前请同步更新。
+- **已提交移除的告警分级：** 当移除已提交但发现记录写入失败（`discoveryRecordWarning`）时，侧边栏与 Workspaces 总览表经可选 `onWarning` 回调上抛，App 以 `warning` 级 toast 呈现；未注入 `onWarning` 时回退到既有 `onError`，避免把成功操作报成失败。
 - **多语言同步：** 在全部 Web Shell 语言包（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）中同步新增对应文案键。
 
 ### 3. CLI `qwen daemon workspace`

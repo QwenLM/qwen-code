@@ -478,6 +478,25 @@ describe('WorkspacesOverviewPanel', () => {
     expect(refreshCapabilities).toHaveBeenCalled();
   });
 
+  it('reveals the disabled removal reason on tap for touch users', async () => {
+    await render();
+    const primaryRemove = Array.from(
+      rowByLabel('/w').querySelectorAll('button'),
+    ).find((button) =>
+      button.getAttribute('aria-label')?.startsWith('Remove workspace'),
+    )!;
+    expect(primaryRemove.disabled).toBe(true);
+    // The disabled button swallows pointer events; its wrapper span is the
+    // popover trigger, so a tap reveals the reason where `title` cannot.
+    await act(async () => {
+      primaryRemove.parentElement!.click();
+    });
+    const popover = document.body.querySelector(
+      '[data-slot="popover-content"]',
+    );
+    expect(popover?.textContent).toBe('Primary workspace cannot be removed');
+  });
+
   it('treats a capabilities-refresh failure after removal as success', async () => {
     const onError = vi.fn();
     refreshCapabilities.mockRejectedValueOnce(new Error('refresh blip'));
@@ -536,6 +555,35 @@ describe('WorkspacesOverviewPanel', () => {
     expect(onError.mock.calls[0]![1]).toBe(
       'The workspace was removed, but the daemon could not update its discovery record. `qwen daemon restart` may still replay it until the record is writable.',
     );
+  });
+
+  it('routes a committed-removal warning to the warning channel when one is provided', async () => {
+    const onError = vi.fn();
+    const onWarning = vi.fn();
+    removeWorkspace.mockResolvedValueOnce({
+      removed: true,
+      discoveryRecordWarning: true,
+    });
+    await render({ onError, onWarning });
+    const removeButton = Array.from(
+      rowByLabel('API').querySelectorAll('button'),
+    ).find(
+      (button) => button.getAttribute('aria-label') === 'Remove workspace',
+    )!;
+    await act(async () => {
+      removeButton.click();
+    });
+    const confirm = Array.from(document.body.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Remove workspace',
+    )!;
+    await act(async () => {
+      confirm.click();
+    });
+
+    expect(onWarning).toHaveBeenCalledExactlyOnceWith(
+      'The workspace was removed, but the daemon could not update its discovery record. `qwen daemon restart` may still replay it until the record is writable.',
+    );
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it('hides Remove entirely without the daemon feature', async () => {

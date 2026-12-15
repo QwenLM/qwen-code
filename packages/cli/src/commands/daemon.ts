@@ -251,12 +251,6 @@ function sanitize(value: string): string {
   return sanitizeTerminalText(value).replace(/[\t\n]/g, '');
 }
 
-/**
- * Whether `record.pid` names the daemon in this process's PID namespace. A
- * record written in another container (or on another kernel) shares only the
- * number: the pid is neither evidence of life nor of death here, and it must
- * never be signalled. A v1 record without the field keeps the pid check.
- */
 export async function probeHealth(
   record: DaemonDiscoveryRecord,
 ): Promise<DaemonHealth> {

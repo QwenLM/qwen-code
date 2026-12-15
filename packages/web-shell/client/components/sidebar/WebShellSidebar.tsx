@@ -777,6 +777,8 @@ interface WebShellSidebarProps {
     meta?: { attachedSessionId?: string },
   ) => void;
   onError: (error: unknown, fallback: string) => void;
+  /** Non-fatal warnings about an action that did commit; falls back to `onError`. */
+  onWarning?: (message: string) => void;
   theme: WebShellTheme;
   onThemeChange: (theme: WebShellTheme) => void;
   mobileOpen?: boolean;
@@ -1288,6 +1290,7 @@ export function WebShellSidebar({
   onSessionRenameConfirmed,
   onSessionsDeleted,
   onError,
+  onWarning,
   theme,
   onThemeChange,
   mobileOpen,
@@ -4206,7 +4209,8 @@ export function WebShellSidebar({
     onRemoved: reconcileRemovedWorkspace,
     onError,
     errorMessage: t('sidebar.removeWorkspaceError'),
-    onWarning: (message) => onError(new Error(message), message),
+    onWarning: (message) =>
+      onWarning ? onWarning(message) : onError(new Error(message), message),
     discoveryRecordWarningMessage: t(
       'sidebar.removeWorkspaceDiscoveryRecordWarning',
     ),

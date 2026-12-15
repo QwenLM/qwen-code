@@ -579,6 +579,16 @@ export async function handleDaemonWorkspaceAdd(
       fetchImpl: deps.fetchImpl,
     },
   );
+  if (
+    typeof result.id !== 'string' ||
+    result.id.trim().length === 0 ||
+    typeof result.cwd !== 'string' ||
+    result.cwd.trim().length === 0
+  ) {
+    throw new DaemonWorkspaceCommandError(
+      `Daemon at ${sanitizeDaemonText(record.url)} returned an unexpected workspace payload; is it still a qwen daemon?`,
+    );
+  }
   if (args.json) {
     writeStdoutLine(JSON.stringify(result, null, 2));
     return;
@@ -612,6 +622,17 @@ export async function handleDaemonWorkspaceRemove(
       fetchImpl: deps.fetchImpl,
     },
   );
+  if (
+    result.removed !== true ||
+    typeof result.workspaceId !== 'string' ||
+    result.workspaceId.trim().length === 0 ||
+    typeof result.workspaceCwd !== 'string' ||
+    result.workspaceCwd.trim().length === 0
+  ) {
+    throw new DaemonWorkspaceCommandError(
+      `Daemon at ${sanitizeDaemonText(record.url)} did not confirm the removal; is it still a qwen daemon?`,
+    );
+  }
   if (result.discoveryRecordWarning) {
     writeStderrLine(
       'Warning: the daemon could not update its discovery record. `qwen daemon restart` may still replay this workspace until the record is writable.',

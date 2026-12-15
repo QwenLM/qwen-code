@@ -51,9 +51,10 @@ Although `qwen serve` already implements runtime workspace removal (`DELETE /wor
 - **Explicit disabled state instead of silent hiding:**
   - Extend `WorkspaceMenuActions` (`packages/web-shell/client/components/sidebar/WorkspaceMenu.tsx`) with `removeDisabledReason?: string`. When `actions.remove` is absent but `actions.removeDisabledReason` is set, render a disabled `Remove workspace` menu item showing the reason inline (visible on touch/mobile without hover) and on `title`.
   - Use a shared helper in `packages/web-shell/client/components/workspaces/useWorkspaceRemoval.ts` so `WebShellSidebar.tsx` stays within the diff-scoped TS file-size budget while passing `removeDisabledReason` for `primary` and non-removable rows when `workspace_runtime_removal` is advertised.
-  - In `packages/web-shell/client/components/workspaces/WorkspacesOverviewPanel.tsx`, when `workspace_runtime_removal` is advertised, render a disabled remove button with tooltip and `aria-label` explaining why a non-removable row cannot be removed.
+  - In `packages/web-shell/client/components/workspaces/WorkspacesOverviewPanel.tsx`, when `workspace_runtime_removal` is advertised, render a disabled remove button with tooltip and `aria-label` explaining why a non-removable row cannot be removed. The wrapper span is also a Popover trigger (the disabled button is `pointer-events-none` so taps land on the span), so touch users can tap to reveal the reason text.
 - **Startup workspace notice in confirmation dialog:**
   - In `packages/web-shell/client/components/workspaces/WorkspaceRemovalDialog.tsx`, when `candidate.startup === true`, display a concise notice explaining that the workspace will unload immediately and be omitted from `qwen daemon restart`, and reminding users with external `--workspace` scripts to update them before restarting.
+- **Warning severity for committed removals:** When a removal committed but the discovery-record write failed (`discoveryRecordWarning`), the sidebar and Workspaces overview report through an optional `onWarning` callback that App renders as a `warning` toast; without `onWarning` they fall back to the existing `onError`, so a successful removal is not reported as a failure.
 - **Localization:** Add matching keys across all supported Web Shell locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`).
 
 ### 3. CLI `qwen daemon workspace`

@@ -607,6 +607,56 @@ describe('qwen daemon workspace command', () => {
       );
     });
 
+    it('rejects a hostile 200 payload on add instead of reporting success', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const payloads: unknown[] = [
+        { ok: true },
+        { id: 'ws-new', cwd: '' },
+        { id: '   ', cwd: '/tmp/repo' },
+        { id: 7, cwd: '/tmp/repo' },
+      ];
+      for (const body of payloads) {
+        const fetchImpl = vi
+          .fn<typeof fetch>()
+          .mockResolvedValueOnce(jsonResponse(body, 201));
+        await expect(
+          handleDaemonWorkspaceAdd(
+            { port: 4170, path: './repo' },
+            { discoveryDir: tmpDir, ...LIVE_PROCESS_DEPS, fetchImpl, env: {} },
+          ),
+        ).rejects.toThrow(
+          /returned an unexpected workspace payload; is it still a qwen daemon\?/,
+        );
+      }
+      expect(stdoutLines.join('')).not.toContain('Added workspace');
+    });
+
+    it('rejects a hostile 200 payload on remove instead of reporting success', async () => {
+      writeDaemonDiscovery(makeRecord({ port: 4170 }), tmpDir);
+      const payloads: unknown[] = [
+        { ok: true },
+        { removed: false, workspaceId: 'ws-x', workspaceCwd: '/tmp/x' },
+        { removed: 'yes', workspaceId: 'ws-x', workspaceCwd: '/tmp/x' },
+        { removed: true, workspaceId: '', workspaceCwd: '/tmp/x' },
+        { removed: true, workspaceId: 'ws-x', workspaceCwd: '' },
+      ];
+      for (const body of payloads) {
+        const fetchImpl = vi
+          .fn<typeof fetch>()
+          .mockResolvedValueOnce(jsonResponse(body));
+        await expect(
+          handleDaemonWorkspaceRemove(
+            { port: 4170, workspace: 'ws-x' },
+            { discoveryDir: tmpDir, ...LIVE_PROCESS_DEPS, fetchImpl, env: {} },
+          ),
+        ).rejects.toThrow(
+          /did not confirm the removal; is it still a qwen daemon\?/,
+        );
+      }
+      expect(stdoutLines.join('')).not.toContain('Removed workspace');
+      expect(stderrLines.join('')).not.toContain('--workspace');
+    });
+
     it('names the unverified listener identity instead of blaming an env token the operator already set', async () => {
       writeDaemonDiscovery(
         makeRecord({ port: 4170, auth: 'bearer', pid: process.pid }),
