@@ -380,6 +380,7 @@ describe.skipIf(process.platform === 'win32')(
         JSON.stringify({
           repoRoot,
           sdkVersion: '0.1.0-alpha',
+          m2RepoDir,
           m2JarMtimeMs: fs.statSync(m2Jar).mtimeMs,
           newestSourceMtimeMs: srcMtime,
         }),
@@ -532,7 +533,7 @@ describe.skipIf(process.platform === 'win32')(
           repoRoot: root,
           homeDir: path.join(root, 'home'),
         }),
-      ).toThrow(/Refusing to stage managed-runtime directly into protected/);
+      ).toThrow(/Refusing to stage managed-runtime into protected or ancestor/);
 
       const userDir = path.join(root, 'user-dir');
       fs.mkdirSync(userDir, { recursive: true });

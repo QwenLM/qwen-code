@@ -177,6 +177,30 @@ describe.skipIf(process.platform === 'win32')(
         'No executable java found on PATH',
       );
     });
+    it('ignores empty PATH segments instead of probing an executable java in cwd', async () => {
+      await useSystemJava();
+      const goodJava21 = await createJava('good-jdk-21', '21');
+      const plantedDir = path.join(directory, 'planted-cwd');
+      await mkdir(plantedDir, { recursive: true });
+      const plantedJava = path.join(plantedDir, 'java');
+      await writeFile(
+        plantedJava,
+        '#!/bin/sh\necho "    java.specification.version = 17" >&2\n',
+        { mode: 0o755 },
+      );
+      const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(plantedDir);
+      try {
+        vi.stubEnv('PATH', `:${path.dirname(goodJava21.executable)}`);
+        expect((await resolve()).java).toBe(goodJava21.executable);
+        vi.stubEnv(
+          'PATH',
+          `${path.join(directory, 'empty')}::${path.dirname(goodJava21.executable)}`,
+        );
+        expect((await resolve()).java).toBe(goodJava21.executable);
+      } finally {
+        cwdSpy.mockRestore();
+      }
+    });
     it('reports the detected Java major version and setup guidance when PATH has a non-21 Java', async () => {
       await useSystemJava();
       const java27 = await createJava('jdk-27', '27');

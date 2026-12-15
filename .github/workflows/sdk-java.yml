@@ -540,6 +540,17 @@ jobs:
           fi
           mvn --batch-mode --no-transfer-progress checkstyle:check checkstyle:check@runtime-broker-checkstyle
 
+      - name: 'Verify Managed Agent Server Javadoc'
+        if: "${{ matrix.os == 'ubuntu-latest' && matrix.java == '21' }}"
+        working-directory: 'packages/managed-agent-server'
+        env:
+          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml'
+        run: |-
+          if [ "${RUNNER_ENVIRONMENT}" = "self-hosted" ]; then
+            export MAVEN_ARGS="${MAVEN_ARGS} -Dmaven.repo.local=${RUNNER_TEMP}/m2-repo"
+          fi
+          mvn --batch-mode --no-transfer-progress -pl '!verification' -Pcentral-release -DskipTests -Dgpg.skip=true -Dcheckstyle.skip=true package
+
       - name: 'Build release artifacts'
         if: "${{ matrix.os == 'ubuntu-latest' && inputs.tier != 'fast' }}"
         working-directory: 'packages/sdk-java/qwencode'

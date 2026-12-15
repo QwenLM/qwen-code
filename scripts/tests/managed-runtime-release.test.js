@@ -566,18 +566,56 @@ describe('Managed runtime publication gates', () => {
     ).toBeUndefined();
   });
 
-  it('configures Maven resolver 429/503 retry backoff and throttled concurrency for cold-cache release runs', () => {
-    const mavenArgs = workflow.jobs.release.env.MAVEN_ARGS;
-    expect(mavenArgs).toContain('-Daether.connector.basic.threads=2');
-    expect(mavenArgs).toContain(
-      '-Daether.connector.http.retryHandler.serviceUnavailable=429,503',
+  it('passes Maven resolver 429/502/503/504 retry flags explicitly on every release mvn command and logs mvn --version', () => {
+    const retryFlags = workflow.jobs.release.env.MAVEN_RETRY_FLAGS;
+    expect(retryFlags).toContain('-Daether.connector.basic.threads=2');
+    expect(retryFlags).toContain(
+      '-Daether.connector.http.retryHandler.serviceUnavailable=429,502,503,504',
     );
-    expect(mavenArgs).toMatch(
-      /-Daether\.connector\.http\.retryHandler\.count=[5-9]\d*/,
+    expect(retryFlags).toContain(
+      '-Daether.connector.http.retryHandler.count=8',
     );
-    expect(mavenArgs).toContain(
+    expect(retryFlags).toContain(
       '-Daether.connector.http.retryHandler.interval=10000',
     );
+    // Do not lower resolver's 300 s default intervalMax so long Retry-After headers are honored.
+    expect(retryFlags).not.toContain('retryHandler.intervalMax=');
+
+    const sdkStep = step('Verify and install the SDK from the same source').run;
+    const versionStep = step(
+      'Set the server artifact to the exact CLI version',
+    ).run;
+    const verifyStep = step(
+      'Verify the executable JAR and publication profile',
+    ).run;
+    expect(sdkStep).toContain('mvn --version');
+    for (const runBlock of [sdkStep, versionStep, verifyStep]) {
+      expect(runBlock).toMatch(/mvn [^\n]*\$\{MAVEN_RETRY_FLAGS\}/);
+    }
+  });
+
+  it('runs the central-release Javadoc gate in PR CI (sdk-java.yml) without disabling doclint', () => {
+    const sdkWorkflow = parse(
+      fs.readFileSync(
+        path.join(root, '.github/workflows/sdk-java.yml'),
+        'utf8',
+      ),
+    );
+    const javadocStep = sdkWorkflow.jobs.test.steps.find(
+      (s) => s.name === 'Verify Managed Agent Server Javadoc',
+    );
+    expect(javadocStep).toBeDefined();
+    expect(javadocStep.if).toBe(
+      "${{ matrix.os == 'ubuntu-latest' && matrix.java == '21' }}",
+    );
+    expect(javadocStep['working-directory']).toBe(
+      'packages/managed-agent-server',
+    );
+    expect(javadocStep.run).toContain('-Pcentral-release');
+    expect(javadocStep.run).not.toMatch(
+      /-D(?:maven\.javadoc\.(?:skip|failOnError|failOnWarnings)|doclint=|additionalJOption=)/,
+    );
+    expect(javadocStep['continue-on-error']).toBeUndefined();
   });
 
   it('ships a single executable JAR and keeps the Central release plugins', () => {

@@ -130,28 +130,41 @@ dev:managed-local` alongside `QWEN_MANAGED_LOCAL_RUNTIME_DIR`.
 
 #### `packages/cli/src/serve/managed-local-download.ts`
 
-Classify each mirror failure into one of three categories:
+Classify each mirror failure into one of five categories:
 
-- `not_published`: HTTP `403` or `404` (OSS returns `403` or `404` for
-  unpublished objects; GitHub Releases returns `404`).
-- `network`: non-403/404 HTTP status (`429`, `5xx`, etc.), fetch transport
-  failure, or timeout.
+- `not_published`: HTTP `404`.
+- `forbidden`: HTTP `403` (OSS returns `403` for unpublished objects, whereas
+  GitHub Releases or a corporate proxy returns `403` on access/rate-limit
+  refusal).
+- `network`: other non-OK HTTP status (`429`, `5xx`, etc.), fetch transport
+  failure, stream truncation, or timeout.
 - `integrity`: invalid checksum file, SHA-256 mismatch, non-JAR magic header,
   or size-limit exceeded.
+- `local`: local filesystem failures (`mkdtemp`, stream write `ENOSPC`/
+  `EACCES`/`EROFS`, `readFile`, `open`, `writeFile`, `rename`), breaking out of
+  the mirror loop immediately rather than retrying a full/unwritable disk.
 
-When all mirrors fail, emit a tailored message:
+When installation fails, emit a tailored message:
 
-- All `not_published`: explicitly state that release artifacts for `v<version>`
-  are not published yet on the download mirrors, and suggest waiting for
-  publication, setting `QWEN_MANAGED_LOCAL_RUNTIME_DIR`, or running
+- Any `local` failure: state a local filesystem error and instruct the user to
+  check free disk space and directory permissions at the target directory (or
+  set `QWEN_MANAGED_LOCAL_RUNTIME_DIR`).
+- Any `integrity` failure: state artifact verification failure and offer local
+  overrides.
+- Unpublished (`allUnpublished`: at least one mirror returned `404` and every
+  mirror returned `404` or OSS `403`): explicitly state that release artifacts
+  for `v<version>` are not published yet on the download mirrors, and suggest
+  waiting for publication, setting `QWEN_MANAGED_LOCAL_RUNTIME_DIR`, or running
   `npm run dev:managed-local` from a source checkout.
+- Both mirrors `403` (no `404`): do **not** claim the release is unpublished;
+  state HTTP `403` likely indicates a proxy/firewall refusal, rate limit, or
+  restricted mirror access (while noting OSS may also return 403 before
+  publication) and include network/proxy guidance.
 - All `network`: state a network or mirror error, suggest checking network /
   proxy settings, preinstalling a matching archive for offline use, setting
   `QWEN_MANAGED_LOCAL_RUNTIME_DIR`, or running `npm run dev:managed-local`.
-- Mixed `not_published` + `network`: state both observations clearly so an
-  offline mirror is not misdiagnosed as an unpublished release (or vice versa).
-- Any `integrity` failure without pure unavailability/network cause: state
-  artifact verification failure and offer the same local overrides.
+- Mixed `not_published` + `network` or `forbidden` + `network`: state both
+  observations clearly without mislabeling a `403` as "not found".
 
 ### 3. One-Command Local Development Launcher (`npm run dev:managed-local`)
 
@@ -189,8 +202,12 @@ Every candidate is authoritatively validated via
 1. `--java-home` (strict fail-fast on mismatch or missing binary).
 2. `JAVA_HOME` (if non-21, warn and continue probing remaining candidates).
 3. `managed.javaHome` from operator settings (`System` > `User` >
-   `SystemDefaults`, ignoring workspace settings, supporting JSONC and `~`).
-4. Executables along `PATH` (resolving symlinks to their enclosing JDK home).
+   `SystemDefaults`, ignoring workspace settings, supporting JSONC, `$VAR`/
+   `${VAR}` expansion matching core's `resolveEnvVarsInString` with home `.env`
+   fallback and secret-var exclusions, and `~` expansion; rejecting non-string
+   values).
+4. Executables along `PATH` (skipping empty segments so `<cwd>/java` is never
+   probed; resolving symlinks to their enclosing JDK home).
 5. Common multi-JDK installation directories (with a fast `release` file
    pre-filter to avoid spawning unrelated binaries):
    - `$HOME/opt`, `$HOME/.sdkman/candidates/java`, `$HOME/.jenv/versions`,
@@ -208,25 +225,31 @@ detected versions.
 
 1. **Java SDK (`packages/sdk-java/qwencode`)**:
    - Parse project `<version>` from `packages/sdk-java/qwencode/pom.xml`
-     (stripping XML comments and `<parent>` blocks).
-   - Compare source tree mtime (`pom.xml`, `src/`) and local repository artifact
-     `qwencode-sdk-<ver>.jar` against a worktree-scoped stamp file
-     (`.qwen/managed-local-dev/sdk-java-stamp.json`). Recording the worktree
-     root and installed artifact mtime guarantees that a stale same-version JAR
-     installed by another worktree into `~/.m2` triggers a fresh install.
+     (stripping XML comments and non-project nested blocks such as `<parent>`,
+     `<dependencies>`, `<build>`, `<profiles>`, `<properties>`; failing closed
+     on unresolved `${...}` placeholders or invalid coordinates).
+   - Resolve the effective local Maven repository (`-Dmaven.repo.local` from
+     `MAVEN_ARGS` > `MAVEN_OPTS` > `<localRepository>` in Maven settings >
+     `~/.m2/repository`) and compare source tree mtime (`pom.xml`, `src/`) and
+     the resolved `qwencode-sdk-<ver>.jar` against a worktree-scoped stamp file
+     (`.qwen/managed-local-dev/sdk-java-stamp.json`, recording `repoRoot`,
+     `sdkVersion`, `m2RepoDir`, and `m2JarMtimeMs`). This prevents both stale
+     cross-worktree `~/.m2` artifacts and unnecessary rebuilds when contributors
+     use `-Dmaven.repo.local`.
    - When stale (and `--skip-java-build` is not set), run
      `mvn --batch-mode --no-transfer-progress -f packages/sdk-java/qwencode/pom.xml install -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true`
      with the discovered `JAVA_HOME`.
 2. **Managed Agent Server (`packages/managed-agent-server`)**:
    - Parse project `<version>` from `packages/managed-agent-server/pom.xml`
-     (after stripping `<parent>` so Spring Boot's version is never matched).
+     (failing closed on unresolved placeholders or child POMs without a direct
+     project `<version>`).
    - Target artifact:
      `packages/managed-agent-server/server/target/qwen-managed-agent-server-<ver>-exec.jar`.
    - Rebuild when the JAR is missing, the sibling SDK was just reinstalled, or
      any POM/source file under `packages/managed-agent-server` (excluding
-     `target/` and `verification/`) or shared runtime contracts under
-     `packages/core/src/managed-runtime/contracts` is newer than the JAR,
-     running
+     `target/`, `verification/`, and `distribution/`) or shared runtime
+     contracts under `packages/core/src/managed-runtime/contracts` is newer
+     than the JAR, running
      `mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml -pl server -am package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true`.
 3. **CLI JS Bundle (`dist/cli.js`)**:
    - When `--skip-js-build` is not set, build (`npm run build -- --cli-only` +
@@ -237,45 +260,67 @@ detected versions.
      `--cli-only` extras; excluding `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/
      `generated`/`junit.xml`).
 4. **Runtime Directory Staging**:
-   - Read current CLI version from root `package.json`.
-   - Reuse existing `runtimeDir` when `manifest.json` matches `cliVersion`,
-     `target`, `javaSource: 'system'`, and the SHA-256 of the built `-exec.jar`
-     and `server.jar` matches `serverSha256`.
+   - Resolve `cliVersion` with the spawned CLI's exact precedence
+     (`env.CLI_VERSION || package.json.version`), so the staged manifest always
+     matches `getCliVersion()`.
+   - Reuse existing `runtimeDir` when it is a recognizable managed-runtime
+     payload whose `manifest.json` matches `cliVersion`, `target`,
+     `javaSource: 'system'`, and the SHA-256 of `server.jar` matches the built
+     `-exec.jar`.
    - Otherwise stage into a temporary sibling directory using
      `copyManagedLocalRuntime({ destination, serverJar, version, target, runtime: 'node' })`
      from `scripts/managed-local-package.js` and swap into place. To prevent
-     accidental data loss from a mistyped `--runtime-dir`, replacing an existing
-     non-empty directory without `manifest.json` (or a non-directory path) is
-     refused.
+     accidental data loss from a mistyped `--runtime-dir`, refuse filesystem
+     roots, `repoRoot`/`homeDir` and any of their ancestors (checked after
+     canonicalizing symlinks), non-directory/broken-symlink paths, and any
+     existing non-empty directory that is not strictly a previously staged
+     managed-runtime payload (`manifest.json` with `schemaVersion: 1` +
+     `server.jar`, and no unexpected extra entries).
 5. **Launch**:
+   - `runManagedLocalDev` is `async` so all pre-launch validation failures are
+     caught by the CLI entry block and formatted cleanly as
+     `[dev:managed-local] Error: ...` without raw stack frames.
    - Spawn `node dist/cli.js serve --managed ...passthroughArgs` with
      `JAVA_HOME` and `QWEN_MANAGED_LOCAL_RUNTIME_DIR` set and `stdio: 'inherit'`,
      forwarding `SIGINT`/`SIGTERM` and propagating exit status.
 
 ### 4. Release Workflow Root-Cause Fixes
 
-1. **Fix Javadoc HTML error in `BrokerValues.java:113`**:
-   Escape `binding id (<=128)` as `binding id ({@code <=128})` (matching line
-   80 of the same file) so `mvn clean verify -Pcentral-release` passes
-   `maven-javadoc-plugin:jar` without disabling the Javadoc gate.
+1. **Fix Javadoc HTML error in `BrokerValues.java:113` and enforce Javadoc in PR CI**:
+   - Escape `binding id (<=128)` as `binding id ({@code <=128})` (matching line
+     80 of the same file) so `mvn clean verify -Pcentral-release` passes
+     `maven-javadoc-plugin:jar` without disabling the Javadoc gate.
+   - Add a `Verify Managed Agent Server Javadoc` step in
+     `.github/workflows/sdk-java.yml` (`jobs.test`, Linux + Java 21) running
+     `mvn --batch-mode --no-transfer-progress -pl '!verification' -Pcentral-release -DskipTests -Dgpg.skip=true -Dcheckstyle.skip=true package`
+     so malformed Javadoc HTML is caught at PR time rather than on release tags.
 2. **Harden `.github/workflows/release-managed-runtime.yml` against Maven
    Central 429 rate-limiting on cold caches**:
-   Add `MAVEN_ARGS` to `jobs.release.env`:
+   Define `MAVEN_RETRY_FLAGS` in `jobs.release.env` and pass it explicitly on
+   every `mvn` command line (alongside logging `mvn --version`):
    ```yaml
-   MAVEN_ARGS: '-Daether.connector.basic.threads=2 -Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.retryHandler.intervalMax=60000 -Daether.connector.http.retryHandler.serviceUnavailable=429,503'
+   MAVEN_RETRY_FLAGS: '-Daether.connector.basic.threads=2 -Daether.connector.http.retryHandler.count=8 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.retryHandler.serviceUnavailable=429,502,503,504'
    ```
+   - Works on all Maven versions without depending on `MAVEN_ARGS`, and prints
+     `mvn --version` in the log so the active Maven/Resolver version is
+     observable.
    - Reduces burst concurrency on tag-scoped cold-cache runs from 5 to 2
      connections.
-   - Expands HTTP 429/503 retry coverage across transient rate-limit windows
-     (~5 minutes of backoff instead of ~35 seconds).
+   - Extends linear HTTP retry backoff to 360 s (`10+20+30+40+50+60+70+80 =
+360 s`, 6 minutes, vs. ~30 s default) while keeping Resolver's 300 000 ms
+     default `intervalMax` so long `Retry-After` headers are honored instead of
+     aborting retries.
+   - Explicitly covers `429,502,503,504` (widening Resolver 1.9's `429,503`
+     default while preserving Resolver 2.0's `429,502,503,504` default).
    - Keeps official Maven Central resolution, preserves `ubuntu-latest`, keeps
      every test and Javadoc gate intact, avoids mentioning
      `repo.maven.apache.org`, and stays well under the workflow-size growth
      allowance.
 3. **Update workflow meta-tests**:
-   Add a contract assertion in `scripts/tests/managed-runtime-release.test.js`
-   pinning the `jobs.release.env.MAVEN_ARGS` 429/503 retry and concurrency
-   settings.
+   Pin `MAVEN_RETRY_FLAGS` on every release `mvn` step, `mvn --version`
+   logging, and the PR-time `Verify Managed Agent Server Javadoc` step in
+   `scripts/tests/managed-runtime-release.test.js` (and keep `sdk-java.yml`
+   Maven-step counts synchronized in `scripts/tests/sdk-java-workflow.test.js`).
 
 ## Acceptance Criteria
 

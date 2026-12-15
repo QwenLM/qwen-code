@@ -222,6 +222,80 @@ function getUserSettingsPath({
   return path.join(qwenHome, 'settings.json');
 }
 
+const RESERVED_ENV_VAR_NAMES = new Set([
+  'SESSION_ID',
+  'QWEN_CODE_SESSION_ID',
+  'QWEN_SERVER_TOKEN',
+  'QWEN_DAEMON_TOKEN',
+  'QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN',
+  'QWEN_MANAGED_RUNTIME_BROKER_TOKEN',
+  'QWEN_CODE_PRIVATE_ACP_CAPABILITY',
+]);
+
+function readSimpleDotEnv(filePath) {
+  if (!fs.existsSync(filePath)) return {};
+  const result = {};
+  try {
+    const content = fs.readFileSync(filePath, 'utf8');
+    for (const rawLine of content.split(/\r?\n/u)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/u.exec(
+        line,
+      );
+      if (!match) continue;
+      let val = match[2].trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
+        (val.startsWith("'") && val.endsWith("'") && val.length >= 2)
+      ) {
+        val = val.slice(1, -1);
+      } else {
+        val = val.replace(/\s+#.*$/u, '').trim();
+      }
+      result[match[1]] = val;
+    }
+  } catch {
+    // Ignore unreadable .env files.
+  }
+  return result;
+}
+
+function readHomeDotEnv({ env = process.env, homeDir = os.homedir() } = {}) {
+  const qwenHome = env.QWEN_HOME
+    ? path.resolve(expandHomePrefix(env.QWEN_HOME, homeDir))
+    : path.join(homeDir, '.qwen');
+  return {
+    ...readSimpleDotEnv(path.join(homeDir, '.env')),
+    ...readSimpleDotEnv(path.join(qwenHome, '.env')),
+  };
+}
+
+/**
+ * Mirrors packages/core/src/utils/envVarResolver.ts (`resolveEnvVarsInString`)
+ * so `managed.javaHome` expands `$VAR` and `${VAR}` identically in both the
+ * launcher and `qwen serve --managed`.
+ */
+export function resolveEnvVarsInString(
+  value,
+  env = process.env,
+  fallbackEnv = {},
+) {
+  return value.replace(/\$(?:(\w+)|{([^}]+)})/g, (match, name1, name2) => {
+    const varName = name1 || name2;
+    if (RESERVED_ENV_VAR_NAMES.has(varName.toUpperCase())) {
+      return match;
+    }
+    if (env && typeof env[varName] === 'string') {
+      return env[varName];
+    }
+    if (fallbackEnv && typeof fallbackEnv[varName] === 'string') {
+      return fallbackEnv[varName];
+    }
+    return match;
+  });
+}
+
 /**
  * Reads `managed.javaHome` from operator-owned settings scopes only
  * (System > User > SystemDefaults), never from workspace `.qwen/settings.json`.
@@ -239,6 +313,7 @@ export function readConfiguredManagedJavaHome({
       filePath: getSystemDefaultsPath({ env, platform }),
     },
   ];
+  let cachedHomeDotEnv;
   for (const { scope, filePath } of files) {
     if (!fs.existsSync(filePath)) continue;
     let managed;
@@ -262,7 +337,9 @@ export function readConfiguredManagedJavaHome({
         `Setting "managed.javaHome" in ${filePath} must be a string path.`,
       );
     }
-    const trimmed = value.trim();
+    cachedHomeDotEnv ??= readHomeDotEnv({ env, homeDir });
+    const expandedEnv = resolveEnvVarsInString(value, env, cachedHomeDotEnv);
+    const trimmed = expandedEnv.trim();
     if (!trimmed) return undefined;
     return {
       javaHome: path.resolve(expandHomePrefix(trimmed, homeDir)),
@@ -556,12 +633,135 @@ export function readMavenProjectVersion(pomPath) {
   const xml = fs
     .readFileSync(pomPath, 'utf8')
     .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<parent>[\s\S]*?<\/parent>/g, '');
+    .replace(/<parent>[\s\S]*?<\/parent>/g, '')
+    .replace(/<dependencies>[\s\S]*?<\/dependencies>/g, '')
+    .replace(/<dependencyManagement>[\s\S]*?<\/dependencyManagement>/g, '')
+    .replace(/<build>[\s\S]*?<\/build>/g, '')
+    .replace(/<profiles>[\s\S]*?<\/profiles>/g, '')
+    .replace(/<properties>[\s\S]*?<\/properties>/g, '')
+    .replace(/<reporting>[\s\S]*?<\/reporting>/g, '')
+    .replace(/<repositories>[\s\S]*?<\/repositories>/g, '')
+    .replace(/<pluginRepositories>[\s\S]*?<\/pluginRepositories>/g, '');
   const match = xml.match(/<version>\s*([^<\s]+)\s*<\/version>/);
   if (!match) {
     throw new Error(`Could not determine project <version> from ${pomPath}.`);
   }
-  return match[1];
+  const version = match[1];
+  if (
+    version.includes('${') ||
+    !/^[A-Za-z0-9][A-Za-z0-9._+-]*$/u.test(version)
+  ) {
+    throw new Error(
+      `Refusing unresolved or invalid Maven project <version> "${version}" in ${pomPath}.`,
+    );
+  }
+  return version;
+}
+
+function splitShellArgs(input) {
+  if (!input || typeof input !== 'string') return [];
+  const tokens = [];
+  let current = '';
+  let quote = null;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === '\\') escaped = true;
+      else current += ch;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (/\s/u.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+/**
+ * Resolves the effective local Maven repository matching `mvn`'s precedence:
+ * `-Dmaven.repo.local` from `MAVEN_ARGS` > `MAVEN_OPTS` > `<localRepository>`
+ * in Maven settings (`-s`/`--settings` or `~/.m2/settings.xml`) > `~/.m2/repository`.
+ */
+export function resolveMavenLocalRepository({
+  env = process.env,
+  homeDir = os.homedir(),
+  cwd = process.cwd(),
+} = {}) {
+  let repoLocal;
+  let settingsFile;
+  const parseTokens = (tokens) => {
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token.startsWith('-Dmaven.repo.local=')) {
+        const val = token.slice('-Dmaven.repo.local='.length).trim();
+        if (val) repoLocal = val;
+      } else if (token === '-s' || token === '--settings') {
+        const next = tokens[++i];
+        if (next && next.trim()) settingsFile = next.trim();
+      } else if (token.startsWith('--settings=')) {
+        const val = token.slice('--settings='.length).trim();
+        if (val) settingsFile = val;
+      }
+    }
+  };
+  parseTokens(splitShellArgs(env.MAVEN_OPTS));
+  parseTokens(splitShellArgs(env.MAVEN_ARGS));
+  if (repoLocal) {
+    return path.resolve(cwd, expandHomePrefix(repoLocal, homeDir));
+  }
+  const settingsPath = settingsFile
+    ? path.resolve(cwd, expandHomePrefix(settingsFile, homeDir))
+    : path.join(homeDir, '.m2', 'settings.xml');
+  if (fs.existsSync(settingsPath)) {
+    try {
+      const xml = fs
+        .readFileSync(settingsPath, 'utf8')
+        .replace(/<!--[\s\S]*?-->/g, '');
+      const match = xml.match(
+        /<localRepository>\s*([^<]+?)\s*<\/localRepository>/,
+      );
+      if (match) {
+        const expanded = match[1]
+          .replace(/\$\{user\.home\}/g, homeDir)
+          .replace(/\$\{env\.([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, k) =>
+            typeof env[k] === 'string' ? env[k] : m,
+          )
+          .trim();
+        if (expanded && !expanded.includes('${')) {
+          return path.resolve(cwd, expandHomePrefix(expanded, homeDir));
+        }
+      }
+    } catch {
+      // Ignore unreadable settings.xml and fall back to default repository.
+    }
+  }
+  return path.join(homeDir, '.m2', 'repository');
 }
 
 export function newestMtimeMs(
@@ -645,11 +845,12 @@ export function needsSdkInstall({
     if (
       stamp.repoRoot !== repoRoot ||
       stamp.sdkVersion !== sdkVersion ||
+      stamp.m2RepoDir !== m2RepoDir ||
       stamp.m2JarMtimeMs !== m2JarMtimeMs
     ) {
       return {
         rebuild: true,
-        reason: '~/.m2 SDK artifact changed outside this worktree',
+        reason: `SDK artifact in ${m2RepoDir} changed outside this worktree`,
         m2Jar,
         newestSourceMtimeMs,
       };
@@ -703,6 +904,7 @@ export function needsServerBuild({
     skipDirs: new Set([
       'target',
       'verification',
+      'distribution',
       'node_modules',
       'dist',
       '.git',
@@ -855,6 +1057,63 @@ function sha256File(filePath) {
     .digest('hex');
 }
 
+function canonicalizePath(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const missing = [];
+  let cursor = resolved;
+  while (true) {
+    try {
+      const real = fs.realpathSync(cursor);
+      return missing.length > 0 ? path.join(real, ...missing.reverse()) : real;
+    } catch (error) {
+      if (error?.code !== 'ENOENT') return resolved;
+      const parent = path.dirname(cursor);
+      if (parent === cursor) return resolved;
+      missing.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+function isSameOrAncestorDir(candidateDir, targetDir) {
+  const rel = path.relative(candidateDir, targetDir);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+const MANAGED_RUNTIME_PAYLOAD_ENTRIES = new Set([
+  'manifest.json',
+  'server.jar',
+  'jre',
+]);
+
+function isRecognizableManagedRuntimeDir(dirPath) {
+  const manifestPath = path.join(dirPath, 'manifest.json');
+  const jarPath = path.join(dirPath, 'server.jar');
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath);
+    if (entries.length === 0) return false;
+    if (!entries.every((name) => MANAGED_RUNTIME_PAYLOAD_ENTRIES.has(name))) {
+      return false;
+    }
+    if (!fs.statSync(manifestPath).isFile() || !fs.statSync(jarPath).isFile()) {
+      return false;
+    }
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    return Boolean(
+      manifest &&
+        typeof manifest === 'object' &&
+        manifest.schemaVersion === 1 &&
+        typeof manifest.cliVersion === 'string' &&
+        typeof manifest.target === 'string' &&
+        manifest.javaMajor === 21 &&
+        typeof manifest.serverSha256 === 'string',
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function stageManagedRuntime({
   serverJar,
   runtimeDir,
@@ -864,32 +1123,48 @@ export function stageManagedRuntime({
   homeDir = os.homedir(),
 }) {
   const destination = path.resolve(runtimeDir);
-  const protectedDirs = new Set([
-    path.parse(destination).root,
-    path.resolve(repoRoot),
-    path.resolve(homeDir),
-  ]);
-  if (protectedDirs.has(destination)) {
+  const canonicalDest = canonicalizePath(destination);
+  const canonicalRepoRoot = canonicalizePath(repoRoot);
+  const canonicalHomeDir = canonicalizePath(homeDir);
+  if (
+    canonicalDest === path.parse(canonicalDest).root ||
+    isSameOrAncestorDir(canonicalDest, canonicalRepoRoot) ||
+    isSameOrAncestorDir(canonicalDest, canonicalHomeDir)
+  ) {
     throw new Error(
-      `Refusing to stage managed-runtime directly into protected directory: ${destination}. Pass a dedicated subdirectory via --runtime-dir.`,
+      `Refusing to stage managed-runtime into protected or ancestor directory: ${destination}. Pass a dedicated subdirectory via --runtime-dir.`,
     );
   }
   const jarSha256 = sha256File(serverJar);
   const manifestPath = path.join(destination, 'manifest.json');
   const stagedJarPath = path.join(destination, 'server.jar');
   let destinationExists = false;
+  let destinationIsSymlink = false;
   try {
-    const destinationStats = fs.statSync(destination);
-    if (!destinationStats.isDirectory()) {
+    const lstat = fs.lstatSync(destination);
+    destinationExists = true;
+    destinationIsSymlink = lstat.isSymbolicLink();
+    let targetStats;
+    try {
+      targetStats = fs.statSync(destination);
+    } catch {
+      throw new Error(
+        `Refusing to overwrite broken symlink or inaccessible path with managed-runtime: ${destination}.`,
+      );
+    }
+    if (!targetStats.isDirectory()) {
       throw new Error(
         `Refusing to overwrite non-directory path with managed-runtime: ${destination}.`,
       );
     }
-    destinationExists = true;
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error;
   }
-  if (fs.existsSync(manifestPath) && fs.existsSync(stagedJarPath)) {
+  if (
+    destinationExists &&
+    !destinationIsSymlink &&
+    isRecognizableManagedRuntimeDir(destination)
+  ) {
     try {
       const existing = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
       if (
@@ -904,17 +1179,17 @@ export function stageManagedRuntime({
         return { manifest: existing, runtimeDir: destination, reused: true };
       }
     } catch {
-      // Restage if existing manifest is corrupt.
+      // Restage if existing payload cannot be read.
     }
   }
 
   if (destinationExists) {
     const entries = fs.readdirSync(destination);
-    const looksLikeManagedRuntime =
-      entries.length === 0 || fs.existsSync(manifestPath);
-    if (!looksLikeManagedRuntime) {
+    const replaceable =
+      entries.length === 0 || isRecognizableManagedRuntimeDir(destination);
+    if (!replaceable) {
       throw new Error(
-        `Refusing to overwrite existing non-runtime directory: ${destination}. Pass a dedicated managed-runtime directory via --runtime-dir.`,
+        `Refusing to overwrite existing non-runtime directory: ${destination}. Pass a dedicated, empty directory or existing managed-runtime payload via --runtime-dir.`,
       );
     }
   }
@@ -958,7 +1233,7 @@ function runStepCommand(command, args, { cwd, env }) {
   }
 }
 
-export function runManagedLocalDev(
+export async function runManagedLocalDev(
   argv = process.argv.slice(2),
   {
     repoRoot = REPO_ROOT,
@@ -980,7 +1255,7 @@ export function runManagedLocalDev(
   const parsed = parseDevLauncherArgs(argv);
   if (parsed.help) {
     writeStdout(USAGE);
-    return Promise.resolve({ exitCode: 0, help: true });
+    return { exitCode: 0, help: true };
   }
 
   const target = `${platform}-${arch}`;
@@ -995,9 +1270,23 @@ export function runManagedLocalDev(
     );
   }
 
-  const cliVersion = JSON.parse(
+  const packageVersion = JSON.parse(
     fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'),
   ).version;
+  // Match packages/cli/src/utils/version.ts (`process.env['CLI_VERSION'] || pkgJson?.version`)
+  // so the staged manifest matches what the spawned CLI resolves.
+  const cliVersion = env.CLI_VERSION || packageVersion;
+  if (
+    typeof cliVersion !== 'string' ||
+    !cliVersion.trim() ||
+    /[\\/]/u.test(cliVersion) ||
+    cliVersion === '.' ||
+    cliVersion === '..'
+  ) {
+    throw new Error(
+      `Invalid CLI version "${String(cliVersion)}". Set a valid version or unset CLI_VERSION.`,
+    );
+  }
   const java = resolveJava({
     cliJavaHome: parsed.javaHome,
     env,
@@ -1030,7 +1319,11 @@ export function runManagedLocalDev(
   );
   const devStateDir = path.join(repoRoot, '.qwen', 'managed-local-dev');
   const stampPath = path.join(devStateDir, 'sdk-java-stamp.json');
-  const m2RepoDir = path.join(homeDir, '.m2', 'repository');
+  const m2RepoDir = resolveMavenLocalRepository({
+    env: buildEnv,
+    homeDir,
+    cwd: repoRoot,
+  });
 
   let sdkRebuilt = false;
   if (parsed.skipJavaBuild) {
@@ -1076,6 +1369,7 @@ export function runManagedLocalDev(
           {
             repoRoot,
             sdkVersion,
+            m2RepoDir,
             m2JarMtimeMs: installedMtime,
             newestSourceMtimeMs: newestMtimeMs([
               path.join(sdkDir, 'pom.xml'),
@@ -1088,7 +1382,9 @@ export function runManagedLocalDev(
       );
       sdkRebuilt = true;
     } else {
-      log('[dev:managed-local] Reusing up-to-date sibling Java SDK in ~/.m2');
+      log(
+        `[dev:managed-local] Reusing up-to-date sibling Java SDK in ${m2RepoDir}`,
+      );
     }
 
     const serverCheck = needsServerBuild({
@@ -1118,6 +1414,10 @@ export function runManagedLocalDev(
         ],
         { cwd: repoRoot, env: buildEnv },
       );
+      if (fs.existsSync(serverJar)) {
+        const now = new Date();
+        fs.utimesSync(serverJar, now, now);
+      }
     } else {
       log(`[dev:managed-local] Reusing up-to-date server JAR: ${serverJar}`);
     }
@@ -1193,13 +1493,13 @@ export function runManagedLocalDev(
       command: [nodeExecPath, ...launchArgs],
     };
     writeStdout(`${JSON.stringify(plan, null, 2)}\n`);
-    return Promise.resolve({ exitCode: 0, dryRun: true, plan });
+    return { exitCode: 0, dryRun: true, plan };
   }
 
   log(
     `[dev:managed-local] Starting: ${path.basename(nodeExecPath)} ${launchArgs.join(' ')}`,
   );
-  return new Promise((resolve, reject) => {
+  return await new Promise((resolve, reject) => {
     const child = spawnServer(nodeExecPath, launchArgs, {
       cwd: repoRoot,
       env: launchEnv,

@@ -112,25 +112,34 @@ dev:managed-local` 提示。
 
 #### `packages/cli/src/serve/managed-local-download.ts`
 
-将每个镜像源的失败归类为三类：
+将每个镜像源的失败归类为五类：
 
-- `not_published`：HTTP `403` 或 `404`（OSS 对象不存在时返回 `403` 或 `404`，
-  GitHub Release 缺资产返回 `404`）。
-- `network`：非 403/404 的 HTTP 状态码（如 `429`、`5xx`）、网络传输异常或超时。
+- `not_published`：HTTP `404`。
+- `forbidden`：HTTP `403`（OSS 对象不存在时返回 `403`，而 GitHub Releases 或公司
+  出口代理的 `403` 通常代表限流或访问拒绝）。
+- `network`：其他非 2xx HTTP 状态码（如 `429`、`5xx`）、网络传输异常、断流或超时。
 - `integrity`：校验和文件格式非法、SHA-256 不匹配、非 JAR 魔数或超过大小限制。
+- `local`：本地文件系统故障（`mkdtemp`、流式写盘 `ENOSPC`/`EACCES`/`EROFS`、
+  `readFile`、`open`、`writeFile`、`rename`），命中后立即终止重试，不再对满盘或无
+  权目录重复下载。
 
-当全部下载源均失败时，按失败类型输出针对性诊断：
+安装失败时，按失败类型输出针对性诊断：
 
-- 全部为 `not_published`：明确说明 `v<version>` 的托管运行时产物尚未发布到下载镜
-  像，建议等待发布完成、通过 `QWEN_MANAGED_LOCAL_RUNTIME_DIR` 指定本地装配目录，
-  或在源码目录运行 `npm run dev:managed-local`。
+- 任意 `local` 失败：明确报出本地文件系统错误，提示检查目标目录磁盘剩余空间与权
+  限（或设置 `QWEN_MANAGED_LOCAL_RUNTIME_DIR`）。
+- 任意 `integrity` 失败：明确说明下载产物校验未通过，并给出本地覆盖与源码启动方式。
+- 未发布（`allUnpublished`：至少一个镜像返回 `404`，且所有失败均为 `404` 或 OSS
+  `403`）：明确说明 `v<version>` 的托管运行时产物尚未发布到下载镜像，建议等待发布
+  完成、设置 `QWEN_MANAGED_LOCAL_RUNTIME_DIR`，或在源码目录运行
+  `npm run dev:managed-local`。
+- 双镜像均返回 `403`（无 `404`）：**不**误判为「尚未发布」，而是说明 HTTP `403` 通
+  常指示代理/防火墙拒绝、限流或镜像访问受限（同时注明 OSS 在发布前也可能返回
+  403），并给出网络/代理排查建议。
 - 全部为 `network`：明确指出网络/镜像错误，建议检查网络或代理、预装匹配的离线压
   缩包、设置 `QWEN_MANAGED_LOCAL_RUNTIME_DIR`，或在源码目录运行
   `npm run dev:managed-local`。
-- 混合 `not_published` 与 `network`：同时说明两类现象，避免将离线误报为未发布（或
-  反之）。
-- 涉及 `integrity` 校验失败：明确说明下载产物校验未通过，并给出本地覆盖与源码启
-  动方式。
+- 混合 `not_published` + `network` 或 `forbidden` + `network`：如实同时说明两类现
+  象，不将 `403` 误述为「未找到」。
 
 ### 3. 一键本地开发启动器（`npm run dev:managed-local`）
 
@@ -164,8 +173,11 @@ dev:managed-local` 提示。
 1. `--java-home`（显式指定，不满足则立即报错）。
 2. `JAVA_HOME`（若指向非 21 版本，输出提示并继续向下探测）。
 3. 用户/系统配置 `managed.javaHome`（优先级 `System` > `User` > `SystemDefaults`，
-   不读取 workspace 配置，支持 JSONC 注释与 `~` 展开）。
-4. `PATH` 上的 `java` 可执行文件（解析符号链接反推所在 JDK 目录）。
+   不读取 workspace 配置，支持 JSONC 注释、与 core `resolveEnvVarsInString` 一致的
+   `$VAR`/`${VAR}` 展开与主目录 `.env` 回退并跳过内部密钥变量、以及 `~` 展开；非字
+   符串值直接报错）。
+4. `PATH` 上的 `java` 可执行文件（跳过空段防止误探 `<cwd>/java`，解析符号链接反推
+   所在 JDK 目录）。
 5. 常见本机多 JDK 目录候选（先按 `release` 文件预筛，避免对无关目录误拉进程）：
    - `$HOME/opt`、`$HOME/.sdkman/candidates/java`、`$HOME/.jenv/versions`、
      `$HOME/.asdf/installs/java`、`$HOME/.mise/installs/java`、`$HOME/.jdks`
@@ -180,18 +192,23 @@ dev:managed-local` 提示。
 #### 增量构建与 runtime 装配
 
 1. **Java SDK（`packages/sdk-java/qwencode`）**：
-   - 剥离注释与 `<parent>` 后解析 `pom.xml` 项目 `<version>`。
-   - 结合 worktree 级指纹文件（`.qwen/managed-local-dev/sdk-java-stamp.json`，记
-     录 `worktreeRoot`、源码最新 mtime、已安装 `~/.m2` JAR mtime 与版本），确保即
-     使 `~/.m2` 已有其他 worktree 安装的同版本号旧构件，也会触发重新安装。
+   - 剥离注释与 `<parent>`/`<dependencies>`/`<build>`/`<profiles>`/`<properties>`
+     等非项目块后解析 `pom.xml` 项目 `<version>`；遇到未解析的 `${...}` 占位符或
+     非法坐标快速失败。
+   - 按 Maven 优先级解析实际本地仓库（`MAVEN_ARGS` 中的 `-Dmaven.repo.local` >
+     `MAVEN_OPTS` > Maven settings 的 `<localRepository>` > `~/.m2/repository`），
+     结合 worktree 级指纹文件（`.qwen/managed-local-dev/sdk-java-stamp.json`，记
+     录 `repoRoot`、`sdkVersion`、`m2RepoDir` 与 JAR mtime），既防止跨 worktree
+     同号旧构件污染，也在使用 `-Dmaven.repo.local` 时保证二次启动复用。
    - 过期且未传 `--skip-java-build` 时，以探测到的 `JAVA_HOME` 执行
      `mvn --batch-mode --no-transfer-progress -f packages/sdk-java/qwencode/pom.xml install -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true`。
 2. **Managed Agent Server（`packages/managed-agent-server`）**：
-   - 剥离 `<parent>` 后解析项目 `<version>`（避免误匹配 Spring Boot parent 版本）。
+   - 解析项目 `<version>`（遇到子 POM 缺直接项目版本或 `${...}` 占位符时快速失败）。
    - 目标产物：`packages/managed-agent-server/server/target/qwen-managed-agent-server-<ver>-exec.jar`。
    - 当产物缺失、刚重装了 SDK 或 `packages/managed-agent-server`（排除
-     `target/` 与 `verification/`）以及 `packages/core/src/managed-runtime/contracts`
-     下任一源码/契约/POM 新于产物时，执行
+     `target/`、`verification/` 与 `distribution/`）以及
+     `packages/core/src/managed-runtime/contracts` 下任一源码/契约/POM 新于产物
+     时，执行
      `mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml -pl server -am package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true`。
 3. **CLI JS Bundle（`dist/cli.js`）**：
    - 未传 `--skip-js-build` 时，若 `dist/cli.js` 缺失或旧于根 `package.json`、
@@ -200,37 +217,54 @@ dev:managed-local` 提示。
      额外构建项；排除 `*.test.*`/`*.spec.*`/`__tests__`/`e2e`/`generated`/`junit.xml`），按序执行
      `npm run build -- --cli-only` 与 `npm run bundle`。
 4. **装配 `managed-runtime` 目录**：
-   - 读取根 `package.json` 的当前 `version`。
-   - 若目标目录已有 `manifest.json` 与 `server.jar`，且 `cliVersion`、`target`、
-     `javaSource: 'system'` 与当前 `-exec.jar` 的 SHA-256 完全匹配，则直接复用；
+   - 按被拉起 CLI 一致的优先级解析 `cliVersion`（`env.CLI_VERSION || package.json.version`），确保暂存清单与 `getCliVersion()` 始终匹配。
+   - 若目标目录是合法的 managed-runtime 载荷且 `manifest.json` 匹配 `cliVersion`、
+     `target`、`javaSource: 'system'` 及当前 `-exec.jar` 的 SHA-256，则直接复用；
    - 否则先在同级临时目录调用 `scripts/managed-local-package.js` 的
      `copyManagedLocalRuntime({ destination, serverJar, version, target, runtime: 'node' })`
-     装配后替换。为防止 `--runtime-dir` 误传造成数据丢失，若目标为已有非空且不含
-     `manifest.json` 的目录，或目标是非目录路径，则拒绝覆盖。
+     装配后替换。为防止 `--runtime-dir` 误传造成数据丢失，经符号链接规范化后拒绝文
+     件系统根目录、`repoRoot`/`homeDir` 及其任意祖先目录、非目录/悬空符号链接路径，
+     以及任何非空但并非严格已暂存 managed-runtime 载荷（须为 `schemaVersion: 1` 的
+     `manifest.json` + `server.jar` 且无其他无关文件）的目录。
 5. **启动服务**：
+   - `runManagedLocalDev` 声明为 `async`，使所有启动前校验失败均以 Promise rejection
+     进入入口 `.catch` 并输出干净的 `[dev:managed-local] Error: ...`（无原始堆栈）。
    - 以 `JAVA_HOME` 与 `QWEN_MANAGED_LOCAL_RUNTIME_DIR` 拉起
      `node dist/cli.js serve --managed ...passthroughArgs`，继承 stdio、转发
      `SIGINT`/`SIGTERM` 并透传退出码。
 
 ### 4. 发布 Workflow 根因修复
 
-1. **修复 `BrokerValues.java:113` 的 Javadoc HTML 错误**：
-   将 `binding id (<=128)` 转义为 `binding id ({@code <=128})`（与同文件第 80 行保
-   持一致），使 `mvn clean verify -Pcentral-release` 在保留 Javadoc 门禁的前提下通
-   过校验。
+1. **修复 `BrokerValues.java:113` 的 Javadoc HTML 错误，并在 PR CI 前置 Javadoc 门禁**：
+   - 将 `binding id (<=128)` 转义为 `binding id ({@code <=128})`（与同文件第 80 行保
+     持一致），使 `mvn clean verify -Pcentral-release` 在保留 Javadoc 门禁的前提下通
+     过校验。
+   - 在 `.github/workflows/sdk-java.yml` 的 `jobs.test`（Linux + Java 21）新增
+     `Verify Managed Agent Server Javadoc` 步骤，执行
+     `mvn --batch-mode --no-transfer-progress -pl '!verification' -Pcentral-release -DskipTests -Dgpg.skip=true -Dcheckstyle.skip=true package`，
+     在 PR 阶段即拦截非法 Javadoc HTML，避免拖到发版才暴露。
 2. **加固 `.github/workflows/release-managed-runtime.yml` 应对 Maven Central 冷缓存
    429 限流**：
-   在 `jobs.release.env` 中配置 `MAVEN_ARGS`：
+   在 `jobs.release.env` 中定义 `MAVEN_RETRY_FLAGS` 并直接传给每条 `mvn` 命令（同
+   时打印 `mvn --version`）：
    ```yaml
-   MAVEN_ARGS: '-Daether.connector.basic.threads=2 -Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.retryHandler.intervalMax=60000 -Daether.connector.http.retryHandler.serviceUnavailable=429,503'
+   MAVEN_RETRY_FLAGS: '-Daether.connector.basic.threads=2 -Daether.connector.http.retryHandler.count=8 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.retryHandler.serviceUnavailable=429,502,503,504'
    ```
+   - 不依赖 Maven ≥ 3.9 的 `MAVEN_ARGS`，在任意 Maven 版本均可生效，并打印
+     `mvn --version` 使实际 Maven/Resolver 版本可见；
    - 将冷缓存下载并发从默认 5 降为 2，降低触发 Maven Central 突发限流的概率；
-   - 将 429/503 退避重试覆盖从 ~35 秒扩展至约 5 分钟；
+   - 将线性 HTTP 退避重试窗口扩展至精确 360 秒（`10+20+30+40+50+60+70+80 = 360 s`，
+     6 分钟，默认约 30 秒），同时保留 Resolver 默认 300 000 ms 的 `intervalMax`，确
+     保长 `Retry-After` 响应头正常重试而不被提前放弃；
+   - 显式覆盖 `429,502,503,504`（扩展 Resolver 1.9 默认的 `429,503` 并保持
+     Resolver 2.0 的 `429,502,503,504` 不收窄）；
    - 保持官方 Maven Central 供应链、保留 `ubuntu-latest` 与全部测试/Javadoc 门禁，
      不引入 `repo.maven.apache.org` 字面量，并控制在 workflow 体积增长容差内。
 3. **更新 workflow 元测试**：
-   在 `scripts/tests/managed-runtime-release.test.js` 新增断言钉住
-   `jobs.release.env.MAVEN_ARGS` 中的 429/503 重试与并发限制配置。
+   在 `scripts/tests/managed-runtime-release.test.js` 新增断言钉住发布阶段每条
+   `mvn` 命令上的 `${MAVEN_RETRY_FLAGS}`、`mvn --version` 打印以及 `sdk-java.yml`
+   中的 PR 期 `Verify Managed Agent Server Javadoc` 步骤（并在
+   `scripts/tests/sdk-java-workflow.test.js` 同步 `jobs.test` 的 Maven 步骤计数）。
 
 ## 验收标准
 
