@@ -28,6 +28,7 @@ import { DAEMON_OPS_MESSAGES_AR } from './components/dialogs/daemon-ops-messages
 import { MANAGED_LOCAL_OPS_MESSAGES_AR } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_AR } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_AR } from './components/dialogs/worktree-lock-messages.js';
+import { SHELL_OUTPUT_AR } from './components/messages/tools/shell-output-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_AR } from './components/tasks/task-observability-messages.js';
 
 export const AR: Messages = {
@@ -60,5 +61,6 @@ export const AR: Messages = {
   ...MANAGED_LOCAL_OPS_MESSAGES_AR,
   ...MONITOR_MESSAGES_AR,
   ...WORKTREE_LOCK_MESSAGES_AR,
+  ...SHELL_OUTPUT_AR,
   ...TASK_OBSERVABILITY_MESSAGES_AR,
 };

@@ -1,0 +1,188 @@
+import { useState } from 'react';
+import type { ACPToolCall } from '../../../adapters/types';
+import { useIsLargeScreen } from '../../../hooks/useIsLargeScreen';
+import { MODEL_SHEET_QUERY } from '../../../hooks/useIsTouchComposer';
+import { useI18n } from '../../../i18n';
+import { parseAnsi } from '../../../utils/ansi';
+import { isShellResultDisplay } from '../../../utils/shell-result-display';
+import { Button } from '../../ui/button';
+import {
+  Drawer,
+  DrawerClose,
+  DrawerContent,
+  DrawerTitle,
+  DrawerTrigger,
+} from '../../ui/drawer';
+import {
+  extractText,
+  hasRecordedOutput,
+  isActiveToolStatus,
+  sanitizeControlChars,
+} from '../toolFormatting';
+import { isShellFrame } from './shellLiveOutput';
+import { ShellHeading, ShellToolOutput } from './ShellToolOutput';
+import chrome from './ToolChrome.module.css';
+import styles from './ShellOutputPreview.module.css';
+
+const tailLimit = 4096;
+
+function liveTail(lines: unknown[]) {
+  const parts: string[] = [];
+  let left = tailLimit;
+  // Count empty lines and tokens too: a frame can contain no printable text.
+  let budget = 512;
+  for (let i = lines.length - 1; i >= 0 && left && budget > 0; i--) {
+    const line = lines[i];
+    if (!Array.isArray(line)) return '';
+    for (let j = line.length - 1; j >= 0 && left && budget > 0; j--) {
+      const token: unknown = line[j];
+      if (
+        !token ||
+        typeof token !== 'object' ||
+        !('text' in token) ||
+        typeof token.text !== 'string'
+      )
+        return '';
+      const text = token.text.slice(-left);
+      parts.push(text);
+      left -= text.length;
+      budget--;
+    }
+    if (left && i) {
+      parts.push('\n');
+      left--;
+      budget--;
+    }
+  }
+  return parts.reverse().join('');
+}
+
+function previewText(tool: ACPToolCall, active: boolean) {
+  const raw = tool.rawOutput;
+  if (typeof raw === 'string') return raw;
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    'type' in raw &&
+    raw.type === 'shell_result'
+  ) {
+    return 'text' in raw && typeof raw.text === 'string' ? raw.text : null;
+  }
+  const text = extractText(tool);
+  if (!text && active && raw && typeof raw === 'object') {
+    return isShellFrame(raw) ? liveTail(raw.ansiOutput) : null;
+  }
+  return text ?? '';
+}
+
+function latest(text: string, count: number) {
+  return parseAnsi(text.slice(-tailLimit))
+    .map((segment) => segment.text)
+    .join('')
+    .split(/[\r\n\u2028\u2029]/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(-count)
+    .map((line) => {
+      const chars = Array.from(sanitizeControlChars(line));
+      return chars.length > 160
+        ? '…' + chars.slice(-159).join('')
+        : chars.join('');
+    });
+}
+
+export function ShellOutputPreview({ tool }: { tool: ACPToolCall }) {
+  const { t } = useI18n();
+  const mobile = useIsLargeScreen(MODEL_SHEET_QUERY);
+  const [inline, setInline] = useState(false);
+  const active = isActiveToolStatus(tool.status);
+  const result =
+    !active && isShellResultDisplay(tool.rawOutput) ? tool.rawOutput : null;
+  const text = result?.output ?? previewText(tool, active);
+  const lines = latest(text ?? '', 3);
+  const error = result?.error && latest(result.error, 1)[0];
+  const label = t('runningCommands.output.show');
+  const details = <ShellToolOutput tool={tool} />;
+  return (
+    <div data-shell-preview className={chrome.expandedCard}>
+      {(!inline || mobile) && (
+        <>
+          <ShellHeading tool={tool} result={result} />
+          <div className={styles.tail}>
+            {result?.exitCode != null &&
+              !tool.wasCancelled &&
+              result.outcome === 'completed' &&
+              !result.signal &&
+              !result.error &&
+              tool.status !== 'failed' && (
+                <div>
+                  {t('shell.result.exitCode')}: {result.exitCode}
+                </div>
+              )}
+            {!!result?.signal && (
+              <div className={chrome.shellFailure}>
+                {t('shell.result.signal')}: {result.signal}
+              </div>
+            )}
+            {error && (
+              <div className={styles.error} dir="ltr">
+                {error}
+              </div>
+            )}
+            {lines.length
+              ? lines.map((line, i) => (
+                  <div dir="ltr" key={i}>
+                    {line}
+                  </div>
+                ))
+              : t(
+                  text !== ''
+                    ? 'runningCommands.output.unavailable'
+                    : active
+                      ? 'shell.result.waiting'
+                      : hasRecordedOutput(tool)
+                        ? 'shell.result.empty'
+                        : 'shell.result.unavailable',
+                )}
+            {result?.truncated && <div>{t('shell.result.truncated')}</div>}
+          </div>
+        </>
+      )}
+      {mobile ? (
+        <Drawer>
+          <DrawerTrigger asChild>
+            <Button type="button" variant="ghost" className={styles.toggle}>
+              {label}
+            </Button>
+          </DrawerTrigger>
+          <DrawerContent aria-describedby={undefined}>
+            <div className={styles.header}>
+              <DrawerTitle>{label}</DrawerTitle>
+              <DrawerClose asChild>
+                <Button type="button" variant="ghost">
+                  {t('common.close')}
+                </Button>
+              </DrawerClose>
+            </div>
+            <div data-vaul-no-drag className={styles.sheet}>
+              {details}
+            </div>
+          </DrawerContent>
+        </Drawer>
+      ) : (
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            className={styles.toggle}
+            aria-expanded={inline}
+            onClick={() => setInline(!inline)}
+          >
+            {inline ? t('runningCommands.output.hide') : label}
+          </Button>
+          {inline && details}
+        </>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,189 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ACPToolCall } from '../../../adapters/types';
+import { I18nProvider, type WebShellLanguage } from '../../../i18n';
+import { ShellOutputPreview } from './ShellOutputPreview';
+import { writeClipboardText } from '../../../utils/clipboard';
+
+vi.mock('../../../utils/clipboard', () => ({
+  writeClipboardText: vi.fn().mockResolvedValue(undefined),
+}));
+let root: Root;
+let container: HTMLDivElement;
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+const command = 'printf "ok"';
+function render(
+  rawOutput: unknown,
+  status: ACPToolCall['status'] = 'completed',
+  language: WebShellLanguage = 'en',
+) {
+  act(() =>
+    root.render(
+      <I18nProvider language={language}>
+        <ShellOutputPreview
+          tool={{
+            callId: 'id',
+            toolName: 'Shell',
+            status,
+            args: { command },
+            rawOutput,
+          }}
+        />
+      </I18nProvider>,
+    ),
+  );
+}
+function toggle() {
+  act(() => container.querySelector('button')!.click());
+}
+const result = {
+  type: 'shell_result',
+  version: 1,
+  text: 'legacy',
+  output: 'ok',
+  directory: '/',
+  exitCode: 1,
+  signal: null,
+  pid: null,
+  error: null,
+  outcome: 'completed',
+  notices: [],
+  truncated: false,
+  outputFiles: [],
+};
+
+it('keeps only three meaningful escaped lines and defers the full output and command', () => {
+  const text = 'first\n\x1b[31mred\x1b[0m\r\n\t\n<img>\r\nlast\u202e\n\x1b[0m';
+  render(text);
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['red', '<img>', 'last\\u202e']);
+  expect(container.querySelector('img, pre')).toBeNull();
+  expect(container.textContent).not.toContain(command);
+  toggle();
+  expect(container.textContent).toContain('first');
+  expect(container.textContent).toContain(command);
+  expect(container.querySelector('pre span[style]')).not.toBeNull();
+  toggle();
+  expect(container.querySelector('pre')).toBeNull();
+});
+it('bounds a megabyte line after escaping without splitting emoji', () => {
+  render('hidden\n' + 'x'.repeat(1_000_000) + '🙂'.repeat(160) + 'END');
+  expect(container.querySelector('[dir="ltr"]')?.textContent).toBe(
+    '…' + '🙂'.repeat(156) + 'END',
+  );
+  expect(container.textContent).not.toContain('hidden');
+  render('\u0007'.repeat(5000) + 'END');
+  expect(container.querySelector('[dir="ltr"]')?.textContent).toHaveLength(160);
+});
+it('replaces live frames without traversing the whole token array', () => {
+  const tokens = Array.from({ length: 10000 }, () => ({ text: '' }));
+  Object.defineProperty(tokens, 0, {
+    get() {
+      throw Error('visited prefix');
+    },
+  });
+  render(
+    { ansiOutput: [tokens, [{ text: 'one' }, { text: ' two' }], []] },
+    'in_progress',
+  );
+  expect(container.textContent).toContain('one two');
+  render({ ansiOutput: [[{ text: 'replacement' }]] }, 'in_progress');
+  expect(container.textContent).toContain('replacement');
+  expect(container.textContent).not.toContain('one two');
+  render({ ...result, output: 'final' });
+  expect(container.textContent).toContain('final');
+  expect(container.textContent).not.toContain('replacement');
+});
+it('uses outcome, not code or legacy footer text, and escapes structured diagnostics', () => {
+  render({ ...result, output: 'Error: log\nExit Code: 42' });
+  expect(container.textContent).toContain('Completed');
+  expect(container.textContent).toContain('Exit code: 1');
+  expect(container.textContent).not.toContain('Exited with code');
+  render({
+    ...result,
+    exitCode: 7,
+    outcome: 'failed',
+    error: 'bad\u0007',
+    truncated: true,
+  });
+  expect(container.textContent).toContain('Exited with code 7');
+  expect(container.textContent).toContain('bad\\u0007');
+  expect(container.textContent).toContain('Output preview truncated');
+  expect(container.textContent).not.toContain('legacy');
+  toggle();
+  expect(container.textContent).toContain('bad\\u0007');
+});
+it.each(['cancelled', 'timed_out'])(
+  'suppresses synthetic zero on %s',
+  (outcome) => {
+    render({ ...result, outcome, exitCode: 0 });
+    expect(container.textContent).not.toContain('Exit code');
+    expect(container.textContent).not.toContain('Succeeded');
+  },
+);
+it('distinguishes missing, waiting and recorded empty results', () => {
+  render(undefined);
+  expect(container.textContent).toContain('Output is unavailable');
+  render(undefined, 'pending');
+  expect(container.textContent).toContain('Waiting for output');
+  render('');
+  expect(container.textContent).toContain('No output');
+});
+it('does not claim an empty result when only the tail is blank or the version is unknown', () => {
+  render('prefix' + '\n'.repeat(5000));
+  expect(container.textContent).toContain('No preview available');
+  render({ type: 'shell_result', version: 2, data: 'future' });
+  expect(container.textContent).toContain('No preview available');
+  expect(container.textContent).not.toContain('future');
+  toggle();
+  expect(container.textContent).toContain('future');
+});
+it('copies the command separately even when already embedded in legacy output', async () => {
+  render(`Command: ${command}\nOutput: ok`);
+  toggle();
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('button:not([aria-expanded])')!
+      .click(),
+  );
+  expect(writeClipboardText).toHaveBeenCalledWith(command);
+});
+it.each([
+  ['en', 'View command and output', 'Hide details', 'No preview available'],
+  ['zh-CN', '查看命令和输出', '收起详情', '暂无可预览内容'],
+  ['zh-TW', '檢視命令和輸出', '收合詳情', '暫無可預覽內容'],
+  [
+    'ru',
+    'Показать команду и вывод',
+    'Скрыть подробности',
+    'Предпросмотр недоступен',
+  ],
+  ['ar', 'عرض الأمر والمخرجات', 'إخفاء التفاصيل', 'المعاينة غير متاحة'],
+] as const)('labels the disclosure in %s', (lang, show, hide, unavailable) => {
+  render(
+    { ansiOutput: [[{ text: 'not a snapshot' }]], extra: true },
+    'in_progress',
+    lang,
+  );
+  expect(container.textContent).toContain(unavailable);
+  expect(container.textContent).not.toContain('not a snapshot');
+  expect(container.querySelector('button')?.textContent).toBe(show);
+  toggle();
+  expect(container.querySelector('[aria-expanded="true"]')?.textContent).toBe(
+    hide,
+  );
+});

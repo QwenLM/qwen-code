@@ -2710,6 +2710,11 @@ describe('tool row rendering', () => {
 
     expect(container.textContent).toContain('failed');
     expect(container.textContent).not.toContain('\u001b[31m');
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-shell-preview] button')!
+        .click(),
+    );
     expect(container.querySelector('pre span[style*="color"]')).not.toBeNull();
   });
 
@@ -3593,6 +3598,11 @@ describe('tool row rendering', () => {
 
     act(() => header.click());
 
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-shell-preview] button')!
+        .click(),
+    );
     const cardTitle = container.querySelector(
       '[data-shell-command-card] [class*="expandedCardTitle"]',
     );

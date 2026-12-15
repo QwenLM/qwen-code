@@ -1,4 +1,7 @@
-import { isShellResultDisplay } from '../../../utils/shell-result-display';
+import {
+  isShellResultDisplay,
+  type ShellResultDisplay,
+} from '../../../utils/shell-result-display';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckIcon,
@@ -26,6 +29,84 @@ import {
   sanitizeControlChars,
 } from '../toolFormatting';
 import styles from './ToolChrome.module.css';
+
+export function ShellHeading({
+  tool,
+  result,
+}: {
+  tool: ACPToolCall;
+  result: ShellResultDisplay | null;
+}) {
+  const { t } = useI18n();
+  const documentMode = useTranscriptRenderMode() === 'document';
+  const active = isActiveToolStatus(tool.status);
+  const now = useSharedNow(active && !documentMode);
+  const elapsed = active
+    ? formatElapsed(tool.startTime, now)
+    : tool.endTime !== undefined
+      ? formatElapsed(tool.startTime, tool.endTime)
+      : '';
+  const failed =
+    tool.status === 'failed' ||
+    result?.outcome === 'failed' ||
+    result?.outcome === 'timed_out' ||
+    !!result?.error ||
+    !!result?.signal;
+  const cancelled = tool.wasCancelled || result?.outcome === 'cancelled';
+  const StatusIcon = cancelled
+    ? null
+    : active
+      ? LoaderCircleIcon
+      : failed
+        ? CircleXIcon
+        : result?.exitCode === 0
+          ? CircleCheckIcon
+          : null;
+  const status = cancelled
+    ? t('shell.result.cancelled')
+    : result?.outcome === 'timed_out'
+      ? t('shell.result.timedOut')
+      : active
+        ? t(
+            tool.status === 'pending'
+              ? 'shell.result.pending'
+              : 'shell.result.running',
+          )
+        : failed && result?.exitCode != null && result.exitCode !== 0
+          ? t('shell.result.exited', { code: result.exitCode })
+          : failed
+            ? t('tool.status.failed')
+            : t(
+                result?.exitCode === 0
+                  ? 'shell.result.success'
+                  : 'shell.result.completed',
+              );
+  return (
+    <div className={styles.expandedCardHeader}>
+      <div className={styles.shellHeading}>
+        <span className={styles.expandedCardTitle}>
+          {localizeToolDisplayName(tool.toolName, t)}
+        </span>
+        <span
+          className={`${styles.shellStatus} ${failed ? styles.shellFailure : ''}`}
+        >
+          {StatusIcon && (
+            <StatusIcon
+              className={
+                active ? 'animate-spin motion-reduce:animate-none' : undefined
+              }
+              size={14}
+              strokeWidth={1.5}
+              aria-hidden="true"
+            />
+          )}
+          {status}
+          {elapsed && <span>{elapsed}</span>}
+        </span>
+      </div>
+    </div>
+  );
+}
 
 export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
   const { t } = useI18n();
@@ -55,7 +136,6 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
   const active = isActiveToolStatus(tool.status);
   const result =
     !active && isShellResultDisplay(tool.rawOutput) ? tool.rawOutput : null;
-  const now = useSharedNow(active && !documentMode);
   const live = useMemo(
     () => (active && !text ? parseShellLiveOutput(tool.rawOutput) : null),
     [active, text, tool.rawOutput],
@@ -90,11 +170,6 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
       outputRef.current.scrollTop = outputRef.current.scrollHeight;
     }
   }, [output, documentMode, active]);
-  const elapsed = active
-    ? formatElapsed(tool.startTime, now)
-    : tool.endTime !== undefined
-      ? formatElapsed(tool.startTime, tool.endTime)
-      : '';
   const command =
     typeof tool.args?.command === 'string' ? tool.args.command : '';
   const legacyOutputRepeatsCommand =
@@ -111,42 +186,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
     typeof tool.args?.timeout === 'number' && Number.isFinite(tool.args.timeout)
       ? tool.args.timeout
       : live?.timeoutMs;
-  const failed =
-    tool.status === 'failed' ||
-    result?.outcome === 'failed' ||
-    result?.outcome === 'timed_out' ||
-    !!result?.error ||
-    !!result?.signal;
   const cancelled = tool.wasCancelled || result?.outcome === 'cancelled';
-  const StatusIcon =
-    active && !cancelled
-      ? LoaderCircleIcon
-      : !cancelled
-        ? failed
-          ? CircleXIcon
-          : result?.exitCode === 0
-            ? CircleCheckIcon
-            : null
-        : null;
-  const status = cancelled
-    ? t('shell.result.cancelled')
-    : result?.outcome === 'timed_out'
-      ? t('shell.result.timedOut')
-      : isActiveToolStatus(tool.status)
-        ? t(
-            tool.status === 'pending'
-              ? 'shell.result.pending'
-              : 'shell.result.running',
-          )
-        : failed && result?.exitCode != null && result.exitCode !== 0
-          ? t('shell.result.exited', { code: result.exitCode })
-          : failed
-            ? t('tool.status.failed')
-            : t(
-                result?.exitCode === 0
-                  ? 'shell.result.success'
-                  : 'shell.result.completed',
-              );
 
   if (documentMode && !result) {
     return (
@@ -170,34 +210,22 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
 
   return (
     <div className={styles.expandedCard} data-shell-command-card>
-      <div className={styles.expandedCardHeader}>
-        <div className={styles.shellHeading}>
-          <span className={styles.expandedCardTitle}>
-            {localizeToolDisplayName(tool.toolName, t)}
-          </span>
-          <span
-            className={`${styles.shellStatus} ${failed ? styles.shellFailure : ''}`}
-          >
-            {StatusIcon && (
-              <StatusIcon
-                className={
-                  active ? 'animate-spin motion-reduce:animate-none' : undefined
-                }
-                size={14}
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-            )}
-            {status}
-            {elapsed && <span>{elapsed}</span>}
-          </span>
-        </div>
-      </div>
+      <ShellHeading tool={tool} result={result} />
       <div className={`${styles.expandedCardBody} ${styles.shellBody}`}>
         {!command && getToolDescription(tool) && (
           <div className={styles.expandedCardDetail}>
             {getToolDescription(tool)}
           </div>
+        )}
+        {legacyOutputRepeatsCommand && !documentMode && (
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => copy(command, flashCopied)}
+          >
+            {copied && <CheckIcon aria-hidden="true" />}
+            {t('shell.result.copy')}
+          </Button>
         )}
         {command && !legacyOutputRepeatsCommand && (
           <div className={styles.shellSection}>
@@ -298,7 +326,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
         )}
         {result?.error && (
           <pre className={styles.shellFailure} dir="ltr">
-            {result.error}
+            {sanitizeControlChars(result.error)}
           </pre>
         )}
         {!!result?.signal && (

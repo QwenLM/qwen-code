@@ -300,6 +300,14 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/messages/AssistantMessageRow.transcript-stub.tsx',
     ],
     [
+      './client/components/messages/tools/ShellOutputPreview.tsx',
+      './client/components/messages/tools/ShellOutputPreview.transcript-stub.tsx',
+    ],
+    [
+      './client/components/messages/tools/shell-output-messages.ts',
+      './client/components/messages/tools/shell-output-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/ThinkingBody.tsx',
       './client/components/messages/ThinkingBody.transcript-stub.tsx',
     ],

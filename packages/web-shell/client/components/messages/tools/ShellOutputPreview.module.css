@@ -1,0 +1,54 @@
+.tail {
+  padding: 0 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+
+.tail > div {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tail > [dir='ltr'] {
+  font-family: var(--font-mono);
+}
+
+.error {
+  color: var(--destructive);
+}
+
+.toggle {
+  min-height: 44px;
+  width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 12px;
+  gap: 8px;
+}
+
+.sheet {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 12px max(12px, env(safe-area-inset-bottom));
+}
+
+.header button,
+.sheet button,
+.sheet summary {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+.sheet summary {
+  padding-inline-end: 48px;
+  padding-block: 12px;
+}
