@@ -58,10 +58,15 @@ import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './AssistantMessage.module.css';
 import { HookStatistics } from './HookStatistics';
 import type { HookStatisticsTurn } from './hook-statistics-context';
+import { ReadAloudButton } from '../../read-aloud/ReadAloudButton';
 
 export interface AssistantMessageProps {
   sourceRecordIds?: readonly string[];
   hookTurn?: HookStatisticsTurn;
+  /** Stable message identity; read-aloud playback is keyed by it. */
+  messageId?: string;
+  /** Owning transcript key that qualifies the per-session message id. */
+  sessionKey?: string;
   content: string;
   author?: DaemonMessageAuthor;
   /** A workspace agent's reply: its run status, error, steps and tokens. */
@@ -89,6 +94,8 @@ export interface AssistantMessageProps {
 export const AssistantMessage = memo(function AssistantMessage({
   sourceRecordIds,
   hookTurn,
+  messageId,
+  sessionKey,
   content,
   author,
   agentMessage,
@@ -316,6 +323,14 @@ export const AssistantMessage = memo(function AssistantMessage({
                     {t('assistant.copyMarkdownSource')}
                   </TooltipContent>
                 </Tooltip>
+                <ReadAloudButton
+                  content={displayContent}
+                  messageId={messageId}
+                  sessionKey={sessionKey}
+                  className={`${styles.copyButton} ${styles.readAloudButton}`}
+                  activeClassName={styles.readAloudButtonActive}
+                  errorClassName={styles.readAloudError}
+                />
               </>
             )}
             {showFooterActions && showAssistantFeedback && (

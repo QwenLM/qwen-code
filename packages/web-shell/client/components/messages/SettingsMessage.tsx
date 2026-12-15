@@ -41,6 +41,7 @@ import {
 } from '../../i18n';
 import { ArrowKeyHistoryContext } from '../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../browser-turn-notifications';
+import { ReadAloudSettingsRow } from '../../read-aloud/ReadAloudSettingsRow';
 import { LiveVoiceSettingsCard } from '../../live/LiveVoiceSettingsCard';
 import type { UseLiveVoiceSetupResult } from '../../live/useLiveVoiceSetup';
 import {
@@ -351,6 +352,7 @@ const LOCAL_SETTING_IDS = {
   chatWidth: 'builtin:chat-width',
   arrowKeyHistory: 'builtin:arrow-key-history',
   browserNotifications: 'builtin:browser-notifications',
+  readAloud: 'builtin:read-aloud',
 } as const;
 
 type LocalSettingItem = {
@@ -781,6 +783,10 @@ export function SettingsMessage({
           localKey: 'browserNotifications',
         });
       }
+      (uiGroup?.items ?? localItems).push({
+        type: 'local',
+        localKey: 'readAloud',
+      });
       if (liveSetup?.supported) {
         const experimental = groups.find(
           (group) => group.id === 'Experimental',
@@ -1713,6 +1719,14 @@ export function SettingsMessage({
               </div>
             }
           />
+        </div>
+      );
+    }
+    if (item.type === 'local' && item.localKey === 'readAloud') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <ReadAloudSettingsRow />
         </div>
       );
     }
