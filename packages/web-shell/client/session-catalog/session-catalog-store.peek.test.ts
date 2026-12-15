@@ -451,8 +451,11 @@ describe('SessionCatalogStore.subscribeCatalog', () => {
     expect(listener).toHaveBeenCalledTimes(1);
 
     unsubscribe();
+    const afterUnsubscribe = vi.fn();
+    store.subscribeCatalog(afterUnsubscribe);
     displayName = 'second';
     await store.loadOnce(query('/ws-a'), { fresh: true });
+    expect(afterUnsubscribe).toHaveBeenCalledTimes(1);
     expect(listener).toHaveBeenCalledTimes(1);
   });
 

@@ -213,7 +213,8 @@ task、隔离的定时任务派发）。每个派生会话都是一个完整的�
   所有入口都改读 connection capability 目录。侧栏与总览各有保留原辅助函数、只记录其调用的真实挂载
   测试；聊天顶栏路径由 App 的真实挂载测试断言传给 `useHeaderParentSession` 的原始 workspace 与
   connection 上下文，该 hook 的 raw-context 解析由指向本辅助函数的用例覆盖。任一处回退为私有推导
-  必须使对应测试变红。`tsconfig.type-tests.json` 显式纳入五个聚焦夹具：
+  必须使对应测试变红。除既有的 `client/utils/inputHistoryTypes.test.ts` 外，
+  `tsconfig.type-tests.json` 显式纳入五个聚焦夹具：
   `SessionTreeControls.header-scope.test.tsx`、`useSessionTree.search-dismissal.test.tsx`、
   `SessionTreeControls.caller-wiring.test.tsx`、
   `SessionTreeControls.connection-cwd-fallback.test.tsx` 与

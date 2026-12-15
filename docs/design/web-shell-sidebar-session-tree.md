@@ -301,7 +301,8 @@ an exact count if the daemon ever exposes a child total per summary.
   call; the chat header path is covered by the App real-mount test asserting
   the raw workspace and connection context passed to `useHeaderParentSession`,
   whose raw-context resolution is exercised against this helper. Replacing a
-  caller with a private derivation must turn the corresponding test red. The
+  caller with a private derivation must turn the corresponding test red. In
+  addition to the pre-existing `client/utils/inputHistoryTypes.test.ts`, the
   `tsconfig.type-tests.json` project explicitly includes the five focused
   fixtures: `SessionTreeControls.header-scope.test.tsx`,
   `useSessionTree.search-dismissal.test.tsx`,
