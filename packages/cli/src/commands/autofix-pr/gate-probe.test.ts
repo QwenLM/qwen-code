@@ -206,7 +206,7 @@ function fullPr(overrides: Partial<PrData> = {}): PrData {
 }
 
 /** Project a full `PrData` fixture down to the exact `GATE_PROBE_QUERY` shape
- * (`last: 1` for thread comments, reviews, and issue comments). */
+ * (`last: 1` for thread comments and reviews; all issue comments). */
 function toProbe(data: PrData): GateProbeData {
   return {
     state: data.state,
@@ -275,13 +275,19 @@ function toProbe(data: PrData): GateProbeData {
     },
     comments: {
       totalCount: data.comments.totalCount,
-      nodes: data.comments.nodes.slice(-1).map((c) => ({ id: c.id })),
+      pageInfo: data.comments.pageInfo
+        ? { hasPreviousPage: data.comments.pageInfo.hasPreviousPage }
+        : undefined,
+      nodes: data.comments.nodes.map((c) => ({
+        id: c.id,
+        ...(c.updatedAt !== undefined ? { updatedAt: c.updatedAt } : {}),
+      })),
     },
   };
 }
 
 describe('buildProbeFingerprint — equivalence and zero-miss sensitivity', () => {
-  it('produces the exact same fingerprint from full PR_QUERY data and GATE_PROBE_QUERY (last: 1) data', () => {
+  it('produces the exact same fingerprint from full PR_QUERY data and GATE_PROBE_QUERY data', () => {
     const data = fullPr();
     const fpFull = buildProbeFingerprint(data, '10|');
     const fpProbe = buildProbeFingerprint(toProbe(data), '10|');
@@ -415,6 +421,41 @@ describe('buildProbeFingerprint — equivalence and zero-miss sensitivity', () =
       },
     );
     mutate('local deferredRuns/heldChecks changed', () => {}, '99|');
+
+    // Older (non-last) issue comment edited in place must invalidate the probe.
+    const withTimestamps = fullPr({
+      comments: {
+        totalCount: 2,
+        pageInfo: { hasPreviousPage: false },
+        nodes: [
+          {
+            id: 'IC_old',
+            author: { __typename: 'Bot', login: 'bot[bot]' },
+            authorAssociation: 'NONE',
+            body: 'placeholder',
+            url: 'https://github.com/o/r/pull/7#IC_old',
+            updatedAt: '2026-12-15T01:00:00Z',
+          },
+          {
+            id: 'IC_new',
+            author: { __typename: 'User', login: 'bob' },
+            authorAssociation: 'MEMBER',
+            body: 'later comment',
+            url: 'https://github.com/o/r/pull/7#IC_new',
+            updatedAt: '2026-12-15T01:02:00Z',
+          },
+        ],
+      },
+    });
+    const fpBefore = buildProbeFingerprint(toProbe(withTimestamps));
+    const editedOlder = structuredClone(withTimestamps);
+    editedOlder.comments.nodes[0]!.updatedAt = '2026-12-15T01:30:00Z';
+    const fpAfter = buildProbeFingerprint(toProbe(editedOlder));
+    expect(fpBefore).toBeDefined();
+    expect(fpAfter).toBeDefined();
+    expect(fpAfter).not.toBe(fpBefore);
+    // Full PR_QUERY data and probe projection still agree.
+    expect(buildProbeFingerprint(editedOlder)).toBe(fpAfter);
   });
 
   it('fails closed (returns undefined) on page-1 overflow or missing metadata', () => {
@@ -425,6 +466,10 @@ describe('buildProbeFingerprint — equivalence and zero-miss sensitivity', () =
     const overflowSuites = toProbe(fullPr());
     overflowSuites.commits.nodes[0]!.commit.checkSuites!.pageInfo!.hasPreviousPage = true;
     expect(buildProbeFingerprint(overflowSuites)).toBeUndefined();
+
+    const overflowComments = toProbe(fullPr());
+    overflowComments.comments.pageInfo = { hasPreviousPage: true };
+    expect(buildProbeFingerprint(overflowComments)).toBeUndefined();
 
     const legacyMock = toProbe(fullPr());
     delete legacyMock.updatedAt;
@@ -524,7 +569,7 @@ describe('runSnapshot --gate two-stage probe & stepped idle backoff', () => {
       (a) =>
         typeof a === 'string' &&
         a.startsWith('query=') &&
-        a.includes('comments(last: 1)') &&
+        a.includes('comments(last: 100)') &&
         !a.includes('viewer { login }'),
     );
   const isFullPrQuery = (args: unknown[]) =>

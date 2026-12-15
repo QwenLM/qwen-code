@@ -50,6 +50,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_mid_turn_message_mutation: [],
   session_mid_turn_message_query: [],
   session_mid_turn_send_now: [],
+  session_async_user_questions: [],
   session_cancel: [],
   session_events: [],
   session_events_multiplex: [],

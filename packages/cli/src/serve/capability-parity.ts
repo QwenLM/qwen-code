@@ -166,6 +166,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_mid_turn_send_now: NO_MANAGED_EQUIVALENT(
     'Managed consumes queued guidance automatically at safe model boundaries',
   ),
+  session_async_user_questions: NO_MANAGED_EQUIVALENT(
+    'The interactive daemon supports question cards with mid-turn replies',
+  ),
   session_cancel: { standing: 'managed', evidence: 'surface:TURN_CANCEL' },
   session_events: { standing: 'managed', evidence: 'surface:TAIL_EVENTS' },
   session_events_multiplex: LEGACY_ONLY(
