@@ -384,4 +384,68 @@ describe('App conversation header PR entry', () => {
       globalThis.ResizeObserver = originalResizeObserver;
     }
   });
+
+  it('hides the header PR refresh across a session switch until the new summary catches up', async () => {
+    const { refreshSessionPr } = configureRefreshHost();
+    const view = renderApp({
+      sidebar: false,
+      header: { items: ['title', 'sessionPr'] },
+    });
+    await flush();
+    const firstDetails = await openDetailsFromSummary(view.container);
+    expect(
+      firstDetails.querySelector('[data-web-shell-session-pr-refresh]'),
+    ).not.toBeNull();
+
+    const nextSummaryValue = {
+      sessionId: 'session-2',
+      workspaceCwd: '/tmp/project',
+      displayName: 'Session Two',
+      prs: [refreshPr],
+    };
+    let resolveNextSummary!: (value: typeof nextSummaryValue) => void;
+    const nextSummary = new Promise<typeof nextSummaryValue>((resolve) => {
+      resolveNextSummary = resolve;
+    });
+    mockWorkspace.client.sessionStatus.mockReturnValue(nextSummary);
+
+    mockConnection.sessionId = 'session-2';
+    view.rerender();
+    await flush();
+    expect(
+      view.container.querySelector('[data-web-shell-session-pr-summary]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-web-shell-session-pr-refresh]'),
+    ).toBeNull();
+
+    resolveNextSummary(nextSummaryValue);
+    await flush();
+    await flush();
+    const summary = view.container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-summary]',
+    );
+    expect(summary).not.toBeNull();
+    await act(async () => {
+      summary!.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const details = document.querySelector<HTMLElement>(
+      '[data-web-shell-session-details-content]',
+    );
+    expect(details).not.toBeNull();
+    const refreshButton = details!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-refresh]',
+    );
+    expect(refreshButton).not.toBeNull();
+    refreshSessionPr.mockClear();
+    await act(async () => {
+      refreshButton!.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(refreshSessionPr).toHaveBeenCalledWith('session-2', 314);
+    view.unmount();
+  });
 });

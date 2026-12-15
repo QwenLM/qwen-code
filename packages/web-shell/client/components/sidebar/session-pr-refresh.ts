@@ -175,7 +175,8 @@ export function resolveHostSessionPrWorkspaceScope(
     primaryWorkspaceCwd:
       workspaces?.find((entry) => entry.primary)?.cwd ??
       workspaceCapabilities?.workspaceCwd ??
-      connectionWorkspaceCwd,
+      connectionWorkspaceCwd ??
+      connectionCapabilities?.workspaceCwd,
     lockedWorkspaceCwd,
     allowImplicitPrimaryFallback: true,
   });
