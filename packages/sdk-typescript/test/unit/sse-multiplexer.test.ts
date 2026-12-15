@@ -1305,7 +1305,7 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
     }
   });
 
-  it('sends best-effort DELETE when POST fetch rejects after server accepted the subscription (R1-21)', async () => {
+  it('sends best-effort DELETE and falls back to session SSE when the POST response is lost (R1-21)', async () => {
     const server = new ControlledMuxServer();
     const transport = new RestSseTransport(
       'http://daemon.local',
@@ -1321,11 +1321,11 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
       throw new TypeError('fetch failed (response lost on keep-alive reset)');
     };
 
-    await expect(async () => {
-      for await (const _ of transport.subscribeEvents('s-post-drop')) {
-        /* empty */
-      }
-    }).rejects.toThrow(TypeError);
+    const events: DaemonEvent[] = [];
+    for await (const event of transport.subscribeEvents('s-post-drop')) {
+      events.push(event);
+    }
+    expect(events).toMatchObject([{ data: { legacy: 's-post-drop' } }]);
 
     expect(postedSubId).not.toBe('');
     expect(

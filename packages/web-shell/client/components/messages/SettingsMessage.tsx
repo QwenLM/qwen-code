@@ -101,6 +101,7 @@ import {
   isItemVisible,
   isSettingVisible,
   OUTPUT_LANGUAGE_SETTING_KEY,
+  SESSION_RECAP_SETTING_KEY,
   type WebShellSettingsOptions,
 } from '../../settings';
 import {
@@ -183,10 +184,12 @@ export interface SettingsMessageSettingsState {
     key: string,
   ) => Promise<DaemonSettingUpdateResult>;
   liveSetup?: UseLiveVoiceSetupResult;
+  workspaceRecapWritable?: boolean;
 }
 
 const SUB_DIALOG_KEYS = new Set([
   'advisorModel',
+  'compactionModel',
   'imageModel',
   'fastModel',
   'visionModel',
@@ -274,7 +277,10 @@ function formatValue(
 ): string {
   const effective = resolveValue(setting, scope);
   if (effective === undefined || effective === null) return '';
-  if (setting.key === 'advisorModel' && effective === '')
+  if (
+    (setting.key === 'advisorModel' || setting.key === 'compactionModel') &&
+    effective === ''
+  )
     return t('model.useMain');
   if (setting.key === 'imageModel' && effective === '')
     return t('model.disabled');
@@ -1433,7 +1439,11 @@ export function SettingsMessage({
     const isBusy = busyKeys.has(`${scope}:${setting.key}`);
     // User-scope settings are editable (this PR enables user-scope writes); the
     // daemon rejects disallowed keys regardless of scope.
-    const disabled = isBusy;
+    const disabled =
+      isBusy ||
+      (scope === 'workspace' &&
+        setting.key === SESSION_RECAP_SETTING_KEY &&
+        settingsState.workspaceRecapWritable === false);
 
     // Theme is a daemon-backed setting, so update both the live shell and the
     // settings API. Language is applied through the language callback (which

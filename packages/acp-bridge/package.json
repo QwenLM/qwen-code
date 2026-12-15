@@ -100,6 +100,10 @@
       "types": "./dist/spawnChannel.d.ts",
       "import": "./dist/spawnChannel.js"
     },
+    "./standbyChannelPool": {
+      "types": "./dist/standby-channel-pool.d.ts",
+      "import": "./dist/standby-channel-pool.js"
+    },
     "./processRegistry": {
       "types": "./dist/process-registry.d.ts",
       "import": "./dist/process-registry.js"

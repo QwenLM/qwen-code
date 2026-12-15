@@ -77,7 +77,8 @@ import {
 } from './settingsUtils.js';
 import { getModelProvidersOwnerScope } from './modelProvidersScope.js';
 import { needsMigration } from './migration/index.js';
-import { FatalConfigError, QWEN_DIR } from '@qwen-code/qwen-code-core';
+import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 
 const mockDebugLogger = vi.hoisted(() => ({
@@ -771,6 +772,27 @@ describe('Settings Loading and Merging', () => {
           expect.stringContaining("'privacy.usageStatisticsEnabled'"),
         ]),
       );
+    });
+
+    it('warns about unknown autofixPr sub-keys', () => {
+      (mockFsExistsSync as Mock).mockImplementation(
+        (p: fs.PathLike) => p === USER_SETTINGS_PATH,
+      );
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) =>
+          p === USER_SETTINGS_PATH
+            ? JSON.stringify({
+                [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+                autofixPr: { maxPushs: 50 },
+              })
+            : '{}',
+      );
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+
+      expect(getSettingsWarnings(settings)).toEqual([
+        `Warning: Unknown setting 'autofixPr.maxPushs' will be ignored in ${USER_SETTINGS_PATH}.`,
+      ]);
     });
 
     it.each([-1, 1.5, '5'])(

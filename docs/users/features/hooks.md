@@ -62,9 +62,20 @@ Hooks are user-defined scripts or programs that are automatically executed by Qw
 
 ### Browsing your hooks
 
-Run `/hooks` to open a read-only browser of configured and session hooks. It moves from events to matchers to the individual hooks under a matcher; events without matcher support go straight to their hooks. A hook's details show its type, where it comes from, whether it is enabled, its command, URL or prompt, and, when they are set, its timeout, status message, `if` condition and whether it runs once or in the background. A command hook in exec form is shown with its arguments. Ink marks a command hook whose `args` is not a list of strings as skipped in the handler list. Hooks registered for the current session by skills or the SDK are listed with the source Session.
+Run `/hooks` to open a browser of configured and session hooks. It moves from events to matchers to the individual hooks under a matcher; events without matcher support go straight to their hooks. A hook's details show its type, where it comes from, whether it is enabled, its command, URL or prompt, and, when they are set, its timeout, status message, `if` condition and whether it runs once or in the background. A command hook in exec form is shown with its arguments. Ink marks a command hook whose `args` is not a list of strings as skipped in the handler list. Hooks registered for the current session by skills or the SDK are listed with the source Session.
 
-The browser never edits your configuration: to add, change or remove a hook, edit `settings.json`. It does re-read it. Opening the interactive menu reloads hook definitions from the user, workspace and system (System and SystemDefaults) settings files used by this session, including when the session runs in a worktree, so definitions you added, changed or removed since the session started take effect without a restart. If the user or workspace file cannot be read or parsed, both previous settings snapshots and the running hooks are retained, the files are left untouched, and an error is shown. If a system settings file cannot be read or parsed, the hooks from the system files stay as they were, your other edits still take effect, the file is left untouched, and an error names it.
+The browser can flip one hook's persisted switch in place: press Space or `d` on a handler row to disable or re-enable it, and the dialog reports where the entry was written and anything that still disables the hook. Session hooks cannot be toggled, and a hook disabled by `"enabled": false` in its own definition is reported as such rather than silently re-enabled. Adding a hook or changing its command, URL or prompt still means editing `settings.json`. The browser does re-read it. Opening the interactive menu reloads hook definitions from the user, workspace and system (System and SystemDefaults) settings files used by this session, including when the session runs in a worktree, so definitions you added, changed or removed since the session started take effect without a restart. If the user or workspace file cannot be read or parsed, both previous settings snapshots and the running hooks are retained, the files are left untouched, and an error is shown. If a system settings file cannot be read or parsed, the hooks from the system files stay as they were, your other edits still take effect, the file is left untouched, and an error names it.
+
+### Managing hooks without opening a settings file
+
+The same actions are available as subcommands, in the conversation and from a shell:
+
+- `/hooks doctor` (or `qwen hooks doctor`) reports every hook whose health is broken or warning, with a pasteable disable command and, when a hook can be uniquely named, a remove command.
+- `/hooks disable <target>` and `/hooks enable <target>` persist one hook's switch in `hooks.disabled`; `--broken` disables every broken hook and `--all` writes the `disableAllHooks` switch. `qwen hooks disable|enable` also accept `--scope user|workspace`.
+- `/hooks remove <target> --scope user|workspace` (or `qwen hooks remove <target>`) deletes exactly one hook definition from the settings file that owns it. System-scope hooks are administrator-owned and are refused.
+- `qwen hooks list` prints one stable key per hook with its scope, event, matcher, state and health; `--json` emits one JSON object per hook and `--broken` keeps only hooks with findings.
+
+A target is a hook's full key, a unique key prefix, or a unique hook name. The key is stable across machines because it hashes the literal command as written, not its environment-expanded value. Disabling writes the user scope, which is writable even in an untrusted folder; enabling clears the entry from every scope that governs that hook. A name entry that another hook still uses is kept and reported rather than deleted, and the standalone commands keep name entries because they cannot see the extension and session hooks a name may also disable.
 
 Reloading requires this explicit menu-open action: saving a file, pulling changes or switching branches does not automatically arm new hook commands. The non-interactive `/hooks list` only displays the registry currently loaded by that process; it does not reload settings. In an interactive terminal, `/hooks list` opens the same menu as `/hooks`.
 
@@ -185,6 +196,8 @@ HTTP hooks send hook input as POST requests to specified URLs. They support URL 
 | `once`           | `boolean`                | No       | Execute only once per event per session; a real `/clear` or new session resets this state |
 | `onFailure`      | `"continue" \| "block"`  | No       | Use the event's blocking behavior                                                         |
 | `if`             | `string`                 | No       | Run only for matching tool calls                                                          |
+
+In skill frontmatter, `once` has another meaning, and command hooks accept it too: the hook is removed after its first successful run. See [Skills](skills.md).
 
 **Security Features:**
 
@@ -624,7 +637,7 @@ Adding plain text to the model context applies only to a command hook's `stdout`
 
 Hook output supports three categories of fields:
 
-1. **Common Fields**: `continue`, `stopReason`, `suppressOutput`, `systemMessage`
+1. **Common Fields**: `continue`, `stopReason`, `suppressOutput`, `systemMessage`, `terminalSequence` (see [Terminal notifications from a hook](#terminal-notifications-from-a-hook))
 2. **Top-level Decision**: `decision`, `reason` (used by some events)
 3. **Event-specific Control**: `hookSpecificOutput` (must include `hookEventName`)
 
@@ -647,6 +660,18 @@ If a tool uses an Omni media policy while running or preparing its result, a hoo
   }
 }
 ```
+
+### Terminal notifications from a hook
+
+A hook runs without access to Qwen Code's terminal, so escape sequences it writes itself, for example to `/dev/tty`, do not reach the user. To show a desktop notification, set the window title or ring the bell, return the sequence in `terminalSequence` and Qwen Code writes it for the hook:
+
+```json
+{ "terminalSequence": "\u001b]777;notify;Qwen Code;Build finished\u0007" }
+```
+
+- The value may hold one or more OSC `0`, `1` or `2` (window and icon title), OSC `9` (iTerm2, ConEmu, Windows Terminal and WezTerm notifications), OSC `99` (Kitty), OSC `777` (Ghostty and urxvt) sequences and bare BEL characters. Each OSC sequence ends with BEL or ST. If the value contains anything else, the whole value is ignored.
+- It works on every event, including events that ignore the rest of a hook's output, such as `StopFailure`. Command hooks on `StopFailure`, `MessageDisplay` and `SessionDelete` run detached and their stdout is not read, so on those events only an HTTP hook can return it. When several hooks return it for one event, each value is checked and written on its own, so one invalid value does not drop the others.
+- The interactive terminal writes it while its UI is open. ACP clients receive it as a `qwen/notify/session/terminal-sequence` notification after the session registers its receiver. A `SessionStart` hook that runs during ACP initialization before registration still runs, but its sequence is dropped. Headless runs (`--prompt`), the OpenTUI renderer and the Hosted Harness ignore it, and so do async hooks.
 
 ### Individual Hook Event Details
 

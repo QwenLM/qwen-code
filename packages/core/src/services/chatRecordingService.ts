@@ -112,6 +112,7 @@ import type {
 import type { Status } from '../core/coreToolScheduler.js';
 import type { AgentResultDisplay, FileDiff } from '../tools/tools.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
+import { slimUiTelemetryEventForPersistence } from './ui-telemetry-persistence-slim.js';
 import type {
   FileHistorySnapshot,
   SerializedFileHistorySnapshot,
@@ -3808,6 +3809,7 @@ export class ChatRecordingService {
     daemonPromptId?: string,
   ): void {
     try {
+      this.cachedGitBranch = undefined; // a distinct user prompt bounds reuse
       const record: ChatRecord = {
         ...this.createBaseRecord('user'),
         ...(promptPayload?.mod !== undefined && {
@@ -4929,7 +4931,7 @@ export class ChatRecordingService {
         type: 'system',
         subtype: 'ui_telemetry',
         systemPayload: {
-          uiEvent,
+          uiEvent: slimUiTelemetryEventForPersistence(uiEvent),
           ...(rootAgentPromptId ? { rootAgentPromptId } : {}),
           ...(rootAgentToolUseId ? { rootAgentToolUseId } : {}),
           ...(rootOwner?.legacyLaunchId
@@ -5673,11 +5675,11 @@ export class ChatRecordingService {
   /** Persists the latest attribution snapshot to its sidecar (or managed sink). */
   recordAttributionSnapshot(snapshot: AttributionSnapshot): void {
     try {
-      this.cachedGitBranch = undefined;
       if (this.writeFailure || !this.acceptingWrites || this.state !== 'active')
         return;
       const json = JSON.stringify(snapshot);
       if (json === this.lastAttributionSnapshotJson) return;
+      this.cachedGitBranch = undefined;
       if (this.managedSink) {
         this.appendRecord({
           ...this.createBaseRecord('system'),

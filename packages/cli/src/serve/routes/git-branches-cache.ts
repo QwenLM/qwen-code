@@ -18,7 +18,12 @@ import {
   touchLru,
 } from '../stat-cache-utils.js';
 
-export const GIT_BRANCHES_CACHE_TTL_MS = 10_000;
+/**
+ * Hard ceiling before a fingerprint-validated `GET /git/branches` snapshot is
+ * re-probed even when all ref/HEAD/config signatures match (coarse-mtime
+ * backstop, aligned with `AUTOFIX_PR_WATCHES_CACHE_TTL_MS`).
+ */
+export const GIT_BRANCHES_CACHE_TTL_MS = 300_000;
 export const GIT_BRANCHES_BUDGET_EXHAUSTED_TTL_MS = 10_000;
 export const GIT_BRANCHES_MAX_STAT_ENTRIES = 1_000;
 const MAX_CACHE_ENTRIES = 64;

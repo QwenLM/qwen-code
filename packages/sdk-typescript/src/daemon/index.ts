@@ -701,6 +701,8 @@ export type {
   DaemonSessionToolCalls,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnChapter,
+  DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
@@ -770,6 +772,12 @@ export type {
   DaemonSessionSearchOptions,
   DaemonSessionSearchResult,
 } from './types.js';
+export type {
+  ManagedLocalLogSource,
+  ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsStatusResponse,
+  ManagedLocalOpsWorkerItem,
+} from './managed-local-ops-types.js';
 export type {
   DaemonSessionSearchStreamRequest,
   DaemonSessionSearchStreamEvent,
@@ -843,6 +851,7 @@ export type {
   DaemonLogIssue,
   DaemonLogMode,
   DaemonStatusReport,
+  DaemonStatusHealthReport,
   DaemonUpdateStatus,
   DaemonStatusReportDetail,
   DaemonStatusReportIssue,
