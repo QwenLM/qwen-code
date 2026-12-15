@@ -54,7 +54,7 @@ describe('qwen-triage flakiness corepack', () => {
     expect(gate).toContain(
       'pinned_version="$(cat "$GATE_DIR/corepack-seed/pinned-version" 2>/dev/null || true)"',
     );
-    expect(gate).toContain("''|*[!0-9A-Za-z.+-]*) finish error");
+    expect(gate).toContain("''|.|..|*[!0-9A-Za-z.+-]*) finish error");
     expect(invoke).toBeGreaterThan(copy);
     expect(gate.slice(copy, invoke)).toContain(
       'COREPACK_HOME="$inv_tmp/.cache/node/corepack" COREPACK_ENABLE_NETWORK=0',

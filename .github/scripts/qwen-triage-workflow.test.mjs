@@ -3734,6 +3734,7 @@ describe('qwen-triage: flakiness gate — behavioral, under the production wrapp
     mutate,
     gateHomeMode = 0o700,
     withCorepackSeed = true,
+    seedMarker,
   }) => {
     const root = mkdtempSync(join(scenarioRoot, 'case-'));
     const ws = join(root, 'ws');
@@ -3758,7 +3759,7 @@ describe('qwen-triage: flakiness gate — behavioral, under the production wrapp
       });
       writeFileSync(
         join(gateDir, 'corepack-seed', 'pinned-version'),
-        `${pinnedVersion}\n`,
+        `${seedMarker ?? pinnedVersion}\n`,
       );
     }
     if (list !== null) {
@@ -4476,6 +4477,22 @@ describe('qwen-triage: flakiness gate — behavioral, under the production wrapp
       outputs.flake_summary,
       /the trusted pinned corepack seed is missing/,
     );
+  });
+
+  it('dot-only trusted corepack markers degrade to the `error` verdict, exit 0', () => {
+    for (const marker of ['.', '..']) {
+      const { res, outputs } = runGate({
+        layout: UNIT,
+        list: 'scripts/tests/a.test.js\n',
+        seedMarker: marker,
+      });
+      assert.equal(res.status, 0, `${marker}: ${res.stderr}`);
+      assert.equal(outputs.flake_verdict, 'error', marker);
+      assert.match(
+        outputs.flake_summary,
+        /the trusted pinned corepack seed is missing/,
+      );
+    }
   });
 
   it('out-of-scope families are skipped with logged reasons and land `n/a`', () => {

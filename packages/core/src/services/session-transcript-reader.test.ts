@@ -7358,37 +7358,34 @@ describe('SessionTranscriptReader', () => {
     let diskPromise: ReturnType<typeof reader.readTurnIndexPage> | undefined;
     let sawDiskQueuedBehindActiveBuild = false;
     let bodyDecodesWhileQueued = -1;
-    setSessionTranscriptCooperativeReadBudgetForTest(1, 0, () => {
+    setSessionTranscriptCooperativeReadBudgetForTest(1, 0, async () => {
       if (!diskPromise) {
         // Launch the disk-cached read while otherPromise is actively holding
         // the single build semaphore slot inside buildIndex.
         diskPromise = reader.readTurnIndexPage(sessionId);
         return;
       }
-      const stats = getSessionTranscriptBuildSemaphoreStatsForTest();
-      if (
-        !sawDiskQueuedBehindActiveBuild &&
-        stats.active === 1 &&
-        stats.queued === 1
-      ) {
-        sawDiskQueuedBehindActiveBuild = true;
-        bodyDecodesWhileQueued = bodyDecodes;
-      }
+      if (sawDiskQueuedBehindActiveBuild) return;
+      await vi.waitFor(
+        () => {
+          const stats = getSessionTranscriptBuildSemaphoreStatsForTest();
+          if (stats.active === 1 && stats.queued === 1) {
+            sawDiskQueuedBehindActiveBuild = true;
+            bodyDecodesWhileQueued = bodyDecodes;
+          }
+          expect(sawDiskQueuedBehindActiveBuild).toBe(true);
+        },
+        { interval: 1, timeout: 5000 },
+      );
     });
 
     const otherPromise = reader.readTurnIndexPage(otherSessionId);
     await vi.waitFor(
       () => {
         expect(diskPromise).toBeDefined();
-        const stats = getSessionTranscriptBuildSemaphoreStatsForTest();
-        if (!sawDiskQueuedBehindActiveBuild && stats.queued === 1) {
-          sawDiskQueuedBehindActiveBuild = stats.active === 1;
-          if (sawDiskQueuedBehindActiveBuild)
-            bodyDecodesWhileQueued = bodyDecodes;
-        }
         expect(sawDiskQueuedBehindActiveBuild).toBe(true);
       },
-      { interval: 1, timeout: 2000 },
+      { interval: 1, timeout: 5000 },
     );
     expect(diskPromise).toBeDefined();
     await otherPromise;

@@ -5355,7 +5355,7 @@ jobs:
               chown -h node:node "$inv_tmp"
               pinned_version="$(cat "$GATE_DIR/corepack-seed/pinned-version" 2>/dev/null || true)"
               case "$pinned_version" in
-                ''|*[!0-9A-Za-z.+-]*) finish error 'the trusted pinned corepack seed is missing' ;;
+                ''|.|..|*[!0-9A-Za-z.+-]*) finish error 'the trusted pinned corepack seed is missing' ;;
               esac
               seed_dir="$GATE_DIR/corepack-seed/v1/pnpm/$pinned_version"
               if [ ! -d "$seed_dir" ]; then
