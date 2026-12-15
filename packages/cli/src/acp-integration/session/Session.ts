@@ -8592,6 +8592,10 @@ export class Session implements SessionContext {
                           historyPromptId,
                         }),
                       }),
+                      ...(!goalTurn &&
+                        this.heldGoalProposal && {
+                          heldGoal: this.heldGoalProposal,
+                        }),
                       ...(goalTurn &&
                         !goalPermitReleasedByClient &&
                         this.#sharedGoalRoundOptions(
