@@ -38,7 +38,7 @@ import { resetLoaderKeyRejectionReportingForTesting } from '../config/shared-env
 import {
   getGlobalQwenDirLite,
   SETTINGS_DIRECTORY_NAME,
-} from '../config/storage-paths-lite.js';
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { RUNTIME_STARTUP_CANCELLED_MESSAGE } from './runtime-startup-errors.js';
 import {
   resetTrustedFoldersForTesting,
@@ -854,6 +854,7 @@ describe('serve fast path argument parsing', () => {
       ['enable-session-shell', ['--enable-session-shell']],
       ['tls-cert', ['--tls-cert', '/tmp/cert.pem']],
       ['tls-key', ['--tls-key', '/tmp/key.pem']],
+      ['oauth-config', ['--oauth-config', '/tmp/oauth.json']],
       ['web', ['--no-web']],
       ['open', ['--open']],
       ['open-with-auth', ['--open-with-auth']],

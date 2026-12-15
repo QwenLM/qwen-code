@@ -500,6 +500,7 @@ export interface WebShellSidebarLockedWorkspace {
 
 export type WebShellSidebarPrimaryNavItem =
   | 'newTask'
+  | 'liveMonitor'
   | 'agents'
   | 'plugins'
   | 'channels'
@@ -628,6 +629,7 @@ export const DESKTOP_DEFAULT_FOOTER_ITEMS: readonly WebShellSidebarFooterItem[] 
 export const DEFAULT_PRIMARY_NAV_ITEMS: readonly WebShellSidebarPrimaryNavItem[] =
   [
     'newTask',
+    'liveMonitor',
     'agents',
     'plugins',
     'channels',
@@ -718,6 +720,7 @@ interface WebShellSidebarProps {
    * not advertise `workspace_artifact_library`. */
   onOpenArtifacts?: () => void;
   onOpenSessions: () => void;
+  onOpenLiveMonitor?: () => void;
   /**
    * Whether to offer the Session Overview entry point. The table handles
    * narrow widths, so the entry point can be offered at every viewport size.
@@ -1265,6 +1268,7 @@ export function WebShellSidebar({
   onOpenGoals,
   onOpenArtifacts,
   onOpenSessions,
+  onOpenLiveMonitor,
   canOpenSessionsOverview,
   onOpenWorkspacesOverview,
   onOpenSplitView,
@@ -1442,7 +1446,8 @@ export function WebShellSidebar({
     connection.capabilities?.features?.includes('daemon_update');
   const hasScrollingPrimaryNav =
     (projectFeaturesEnabled &&
-      (primaryNavItems.has('plugins') ||
+      ((primaryNavItems.has('liveMonitor') && Boolean(onOpenLiveMonitor)) ||
+        primaryNavItems.has('plugins') ||
         (primaryNavItems.has('agents') && Boolean(onOpenAgents)) ||
         primaryNavItems.has('channels') ||
         (primaryNavItems.has('channelEvents') &&
@@ -2753,15 +2758,29 @@ export function WebShellSidebar({
     pendingRecentCreation,
   ]);
   const [catalogChangeToken, setCatalogChangeToken] = useState(0);
+  const dirtyCatalogWorkspacesRef = useRef<Set<string>>(new Set());
+  const consumeLiveStateDirtyWorkspaces = useCallback(() => {
+    if (dirtyCatalogWorkspacesRef.current.size === 0) return undefined;
+    const dirty = new Set(dirtyCatalogWorkspacesRef.current);
+    dirtyCatalogWorkspacesRef.current.clear();
+    return dirty;
+  }, []);
   const liveStateGroupCatalogs = useWorkspaceSessionLiveState(
     workspace.client,
     {
       enabled: workspaceSessionLiveStateEnabled,
       batchEnabled: workspaceSessionLiveStateBatchSupported,
+      maxBatchWorkspaces:
+        workspace.capabilities?.limits?.maxSessionLiveStateBatchWorkspaces,
       pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
       workspaceCwds: liveStateWorkspaceCwds,
       groupWorkspaceCwds: liveStateGroupWorkspaceCwds,
-      onCatalogVersionChange: () => setCatalogChangeToken((count) => count + 1),
+      onCatalogVersionChange: (workspaceCwd) => {
+        if (workspaceCwd) {
+          dirtyCatalogWorkspacesRef.current.add(workspaceCwd);
+        }
+        setCatalogChangeToken((count) => count + 1);
+      },
     },
   );
   const primaryLiveStateGroupCatalog = primaryWorkspaceCwd
@@ -8172,6 +8191,7 @@ export function WebShellSidebar({
           workspaceSessionsReloadToken
         }
         liveStateChangeToken={catalogChangeToken}
+        consumeLiveStateDirtyWorkspaces={consumeLiveStateDirtyWorkspaces}
         renderSession={(entry, ambiguousId) => {
           if (entry.workspaceCwd === undefined) {
             return adapter
@@ -8788,6 +8808,16 @@ export function WebShellSidebar({
       icon: <PanelsTopLeftIcon size={16} />,
       onClick: () => openNavigation(onOpenSessions),
     });
+  }
+  if (projectFeaturesEnabled && onOpenLiveMonitor) {
+    if (primaryNavItems.has('liveMonitor'))
+      primaryNavEntries.push({
+        key: 'monitor',
+        label: t('sidebar.liveMonitor'),
+        active: activePage === 'monitor',
+        icon: <LayoutGridIcon size={16} strokeWidth={1.2} />,
+        onClick: () => openNavigation(onOpenLiveMonitor),
+      });
   }
   if (projectFeaturesEnabled && onOpenAgents && primaryNavItems.has('agents')) {
     primaryNavEntries.push({
