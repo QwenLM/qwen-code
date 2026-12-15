@@ -23,6 +23,7 @@ export function ManagedWorkspaceNavigation({
   sessions,
   sessionId,
   workspaceId,
+  workspaceFilterId,
   active,
   search,
   revision,
@@ -37,6 +38,8 @@ export function ManagedWorkspaceNavigation({
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;
   workspaceId?: string;
+  /** Optional filter: `'__none__'` hides all managed groups; a workspace id shows only that group. */
+  workspaceFilterId?: string;
   active: boolean;
   search: string;
   revision: number;
@@ -143,7 +146,13 @@ export function ManagedWorkspaceNavigation({
   if (workspaceId && !groups.has(workspaceId)) {
     groups.set(workspaceId, { sessions: [] });
   }
+  if (workspaceFilterId === '__none__') {
+    return null;
+  }
   const query = search.trim().toLocaleLowerCase();
+  const visibleGroups = [...groups].filter(([id]) =>
+    workspaceFilterId ? id === workspaceFilterId : true,
+  );
   return (
     <>
       {error && (
@@ -156,7 +165,7 @@ export function ManagedWorkspaceNavigation({
           {t('managed.loading')}
         </p>
       )}
-      {[...groups].map(([id, group]) => {
+      {visibleGroups.map(([id, group]) => {
         const label =
           group.workspace?.displayName || id || t('managed.sessions');
         const matchesWorkspace =
@@ -192,7 +201,7 @@ export function ManagedWorkspaceNavigation({
           />
         );
       })}
-      {!groups.size && !loading && !error && (
+      {!visibleGroups.length && !loading && !error && (
         <p className={sectionStyles.empty}>{t('managed.workspaceEmpty')}</p>
       )}
       {nextCursor && (

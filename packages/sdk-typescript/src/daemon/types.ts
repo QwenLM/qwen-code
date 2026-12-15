@@ -6735,3 +6735,10 @@ export interface DaemonWeixinLoginFlow {
   /** Set on the failure terminals only; `ready` carries none. */
   errorCode?: string;
 }
+
+export type {
+  ManagedLocalLogSource,
+  ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsStatusResponse,
+  ManagedLocalOpsWorkerItem,
+} from './managed-local-ops-types.js';
