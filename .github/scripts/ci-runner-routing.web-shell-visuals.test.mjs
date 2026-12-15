@@ -4,8 +4,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -15,6 +17,7 @@ import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { isChanged, planWork } from './web-shell-visuals-compose.mjs';
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const workflowsDir = join(scriptsDir, '..', 'workflows');
@@ -33,6 +36,12 @@ describe('web-shell-visuals.yml install and baseline-cache contract', () => {
         '.github/scripts/ci-runner-routing.web-shell-visuals.test.mjs',
       ),
       'ci.yml HELPER_TESTS must run the split web-shell visuals suite',
+    );
+    assert.ok(
+      doc.on.pull_request.paths.includes(
+        '.github/scripts/web-shell-visuals-prepare-cache.sh',
+      ),
+      'editing the cache-prepare helper must re-run the workflow it serves',
     );
     assert.ok(
       doc.on.pull_request.paths.includes(
@@ -107,7 +116,7 @@ describe('web-shell-visuals.yml install and baseline-cache contract', () => {
     );
   });
 
-  it('reuses an exact baseline cache hit and saves only a clean capture', () => {
+  it('reuses an exact baseline cache hit and saves produced baselines', () => {
     const clearDirs = steps.find(
       (step) => step.name === 'Clear stale capture dirs',
     );
@@ -115,6 +124,9 @@ describe('web-shell-visuals.yml install and baseline-cache contract', () => {
     const baseCacheKey = steps.find((step) => step.id === 'base_cache_key');
     const capture = steps.find(
       (step) => step.name === 'Capture before (base) screenshots',
+    );
+    const baseCachePrepare = steps.find(
+      (step) => step.id === 'base_cache_prepare',
     );
     const compose = steps.find(
       (step) =>
@@ -130,8 +142,10 @@ describe('web-shell-visuals.yml install and baseline-cache contract', () => {
         steps.indexOf(stageVisuals) < steps.indexOf(baseCacheKey) &&
         steps.indexOf(baseCacheKey) < steps.indexOf(baseCacheRestore) &&
         steps.indexOf(baseCacheRestore) < steps.indexOf(baseInstall) &&
-        steps.indexOf(baseInstall) < steps.indexOf(capture),
-      'staging must run before key computation, cache restore, base install, and base capture',
+        steps.indexOf(baseInstall) < steps.indexOf(capture) &&
+        steps.indexOf(capture) < steps.indexOf(baseCachePrepare) &&
+        steps.indexOf(baseCachePrepare) < steps.indexOf(baseCacheSave),
+      'staging must precede key/restore/install/capture/prepare/save in order',
     );
     assert.ok(
       String(baseCacheKey?.if || '').includes(
@@ -182,12 +196,26 @@ describe('web-shell-visuals.yml install and baseline-cache contract', () => {
       ),
       'base capture must skip on exact before-screenshot cache hit',
     );
+    assert.equal(
+      baseCachePrepare?.env?.BASE_CAPTURE_OUTCOME,
+      '${{ steps.base_capture.outcome }}',
+    );
+    assert.ok(
+      String(baseCachePrepare?.if || '').includes(
+        "steps.base_capture.outcome == 'success' || steps.base_capture.outcome == 'failure'",
+      ),
+      'cache prepare must run whenever base capture completed (even with unrelated spec failures)',
+    );
+    assert.ok(
+      String(baseCachePrepare?.run || '').includes(cachePath),
+      'cache prepare must inspect the exact cached screenshots directory',
+    );
     assert.match(String(baseCacheSave?.uses || ''), /^actions\/cache\/save@/);
     assert.ok(
       String(baseCacheSave?.if || '').includes(
-        "steps.base_capture.outcome == 'success'",
+        "steps.base_cache_prepare.outputs.has_screenshots == 'true'",
       ),
-      'before-screenshot cache must only save after a clean base capture',
+      'before-screenshot cache must save only when screenshots were produced',
     );
   });
 
@@ -371,5 +399,75 @@ describe('web-shell-visuals-cache-key.sh before-key invalidation', () => {
       injected,
       'distinct staged e2e states must produce distinct keys',
     );
+  });
+});
+
+describe('web-shell-visuals-prepare-cache.sh baseline save gating', () => {
+  const prepareScript = join(scriptsDir, 'web-shell-visuals-prepare-cache.sh');
+
+  const runPrepare = (outcome, files = {}) => {
+    const scratch = mkdtempSync(join(tmpdir(), 'web-shell-visuals-prep-'));
+    try {
+      const shotsDir = join(scratch, 'screenshots');
+      const outputPath = join(scratch, 'github-output.txt');
+      mkdirSync(shotsDir, { recursive: true });
+      for (const [name, body] of Object.entries(files)) {
+        writeFileSync(join(shotsDir, name), body);
+      }
+      const run = spawnSync('bash', [prepareScript, shotsDir], {
+        env: {
+          ...process.env,
+          BASE_CAPTURE_OUTCOME: outcome,
+          GITHUB_OUTPUT: outputPath,
+        },
+        encoding: 'utf8',
+      });
+      assert.equal(run.status, 0, run.stderr);
+      const manifestPath = join(shotsDir, 'manifest.txt');
+      return {
+        stdout: run.stdout,
+        output: existsSync(outputPath) ? readFileSync(outputPath, 'utf8') : '',
+        entries: readdirSync(shotsDir).sort(),
+        manifest: existsSync(manifestPath)
+          ? readFileSync(manifestPath, 'utf8')
+          : null,
+      };
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  };
+
+  it('allows saving with a manifest when capture failed one spec but produced screenshots', () => {
+    const res = runPrepare('failure', {
+      'chat-dark.png': 'png-bytes',
+      'chat-light.png': 'png-bytes',
+    });
+    assert.equal(res.output.trim(), 'has_screenshots=true');
+    assert.match(res.stdout, /::warning::/);
+    assert.equal(res.manifest, 'chat-dark.png\nchat-light.png\n');
+    // Unproduced views (e.g. a failed spec) must stay NEW in compose, never unchanged.
+    const planned = planWork(
+      ['chat-dark.png', 'bulk-delete-dark.png'],
+      res.entries,
+    );
+    assert.deepEqual(planned, [
+      { name: 'bulk-delete-dark.png', hasBefore: false },
+      { name: 'chat-dark.png', hasBefore: true },
+    ]);
+    assert.equal(isChanged({ hasBefore: false, changedPct: 0 }), true);
+  });
+
+  it('skips saving with a warning when capture produced no screenshots', () => {
+    const res = runPrepare('failure', { 'notes.txt': 'not a screenshot' });
+    assert.equal(res.output.trim(), 'has_screenshots=false');
+    assert.match(res.stdout, /::warning::/);
+    assert.equal(res.manifest, null);
+  });
+
+  it('skips saving with a warning when capture did not complete', () => {
+    const res = runPrepare('skipped', { 'chat-dark.png': 'stale' });
+    assert.equal(res.output.trim(), 'has_screenshots=false');
+    assert.match(res.stdout, /::warning::/);
+    assert.equal(res.manifest, null);
   });
 });

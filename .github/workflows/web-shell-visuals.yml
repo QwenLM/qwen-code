@@ -50,6 +50,7 @@ on:
       - '.github/scripts/stage-web-shell-visuals.sh'
       - '.github/scripts/stage-web-shell-layout.awk'
       - '.github/scripts/web-shell-visuals-cache-key.sh'
+      - '.github/scripts/web-shell-visuals-prepare-cache.sh'
       - '.github/scripts/ci-runner-routing.test.mjs'
       - '.github/scripts/ci-runner-routing.web-shell-visuals.test.mjs'
       # The before/after compositor, so a compose-only change is exercised.
@@ -153,13 +154,7 @@ jobs:
           npm config set fetch-retries 5
           npm config set fetch-timeout 300000
 
-      # Vite dev aliases `@qwen-code/sdk` and `@qwen-code/web-shell/*` directly
-      # to source, so skipping root `prepare` avoids rebuilding all 40 packages
-      # and the CLI bundle. Only the workspace packages imported at runtime by
-      # the client or visual specs are built below. That alias covers the client
-      # bundle only: the specs' own Node process resolves
-      # `@qwen-code/sdk/daemon` through the package exports, so the SDK is built
-      # even though no browser ever requests its dist.
+      # Skip root prepare; build only runtime deps (specs import @qwen-code/sdk/daemon in Node).
       - name: 'Install dependencies'
         env:
           QWEN_SKIP_PREPARE: '1'
@@ -299,9 +294,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # Run staging before cache lookup and base install: it only inspects and
-      # copies tracked source files, so its outputs can key the before-render
-      # screenshot cache and skip base install + capture completely on hits.
+      # Stage before cache lookup so injected specs key the baseline cache.
       - name: 'Stage new before-render visual scenarios'
         id: 'stage_visuals'
         continue-on-error: true
@@ -321,8 +314,7 @@ jobs:
           RUNNER_ARCH: '${{ runner.arch }}'
         run: 'bash .github/scripts/web-shell-visuals-cache-key.sh >> "${GITHUB_OUTPUT}"'
 
-      # Workspace-relative path keeps actions/cache's version hash identical
-      # across runner instances while staying isolated per runner workspace.
+      # Relative path keeps cache version hash invariant across runners.
       - name: 'Restore cached before (base) screenshots'
         id: 'base_cache'
         continue-on-error: true
@@ -374,9 +366,17 @@ jobs:
           before_specs="${before_specs} exec-tool-code-view.spec.ts"
           npm run test:e2e:visuals --workspace=packages/web-shell -- --workers=2 ${before_specs}
 
+      - name: 'Prepare before screenshot cache'
+        id: 'base_cache_prepare'
+        continue-on-error: true
+        if: "${{ steps.base_cache_key.outputs.key != '' && steps.base_cache.outputs.cache-hit != 'true' && (steps.base_capture.outcome == 'success' || steps.base_capture.outcome == 'failure') }}"
+        env:
+          BASE_CAPTURE_OUTCOME: '${{ steps.base_capture.outcome }}'
+        run: 'bash .github/scripts/web-shell-visuals-prepare-cache.sh .web-shell-before/screenshots'
+
       - name: 'Save before (base) screenshots cache'
         continue-on-error: true
-        if: "${{ steps.base_cache_key.outputs.key != '' && steps.base_cache.outputs.cache-hit != 'true' && steps.base_capture.outcome == 'success' }}"
+        if: "${{ steps.base_cache_key.outputs.key != '' && steps.base_cache.outputs.cache-hit != 'true' && steps.base_cache_prepare.outputs.has_screenshots == 'true' }}"
         uses: 'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
         with:
           path: '.web-shell-before/screenshots'
