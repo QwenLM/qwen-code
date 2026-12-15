@@ -1,0 +1,1096 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {
+  SessionPrMergeStateStatus,
+  SessionPrState,
+} from '../services/session-pr-service.js';
+
+export type GitHubPullRequestMergeableState =
+  | 'mergeable'
+  | 'conflicting'
+  | 'unknown';
+import {
+  fallbackBinaryField,
+  ghEnv,
+  runGhRaw,
+  sanitizeBoundedText,
+} from './github-prs.js';
+import {
+  actionWorkingDirectoryError,
+  classifyGhFailure,
+  GH_ACTION_TIMEOUT_MS,
+  GH_BLOCKING_REVIEWS_TIMEOUT_MS,
+  ghHostDispatch,
+  GITHUB_API_HEADERS,
+  hasDisallowedMessageControlChar,
+  isValidGitHubHeadSha,
+  parseGitHubPullRequestTarget,
+  type GitHubPrActionFailureReason,
+} from './github-pr-actions.js';
+
+export type GitHubPullRequestMergeMethod = 'merge' | 'squash' | 'rebase';
+
+export const GITHUB_PR_MERGE_TITLE_MAX = 256;
+export const GITHUB_PR_MERGE_MESSAGE_MAX = 4000;
+const MERGE_PR_TITLE_MAX = 240;
+const MERGE_RESPONSE_MESSAGE_MAX = 300;
+const REF_NAME_MAX = 255;
+
+export interface GitHubPullRequestAutoMergeRequest {
+  enabledAt?: string;
+  mergeMethod?: GitHubPullRequestMergeMethod;
+  enabledBy?: string;
+}
+
+export interface GitHubPullRequestMergeInfo {
+  state: SessionPrState;
+  isDraft: boolean;
+  title?: string;
+  headSha?: string;
+  headRefName?: string;
+  baseRefName?: string;
+  mergeable?: GitHubPullRequestMergeableState;
+  mergeStateStatus?: SessionPrMergeStateStatus;
+  allowedMergeMethods: GitHubPullRequestMergeMethod[];
+  autoMergeAllowed: boolean;
+  autoMergeRequest: GitHubPullRequestAutoMergeRequest | null;
+  viewerCanMergeAsAdmin?: boolean;
+  viewerLogin?: string;
+}
+
+export type FetchGitHubPullRequestMergeInfoResult =
+  | ({ kind: 'ok' } & GitHubPullRequestMergeInfo)
+  | {
+      kind: 'error';
+      reason: GitHubPrActionFailureReason;
+      message: string;
+      binary?: string;
+    };
+
+export interface FetchGitHubPullRequestMergeInfoOptions {
+  env?: Readonly<Record<string, string | undefined>>;
+  signal?: AbortSignal;
+}
+
+export interface MergeGitHubPullRequestOptions {
+  method: GitHubPullRequestMergeMethod;
+  expectedHeadSha: string;
+  commitTitle?: string;
+  commitMessage?: string;
+  env?: Readonly<Record<string, string | undefined>>;
+  signal?: AbortSignal;
+}
+
+export type MergeGitHubPullRequestResult =
+  | {
+      kind: 'ok';
+      merged: true;
+      method: GitHubPullRequestMergeMethod;
+      sha?: string;
+      message: string;
+    }
+  | {
+      kind: 'error';
+      reason: GitHubPrActionFailureReason;
+      message: string;
+      binary?: string;
+    };
+
+export interface EnableGitHubPullRequestAutoMergeOptions {
+  method: GitHubPullRequestMergeMethod;
+  expectedHeadSha: string;
+  commitTitle?: string;
+  commitMessage?: string;
+  env?: Readonly<Record<string, string | undefined>>;
+  signal?: AbortSignal;
+}
+
+export type EnableGitHubPullRequestAutoMergeResult =
+  | {
+      kind: 'ok';
+      autoMergeEnabled: true;
+      method: GitHubPullRequestMergeMethod;
+      enabledAt?: string;
+    }
+  | {
+      kind: 'error';
+      reason: GitHubPrActionFailureReason;
+      message: string;
+      binary?: string;
+    };
+
+export interface DisableGitHubPullRequestAutoMergeOptions {
+  env?: Readonly<Record<string, string | undefined>>;
+  signal?: AbortSignal;
+}
+
+export type DisableGitHubPullRequestAutoMergeResult =
+  | {
+      kind: 'ok';
+      autoMergeDisabled: true;
+    }
+  | {
+      kind: 'error';
+      reason: GitHubPrActionFailureReason;
+      message: string;
+      binary?: string;
+    };
+
+const MERGE_INFO_GRAPHQL_QUERY = `
+query($owner: String!, $repo: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $repo) {
+    mergeCommitAllowed
+    squashMergeAllowed
+    rebaseMergeAllowed
+    autoMergeAllowed
+    pullRequest(number: $number) {
+      id
+      state
+      isDraft
+      title
+      headRefOid
+      headRefName
+      baseRefName
+      mergeable
+      mergeStateStatus
+      viewerCanMergeAsAdmin
+      autoMergeRequest {
+        enabledAt
+        mergeMethod
+        enabledBy { login }
+      }
+    }
+  }
+}
+`.trim();
+
+const ENABLE_AUTO_MERGE_GRAPHQL_MUTATION = `
+mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!, $expectedHeadOid: GitObjectID!, $commitHeadline: String, $commitBody: String) {
+  enablePullRequestAutoMerge(input: {
+    pullRequestId: $pullRequestId
+    mergeMethod: $mergeMethod
+    expectedHeadOid: $expectedHeadOid
+    commitHeadline: $commitHeadline
+    commitBody: $commitBody
+  }) {
+    pullRequest {
+      autoMergeRequest {
+        enabledAt
+        mergeMethod
+      }
+    }
+  }
+}
+`.trim();
+
+const DISABLE_AUTO_MERGE_GRAPHQL_MUTATION = `
+mutation($pullRequestId: ID!) {
+  disablePullRequestAutoMerge(input: {
+    pullRequestId: $pullRequestId
+  }) {
+    pullRequest {
+      id
+    }
+  }
+}
+`.trim();
+
+export function isValidGitHubMergeMethod(
+  value: unknown,
+): value is GitHubPullRequestMergeMethod {
+  return value === 'merge' || value === 'squash' || value === 'rebase';
+}
+
+function hasAnyControlChar(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    if (code <= 31 || code === 127) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function normalizeMergeCommitTitle(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > GITHUB_PR_MERGE_TITLE_MAX ||
+    hasAnyControlChar(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+export function normalizeMergeCommitMessage(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length > GITHUB_PR_MERGE_MESSAGE_MAX ||
+    hasDisallowedMessageControlChar(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function toGraphqlMergeMethod(
+  method: GitHubPullRequestMergeMethod,
+): 'MERGE' | 'SQUASH' | 'REBASE' {
+  switch (method) {
+    case 'merge':
+      return 'MERGE';
+    case 'squash':
+      return 'SQUASH';
+    case 'rebase':
+    default:
+      return 'REBASE';
+  }
+}
+
+function parseGraphqlMergeMethod(
+  raw: unknown,
+): GitHubPullRequestMergeMethod | undefined {
+  if (typeof raw !== 'string') return undefined;
+  switch (raw.trim().toUpperCase()) {
+    case 'MERGE':
+      return 'merge';
+    case 'SQUASH':
+      return 'squash';
+    case 'REBASE':
+      return 'rebase';
+    default:
+      return undefined;
+  }
+}
+
+function parsePrState(raw: unknown): SessionPrState | undefined {
+  if (typeof raw !== 'string') return undefined;
+  switch (raw.trim().toUpperCase()) {
+    case 'OPEN':
+      return 'open';
+    case 'MERGED':
+      return 'merged';
+    case 'CLOSED':
+      return 'closed';
+    default:
+      return undefined;
+  }
+}
+
+function parseMergeable(
+  raw: unknown,
+): GitHubPullRequestMergeableState | undefined {
+  if (typeof raw !== 'string') return undefined;
+  switch (raw.trim().toUpperCase()) {
+    case 'MERGEABLE':
+      return 'mergeable';
+    case 'CONFLICTING':
+      return 'conflicting';
+    case 'UNKNOWN':
+      return 'unknown';
+    default:
+      return undefined;
+  }
+}
+
+function parseMergeStateStatus(
+  raw: unknown,
+): SessionPrMergeStateStatus | undefined {
+  if (typeof raw !== 'string') return undefined;
+  switch (raw.trim().toUpperCase()) {
+    case 'BEHIND':
+      return 'behind';
+    case 'BLOCKED':
+      return 'blocked';
+    case 'CLEAN':
+      return 'clean';
+    case 'DIRTY':
+      return 'dirty';
+    case 'DRAFT':
+      return 'draft';
+    case 'HAS_HOOKS':
+      return 'has_hooks';
+    case 'UNKNOWN':
+      return 'unknown';
+    case 'UNSTABLE':
+      return 'unstable';
+    default:
+      return undefined;
+  }
+}
+
+function normalizeRefName(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > REF_NAME_MAX ||
+    hasAnyControlChar(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function normalizeLogin(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > 100 ||
+    hasAnyControlChar(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function extractGraphqlErrorsMessage(parsed: unknown): string | undefined {
+  if (!parsed || typeof parsed !== 'object') return undefined;
+  const errors = (parsed as { errors?: unknown }).errors;
+  if (!Array.isArray(errors) || errors.length === 0) return undefined;
+  const messages = errors
+    .map((entry) =>
+      entry && typeof entry === 'object'
+        ? (entry as { message?: unknown }).message
+        : undefined,
+    )
+    .filter(
+      (msg): msg is string => typeof msg === 'string' && msg.trim().length > 0,
+    )
+    .map((msg) => msg.trim());
+  return messages.length > 0 ? messages.join('; ') : 'GitHub GraphQL error.';
+}
+
+function headShaMatches(
+  actualHeadSha: string,
+  expectedHeadSha: string,
+): boolean {
+  const actual = actualHeadSha.toLowerCase();
+  const expected = expectedHeadSha.toLowerCase();
+  return actual === expected || actual.startsWith(expected);
+}
+
+interface ParsedMergeInfoPayload {
+  pullRequestId: string;
+  info: GitHubPullRequestMergeInfo;
+}
+
+type FetchMergeInfoInternalResult =
+  | ({ kind: 'ok' } & ParsedMergeInfoPayload)
+  | {
+      kind: 'error';
+      reason: GitHubPrActionFailureReason;
+      message: string;
+      binary?: string;
+    };
+
+async function fetchMergeInfoInternal(
+  url: string,
+  cwd: string,
+  options?: {
+    env?: Readonly<Record<string, string | undefined>>;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  },
+): Promise<FetchMergeInfoInternalResult> {
+  const target = parseGitHubPullRequestTarget(url);
+  if (!target) {
+    return {
+      kind: 'error',
+      reason: 'invalid_url',
+      message: 'Pull request URL is not a supported GitHub pull request URL.',
+    };
+  }
+  const cwdError = actionWorkingDirectoryError(cwd);
+  if (cwdError) return cwdError;
+
+  const { hostArgs, childEnv } = ghHostDispatch(target, options?.env);
+  const timeoutMs = options?.timeoutMs ?? GH_BLOCKING_REVIEWS_TIMEOUT_MS;
+  const args = [
+    'api',
+    ...hostArgs,
+    'graphql',
+    '-f',
+    `query=${MERGE_INFO_GRAPHQL_QUERY}`,
+    '-F',
+    `owner=${target.owner}`,
+    '-F',
+    `repo=${target.repo}`,
+    '-F',
+    `number=${target.number}`,
+  ];
+
+  const raw = await runGhRaw(args, cwd, childEnv, timeoutMs, options?.signal);
+  if (raw.error) {
+    if (raw.stdout.trim().length > 0) {
+      try {
+        const parsedErr = JSON.parse(raw.stdout) as unknown;
+        const gqlErr = extractGraphqlErrorsMessage(parsedErr);
+        if (gqlErr) {
+          return classifyGhFailure(
+            new Error(gqlErr),
+            'gh api graphql',
+            timeoutMs,
+            options?.env,
+            cwd,
+          );
+        }
+      } catch {
+        // Fall through to standard failure classification.
+      }
+    }
+    return classifyGhFailure(
+      Object.assign(raw.error, { stderr: raw.stderr }),
+      'gh api graphql',
+      timeoutMs,
+      options?.env,
+      cwd,
+    );
+  }
+  const stdout = raw.stdout;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: 'GitHub returned an unreadable merge-info response.',
+      ...fallbackBinaryField(ghEnv(options?.env), cwd),
+    };
+  }
+
+  const gqlErr = extractGraphqlErrorsMessage(parsed);
+  if (gqlErr) {
+    return classifyGhFailure(
+      new Error(gqlErr),
+      'gh api graphql',
+      timeoutMs,
+      options?.env,
+      cwd,
+    );
+  }
+
+  const data = (parsed as { data?: unknown })?.data as
+    | {
+        viewer?: { login?: unknown } | null;
+        repository?: {
+          mergeCommitAllowed?: unknown;
+          squashMergeAllowed?: unknown;
+          rebaseMergeAllowed?: unknown;
+          autoMergeAllowed?: unknown;
+          pullRequest?: {
+            id?: unknown;
+            state?: unknown;
+            isDraft?: unknown;
+            title?: unknown;
+            headRefOid?: unknown;
+            headRefName?: unknown;
+            baseRefName?: unknown;
+            mergeable?: unknown;
+            mergeStateStatus?: unknown;
+            viewerCanMergeAsAdmin?: unknown;
+            autoMergeRequest?: {
+              enabledAt?: unknown;
+              mergeMethod?: unknown;
+              enabledBy?: { login?: unknown } | null;
+            } | null;
+          } | null;
+        } | null;
+      }
+    | undefined;
+
+  const repo = data?.repository;
+  const pr = repo?.pullRequest;
+  if (!repo || !pr) {
+    return {
+      kind: 'error',
+      reason: 'not_found',
+      message: 'Pull request was not found on GitHub.',
+      ...fallbackBinaryField(ghEnv(options?.env), cwd),
+    };
+  }
+
+  const pullRequestId =
+    typeof pr.id === 'string' &&
+    pr.id.trim().length > 0 &&
+    !hasAnyControlChar(pr.id.trim())
+      ? pr.id.trim()
+      : undefined;
+  const state = parsePrState(pr.state);
+  if (!pullRequestId || !state) {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: 'GitHub returned an incomplete pull request merge-info payload.',
+      ...fallbackBinaryField(ghEnv(options?.env), cwd),
+    };
+  }
+
+  const allowedMergeMethods: GitHubPullRequestMergeMethod[] = [];
+  if (repo.squashMergeAllowed === true) allowedMergeMethods.push('squash');
+  if (repo.mergeCommitAllowed === true) allowedMergeMethods.push('merge');
+  if (repo.rebaseMergeAllowed === true) allowedMergeMethods.push('rebase');
+
+  const headShaRaw =
+    typeof pr.headRefOid === 'string' ? pr.headRefOid.trim() : '';
+  const headSha = isValidGitHubHeadSha(headShaRaw) ? headShaRaw : undefined;
+  const title =
+    typeof pr.title === 'string'
+      ? sanitizeBoundedText(pr.title, MERGE_PR_TITLE_MAX)
+      : undefined;
+  const headRefName = normalizeRefName(pr.headRefName);
+  const baseRefName = normalizeRefName(pr.baseRefName);
+  const mergeable = parseMergeable(pr.mergeable);
+  const mergeStateStatus = parseMergeStateStatus(pr.mergeStateStatus);
+  const viewerLogin = normalizeLogin(data?.viewer?.login);
+  const autoMergeAllowed = repo.autoMergeAllowed === true;
+
+  let autoMergeRequest: GitHubPullRequestAutoMergeRequest | null = null;
+  if (pr.autoMergeRequest && typeof pr.autoMergeRequest === 'object') {
+    const enabledAtRaw = pr.autoMergeRequest.enabledAt;
+    const enabledAt =
+      typeof enabledAtRaw === 'string' &&
+      enabledAtRaw.length <= 64 &&
+      Number.isFinite(Date.parse(enabledAtRaw))
+        ? enabledAtRaw
+        : undefined;
+    const mergeMethod = parseGraphqlMergeMethod(
+      pr.autoMergeRequest.mergeMethod,
+    );
+    const enabledBy = normalizeLogin(pr.autoMergeRequest.enabledBy?.login);
+    autoMergeRequest = {
+      ...(enabledAt ? { enabledAt } : {}),
+      ...(mergeMethod ? { mergeMethod } : {}),
+      ...(enabledBy ? { enabledBy } : {}),
+    };
+  }
+
+  return {
+    kind: 'ok',
+    pullRequestId,
+    info: {
+      state,
+      isDraft: pr.isDraft === true,
+      ...(title ? { title } : {}),
+      ...(headSha ? { headSha } : {}),
+      ...(headRefName ? { headRefName } : {}),
+      ...(baseRefName ? { baseRefName } : {}),
+      ...(mergeable ? { mergeable } : {}),
+      ...(mergeStateStatus ? { mergeStateStatus } : {}),
+      allowedMergeMethods,
+      autoMergeAllowed,
+      autoMergeRequest,
+      ...(typeof pr.viewerCanMergeAsAdmin === 'boolean'
+        ? { viewerCanMergeAsAdmin: pr.viewerCanMergeAsAdmin }
+        : {}),
+      ...(viewerLogin ? { viewerLogin } : {}),
+    },
+  };
+}
+
+/**
+ * Fetch live repository merge settings, pull request mergeability, and
+ * auto-merge state for a GitHub pull request.
+ */
+export async function fetchGitHubPullRequestMergeInfo(
+  url: string,
+  cwd: string,
+  options?: FetchGitHubPullRequestMergeInfoOptions,
+): Promise<FetchGitHubPullRequestMergeInfoResult> {
+  const result = await fetchMergeInfoInternal(url, cwd, options);
+  if (result.kind === 'error') return result;
+  return { kind: 'ok', ...result.info };
+}
+
+function validateCommitOverrides(
+  method: GitHubPullRequestMergeMethod,
+  rawTitle: string | undefined,
+  rawMessage: string | undefined,
+):
+  | {
+      kind: 'ok';
+      commitTitle?: string;
+      commitMessage?: string;
+    }
+  | {
+      kind: 'error';
+      reason: 'invalid_input';
+      message: string;
+    } {
+  if (method === 'rebase') {
+    if (
+      (rawTitle !== undefined && rawTitle.trim().length > 0) ||
+      (rawMessage !== undefined && rawMessage.trim().length > 0)
+    ) {
+      return {
+        kind: 'error',
+        reason: 'invalid_input',
+        message:
+          'Custom commit title and message are not supported for rebase merges.',
+      };
+    }
+    return { kind: 'ok' };
+  }
+
+  let commitTitle: string | undefined;
+  if (rawTitle !== undefined && rawTitle.trim().length > 0) {
+    commitTitle = normalizeMergeCommitTitle(rawTitle);
+    if (!commitTitle) {
+      return {
+        kind: 'error',
+        reason: 'invalid_input',
+        message: `Commit title must be 1..${GITHUB_PR_MERGE_TITLE_MAX} characters without control characters or line breaks.`,
+      };
+    }
+  }
+
+  let commitMessage: string | undefined;
+  if (rawMessage !== undefined && rawMessage.trim().length > 0) {
+    commitMessage = normalizeMergeCommitMessage(rawMessage);
+    if (commitMessage === undefined) {
+      return {
+        kind: 'error',
+        reason: 'invalid_input',
+        message: `Commit message must be at most ${GITHUB_PR_MERGE_MESSAGE_MAX} characters without disallowed control characters.`,
+      };
+    }
+  }
+
+  return {
+    kind: 'ok',
+    ...(commitTitle ? { commitTitle } : {}),
+    ...(commitMessage ? { commitMessage } : {}),
+  };
+}
+
+/**
+ * Merge a GitHub pull request via REST `PUT repos/{owner}/{repo}/pulls/{number}/merge`.
+ * Requires `expectedHeadSha` for optimistic concurrency protection.
+ */
+export async function mergeGitHubPullRequest(
+  url: string,
+  cwd: string,
+  options: MergeGitHubPullRequestOptions,
+): Promise<MergeGitHubPullRequestResult> {
+  const target = parseGitHubPullRequestTarget(url);
+  if (!target) {
+    return {
+      kind: 'error',
+      reason: 'invalid_url',
+      message: 'Pull request URL is not a supported GitHub pull request URL.',
+    };
+  }
+  if (!isValidGitHubMergeMethod(options.method)) {
+    return {
+      kind: 'error',
+      reason: 'invalid_input',
+      message: 'Merge method must be one of `merge`, `squash`, or `rebase`.',
+    };
+  }
+  const expectedHeadSha = options.expectedHeadSha.trim();
+  if (!isValidGitHubHeadSha(expectedHeadSha)) {
+    return {
+      kind: 'error',
+      reason: 'invalid_input',
+      message: 'Expected head SHA must be a valid git commit SHA.',
+    };
+  }
+  const overrides = validateCommitOverrides(
+    options.method,
+    options.commitTitle,
+    options.commitMessage,
+  );
+  if (overrides.kind === 'error') return overrides;
+
+  const cwdError = actionWorkingDirectoryError(cwd);
+  if (cwdError) return cwdError;
+
+  const { hostArgs, childEnv } = ghHostDispatch(target, options.env);
+  const endpoint = `repos/${target.owner}/${target.repo}/pulls/${target.number}/merge`;
+  const args = [
+    'api',
+    ...hostArgs,
+    '--method',
+    'PUT',
+    ...GITHUB_API_HEADERS,
+    endpoint,
+    '-f',
+    `merge_method=${options.method}`,
+    '-f',
+    `sha=${expectedHeadSha}`,
+  ];
+  if (overrides.commitTitle) {
+    args.push('-f', `commit_title=${overrides.commitTitle}`);
+  }
+  if (overrides.commitMessage) {
+    args.push('-f', `commit_message=${overrides.commitMessage}`);
+  }
+
+  const raw = await runGhRaw(
+    args,
+    cwd,
+    childEnv,
+    GH_ACTION_TIMEOUT_MS,
+    options.signal,
+  );
+  if (raw.error) {
+    return classifyGhFailure(
+      Object.assign(raw.error, { stderr: raw.stderr }),
+      'gh api merge',
+      GH_ACTION_TIMEOUT_MS,
+      options.env,
+      cwd,
+    );
+  }
+  const stdout = raw.stdout;
+
+  let parsed: unknown;
+  try {
+    parsed = stdout.trim() ? JSON.parse(stdout) : {};
+  } catch {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: 'GitHub returned an unreadable merge response.',
+      ...fallbackBinaryField(ghEnv(options.env), cwd),
+    };
+  }
+
+  const record =
+    parsed && typeof parsed === 'object'
+      ? (parsed as { merged?: unknown; sha?: unknown; message?: unknown })
+      : undefined;
+  const responseMessage =
+    typeof record?.message === 'string'
+      ? sanitizeBoundedText(record.message, MERGE_RESPONSE_MESSAGE_MAX)
+      : undefined;
+  if (record?.merged !== true) {
+    return classifyGhFailure(
+      new Error(responseMessage ?? 'Pull request could not be merged.'),
+      'gh api merge',
+      GH_ACTION_TIMEOUT_MS,
+      options.env,
+      cwd,
+    );
+  }
+  const mergedShaRaw = typeof record.sha === 'string' ? record.sha.trim() : '';
+  const sha = isValidGitHubHeadSha(mergedShaRaw) ? mergedShaRaw : undefined;
+  return {
+    kind: 'ok',
+    merged: true,
+    method: options.method,
+    ...(sha ? { sha } : {}),
+    message: responseMessage ?? 'Pull request successfully merged.',
+  };
+}
+
+/**
+ * Enable GitHub Auto-merge for a pull request via GraphQL after resolving the
+ * pull request node ID strictly from the bound PR URL.
+ */
+export async function enableGitHubPullRequestAutoMerge(
+  url: string,
+  cwd: string,
+  options: EnableGitHubPullRequestAutoMergeOptions,
+): Promise<EnableGitHubPullRequestAutoMergeResult> {
+  const target = parseGitHubPullRequestTarget(url);
+  if (!target) {
+    return {
+      kind: 'error',
+      reason: 'invalid_url',
+      message: 'Pull request URL is not a supported GitHub pull request URL.',
+    };
+  }
+  if (!isValidGitHubMergeMethod(options.method)) {
+    return {
+      kind: 'error',
+      reason: 'invalid_input',
+      message: 'Merge method must be one of `merge`, `squash`, or `rebase`.',
+    };
+  }
+  const expectedHeadSha = options.expectedHeadSha.trim();
+  if (!isValidGitHubHeadSha(expectedHeadSha)) {
+    return {
+      kind: 'error',
+      reason: 'invalid_input',
+      message: 'Expected head SHA must be a valid git commit SHA.',
+    };
+  }
+  const overrides = validateCommitOverrides(
+    options.method,
+    options.commitTitle,
+    options.commitMessage,
+  );
+  if (overrides.kind === 'error') return overrides;
+
+  const resolved = await fetchMergeInfoInternal(url, cwd, {
+    env: options.env,
+    signal: options.signal,
+    timeoutMs: GH_BLOCKING_REVIEWS_TIMEOUT_MS,
+  });
+  if (resolved.kind === 'error') return resolved;
+
+  const { pullRequestId, info } = resolved;
+  if (info.state !== 'open') {
+    return {
+      kind: 'error',
+      reason: 'unprocessable',
+      message: 'Merged or closed pull requests cannot enable auto-merge.',
+    };
+  }
+  if (info.isDraft) {
+    return {
+      kind: 'error',
+      reason: 'unprocessable',
+      message: 'Draft pull requests cannot enable auto-merge.',
+    };
+  }
+  if (!info.autoMergeAllowed) {
+    return {
+      kind: 'error',
+      reason: 'unprocessable',
+      message: 'Auto-merge is not enabled for this repository.',
+    };
+  }
+  if (!info.allowedMergeMethods.includes(options.method)) {
+    return {
+      kind: 'error',
+      reason: 'unprocessable',
+      message: `Merge method \`${options.method}\` is not allowed by this repository.`,
+    };
+  }
+  if (info.headSha && !headShaMatches(info.headSha, expectedHeadSha)) {
+    return {
+      kind: 'error',
+      reason: 'head_mismatch',
+      message: 'The pull request head commit changed; refresh and retry.',
+    };
+  }
+
+  const { hostArgs, childEnv } = ghHostDispatch(target, options.env);
+  const args = [
+    'api',
+    ...hostArgs,
+    'graphql',
+    '-f',
+    `query=${ENABLE_AUTO_MERGE_GRAPHQL_MUTATION}`,
+    '-F',
+    `pullRequestId=${pullRequestId}`,
+    '-F',
+    `mergeMethod=${toGraphqlMergeMethod(options.method)}`,
+    '-F',
+    `expectedHeadOid=${info.headSha ?? expectedHeadSha}`,
+  ];
+  if (overrides.commitTitle) {
+    args.push('-f', `commitHeadline=${overrides.commitTitle}`);
+  }
+  if (overrides.commitMessage) {
+    args.push('-f', `commitBody=${overrides.commitMessage}`);
+  }
+
+  const raw = await runGhRaw(
+    args,
+    cwd,
+    childEnv,
+    GH_ACTION_TIMEOUT_MS,
+    options.signal,
+  );
+  if (raw.error) {
+    if (raw.stdout.trim().length > 0) {
+      try {
+        const parsedErr = JSON.parse(raw.stdout) as unknown;
+        const gqlErr = extractGraphqlErrorsMessage(parsedErr);
+        if (gqlErr) {
+          return classifyGhFailure(
+            new Error(gqlErr),
+            'gh api graphql enablePullRequestAutoMerge',
+            GH_ACTION_TIMEOUT_MS,
+            options.env,
+            cwd,
+          );
+        }
+      } catch {
+        // Fall through.
+      }
+    }
+    return classifyGhFailure(
+      Object.assign(raw.error, { stderr: raw.stderr }),
+      'gh api graphql enablePullRequestAutoMerge',
+      GH_ACTION_TIMEOUT_MS,
+      options.env,
+      cwd,
+    );
+  }
+  const stdout = raw.stdout;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: 'GitHub returned an unreadable enable-auto-merge response.',
+      ...fallbackBinaryField(ghEnv(options.env), cwd),
+    };
+  }
+  const gqlErr = extractGraphqlErrorsMessage(parsed);
+  if (gqlErr) {
+    return classifyGhFailure(
+      new Error(gqlErr),
+      'gh api graphql enablePullRequestAutoMerge',
+      GH_ACTION_TIMEOUT_MS,
+      options.env,
+      cwd,
+    );
+  }
+
+  const reqObj = (
+    parsed as {
+      data?: {
+        enablePullRequestAutoMerge?: {
+          pullRequest?: {
+            autoMergeRequest?: {
+              enabledAt?: unknown;
+              mergeMethod?: unknown;
+            } | null;
+          } | null;
+        } | null;
+      };
+    }
+  )?.data?.enablePullRequestAutoMerge?.pullRequest?.autoMergeRequest;
+  const enabledAt =
+    typeof reqObj?.enabledAt === 'string' &&
+    reqObj.enabledAt.length <= 64 &&
+    Number.isFinite(Date.parse(reqObj.enabledAt))
+      ? reqObj.enabledAt
+      : undefined;
+  const returnedMethod =
+    parseGraphqlMergeMethod(reqObj?.mergeMethod) ?? options.method;
+  return {
+    kind: 'ok',
+    autoMergeEnabled: true,
+    method: returnedMethod,
+    ...(enabledAt ? { enabledAt } : {}),
+  };
+}
+
+/**
+ * Disable GitHub Auto-merge for a pull request via GraphQL after resolving the
+ * pull request node ID strictly from the bound PR URL.
+ */
+export async function disableGitHubPullRequestAutoMerge(
+  url: string,
+  cwd: string,
+  options?: DisableGitHubPullRequestAutoMergeOptions,
+): Promise<DisableGitHubPullRequestAutoMergeResult> {
+  const target = parseGitHubPullRequestTarget(url);
+  if (!target) {
+    return {
+      kind: 'error',
+      reason: 'invalid_url',
+      message: 'Pull request URL is not a supported GitHub pull request URL.',
+    };
+  }
+
+  const resolved = await fetchMergeInfoInternal(url, cwd, {
+    env: options?.env,
+    signal: options?.signal,
+    timeoutMs: GH_BLOCKING_REVIEWS_TIMEOUT_MS,
+  });
+  if (resolved.kind === 'error') return resolved;
+
+  const { pullRequestId, info } = resolved;
+  if (info.state !== 'open') {
+    return {
+      kind: 'error',
+      reason: 'unprocessable',
+      message: 'Merged or closed pull requests cannot disable auto-merge.',
+    };
+  }
+  if (!info.autoMergeRequest) {
+    return {
+      kind: 'error',
+      reason: 'unprocessable',
+      message: 'Auto-merge is not currently enabled for this pull request.',
+    };
+  }
+
+  const { hostArgs, childEnv } = ghHostDispatch(target, options?.env);
+  const args = [
+    'api',
+    ...hostArgs,
+    'graphql',
+    '-f',
+    `query=${DISABLE_AUTO_MERGE_GRAPHQL_MUTATION}`,
+    '-F',
+    `pullRequestId=${pullRequestId}`,
+  ];
+
+  const raw = await runGhRaw(
+    args,
+    cwd,
+    childEnv,
+    GH_ACTION_TIMEOUT_MS,
+    options?.signal,
+  );
+  if (raw.error) {
+    if (raw.stdout.trim().length > 0) {
+      try {
+        const parsedErr = JSON.parse(raw.stdout) as unknown;
+        const gqlErr = extractGraphqlErrorsMessage(parsedErr);
+        if (gqlErr) {
+          return classifyGhFailure(
+            new Error(gqlErr),
+            'gh api graphql disablePullRequestAutoMerge',
+            GH_ACTION_TIMEOUT_MS,
+            options?.env,
+            cwd,
+          );
+        }
+      } catch {
+        // Fall through.
+      }
+    }
+    return classifyGhFailure(
+      Object.assign(raw.error, { stderr: raw.stderr }),
+      'gh api graphql disablePullRequestAutoMerge',
+      GH_ACTION_TIMEOUT_MS,
+      options?.env,
+      cwd,
+    );
+  }
+  const stdout = raw.stdout;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return {
+      kind: 'error',
+      reason: 'failed',
+      message: 'GitHub returned an unreadable disable-auto-merge response.',
+      ...fallbackBinaryField(ghEnv(options?.env), cwd),
+    };
+  }
+  const gqlErr = extractGraphqlErrorsMessage(parsed);
+  if (gqlErr) {
+    return classifyGhFailure(
+      new Error(gqlErr),
+      'gh api graphql disablePullRequestAutoMerge',
+      GH_ACTION_TIMEOUT_MS,
+      options?.env,
+      cwd,
+    );
+  }
+  return { kind: 'ok', autoMergeDisabled: true };
+}

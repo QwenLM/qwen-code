@@ -17,9 +17,9 @@ import {
   viewWorkingDirectoryProblem,
 } from './github-prs.js';
 
-const GH_ACTION_TIMEOUT_MS = 30_000;
-const GH_BLOCKING_REVIEWS_TIMEOUT_MS = 15_000;
-const GITHUB_API_HEADERS = [
+export const GH_ACTION_TIMEOUT_MS = 30_000;
+export const GH_BLOCKING_REVIEWS_TIMEOUT_MS = 15_000;
+export const GITHUB_API_HEADERS = [
   '-H',
   'Accept: application/vnd.github+json',
   '-H',
@@ -118,7 +118,7 @@ export function isValidGitHubReviewId(value: string): boolean {
   return REVIEW_ID_RE.test(value);
 }
 
-function hasDisallowedMessageControlChar(value: string): boolean {
+export function hasDisallowedMessageControlChar(value: string): boolean {
   for (const ch of value) {
     const code = ch.charCodeAt(0);
     if (
@@ -158,7 +158,7 @@ export function parseGitHubPullRequestTarget(
   };
 }
 
-function ghHostDispatch(
+export function ghHostDispatch(
   target: GitHubPullRequestTarget,
   env?: Readonly<Record<string, string | undefined>>,
 ): {
@@ -180,7 +180,7 @@ function ghHostDispatch(
   return { hostArgs, childEnv };
 }
 
-function actionWorkingDirectoryError(
+export function actionWorkingDirectoryError(
   cwd: string,
 ): { kind: 'error'; reason: 'failed'; message: string } | undefined {
   const cwdProblem = viewWorkingDirectoryProblem(cwd);
@@ -195,7 +195,7 @@ function actionWorkingDirectoryError(
   };
 }
 
-function classifyGhFailure(
+export function classifyGhFailure(
   error: unknown,
   commandLabel: string,
   timeoutMs: number,
@@ -259,7 +259,7 @@ function classifyGhFailure(
     };
   }
   if (
-    /expected head sha|expected_head_sha|head sha.*does not match|did not match/i.test(
+    /expected head sha|expected_head_sha|head sha.*does not match|did not match|head branch was modified/i.test(
       message,
     )
   ) {
@@ -271,7 +271,7 @@ function classifyGhFailure(
     };
   }
   if (
-    /\bHTTP 403\b|resource not accessible|must have (?:push|write|admin) access|forbidden|not allowed to dismiss/i.test(
+    /\bHTTP 403\b|resource not accessible|must have (?:push|write|admin) access|forbidden|not allowed to dismiss|not authorized to merge|protected branch hook declined/i.test(
       message,
     )
   ) {
@@ -291,7 +291,7 @@ function classifyGhFailure(
     };
   }
   if (
-    /\bHTTP 422\b|unprocessable|not open|already (?:been )?dismissed|cannot dismiss/i.test(
+    /\bHTTP 405\b|\bHTTP 422\b|unprocessable|not open|not mergeable|already (?:been )?(?:dismissed|merged)|cannot dismiss|auto-merge is not allowed|unstable status|clean status|is a draft|base branch policy prohibits|required status check/i.test(
       message,
     )
   ) {

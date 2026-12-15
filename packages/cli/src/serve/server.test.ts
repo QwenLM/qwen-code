@@ -1096,6 +1096,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'restart_recovery',
   'workspace_session_metadata',
   'session_pr_actions',
+  'session_pr_merge',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',
@@ -1210,6 +1211,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_language' &&
       f !== 'session_message_deletion' &&
       f !== 'session_pr_actions' &&
+      f !== 'session_pr_merge' &&
       f !== 'session_rewind' &&
       f !== 'workspace_hooks' &&
       f !== 'session_hooks' &&
@@ -1338,6 +1340,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_session_metadata',
   'session_pr_refresh',
   'session_pr_actions',
+  'session_pr_merge',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',
@@ -4053,7 +4056,8 @@ describe('createServeApp', () => {
       for (const [feature, predicate] of CONDITIONAL_SERVE_FEATURES) {
         if (
           feature === 'session_message_deletion' ||
-          feature === 'session_pr_actions'
+          feature === 'session_pr_actions' ||
+          feature === 'session_pr_merge'
         ) {
           expect(predicate({ hostedHarness: true })).toBe(false);
           expect(predicate({})).toBe(true);

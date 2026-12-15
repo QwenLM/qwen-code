@@ -1,0 +1,177 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import { DaemonClient } from '../../src/daemon/DaemonClient.js';
+
+interface RecordedCall {
+  url: string;
+  method: string;
+  body: string | null;
+}
+
+function recordingFetch(handler: (call: RecordedCall) => Response): {
+  fetch: typeof globalThis.fetch;
+  calls: RecordedCall[];
+} {
+  const calls: RecordedCall[] = [];
+  const fetchFn: typeof globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const method = init?.method ?? 'GET';
+    const body = typeof init?.body === 'string' ? init.body : null;
+    const call: RecordedCall = { url, method, body };
+    calls.push(call);
+    return handler(call);
+  };
+  return { fetch: fetchFn, calls };
+}
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+describe('WorkspaceDaemonClient session PR merge & auto-merge', () => {
+  it('getSessionPrMergeInfo GETs merge-info and validates response shape', async () => {
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(200, {
+        state: 'open',
+        isDraft: false,
+        title: 'Ship merge controls',
+        headSha: 'a'.repeat(40),
+        headRefName: 'feat/merge',
+        baseRefName: 'main',
+        mergeable: 'mergeable',
+        mergeStateStatus: 'clean',
+        allowedMergeMethods: ['squash', 'merge'],
+        autoMergeAllowed: true,
+        autoMergeRequest: {
+          enabledAt: '2026-12-15T12:00:00Z',
+          mergeMethod: 'squash',
+          enabledBy: 'wenshao',
+        },
+        viewerLogin: 'wenshao',
+      }),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const info = await client
+      .workspaceById('ws-1')
+      .getSessionPrMergeInfo('s-1', 42);
+    expect(calls[0]).toEqual({
+      url: 'http://daemon/workspaces/ws-1/session/s-1/prs/42/merge-info',
+      method: 'GET',
+      body: null,
+    });
+    expect(info.allowedMergeMethods).toEqual(['squash', 'merge']);
+    expect(info.autoMergeRequest?.mergeMethod).toBe('squash');
+
+    const bad = recordingFetch(() =>
+      jsonResponse(200, { state: 'open', isDraft: 'no' }),
+    );
+    await expect(
+      new DaemonClient({ baseUrl: 'http://daemon', fetch: bad.fetch })
+        .workspaceById('ws-1')
+        .getSessionPrMergeInfo('s-1', 42),
+    ).rejects.toThrow(/invalid PR merge-info response/i);
+  });
+
+  it('mergeSessionPr POSTs method + expectedHeadSha and validates returned PR', async () => {
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(200, {
+        merged: true,
+        method: 'squash',
+        sha: 'b'.repeat(40),
+        message: 'Pull request merged.',
+        pr: {
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'merged',
+        },
+      }),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const res = await client.workspaceById('ws-1').mergeSessionPr('s-1', 42, {
+      method: 'squash',
+      expectedHeadSha: 'a'.repeat(40),
+      commitTitle: 'feat: merge',
+    });
+    expect(calls[0]).toEqual({
+      url: 'http://daemon/workspaces/ws-1/session/s-1/prs/42/merge',
+      method: 'POST',
+      body: JSON.stringify({
+        method: 'squash',
+        expectedHeadSha: 'a'.repeat(40),
+        commitTitle: 'feat: merge',
+      }),
+    });
+    expect(res.merged).toBe(true);
+    expect(res.pr?.state).toBe('merged');
+
+    const wrongPr = recordingFetch(() =>
+      jsonResponse(200, {
+        merged: true,
+        method: 'squash',
+        message: 'ok',
+        pr: { number: 99, url: 'https://github.com/o/r/pull/99' },
+      }),
+    );
+    await expect(
+      new DaemonClient({ baseUrl: 'http://daemon', fetch: wrongPr.fetch })
+        .workspaceById('ws-1')
+        .mergeSessionPr('s-1', 42, {
+          method: 'squash',
+          expectedHeadSha: 'a'.repeat(40),
+        }),
+    ).rejects.toThrow(/invalid PR merge response/i);
+  });
+
+  it('enableSessionPrAutoMerge and disableSessionPrAutoMerge hit expected routes and validate payloads', async () => {
+    const { fetch, calls } = recordingFetch((call) => {
+      if (call.url.endsWith('/auto-merge')) {
+        return jsonResponse(200, {
+          autoMergeEnabled: true,
+          method: 'squash',
+          enabledAt: '2026-12-15T12:00:00Z',
+        });
+      }
+      return jsonResponse(200, {
+        autoMergeDisabled: true,
+      });
+    });
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const enabled = await client
+      .workspaceById('ws-1')
+      .enableSessionPrAutoMerge('s-1', 42, {
+        method: 'squash',
+        expectedHeadSha: 'a'.repeat(40),
+      });
+    expect(enabled).toEqual({
+      autoMergeEnabled: true,
+      method: 'squash',
+      enabledAt: '2026-12-15T12:00:00Z',
+    });
+    expect(calls[0]).toEqual({
+      url: 'http://daemon/workspaces/ws-1/session/s-1/prs/42/auto-merge',
+      method: 'POST',
+      body: JSON.stringify({
+        method: 'squash',
+        expectedHeadSha: 'a'.repeat(40),
+      }),
+    });
+
+    const disabled = await client
+      .workspaceById('ws-1')
+      .disableSessionPrAutoMerge('s-1', 42);
+    expect(disabled).toEqual({ autoMergeDisabled: true });
+    expect(calls[1]).toEqual({
+      url: 'http://daemon/workspaces/ws-1/session/s-1/prs/42/auto-merge/disable',
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  });
+});
