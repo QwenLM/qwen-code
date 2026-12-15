@@ -880,4 +880,77 @@ describe('single-store multi-version extensions', () => {
     expect(changed.id).not.toBe(first.id);
     expect(await fs.readdir(path.join(versionsDir, 'foo'))).toHaveLength(2);
   });
+
+  it('suppresses global plain fallback on workspace unbind and reclaims disabled slots via pruneDisabled', async () => {
+    const { sourcesDir, wsA, wsB, wsC, makeManager } = await setupHarness();
+    const srcV1 = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
+    const srcV2 = await createLocalExtensionSource(sourcesDir, 'foo', '2.0.0');
+
+    // Global plain foo@1.0.0 installed at user scope.
+    const mgrGlobal = await makeManager(wsC);
+    await mgrGlobal.installExtension({ type: 'local', source: srcV1 });
+
+    // Install versioned foo@2.0.0 (declarationOwned: false) into wsA and wsB.
+    const mgrA = await makeManager(wsA);
+    const preparedA = await mgrA.prepareExtensionInstall({
+      installMetadata: {
+        type: 'local',
+        source: srcV2,
+        sourceDigest: 'sha256:ws-a',
+      },
+      cwd: wsA,
+      initialActivation: {
+        scope: 'workspace',
+        workspacePath: wsA,
+        versioned: true,
+        declarationOwned: false,
+      },
+    });
+    const committedA = await mgrA.commitPreparedExtension(preparedA);
+    expect(committedA.sourceDigest).toBe('sha256:ws-a');
+    const v2Id = committedA.identity.id;
+
+    const mgrB = await makeManager(wsB);
+    const preparedB = await mgrB.prepareExtensionInstall({
+      installMetadata: {
+        type: 'local',
+        source: srcV2,
+        sourceDigest: 'sha256:ws-b',
+      },
+      cwd: wsB,
+      initialActivation: {
+        scope: 'workspace',
+        workspacePath: wsB,
+        versioned: true,
+        declarationOwned: false,
+      },
+    });
+    await mgrB.commitPreparedExtension(preparedB);
+
+    // Unbind wsA with suppressGlobalFallback: true -> foo stays disabled in wsA.
+    await mgrA.clearExtensionWorkspaceActivation(v2Id, wsA, undefined, {
+      suppressGlobalFallback: true,
+    });
+    await mgrA.refreshCache();
+    expect(
+      mgrA.getLoadedExtensions().find((ext) => ext.name === 'foo')?.isActive,
+    ).toBe(false);
+
+    // Disable wsB's versioned binding and prune with pruneDisabled: true.
+    await mgrB.setExtensionWorkspaceActivation(v2Id, wsB, 'disabled');
+    const pruned = await mgrB.pruneUnusedVersions({ pruneDisabled: true });
+    expect(pruned.pruned.map((item) => item.id)).toEqual([v2Id]);
+
+    // Both wsA and wsB stay disabled (no silent fallback to global foo@1.0.0),
+    // while wsC keeps global foo@1.0.0 active.
+    await mgrB.refreshCache();
+    expect(
+      mgrB.getLoadedExtensions().find((ext) => ext.name === 'foo')?.isActive,
+    ).toBe(false);
+    await mgrGlobal.refreshCache();
+    expect(
+      mgrGlobal.getLoadedExtensions().find((ext) => ext.name === 'foo')
+        ?.isActive,
+    ).toBe(true);
+  });
 });
