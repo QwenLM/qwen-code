@@ -2131,6 +2131,7 @@ jobs:
         shell: 'bash'
     permissions:
       contents: 'read'
+      pull-requests: 'read'
     outputs:
       pr_number: '${{ steps.pr.outputs.pr_number || github.event.issue.number || github.event.inputs.tmux_pr }}'
       # steps.run sets the verdict for an actual test; steps.pr sets 'n/a' when
@@ -2232,7 +2233,7 @@ jobs:
       - name: 'Resolve PR and check state'
         id: 'pr'
         env:
-          GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
+          GH_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
           PR_NUMBER: '${{ github.event.issue.number || github.event.inputs.tmux_pr }}'
         run: |-
           set -euo pipefail
