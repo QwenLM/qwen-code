@@ -21,7 +21,9 @@ vi.mock('../utils/stdioHelpers.js', () => ({
   writeStderrLine: () => {},
 }));
 
-const { createSubSessionLauncher } = await import('./create-sub-session.js');
+const { createSubSessionLauncher, MAX_OUTGOING_PER_CALLER } = await import(
+  './create-sub-session.js'
+);
 
 describe('sub-session queryOutgoing across workspaces, follow-ups, and linked daemons', () => {
   const WS_A = '/tmp/ws-a';
@@ -99,7 +101,15 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
     return { a, b, launcherA, launcherB, setTrusted };
   }
 
-  function linkedCaller(url: string, opts?: { callerTrusted?: boolean }) {
+  function linkedCaller(
+    url: string,
+    opts?: {
+      callerTrusted?: boolean;
+      maxConcurrentPerCaller?: number;
+      maxConcurrentTotal?: number;
+      held?: boolean;
+    },
+  ) {
     let trusted = opts?.callerTrusted ?? true;
     const setTrusted = (value: boolean) => {
       trusted = value;
@@ -107,6 +117,12 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
     const a = makeFakeBridge({
       approvalModes: { caller: 'default' },
       titles: { caller: 'Fix CI' },
+      ...(opts?.held
+        ? {
+            blockAfterEvents: true,
+            events: () => [] as Array<ReturnType<typeof chunk>>,
+          }
+        : {}),
     });
     const link: DaemonLink = {
       name: 'devbox',
@@ -120,6 +136,12 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       boundWorkspace: WS_A,
       isTrusted: () => trusted,
       readDaemonLinks: () => [link],
+      ...(opts?.maxConcurrentPerCaller !== undefined
+        ? { maxConcurrentPerCaller: opts.maxConcurrentPerCaller }
+        : {}),
+      ...(opts?.maxConcurrentTotal !== undefined
+        ? { maxConcurrentTotal: opts.maxConcurrentTotal }
+        : {}),
     });
     return { a, launcherA, setTrusted };
   }
@@ -633,6 +655,147 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
       tasks: [{ taskId: 'child-1', status: 'unavailable' }],
       timedOut: false,
     });
+    launcherA.stop();
+  });
+
+  it('pins a linked row a parked wait still needs for a trusted caller', async () => {
+    // Only the `trusted` arm of the visibility rule can pin a linked row:
+    // `!task.daemonLink` is false for it, so without that arm the trim below
+    // evicts a task that completed mid-wait.
+    const { url, streams } = await heldTarget();
+    const { launcherA } = linkedCaller(url, {
+      maxConcurrentPerCaller: MAX_OUTGOING_PER_CALLER + 4,
+      maxConcurrentTotal: MAX_OUTGOING_PER_CALLER + 4,
+    });
+    // 18 held linked rows + a completed A + a running B fill the list. A held
+    // linked launch keeps its outgoing slot until its stream settles, so the
+    // slot cap allows one launch past the full list; B's own settlement is
+    // what trims after the wait releases its pin.
+    for (let i = 0; i < MAX_OUTGOING_PER_CALLER - 2; i++) {
+      await launcherA.launch(launchInfo('sent'));
+    }
+    const a = await launcherA.launch(launchInfo('sent'));
+    streams[MAX_OUTGOING_PER_CALLER - 2]!.end(completionTail('answer-A'));
+    const signal = new AbortController().signal;
+    await vi.waitFor(async () =>
+      expect(
+        await launcherA.queryOutgoing(
+          { callerSessionId: 'caller', taskIds: [a.sessionId], timeoutMs: 0 },
+          signal,
+        ),
+      ).toMatchObject({ tasks: [{ status: 'completed', result: 'answer-A' }] }),
+    );
+    const b = await launcherA.launch(launchInfo('sent'));
+    const waiting = launcherA.queryOutgoing(
+      {
+        callerSessionId: 'caller',
+        taskIds: [a.sessionId, b.sessionId],
+        timeoutMs: 30000,
+      },
+      signal,
+    );
+    await launcherA.launch(launchInfo('sent'));
+    expect(launcherA.listOutgoing('caller').length).toBeGreaterThan(
+      MAX_OUTGOING_PER_CALLER,
+    );
+    await expect(
+      launcherA.queryOutgoing(
+        { callerSessionId: 'caller', taskIds: [a.sessionId], timeoutMs: 0 },
+        signal,
+      ),
+    ).resolves.toMatchObject({
+      tasks: [{ taskId: a.sessionId, status: 'completed', result: 'answer-A' }],
+    });
+    // B settles while the list is over the cap, so the wait ends on a change
+    // rather than an abort. Its reply must still carry A's result: changed()
+    // snapshots before it cleans up, and the release trim then evicts A.
+    streams[MAX_OUTGOING_PER_CALLER - 1]!.end(completionTail('answer-B'));
+    const ended = await waiting;
+    expect(ended['timedOut']).toBe(false);
+    expect(ended['tasks']).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          taskId: a.sessionId,
+          status: 'completed',
+          result: 'answer-A',
+        }),
+        expect.objectContaining({
+          taskId: b.sessionId,
+          status: 'completed',
+          result: 'answer-B',
+        }),
+      ]),
+    );
+    expect(launcherA.listOutgoing('caller')).toHaveLength(
+      MAX_OUTGOING_PER_CALLER,
+    );
+    await vi.waitFor(async () =>
+      expect(
+        await launcherA.queryOutgoing(
+          { callerSessionId: 'caller', taskIds: [a.sessionId], timeoutMs: 0 },
+          signal,
+        ),
+      ).toEqual({
+        tasks: [{ taskId: a.sessionId, status: 'unavailable' }],
+        timedOut: false,
+      }),
+    );
+    launcherA.stop();
+  });
+
+  it('does not let an untrusted parked wait pin rows it cannot read', async () => {
+    // The visibility conjunct in the pin filter is what keeps an untrusted
+    // bridge from pinning linked rows its snapshot must not show.
+    const { url, streams } = await heldTarget();
+    const { launcherA, setTrusted } = linkedCaller(url, {
+      held: true,
+      maxConcurrentPerCaller: MAX_OUTGOING_PER_CALLER + 4,
+      maxConcurrentTotal: MAX_OUTGOING_PER_CALLER + 4,
+    });
+    for (let i = 0; i < MAX_OUTGOING_PER_CALLER - 2; i++) {
+      await launcherA.launchForPerson({
+        prompt: `person ${i}`,
+        callerSessionId: 'caller',
+      });
+    }
+    // A visible own-workspace row that stays running, so the wait parks.
+    const local = await launcherA.launch({
+      prompt: 'local',
+      completion: 'sent',
+      callerSessionId: 'caller',
+    });
+    // A linked row that settles: invisible here, and the only trimmable row.
+    const linked = await launcherA.launch(launchInfo('sent'));
+    streams[0]!.end(completionTail('answer-linked'));
+    await vi.waitFor(() =>
+      expect(
+        launcherA
+          .listOutgoing('caller')
+          .some((r) => r.id === linked.sessionId && r.status === 'completed'),
+      ).toBe(true),
+    );
+    // Trust is revoked after the launch: the record outlives the approval, and
+    // an untrusted caller cannot launch across workspaces in the first place.
+    setTrusted(false);
+    const parked = new AbortController();
+    const waiting = launcherA.queryOutgoing(
+      {
+        callerSessionId: 'caller',
+        taskIds: [local.sessionId, linked.sessionId],
+        timeoutMs: 30000,
+      },
+      parked.signal,
+    );
+    await launcherA.launchForPerson({
+      prompt: 'one more',
+      callerSessionId: 'caller',
+    });
+    const rows = launcherA.listOutgoing('caller');
+    expect(rows.some((r) => r.id === linked.sessionId)).toBe(false);
+    expect(rows.some((r) => r.id === local.sessionId)).toBe(true);
+    expect(rows).toHaveLength(MAX_OUTGOING_PER_CALLER);
+    parked.abort();
+    await expect(waiting).rejects.toBeDefined();
     launcherA.stop();
   });
 
