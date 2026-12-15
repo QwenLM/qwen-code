@@ -21,7 +21,9 @@ This change adds:
 
 Out of scope: S1 timeout semantics, S2 durable task index recovery/notification
 redelivery, S4 follow-up dispatch, new task registries, transcript scanning, and
-exposing result text to list/Web Shell surfaces.
+exposing result text to list/Web Shell surfaces. S1, S2, and S3 ship together
+in PR A; these slice labels describe ownership boundaries, not separate
+releases.
 
 ## Current state
 

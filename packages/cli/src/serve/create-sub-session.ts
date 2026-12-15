@@ -282,8 +282,9 @@ export interface SubSessionLauncher {
     info: { callerSessionId: string } & SubSessionQuery,
     signal: AbortSignal,
   ): Promise<Record<string, unknown>>;
-  /** Stop accepting new sub-sessions (daemon shutdown). Idempotent. Settles
-   * once in-flight drains and result persistence have finished. */
+  /** Stop accepting new sub-sessions (daemon shutdown). Idempotent. Aborts
+   * synchronously; the returned promise settles once in-flight drains and
+   * result persistence have finished. Graceful shutdown awaits it. */
   stop(reason?: 'workspace_stopped'): void | Promise<void>;
 }
 

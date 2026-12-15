@@ -4944,7 +4944,9 @@ async function runQwenServeImpl(
       );
     }
   };
-  const stopRuntimeAppProducers = (app: Application | undefined): void => {
+  const stopRuntimeAppProducers = async (
+    app: Application | undefined,
+  ): Promise<void> => {
     if (!app || stoppedRuntimeAppProducers.has(app)) return;
     stoppedRuntimeAppProducers.add(app);
     const locals = app.locals as {
@@ -4960,7 +4962,7 @@ async function runQwenServeImpl(
       stopSubscriptionAuth?: () => void;
       stopWeixinAuth?: () => void;
       stopDaemonHousekeeping?: () => void;
-      subSessionStoppers?: Array<() => void>;
+      subSessionStoppers?: Array<() => void | Promise<void>>;
     };
     const stopSafely = (name: string, stop: (() => void) | undefined) => {
       try {
@@ -4986,15 +4988,27 @@ async function runQwenServeImpl(
     stopSafely('WeChat authorization', locals.stopWeixinAuth);
     stopSafely('daemon housekeeping', locals.stopDaemonHousekeeping);
     stopTrustPolicyMonitor(app);
-    for (const stop of locals.subSessionStoppers ?? []) {
-      stopSafely('sub-session launcher', stop);
-    }
     stopExtensionReconciler(app);
+    await Promise.all(
+      (locals.subSessionStoppers ?? []).map(async (stop) => {
+        try {
+          await stop();
+        } catch (err) {
+          daemonLog.warn(
+            `sub-session launcher dispose error: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
+      }),
+    );
   };
-  const disposeRuntimeAppResources = (app: Application | undefined): void => {
+  const disposeRuntimeAppResources = async (
+    app: Application | undefined,
+  ): Promise<void> => {
     if (!app || disposedRuntimeApps.has(app)) return;
     disposedRuntimeApps.add(app);
-    stopRuntimeAppProducers(app);
+    await stopRuntimeAppProducers(app);
 
     // Cancel IdP polling before disposing transports that may share its HTTP
     // agents.
@@ -10275,12 +10289,12 @@ async function runQwenServeImpl(
         // warmup timer so a daemon that will never serve parks no child.
         managedStandbyPool?.killAllSync();
         if (runtimeStartupSettled) {
-          disposeRuntimeAppResources(runtimeApp ?? runtimeAppForCleanup);
+          await disposeRuntimeAppResources(runtimeApp ?? runtimeAppForCleanup);
           await shutdownBridgeAfterFailedStartup(bridgeForCleanup);
           return;
         }
         runtimeStartupSettled = true;
-        disposeRuntimeAppResources(runtimeApp ?? runtimeAppForCleanup);
+        await disposeRuntimeAppResources(runtimeApp ?? runtimeAppForCleanup);
         runtimeApp = undefined;
         clearRuntimeStartupTimer();
         const message = error.message;
@@ -10720,7 +10734,7 @@ async function runQwenServeImpl(
         runtimeStarting = buildRuntime()
           .then(async (runtime) => {
             if (runtimeStartupSettled) {
-              disposeRuntimeAppResources(runtime.app);
+              await disposeRuntimeAppResources(runtime.app);
               await shutdownBridgeAfterFailedStartup(runtime.bridge);
               return;
             }
@@ -11138,7 +11152,7 @@ async function runQwenServeImpl(
                   await mountedHostedHarnessDrain?.();
                 }
                 startProcessRegistryShutdown();
-                disposeRuntimeAppResources(appForCleanup);
+                await disposeRuntimeAppResources(appForCleanup);
                 disposeRateLimiters([bootstrapApp], (err) => {
                   daemonLog.warn(
                     `rate limiter dispose error: ${
