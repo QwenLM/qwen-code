@@ -97,6 +97,7 @@ describe('ManagedSessionsPage usage & time wiring', () => {
   let container: HTMLDivElement;
 
   beforeEach(() => {
+    localStorage.clear();
     stubMatchMedia(true);
     container = document.createElement('div');
     document.body.appendChild(container);
