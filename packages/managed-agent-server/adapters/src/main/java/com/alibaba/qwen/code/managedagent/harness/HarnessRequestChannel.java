@@ -279,98 +279,122 @@ final class HarnessRequestChannel extends HttpClient {
                 .attribute("http.route", canonicalRoute)
                 .attribute("session.id", sessionId)
                 .attribute("managed_agent.tenant_id", placement.tenantId())
+                .attribute("managed_agent.placement_epoch", placement.epoch())
                 .attribute("managed_agent.harness.instance_id", instanceId)
                 .attribute("managed_agent.harness.boot_id", bootId)
                 .attribute("managed_agent.harness.turn_start", turnStart)
                 .start()) {
-            span.traceContext().ifPresent(trace -> {
-                headers.keySet().removeIf(key -> TraceContext.TRACEPARENT.equalsIgnoreCase(key)
-                        || TraceContext.TRACESTATE.equalsIgnoreCase(key));
-                tracer.inject(trace, headers::put);
-            });
-            var exchange = new Exchange(request.method(), rawPath + (query == null ? "" : "?" + query),
-                    headers, HolderRequestCredentials.strip(rawPath, body(request)));
-            Duration timeout = request.timeout().orElse(DEFAULT_TIMEOUT);
-            if (deadlineNanos != null) {
-                long remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-                if (remaining <= 0) {
-                    var timeoutError = new HttpTimeoutException("The Turn's dispatch deadline has passed");
-                    span.recordError(timeoutError);
-                    throw timeoutError;
+            try {
+                span.traceContext().ifPresent(trace -> {
+                    headers.keySet().removeIf(key -> TraceContext.TRACEPARENT.equalsIgnoreCase(key)
+                            || TraceContext.TRACESTATE.equalsIgnoreCase(key));
+                    tracer.inject(trace, headers::put);
+                });
+                var exchange = new Exchange(request.method(), rawPath + (query == null ? "" : "?" + query),
+                        headers, HolderRequestCredentials.strip(rawPath, body(request)));
+                Duration timeout = request.timeout().orElse(DEFAULT_TIMEOUT);
+                if (deadlineNanos != null) {
+                    long remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+                    if (remaining <= 0) {
+                        var timeoutError = new HttpTimeoutException("The Turn's dispatch deadline has passed");
+                        span.setAttribute("managed_agent.outcome", "dispatch_deadline");
+                        span.recordSafeError(timeoutError);
+                        throw timeoutError;
+                    }
+                    timeout = Duration.ofMillis(Math.min(timeout.toMillis(), remaining));
                 }
-                timeout = Duration.ofMillis(Math.min(timeout.toMillis(), remaining));
-            }
-            String requestId = UUID.randomUUID().toString();
-            long enqueuedAt = System.nanoTime();
-            long[] observedDeliveredAt = {-1L};
-            try {
-                requests.enqueue(placement, requestId, exchange, timeout.toMillis());
-            } finally {
-                span.setAttribute(ATTR_ENQUEUE_MS, toMillis(System.nanoTime() - enqueuedAt));
-            }
-            queued.run();
-            Wait wait;
-            try {
-                wait = await(placement, requestId, timeout, negotiation, deadlineNanos, leased, observedDeliveredAt);
-            } catch (InterruptedException interrupted) {
+                String requestId = UUID.randomUUID().toString();
+                span.setAttribute("managed_agent.request_id", requestId);
+                long enqueuedAt = System.nanoTime();
+                long[] observedDeliveredAt = {-1L};
+                try {
+                    requests.enqueue(placement, requestId, exchange, timeout.toMillis());
+                } finally {
+                    span.setAttribute(ATTR_ENQUEUE_MS, toMillis(System.nanoTime() - enqueuedAt));
+                }
+                queued.run();
+                Wait wait;
+                try {
+                    wait = await(placement, requestId, timeout, negotiation, deadlineNanos, leased,
+                            observedDeliveredAt);
+                } catch (InterruptedException interrupted) {
+                    long finishedAt = System.nanoTime();
+                    if (observedDeliveredAt[0] >= 0) {
+                        long queueWaitNanos = Math.max(0L, observedDeliveredAt[0] - enqueuedAt);
+                        long executionNanos = Math.max(0L, finishedAt - observedDeliveredAt[0]);
+                        metrics.recordHarnessExchangeQueueWait(canonicalRoute, "delivered", queueWaitNanos);
+                        metrics.recordHarnessExchangeExecution(canonicalRoute, "interrupted", executionNanos);
+                        span.setAttribute(ATTR_QUEUE_OUTCOME, "delivered");
+                        span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
+                        span.setAttribute(ATTR_EXECUTION_OUTCOME, "interrupted");
+                        span.setAttribute(ATTR_EXECUTION_MS, toMillis(executionNanos));
+                    } else {
+                        long queueWaitNanos = Math.max(0L, finishedAt - enqueuedAt);
+                        metrics.recordHarnessExchangeQueueWait(canonicalRoute, "interrupted", queueWaitNanos);
+                        span.setAttribute(ATTR_QUEUE_OUTCOME, "interrupted");
+                        span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
+                    }
+                    span.setAttribute("managed_agent.outcome", "interrupted");
+                    span.recordSafeError(interrupted);
+                    throw interrupted;
+                }
                 long finishedAt = System.nanoTime();
-                if (observedDeliveredAt[0] >= 0) {
-                    long queueWaitNanos = Math.max(0L, observedDeliveredAt[0] - enqueuedAt);
-                    long executionNanos = Math.max(0L, finishedAt - observedDeliveredAt[0]);
-                    metrics.recordHarnessExchangeQueueWait(canonicalRoute, "delivered", queueWaitNanos);
-                    metrics.recordHarnessExchangeExecution(canonicalRoute, "interrupted", executionNanos);
-                    span.setAttribute(ATTR_QUEUE_OUTCOME, "delivered");
-                    span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
-                    span.setAttribute(ATTR_EXECUTION_OUTCOME, "interrupted");
-                    span.setAttribute(ATTR_EXECUTION_MS, toMillis(executionNanos));
-                } else {
+                if (wait.document() != null) {
                     long queueWaitNanos = Math.max(0L, finishedAt - enqueuedAt);
-                    metrics.recordHarnessExchangeQueueWait(canonicalRoute, "interrupted", queueWaitNanos);
-                    span.setAttribute(ATTR_QUEUE_OUTCOME, "interrupted");
+                    metrics.recordHarnessExchangeQueueWait(canonicalRoute, "negotiated", queueWaitNanos);
+                    span.setAttribute(ATTR_QUEUE_OUTCOME, "negotiated");
                     span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
+                    span.setAttribute("http.response.status_code", 200);
+                    span.setAttribute("managed_agent.outcome", "negotiated");
+                    return response(request, new HarnessRequestStore.Reply(200,
+                            Map.of("content-type", "application/json"), wait.document()), handler);
                 }
-                throw interrupted;
-            }
-            long finishedAt = System.nanoTime();
-            if (wait.document() != null) {
-                long queueWaitNanos = Math.max(0L, finishedAt - enqueuedAt);
-                metrics.recordHarnessExchangeQueueWait(canonicalRoute, "negotiated", queueWaitNanos);
-                span.setAttribute(ATTR_QUEUE_OUTCOME, "negotiated");
-                span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
-                span.setAttribute("http.response.status_code", 200);
-                return response(request, new HarnessRequestStore.Reply(200,
-                        Map.of("content-type", "application/json"), wait.document()), handler);
-            }
-            if (wait.outcome().state() == HarnessRequestStore.State.ANSWERED) {
-                int status = wait.outcome().reply().status();
-                String execOutcome = status >= 500 ? "server_error" : (status >= 400 ? "client_error" : "ok");
-                recordExchangeDurations(span, canonicalRoute, wait.outcome(), "delivered", execOutcome,
-                        enqueuedAt, observedDeliveredAt[0], finishedAt);
-                span.setAttribute("http.response.status_code", status);
-                if (status >= 500) {
-                    span.setError("harness_http_" + status, "Harness answered HTTP " + status);
+                span.setAttribute("managed_agent.harness.delivered", wait.outcome().delivered());
+                if (wait.outcome().state() == HarnessRequestStore.State.ANSWERED) {
+                    int status = wait.outcome().reply().status();
+                    String execOutcome = status >= 500 ? "server_error" : (status >= 400 ? "client_error" : "ok");
+                    recordExchangeDurations(span, canonicalRoute, wait.outcome(), "delivered", execOutcome,
+                            enqueuedAt, observedDeliveredAt[0], finishedAt);
+                    span.setAttribute("http.response.status_code", status);
+                    span.setAttribute("managed_agent.outcome", execOutcome);
+                    if (status >= 500) {
+                        String code = "harness_http_" + status;
+                        span.setAttribute("managed_agent.error_code", code);
+                        span.setError(code, null);
+                    }
+                    return response(request, wait.outcome().reply(), handler);
                 }
-                return response(request, wait.outcome().reply(), handler);
+                if (!wait.timedOut() && !wait.outcome().delivered()) {
+                    // A takeover expired it before any poll received it, so it never ran.
+                    recordExchangeDurations(span, canonicalRoute, wait.outcome(), "holder_changed", null,
+                            enqueuedAt, observedDeliveredAt[0], finishedAt);
+                    span.setAttribute("managed_agent.outcome", "holder_changed");
+                    var changed = changed();
+                    span.recordSafeError(changed);
+                    throw changed;
+                }
+                String failOutcome = wait.holderLost() ? "holder_changed"
+                        : (wait.timedOut() ? "timed_out" : "expired");
+                span.setAttribute("managed_agent.outcome", failOutcome);
+                if (wait.outcome() == GONE && observedDeliveredAt[0] < 0) {
+                    long queueWaitNanos = Math.max(0L, finishedAt - enqueuedAt);
+                    metrics.recordHarnessExchangeQueueWait(canonicalRoute, failOutcome, queueWaitNanos);
+                    span.setAttribute(ATTR_QUEUE_OUTCOME, failOutcome);
+                    span.setAttribute(ATTR_QUEUE_WAIT_MS, toMillis(queueWaitNanos));
+                } else if (wait.outcome().delivered()) {
+                    recordExchangeDurations(span, canonicalRoute, wait.outcome(), "delivered", failOutcome,
+                            enqueuedAt, observedDeliveredAt[0], finishedAt);
+                } else {
+                    recordExchangeDurations(span, canonicalRoute, wait.outcome(), failOutcome, null,
+                            enqueuedAt, observedDeliveredAt[0], finishedAt);
+                }
+                var unknown = new HttpTimeoutException("The holder answered no reply; its outcome is unknown");
+                span.recordSafeError(unknown);
+                throw unknown;
+            } catch (IOException | RuntimeException error) {
+                span.recordSafeError(error);
+                throw error;
             }
-            if (!wait.timedOut() && !wait.outcome().delivered()) {
-                // A takeover expired it before any poll received it, so it never ran.
-                recordExchangeDurations(span, canonicalRoute, wait.outcome(), "holder_changed", null,
-                        enqueuedAt, observedDeliveredAt[0], finishedAt);
-                var changed = changed();
-                span.recordError(changed);
-                throw changed;
-            }
-            String failOutcome = wait.timedOut() ? "timed_out" : "expired";
-            if (wait.outcome().delivered()) {
-                recordExchangeDurations(span, canonicalRoute, wait.outcome(), "delivered", failOutcome,
-                        enqueuedAt, observedDeliveredAt[0], finishedAt);
-            } else {
-                recordExchangeDurations(span, canonicalRoute, wait.outcome(), failOutcome, null,
-                        enqueuedAt, observedDeliveredAt[0], finishedAt);
-            }
-            var unknown = new HttpTimeoutException("The holder answered no reply; its outcome is unknown");
-            span.recordError(unknown);
-            throw unknown;
         }
     }
 
@@ -454,7 +478,7 @@ final class HarnessRequestChannel extends HttpClient {
     }
 
     /** {@code document}: the holder's polled capabilities, which answered a negotiation instead of the item. */
-    private record Wait(Outcome outcome, boolean timedOut, byte[] document) {
+    private record Wait(Outcome outcome, boolean timedOut, boolean holderLost, byte[] document) {
     }
 
     private static final Outcome GONE = new Outcome(HarnessRequestStore.State.EXPIRED, true, null);
@@ -479,18 +503,18 @@ final class HarnessRequestChannel extends HttpClient {
                 Outcome outcome = requests.find(tenant, requestId);
                 if (outcome == null) {
                     // Session retirement removed the item, so whether the holder ran it is unknown.
-                    return new Wait(GONE, false, null);
+                    return new Wait(GONE, false, false, null);
                 }
                 if (outcome.state() == HarnessRequestStore.State.ANSWERED
                         || outcome.state() == HarnessRequestStore.State.EXPIRED) {
-                    return new Wait(outcome, false, null);
+                    return new Wait(outcome, false, false, null);
                 }
                 byte[] document = negotiation ? capabilities.get() : null;
                 if (document != null) {
                     // The holder's poll reached this instance after the item was queued. Its poll cannot deliver
                     // the item while building a claim needs this negotiation, so the document answers instead.
                     requests.close(tenant, requestId);
-                    return new Wait(null, false, document);
+                    return new Wait(null, false, false, document);
                 }
                 long now = System.nanoTime();
                 if (outcome.delivered() != delivered) {
@@ -515,7 +539,7 @@ final class HarnessRequestChannel extends HttpClient {
                         // A holder whose claim reservation or writer lease lapsed can neither renew nor commit;
                         // close now so the caller retries and records the demand a successor claims.
                         Outcome closed = requests.close(tenant, requestId);
-                        return new Wait(closed == null ? GONE : closed, true, null);
+                        return new Wait(closed == null ? GONE : closed, true, true, null);
                     }
                 }
                 if (dueToRenew) {
@@ -536,7 +560,7 @@ final class HarnessRequestChannel extends HttpClient {
                 long remaining = end - System.nanoTime();
                 if (remaining <= 0) {
                     Outcome closed = requests.close(tenant, requestId);
-                    return new Wait(closed == null ? GONE : closed, true, null);
+                    return new Wait(closed == null ? GONE : closed, true, false, null);
                 }
                 long wait = renewing ? Math.min(remaining, deadline - timeoutNanos / 2 - now) : remaining;
                 boolean woken = signal.await(negotiation ? Math.min(wait, NEGOTIATION_RECHECK_NANOS) : wait);
