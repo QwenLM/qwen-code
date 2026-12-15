@@ -351,6 +351,7 @@ import {
 } from '../utils/sessionIdContext.js';
 import { Storage } from './storage.js';
 import { SESSION_RECENCY_SUFFIX } from '../services/session-recency.js';
+import { SESSION_CWD_SIDECAR_SUFFIX } from '../services/session-cwd-sidecar.js';
 import {
   ChatRecordingService,
   type ChatRecordingFailureEvent,
@@ -8027,6 +8028,7 @@ export class Config {
       `${this.sessionId}.artifacts.json`,
       `${this.sessionId}.goal.json`,
       `${this.sessionId}.attribution.json`,
+      `${this.sessionId}${SESSION_CWD_SIDECAR_SUFFIX}`,
     ].map((fileName) => ({
       from: path.join(oldStorage.getProjectDir(), 'chats', fileName),
       to: path.join(newStorage.getProjectDir(), 'chats', fileName),
@@ -8204,6 +8206,13 @@ export class Config {
     }
     this.targetDir = expected;
     this.cwd = expected;
+    const recorder = this.chatRecordingService;
+    if (
+      recorder &&
+      typeof recorder.writeWorkingDirectoryMarker === 'function'
+    ) {
+      recorder.writeWorkingDirectoryMarker(expected);
+    }
     await this.hookSystem?.refreshFileWatchingForWorkingDirectory();
     resetPreloadedContentGenerator(this.contentGenerator);
     await this.refreshCurrentRuntimeStatus(expected);

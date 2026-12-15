@@ -888,13 +888,17 @@ export function WorkspaceSection({
     searchQuery,
     `${reloadToken}:${sessionMembershipKey}`,
   );
+  const scopedSessions = useMemo(
+    () =>
+      sessions
+        .filter((session) => !session.scheduledTaskPending)
+        .map((session) => mapSession?.(session) ?? session),
+    [mapSession, sessions],
+  );
   const searchedSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    const scoped = sessions
-      .filter((session) => !session.scheduledTaskPending)
-      .map((session) => mapSession?.(session) ?? session);
-    if (!query) return scoped;
-    const localMatches = scoped.filter((session) => {
+    if (!query) return scopedSessions;
+    const localMatches = scopedSessions.filter((session) => {
       const label = (session.displayName || '').toLowerCase();
       return (
         label.includes(query) ||
@@ -905,13 +909,22 @@ export function WorkspaceSection({
     // Merge daemon transcript-content hits into the local fast-path
     // matches (shared with WebShellSidebar's copy — see sessionSearch).
     return mergeSessionContentHits(
-      scoped,
+      scopedSessions,
       localMatches,
       contentSearchHits,
       sourceType,
       mapSession,
     );
-  }, [contentSearchHits, mapSession, searchQuery, sessions, sourceType]);
+  }, [contentSearchHits, mapSession, scopedSessions, searchQuery, sourceType]);
+  const stackPageSessions = useMemo(() => {
+    const ids = new Set(scopedSessions.map((session) => session.sessionId));
+    const extras = searchedSessions.filter(
+      (session) => !ids.has(session.sessionId),
+    );
+    return extras.length === 0
+      ? scopedSessions
+      : [...scopedSessions, ...extras];
+  }, [scopedSessions, searchedSessions]);
   const renderSessionWithSnippet = (
     session: DaemonSessionSummary,
     tree?: SessionTreeRenderOptions,
@@ -968,6 +981,7 @@ export function WorkspaceSection({
     {
       activeSessionId,
       isSessionUnread,
+      stackPageSessions,
     },
   );
   const buildSessionTreeRows = (
