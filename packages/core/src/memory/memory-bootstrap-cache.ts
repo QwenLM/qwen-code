@@ -93,6 +93,28 @@ export function isStatRacy(
   return nowMs - mtimeMs < MIN_RACY_FILE_AGE_MS;
 }
 
+function greatestCommonDivisor(a: bigint, b: bigint): bigint {
+  while (b !== 0n) {
+    [a, b] = [b, a % b];
+  }
+  return a;
+}
+
+// Coarse-granularity filesystems store timestamps in quanta (e.g. 100 ms,
+// 250 ms, 1 s, or 2 s for FAT), so an edit landing just after load start can
+// truncate below the 50 ms clock-lag window and still carry a stale quantum.
+// A timestamp's gcd with one second is a lower bound on any sub-second
+// quantization dividing that second; require at least that much separation
+// from the load start (and hence from now). Whole-second timestamps can still
+// come from 2 s FAT-style quantization, so they require a 2 s window.
+function timestampCoherenceSeparationMs(timestampNs: bigint): number {
+  if (timestampNs % 1_000_000_000n === 0n) return 2_000;
+  const alignedMs = Number(
+    greatestCommonDivisor(timestampNs, 1_000_000_000n) / 1_000_000n,
+  );
+  return Math.max(MIN_RACY_FILE_AGE_MS, alignedMs);
+}
+
 export async function statPathFingerprint(
   targetPath: string,
 ): Promise<PathFingerprint> {
@@ -296,10 +318,10 @@ export async function storeHierarchicalMemorySnapshot(
     );
     const watchedPaths: WatchedPathEntry[] = [];
     // Kernel filesystem timestamps come from the coarse clock and can lag
-    // Date.now() by up to a tick, so a file touched just after the load
-    // started can still carry a timestamp slightly before loadStartedAtMs.
-    // Require a full racy quantum of separation to reject those edits.
-    const coherentBeforeMs = loadStartedAtMs - MIN_RACY_FILE_AGE_MS;
+    // Date.now() by up to a tick, and coarse-granularity filesystems can
+    // truncate them by a whole quantum, so a file touched just after the load
+    // started can still carry a timestamp before loadStartedAtMs. Require a
+    // granularity-aware quantum of separation to reject those edits.
     for (let i = 0; i < uniquePaths.length; i++) {
       const fp = fingerprints[i]!;
       if (fp.exists && isStatRacy(fp, nowMs)) {
@@ -311,8 +333,10 @@ export async function storeHierarchicalMemorySnapshot(
       // hit. ctime is included because utimes can backdate mtime.
       if (
         fp.exists &&
-        (Number(fp.mtimeNs / 1_000_000n) >= coherentBeforeMs ||
-          Number(fp.ctimeNs / 1_000_000n) >= coherentBeforeMs)
+        (Number(fp.mtimeNs / 1_000_000n) >=
+          loadStartedAtMs - timestampCoherenceSeparationMs(fp.mtimeNs) ||
+          Number(fp.ctimeNs / 1_000_000n) >=
+            loadStartedAtMs - timestampCoherenceSeparationMs(fp.ctimeNs))
       ) {
         return false;
       }

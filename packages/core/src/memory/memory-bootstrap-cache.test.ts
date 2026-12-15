@@ -12,6 +12,7 @@ import { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { Storage } from '../config/storage.js';
 import {
   clearMemoryBootstrapCache,
+  collectDirectoryTreePathsForWatch,
   getMemoryBootstrapCacheStats,
   isStatRacy,
   MIN_RACY_FILE_AGE_MS,
@@ -41,8 +42,8 @@ function ageTreeBack(targetPath: string, ageMs = 5_000): void {
 
 /**
  * utimes backdates mtime but the kernel stamps ctime with "now"; yield past the
- * load-start coherence window so a later load starts strictly after the
- * fixture was aged even when filesystem timestamps lag Date.now().
+ * minimum load-start coherence window (50 ms clock skew) so a later load
+ * starts strictly after the fixture was aged.
  */
 async function ageTreeBackAndSettle(targetPath: string): Promise<void> {
   ageTreeBack(targetPath);
@@ -295,6 +296,9 @@ describe('memory-bootstrap-cache', () => {
     const projectFile = path.join(projectA, 'QWEN.md');
     fs.writeFileSync(projectFile, 'SKEW instructions\n', 'utf8');
     ageTreeBack(root);
+    const stat = fs.statSync(projectFile, { bigint: true });
+    const ctimeMs = Number(stat.ctimeNs / 1_000_000n);
+    const mtimeMs = Number(stat.mtimeNs / 1_000_000n);
     const payload = {
       memoryContent: 'SKEW instructions\n',
       fileCount: 1,
@@ -304,32 +308,149 @@ describe('memory-bootstrap-cache', () => {
       projectRoot: projectA,
     };
 
-    // ctime is ~now. A load start only 25ms ahead models a coarse filesystem
-    // clock lagging Date.now(); without the skew window the fingerprint looks
-    // older than the load and caches a snapshot that may pair stale bytes with
-    // a post-read edit.
+    // Derive the start from the fixture's real ctime instead of wall-clock
+    // offsets: a start 25 ms after ctime models a coarse clock lagging
+    // Date.now(), which the skew window must reject.
+    const skewedStart = ctimeMs + MIN_RACY_FILE_AGE_MS - 25;
     const stored = await storeHierarchicalMemorySnapshot(
       'clock-skew-key',
       new Set([projectFile]),
       [],
       payload,
-      Date.now() + MIN_RACY_FILE_AGE_MS - 25,
+      skewedStart,
+      skewedStart + 100,
     );
     expect(stored).toBe(false);
     expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(0);
 
-    await new Promise((resolve) =>
-      setTimeout(resolve, MIN_RACY_FILE_AGE_MS + 25),
-    );
+    const acceptedStart = Math.max(ctimeMs, mtimeMs) + 2_100;
     const accepted = await storeHierarchicalMemorySnapshot(
       'clock-skew-key',
       new Set([projectFile]),
       [],
       payload,
-      Date.now(),
+      acceptedStart,
+      acceptedStart + 100,
     );
     expect(accepted).toBe(true);
     expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(1);
+  });
+
+  it('rejects whole-second-quantized fingerprints within their coarse quantum of load start', async () => {
+    const { projectA } = createWorkspaceFixture();
+    const projectFile = path.join(projectA, 'QWEN.md');
+    fs.writeFileSync(projectFile, 'COARSE instructions\n', 'utf8');
+    const wholeSecondTarget = Math.floor((Date.now() + 1_000) / 1_000) * 1_000;
+    fs.utimesSync(
+      projectFile,
+      new Date(wholeSecondTarget),
+      new Date(wholeSecondTarget),
+    );
+    const stat = fs.statSync(projectFile, { bigint: true });
+    const mtimeMs = Number(stat.mtimeNs / 1_000_000n);
+    const ctimeMs = Number(stat.ctimeNs / 1_000_000n);
+    expect(stat.mtimeNs % 1_000_000_000n).toBe(0n);
+    const payload = {
+      memoryContent: 'COARSE instructions\n',
+      fileCount: 1,
+      contextFilePaths: ['QWEN.md'],
+      ruleCount: 0,
+      conditionalRules: [],
+      projectRoot: projectA,
+    };
+
+    // 1.5 s after a whole-second timestamp is outside the 50 ms clock window
+    // but inside the 2 s quantum a 1-2 s granularity filesystem can truncate.
+    const coarseStart = mtimeMs + 1_500;
+    expect(coarseStart).toBeGreaterThan(ctimeMs + 50);
+    const rejected = await storeHierarchicalMemorySnapshot(
+      'coarse-key',
+      new Set([projectFile]),
+      [],
+      payload,
+      coarseStart,
+      coarseStart + 100,
+    );
+    expect(rejected).toBe(false);
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(0);
+
+    const acceptedStart = Math.max(ctimeMs, mtimeMs) + 2_100;
+    const accepted = await storeHierarchicalMemorySnapshot(
+      'coarse-key',
+      new Set([projectFile]),
+      [],
+      payload,
+      acceptedStart,
+      acceptedStart + 100,
+    );
+    expect(accepted).toBe(true);
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(1);
+  });
+
+  it('rejects subsecond-quantized fingerprints within their alignment quantum of load start', async () => {
+    const { projectA } = createWorkspaceFixture();
+    const projectFile = path.join(projectA, 'QWEN.md');
+    fs.writeFileSync(projectFile, 'SUBSECOND instructions\n', 'utf8');
+    const halfSecondTarget =
+      Math.floor((Date.now() + 1_000) / 1_000) * 1_000 + 500;
+    fs.utimesSync(
+      projectFile,
+      new Date(halfSecondTarget),
+      new Date(halfSecondTarget),
+    );
+    const stat = fs.statSync(projectFile, { bigint: true });
+    const mtimeMs = Number(stat.mtimeNs / 1_000_000n);
+    const ctimeMs = Number(stat.ctimeNs / 1_000_000n);
+    expect(stat.mtimeNs % 500_000_000n).toBe(0n);
+    const payload = {
+      memoryContent: 'SUBSECOND instructions\n',
+      fileCount: 1,
+      contextFilePaths: ['QWEN.md'],
+      ruleCount: 0,
+      conditionalRules: [],
+      projectRoot: projectA,
+    };
+
+    // A 500 ms-aligned timestamp 300 ms before load start sits outside the
+    // 50 ms window but inside the 500 ms quantization quantum.
+    const quantizedStart = mtimeMs + 300;
+    expect(quantizedStart).toBeGreaterThan(ctimeMs + 50);
+    const rejected = await storeHierarchicalMemorySnapshot(
+      'subsecond-key',
+      new Set([projectFile]),
+      [],
+      payload,
+      quantizedStart,
+      quantizedStart + 100,
+    );
+    expect(rejected).toBe(false);
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(0);
+
+    const acceptedStart = Math.max(ctimeMs, mtimeMs) + 2_100;
+    const accepted = await storeHierarchicalMemorySnapshot(
+      'subsecond-key',
+      new Set([projectFile]),
+      [],
+      payload,
+      acceptedStart,
+      acceptedStart + 100,
+    );
+    expect(accepted).toBe(true);
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(1);
+  });
+
+  it('refuses watch coverage when a directory tree cannot be enumerated', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mem-watch-refuse-'));
+    tempRoots.push(root);
+    const linkA = path.join(root, 'a');
+    const linkB = path.join(root, 'b');
+    fs.symlinkSync(linkB, linkA);
+    fs.symlinkSync(linkA, linkB);
+
+    const watched = new Set<string>();
+    await expect(
+      collectDirectoryTreePathsForWatch(linkA, watched),
+    ).resolves.toBe(false);
   });
 
   it('caches structured auto-memory file validation and skips fs.readFile until a file changes', async () => {

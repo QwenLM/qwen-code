@@ -272,8 +272,14 @@ export interface GitStatusConfigLike {
 export class ClientGitStatusState {
   private cached: string | null | undefined;
   private forceFresh = false;
+  private generation = 0;
+
+  constructor(
+    private readonly probe: typeof getRecentGitStatusAsync = getRecentGitStatusAsync,
+  ) {}
 
   invalidate(): void {
+    this.generation += 1;
     this.cached = undefined;
     this.forceFresh = true;
   }
@@ -297,9 +303,16 @@ export class ClientGitStatusState {
     const force = bypassCache || this.forceFresh;
     this.forceFresh = false;
     if (force || this.cached === undefined) {
-      this.cached = await getRecentGitStatusAsync(config.getCwd(), {
+      const generation = this.generation;
+      const value = await this.probe(config.getCwd(), {
         bypassCache: force,
       });
+      // A probe started before `invalidate()` (e.g. `/cd`) may resolve after
+      // the fresh probe; only the current generation may publish its result.
+      if (this.generation === generation) {
+        this.cached = value;
+      }
+      return value;
     }
     return this.cached;
   }

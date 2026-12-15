@@ -139,6 +139,37 @@ describe('git-status-cache', () => {
     expect(results[2]).toBe(results[0]);
   });
 
+  it('ClientGitStatusState does not let a pre-invalidate probe overwrite the fresh result', async () => {
+    let resolveOld!: (value: string | null) => void;
+    let resolveFresh!: (value: string | null) => void;
+    const oldProbe = new Promise<string | null>((resolve) => {
+      resolveOld = resolve;
+    });
+    const freshProbe = new Promise<string | null>((resolve) => {
+      resolveFresh = resolve;
+    });
+    const probe = vi
+      .fn()
+      .mockImplementationOnce(() => oldProbe)
+      .mockImplementationOnce(() => freshProbe);
+    const state = new ClientGitStatusState(probe);
+    const cfg = { getCwd: () => '/repo' };
+
+    const staleCall = state.getAsync(cfg);
+    state.invalidate();
+    const freshCall = state.getAsync(cfg);
+
+    resolveFresh('fresh-snapshot');
+    await expect(freshCall).resolves.toBe('fresh-snapshot');
+    resolveOld('stale-snapshot');
+    await expect(staleCall).resolves.toBe('stale-snapshot');
+
+    // The newer generation stays published even though the older probe
+    // resolved last; the next call must not re-probe or serve the old tree.
+    await expect(state.getAsync(cfg)).resolves.toBe('fresh-snapshot');
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
   it('ClientGitStatusState respects execution environment and sandbox guards and invalidates cleanly', async () => {
     const repo = initTempGitRepo('git-status-cache-state-');
     tempDirs.push(repo);
