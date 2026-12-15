@@ -500,9 +500,8 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
     expect(
       afterMetrics.lineHeight / afterMetrics.fontSize,
     ).toBeGreaterThanOrEqual(1.7);
-    if (afterMetrics.composerFontSize !== null) {
-      expect(afterMetrics.composerFontSize).toBeGreaterThanOrEqual(17.5);
-    }
+    expect(afterMetrics.composerFontSize).not.toBeNull();
+    expect(afterMetrics.composerFontSize!).toBeGreaterThanOrEqual(17.5);
     expect(afterMetrics.footerOpacity).toBe('1');
     expect(afterMetrics.footerPointerEvents).not.toBe('none');
     expect(afterMetrics.copyBtnHeight).toBeGreaterThanOrEqual(43.5);

@@ -402,7 +402,7 @@
     [data-web-shell-root]:where([data-web-shell-shadcn]),
     [data-web-shell-portal-root]:where([data-web-shell-shadcn])
   )[data-web-shell-care-mode='true']
-  :is([data-slot='field-title'], [data-slot='field-label']) {
+  [data-slot='field-label'] {
   font-size: max(17px, calc(13.5px * var(--web-shell-care-font-scale)));
   line-height: 1.5;
   font-weight: 600;

@@ -285,6 +285,24 @@ describe('CareModeSettingsRow and CareModeQuickToggle', () => {
     });
     expect(findMount()!.getAttribute(CARE_MODE_ATTRIBUTE)).toBe('true');
 
+    // An explicit override wins over the persisted preference without touching storage.
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <ShadowDomBoundary
+            enabled={true}
+            language="en"
+            themeClassName="themeLight"
+            careMode={false}
+          >
+            <button type="button">plugin panel</button>
+          </ShadowDomBoundary>
+        </I18nProvider>,
+      );
+    });
+    expect(findMount()!.hasAttribute(CARE_MODE_ATTRIBUTE)).toBe(false);
+    expect(readCareMode()).toBe(true);
+
     act(() => {
       root!.render(
         <I18nProvider language="en">

@@ -3,6 +3,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import postcss from 'postcss';
 import selectorParser from 'postcss-selector-parser';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const clientDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,8 +50,9 @@ function uniqueMatches(pattern: RegExp): string[] {
 
 /**
  * Every top-level selector arm (comma-separated arm, not :is() branches) must
- * carry the Care Mode gate itself. Rules nested inside at-rules (e.g. @media)
- * are walked too, and a mixed group cannot hide an ungated arm.
+ * carry the Care Mode gate as a positive attribute node in its leading
+ * compound: `:not(gate)`, `:is(gate, .other)` and `.foo gate` must all fail.
+ * Rules nested inside at-rules (e.g. @media) are walked too.
  */
 function ungatedSelectorArms(css: string): string[] {
   const root = postcss.parse(css);
@@ -65,22 +67,70 @@ function ungatedSelectorArms(css: string): string[] {
     }
     const parsed = selectorParser().astSync(rule.selector);
     for (const selector of parsed.nodes) {
-      const arm = selector.toString().trim();
-      if (!arm.includes(CARE_MODE_GATE)) {
-        ungated.push(arm);
+      let hasGate = false;
+      for (const node of selector.nodes) {
+        if (node.type === 'combinator') break;
+        if (
+          node.type === 'attribute' &&
+          node.attribute === 'data-web-shell-care-mode' &&
+          node.operator === '=' &&
+          node.value === 'true'
+        ) {
+          hasGate = true;
+          break;
+        }
+      }
+      if (!hasGate) {
+        ungated.push(selector.toString().trim());
       }
     }
   });
   return ungated;
 }
 
-function findDeadHooks(hooks: readonly string[], sources: string): string[] {
-  return hooks.filter((hook) => {
-    const boundary = new RegExp(
-      `(?:^|[^A-Za-z0-9-])${escapeRegExp(hook)}(?![A-Za-z0-9-])`,
-    );
-    return !boundary.test(sources);
-  });
+function extractDataHooks(css: string): string[] {
+  return [
+    ...new Set(
+      [...css.matchAll(/\[(data-[a-z0-9-]+)(?:[~^$*|]?=|\])/g)].map(
+        (match) => match[1],
+      ),
+    ),
+  ].sort();
+}
+
+function jsxAttributeNames(fileName: string, source: string): Set<string> {
+  const sourceFile = ts.createSourceFile(
+    fileName,
+    source,
+    ts.ScriptTarget.Latest,
+    false,
+    ts.ScriptKind.TSX,
+  );
+  const names = new Set<string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxAttribute(node) && ts.isIdentifier(node.name)) {
+      names.add(node.name.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return names;
+}
+
+function findDeadHooks(
+  hooks: readonly string[],
+  components: ReadonlyArray<{ file: string; source: string }>,
+): string[] {
+  const wired = new Set<string>();
+  for (const { file, source } of components) {
+    // A source that never mentions any hook name cannot carry one as a JSX
+    // attribute; skip parsing the rest of the large TSX corpus.
+    if (!hooks.some((hook) => source.includes(hook))) continue;
+    for (const name of jsxAttributeNames(file, source)) {
+      wired.add(name);
+    }
+  }
+  return hooks.filter((hook) => !wired.has(hook));
 }
 
 function isProductionComponentSource(relativePath: string): boolean {
@@ -122,40 +172,77 @@ describe('care-mode selector hooks stay wired to production source', () => {
     expect(
       ungatedSelectorArms(`${CARE_MODE_GATE} .ok, .bad { color: red; }`),
     ).toEqual(['.bad']);
+    expect(
+      ungatedSelectorArms(`
+        [data-web-shell-root]:not([data-web-shell-care-mode='true'])
+          .composer-submit { min-height: 44px; }
+      `),
+    ).toHaveLength(1);
+    expect(
+      ungatedSelectorArms(`
+        :is([data-web-shell-care-mode='true'], [data-compact-sidebar])
+          .foo { color: red; }
+      `),
+    ).toHaveLength(1);
+    expect(
+      ungatedSelectorArms(`
+        .foo [data-web-shell-care-mode='true'] { color: red; }
+      `),
+    ).toHaveLength(1);
+    expect(
+      ungatedSelectorArms(`
+        ${CARE_MODE_GATE} .good { color: red; }
+      `),
+    ).toEqual([]);
   });
 
   it('every data-* hook the stylesheet targets is set by a production component', () => {
-    const hooks = uniqueMatches(/\[(data-[a-z0-9-]+)[\]=]/g).filter(
+    const hooks = extractDataHooks(careModeCss).filter(
       (name) => !SCOPE_ATTRIBUTES.has(name),
     );
     expect(hooks.length).toBeGreaterThan(20);
     expect(hooks).toContain('data-pr-attention-pulse');
+    expect(extractDataHooks("[data-operator-foo^='x']")).toEqual([
+      'data-operator-foo',
+    ]);
 
-    const files = walk(clientDir, /\.tsx$/)
+    const components = walk(clientDir, /\.tsx$/)
       .map((file) => ({
         file,
         relativePath: relative(clientDir, file),
+        source: readFileSync(file, 'utf8'),
       }))
       .filter(({ relativePath }) => isProductionComponentSource(relativePath));
-    expect(files.length).toBeGreaterThan(0);
-    const sources = files
-      .map(({ file }) => readFileSync(file, 'utf8'))
-      .join('\n');
+    expect(components.length).toBeGreaterThan(0);
 
-    expect(findDeadHooks(hooks, sources)).toEqual([]);
+    expect(findDeadHooks(hooks, components)).toEqual([]);
 
-    // Inline fixtures: hooks match on attribute boundaries and only against
-    // production component sources (never client/test/ fixtures).
+    // Inline fixtures: only JSX attribute positions count; comments, string
+    // literals and longer attribute names cannot satisfy a hook.
+    const fixture = (source: string) => [{ file: 'Fixture.tsx', source }];
     expect(
       findDeadHooks(
         ['data-web-shell-message-footer'],
-        'data-web-shell-message-footer-time=""',
+        fixture('<div data-web-shell-message-footer-time="" />'),
       ),
     ).toEqual(['data-web-shell-message-footer']);
     expect(
       findDeadHooks(
         ['data-web-shell-message-footer'],
-        '<div data-web-shell-message-footer="" />',
+        fixture(`// data-web-shell-message-footer
+const label = 'data-web-shell-message-footer';`),
+      ),
+    ).toEqual(['data-web-shell-message-footer']);
+    expect(
+      findDeadHooks(
+        ['data-web-shell-message-footer'],
+        fixture('<div data-web-shell-message-footer="" />'),
+      ),
+    ).toEqual([]);
+    expect(
+      findDeadHooks(
+        ['data-web-shell-message-footer'],
+        fixture('<div data-web-shell-message-footer />'),
       ),
     ).toEqual([]);
     expect(isProductionComponentSource('test/app-fixture.tsx')).toBe(false);
@@ -165,7 +252,7 @@ describe('care-mode selector hooks stay wired to production source', () => {
     expect(
       isProductionComponentSource('care-mode/CareModeSettingsRow.tsx'),
     ).toBe(true);
-  });
+  }, 20_000);
 
   it('every hashed CSS-Module substring the stylesheet still uses is defined and survives the build', () => {
     const locals = uniqueMatches(/\[class\*='([A-Za-z0-9_-]+)'\]/g);
