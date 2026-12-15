@@ -459,6 +459,40 @@ describe('readRestartRecoveryState', () => {
     });
   });
 
+  it('reports a lifecycle interruption admitted after a dismissal watermark', async () => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'post-watermark-interruption', [
+      inFlight('p1', NOW - 5000),
+    ]);
+    await appendPromptLedgerRecoveryDismissedAsync(ledgerPath, NOW - 4000);
+    appendPromptLedgerRecord(ledgerPath, inFlight('p2', NOW - 3000));
+    appendPromptLedgerRecord(
+      ledgerPath,
+      terminal('p2', NOW - 2000, 'error', 'daemon_shutdown'),
+    );
+
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
+      interrupted(NOW - 2000, 'daemon_shutdown'),
+    );
+  });
+
+  it('reports a completed terminal admitted after a dismissal watermark as settled', async () => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'post-watermark-completed', [
+      inFlight('p1', NOW - 5000),
+    ]);
+    await appendPromptLedgerRecoveryDismissedAsync(ledgerPath, NOW - 4000);
+    appendPromptLedgerRecord(ledgerPath, inFlight('p2', NOW - 3000));
+    appendPromptLedgerRecord(
+      ledgerPath,
+      terminal('p2', NOW - 2000, 'completed'),
+    );
+
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual({
+      kind: 'settled',
+    });
+  });
+
   it('does not resurrect a dismissed prompt whose admission aged out of the tail when a terminal lands after the watermark', async () => {
     const root = makeScanRoot();
     const ledgerPath = writeLedger(root, 'dismissed-admission-aged-out', [

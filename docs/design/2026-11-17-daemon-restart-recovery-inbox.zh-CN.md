@@ -476,6 +476,9 @@ inFlight(p2), terminal(p2, cancelled)]`），以及尾部截断看不到入队�
 8. 响应和日志不包含 prompt 内容。
 9. 后续已完成 prompt 覆盖的历史孤儿 `in_flight`、排队取消与尾部截断完成态遵循文档
    所述分类；被忽略的会话在更新的 prompt id 入队并中断之前不会再次出现在后续扫描中。
+   该抑制与扫描其余部分一样以同一个 64 KiB 分类尾窗为界，并非绝对：扫描刻意保持单次
+   读取，因此当继续使用该会话把水位线挤出该窗口后，后续冷加载对账若为已忽略的 prompt
+   id 补写生命周期终态，该会话可能被重新列出。
 10. `POST /sessions/recovery/dismiss` 返回文档所述的逐会话状态，持久化水位线时不加载
     transcript、不伪造终态、不新建 ledger；Web Shell 按 `restart_recovery_dismiss`
     门控“忽略”与“全部忽略”。

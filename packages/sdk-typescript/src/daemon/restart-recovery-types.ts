@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/** One session whose newest undismissed prompt did not settle. */
+/** One session whose recovery classification is interrupted. */
 export interface DaemonRestartRecoveryItem {
   sessionId: string;
   /** ISO timestamp of the newest undismissed prompt-ledger record in the scan tail. */

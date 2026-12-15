@@ -3926,10 +3926,12 @@ export class DaemonClient {
   }
 
   /**
-   * List sessions whose newest prompt did not settle, via
-   * `POST /sessions/recovery`. Read-only: no session is loaded and the
-   * response carries no prompt content. Requires a daemon new enough to
-   * serve the route.
+   * List sessions whose recovery classification is interrupted (an
+   * undismissed prompt is still in_flight and unsuperseded, or no such
+   * in_flight remains and the newest undismissed terminal is a lifecycle
+   * interruption), via `POST /sessions/recovery`. Read-only: no session is
+   * loaded and the response carries no prompt content. Requires a daemon new
+   * enough to serve the route.
    */
   getRestartRecoveries(
     request: DaemonRestartRecoveryBatchRequest,

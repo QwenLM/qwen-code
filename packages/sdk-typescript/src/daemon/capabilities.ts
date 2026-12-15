@@ -651,10 +651,13 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // Trusted, memory-only live-state snapshots for selected workspaces in one
   // request (`POST /sessions/live-state`).
   workspace_session_live_state_batch: { since: 'v1' },
-  // Restart recovery: `POST /sessions/recovery` lists sessions whose newest
-  // prompt ledger record did not settle, and `POST /sessions/recovery/continue`
-  // resumes a selected batch. The scan is read-only; continuation reuses the
-  // ordinary restore and live-session-owner continuation paths.
+  // Restart recovery: `POST /sessions/recovery` lists sessions whose recovery
+  // classification is interrupted (an undismissed prompt is still in_flight
+  // and unsuperseded, or no such in_flight remains and the newest undismissed
+  // terminal is a lifecycle interruption), and
+  // `POST /sessions/recovery/continue` resumes a selected batch. The scan is
+  // read-only; continuation reuses the ordinary restore and
+  // live-session-owner continuation paths.
   restart_recovery: { since: 'v1' },
   // Persistent dismissal for restart-recovery inbox entries via
   // `POST /sessions/recovery/dismiss`. Independent from `restart_recovery`:

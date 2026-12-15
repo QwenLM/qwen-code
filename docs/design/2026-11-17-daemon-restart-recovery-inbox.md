@@ -634,7 +634,12 @@ inFlight(p2), terminal(p2, cancelled)]`), and tail-truncated completions
 9. A historical orphan `in_flight` superseded by a later completed prompt, a
    queued cancellation, and a tail-truncated completion follow the documented
    classification, and a dismissed session stays omitted on later scans until
-   a newer prompt id is admitted and interrupted.
+   a newer prompt id is admitted and interrupted. Suppression is bounded by
+   the same 64 KiB classification tail as the rest of the scan, not absolute:
+   the scan is deliberately single-read, so once continued use of the session
+   pushes the watermark out of that window, a later cold-load reconciliation
+   that appends a lifecycle terminal for an already-dismissed prompt id can
+   list the session again.
 10. `POST /sessions/recovery/dismiss` returns the documented per-session
     statuses, persists the watermark without loading transcripts, forging
     terminals, or creating a ledger, and the Web Shell gates Dismiss / Dismiss
