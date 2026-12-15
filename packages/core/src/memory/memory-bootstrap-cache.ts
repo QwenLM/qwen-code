@@ -295,19 +295,24 @@ export async function storeHierarchicalMemorySnapshot(
       uniquePaths.map((p) => statPathFingerprint(p)),
     );
     const watchedPaths: WatchedPathEntry[] = [];
+    // Kernel filesystem timestamps come from the coarse clock and can lag
+    // Date.now() by up to a tick, so a file touched just after the load
+    // started can still carry a timestamp slightly before loadStartedAtMs.
+    // Require a full racy quantum of separation to reject those edits.
+    const coherentBeforeMs = loadStartedAtMs - MIN_RACY_FILE_AGE_MS;
     for (let i = 0; i < uniquePaths.length; i++) {
       const fp = fingerprints[i]!;
       if (fp.exists && isStatRacy(fp, nowMs)) {
         return false;
       }
-      // Fingerprints are taken after the content was read. A path touched at or
-      // after the load started would pair this payload's old bytes with a
-      // fingerprint of the new file, pinning stale content for every later hit.
-      // ctime is included because utimes can backdate mtime.
+      // Fingerprints are taken after the content was read. A path touched
+      // around the load start would pair this payload's old bytes with a
+      // fingerprint of the new file, pinning stale content for every later
+      // hit. ctime is included because utimes can backdate mtime.
       if (
         fp.exists &&
-        (Number(fp.mtimeNs / 1_000_000n) >= loadStartedAtMs ||
-          Number(fp.ctimeNs / 1_000_000n) >= loadStartedAtMs)
+        (Number(fp.mtimeNs / 1_000_000n) >= coherentBeforeMs ||
+          Number(fp.ctimeNs / 1_000_000n) >= coherentBeforeMs)
       ) {
         return false;
       }

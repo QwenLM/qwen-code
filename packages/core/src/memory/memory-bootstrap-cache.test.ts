@@ -15,6 +15,7 @@ import {
   getMemoryBootstrapCacheStats,
   isStatRacy,
   MIN_RACY_FILE_AGE_MS,
+  storeHierarchicalMemorySnapshot,
 } from './memory-bootstrap-cache.js';
 import {
   loadServerHierarchicalMemory,
@@ -39,12 +40,15 @@ function ageTreeBack(targetPath: string, ageMs = 5_000): void {
 }
 
 /**
- * utimes backdates mtime but the kernel stamps ctime with "now"; yield past that
- * millisecond so a later load starts strictly after the fixture was aged.
+ * utimes backdates mtime but the kernel stamps ctime with "now"; yield past the
+ * load-start coherence window so a later load starts strictly after the
+ * fixture was aged even when filesystem timestamps lag Date.now().
  */
 async function ageTreeBackAndSettle(targetPath: string): Promise<void> {
   ageTreeBack(targetPath);
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  await new Promise((resolve) =>
+    setTimeout(resolve, MIN_RACY_FILE_AGE_MS + 25),
+  );
 }
 
 describe('memory-bootstrap-cache', () => {
@@ -284,6 +288,48 @@ describe('memory-bootstrap-cache', () => {
       true,
     );
     expect(second.memoryContent).toContain('TOKEN_BBBB');
+  });
+
+  it('rejects watched fingerprints within the clock-skew window of load start', async () => {
+    const { root, projectA } = createWorkspaceFixture();
+    const projectFile = path.join(projectA, 'QWEN.md');
+    fs.writeFileSync(projectFile, 'SKEW instructions\n', 'utf8');
+    ageTreeBack(root);
+    const payload = {
+      memoryContent: 'SKEW instructions\n',
+      fileCount: 1,
+      contextFilePaths: ['QWEN.md'],
+      ruleCount: 0,
+      conditionalRules: [],
+      projectRoot: projectA,
+    };
+
+    // ctime is ~now. A load start only 25ms ahead models a coarse filesystem
+    // clock lagging Date.now(); without the skew window the fingerprint looks
+    // older than the load and caches a snapshot that may pair stale bytes with
+    // a post-read edit.
+    const stored = await storeHierarchicalMemorySnapshot(
+      'clock-skew-key',
+      new Set([projectFile]),
+      [],
+      payload,
+      Date.now() + MIN_RACY_FILE_AGE_MS - 25,
+    );
+    expect(stored).toBe(false);
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(0);
+
+    await new Promise((resolve) =>
+      setTimeout(resolve, MIN_RACY_FILE_AGE_MS + 25),
+    );
+    const accepted = await storeHierarchicalMemorySnapshot(
+      'clock-skew-key',
+      new Set([projectFile]),
+      [],
+      payload,
+      Date.now(),
+    );
+    expect(accepted).toBe(true);
+    expect(getMemoryBootstrapCacheStats().hierarchicalSnapshots).toBe(1);
   });
 
   it('caches structured auto-memory file validation and skips fs.readFile until a file changes', async () => {
