@@ -341,14 +341,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // preview, #20481 async user questions, #20516 turn-header follow-ups) measures
 // 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
 // merged measurement with the same 713 / 1,713 margins.
-// Merging main c1712087323f on top of e98f07d8b7e2 measures 2,153,108 injected
-// JS bytes on Node 22.23.4 x64 (component CSS 1,970,694 for this branch),
-// byte-for-byte identical to main's own push CI run at c1712087323f (main
-// measured 2,152,778 at e98f07d8b7e2 and 5aef0be096ac, then 2,153,108 at
-// c1712087323f): this branch contributes 0 renderer-JS bytes (its extra 1,902
-// CSS bytes are lifted out separately). Re-track to the merged measurement
-// with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_153_108;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_150_486;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
