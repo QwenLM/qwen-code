@@ -3129,20 +3129,6 @@ describe('ChatRecordingService', () => {
   });
 
   describe('recordSessionModel', () => {
-    it('keeps the previous route with the first change, not an invented start time', async () => {
-      const first = modelPayload('same', { baseUrl: 'https://one.test' });
-      const second = modelPayload('same', { baseUrl: 'https://two.test' });
-      await svc.recordSessionModel(second, first);
-      expect(written().previousSessionModel).toEqual(first);
-      await svc.recordSessionModel(second);
-      await svc.recordSessionModel(first);
-      expect(svc.getModelHistory()).toEqual([
-        first,
-        { ...second, at: expect.any(String) },
-        { ...first, at: expect.any(String) },
-      ]);
-    });
-
     it('appends a session_model record and skips identical payloads', async () => {
       await recordModelFresh(svc);
       expect(jsonl.writeLine).toHaveBeenCalledOnce();
@@ -3174,6 +3160,34 @@ describe('ChatRecordingService', () => {
 
       await recordModelFresh(svc, prefixed());
       expect(jsonl.writeLine).not.toHaveBeenCalled();
+    });
+
+    it('drops abandoned model-history bindings on rewind', async () => {
+      user('first');
+      user('second');
+      await recordModel();
+      await recordModelFresh(svc, modelPayload('qwen3-coder-flash'));
+      svc.rewindRecording(1, { truncatedCount: 1 });
+      expect(svc.getModelHistory().map((row) => row.modelId)).toEqual([
+        'qwen3-coder-flash',
+      ]);
+    });
+
+    it('drops abandoned model-history bindings after a projected restore', () => {
+      const restored = new ChatRecordingService(mockConfig, undefined, false, {
+        lastCompletedUuid: 'leaf',
+        turnParentUuids: [null, 'u1'],
+        modelHistory: [
+          { ...modelPayload('qwen3-coder-plus'), turnCount: 1 },
+          { ...modelPayload('qwen3-coder-flash'), turnCount: 2 },
+        ],
+        sessionModel: modelPayload('qwen3-coder-latest'),
+      });
+      restored.rewindRecording(1, { truncatedCount: 1 });
+      expect(restored.getModelHistory().map((row) => row.modelId)).toEqual([
+        'qwen3-coder-plus',
+        'qwen3-coder-latest',
+      ]);
     });
 
     it('re-anchors the live session model onto the rewind branch', async () => {

@@ -8,10 +8,10 @@ The main Web Shell composer shows the selected model but not the previous bindin
 
 ## Design
 
-- Core: retain up to 20 distinct consecutive bindings during recording and both native and TypeScript restore projections. Reuse `session_model` order and timestamps without scanning again. Empty sessions need no write: preserve the previous binding on a successful switch. Do not infer it from assistant output.
-- CLI: project history in session context metadata. Match model, authentication, runtime status and registry endpoint to exactly one offered selector. Never copy addresses into history. Missing or ambiguous rows must not fall through to a different route.
-- Web Shell: show the latest transition and expandable timestamps, not actor attribution or turn boundaries. Only allow the immediate previous available model when the tail matches the session. Use the existing selection action with `persistDefault: false` through the SDK. Do not change ordinary selections.
-- Managed: use `session.model.changed` revisions and confirmed selection, subject to host capabilities and existing write guards. Do not bridge gaps in revisions. Missing events or unsupported hosts can mean no history; this is not an audit log.
+- Core: retain up to 20 distinct consecutive bindings during recording and both native and TypeScript restore projections. Reuse `session_model` order and timestamps without scanning again. Empty sessions need no write: preserve the previous binding on a successful switch. Rewind drops bindings on abandoned transcript branches and re-anchors the current binding. Do not infer bindings from assistant output.
+- CLI: project history in session context metadata. Match model, authentication, runtime status and registry endpoint to exactly one offered selector. Never copy addresses into history. Names may include route or tag separators, but address-like strings are not rendered. Missing or ambiguous rows must not fall through to a different route.
+- Web Shell: show the latest transition and expandable timestamps, not actor attribution or turn boundaries. Only allow the immediate previous available model when the tail matches the session. Use the existing selection action with `persistDefault: false` through the SDK. Do not change ordinary selections. Model-state reads are ordered so a stale context cannot overwrite newer history.
+- Managed: use `session.model.changed` revisions and confirmed selection, subject to host capabilities and existing write guards. Live events may fill intervals while attached; do not bridge gaps or reconstruct an unseen revision. The transcript does not replay session-level model-change events or the initial binding, so reload may omit history. This is not an audit log.
 
 ## Acceptance and open questions
 

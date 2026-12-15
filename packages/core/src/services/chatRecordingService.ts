@@ -76,6 +76,7 @@ import { compactToolResultDisplayForRecording } from '../utils/toolResultDisplay
 import { slimToolResultDisplay } from '../utils/tool-result-display-envelope.js';
 import {
   appendModelHistory,
+  filterModelHistoryForRewind,
   type ModelHistoryEntry,
   isValidSessionModelPayload,
   normalizeSessionModelPayload,
@@ -650,6 +651,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
    */
   toolCallResult?: Partial<ToolCallResponseInfo> & { status?: Status };
   previousSessionModel?: SessionModelRecordPayload;
+  modelHistoryTurnCount?: number;
 
   /**
    * Payload for records that need non-API metadata. For chat compression, this
@@ -4681,6 +4683,9 @@ export class ChatRecordingService {
         call,
       } = this.resolveRestoreToolBranchAnchor(input);
       const retained = this.activeBranchRecords.slice(0, index + 1);
+      const droppedRecordUuids = new Set(
+        this.activeBranchRecords.slice(index + 1).map((record) => record.uuid),
+      );
       const metadataKinds = new Set([
         'custom_title',
         'parent_session',
@@ -4721,6 +4726,12 @@ export class ChatRecordingService {
       committed = true;
       this.advanceBranch();
       projectTurns(retained);
+      if (droppedRecordUuids.size > 0) {
+        this.modelHistory = this.modelHistory.filter(
+          (entry) =>
+            !entry.recordUuid || !droppedRecordUuids.has(entry.recordUuid),
+        );
+      }
       this.resetExternalRecordIndex();
       this.lastAttributionSnapshotJson = undefined;
       this.queueAttributionSidecar(undefined);
@@ -4733,12 +4744,19 @@ export class ChatRecordingService {
         this.accumulateGoalTurnToolResult(input.options.goalContext.turnId);
       await strict(resultRecord);
       for (const record of metadata.values()) {
-        await strict({
+        const reattached: ChatRecord = {
           ...record,
           ...this.createBaseRecord('system'),
           type: 'system',
           subtype: record.subtype,
-        });
+          ...(record.subtype === 'session_model'
+            ? { modelHistoryTurnCount: this.turnParentUuids.length }
+            : {}),
+        };
+        await strict(reattached);
+        if (record.subtype === 'session_model') {
+          appendModelHistory(this.modelHistory, reattached);
+        }
       }
       if (snapshots.length) {
         await strict({
@@ -5024,8 +5042,21 @@ export class ChatRecordingService {
         this.invalidatedHookExecutions.add(id);
       }
       this.pendingHookTurnParents.clear();
+      const targetParentUuid = this.turnParentUuids[targetTurnIndex] ?? null;
+      const targetParentIndex =
+        targetParentUuid === null
+          ? -1
+          : this.activeBranchRecords.findIndex(
+              (entry) => entry.uuid === targetParentUuid,
+            );
+      const droppedRecordUuids = new Set(
+        (targetParentIndex < 0
+          ? this.activeBranchRecords
+          : this.activeBranchRecords.slice(targetParentIndex + 1)
+        ).map((entry) => entry.uuid),
+      );
       // Re-root: point back to the record just before the target user turn.
-      this.lastRecordUuid = this.turnParentUuids[targetTurnIndex] ?? null;
+      this.lastRecordUuid = targetParentUuid;
       this.advanceBranch();
       const projectionStart = Math.max(
         0,
@@ -5063,15 +5094,28 @@ export class ChatRecordingService {
       // Drop the sidecar so resume cannot restore the pre-rewind state.
       this.queueAttributionSidecar(undefined);
 
+      this.modelHistory =
+        targetParentUuid === null
+          ? []
+          : filterModelHistoryForRewind(
+              this.modelHistory,
+              targetTurnIndex,
+              droppedRecordUuids,
+              targetParentIndex >= 0,
+            );
+
       // Last-wins session_model may now sit on the abandoned branch. Re-append
       // the live binding so cold restore still sees the model Config is on.
       if (this.currentSessionModel) {
-        this.appendRecord({
+        const modelRecord: ChatRecord = {
           ...this.createBaseRecord('system'),
           type: 'system',
           subtype: 'session_model',
+          modelHistoryTurnCount: this.turnParentUuids.length,
           systemPayload: this.currentSessionModel,
-        });
+        };
+        this.appendRecord(modelRecord);
+        appendModelHistory(this.modelHistory, modelRecord);
       }
 
       if (this.currentSessionApprovalMode) {
@@ -5503,6 +5547,7 @@ export class ChatRecordingService {
         ...(before && !this.currentSessionModel
           ? { previousSessionModel: normalizeSessionModelPayload(before) }
           : {}),
+        modelHistoryTurnCount: this.turnParentUuids.length,
         systemPayload: normalized,
       };
       // Assign before the awaited write so a rewind landing in the

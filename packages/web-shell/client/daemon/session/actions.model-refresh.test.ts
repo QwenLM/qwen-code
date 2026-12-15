@@ -117,13 +117,44 @@ describe('model catalog refresh races', () => {
   it('ignores an older context selection after refreshing the catalog', async () => {
     const h = createModelRefreshHarness();
     const stale = createDeferred<DaemonSessionContextStatus>();
+    const staleModels = {
+      currentModelId: 'old-model',
+      availableModels: [{ modelId: 'old-model' }],
+      _meta: { modelHistory: [{ id: 'old-model', name: 'stale' }] },
+    };
+    const freshModels = {
+      currentModelId: 'old-model',
+      availableModels: [{ modelId: 'old-model' }],
+      _meta: {
+        modelHistory: [
+          { id: 'previous', name: 'previous' },
+          { id: 'old-model', name: 'fresh' },
+        ],
+      },
+    };
+    h.replaceConnection({
+      ...h.getConnection(),
+      context: {
+        ...h.context,
+        state: { ...h.context.state, models: staleModels },
+      },
+    });
     h.session.context.mockReturnValueOnce(stale.promise);
     const read = h.actions.getContext({ silent: true });
+    h.session.context.mockResolvedValueOnce({
+      ...h.context,
+      state: { ...h.context.state, models: freshModels },
+    });
     await h.actions.refreshModels();
     expect(h.getConnection().currentModel).toBe('old-model');
-    stale.resolve(h.context);
+    expect(h.getConnection().context?.state.models).toEqual(freshModels);
+    stale.resolve({
+      ...h.context,
+      state: { ...h.context.state, models: staleModels },
+    });
     await read;
     expect(h.getConnection().currentModel).toBe('old-model');
+    expect(h.getConnection().context?.state.models).toEqual(freshModels);
   });
 
   it('keeps a refreshed catalog when an older config read finishes', async () => {

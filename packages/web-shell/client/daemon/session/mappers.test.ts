@@ -15,6 +15,7 @@ import { getCommandDisplayCategory } from '../../utils/commandDisplay.js';
 import {
   applyConfigOptions,
   applySessionConfigContext,
+  beginModelStateRead,
   getConfigOptionsUpdate,
   mapWorkflowMode,
   getPlanExecutionMode,
@@ -125,6 +126,60 @@ it('clears an observer selection on an empty model switch after logout', () => {
   );
   expect(after.currentModel).toBeUndefined();
   expect(after.contextWindow).toBeUndefined();
+});
+
+it('uses model-state read order across staggered catalog and context reads', () => {
+  const staleOrder = beginModelStateRead();
+  const freshOrder = beginModelStateRead();
+  const oldState = {
+    currentModelId: 'a',
+    availableModels: [{ modelId: 'a' }],
+    _meta: { modelHistory: [{ id: 'a', name: 'a' }] },
+  };
+  const freshState = {
+    currentModelId: 'b',
+    availableModels: [{ modelId: 'a' }, { modelId: 'b' }],
+    _meta: {
+      modelHistory: [
+        { id: 'a', name: 'a' },
+        { id: 'b', name: 'b' },
+      ],
+    },
+  };
+  const context = (models: Record<string, unknown>) => ({
+    v: 1 as const,
+    sessionId: 's',
+    workspaceCwd: '/w',
+    state: { models },
+  });
+  const current: DaemonConnectionState = {
+    status: 'connected',
+    sessionId: 's',
+    currentModel: 'a',
+    models: [{ id: 'a' }],
+    context: context(oldState),
+  };
+  const refreshed: DaemonConnectionState = {
+    ...current,
+    models: [{ id: 'a' }, { id: 'extra' }],
+    context: context(oldState),
+  };
+  const newer = applySessionConfigContext(
+    refreshed,
+    context(freshState),
+    current.models,
+    freshOrder,
+  );
+  expect(newer.currentModel).toBe('b');
+  expect(newer.models?.map((model) => model.id)).toEqual(['a', 'b']);
+  const older = applySessionConfigContext(
+    { ...newer, models: [{ id: 'a' }, { id: 'extra' }] },
+    context(oldState),
+    newer.models,
+    staleOrder,
+  );
+  expect(older.currentModel).toBe('b');
+  expect(older.context?.state.models).toEqual(freshState);
 });
 
 function availableCommandsEvent(

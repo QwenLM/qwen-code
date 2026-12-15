@@ -46,7 +46,10 @@ import {
   refreshSubscriptionCatalog,
   isSubscriptionSceneModel,
 } from '../../utils/refresh-subscription-catalog.js';
-import { recordDaemonSessionModelFromConfig } from '../../acp-integration/session-model-persistence.js';
+import {
+  captureDaemonSessionModelBinding,
+  recordDaemonSessionModelFromConfig,
+} from '../../acp-integration/session-model-persistence.js';
 import {
   modelAuthPolicyError,
   switchPrimaryModel,
@@ -1563,6 +1566,10 @@ export const modelCommand: SlashCommand = {
           content: t('Settings service not available.'),
         };
       }
+      const previousModelBinding =
+        context.executionMode === 'acp'
+          ? captureDaemonSessionModelBinding(config)
+          : undefined;
       const effectiveModelName = await switchMainModel(
         config,
         settings,
@@ -1572,7 +1579,7 @@ export const modelCommand: SlashCommand = {
         context.executionPolicy?.persistModelSelection !== false,
       );
       if (context.executionMode === 'acp') {
-        await recordDaemonSessionModelFromConfig(config);
+        await recordDaemonSessionModelFromConfig(config, previousModelBinding);
       }
       return {
         type: 'message',

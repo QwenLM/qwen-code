@@ -326,15 +326,52 @@ export function applyConfigOptions(
   };
 }
 
+let modelStateReadOrder = 0;
+const modelStateOrders = new WeakMap<object, number>();
+
+export function beginModelStateRead(): number {
+  return ++modelStateReadOrder;
+}
+
+export function recordModelStateOrder(models: unknown, order: number): void {
+  if (models && typeof models === 'object') {
+    modelStateOrders.set(models, order);
+  }
+}
+
+export function getModelStateOrder(models: unknown): number {
+  return models && typeof models === 'object'
+    ? (modelStateOrders.get(models) ?? 0)
+    : 0;
+}
+
 export function applySessionConfigContext(
   current: DaemonConnectionState,
   context: DaemonSessionContextStatus,
   modelsAtReadStart: DaemonConnectionState['models'],
+  readOrder?: number,
 ): DaemonConnectionState {
-  const models =
-    current.models === modelsAtReadStart
-      ? mapSessionContextModels(context)
-      : undefined;
+  const sameSession = current.context?.sessionId === context.sessionId;
+  const currentModelsState = sameSession
+    ? getRecord(current.context?.state.models)
+    : undefined;
+  const currentOrder = getModelStateOrder(currentModelsState);
+  const preserveCurrentModels =
+    sameSession &&
+    (readOrder !== undefined
+      ? currentOrder > 0 && readOrder <= currentOrder
+      : current.models !== modelsAtReadStart);
+  const models = preserveCurrentModels
+    ? undefined
+    : mapSessionContextModels(context);
+  const incomingModelsState = getRecord(context.state.models);
+  if (
+    readOrder !== undefined &&
+    !preserveCurrentModels &&
+    incomingModelsState
+  ) {
+    recordModelStateOrder(incomingModelsState, readOrder);
+  }
   const mode = getCurrentMode(context);
   return applyConfigOptions(
     {
@@ -353,10 +390,12 @@ export function applySessionConfigContext(
       contextWindow: models?.contextWindow ?? current.contextWindow,
       context: {
         ...context,
-        ...(current.models !== modelsAtReadStart &&
-        current.context?.sessionId === context.sessionId
+        ...(preserveCurrentModels && current.context
           ? {
-              state: { ...context.state, models: current.context.state.models },
+              state: {
+                ...context.state,
+                models: current.context.state.models,
+              },
             }
           : {}),
         recovery: current.context?.recovery ?? context.recovery,

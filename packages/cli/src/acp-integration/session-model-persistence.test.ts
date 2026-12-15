@@ -71,6 +71,22 @@ describe('session-model-persistence', () => {
     ).toBeUndefined();
   });
 
+  it('shows route and tag separators but strips address-like model names', () => {
+    const history = projectModelHistory(
+      [
+        { modelId: 'openai/gpt-4o', authType: 'openai' },
+        { modelId: 'qwen2.5:7b', authType: 'openai' },
+        { modelId: 'http://secret.example/v1', authType: 'openai' },
+      ],
+      [],
+    );
+    expect(history.map((row) => row.name)).toEqual([
+      'openai/gpt-4o',
+      'qwen2.5:7b',
+      undefined,
+    ]);
+  });
+
   it('records through ChatRecordingService', async () => {
     const recordSessionModel = vi.fn().mockResolvedValue(true);
     const config = {

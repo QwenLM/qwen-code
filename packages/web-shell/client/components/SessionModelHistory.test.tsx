@@ -50,6 +50,8 @@ function daemon(
 
 it('returns only to the exact previous selector and never displays a URL', () => {
   daemon([a, b]);
+  expect(toggle().className).toContain('pointer-coarse:min-h-11');
+  expect(back().className).toContain('pointer-coarse:min-h-11');
   expect(toggle().textContent).toContain('same #1 → same #2');
   act(() => toggle().click());
   expect(container.innerHTML).not.toContain('secret');
@@ -67,6 +69,41 @@ it('returns only to the exact previous selector and never displays a URL', () =>
   expect(toggle()).toBeNull();
   daemon([a, b], 's', a.id);
   expect(toggle()).toBeNull();
+});
+
+it('shows provider and tag separators without rendering address-like names', () => {
+  const route = { id: 'route', name: 'openai/gpt-4o' };
+  const tagged = { id: 'tag', name: 'qwen2.5:7b' };
+  render(
+    <DaemonModelHistory
+      connection={{
+        status: 'connected',
+        sessionId: 's',
+        currentModel: tagged.id,
+        context: {
+          v: 1,
+          sessionId: 's',
+          workspaceCwd: '/demo',
+          state: {
+            models: {
+              _meta: {
+                modelHistory: [
+                  { name: 'http://secret.example/v1' },
+                  route,
+                  tagged,
+                ],
+              },
+            },
+          },
+        },
+      }}
+      models={[route, tagged]}
+      onBack={onBack}
+    />,
+  );
+  expect(toggle().textContent).toContain('openai/gpt-4o → qwen2.5:7b');
+  act(() => toggle().click());
+  expect(container.innerHTML).not.toContain('secret.example');
 });
 
 it('uses only contiguous Managed revisions from this session and deduplicates replay', () => {

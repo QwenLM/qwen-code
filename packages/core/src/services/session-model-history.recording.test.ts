@@ -1,0 +1,127 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Config } from '../config/config.js';
+import { Storage } from '../config/storage.js';
+import { ApprovalMode } from '../config/approval-mode.js';
+import { SessionService } from './sessionService.js';
+import {
+  ChatRecordingService,
+  type ChatRecord,
+} from './chatRecordingService.js';
+
+const SESSION_ID = '550e8400-e29b-41d4-a716-446655440301';
+
+describe('session model history recording', () => {
+  let root: string;
+  let runtimeBaseDir: string;
+  let chatsDir: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-model-history-'));
+    runtimeBaseDir = path.join(root, '.qwen');
+    chatsDir = path.join(
+      new Storage(root, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function makeConfig(): Config {
+    const storage = new Storage(root, runtimeBaseDir);
+    return {
+      getSessionId: () => SESSION_ID,
+      getProjectRoot: () => root,
+      getCliVersion: () => '1.0.0',
+      storage,
+      getModel: () => 'qwen3-coder-plus',
+      getAuthType: () => undefined,
+      getApprovalMode: () => ApprovalMode.DEFAULT,
+      getFastModel: () => undefined,
+      isInteractive: () => false,
+      getDebugMode: () => false,
+      getToolRegistry: () => ({ getTool: () => undefined }),
+      getResumedSessionData: () => undefined,
+      getSessionService: () => new SessionService(root, { runtimeBaseDir }),
+    } as unknown as Config;
+  }
+
+  it('drops abandoned model-history bindings and reattaches the live model on tool branch restore', async () => {
+    const config = makeConfig();
+    const recorder = new ChatRecordingService(config, undefined, false);
+    const transcriptPath = path.join(chatsDir, `${SESSION_ID}.jsonl`);
+    const args = { file_path: '/repo/a.ts' };
+    recorder.recordUserMessage([{ text: 'ask' }]);
+    await recorder.recordSessionModel({
+      modelId: 'model-a',
+      authType: 'openai',
+    });
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ functionCall: { id: 'call-1', name: 'edit', args } }],
+    });
+    await recorder.recordSessionModel({
+      modelId: 'model-b',
+      authType: 'openai',
+    });
+    await recorder.recordSessionModel({
+      modelId: 'model-c',
+      authType: 'openai',
+    });
+    await recorder.flush();
+    expect(recorder.getModelHistory().map((row) => row.modelId)).toEqual([
+      'model-a',
+      'model-b',
+      'model-c',
+    ]);
+
+    const restored = await recorder.restoreToolBranch({
+      sessionId: SESSION_ID,
+      originalCallId: 'call-1',
+      name: 'edit',
+      args,
+      execution: { callId: 'call-2', name: 'edit', args },
+      responseParts: [
+        {
+          functionResponse: {
+            id: 'call-2',
+            name: 'edit',
+            response: { output: 'new' },
+          },
+        },
+      ],
+      toolCallResult: {
+        callId: 'call-2',
+        status: 'success',
+        resultDisplay: 'updated',
+      },
+      truncatedCount: 1,
+      survivingFileHistorySnapshots: [],
+      isCurrent: () => true,
+    });
+    expect(restored).toBe(true);
+    await recorder.flush();
+    expect(recorder.getModelHistory().map((row) => row.modelId)).toEqual([
+      'model-a',
+      'model-c',
+    ]);
+    const records = fs
+      .readFileSync(transcriptPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as ChatRecord);
+    const modelRecords = records.filter(
+      (record) => record.subtype === 'session_model',
+    );
+    expect(modelRecords).toHaveLength(4);
+    expect(modelRecords.at(-1)?.parentUuid).toBeDefined();
+    expect(modelRecords.at(-1)?.systemPayload).toEqual({
+      modelId: 'model-c',
+      authType: 'openai',
+    });
+  });
+});

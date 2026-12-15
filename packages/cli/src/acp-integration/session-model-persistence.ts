@@ -19,6 +19,15 @@ import { selectSubscriptionModel } from '@qwen-code/qwen-code-core/qwen/subscrip
 import { RequestError } from '@agentclientprotocol/sdk';
 import { pickAuthMethodsForAuthRequired } from './authMethods.js';
 
+export function isSafeModelHistoryName(name: string): boolean {
+  return (
+    /^[\w./:+-]{1,128}$/.test(name) &&
+    !name.includes('://') &&
+    !name.includes('@') &&
+    !/^[^/]+:\d+(?:\/|$)/.test(name)
+  );
+}
+
 export function projectModelHistory(
   history: ReadonlyArray<SessionModelRecordPayload & { at?: string }>,
   options: ReadonlyArray<{
@@ -41,7 +50,7 @@ export function projectModelHistory(
     );
     return {
       at,
-      name: /^[\w.+-]{1,128}$/.test(modelId) ? modelId : undefined,
+      name: isSafeModelHistoryName(modelId) ? modelId : undefined,
       id: matches.length === 1 ? matches[0].modelId : undefined,
     };
   });
@@ -83,26 +92,35 @@ export async function recordDaemonSessionModel(
   }
 }
 
-export async function recordDaemonSessionModelFromConfig(
+export function captureDaemonSessionModelBinding(
   config: Config,
-): Promise<void> {
+): SessionModelRecordPayload | undefined {
   const modelId = config.getModel()?.trim();
   const authType = config.getAuthType();
-  if (!modelId || !authType) return;
+  if (!modelId || !authType) return undefined;
   const snapshot = config.getActiveRuntimeModelSnapshot?.();
   // `null` is the implicit-registry sentinel; do not coerce it to the resolved
   // default endpoint or restore can pick an explicit same-id route.
   const registryBaseUrl = snapshot
     ? undefined
     : config.getCurrentModelRegistryBaseUrl?.();
-  await recordDaemonSessionModel(config, {
+  return {
     modelId,
     authType,
     ...(typeof registryBaseUrl === 'string'
       ? { baseUrl: registryBaseUrl }
       : {}),
     ...(snapshot ? { isRuntime: true } : {}),
-  });
+  };
+}
+
+export async function recordDaemonSessionModelFromConfig(
+  config: Config,
+  previous?: SessionModelRecordPayload,
+): Promise<void> {
+  const payload = captureDaemonSessionModelBinding(config);
+  if (!payload) return;
+  await recordDaemonSessionModel(config, payload, previous);
 }
 
 function hasMatchingRuntimeSnapshot(

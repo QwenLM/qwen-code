@@ -165,6 +165,7 @@ import { loadReadyWorkspaceSkills } from '../workspace/load-ready-skills.js';
 import {
   applyConfigOptions,
   applySessionConfigContext,
+  beginModelStateRead,
   getConfigOptionsUpdate,
   mapWorkflowMode,
   getCurrentMode,
@@ -4240,6 +4241,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   activeSession,
                 );
                 const { models } = connectionRef.current;
+                const modelReadOrder = beginModelStateRead();
                 void withActionTimeout(
                   activeSession.context(),
                   'Refresh session configuration timed out',
@@ -4250,7 +4252,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       readCurrent() &&
                       current.sessionId === activeSession.sessionId
                         ? updated.sessionId === activeSession.sessionId
-                          ? applySessionConfigContext(current, updated, models)
+                          ? applySessionConfigContext(
+                              current,
+                              updated,
+                              models,
+                              modelReadOrder,
+                            )
                           : { ...current, workflowModeStatus: 'unknown' }
                         : current,
                     );
@@ -4299,8 +4306,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 activeWorkspaceScoped &&
                 isRecord(event.data) &&
                 event.data['subscriptionSignedOut'] === true
-              ) &&
-              event.originatorClientId !== activeSession.clientId
+              )
             )
               refreshConfig();
             requestInitialConfigRead();

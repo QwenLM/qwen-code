@@ -44,20 +44,54 @@ export function sessionModelPayloadsEqual(
   );
 }
 
-export type ModelHistoryEntry = SessionModelRecordPayload & { at?: string };
+export type ModelHistoryEntry = SessionModelRecordPayload & {
+  at?: string;
+  recordUuid?: string;
+  turnCount?: number;
+};
 
 export function appendModelHistory(
   history: ModelHistoryEntry[],
   record: ChatRecord,
 ) {
+  const recordUuid =
+    typeof record.uuid === 'string' && record.uuid ? record.uuid : undefined;
+  const turnCount =
+    typeof record.modelHistoryTurnCount === 'number' &&
+    Number.isInteger(record.modelHistoryTurnCount) &&
+    record.modelHistoryTurnCount >= 0
+      ? record.modelHistoryTurnCount
+      : undefined;
   const add = (payload: unknown, at?: string) => {
     if (!isValidSessionModelPayload(payload)) return;
     const model = normalizeSessionModelPayload(payload);
     const last = history[history.length - 1];
     if (last && sessionModelPayloadsEqual(last, model)) return;
-    history.push({ ...model, at });
+    history.push({
+      ...model,
+      at,
+      ...(recordUuid ? { recordUuid } : {}),
+      ...(turnCount !== undefined ? { turnCount } : {}),
+    });
     if (history.length > 20) history.shift();
   };
   add(record.previousSessionModel);
   add(record.systemPayload, record.timestamp);
+}
+
+export function filterModelHistoryForRewind(
+  history: readonly ModelHistoryEntry[],
+  targetTurnIndex: number,
+  droppedRecordUuids: ReadonlySet<string>,
+  branchKnown: boolean,
+): ModelHistoryEntry[] {
+  return history.filter((entry) => {
+    if (entry.recordUuid && droppedRecordUuids.has(entry.recordUuid)) {
+      return false;
+    }
+    if (entry.turnCount !== undefined) {
+      return entry.turnCount <= targetTurnIndex;
+    }
+    return branchKnown;
+  });
 }

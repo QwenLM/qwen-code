@@ -11,6 +11,15 @@ import { Button } from './ui/button';
 type Entry = { id?: string; name?: string; at?: number };
 type Controls = { disabled?: boolean; onBack: (id: string) => void };
 
+function isSafeModelName(name: string): boolean {
+  return (
+    /^[\w./:+-]{1,128}$/.test(name) &&
+    !name.includes('://') &&
+    !name.includes('@') &&
+    !/^[^/]+:\d+(?:\/|$)/.test(name)
+  );
+}
+
 function SessionModelHistory({
   rows,
   models,
@@ -31,7 +40,7 @@ function SessionModelHistory({
     target !== current.id &&
     models.filter((model) => model.id === target).length === 1;
   const names = rows.map(({ name }) =>
-    name && /^[\w.+-]{1,128}$/.test(name) ? name : t('model.unknown'),
+    name && isSafeModelName(name) ? name : t('model.unknown'),
   );
   const labels = rows.map(({ id }, index) => {
     const name = names[index];
@@ -51,7 +60,7 @@ function SessionModelHistory({
           type="button"
           size="sm"
           variant="ghost"
-          className="min-w-0 max-sm:min-h-11"
+          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11 min-w-0"
           aria-label={`${t('model.history')}: ${summary}`}
           aria-expanded={open}
           onClick={() => setOpen(!open)}
@@ -65,7 +74,7 @@ function SessionModelHistory({
           type="button"
           variant="ghost"
           size="sm"
-          className="shrink-0 max-sm:min-h-11"
+          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11 shrink-0"
           disabled={disabled || !available}
           title={t('model.backHint')}
           onClick={() => target && onBack(target)}
