@@ -125,7 +125,7 @@
   bottom: 2px;
   inset-inline-start: var(--left);
   width: 1px;
-  background: var(--border);
+  background: color-mix(in srgb, var(--border) 35%, transparent);
   pointer-events: none;
 }
 
@@ -218,9 +218,11 @@
 
 .controls {
   grid-column: 1 / -1;
-  display: flex;
+  grid-row: 3 / -1;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-rows: 28px 20px;
   align-items: center;
-  justify-content: space-between;
   min-width: 0;
   padding: 0 6px;
 }
@@ -253,11 +255,25 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  overflow: hidden;
-  padding: 0 6px;
+  overflow-x: auto;
   color: var(--muted-foreground);
   font-size: 11px;
   white-space: nowrap;
+}
+
+@container trajectory (min-width: 800px) {
+  .controls {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: 1fr;
+    gap: 8px;
+  }
+
+  .legend {
+    grid-area: 1 / 2;
+    justify-content: center;
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
 }
 
 .legend span {

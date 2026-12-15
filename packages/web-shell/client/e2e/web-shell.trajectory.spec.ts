@@ -434,6 +434,21 @@ test.describe('trajectory panel', () => {
         await expect(panel.getByTestId('trajectory-totals')).toBeInViewport();
         await expect(panel.getByTestId('trajectory-mode-active')).toBeVisible();
         await expect(panel.getByTestId('trajectory-mode-clock')).toBeVisible();
+        const mode = (await panel
+          .getByTestId('trajectory-mode-clock')
+          .boundingBox())!;
+        const legend = (await panel
+          .getByTestId('trajectory-legend')
+          .boundingBox())!;
+        if (width === 960) {
+          expect(legend.x).toBeGreaterThanOrEqual(mode.x + mode.width);
+          expect(legend.y + legend.height / 2).toBeCloseTo(
+            mode.y + mode.height / 2,
+            0,
+          );
+        } else {
+          expect(legend.y).toBeGreaterThanOrEqual(mode.y + mode.height);
+        }
         const request = panel.getByTestId('trajectory-row-request').last();
         await request.scrollIntoViewIfNeeded();
         const rowBox = (await request.boundingBox())!;
@@ -442,6 +457,29 @@ test.describe('trajectory panel', () => {
           .getByTestId('trajectory-row-metrics')
           .boundingBox())!;
         await checkTiming(width === 960);
+        const ruler = panel.getByTestId('trajectory-ruler');
+        if (width !== 960) await expect(ruler).toBeHidden();
+        if (width === 960) {
+          await expect(ruler).toBeVisible();
+          await expect(ruler.locator('bdi')).toHaveText(['0ms', '21s', '42s']);
+          const tool = panel.getByTestId('trajectory-row-tool').last();
+          await expect(tool).toHaveAttribute('data-grouped', 'true');
+          await expect(
+            tool.locator('span[aria-hidden="true"] > svg'),
+          ).toBeVisible();
+          const timeline = (await request
+            .getByTestId('trajectory-waterfall-cell')
+            .boundingBox())!;
+          const child = (await tool
+            .getByTestId('trajectory-waterfall-cell')
+            .boundingBox())!;
+          expect(timeline.width).toBeGreaterThan(rowBox.width * 0.4);
+          const axis = (await ruler.boundingBox())!;
+          expect(axis.x).toBeCloseTo(timeline.x, 0);
+          expect(axis.width).toBeCloseTo(timeline.width, 0);
+          expect(child.x).toBeCloseTo(timeline.x, 0);
+          expect(child.width).toBeCloseTo(timeline.width, 0);
+        }
         expect(labelBox.width).toBeGreaterThanOrEqual(95);
         expect(metricsBox.y).toBeGreaterThanOrEqual(rowBox.y - 1);
         expect(metricsBox.y + metricsBox.height).toBeLessThanOrEqual(
@@ -506,7 +544,11 @@ test.describe('trajectory panel', () => {
       expect(await panel.getByTestId('trajectory-metrics').innerText()).toBe(
         metricsBefore,
       );
+      const ruler = panel.getByTestId('trajectory-ruler');
+      await expect(ruler.locator('bdi').first()).toHaveText(/^\d\d:\d\d:\d\d$/);
+      const fullRange = (await ruler.textContent())!;
       await panel.getByTestId('trajectory-zoom-in').click();
+      await expect(ruler).not.toHaveText(fullRange);
       expect(await panel.getByTestId('trajectory-metrics').innerText()).toBe(
         metricsBefore,
       );

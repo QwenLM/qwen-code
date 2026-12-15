@@ -66,7 +66,7 @@ export function TrajectoryTrends({
         <Button
           size="xs"
           variant="ghost"
-          className="ml-auto px-1 text-[11px]"
+          className="ms-auto px-1 text-[11px]"
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
         >
@@ -84,10 +84,15 @@ export function TrajectoryTrends({
               key={`${kind}:${key}`}
               variant="ghost"
               size="xs"
-              className="h-auto min-h-6 w-full justify-start px-1 text-left whitespace-normal"
+              className="h-auto min-h-6 w-full flex-wrap justify-start gap-x-2 gap-y-0 px-1 text-start whitespace-normal"
               onClick={() => onSelect(key)}
             >
-              {t(`trajectory.trend.${kind}`)} · {evidence}
+              <span className="text-muted-foreground font-normal">
+                {t(`trajectory.trend.${kind}`)}
+              </span>
+              <span className="min-w-0 wrap-anywhere tabular-nums">
+                {evidence}
+              </span>
             </Button>
           ))}
         </div>
@@ -117,12 +122,16 @@ export function TrajectoryTrends({
                       )}
                     </span>
                     <span
-                      className="flex w-full flex-1 items-end justify-center"
+                      className={`flex w-full flex-1 items-end justify-center ${
+                        compression ? 'border-s border-dashed' : ''
+                      }`}
                       aria-hidden="true"
                     >
                       {value !== undefined && (
                         <span
-                          className="w-4 rounded-t-sm bg-primary/70"
+                          className={`w-4 rounded-t-sm bg-[var(--agent-blue-500,var(--primary))] ${
+                            selectedKey === key ? 'opacity-100' : 'opacity-50'
+                          }`}
                           style={{ height: `${(value / max) * 100}%` }}
                         />
                       )}

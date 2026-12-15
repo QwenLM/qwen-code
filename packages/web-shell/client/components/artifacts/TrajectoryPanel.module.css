@@ -108,8 +108,22 @@
   border-radius: 6px;
 }
 
+.scroll,
+.axisWrap {
+  scrollbar-gutter: stable;
+}
+
+.axisWrap {
+  overflow: hidden;
+  flex: none;
+}
+
+.axisWrap,
 .virtualBody {
   container: trajectory-list / inline-size;
+}
+
+.virtualBody {
   position: relative;
   width: 100%;
 }
@@ -141,6 +155,7 @@
 
 .turnTitle {
   flex-shrink: 0;
+  font-size: 12px;
 }
 
 .turnSummary {
@@ -159,7 +174,7 @@
   padding: 0 6px;
   font-size: 12px;
   cursor: default;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+  font-variant-numeric: tabular-nums;
 }
 
 .record:hover {
@@ -221,6 +236,11 @@
   text-align: right;
 }
 
+.rowMetrics strong {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
 .rowMetrics > span {
   display: block;
   max-width: 40cqi;
@@ -240,6 +260,11 @@
 .foldSpacer {
   width: 18px;
   flex: 0 0 18px;
+}
+.foldSpacer {
+  display: inline-flex;
+  justify-content: center;
+  color: var(--traj-text-secondary);
 }
 .foldButton {
   display: inline-flex;
@@ -280,15 +305,55 @@
   min-width: 0;
 }
 .record[data-grouped='true'] {
+  position: relative;
   padding-inline-start: 18px;
 }
+.record[data-grouped='true']::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 15px;
+  border-inline-start: 1px solid var(--border);
+  pointer-events: none;
+}
+.axis,
 .waterfallSlot {
   display: none;
 }
+.record:is([data-kind='user'], [data-kind='request']) .text {
+  font-weight: 600;
+}
 @container trajectory-list (min-width: 760px) {
+  .axis {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--traj-text-secondary);
+  }
+  .axis > :first-child {
+    flex: 1;
+  }
+  .axis > :last-child {
+    flex: 0 0 170px;
+    text-align: end;
+  }
+  .ruler,
+  .waterfallSlot {
+    flex: 0 0 clamp(34cqi, 100cqi - 520px, 55cqi);
+  }
+  .ruler {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+  }
+  .ruler > :last-child {
+    text-align: end;
+  }
   .waterfallSlot {
     display: flex;
-    flex: 0 0 36%;
     height: 34px;
   }
   .rowMetrics {
@@ -296,17 +361,6 @@
   }
   .rowMetrics > span {
     max-width: 170px;
-  }
-  .record[data-grouped='true'],
-  .record[data-depth='1'] {
-    padding-inline-start: 6px;
-  }
-  .record[data-grouped='true'] .badge {
-    padding-inline-start: 12px;
-    box-sizing: border-box;
-  }
-  .nestMarker {
-    display: none;
   }
 }
 @container trajectory (max-width: 479px) {
