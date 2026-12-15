@@ -6146,7 +6146,6 @@ describe('release artifact handoff', () => {
   const step = (job, name) =>
     releaseYaml.jobs[job].steps.find((entry) => entry.name === name);
 
-
   it('skips hosted builds only after importing a successful same-run handoff', () => {
     expect(releaseYaml.jobs.build_release.needs).toEqual([
       'prepare',
