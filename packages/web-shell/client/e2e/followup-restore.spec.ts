@@ -14,7 +14,7 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-test('restores verified follow-ups on return and reload only in the original tab', async ({
+test('restores verified follow-ups on return and reload only in the original tab @smoke', async ({
   page,
 }, info) => {
   const workspaceCwd = '/tmp/followup';
