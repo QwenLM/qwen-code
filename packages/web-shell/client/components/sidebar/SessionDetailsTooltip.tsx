@@ -34,6 +34,7 @@ import {
 import { useI18n } from '../../i18n';
 import type { SessionStackDetails } from './SessionTreeControls';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
+import { formatDateTime } from '../../utils/formatDateTime';
 import { writeClipboardText } from '../../utils/clipboard';
 import { isExternalOpenUrl } from '../../utils/externalOpen';
 import {
@@ -373,6 +374,10 @@ export function SessionDetailsContent({
   const runningDot =
     !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
   const backgroundDot = !waiting && backgroundOnly;
+  const archivedAtText =
+    session.archivedAt && Number.isFinite(Date.parse(session.archivedAt))
+      ? formatDateTime(session.archivedAt)
+      : '';
   const isSheet = variant === 'sheet';
   const renderPrGroup = ({
     catalogPr,
@@ -568,10 +573,21 @@ export function SessionDetailsContent({
           {time && <span className={styles.sessionDetailsTime}>{time}</span>}
         </div>
       )}
+      {archivedAtText && (
+        <div
+          className={styles.sessionDetailsRow}
+          data-web-shell-session-details-archived-at=""
+        >
+          <Clock3Icon aria-hidden="true" />
+          <span>{t('sidebar.archivedAtLabel', { time: archivedAtText })}</span>
+        </div>
+      )}
       {isSheet && time && (
         <div className={styles.sessionDetailsRow}>
           <Clock3Icon aria-hidden="true" />
-          <span>{time}</span>
+          <span>
+            {archivedAtText ? t('sidebar.updatedAtLabel', { time }) : time}
+          </span>
         </div>
       )}
       <div className={styles.sessionDetailsRow}>

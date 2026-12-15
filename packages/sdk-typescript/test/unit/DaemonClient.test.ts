@@ -1431,6 +1431,8 @@ describe('DaemonClient', () => {
     ['lastUserPromptAt', 'session_last_user_prompt_sort'],
     ['recencyAt', 'session_recency_sort'],
     ['createdAt', 'session_created_at_sort'],
+    ['archivedAt', 'session_archived_at_sort'],
+    ['alphabetical', 'session_archived_at_sort'],
   ] as const;
 
   describe.each(sessionSortCases)(

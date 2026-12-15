@@ -23,6 +23,7 @@ import {
   runWithPromptTimeScanBatch,
   startPromptTimeScanBatch,
 } from '@qwen-code/qwen-code-core/services/session-prompt-time-scanner.js';
+import { ARCHIVE_METADATA_FILENAME } from '@qwen-code/qwen-code-core/services/session-archive-metadata.js';
 import {
   compareSessionStorageOrder,
   extractSessionCatalogIdFromFilename,
@@ -222,11 +223,13 @@ const persistedSidecarMasks = new WeakMap<
   number
 >();
 
-type SessionListSortBy =
+export type SessionListSortBy =
   | 'updatedAt'
   | 'lastUserPromptAt'
   | 'recencyAt'
-  | 'createdAt';
+  | 'createdAt'
+  | 'archivedAt'
+  | 'alphabetical';
 
 export interface ListWorkspaceSessionsOptions {
   sortBy?: SessionListSortBy;
@@ -487,11 +490,50 @@ interface OrganizedCursorKey {
   isPinned: boolean;
   activityTime: number;
   sessionId: string;
+  hasPrimaryTime?: boolean;
+  hasTitle?: boolean;
+  normalizedTitle?: string;
 }
 
 interface LiveSessionCursorKey {
   activityTime: number;
   sessionId: string;
+  hasPrimaryTime?: boolean;
+  hasTitle?: boolean;
+  normalizedTitle?: string;
+}
+
+function isValidSortCursorKey(
+  key: LiveSessionCursorKey | OrganizedCursorKey,
+  sortBy: SessionListSortBy | undefined,
+): boolean {
+  if (
+    typeof key.activityTime !== 'number' ||
+    !Number.isFinite(key.activityTime) ||
+    typeof key.sessionId !== 'string' ||
+    key.sessionId.length === 0
+  ) {
+    return false;
+  }
+  if (sortBy === 'archivedAt') {
+    return (
+      typeof key.hasPrimaryTime === 'boolean' &&
+      key.hasTitle === undefined &&
+      key.normalizedTitle === undefined
+    );
+  }
+  if (sortBy === 'alphabetical') {
+    return (
+      typeof key.hasTitle === 'boolean' &&
+      typeof key.normalizedTitle === 'string' &&
+      key.hasPrimaryTime === undefined
+    );
+  }
+  return (
+    key.hasPrimaryTime === undefined &&
+    key.hasTitle === undefined &&
+    key.normalizedTitle === undefined
+  );
 }
 
 /**
@@ -534,10 +576,7 @@ function parseOrganizedCursor(
       last === null ||
       Array.isArray(last) ||
       typeof last.isPinned !== 'boolean' ||
-      typeof last.activityTime !== 'number' ||
-      !Number.isFinite(last.activityTime) ||
-      typeof last.sessionId !== 'string' ||
-      last.sessionId.length === 0 ||
+      !isValidSortCursorKey(last, expected.sortBy) ||
       ((parsed as OrganizedCursor).catalogKind !== undefined &&
         (parsed as OrganizedCursor).catalogKind !== 'organized') ||
       ((parsed as OrganizedCursor).paginateMerged !== undefined &&
@@ -684,10 +723,7 @@ function parseMetadataSessionCursor(
       typeof last !== 'object' ||
       last === null ||
       Array.isArray(last) ||
-      typeof last.activityTime !== 'number' ||
-      !Number.isFinite(last.activityTime) ||
-      typeof last.sessionId !== 'string' ||
-      last.sessionId.length === 0 ||
+      !isValidSortCursorKey(last, expected.sortBy) ||
       ((parsed as { catalogKind?: unknown }).catalogKind !== undefined &&
         (parsed as { catalogKind?: unknown }).catalogKind !== 'metadata') ||
       ((parsed as { paginateMerged?: unknown }).paginateMerged !== undefined &&
@@ -713,7 +749,17 @@ function parseMetadataSessionCursor(
       throw new Error('invalid metadata cursor');
     }
     return {
-      last: { activityTime: last.activityTime, sessionId: last.sessionId },
+      last: {
+        activityTime: last.activityTime,
+        sessionId: last.sessionId,
+        ...(last.hasPrimaryTime !== undefined
+          ? { hasPrimaryTime: last.hasPrimaryTime }
+          : {}),
+        ...(last.hasTitle !== undefined ? { hasTitle: last.hasTitle } : {}),
+        ...(last.normalizedTitle !== undefined
+          ? { normalizedTitle: last.normalizedTitle }
+          : {}),
+      },
       emitted,
     };
   } catch {
@@ -1040,6 +1086,7 @@ function toSummary(
     sourceType?: string;
     sourceId?: string;
     isArchived?: boolean;
+    archivedAt?: string;
   },
   workspaceCwd: string,
 ): BridgeSessionSummary {
@@ -1061,6 +1108,7 @@ function toSummary(
     clientCount: 0,
     hasActivePrompt: false,
     isArchived: item.isArchived === true,
+    ...(item.archivedAt !== undefined ? { archivedAt: item.archivedAt } : {}),
   };
 }
 
@@ -1932,6 +1980,11 @@ async function refreshPersistedCatalogFiles(
   if (current.truncated || !current.storageMetaById || !current.summaryById) {
     return undefined;
   }
+  if (archiveState === 'archived' && filenames.has(ARCHIVE_METADATA_FILENAME)) {
+    // Re-read the full archived snapshot when archive-meta.jsonl changes so
+    // archivedAt updates from external CLI moves or conflict repairs stay fresh.
+    return undefined;
+  }
 
   const currentNonCanonical = getNonCanonicalFileNameToId(current);
 
@@ -1966,6 +2019,10 @@ async function refreshPersistedCatalogFiles(
     } | null
   >();
   const retryFilenames = new Set<string>();
+  const archiveMetadata =
+    archiveState === 'archived'
+      ? await sessionService.readArchiveMetadata(signal)
+      : undefined;
   let nextIdx = 0;
   const workerCount = Math.min(INCREMENTAL_REFRESH_CONCURRENCY, fileIds.length);
   await Promise.all(
@@ -1982,6 +2039,7 @@ async function refreshPersistedCatalogFiles(
             excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
             signal,
             scratchBuffer,
+            ...(archiveMetadata !== undefined ? { archiveMetadata } : {}),
           },
         );
         signal.throwIfAborted();
@@ -2415,6 +2473,15 @@ function getSummaryActivityTime(
     const time = Date.parse(session.lastUserPromptAt ?? '');
     return Number.isFinite(time) ? time : Number.MIN_SAFE_INTEGER;
   }
+  if (sortBy === 'archivedAt') {
+    const archived = Date.parse(session.archivedAt ?? '');
+    if (Number.isFinite(archived)) return archived;
+    const fallback = Date.parse(session.updatedAt ?? session.createdAt);
+    return Number.isFinite(fallback) ? fallback : 0;
+  }
+  if (sortBy === 'alphabetical') {
+    return 0;
+  }
   const time = Date.parse(session[sortBy ?? 'updatedAt'] ?? session.createdAt);
   return Number.isFinite(time) ? time : 0;
 }
@@ -2423,6 +2490,31 @@ function getLiveSessionCursorKey(
   session: BridgeSessionSummary,
   sortBy?: SessionListSortBy,
 ): LiveSessionCursorKey {
+  if (sortBy === 'archivedAt') {
+    const archived = Date.parse(session.archivedAt ?? '');
+    if (Number.isFinite(archived)) {
+      return {
+        hasPrimaryTime: true,
+        activityTime: archived,
+        sessionId: session.sessionId,
+      };
+    }
+    const fallback = Date.parse(session.updatedAt ?? session.createdAt);
+    return {
+      hasPrimaryTime: false,
+      activityTime: Number.isFinite(fallback) ? fallback : 0,
+      sessionId: session.sessionId,
+    };
+  }
+  if (sortBy === 'alphabetical') {
+    const trimmed = session.displayName?.trim() ?? '';
+    return {
+      activityTime: 0,
+      sessionId: session.sessionId,
+      hasTitle: trimmed.length > 0,
+      normalizedTitle: trimmed.toLocaleLowerCase('en'),
+    };
+  }
   return {
     activityTime: getSummaryActivityTime(session, sortBy),
     sessionId: session.sessionId,
@@ -2432,7 +2524,26 @@ function getLiveSessionCursorKey(
 function compareLiveSessionCursorKeys(
   a: LiveSessionCursorKey,
   b: LiveSessionCursorKey,
+  sortBy?: SessionListSortBy,
 ): number {
+  if (sortBy === 'alphabetical') {
+    const byHasTitle =
+      Number(b.hasTitle === true) - Number(a.hasTitle === true);
+    if (byHasTitle !== 0) return byHasTitle;
+    const aTitle = a.normalizedTitle ?? '';
+    const bTitle = b.normalizedTitle ?? '';
+    if (aTitle !== bTitle) {
+      const byTitle = aTitle.localeCompare(bTitle, 'en');
+      if (byTitle !== 0) return byTitle;
+      return aTitle < bTitle ? -1 : 1;
+    }
+    return a.sessionId.localeCompare(b.sessionId);
+  }
+  if (sortBy === 'archivedAt') {
+    const byPrimary =
+      Number(b.hasPrimaryTime === true) - Number(a.hasPrimaryTime === true);
+    if (byPrimary !== 0) return byPrimary;
+  }
   const byTime = b.activityTime - a.activityTime;
   if (byTime !== 0) return byTime;
   return a.sessionId.localeCompare(b.sessionId);
@@ -2442,17 +2553,26 @@ function compareOrganizedSessions(
   activityTimeById: ReadonlyMap<string, number>,
   a: BridgeSessionSummary,
   b: BridgeSessionSummary,
+  sortBy?: SessionListSortBy,
 ): number {
   return compareOrganizedCursorKeys(
-    getOrganizedCursorKey(activityTimeById, a),
-    getOrganizedCursorKey(activityTimeById, b),
+    getOrganizedCursorKey(activityTimeById, a, sortBy),
+    getOrganizedCursorKey(activityTimeById, b, sortBy),
+    sortBy,
   );
 }
 
 function getOrganizedCursorKey(
   activityTimeById: ReadonlyMap<string, number>,
   session: BridgeSessionSummary,
+  sortBy?: SessionListSortBy,
 ): OrganizedCursorKey {
+  if (sortBy === 'archivedAt' || sortBy === 'alphabetical') {
+    return {
+      isPinned: session.isPinned === true,
+      ...getLiveSessionCursorKey(session, sortBy),
+    };
+  }
   return {
     isPinned: session.isPinned === true,
     activityTime: activityTimeById.get(session.sessionId) ?? 0,
@@ -2463,12 +2583,11 @@ function getOrganizedCursorKey(
 function compareOrganizedCursorKeys(
   a: OrganizedCursorKey,
   b: OrganizedCursorKey,
+  sortBy?: SessionListSortBy,
 ): number {
   const byPinned = Number(b.isPinned) - Number(a.isPinned);
   if (byPinned !== 0) return byPinned;
-  const byTime = b.activityTime - a.activityTime;
-  if (byTime !== 0) return byTime;
-  return a.sessionId.localeCompare(b.sessionId);
+  return compareLiveSessionCursorKeys(a, b, sortBy);
 }
 
 /**
@@ -2779,7 +2898,9 @@ async function listOrganizedWorkspaceSessionsForResponse(
       getSummaryActivityTime(session, options.sortBy),
     ]),
   );
-  filtered.sort((a, b) => compareOrganizedSessions(activityTimeById, a, b));
+  filtered.sort((a, b) =>
+    compareOrganizedSessions(activityTimeById, a, b, options.sortBy),
+  );
   readOptions.signal?.throwIfAborted();
   const afterCursor =
     cursorKey === undefined
@@ -2792,7 +2913,8 @@ async function listOrganizedWorkspaceSessionsForResponse(
             !emittedBeforePage.has(session.sessionId) &&
             compareOrganizedCursorKeys(
               cursorKey,
-              getOrganizedCursorKey(activityTimeById, session),
+              getOrganizedCursorKey(activityTimeById, session, options.sortBy),
+              options.sortBy,
             ) < 0,
         );
   const page = afterCursor.slice(0, pageSize);
@@ -2801,6 +2923,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
     const boundary = getOrganizedCursorKey(
       activityTimeById,
       page[page.length - 1]!,
+      options.sortBy,
     );
     const emitted = nextEmittedSessionIds({
       carried: emittedBeforePage,
@@ -2814,15 +2937,24 @@ async function listOrganizedWorkspaceSessionsForResponse(
       // request, so a pin flip between fetches can move the persisted key
       // across the pinned/unpinned blocks. Keep the identity while the key
       // could re-enter under either state.
-      reenters: (row, persistedTime) =>
-        [true, false].some(
+      reenters: (row, persistedTime) => {
+        const persistedRow = persistedById.get(row.sessionId);
+        const persistedKey =
+          options.sortBy === 'archivedAt' || options.sortBy === 'alphabetical'
+            ? persistedRow
+              ? getLiveSessionCursorKey(persistedRow, options.sortBy)
+              : undefined
+            : { activityTime: persistedTime, sessionId: row.sessionId };
+        if (!persistedKey) return true;
+        return [true, false].some(
           (isPinned) =>
-            compareOrganizedCursorKeys(boundary, {
-              isPinned,
-              activityTime: persistedTime,
-              sessionId: row.sessionId,
-            }) < 0,
-        ),
+            compareOrganizedCursorKeys(
+              boundary,
+              { isPinned, ...persistedKey },
+              options.sortBy,
+            ) < 0,
+        );
+      },
     });
     nextCursor = encodeOrganizedCursor(
       boundary,
@@ -3043,6 +3175,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
     compareLiveSessionCursorKeys(
       getLiveSessionCursorKey(a, options.sortBy),
       getLiveSessionCursorKey(b, options.sortBy),
+      options.sortBy,
     ),
   );
   const cursorKey = cursor?.last;
@@ -3058,6 +3191,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
             compareLiveSessionCursorKeys(
               cursorKey,
               getLiveSessionCursorKey(session, options.sortBy),
+              options.sortBy,
             ) < 0,
         );
   const page = afterCursor.slice(0, pageSize);
@@ -3075,11 +3209,20 @@ async function listWorkspaceSessionsByMetadataForResponse(
         matches.map((session) => [session.sessionId, session]),
       ),
       persistedTimeById,
-      reenters: (row, persistedTime) =>
-        compareLiveSessionCursorKeys(boundary, {
-          activityTime: persistedTime,
-          sessionId: row.sessionId,
-        }) < 0,
+      reenters: (row, persistedTime) => {
+        const persistedRow = persistedById.get(row.sessionId);
+        const persistedKey =
+          options.sortBy === 'archivedAt' || options.sortBy === 'alphabetical'
+            ? persistedRow
+              ? getLiveSessionCursorKey(persistedRow, options.sortBy)
+              : undefined
+            : { activityTime: persistedTime, sessionId: row.sessionId };
+        if (!persistedKey) return true;
+        return (
+          compareLiveSessionCursorKeys(boundary, persistedKey, options.sortBy) <
+          0
+        );
+      },
     });
     nextCursor = encodeMetadataSessionCursor(
       boundary,

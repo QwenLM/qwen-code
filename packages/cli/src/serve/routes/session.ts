@@ -11928,11 +11928,13 @@ export function registerSessionRoutes(
           sortBy !== 'updatedAt' &&
           sortBy !== 'createdAt' &&
           sortBy !== 'lastUserPromptAt' &&
-          sortBy !== 'recencyAt'
+          sortBy !== 'recencyAt' &&
+          sortBy !== 'archivedAt' &&
+          sortBy !== 'alphabetical'
         ) {
           res.status(400).json({
             error:
-              '`sortBy` must be "updatedAt", "createdAt", "lastUserPromptAt", or "recencyAt"',
+              '`sortBy` must be "updatedAt", "createdAt", "lastUserPromptAt", "recencyAt", "archivedAt", or "alphabetical"',
             code: 'invalid_session_sort',
           });
           return;
@@ -11974,6 +11976,13 @@ export function registerSessionRoutes(
             return;
           }
           archiveState = rawArchiveState;
+        }
+        if (sortBy === 'archivedAt' && archiveState !== 'archived') {
+          res.status(400).json({
+            error: '`sortBy="archivedAt"` requires `archiveState="archived"`',
+            code: 'invalid_session_sort',
+          });
+          return;
         }
         const rawParentSessionId = req.query['parentSessionId'];
         let parentSessionId: string | undefined;
@@ -12024,11 +12033,13 @@ export function registerSessionRoutes(
             parentSessionId !== undefined ||
             parsedSource.sourceType !== undefined ||
             sortBy === 'lastUserPromptAt' ||
-            sortBy === 'recencyAt'
+            sortBy === 'recencyAt' ||
+            sortBy === 'archivedAt' ||
+            sortBy === 'alphabetical'
           ) {
             res.status(400).json({
               error:
-                '`liveOnly` cannot be combined with organized view, archived state, parent, source filters, or question/recency sorting',
+                '`liveOnly` cannot be combined with organized view, archived state, parent, source filters, or question/recency/archived/alphabetical sorting',
               code: 'invalid_session_live_only_filter',
             });
             return;

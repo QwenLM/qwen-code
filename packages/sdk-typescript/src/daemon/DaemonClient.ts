@@ -1553,7 +1553,8 @@ export class DaemonClient {
       capability === 'session_source_metadata' ||
       capability === 'session_last_user_prompt_sort' ||
       capability === 'session_created_at_sort' ||
-      capability === 'session_recency_sort'
+      capability === 'session_recency_sort' ||
+      capability === 'session_archived_at_sort'
     ) {
       const cache = this.capabilitiesCache;
       while (

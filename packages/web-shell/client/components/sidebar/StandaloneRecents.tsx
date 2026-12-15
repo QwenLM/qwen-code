@@ -15,6 +15,7 @@ import {
 import {
   STANDALONE_SESSIONS_CAPABILITY,
   type DaemonSessionArchiveState,
+  type DaemonSessionListPageOptions,
   type DaemonSessionSummary,
   type DaemonStandaloneSessionSummary,
 } from '@qwen-code/sdk/daemon';
@@ -49,10 +50,9 @@ import {
 import { SessionList } from './SessionList';
 import sidebarStyles from './WebShellSidebar.module.css';
 import workspaceStyles from './WorkspaceSection.module.css';
-import type { SessionSort } from './SessionSortMenu';
 
 interface StandaloneRecentsProps {
-  sortBy?: SessionSort;
+  sortBy?: DaemonSessionListPageOptions['sortBy'];
   clientSort?: ArchivedSessionSort;
   archiveState: DaemonSessionArchiveState;
   currentSessionId?: string;

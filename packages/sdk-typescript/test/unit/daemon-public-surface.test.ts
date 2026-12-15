@@ -769,7 +769,13 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       etag?: string;
     }>();
     expectTypeOf<Public.DaemonSessionListPageOptions['sortBy']>().toEqualTypeOf<
-      'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt' | undefined
+      | 'updatedAt'
+      | 'lastUserPromptAt'
+      | 'recencyAt'
+      | 'createdAt'
+      | 'archivedAt'
+      | 'alphabetical'
+      | undefined
     >();
     expectTypeOf<DaemonStandaloneSessionListOptions['sortBy']>().toEqualTypeOf<
       Public.DaemonSessionListPageOptions['sortBy']

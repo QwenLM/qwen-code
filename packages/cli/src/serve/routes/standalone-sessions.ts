@@ -207,7 +207,13 @@ function parseListOptions(
   res: Response,
 ):
   | {
-      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt';
+      sortBy?:
+        | 'updatedAt'
+        | 'lastUserPromptAt'
+        | 'recencyAt'
+        | 'createdAt'
+        | 'archivedAt'
+        | 'alphabetical';
       cursor?: string;
       size?: number;
       archiveState?: SessionArchiveState;
@@ -228,11 +234,13 @@ function parseListOptions(
     sortBy !== 'updatedAt' &&
     sortBy !== 'createdAt' &&
     sortBy !== 'lastUserPromptAt' &&
-    sortBy !== 'recencyAt'
+    sortBy !== 'recencyAt' &&
+    sortBy !== 'archivedAt' &&
+    sortBy !== 'alphabetical'
   ) {
     sendInvalidRequest(
       res,
-      '`sortBy` must be `updatedAt`, `createdAt`, `lastUserPromptAt`, or `recencyAt`.',
+      '`sortBy` must be `updatedAt`, `createdAt`, `lastUserPromptAt`, `recencyAt`, `archivedAt`, or `alphabetical`.',
     );
     return undefined;
   }
@@ -264,6 +272,13 @@ function parseListOptions(
     archiveState !== 'archived'
   ) {
     sendInvalidRequest(res, '`archiveState` must be `active` or `archived`.');
+    return undefined;
+  }
+  if (sortBy === 'archivedAt' && archiveState !== 'archived') {
+    sendInvalidRequest(
+      res,
+      '`sortBy="archivedAt"` requires `archiveState="archived"`.',
+    );
     return undefined;
   }
   const controller = new AbortController();
