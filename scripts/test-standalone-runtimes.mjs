@@ -194,7 +194,7 @@ async function worker(root, node, bun, expectedHost) {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     process.env.QWEN_UPDATE_BASE_URL = `https://127.0.0.1:${server.address().port}`;
     const binaries = { node, bun };
-    const { getInstallationInfo, getNpmCliPath } = await import(
+    const { getInstallationInfo } = await import(
       pathToFileURL(
         path.join(repo, 'packages/cli/dist/src/utils/installationInfo.js'),
       ).href
@@ -246,26 +246,16 @@ async function worker(root, node, bun, expectedHost) {
         '@qwen-code/qwen-code',
         '1.0.0',
         'latest',
-        async (command, args) => {
+        async () => {
           npmCalls++;
-          assert.equal(host, 'node', 'Bun standalone must not invoke npm');
-          assert.equal(command, process.execPath);
-          assert.deepEqual(args, [
-            getNpmCliPath(),
-            'view',
-            '@qwen-code/qwen-code',
-            'dist-tags.latest',
-            '--json',
-            '--global',
-          ]);
-          return { stdout: '"1.2.3"', stderr: '' };
+          assert.fail('Standalone update checks must not invoke npm');
         },
       );
       assert.equal(info.latest, '1.2.3');
-      assert.equal(npmCalls, host === 'node' ? 1 : 0);
+      assert.equal(npmCalls, 0);
       assert.deepEqual(
         requests.slice(registryRequestStart),
-        host === 'bun' ? ['/-/package/%40qwen-code%2Fqwen-code/dist-tags'] : [],
+        ['/-/package/%40qwen-code%2Fqwen-code/dist-tags'],
       );
       console.log(
         JSON.stringify({
