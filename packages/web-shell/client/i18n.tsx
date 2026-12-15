@@ -36,6 +36,7 @@ import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-loca
 import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
+import { CONTEXT_INSPECTOR_MESSAGES_EN } from './components/artifacts/context-inspector-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
@@ -1791,6 +1792,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.skills': 'Skills',
   'contextUsage.systemPrompt': 'System prompt',
   'contextUsage.title': 'Context Usage',
+  'contextUsage.sampledAt': (v) => `Read at ${v?.time}`,
+  'contextUsage.samples': (v) => `Last ${v?.count} readings`,
+  'contextUsage.beforeCompression': 'Until auto-compression',
+  'contextUsage.composition': 'Estimated breakdown',
+  'contextUsage.ofUsed': '% of used tokens',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': 'Used',
   'contextUsage.accessibleUsage': (v) =>
@@ -5916,6 +5922,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
+  ...CONTEXT_INSPECTOR_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
 };
 

@@ -23,6 +23,10 @@ import {
 import { parseDaemonBackgroundTurn } from './types.js';
 import type { DaemonSessionTaskRuntimeOptions } from './task-runtime-types.js';
 import type {
+  DaemonSessionContextPreviewRequest,
+  DaemonSessionContextPreviewStatus,
+} from './context-preview-types.js';
+import type {
   DaemonBackgroundTurn,
   DaemonForkSessionResult,
   DaemonEvent,
@@ -1545,6 +1549,16 @@ export class DaemonSessionClient {
     opts: { detail?: boolean } = {},
   ): Promise<DaemonSessionContextUsageStatus> {
     return this.client.sessionContextUsage(this.sessionId, opts, this.clientId);
+  }
+
+  contextPreview(
+    request: DaemonSessionContextPreviewRequest,
+    opts?: { signal?: AbortSignal },
+  ): Promise<DaemonSessionContextPreviewStatus> {
+    return this.client.sessionContextPreview(this.sessionId, request, {
+      clientId: this.clientId,
+      signal: opts?.signal,
+    });
   }
 
   supportedCommands(): Promise<DaemonSessionSupportedCommandsStatus> {

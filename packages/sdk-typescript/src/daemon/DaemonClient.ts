@@ -9,6 +9,11 @@ import type {
   ManagedPackagePreparation,
 } from './managed-extension-package-types.js';
 import {
+  contextPreviewQuerySuffix,
+  type DaemonSessionContextPreviewRequest,
+  type DaemonSessionContextPreviewStatus,
+} from './context-preview-types.js';
+import {
   validateStartupConfigRequest,
   assertStartupConfigApplied,
 } from './session-startup-config.js';
@@ -4584,6 +4589,23 @@ export class DaemonClient {
           throw await this.failOnError(res, 'GET /session/:id/context-usage');
         }
         return (await res.json()) as DaemonSessionContextUsageStatus;
+      },
+    );
+  }
+
+  async sessionContextPreview(
+    sessionId: string,
+    request: DaemonSessionContextPreviewRequest,
+    opts: { clientId?: string; signal?: AbortSignal } = {},
+  ): Promise<DaemonSessionContextPreviewStatus> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/context-preview${contextPreviewQuerySuffix(request)}`,
+      { headers: this.headers({}, opts.clientId), signal: opts.signal },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(res, 'GET /session/:id/context-preview');
+        }
+        return (await res.json()) as DaemonSessionContextPreviewStatus;
       },
     );
   }

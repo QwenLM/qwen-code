@@ -5,6 +5,21 @@
  */
 
 export type {
+  DaemonContextPreviewAutoMemoryPayload,
+  DaemonContextPreviewEvidenceSource,
+  DaemonContextPreviewKind,
+  DaemonContextPreviewMemoryEntrySummary,
+  DaemonContextPreviewMemoryScope,
+  DaemonContextPreviewParameterField,
+  DaemonContextPreviewPayload,
+  DaemonContextPreviewSelectedMemoryEntry,
+  DaemonContextPreviewSkillPayload,
+  DaemonContextPreviewToolPayload,
+  DaemonContextPreviewUnavailableReason,
+  DaemonSessionContextPreviewRequest,
+  DaemonSessionContextPreviewStatus,
+} from './context-preview-types.js';
+export type {
   ManagedPackageManifest,
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,

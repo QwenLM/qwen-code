@@ -7280,6 +7280,10 @@ export function useDaemonConnection(): DaemonConnectionState {
   return connection;
 }
 
+export function useOptionalDaemonConnection(): DaemonConnectionState | null {
+  return useContext(DaemonConnectionContext) ?? null;
+}
+
 export function useDaemonSessionNotices(): {
   notices: readonly DaemonSessionNotice[];
   dismissNotice(id: string): void;

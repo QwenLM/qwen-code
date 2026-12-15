@@ -86,6 +86,42 @@ describe('ContextUsagePanel neutral source', () => {
     expect(container.textContent).not.toContain('Free');
   });
 
+  it.each(['session', 'source', 'model', 'window', 'unknown window', 'zero'])(
+    'resets the trend on a change of %s',
+    async (change) => {
+      let current = reading();
+      const source = { read: async () => current };
+      const { container, rerender } = renderPanel({ sessionId: 's-1', source });
+      await flush();
+      const refresh = () =>
+        act(async () => {
+          container
+            .querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!
+            .click();
+        });
+      current = reading('s-1', { totalTokens: 70 });
+      await refresh();
+      expect(
+        container.querySelector('svg[aria-label="60 → 70"]'),
+      ).not.toBeNull();
+      const sessionId = change === 'session' ? 's-2' : 's-1';
+      current = reading(sessionId, {
+        totalTokens: change === 'zero' ? 0 : 80,
+        modelName: change === 'model' ? 'other' : 'neutral-model',
+        contextWindowSize: change === 'window' ? 200 : 100,
+        contextWindowKnown: change !== 'unknown window',
+      });
+      if (change === 'session' || change === 'source') {
+        rerender({
+          sessionId,
+          source: change === 'source' ? { ...source } : source,
+        });
+        await flush();
+      } else await refresh();
+      expect(container.querySelector('svg[role="img"]')).toBeNull();
+    },
+  );
+
   it('renders notices above the reading and unavailable on a null reading', async () => {
     const source: ContextUsageSource = { read: async () => null };
     const { container } = renderPanel({

@@ -472,6 +472,21 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       }),
     },
   },
+  // GET /session/:id/context-preview?kind=… → _qwen/session/context_preview
+  {
+    httpMethod: 'GET',
+    pattern: /^\/session\/([^/]+)\/context-preview$/,
+    mapping: {
+      method: '_qwen/session/context_preview',
+      extractParams: (segs, _b, _m, q) => ({
+        sessionId: segs[0],
+        ...strParam(q, 'kind'),
+        ...strParam(q, 'name'),
+        ...strParam(q, 'scope'),
+        ...strParam(q, 'entry'),
+      }),
+    },
+  },
   // GET /session/:id/supported-commands → _qwen/session/supported_commands
   {
     httpMethod: 'GET',

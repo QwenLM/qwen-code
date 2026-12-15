@@ -237,6 +237,142 @@
   font-size: 12px;
 }
 
+.compact .overview {
+  margin: 0;
+  row-gap: 2px;
+}
+
+.compact .progress,
+.compact .row {
+  position: relative;
+}
+
+.threshold {
+  position: absolute;
+  inset-block: 0;
+  width: 2px;
+  background: var(--foreground);
+  box-shadow: 0 0 0 1px var(--background);
+}
+
+.compact .row {
+  padding-block: 6px;
+  grid-template-columns: minmax(0, 1fr) fit-content(50%);
+}
+
+.compact .symbol {
+  display: none;
+}
+
+.compact .categories > .row {
+  width: calc(100% - 18px);
+  margin-inline-start: 18px;
+}
+
+.bar {
+  position: absolute;
+  inset-inline-start: 0;
+  bottom: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--agent-blue-500);
+}
+
+.compact .detailSummary {
+  padding: 0;
+  align-items: center;
+  font-weight: inherit;
+}
+
+.compact .categories {
+  gap: 3px;
+}
+
+.basis {
+  float: inline-end;
+}
+
+.server {
+  padding-block: 7px;
+  cursor: pointer;
+}
+
+.skillGroup {
+  min-width: 0;
+}
+
+.skillGroupSummary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-block: 5px;
+  color: var(--chat-editor-text-secondary);
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.skillGroupSummary::-webkit-details-marker {
+  display: none;
+}
+
+.skillGroupSummary::before {
+  content: '\203A' / '';
+  width: 10px;
+  flex-shrink: 0;
+  transition: transform 0.12s ease;
+}
+
+.skillGroup[open] > .skillGroupSummary::before {
+  transform: rotate(90deg);
+}
+
+.skillGroupSummary:hover {
+  color: var(--agent-blue-500);
+}
+
+.skillGroupSummary:focus-visible,
+.detailNameButton:focus-visible {
+  outline: 2px solid var(--agent-blue-500);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.compact .detailName {
+  color: var(--foreground);
+}
+
+.compact .detailNameButton {
+  display: flex;
+  align-items: center;
+}
+
+.compact .detailPathButton {
+  direction: ltr;
+}
+
+.compact .directory {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compact .filename {
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (pointer: coarse) {
+  .compact .server,
+  .compact .skillGroupSummary,
+  .compact .detailNameButton,
+  .compact .detailSummary,
+  .compact .advancedSummary {
+    min-height: 44px;
+  }
+}
+
 .compact .metaLine {
   flex-direction: column;
   gap: 2px;

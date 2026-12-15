@@ -11,6 +11,8 @@ import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { getContextUsageLevel } from '../../utils/contextUsage';
 import { formatContextTokens as formatTokens } from '../../utils/formatTokenCount';
+import type { ContextInspectorTarget } from '../artifacts/contextInspectorTypes';
+import { renderContextUsageLiveDetails } from './ContextUsageInspectorDetails';
 import styles from './ContextUsageMessage.module.css';
 
 const SENTINEL = 'web-shell:context-usage:v1:';
@@ -66,9 +68,11 @@ function sortByTokens<T extends { tokens: number }>(items: readonly T[]): T[] {
 function ProgressBar({
   usedPercentage,
   bufferPercentage,
+  markThreshold,
 }: {
   usedPercentage: number;
   bufferPercentage: number;
+  markThreshold: boolean;
 }) {
   const usedLevel = getContextUsageLevel(usedPercentage);
   const usedCount = Math.min(usedPercentage, 100);
@@ -90,6 +94,12 @@ function ProgressBar({
       data-web-shell-context-meter
       aria-hidden="true"
     >
+      {markThreshold && (
+        <i
+          className={styles.threshold}
+          style={{ insetInlineEnd: `${bufferPercentage}%` }}
+        />
+      )}
       <span style={{ width: `${usedCount}%`, background: usedColor }} />
       <span
         style={{
@@ -130,6 +140,15 @@ function CategoryRow({
 }) {
   const row = (
     <span className={styles.row}>
+      {compact && contextWindowSize > 0 && (
+        <span
+          aria-hidden="true"
+          className={styles.bar}
+          style={{
+            width: `${Math.min(100, (tokens / contextWindowSize) * 100)}%`,
+          }}
+        />
+      )}
       <span
         className={`${styles.symbol} ${symbolClassName}`}
         aria-hidden="true"
@@ -184,30 +203,17 @@ function DetailRow({
   name,
   tokens,
   tokenLabel,
-  onOpen,
 }: {
   name: string;
   tokens: number;
   tokenLabel: string;
-  onOpen?: () => void;
 }) {
   return (
     <div className={styles.detailRow}>
       <span className={styles.secondary}>{'\u2514'} </span>
-      {onOpen ? (
-        <button
-          type="button"
-          className={styles.detailNameButton}
-          title={name}
-          onClick={onOpen}
-        >
-          {name}
-        </button>
-      ) : (
-        <span className={styles.detailName} title={name}>
-          {name}
-        </span>
-      )}
+      <span className={styles.detailName} title={name}>
+        {name}
+      </span>
       <span className={styles.value}>
         {formatTokens(tokens)} {tokenLabel}
       </span>
@@ -215,35 +221,25 @@ function DetailRow({
   );
 }
 
-function DetailSection({
+function StaticDetailSection({
   items,
-  getName,
   tokenLabel,
-  onOpen,
 }: {
   items: readonly (ContextUsageToolDetail | ContextUsageMemoryDetail)[];
-  getName: (item: ContextUsageToolDetail | ContextUsageMemoryDetail) => string;
   tokenLabel: string;
-  onOpen?: (item: ContextUsageMemoryDetail) => void;
 }) {
   const sorted = sortByTokens(items);
   if (sorted.length === 0) return null;
   return (
     <>
       {sorted.map((item) => {
-        // Only real files (those carrying an absolute path) are openable;
-        // synthetic aggregates such as the auto-memory prompt are not.
-        const handleOpen =
-          onOpen && 'absolutePath' in item && item.absolutePath
-            ? () => onOpen(item)
-            : undefined;
+        const name = 'path' in item ? item.path : item.name;
         return (
           <DetailRow
-            key={getName(item)}
-            name={getName(item)}
+            key={name}
+            name={name}
             tokens={item.tokens}
             tokenLabel={tokenLabel}
-            onOpen={handleOpen}
           />
         );
       })}
@@ -251,35 +247,27 @@ function DetailSection({
   );
 }
 
-function SkillsSection({
+function StaticSkillsSection({
   skills,
   labels,
 }: {
   skills: readonly ContextUsageSkillDetail[];
-  labels: {
-    bodyLoaded: string;
-    tokens: string;
-  };
+  labels: { bodyLoaded: string; tokens: string };
 }) {
   const sorted = [...skills].sort((a, b) => {
     if (!a.loaded !== !b.loaded) return a.loaded ? -1 : 1;
     return b.tokens + (b.bodyTokens ?? 0) - (a.tokens + (a.bodyTokens ?? 0));
   });
   if (sorted.length === 0) return null;
-
   return (
     <>
       {sorted.map((skill) => (
         <div key={skill.name} className={styles.skillBlock}>
-          <div className={styles.detailRow}>
-            <span className={styles.secondary}>{'\u2514'} </span>
-            <span className={styles.detailName} title={skill.name}>
-              {skill.name}
-            </span>
-            <span className={styles.value}>
-              {formatTokens(skill.tokens)} {labels.tokens}
-            </span>
-          </div>
+          <DetailRow
+            name={skill.name}
+            tokens={skill.tokens}
+            tokenLabel={labels.tokens}
+          />
           {skill.loaded && skill.bodyTokens != null && skill.bodyTokens > 0 && (
             <div className={styles.subDetailRow}>
               <span className={styles.secondary}>{'  \u2514'} </span>
@@ -300,6 +288,7 @@ export function ContextUsageMessage({
   onShowDetail,
   compact = false,
   onOpenMemoryFile,
+  onInspectTarget,
 }: {
   status: ContextUsageReading;
   /** Run /context detail, exactly like typing it. */
@@ -307,6 +296,8 @@ export function ContextUsageMessage({
   compact?: boolean;
   /** Open a memory file row in a read-only preview. */
   onOpenMemoryFile?: (file: ContextUsageMemoryDetail) => void;
+  /** Open a read-only context inspector preview for a skill, tool, or auto-memory entry. */
+  onInspectTarget?: (target: ContextInspectorTarget) => void;
 }) {
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
@@ -329,6 +320,69 @@ export function ContextUsageMessage({
     hideRatio: windowUnknown,
   };
   const hasDetails = usage.showDetails;
+  const reserve = breakdown.autocompactBuffer ?? 0;
+  const hasThreshold = compact && reserve > 0 && reserve < contextWindowSize;
+  const categories: Array<{
+    label: string;
+    tokens: number | undefined;
+    items?: readonly (ContextUsageToolDetail | ContextUsageMemoryDetail)[];
+    skills?: readonly ContextUsageSkillDetail[];
+    inspectKind?: 'builtin_tool' | 'mcp_tool' | 'auto_memory';
+  }> = [
+    { label: t('contextUsage.systemPrompt'), tokens: breakdown.systemPrompt },
+    {
+      label: t('contextUsage.builtinTools'),
+      tokens: breakdown.builtinTools,
+      items: usage.builtinTools,
+      inspectKind: 'builtin_tool',
+    },
+    {
+      label: t('contextUsage.mcpTools'),
+      tokens: breakdown.mcpTools || undefined,
+      items: usage.mcpTools,
+      inspectKind: 'mcp_tool',
+    },
+    {
+      label: t('contextUsage.instructionFiles'),
+      tokens: breakdown.instructionFiles,
+      items: usage.instructionFiles,
+    },
+    {
+      label: t(
+        breakdown.instructionFiles === undefined
+          ? 'contextUsage.memoryFiles'
+          : 'contextUsage.autoMemory',
+      ),
+      tokens: breakdown.memoryFiles,
+      items: usage.memoryFiles,
+      ...(breakdown.instructionFiles !== undefined
+        ? { inspectKind: 'auto_memory' as const }
+        : {}),
+    },
+    {
+      label: t('contextUsage.skills'),
+      tokens: breakdown.skills,
+      skills: usage.skills,
+    },
+    {
+      label: t('contextUsage.startupContext'),
+      tokens: breakdown.startupContext || undefined,
+    },
+    {
+      label: t('contextUsage.messages'),
+      tokens:
+        hasTokenCount || breakdown.messages > 0
+          ? breakdown.messages
+          : undefined,
+    },
+  ];
+  if (compact) categories.sort((a, b) => (b.tokens ?? 0) - (a.tokens ?? 0));
+  const estimatesFit =
+    hasTokenCount &&
+    !windowUnknown &&
+    categories.reduce((sum, row) => sum + (row.tokens ?? 0), 0) <=
+      usage.totalTokens;
+  const scale = estimatesFit ? usage.totalTokens : (categories[0].tokens ?? 0);
 
   return (
     <section
@@ -405,10 +459,19 @@ export function ContextUsageMessage({
             )}
             {!windowUnknown && (
               <span className={styles.remaining}>
-                {t('contextUsage.remaining')}{' '}
+                {t(
+                  hasThreshold
+                    ? 'contextUsage.beforeCompression'
+                    : 'contextUsage.remaining',
+                )}{' '}
                 <strong>
                   {formatTokens(
-                    Math.max(0, contextWindowSize - usage.totalTokens),
+                    Math.max(
+                      0,
+                      contextWindowSize -
+                        usage.totalTokens -
+                        (hasThreshold ? reserve : 0),
+                    ),
                   )}
                 </strong>
               </span>
@@ -426,142 +489,108 @@ export function ContextUsageMessage({
             <ProgressBar
               usedPercentage={Math.min(percentage, 100)}
               bufferPercentage={bufferPercentage}
+              markThreshold={hasThreshold}
             />
           )}
-          <CategoryRow
-            {...categoryProps}
-            label={t('contextUsage.used')}
-            tokens={usage.totalTokens}
-            symbolClassName={isOverLimit ? styles.error : styles.accent}
-            isOverLimit={isOverLimit}
-          />
-          {/* Annotation, not a category: the cached prefix spans several categories. */}
-          {(breakdown.cachedTokens ?? 0) > 0 && (
-            <CategoryRow
-              {...categoryProps}
-              label={t('contextUsage.cachedPrefix')}
-              tokens={breakdown.cachedTokens!}
-              symbolClassName={styles.secondary}
-            />
-          )}
-          {breakdown.freeSpace !== undefined && (
-            <CategoryRow
-              {...categoryProps}
-              label={t('contextUsage.free')}
-              tokens={breakdown.freeSpace}
-              symbolClassName={styles.secondary}
-            />
-          )}
-          {breakdown.autocompactBuffer !== undefined && (
-            <CategoryRow
-              {...categoryProps}
-              label={t('contextUsage.autocompactBuffer')}
-              tokens={breakdown.autocompactBuffer}
-              symbolClassName={styles.warning}
-            />
+          {compact ? (
+            (breakdown.cachedTokens ?? 0) > 0 && (
+              <span className={styles.secondary}>
+                {t('contextUsage.cachedPrefix')}{' '}
+                {formatTokens(breakdown.cachedTokens!)}
+              </span>
+            )
+          ) : (
+            <>
+              <CategoryRow
+                {...categoryProps}
+                label={t('contextUsage.used')}
+                tokens={usage.totalTokens}
+                symbolClassName={isOverLimit ? styles.error : styles.accent}
+                isOverLimit={isOverLimit}
+              />
+              {/* Annotation, not a category: the cached prefix spans several categories. */}
+              {(breakdown.cachedTokens ?? 0) > 0 && (
+                <CategoryRow
+                  {...categoryProps}
+                  label={t('contextUsage.cachedPrefix')}
+                  tokens={breakdown.cachedTokens!}
+                  symbolClassName={styles.secondary}
+                />
+              )}
+              {breakdown.freeSpace !== undefined && (
+                <CategoryRow
+                  {...categoryProps}
+                  label={t('contextUsage.free')}
+                  tokens={breakdown.freeSpace}
+                  symbolClassName={styles.secondary}
+                />
+              )}
+              {breakdown.autocompactBuffer !== undefined && (
+                <CategoryRow
+                  {...categoryProps}
+                  label={t('contextUsage.autocompactBuffer')}
+                  tokens={breakdown.autocompactBuffer}
+                  symbolClassName={styles.warning}
+                />
+              )}
+            </>
           )}
         </>
       )}
-      <details className={styles.advanced} open={!compact || !hasTokenCount}>
+      <details className={styles.advanced} open>
         <summary className={styles.advancedSummary}>
-          {t('contextUsage.advanced')}
+          {compact ? t('contextUsage.composition') : t('contextUsage.advanced')}
+          {compact && estimatesFit && (
+            <span className={styles.basis}>{t('contextUsage.ofUsed')}</span>
+          )}
         </summary>
         <div className={styles.categories}>
-          <CategoryRow
-            {...categoryProps}
-            label={t('contextUsage.systemPrompt')}
-            tokens={breakdown.systemPrompt}
-          />
-          <CategoryRow
-            {...categoryProps}
-            label={t('contextUsage.builtinTools')}
-            tokens={breakdown.builtinTools}
-          >
-            {hasDetails && usage.builtinTools.length > 0 ? (
-              <DetailSection
-                items={usage.builtinTools}
-                getName={(item) => ('name' in item ? item.name : item.path)}
-                tokenLabel={t('contextUsage.tokens')}
-              />
-            ) : undefined}
-          </CategoryRow>
-          {breakdown.mcpTools > 0 && (
-            <CategoryRow
-              {...categoryProps}
-              label={t('contextUsage.mcpTools')}
-              tokens={breakdown.mcpTools}
-            >
-              {hasDetails && usage.mcpTools.length > 0 ? (
-                <DetailSection
-                  items={usage.mcpTools}
-                  getName={(item) => ('name' in item ? item.name : item.path)}
-                  tokenLabel={t('contextUsage.tokens')}
-                />
-              ) : undefined}
-            </CategoryRow>
-          )}
-          {breakdown.instructionFiles !== undefined && (
-            <CategoryRow
-              {...categoryProps}
-              label={t('contextUsage.instructionFiles')}
-              tokens={breakdown.instructionFiles}
-            >
-              {hasDetails && (usage.instructionFiles?.length ?? 0) > 0 ? (
-                <DetailSection
-                  items={usage.instructionFiles!}
-                  getName={(item) => ('path' in item ? item.path : item.name)}
-                  tokenLabel={t('contextUsage.tokens')}
-                  onOpen={onOpenMemoryFile}
-                />
-              ) : undefined}
-            </CategoryRow>
-          )}
-          <CategoryRow
-            {...categoryProps}
-            label={t(
-              breakdown.instructionFiles === undefined
-                ? 'contextUsage.memoryFiles'
-                : 'contextUsage.autoMemory',
-            )}
-            tokens={breakdown.memoryFiles}
-          >
-            {hasDetails && usage.memoryFiles.length > 0 ? (
-              <DetailSection
-                items={usage.memoryFiles}
-                getName={(item) => ('path' in item ? item.path : item.name)}
-                tokenLabel={t('contextUsage.tokens')}
-                onOpen={onOpenMemoryFile}
-              />
-            ) : undefined}
-          </CategoryRow>
-          <CategoryRow
-            {...categoryProps}
-            label={t('contextUsage.skills')}
-            tokens={breakdown.skills}
-          >
-            {hasDetails && usage.skills.length > 0 ? (
-              <SkillsSection
-                skills={usage.skills}
-                labels={{
-                  bodyLoaded: t('contextUsage.bodyLoaded'),
-                  tokens: t('contextUsage.tokens'),
-                }}
-              />
-            ) : undefined}
-          </CategoryRow>
-          {(breakdown.startupContext ?? 0) > 0 && (
-            <CategoryRow
-              {...categoryProps}
-              label={t('contextUsage.startupContext')}
-              tokens={breakdown.startupContext!}
-            />
-          )}
-          {(hasTokenCount || breakdown.messages > 0) && (
-            <CategoryRow
-              {...categoryProps}
-              label={t('contextUsage.messages')}
-              tokens={breakdown.messages}
-            />
+          {categories.map(
+            ({ label, tokens, items, skills, inspectKind }) =>
+              tokens !== undefined && (
+                <CategoryRow
+                  key={label}
+                  {...categoryProps}
+                  label={label}
+                  tokens={tokens}
+                  contextWindowSize={compact ? scale : contextWindowSize}
+                  hideRatio={compact ? !estimatesFit : windowUnknown}
+                >
+                  {hasDetails && (items?.length || skills?.length) ? (
+                    renderContextUsageLiveDetails ? (
+                      renderContextUsageLiveDetails({
+                        compact,
+                        hasWorkspaceCwd: status.workspaceCwd !== undefined,
+                        items,
+                        skills,
+                        isMcpCategory: items === usage.mcpTools,
+                        inspectKind,
+                        tokenLabel: t('contextUsage.tokens'),
+                        bodyLoadedLabel: t('contextUsage.bodyLoaded'),
+                        loadedGroupLabel: t('contextUsage.skillsLoadedGroup'),
+                        descriptionGroupLabel: t(
+                          'contextUsage.skillsDescriptionGroup',
+                        ),
+                        onOpenMemoryFile,
+                        onInspectTarget,
+                      })
+                    ) : items?.length ? (
+                      <StaticDetailSection
+                        items={items}
+                        tokenLabel={t('contextUsage.tokens')}
+                      />
+                    ) : skills?.length ? (
+                      <StaticSkillsSection
+                        skills={skills}
+                        labels={{
+                          bodyLoaded: t('contextUsage.bodyLoaded'),
+                          tokens: t('contextUsage.tokens'),
+                        }}
+                      />
+                    ) : undefined
+                  ) : undefined}
+                </CategoryRow>
+              ),
           )}
         </div>
       </details>

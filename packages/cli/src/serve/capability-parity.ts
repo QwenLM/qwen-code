@@ -264,6 +264,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SESSION_CONTEXT_USAGE',
   },
+  session_context_preview: NO_MANAGED_EQUIVALENT(
+    'no Managed session context preview route yet',
+  ),
   session_supported_commands: NO_MANAGED_EQUIVALENT(
     'no Managed supported-commands route',
   ),

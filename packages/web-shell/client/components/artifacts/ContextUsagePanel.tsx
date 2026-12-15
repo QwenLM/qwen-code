@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { RefreshCwIcon } from 'lucide-react';
 import type {
   DaemonContextMemoryDetail,
@@ -14,6 +14,11 @@ import type {
   ContextCompressionControls,
   ContextUsageControls,
 } from '../../hooks/useContextUsageControls';
+import { ContextInspectorPreviewDialog } from './ContextInspectorPreviewDialog';
+import type {
+  ContextInspectorReader,
+  ContextInspectorTarget,
+} from './contextInspectorTypes';
 import type {
   ContextUsageReading,
   ContextUsageSource,
@@ -33,12 +38,58 @@ interface InFlightSourceRead {
   promise: Promise<ContextUsageReading | null>;
 }
 
+interface Samples {
+  at: Date;
+  model: string;
+  windowSize: number;
+  totals: number[];
+}
+
+function collect(usage: ContextUsageReading['usage']) {
+  const {
+    modelName: model,
+    contextWindowSize: windowSize,
+    totalTokens,
+  } = usage;
+  const at = new Date();
+  return (previous?: Samples): Samples | undefined => {
+    if (!Number.isFinite(totalTokens) || totalTokens <= 0) return undefined;
+    const totals =
+      previous?.model === model && previous.windowSize === windowSize
+        ? previous.totals
+        : [];
+    return {
+      at,
+      model,
+      windowSize,
+      totals:
+        usage.contextWindowKnown === false ||
+        !Number.isFinite(windowSize) ||
+        windowSize <= 0
+          ? []
+          : totals.at(-1) === totalTokens
+            ? totals
+            : [...totals.slice(-11), totalTokens],
+    };
+  };
+}
+
+function trendPoints({ totals, windowSize }: Samples) {
+  const max = Math.max(windowSize, ...totals);
+  const step = 70 / (totals.length - 1);
+  return totals
+    .map((total, i) => `${1 + step * i},${19 - (18 * total) / max}`)
+    .join(' ');
+}
+
 export function ContextUsagePanel({
   sessionActions,
   sessionId,
   controls,
   onOpenMemoryFile,
   source,
+  inspectorReader,
+  canInspectContextPreview,
   notices,
 }: {
   sessionActions?: DaemonSessionActions;
@@ -51,13 +102,37 @@ export function ContextUsagePanel({
   ) => void;
   /** Backend-neutral reader; replaces the daemon transport when present. */
   source?: ContextUsageSource;
+  /** Optional backend-neutral preview reader for P0/P1/P2 inspection. */
+  inspectorReader?: ContextInspectorReader;
+  /** Whether the active host advertised `session_context_preview`. */
+  canInspectContextPreview?: boolean;
   /** Backend-specific honesty annotations rendered above the reading. */
   notices?: ReactNode;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const [samples, setSamples] = useState<Samples>();
   const [status, setStatus] = useState<ContextUsageReading | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<false | 'transient' | 'hard'>(false);
+  const [activeInspectTarget, setActiveInspectTarget] =
+    useState<ContextInspectorTarget | null>(null);
+
+  const getContextPreview = sessionActions?.getContextPreview;
+  const activeInspectorReader = useMemo<
+    ContextInspectorReader | undefined
+  >(() => {
+    if (inspectorReader) return inspectorReader;
+    if (source || !canInspectContextPreview) return undefined;
+    if (!getContextPreview) return undefined;
+    return {
+      readPreview: (request, opts) => getContextPreview(request, opts),
+    };
+  }, [inspectorReader, source, canInspectContextPreview, getContextPreview]);
+  const hasInspectorReader = Boolean(activeInspectorReader);
+
+  useEffect(() => {
+    setActiveInspectTarget(null);
+  }, [sessionId, hasInspectorReader]);
   const compressionRevision = useRef(0);
   const refreshRef = useRef<(queue?: boolean) => void>(() => {});
   // Outlives the effect closure so a StrictMode-replayed mount reuses the
@@ -81,10 +156,17 @@ export function ContextUsagePanel({
       (compressionResult.kind !== 'completed' || !error),
   );
 
+  const compressingSession = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (compressionResult?.kind === 'completed') {
+      const completedHere = compressingSession.current === sessionId;
+      if (compressionResult.usage.sessionId !== sessionId) return;
       compressionRevision.current++;
       setStatus(compressionResult.usage);
+      // A retained result can restore the display, but has no collection time.
+      setSamples(
+        completedHere ? collect(compressionResult.usage.usage) : undefined,
+      );
       setError(false);
     } else if (
       sourceRef.current &&
@@ -94,7 +176,13 @@ export function ContextUsagePanel({
       // Managed compression results carry no usage payload; re-read instead.
       refreshRef.current(true);
     }
-  }, [compressionResult]);
+  }, [compressionResult, sessionId]);
+
+  useEffect(() => {
+    compressingSession.current = liveControls?.compressing
+      ? sessionId
+      : undefined;
+  }, [sessionId, liveControls?.compressing]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -116,11 +204,13 @@ export function ContextUsagePanel({
     let active = true;
     let pending = false;
     let queued = false;
+    setSamples(undefined);
     const previousResult = controlsRef.current?.result;
     setStatus((current) =>
       current?.sessionId === sessionId
         ? current
-        : previousResult?.kind === 'completed'
+        : previousResult?.kind === 'completed' &&
+            previousResult.usage.sessionId === sessionId
           ? previousResult.usage
           : null,
     );
@@ -190,7 +280,9 @@ export function ContextUsagePanel({
               : null;
         }
         if (!active || revision !== compressionRevision.current) return;
+        if (queued) return;
         setStatus(snapshot);
+        setSamples(snapshot ? collect(snapshot.usage) : undefined);
       } catch (err) {
         if (!active || revision !== compressionRevision.current) return;
         setError(isTransientSessionReadError(err) ? 'transient' : 'hard');
@@ -276,6 +368,34 @@ export function ContextUsagePanel({
           {t('contextUsage.previousReading')}
         </div>
       )}
+      {error !== 'hard' && hasReader && status && samples && (
+        <div className={styles.samples}>
+          <time dateTime={samples.at.toISOString()}>
+            {t('contextUsage.sampledAt', {
+              time: samples.at.toLocaleTimeString(language),
+            })}
+          </time>
+          {samples.totals.length > 1 && (
+            <span className={styles.trend}>
+              {t('contextUsage.samples', { count: samples.totals.length })}
+              <svg
+                viewBox="0 0 72 20"
+                width="72"
+                height="20"
+                role="img"
+                aria-label={samples.totals.join(' → ')}
+              >
+                <polyline
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  points={trendPoints(samples)}
+                />
+              </svg>
+            </span>
+          )}
+        </div>
+      )}
       {error === 'hard' ? (
         <div className={styles.state} role="alert">
           <span>{t('contextUsage.loadError')}</span>
@@ -310,10 +430,23 @@ export function ContextUsagePanel({
                 }
               : undefined
           }
+          onInspectTarget={
+            activeInspectorReader ? setActiveInspectTarget : undefined
+          }
         />
       ) : (
         <div className={styles.state}>{t('contextUsage.unavailable')}</div>
       )}
+      {status?.sessionId === sessionId &&
+        activeInspectorReader &&
+        activeInspectTarget && (
+          <ContextInspectorPreviewDialog
+            sessionId={sessionId}
+            target={activeInspectTarget}
+            reader={activeInspectorReader}
+            onClose={() => setActiveInspectTarget(null)}
+          />
+        )}
     </div>
   );
 }

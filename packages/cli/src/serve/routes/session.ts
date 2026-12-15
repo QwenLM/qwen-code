@@ -5,6 +5,7 @@
  */
 
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
+import { forwardSessionContextPreviewRead } from './context-preview-route.js';
 import { forwardSessionTaskRuntimeRead } from './shell-task-runtime-route.js';
 import {
   sendSessionStatsConditional,
@@ -8649,6 +8650,29 @@ export function registerSessionRoutes(
             detail: req.query['detail'] === 'true',
           }),
         );
+      },
+    ),
+  );
+
+  app.get(
+    '/session/:id/context-preview',
+    withOwnerReadSession(
+      'GET /session/:id/context-preview',
+      async (req, res, sessionId, runtime) => {
+        const result = await forwardSessionContextPreviewRead(
+          runtime.bridge,
+          sessionId,
+          req.query as Record<string, unknown>,
+          runtime.trusted,
+        );
+        if (!result.ok) {
+          res.status(400).json({
+            error: result.error,
+            code: 'invalid_context_preview_request',
+          });
+          return;
+        }
+        res.status(200).json(result.data);
       },
     ),
   );

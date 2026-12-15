@@ -13,6 +13,7 @@ import {
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import { handleChapterTitle } from './chapter-title.js';
+import { handleSessionContextPreviewExtMethod } from './context-preview-collector.js';
 import {
   proposeMemoryImport,
   type MemoryImportModelInput,
@@ -11144,6 +11145,21 @@ class QwenAgent implements Agent {
         return (await this.buildSessionContextUsageStatus(
           sessionId,
           params['detail'] === true,
+        )) as unknown as Record<string, unknown>;
+      }
+      case SERVE_STATUS_EXT_METHODS.sessionContextPreview: {
+        const sessionId = params['sessionId'];
+        if (typeof sessionId !== 'string' || sessionId.length === 0) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Invalid or missing sessionId',
+          );
+        }
+        const session = this.sessionOrThrow(sessionId);
+        return (await handleSessionContextPreviewExtMethod(
+          session.getConfig(),
+          sessionId,
+          params,
         )) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.sessionSupportedCommands: {

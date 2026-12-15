@@ -973,6 +973,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_preflight',
   'session_context',
   'session_context_usage',
+  'session_context_preview',
   'session_supported_commands',
   'session_tasks',
   'session_agents',
@@ -3119,6 +3120,22 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
     async getSessionContextUsageStatus(sessionId, opts) {
       sessionContextUsageCalls.push(sessionId);
       return sessionContextUsageImpl(sessionId, opts);
+    },
+    async getSessionContextPreviewStatus(sessionId, _request) {
+      return {
+        v: 1,
+        sessionId,
+        workspaceCwd: '/repo',
+        capturedAt: '2026-12-15T00:00:00.000Z',
+        preview: {
+          kind: 'auto_memory',
+          recallMode: 'legacy',
+          protectedInstructionsOmitted: true,
+          catalogEvidence: 'unavailable',
+          entries: [],
+          redactedCount: 0,
+        },
+      };
     },
     async getSessionSupportedCommandsStatus(sessionId) {
       sessionSupportedCommandsCalls.push(sessionId);

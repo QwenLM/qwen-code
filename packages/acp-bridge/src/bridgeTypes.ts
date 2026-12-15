@@ -83,6 +83,8 @@ import type {
   ServeWorkspaceMcpToolsStatus,
   ServeWorkspaceMcpResourcesStatus,
   ServeWorkspaceToolsStatus,
+  ServeSessionContextPreviewRequest,
+  ServeSessionContextPreviewStatus,
   ServeSessionContextUsageStatus,
   ServeSessionStatsStatus,
   SessionModelUsage,
@@ -3015,6 +3017,13 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     opts?: { detail?: boolean },
   ): Promise<ServeSessionContextUsageStatus>;
+
+  /** Read one on-demand read-only context item preview for a live session. */
+  getSessionContextPreviewStatus(
+    sessionId: string,
+    request: ServeSessionContextPreviewRequest,
+    opts?: { trusted?: boolean },
+  ): Promise<ServeSessionContextPreviewStatus>;
 
   /** Read slash-command/skill command availability for a live session. */
   getSessionSupportedCommandsStatus(
