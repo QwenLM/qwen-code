@@ -1153,7 +1153,10 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-testid="split-new-session"]',
     )!;
-    expect(trigger.disabled).toBe(false);
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.title).toBe(
+      'No trusted workspace is available for a new pane.',
+    );
     await act(async () => {
       trigger.click();
       await Promise.resolve();
@@ -1161,6 +1164,22 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     });
     expect(workspaceClient.createOrAttachSession).not.toHaveBeenCalled();
     expect(onPanesChange).not.toHaveBeenCalled();
+  });
+
+  it('disables legacy creation when no workspace cwd can be resolved', () => {
+    connectionState = {
+      sessionId: 's1',
+      workspaceCwd: '',
+      capabilities: { features: [] },
+    };
+    renderSplit({ sessionIds: ['s1', 's2'], onPanesChange: vi.fn() });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.title).toBe(
+      'No trusted workspace is available for a new pane.',
+    );
   });
 
   it('allows a locked trusted workspace from the merged list before the capability snapshot includes it', async () => {

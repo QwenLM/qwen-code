@@ -1141,7 +1141,9 @@ export function SplitView({
   }, [workspaceCwd, includeOtherWorkspaces, advertisedWorkspaces]);
   const canCreateInTrustedWorkspace = useMemo(() => {
     if (hasSessionAdapter) return false;
-    if (!advertisedWorkspaces) return true;
+    if (!advertisedWorkspaces) {
+      return Boolean(workspaceCwd ?? workspace.workspaceCwd);
+    }
     if (workspaceCwd) {
       const entry = advertisedWorkspaces.find((ws) => ws.cwd === workspaceCwd);
       // A locked cwd absent from the daemon's advertised list cannot be
@@ -1149,10 +1151,9 @@ export function SplitView({
       return Boolean(entry && entry.kind !== 'live' && entry.trusted);
     }
     if (!includeOtherWorkspaces) {
-      const primary =
-        advertisedWorkspaces.find((ws) => ws.primary) ??
-        advertisedWorkspaces[0];
-      return primary ? primary.kind !== 'live' && primary.trusted : false;
+      const targetCwd = workspace.workspaceCwd;
+      const entry = advertisedWorkspaces.find((ws) => ws.cwd === targetCwd);
+      return Boolean(entry && entry.kind !== 'live' && entry.trusted);
     }
     return trustedWorkspaces.length > 0;
   }, [
@@ -1160,6 +1161,7 @@ export function SplitView({
     includeOtherWorkspaces,
     trustedWorkspaces.length,
     workspaceCwd,
+    workspace.workspaceCwd,
     hasSessionAdapter,
   ]);
   const createEligibilityRef = useRef({

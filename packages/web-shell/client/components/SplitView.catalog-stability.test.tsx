@@ -215,6 +215,7 @@ describe('SplitView catalog and capability stability', () => {
     renderSplit({ sessionIds: ['s2'], onPanesChange });
     await flushAsync();
     await flushAsync();
+    expect(onPanesChange).toHaveBeenCalledTimes(1);
     expect(onPanesChange).toHaveBeenCalledWith([]);
   });
 });

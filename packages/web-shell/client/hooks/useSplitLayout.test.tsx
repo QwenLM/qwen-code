@@ -511,6 +511,20 @@ describe('useSplitLayout hook', () => {
     }
   });
 
+  it('preserves tuned survivor ratios when grid drops to two panes', () => {
+    let width = 1600;
+    const hook = mountHook(['s1', 's2', 's3'], () => width);
+    act(() => hook.latest().jumpDividerExtreme(0, 'max', width));
+    const tuned = hook.latest().weights;
+    expect(tuned.s1).toBeGreaterThan(tuned.s2!);
+    act(() => hook.latest().setLayoutMode('grid'));
+
+    width = 610;
+    hook.rerender(['s1', 's2']);
+    const after = hook.latest().weights;
+    expect(after.s1! / after.s2!).toBeCloseTo(tuned.s1! / tuned.s2!, 6);
+  });
+
   it('reconciles the raw survivor record before the next pane add', () => {
     const hook = mountHook(['s1', 's2', 's3'], () => 2560);
     act(() => hook.latest().jumpDividerExtreme(0, 'min', 1820));

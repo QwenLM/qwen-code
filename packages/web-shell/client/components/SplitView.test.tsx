@@ -1604,6 +1604,7 @@ describe('SplitView', () => {
     // before the other-workspace fan-out has resolved, so its workspace is not
     // yet known.
     render({ sessionIds: ['b1'] });
+    const firstPane = container!.querySelector('[data-session="b1"]');
     const workspaceOf = () =>
       container!
         .querySelector('[data-session="b1"]')
@@ -1622,9 +1623,10 @@ describe('SplitView', () => {
     });
     await flushAsync();
 
-    // Once `workspaceCwdById` populates, the pane key flips from `b1:` to
+    // Once `workspaceCwdById` populates, the pane key flips from `b1:/w` to
     // `b1:/wsB`, so the pane remounts bound to /wsB (never left on the primary
     // cwd, which would 409 the attach).
+    expect(container!.querySelector('[data-session="b1"]')).not.toBe(firstPane);
     expect(workspaceOf()).toBe('/wsB');
   });
 
