@@ -226,6 +226,7 @@ import {
   findComposerTaskTab,
   getRemoteRunChipTasks,
   isComposerTask,
+  lockedWorkspaceTabs,
   sessionTabId,
   type ComposerChipTask,
 } from './utils/composerTasks';
@@ -7008,10 +7009,10 @@ export function App({
       task: Pick<
         DaemonSessionSubSessionTaskStatus,
         'sessionId' | 'workspaceCwd' | 'label'
-      > & { remote?: RemoteSessionTarget },
+      > & { remote?: RemoteSessionTarget; repliedHere?: boolean },
     ) => {
       // A remote session's workspace is on its own daemon, not this view's.
-      const locked = !task.remote && lockedWorkspaceCwd;
+      const locked = !task.remote && !task.repliedHere && lockedWorkspaceCwd;
       if (locked && task.workspaceCwd !== lockedWorkspaceCwd) {
         pushToast('error', t('send.workspaceLocked'));
         return;
@@ -7023,6 +7024,7 @@ export function App({
         sessionId: task.sessionId,
         workspaceCwd: task.workspaceCwd,
         remote: task.remote,
+        ...(task.repliedHere ? { repliedHere: true } : {}),
       };
       setArtifactPanelTabs((tabs) =>
         tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
@@ -7667,13 +7669,38 @@ export function App({
           if (task?.kind === 'monitor' || task?.kind === 'shell') {
             const crossSessionActions: DaemonSessionActions = {
               ...sessionActions,
-              getTasks: () =>
-                workspace.client.sessionTasks(tab.sourceSessionId),
-              getTaskRuntime: (taskId) =>
-                workspace.client.sessionTaskRuntime(
-                  tab.sourceSessionId,
-                  taskId,
-                ),
+              getTasks: (opts) => {
+                const queryOpts = {
+                  ...(opts?.includeSubSessions
+                    ? { includeSubSessions: true }
+                    : {}),
+                  ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
+                    ? { includeRemoteSubSessions: true }
+                    : {}),
+                  ...(opts?.includeMonitorEvents
+                    ? { includeMonitorEvents: true }
+                    : {}),
+                };
+                return Object.keys(queryOpts).length > 0
+                  ? workspace.client.sessionTasks(
+                      tab.sourceSessionId,
+                      undefined,
+                      queryOpts,
+                    )
+                  : workspace.client.sessionTasks(tab.sourceSessionId);
+              },
+              getTaskRuntime: (taskId, options) =>
+                options !== undefined
+                  ? workspace.client.sessionTaskRuntime(
+                      tab.sourceSessionId,
+                      taskId,
+                      undefined,
+                      options,
+                    )
+                  : workspace.client.sessionTaskRuntime(
+                      tab.sourceSessionId,
+                      taskId,
+                    ),
               cancelTask: (taskId, kind) =>
                 workspace.client.sessionTaskCancel(
                   tab.sourceSessionId,
@@ -26973,12 +27000,7 @@ export function App({
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
     onOpenArtifact: openArtifactPanel,
-    tabs: lockedWorkspaceCwd
-      ? artifactPanelTabs.filter(
-          (tab) =>
-            tab.kind !== 'session' || tab.workspaceCwd === lockedWorkspaceCwd,
-        )
-      : artifactPanelTabs,
+    tabs: lockedWorkspaceTabs(artifactPanelTabs, lockedWorkspaceCwd),
     contextUsageControls,
     activeTabId: activeArtifactPanelTabId,
     reviewChanges,
@@ -30187,6 +30209,7 @@ export function App({
                                     sessionId: request.sessionId,
                                     workspaceCwd,
                                     label: request.title,
+                                    repliedHere: true,
                                   });
                                 }}
                               >

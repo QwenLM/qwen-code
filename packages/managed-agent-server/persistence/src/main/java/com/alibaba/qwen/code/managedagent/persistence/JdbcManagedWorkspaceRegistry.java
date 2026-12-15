@@ -408,7 +408,11 @@ public class JdbcManagedWorkspaceRegistry
         var external = IntStream.range(0, rows.size())
                 .filter(index -> managedExternal(rows.get(index).storageKind()))
                 .boxed().toList();
-        if (external.isEmpty() || !externalFilesAvailable() && !externalShellAvailable()) {
+        if (external.isEmpty()) {
+            return result;
+        }
+        boolean admitsEphemeral = externalFilesAvailable() || externalExtensionsAvailable();
+        if (!admitsEphemeral && !externalShellAvailable()) {
             return result;
         }
         Map<String, ExternalStorageRegistrationStore.RegistrationState> states =
@@ -417,7 +421,8 @@ public class JdbcManagedWorkspaceRegistry
         for (int index : external) {
             WorkspaceRow row = rows.get(index);
             var state = states.get(row.storageId());
-            result[index] = "ACTIVE".equals(row.state())
+            result[index] = (admitsEphemeral || "EXTERNAL".equals(row.storageKind()))
+                    && "ACTIVE".equals(row.state())
                     && "ROOT".equals(row.workspaceKind())
                     && WorkspaceExecutionProfile.CONTEXT_CONFIG_REF
                             .equals(descriptorRef(row.configRef(), row.policyRef()))
