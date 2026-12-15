@@ -621,6 +621,7 @@ describe('useContextUsageControls', () => {
     expect(h.controls.compressing).toBe(true);
     expect(h.controls.cancelCompress?.()).toBe(true);
     expect(signal?.aborted).toBe(true);
+    expect(h.controls.cancelCompress?.()).toBe(false);
     await act(async () => {
       await operation;
     });

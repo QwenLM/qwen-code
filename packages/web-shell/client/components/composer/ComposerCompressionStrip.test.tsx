@@ -271,14 +271,14 @@ describe('ComposerCompressionStrip', () => {
     });
     await h.render({
       controls: controls({
-        result: { kind: 'completed', usage: usageStatus(90_000, 100_000) },
+        result: { kind: 'completed', usage: usageStatus(84_200, 100_000) },
       }),
-      tokenCount: 90_000,
+      tokenCount: 84_200,
       contextWindow: 100_000,
       sessionId: 's1',
     });
     const text = h.strip()?.textContent ?? '';
-    expect(text).toContain('Context compressed: 84.2% → 90.0%');
+    expect(text).toContain('Context compressed: 84.2% → 84.2%');
     expect(text).not.toContain('released');
   });
 
