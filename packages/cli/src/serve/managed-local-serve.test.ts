@@ -104,6 +104,9 @@ describe('Managed local service environment', () => {
       models,
     );
     expect(JSON.parse(environment['SPRING_APPLICATION_JSON']!)).toEqual({
+      'server.address': '127.0.0.1',
+      'server.port': '5011',
+      'qwen.managed-agent.harness.approval-mode': 'default',
       'qwen.managed-agent.runtime-broker.session-worktrees-enabled':
         process.platform !== 'win32',
       'qwen.managed-agent.runtime-broker.tool-measurements': true,
