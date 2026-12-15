@@ -242,6 +242,7 @@ export function SessionSortMenu({
         onGroupChange={onGroupChange}
         groupEnabled={groupEnabled}
         workspaces={workspaces}
+        managedWorkspaces={managedWorkspaces}
         sortEnabled={sortEnabled}
         recencyEnabled={recencyEnabled}
         questionEnabled={questionEnabled}

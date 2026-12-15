@@ -87,6 +87,7 @@ async function renderMenu({
   groupEnabled = true,
   touchFriendly = false,
   detailed = false,
+  managedWorkspaces,
   onDetailedChange = vi.fn(),
 }: {
   value?: SessionSort;
@@ -101,6 +102,7 @@ async function renderMenu({
   groupEnabled?: boolean;
   touchFriendly?: boolean;
   detailed?: boolean;
+  managedWorkspaces?: ReadonlyArray<{ workspaceId: string; label: string }>;
   onDetailedChange?: (next: boolean) => void;
 } = {}) {
   await act(async () =>
@@ -117,6 +119,7 @@ async function renderMenu({
           onGroupChange={onGroupChange}
           groupEnabled={groupEnabled}
           workspaces={workspaces}
+          managedWorkspaces={managedWorkspaces}
           sortEnabled={sortEnabled}
           recencyEnabled={recencyEnabled}
           touchFriendly={touchFriendly}
@@ -686,5 +689,36 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
     expect(detailedRadio!.getAttribute('aria-checked')).toBe('false');
     await act(async () => click(detailedRadio!, true));
     expect(onDetailedChange).toHaveBeenCalledWith(true);
+  });
+
+  it('lists managed workspaces in the touch sheet workspace picker', async () => {
+    const onWorkspaceChange = vi.fn();
+    await renderMenu({
+      touchFriendly: true,
+      managedWorkspaces: [
+        { workspaceId: 'ws-managed-1', label: 'Managed Fleet' },
+      ],
+      onWorkspaceChange,
+    });
+    await openMenu();
+    const sheet = document.body.querySelector<HTMLElement>(
+      '[data-web-shell-session-sort-sheet]',
+    )!;
+    const workspaceTrigger = sheet.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-sort-workspace-trigger]',
+    )!;
+    await act(async () => {
+      workspaceTrigger.click();
+      await Promise.resolve();
+    });
+    const managedChoice = radioItems().find((item) =>
+      item.textContent?.includes('Managed Fleet'),
+    );
+    expect(managedChoice).toBeDefined();
+    await act(async () => {
+      managedChoice!.click();
+      await Promise.resolve();
+    });
+    expect(onWorkspaceChange).toHaveBeenCalledWith('managed:ws-managed-1');
   });
 });
