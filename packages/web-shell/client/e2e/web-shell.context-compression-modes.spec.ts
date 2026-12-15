@@ -207,7 +207,10 @@ test('focus instructions pin the form, submit one /compress line, and slash hint
   const { scenario, daemon, submitted, ring, popover, setUsed } =
     await setupContextPopover(page, testInfo);
 
-  await ring.click();
+  // Start from an unpinned hover preview: expanding the form must pin the card,
+  // and only a pinned card closes on a second ring click.
+  await page.mouse.move(5, 5);
+  await ring.hover();
   await expect(popover).toBeVisible();
   await popover
     .getByRole('button', {
@@ -215,6 +218,10 @@ test('focus instructions pin the form, submit one /compress line, and slash hint
       exact: true,
     })
     .click();
+  await ring.click();
+  await expect(popover).toBeHidden();
+  await ring.click();
+  await expect(popover).toBeVisible();
   const textarea = popover.getByRole('textbox', {
     name: 'Focus instructions',
   });
@@ -222,8 +229,6 @@ test('focus instructions pin the form, submit one /compress line, and slash hint
   await textarea.fill('a'.repeat(1601));
   await expect(popover).toContainText('1601 / 2000');
   await textarea.fill('Keep the API notes');
-  await page.mouse.move(5, 5);
-  await expect(popover).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath('context-focus-instructions.png'),
   });

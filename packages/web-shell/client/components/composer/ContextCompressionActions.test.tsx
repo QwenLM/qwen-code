@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -18,6 +18,28 @@ afterEach(async () => {
   await act(async () => roots.splice(0).forEach((root) => root.unmount()));
   document.body.replaceChildren();
 });
+
+type ActionsHostProps = Omit<
+  ComponentProps<typeof ContextCompressionActions>,
+  | 'instructions'
+  | 'onInstructionsChange'
+  | 'instructionsOpen'
+  | 'onInstructionsOpenChange'
+>;
+
+function ActionsHost(props: ActionsHostProps) {
+  const [instructions, setInstructions] = useState('');
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
+  return (
+    <ContextCompressionActions
+      {...props}
+      instructions={instructions}
+      onInstructionsChange={setInstructions}
+      instructionsOpen={instructionsOpen}
+      onInstructionsOpenChange={setInstructionsOpen}
+    />
+  );
+}
 
 async function mount({
   canCompress = true,
@@ -55,7 +77,7 @@ async function mount({
     act(async () => {
       root.render(
         <I18nProvider language="en">
-          <ContextCompressionActions
+          <ActionsHost
             controls={controls}
             onOpenDetails={onOpenDetails}
             onShowSnapshot={onShowSnapshot}
@@ -135,7 +157,7 @@ describe('ContextCompressionActions', () => {
     await act(async () => {
       root.render(
         <I18nProvider language="en">
-          <ContextCompressionActions />
+          <ActionsHost />
         </I18nProvider>,
       );
     });
@@ -299,6 +321,53 @@ describe('ContextCompressionActions', () => {
       'keep the API notes AND the migration steps',
     );
     expect(h.toggle.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('ignores a repeated Enter while a submit is pending and keeps the button disabled', async () => {
+    const deferred = Promise.withResolvers<CompressOutcome>();
+    const compress = vi.fn().mockReturnValue(deferred.promise);
+    const h = await mount({ supportsCustomInstructions: true, compress });
+    await act(async () => h.toggle.click());
+    await h.setInstructions('keep the API notes');
+    key(h.textarea!, 'Enter');
+    expect(
+      (h.button('Compress with instructions') as HTMLButtonElement).disabled,
+    ).toBe(true);
+    key(h.textarea!, 'Enter');
+    expect(compress).toHaveBeenCalledExactlyOnceWith({
+      mode: 'summarize',
+      instructions: 'keep the API notes',
+    });
+    await act(async () => {
+      deferred.resolve('completed');
+      await deferred.promise;
+    });
+  });
+
+  it('submits through the button click path and re-enables it after a failure', async () => {
+    const deferred = Promise.withResolvers<CompressOutcome>();
+    const compress = vi.fn().mockReturnValue(deferred.promise);
+    const h = await mount({ supportsCustomInstructions: true, compress });
+    await act(async () => h.toggle.click());
+    await h.setInstructions('keep the API notes');
+    await act(async () =>
+      (h.button('Compress with instructions') as HTMLButtonElement).click(),
+    );
+    expect(compress).toHaveBeenCalledExactlyOnceWith({
+      mode: 'summarize',
+      instructions: 'keep the API notes',
+    });
+    expect(
+      (h.button('Compress with instructions') as HTMLButtonElement).disabled,
+    ).toBe(true);
+    await act(async () => {
+      deferred.resolve('failed');
+      await deferred.promise;
+    });
+    expect(
+      (h.button('Compress with instructions') as HTMLButtonElement).disabled,
+    ).toBe(false);
+    expect(h.textarea!.value).toBe('keep the API notes');
   });
 
   it.each([

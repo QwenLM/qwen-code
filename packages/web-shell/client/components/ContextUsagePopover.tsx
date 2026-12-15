@@ -7,6 +7,7 @@ import {
   type ReactElement,
 } from 'react';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
+import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
 import { useI18n } from '../i18n';
 import { getContextUsageLevel } from '../utils/contextUsage';
 import { ContextCompressionFeedback } from './ContextCompressionFeedback';
@@ -33,7 +34,11 @@ export function ContextUsagePopover({
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  // The card unmounts its content on dismissal, so the draft lives here.
+  const [instructions, setInstructions] = useState('');
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [dismissedResult, setDismissedResult] = useState(controls?.result);
+  usePreserveImeEscape(open);
   const id = useId();
   const anchorRef = useRef<ComponentRef<typeof PopoverAnchor>>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -337,6 +342,10 @@ export function ContextUsagePopover({
           onShowSnapshot={onShowSnapshot ? showSnapshot : undefined}
           preserveFocus={preserveFocus}
           onRequestPin={pinOpen}
+          instructions={instructions}
+          onInstructionsChange={setInstructions}
+          instructionsOpen={instructionsOpen}
+          onInstructionsOpenChange={setInstructionsOpen}
         />
       </PopoverContent>
     </Popover>

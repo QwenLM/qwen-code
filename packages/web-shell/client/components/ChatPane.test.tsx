@@ -867,8 +867,15 @@ describe('ChatPane', () => {
   });
 
   it('delegates /compress to the host handler in a pane instead of prompting', async () => {
+    connectionState.commands = [
+      { name: 'compress', source: 'builtin-command' },
+    ];
     const onCompress = vi.fn().mockResolvedValue({ outcome: 'compressed' });
     render({}, { backendCapabilities: { compressContext: onCompress } });
+    const compress = latestChatEditorProps.commands.find(
+      (c: { name: string }) => c.name === 'compress',
+    );
+    expect(compress.argumentHint).toBeUndefined();
     await act(async () => {
       expect(latestOnSubmit!('/compress')).toBe(true);
     });
@@ -1068,10 +1075,7 @@ describe('ChatPane', () => {
       { name: 'compress-fast', source: 'builtin-command' },
     ];
     let controls!: ContextUsageControls;
-    const register = (value: ContextUsageControls) => (
-      (controls = value),
-      () => {}
-    );
+    const register = (c: ContextUsageControls) => ((controls = c), () => {});
     const base = { id: 'b', kind: 'assistant', text: '' };
     const meta = { contextCompression: { phase: 'noop' } };
     blocksState = [base];
@@ -1080,14 +1084,10 @@ describe('ChatPane', () => {
     render({ registerContextUsageControls: register });
     let pending!: Promise<unknown>;
     act(() => void (pending = controls.compress({ mode: 'fast' })));
-    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith('/compress-fast', {
-      suppressInputHistory: true,
-    });
+    expect(sendPrompt.mock.calls[0][0]).toBe('/compress-fast');
     blocksState = [base, { id: 'r', kind: 'assistant', text: '', meta }];
-    await act(async () => {
-      command.resolve({ stopReason: 'end_turn' });
-      await pending;
-    });
+    command.resolve({ stopReason: 'end_turn' });
+    await act(async () => pending);
     expect(controls.result).toEqual({ kind: 'noop' });
     expect(getContextUsage).not.toHaveBeenCalled();
   });

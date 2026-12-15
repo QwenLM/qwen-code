@@ -140,6 +140,24 @@ function key(node: Element, value: string, shiftKey = false) {
   act(() => node.dispatchEvent(event));
   return event;
 }
+const instructionsToggle = (card: HTMLElement) =>
+  Array.from(card.querySelectorAll('button')).find(
+    (b) => b.textContent === '+ Add focus instructions (optional)',
+  )!;
+const instructionsTextarea = (card: HTMLElement) =>
+  card.querySelector<HTMLTextAreaElement>(
+    'textarea[data-web-shell-context-instructions]',
+  )!;
+async function typeInstructions(textarea: HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLTextAreaElement.prototype,
+    'value',
+  )!.set!;
+  await act(async () => {
+    setter.call(textarea, value);
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
 
 describe('ContextUsagePopover', () => {
   it('opens and closes an explicitly observed read-only popup on touch inside the portal', async () => {
@@ -279,6 +297,66 @@ describe('ContextUsagePopover', () => {
     pointer(document.body, 'click');
     await advance(1);
     expect(h.card).toBeNull();
+  });
+
+  it('keeps the card open when Escape cancels an IME composition in the instructions', async () => {
+    const h = await mount();
+    await h.update({ supportsCustomInstructions: true });
+    pointer(h.trigger, 'pointerdown');
+    await act(async () => h.trigger.click());
+    await act(async () => instructionsToggle(h.card!).click());
+    const textarea = instructionsTextarea(h.card!);
+    await typeInstructions(textarea, '保留 API 说明');
+    for (const shape of [
+      { isComposing: true, keyCode: 0 },
+      { isComposing: false, keyCode: 229 },
+    ]) {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+        isComposing: shape.isComposing,
+      });
+      Object.defineProperty(event, 'keyCode', { value: shape.keyCode });
+      act(() => textarea.dispatchEvent(event));
+      await advance(1);
+      expect(h.card).not.toBeNull();
+      expect(instructionsTextarea(h.card!).value).toBe('保留 API 说明');
+      expect(event.defaultPrevented).toBe(false);
+    }
+    key(h.card!, 'Escape');
+    await advance(1);
+    expect(h.card).toBeNull();
+  });
+
+  it('keeps the instructions draft and expanded form across a dismissal', async () => {
+    const h = await mount();
+    await h.update({ supportsCustomInstructions: true });
+    pointer(h.trigger, 'pointerdown');
+    await act(async () => h.trigger.click());
+    await act(async () => instructionsToggle(h.card!).click());
+    await typeInstructions(instructionsTextarea(h.card!), 'keep the API notes');
+    key(h.card!, 'Escape');
+    await advance(1);
+    expect(h.card).toBeNull();
+    pointer(h.trigger, 'pointerdown');
+    await act(async () => h.trigger.click());
+    expect(instructionsTextarea(h.card!).value).toBe('keep the API notes');
+    expect(
+      h
+        .card!.querySelector('button[aria-expanded]')!
+        .getAttribute('aria-expanded'),
+    ).toBe('true');
+    expect(document.activeElement).not.toBe(instructionsTextarea(h.card!));
+    await advance(1);
+    pointer(document.body, 'pointerdown');
+    pointer(document.body, 'click');
+    await advance(1);
+    expect(h.card).toBeNull();
+    pointer(h.trigger, 'pointerdown');
+    await act(async () => h.trigger.click());
+    expect(instructionsTextarea(h.card!).value).toBe('keep the API notes');
   });
 
   it('pins on touch tap and ignores touch hover movement', async () => {

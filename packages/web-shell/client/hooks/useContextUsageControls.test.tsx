@@ -691,6 +691,57 @@ describe('useContextUsageControls', () => {
     expect(h.getContextUsage).toHaveBeenCalledOnce();
   });
 
+  it('stops the fast noop scan at the pre-compression anchor block', async () => {
+    const blocks: DaemonTranscriptBlock[] = [
+      transcriptBlock('older-fast-noop', { phase: 'noop' }),
+      transcriptBlock('anchor'),
+    ];
+    const h = mount({ getTranscriptBlocks: () => blocks });
+    h.update({
+      commands: [
+        { name: 'compress', description: '', source: 'builtin-command' },
+        { name: 'compress-fast', description: '', source: 'builtin-command' },
+      ],
+    });
+    let operation!: Promise<unknown>;
+    act(() => {
+      operation = h.controls.compress({ mode: 'fast' });
+    });
+    await act(async () => h.command.resolve({ stopReason: 'end_turn' }));
+    await act(async () => {
+      h.read.resolve(usage());
+      await operation;
+    });
+    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
+    expect(h.getContextUsage).toHaveBeenCalledOnce();
+  });
+
+  it('refreshes usage when the anchor block is gone from the transcript', async () => {
+    let blocks: DaemonTranscriptBlock[] = [
+      transcriptBlock('older-fast-noop', { phase: 'noop' }),
+      transcriptBlock('anchor'),
+    ];
+    const h = mount({ getTranscriptBlocks: () => blocks });
+    h.update({
+      commands: [
+        { name: 'compress', description: '', source: 'builtin-command' },
+        { name: 'compress-fast', description: '', source: 'builtin-command' },
+      ],
+    });
+    let operation!: Promise<unknown>;
+    act(() => {
+      operation = h.controls.compress({ mode: 'fast' });
+    });
+    blocks = [transcriptBlock('older-fast-noop', { phase: 'noop' })];
+    await act(async () => h.command.resolve({ stopReason: 'end_turn' }));
+    await act(async () => {
+      h.read.resolve(usage());
+      await operation;
+    });
+    expect(h.controls.result).toEqual({ kind: 'completed', usage: usage() });
+    expect(h.getContextUsage).toHaveBeenCalledOnce();
+  });
+
   it('keeps fast capability derived from availability and in-flight state', async () => {
     const h = mount();
     h.update({

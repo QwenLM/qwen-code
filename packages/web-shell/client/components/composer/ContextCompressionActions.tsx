@@ -29,6 +29,10 @@ export interface ContextCompressionActionsProps {
   onShowSnapshot?: () => void;
   preserveFocus?: () => void;
   onRequestPin?: () => void;
+  instructions: string;
+  onInstructionsChange: (value: string) => void;
+  instructionsOpen: boolean;
+  onInstructionsOpenChange: (open: boolean) => void;
 }
 
 export function ContextCompressionActions({
@@ -37,11 +41,13 @@ export function ContextCompressionActions({
   onShowSnapshot,
   preserveFocus,
   onRequestPin,
+  instructions,
+  onInstructionsChange,
+  instructionsOpen,
+  onInstructionsOpenChange,
 }: ContextCompressionActionsProps) {
   const { t } = useI18n();
   const id = useId();
-  const [instructionsOpen, setInstructionsOpen] = useState(false);
-  const [instructions, setInstructions] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const composing = useRef(false);
   const mounted = useRef(true);
@@ -57,8 +63,13 @@ export function ContextCompressionActions({
     };
   }, []);
 
+  // A reopened card remounts with the form already open; focusing then would
+  // steal focus from the ring (or the composer during a hover preview).
+  const wasInstructionsOpen = useRef(instructionsOpen);
   useEffect(() => {
-    if (instructionsOpen) inputRef.current?.focus();
+    if (instructionsOpen && !wasInstructionsOpen.current)
+      inputRef.current?.focus();
+    wasInstructionsOpen.current = instructionsOpen;
   }, [instructionsOpen]);
 
   const trimmedInstructions = instructions.trim();
@@ -95,8 +106,8 @@ export function ContextCompressionActions({
         outcome === 'noop';
       if (!succeeded) return;
       if (latestInstructions.current.trim() !== submitted) return;
-      setInstructions('');
-      setInstructionsOpen(false);
+      onInstructionsChange('');
+      onInstructionsOpenChange(false);
       toggleRef.current?.focus();
     } finally {
       if (mounted.current) setSubmitting(false);
@@ -208,11 +219,11 @@ export function ContextCompressionActions({
             disabled={!controls.canCompress && !instructionsOpen}
             onClick={() => {
               if (instructionsOpen) {
-                setInstructionsOpen(false);
+                onInstructionsOpenChange(false);
                 return;
               }
               onRequestPin?.();
-              setInstructionsOpen(true);
+              onInstructionsOpenChange(true);
             }}
           >
             {t(
@@ -239,7 +250,7 @@ export function ContextCompressionActions({
                   'contextCompressionModes.instructionsPlaceholder',
                 )}
                 onChange={(event: ChangeEvent<HTMLTextAreaElement>) =>
-                  setInstructions(
+                  onInstructionsChange(
                     event.target.value.slice(
                       0,
                       MAX_COMPRESS_INSTRUCTIONS_CHARS,
