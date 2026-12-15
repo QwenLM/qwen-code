@@ -2407,6 +2407,11 @@ export async function runNonInteractive(
               );
               adapter.processEvent(event);
               scope.onEvent?.(event);
+              if (event.type === LlmEventType.UserPromptSubmitBlocked) {
+                process.stderr.write(
+                  `${sanitizeTerminalText(event.value.reason)}\n`,
+                );
+              }
               if (
                 event.type === LlmEventType.ChatCompressed &&
                 event.value?.triggerReason === 'repetitive_tool_calls' &&
