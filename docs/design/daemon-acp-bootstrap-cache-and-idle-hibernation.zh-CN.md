@@ -64,7 +64,7 @@
      - 规范化 `currentWorkingDirectory`、有序规范化 `includeDirectories`、`explicitOnly`（`bareMode`）、`folderTrust`（严格隔离受信任与未受信任工作区）、`importFormat`、`extensionContextFilePaths`、`extensionRuleSources`、`contextRuleExcludes`、配置的记忆文件名列表、`Storage.getGlobalQwenDir()` 与 `homedir()`。
    - 记录所有已读文件（含 `@import` 目标与规则文件）及所有探测过的父目录/全局目录/包含目录/规则目录的 `watchedPaths`（上限 128 条）及其 `(exists, dev, ino, size, mtimeNs, ctimeNs)` 指纹。
    - 命中时并行复核全部 `watchedPaths`，按原序回放 `options.onInstructionsLoaded` 回调（保证 `InstructionsLoaded` 钩子行为完全一致），并返回共享同一不可变 `memoryContent` 字符串引用的新响应对象（消除多会话重复分配大字符串）。
-   - 含 racy 路径（`age < 50 ms`）或观测路径超过 128 条的快照不入缓存。
+   - 含 racy 路径（`age < 50 ms`）、任一观测路径的 mtime/ctime 位于载入起始前 50 ms 内（防止文件系统粗粒度时钟落后于 `Date.now()`）、或观测路径超过 128 条的快照不入缓存。
 
 ### 3. 慢建会话分阶段诊断与引导告警去重（`packages/cli/src/acp-integration/acp-session-start-profiler.ts`）
 

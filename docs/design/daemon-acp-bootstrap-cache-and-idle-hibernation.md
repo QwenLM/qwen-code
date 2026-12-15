@@ -64,7 +64,7 @@ Two bounded, process-scoped LRU caches with **racy-mtime protection** (`MIN_RACY
      - Canonical `currentWorkingDirectory`, ordered canonical `includeDirectories`, `explicitOnly` (`bareMode`), `folderTrust` (strictly separating trusted vs untrusted), `importFormat`, `extensionContextFilePaths`, `extensionRuleSources`, `contextRuleExcludes`, configured memory filenames, `Storage.getGlobalQwenDir()`, and `homedir()`.
    - Stores a `watchedPaths` list (`<= 128` entries) recording `(exists, dev, ino, size, mtimeNs, ctimeNs)` for every loaded file (including `@import` targets and rules files) and every probed parent/global/include/rules directory.
    - On cache hit, verifies all `watchedPaths` in parallel via `fs.stat(..., { bigint: true })`, replays recorded `InstructionsLoadedNotification` callbacks for `options.onInstructionsLoaded`, and returns a fresh container sharing the immutable `memoryContent` string reference (eliminating per-session string duplication in V8 heap).
-   - Never caches snapshots containing racy paths (`age < 50 ms`) or exceeding 128 watched paths.
+   - Never caches snapshots containing racy paths (`age < 50 ms`), any watched path whose mtime/ctime lies within 50 ms of load start (guarding against filesystem coarse clocks lagging `Date.now()`), or exceeding 128 watched paths.
 
 ### 3. Slow `session_start` Diagnostics and Bootstrap Warning Dedup (`packages/cli/src/acp-integration/acp-session-start-profiler.ts`)
 
