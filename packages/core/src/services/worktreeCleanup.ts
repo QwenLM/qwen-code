@@ -153,14 +153,9 @@ export async function cleanupStaleAgentWorktreesWithStats(
   const cutoffMs = options.cutoffMs ?? STALE_WORKTREE_CUTOFF_MS;
   const cutoffDate = Date.now() - cutoffMs;
   const measureBytes = options.measureBytes === true;
-  const warn = (message: string, error?: unknown) => {
-    debugLogger.warn(message, error);
-    if (!options.onWarning) return;
-    const detail =
-      error === undefined
-        ? ''
-        : ` ${error instanceof Error ? error.message : String(error)}`;
-    options.onWarning(`${message}${detail}`);
+  const warn = (message: string) => {
+    debugLogger.warn(message);
+    options.onWarning?.(message);
   };
 
   let parsedRoot;
