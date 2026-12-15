@@ -11,6 +11,7 @@ export class Stream<T> implements AsyncIterable<T> {
     this.returned = returned;
   }
 
+  // Snapshot only. Calling error() after done() can still make next() reject.
   get settled(): boolean {
     return this.isDone || this.hasError !== undefined;
   }

@@ -520,7 +520,8 @@ export class Query implements AsyncIterable<SDKMessage> {
     }
     this.pendingMcpResponses.clear();
 
-    // Skip stream finalization if close() already settled the stream.
+    // Preserve a recorded error. A clean done() can still be followed by
+    // an abort or transport failure during teardown.
     if (this.inputStream.hasError === undefined) {
       if (this.abortController.signal.aborted) {
         this.inputStream.error(new AbortError('Query aborted'));
@@ -919,10 +920,8 @@ export class Query implements AsyncIterable<SDKMessage> {
 
     await closing;
 
-    /**
-     * Complete input stream - check if aborted first.
-     * Only set error/done if stream doesn't already have an error state.
-     */
+    // A prior error wins. An abort during close can still supersede a
+    // clean completion, so checking settled here would hide that abort.
     if (this.inputStream.hasError === undefined) {
       if (this.abortController.signal.aborted) {
         this.inputStream.error(new AbortError('Query aborted'));
@@ -1029,6 +1028,7 @@ export class Query implements AsyncIterable<SDKMessage> {
       if (this.closed) {
         throw error;
       }
+      // A late prompt write must preserve both clean EOF and prior errors.
       if (!this.inputStream.settled) {
         this.inputStream.error(
           this.transport.exitError ??
