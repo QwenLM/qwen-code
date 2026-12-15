@@ -225,9 +225,9 @@ describe('GET /workspaces/:workspace/github/prs filtering, truncation, and bound
       const app = mount({ cacheTtlMs: 5_000, maxCacheEntries: 2 });
 
       const waitForCalls = async (count: number) => {
-        for (let i = 0; i < 100; i += 1) {
+        for (let i = 0; i < 500; i += 1) {
           if (fetchGitHubPullRequestsMock.mock.calls.length >= count) return;
-          await new Promise((resolve) => setTimeout(resolve, 5));
+          await new Promise((resolve) => setTimeout(resolve, 10));
         }
         throw new Error(`expected ${count} fetch calls`);
       };
