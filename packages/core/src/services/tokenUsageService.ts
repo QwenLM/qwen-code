@@ -363,6 +363,21 @@ export type TokenUsageDailyByModel = Map<
 /** Completed-month daily aggregates, keyed by absolute ledger file path. */
 export type TokenUsageCompletedMonthCache = Map<string, TokenUsageDailyByModel>;
 
+/** Trim a completed-month cache and its signature table to `maxEntries` (LRU). */
+export function pruneCompletedMonthCache(
+  cache: TokenUsageCompletedMonthCache,
+  maxEntries: number,
+): void {
+  const limit = Math.max(0, maxEntries);
+  const signatures = completedMonthSignatures.get(cache);
+  while (cache.size > limit) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+    signatures?.delete(oldest);
+  }
+}
+
 // Metadata stays internal so the caller-facing aggregate map keeps its shape.
 const completedMonthSignatures = new WeakMap<
   TokenUsageCompletedMonthCache,
@@ -851,6 +866,10 @@ export async function loadTokenUsageDailyByModel(
             stats.size !== previous.size
           ) {
             monthTable = undefined;
+          } else {
+            // Refresh insertion order so bounded LRU caches retain hot months.
+            completedMonthCache.delete(filePath);
+            completedMonthCache.set(filePath, monthTable);
           }
         }
       }
@@ -859,6 +878,9 @@ export async function loadTokenUsageDailyByModel(
         const stats = await fs.promises.stat(filePath);
         monthTable = new Map();
         await accumulateMonthByDay(filePath, '', monthTable);
+        // Mirror the hit-path recency touch so a just-rebuilt month is not the
+        // next eviction victim of the bounded LRU cache.
+        completedMonthCache.delete(filePath);
         completedMonthCache.set(filePath, monthTable);
         const signatures =
           completedMonthSignatures.get(completedMonthCache) ?? new Map();

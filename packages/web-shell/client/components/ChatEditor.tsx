@@ -371,6 +371,7 @@ interface ChatEditorProps {
   contextChipPlacement?: 'toolbar' | 'below' | 'header' | 'external';
   mobileControlsRow?: boolean;
   welcomeComposer?: boolean;
+  renderFirstTasks?: (editor: EditorHandle) => ReactNode;
   /** Current context-window occupancy for the `contextUsage` toolbar ring. */
   tokenCount?: number;
   contextWindow?: number;
@@ -496,7 +497,7 @@ const CHAT_EDITOR_THEME = {
   '.cm-followup-ghost': {
     color: 'var(--chat-editor-text-dimmed, #666)',
     opacity: '0.72',
-    pointerEvents: 'none',
+    cursor: 'pointer',
     userSelect: 'none',
   },
   '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': {
@@ -2178,6 +2179,7 @@ export const ChatEditor = memo(
       contextChipPlacement = 'toolbar',
       mobileControlsRow = false,
       welcomeComposer = false,
+      renderFirstTasks,
       tokenCount = 0,
       contextWindow = 0,
       contextUsageAlwaysVisible = false,
@@ -4648,10 +4650,7 @@ export const ChatEditor = memo(
       </button>
     );
 
-    // Touch accept fills the textarea without submitting (desktop Tab
-    // semantics); Send with an empty input still submits the suggestion
-    // directly. The chip bar is the single touch accept surface — its
-    // content is its label — and it hides once the user starts typing.
+    // The touch chip fills the textarea without submitting and hides on typing.
     const mobileFollowupSuggestion =
       !disabled &&
       core.mobileComposer &&
@@ -4940,6 +4939,20 @@ export const ChatEditor = memo(
         onDragOver={cancelShellFileDrag}
         onDrop={cancelShellFileDrag}
       >
+        {renderFirstTasks &&
+          welcomeComposer &&
+          !disabled &&
+          !isRunning &&
+          !composerPreparing &&
+          !core.submitBlocked &&
+          !core.shellMode &&
+          !core.hasContent &&
+          !core.hasAttachments &&
+          !core.composerTags.length &&
+          !core.getText() &&
+          !voiceActive &&
+          !fileUpload.uploads.length &&
+          renderFirstTasks(core.handle)}
         {fileUpload.uploads.length > 0 && (
           <div className={styles.uploadStrip} data-web-shell-upload-strip>
             {/* One live region per strip, fed only by terminal transitions:

@@ -344,6 +344,8 @@ const expectedSettingsSrcTargets = {
     'packages/core/src/core/reasoning-effort.ts',
   '@qwen-code/qwen-code-core/hooks/stopHookCap.js':
     'packages/core/src/hooks/stopHookCap.ts',
+  '@qwen-code/qwen-code-core/memory/extract-cadence.js':
+    'packages/core/src/memory/extract-cadence.ts',
   '@qwen-code/qwen-code-core/output/types.js':
     'packages/core/src/output/types.ts',
   '@qwen-code/qwen-code-core/telemetry/constants.js':
