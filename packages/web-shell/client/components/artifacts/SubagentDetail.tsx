@@ -15,7 +15,10 @@ import type {
 import {
   SubagentOverviewBar,
   findAgentTaskForSubagent,
+  readExecutionSummary,
+  readPositiveNumber,
   useSubagentDetailHost,
+  type SubagentResolutionMetrics,
 } from './SubagentOverviewBar';
 import type { ACPToolCall, Message } from '../../adapters/types';
 import { WEB_SHELL_MAX_TRANSCRIPT_BLOCKS } from '../../constants/sessions';
@@ -53,50 +56,32 @@ interface SubagentResolution {
   cachedTokens?: number;
 }
 
-interface SubagentMetrics {
-  status: string;
-  durationMs?: number;
-  totalTokens?: number;
-  inputTokens?: number;
-  outputTokens?: number;
-  cachedTokens?: number;
-}
-
 function getSubagentMetrics(
   rootTool: ACPToolCall,
   resolution: SubagentResolution,
-): SubagentMetrics {
-  const raw =
-    typeof rootTool.rawOutput === 'object' && rootTool.rawOutput !== null
-      ? (rootTool.rawOutput as Record<string, unknown>)
-      : undefined;
-  const summary =
-    typeof raw?.['executionSummary'] === 'object' &&
-    raw['executionSummary'] !== null
-      ? (raw['executionSummary'] as Record<string, unknown>)
-      : undefined;
-  const summaryDuration = summary?.['totalDurationMs'];
-  const totalTokens = summary?.['totalTokens'];
-  const inputTokens = summary?.['inputTokens'];
-  const outputTokens = summary?.['outputTokens'];
-  const cachedTokens = summary?.['cachedTokens'];
+): SubagentResolutionMetrics & { status: string } {
+  const summary = readExecutionSummary(rootTool);
+  const summaryDuration = readPositiveNumber(summary?.['totalDurationMs']);
 
   return {
     status: resolution.status,
     durationMs:
-      typeof summaryDuration === 'number'
-        ? summaryDuration
-        : rootTool.endTime && rootTool.startTime
-          ? Math.max(0, rootTool.endTime - rootTool.startTime)
-          : resolution.durationMs,
+      summaryDuration ??
+      (rootTool.endTime && rootTool.startTime
+        ? Math.max(0, rootTool.endTime - rootTool.startTime)
+        : readPositiveNumber(resolution.durationMs)),
     totalTokens:
-      typeof totalTokens === 'number' ? totalTokens : resolution.totalTokens,
+      readPositiveNumber(summary?.['totalTokens']) ??
+      readPositiveNumber(resolution.totalTokens),
     inputTokens:
-      typeof inputTokens === 'number' ? inputTokens : resolution.inputTokens,
+      readPositiveNumber(summary?.['inputTokens']) ??
+      readPositiveNumber(resolution.inputTokens),
     outputTokens:
-      typeof outputTokens === 'number' ? outputTokens : resolution.outputTokens,
+      readPositiveNumber(summary?.['outputTokens']) ??
+      readPositiveNumber(resolution.outputTokens),
     cachedTokens:
-      typeof cachedTokens === 'number' ? cachedTokens : resolution.cachedTokens,
+      readPositiveNumber(summary?.['cachedTokens']) ??
+      readPositiveNumber(resolution.cachedTokens),
   };
 }
 

@@ -23,18 +23,29 @@ import styles from './BackgroundShellCard.module.css';
 const OUTPUT_BANNER_RE =
   /^Background shell(?:\s+\S+)?\s+started(?:\s+\(pid\s+\d+\))?\.$/i;
 const OUTPUT_PROMOTED_RE = /^Promoted to background:/i;
-const OUTPUT_CLI_NOISE_RE =
-  /^(?:To inspect:\s+`?\/tasks\b|To check whether this process is still running,|To stop the now-background process:|Status:\s+(?:running|completed|failed|settled)\.\s+PID:\s+)|^Process has already exited$|^Process has already exited; no `task_stop` needed|^Background tasks (?:dialog|pill)$|^↓ \+$/i;
+const OUTPUT_CLI_NOISE_PATTERNS: readonly RegExp[] = [
+  /^To inspect:\s+`?\/tasks`?\s.*\b(?:directly|captured output)\.$/i,
+  /^To check whether this process is still running,\s+Read the status file\b.*\(for live output, re-run with e\.g\. `python -u` or `stdbuf -oL`\)\.$/i,
+  /^To stop the now-background process:\s+`task_stop\(.*\)`\.$/i,
+  /^Status:\s+(?:running|completed|failed|settled)\.\s+PID:\s+(?:\d+|\(unknown\))\.$/i,
+  /^Process has already exited\.?$/,
+  /^Process has already exited; no `task_stop` needed \(the entry is observable in `\/tasks` for inspection\)\.$/,
+  /^Background tasks (?:dialog|pill)$/i,
+  /^↓ \+$/,
+];
 const OUTPUT_ID_RE = /^id:\s*(\S+)\s*$/;
 const OUTPUT_PID_RE = /^pid:\s*(\d+)\s*$/;
 const OUTPUT_FILE_RE =
-  /^(?:output file|Output snapshot at promote time saved to):\s*(.+?)\s*$/i;
-const OUTPUT_STATUS_FILE_RE = /^status file:\s*(.+?)\s*$/i;
+  /^(?:output file|Output snapshot at promote time saved to):\s*(.+)$/i;
+const OUTPUT_STATUS_FILE_RE = /^status file:\s*(.+)$/i;
+
+const isCliNoiseLine = (line: string): boolean =>
+  OUTPUT_CLI_NOISE_PATTERNS.some((pattern) => pattern.test(line));
 
 const isEnvelopeLine = (line: string): boolean =>
   OUTPUT_BANNER_RE.test(line) ||
   OUTPUT_PROMOTED_RE.test(line) ||
-  OUTPUT_CLI_NOISE_RE.test(line) ||
+  isCliNoiseLine(line) ||
   Boolean(OUTPUT_ID_RE.exec(line)) ||
   OUTPUT_PID_RE.test(line) ||
   OUTPUT_FILE_RE.test(line) ||
@@ -60,7 +71,7 @@ export function filterBackgroundShellOutput(
     if (
       OUTPUT_BANNER_RE.test(line) ||
       OUTPUT_PROMOTED_RE.test(line) ||
-      OUTPUT_CLI_NOISE_RE.test(line)
+      isCliNoiseLine(line)
     ) {
       continue;
     }

@@ -843,6 +843,30 @@ describe('ComposerTaskChips upgraded single-task & quick-stop surfaces', () => {
     ).not.toContain('\u202e');
   });
 
+  it('does not highlight the background-idle cue while the main prompt is busy', () => {
+    mount(
+      <ComposerTaskChips
+        tasks={[makeShell()]}
+        includeAgents
+        mainPromptIdle={false}
+        onSelectTask={vi.fn()}
+      />,
+    );
+    const chip = container!.querySelector<HTMLButtonElement>(
+      '[data-kind="shell"]',
+    )!;
+    expect(chip.getAttribute('data-background-idle')).toBeNull();
+    expect(
+      container!
+        .querySelector('[data-testid="composer-task-bg-idle-tag"]')
+        ?.getAttribute('data-idle'),
+    ).toBe('false');
+    const descId = chip.getAttribute('aria-describedby')!;
+    expect(document.getElementById(descId)?.textContent).not.toContain(
+      'Main chat idle · background task running',
+    );
+  });
+
   it('escapes control and bidi characters in unknown stop failure messages', async () => {
     mount(
       <ComposerTaskChips

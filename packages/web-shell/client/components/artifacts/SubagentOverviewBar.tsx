@@ -196,13 +196,13 @@ export interface SubagentResolutionMetrics {
   cachedTokens?: number;
 }
 
-function readPositiveNumber(value: unknown): number | undefined {
+export function readPositiveNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
     ? value
     : undefined;
 }
 
-function readExecutionSummary(
+export function readExecutionSummary(
   rootTool: ACPToolCall,
 ): Record<string, unknown> | undefined {
   const taskExec = getTaskExecutionRecord(rootTool.rawOutput);
@@ -466,10 +466,23 @@ export function SubagentOverviewBar({
       (error: unknown) => {
         if (!mountedRef.current || abandonSeqRef.current !== seq) return;
         setAbandoning(false);
+        const errorCode =
+          error instanceof Error
+            ? ((error as Error & { code?: unknown }).code ?? error.message)
+                .toString()
+                .trim()
+            : '';
+        if (errorCode === 'not_running' || errorCode === 'not_found') return;
+        const knownRefusal =
+          errorCode === 'disabled' ||
+          errorCode === 'not_session_scoped' ||
+          errorCode === 'ambiguous';
         setAbandonError(
-          error instanceof Error && error.message
-            ? sanitizeControlChars(error.message)
-            : t('bgStatus.subagent.abandonFailed'),
+          knownRefusal
+            ? t('bgStatus.subagent.abandonFailed')
+            : error instanceof Error && error.message
+              ? sanitizeControlChars(error.message)
+              : t('bgStatus.subagent.abandonFailed'),
         );
       },
     );

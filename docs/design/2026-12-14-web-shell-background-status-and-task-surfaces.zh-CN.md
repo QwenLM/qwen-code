@@ -87,7 +87,7 @@
   - `ShellDetailsOpenerProvider` 使 `App.tsx` 可将 `openShellPanel` 向下提供给 `SplitView` 内的 `ChatPane`，无需修改 `SplitView.tsx`。
 - **新建组件** `packages/web-shell/client/components/messages/BackgroundShellCard.tsx`（含 `.module.css` 与 `.transcript-stub.tsx`）及共享解析模块 `backgroundShellMeta.ts`：
   - `parseBackgroundShellMeta(tool)`（位于 `backgroundShellMeta.ts`，与 transcript stub 共享）基于 `backgroundShellTaskId(tool)` 提取 `taskId`、`pid`（来自当前 `Background shell <id> started (pid …).` 横幅或旧版头部元信息）与 `outputFile`（旧版 `output file:` / `Output snapshot ...:` 头部）。
-  - `filterBackgroundShellOutput(rawOutput, taskId)`（位于 `BackgroundShellCard.tsx`）仅对 `trim` 后的副本做精确生产者模式匹配（`To inspect: /tasks...`、`To check whether this process is still running, ...`、`To stop the now-background process: ...`、`Status: running|completed|failed|settled. PID: ...`、裸 `Process has already exited` 或其 `task_stop` 指导后缀、裸 `Background tasks dialog|pill`、裸 `↓ +`）与裸生产者横幅（`Background shell <id> started (pid …).`、`Promoted to background: <id>`），仅在整段载荷确为已知元信息信封时移除旧版与 `status file:` 元数据；对真实输出保留原始缩进、空行、`pid: 4242`、`output file: ...`、`status file: ...`、`Status: 200 OK` 等形似元信息行及行内的 CLI 样式短语。渲染的剩余输出、摘要/title 与输出文件路径均经过 `sanitizeControlChars`，转义 ANSI/回车与 bidi 控制字符。
+  - `filterBackgroundShellOutput(rawOutput, taskId)`（位于 `BackgroundShellCard.tsx`）仅对 `trim` 后的副本做整行锚定的精确生产者模式匹配（`To inspect:` 仅匹配完整生产者句子、`To check whether this process is still running, ...`、`To stop the now-background process: ...`、完整 `Status: running|completed|failed|settled. PID: <数字|(unknown)>.`、裸 `Process has already exited` 或其完整 `task_stop` 后缀、裸 `Background tasks dialog|pill`、裸 `↓ +`）与裸生产者横幅（`Background shell <id> started (pid …).`、`Promoted to background: <id>`），仅在整段载荷确为已知元信息信封时移除旧版与 `status file:` 元数据（输出文件模式使用贪婪匹配，避免长空白串引起二次方回溯）；对真实输出保留原始缩进、空行、`pid: 4242`、`output file: ...`、`status file: ...`、`Status: 200 OK` 等形似元信息行及行内的 CLI 样式短语。渲染的剩余输出、摘要/title 与输出文件路径均经过 `sanitizeControlChars`，转义 ANSI/回车与 bidi 控制字符。
   - 交互模式展示：
     - 来自 `useShellDetails()?.getTask(taskId)` 的实时状态徽章：`running`（运行中 + `useSharedNow` 实时耗时）、`completed`（已完成 + `exitCode`）、`failed`（失败 + 退出码/错误）、`cancelled`（已停止）；无实时快照时优雅降级显示 `后台 Shell · <taskId>`（绝不误报仍在运行）。
     - 结构化元信息（`id`、优先取实时快照的 `pid` 及回退 `pid`、带完整 title 的输出文件路径）及仅在存在剩余有效输出时展示去噪输出。
@@ -111,10 +111,10 @@
     - 运行中的当前活动提示（`agentTask.recentActivities` 末条或 `getAgentCurrentToolHint`，经 `sanitizeControlChars` 净化）；渲染的父级名称、`resumeBlockedReason` 与放弃错误消息同样经过 `sanitizeControlChars`。
   - `paused` 态闭环：
     - 展示 `agentTask.resumeBlockedReason` 提示条（缺省时显示通用暂停说明）；
-    - 提供「放弃」操作按钮，经由宿主 `onCancelAgentTask`（复用既有 `cancelTask` 路径）或兜底的 `cancelSubagentSession` 执行，带防重入与失败提示，并在成功后清理/重新观测 resolution 以关闭暂停态并反映外部恢复。
+    - 提供「放弃」操作按钮，经由宿主 `onCancelAgentTask`（复用既有 `cancelTask` 路径）或兜底的 `cancelSubagentSession` 执行，带防重入与失败提示，并在成功后清理/重新观测 resolution 以关闭暂停态并反映外部恢复；`not_running`/`not_found` 良性竞态静默处理（刷新已触发），已知拒绝显示本地化放弃失败文案，未知错误文本经过净化。
   - 「在主对话中定位」按钮：仅在存在定位回调且宿主会话与子代理父会话一致时显示，点击滚动并高亮父对话中对应的 SubAgent 工具调用行。
 - **`SubagentDetail.tsx` 与 `SubagentDetail.module.css`**：
-  - 薄接入：仅在宿主会话与本详情父会话一致时通过 `findAgentTaskForSubagent(host.agentTasks, rootToolCallId, resolution.taskId)` 解析宿主 `agentTask`（按 `toolUseId`、直接 `task.id` 或服务端返回的 `taskId` 匹配，不再接受显式 `agentTask`/定位/放弃 props），解析含 `paused` 的有效状态，在宿主任务 id/状态变化时重新观测 resolution，并在顶栏渲染 `<SubagentOverviewBar />`；`onCancelAgentTask` 遇 `not_running`/`not_found` 竞态同步刷新并透传 daemon 拒绝原因供暂停态提示展示。
+  - 薄接入：仅在宿主会话与本详情父会话一致时通过 `findAgentTaskForSubagent(host.agentTasks, rootToolCallId, resolution.taskId)` 解析宿主 `agentTask`（按 `toolUseId`、直接 `task.id` 或服务端返回的 `taskId` 匹配，不再接受显式 `agentTask`/定位/放弃 props），解析含 `paused` 的有效状态，在宿主任务 id/状态变化时重新观测 resolution，并在顶栏渲染 `<SubagentOverviewBar />`；`onCancelAgentTask` 遇 `not_running`/`not_found` 竞态同步刷新并透传 daemon 拒绝原因供暂停态提示展示；resolution 指标复用概览条的 `readExecutionSummary`/`readPositiveNumber` 取值链。
 
 ## 多语言与文档导出体积控制策略
 

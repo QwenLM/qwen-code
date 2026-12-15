@@ -279,6 +279,7 @@ test('a workflow chip above the composer locates and opens the run', async ({
     .getByTestId('composer-task-chips')
     .locator('[data-kind="workflow"]');
   await expect(chip).toBeVisible();
+  await expect(chip).toHaveAccessibleName(/workflow/i);
   const node = page.locator('[data-workflow-dispatch="correctness"]');
   await expect(node).not.toBeInViewport();
   await testInfo.attach('chip', {

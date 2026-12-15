@@ -187,6 +187,57 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
         'bg_watch01',
       ),
     ).toBe('');
+    expect(
+      filterBackgroundShellOutput(
+        'To inspect: `/tasks` (text), the Background tasks dialog (↓ + Enter on the footer pill), or `Read` the output file directly.',
+        'bg_watch01',
+      ),
+    ).toBe('');
+    expect(
+      filterBackgroundShellOutput(
+        "To stop the now-background process: `task_stop({ task_id: 'bg_watch01' })`.",
+        'bg_watch01',
+      ),
+    ).toBe('');
+    expect(
+      filterBackgroundShellOutput(
+        'Status: running. PID: (unknown).',
+        'bg_watch01',
+      ),
+    ).toBe('');
+    expect(
+      filterBackgroundShellOutput(
+        'log: please To inspect: /tasks later',
+        'bg_watch01',
+      ),
+    ).toBe('log: please To inspect: /tasks later');
+    expect(
+      filterBackgroundShellOutput('To inspect: /tasks now', 'bg_watch01'),
+    ).toBe('To inspect: /tasks now');
+    expect(
+      filterBackgroundShellOutput(
+        'Status: running. PID: 42 is our worker',
+        'bg_watch01',
+      ),
+    ).toBe('Status: running. PID: 42 is our worker');
+  });
+
+  it('keeps foreign id lines in envelope-only payloads and linearizes long output-file lines', () => {
+    expect(
+      filterBackgroundShellOutput(
+        [
+          'Background shell started.',
+          'id: bg_other',
+          'pid: 98765',
+          'output file: /tmp/qwen-shell-bg_watch01.log',
+        ].join('\n'),
+        'bg_watch01',
+      ),
+    ).toBe('id: bg_other');
+    const longLine = `output file: a${' '.repeat(100_000)}b`;
+    expect(
+      filterBackgroundShellOutput(`${longLine}\nreal log`, 'bg_watch01'),
+    ).toBe(`${longLine}\nreal log`);
   });
 
   it('escapes control characters and bidi overrides in rendered background output, summary, and file metadata', () => {

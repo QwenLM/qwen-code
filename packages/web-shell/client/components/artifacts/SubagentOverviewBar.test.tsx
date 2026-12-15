@@ -423,4 +423,60 @@ describe('SubagentOverviewBar', () => {
     expect(container!.innerHTML).not.toContain('\x1b');
     expect(container!.innerHTML).not.toContain('\u202e');
   });
+
+  it('does not mark a background subagent without a host task as blocking', () => {
+    mount(
+      <SubagentOverviewBar
+        rootTool={makeRootTool({ rawOutput: { status: 'background' } })}
+        effectiveStatus="running"
+      />,
+    );
+    expect(
+      container!.querySelector('[data-testid="subagent-blocking-badge"]'),
+    ).toBeNull();
+  });
+
+  it('suppresses benign terminal abandon races and localizes known refusals', async () => {
+    const onAbandon = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('not_running'), { code: 'not_running' }),
+      )
+      .mockRejectedValueOnce(new Error('not_found'))
+      .mockRejectedValueOnce(
+        Object.assign(new Error('disabled'), { code: 'disabled' }),
+      );
+    mount(
+      <SubagentOverviewBar
+        rootTool={makeRootTool({ status: 'completed' })}
+        agentTask={makeAgentTask({ status: 'paused' })}
+        effectiveStatus="paused"
+        onAbandon={onAbandon}
+      />,
+    );
+    const button = () =>
+      container!.querySelector<HTMLButtonElement>(
+        '[data-testid="subagent-abandon-button"]',
+      )!;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await act(async () => {
+        button().click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(
+        container!.querySelector('[data-testid="subagent-abandon-error"]'),
+      ).toBeNull();
+      expect(button().disabled).toBe(false);
+    }
+    await act(async () => {
+      button().click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      container!.querySelector('[data-testid="subagent-abandon-error"]')
+        ?.textContent,
+    ).toBe('Could not abandon paused agent.');
+  });
 });
