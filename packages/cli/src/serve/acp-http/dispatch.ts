@@ -1393,6 +1393,7 @@ export class AcpDispatcher {
           }),
           bridge: runtime.bridge,
           coordinator: this.archiveCoordinator,
+          runtimeWorkspaceCwd: this.boundWorkspace,
         })
       : runtime.bridge.killSession(sessionId, { requireZeroAttaches: true });
     return cleanup.catch((err) => {
@@ -4348,6 +4349,9 @@ export class AcpDispatcher {
             // supported-commands surface on an untrusted workspace.
             includeWorkflows:
               this.isWorkspaceTrusted() && params['includeWorkflows'] === true,
+            ...(params['includeMonitorEvents'] === true
+              ? { includeMonitorEvents: true }
+              : {}),
           });
           this.replyConn(conn, id, result as unknown);
           return;
@@ -4357,6 +4361,7 @@ export class AcpDispatcher {
           const sessionId = String(params['sessionId'] ?? '');
           if (!this.requireOwned(conn, sessionId, id)) return;
           const taskId = params['taskId'];
+          const tailBytes = params['tailBytes'];
           if (typeof taskId !== 'string' || taskId.length === 0) {
             if (id !== undefined) {
               conn.sendConn(
@@ -4365,10 +4370,29 @@ export class AcpDispatcher {
             }
             return;
           }
-          const result = await this.bridge.getSessionTaskRuntime(
-            sessionId,
-            taskId,
-          );
+          if (
+            tailBytes !== undefined &&
+            (typeof tailBytes !== 'number' ||
+              !Number.isSafeInteger(tailBytes) ||
+              tailBytes <= 0)
+          ) {
+            if (id !== undefined) {
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  '`tailBytes` must be a positive integer',
+                ),
+              );
+            }
+            return;
+          }
+          const result =
+            tailBytes !== undefined
+              ? await this.bridge.getSessionTaskRuntime(sessionId, taskId, {
+                  tailBytes,
+                })
+              : await this.bridge.getSessionTaskRuntime(sessionId, taskId);
           this.replyConn(conn, id, result as unknown);
           return;
         }

@@ -331,6 +331,7 @@ import { isInternalWorkspaceRuntime } from './workspace-runtime-visibility.js';
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
+  withWorkspaceSnapshotConsumers,
 } from './workspace-runtime-storage.js';
 import {
   isScratchRootCompatible,
@@ -382,6 +383,8 @@ import {
   registerAutofixPrWatchesRoutes,
   registerWorkspaceQualifiedAutofixPrWatchesRoutes,
 } from './routes/autofix-pr-watches.js';
+import { registerAutofixPrFleetRoutes } from './routes/autofix-pr-fleet.js';
+import type { AutofixPrFleetController } from './server/autofix-concurrency-gate.js';
 import { registerWorkspaceQualifiedGitWorktreeRoutes } from './routes/workspace-git-worktrees.js';
 import { registerWorkspaceLocalOpenRoutes } from './routes/workspace-local-open.js';
 import { WorkspaceGitState } from './workspace-git-state.js';
@@ -843,6 +846,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   validateLiveProviderCredential?: (
     credential: LiveProviderCredential,
   ) => Promise<void>;
+  autofixFleet?: AutofixPrFleetController;
 }
 
 /**
@@ -1632,7 +1636,15 @@ export function createServeApp(
   if (!injectedWorkspaceRegistry && !deps.bridge) {
     defaultBridgeForAdmission = bridge;
   }
-  const archiveCoordinator = new SessionArchiveCoordinator();
+  const archiveCoordinator = new SessionArchiveCoordinator(
+    (repoDir, operation, resolvedRepoCommonDir) =>
+      withWorkspaceSnapshotConsumers(
+        workspaceRegistry,
+        repoDir,
+        operation,
+        resolvedRepoCommonDir,
+      ),
+  );
   const conversationRuntimeActivity =
     deps.liveConversationWorkspace ||
     injectedWorkspaceRegistry?.listAll().some(isInternalWorkspaceRuntime)
@@ -1658,6 +1670,7 @@ export function createServeApp(
         service: createWorkspaceRuntimeSessionService(runtime),
         bridge: runtime.bridge,
         coordinator: archiveCoordinator,
+        runtimeWorkspaceCwd: runtime.workspaceCwd,
       }),
     );
 
@@ -4237,6 +4250,9 @@ export function createServeApp(
     isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
   });
+  if (deps.autofixFleet) {
+    registerAutofixPrFleetRoutes(app, { fleet: deps.autofixFleet });
+  }
 
   // Being joined as a runtime (`hosts/service`, `hosts/connect`) needs only
   // the bearer gate, a trusted workspace and the mutation gate — not the
