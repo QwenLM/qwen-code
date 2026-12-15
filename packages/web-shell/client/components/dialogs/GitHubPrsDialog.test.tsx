@@ -1043,6 +1043,39 @@ describe('GitHubPrsContent', () => {
     expect(onCreatePr).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the + New PR shortcut mounted while a filter refresh is pending', async () => {
+    workspaceGitHubPullRequests.mockResolvedValueOnce(listPayload([pr()]));
+    const onCreatePr = vi.fn();
+    mount('en', undefined, { onCreatePr });
+    await flush();
+
+    let resolveRefresh!: (value: ReturnType<typeof listPayload>) => void;
+    const refresh = new Promise<ReturnType<typeof listPayload>>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    workspaceGitHubPullRequests.mockImplementationOnce(() => refresh);
+
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="github-prs-state-merged"]',
+        )!
+        .click();
+    });
+    expect(
+      document.querySelector('[data-testid="prs-new-pr-button"]'),
+    ).toBeTruthy();
+
+    await act(async () => {
+      resolveRefresh(listPayload([]));
+      await refresh;
+    });
+    await flush();
+    expect(
+      document.querySelector('[data-testid="prs-new-pr-button"]'),
+    ).toBeTruthy();
+  });
+
   it('omits the + New PR shortcut when onCreatePr is not provided', async () => {
     workspaceGitHubPullRequests.mockResolvedValue(listPayload([pr()]));
     mount();

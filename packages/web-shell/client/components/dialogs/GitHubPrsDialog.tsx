@@ -544,10 +544,7 @@ export function GitHubPrsContent({
   }
 
   const showNewPrButton =
-    Boolean(onCreatePr) &&
-    !loading &&
-    failure === null &&
-    list?.available === true;
+    Boolean(onCreatePr) && failure === null && list?.available === true;
 
   const showFilterBar =
     failure !== 'github_cli_unavailable' &&
