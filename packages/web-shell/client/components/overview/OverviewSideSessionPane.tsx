@@ -324,7 +324,7 @@ export function OverviewSideSessionPane({
     // React StrictMode double-invokes a newly remounted ChatEditor's mount
     // effect after this parent effect, so a second programmatic composer focus
     // can land past the initial handoff. Keep re-handing programmatic composer
-    // focus to the pane until the user interacts with the composer.
+    // focus to the pane until the user interacts with the pane.
     const onFocusIn = (event: FocusEvent) => {
       if (composerInteractionRef.current) return;
       const target = event.composedPath()[0] ?? event.target;
