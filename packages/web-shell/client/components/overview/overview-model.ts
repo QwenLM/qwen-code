@@ -453,6 +453,7 @@ export interface OverviewDisplayRow {
   isGroupParent: boolean;
   isExpanded: boolean;
   childAggregate?: OverviewChildAggregate;
+  groupMembers?: SessionCard[];
   isOrphanChild: boolean;
 }
 
@@ -644,7 +645,10 @@ export function buildOverviewDisplayRows(
       isGroupParent,
       isExpanded,
       ...(isGroupParent
-        ? { childAggregate: aggregates.get(rootIdentity) }
+        ? {
+            childAggregate: aggregates.get(rootIdentity),
+            groupMembers: [root, ...children],
+          }
         : {}),
       isOrphanChild: !isGroupParent && Boolean(root.parentSessionId),
     });

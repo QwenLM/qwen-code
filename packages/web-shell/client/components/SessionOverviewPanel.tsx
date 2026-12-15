@@ -163,6 +163,8 @@ import {
   ManagedFleetSection,
   ManagedFleetSectionHeader,
 } from './managed/ManagedFleetSection';
+import { OverviewModelControls } from './overview/OverviewModelControls';
+import { useOverviewModels } from './overview/use-overview-models';
 import styles from './SessionOverviewPanel.module.css';
 
 export { deriveSessionCards, type SessionCard, type SessionCardStatus };
@@ -751,8 +753,19 @@ function SessionOverviewPanelInner({
     });
   }, [excludedWorkspaceCwds, workspaceOptions]);
 
+  const features =
+    connection.capabilities?.features ?? workspace.capabilities?.features;
+  const modelEnabled =
+    features?.includes('session_context') === true &&
+    typeof workspace.client.sessionContext === 'function';
+  const {
+    byIdentity: modelRows,
+    filtered: modelCards,
+    controls: modelControls,
+  } = useOverviewModels(cards, workspace.client, modelEnabled && available);
+  const { model, channel } = modelControls;
   const searchedCards = useMemo(() => {
-    let list = cards;
+    let list = modelCards;
     if (excludedWorkspaceCwds.size > 0) {
       list = list.filter(
         (card) => !excludedWorkspaceCwds.has(card.workspaceCwd),
@@ -769,7 +782,7 @@ function SessionOverviewPanelInner({
       );
     }
     return list;
-  }, [cards, excludedWorkspaceCwds, searchQuery]);
+  }, [modelCards, excludedWorkspaceCwds, searchQuery]);
   const clearLocalSelection = useCallback(() => setRowSelection({}), []);
   const localFilterCounts = useMemo(
     () => countOverviewFilters(searchedCards),
@@ -1828,12 +1841,19 @@ function SessionOverviewPanelInner({
       prev.pageIndex === 0 ? prev : { ...prev, pageIndex: 0 },
     );
     setDetailsOpen(null);
-  }, [excludedWorkspaceCwds, groupByParent, searchQuery, statusFilter]);
+  }, [
+    excludedWorkspaceCwds,
+    groupByParent,
+    searchQuery,
+    statusFilter,
+    model,
+    channel,
+  ]);
   // Grouping is a view toggle, not a filter: it must not discard the batch.
   // Sessions genuinely removed by a filter are dropped by the prune below.
   useEffect(() => {
     setRowSelection({});
-  }, [excludedWorkspaceCwds, searchQuery, statusFilter]);
+  }, [excludedWorkspaceCwds, searchQuery, statusFilter, model, channel]);
   // Prune against the filtered sessions, not the rendered rows: collapsing a
   // parent group hides child rows without removing the sessions, and a pure
   // view toggle must not destroy their selection.
@@ -2159,6 +2179,34 @@ function SessionOverviewPanelInner({
                   sessionId={card.sessionId}
                 />
               </div>
+              {modelEnabled && row.original.groupMembers && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  aria-label={`${t('sessionsOverview.selectGroup')}: ${card.label}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    const members = row.original.groupMembers ?? [];
+                    setRowSelection((prev) => ({
+                      ...prev,
+                      ...Object.fromEntries(
+                        members.map((member) => [
+                          getSessionIdentity(member),
+                          true,
+                        ]),
+                      ),
+                    }));
+                  }}
+                >
+                  {t('sessionsOverview.selectGroup')}
+                </Button>
+              )}
+              {modelEnabled && (
+                <div className="truncate text-xs text-muted-foreground md:hidden">
+                  {modelRows.get(identity)?.current?.model ?? '—'}
+                </div>
+              )}
               <OverviewMobileProgressStrip
                 card={card}
                 childAggregate={childAggregate}
@@ -2183,6 +2231,33 @@ function SessionOverviewPanelInner({
         ),
         meta: { width: 144, fluidWeight: 0 } satisfies DataTableColumnMeta,
       },
+      ...(modelEnabled
+        ? [
+            {
+              id: 'model',
+              header: t('sessionsOverview.modelColumn'),
+              cell: ({ row }) => {
+                const current = modelRows.get(
+                  getSessionIdentity(row.original.card),
+                )?.current;
+                return current ? (
+                  <div title={`${current.model} · ${current.channel}`}>
+                    <div className="truncate">{current.model}</div>
+                    <div className="truncate text-xs text-muted-foreground">
+                      {current.channel}
+                    </div>
+                  </div>
+                ) : (
+                  '—'
+                );
+              },
+              meta: {
+                width: 180,
+                fluidWeight: 0,
+              } satisfies DataTableColumnMeta,
+            } satisfies ColumnDef<OverviewDisplayRow>,
+          ]
+        : []),
       {
         id: 'updatedAt',
         accessorFn: (row) => row.card.updatedAt ?? '',
@@ -2449,6 +2524,8 @@ function SessionOverviewPanelInner({
       cancelRename,
       editingIdentity,
       filteredCards,
+      modelEnabled,
+      modelRows,
       handleExport,
       isAmbiguousLiveCard,
       isCurrentCard,
@@ -2805,6 +2882,29 @@ function SessionOverviewPanelInner({
             <ManagedFleetSectionHeader
               provider="local"
               count={filteredCards.length}
+            />
+          )}
+          {modelEnabled && (
+            <OverviewModelControls
+              {...modelControls}
+              rows={[...modelRows.values()]}
+              selected={selectedCards.map((card) => {
+                const row = modelRows.get(getSessionIdentity(card))!;
+                if (
+                  isAmbiguousLiveCard(card) ||
+                  !canControlOwnerWorkspace(card)
+                )
+                  return { card, status: 'unsupported' as const, routes: [] };
+                return cardHasLiveWork(card) && row.status === 'ready'
+                  ? { ...row, status: 'busy' as const }
+                  : row;
+              })}
+              disabled={
+                batchBusy ||
+                !available ||
+                !features?.includes('session_set_model') ||
+                typeof workspace.client.setSessionModel !== 'function'
+              }
             />
           )}
           <TooltipProvider delayDuration={300}>

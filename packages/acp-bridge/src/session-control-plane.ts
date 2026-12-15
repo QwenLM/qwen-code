@@ -45,6 +45,7 @@ import {
 } from './session-title-suggestion.js';
 import { randomUUID } from 'node:crypto';
 import { forwardPrompt } from './channel-connection.js';
+import { guardedContext, queueModelChange } from './model-switch-guard.js';
 import * as path from 'node:path';
 import {
   type CancelNotification,
@@ -14948,10 +14949,15 @@ export function createSessionControlPlane(
     },
 
     async getSessionContextStatus(sessionId) {
-      return statusCache.read(sessionId, 'context', () =>
-        requestSessionStatus(
-          sessionId,
-          SERVE_STATUS_EXT_METHODS.sessionContext,
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      return statusCache.read(sessionId, 'context', async () =>
+        guardedContext(
+          entry,
+          await requestSessionStatus<ServeSessionContextStatus>(
+            sessionId,
+            SERVE_STATUS_EXT_METHODS.sessionContext,
+          ),
         ),
       );
     },
@@ -15572,7 +15578,11 @@ export function createSessionControlPlane(
 
     async setSessionModel(sessionId, req, context) {
       const entry = byId.get(sessionId);
-      if (!entry) throw new SessionNotFoundError(sessionId);
+      if (!entry) {
+        if (req._meta && 'qwenModelSwitchGuard' in req._meta)
+          throw new SessionBusyError(sessionId, 'Session no longer live');
+        throw new SessionNotFoundError(sessionId);
+      }
       const originatorClientId = resolveTrustedClientId(
         entry,
         context?.clientId,
@@ -15623,7 +15633,7 @@ export function createSessionControlPlane(
       // `model_switch_failed`). Both depend on ACP exposing a cancel
       // signal for `unstable_setSessionModel`.
       const transportClosed = getTransportClosedReject(entry);
-      const work = entry.modelChangeQueue.then(async () => {
+      const apply = async (track: (call: Promise<unknown>) => void) => {
         // A1: suppress the agent's current_model_update notification (this
         // path drives Session.setModel, which emits it) while the bridge
         // owns the change. Publish the authoritative model_switched INSIDE
@@ -15639,12 +15649,10 @@ export function createSessionControlPlane(
         let succeeded = false;
         statusCache.invalidate(entry.events, 'context');
         try {
+          const call = conn.unstable_setSessionModel(normalized);
+          track(call);
           const result = await raceLongLived(
-            withTimeout(
-              conn.unstable_setSessionModel(normalized),
-              initTimeoutMs,
-              'setSessionModel',
-            ),
+            withTimeout(call, initTimeoutMs, 'setSessionModel'),
             transportClosed,
           );
           // Cache the advertised selector as received from the caller. Any
@@ -15677,13 +15685,27 @@ export function createSessionControlPlane(
             );
           }
         }
+      };
+      const work = queueModelChange(entry, normalized, apply, {
+        beginSideRequest,
+        transportClosed,
+        readContext: () =>
+          requestSessionStatus<ServeSessionContextStatus>(
+            sessionId,
+            SERVE_STATUS_EXT_METHODS.sessionContext,
+          ),
+        assertOwner: () => {
+          assertAttachableSessionEntry(sessionId, entry);
+          assertSessionResetNotPending(sessionId);
+          assertChannelAdmitsPrompts(entry);
+          resolveTrustedClientId(entry, context?.clientId);
+        },
+        busy: () =>
+          hasLocalIdleEvictionBlocker(entry, retiringSessions) ||
+          !!entry.mcpAppCalls?.size ||
+          childWorkIsUnknown(entry) ||
+          childReportsHeldWork(entry),
       });
-      // Tail-swallow on the queue so a model-change failure doesn't poison
-      // every subsequent change (matches `applyModelServiceId`'s pattern).
-      entry.modelChangeQueue = work.then(
-        () => undefined,
-        () => undefined,
-      );
       let response: SetSessionModelResponse;
       try {
         response = await work;

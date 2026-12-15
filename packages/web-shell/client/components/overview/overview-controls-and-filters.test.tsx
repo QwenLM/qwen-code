@@ -321,6 +321,77 @@ afterEach(() => {
 });
 
 describe('SessionOverviewPanel mission-control filters, progress pills, and grouping', () => {
+  it('selects collapsed descendants within the model and channel filters without opening a session', async () => {
+    connectionState.capabilities!.features.push(
+      'session_context',
+      'session_set_model',
+    );
+    sessionsState.sessions = ['parent', 'child', 'other', 'different'].map(
+      (id) =>
+        makeSession(id, {
+          clientCount: 1,
+          parentSessionId: id === 'parent' ? undefined : 'parent',
+        }),
+    );
+    Object.assign(workspaceClient, {
+      sessionContext: async (sessionId: string) => ({
+        sessionId,
+        workspaceCwd: '/ws-primary',
+        modelSwitchGuard: { workspaceCwd: '/ws-primary', token: sessionId },
+        state: {
+          models: {
+            currentModelId: 'a',
+            availableModels: [
+              {
+                modelId: 'a',
+                _meta: {
+                  authType: 'openai',
+                  baseModelId: sessionId === 'different' ? 'beta' : 'alpha',
+                  baseUrl:
+                    sessionId === 'other'
+                      ? 'https://b.example'
+                      : 'https://a.example',
+                },
+              },
+            ],
+          },
+        },
+      }),
+      setSessionModel: vi.fn(),
+    });
+    renderPanel();
+    await flushAsync();
+    const select = (name: string, value: string) =>
+      act(() => {
+        const el = container!.querySelector<HTMLSelectElement>(
+          `select[aria-label="${name}"]`,
+        )!;
+        el.value = value;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    select('All models', 'alpha');
+    select('All channels', 'openai · https://a.example/');
+    const toggle = container!.querySelector(
+      '[data-web-shell-overview-group-toggle]',
+    )!;
+    if (toggle.getAttribute('aria-pressed') !== 'true')
+      act(() => click(toggle));
+    expect(rows()).toHaveLength(1);
+    act(() =>
+      click(container!.querySelector('[aria-label="Select group: parent"]')!),
+    );
+    expect(onOpenSession).not.toHaveBeenCalled();
+    const action = Array.from(container!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Switch model',
+    )!;
+    act(() => click(action));
+    const preview = document.querySelector('[role="dialog"]')!;
+    expect(preview.querySelectorAll('li')).toHaveLength(2);
+    expect(preview.textContent).toContain('child');
+    expect(preview.textContent).not.toContain('other');
+    expect(preview.textContent).not.toContain('different');
+  });
+
   it('renders error status, inline progress pills, mobile inline summary, and filters by error/background/PR states', async () => {
     sessionsState.sessions = [
       makeSession('s-err', {

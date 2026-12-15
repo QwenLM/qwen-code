@@ -726,6 +726,8 @@ export interface ServeWorkspaceProvidersStatus {
 
 export interface ServeSessionContextStatus {
   v: typeof STATUS_SCHEMA_VERSION;
+  /** Bridge-owned live workspace and catalog snapshot, not the agent's target directory. */
+  modelSwitchGuard?: { workspaceCwd: string; token: string };
   sessionId: string;
   workspaceCwd: string;
   /** Whether the session can durably accept a daemon completion notification. */
