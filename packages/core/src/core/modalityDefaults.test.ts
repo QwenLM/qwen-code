@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import { invalidateModelCatalog } from '../models/model-catalog.js';
 import {
   defaultModalities,
+  isQwen4NativeEffortModel,
   isQwenFamilyWireModel,
   isTieredEffortWireModel,
 } from './modalityDefaults.js';
@@ -359,12 +360,15 @@ describe('isQwenFamilyWireModel', () => {
 });
 
 describe('isTieredEffortWireModel', () => {
-  it('matches the qwen3.8-max family including snapshots and aliases', () => {
+  it('matches the qwen3.8-max and qwen3.8-flash families including snapshots and aliases', () => {
     expect(isTieredEffortWireModel('qwen3.8-max')).toBe(true);
     expect(isTieredEffortWireModel('qwen3.8-max-preview')).toBe(true);
     expect(isTieredEffortWireModel('qwen3.8-max-2026-01-15')).toBe(true);
     expect(isTieredEffortWireModel('qwen3.8-max-latest')).toBe(true);
     expect(isTieredEffortWireModel('Qwen3.8-Max')).toBe(true);
+    expect(isTieredEffortWireModel('qwen3.8-flash')).toBe(true);
+    expect(isTieredEffortWireModel('qwen3.8-flash-latest')).toBe(true);
+    expect(isTieredEffortWireModel('Qwen3.8-Flash')).toBe(true);
   });
 
   it('matches the invite-series and qwen4 prefixes case-insensitively', () => {
@@ -396,6 +400,13 @@ describe('isTieredEffortWireModel', () => {
       }),
     ).toBe(false);
     expect(
+      isTieredEffortWireModel('qwen3.8-flash', {
+        thinking: true,
+        toggleOnly: true,
+        disableField: 'enable_thinking',
+      }),
+    ).toBe(false);
+    expect(
       isTieredEffortWireModel('qwen4-plus', {
         thinking: true,
         efforts: ['low', 'high'],
@@ -403,5 +414,22 @@ describe('isTieredEffortWireModel', () => {
         disableField: 'reasoning_effort',
       }),
     ).toBe(true);
+  });
+});
+
+describe('isQwen4NativeEffortModel', () => {
+  it('matches qwen4-max and qwen4-35b variants case-insensitively', () => {
+    expect(isQwen4NativeEffortModel('qwen4-max')).toBe(true);
+    expect(isQwen4NativeEffortModel('Qwen4-Max-2026-10-01')).toBe(true);
+    expect(isQwen4NativeEffortModel('qwen4-35b-a3b')).toBe(true);
+    expect(isQwen4NativeEffortModel('Qwen4-35B-A3B-Q4_K_M')).toBe(true);
+  });
+
+  it('rejects other qwen4 routes, legacy tiered models, and non-qwen ids', () => {
+    expect(isQwen4NativeEffortModel('qwen4')).toBe(false);
+    expect(isQwen4NativeEffortModel('qwen4-plus')).toBe(false);
+    expect(isQwen4NativeEffortModel('qwen3.8-max')).toBe(false);
+    expect(isQwen4NativeEffortModel('company-qwen4-35b-a3b')).toBe(false);
+    expect(isQwen4NativeEffortModel(undefined)).toBe(false);
   });
 });

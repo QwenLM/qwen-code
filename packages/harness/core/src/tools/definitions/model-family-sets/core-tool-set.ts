@@ -72,6 +72,7 @@ import {
   ASK_USER_OPTION_PARAM_LABEL,
   ASK_USER_OPTION_PARAM_DESCRIPTION,
   ASK_USER_OPTION_PARAM_PREVIEW,
+  ASK_USER_OPTION_PARAM_RECOMMENDED,
   PLAN_MODE_PARAM_REASON,
 } from '../base-declarations.js';
 import {
@@ -143,6 +144,11 @@ const ASK_USER_QUESTIONS_SCHEMA = {
               type: 'string',
               description:
                 'Optional preview content rendered when this option is focused. Use for mockups, code snippets, or visual comparisons that help users compare options. See the tool description for the expected content format.',
+            },
+            [ASK_USER_OPTION_PARAM_RECOMMENDED]: {
+              type: 'boolean',
+              description:
+                'Set true on the recommended option; the UI renders a localized badge.',
             },
           },
         },

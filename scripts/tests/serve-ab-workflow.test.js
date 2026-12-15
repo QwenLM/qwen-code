@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 const workflow = readFileSync('.github/workflows/serve-ab.yml', 'utf8');
 

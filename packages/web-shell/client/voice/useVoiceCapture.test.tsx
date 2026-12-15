@@ -113,6 +113,7 @@ let baseUrl = 'http://127.0.0.1:1234';
 let token: string | undefined;
 let ownerKey = 'workspace-a:session-a';
 let streamPath = 'voice/stream';
+let sessionId: string | undefined;
 
 /** Decode a `qwen-bearer.<base64url>` subprotocol back to the raw token. */
 function decodeBearerSubprotocol(proto: string): string {
@@ -130,6 +131,7 @@ function TestHost() {
     baseUrl,
     token,
     target: { ownerKey, streamPath },
+    sessionId,
     onFinal,
     onError,
     onUnexpectedClose,
@@ -167,6 +169,7 @@ beforeEach(() => {
   token = undefined;
   ownerKey = 'workspace-a:session-a';
   streamPath = 'voice/stream';
+  sessionId = undefined;
   MockWebSocket.latest = undefined;
   MockAudioContext.latest = undefined;
   MockAudioContext.latestProcessor = undefined;
@@ -330,8 +333,7 @@ describe('useVoiceCapture', () => {
     expect(capture?.status).toBe('recording');
   });
 
-  it('times out and cleans up when mobile audio resume stalls', async () => {
-    vi.useFakeTimers();
+  function stallAudioResume() {
     const close = vi.fn(async () => {});
     class StalledAudioContext extends MockAudioContext {
       override state = 'suspended';
@@ -342,6 +344,12 @@ describe('useVoiceCapture', () => {
       value: StalledAudioContext,
       configurable: true,
     });
+    return close;
+  }
+
+  it('times out and cleans up when mobile audio resume stalls', async () => {
+    vi.useFakeTimers();
+    const close = stallAudioResume();
     const result = await renderHookHost();
 
     await act(async () => {
@@ -384,6 +392,33 @@ describe('useVoiceCapture', () => {
 
     expect(onError).toHaveBeenCalledWith('No voice model is configured.');
     expect(capture?.status).toBe('error');
+  });
+
+  it('releases the microphone if the hold ends during audio startup', async () => {
+    const close = stallAudioResume();
+    const result = await renderHookHost();
+    await act(async () => result.start());
+    expect(capture?.status).toBe('connecting');
+    expect(track.stop).not.toHaveBeenCalled();
+    act(() => result.releaseHold());
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(capture?.status).toBe('idle');
+    expect(MockWebSocket.latest).toBeUndefined();
+  });
+
+  it('keeps a microphone failure visible when the held field is released', async () => {
+    const result = await renderHookHost();
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(
+      new DOMException('Denied', 'NotAllowedError'),
+    );
+    await act(async () => {
+      result.start();
+    });
+    expect(capture?.status).toBe('error');
+    act(() => result.releaseHold());
+    expect(capture?.status).toBe('error');
+    expect(onFinal).not.toHaveBeenCalled();
   });
 
   it('delivers final transcripts and returns to idle', async () => {
@@ -602,6 +637,30 @@ describe('useVoiceCapture', () => {
 
     expect(ws.sent).toEqual([]);
     expect(capture?.status).toBe('idle');
+  });
+
+  it('names the session in stop so the daemon can record dictation usage', async () => {
+    sessionId = 'session-a';
+    const result = await renderHookHost();
+
+    await act(async () => {
+      result.start();
+    });
+    const ws = MockWebSocket.latest;
+    if (!ws) throw new Error('WebSocket was not created');
+    ws.readyState = 0;
+    await act(async () => {
+      result.stop();
+    });
+    ws.readyState = MockWebSocket.OPEN;
+    await act(async () => {
+      ws.onopen?.();
+    });
+
+    expect(ws.sent).toEqual([
+      JSON.stringify({ type: 'start' }),
+      JSON.stringify({ type: 'stop', sessionId: 'session-a' }),
+    ]);
   });
 
   it('clears the start timeout when stop is deferred until connect', async () => {

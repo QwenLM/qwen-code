@@ -34,6 +34,8 @@ interface ComposerUsageStatsProps {
   refreshSignal?: unknown;
   /** The session is working; usage is read on a slow poll meanwhile. */
   running: boolean;
+  /** False while a keep-alive host hides this view; stops all refreshes/polling. */
+  active?: boolean;
   /** Opens the full token usage or diagnostics statistics panel. */
   onOpen?: () => void;
 }
@@ -72,6 +74,7 @@ export function ComposerUsageStats({
   loadStats,
   refreshSignal,
   running,
+  active = true,
   onOpen,
 }: ComposerUsageStatsProps) {
   const { t } = useI18n();
@@ -80,6 +83,8 @@ export function ComposerUsageStats({
   sessionIdRef.current = sessionId;
   const loadStatsRef = useRef(loadStats);
   loadStatsRef.current = loadStats;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const inFlightRef = useRef<symbol | undefined>(undefined);
   const abortRef = useRef<AbortController | undefined>(undefined);
   const pendingRef = useRef(false);
@@ -89,7 +94,7 @@ export function ComposerUsageStats({
   const refresh = useCallback(() => {
     const id = sessionIdRef.current;
     const load = loadStatsRef.current;
-    if (!id || !load) return;
+    if (!id || !load || !activeRef.current) return;
     // A hidden page reads nothing; becoming visible reads once.
     if (document.visibilityState !== 'visible') return;
     if (inFlightRef.current) {
@@ -129,7 +134,7 @@ export function ComposerUsageStats({
         if (inFlightRef.current !== request) return;
         inFlightRef.current = undefined;
         abortRef.current = undefined;
-        if (pendingRef.current) {
+        if (pendingRef.current && activeRef.current) {
           pendingRef.current = false;
           refresh();
         }
@@ -154,19 +159,31 @@ export function ComposerUsageStats({
   }, [sessionId]);
 
   useEffect(() => {
+    if (!active) {
+      abortRef.current?.abort();
+      abortRef.current = undefined;
+      inFlightRef.current = undefined;
+      pendingRef.current = false;
+      if (timerRef.current !== undefined) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = undefined;
+      }
+      return;
+    }
     refresh();
-  }, [sessionId, refreshSignal, running, refresh]);
+  }, [sessionId, refreshSignal, running, active, refresh]);
 
   useEffect(() => {
-    if (!running) return undefined;
+    if (!running || !active) return undefined;
     const interval = window.setInterval(refresh, RUNNING_POLL_MS);
     return () => window.clearInterval(interval);
-  }, [running, refresh]);
+  }, [running, active, refresh]);
 
   useEffect(() => {
+    if (!active) return undefined;
     document.addEventListener('visibilitychange', refresh);
     return () => document.removeEventListener('visibilitychange', refresh);
-  }, [refresh]);
+  }, [active, refresh]);
 
   if (!status || status.sessionId !== sessionId) return null;
   const totals = summarizeSessionUsage(status);
@@ -181,7 +198,12 @@ export function ComposerUsageStats({
     status.promptCount > 0
       ? t('tokenUsage.bar.turns', { count: status.promptCount })
       : undefined;
-  const cachePercent = status.cacheHitUnknown
+  const cacheHitUnknown =
+    status.cacheHitUnknown === true ||
+    (totals.hasUnknownCacheBucket &&
+      (totals.cachedKnownPrompt === 0 ||
+        totals.cachedKnownPrompt < totals.prompt));
+  const cachePercent = cacheHitUnknown
     ? undefined
     : formatCacheHitPercent(totals.cached, totals.prompt);
   const cacheText =
@@ -214,7 +236,7 @@ export function ComposerUsageStats({
         onClick={onOpen}
         disabled={!onOpen}
         aria-label={`${reading}. ${t('tokenUsage.open')}`}
-        title={status.cacheHitUnknown ? undefined : detail}
+        title={cacheHitUnknown ? undefined : detail}
       >
         {activity.length > 0 && (
           <span className={styles.group} data-stat="activity">

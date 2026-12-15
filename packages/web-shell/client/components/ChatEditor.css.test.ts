@@ -241,6 +241,20 @@ describe('Composer tag trailing inset', () => {
   });
 });
 
+describe('Model picker labels', () => {
+  it('wraps long model names so distinguishing suffixes remain visible', () => {
+    expect(
+      entries((selector) => selector === '.dropdownCheck .dropdownItemLabel'),
+    ).toEqual([
+      {
+        at: '',
+        selectors: ['.dropdownCheck .dropdownItemLabel'],
+        decls: ['overflow-wrap: anywhere', 'white-space: normal'],
+      },
+    ]);
+  });
+});
+
 describe('Model sheet touch floor', () => {
   // The sheet also stands in for the popover in narrow desktop windows, so
   // every sizing rule it carries must stay behind the same pointer query the
@@ -267,17 +281,58 @@ describe('Model sheet touch floor', () => {
     );
   });
 
-  it('covers the rows, the footer button, the refresh icon and the switch', () => {
+  it('covers the rows, action buttons, effort trigger and switch', () => {
     const selectors = sizing.flatMap((entry) => entry.selectors).join(' ');
     for (const marker of [
-      '.dropdownItem:not(.sheetSectionRow)',
+      '.dropdownItem',
       '.reasoningThinkingRow',
       '.reasoningEffortRow',
+      '[data-web-shell-model-sheet-retry]',
       '[data-web-shell-model-sheet-done]',
-      '.dropdownSearchRow > button',
+      '.dropdownSubmenuTrigger',
       '[data-web-shell-thinking-toggle]::after',
     ]) {
       expect(selectors).toContain(marker);
+    }
+  });
+});
+
+describe('Mode sheet touch floor', () => {
+  const sizing = entries(
+    (selector) =>
+      selector.includes('[data-web-shell-mode-sheet]') &&
+      !selector.endsWith('.dropdownItemLabel') &&
+      !selector.endsWith('.dropdownItemDesc'),
+  ).filter((entry) =>
+    entry.decls.some((decl) => /^(min-height|min-width):/.test(decl)),
+  );
+
+  it('keeps every mode sheet sizing rule inside the shared touch query', () => {
+    expect(sizing.length).toBeGreaterThan(0);
+    expect(sizing.map((entry) => entry.at)).toEqual(
+      sizing.map(() => `@media ${TOUCH_COMPOSER_QUERY}`),
+    );
+    const selectors = sizing.flatMap((entry) => entry.selectors).join(' ');
+    expect(selectors).toContain('.dropdownItem');
+    expect(selectors).toContain('[data-web-shell-mode-sheet-done]');
+  });
+
+  it('preserves destructive warning styling for danger mode rows inside the mode sheet', () => {
+    const dangerEntries = entries(
+      (selector) =>
+        selector.includes('[data-web-shell-mode-sheet]') &&
+        selector.includes('.dropdownItemDanger'),
+    );
+    const selectors = dangerEntries.flatMap((entry) => entry.selectors);
+    expect(selectors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('.dropdownItemIcon'),
+        expect.stringContaining('.dropdownItemLabel'),
+        expect.stringContaining('.dropdownItemDesc'),
+      ]),
+    );
+    for (const entry of dangerEntries) {
+      expect(entry.decls).toContain('color: var(--destructive)');
     }
   });
 });
@@ -342,6 +397,212 @@ describe('Compact git badge visibility', () => {
           '.gitBranchChipCompact .gitBranchBadgeDot',
         ],
         decls: ['display: block'],
+      },
+    ]);
+  });
+});
+
+describe('Mobile new-session controls row', () => {
+  it('renders ellipsis-capable block labels and preserves the keyboard attachments cap', () => {
+    // `.toolBtnText` uses `display: inline-flex` in the default toolbar, which
+    // prevents CSS ellipsis on direct text nodes in WebKit and Chromium.
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .toolBtnText',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .toolBtnText',
+        ],
+        decls: [
+          'display: block',
+          'min-width: 0',
+          'flex: 1 1 auto',
+          'overflow: hidden',
+          'text-overflow: ellipsis',
+          'white-space: nowrap',
+        ],
+      },
+    ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow) .attachments',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow) .attachments',
+        ],
+        decls: ['min-height: 56px'],
+      },
+    ]);
+
+    // The composer height cap must not squeeze the row below its 44px touch
+    // floor: overflow-x:auto zeroes the automatic minimum block size.
+    expect(entries((selector) => selector === '.mobileControlsRow')).toEqual([
+      {
+        at: '',
+        selectors: ['.mobileControlsRow'],
+        decls: [
+          'display: flex',
+          'align-items: center',
+          'gap: 4px',
+          'min-width: 0',
+          'max-width: 100%',
+          'flex-wrap: nowrap',
+          'flex: 0 0 auto',
+          'min-height: 44px',
+          'overflow-x: auto',
+          'scrollbar-width: none',
+        ],
+      },
+    ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow)',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow)',
+        ],
+        decls: ['--chat-editor-attachments-max-height: 96px'],
+      },
+    ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .dropdownWrapper:has(.modeToolBtn):not(:last-child)',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .dropdownWrapper:has(.modeToolBtn):not(:last-child)',
+        ],
+        decls: ['flex-shrink: 0', 'max-width: 48%'],
+      },
+    ]);
+
+    // jsdom's nwsapi selector engine throws on `:has(~ ...)` when
+    // getComputedStyle walks up to <html>; keep sibling checks `:has(~`-free.
+    expect(entries((selector) => /:has\(\s*~/.test(selector))).toEqual([]);
+
+    // `.mobileControlsRow .dropdownWrapper` ties `.dropdownWrapper:not(.dropdownWrapperCompact)`
+    // on specificity (0,4,0), so it must appear later in source order to keep
+    // its 44px touch target floor.
+    const allSelectors: string[] = [];
+    root.walkRules((rule) => {
+      for (const selector of rule.selectors) allSelectors.push(tidy(selector));
+    });
+    const genericIndex = allSelectors.indexOf(
+      '.editorShell[data-web-shell-mobile-composer] .dropdownWrapper:not(.dropdownWrapperCompact)',
+    );
+    const controlsRowIndex = allSelectors.indexOf(
+      '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .dropdownWrapper',
+    );
+    expect(genericIndex).toBeGreaterThan(-1);
+    expect(controlsRowIndex).toBeGreaterThan(genericIndex);
+  });
+});
+
+describe('Composer shell alignment and compact icon contrast', () => {
+  it('keeps top-level rules free of native CSS nesting for jsdom CSSOM', () => {
+    const topLevelNested: string[] = [];
+    for (const node of root.nodes) {
+      if (node.type !== 'rule') continue;
+      node.walkRules((nested) => {
+        topLevelNested.push(
+          `${tidy(node.selector)} -> ${tidy(nested.selector)}`,
+        );
+      });
+    }
+    expect(topLevelNested).toEqual([]);
+  });
+
+  it('raises compact mode/model icon contrast while preserving danger mode', () => {
+    const contrastRules = entries((selector) =>
+      selector.includes('.toolBtnCompact'),
+    ).filter((entry) =>
+      entry.decls.some((decl) => decl.startsWith('color: color-mix(')),
+    );
+    expect(contrastRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn) .toolBtnText",
+          ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact",
+        ],
+        decls: [
+          'color: color-mix(in srgb, var(--foreground) 76%, var(--background))',
+        ],
+      },
+    ]);
+
+    const compactHoverRules = entries(
+      (selector) =>
+        selector.includes('.toolBtnCompact') && selector.includes(':hover'),
+    );
+    expect(compactHoverRules).toEqual([
+      {
+        at: '',
+        selectors: [
+          ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact:not( :disabled ):not([data-disabled]):hover",
+        ],
+        decls: ['color: var(--chat-editor-text-primary)'],
+      },
+    ]);
+  });
+
+  it('reserves 88px for 2 idle touch actions and 132px when collapse is present', () => {
+    const idleArea = entries(
+      (selector) => selector === '& ~ .inputRow .editorArea',
+    );
+    expect(idleArea).toEqual([
+      {
+        at: '@container (min-width: 270px)',
+        selectors: ['& ~ .inputRow .editorArea'],
+        decls: ['margin-inline-end: 88px', '<nested rule>'],
+      },
+    ]);
+
+    const collapseArea = entries(
+      (selector) =>
+        selector ===
+        '&:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea',
+    );
+    expect(collapseArea).toEqual([
+      {
+        at: '@container (min-width: 270px)',
+        selectors: [
+          '&:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea',
+        ],
+        decls: ['margin-inline-end: 132px'],
+      },
+    ]);
+
+    const idleHitReset = entries(
+      (selector) => selector === '& .mobileEditingActionBtn::before',
+    );
+    expect(idleHitReset).toEqual([
+      {
+        at: '@container (min-width: 270px)',
+        selectors: ['& .mobileEditingActionBtn::before'],
+        decls: ['inset: -4px 0'],
       },
     ]);
   });

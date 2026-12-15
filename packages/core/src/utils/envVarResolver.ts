@@ -18,6 +18,8 @@ export interface ResolveEnvVarsOptions {
   readonly processEnvFallback?: boolean;
   /** Applies exec-form settings semantics to a hooks block. */
   readonly resolveCommandHooks?: boolean;
+  /** @internal Leave Qoder command paths for the installed plugin to bind. */
+  readonly preserveQoderPluginRoot?: boolean;
 }
 
 /**
@@ -173,11 +175,11 @@ function resolveEnvVarsInObjectInternal<T>(
     const newObj = { ...obj } as T;
     const raw = obj as Record<string, unknown>;
     const args = raw['args'];
-    const isExecHook =
+    const isCommandHook =
       options.resolveCommandHooks &&
       typeof raw['type'] === 'string' &&
-      isCommandHookArgs(args) &&
       resolveEnvVarsInString(raw['type'], customEnv, options) === 'command';
+    const isExecHook = isCommandHook && isCommandHookArgs(args);
     for (const key in newObj) {
       if (Object.prototype.hasOwnProperty.call(newObj, key)) {
         newObj[key] = resolveEnvVarsInObjectInternal(
@@ -188,15 +190,29 @@ function resolveEnvVarsInObjectInternal<T>(
         );
       }
     }
-    if (isExecHook) {
+    if (isCommandHook) {
       const hook = newObj as Record<string, unknown>;
-      const expand = (value: string) =>
-        resolveEnvVarsInString(value, customEnv, options, true);
+      const commandEnv = options.preserveQoderPluginRoot
+        ? { ...customEnv, QODER_PLUGIN_ROOT: '${QODER_PLUGIN_ROOT}' }
+        : customEnv;
       if (typeof raw['command'] === 'string') {
-        hook['command'] = expand(raw['command']);
+        const resolved = resolveEnvVarsInString(
+          raw['command'],
+          commandEnv,
+          options,
+          isExecHook,
+        );
+        hook['command'] = resolved;
+        if (resolved !== raw['command']) {
+          hook['commandForDisplay'] = raw['command'];
+        }
       }
-      hook['args'] = args.map(expand);
-      hook['argsForDisplay'] = [...args];
+      if (isExecHook) {
+        const expand = (value: string) =>
+          resolveEnvVarsInString(value, commandEnv, options, true);
+        hook['args'] = args.map(expand);
+        hook['argsForDisplay'] = [...args];
+      }
     }
     visited.delete(obj as object);
     return newObj;

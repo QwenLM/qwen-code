@@ -143,7 +143,8 @@ function ActivityRow({
   const [retry, setRetry] = useState(0);
   const entryRef = useRef(entry);
   entryRef.current = entry;
-  const stamp = activityRecency(entry);
+  const stamp =
+    Date.parse(entry.session.updatedAt ?? '') || activityRecency(entry);
   useEffect(() => {
     let cancelled = false;
     setFailed(false);

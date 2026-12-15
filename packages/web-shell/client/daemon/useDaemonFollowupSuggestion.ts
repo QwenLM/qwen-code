@@ -24,13 +24,19 @@ import {
   getSidechannelFollowupSuggestion,
   subscribeSidechannelFollowupSuggestion,
 } from './followupSidechannel.js';
+import {
+  parseDaemonBackgroundTurn,
+  parseQwenAgentMessageMeta,
+  QWEN_AGENT_MESSAGE_META_KEY,
+  type DaemonTranscriptBlock,
+} from '@qwen-code/sdk/daemon';
 import type { DaemonMessage } from '../adapters/messageTypes.js';
 import type { DaemonPromptSettledEvent } from './session/types.js';
 
 const MAX_FOLLOWUP_SUGGESTIONS = 3;
 const EMPTY_FOLLOWUP_SUGGESTIONS: string[] = [];
 
-function followupKey(text: string): string {
+export function followupKey(text: string): string {
   return text.normalize('NFC').trim().replace(/\s+/g, ' ');
 }
 
@@ -64,9 +70,143 @@ const INITIAL_FOLLOWUP_STATE: Readonly<FollowupState> = Object.freeze({
   shownAt: 0,
 });
 
+const NON_FOREGROUND_USER_SOURCES = new Set([
+  'background_notification',
+  'background_notification_turn_started',
+  'background_task_completed',
+  'mid_turn_message_injected',
+]);
+
+const NON_FOREGROUND_ASSISTANT_SOURCES = new Set([
+  'background_notification',
+  'background_notification_turn_started',
+  'background_task_completed',
+  'vision_bridge_notice',
+  'slash_command',
+]);
+
+const INSIGHT_MARKERS = [
+  '"insight_progress":',
+  '"insight_ready":',
+  '"insight_error":',
+];
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function isAssistantAgentMessageBlock(
+  block: DaemonTranscriptBlock,
+  meta: Record<string, unknown> | undefined,
+): boolean {
+  const live = parseQwenAgentMessageMeta(meta?.[QWEN_AGENT_MESSAGE_META_KEY]);
+  if (live) return live.kind === 'agent_message';
+  const author = asRecord((block as { author?: unknown }).author);
+  return (
+    typeof author?.['name'] === 'string' && author['name'].trim().length > 0
+  );
+}
+
+function isRegisteredBackgroundTurnPrompt(
+  blocks: readonly DaemonTranscriptBlock[],
+  beforeIndex: number,
+  promptId: string,
+): boolean {
+  for (let j = beforeIndex - 1; j >= 0; j--) {
+    const prior = blocks[j];
+    if ('parentToolCallId' in prior && prior.parentToolCallId) continue;
+    const priorMeta = asRecord((prior as { meta?: unknown }).meta);
+    if (
+      priorMeta?.['source'] === 'background_task_completed' ||
+      (prior.kind === 'status' && prior.source === 'background_task_completed')
+    ) {
+      continue;
+    }
+    const rawTurn = prior.backgroundTurn ?? priorMeta?.['backgroundTurn'];
+    if (!rawTurn) continue;
+    if (parseDaemonBackgroundTurn(rawTurn)?.turnId === promptId) return true;
+  }
+  return false;
+}
+
+/**
+ * True when the newest foreground user/assistant block is guaranteed to project
+ * to a streaming foreground assistant message, which means
+ * `hasSettledLiveTurnAnswer` cannot report a settled turn. Mirrors the
+ * projection's skip rules (background turns including promptId inheritance,
+ * sub-agent `parentToolCallId`, agent messages, slash commands, system notices)
+ * and returns `false` on any ambiguous shape so the caller falls back to full
+ * projection.
+ */
+export function hasStreamingForegroundTail(
+  blocks: readonly DaemonTranscriptBlock[],
+): boolean {
+  for (let index = blocks.length - 1; index >= 0; index--) {
+    const block = blocks[index];
+    if (block.kind !== 'user' && block.kind !== 'assistant') continue;
+    const meta = asRecord(block.meta);
+    const source =
+      typeof meta?.['source'] === 'string' ? meta['source'] : undefined;
+    if (block.kind === 'user') {
+      if (source && NON_FOREGROUND_USER_SOURCES.has(source)) continue;
+      return false;
+    }
+    if (block.parentToolCallId) continue;
+    if (source && NON_FOREGROUND_ASSISTANT_SOURCES.has(source)) continue;
+    if (isAssistantAgentMessageBlock(block, meta)) continue;
+    if (
+      parseDaemonBackgroundTurn(
+        block.backgroundTurn ?? meta?.['backgroundTurn'],
+      ) ||
+      (block.promptId &&
+        isRegisteredBackgroundTurnPrompt(blocks, index, block.promptId))
+    ) {
+      continue;
+    }
+    if (
+      meta?.['contextCompressionNotice'] !== undefined ||
+      meta?.['contextCompression'] !== undefined
+    ) {
+      return false;
+    }
+    if (block.streaming !== true) return false;
+    if (
+      block.text.trim().length === 0 ||
+      INSIGHT_MARKERS.some((marker) => block.text.includes(marker))
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+export function hasSettledLiveTurnAnswer(
+  list: readonly DaemonMessage[],
+  promptId: string,
+): boolean {
+  for (let index = list.length - 1; index >= 0; index--) {
+    const message = list[index];
+    if (message.backgroundTurn) continue;
+    if (message.role === 'user') return false;
+    if (
+      message.role !== 'assistant' ||
+      message.parentToolCallId ||
+      message.agentMessage ||
+      message.source === 'slash_command'
+    )
+      continue;
+    return message.promptId === promptId && !message.isStreaming;
+  }
+  return false;
+}
+
 export interface UseDaemonFollowupSuggestionOptions {
   enabled?: boolean;
   messages?: readonly DaemonMessage[];
+  getMessages?: () => readonly DaemonMessage[];
   onAccept?: (suggestion: string) => void;
   onOutcome?: (params: {
     outcome: 'accepted' | 'ignored';
@@ -299,15 +439,17 @@ export interface UseDaemonFollowupSuggestionReturn {
 export function useDaemonFollowupSuggestion(
   opts: UseDaemonFollowupSuggestionOptions = {},
 ): UseDaemonFollowupSuggestionReturn {
-  const { enabled = true, messages, onAccept, onOutcome } = opts;
+  const { enabled = true, messages, getMessages, onAccept, onOutcome } = opts;
   const store = useDaemonTranscriptStore();
   const { sessionId, catchingUp, loadingTranscript } = useDaemonConnection();
   const [state, setState] = useState<FollowupState>(INITIAL_FOLLOWUP_STATE);
   const [liveTurn, setLiveTurn] = useState<DaemonPromptSettledEvent>();
   const liveTurnRef = useRef<DaemonPromptSettledEvent | undefined>(undefined);
   const firingRef = useRef(false);
+  const getMessagesRef = useRef(getMessages);
+  getMessagesRef.current = getMessages;
   useDaemonPromptSettled(
-    messages
+    messages || getMessages
       ? (event) => {
           if (event.replay || event.sessionId !== sessionId) return;
           const turn =
@@ -429,42 +571,67 @@ export function useDaemonFollowupSuggestion(
     lastPushedPromptIdRef.current = undefined;
   }, [controller, sessionId, store]);
 
+  const canEvaluateFollowup = Boolean(
+    enabled &&
+      rankedSuggestion?.suggestions?.length &&
+      liveTurn &&
+      liveTurn.sessionId === sessionId &&
+      !catchingUp &&
+      !loadingTranscript,
+  );
+
+  // When callers pass `getMessages` instead of reactive `messages`, subscribe
+  // only to a single boolean so unrelated transcript updates return `false === false`
+  // and trigger zero re-renders.
+  const subscribeStore = useCallback(
+    (listener: () => void) =>
+      typeof store.subscribe === 'function'
+        ? store.subscribe(listener)
+        : () => {},
+    [store],
+  );
+  const lazyLiveTurnReady = useSyncExternalStore(
+    subscribeStore,
+    () => {
+      if (
+        messages ||
+        !canEvaluateFollowup ||
+        !liveTurn ||
+        !getMessagesRef.current
+      ) {
+        return false;
+      }
+      // Streaming tail short-circuit: while the newest non-background block is
+      // still streaming its answer, the projection cannot report a settled
+      // turn. Skipping the projection here keeps a streamed chunk from paying
+      // an O(transcript) re-projection on the UI thread.
+      const blocks = store.getSnapshot?.().blocks;
+      if (blocks && hasStreamingForegroundTail(blocks)) return false;
+      return hasSettledLiveTurnAnswer(
+        getMessagesRef.current(),
+        liveTurn.promptId,
+      );
+    },
+    () => false,
+  );
+
   const followupSuggestions = useMemo(() => {
     const rawSuggestions = rankedSuggestion?.suggestions;
-    if (
-      !enabled ||
-      !rawSuggestions?.length ||
-      !liveTurn ||
-      liveTurn.sessionId !== sessionId ||
-      !messages ||
-      catchingUp ||
-      loadingTranscript
-    )
+    if (!canEvaluateFollowup || !rawSuggestions?.length || !liveTurn) {
       return EMPTY_FOLLOWUP_SUGGESTIONS;
-    for (let index = messages.length - 1; index >= 0; index--) {
-      const message = messages[index];
-      if (message.backgroundTurn) continue;
-      if (message.role === 'user') return EMPTY_FOLLOWUP_SUGGESTIONS;
-      if (
-        message.role !== 'assistant' ||
-        message.parentToolCallId ||
-        message.agentMessage ||
-        message.source === 'slash_command'
-      )
-        continue;
-      if (message.promptId !== liveTurn.promptId || message.isStreaming)
-        return EMPTY_FOLLOWUP_SUGGESTIONS;
-      return normalizeFollowupSuggestions(rawSuggestions);
     }
-    return EMPTY_FOLLOWUP_SUGGESTIONS;
+    const ready = messages
+      ? hasSettledLiveTurnAnswer(messages, liveTurn.promptId)
+      : lazyLiveTurnReady;
+    return ready
+      ? normalizeFollowupSuggestions(rawSuggestions)
+      : EMPTY_FOLLOWUP_SUGGESTIONS;
   }, [
-    catchingUp,
-    enabled,
+    canEvaluateFollowup,
+    lazyLiveTurnReady,
     liveTurn,
-    loadingTranscript,
     messages,
     rankedSuggestion,
-    sessionId,
   ]);
 
   const onFireFollowup = useCallback(

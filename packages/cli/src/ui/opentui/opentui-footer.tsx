@@ -19,7 +19,8 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import wrapAnsi from 'wrap-ansi';
 import { useTerminalDimensions } from '@opentui/react';
-import { ApprovalMode, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import type {
   StatusLineState,

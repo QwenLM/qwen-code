@@ -79,6 +79,9 @@ beforeAll(async () => {
             callback();
           }
         }
+        if (command === 'closeStdin') {
+          require('node:fs').closeSync(0);
+        }
         process.send({
           clientStates: [...clients.values()].map(client => client.state).sort(),
           pendingMethods: [...pending.values()].map(request => request.method).sort(),
@@ -91,12 +94,14 @@ beforeAll(async () => {
 afterEach(async () => {
   vi.unstubAllEnvs();
   for (const socket of sockets.splice(0)) socket.destroy();
-  for (const child of children.splice(0))
+  for (const child of children.splice(0)) {
+    if (!child.stdin.destroyed) child.stdin.destroy();
     if (child.exitCode === null && child.signalCode === null) {
       const exited = once(child, 'exit');
       child.kill();
       await exited;
     }
+  }
 });
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -129,11 +134,22 @@ function startHost(
       stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
     },
   ) as ChildProcessWithoutNullStreams;
+  child.stdin.on('error', (error: NodeJS.ErrnoException) => {
+    if (
+      error.code !== 'EPIPE' &&
+      error.code !== 'ECONNRESET' &&
+      error.code !== 'ERR_STREAM_DESTROYED' &&
+      error.code !== 'ERR_STREAM_WRITE_AFTER_END'
+    ) {
+      throw error;
+    }
+  });
   children.push(child);
   const messages: BridgeRequest[] = [];
   const decoder = new FrameDecoder();
-  const reply = (request: BridgeRequest, result: unknown = null) =>
-    child.stdin.write(
+  const reply = (request: BridgeRequest, result: unknown = null) => {
+    if (!child.stdin.writable || child.stdin.destroyed) return false;
+    return child.stdin.write(
       encodeFrame({
         type: 'response',
         id: request.id,
@@ -142,6 +158,7 @@ function startHost(
         result,
       }),
     );
+  };
   child.stdout.on('data', (chunk: Buffer) => {
     for (const message of decoder.push(chunk)) {
       const req = message as BridgeRequest;
@@ -220,6 +237,27 @@ async function client(
 }
 
 describe.skipIf(process.platform === 'win32')('Native Host processes', () => {
+  test('ignores late replies after child stdin closes without uncaught EPIPE', async () => {
+    const h = startHost({ autoOpen: false, controlledTimers: true });
+    const c = await client(h.socketPath);
+    const [opening] = await h.requests('session.open');
+
+    const acknowledged = once(h.child, 'message');
+    h.child.send('closeStdin');
+    await acknowledged;
+
+    h.reply(opening!);
+    await waitFor(() => expect(h.child.stdin.destroyed).toBe(true));
+    const write = vi.spyOn(h.child.stdin, 'write');
+    try {
+      expect(h.reply(opening!)).toBe(false);
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+    }
+    expect(c.received.some((message) => message.type === 'hello')).toBe(false);
+  });
+
   test('hosts two clients, remaps colliding IDs and routes responses/events only to their owner', async () => {
     const h = startHost();
     const a = await client(h.socketPath);

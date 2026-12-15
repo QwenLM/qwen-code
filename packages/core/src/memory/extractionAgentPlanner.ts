@@ -6,6 +6,7 @@
 
 import { realpathSync } from 'node:fs';
 import type { Config } from '../config/config.js';
+import { isAsyncHookContextPartText } from '../hooks/async-hook-context.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { runForkedAgent, getCacheSafeParams } from '../agents/forkedAgent.js';
 import { terminateReasonMessage } from '../agents/runtime/terminate-reason.js';
@@ -97,7 +98,7 @@ export interface AutoMemoryExtractionExecutionResult {
 }
 
 /**
- * Drop runtime reminders and hidden reasoning while preserving tool traffic,
+ * Drop runtime reminders, async hook output and reasoning while preserving tool traffic,
  * which tells the extractor when the turn only read existing memory.
  * The resulting history must end with a model text message.
  */
@@ -106,6 +107,9 @@ function buildAgentHistory(history: Content[]): Content[] {
     const parts = (message.parts ?? []).flatMap((part) => {
       if (part.thought) return [];
       if (typeof part.text !== 'string') return [part];
+      if (message.role === 'user' && isAsyncHookContextPartText(part.text)) {
+        return [];
+      }
       const text = stripSystemReminderBlocks(part.text).trim();
       return text ? [{ ...part, text }] : [];
     });

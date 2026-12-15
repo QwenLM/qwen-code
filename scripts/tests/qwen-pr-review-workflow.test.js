@@ -25,7 +25,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { parse } from 'yaml';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 import { bracketOf, isAlive, processState } from './workflow-helpers.js';
 
 const workflow = readFileSync(
@@ -175,6 +175,15 @@ describe('qwen pr review runner routing', () => {
       "startsWith(github.event.review.body, '@qwen-code /review')",
     );
     expect(trustIf).not.toContain("github.event_name != 'issue_comment'");
+    const reviewTrust = parse(workflow).jobs['review-trust'];
+    expect(reviewTrust.needs).toContain('authorize');
+    expect(trustIf).toContain('always()');
+    expect(trustIf).toContain("needs.authorize.result == 'success'");
+    expect(trustIf).toContain("needs.authorize.result == 'skipped'");
+    const trustStep = reviewTrust.steps.find((step) => step.id === 'trust');
+    expect(trustStep.env.VERIFIED_WRITE_PERMISSION).toBe(
+      '${{ needs.authorize.outputs.verified_write_permission }}',
+    );
   });
 
   it('isolates the long-running review job on the schedule-sized review pool', () => {

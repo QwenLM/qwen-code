@@ -5,13 +5,13 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import {
-  SendMessageType,
-  type Config,
-  type LlmClient,
-  type ServerLlmStreamEvent,
-  type ToolCallRequestInfo,
+import type {
+  Config,
+  LlmClient,
+  ServerLlmStreamEvent,
+  ToolCallRequestInfo,
 } from '@qwen-code/qwen-code-core';
+import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import {
   runAgentLoop,
   type AgentLoopToolExecutor,
@@ -422,4 +422,23 @@ describe.each([false, true])('sharedModelRound (kernel=%s)', (kernel) => {
     await expect(shared.close()).resolves.toBeUndefined();
     expect(progress.closed).toBe(true);
   });
+
+  it.each([true, false])(
+    'forwards streamingToolDispatch=%s to runAgentLoop',
+    async (streamingToolDispatch) => {
+      const loop = vi.mocked(runAgentLoop);
+      loop.mockClear();
+      const { client } = fakeClient([{ type: 'content', value: 'done' }]);
+      const shared = open(client, undefined, { streamingToolDispatch });
+      for await (const _ of shared.events) {
+        // drain
+      }
+      await shared.close();
+      expect(loop).toHaveBeenCalledOnce();
+      expect(loop.mock.calls[0][0]).toMatchObject({
+        useEventBus: kernel,
+        streamingToolDispatch,
+      });
+    },
+  );
 });
