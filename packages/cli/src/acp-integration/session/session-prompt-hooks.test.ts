@@ -219,13 +219,15 @@ describe('Session', () => {
       describe('PermissionDenied hook', () => {
         it('fires PermissionDenied hooks for AUTO classifier blocks', async () => {
           const hookSystem = {
-            firePermissionDeniedEvent: vi.fn().mockResolvedValue(undefined),
+            firePermissionDeniedEvent: vi
+              .fn()
+              .mockResolvedValue({ hookSpecificOutput: { retry: true } }),
           };
           mockConfig.getHookSystem = vi.fn().mockReturnValue(hookSystem);
           mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
           const signal = new AbortController().signal;
 
-          await fireSessionPermissionDeniedForAutoMode(
+          const outcome = await fireSessionPermissionDeniedForAutoMode(
             mockConfig,
             {
               via: 'classifier',
@@ -254,6 +256,9 @@ describe('Session', () => {
             signal,
             'auto-denied-acp',
           );
+          expect(outcome).toMatchObject({
+            errorMessage: expect.stringMatching(/^blocked\nA PermissionDenied/),
+          });
         });
 
         it('does not fire PermissionDenied hooks for classifier unavailability', async () => {
