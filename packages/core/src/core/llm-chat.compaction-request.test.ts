@@ -7,7 +7,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Content, Part } from '@google/genai';
 import { LlmChat, StreamEventType } from './llm-chat.js';
-import { wrapSystemReminder } from './environmentContext.js';
+import {
+  getStartupContextLength,
+  wrapSystemReminder,
+} from './environmentContext.js';
 import { CompressionStatus } from './turn.js';
 import type { Config } from '../config/config.js';
 import { ChatCompressionService } from '../services/chatCompressionService.js';
@@ -224,21 +227,45 @@ describe('the request sent after a compaction', () => {
     expect(sentInlineImages(generateContentStream, 1)).toBe(20);
   });
 
-  it.each([true, false])(
-    'fits a repetitive-tool retry in the window (restoring startup context: %s)',
-    async (restoreStartupContext) => {
+  it.each([
+    {
+      name: 'restores startup context when there is room',
+      restoreStartupContext: true,
+      compactedTokens: 28_000,
+      sendsStartupContext: true,
+    },
+    {
+      name: 'preserves the output budget when startup context is not restored',
+      restoreStartupContext: false,
+      compactedTokens: 28_000,
+      sendsStartupContext: false,
+    },
+    {
+      name: 'defers startup context when it would fill the window',
+      restoreStartupContext: true,
+      compactedTokens: 31_500,
+      sendsStartupContext: false,
+    },
+  ])(
+    'fits a repetitive-tool retry in the window and $name',
+    async ({ restoreStartupContext, compactedTokens, sendsStartupContext }) => {
       const contextWindowSize = 32_768;
       const startupContext = user(wrapSystemReminder('skills '.repeat(1_143)));
+      const message = 'go';
+      const newHistory = [user('x'.repeat(compactedTokens * 4)), model('ack')];
       vi.spyOn(ChatCompressionService.prototype, 'compress')
         .mockResolvedValueOnce(compression(null))
         .mockImplementationOnce(async (_chat, options) => {
           expect(options.repetitiveToolCalls).toBe(true);
           return {
-            newHistory: [user('x'.repeat(112_000)), model('ack')],
+            newHistory,
             info: {
               compressionStatus: CompressionStatus.COMPRESSED,
               originalTokenCount: options.originalTokenCount,
-              newTokenCount: 28_000,
+              newTokenCount: estimateContentTokens([
+                ...newHistory,
+                user(message),
+              ]),
             },
           };
         });
@@ -260,7 +287,9 @@ describe('the request sent after a compaction', () => {
             const inputTokens = estimateContentTokens(request.contents);
             const { maxOutputTokens } = request.config;
             if (inputTokens + maxOutputTokens > contextWindowSize) {
-              throw new Error('Retry exceeds the provider context window');
+              throw new Error(
+                `Retry exceeds the provider context window: ${inputTokens} + ${maxOutputTokens} > ${contextWindowSize}`,
+              );
             }
             return answer();
           },
@@ -275,7 +304,7 @@ describe('the request sent after a compaction', () => {
       const events: StreamEventType[] = [];
       for await (const event of await chat.sendMessageStream(
         'test-model',
-        { message: 'go' },
+        { message },
         'prompt-id',
       )) {
         events.push(event.type);
@@ -291,7 +320,10 @@ describe('the request sent after a compaction', () => {
       expect(generateContentStream).toHaveBeenCalledTimes(2);
       const retry = generateContentStream.mock.calls[1][0];
       expect(sentContents(generateContentStream, 1).includes('skills ')).toBe(
-        restoreStartupContext,
+        sendsStartupContext,
+      );
+      expect(getStartupContextLength(chat.getHistoryShallow())).toBe(
+        restoreStartupContext ? 1 : 0,
       );
       expect(retry.config.maxOutputTokens).toBeGreaterThan(0);
       if (!restoreStartupContext) {

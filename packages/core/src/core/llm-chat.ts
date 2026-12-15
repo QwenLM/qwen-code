@@ -2960,6 +2960,7 @@ export class LlmChat {
     currentUserContent: Content | undefined,
     supportedModalities: InputModalities,
     retainMemorySnapshot = true,
+    startupContextLengthToSkip = 0,
   ): Content[] {
     const catalog = this.config.getAutoMemoryContext?.() ?? '';
     const snapshot = getAutoMemorySnapshot(this.history, catalog);
@@ -2982,8 +2983,11 @@ export class LlmChat {
     if (snapshot && retainMemorySnapshot) {
       appendAutoMemorySnapshot(history, snapshot);
     }
+    const requestHistory = startupContextLengthToSkip
+      ? history.slice(startupContextLengthToSkip)
+      : history;
     const request = slimCompactionInput(
-      this.getRequestHistory(currentUserContent, history),
+      this.getRequestHistory(currentUserContent, requestHistory),
       supportedModalities,
     ).slimmedHistory;
     if (permissionSnapshot && retainMemorySnapshot) {
@@ -3669,8 +3673,13 @@ export class LlmChat {
       ? this.generationConfig
       : undefined;
     let currentUserContent: Content | undefined;
-    const buildRequestContents = () =>
-      this.getRequestHistoryForRoute(currentUserContent, requestModalities);
+    const buildRequestContents = (startupContextLengthToSkip = 0) =>
+      this.getRequestHistoryForRoute(
+        currentUserContent,
+        requestModalities,
+        true,
+        startupContextLengthToSkip,
+      );
     const callerParams = params;
     try {
       if (options?.preparedRequest) {
@@ -5324,25 +5333,35 @@ export class LlmChat {
                     };
                     // As after the pre-send COMPRESSED event above.
                     currentUserContent = self.history.at(-1);
-                    requestContents = buildRequestContents();
+                    let startupContextLengthToSkip = 0;
                     if (repetitiveToolCalls.isRepetitiveToolCalls) {
                       // The compaction count predates startup context restoration.
-                      const restoredStartupTokens = startupContextWasMissing
-                        ? estimateContentTokens(
-                            self.history.slice(
-                              0,
-                              getStartupContextLength(self.history),
-                            ),
-                          )
+                      const startupContextLength = startupContextWasMissing
+                        ? getStartupContextLength(self.history)
                         : 0;
+                      const restoredStartupTokens = Math.ceil(
+                        estimateContentTokens(
+                          self.history.slice(0, startupContextLength),
+                        ) * CONSERVATIVE_NEW_CONTENT_SAFETY_FACTOR,
+                      );
+                      if (
+                        startupContextLength > 0 &&
+                        promptTokensForClamp -
+                          reactiveInfo.originalTokenCount +
+                          reactiveInfo.newTokenCount +
+                          restoredStartupTokens >=
+                          contextWindowForClamp
+                      ) {
+                        // Keep the restored context in history for later turns.
+                        startupContextLengthToSkip = startupContextLength;
+                      }
                       const maxOutputTokens = rr.recompressedRetryOutputTokens(
                         outputCeiling,
                         contextWindowForClamp,
                         promptTokensForClamp +
-                          Math.ceil(
-                            restoredStartupTokens *
-                              CONSERVATIVE_NEW_CONTENT_SAFETY_FACTOR,
-                          ),
+                          (startupContextLengthToSkip
+                            ? 0
+                            : restoredStartupTokens),
                         reactiveInfo,
                       );
                       self.lastRequestMaxOutputTokens = maxOutputTokens;
@@ -5351,6 +5370,9 @@ export class LlmChat {
                         config: { ...params.config, maxOutputTokens },
                       };
                     }
+                    requestContents = buildRequestContents(
+                      startupContextLengthToSkip,
+                    );
                     // Drop the stale continuation before telling the UI to
                     // clear it: the consumer may cancel at the RETRY yield.
                     resetTransportContinuation();
