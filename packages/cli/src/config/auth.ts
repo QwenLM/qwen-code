@@ -10,12 +10,10 @@ import type {
   ProviderModelConfig,
   ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core';
-import {
-  AuthType,
-  hasVertexProjectConfigured,
-} from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { hasVertexProjectConfigured } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { VERTEX_ADC_HINT } from '@qwen-code/qwen-code-core/models/modelConfigErrors.js';
 import { resolveModelSelectionAuthType } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { loadEnvironment, loadSettings, type Settings } from './settings.js';
 import { collectProviderModelsForProtocol } from '../utils/modelConfigUtils.js';
 import { t } from '../i18n/index.js';

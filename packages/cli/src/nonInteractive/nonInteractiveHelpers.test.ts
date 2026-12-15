@@ -15,7 +15,7 @@ import {
   MCPServerStatus,
   getMCPServerStatus,
 } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
-import { ToolErrorType } from '@qwen-code/qwen-code-core/tools/tool-error.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
 import type { Part } from '@google/genai';
 import { createMinimalSettings } from '../config/settings.js';
 import { getAvailableCommands } from '../nonInteractiveCliCommands.js';
