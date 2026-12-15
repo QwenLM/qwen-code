@@ -1673,7 +1673,11 @@ describe('Session', () => {
 
       await prompt();
 
-      expect(agentText()).toContain('hook says hi');
+      expect(updates()).toContainEqual({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'hook says hi' },
+        _meta: { source: 'hook_system_message', qwenDiscreteMessage: true },
+      });
       const loops = updates().filter(
         (update) =>
           (update as { _meta?: Record<string, unknown> })._meta?.[

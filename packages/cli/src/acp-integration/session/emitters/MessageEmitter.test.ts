@@ -228,6 +228,18 @@ describe('MessageEmitter', () => {
     });
   });
 
+  describe('emitHookNotice', () => {
+    it('marks hook output as a discrete message', async () => {
+      await emitter.emitHookNotice('Warning: hook failed');
+
+      expect(sendUpdateSpy).toHaveBeenCalledWith({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Warning: hook failed' },
+        _meta: { source: 'hook_system_message', qwenDiscreteMessage: true },
+      });
+    });
+  });
+
   describe('emitGoalState', () => {
     it('sends canonical state with the legacy projection used by replay', async () => {
       const snapshot: GoalSnapshotV2 = {

@@ -1233,6 +1233,10 @@ describe('Session', () => {
                 type: 'text',
                 text: 'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
               },
+              _meta: {
+                source: 'hook_system_message',
+                qwenDiscreteMessage: true,
+              },
             },
           });
         });
@@ -1244,6 +1248,7 @@ describe('Session', () => {
               output: {
                 decision: 'block',
                 reason: 'Continue after Stop hook',
+                systemMessage: 'Warning: bash: /gone/hook.sh: not found',
               },
             }),
           };
@@ -1280,6 +1285,24 @@ describe('Session', () => {
               content: {
                 type: 'text',
                 text: 'Stop hook blocked continuation 1 consecutive time; overriding and ending the turn.',
+              },
+              _meta: {
+                source: 'hook_system_message',
+                qwenDiscreteMessage: true,
+              },
+            },
+          });
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
+            sessionId: 'test-session-id',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: {
+                type: 'text',
+                text: 'Warning: bash: /gone/hook.sh: not found',
+              },
+              _meta: {
+                source: 'hook_system_message',
+                qwenDiscreteMessage: true,
               },
             },
           });
