@@ -148,9 +148,17 @@ export function BindSessionPrDialog({
           setLocalError(t('githubPrs.cliUnavailable'));
           return;
         }
+        if (resolved.reason === 'timeout') {
+          setLocalError(
+            t('workspacePrsS2.bindResolveTimeout', {
+              number: String(number),
+            }),
+          );
+          return;
+        }
         if (resolved.reason === 'failed') {
           setLocalError(
-            t('sessionsOverview.bindPrNotInList', { number: String(number) }),
+            t('workspacePrsS2.bindResolveFailed', { number: String(number) }),
           );
           return;
         }
@@ -165,7 +173,9 @@ export function BindSessionPrDialog({
           setLocalError(
             daemonErrorCode(err) === 'github_cli_unavailable'
               ? t('githubPrs.cliUnavailable')
-              : t('sessionsOverview.bindPrListFailed'),
+              : t('workspacePrsS2.bindResolveFailed', {
+                  number: String(number),
+                }),
           );
           return;
         }

@@ -66,6 +66,10 @@ export const WORKSPACE_PRS_S2_MESSAGES_EN: Record<string, MessageEntry> = {
   'workspacePrsS2.feedback.boundSuccess': (v) =>
     `Bound #${v?.number ?? ''} to current session`,
   'workspacePrsS2.feedback.bindFailed': 'Failed to bind PR to current session',
+  'workspacePrsS2.bindResolveTimeout': (v) =>
+    `Timed out resolving PR #${v?.number ?? ''} with the GitHub CLI (gh). Check your connection or run \`gh auth status\`, or paste the full PR URL.`,
+  'workspacePrsS2.bindResolveFailed': (v) =>
+    `Could not resolve PR #${v?.number ?? ''} via the GitHub CLI (gh). Check \`gh auth status\` or paste the full PR URL.`,
 };
 
 export const WORKSPACE_PRS_S2_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -121,6 +125,10 @@ export const WORKSPACE_PRS_S2_MESSAGES_ZH: Record<string, MessageEntry> = {
   'workspacePrsS2.feedback.boundSuccess': (v) =>
     `已将 #${v?.number ?? ''} 绑定到当前会话`,
   'workspacePrsS2.feedback.bindFailed': '绑定到当前会话失败',
+  'workspacePrsS2.bindResolveTimeout': (v) =>
+    `解析 PR #${v?.number ?? ''} 超时（GitHub CLI / gh）。请检查网络连接或运行 \`gh auth status\`，或粘贴完整的 PR 链接。`,
+  'workspacePrsS2.bindResolveFailed': (v) =>
+    `无法通过 GitHub CLI（gh）解析 PR #${v?.number ?? ''}。请检查 \`gh auth status\`，或粘贴完整的 PR 链接。`,
 };
 
 export const WORKSPACE_PRS_S2_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -179,6 +187,10 @@ export const WORKSPACE_PRS_S2_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'workspacePrsS2.feedback.boundSuccess': (v) =>
     `已將 #${v?.number ?? ''} 繫結至目前工作階段`,
   'workspacePrsS2.feedback.bindFailed': '繫結至目前工作階段失敗',
+  'workspacePrsS2.bindResolveTimeout': (v) =>
+    `解析 PR #${v?.number ?? ''} 逾時（GitHub CLI / gh）。請檢查網路連線或執行 \`gh auth status\`，或貼上完整的 PR 連結。`,
+  'workspacePrsS2.bindResolveFailed': (v) =>
+    `無法透過 GitHub CLI（gh）解析 PR #${v?.number ?? ''}。請檢查 \`gh auth status\`，或貼上完整的 PR 連結。`,
 };
 
 export const WORKSPACE_PRS_S2_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -240,6 +252,10 @@ export const WORKSPACE_PRS_S2_MESSAGES_RU: Record<string, MessageEntry> = {
     `PR #${v?.number ?? ''} привязан к текущей сессии`,
   'workspacePrsS2.feedback.bindFailed':
     'Не удалось привязать PR к текущей сессии',
+  'workspacePrsS2.bindResolveTimeout': (v) =>
+    `Время ожидания разрешения PR #${v?.number ?? ''} через GitHub CLI (gh) истекло. Проверьте подключение или выполните \`gh auth status\`, либо вставьте полную ссылку на PR.`,
+  'workspacePrsS2.bindResolveFailed': (v) =>
+    `Не удалось разрешить PR #${v?.number ?? ''} через GitHub CLI (gh). Проверьте \`gh auth status\` или вставьте полную ссылку на PR.`,
 };
 
 export const WORKSPACE_PRS_S2_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -302,4 +318,8 @@ export const WORKSPACE_PRS_S2_MESSAGES_AR: Record<string, MessageEntry> = {
   'workspacePrsS2.feedback.boundSuccess': (v) =>
     `تم ربط #${v?.number ?? ''} بالجلسة الحالية`,
   'workspacePrsS2.feedback.bindFailed': 'فشل ربط طلب السحب بالجلسة الحالية',
+  'workspacePrsS2.bindResolveTimeout': (v) =>
+    `انتهت مهلة حل طلب السحب #${v?.number ?? ''} عبر GitHub CLI (gh). تحقق من الاتصال أو نفّذ \`gh auth status\`، أو الصق رابط طلب السحب كاملاً.`,
+  'workspacePrsS2.bindResolveFailed': (v) =>
+    `تعذّر حل طلب السحب #${v?.number ?? ''} عبر GitHub CLI (gh). تحقق من \`gh auth status\` أو الصق رابط طلب السحب كاملاً.`,
 };

@@ -69,9 +69,10 @@ This slice is intentionally orthogonal to sibling Workspace PR menu slices:
   - `attention`: `checks === 'failing' || reviewDecision === 'changes_requested'`.
   - `draft`: `state === 'draft'`.
   - `watching`: PRs whose canonical URL matches an active watch phase (`watching`, `fixing`, or `abandonedFix`) in `AutofixPrContext.watchIndex`.
-- **Sorting:** `attentionFirst` (failing checks first, then changes requested, then newest `updatedAt`, then PR number descending) vs. `updated` (newest `updatedAt` descending).
+- **Sorting:** `attentionFirst` (failing checks first, then changes requested, then newest `updatedAt`, then PR number descending) vs. `updated` (newest `updatedAt` descending only, preserving server order for ties).
 - **Stacked PR display (`formatPrBranchDisplay`):** Shows `headRefName → baseRefName` when `baseRefName` is present, differs from `headRefName`, and is not a standard default branch (`main`, `master`).
-- **Server search sanitization (`sanitizeServerSearchQuery`):** Only dispatches server `--search` when the trimmed input satisfies the daemon's validation rules; queries with leading `-` still filter locally without triggering 400 errors.
+- **Server search sanitization (`sanitizeServerSearchQuery`):** Only dispatches server `--search` when the trimmed input satisfies the daemon's validation rules; queries with leading `-` still filter locally without triggering 400 errors. The local-only hint is shown only for leading-dash queries, and the search input is capped at 256 characters.
+- **Authoritative server search results:** Once the server has answered the exact committed search query (same sanitized value), the server result set is authoritative for free-text matches (e.g., title/body/comments) and the narrower local field matcher is skipped. Before debounce commits or for local-only (leading `-`) queries, local filtering still applies immediately.
 
 ### 4.2 Filter Bar & Truncation Banner (`GitHubPrsFilterBar.tsx`)
 
@@ -79,6 +80,7 @@ This slice is intentionally orthogonal to sibling Workspace PR menu slices:
 - State selector (`Open` / `Merged` / `Closed`) and sort toggle (`Attention first` / `Recently updated`).
 - Quick filter chips (`All`, `My PRs`, `Needs attention`, `Draft`, `Watching`) with live counts on client-evaluated chips.
 - Truncation banner when `list.truncated === true`, with a "Load more" button stepping `limit` from `30 → 60 → 100`.
+- Refetching (debounced search, state switch, Load more) keeps the previously loaded rows rendered while the request is in flight instead of replacing them with a loading placeholder.
 
 ### 4.3 Local Session & Worktree Linking (`github-prs-session-links.ts`, `GitHubPrRowActions.tsx`)
 
@@ -95,6 +97,7 @@ This slice is intentionally orthogonal to sibling Workspace PR menu slices:
 ### 4.4 `BindSessionPrDialog.tsx` 30-PR Cap Fix
 
 - When resolving a bare PR number (`123` or `#123`), prefers `client.workspaceByCwd(workspaceCwd).workspaceGitHubResolvePullRequest(String(number))`, supporting arbitrary open, merged, and closed PRs beyond the 30-item list cap.
+- Resolve errors use resolve-specific messages that point to the GitHub CLI / environment (`gh auth status`, timeout) instead of the open-PR-list copy; only the legacy list fallback mentions the PR list.
 - If the resolve method is absent or an older daemon returns `404` / `405` / `501`, silently falls back to the cached `workspaceGitHubPullRequests()` lookup.
 
 ### 4.5 Modular i18n

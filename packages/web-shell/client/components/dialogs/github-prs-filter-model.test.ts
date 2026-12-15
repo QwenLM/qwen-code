@@ -37,6 +37,48 @@ function makePr(
   };
 }
 
+function buildWatchIndex() {
+  return indexAutofixPrWatches(
+    new Map([
+      [
+        '',
+        {
+          available: true,
+          watches: [
+            {
+              pr: 1,
+              repo: 'o/r',
+              host: 'github.com',
+              url: 'https://github.com/o/r/pull/1',
+              headRefName: 'feat/1',
+              headSha: 'a'.repeat(40),
+              pushes: 0,
+              maxPushes: 10,
+              session: 'sess-watch',
+              preparedAt: null,
+              lastCheck: null,
+              checkedRecently: true,
+              lastRound: null,
+              stopped: null,
+              watch: {
+                every: 2,
+                reply: true,
+                instructions: '',
+                task: 'task-1',
+              },
+              ended: null,
+              needsHuman: [],
+              worktreeExists: true,
+              fix: null,
+            },
+          ],
+        },
+      ],
+    ]),
+    new Map([['', '/repo']]),
+  );
+}
+
 describe('github-prs-filter-model', () => {
   it('steps limit from 30 -> 60 -> 100 -> null', () => {
     expect(nextPrListLimit(30)).toBe(60);
@@ -70,8 +112,11 @@ describe('github-prs-filter-model', () => {
     expect(sanitizeServerSearchQuery('a'.repeat(257))).toBeUndefined();
 
     expect(isLocalOnlySearchQuery('-exclude')).toBe(true);
+    expect(isLocalOnlySearchQuery('  -exclude')).toBe(true);
     expect(isLocalOnlySearchQuery('fix login')).toBe(false);
     expect(isLocalOnlySearchQuery('   ')).toBe(false);
+    expect(isLocalOnlySearchQuery('a'.repeat(257))).toBe(false);
+    expect(isLocalOnlySearchQuery('foo\u0000bar')).toBe(false);
   });
 
   it('identifies attention-needed PRs and active watches', () => {
@@ -90,45 +135,7 @@ describe('github-prs-filter-model', () => {
     expect(isPrNeedsAttention(changes)).toBe(true);
     expect(isPrNeedsAttention(clean)).toBe(false);
 
-    const watchIndex = indexAutofixPrWatches(
-      new Map([
-        [
-          '',
-          {
-            available: true,
-            watches: [
-              {
-                pr: 1,
-                repo: 'o/r',
-                host: 'github.com',
-                url: 'https://github.com/o/r/pull/1',
-                headRefName: 'feat/1',
-                headSha: 'a'.repeat(40),
-                pushes: 0,
-                maxPushes: 10,
-                session: 'sess-watch',
-                preparedAt: null,
-                lastCheck: null,
-                checkedRecently: true,
-                lastRound: null,
-                stopped: null,
-                watch: {
-                  every: 2,
-                  reply: true,
-                  instructions: '',
-                  task: 'task-1',
-                },
-                ended: null,
-                needsHuman: [],
-                worktreeExists: true,
-                fix: null,
-              },
-            ],
-          },
-        ],
-      ]),
-      new Map([['', '/repo']]),
-    );
+    const watchIndex = buildWatchIndex();
     expect(
       isPrActivelyWatched(
         makePr({ number: 1, url: 'https://github.com/o/r/pull/1' }),
@@ -141,6 +148,95 @@ describe('github-prs-filter-model', () => {
         watchIndex,
       ),
     ).toBe(false);
+  });
+
+  it('applies attention and watching quick filters and includes watchIndex in counts', () => {
+    const watchIndex = buildWatchIndex();
+    const failing = makePr({
+      number: 1,
+      url: 'https://github.com/o/r/pull/1',
+      checks: 'failing',
+      reviewDecision: 'approved',
+    });
+    const changes = makePr({
+      number: 2,
+      url: 'https://github.com/o/r/pull/2',
+      checks: 'passing',
+      reviewDecision: 'changes_requested',
+    });
+    const clean = makePr({
+      number: 3,
+      url: 'https://github.com/o/r/pull/3',
+      checks: 'passing',
+      reviewDecision: 'approved',
+    });
+    const input = [failing, changes, clean];
+
+    const attention = filterAndSortPullRequests(input, {
+      search: '',
+      quickFilter: 'attention',
+      sortOrder: 'updated',
+    });
+    expect(attention.map((p) => p.number).sort((a, b) => a - b)).toEqual([
+      1, 2,
+    ]);
+
+    const watching = filterAndSortPullRequests(input, {
+      search: '',
+      quickFilter: 'watching',
+      sortOrder: 'updated',
+      watchIndex,
+    });
+    expect(watching.map((p) => p.number)).toEqual([1]);
+
+    expect(computePrQuickFilterCounts(input, watchIndex)).toEqual({
+      all: 3,
+      attention: 2,
+      draft: 0,
+      watching: 1,
+    });
+  });
+
+  it('breaks attentionFirst ties by PR number descending while updated stays pure updatedAt order', () => {
+    const makeTie = (number: number) =>
+      makePr({
+        number,
+        checks: 'passing',
+        reviewDecision: 'approved',
+        updatedAt: 500,
+      });
+    const ascending = [makeTie(11), makeTie(12)];
+    const descending = [makeTie(12), makeTie(11)];
+
+    expect(
+      filterAndSortPullRequests(ascending, {
+        search: '',
+        quickFilter: 'all',
+        sortOrder: 'attentionFirst',
+      }).map((p) => p.number),
+    ).toEqual([12, 11]);
+    expect(
+      filterAndSortPullRequests(descending, {
+        search: '',
+        quickFilter: 'all',
+        sortOrder: 'attentionFirst',
+      }).map((p) => p.number),
+    ).toEqual([12, 11]);
+
+    expect(
+      filterAndSortPullRequests(ascending, {
+        search: '',
+        quickFilter: 'all',
+        sortOrder: 'updated',
+      }).map((p) => p.number),
+    ).toEqual([11, 12]);
+    expect(
+      filterAndSortPullRequests(descending, {
+        search: '',
+        quickFilter: 'all',
+        sortOrder: 'updated',
+      }).map((p) => p.number),
+    ).toEqual([12, 11]);
   });
 
   it('filters by quickFilter and sorts by attentionFirst or updated without mutating input', () => {
@@ -222,6 +318,17 @@ describe('github-prs-filter-model', () => {
     ).toEqual({
       text: 'feat/part-1',
       isStacked: false,
+    });
+
+    expect(
+      formatPrBranchDisplay({
+        headRefName: 'feat/part-1',
+        baseRefName: 'develop',
+      }),
+    ).toEqual({
+      text: 'feat/part-1 → develop',
+      isStacked: true,
+      baseRefName: 'develop',
     });
   });
 });

@@ -11,17 +11,12 @@ import { canonicalSessionPrUrl } from '../../utils/pr-command';
 
 export interface LinkedPrSession {
   sessionId: string;
-  workspaceCwd: string;
   label: string;
-  role?: string;
-  kind: 'binding' | 'session' | 'verify';
 }
 
 export interface RawPrLinkRecord {
   url: string;
   sessionId: string;
-  kind: 'binding' | 'session' | 'verify';
-  role?: string;
 }
 
 function shortSessionLabel(sessionId: string, title?: string): string {
@@ -46,7 +41,6 @@ function appendUniqueSession(
 
 export function indexPrSessionLinks(
   links: readonly RawPrLinkRecord[],
-  workspaceCwd: string,
   sessionTitles?: ReadonlyMap<string, string>,
 ): Map<string, LinkedPrSession[]> {
   const map = new Map<string, LinkedPrSession[]>();
@@ -56,13 +50,10 @@ export function indexPrSessionLinks(
     if (!key) continue;
     appendUniqueSession(map, key, {
       sessionId: link.sessionId,
-      workspaceCwd,
       label: shortSessionLabel(
         link.sessionId,
         sessionTitles?.get(link.sessionId),
       ),
-      ...(link.role ? { role: link.role } : {}),
-      kind: link.kind,
     });
   }
   return map;
@@ -70,7 +61,6 @@ export function indexPrSessionLinks(
 
 export function indexPrLinksFromSessions(
   sessions: readonly DaemonSessionSummary[],
-  workspaceCwd: string,
 ): Map<string, LinkedPrSession[]> {
   const map = new Map<string, LinkedPrSession[]>();
   for (const session of sessions) {
@@ -81,9 +71,7 @@ export function indexPrLinksFromSessions(
       if (!key) continue;
       appendUniqueSession(map, key, {
         sessionId: session.sessionId,
-        workspaceCwd: session.workspaceCwd || workspaceCwd,
         label: shortSessionLabel(session.sessionId, session.displayName),
-        kind: 'session',
       });
     }
   }
@@ -150,10 +138,10 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
         }
         sessionTitlesRef.current = titles;
         const fromLinks = prLinksRes
-          ? indexPrSessionLinks(prLinksRes.links, workspaceCwd, titles)
+          ? indexPrSessionLinks(prLinksRes.links, titles)
           : new Map<string, LinkedPrSession[]>();
         const fromSessions = Array.isArray(sessions)
-          ? indexPrLinksFromSessions(sessions, workspaceCwd)
+          ? indexPrLinksFromSessions(sessions)
           : new Map<string, LinkedPrSession[]>();
         setLinksByPrUrl(mergePrSessionLinkMaps(fromLinks, fromSessions));
       },
@@ -164,29 +152,24 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
     };
   }, [client, listPrLinks, workspaceCwd]);
 
-  const recordBoundSession = useCallback(
-    (prUrl: string, sessionId: string) => {
-      const key = canonicalSessionPrUrl(prUrl);
-      if (!key) return;
-      setLinksByPrUrl((prev) => {
-        const next = new Map<string, LinkedPrSession[]>();
-        for (const [k, list] of prev) {
-          next.set(k, [...list]);
-        }
-        appendUniqueSession(next, key, {
+  const recordBoundSession = useCallback((prUrl: string, sessionId: string) => {
+    const key = canonicalSessionPrUrl(prUrl);
+    if (!key) return;
+    setLinksByPrUrl((prev) => {
+      const next = new Map<string, LinkedPrSession[]>();
+      for (const [k, list] of prev) {
+        next.set(k, [...list]);
+      }
+      appendUniqueSession(next, key, {
+        sessionId,
+        label: shortSessionLabel(
           sessionId,
-          workspaceCwd,
-          label: shortSessionLabel(
-            sessionId,
-            sessionTitlesRef.current.get(sessionId),
-          ),
-          kind: 'binding',
-        });
-        return next;
+          sessionTitlesRef.current.get(sessionId),
+        ),
       });
-    },
-    [workspaceCwd],
-  );
+      return next;
+    });
+  }, []);
 
   return { linksByPrUrl, recordBoundSession };
 }

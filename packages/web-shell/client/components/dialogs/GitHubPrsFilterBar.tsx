@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
+  MAX_PR_SEARCH_LENGTH,
   isLocalOnlySearchQuery,
   nextPrListLimit,
   type GitHubPrQuickFilter,
@@ -102,6 +103,7 @@ export function GitHubPrsFilterBar({
             className={styles.searchInput}
             placeholder={t('workspacePrsS2.searchPlaceholder')}
             aria-label={t('workspacePrsS2.searchAriaLabel')}
+            maxLength={MAX_PR_SEARCH_LENGTH}
             value={searchInput}
             onChange={(event) => onSearchInputChange(event.target.value)}
             onKeyDown={(event) => {

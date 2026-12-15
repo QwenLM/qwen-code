@@ -616,9 +616,26 @@ describe('BindSessionPrDialog', () => {
     });
     await type('888');
     await submit();
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
-      '#888',
-    );
+    const failedAlert =
+      document.querySelector('[role="alert"]')?.textContent ?? '';
+    expect(failedAlert).toContain('Could not resolve PR #888');
+    expect(failedAlert).toContain('gh');
+    expect(failedAlert).not.toContain('PR list');
+    expect(input().disabled).toBe(false);
+
+    workspaceGitHubResolvePullRequest.mockResolvedValueOnce({
+      v: 1,
+      workspaceCwd: '/repo',
+      status: 'error',
+      reason: 'timeout',
+    });
+    await type('999');
+    await submit();
+    const timeoutAlert =
+      document.querySelector('[role="alert"]')?.textContent ?? '';
+    expect(timeoutAlert).toContain('Timed out resolving PR #999');
+    expect(timeoutAlert).toContain('gh');
+    expect(timeoutAlert).not.toContain('PR list');
     expect(input().disabled).toBe(false);
   });
 });

@@ -125,7 +125,6 @@ function PullRequestRow({
   onOpenSession,
   onNewWorktreeSession,
   onBoundToSession,
-  onActionTriggered,
 }: {
   pr: DaemonGitHubPullRequest;
   now: number;
@@ -135,17 +134,22 @@ function PullRequestRow({
   onOpenSession?: (sessionId: string) => void;
   onNewWorktreeSession?: () => void;
   onBoundToSession?: (prUrl: string, sessionId: string) => void;
-  onActionTriggered?: () => void;
 }) {
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
   const stateBadge =
     pr.state === 'merged' ? (
-      <span className={`${styles.badge} ${styles.badgeMerged}`}>
+      <span
+        data-testid={`github-pr-state-badge-merged-${pr.number}`}
+        className={`${styles.badge} ${styles.badgeMerged}`}
+      >
         {t('workspacePrsS2.badge.merged')}
       </span>
     ) : pr.state === 'closed' ? (
-      <span className={`${styles.badge} ${styles.badgeClosed}`}>
+      <span
+        data-testid={`github-pr-state-badge-closed-${pr.number}`}
+        className={`${styles.badge} ${styles.badgeClosed}`}
+      >
         {t('workspacePrsS2.badge.closed')}
       </span>
     ) : null;
@@ -214,7 +218,6 @@ function PullRequestRow({
         prState={pr.state}
         workspaceCwd={workspaceCwd}
         prominent={needsAutofixAttention}
-        onTriggered={onActionTriggered}
       />
       <GitHubPrRowActions
         pr={pr}
@@ -235,14 +238,12 @@ export function GitHubPrsContent({
   onOpenSession,
   onNewWorktreeSession,
   onSubtitleChange,
-  onActionTriggered,
 }: {
   workspaceCwd: string;
   sessionId?: string;
   onOpenSession?: (sessionId: string) => void;
   onNewWorktreeSession?: () => void;
   onSubtitleChange?: (subtitle: string | undefined) => void;
-  onActionTriggered?: () => void;
 }) {
   const { client } = useWorkspace();
   const { t } = useI18n();
@@ -389,15 +390,26 @@ export function GitHubPrsContent({
     () => computePrQuickFilterCounts(rawPullRequests, watchIndex),
     [rawPullRequests, watchIndex],
   );
+  const localSearch = useMemo(() => {
+    const sanitized = sanitizeServerSearchQuery(searchInput);
+    if (
+      sanitized !== undefined &&
+      committedSearch !== undefined &&
+      sanitized === committedSearch
+    ) {
+      return '';
+    }
+    return searchInput;
+  }, [searchInput, committedSearch]);
   const visiblePullRequests = useMemo(
     () =>
       filterAndSortPullRequests(rawPullRequests, {
-        search: searchInput,
+        search: localSearch,
         quickFilter,
         sortOrder,
         watchIndex,
       }),
-    [rawPullRequests, searchInput, quickFilter, sortOrder, watchIndex],
+    [rawPullRequests, localSearch, quickFilter, sortOrder, watchIndex],
   );
 
   const isDefaultView =
@@ -442,8 +454,6 @@ export function GitHubPrsContent({
     body = (
       <div className={styles.placeholder}>{t('githubPrs.unavailable')}</div>
     );
-  } else if (loading) {
-    body = <div className={styles.placeholder}>{t('githubPrs.loading')}</div>;
   } else if (rawPullRequests.length === 0) {
     body = (
       <div className={styles.placeholder}>
@@ -498,7 +508,6 @@ export function GitHubPrsContent({
             onOpenSession={onOpenSession}
             onNewWorktreeSession={onNewWorktreeSession}
             onBoundToSession={recordBoundSession}
-            onActionTriggered={onActionTriggered}
           />
         ))}
       </div>

@@ -21,21 +21,16 @@ describe('github-prs-session-links', () => {
         {
           url: 'https://GitHub.com/Org/Repo/pull/42/',
           sessionId: 'sess-11112222',
-          kind: 'binding',
-          role: 'fix',
         },
         {
           url: 'https://github.com/org/repo/pull/42?x=1',
           sessionId: 'sess-11112222',
-          kind: 'verify',
         },
         {
           url: 'https://github.com/org/repo/pull/42',
           sessionId: 'sess-333344445555',
-          kind: 'binding',
         },
       ],
-      '/repo',
       titles,
     );
 
@@ -47,7 +42,6 @@ describe('github-prs-session-links', () => {
     expect(found[0]).toMatchObject({
       sessionId: 'sess-11112222',
       label: 'Fix auth retry',
-      role: 'fix',
     });
     expect(found[1]).toMatchObject({
       sessionId: 'sess-333344445555',
@@ -61,10 +55,8 @@ describe('github-prs-session-links', () => {
         {
           url: 'https://github.com/o/r/pull/10',
           sessionId: 'sess-a',
-          kind: 'binding',
         },
       ],
-      '/repo',
       new Map([['sess-a', 'Primary session']]),
     );
     const sessions: DaemonSessionSummary[] = [
@@ -98,7 +90,7 @@ describe('github-prs-session-links', () => {
         ],
       },
     ];
-    const fallback = indexPrLinksFromSessions(sessions, '/repo');
+    const fallback = indexPrLinksFromSessions(sessions);
     const merged = mergePrSessionLinkMaps(primary, fallback);
 
     expect(

@@ -8,6 +8,7 @@ import express from 'express';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fetchGitHubPullRequests } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import type { FetchGitHubPullRequestsResult } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
@@ -177,5 +178,94 @@ describe('GET /workspaces/:workspace/github/prs filtering, truncation, and bound
 
     await request(app).get('/workspaces/primary/github/prs?search=one');
     expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('keys cache separately by state, author, and limit for the same workspace', async () => {
+    fetchGitHubPullRequestsMock.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [PR],
+    });
+    const app = mount({ cacheTtlMs: 60_000 });
+    const urls = [
+      '/workspaces/primary/github/prs',
+      '/workspaces/primary/github/prs?state=merged',
+      '/workspaces/primary/github/prs?author=%40me',
+      '/workspaces/primary/github/prs?limit=60',
+    ];
+    for (const url of urls) {
+      expect((await request(app).get(url)).status).toBe(200);
+    }
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(4);
+    for (const url of urls) {
+      expect((await request(app).get(url)).status).toBe(200);
+    }
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('sweeps expired cache entries before evicting fresh ones at capacity', async () => {
+    let now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      let resolveA!: (value: FetchGitHubPullRequestsResult) => void;
+      let resolveB!: (value: FetchGitHubPullRequestsResult) => void;
+      fetchGitHubPullRequestsMock
+        .mockImplementationOnce(
+          () =>
+            new Promise<FetchGitHubPullRequestsResult>((resolve) => {
+              resolveA = resolve;
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<FetchGitHubPullRequestsResult>((resolve) => {
+              resolveB = resolve;
+            }),
+        )
+        .mockResolvedValue({ kind: 'ok', pullRequests: [PR] });
+      const app = mount({ cacheTtlMs: 5_000, maxCacheEntries: 2 });
+
+      const waitForCalls = async (count: number) => {
+        for (let i = 0; i < 100; i += 1) {
+          if (fetchGitHubPullRequestsMock.mock.calls.length >= count) return;
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        throw new Error(`expected ${count} fetch calls`);
+      };
+
+      const pa = request(app)
+        .get('/workspaces/primary/github/prs?search=a')
+        .then((response) => response);
+      await waitForCalls(1);
+      const pb = request(app)
+        .get('/workspaces/primary/github/prs?search=b')
+        .then((response) => response);
+      await waitForCalls(2);
+
+      now = 1_001_000;
+      resolveB({ kind: 'ok', pullRequests: [PR] });
+      await pb;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      now = 1_006_000;
+      resolveA({ kind: 'ok', pullRequests: [PR] });
+      await pa;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      now = 1_006_500;
+      const resC = await request(app).get(
+        '/workspaces/primary/github/prs?search=c',
+      );
+      expect(resC.status).toBe(200);
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(3);
+
+      now = 1_007_000;
+      const resA = await request(app).get(
+        '/workspaces/primary/github/prs?search=a',
+      );
+      expect(resA.status).toBe(200);
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(3);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

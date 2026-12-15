@@ -68,7 +68,7 @@ export function sanitizeServerSearchQuery(raw: string): string | undefined {
 }
 
 export function isLocalOnlySearchQuery(raw: string): boolean {
-  return raw.trim().length > 0 && sanitizeServerSearchQuery(raw) === undefined;
+  return raw.trim().startsWith('-');
 }
 
 export function matchesPrLocalSearch(
@@ -139,6 +139,9 @@ export function filterAndSortPullRequests(
     if (sortOrder === 'attentionFirst') {
       const rankDiff = attentionRank(b) - attentionRank(a);
       if (rankDiff !== 0) return rankDiff;
+      const updatedDiff = b.updatedAt - a.updatedAt;
+      if (updatedDiff !== 0) return updatedDiff;
+      return b.number - a.number;
     }
     return b.updatedAt - a.updatedAt;
   });
@@ -174,16 +177,11 @@ export interface FormattedPrBranchDisplay {
 
 export function formatPrBranchDisplay(
   pr: Pick<DaemonGitHubPullRequest, 'headRefName' | 'baseRefName'>,
-  defaultBranch?: string,
 ): FormattedPrBranchDisplay {
   const head = pr.headRefName;
   const base = pr.baseRefName?.trim();
   const isStacked =
-    Boolean(base) &&
-    base !== head &&
-    (defaultBranch
-      ? base !== defaultBranch
-      : !DEFAULT_BASE_BRANCHES.has(base!));
+    Boolean(base) && base !== head && !DEFAULT_BASE_BRANCHES.has(base!);
   if (isStacked && base) {
     return {
       text: head ? `${head} → ${base}` : base,

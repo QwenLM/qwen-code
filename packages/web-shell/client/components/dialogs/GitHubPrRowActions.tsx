@@ -19,6 +19,10 @@ import type { DaemonGitHubPullRequest } from '@qwen-code/sdk/daemon';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
+import {
+  warnClipboardWriteFailure,
+  writeClipboardText,
+} from '../../utils/clipboard';
 import { canonicalPrUrl } from '../../utils/pr-command';
 import {
   DropdownMenu,
@@ -47,18 +51,6 @@ function mapPrStateForBind(
 ): 'open' | 'merged' | 'closed' {
   if (state === 'merged' || state === 'closed') return state;
   return 'open';
-}
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    return false;
-  }
-  return false;
 }
 
 export function GitHubPrRowActions({
@@ -141,18 +133,22 @@ export function GitHubPrRowActions({
     const contextHint = pr.headRefName
       ? `PR #${pr.number} (${pr.headRefName}): ${pr.url}`
       : `PR #${pr.number}: ${pr.url}`;
-    void copyText(contextHint);
+    void writeClipboardText(contextHint).catch(warnClipboardWriteFailure);
     onNewWorktreeSession();
   };
 
   const handleCopy = async (value: string, okKey: string) => {
-    const ok = await copyText(value);
-    if (!aliveRef.current) return;
-    flashFeedback(
-      ok
-        ? { kind: 'ok', text: t(okKey) }
-        : { kind: 'error', text: t('workspacePrsS2.feedback.copyFailed') },
-    );
+    try {
+      await writeClipboardText(value);
+      if (!aliveRef.current) return;
+      flashFeedback({ kind: 'ok', text: t(okKey) });
+    } catch {
+      if (!aliveRef.current) return;
+      flashFeedback({
+        kind: 'error',
+        text: t('workspacePrsS2.feedback.copyFailed'),
+      });
+    }
   };
 
   const handleOpenGitHub = () => {

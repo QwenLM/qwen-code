@@ -68,9 +68,10 @@ Web Shell 当前的 Workspace Pull Requests 标签页调用 `GET /workspaces/:wo
   - `attention`：`checks === 'failing' || reviewDecision === 'changes_requested'`。
   - `draft`：`state === 'draft'`。
   - `watching`：PR 规范 URL 命中 `AutofixPrContext.watchIndex` 中活跃阶段（`watching`、`fixing`、`abandonedFix`）。
-- **排序切换：** `attentionFirst`（CI 失败最优先，其次需修改，再按 `updatedAt` 倒序与 PR 编号倒序）与 `updated`（纯 `updatedAt` 倒序）。
+- **排序切换：** `attentionFirst`（CI 失败最优先，其次需修改，再按 `updatedAt` 倒序与 PR 编号倒序）与 `updated`（仅按 `updatedAt` 倒序，相等时保留服务端顺序）。
 - **Stacked PR 分支展示（`formatPrBranchDisplay`）：** 当 `baseRefName` 存在、与 `headRefName` 不同且不是常见默认分支（`main`、`master`）时，展示 `headRefName → baseRefName`。
-- **服务端搜索净化（`sanitizeServerSearchQuery`）：** 仅当去除首尾空白后的输入满足后端安全校验规则时才派发服务端 `--search`；包含前导 `-` 等输入仍在本地生效而不触发 400 报错。
+- **服务端搜索净化（`sanitizeServerSearchQuery`）：** 仅当去除首尾空白后的输入满足后端安全校验规则时才派发服务端 `--search`；包含前导 `-` 等输入仍在本地生效而不触发 400 报错。本地专用提示仅在输入以 `-` 开头时展示，搜索输入框长度上限为 256 字符。
+- **服务端搜索权威性：** 当服务端已返回当前精确已提交搜索词（净化后相同）的结果时，以其匹配集合（含标题/正文/评论等自由文本）为准，不再用较窄的本地字段匹配器二次过滤；在防抖尚未提交或本地专用（前导 `-`）查询场景下仍即时执行本地过滤。
 
 ### 4.2 筛选栏与截断提示条（`GitHubPrsFilterBar.tsx`）
 
@@ -78,6 +79,7 @@ Web Shell 当前的 Workspace Pull Requests 标签页调用 `GET /workspaces/:wo
 - 状态分段切换（`Open` / `Merged` / `Closed`）与排序切换（需关注优先 / 最近更新）。
 - 快捷筛选芯片（全部 / 我的 PR / 需关注 / 草稿 / 监视中），客户端可判定芯片显示实时数量。
 - 当 `list.truncated === true` 时展示明确提示条，并提供「加载更多」按钮将 `limit` 逐步提升（`30 → 60 → 100`）。
+- 重新拉取（防抖搜索、切换状态、加载更多）期间保留已加载行继续渲染，不替换成加载占位符。
 
 ### 4.3 本地 Session 与 Worktree 联动（`github-prs-session-links.ts`、`GitHubPrRowActions.tsx`）
 
@@ -94,6 +96,7 @@ Web Shell 当前的 Workspace Pull Requests 标签页调用 `GET /workspaces/:wo
 ### 4.4 `BindSessionPrDialog.tsx` 突破 30 条上限
 
 - 解析裸编号（`123` 或 `#123`）时，优先调用 `client.workspaceByCwd(workspaceCwd).workspaceGitHubResolvePullRequest(String(number))`，支持任意 open / merged / closed PR。
+- 解析失败使用针对解析路径的提示文案（指向 GitHub CLI / 环境，如 `gh auth status`、超时），不再误报为列表加载失败；仅旧版列表回退路径才提及 PR 列表。
 - 当该方法不存在或旧版 Daemon 返回 `404` / `405` / `501` 时，静默回退至原有带缓存的 `workspaceGitHubPullRequests()` 列表查找。
 
 ### 4.5 独立 i18n 模块
