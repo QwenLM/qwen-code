@@ -75,8 +75,9 @@ export function useSpreadsheetColumnResize({
       const startX = event.clientX;
       const startWidth = columnWidths[col] ?? MIN_SPREADSHEET_COL_WIDTH;
 
+      const target = event.currentTarget as HTMLElement;
       try {
-        (event.currentTarget as HTMLElement).setPointerCapture(pointerId);
+        target.setPointerCapture(pointerId);
       } catch {
         // Best-effort: capture may fail in embedded frames; id filter still guards.
       }
@@ -90,6 +91,13 @@ export function useSpreadsheetColumnResize({
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', cleanup);
         window.removeEventListener('pointercancel', cleanup);
+        try {
+          if (target.hasPointerCapture?.(pointerId)) {
+            target.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // Best-effort release when cancelled outside pointerup.
+        }
         if (resizeCleanupRef.current === cleanup) {
           resizeCleanupRef.current = undefined;
         }
@@ -137,6 +145,7 @@ export function useSpreadsheetColumnResize({
   );
 
   const resetWidths = useCallback(() => {
+    resizeCleanupRef.current?.();
     setManualWidths({});
   }, []);
 

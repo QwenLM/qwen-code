@@ -240,6 +240,11 @@ export default function DelimitedTablePreview({
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
+  const activeSortState =
+    sortState && parsed && sortState.column < parsed.columnCount
+      ? sortState
+      : undefined;
+
   const visibleRows = useMemo<IndexedDataRow[]>(() => {
     const filtered = normalizedQuery
       ? allDataRows.filter((row) =>
@@ -249,8 +254,8 @@ export default function DelimitedTablePreview({
         )
       : allDataRows;
 
-    if (!sortState) return filtered;
-    const { column, direction } = sortState;
+    if (!activeSortState) return filtered;
+    const { column, direction } = activeSortState;
     const sign = direction === 'asc' ? 1 : -1;
     return [...filtered].sort((left, right) => {
       const leftVal = left.cells[column] ?? '';
@@ -267,7 +272,7 @@ export default function DelimitedTablePreview({
         ? cmp * sign
         : left.sourceRowIndex - right.sourceRowIndex;
     });
-  }, [allDataRows, normalizedQuery, sortState]);
+  }, [allDataRows, normalizedQuery, activeSortState]);
 
   const baseColumnWidths = useMemo(() => {
     if (!parsed || parsed.columnCount === 0) return [];
@@ -342,7 +347,7 @@ export default function DelimitedTablePreview({
       rowsToCopy.push(row.cells);
     }
     const tsv = serializeRowsAsTsv(rowsToCopy, parsed.columnCount);
-    const gen = copyGenRef.current;
+    const gen = ++copyGenRef.current;
     void writeClipboardText(tsv)
       .then(() => {
         if (copyGenRef.current !== gen) return;
@@ -362,6 +367,9 @@ export default function DelimitedTablePreview({
 
   const inspectedCell = useMemo<InspectedSpreadsheetCell | undefined>(() => {
     if (!selectedCoord || !parsed) return undefined;
+    if (selectedCoord.col < 0 || selectedCoord.col >= parsed.columnCount) {
+      return undefined;
+    }
     const row = parsed.rows[selectedCoord.sourceRowIndex];
     if (!row) return undefined;
     const colLabel = excelColumnLabel(selectedCoord.col);
@@ -385,6 +393,14 @@ export default function DelimitedTablePreview({
     overscan: 5,
   });
   const virtualRows = virtualizer.getVirtualItems();
+  const hasMountedSelectedCell =
+    selectedCoord !== undefined &&
+    selectedCoord.col >= 0 &&
+    selectedCoord.col < columnWidths.length &&
+    virtualRows.some(
+      (vr) =>
+        visibleRows[vr.index]?.sourceRowIndex === selectedCoord.sourceRowIndex,
+    );
 
   const fileLabel = workspaceFileName(workspacePath) ?? workspacePath;
   const maxRowNumber = Math.max(parsed?.rows.length ?? 1, 1);
@@ -529,7 +545,7 @@ export default function DelimitedTablePreview({
       {error ? (
         <div role="alert" className="space-y-3 p-4 text-sm">
           <p>{error}</p>
-          {!previewContent && workspaceActions && (
+          {previewContent === undefined && workspaceActions && (
             <Button
               variant="outline"
               size="sm"
@@ -625,9 +641,9 @@ export default function DelimitedTablePreview({
                         firstRowHeader && parsed.rows.length > 0
                           ? headerCells[col] || colLabel
                           : colLabel;
-                      const isSorted = sortState?.column === col;
+                      const isSorted = activeSortState?.column === col;
                       const ariaSort = isSorted
-                        ? sortState.direction === 'asc'
+                        ? activeSortState.direction === 'asc'
                           ? 'ascending'
                           : 'descending'
                         : 'none';
@@ -660,7 +676,7 @@ export default function DelimitedTablePreview({
                               {headerTitle}
                             </span>
                             {isSorted ? (
-                              sortState.direction === 'asc' ? (
+                              activeSortState.direction === 'asc' ? (
                                 <ArrowUpIcon
                                   className="h-3 w-3 shrink-0 text-foreground"
                                   aria-hidden="true"
@@ -746,7 +762,7 @@ export default function DelimitedTablePreview({
                               key={col}
                               tabIndex={
                                 isSelected ||
-                                (!selectedCoord &&
+                                (!hasMountedSelectedCell &&
                                   virtualRow.index ===
                                     (virtualRows[0]?.index ?? 0) &&
                                   col === 0)

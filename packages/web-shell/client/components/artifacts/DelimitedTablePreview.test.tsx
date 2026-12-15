@@ -376,4 +376,104 @@ describe('DelimitedTablePreview', () => {
     );
     expect(widthAfter).toBe(widthBefore + 16);
   });
+
+  it('keeps a keyboard tab stop on the first visible cell when filtering hides the selected row', async () => {
+    await renderPreview();
+    const firstCell = container.querySelector<HTMLTableCellElement>(
+      'tbody tr[data-index="0"] td',
+    )!;
+    act(() => firstCell.click());
+    expect(firstCell.getAttribute('tabindex')).toBe('0');
+
+    // Filter out row 0 ("APAC" / "Chen, Wei") so only EMEA remains mounted.
+    const search = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    act(() => {
+      setter.call(search, 'EMEA');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      search.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    const tabStops = container.querySelectorAll('tbody td[tabindex="0"]');
+    expect(tabStops).toHaveLength(1);
+    expect(tabStops[0]?.textContent).toBe('102');
+  });
+
+  it('aborts an in-progress column resize drag when switching files', async () => {
+    const pointerEvent = (
+      type: string,
+      { clientX = 0, pointerId }: { clientX?: number; pointerId: number },
+    ) => {
+      const event = new MouseEvent(type, { clientX, bubbles: true });
+      Object.defineProperty(event, 'pointerId', { value: pointerId });
+      return event;
+    };
+
+    await renderPreview({ workspacePath: 'reports/first.csv' });
+    const handle = container.querySelector<HTMLElement>(
+      '[role="separator"][aria-label="Resize column ID"]',
+    )!;
+    act(() => {
+      handle.dispatchEvent(
+        pointerEvent('pointerdown', { clientX: 100, pointerId: 7 }),
+      );
+    });
+
+    // Switch files mid-drag (before pointerup).
+    await renderPreview({
+      workspacePath: 'reports/second.csv',
+      previewContent: 'Code,Name\n1,Alpha',
+    });
+    const widthOnNewFile = Number.parseInt(
+      (container.querySelectorAll('colgroup col')[1] as HTMLElement).style
+        .width,
+      10,
+    );
+
+    // Stale pointermove from the aborted drag must not mutate the new file's columns.
+    act(() => {
+      window.dispatchEvent(
+        pointerEvent('pointermove', { clientX: 350, pointerId: 7 }),
+      );
+    });
+    const widthAfterStaleMove = Number.parseInt(
+      (container.querySelectorAll('colgroup col')[1] as HTMLElement).style
+        .width,
+      10,
+    );
+    expect(widthAfterStaleMove).toBe(widthOnNewFile);
+  });
+
+  it('clears out-of-range selection and sort state when previewContent shrinks columns on the same path', async () => {
+    await renderPreview();
+    // Sort by and select column 4 ("Notes").
+    const notesSortBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Sort by Notes"]',
+    )!;
+    act(() => notesSortBtn.click());
+    const notesCell = container.querySelectorAll<HTMLTableCellElement>(
+      'tbody tr[data-index="0"] td',
+    )[4]!;
+    act(() => notesCell.click());
+    expect(
+      container.querySelector('[data-web-shell-cell-address]')?.textContent,
+    ).toMatch(/^E\d+$/);
+
+    // Rerender with the same workspacePath but only 2 columns.
+    await renderPreview({ previewContent: 'A,B\n1,2\n3,4' });
+    expect(container.querySelector('[data-web-shell-cell-address]')).toBeNull();
+    expect(
+      [...container.querySelectorAll('thead th[scope="col"]')].every(
+        (th) => th.getAttribute('aria-sort') === 'none',
+      ),
+    ).toBe(true);
+    expect(container.querySelectorAll('tbody td[tabindex="0"]')).toHaveLength(
+      1,
+    );
+  });
 });

@@ -480,6 +480,34 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
     return cells;
   }, [sheet, start, end]);
 
+  const hasMountedSelectedCell = useMemo(() => {
+    if (!selectedCoord || rows.length === 0) return false;
+    const { row, col } = selectedCoord;
+    if (
+      col < 0 ||
+      col >= sheet.columns ||
+      row < 0 ||
+      row >= sheet.rows.length
+    ) {
+      return false;
+    }
+    const coveringMerge = sheet.merges.find(
+      (merge) =>
+        row >= merge.top &&
+        row <= merge.bottom &&
+        col >= merge.left &&
+        col <= merge.right,
+    );
+    if (coveringMerge) {
+      return (
+        coveringMerge.bottom >= start &&
+        coveringMerge.top < end &&
+        coveringMerge.left < sheet.columns
+      );
+    }
+    return row >= start && row < end;
+  }, [selectedCoord, rows.length, sheet, start, end]);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col border-t border-border">
       <SpreadsheetCellInspector
@@ -594,7 +622,7 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
                         colSpan={merge?.colSpan}
                         tabIndex={
                           isSelected ||
-                          (!selectedCoord &&
+                          (!hasMountedSelectedCell &&
                             r === (rows[0]?.index ?? 0) &&
                             c === 0)
                             ? 0

@@ -85,7 +85,7 @@ Agent 在任务执行过程中经常产出 `.csv`、`.tsv`、`.xlsx` 表格类�
   - `artifactUtils.ts`：新增 `isDelimitedTableFile`，`artifactKindLabel` 补 `.tsv -> TSV`，在 `isDownloadOnlyWorkspaceArtifact` 中对 CSV/TSV 放行（仍保持 `image/svg+xml` 拦截）。
   - `ArtifactIcon.tsx`：将 `.tsv` 与 `text/tab-separated-values` 映射到 `csv` 图标。
   - `WorkspaceFileBrowser.tsx`：右键菜单「预览」项加入 `isDelimitedTableFile`。
-  - `ArtifactPanel.tsx`：仅新增约 25 行接入代码，在 `WorkspaceFilePreview` 中分发 `'delimited'` 预览类型，保留 `WorkspaceFileDownloadFrame` 下载条。
+  - `ArtifactPanel.tsx`：极小改动（净增 +11 行），在 `WorkspaceFilePreview` 中分发 `'delimited'` 预览类型（将 `isHtmlArtifact` / `isMarkdownArtifact` 与 `delimitedPreviewKind` 移入 `artifactUtils.ts`，保留 `WorkspaceFileDownloadFrame` 下载条）。
 
 ### 6. 国际化与转录导出体积控制
 
@@ -94,7 +94,7 @@ Agent 在任务执行过程中经常产出 `.csv`、`.tsv`、`.xlsx` 表格类�
 
 ## 约束与风险
 
-- **文件体积棘轮**：`ArtifactPanel.tsx` 保持远低于 `5,751` 行上限；所有新增测试文件均低于 `check-test-file-size.mjs` 的 `1,000` 行绿灯阈值。
+- **文件体积棘轮**：`ArtifactPanel.tsx` 净增 +11 行，远低于 >5,000 行生产文件 diff 级 `+30` 行上限；所有新增测试文件均低于 `check-test-file-size.mjs` 的 `1,000` 行绿灯阈值。
 - **ExcelJS 懒加载隔离**：`DelimitedTablePreview`、`SpreadsheetCellInspector` 与 `spreadsheet-column-widths` 不导入 `SpreadsheetPreview` 或 `exceljs`。
 - **超大 CSV 文件防护**：超过 `10 MiB` 在 `stat` 阶段快速失败，不读取文件内容；`4 MiB`–`10 MiB` 可在虚拟化表格视图预览，切至源码视图时显示上限提示，避免 CodeMirror 卡死。
 

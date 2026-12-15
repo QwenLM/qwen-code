@@ -66,7 +66,7 @@ export function SpreadsheetCellInspector({
   );
 
   const handleCopy = (kind: 'value' | 'formula', value: string) => {
-    const gen = copyGenRef.current;
+    const gen = ++copyGenRef.current;
     void writeClipboardText(value)
       .then(() => {
         if (copyGenRef.current !== gen) return;

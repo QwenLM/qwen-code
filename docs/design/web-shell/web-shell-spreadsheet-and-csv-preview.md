@@ -86,7 +86,7 @@ A zero-dependency, strict RFC 4180 parser handles:
   - `artifactUtils.ts`: adds `isDelimitedTableFile`, `.tsv` label in `artifactKindLabel`, and exempts CSV/TSV from `isDownloadOnlyWorkspaceArtifact` (while keeping `image/svg+xml` blocked).
   - `ArtifactIcon.tsx`: maps `.tsv` and `text/tab-separated-values` to the `csv` icon.
   - `WorkspaceFileBrowser.tsx`: adds `isDelimitedTableFile` to the context-menu "Show preview" predicate.
-  - `ArtifactPanel.tsx`: minimal ~25-line integration dispatching `'delimited'` preview kind inside `WorkspaceFilePreview` (preserving `WorkspaceFileDownloadFrame` for workspace files and artifacts).
+  - `ArtifactPanel.tsx`: minimal (+11 net lines) integration dispatching `'delimited'` preview kind inside `WorkspaceFilePreview` (moving `isHtmlArtifact` / `isMarkdownArtifact` and `delimitedPreviewKind` to `artifactUtils.ts`, and preserving `WorkspaceFileDownloadFrame` for workspace files and artifacts).
 
 ### 6. Internationalization & Transcript Bundle Budget
 
@@ -95,7 +95,7 @@ A zero-dependency, strict RFC 4180 parser handles:
 
 ## Constraints & Risks
 
-- **File size ratchets**: `ArtifactPanel.tsx` stays well under its `5,751`-line ratchet ceiling; all new test files stay under the `1,000`-line green threshold of `check-test-file-size.mjs`.
+- **File size ratchets**: `ArtifactPanel.tsx` adds +11 net lines, well within the diff-scoped `+30`-line cap for >5,000-line production files; all new test files stay under the `1,000`-line green threshold of `check-test-file-size.mjs`.
 - **ExcelJS lazy-chunk invariant**: `DelimitedTablePreview`, `SpreadsheetCellInspector`, and `spreadsheet-column-widths` never import `SpreadsheetPreview` or `exceljs`.
 - **Large CSV files**: Files > `10 MiB` fail fast at `stat` before reading bytes; files between `4 MiB` and `10 MiB` preview in virtualized Table view and guard Source view with a clear notice so CodeMirror never freezes.
 

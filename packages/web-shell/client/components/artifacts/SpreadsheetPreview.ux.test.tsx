@@ -95,6 +95,7 @@ describe('SpreadsheetPreview UX upgrades', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -417,5 +418,118 @@ describe('SpreadsheetPreview UX upgrades', () => {
     );
     expect(inspector.textContent).toContain('复制值');
     expect(inspector.textContent).toContain('复制公式');
+  });
+
+  it('prevents an earlier slow Copy value promise from overwriting a later Copy formula confirmation', async () => {
+    let resolveValueCopy!: () => void;
+    mockWriteClipboardText
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveValueCopy = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(undefined);
+
+    await renderWithSheet({
+      name: 'CopyRace',
+      columns: 1,
+      truncated: false,
+      merges: [],
+      rows: [
+        [
+          {
+            text: '42',
+            formula: 'SUM(B1:B2)',
+            uncalculated: false,
+            style: {},
+          },
+        ],
+      ],
+    });
+
+    const inspector = container.querySelector(
+      '[data-web-shell-spreadsheet-inspector]',
+    )!;
+    act(() =>
+      container
+        .querySelector<HTMLTableCellElement>('tbody tr[data-index] td')!
+        .click(),
+    );
+
+    // Start slow value copy, then immediately trigger fast formula copy.
+    act(() =>
+      inspector
+        .querySelector<HTMLButtonElement>('button[aria-label="Copy value"]')!
+        .click(),
+    );
+    await act(async () =>
+      inspector
+        .querySelector<HTMLButtonElement>('button[aria-label="Copy formula"]')!
+        .click(),
+    );
+
+    const buttonsAfterFormula = [...inspector.querySelectorAll('button')];
+    expect(
+      buttonsAfterFormula.some((b) => b.textContent?.includes('Copied')),
+    ).toBe(true);
+    expect(
+      inspector.querySelector('button[aria-label="Copy value"]'),
+    ).not.toBeNull();
+
+    // Now resolve the stale first promise; formula copy state must remain active.
+    await act(async () => {
+      resolveValueCopy();
+    });
+    expect(
+      inspector.querySelector('button[aria-label="Copy value"]'),
+    ).not.toBeNull();
+    expect(
+      inspector.querySelector('button[aria-label="Copy formula"]'),
+    ).toBeNull();
+  });
+
+  it('preserves a keyboard tab stop on the first mounted row when a selected cell scrolls out of the virtual window', async () => {
+    vi.useFakeTimers();
+    const rows = Array.from({ length: 120 }, (_, i) => [
+      { text: `Row ${i + 1}`, style: {} },
+      { text: `${i + 1}`, style: {} },
+    ]);
+    await renderWithSheet({
+      name: 'TallSheet',
+      columns: 2,
+      truncated: false,
+      merges: [],
+      rows,
+    });
+
+    // Select row 0.
+    const row0Cell = container.querySelector<HTMLTableCellElement>(
+      'tbody tr[data-index="0"] td',
+    )!;
+    act(() => row0Cell.click());
+    expect(row0Cell.getAttribute('tabindex')).toBe('0');
+
+    // Scroll far down so row 0 is unmounted from the virtualized tbody.
+    const scroller = container.querySelector<HTMLDivElement>(
+      '[data-web-shell-excel-scroll]',
+    )!;
+    act(() => {
+      Object.defineProperty(scroller, 'scrollTop', {
+        configurable: true,
+        value: 2500,
+      });
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    // Flush @tanstack/react-virtual's debounced isScrolling reset before teardown.
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+
+    expect(container.querySelector('tbody tr[data-index="0"]')).toBeNull();
+    const tabStops = container.querySelectorAll('tbody td[tabindex="0"]');
+    expect(tabStops).toHaveLength(1);
+    const firstMountedRow = container.querySelector('tbody tr[data-index]');
+    expect(tabStops[0]?.closest('tr')).toBe(firstMountedRow);
   });
 });
