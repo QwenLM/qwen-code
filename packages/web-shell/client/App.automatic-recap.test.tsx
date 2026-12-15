@@ -69,6 +69,24 @@ describe('App automatic recap', () => {
     },
   );
 
+  it('hides the inline cue while typing a draft and restores it when cleared', async () => {
+    mockFollowup.inline = 'Run tests';
+    const { recap, container } = await triggerAutoRecap();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Run tests' });
+      await recap.promise;
+    });
+    expect(getAutoRecap(container)?.textContent).toBe('Next step in composer');
+
+    act(() => testState.latestChatEditorProps?.onInputTextChange?.('draft'));
+    expect(getAutoRecap(container)?.textContent).toContain('Run tests');
+    expect(getAutoRecap(container)?.textContent).not.toContain('Next step');
+
+    act(() => testState.latestChatEditorProps?.onInputTextChange?.(''));
+    expect(getAutoRecap(container)?.textContent).toBe('Next step in composer');
+    expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
+  });
+
   it('tracks ready suggestions without a second recap request', async () => {
     mockFollowup.followupSuggestions = ['Run tests', 'Review changes'];
     const { recap, container, rerender } = await triggerAutoRecap();
