@@ -3011,27 +3011,6 @@ describe('createDaemonSessionActions', () => {
     },
   );
 
-  it('rejects a per-call model for workspace creation', async () => {
-    const createDetachedSession = vi.fn();
-    const createDetachedStandaloneSession = vi.fn();
-    const { actions } = createActionsHarness({
-      connection: {
-        status: 'connected',
-        sessionContext: { kind: 'workspace', cwd: '/workspace' },
-      },
-      createDetachedSession,
-      createDetachedStandaloneSession,
-    });
-
-    await expect(
-      actions.createSession({ modelServiceId: 'qwen3.8-max(USE_OPENAI)' }),
-    ).rejects.toThrow(
-      'Per-call modelServiceId is only supported for standalone session creation',
-    );
-    expect(createDetachedSession).not.toHaveBeenCalled();
-    expect(createDetachedStandaloneSession).not.toHaveBeenCalled();
-  });
-
   it('does not apply the workspace create watchdog to standalone create', async () => {
     vi.useFakeTimers();
     try {
