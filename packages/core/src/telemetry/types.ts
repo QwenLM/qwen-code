@@ -795,12 +795,14 @@ export class ContentRetryEvent implements BaseTelemetryEvent {
   error_type: string; // e.g., 'EmptyStreamError'
   retry_delay_ms: number;
   model: string;
+  prompt_id?: string;
 
   constructor(
     attempt_number: number,
     error_type: string,
     retry_delay_ms: number,
     model: string,
+    prompt_id?: string,
   ) {
     this['event.name'] = 'content_retry';
     this['event.timestamp'] = new Date().toISOString();
@@ -808,6 +810,9 @@ export class ContentRetryEvent implements BaseTelemetryEvent {
     this.error_type = error_type;
     this.retry_delay_ms = retry_delay_ms;
     this.model = model;
+    if (prompt_id !== undefined) {
+      this.prompt_id = prompt_id;
+    }
   }
 }
 
@@ -1500,7 +1505,9 @@ export class ExtensionDisableEvent implements BaseTelemetryEvent {
 export class PromptSuggestionEvent implements BaseTelemetryEvent {
   'event.name': 'qwen-code.prompt_suggestion';
   'event.timestamp': string;
-  outcome: 'accepted' | 'ignored' | 'suppressed';
+  outcome: 'accepted' | 'ignored' | 'suppressed' | 'generated';
+  generation_ms?: number;
+  generated_count?: number;
   prompt_id?: string;
   accept_method?: 'tab' | 'enter' | 'right';
   accept_source?: 'live' | 'fallback';
@@ -1513,7 +1520,9 @@ export class PromptSuggestionEvent implements BaseTelemetryEvent {
   reason?: string;
 
   constructor(params: {
-    outcome: 'accepted' | 'ignored' | 'suppressed';
+    outcome: 'accepted' | 'ignored' | 'suppressed' | 'generated';
+    generation_ms?: number;
+    generated_count?: number;
     prompt_id?: string;
     accept_method?: 'tab' | 'enter' | 'right';
     accept_source?: 'live' | 'fallback';
@@ -1531,6 +1540,8 @@ export class PromptSuggestionEvent implements BaseTelemetryEvent {
     this.prompt_id = params.prompt_id ?? 'user_intent';
     this.accept_method = params.accept_method;
     this.accept_source = params.accept_source;
+    this.generation_ms = params.generation_ms;
+    this.generated_count = params.generated_count;
     this.time_to_accept_ms = params.time_to_accept_ms;
     this.time_to_ignore_ms = params.time_to_ignore_ms;
     this.time_to_first_keystroke_ms = params.time_to_first_keystroke_ms;

@@ -2016,8 +2016,9 @@ describe('SessionService', () => {
 
       expect(assertCanMutate).toHaveBeenCalledOnce();
       // One fence check per cleanup step: main's goal + artifact-summary +
-      // branch sidecars (11) plus prompt-time (1) and attribution (1) → 13.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(13);
+      // branch sidecars (11) plus prompt-time (1), attribution (1), and cwd
+      // (1) → 14.
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(14);
       expect(removeOrganizationSpy).toHaveBeenCalledWith(sessionIdA, {
         assertCanCommit: assertCleanupOwned,
       });
@@ -2465,6 +2466,15 @@ describe('SessionService', () => {
         m.to('.goal.json'),
       );
     },
+    movesCwdSidecar: async (kind: MoveKind) => {
+      const m = seeded(kind, '.cwd.json');
+      const result = await m.run();
+      expect(result).toMatchObject({ moved: [sessionIdA], errors: [] });
+      expect(renameSyncSpy).toHaveBeenCalledWith(
+        m.from('.cwd.json'),
+        m.to('.cwd.json'),
+      );
+    },
     warnsOnGoalSidecarFailure: async (kind: MoveKind) => {
       const m = seeded(kind);
       vi.mocked(moveSessionGoalSidecar).mockRejectedValueOnce(
@@ -2595,6 +2605,10 @@ describe('SessionService', () => {
       expect(moveSessionPromptTimeSidecar).not.toHaveBeenCalledWith(
         droppedPromptTime,
         expect.anything(),
+      );
+      expect(rmSyncSpy).toHaveBeenCalledWith(
+        kind === 'archive' ? inChats('.cwd.json') : inArchive('.cwd.json'),
+        { force: true },
       );
     },
     warnsOnWorktreeSidecarFailure: async (kind: MoveKind) => {
@@ -2744,6 +2758,9 @@ describe('SessionService', () => {
 
     it('should move the goal sidecar into the archive directory', () =>
       mirrored.movesGoalSidecar('archive'));
+
+    it('should move the cwd sidecar into the archive directory', () =>
+      mirrored.movesCwdSidecar('archive'));
 
     it('should warn but still archive when the goal sidecar move fails', () =>
       mirrored.warnsOnGoalSidecarFailure('archive'));
@@ -2956,6 +2973,9 @@ describe('SessionService', () => {
 
     it('should move the goal sidecar back to the active directory', () =>
       mirrored.movesGoalSidecar('unarchive'));
+
+    it('should move the cwd sidecar back to the active directory', () =>
+      mirrored.movesCwdSidecar('unarchive'));
 
     it('should warn but still unarchive when the goal sidecar move fails', () =>
       mirrored.warnsOnGoalSidecarFailure('unarchive'));
@@ -4625,6 +4645,32 @@ describe('SessionService', () => {
       });
       expect(telemetry.systemPayload.uiEvent).not.toHaveProperty('promptId');
       expect(telemetry.systemPayload.uiEvent).not.toHaveProperty('prompt_id');
+    });
+
+    it('slims response_text when copying telemetry into a fork', async () => {
+      const legacy = {
+        'event.name': 'qwen-code.api_response',
+        response_text: 'legacy',
+        prompt_id: `${oldId}#Explore#0`,
+      };
+      seedSession([
+        sys('telemetry-slim', 'u2', 'ui_telemetry', 2, { uiEvent: legacy }),
+      ]);
+      const result = await fork();
+      const slimmed = readJsonl(result.filePath).find(
+        (r) => r.uuid === 'telemetry-slim',
+      );
+      expect(slimmed.systemPayload.uiEvent).not.toHaveProperty('response_text');
+      expect(slimmed.systemPayload.uiEvent.prompt_id).toBe(
+        `${newId}#Explore#0`,
+      );
+      const source = readJsonl(transcriptPath(oldId)).find(
+        (r) => r.uuid === 'telemetry-slim',
+      );
+      expect(source.systemPayload.uiEvent).toHaveProperty(
+        'response_text',
+        'legacy',
+      );
     });
 
     it('remaps record and chat_compression promptIds into the fork', async () => {

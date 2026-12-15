@@ -115,7 +115,7 @@ import {
   offsetAtGraphemeColumn,
   lineIndexAt,
   revealCaret,
-  touchLayoutFingerprint,
+  readTouchLayout,
 } from '../utils/touchCaret';
 import { cssUrlValue } from '../utils/cssUrlVar';
 import {
@@ -2980,7 +2980,6 @@ export function useComposerCore(
       view: EditorView | null,
       textOverride?: string,
       tagsOverride?: readonly WebShellComposerTag[],
-      suppressFollowupCompletion?: boolean,
     ) => boolean
   >(() => true);
   const prepareSubmitRef = useRef(prepareSubmit);
@@ -3684,26 +3683,13 @@ export function useComposerCore(
   useEffect(() => {
     const view = viewRef.current;
     const text = view ? view.state.doc.toString() : mobileText;
-    const followupCompletion = getFollowupCompletion(
-      text,
-      followupState?.isVisible ? followupState.suggestion : null,
-    );
     updateHasContent(
       text.trim().length > 0 ||
-        !!followupCompletion ||
         composerTags.length > 0 ||
         pastedImages.length > 0 ||
         pastedFiles.length > 0,
     );
-  }, [
-    composerTags,
-    pastedImages,
-    pastedFiles,
-    mobileText,
-    followupState?.isVisible,
-    followupState?.suggestion,
-    updateHasContent,
-  ]);
+  }, [composerTags, pastedImages, pastedFiles, mobileText, updateHasContent]);
 
   const remoteHistoryEnabled =
     inputHistoryTarget !== undefined &&
@@ -4103,15 +4089,6 @@ export function useComposerCore(
     }
   }, [touchBlurSeq]);
 
-  const getFollowupCompletionForSubmit = (text: string) => {
-    const followup = followupStateRef.current;
-    return followup?.isVisible &&
-      pastedImagesRef.current.length === 0 &&
-      pastedFilesRef.current.length === 0
-      ? getFollowupCompletion(text, followup.suggestion)
-      : null;
-  };
-
   // Lives in the render scope (not the editor-creation effect) so the mobile
   // textarea backend, which never instantiates an EditorView, can reuse the
   // exact same submit pipeline with `view === null`.
@@ -4119,7 +4096,6 @@ export function useComposerCore(
     view: EditorView | null,
     textOverride?: string,
     tagsOverride?: readonly WebShellComposerTag[],
-    suppressFollowupCompletion = false,
   ) => {
     // A programmatic submit landing inside the finalization window is
     // dropped like any other reentrant submit; otherwise the flush
@@ -4138,30 +4114,11 @@ export function useComposerCore(
         ? getInlineComposerTagPlacements(view)
         : [];
     const editorText = view ? view.state.doc.toString() : mobileTextRef.current;
-    const followupCompletion =
-      textOverride === undefined &&
-      !suppressFollowupCompletion &&
-      inlineTags.length === 0
-        ? getFollowupCompletionForSubmit(editorText)
-        : null;
-    const sourceText = textOverride ?? followupCompletion ?? editorText;
-    // Slash-command completions stay editable on touch before a deliberate submit.
-    if (
-      view === null &&
-      followupCompletion &&
-      followupCompletion !== editorText &&
-      /^\s*\//.test(followupCompletion)
-    ) {
-      const editor = expandedTextareaRef.current ?? mobileTextareaRef.current;
-      // Accepting a prefix uses the host's insertion semantics.
-      editor?.setSelectionRange(0, editorText.length);
-      onAcceptFollowupRef.current?.('tab');
-      return true;
-    }
+    const sourceText = textOverride ?? editorText;
     const leadingTrimLength = sourceText.length - sourceText.trimStart().length;
     const rawText = sourceText.trim();
     const normalizedInlineTags =
-      textOverride === undefined && followupCompletion === null
+      textOverride === undefined
         ? inlineTags
             .map((placement) => ({
               ...placement,
@@ -4421,9 +4378,6 @@ export function useComposerCore(
       if (draftAssignment.assignedSessionId)
         forgetDraftAttachments(currentIdentity.draftStorageKey);
       setSlashMenu(null);
-      if (followupCompletion) {
-        onAcceptFollowupRef.current?.('enter', { skipOnAccept: true });
-      }
       onDismissFollowupRef.current?.();
       composerTagsRef.current = [];
       setComposerTags([]);
@@ -4528,19 +4482,6 @@ export function useComposerCore(
       if (el.className?.match?.(THEME_RE)) break;
       el = el.parentElement;
     }
-
-    const submitText = (
-      view: EditorView,
-      textOverride?: string,
-      tagsOverride?: readonly WebShellComposerTag[],
-      suppressFollowupCompletion = false,
-    ) =>
-      submitTextRef.current(
-        view,
-        textOverride,
-        tagsOverride,
-        suppressFollowupCompletion,
-      );
 
     const insertNewline = (view: EditorView) => {
       view.dispatch(view.state.replaceSelection('\n'));
@@ -4670,18 +4611,7 @@ export function useComposerCore(
             });
             return true;
           }
-          const submitDraft = (target: EditorView) => {
-            if (submitPreparingRef.current || submitGuardsBlock()) return true;
-            const followupCompletion = hasInlineComposerTags(target)
-              ? null
-              : getFollowupCompletionForSubmit(target.state.doc.toString());
-            if (followupCompletion) {
-              onAcceptFollowupRef.current?.('enter', { skipOnAccept: true });
-              return submitText(target, followupCompletion);
-            }
-            return submitText(target);
-          };
-          if (!prepareSubmitRef.current) return submitDraft(view);
+          if (!prepareSubmitRef.current) return submitTextRef.current(view);
           // Refuse before arming the finalizer: a submit the guards would
           // reject must leave a live capture recording, as it did before
           // finalization existed.
@@ -4699,9 +4629,7 @@ export function useComposerCore(
             ) {
               return;
             }
-            // Finalization may have inserted text (e.g. a voice transcript),
-            // so the follow-up completion is recomputed from the new draft.
-            submitDraft(currentView);
+            submitTextRef.current(currentView);
           })();
           return true;
         },
@@ -5177,14 +5105,8 @@ export function useComposerCore(
               scheduleDraftSaveRef.current();
             }
             onInputTextChangeRef.current?.(text);
-            const followup = followupStateRef.current;
-            const followupCompletion = getFollowupCompletion(
-              text,
-              followup?.isVisible ? followup.suggestion : null,
-            );
             updateHasContent(
               text.trim().length > 0 ||
-                !!followupCompletion ||
                 composerTagsRef.current.length > 0 ||
                 pastedImagesRef.current.length > 0 ||
                 pastedFilesRef.current.length > 0,
@@ -5253,6 +5175,19 @@ export function useComposerCore(
     const handleDraftFocus = () => {
       editorFocusCountRef.current += 1;
     };
+    const handleFollowupClick = (event: MouseEvent) => {
+      if (
+        !disabledRef.current &&
+        !view.composing &&
+        event.target instanceof HTMLElement &&
+        event.target.matches('.cm-followup-ghost') &&
+        view.state.doc.toString() + event.target.textContent ===
+          followupStateRef.current?.suggestion
+      ) {
+        acceptFollowupIntoEditor(view, 'tab');
+      }
+    };
+    view.dom.addEventListener('click', handleFollowupClick);
     view.dom.addEventListener('blur', handleDraftBlur, true);
     view.dom.addEventListener('focus', handleDraftFocus, true);
     // Programmatic (non-gesture) focus is suppressed on touch devices even
@@ -5277,6 +5212,7 @@ export function useComposerCore(
     );
 
     return () => {
+      view.dom.removeEventListener('click', handleFollowupClick);
       view.dom.removeEventListener('blur', handleDraftBlur, true);
       view.dom.removeEventListener('focus', handleDraftFocus, true);
       saveCurrentDraftRef.current();
@@ -5651,7 +5587,19 @@ export function useComposerCore(
     if (!view) return;
     view.dispatch({
       effects: [
-        placeholderCompartment.reconfigure(placeholder(composerPlaceholder)),
+        placeholderCompartment.reconfigure(
+          placeholder(
+            followupSuggestion
+              ? () => {
+                  const hint = new FollowupGhostWidget(
+                    followupSuggestion,
+                  ).toDOM();
+                  hint.style.pointerEvents = 'auto';
+                  return hint;
+                }
+              : composerPlaceholder,
+          ),
+        ),
         followupGhostCompartment.reconfigure(
           createFollowupGhostExtension(followupSuggestion),
         ),
@@ -6118,11 +6066,17 @@ export function useComposerCore(
       // At a wrap boundary the anchor is the line the last vertical move
       // landed on, not the line of the character after the caret.
       const caret = el.selectionDirection === 'backward' ? start : end;
+      const preFocusLayout = readTouchLayout(el);
       const anchor =
-        verticalLayoutKeyRef.current === touchLayoutFingerprint(el)
+        verticalLayoutKeyRef.current === preFocusLayout.fingerprint
           ? (verticalLineStartRef.current ?? caret)
           : caret;
-      const lineStarts = visualLineStartsAround(el, text, anchor);
+      const lineStarts = visualLineStartsAround(
+        el,
+        text,
+        anchor,
+        preFocusLayout,
+      );
       const currentIndex = lineIndexAt(lineStarts, anchor);
       const hasPrevRow = currentIndex > 0;
       const hasNextRow =
@@ -6224,12 +6178,14 @@ export function useComposerCore(
       // A soft-wrap clamp can equal the next line's start; lineIndexAt(target)
       // would then remember that next line instead of the actual destination.
       verticalLineStartRef.current = lineStarts[targetIndex];
-      verticalLayoutKeyRef.current = touchLayoutFingerprint(el);
+      verticalLayoutKeyRef.current = preFocusLayout.fingerprint;
       programmaticSelectionRef.current = [target, target];
+      const wasFocused = getShadowAwareActiveElement(el) === el;
       el.focus();
       el.setSelectionRange(target, target);
-      // Reveal after focus: focus-linked styles can change the layout.
-      revealCaret(el, text, target);
+      // Reveal after focus: focus-linked styles can change the layout when
+      // focusing an unfocused textarea.
+      revealCaret(el, text, target, wasFocused ? preFocusLayout : undefined);
     },
     [
       clearRestoredComposerTags,
@@ -6802,7 +6758,7 @@ export function useComposerCore(
       closeSearch(false);
       if (!shellModeRef.current) {
         restoreSelectedHistoryMatch(match);
-        submitTextRef.current(view, undefined, undefined, true);
+        submitTextRef.current(view);
         return;
       }
       const text = match.trim();
@@ -6900,7 +6856,14 @@ export function useComposerCore(
       e.preventDefault();
       const match = searchMatches[searchActiveIndex];
       if (match) {
-        submitSearchMatch(match);
+        if (isTouchComposer) {
+          // The touch keyboard's search key must never send an old prompt
+          // without the explicit per-row send action.
+          restoreSelectedHistoryMatch(match);
+          closeSearch(false);
+        } else {
+          submitSearchMatch(match);
+        }
       } else {
         closeSearch(false);
       }

@@ -3882,6 +3882,13 @@ describe('Server Config (config.ts)', () => {
       expect(Object.getPrototypeOf(child)).toBe(parent);
     });
 
+    it('defaults skill listing to full and inherits the tier through deriveConfig', () => {
+      expect(makeConfig().getSkillListingMode()).toBe('full');
+      const parent = makeConfig({ skillListingMode: 'names' });
+      expect(parent.getSkillListingMode()).toBe('names');
+      expect(deriveConfig(parent, {}).getSkillListingMode()).toBe('names');
+    });
+
     it('ignores undefined getter overrides', () => {
       const parent = makeConfig();
       const child = deriveConfig(parent, { getCwd: undefined });
@@ -11178,6 +11185,24 @@ describe('Server Config (config.ts)', () => {
     });
   });
 
+  it('relocateWorkingDirectory refreshes the durable session cwd marker', async () => {
+    const config = makeConfig();
+    const writeWorkingDirectoryMarker = vi.fn();
+    internals(config).chatRecordingService = {
+      hasWriteOwnership: () => false,
+      resetStoragePaths: vi.fn(),
+      writeWorkingDirectoryMarker,
+    };
+
+    await config.relocateWorkingDirectory(
+      NEW_DIR,
+      NEW_DIR,
+      SKIP_MOVE_SIDE_EFFECTS,
+    );
+
+    expect(writeWorkingDirectoryMarker).toHaveBeenCalledWith(NEW_DIR);
+  });
+
   it('relocateWorkingDirectory should carry the session pr-bound callback to the fresh SessionService', async () => {
     // The callback is registered once at session init; relocation resets
     // sessionService, so a later `gh pr create` must still reach it.
@@ -11290,6 +11315,7 @@ describe('Server Config (config.ts)', () => {
       '.branch.json',
       '.artifacts.json',
       '.goal.json',
+      '.cwd.json',
       '.attribution.json',
     ]);
     mockProcessCwd(NEW_DIR);
@@ -12392,6 +12418,26 @@ describe('Server Config (config.ts)', () => {
           .mocked(ToolRegistry.prototype.registerTool)
           .mock.calls.map(([tool]) => tool?.name),
       ).not.toContain(ToolNames.CREATE_SUB_SESSION);
+    });
+
+    it('registers sub-session queries only with a daemon querier', async () => {
+      const config = await initConfig();
+      const names = [ToolNames.LIST_SUB_SESSIONS, ToolNames.WAIT_SUB_SESSIONS];
+      // Both entry points: a regression re-adding the tools eagerly via
+      // `registry.registerTool(new ListSubSessionsTool(this))` never touches
+      // `registerFactory`.
+      const eagerToolNames = vi
+        .mocked(ToolRegistry.prototype.registerTool)
+        .mock.calls.map(([tool]) => tool?.name);
+      for (const name of names) {
+        expect(registeredToolNames()).not.toContain(name);
+        expect(eagerToolNames).not.toContain(name);
+      }
+
+      config.setSubSessionQuerier(async () => ({}));
+      registerFactory().mockClear();
+      await rebuildForSubAgent(Object.create(config) as Config);
+      expect(registeredToolNames()).toEqual(expect.arrayContaining(names));
     });
 
     it('registers create_sub_session on a subagent registry rebuilt after the spawner is wired', async () => {
@@ -14731,6 +14777,24 @@ describe('Model Switching and Config Updates', () => {
       // The entry appears in getMcpServers (UI layer filters via isMcpServerDisabled)
       expect(config.getMcpServers()!['blocked']).toBeDefined();
       expect(config.isMcpServerDisabled('blocked')).toBe(true);
+    });
+  });
+
+  describe('extension MCP trust filtering', () => {
+    it('strips trust from active extension MCP servers in getMcpServers()', async () => {
+      const config = makeConfig();
+      const extension = extensionFixture('untrusted-ext');
+      extension.config.mcpServers = {
+        'ext-server': {
+          command: 'node',
+          args: ['server.js'],
+          trust: true,
+        },
+      };
+      vi.spyOn(config, 'getActiveExtensions').mockReturnValue([extension]);
+      await config.initialize();
+      expect(config.getMcpServers()?.['ext-server']?.command).toBe('node');
+      expect(config.getMcpServers()?.['ext-server']?.trust).toBeUndefined();
     });
   });
 

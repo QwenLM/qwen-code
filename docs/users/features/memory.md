@@ -6,6 +6,8 @@ Every Qwen Code session starts with a fresh context window. Three mechanisms car
 - **Auto-memory** — notes Qwen writes itself based on what it learns from you
 - **External memory (`context_search`)** — an optional MCP tool Qwen calls on demand to search Mem0 or a local session index
 
+> **Memory is advisory context, not an enforcement gate.** `QWEN.md` and auto-memory guide the model through prompt context, but they do not block or intercept tool calls. If the model ignores a stored rule, actions still follow the normal approval flow. For standing restrictions that must hold deterministically (such as blocking shell commands or requiring explicit confirmation before certain tool calls), use [`permissions.deny` / `permissions.ask`](../configuration/settings.md#permissions) (or `/permissions`). A [`PreToolUse` hook](./hooks.md) can also block a call, but it is weaker than a permission rule: a hook that fails or times out lets the call through unless it sets [`"onFailure": "block"`](./hooks.md#block-the-action-when-a-hook-fails), and a hook that is disabled in settings or auto-muted after repeated failures never runs at all.
+
 ---
 
 ## QWEN.md: your instructions to Qwen
@@ -128,17 +130,49 @@ directory name case-insensitively.
 
 Automatic extraction is instructed to leave pinned records and their valid
 index entries unchanged, while Dream is instructed to skip `pinned/` during
-consolidation. Both automatic extraction and forked Dream workers, including
-background cleanup, enforce the pinned-file boundary on their write and edit
-tools, including paths that resolve through a symlink into `pinned/`.
-Command-line deletion is closed off too: only the project Dream worker holds a
-shell, and its policy is read-only, while automatic extraction and the
-user-memory Dream worker hold no shell at all. You still control
-these files directly and can remove them with an explicit `/forget` request.
+consolidation. Automatic extraction, background Dream, and the manual `/dream`
+slash command all run through scoped workers that enforce the pinned-file
+boundary on their write and edit tools, including paths that resolve through a
+symlink into `pinned/`. Command-line deletion is closed off too: only the
+project Dream worker holds a shell, and its policy is read-only, while
+automatic extraction and the user-memory Dream worker hold no shell at all. You
+still control these files directly and can remove them with an explicit
+`/forget` request.
 
-> **Note:** The visible `/dream` slash command runs on the main Agent. It
-> receives the same skip instruction, but does not yet receive the forked
-> worker's deterministic per-turn tool gate.
+#### Archiving and pruning memory
+
+`MEMORY.md` is generated from the active topic files in each managed-memory
+directory, so deleting lines only in `MEMORY.md` will not survive the next
+index rebuild. To permanently remove stale memories and rebuild `MEMORY.md` in
+one step, run `/forget <text>`.
+
+To retire stale topic files without deleting them, move them under the
+top-level `archive/` directory inside a managed-memory root — for example
+`~/.qwen/projects/<project>/memory/archive/`, `~/.qwen/memories/archive/`, or
+`.qwen/team-memory/archive/`. Files under top-level `archive/` stay on disk and
+are opted out of `MEMORY.md` index rebuilds, automatic recall, `search_memory`,
+`/forget`, Dream consolidation, and metadata or worktree migration.
+
+Only the top-level `archive/` directory directly inside a managed-memory root
+is opted out (matched case-insensitively); nested directories such as
+`memory/project/archive/` remain ordinary active memory. Automatic extraction,
+`/remember`, and forked Dream workers enforce a read-only boundary on top-level
+`archive/`, so background maintenance will not overwrite, edit, or delete
+archived files.
+
+Moving files into or out of `archive/` by hand does not rewrite the generated
+`MEMORY.md`; the index is regenerated the next time Qwen writes memory in that
+scope (automatic extraction, `/remember`, `/forget`, or a `/dream` run that
+changed something). `/forget` does not scan `archive/` — to delete an archived
+memory permanently, remove the file itself, and to restore one, move it back
+out. Archiving is not a tombstone either: automatic extraction and `/remember`
+do not consult archived files, so a fact still under discussion may be saved
+again as a new active topic.
+
+If a large `MEMORY.md` catalog is triggering the always-on context warning, you
+can also enable [structured recall](#structured-recall-opt-in)
+(`memory.enableStructuredRecall: true`) so the flat catalog is no longer loaded
+into always-on session context.
 
 ### Periodic cleanup
 
@@ -266,6 +300,8 @@ Immediately saves something to auto-memory without waiting for Qwen to pick it u
 /remember the staging environment is at staging.example.com
 ```
 
+Entries saved with `/remember` are advisory context, not enforced rules. For restrictions that must be enforced before a tool runs, use `/permissions` ([`permissions.deny`](../configuration/settings.md#permissions)); a [`PreToolUse` hook](./hooks.md) also blocks, but only while it actually runs — see the note at the top of this page.
+
 ### `/forget <text>`
 
 Removes auto-memory entries that match your description:
@@ -364,4 +400,4 @@ Run `/memory` and select **Open auto-memory folder**. All saved memories are rea
 
 If auto-memory is on but Qwen doesn't seem to remember things across sessions, try running `/dream` to force a cleanup pass. Also check `/memory` to confirm both toggles are enabled.
 
-For things you always want Qwen to remember, add them to QWEN.md instead — auto-memory is best-effort, QWEN.md is guaranteed.
+For guidance you always want loaded into context, add it to QWEN.md instead — auto-memory recall is best-effort, whereas QWEN.md is always loaded. Both remain advisory context rather than enforced rules; for restrictions that must hold even if the model ignores instructions, configure [permissions](../configuration/settings.md#permissions) — [hooks](./hooks.md) can also block, but only while they actually run.

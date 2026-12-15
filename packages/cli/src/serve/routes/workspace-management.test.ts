@@ -6,19 +6,11 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { _setSandboxMountExistsForTest } from '@qwen-code/acp-bridge/workspacePaths';
-import express, { type Request, type Response } from 'express';
+import { type Request, type Response } from 'express';
 import request from 'supertest';
-import {
-  registerWorkspaceManagementRoutes,
-  type WorkspaceManagementRouteDeps,
-  type WorkspaceRuntimeRemovalController,
-} from './workspace-management.js';
+import type { WorkspaceManagementRouteDeps } from './workspace-management.js';
 import { NativeDirectoryPickerUnavailableError } from '../native-directory-picker.js';
-import type {
-  WorkspaceRegistry,
-  WorkspaceRuntime,
-} from '../workspace-registry.js';
-import { tmpdir } from 'node:os';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { createServer, get as httpGet } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { existsSync, realpathSync } from 'node:fs';
@@ -45,139 +37,45 @@ import {
   createWorkspaceGitCloner,
   type GitCloneProcess,
 } from '../workspace-git-clone.js';
+import {
+  createApp,
+  createMockRegistry,
+  createRemovalController,
+  makeRuntime,
+  REAL_DIR,
+} from './workspace-management-test-fixtures.js';
+
+const ownedTempDirs: string[] = [];
+const makeOwnedDir = async (prefix: string): Promise<string> => {
+  const directory = await mkdtemp(join(REAL_DIR, prefix));
+  ownedTempDirs.push(directory);
+  return directory;
+};
+afterEach(async () => {
+  while (ownedTempDirs.length > 0) {
+    await rm(ownedTempDirs.pop()!, { recursive: true, force: true });
+  }
+});
 
 vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
 }));
-
-// Use the canonical tmpdir so the test path matches what
-// realpathSync.native resolves (e.g. /tmp → /private/tmp on macOS).
-const REAL_DIR = realpathSync.native(tmpdir());
-function createMockRegistry(
-  runtimes: WorkspaceRuntime[] = [],
-): WorkspaceRegistry {
-  const byCwd = new Map(runtimes.map((r) => [r.workspaceCwd, r]));
-  const byId = new Map(runtimes.map((r) => [r.workspaceId, r]));
-  const draining = new Set<WorkspaceRuntime>();
-  const add = vi.fn((runtime: WorkspaceRuntime) => {
-    runtimes.push(runtime);
-    byCwd.set(runtime.workspaceCwd, runtime);
-    byId.set(runtime.workspaceId, runtime);
-  });
-  return {
-    primary: runtimes[0]!,
-    list: () =>
-      Object.freeze(
-        runtimes.filter((runtime) => !draining.has(runtime)),
-      ) as readonly WorkspaceRuntime[],
-    listManaged: () =>
-      Object.freeze([...runtimes]) as readonly WorkspaceRuntime[],
-    getByWorkspaceCwd: (cwd: string) => {
-      const runtime = byCwd.get(cwd);
-      return runtime && !draining.has(runtime) ? runtime : undefined;
-    },
-    getManagedByWorkspaceCwd: (cwd: string) => byCwd.get(cwd),
-    getByWorkspaceId: (id: string) => {
-      const runtime = byId.get(id);
-      return runtime && !draining.has(runtime) ? runtime : undefined;
-    },
-    getManagedByWorkspaceId: (id: string) => byId.get(id),
-    syncRuntimeMetadata: vi.fn((runtime: WorkspaceRuntime) => {
-      const current = byCwd.get(runtime.workspaceCwd);
-      if (!current || current === runtime) return;
-      if (runtime.displayName === undefined) {
-        delete current.displayName;
-      } else {
-        current.displayName = runtime.displayName;
-      }
-      current.registrationIds = [...(runtime.registrationIds ?? [])];
-    }),
-    resolveWorkspaceCwd: () => undefined,
-    resolveLiveSessionOwner: () => ({ kind: 'not_found' }),
-    beginDrain: vi.fn((runtime: WorkspaceRuntime) => {
-      if (draining.has(runtime)) return false;
-      draining.add(runtime);
-      return true;
-    }),
-    cancelDrain: vi.fn((runtime: WorkspaceRuntime) => draining.delete(runtime)),
-    commitDrain: vi.fn(),
-    completeDrain: vi.fn((runtime: WorkspaceRuntime) => {
-      draining.delete(runtime);
-      const index = runtimes.indexOf(runtime);
-      if (index < 0) return false;
-      runtimes.splice(index, 1);
-      byCwd.delete(runtime.workspaceCwd);
-      byId.delete(runtime.workspaceId);
-      return true;
-    }),
-    add,
-  } as unknown as WorkspaceRegistry;
-}
-
-function makeRuntime(
-  cwd: string,
-  overrides: Partial<WorkspaceRuntime> = {},
-): WorkspaceRuntime {
-  return {
-    workspaceId: `id-${cwd}`,
-    workspaceCwd: cwd,
-    primary: false,
-    trusted: true,
-    removable: true,
-    bridge: {
-      sessionCount: 0,
-      activePromptCount: 0,
-      shutdown: vi.fn().mockResolvedValue(undefined),
-      killAllSync: vi.fn(),
-    },
-    ...overrides,
-  } as unknown as WorkspaceRuntime;
-}
-
-function createApp(overrides?: Partial<WorkspaceManagementRouteDeps>) {
-  const app = express();
-  app.use(express.json());
-  const deps: WorkspaceManagementRouteDeps = {
-    workspaceRegistry: createMockRegistry([makeRuntime(REAL_DIR)]),
-    mutate: () => (_req: Request, _res: Response, next: () => void) => next(),
-    safeBody: (req: Request) => (req.body ?? {}) as Record<string, unknown>,
-    createWorkspaceRuntime: vi
-      .fn()
-      .mockImplementation((cwd: string) => Promise.resolve(makeRuntime(cwd))),
-    ...overrides,
-  };
-  const handle = registerWorkspaceManagementRoutes(app, deps);
-  return { app, deps, handle };
-}
-
-function createRemovalController(
-  pendingSessionStarts = 0,
-): WorkspaceRuntimeRemovalController {
-  return {
-    beginDrain: vi.fn(),
-    cancelDrain: vi.fn(),
-    completeDrain: vi.fn(),
-    getActivity: vi.fn(() => ({
-      pendingSessionStarts,
-      channelWorkers: 0,
-      voiceSessions: 0,
-    })),
-    disposeRuntime: vi.fn().mockResolvedValue(undefined),
-  };
-}
+vi.mock('../server/worktree-retention-claims.js', () => ({
+  persistRemovedWorkspaceRetentionClaims: vi.fn(async () => ({
+    rollback: vi.fn().mockResolvedValue(undefined),
+  })),
+  clearRemovedWorkspaceRetentionClaimsForWorkspace: vi.fn(async () => {}),
+}));
 
 describe('owned workspace runtime publication', () => {
   it('allows only the daemon-owned Live runtime to nest under the primary workspace', async () => {
     const registry = createMockRegistry([
-      makeRuntime('/Users/test', { primary: true }),
+      makeRuntime(REAL_DIR, { primary: true }),
     ]);
-    const runtime = makeRuntime(
-      '/Users/test/Documents/Qwen Code/Conversations',
-      {
-        provenance: 'live-conversation',
-        removable: false,
-      },
-    );
+    const runtime = makeRuntime(await makeOwnedDir('qws-live-conv-'), {
+      provenance: 'live-conversation',
+      removable: false,
+    });
     const runtimeRemoval = createRemovalController();
     const { handle } = createApp({
       workspaceRegistry: registry,
@@ -253,7 +151,7 @@ describe('owned workspace runtime publication', () => {
     const registry = createMockRegistry([
       makeRuntime('/primary', { primary: true }),
     ]);
-    const runtime = makeRuntime('/owned-live', {
+    const runtime = makeRuntime(await makeOwnedDir('qws-owned-live-'), {
       provenance: 'live-conversation',
       removable: false,
     });
@@ -278,6 +176,7 @@ describe('owned workspace runtime publication', () => {
     expect(registry.getByWorkspaceCwd(runtime.workspaceCwd)).toBe(runtime);
     expect(runtimeRemoval.runtimeAdded).toHaveBeenCalledWith(runtime);
     expect(runtimeRemoval.disposeRuntime).not.toHaveBeenCalled();
+    expect(writeStderrLine).not.toHaveBeenCalled();
   });
 
   it('immediately disposes a candidate rejected before publication', async () => {
@@ -390,7 +289,7 @@ describe('owned workspace runtime publication', () => {
     const registry = createMockRegistry([
       makeRuntime('/primary', { primary: true }),
     ]);
-    const runtime = makeRuntime('/owned-pending-validation', {
+    const runtime = makeRuntime(await makeOwnedDir('qws-owned-validation-'), {
       provenance: 'live-conversation',
       removable: false,
     });
@@ -464,6 +363,33 @@ describe('owned Conversations runtime quarantine', () => {
     ).toBeUndefined();
   });
 
+  it('finishes registry removal if adapter completion fails', async () => {
+    const runtime = makeRuntime('/owned-live', {
+      provenance: 'live-conversation',
+      removable: false,
+    });
+    const registry = createMockRegistry([runtime]);
+    const runtimeRemoval = createRemovalController();
+    vi.mocked(runtimeRemoval.completeDrain).mockImplementationOnce(() => {
+      throw new Error('adapter completion failed');
+    });
+    const onWorkspaceRemoved = vi.fn();
+    const { handle } = createApp({
+      workspaceRegistry: registry,
+      runtimeRemoval,
+      onWorkspaceRemoved,
+    });
+    await expect(handle.quarantineOwnedRuntime(runtime)).rejects.toThrow(
+      'Failed to quarantine the Conversations runtime',
+    );
+    expect(runtimeRemoval.completeDrain).toHaveBeenCalledWith(runtime);
+    expect(registry.completeDrain).toHaveBeenCalledWith(runtime);
+    expect(onWorkspaceRemoved).toHaveBeenCalledWith(runtime.workspaceCwd);
+    expect(
+      registry.getManagedByWorkspaceId(runtime.workspaceId),
+    ).toBeUndefined();
+  });
+
   it('keeps the runtime draining when disposal cannot be proven', async () => {
     const runtime = makeRuntime('/owned-live', {
       provenance: 'live-conversation',
@@ -516,7 +442,7 @@ describe('owned Conversations runtime quarantine', () => {
       runtimes.push(makeRuntime(`/user-${index}`));
     }
     const registry = createMockRegistry(runtimes);
-    const runtime = makeRuntime('/owned-live-at-limit', {
+    const runtime = makeRuntime(await makeOwnedDir('qws-owned-limit-'), {
       provenance: 'live-conversation',
       removable: false,
     });
@@ -730,10 +656,13 @@ describe('POST /workspaces', () => {
     for (let index = 1; index <= 254; index++) {
       runtimes.push(makeRuntime(`/user-${index}`));
     }
-    const ownedRuntime = makeRuntime('/owned-live-inflight', {
-      provenance: 'live-conversation',
-      removable: false,
-    });
+    const ownedRuntime = makeRuntime(
+      await makeOwnedDir('qws-owned-inflight-'),
+      {
+        provenance: 'live-conversation',
+        removable: false,
+      },
+    );
     let releaseCreation: ((runtime: WorkspaceRuntime) => void) | undefined;
     const createWorkspaceRuntime = vi.fn().mockImplementation((cwd: string) =>
       cwd === ownedRuntime.workspaceCwd

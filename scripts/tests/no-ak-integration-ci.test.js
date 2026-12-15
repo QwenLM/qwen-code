@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { globSync } from 'glob';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 
 import integrationConfig from '../../integration-tests/vitest.config.js';
 import { getWorkflowJob, getWorkflowStep } from './workflow-helpers.js';
@@ -32,6 +33,50 @@ const NODE_ACTION_PATH = '.github/actions/self-hosted-node/action.yml';
 const GUARD_STEP = 'Verify checkout includes expected head commit';
 
 describe('no-AK integration CI wiring', () => {
+  it('shares the Linux unit gate but reads the no-AK matrix result', () => {
+    const { jobs } = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
+    const unit = jobs.test_ubuntu.steps[0];
+    const integration = jobs.integration_no_ak_result.steps[0];
+    expect(integration.env.EXPECTED_RESULT).toBe(unit.env.EXPECTED_RESULT);
+    expect(integration.run).toBe(unit.run);
+    for (const step of [unit, integration]) {
+      expect(step.env.BUILD_RESULT).toBe('${{ needs.test_build.result }}');
+    }
+    expect(integration.env.SHARDS_RESULT).toBe(
+      '${{ needs.integration_no_ak.result }}',
+    );
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'requires the build and shards to match the expected outcome',
+    () => {
+      const { jobs } = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
+      const [gate] = jobs.integration_no_ak_result.steps;
+      for (const expected of ['success', 'skipped']) {
+        for (const [build, shards] of [
+          ['success', 'success'],
+          ['skipped', 'skipped'],
+          ['skipped', 'success'],
+          ['success', 'skipped'],
+          ['failure', 'skipped'],
+          ['success', 'failure'],
+          ['success', 'cancelled'],
+        ]) {
+          const result = spawnSync('bash', ['-e', '-c', gate.run], {
+            env: {
+              EXPECTED_RESULT: expected,
+              BUILD_RESULT: build,
+              SHARDS_RESULT: shards,
+            },
+          });
+          expect(result.status).toBe(
+            build === expected && shards === expected ? 0 : 1,
+          );
+        }
+      }
+    },
+  );
+
   it.runIf(process.platform === 'linux')(
     'keeps Linux Unix socket paths short and identity-stable',
     () => {
@@ -491,10 +536,7 @@ describe('no-AK integration CI wiring', () => {
       "    name: 'Integration Tests (no-AK, No Sandbox)'",
     );
     expect(resultJob).toContain(
-      "      - 'test_build'\n      - 'integration_no_ak'\n",
-    );
-    expect(resultJob).toContain(
-      'test "$BUILD_RESULT" = success && test "$SHARDS_RESULT" = success',
+      "      - 'lint_and_static'\n      - 'test_build'\n      - 'integration_no_ak'\n",
     );
     // Same trust class as lint (PR code on the pool, zero secrets by
     // construction — 2026-11-02 extension of the 2026-10-31 decision),
@@ -670,6 +712,25 @@ describe('no-AK integration CI wiring', () => {
       gateJob,
       'Run required no-AK integration gate',
     );
+    const cache = getWorkflowStep(gateJob, 'Cache integration typecheck state');
+    const state = 'node_modules/.cache/ci-integration.tsbuildinfo';
+    expect(cache).toContain('continue-on-error: true');
+    expect(cache).toContain(
+      "needs.test_build.result == 'success' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository",
+    );
+    expect(cache).toContain(`path: '${state}'`);
+    const prefix =
+      "integration-ts-v1-${{ runner.os }}-${{ github.event.number }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'tsconfig.json', 'integration-tests/tsconfig.json') }}-";
+    expect(cache).toContain(`restore-keys: "${prefix}"`);
+    expect(cache).toContain(
+      `key: "${prefix}\${{ github.event.pull_request.head.sha }}"`,
+    );
+    expect(cache).not.toContain('runner.arch');
+    expect(gateJob.indexOf(cache)).toBeLessThan(gateJob.indexOf(gateStep));
+    expect(gateStep).toContain(
+      `--noEmit --incremental --tsBuildInfoFile ${state}`,
+    );
+    expect(gateStep).not.toContain('cache-hit');
     const integrationTypecheckCommand = `npm run ${INTEGRATION_TYPECHECK_SCRIPT}`;
     const batchHarnessCommand =
       'node docs/verification/batch-api/workflow-e2e.mjs "$PWD/dist/cli.js"';
@@ -911,19 +972,13 @@ describe('no-AK integration CI wiring', () => {
     );
     const windowsJob = getWorkflowJob(workflow, 'test_windows');
 
-    // The runs-on expression is the Windows gate's escape hatch and its fork
-    // trust policy: pull requests never reach the pool, because a
-    // pull_request run executes the PR's own YAML and could rewrite runs-on
-    // itself. Pin the whole line so a variable typo, a quoting regression in
-    // the nested ''true'' escapes, or an && / || regrouping fails here
-    // instead of surfacing only when the switch is flipped — or when a fork
-    // PR finds the persistent pool.
+    // Route the Windows gate to hosted windows-2022 while no self-hosted
+    // ecs-win runner is provisioned, so scheduled and merge-queue runs do not
+    // queue for 24 hours waiting on an absent runner label.
     const windowsRunsOn = windowsJob
       .split('\n')
       .find((line) => line.startsWith('    runs-on:'));
-    expect(windowsRunsOn).toBe(
-      `    runs-on: '\${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && github.event_name != ''pull_request'' && fromJSON(''["self-hosted", "Windows", "X64", "ecs-win"]'') || fromJSON(''["windows-2022"]'') }}'`,
-    );
+    expect(windowsRunsOn).toBe("    runs-on: 'windows-2022'");
     expect(windowsJob.split('\n')).toContain('    timeout-minutes: 60');
 
     // The guard must stay wired to the expected head for this job: the

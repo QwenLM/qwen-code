@@ -12,14 +12,25 @@ import { listenerIdentityOf } from '../local-control/listener-identity.js';
 import { formatHostForAuthority, isLoopbackBind } from '../loopback-binds.js';
 import { ACCESS_LOG_REJECT_LOCAL } from './access-log.js';
 import type { ListenerScopedCredentials } from '../local-control/credentials.js';
+import {
+  isRemoteOAuthCallbackPath,
+  isRemoteOAuthPreAuthPath,
+  setVerifiedSameOrigin,
+} from '../remote-oauth/csrf.js';
 
 export function installRemoteSelfOriginMiddleware(
   app: Application,
   bind: string,
   token: string | undefined | ListenerScopedCredentials,
 ): void {
-  if (isLoopbackBind(bind) || !token) return;
+  const credentials =
+    typeof token === 'object' && token !== null ? token : undefined;
+  const trustedBrowserOrigin = credentials?.trustedBrowserOrigin?.({
+    kind: 'primary',
+  });
+  if ((isLoopbackBind(bind) && !trustedBrowserOrigin) || !token) return;
   const authenticate = bearerAuth(token);
+  const loopbackBind = isLoopbackBind(bind);
   app.use((req, res, next) => {
     const origin = req.headers.origin;
     const host = req.headers.host;
@@ -27,20 +38,40 @@ export function installRemoteSelfOriginMiddleware(
       next();
       return;
     }
-    const scheme =
-      req.socket instanceof TLSSocket && req.socket.encrypted
-        ? 'https'
-        : 'http';
-    // Browsers serialize Origin with a lowercase host and omit the
-    // scheme-default port, while an intermediary may case-preserve Host or
-    // keep an explicit default port. Normalize Host the same way before
-    // comparing; never forwarded headers.
-    let authority = host.toLowerCase();
-    if (scheme === 'http' && authority.endsWith(':80'))
-      authority = authority.slice(0, -3);
-    else if (scheme === 'https' && authority.endsWith(':443'))
-      authority = authority.slice(0, -4);
-    if (origin !== `${scheme}://${authority}`) {
+    // Browsers frequently attach `Origin: null` (or the IdP origin) when
+    // following a cross-origin 302 redirect from an IdP's authorization POST
+    // form to our callback URL. Callbacks never return readable API data
+    // (always 302 + Cache-Control: no-store) and verify `state` + the HttpOnly
+    // tx cookie, so strip the redirect Origin here without marking same-origin.
+    if (
+      trustedBrowserOrigin !== undefined &&
+      req.method === 'GET' &&
+      isRemoteOAuthCallbackPath(req.path)
+    ) {
+      delete req.headers.origin;
+      next();
+      return;
+    }
+    const matchesTrustedOrigin =
+      trustedBrowserOrigin !== undefined && origin === trustedBrowserOrigin;
+    let matchesDirectOrigin = false;
+    if (!loopbackBind && !matchesTrustedOrigin) {
+      const scheme =
+        req.socket instanceof TLSSocket && req.socket.encrypted
+          ? 'https'
+          : 'http';
+      // Browsers serialize Origin with a lowercase host and omit the
+      // scheme-default port, while an intermediary may case-preserve Host or
+      // keep an explicit default port. Normalize Host the same way before
+      // comparing; never forwarded headers.
+      let authority = host.toLowerCase();
+      if (scheme === 'http' && authority.endsWith(':80'))
+        authority = authority.slice(0, -3);
+      else if (scheme === 'https' && authority.endsWith(':443'))
+        authority = authority.slice(0, -4);
+      matchesDirectOrigin = origin === `${scheme}://${authority}`;
+    }
+    if (!matchesTrustedOrigin && !matchesDirectOrigin) {
       next();
       return;
     }
@@ -55,17 +86,20 @@ export function installRemoteSelfOriginMiddleware(
     }
     // Charge a same-origin credential reject to the pre-auth budget, not
     // the operator one: the marker is set provisionally and cleared when
-    // the bearer actually verifies.
+    // the credential actually verifies.
     (res.locals ??= {})[ACCESS_LOG_REJECT_LOCAL] = true;
     const allow = () => {
       delete res.locals[ACCESS_LOG_REJECT_LOCAL];
+      setVerifiedSameOrigin(req, origin);
       delete req.headers.origin;
       next();
     };
-    // Public shell assets cannot attach Authorization. Pairing exchange has
-    // its own single-use credential check before the ordinary bearer gate.
+    // Public shell assets and OAuth pre-auth endpoints cannot attach
+    // Authorization. Pairing exchange has its own single-use credential check
+    // before the ordinary bearer gate.
     if (
       isPreAuthWebShellRequest(req) ||
+      (req.method === 'GET' && isRemoteOAuthPreAuthPath(req.path)) ||
       (req.method === 'POST' && req.path === '/web-shell/pairing/exchange')
     )
       allow();
@@ -142,6 +176,7 @@ export function installSelfOriginStripMiddleware(
         }
       }
       if (cachedSelfOrigins.has(origin)) {
+        setVerifiedSameOrigin(req, origin);
         delete req.headers.origin;
       }
     }

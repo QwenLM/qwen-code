@@ -23,7 +23,7 @@ import {
   mockToolRegistry,
   mockGoalRuntime,
   boundGoalHost,
-  agentMessageChunks,
+  stopHookNotices,
   pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -2389,9 +2389,6 @@ describe('Session', () => {
         });
 
         it('restarts the Stop-hook block count for input that cut a forced continuation', async () => {
-          // The shared loop keeps the Stop hook chain when Send now cuts a
-          // hook-forced continuation.
-          pinLegacyLoop();
           mockConfig.getStopHookBlockingCap = vi.fn().mockReturnValue(3);
           let stopCalls = 0;
           const stopActiveFlags: unknown[] = [];
@@ -2439,7 +2436,7 @@ describe('Session', () => {
               reasons: ['block 2', 'block 3'],
             }),
           ]);
-          expect(agentMessageChunks()).not.toContain(
+          expect(stopHookNotices()).not.toContain(
             'Stop hook blocked continuation 3 consecutive times; overriding and ending the turn.',
           );
         });

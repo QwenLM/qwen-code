@@ -63,6 +63,7 @@ import {
   McpAppVisibilityContext,
 } from '../mcpAppHostContext';
 import { getSubagentDetailsUnavailableReason } from './messages/toolFormatting';
+import { createProviderArtifactDownloader } from './artifacts/artifactUtils';
 import {
   resolveWebShellBackendCapabilities,
   useWebShellCustomization,
@@ -76,6 +77,7 @@ import { useMessagesFromBlocks } from '../hooks/useMessages';
 import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
 import { ReportedArtifactRegistration } from './ReportedArtifactRegistration';
 import { useFollowupTranscriptTail } from './FollowupSuggestions';
+import { useAsyncUserQuestionTail } from './messages/AsyncUserQuestions';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
 import { isNamedSubSessionApproval } from '../adapters/toolClassification';
@@ -191,13 +193,10 @@ import {
 import { nonEmptyCwd } from '../utils/autofixPrWatches';
 import { PaneHeaderActions } from './PaneHeaderActions';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import { useTouchSidebarActions } from './sidebar/use-touch-sidebar-actions';
 import { openableSessionPrs } from './SessionPrBadge';
 import { SessionPrStateIcon } from './SessionPrStateIcon';
-import {
-  SESSION_PR_REFRESH_FEATURE,
-  createSessionPrRefreshAction,
-  resolveSessionPrWorkspaceScope,
-} from './sidebar/session-pr-refresh';
+import { createSessionPrWorkspaceBindings } from './sidebar/session-pr-actions';
 import styles from './ChatPane.module.css';
 import accentStyles from './WorkspaceAccent.module.css';
 
@@ -425,6 +424,7 @@ export function ChatPane({
   planControlVisible = false,
 }: ChatPaneProps) {
   const { t, language } = useI18n();
+  const { isTouchActions } = useTouchSidebarActions();
   const parentSurfaceVisible = useContext(McpAppVisibilityContext);
   const {
     renderComposerFooter: CustomComposerFooter,
@@ -432,6 +432,7 @@ export function ChatPane({
     onRefreshModels,
     allowedApprovalModes,
     backendCapabilities,
+    artifactsProvider,
   } = useWebShellCustomization();
   const backendCaps = useMemo(
     () => resolveWebShellBackendCapabilities(backendCapabilities),
@@ -544,6 +545,11 @@ export function ChatPane({
     connectionGoalComplete,
   ]);
   const { artifacts, hydrated, refresh } = useSessionArtifacts();
+  const handleProviderArtifactDownload = useMemo(
+    () =>
+      createProviderArtifactDownloader(artifactsProvider, connection.sessionId),
+    [artifactsProvider, connection.sessionId],
+  );
   const openSubagentDetails = useCallback(
     (tool: ACPToolCall, parentSessionId = connection.sessionId) => {
       if (
@@ -902,18 +908,19 @@ export function ChatPane({
   );
   const isResponding = streamingState !== 'idle';
   const [composerSubmitBlocked, setComposerSubmitBlocked] = useState(false);
+  const tailDisabled =
+    composerSubmitBlocked ||
+    approvalActive ||
+    connection.runtimeStopped ||
+    shouldBlockComposerSubmit({
+      connectionStatus: connection.status,
+      hasSession: Boolean(connection.sessionId),
+    });
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
       suggestions: followupSuggestions,
       hidden: readOnly,
-      disabled:
-        composerSubmitBlocked ||
-        approvalActive ||
-        connection.runtimeStopped ||
-        shouldBlockComposerSubmit({
-          connectionStatus: connection.status,
-          hasSession: Boolean(connection.sessionId),
-        }),
+      disabled: tailDisabled,
       editorRef,
       onCommitFollowup: clearFollowup,
     });
@@ -991,6 +998,20 @@ export function ChatPane({
     editorRef,
     reportError,
     t,
+  });
+  const transcriptTail = useAsyncUserQuestionTail({
+    blocks,
+    sessionId: readOnly ? undefined : connection.sessionId,
+    queuedPrompts,
+    enqueuePrompt,
+    onError: reportError,
+    disabled:
+      tailDisabled ||
+      connection.status !== 'connected' ||
+      connection.loadingTranscript ||
+      connection.catchingUp,
+    customInputLabel: askUserFreeTextLabel,
+    tail: followupTailContent,
   });
 
   // Anchor the streaming timer to the turn's own start (the last user message's
@@ -2220,8 +2241,16 @@ export function ChatPane({
     [actions, connection.sessionContext?.kind, reportError, t],
   );
 
+  const matchedDisplayNameHint =
+    connection.displayNameHintSessionId === connection.sessionId
+      ? connection.displayNameHint
+      : undefined;
   const headerLabel =
-    title || connection.displayName || connection.sessionId?.slice(0, 8) || '';
+    title ||
+    connection.displayName ||
+    matchedDisplayNameHint ||
+    connection.sessionId?.slice(0, 8) ||
+    '';
   const sessionStamp = sessionSummary?.updatedAt || sessionSummary?.createdAt;
 
   // Multi-workspace-ness comes from the shared workspace provider (the
@@ -2416,31 +2445,26 @@ export function ChatPane({
     workspace.capabilities?.workspaces ?? connection.capabilities?.workspaces;
   const headerPrFeatures =
     connection.capabilities?.features ?? workspace.capabilities?.features;
-  const headerPrRefreshAction = useMemo(() => {
+  const headerPrBindings = useMemo(() => {
     if (!showSessionDetails || !sessionSummary || hidden || readOnly) {
-      return undefined;
+      return { onRefreshPr: undefined, prActions: undefined };
     }
-    return createSessionPrRefreshAction(
-      {
-        scope: resolveSessionPrWorkspaceScope({
-          sessionWorkspaceCwd:
-            nonEmptyCwd(sessionSummary.workspaceCwd) ??
-            nonEmptyCwd(paneWorkspaceCwd),
-          workspaces: headerPrWorkspaces,
-          primaryWorkspaceCwd:
-            headerPrWorkspaces?.find((entry) => entry.primary)?.cwd ??
-            workspace.capabilities?.workspaceCwd ??
-            connection.capabilities?.workspaceCwd ??
-            workspace.workspaceCwd,
-        }),
-        client: workspace.client,
-        sessionPrRefreshEnabled:
-          headerPrFeatures?.includes(SESSION_PR_REFRESH_FEATURE) === true,
-        standalone: connection.sessionContext?.kind === 'standalone',
-        refreshWorkspace: sessionCatalogController.refreshWorkspace,
-      },
-      sessionSummary.sessionId,
-    );
+    return createSessionPrWorkspaceBindings({
+      sessionId: sessionSummary.sessionId,
+      sessionWorkspaceCwd:
+        nonEmptyCwd(sessionSummary.workspaceCwd) ??
+        nonEmptyCwd(paneWorkspaceCwd),
+      workspaces: headerPrWorkspaces,
+      primaryWorkspaceCwd:
+        headerPrWorkspaces?.find((entry) => entry.primary)?.cwd ??
+        workspace.capabilities?.workspaceCwd ??
+        connection.capabilities?.workspaceCwd ??
+        workspace.workspaceCwd,
+      features: headerPrFeatures,
+      standalone: connection.sessionContext?.kind === 'standalone',
+      client: workspace.client,
+      refreshWorkspace: sessionCatalogController.refreshWorkspace,
+    });
   }, [
     connection.capabilities?.workspaceCwd,
     connection.sessionContext?.kind,
@@ -2535,10 +2559,25 @@ export function ChatPane({
               completedUnread={false}
               workspaceLabel={workspaceLabel}
               readOnly={connection.sessionContext?.kind === 'standalone'}
-              onRefreshPr={headerPrRefreshAction}
+              onRefreshPr={headerPrBindings.onRefreshPr}
+              prActions={headerPrBindings.prActions}
+              openOnClick={isTouchActions}
               side="bottom"
             >
-              <span className={styles.title}>{headerLabel}</span>
+              {isTouchActions ? (
+                <button
+                  type="button"
+                  className={`${styles.title} ${styles.titleButton}`}
+                  aria-label={t('sessionsOverview.details', {
+                    name: headerLabel,
+                  })}
+                  data-web-shell-pane-title-trigger=""
+                >
+                  <span className={styles.titleText}>{headerLabel}</span>
+                </button>
+              ) : (
+                <span className={styles.title}>{headerLabel}</span>
+              )}
             </SessionDetailsTooltip>
           ) : (
             <span className={styles.title} title={headerLabel}>
@@ -2716,7 +2755,7 @@ export function ChatPane({
                       catchingUp: connection.catchingUp,
                       transcriptBlockCount: blocks.length,
                       transcriptActivity: store,
-                      tailContent: followupTailContent,
+                      tailContent: transcriptTail,
                       tailKey: followupTailKey,
                       onReloadTranscript: transcriptReloadSupported
                         ? reloadTranscript
@@ -2735,6 +2774,7 @@ export function ChatPane({
                         ? scheduledTasksByTurn
                         : undefined,
                       onTurnOutputOpen: handleRightPanelOpen,
+                      onDownloadArtifact: handleProviderArtifactDownload,
                       onImagePreview: handleImagePreview,
                       onAttachmentPreview: handleAttachmentPreview,
                       onError: reportError,
@@ -2831,6 +2871,7 @@ export function ChatPane({
                             connection.backgroundTurn?.label ??
                             connection.backgroundTurn?.kind
                           }
+                          backgroundKind={connection.backgroundTurn?.kind}
                         />
                         {showComposerStatus && (
                           <ComposerStatusStack

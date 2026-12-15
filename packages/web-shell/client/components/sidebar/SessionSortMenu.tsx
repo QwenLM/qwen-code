@@ -6,6 +6,13 @@ import type {
 import { useI18n } from '../../i18n';
 import { workspaceLabel } from '../../utils/workspace';
 import {
+  MANAGED_WORKSPACE_FILTER_PREFIX,
+  isManagedWorkspaceFilter,
+  managedWorkspaceIdFromFilter,
+  toManagedWorkspaceFilterValue,
+  type ManagedSidebarWorkspaceOption,
+} from '../managed/managed-sidebar-bridge';
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -24,18 +31,23 @@ export type SessionSort =
   | 'recencyAt'
   | 'createdAt';
 export type SessionGroupBy = 'workspace' | 'activityDate';
-export type WorkspaceFilter = 'all' | 'standalone' | `workspace:${string}`;
+export type WorkspaceFilter =
+  | 'all'
+  | 'standalone'
+  | `workspace:${string}`
+  | `managed:${string}`;
 
 export function sessionSortStamp(
   session: DaemonSessionSummary,
   sortBy?: SessionSort,
 ) {
-  if (!session.isArchived && sortBy === 'createdAt') return session.createdAt;
-  return (
-    (!session.isArchived && sortBy === 'recencyAt'
-      ? session.recencyAt
-      : session.updatedAt) || session.createdAt
-  );
+  if (!session.isArchived && sortBy === 'createdAt')
+    return session.createdAt || session.updatedAt;
+  if (!session.isArchived && sortBy === 'lastUserPromptAt')
+    return session.lastUserPromptAt || session.updatedAt || session.createdAt;
+  if (!session.isArchived && sortBy === 'recencyAt')
+    return session.recencyAt || session.updatedAt || session.createdAt;
+  return session.updatedAt || session.createdAt;
 }
 
 export function readSessionSort(
@@ -133,7 +145,8 @@ export function readWorkspaceFilter(host: string): WorkspaceFilter {
   try {
     const value = localStorage.getItem(`web-shell:workspace-filter:${host}`);
     return value === 'standalone' ||
-      (value?.startsWith('workspace:') && value.length > 'workspace:'.length)
+      (value?.startsWith('workspace:') && value.length > 'workspace:'.length) ||
+      (value ? isManagedWorkspaceFilter(value) : false)
       ? (value as WorkspaceFilter)
       : 'all';
   } catch {
@@ -163,6 +176,7 @@ export function SessionSortMenu({
   onGroupChange,
   groupEnabled,
   workspaces,
+  managedWorkspaces = [],
   sortEnabled = true,
   recencyEnabled = false,
   createdAtEnabled = false,
@@ -179,6 +193,7 @@ export function SessionSortMenu({
   onGroupChange: (value: SessionGroupBy) => void;
   groupEnabled: boolean;
   workspaces: readonly DaemonWorkspaceCapability[];
+  managedWorkspaces?: readonly ManagedSidebarWorkspaceOption[];
   sortEnabled?: boolean;
   recencyEnabled?: boolean;
   createdAtEnabled?: boolean;
@@ -203,19 +218,29 @@ export function SessionSortMenu({
   const selectedWorkspaceCwd = workspaceValue.startsWith('workspace:')
     ? workspaceValue.slice('workspace:'.length)
     : undefined;
+  const selectedManagedWorkspaceId =
+    managedWorkspaceIdFromFilter(workspaceValue);
   const selectedWorkspace = workspaces.find(
     (workspace) => workspace.cwd === selectedWorkspaceCwd,
   );
+  const selectedManagedWorkspace =
+    selectedManagedWorkspaceId !== undefined
+      ? managedWorkspaces.find(
+          (workspace) => workspace.workspaceId === selectedManagedWorkspaceId,
+        )
+      : undefined;
   const currentWorkspaceLabel =
     workspaceValue === 'all'
       ? t('sidebar.filterAll')
       : workspaceValue === 'standalone'
         ? t('sidebar.noWorkspace')
-        : selectedWorkspace
-          ? selectedWorkspace.kind === 'live'
-            ? t('sidebar.liveSessions')
-            : workspaceLabel(selectedWorkspace)
-          : (selectedWorkspaceCwd ?? t('sidebar.filterAll'));
+        : selectedManagedWorkspaceId !== undefined
+          ? (selectedManagedWorkspace?.label ?? selectedManagedWorkspaceId)
+          : selectedWorkspace
+            ? selectedWorkspace.kind === 'live'
+              ? t('sidebar.liveSessions')
+              : workspaceLabel(selectedWorkspace)
+            : (selectedWorkspaceCwd ?? t('sidebar.filterAll'));
 
   return (
     <DropdownMenu>
@@ -322,7 +347,8 @@ export function SessionSortMenu({
                 if (
                   next === 'all' ||
                   next === 'standalone' ||
-                  next.startsWith('workspace:')
+                  next.startsWith('workspace:') ||
+                  next.startsWith(MANAGED_WORKSPACE_FILTER_PREFIX)
                 )
                   onWorkspaceChange(next as WorkspaceFilter);
               }}
@@ -350,6 +376,17 @@ export function SessionSortMenu({
                   </DropdownMenuRadioItem>
                 );
               })}
+              {managedWorkspaces.length > 0 && <DropdownMenuSeparator />}
+              {managedWorkspaces.map((workspace) => (
+                <DropdownMenuRadioItem
+                  key={`managed:${workspace.workspaceId}`}
+                  value={toManagedWorkspaceFilterValue(workspace.workspaceId)}
+                >
+                  <span className="min-w-0 truncate" title={workspace.label}>
+                    {workspace.label}
+                  </span>
+                </DropdownMenuRadioItem>
+              ))}
             </DropdownMenuRadioGroup>
           </DropdownMenuSubContent>
         </DropdownMenuSub>

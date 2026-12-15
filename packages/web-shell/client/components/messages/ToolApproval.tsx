@@ -750,6 +750,25 @@ export function ToolApproval({
     return () => observer.disconnect();
   }, [request.id, variant, hasDiff]);
 
+  const filePath = diffs.length === 1 ? diffs[0].path : undefined;
+  const separator = filePath?.startsWith('/') ? '/' : '\\';
+  const fileName = filePath?.split(separator).at(-1) ?? '';
+  // Compare the original strings, not display paths: different directories
+  // can share a basename. The full path stays visible in the diff header.
+  const duplicateWriteTitle = Boolean(
+    fileName &&
+      filePath &&
+      /^(?:\/|[A-Za-z]:\\)/.test(filePath) &&
+      request.toolName === 'write_file' &&
+      descriptionIsMachine &&
+      !request.rawInput?.description &&
+      request.rawInput?.file_path === filePath &&
+      (descriptionText === `Writing to ${filePath}` ||
+        (workspaceCwd &&
+          filePath.startsWith(`${workspaceCwd}${separator}`) &&
+          descriptionText ===
+            `Writing to ${filePath.slice(workspaceCwd.length + 1)}`)),
+  );
   const command = getCommandFromRawInput(request);
   // `rawInput.command` is model-supplied and reaches this block verbatim, so
   // neutralise the invisible controls `sanitizeControlChars` covers — C0/ANSI,
@@ -886,11 +905,17 @@ export function ToolApproval({
         </span>
         <span className={styles.name} id={headingId}>
           {toolName}
+          {duplicateWriteTitle && (
+            <strong>
+              {' '}
+              <MachineText>{sanitizeControlChars(fileName)}</MachineText>
+            </strong>
+          )}
         </span>
         {showBrowserNotifications && <BrowserNotificationControl />}
       </div>
 
-      {descriptionText && (
+      {descriptionText && !duplicateWriteTitle && (
         <div className={styles.desc} id={descId} title={descriptionDisplay}>
           {descriptionIsMachine ? (
             <MachineText>{descriptionDisplay}</MachineText>
@@ -954,7 +979,11 @@ export function ToolApproval({
         >
           {diffs.map((block, index) => (
             <div key={index}>
-              <div>{sanitizeControlChars(block.path ?? '')}</div>
+              <div id={duplicateWriteTitle ? descId : undefined}>
+                <MachineText>
+                  {sanitizeControlChars(block.path ?? '')}
+                </MachineText>
+              </div>
               <DiffView
                 diff={block.diff}
                 fillScrollRegion={variant === 'floating'}

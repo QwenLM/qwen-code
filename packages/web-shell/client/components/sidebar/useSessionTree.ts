@@ -14,6 +14,7 @@ import {
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
+import { deriveSessionStacks } from './session-stack';
 
 export interface SessionTreeControllers {
   /** Rows for one surface (a flat list or one group section). */
@@ -27,6 +28,15 @@ export interface UseSessionTreeOptions {
   activeSessionId?: string;
   /** Reports whether a child session has an unread completed turn. */
   isSessionUnread?: (session: DaemonSessionSummary) => boolean;
+  /**
+   * A superset of the rendered rows: the page before search filtering, still
+   * excluding sessions the page itself hides, unioned with any content-search
+   * ghost rows the section renders. `deriveSessionStacks` refuses an edge
+   * whose counterpart is absent, so deriving from only the searched rows would
+   * renumber a chain and truncate it while the chat header reads the whole
+   * page, and deriving from only the page drops ghosts that cross-link it.
+   */
+  stackPageSessions?: readonly DaemonSessionSummary[];
 }
 
 /**
@@ -42,7 +52,7 @@ export function useSessionTree(
   searchActive: boolean,
   options: UseSessionTreeOptions = {},
 ): SessionTreeControllers {
-  const { activeSessionId, isSessionUnread } = options;
+  const { activeSessionId, isSessionUnread, stackPageSessions } = options;
   const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(() =>
     readSessionTreeExpanded(storageId),
   );
@@ -136,6 +146,13 @@ export function useSessionTree(
     return parents.size > 0 ? parents : undefined;
   }, [activeAutoExpandedParentId, searchActive, searchedSessions]);
 
+  // One derivation for the whole page, shared by every group section: a chain
+  // must not break because a surface renders a subset of the rows.
+  const stacks = useMemo(
+    () => deriveSessionStacks(stackPageSessions ?? searchedSessions),
+    [searchedSessions, stackPageSessions],
+  );
+
   const buildRows = useCallback(
     (sessions: readonly DaemonSessionSummary[]) => {
       const treeOptions: SessionTreeOptions = {
@@ -144,10 +161,11 @@ export function useSessionTree(
           ? { forceExpandedParentIds: forcedExpandedParentIds }
           : {}),
         ...(isSessionUnread ? { isSessionUnread } : {}),
+        stacks,
       };
       return buildSessionTree(sessions, treeOptions);
     },
-    [expandedParentIds, forcedExpandedParentIds, isSessionUnread],
+    [expandedParentIds, forcedExpandedParentIds, isSessionUnread, stacks],
   );
 
   const renderOptions = useCallback(
@@ -157,6 +175,7 @@ export function useSessionTree(
       expanded: row.expanded,
       isLastChild: row.isLastChild,
       childStatus: row.childStatus,
+      ...(row.stack ? { stack: row.stack } : {}),
       onToggle: () => toggle(row.session.sessionId),
     }),
     [toggle],
