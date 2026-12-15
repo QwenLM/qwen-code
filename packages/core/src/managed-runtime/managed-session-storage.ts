@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { managedToolDigest } from '../tools/managed-tool-protocol.js';
 import {
   MANAGED_SESSION_COMMIT_SUBTYPE,
   MANAGED_SESSION_EVENT_SUBTYPE,
@@ -12,6 +11,7 @@ import {
   MANAGED_SESSION_LIMITS,
   ManagedSessionRecordError,
   createManagedSessionEventInterner,
+  decodedManagedSessionCommitDigest,
   decodedManagedSessionEventsDigest,
   managedSessionKeysEqual,
   parseManagedSessionCommitMarkerFromRecordJson,
@@ -408,10 +408,7 @@ export function decodeManagedSessionJournalLine(
       record,
       byteLength,
       marker,
-      commitDigest: managedToolDigest(
-        marker,
-        MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
-      ),
+      commitDigest: decodedManagedSessionCommitDigest(marker),
     } as ManagedSessionJournalLine;
   }
   return { record, byteLength } as ManagedSessionJournalLine;

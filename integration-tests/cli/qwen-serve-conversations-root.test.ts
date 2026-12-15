@@ -124,6 +124,23 @@ function post(
   });
 }
 
+/**
+ * Some runners' Node prints process-level experimental warnings (e.g. the
+ * arm64 self-hosted runner emits `[UNDICI-EHPA] EnvHttpProxyAgent is
+ * experimental`) into the captured shell output. Those lines are not part of
+ * the command's own stdout, so strip them before exact-match assertions.
+ */
+function stripNodeProcessWarnings(output: string): string {
+  return output
+    .split('\n')
+    .filter(
+      (line) =>
+        !/^\(node:\d+\)\s/.test(line) &&
+        !/^\(Use `node --trace-warnings/.test(line),
+    )
+    .join('\n');
+}
+
 async function shell(
   daemon: SpawnedDaemon,
   session: { sessionId: string; clientId?: string },
@@ -138,7 +155,7 @@ async function shell(
   const body = await response.json();
   expect(response.status, JSON.stringify(body)).toBe(200);
   expect(body.exitCode, body.output).toBe(0);
-  return (body.output as string).trim();
+  return stripNodeProcessWarnings(body.output as string).trim();
 }
 
 describe.skipIf(process.platform === 'win32' || sandboxed)(
@@ -353,3 +370,26 @@ describe.skipIf(process.platform === 'win32' || sandboxed)(
     }, 180_000);
   },
 );
+
+describe('stripNodeProcessWarnings', () => {
+  const realCwd =
+    '/tmp/qwen-e2e-home-tlnowhc/qwen-conversations-root-e2e-PupcPS/chosen-root/conversation-c7ecf9eceadd20ac37d1deeb3225f92b4564efdd03abd24be77015c7489fa002';
+
+  it('strips the UNDICI-EHPA experimental warning some runners prepend', () => {
+    const polluted = [
+      '(node:3882326) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.',
+      '(Use `node --trace-warnings ...` to show where the warning was created)',
+      realCwd,
+    ].join('\n');
+    expect(stripNodeProcessWarnings(polluted).trim()).toBe(realCwd);
+  });
+
+  it('leaves warning-free output untouched', () => {
+    expect(stripNodeProcessWarnings(realCwd)).toBe(realCwd);
+  });
+
+  it('does not strip legitimate output that merely mentions node', () => {
+    const legit = 'node -p "process.cwd()"';
+    expect(stripNodeProcessWarnings(legit)).toBe(legit);
+  });
+});

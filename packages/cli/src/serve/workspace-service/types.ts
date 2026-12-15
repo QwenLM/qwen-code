@@ -215,6 +215,7 @@ export interface DaemonWorkspaceService {
   /** Voice settings and selectable transcription models for the workspace. */
   getWorkspaceVoiceStatus(
     ctx: WorkspaceRequestContext,
+    opts?: { includeModels?: boolean },
   ): Promise<WorkspaceVoiceStatus>;
 
   // -- Workspace mutations --
@@ -658,9 +659,12 @@ export interface DaemonWorkspaceServiceDeps {
 
   persistSettings?: (
     workspace: string,
-    writes: WorkspaceSettingsWrite[],
+    writes: WorkspaceSettingsWrites,
     assertGenerationOpen?: () => void,
   ) => Promise<void>;
+
+  /** Monotonic invalidation version bumped on daemon-wide settings/trust changes. */
+  getVoiceCacheVersion?: () => number;
 
   /** Runtime-local environment used by workspace Voice operations. */
   voiceEnv?: Readonly<Record<string, string | undefined>>;

@@ -6,6 +6,10 @@
 
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import {
+  sendSessionStatsConditional,
+  sendSessionTasksConditional,
+} from '../server/session-status-etag.js';
+import {
   isSessionStartupConfigError,
   parseSessionStartupConfig,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
@@ -94,6 +98,7 @@ import {
   SessionAttachmentUploadError,
 } from '@qwen-code/acp-bridge/sessionAttachments';
 import * as wtInit from './worktree-initial-cwd.js';
+import { sendTypedWorktreeCreateError } from './session-worktree-create-error.js';
 import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
@@ -284,6 +289,7 @@ import {
   PROMPT_IDEMPOTENCY_KEY_MAX_LENGTH,
   admitSessionPrompt,
   findPromptReceipt,
+  promptReceiptScope,
   classifyPromptRequest,
   type SessionPromptAdmission,
 } from './session-prompt-admission.js';
@@ -373,6 +379,7 @@ import {
   failedBatchMember,
   isGenerationClosedError,
   MAX_BATCH_WORKSPACES,
+  MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
   canonicalizeExistingAncestorAsync,
   canonicalizeIfPresentAsync,
   MAX_MEMBER_BYTES,
@@ -3406,20 +3413,14 @@ export function registerSessionRoutes(
         });
         if (!wtResult.success || !wtResult.worktree) {
           wtInit.retireUnusedWorktreePreheat(runtime.bridge, coldPreheatHandle);
-          // An in-progress merge/rebase is a state the user can clear, not a
-          // daemon fault: answer a readable 409 rather than a 500 (R12-1).
-          if (wtResult.code === 'invalid_worktree_root') {
-            res.status(400).json({
-              error: wtResult.error ?? 'Invalid worktree.root setting',
-              code: 'invalid_worktree_root',
-            });
-            return;
-          }
-          if (wtResult.code === 'worktree_merge_in_progress') {
-            res.status(409).json({
-              error: wtResult.error ?? 'The workspace has an in-progress merge',
-              code: 'worktree_merge_in_progress',
-            });
+          if (
+            sendTypedWorktreeCreateError(res, wtResult, {
+              daemonLog,
+              route: 'POST /session',
+              workspaceCwd,
+              slug,
+            })
+          ) {
             return;
           }
           const error = wtResult.error ?? 'Failed to create worktree';
@@ -6188,23 +6189,15 @@ export function registerSessionRoutes(
               },
             );
             if (!created.success || !created.worktree) {
-              if (created.code === 'invalid_worktree_root') {
-                res.status(400).json({
-                  error: created.error ?? 'Invalid worktree.root setting',
-                  code: 'invalid_worktree_root',
+              if (
+                sendTypedWorktreeCreateError(res, created, {
+                  daemonLog,
+                  route,
+                  workspaceCwd,
+                  slug,
                   sessionId: storageSessionId,
-                });
-                return;
-              }
-              // An in-progress merge/rebase is a user-clearable state, not a
-              // daemon fault: surface the typed 409 here too (R13-2).
-              if (created.code === 'worktree_merge_in_progress') {
-                res.status(409).json({
-                  error:
-                    created.error ?? 'The workspace has an in-progress merge',
-                  code: 'worktree_merge_in_progress',
-                  sessionId: storageSessionId,
-                });
+                })
+              ) {
                 return;
               }
               const error = created.error ?? 'Failed to create worktree';
@@ -6928,25 +6921,14 @@ export function registerSessionRoutes(
                 );
                 if (!worktreeResult.success || !worktreeResult.worktree) {
                   await cleanupPrepared();
-                  // An in-progress merge/rebase is a user-clearable state, not
-                  // a daemon fault: surface the typed 409 here too, and keep
-                  // the service's refusal text rather than a generic one
-                  // (R13-2).
-                  if (worktreeResult.code === 'invalid_worktree_root') {
-                    res.status(400).json({
-                      error:
-                        worktreeResult.error ?? 'Invalid worktree.root setting',
-                      code: 'invalid_worktree_root',
-                    });
-                    return;
-                  }
-                  if (worktreeResult.code === 'worktree_merge_in_progress') {
-                    res.status(409).json({
-                      error:
-                        worktreeResult.error ??
-                        'The workspace has an in-progress merge',
-                      code: 'worktree_merge_in_progress',
-                    });
+                  if (
+                    sendTypedWorktreeCreateError(res, worktreeResult, {
+                      daemonLog,
+                      route: 'POST /session/:id/branch',
+                      workspaceCwd: runtime.workspaceCwd,
+                      slug,
+                    })
+                  ) {
                     return;
                   }
                   sendWorktreeFailure(
@@ -8667,11 +8649,12 @@ export function registerSessionRoutes(
     '/session/:id/stats',
     withOwnerReadSession(
       'GET /session/:id/stats',
-      async (_req, res, sessionId, runtime) => {
-        res
-          .status(200)
-          .set('Cache-Control', 'no-store')
-          .json(await runtime.bridge.getSessionStatsStatus(sessionId));
+      async (req, res, sessionId, runtime) => {
+        sendSessionStatsConditional(
+          req,
+          res,
+          await runtime.bridge.getSessionStatsStatus(sessionId),
+        );
       },
     ),
   );
@@ -8738,7 +8721,7 @@ export function registerSessionRoutes(
             runtime.trusted && req.query['includeWorkflows'] === 'true',
         });
         if (req.query['includeSubSessions'] !== 'true') {
-          res.status(200).json(status);
+          sendSessionTasksConditional(req, res, status);
           return;
         }
         // The daemon, not the child, follows these launches, so it lists
@@ -8753,7 +8736,7 @@ export function registerSessionRoutes(
         // A client that cannot tell a session on a linked daemon from one
         // here would open the wrong session, so those rows are opt-in.
         const includeRemote = req.query['includeRemoteSubSessions'] === 'true';
-        res.status(200).json({
+        sendSessionTasksConditional(req, res, {
           ...status,
           subSessions: (launcher?.listOutgoing(sessionId) ?? [])
             .filter((task) => includeRemote || task.daemonLink === undefined)
@@ -10431,13 +10414,20 @@ export function registerSessionRoutes(
                   .update(JSON.stringify(prompt))
                   .digest('hex')
               : undefined;
+          const receiptScope = promptReceiptScope({
+            runtime,
+            sessionId,
+            classification,
+            delivery,
+            idempotencyKey,
+          });
           const key =
             idempotencyKey === undefined
               ? undefined
-              : JSON.stringify([sessionId, idempotencyKey]);
+              : JSON.stringify([receiptScope, idempotencyKey]);
           // Serialize only same-key preparations. A synchronous admit below
           // publishes its receipt before waiting retries can capture again.
-          if (key && !findPromptReceipt(sessionId, idempotencyKey)) {
+          if (key && !findPromptReceipt(receiptScope, idempotencyKey)) {
             for (
               let pending = skillPreparations.get(key);
               pending;
@@ -10448,7 +10438,7 @@ export function registerSessionRoutes(
             }
             if (
               pinSkills === true &&
-              !findPromptReceipt(sessionId, idempotencyKey)
+              !findPromptReceipt(receiptScope, idempotencyKey)
             ) {
               const pending = new Promise<void>((resolve) => {
                 releasePreparation = () => {
@@ -10460,7 +10450,7 @@ export function registerSessionRoutes(
             }
           }
           const hasIncompatibleReceipt = () => {
-            const previous = findPromptReceipt(sessionId, idempotencyKey);
+            const previous = findPromptReceipt(receiptScope, idempotencyKey);
             if (
               !previous ||
               (pinSkills !== true && previous.skillDigest === undefined) ||
@@ -10486,7 +10476,7 @@ export function registerSessionRoutes(
           // An accepted retry uses its original receipt even after an update.
           if (
             pinSkills === true &&
-            !findPromptReceipt(sessionId, idempotencyKey)
+            !findPromptReceipt(receiptScope, idempotencyKey)
           ) {
             if (
               !runtime.trusted ||
@@ -10564,7 +10554,7 @@ export function registerSessionRoutes(
           runtime.generationGuard?.assertOpen();
           const primedTailUuid =
             idempotencyKey !== undefined &&
-            findPromptReceipt(sessionId, idempotencyKey) !== undefined
+            findPromptReceipt(receiptScope, idempotencyKey) !== undefined
               ? undefined
               : await prefetchBridgeTranscriptTailUuid(
                   runtime.bridge,
@@ -12376,7 +12366,7 @@ export function registerSessionRoutes(
       workspaces: z
         .array(z.string().min(1).max(MAX_SELECTOR_CHARS))
         .min(1)
-        .max(MAX_BATCH_WORKSPACES),
+        .max(MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES),
     })
     .strict();
 
