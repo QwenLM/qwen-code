@@ -42,6 +42,8 @@ import { UserMessage } from './UserMessage';
 import { Button } from '../ui/button';
 import styles from './SystemMessage.module.css';
 
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 interface SystemMessageProps {
   content: string;
   variant: 'info' | 'error' | 'warning';
@@ -413,7 +415,12 @@ export const SystemMessage = memo(function SystemMessage({
       </div>
     );
   }
-  if (variant === 'info' && source === 'recap') {
+  // Manual recaps are inserted into the live message list, outside saved transcript blocks.
+  if (
+    typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+    variant === 'info' &&
+    source === 'recap'
+  ) {
     return <RecapCard recap={content} />;
   }
   const contextUsage =
