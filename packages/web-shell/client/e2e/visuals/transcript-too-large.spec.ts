@@ -153,13 +153,13 @@ test.use({ viewport: { ...VISUAL_VIEWPORT } });
 test('desktop dark EN shows the recovery card', async ({ page }, testInfo) => {
   await setup413(page, resolveBaseURL(testInfo), { capability: true });
   await goto413(page, 'dark');
-  await captureScreenshot(page, 'transcript-too-large-after-dark-en');
+  await captureScreenshot(page, 'transcript-too-large-en-dark');
 });
 
 test('desktop light EN shows the recovery card', async ({ page }, testInfo) => {
   await setup413(page, resolveBaseURL(testInfo), { capability: true });
   await goto413(page, 'light');
-  await captureScreenshot(page, 'transcript-too-large-after-light-en');
+  await captureScreenshot(page, 'transcript-too-large-en-light');
 });
 
 test('desktop dark zh-CN localizes the card', async ({ page }, testInfo) => {
@@ -168,7 +168,7 @@ test('desktop dark zh-CN localizes the card', async ({ page }, testInfo) => {
   await expect(
     page.locator('[data-testid="transcript-too-large-notice"]'),
   ).toContainText('会话历史过大，无法打开');
-  await captureScreenshot(page, 'transcript-too-large-after-dark-zh');
+  await captureScreenshot(page, 'transcript-too-large-zh-dark');
 });
 
 test('no capability falls back to the download path', async ({
@@ -182,7 +182,7 @@ test('no capability falls back to the download path', async ({
   await expect(
     page.locator('[data-testid="transcript-too-large-compact"]'),
   ).toHaveCount(0);
-  await captureScreenshot(page, 'transcript-too-large-no-capability');
+  await captureScreenshot(page, 'transcript-too-large-no-capability-dark');
 });
 
 test('compacting disables the action and shows a spinner', async ({
@@ -197,7 +197,7 @@ test('compacting disables the action and shows a spinner', async ({
   await expect(
     page.locator('[data-testid="transcript-too-large-compact"]'),
   ).toBeDisabled();
-  await captureScreenshot(page, 'transcript-too-large-compacting');
+  await captureScreenshot(page, 'transcript-too-large-compacting-dark');
 });
 
 test('compacted shows before/after feedback before reopening', async ({
@@ -212,7 +212,7 @@ test('compacted shows before/after feedback before reopening', async ({
   await expect(
     page.locator('[data-testid="transcript-too-large-compacted"]'),
   ).toContainText('1.27 GiB → 153.1 MiB');
-  await captureScreenshot(page, 'transcript-too-large-compacted');
+  await captureScreenshot(page, 'transcript-too-large-compacted-dark');
 });
 
 test('already_compact explains there is nothing to reclaim', async ({
@@ -227,7 +227,7 @@ test('already_compact explains there is nothing to reclaim', async ({
   await expect(
     page.locator('[data-testid="transcript-too-large-already-compact"]'),
   ).toBeVisible();
-  await captureScreenshot(page, 'transcript-too-large-already-compact');
+  await captureScreenshot(page, 'transcript-too-large-already-compact-dark');
 });
 
 test('session_busy asks the user to retry shortly', async ({
@@ -242,7 +242,7 @@ test('session_busy asks the user to retry shortly', async ({
   await expect(
     page.locator('[data-testid="transcript-too-large-busy"]'),
   ).toBeVisible();
-  await captureScreenshot(page, 'transcript-too-large-busy');
+  await captureScreenshot(page, 'transcript-too-large-busy-dark');
 });
 
 test('a failed reopen keeps the card and names the reason', async ({
@@ -262,7 +262,7 @@ test('a failed reopen keeps the card and names the reason', async ({
   await expect(
     page.locator('[data-testid="transcript-too-large-notice"]'),
   ).toBeVisible();
-  await captureScreenshot(page, 'transcript-too-large-reopen-failed');
+  await captureScreenshot(page, 'transcript-too-large-reopen-failed-dark');
 });
 
 test('mobile 390px EN keeps the card readable', async ({
@@ -278,7 +278,7 @@ test('mobile 390px EN keeps the card readable', async ({
   const page = await context.newPage();
   await setup413(page, resolveBaseURL(testInfo), { capability: true });
   await goto413(page, 'dark');
-  await captureScreenshot(page, 'transcript-too-large-mobile-en');
+  await captureScreenshot(page, 'transcript-too-large-mobile-en-dark');
   await context.close();
 });
 
@@ -295,6 +295,6 @@ test('mobile 390px zh-CN keeps the card readable', async ({
   const page = await context.newPage();
   await setup413(page, resolveBaseURL(testInfo), { capability: true });
   await goto413(page, 'dark', 'zh-CN');
-  await captureScreenshot(page, 'transcript-too-large-mobile-zh');
+  await captureScreenshot(page, 'transcript-too-large-mobile-zh-dark');
   await context.close();
 });

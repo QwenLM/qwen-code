@@ -6219,7 +6219,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
     expect(container?.textContent).toContain('Connection lost: restore failed');
   });
 
-  it('hides the pane error banner for the 413 the notice represents', () => {
+  it('swaps the typed 413 banner for the card, keeps an untyped 413 banner', () => {
     connectionState = {
       ...connectionState,
       error: 'too large',
@@ -6228,5 +6228,11 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
     };
     render();
     expect(container?.textContent).not.toContain('Connection lost');
+    expect(
+      container?.querySelector('[data-testid="transcript-too-large-notice"]'),
+    ).not.toBeNull();
+    connectionState = { ...connectionState, transcriptTooLarge: undefined };
+    render();
+    expect(container?.textContent).toContain('Connection lost: too large');
   });
 });

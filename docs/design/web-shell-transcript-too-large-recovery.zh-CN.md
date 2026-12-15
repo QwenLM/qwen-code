@@ -163,6 +163,9 @@ pack 与空的 `.transcript-stub.ts`，spread 进每个 locale 目录并在
   触摸目标、390px 可读性。
 - 新截图 spec 登记进视觉基线采集白名单，并由 workflow meta-test 钉住该成员资格
   与每个被列出 spec 的存在性（删掉一行会静默把这些视图从基线臂移除）。
+- 截图命名以 `-light`/`-dark` 结尾：合成器 `parseShot` 只接受该形状，命名解析不了
+  是静默**不发布**（compose 仍以 0 退出，工作流随后删除原始改后截图）。compose
+  meta-test 会扫描视觉 spec 里每个 `captureScreenshot` 字面量并对照 `parseShot`。
 
 ## 风险
 

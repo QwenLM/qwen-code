@@ -183,7 +183,11 @@ describe('TranscriptTooLargeNotice', () => {
     };
     await mount();
     expect(query('transcript-too-large-compact')).toBeNull();
-    expect(query('transcript-too-large-command')).toBeNull();
+    // Assert on the rendered copy, not on a test id the component never emits:
+    // the card must not recommend a subcommand the CLI does not register.
+    expect(query('transcript-too-large-notice')?.textContent).not.toMatch(
+      /qwen\s+sessions?\b|--compact/,
+    );
     expect(query('transcript-too-large-notice')?.textContent).toContain(
       'does not support online compaction',
     );

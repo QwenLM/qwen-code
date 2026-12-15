@@ -201,6 +201,10 @@ non-English (zh-CN) locale.
 - New screenshot spec registered in the visuals base-capture allowlist, with a
   workflow meta-test pinning that membership and the existence of every listed
   spec (a dropped line would silently remove the views from the base arm).
+- Capture names end in `-light`/`-dark`: the compositor's `parseShot` only accepts
+  that shape, and an unparsable name is silently _unpublished_ (compose exits 0
+  and the workflow then deletes the raw after-shots). A compose meta-test scans
+  every `captureScreenshot` literal in the visuals specs against `parseShot`.
 
 ## Risks
 

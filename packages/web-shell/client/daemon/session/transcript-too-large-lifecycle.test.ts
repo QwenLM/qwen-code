@@ -16,7 +16,11 @@ const INFO = {
 };
 
 describe('transcriptTooLarge session lifecycle', () => {
-  it('clears transcriptTooLarge when a session is cleared or switched', () => {
+  // The clear helper has a single unconditional return, so a second assertion
+  // with a different sessionId would re-test the same line. The load/switch and
+  // create entry points are driven for real in
+  // DaemonSessionProvider.transcript-too-large.test.tsx.
+  it('clears transcriptTooLarge on the session-clear path', () => {
     const state = {
       status: 'disconnected',
       sessionId: 'big-1',
@@ -24,10 +28,6 @@ describe('transcriptTooLarge session lifecycle', () => {
     } as DaemonConnectionState;
     expect(
       getConnectionAfterSessionClear(state, 'big-1').transcriptTooLarge,
-    ).toBeUndefined();
-    expect(
-      getConnectionAfterSessionClear({ ...state, sessionId: 'other' }, 'big-1')
-        .transcriptTooLarge,
     ).toBeUndefined();
   });
 });

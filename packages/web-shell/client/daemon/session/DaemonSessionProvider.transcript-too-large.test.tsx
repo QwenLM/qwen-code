@@ -274,10 +274,12 @@ describe('DaemonSessionProvider transcript-too-large recovery lifecycle', () => 
   let root: Root | null = null;
   let connection: DaemonConnectionState | undefined;
   let actions: DaemonSessionActions | undefined;
+  let snapshots: DaemonConnectionState[] = [];
 
   function Harness() {
     actions = useDaemonActions();
     connection = useDaemonConnection();
+    if (connection) snapshots.push(connection);
     return null;
   }
 
@@ -288,6 +290,7 @@ describe('DaemonSessionProvider transcript-too-large recovery lifecycle', () => 
     sdkMocks.reset();
     connection = undefined;
     actions = undefined;
+    snapshots = [];
   });
 
   afterEach(() => {
@@ -382,6 +385,45 @@ describe('DaemonSessionProvider transcript-too-large recovery lifecycle', () => 
     // take the card down, otherwise it would sit on top of the opened session.
     expect(connection?.transcriptTooLarge).toBeUndefined();
     expect(connection?.sessionId).toBe('big-1');
+  });
+
+  it('drops the recovery flag when a different session is loaded', async () => {
+    await mountRecoveryCard();
+    sdkMocks.sessions.push(makeMockSession({ sessionId: 'other-1' }));
+    let switched!: Promise<void>;
+    await act(async () => {
+      switched = actions!.loadSession('other-1');
+      void switched.catch(() => undefined);
+      await wait(50);
+      await flushPromises();
+    });
+    await expect(switched).resolves.toBeUndefined();
+
+    // Retention is keyed on the session: a stale card must not sit over the
+    // session the user just selected, not even for the connecting frame the
+    // switch action publishes before the provider starts its load.
+    expect(connection?.transcriptTooLarge).toBeUndefined();
+    expect(connection?.sessionId).toBe('other-1');
+    expect(
+      snapshots.some(
+        (s) =>
+          s.status === 'connecting' &&
+          s.transcriptTooLarge?.sessionId === 'big-1',
+      ),
+    ).toBe(false);
+  });
+
+  it('drops the recovery flag when a workspace session is created', async () => {
+    await mountRecoveryCard();
+    sdkMocks.sessions.push(makeMockSession({ sessionId: 'created-1' }));
+    await act(async () => {
+      await actions!.createSession();
+      await wait(50);
+      await flushPromises();
+    });
+
+    expect(connection?.transcriptTooLarge).toBeUndefined();
+    expect(connection?.sessionId).toBe('created-1');
   });
 
   it('surfaces transcript-too-large for a non-retryable standalone load rejection', async () => {
