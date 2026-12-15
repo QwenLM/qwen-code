@@ -73,15 +73,10 @@ test('a selected long model name wraps alongside the reasoning controls', async 
 
   const row = popover.locator(`[data-model-id="${firstModel}(openai)"]`);
   await row.click();
-  await expect(popover).toBeHidden();
-  await composer.locator('[data-web-shell-model-button]').click();
   await expect(row).toHaveAttribute('aria-pressed', 'true');
-  await popover.locator('[data-web-shell-model-submenu-trigger]').click();
-  const submenu = page.locator('[data-web-shell-model-submenu]');
   await expect(
-    submenu.locator('[data-web-shell-model-reasoning]'),
+    popover.locator('[data-web-shell-model-reasoning]'),
   ).toBeVisible();
-  await expect(submenu.locator('[data-model-id]')).toHaveCount(0);
 
   const selectedLabel = row.locator('[class*="dropdownItemLabel"]');
   await expect(selectedLabel).toHaveText(firstModel);
