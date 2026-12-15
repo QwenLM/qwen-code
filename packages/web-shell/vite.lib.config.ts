@@ -293,7 +293,7 @@ function injectCssModules(): Plugin {
 // `path.resolve` returns backslashes on Windows, so both sides go through
 // `normalizePath`: compared raw, the stub would never apply there and the
 // Windows build would blow the budget this exists to protect.
-const TRANSCRIPT_STUBS = new Map(
+export const TRANSCRIPT_STUBS = new Map(
   [
     [
       './client/components/messages/AssistantMessageRow.tsx',
@@ -461,6 +461,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-ops-messages.transcript-stub.ts',
     ],
     [
+      './client/components/autofixPr/watch-fleet-messages.ts',
+      './client/components/autofixPr/watch-fleet-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/managed/managed-local-ops-messages.ts',
       './client/components/managed/managed-local-ops-messages.transcript-stub.ts',
     ],
@@ -471,6 +475,22 @@ const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/worktree-lock-messages.ts',
       './client/components/dialogs/worktree-lock-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/tasks/task-observability-messages.ts',
+      './client/components/tasks/task-observability-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/tasks/ShellTaskDetail.tsx',
+      './client/components/tasks/ShellTaskDetail.transcript-stub.tsx',
+    ],
+    [
+      './client/components/tasks/MonitorTaskDetail.tsx',
+      './client/components/tasks/MonitorTaskDetail.transcript-stub.tsx',
+    ],
+    [
+      './client/components/event-inbox/event-inbox-messages.ts',
+      './client/components/event-inbox/event-inbox-messages.transcript-stub.ts',
     ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],

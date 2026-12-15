@@ -85,13 +85,22 @@ export type ExtensionMutationEvent = {
     | 'updated'
     | 'uninstalled'
     | 'checked'
-    | 'refreshed';
+    | 'refreshed'
+    | 'pruned';
   source?: string;
   extensionId?: string;
   name?: string;
   version?: string;
   versionKey?: string;
   versionSlot?: string;
+  sourceDigest?: string;
+  dryRun?: boolean;
+  removedWorkspaceRefs?: number;
+  pruned?: Array<{
+    extensionId: string;
+    name: string;
+    versionSlot: string;
+  }>;
   credentialPersistence?: 'stored' | 'one_time';
   credentialStorage?: 'keychain' | 'encrypted_file';
   updated?: boolean;
@@ -487,7 +496,11 @@ export function createExtensionsController(
   });
   const bridgeMutationEvent = (event: ExtensionMutationEvent) => {
     const redacted = redactExtensionOperationResult(event);
-    if (event.status === 'checked' || event.status === 'refreshed') {
+    if (
+      event.status === 'checked' ||
+      event.status === 'refreshed' ||
+      event.status === 'pruned'
+    ) {
       const { status: _status, states: _states, ...bridgeEvent } = redacted;
       return bridgeEvent;
     }
