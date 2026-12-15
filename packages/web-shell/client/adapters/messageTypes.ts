@@ -68,6 +68,8 @@ export interface DaemonMessageToolCall {
   parentToolCallId?: string;
   /** The producer's own call ID when `callId` is keyed by something else. */
   toolCallId?: string;
+  /** Persisted records of this call alone, for occurrence disambiguation. */
+  sourceRecordIds?: string[];
   /** Stable producer identity from the daemon tool-block projection only. */
   generatedUiToolCallId?: string;
   title?: string;
@@ -220,6 +222,7 @@ export interface DaemonToolGroupMessage extends DaemonMessageMeta {
     isStreaming?: boolean;
     beforeToolCallId?: string;
     parentToolCallId?: string;
+    sourceRecordIds?: string[];
   }>;
 }
 

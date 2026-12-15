@@ -1578,6 +1578,34 @@ function attachDeletionIdentity(
       ...new Set(sources.flatMap((block) => block.sourceRecordIds ?? [])),
     ];
     if (records.length) message.sourceRecordIds = records;
+    if (message.role === 'tool_group') {
+      // Per-call records let a folded group's links narrow to the exact
+      // occurrence; the group-level union alone cannot disambiguate repeats.
+      const stampRecords = (tool: DaemonMessageToolCall): void => {
+        // sourceBlockIds[0] can be the approval block that seeded the call;
+        // union every block of the tool's OWN call (sub-agent blocks carry a
+        // different toolCallId and must not leak into the parent's records).
+        const ownRecords = [
+          ...new Set(
+            (tool.sourceBlockIds ?? [])
+              .map((id) => byId.get(id))
+              .filter(
+                (block) =>
+                  (block?.kind === 'tool' || block?.kind === 'permission') &&
+                  block.toolCallId === tool.callId,
+              )
+              .flatMap((block) => block?.sourceRecordIds ?? []),
+          ),
+        ];
+        const block = byId.get(tool.sourceBlockIds?.[0] ?? tool.callId);
+        const records = ownRecords.length
+          ? ownRecords
+          : (block?.sourceRecordIds ?? []);
+        if (records.length) tool.sourceRecordIds = [...records];
+        tool.subTools?.forEach(stampRecords);
+      };
+      message.tools.forEach(stampRecords);
+    }
     for (const block of sources) {
       const meta = 'meta' in block ? getRecord(block.meta) : undefined;
       const local =

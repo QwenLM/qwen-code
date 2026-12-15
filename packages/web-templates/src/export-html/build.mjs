@@ -324,9 +324,18 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,145,223 pin put the hard ceiling at 2,146,936 and the merged build FAILED
 // with exit 1 ("expected <= 2146936"); re-tracking to the measurement clears
 // it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-// Merging main 575070c67bb6 on top of the Web Shell `!` command card overhaul
-// measures 2,155,405 injected JS bytes on Node 22.23.4 x64 (component CSS
-// 1,966,449): +7,903 over the 2,147,502 main row above and +10,182 over the
+// Merging main 8cd4d89b76e3 (#20332 hidden-skill opacity, #20495 daemon perf
+// trim, #20377 managed kill, #20575 effort tiers, #20572 auth enforcedType,
+// #20580 stream timer arming, #20493 hook terminalSequence) on top of
+// fa1c00a68924 with the trajectory branch measures 2,150,380 injected JS bytes
+// on this host's full build (component CSS 1,949,531), unchanged from the
+// fa1c00a68924 row and +2,878 over main's 2,147,502 row; the
+// FORBIDDEN_DOCUMENT_INPUTS guard passes and the third-party input mix is
+// unchanged. Re-track the merged measurement and retain the derived 713 /
+// 1,713 byte warning and ceiling margins.
+// Merging main 91f4657fd3ac on top of the Web Shell `!` command card overhaul
+// measures 2,157,003 injected JS bytes on Node 22.23.4 x64 (component CSS
+// 1,967,850): +6,623 over the 2,150,380 main row above and +11,780 over the
 // 2,145,223 original row. The card adds structured shell status/cwd/folding/
 // action UI, concurrency identity, accessibility labels, and its EN and ZH-CN
 // strings (both inlined into the document entry). Host/toolchain minifier
@@ -334,7 +343,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // observed +633 on an earlier head); the 713 / 1,713 margins absorb that.
 // Third-party inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS passes.
 // Re-track with the same margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_155_405;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_157_003;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
