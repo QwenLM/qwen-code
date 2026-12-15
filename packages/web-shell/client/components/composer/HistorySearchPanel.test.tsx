@@ -189,7 +189,6 @@ describe('HistorySearchPanel', () => {
       },
     ];
     mount({
-      isMobile: true,
       searchItems,
       searchMatches: ['deploy staging'],
     });
@@ -207,6 +206,93 @@ describe('HistorySearchPanel', () => {
       btn.dispatchEvent(event);
       expect(event.defaultPrevented).toBe(true);
     }
+  });
+
+  it('collapses mobile row actions behind a more button and confirms delete inline', () => {
+    const searchItems: RankedInputHistoryMatch[] = [
+      {
+        item: {
+          text: 'deploy staging',
+          count: 2,
+          lastUsedAt: 1000,
+          pinned: true,
+        },
+        section: 'pinned',
+      },
+    ];
+    const props = mount({
+      isMobile: true,
+      searchItems,
+      searchMatches: ['deploy staging'],
+    });
+
+    for (const selector of [
+      '[data-web-shell-history-pin]',
+      '[data-web-shell-history-send]',
+      '[data-web-shell-history-delete]',
+    ]) {
+      expect(container!.querySelector(selector)).toBeNull();
+    }
+    const more = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-history-more]',
+    )!;
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    expect(more.getAttribute('aria-label')).toBe('More actions');
+
+    act(() => more.click());
+    expect(more.getAttribute('aria-expanded')).toBe('true');
+    const actions = container!.querySelector(
+      '[data-web-shell-history-actions]',
+    );
+    expect(actions).not.toBeNull();
+    expect(
+      container!.querySelectorAll('[data-web-shell-history-pin]'),
+    ).toHaveLength(1);
+
+    const send = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-history-send]',
+    )!;
+    act(() => send.click());
+    expect(props.onSend).toHaveBeenCalledWith('deploy staging');
+
+    const pin = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-history-pin]',
+    )!;
+    act(() => pin.click());
+    expect(props.onTogglePin).toHaveBeenCalledWith('deploy staging', false);
+    expect(
+      container!.querySelector('[data-web-shell-history-actions]'),
+    ).toBeNull();
+
+    act(() => more.click());
+    const remove = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-history-delete]',
+    )!;
+    act(() => remove.click());
+    expect(props.onDelete).not.toHaveBeenCalled();
+    expect(container!.textContent).toContain('Remove this entry from history?');
+
+    const cancel = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-history-delete-cancel]',
+    )!;
+    act(() => cancel.click());
+    expect(
+      container!.querySelector('[data-web-shell-history-delete]'),
+    ).not.toBeNull();
+
+    act(() =>
+      container!
+        .querySelector<HTMLButtonElement>('[data-web-shell-history-delete]')!
+        .click(),
+    );
+    const confirm = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-history-delete-confirm]',
+    )!;
+    act(() => confirm.click());
+    expect(props.onDelete).toHaveBeenCalledWith('deploy staging');
+    expect(
+      container!.querySelector('[data-web-shell-history-actions]'),
+    ).toBeNull();
   });
 
   it('wires listbox/option/aria-activedescendant and entry-identifying aria-describedby on action buttons', () => {
@@ -292,6 +378,17 @@ describe('HistorySearchPanel', () => {
     ]) {
       expect(effective(selector)['min-height']).toBe('44px');
     }
+    const mobileClose = effective('.searchPanelMobile .closeBtn');
+    expect(mobileClose['width']).toBe('44px');
+    expect(mobileClose['height']).toBe('44px');
+    const more = effective('.rowMoreBtn');
+    expect(more['width']).toBe('44px');
+    expect(more['height']).toBe('44px');
+    expect(effective('.mobileActionBtn')['min-height']).toBe('44px');
+    expect(effective('.mobileActionBtn')['min-width']).toBe('44px');
+    const mobileText = effective('.searchPanelMobile .searchResultText');
+    expect(mobileText['-webkit-line-clamp']).toBe('2');
+    expect(mobileText['white-space']).toBe('normal');
     const lowered = root.clone();
     const media = postcss.atRule({ name: 'media', params: '(hover: none)' });
     media.append(
@@ -330,8 +427,8 @@ describe('HistorySearchPanel', () => {
         guarded.push(selector.trim());
       }
     });
-    // 5 selectors in the shared reveal group + 1 inside @media (hover: none).
-    expect(guarded.length).toBeGreaterThanOrEqual(6);
+    // 4 selectors in the shared reveal group + 1 inside @media (hover: none).
+    expect(guarded.length).toBeGreaterThanOrEqual(5);
   });
 
   it('attaches the mobile panel class that carries the 44px/16px rules', () => {
