@@ -1046,6 +1046,84 @@ const allowOnce = () => ({
       120_000,
     );
 
+    it("runs a background result that arrives during a Goal turn as the Goal's next turn", async () => {
+      // The test directories whose result reached the model.
+      const answered = new Set<string>();
+      const scenario: Scenario = {
+        name: 'a background result during a Goal',
+        prompts: ['/goal Run the job, then report it.'],
+        // The first two continuations; the result's turn completes the Goal.
+        goalTurns: 2,
+        backgroundTurns: 1,
+        reply: (messages, dir, index) => {
+          const last = messages.at(-1);
+          if (index === 0) {
+            return {
+              toolCalls: [
+                fakeToolCall(
+                  'run_shell_command',
+                  {
+                    command:
+                      'while [ ! -f go ]; do sleep 0.1; done; echo job done; touch done',
+                    description: 'Run the job',
+                    is_background: true,
+                  },
+                  'call_job',
+                ),
+              ],
+            };
+          }
+          if (last?.['role'] === 'tool')
+            return { content: 'The job is running.' };
+          if (JSON.stringify(last).includes('<task-notification>')) {
+            answered.add(dir);
+            return {
+              toolCalls: [
+                fakeToolCall(
+                  'update_goal',
+                  { status: 'complete', reason: 'The job is done.' },
+                  'call_goal',
+                ),
+              ],
+            };
+          }
+          // The job ends while this continuation streams, so its result
+          // arrives while the Goal owns the model.
+          writeFileSync(join(dir, 'go'), '');
+          return {
+            content: 'Still waiting.',
+            holdAfterChunks: 1,
+            holdUntil: new Promise<void>((resolve) => {
+              const poll = setInterval(() => {
+                if (!existsSync(join(dir, 'done'))) return;
+                clearInterval(poll);
+                setTimeout(resolve, 2000);
+              }, 50);
+            }),
+          };
+        },
+        sideReply: () => ({
+          content: '{"decision":"accept","reason":"The job was reported."}',
+        }),
+      };
+
+      const { shared, kernel } = await arms(scenario, { sequential: true });
+
+      for (const arm of [shared, kernel]) {
+        expect(JSON.stringify(arm.updates)).not.toContain('exact turn permit');
+        expect(arm.backgroundTurnEnds).toEqual(['end_turn']);
+        expect(arm.goalTurnEnds).toHaveLength(2);
+        // The result's turn holds the Goal's permit, so update_goal accepts
+        // the completion there.
+        const goalCall = arm.updates.filter(
+          (update) => (update as JsonObject)['toolCallId'] === 'call_goal',
+        );
+        expect(goalCall.at(-1)).toMatchObject({ status: 'completed' });
+      }
+      expect(answered.size).toBe(2);
+      expect(kernel.requests).toEqual(shared.requests);
+    }, 120_000);
+
     it('asks for every approval of a batch before running any of its calls, as other surfaces do', async () => {
       const { shared, kernel } = await arms(
         scenarios.find(
