@@ -438,6 +438,10 @@ export function registerWorkspaceManagementRoutes(
     }
   >();
   const completedCommittedRemovals = new WeakSet<object>();
+  // A committed removal whose discovery-record write failed still owes its
+  // callers `discoveryRecordWarning`; remember it so a retried convergence
+  // that skips the completed drain mutation reports the same warning.
+  const discoveryRecordWarningRemovals = new WeakSet<object>();
   const committedRemovalRuntimes = new Map<string, WorkspaceRuntime>();
   // Owned Conversations publications ride the same in-flight serialization
   // map (they must keep colliding on cwd and nesting), but they are daemon
@@ -2394,13 +2398,19 @@ export function registerWorkspaceManagementRoutes(
             runtime,
             undefined,
             () => {
-              if (completedCommittedRemovals.has(removal)) return;
+              if (completedCommittedRemovals.has(removal)) {
+                if (discoveryRecordWarningRemovals.has(removal)) {
+                  discoveryRecordWarning = true;
+                }
+                return;
+              }
               try {
                 if (
                   runtimeRemoval.completeDrain(runtime)
                     ?.discoveryRecordUpdated === false
                 ) {
                   discoveryRecordWarning = true;
+                  discoveryRecordWarningRemovals.add(removal);
                 }
               } catch (err) {
                 logCleanupFailure(

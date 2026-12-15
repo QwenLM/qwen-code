@@ -15,8 +15,16 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
-import { workspaceRegistrationId } from '../workspace-registration-store.js';
-import type { WorkspaceRegistrationStore } from '../workspace-registration-store.js';
+import {
+  WorkspaceRegistrationStore,
+  workspaceRegistrationId,
+} from '../workspace-registration-store.js';
+import { withWorkspaceSnapshotConsumerMutation } from '../workspace-runtime-storage.js';
+import { makeRetentionRepo } from '../../test-utils/worktree-session-retention-fixtures.js';
+import {
+  createApp,
+  createRemovalController,
+} from './workspace-management-test-fixtures.js';
 import * as claims from '../server/worktree-retention-claims.js';
 import {
   registerWorkspaceManagementRoutes,
@@ -121,6 +129,51 @@ describe('startup runtime removal response', () => {
       }
     },
   );
+
+  it('keeps discoveryRecordWarning on a retry after a snapshot-history write failure', async () => {
+    const primary = makeRetentionRepo(dir, 'primary');
+    const secondary = makeRetentionRepo(dir, 'removed-workspace');
+    const registry = createWorkspaceRegistry([
+      { ...primary.runtime, primary: true },
+      secondary.runtime,
+    ]);
+    const store = new WorkspaceRegistrationStore(
+      primary.repo,
+      path.join(primary.home, '.qwen'),
+    );
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      { ...primary.runtime, primary: true },
+      undefined,
+      () => undefined,
+    );
+    await store.add(secondary.repo);
+    const runtimeRemoval = createRemovalController();
+    vi.mocked(runtimeRemoval.completeDrain).mockReturnValue({
+      discoveryRecordUpdated: false,
+    });
+    const { app } = createApp({
+      workspaceRegistry: registry,
+      runtimeRemoval,
+      workspaceRegistrationStore: store,
+    });
+    vi.spyOn(
+      WorkspaceRegistrationStore.prototype,
+      'recordSnapshotConsumerDirectories',
+    ).mockRejectedValueOnce(new Error('injected store write failure'));
+    const removalPath = `/workspaces/${encodeURIComponent(secondary.runtime.workspaceId)}`;
+
+    const first = await request(app).delete(removalPath).send({ force: true });
+    expect(first.status).toBe(500);
+    expect(runtimeRemoval.completeDrain).toHaveBeenCalledOnce();
+
+    const retry = await request(app).delete(removalPath).send({ force: true });
+
+    expect(retry.status).toBe(200);
+    expect(retry.body.removed).toBe(true);
+    expect(retry.body.discoveryRecordWarning).toBe(true);
+    expect(runtimeRemoval.completeDrain).toHaveBeenCalledOnce();
+  });
 });
 
 describe('forgetting an alias of a startup runtime', () => {
