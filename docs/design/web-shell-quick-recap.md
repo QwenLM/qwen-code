@@ -10,7 +10,7 @@ Reading a long running chat should not require a model recap or scrolling. Offer
 
 `App.tsx` gates `QuickRecap` on the active loaded session and keys its shared popover by session. Only the open body subscribes to the existing projected messages. Quote the latest ordinary user request and latest settled top-level assistant text as bounded plain text, not verified claims. Show runtime and approval state independently of the excerpts, and recent tool activity without arguments or results. Never derive PR or CI status.
 
-Reuse `session-reading.ts` and `useRecentSession.ts`: a scoped bottom snapshot with a durable tail record can establish a lower bound. Freeze evidence from loaded records on return, before dropping the preview; later streaming must not inflate the interval. Count only recognizable new replies. Missing, evicted, ambiguous or off-bottom evidence means recent progress only. Do not load history for recap.
+Reuse `session-reading.ts` and `useRecentSession.ts`: a scoped bottom snapshot with a durable tail record can establish a lower bound. When live messages lack persisted record ids, recover the boundary only from a unique trailing-message match on replay; ambiguous matches stay unattributed. Freeze evidence from loaded records on return, before dropping the preview; later streaming must not inflate the interval. Count only recognizable new replies. Missing, evicted, ambiguous or off-bottom evidence means recent progress only. Do not load history for recap.
 
 ## Acceptance and open questions
 
