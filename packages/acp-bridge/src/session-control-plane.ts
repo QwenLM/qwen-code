@@ -13,9 +13,11 @@ import {
 import {
   applySessionStartupConfig,
   assertStartupPlanModeApplied,
+  modelIdFromConfigOptionResponse,
   parseStartupOptions,
   type SessionStartupConfig,
 } from './session-startup-config.js';
+import { readConfirmedSessionContextStatus } from './session-model-status.js';
 import {
   hasControlCharacter,
   validateSessionDisplayName,
@@ -14957,49 +14959,18 @@ export function createSessionControlPlane(
     },
 
     async getConfirmedSessionContextStatus(sessionId) {
-      const entry = byId.get(sessionId);
-      if (!entry) throw new SessionNotFoundError(sessionId);
-      for (let attempt = 0; attempt < 5; attempt++) {
-        const queue = entry.modelChangeQueue;
-        await queue;
-        if (byId.get(sessionId) !== entry) {
-          throw new SessionNotFoundError(sessionId);
-        }
-        if (entry.modelChangeQueue !== queue || entry.modelRoundtripInFlight) {
-          continue;
-        }
-        const generation = entry.modelPublishGeneration;
-        const expected = entry.currentModelId;
-        if (!expected) {
-          throw new Error(
-            'Cannot confirm the session model. Retry the delegation.',
-          );
-        }
-        const status = await statusCache.read<ServeSessionContextStatus>(
-          sessionId,
-          'context',
-          () =>
+      return readConfirmedSessionContextStatus(sessionId, {
+        getEntry: (id) => byId.get(id),
+        readContext: (id) =>
+          statusCache.read<ServeSessionContextStatus>(id, 'context', () =>
             requestSessionStatus<ServeSessionContextStatus>(
-              sessionId,
+              id,
               SERVE_STATUS_EXT_METHODS.sessionContext,
             ),
-        );
-        const actual = (
-          status.state?.models as { currentModelId?: unknown } | undefined
-        )?.currentModelId;
-        if (
-          entry.modelChangeQueue === queue &&
-          !entry.modelRoundtripInFlight &&
-          entry.modelPublishGeneration === generation &&
-          actual === expected
-        ) {
-          return status;
-        }
-        statusCache.invalidate(entry.events, 'context');
-      }
-      throw new Error(
-        'The session model changed during delegation. Retry the launch.',
-      );
+          ),
+        invalidateContext: (entry) =>
+          statusCache.invalidate(entry.events, 'context'),
+      });
     },
 
     captureSessionApprovalModeGuard(sessionId) {
@@ -15787,12 +15758,8 @@ export function createSessionControlPlane(
             entry.restoreState.configOptions = response.configOptions;
           }
           if (isModelChange) {
-            const currentModel = (
-              response.configOptions as
-                | Array<{ id?: string; currentValue?: unknown }>
-                | undefined
-            )?.find((option) => option.id === 'model')?.currentValue;
-            if (typeof currentModel === 'string' && currentModel.length > 0) {
+            const currentModel = modelIdFromConfigOptionResponse(response);
+            if (currentModel) {
               publishModelSwitched(entry, currentModel, undefined);
             }
           }
