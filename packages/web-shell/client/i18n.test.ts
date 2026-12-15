@@ -32,6 +32,13 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-
 import * as daemonStatusStub from './components/dialogs/daemon-status-messages.transcript-stub';
 import * as daemonStatusReal from './components/dialogs/daemon-status-messages';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages';
+import {
+  READ_ALOUD_MESSAGES_AR,
+  READ_ALOUD_MESSAGES_EN,
+  READ_ALOUD_MESSAGES_RU,
+  READ_ALOUD_MESSAGES_ZH,
+  READ_ALOUD_MESSAGES_ZH_TW,
+} from './read-aloud/messages';
 import { ZH } from './i18n-zh-cn';
 import { RU } from './i18n-ru';
 import { RU_PART3 } from './i18n-ru-part3';
@@ -600,6 +607,29 @@ describe('web-shell i18n catalog', () => {
     expect(zh('browserNotifications.reply', { text: 'Task' })).toBe(
       '回复：Task',
     );
+  });
+
+  it('keeps every read-aloud translation across all five locales', () => {
+    const keys = Object.keys(READ_ALOUD_MESSAGES_EN);
+    expect(keys.length).toBeGreaterThan(10);
+    for (const catalog of [
+      READ_ALOUD_MESSAGES_ZH,
+      READ_ALOUD_MESSAGES_ZH_TW,
+      READ_ALOUD_MESSAGES_RU,
+      READ_ALOUD_MESSAGES_AR,
+    ]) {
+      expect(Object.keys(catalog).sort()).toEqual([...keys].sort());
+    }
+    const en = getTranslator('en');
+    const zh = getTranslator('zh-CN');
+    for (const key of keys) {
+      const english = en(key, { count: 3 });
+      const chinese = zh(key, { count: 3 });
+      expect(english).not.toBe(key);
+      expect(chinese).not.toBe(key);
+      expect(chinese).not.toBe(english);
+    }
+    expect(READ_ALOUD_MESSAGES_RU['readAloud.play']).toBe('Прочитать вслух');
   });
 
   it('keeps every local files translation in both locales (R1-11)', () => {
@@ -1379,6 +1409,18 @@ describe('web-shell zh-TW locale', () => {
     }
   });
 
+  it.each(['zh-CN', 'zh-TW', 'ru', 'ar'] as const)(
+    'localizes the chapter name and turn count in %s',
+    (language) => {
+      const t = getTranslator(language);
+      const en = getTranslator('en');
+      expect(t('timeline.chapter')).not.toBe(en('timeline.chapter'));
+      expect(t('timeline.chapterTurns', { count: 12 })).not.toBe(
+        en('timeline.chapterTurns', { count: 12 }),
+      );
+    },
+  );
+
   it('carries no Simplified-only vocabulary in any entry', () => {
     for (const [key, value] of Object.entries(ZH_TW)) {
       const text = typeof value === 'function' ? value({}) : value;
@@ -1869,6 +1911,28 @@ describe('autofix-pr entry points catalog parity', () => {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
       }
+    }
+  });
+
+  it('pins the unified watch sessionTitle, menu.resume, and dialog.submit labels across locales', () => {
+    const expected = {
+      en: ['Watch PR #42', 'Resume watch on PR #42', 'Start watching'],
+      'zh-CN': ['监视 PR #42', '恢复监视 PR #42', '开始监视'],
+      'zh-TW': ['監視 PR #42', '恢復監視 PR #42', '開始監視'],
+      ru: [
+        'Наблюдение за PR #42',
+        'Возобновить наблюдение PR #42',
+        'Начать наблюдение',
+      ],
+      ar: ['Watch PR #42', 'Resume watch on PR #42', 'Start watching'],
+    } as const;
+    for (const [language, [title, resume, submit]] of Object.entries(
+      expected,
+    )) {
+      const t = getTranslator(language as keyof typeof expected);
+      expect(t('autofixPr.sessionTitle', { number: 42 })).toBe(title);
+      expect(t('autofixPr.menu.resume', { number: 42 })).toBe(resume);
+      expect(t('autofixPr.dialog.submit')).toBe(submit);
     }
   });
 });
@@ -2516,5 +2580,27 @@ describe('Russian timeout and vision-bridge terminology consistency', () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+});
+
+describe('deliverable artifact detail field catalog parity', () => {
+  it('carries Turn, Revision, and Content field labels in every shipped catalog', () => {
+    const keys = [
+      'artifact.field.turn',
+      'artifact.field.revision',
+      'artifact.field.content',
+    ] as const;
+    for (const key of keys) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
   });
 });

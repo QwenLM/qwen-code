@@ -50,8 +50,10 @@ class WorkspaceFileProcessTest {
     void acceptsOnlyTheVersionedHandshakeBeforeSendingJsonOnStdin() throws Exception {
         Path entry = temp.resolve("new ' cli.mjs");
         Files.writeString(entry, """
-                if (process.argv.includes('--help')) console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceFiles:1}}));
-                else {
+                if (process.argv.includes('--help')) {
+                  for await (const bytes of process.stdin) process.exit(9);
+                  console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceFiles:1}}));
+                } else {
                   let input=''; for await (const bytes of process.stdin) input+=bytes;
                   const request=JSON.parse(input);
                   console.log(JSON.stringify({protocolVersion:1,ok:true,result:{files:request.files}}));
@@ -177,13 +179,9 @@ class WorkspaceFileProcessTest {
         var result = new HostCommandRunner.Result(0, JsonCodec.encode(Map.of("protocolVersion", 1, "ok", true, "result", Map.of())));
         var probes = new java.util.concurrent.atomic.AtomicInteger();
         try (var runner = mockStatic(HostCommandRunner.class)) {
-            runner.when(() -> HostCommandRunner.run(any(), any(), any())).thenAnswer(call -> {
-                List<String> command = call.getArgument(0);
-                if (!command.contains("--help")) {
-                    return result;
-                }
-                return probes.incrementAndGet() == 1 ? new HostCommandRunner.Result(1, new byte[0]) : help;
-            });
+            runner.when(() -> HostCommandRunner.run(any(), any(), any())).thenReturn(result);
+            runner.when(() -> HostCommandRunner.probe(any(), any())).thenAnswer(call ->
+                    probes.incrementAndGet() == 1 ? new HostCommandRunner.Result(1, new byte[0]) : help);
             assertThatThrownBy(() -> WorkspaceFileProcess.read(node.toString(), entry.toString(), Map.of()))
                     .isInstanceOf(RuntimeBrokerException.class);
             WorkspaceFileProcess.read(node.toString(), entry.toString(), Map.of());
@@ -195,7 +193,7 @@ class WorkspaceFileProcessTest {
             WorkspaceFileProcess.read("node", entry.toString(), Map.of());
             WorkspaceFileProcess.read("node", entry.toString(), Map.of());
             assertThat(probes.get()).isEqualTo(5);
-            runner.verify(() -> HostCommandRunner.run(any(), any(), any()), times(10));
+            runner.verify(() -> HostCommandRunner.run(any(), any(), any()), times(5));
         }
     }
 

@@ -418,7 +418,9 @@ public class ManagedAgentService implements UserMessagePolicy {
                             && !store.modelOptions().isEmpty() && harness.supportsModelSelection());
         }
         if ("qwen-code".equals(agentId) && store.workspaceShellEnabled() && harness.supportsApprovalSelection()) {
-            return new WebShellSessionOptions(options.approvalMode(), List.of("default", "auto-edit", "yolo"),
+            List<String> available = WorkspaceToolProfiles.creationApprovalModes(
+                    WorkspaceToolProfiles.SHELL, false, options.approvalMode(), true);
+            return new WebShellSessionOptions(options.approvalMode(), available,
                     harness.supportsPlanMode(), harness.supportsInputAttachments(), harness.supportsSessionSkills(),
                     store.workspaceFilesEnabled() && !store.modelOptions().isEmpty() && harness.supportsModelSelection());
         }
@@ -452,7 +454,8 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     public WebShellSessionApproval queryWebShellSessionApproval(String tenantId, String actorId, String sessionId) {
         requireModelActor(actorId);
-        var summary = getWebShellSession(tenantId, actorId, sessionId);
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        var summary = webShellSession(session, actorId);
         if (summary.workspace() == null) {
             throw new ManagedAgentException(400,
                     "unsupported_feature", "Approval selection requires a Workspace Session");
@@ -461,9 +464,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         var selected = store.findApprovalSelections(tenantId, List.of(sessionId)).getOrDefault(sessionId,
                 new WebShellApprovalSelection(summary.approvalMode(), summary.approvalRevision() == null ? 0 : summary.approvalRevision(), summary.planMode()));
         return new WebShellSessionApproval(selected.mode(), selected.revision(),
-                supported ? harness.supportsAutoApproval() || "auto".equals(selected.mode())
-                        ? List.of("default", "auto", "auto-edit", "yolo") : List.of("default", "auto-edit", "yolo")
-                        : selected.mode() == null ? List.of() : List.of(selected.mode()), supported,
+                WorkspaceToolProfiles.sessionApprovalModes(session.toolProfile(), supported,
+                        harness.supportsAutoApproval(), selected.mode()), supported,
                 selected.planMode(), summary.planModeSupported(), supported && harness.supportsLiveApprovalSelection(),
                 supported && harness.supportsPermissionRules(), selected.permissionRules());
     }
@@ -1076,7 +1078,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 span.setAttribute("managed_agent.replayed", admitted.replayed());
                 return admitted;
             } catch (RuntimeException error) {
-                span.recordError(error);
+                span.recordSafeError(error);
                 throw error;
             }
         }

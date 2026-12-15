@@ -4627,6 +4627,32 @@ describe('SessionService', () => {
       expect(telemetry.systemPayload.uiEvent).not.toHaveProperty('prompt_id');
     });
 
+    it('slims response_text when copying telemetry into a fork', async () => {
+      const legacy = {
+        'event.name': 'qwen-code.api_response',
+        response_text: 'legacy',
+        prompt_id: `${oldId}#Explore#0`,
+      };
+      seedSession([
+        sys('telemetry-slim', 'u2', 'ui_telemetry', 2, { uiEvent: legacy }),
+      ]);
+      const result = await fork();
+      const slimmed = readJsonl(result.filePath).find(
+        (r) => r.uuid === 'telemetry-slim',
+      );
+      expect(slimmed.systemPayload.uiEvent).not.toHaveProperty('response_text');
+      expect(slimmed.systemPayload.uiEvent.prompt_id).toBe(
+        `${newId}#Explore#0`,
+      );
+      const source = readJsonl(transcriptPath(oldId)).find(
+        (r) => r.uuid === 'telemetry-slim',
+      );
+      expect(source.systemPayload.uiEvent).toHaveProperty(
+        'response_text',
+        'legacy',
+      );
+    });
+
     it('remaps record and chat_compression promptIds into the fork', async () => {
       // Forked ids must remain visible to the new session's seed.
       const { file, lines } = seedSession();

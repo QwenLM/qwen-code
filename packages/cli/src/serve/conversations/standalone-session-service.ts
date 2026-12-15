@@ -110,6 +110,7 @@ import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
+import { hydrateSessionDisplayName } from '../server/session-display-name.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { ConversationWorkspace } from './conversation-workspace.js';
 import { ConversationRuntimeOwnershipError } from './conversation-runtime-errors.js';
@@ -1297,6 +1298,7 @@ export class StandaloneSessionService {
       const other = await this.captureReversePersistedListVersions(
         runtime,
         reverseArchiveState,
+        archiveState,
         signal,
       );
       if (!other || (!other.missingArchive && !other.versions)) return;
@@ -1401,6 +1403,7 @@ export class StandaloneSessionService {
   private async captureReversePersistedListVersions(
     runtime: WorkspaceRuntime,
     archiveState: SessionArchiveState,
+    currentArchiveState: SessionArchiveState,
     signal?: AbortSignal,
   ): Promise<
     | {
@@ -1418,6 +1421,12 @@ export class StandaloneSessionService {
     if (await this.isMissingChatsDirectory(runtime, archiveState, signal)) {
       return { versions: undefined, missingArchive: true };
     }
+    const currentFresh = await this.readFreshPersistedListVersions(
+      runtime,
+      currentArchiveState,
+      signal,
+    );
+    if (currentFresh?.hasHealthyWatcher !== true) return undefined;
     let observed: PersistedListVersions | undefined;
     await listWorkspaceSessionsForResponse(
       runtime.bridge,
@@ -3483,9 +3492,18 @@ export class StandaloneSessionService {
                 throw serviceError('working_directory_compromised', sessionId);
               }
             }
+            const hydratedDisplayName = await hydrateSessionDisplayName({
+              liveDisplayName:
+                restored.displayName ?? restoredSummary.displayName,
+              storageSessionId: durable.storageSessionId,
+              sessionService: createWorkspaceRuntimeSessionService(runtime),
+            });
             this.options.assertRuntimeCurrent(runtime);
             const response: RestoredStandaloneSession = {
               ...restored,
+              ...(hydratedDisplayName
+                ? { displayName: hydratedDisplayName }
+                : {}),
               sessionId,
               workspaceCwd: runtime.workspaceCwd,
               currentCwd: prepared.identity.canonicalPath,

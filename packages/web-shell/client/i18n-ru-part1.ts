@@ -132,6 +132,20 @@ export const RU_PART1: Record<
   'remoteAccess.copied': 'Скопировано.',
   'remoteAccess.copyFailed':
     'Не удалось скопировать. Покажите значение и выделите его, чтобы скопировать вручную.',
+  'oauthSession.title': 'Сессии входа OAuth',
+  'oauthSession.description':
+    'Браузерные сессии, выданные через сторонний OAuth.',
+  'oauthSession.signedInAs': 'Выполнен вход как',
+  'oauthSession.viaBearer':
+    'Эта вкладка использует bearer-токен. Ниже показаны активные OAuth-сессии браузера.',
+  'oauthSession.currentDevice': 'Текущая сессия',
+  'oauthSession.signOut': 'Выйти',
+  'oauthSession.signOutOthers': 'Завершить другие сессии',
+  'oauthSession.revoke': 'Отозвать',
+  'oauthSession.noSessions': 'Активных OAuth-сессий браузера нет.',
+  'oauthSession.actionFailed': 'Не удалось обновить OAuth-сессии.',
+  'oauthSession.provider': 'Провайдер',
+  'oauthSession.expiresAt': 'Истекает',
   'capacityChoice.persistenceUnconfirmed':
     'Сохранение последнего прерванного хода не подтверждено.',
   'capacityChoice.title': 'Выберите рабочую область для остановки',
@@ -237,6 +251,9 @@ export const RU_PART1: Record<
   'managed.refresh': 'Обновить',
   'managed.empty': 'Управляемых задач пока нет.',
   'managed.loading': 'Загрузка…',
+  'managed.toolDetails.inputTooLarge': 'Аргументы слишком велики для показа.',
+  'managed.toolDetails.mediaOmitted':
+    'Изображения и файлы из результата не показаны.',
   'managed.listLoadFailed': 'Не удалось загрузить управляемые сессии.',
   'managed.listRetry': 'Повторить загрузку сессий',
   'managed.errorDetails': (v) =>
@@ -261,6 +278,12 @@ export const RU_PART1: Record<
   'managed.queue.blocked': 'Доставка требует восстановления',
   'managed.queue.imagesIdleOnly':
     'Дождитесь окончания текущего Turn, прежде чем отправлять изображения.',
+  'managed.acp.attachments.imageUnsupported':
+    'Вложения изображений не поддерживаются в этой сессии.',
+  'managed.acp.attachments.fileUnsupported':
+    'Вложения файлов не поддерживаются в этой сессии.',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `Файловое вложение «${v?.name ?? ''}» нельзя отправить как текст UTF-8.`,
   'managed.queue.placeholder': 'Добавить указания к текущему Turn',
   'managed.runtime': 'Среда',
   'managed.unavailable': 'Управляемые агенты недоступны на этом daemon.',

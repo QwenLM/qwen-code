@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import express, { type Response } from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SessionService } from '@qwen-code/qwen-code-core';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SESSION_TRANSCRIPT_DEFAULT_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { parseLineTolerantWithIntegrity } from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
 import {
@@ -1460,12 +1460,17 @@ describe('POST /sessions/recovery/continue', () => {
     const continued = randomUUID();
     fixture.seed([inFlight('p1', Date.now())], failed);
     fixture.seed([inFlight('p1', Date.now())], continued);
-    restoreMocks.restoreSessionCore
-      .mockRejectedValueOnce(new Error('load failed'))
-      .mockResolvedValueOnce({
-        kind: 'restored',
-        session: { sessionId: continued, clientId: 'batch-client' },
-      });
+    restoreMocks.restoreSessionCore.mockImplementation(
+      async (opts: { sessionId: string }) => {
+        if (opts.sessionId === failed) {
+          throw new Error('load failed');
+        }
+        return {
+          kind: 'restored',
+          session: { sessionId: continued, clientId: 'batch-client' },
+        };
+      },
+    );
 
     const response = await request(fixture.app)
       .post('/sessions/recovery/continue')

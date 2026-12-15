@@ -94,33 +94,59 @@ public class EventTransportConsumer implements Closeable, EventMessageListener {
         TransportExecutors.close(materializations);
     }
 
+    @Override
     public void consume(byte[] body, String messageId) {
+        consume(body, messageId, null);
+    }
+
+    @Override
+    public void consume(byte[] body, String messageId, ManagedTracer.SpanHandle span) {
         ManagedEventEnvelope envelope;
         try {
             envelope = ManagedEventEnvelopes.parse(JSON.readTree(
                     body));
         } catch (Exception notAnEnvelope) {
+            if (span != null) {
+                span.recordSafeError(notAnEnvelope);
+                span.setAttribute("managed_agent.outcome", "malformed_envelope");
+            }
             LOG.warn("dropped a transport message that is not a contract"
                     + " envelope messageId={} cause={}",
                     messageId, notAnEnvelope.getClass().getName());
             return;
         }
+        if (span != null) {
+            span.setAttribute("managed_agent.tenant_id", envelope.tenantId());
+            span.setAttribute("session.id", envelope.sessionId());
+            span.setAttribute("managed_agent.event_transport.stream", envelope.stream());
+            span.setAttribute("managed_agent.event_transport.kind", envelope.kind());
+        }
         try {
-            dispatch(envelope);
+            String outcome = dispatchWithOutcome(envelope);
+            if (span != null && outcome != null) {
+                span.setAttribute("managed_agent.outcome", outcome);
+            }
         } catch (RuntimeException failure) {
+            if (span != null) {
+                span.recordSafeError(failure);
+                span.setAttribute("managed_agent.outcome", "handler_failed");
+            }
             LOG.warn("transport envelope handling failed tenant={} session={}"
                     + " stream={} sequence={} cause={}", envelope.tenantId(),
                     envelope.sessionId(), envelope.stream(),
                     envelope.sequence(), failure.toString());
         }
-        return;
     }
 
     void dispatch(ManagedEventEnvelope envelope) {
+        dispatchWithOutcome(envelope);
+    }
+
+    private String dispatchWithOutcome(ManagedEventEnvelope envelope) {
         if (ManagedEventEnvelopes.STREAM_PUBLIC_EVENT.equals(
                 envelope.stream())) {
-            materialize(envelope);
-            return;
+            MaterializeOutcome outcome = materialize(envelope);
+            return "materialize_" + outcome.name().toLowerCase(java.util.Locale.ROOT);
         }
         TransportWakeActivator.Outcome outcome = wakes.onWake(envelope);
         if (outcome != TransportWakeActivator.Outcome.NOT_A_WAKE) {
@@ -128,6 +154,7 @@ public class EventTransportConsumer implements Closeable, EventMessageListener {
                     + " outcome={}", envelope.tenantId(), envelope.sessionId(),
                     envelope.sequence(), outcome);
         }
+        return "wake_" + outcome.name().toLowerCase(java.util.Locale.ROOT);
     }
 
     /**

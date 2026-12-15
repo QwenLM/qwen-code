@@ -41,6 +41,7 @@ import {
 } from '../../i18n';
 import { ArrowKeyHistoryContext } from '../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../browser-turn-notifications';
+import { ReadAloudSettingsRow } from '../../read-aloud/ReadAloudSettingsRow';
 import { LiveVoiceSettingsCard } from '../../live/LiveVoiceSettingsCard';
 import type { UseLiveVoiceSetupResult } from '../../live/useLiveVoiceSetup';
 import {
@@ -96,11 +97,13 @@ import { Separator } from '../ui/separator';
 import { Spinner } from '../ui/spinner';
 import { Switch } from '../ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
+import { CareModeQuickToggle, CareModeSettingsRow } from '../../care-mode';
 
 import {
   isItemVisible,
   isSettingVisible,
   OUTPUT_LANGUAGE_SETTING_KEY,
+  SESSION_RECAP_SETTING_KEY,
   type WebShellSettingsOptions,
 } from '../../settings';
 import {
@@ -183,10 +186,12 @@ export interface SettingsMessageSettingsState {
     key: string,
   ) => Promise<DaemonSettingUpdateResult>;
   liveSetup?: UseLiveVoiceSetupResult;
+  workspaceRecapWritable?: boolean;
 }
 
 const SUB_DIALOG_KEYS = new Set([
   'advisorModel',
+  'compactionModel',
   'imageModel',
   'fastModel',
   'visionModel',
@@ -274,7 +279,10 @@ function formatValue(
 ): string {
   const effective = resolveValue(setting, scope);
   if (effective === undefined || effective === null) return '';
-  if (setting.key === 'advisorModel' && effective === '')
+  if (
+    (setting.key === 'advisorModel' || setting.key === 'compactionModel') &&
+    effective === ''
+  )
     return t('model.useMain');
   if (setting.key === 'imageModel' && effective === '')
     return t('model.disabled');
@@ -340,9 +348,11 @@ interface CategoryGroup {
 }
 
 const LOCAL_SETTING_IDS = {
+  careMode: 'builtin:care-mode',
   chatWidth: 'builtin:chat-width',
   arrowKeyHistory: 'builtin:arrow-key-history',
   browserNotifications: 'builtin:browser-notifications',
+  readAloud: 'builtin:read-aloud',
 } as const;
 
 type LocalSettingItem = {
@@ -740,6 +750,7 @@ export function SettingsMessage({
         })),
       }));
       const localItems: LocalSettingItem[] = [
+        { type: 'local', localKey: 'careMode' },
         { type: 'local', localKey: 'chatWidth' },
       ];
       if (hasArrowKeyHistory) {
@@ -772,6 +783,10 @@ export function SettingsMessage({
           localKey: 'browserNotifications',
         });
       }
+      (uiGroup?.items ?? localItems).push({
+        type: 'local',
+        localKey: 'readAloud',
+      });
       if (liveSetup?.supported) {
         const experimental = groups.find(
           (group) => group.id === 'Experimental',
@@ -1433,7 +1448,11 @@ export function SettingsMessage({
     const isBusy = busyKeys.has(`${scope}:${setting.key}`);
     // User-scope settings are editable (this PR enables user-scope writes); the
     // daemon rejects disallowed keys regardless of scope.
-    const disabled = isBusy;
+    const disabled =
+      isBusy ||
+      (scope === 'workspace' &&
+        setting.key === SESSION_RECAP_SETTING_KEY &&
+        settingsState.workspaceRecapWritable === false);
 
     // Theme is a daemon-backed setting, so update both the live shell and the
     // settings API. Language is applied through the language callback (which
@@ -1599,6 +1618,14 @@ export function SettingsMessage({
     const separator = index > 0 && (
       <Separator className="mx-5 w-auto max-md:mx-4" />
     );
+    if (item.type === 'local' && item.localKey === 'careMode') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <CareModeSettingsRow />
+        </div>
+      );
+    }
     if (
       item.type === 'local' &&
       item.localKey === 'arrowKeyHistory' &&
@@ -1692,6 +1719,14 @@ export function SettingsMessage({
               </div>
             }
           />
+        </div>
+      );
+    }
+    if (item.type === 'local' && item.localKey === 'readAloud') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <ReadAloudSettingsRow />
         </div>
       );
     }
@@ -2106,6 +2141,9 @@ export function SettingsMessage({
                     {modifiedCount}
                   </span>
                 </Button>
+                {isItemVisible('builtin:care-mode', presentation) && (
+                  <CareModeQuickToggle />
+                )}
               </div>
             )}
           </div>

@@ -4,7 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { PackageIcon } from 'lucide-react';
+import {
+  GaugeIcon,
+  LayersIcon,
+  PackageIcon,
+  TerminalSquareIcon,
+} from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -14,6 +19,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
+import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
 import { languageDirection, useI18n } from '../../i18n';
 import { setBoundedMapEntry } from '../../utils/bounded-map';
 import {
@@ -26,7 +32,18 @@ import {
 } from '../right-panel/RightPanelShell';
 import shellStyles from '../artifacts/ArtifactPanel.module.css';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
+import { ManagedContextUsagePanel } from './ManagedContextUsagePanel';
+import { ManagedTerminalPanel } from './ManagedTerminalPanel';
 import { ManagedToolResultsTab } from './ManagedToolResultsTab';
+import { ManagedUsageTab } from './ManagedUsageTab';
+import { useManagedDiagnosticsText } from './managed-diagnostics-messages';
+import {
+  readPersistedManagedPanelSession,
+  useManagedRightPanelLayout,
+  writePersistedManagedPanelSession,
+  type ManagedRightPanelLayout,
+} from './use-managed-right-panel-layout';
+import { managedTrajectoryContribution } from '../../trajectory/managed-trajectory-contribution';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -48,7 +65,7 @@ const MAX_OPEN_TABS = 20;
  */
 
 export interface ManagedRightPanelHost {
-  reader: ManagedToolResultReader;
+  reader?: ManagedToolResultReader;
   provider: ManagedAgentProvider;
   /** Session capability flags for contribution gating; absent while loading. */
   capabilities?: ManagedAgentSessionSummary['capabilities'];
@@ -56,6 +73,10 @@ export interface ManagedRightPanelHost {
   running: boolean;
   sessionId: string;
   clientId: string;
+  compression?: ContextCompressionControls;
+  contextRevision?: string;
+  /** True while this keep-alive tab is the visible active tab. */
+  active?: boolean;
 }
 
 export interface ManagedRightPanelTab {
@@ -74,21 +95,45 @@ export interface ManagedRightPanelContribution {
 }
 
 export interface ManagedRightPanelProps {
-  reader: ManagedToolResultReader;
+  reader?: ManagedToolResultReader;
   provider: ManagedAgentProvider;
   capabilities?: ManagedAgentSessionSummary['capabilities'];
   running: boolean;
   sessionId: string;
   clientId: string;
+  compression?: ContextCompressionControls;
+  contextRevision?: string;
   initialItemId?: string;
   /** Monotonic request token so re-requesting the same item refocuses or reopens its tab. */
   openRequestId?: number;
+  /** Contribution kind to open on mount; defaults to tool_results. */
+  initialKind?: string;
   onClose: () => void;
   restoreFocus?: () => void;
   /** Render as a drawer even on large screens (the wide task panel owns the dock). */
   floating?: boolean;
   /** Keep mounted across transient page-hide dips; portaled drawer closes visually while false. */
   interactive?: boolean;
+  /** Persist open tabs and active tab in localStorage for session reload restoration. */
+  persistSessionState?: boolean;
+  /** Host-managed docked width/fullscreen layout state (falls back to local state). */
+  layout?: ManagedRightPanelLayout;
+  /** Session-scoped terminal id when the terminal contribution is opened. */
+  terminalId?: string;
+  /** Lazily allocates or returns the session's stable terminal id. */
+  ensureTerminalId?: () => string;
+  /** Invoked when the user explicitly closes the Terminal tab and releases the PTY. */
+  onTerminalReleased?: () => void;
+}
+
+function fallbackTerminalId(): string {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
+    return crypto.randomUUID();
+  }
+  return `term-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export function ManagedRightPanel({
@@ -98,31 +143,87 @@ export function ManagedRightPanel({
   running,
   sessionId,
   clientId,
+  compression,
+  contextRevision,
   initialItemId,
   openRequestId,
+  initialKind,
   onClose,
   restoreFocus,
   floating = false,
   interactive = true,
+  persistSessionState = false,
+  layout,
+  terminalId,
+  ensureTerminalId,
+  onTerminalReleased,
 }: ManagedRightPanelProps) {
   const { t, language } = useI18n();
+  const isRtl = languageDirection(language) === 'rtl';
+  const diagnosticsText = useManagedDiagnosticsText();
   const canDock = useIsLargeScreen('(min-width: 1001px)') && !floating;
-  const [tabs, setTabs] = useState<ManagedRightPanelTab[]>([]);
-  const [activeTabId, setActiveTabId] = useState<string | null>(null);
-  const [fullscreen, setFullscreen] = useState(false);
+  const fallbackContainerRef = useRef<HTMLDivElement | null>(null);
+  const localLayout = useManagedRightPanelLayout({
+    containerRef: fallbackContainerRef,
+    interactive,
+    isRtl,
+    active: true,
+  });
+  const panelLayout = layout ?? localLayout;
+  const sessionKey = `${provider.storageKey}:${sessionId}`;
+  const persistedInitial = useMemo(
+    () =>
+      persistSessionState
+        ? readPersistedManagedPanelSession(sessionKey)
+        : undefined,
+    [persistSessionState, sessionKey],
+  );
+  const [tabs, setTabs] = useState<ManagedRightPanelTab[]>(() =>
+    persistedInitial ? [...persistedInitial.tabs] : [],
+  );
+  const [activeTabId, setActiveTabId] = useState<string | null>(
+    () => persistedInitial?.activeTabId ?? null,
+  );
   // Every open tab body stays mounted (keep-alive), so bound how many a single
   // session can accumulate: past the cap, evict the least-recently-used
   // inactive tab. Daemon bounds cross-session tab state at LRU 20; this is the
   // in-session analogue for mounted artifact lists and paged bytes. The map's
   // insertion order IS recency order (setBoundedMapEntry re-records on touch).
-  const tabsRef = useRef<ManagedRightPanelTab[]>([]);
-  const tabRecencyRef = useRef(new Map<string, true>());
+  const tabsRef = useRef<ManagedRightPanelTab[]>(tabs);
+  tabsRef.current = tabs;
+  const activeTabIdRef = useRef<string | null>(activeTabId);
+  activeTabIdRef.current = activeTabId;
+  const tabRecencyRef = useRef(
+    new Map<string, true>(tabs.map((tab) => [tab.id, true] as const)),
+  );
+  const terminalReleaseRef = useRef<(() => void) | null>(null);
+  const localTerminalIdRef = useRef<string | undefined>(terminalId);
+  if (terminalId) localTerminalIdRef.current = terminalId;
+  const resolveTerminalId = useCallback(() => {
+    const allocated = ensureTerminalId?.();
+    if (allocated) {
+      localTerminalIdRef.current = allocated;
+      return allocated;
+    }
+    if (!localTerminalIdRef.current) {
+      localTerminalIdRef.current = fallbackTerminalId();
+    }
+    return localTerminalIdRef.current;
+  }, [ensureTerminalId]);
   const touchTab = useCallback((id: string) => {
     setBoundedMapEntry(tabRecencyRef.current, id, true, MAX_OPEN_TABS);
   }, []);
   // Autofocus the drawer only when the panel genuinely opened as a drawer,
   // not on a docked -> floating hand-over triggered by opening the task panel.
   const mountedAsDrawerRef = useRef(!canDock);
+  const prevCanDockRef = useRef(canDock);
+  useEffect(() => {
+    const prev = prevCanDockRef.current;
+    prevCanDockRef.current = canDock;
+    if (!prev && canDock) {
+      panelLayout.setFullscreen(false);
+    }
+  }, [canDock, panelLayout]);
   // Distinguish real panel close (including an external host toggle unmounting
   // this component) from a floating -> docked hand-over or an interactive dip,
   // both of which keep ManagedRightPanel mounted while Radix FocusScope unmounts.
@@ -139,14 +240,24 @@ export function ManagedRightPanel({
   }, [canDock]);
   const closePanel = useCallback(() => {
     closingRef.current = true;
+    panelLayout.setFullscreen(false);
+    if (persistSessionState) {
+      writePersistedManagedPanelSession(sessionKey, {
+        open: false,
+        tabs: tabsRef.current,
+        activeTabId: activeTabIdRef.current,
+      });
+    }
     onClose();
     if (canDock) restoreFocus?.();
-  }, [canDock, onClose, restoreFocus]);
-  // Docked has no fullscreen toggle in S1; leaving drawer fullscreen must not
-  // strand the docked panel in a fullscreen state it cannot exit.
-  useEffect(() => {
-    if (canDock) setFullscreen(false);
-  }, [canDock]);
+  }, [
+    canDock,
+    onClose,
+    panelLayout,
+    persistSessionState,
+    restoreFocus,
+    sessionKey,
+  ]);
   const host: ManagedRightPanelHost = {
     reader,
     provider,
@@ -154,40 +265,170 @@ export function ManagedRightPanel({
     running,
     sessionId,
     clientId,
+    compression,
+    contextRevision,
   };
+  const hasOpenTerminalTab = tabs.some((tab) => tab.kind === 'terminal');
 
   const contributions = useMemo<ManagedRightPanelContribution[]>(
     () => [
-      {
-        kind: 'tool_results',
-        title: t('managed.result.outputs'),
-        hint: t('managed.result.description'),
-        icon: (
-          <PackageIcon className={shellStyles.tabIconSvg} strokeWidth={1.6} />
-        ),
-        tabId: (itemId) => `tool_results:${itemId ?? 'all'}`,
-        render: (tab, panelHost) => (
-          <ManagedToolResultsTab
-            reader={panelHost.reader}
-            sessionId={panelHost.sessionId}
-            clientId={panelHost.clientId}
-            itemId={tab.itemId}
-          />
-        ),
-      },
+      ...(reader !== undefined
+        ? [
+            {
+              kind: 'tool_results',
+              title: t('managed.result.outputs'),
+              hint: t('managed.result.description'),
+              icon: (
+                <PackageIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: (itemId?: string) => `tool_results:${itemId ?? 'all'}`,
+              render: (
+                tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) =>
+                panelHost.reader ? (
+                  <ManagedToolResultsTab
+                    reader={panelHost.reader}
+                    sessionId={panelHost.sessionId}
+                    clientId={panelHost.clientId}
+                    itemId={tab.itemId}
+                  />
+                ) : null,
+            },
+          ]
+        : []),
+      // S4: one contribution, gated on the diagnostics capability/provider.
+      ...(capabilities?.diagnostics && provider.diagnostics
+        ? [
+            {
+              kind: 'usage',
+              title: t('tokenUsage.title'),
+              hint: t('tokenUsage.open'),
+              icon: (
+                <GaugeIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: () => 'usage',
+              render: (
+                _tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) =>
+                panelHost.provider.diagnostics ? (
+                  <ManagedUsageTab
+                    diagnostics={panelHost.provider.diagnostics}
+                    sessionId={panelHost.sessionId}
+                    clientId={panelHost.clientId}
+                    active={panelHost.active}
+                  />
+                ) : null,
+            },
+          ]
+        : []),
+      // S5: one contribution, gated on the diagnostics capability/provider.
+      ...(capabilities?.diagnostics && provider.diagnostics
+        ? [
+            {
+              kind: 'context',
+              title: t('contextUsage.title'),
+              hint: diagnosticsText('contextTabHint'),
+              icon: (
+                <LayersIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: () => 'context:usage',
+              render: (
+                _tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) =>
+                panelHost.provider.diagnostics ? (
+                  <ManagedContextUsagePanel
+                    provider={panelHost.provider.diagnostics}
+                    sessionId={panelHost.sessionId}
+                    clientId={panelHost.clientId}
+                    compression={panelHost.compression}
+                    revision={panelHost.contextRevision}
+                    active={panelHost.active}
+                  />
+                ) : null,
+            },
+          ]
+        : []),
       // S3–S8: add one contribution per slice here, from its own module.
+      ...(typeof provider.getTranscript === 'function'
+        ? [managedTrajectoryContribution(t)]
+        : []),
+      // Terminal contribution: stays mounted across transient capability dips
+      // while the tab is open so a polling blip never releases a live PTY.
+      ...(provider.terminal &&
+      (capabilities?.terminal === true || hasOpenTerminalTab)
+        ? [
+            {
+              kind: 'terminal',
+              title: t('terminal.title'),
+              hint: t('terminal.title'),
+              icon: (
+                <TerminalSquareIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: () => 'terminal',
+              render: (
+                _tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) =>
+                panelHost.provider.terminal ? (
+                  <ManagedTerminalPanel
+                    terminal={panelHost.provider.terminal}
+                    sessionId={panelHost.sessionId}
+                    terminalId={resolveTerminalId()}
+                    clientId={panelHost.clientId}
+                    embedded
+                    active={panelHost.active}
+                    releaseOnUnmount={false}
+                    onRegisterRelease={(release) => {
+                      terminalReleaseRef.current = release;
+                    }}
+                    onClose={() => closeTabRef.current('terminal')}
+                    restoreFocus={() => restoreFocus?.()}
+                  />
+                ) : null,
+            },
+          ]
+        : []),
     ],
-    [t],
+    [
+      t,
+      diagnosticsText,
+      reader,
+      capabilities,
+      provider,
+      hasOpenTerminalTab,
+      resolveTerminalId,
+      restoreFocus,
+    ],
   );
 
   const openTab = useCallback(
     (kind: string, itemId?: string) => {
       const contribution = contributions.find((entry) => entry.kind === kind);
       if (!contribution) return;
+      if (contribution.kind === 'terminal') {
+        resolveTerminalId();
+      }
       const id = contribution.tabId(itemId);
       const current = tabsRef.current;
       const exists = current.some((tab) => tab.id === id);
-      let next = exists ? current : [...current, { id, kind, itemId }];
+      let next = exists
+        ? current
+        : [...current, { id, kind: contribution.kind, itemId }];
       if (!exists && next.length > MAX_OPEN_TABS) {
         // Oldest map key is the LRU victim; the active tab is always touched
         // last, so it is never the oldest. Eviction stays outside the state
@@ -202,7 +443,7 @@ export function ManagedRightPanel({
       touchTab(id);
       setActiveTabId(id);
     },
-    [contributions, touchTab],
+    [contributions, resolveTerminalId, touchTab],
   );
 
   const selectTab = useCallback(
@@ -217,42 +458,78 @@ export function ManagedRightPanel({
   // new open request for the same scope — not when a lazy catalog rebuilds `t`
   // (and thus openTab), which would yank the user's active tab back.
   const openedInitialRef = useRef<
-    { itemId?: string; requestId?: number } | undefined
+    { itemId?: string; kind?: string; requestId?: number } | undefined
   >(undefined);
   useEffect(() => {
     const opened = openedInitialRef.current;
     if (
       opened &&
       opened.itemId === initialItemId &&
+      opened.kind === initialKind &&
       opened.requestId === openRequestId
     )
       return;
+    const hasRestoredVisible =
+      !opened &&
+      tabsRef.current.some((tab) =>
+        contributions.some((entry) => entry.kind === tab.kind),
+      );
     openedInitialRef.current = {
       itemId: initialItemId,
+      kind: initialKind,
       requestId: openRequestId,
     };
-    openTab('tool_results', initialItemId);
-  }, [openTab, initialItemId, openRequestId]);
-
-  const closeTab = (tabId: string) => {
-    const index = tabs.findIndex((tab) => tab.id === tabId);
-    const next = tabs.filter((tab) => tab.id !== tabId);
-    tabsRef.current = next;
-    tabRecencyRef.current.delete(tabId);
-    setTabs(next);
-    if (activeTabId === tabId) {
-      const fallbackId =
-        next.length > 0
-          ? (next[Math.min(index, next.length - 1)]?.id ?? null)
-          : null;
-      // The neighbour the user lands on is a view too: refresh its recency so
-      // it is not the next LRU victim.
-      if (fallbackId) touchTab(fallbackId);
-      setActiveTabId(fallbackId);
+    if (!initialKind && !initialItemId && hasRestoredVisible) {
+      return;
     }
-  };
+    openTab(initialKind ?? 'tool_results', initialItemId);
+  }, [contributions, openTab, initialItemId, initialKind, openRequestId]);
 
-  const tabDescriptors: RightPanelTabDescriptor[] = tabs.map((tab) => {
+  const closeTab = useCallback(
+    (tabId: string) => {
+      // Read the mirror, not the render-time state: two closes dispatched in one
+      // task must compose, not resurrect the first closed tab.
+      const current = tabsRef.current;
+      const index = current.findIndex((tab) => tab.id === tabId);
+      // A second close of the same tab in one task (double click) must be a
+      // no-op: the mirror no longer holds it, and a -1 index would otherwise
+      // pick a bogus fallback instead of leaving the first close's neighbour.
+      if (index === -1) return;
+      const closing = current[index];
+      if (closing?.kind === 'terminal') {
+        // Explicit terminal tab close releases the remote PTY and discards
+        // the cached terminalId so a future open starts a fresh shell.
+        terminalReleaseRef.current?.();
+        terminalReleaseRef.current = null;
+        localTerminalIdRef.current = undefined;
+        onTerminalReleased?.();
+      }
+      const next = current.filter((tab) => tab.id !== tabId);
+      tabsRef.current = next;
+      tabRecencyRef.current.delete(tabId);
+      setTabs(next);
+      if (activeTabIdRef.current === tabId) {
+        const fallbackId =
+          next.length > 0
+            ? (next[Math.min(index, next.length - 1)]?.id ?? null)
+            : null;
+        // The neighbour the user lands on is a view too: refresh its recency so
+        // it is not the next LRU victim.
+        if (fallbackId) touchTab(fallbackId);
+        setActiveTabId(fallbackId);
+      }
+    },
+    [onTerminalReleased, touchTab],
+  );
+  const closeTabRef = useRef(closeTab);
+  closeTabRef.current = closeTab;
+
+  // A capability can drop while its tab is open (summary reload); the
+  // contribution then leaves the list, so derive the visible tab set from it.
+  const visibleTabs = tabs.filter((tab) =>
+    contributions.some((entry) => entry.kind === tab.kind),
+  );
+  const tabDescriptors: RightPanelTabDescriptor[] = visibleTabs.map((tab) => {
     const contribution = contributions.find((entry) => entry.kind === tab.kind);
     const baseTitle = contribution?.title ?? tab.id;
     return {
@@ -281,52 +558,112 @@ export function ManagedRightPanel({
       onSelect: () => openTab(contribution.kind),
     }),
   );
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const activeTab =
+    visibleTabs.find((tab) => tab.id === activeTabId) ?? visibleTabs[0];
+
+  useEffect(() => {
+    if (!persistSessionState || closingRef.current) return;
+    writePersistedManagedPanelSession(sessionKey, {
+      open: true,
+      tabs,
+      activeTabId: activeTab?.id ?? activeTabId,
+    });
+  }, [activeTab?.id, activeTabId, persistSessionState, sessionKey, tabs]);
+
+  const resizeHandle =
+    canDock && !panelLayout.fullscreen ? (
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={t('common.rightPanel')}
+        aria-valuemin={panelLayout.minWidth}
+        aria-valuemax={panelLayout.maxWidth}
+        aria-valuenow={panelLayout.width}
+        tabIndex={0}
+        onPointerDown={panelLayout.startResize}
+        onKeyDown={panelLayout.handleResizeKeyDown}
+        style={{
+          position: 'absolute',
+          top: 0,
+          bottom: 0,
+          insetInlineStart: -3,
+          width: 6,
+          cursor: 'col-resize',
+          zIndex: 10,
+        }}
+        className="bg-transparent transition-colors hover:bg-primary/30 focus-visible:bg-primary/40 focus-visible:outline-none"
+      />
+    ) : undefined;
 
   const shell = (
     <RightPanelShell
       tabs={tabDescriptors}
-      activeTabId={activeTabId}
+      activeTabId={activeTab?.id ?? null}
       onSelectTab={selectTab}
       onCloseTab={closeTab}
       menuEntries={menuEntries}
       emptyActions={emptyActions}
       variant={canDock ? 'docked' : 'drawer'}
-      fullscreen={fullscreen}
-      onToggleFullscreen={
-        canDock ? undefined : () => setFullscreen((value) => !value)
+      panelWidth={
+        canDock && !panelLayout.fullscreen ? panelLayout.width : undefined
       }
+      fullscreen={panelLayout.fullscreen}
+      onToggleFullscreen={panelLayout.toggleFullscreen}
       tabpanelAccessibility
       onClose={closePanel}
+      resizeHandle={resizeHandle}
     >
       {tabs.map((tab) => {
         const contribution = contributions.find(
           (entry) => entry.kind === tab.kind,
         );
         if (!contribution) return null;
+        const isActive = tab.id === activeTab?.id;
         return (
-          <div
-            key={tab.id}
-            className="h-full"
-            hidden={tab.id !== activeTab?.id}
-          >
-            {contribution.render(tab, host)}
+          <div key={tab.id} className="h-full" hidden={!isActive}>
+            {contribution.render(tab, {
+              ...host,
+              active: interactive && isActive,
+            })}
           </div>
         );
       })}
     </RightPanelShell>
   );
 
-  if (canDock) return shell;
+  if (canDock) {
+    if (panelLayout.fullscreen) {
+      return (
+        <div
+          ref={fallbackContainerRef}
+          className="fixed inset-0 z-40 flex min-h-0 flex-col bg-background"
+          role="dialog"
+          aria-label={t('common.rightPanel')}
+          data-managed-right-panel-fullscreen
+        >
+          {shell}
+        </div>
+      );
+    }
+    return shell;
+  }
   return (
     <Drawer
       open={interactive}
       autoFocus={mountedAsDrawerRef.current}
-      direction={languageDirection(language) === 'rtl' ? 'left' : 'right'}
+      direction={isRtl ? 'left' : 'right'}
       shouldScaleBackground={false}
       onOpenChange={(open) => {
         if (!open) {
           closingRef.current = true;
+          panelLayout.setFullscreen(false);
+          if (persistSessionState) {
+            writePersistedManagedPanelSession(sessionKey, {
+              open: false,
+              tabs: tabsRef.current,
+              activeTabId: activeTabIdRef.current,
+            });
+          }
           onClose();
         }
       }}
@@ -334,7 +671,7 @@ export function ManagedRightPanel({
       <DrawerContent
         overlayProps={{ className: 'bg-black/35 backdrop-blur-[1px]' }}
         className={
-          fullscreen
+          panelLayout.fullscreen
             ? RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES
             : RIGHT_PANEL_DRAWER_WIDTH_CLASSES
         }
@@ -350,9 +687,9 @@ export function ManagedRightPanel({
             event.preventDefault();
             return;
           }
-          if (!fullscreen) return;
+          if (!panelLayout.fullscreen) return;
           event.preventDefault();
-          setFullscreen(false);
+          panelLayout.setFullscreen(false);
         }}
       >
         <DrawerTitle className="sr-only">{t('common.rightPanel')}</DrawerTitle>

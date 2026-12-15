@@ -148,6 +148,28 @@ describe('App sub-sessions in the environment panel', () => {
     expect(panel.textContent).not.toContain('Foreign workspace launch');
   });
 
+  // The daemon records which session replied, so the reply opens it even when
+  // that session runs in another workspace.
+  it('opens a reply from another workspace when the view is locked', async () => {
+    renderApp({ lockedWorkspaceCwd: '/tmp/project' });
+    await flush();
+
+    await act(async () => {
+      testState.openSessionFromReply?.({
+        sessionId: 'child-2',
+        workspaceCwd: '/tmp/other',
+        title: 'Foreign workspace launch',
+      });
+      await Promise.resolve();
+    });
+
+    expect(activeTab()).toMatchObject({
+      kind: 'session',
+      sessionId: 'child-2',
+      workspaceCwd: '/tmp/other',
+    });
+  });
+
   // A linked daemon's session id names a session on that daemon, never one
   // here, so an unreachable link must not open a local tab.
   it('does not open a local session for a launch on a linked daemon', async () => {
@@ -441,6 +463,34 @@ describe('App sub-sessions in the environment panel', () => {
       sessionId: 'child-2',
       workspaceCwd: '/tmp/other-repo',
     });
+    unmount();
+  });
+
+  it('mounts the collapsible sub-session fleet banner above the transcript for an active fleet', async () => {
+    listed([
+      launch({ id: 'child-1', sessionId: 'child-1', status: 'running' }),
+      launch({ id: 'child-2', sessionId: 'child-2', status: 'running' }),
+    ]);
+    const { container, unmount } = renderApp({
+      header: { items: ['title', 'environment', 'rightPanel'] },
+    });
+    await flush();
+
+    const banner = container.querySelector<HTMLElement>(
+      '[data-testid="sub-session-fleet-banner"]',
+    );
+    expect(banner).not.toBeNull();
+    expect(banner?.getAttribute('data-expanded')).toBe('false');
+    act(() => {
+      banner!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="sub-session-fleet-banner-toggle"]',
+        )!
+        .click();
+    });
+    expect(
+      container.querySelector('[data-testid="sub-session-fleet-banner-list"]'),
+    ).not.toBeNull();
     unmount();
   });
 });
