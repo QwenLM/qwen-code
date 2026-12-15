@@ -11,6 +11,7 @@ import lockfile from 'proper-lockfile';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isNodeError } from '../utils/errors.js';
+import { SessionWriterError } from './session-writer-lease.js';
 
 const debugLogger = createDebugLogger('SESSION_ARCHIVE_METADATA');
 
@@ -383,4 +384,116 @@ export async function clearSessionArchived(
       );
     }
   });
+}
+
+export async function attachOne<
+  T extends { sessionId: string; archivedAt?: string } | null,
+>(
+  item: T,
+  archiveState: 'active' | 'archived',
+  archiveChatsDir: string,
+  preloaded?: ReadonlyMap<string, string>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!item || archiveState !== 'archived') return item;
+  const map =
+    preloaded ?? (await readArchiveMetadataMap(archiveChatsDir, { signal }));
+  const archivedAt = map.get(normalizeArchiveSessionId(item.sessionId));
+  if (archivedAt !== undefined) {
+    item.archivedAt = archivedAt;
+  }
+  return item;
+}
+
+export async function attachAll(
+  items: ReadonlyArray<{ sessionId: string; archivedAt?: string }>,
+  archiveChatsDir: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (items.length === 0) return;
+  const map = await readArchiveMetadataMap(archiveChatsDir, { signal });
+  if (map.size === 0) return;
+  for (const item of items) {
+    const archivedAt = map.get(normalizeArchiveSessionId(item.sessionId));
+    if (archivedAt !== undefined) {
+      item.archivedAt = archivedAt;
+    }
+  }
+}
+
+export async function syncBestEffort(
+  op: 'archive' | 'archive-keep' | 'clear',
+  archiveChatsDir: string,
+  sessionId: string,
+  warn: (message: string) => void,
+  assertCanCommit?: () => void,
+): Promise<void> {
+  try {
+    assertCanCommit?.();
+    if (op === 'clear') {
+      await clearSessionArchived(archiveChatsDir, sessionId, {
+        assertCanCommit,
+      });
+    } else {
+      await recordSessionArchived(archiveChatsDir, sessionId, {
+        preserveExisting: op === 'archive-keep',
+        assertCanCommit,
+      });
+    }
+  } catch (error) {
+    if (error instanceof SessionWriterError) throw error;
+    assertCanCommit?.();
+    warn(
+      `failed to ${op === 'clear' ? 'clear' : 'record'} archivedAt metadata for ${sessionId}: ${error}`,
+    );
+  }
+}
+
+export function createSessionArchiveMetaHelper(
+  getArchiveDir: () => string,
+  warn: (message: string) => void,
+) {
+  return {
+    one<T extends { sessionId: string; archivedAt?: string } | null>(
+      item: T,
+      state: 'active' | 'archived',
+      preloaded?: ReadonlyMap<string, string>,
+      signal?: AbortSignal,
+    ): Promise<T> {
+      return attachOne(item, state, getArchiveDir(), preloaded, signal);
+    },
+    all(
+      items: ReadonlyArray<{ sessionId: string; archivedAt?: string }>,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      return attachAll(items, getArchiveDir(), signal);
+    },
+    set(sessionId: string, assertCanCommit?: () => void): Promise<void> {
+      return syncBestEffort(
+        'archive',
+        getArchiveDir(),
+        sessionId,
+        warn,
+        assertCanCommit,
+      );
+    },
+    keep(sessionId: string, assertCanCommit?: () => void): Promise<void> {
+      return syncBestEffort(
+        'archive-keep',
+        getArchiveDir(),
+        sessionId,
+        warn,
+        assertCanCommit,
+      );
+    },
+    del(sessionId: string, assertCanCommit?: () => void): Promise<void> {
+      return syncBestEffort(
+        'clear',
+        getArchiveDir(),
+        sessionId,
+        warn,
+        assertCanCommit,
+      );
+    },
+  };
 }

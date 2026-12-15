@@ -4,12 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  clearSessionArchived,
-  normalizeArchiveSessionId,
-  readArchiveMetadataMap,
-  recordSessionArchived,
-} from './session-archive-metadata.js';
+import { createSessionArchiveMetaHelper } from './session-archive-metadata.js';
 import {
   finalizeSessionRecencyFallback,
   initializeSessionRecency,
@@ -389,7 +384,6 @@ export interface SessionListItem {
   sourceId?: string;
   /** True when the item was read from the archive directory. */
   isArchived?: boolean;
-  /** ISO 8601 timestamp when the session was archived, when recorded in the archive ledger. */
   archivedAt?: string;
 }
 
@@ -3097,18 +3091,15 @@ export class SessionService {
     const matchingNames = fileNames.filter((name) =>
       SESSION_FILE_PATTERN.test(name),
     );
-    const archiveMetadata = isArchived
-      ? await readArchiveMetadataMap(chatsDir, { signal })
-      : undefined;
     if (forCatalog && matchingNames.length >= getRustSessionScanMinFiles()) {
       const rustResult = await this.listSessionsWithRustCatalog({
         ...options,
         chatsDir,
         isArchived,
         size,
-        archiveMetadata,
       });
       if (rustResult !== undefined) {
+        if (isArchived) await this.archiveMeta.all(rustResult.items, signal);
         return rustResult;
       }
     }
@@ -3234,7 +3225,6 @@ export class SessionService {
           catalog ?? undefined,
           tailSource,
           forCatalog === true,
-          archiveMetadata,
         );
       } catch (error) {
         if (signal?.aborted) throw error;
@@ -3247,6 +3237,7 @@ export class SessionService {
       if (item) items.push(item);
     }
     signal?.throwIfAborted();
+    if (isArchived) await this.archiveMeta.all(items, signal);
 
     const nextCursor =
       hasMoreFiles &&
@@ -3277,7 +3268,6 @@ export class SessionService {
     catalog?: CatalogTranscriptMetadata,
     tailSource?: CatalogTranscriptMetadata['source'],
     strictTitleSidecar = false,
-    archiveMetadata?: ReadonlyMap<string, string>,
   ): Promise<SessionListItem | null> {
     if (records.length === 0) return null;
     const firstRecord = records[0];
@@ -3344,10 +3334,6 @@ export class SessionService {
           complete,
           tailBuffer,
         );
-    const archivedAt =
-      archiveState === 'archived'
-        ? archiveMetadata?.get(normalizeArchiveSessionId(firstRecord.sessionId))
-        : undefined;
     return {
       sessionId: firstRecord.sessionId,
       cwd: firstRecord.cwd,
@@ -3365,17 +3351,7 @@ export class SessionService {
       ...(source.sourceType && { sourceType: source.sourceType }),
       ...(source.sourceId !== undefined && { sourceId: source.sourceId }),
       isArchived: archiveState === 'archived',
-      ...(archivedAt !== undefined ? { archivedAt } : {}),
     };
-  }
-
-  /** Reads the archived-timestamp ledger for this project's archive directory. */
-  async readArchiveMetadata(
-    signal?: AbortSignal,
-  ): Promise<Map<string, string>> {
-    return readArchiveMetadataMap(this.getChatsDirForState('archived'), {
-      signal,
-    });
   }
 
   /** Reads one persisted catalog item; null = absent/excluded, undefined = transiently unreadable. */
@@ -3437,12 +3413,8 @@ export class SessionService {
       0,
       MAX_PROMPT_SCAN_LINES,
     );
-    const archiveMetadata =
-      archiveState === 'archived'
-        ? (options.archiveMetadata ?? (await this.readArchiveMetadata(signal)))
-        : undefined;
     try {
-      return await this.buildSessionListItemFromRecords(
+      const item = await this.buildSessionListItemFromRecords(
         filePath,
         mtime,
         records,
@@ -3455,7 +3427,12 @@ export class SessionService {
         catalog ?? undefined,
         fallback?.tailSource,
         true,
-        archiveMetadata,
+      );
+      return await this.archiveMeta.one(
+        item,
+        archiveState,
+        options.archiveMetadata,
+        signal,
       );
     } catch {
       signal?.throwIfAborted();
@@ -3468,18 +3445,10 @@ export class SessionService {
       chatsDir: string;
       isArchived: boolean;
       size: number;
-      archiveMetadata?: ReadonlyMap<string, string>;
     },
   ): Promise<ListSessionsResult | undefined> {
-    const {
-      chatsDir,
-      isArchived,
-      cursor,
-      size,
-      excludeSourceTypes,
-      signal,
-      archiveMetadata,
-    } = options;
+    const { chatsDir, isArchived, cursor, size, excludeSourceTypes, signal } =
+      options;
     const bound = cursor !== undefined ? parseSessionCursor(cursor) : undefined;
     // Request one extra entry beyond MAX_FILES_TO_PROCESS so we can inspect
     // whether Rust's byte-order truncation split an equal-mtime tie group.
@@ -3562,9 +3531,6 @@ export class SessionService {
           entry.titleSource ??
           (sidecar && sidecar.source !== 'prompt' ? sidecar.source : undefined);
         const mask = options.includeSidecarMask ? entry.sidecarMask : undefined;
-        const archivedAt = isArchived
-          ? archiveMetadata?.get(normalizeArchiveSessionId(entry.sessionId))
-          : undefined;
         items.push({
           sessionId: entry.sessionId,
           cwd: entry.cwd,
@@ -3586,7 +3552,6 @@ export class SessionService {
           ...(entry.sourceType ? { sourceType: entry.sourceType } : {}),
           ...(entry.sourceId !== undefined ? { sourceId: entry.sourceId } : {}),
           isArchived,
-          ...(archivedAt !== undefined ? { archivedAt } : {}),
         });
         continue;
       }
@@ -3616,7 +3581,6 @@ export class SessionService {
           undefined,
           fallback.tailSource,
           true,
-          archiveMetadata,
         );
       } catch (error) {
         if (signal?.aborted) throw error;
@@ -3852,13 +3816,7 @@ export class SessionService {
         (sidecar && sidecar.source !== 'prompt'
           ? sidecar.displayName
           : undefined);
-      const archivedAt =
-        archiveState === 'archived'
-          ? (await this.readArchiveMetadata()).get(
-              normalizeArchiveSessionId(firstRecord.sessionId),
-            )
-          : undefined;
-      return {
+      const item: SessionListItem = {
         sessionId: firstRecord.sessionId,
         cwd: firstRecord.cwd,
         startTime: firstRecord.timestamp,
@@ -3884,8 +3842,8 @@ export class SessionService {
         ...(source.sourceType ? { sourceType: source.sourceType } : {}),
         ...(source.sourceId !== undefined ? { sourceId: source.sourceId } : {}),
         isArchived: archiveState === 'archived',
-        ...(archivedAt !== undefined ? { archivedAt } : {}),
       };
+      return await this.archiveMeta.one(item, archiveState);
     } finally {
       await handle?.close().catch(() => undefined);
     }
@@ -5257,10 +5215,7 @@ export class SessionService {
     this.cleanupRemovedSessionFiles(sessionId, options);
     const assertCleanupOwned =
       options.assertCleanupOwned ?? options.assertCanMutate;
-    assertCleanupOwned?.();
-    await this.clearSessionArchiveMetadata(sessionId, {
-      assertCanCommit: assertCleanupOwned,
-    });
+    await this.archiveMeta.del(sessionId, assertCleanupOwned);
     assertCleanupOwned?.();
     await this.removeSessionOrganization(
       sessionId,
@@ -5323,53 +5278,15 @@ export class SessionService {
     const removed = await this.removeSessionTranscripts(sessionId);
     if (removed) {
       this.cleanupRemovedSessionFiles(sessionId, {});
-      await this.clearSessionArchiveMetadata(sessionId);
+      await this.archiveMeta.del(sessionId);
     }
     return removed;
   }
 
-  private async recordSessionArchiveMetadata(
-    sessionId: string,
-    options: {
-      preserveExisting?: boolean;
-      assertCanCommit?: () => void;
-    } = {},
-  ): Promise<void> {
-    try {
-      options.assertCanCommit?.();
-      await recordSessionArchived(
-        this.getArchiveChatsDir(),
-        sessionId,
-        options,
-      );
-    } catch (error) {
-      if (error instanceof SessionWriterError) {
-        throw error;
-      }
-      options.assertCanCommit?.();
-      this.warn(
-        `archiveSessions: failed to record archivedAt metadata for ${sessionId}: ${error}`,
-      );
-    }
-  }
-
-  private async clearSessionArchiveMetadata(
-    sessionId: string,
-    options: { assertCanCommit?: () => void } = {},
-  ): Promise<void> {
-    try {
-      options.assertCanCommit?.();
-      await clearSessionArchived(this.getArchiveChatsDir(), sessionId, options);
-    } catch (error) {
-      if (error instanceof SessionWriterError) {
-        throw error;
-      }
-      options.assertCanCommit?.();
-      this.warn(
-        `failed to clear archivedAt metadata for ${sessionId}: ${error}`,
-      );
-    }
-  }
+  private readonly archiveMeta = createSessionArchiveMetaHelper(
+    () => this.getArchiveChatsDir(),
+    (m) => this.warn(m),
+  );
 
   private async acquireArchiveWriteLock(activePath: string) {
     try {
@@ -5493,10 +5410,7 @@ export class SessionService {
               `archiveSessions: failed to reconcile branch sidecar for ${sessionId}: ${branchSidecarError}`,
             );
           }
-          await this.recordSessionArchiveMetadata(sessionId, {
-            preserveExisting: true,
-            assertCanCommit: options.assertCleanupOwned,
-          });
+          await this.archiveMeta.keep(sessionId, options.assertCleanupOwned);
           archived.push(sessionId);
           resolvedConflicts.push(sessionId);
           continue;
@@ -5521,9 +5435,7 @@ export class SessionService {
           'archive',
           options.assertCleanupOwned,
         );
-        await this.recordSessionArchiveMetadata(sessionId, {
-          assertCanCommit: options.assertCleanupOwned,
-        });
+        await this.archiveMeta.set(sessionId, options.assertCleanupOwned);
         archived.push(sessionId);
       } catch (error) {
         if (
@@ -5979,9 +5891,7 @@ export class SessionService {
               `unarchiveSessions: failed to reconcile branch sidecar for ${sessionId}: ${branchSidecarError}`,
             );
           }
-          await this.clearSessionArchiveMetadata(sessionId, {
-            assertCanCommit: options.assertCleanupOwned,
-          });
+          await this.archiveMeta.del(sessionId, options.assertCleanupOwned);
           unarchived.push(sessionId);
           resolvedConflicts.push(sessionId);
           continue;
@@ -6011,9 +5921,7 @@ export class SessionService {
           'unarchive',
           options.assertCleanupOwned,
         );
-        await this.clearSessionArchiveMetadata(sessionId, {
-          assertCanCommit: options.assertCleanupOwned,
-        });
+        await this.archiveMeta.del(sessionId, options.assertCleanupOwned);
         unarchived.push(sessionId);
       } catch (error) {
         if (

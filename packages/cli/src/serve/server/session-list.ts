@@ -23,7 +23,10 @@ import {
   runWithPromptTimeScanBatch,
   startPromptTimeScanBatch,
 } from '@qwen-code/qwen-code-core/services/session-prompt-time-scanner.js';
-import { ARCHIVE_METADATA_FILENAME } from '@qwen-code/qwen-code-core/services/session-archive-metadata.js';
+import {
+  ARCHIVE_METADATA_FILENAME,
+  readArchiveMetadataMap,
+} from '@qwen-code/qwen-code-core/services/session-archive-metadata.js';
 import {
   compareSessionStorageOrder,
   extractSessionCatalogIdFromFilename,
@@ -2021,7 +2024,10 @@ async function refreshPersistedCatalogFiles(
   const retryFilenames = new Set<string>();
   const archiveMetadata =
     archiveState === 'archived'
-      ? await sessionService.readArchiveMetadata(signal)
+      ? await readArchiveMetadataMap(
+          sessionService.getChatsDirForArchiveState('archived'),
+          { signal },
+        )
       : undefined;
   let nextIdx = 0;
   const workerCount = Math.min(INCREMENTAL_REFRESH_CONCURRENCY, fileIds.length);
