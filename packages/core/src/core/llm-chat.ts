@@ -92,9 +92,9 @@ import {
   type RetryDiagnostics,
   type RetryErrorClassificationContext,
 } from '../utils/retryErrorClassification.js';
+import type { ResolvedGeneratorForModel } from './baseLlmClient.js';
 import type { Config } from '../config/config.js';
 import type {
-  ContentGenerator,
   ContentGeneratorConfig,
   InputModalities,
   PromptCacheSharingParameters,
@@ -5948,23 +5948,11 @@ export class LlmChat {
                 }
 
                 // Resolve the fallback model's content generator
-                let fallbackGenerator: ContentGenerator;
-                let fallbackConfig: ContentGeneratorConfig | undefined;
-                let fallbackRetryAuthType: string | undefined;
-                let fallbackRetryErrorCodes: readonly number[] | undefined;
-                let resolvedFallbackModel: string;
-                let fallbackModalities: InputModalities | undefined;
+                let fallbackRoute: ResolvedGeneratorForModel;
                 try {
-                  const resolved = await self.config
+                  fallbackRoute = await self.config
                     .getBaseLlmClient()
                     .resolveForModel(fallbackModelId, { failClosed: true });
-                  fallbackGenerator = resolved.contentGenerator;
-                  fallbackConfig = resolved.contentGeneratorConfig;
-                  fallbackRetryAuthType = resolved.retryAuthType;
-                  fallbackRetryErrorCodes = resolved.retryErrorCodes;
-                  resolvedFallbackModel = resolved.model;
-                  fallbackModalities =
-                    resolved.contentGeneratorConfig?.modalities;
                 } catch (resolveError) {
                   if (isAbortError(resolveError)) throw resolveError;
                   const resolveErrorMessage =
@@ -5980,6 +5968,10 @@ export class LlmChat {
                   continue;
                 }
 
+                const {
+                  model: resolvedFallbackModel,
+                  contentGeneratorConfig: fallbackConfig,
+                } = fallbackRoute;
                 if (resolvedFallbackModel === currentResolvedModel) {
                   debugLogger.warn(
                     `[FALLBACK] Skipping fallback model "${fallbackModelId}": ` +
@@ -6042,7 +6034,7 @@ export class LlmChat {
                   const fallbackRequestContents =
                     self.getRequestHistoryForRoute(
                       currentUserContent,
-                      fallbackModalities ?? {},
+                      fallbackConfig?.modalities ?? {},
                     );
                   // Stamp the fallback-served counts under the REQUEST route
                   // key: a fallback serves on behalf of the same session
@@ -6065,15 +6057,12 @@ export class LlmChat {
                       ),
                     ),
                     prompt_id,
-                    fallbackGenerator,
-                    fallbackRetryAuthType,
-                    fallbackRetryErrorCodes,
+                    fallbackRoute,
                     requestRouteKey,
                     turnGoalContext,
                     options?.onPreparedRequest,
                     promptTokensForClamp,
-                    fallbackConfig,
-                    onModelRequestDispatched,
+                    options?.onModelRequestDispatched,
                   )) {
                     const emittedUserVisibleOutput =
                       event.type !== StreamEventType.CHUNK ||
@@ -6111,8 +6100,8 @@ export class LlmChat {
                     getToolArgumentStallRetryError(fallbackError) ??
                       fallbackError,
                     {
-                      authType: fallbackRetryAuthType,
-                      extraRetryErrorCodes: fallbackRetryErrorCodes,
+                      authType: fallbackRoute.retryAuthType,
+                      extraRetryErrorCodes: fallbackRoute.retryErrorCodes,
                     },
                   );
 
@@ -6406,6 +6395,9 @@ export class LlmChat {
           runtimeView: {
             contentGenerator: generator,
             contentGeneratorConfig: { ...actualConfig, model: dispatchedModel },
+            ...(overrides?.configSources && {
+              configSources: overrides.configSources,
+            }),
           },
         }),
       };
@@ -6501,14 +6493,11 @@ export class LlmChat {
     requestContents: Content[],
     params: SendMessageParameters,
     prompt_id: string,
-    contentGenerator: ContentGenerator,
-    retryAuthType?: string,
-    retryErrorCodes?: readonly number[],
+    fallbackRoute: ResolvedGeneratorForModel,
     routeKey?: string,
     goalContext?: GoalTurnPermit,
     onPreparedRequest?: LlmPreparedRequestCallback,
     promptTokensForClamp = 0,
-    contentGeneratorConfig?: ContentGeneratorConfig,
     onModelRequestDispatched?: () => void,
   ): AsyncGenerator<StreamEvent> {
     const stream = await this.makeApiCallAndProcessStream(
@@ -6516,12 +6505,7 @@ export class LlmChat {
       requestContents,
       params,
       prompt_id,
-      {
-        contentGenerator,
-        contentGeneratorConfig,
-        retryAuthType,
-        retryErrorCodes,
-      },
+      fallbackRoute,
       routeKey,
       goalContext,
       undefined,
