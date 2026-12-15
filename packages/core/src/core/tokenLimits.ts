@@ -37,7 +37,10 @@ export function isQwenCommercialBaseUrl(baseUrl: string | undefined): boolean {
     const hostname = new URL(trimmed).hostname.toLowerCase();
     return hostname === 'api.qwen.ai' || hostname.endsWith('.qwen.ai');
   } catch {
-    return false;
+    // A value that is not a URL (e.g. the QWEN_OAUTH sentinel
+    // `DYNAMIC_QWEN_OAUTH_BASE_URL`) cannot be a custom endpoint in use, so
+    // keep the legacy commercial rules.
+    return true;
   }
 }
 
@@ -446,6 +449,15 @@ function curatedOutputLimit(norm: string): TokenCount | undefined {
   return undefined;
 }
 
+function matchesCommercialOnlyRow(norm: string): boolean {
+  for (const [regex, , entryOptions] of PATTERNS) {
+    if (regex.test(norm)) {
+      return entryOptions?.commercialQwenOnly === true;
+    }
+  }
+  return false;
+}
+
 function findTokenLimit(
   model: Model,
   type: TokenLimitType = 'input',
@@ -463,11 +475,13 @@ function findTokenLimit(
       catalog = lookupModelCatalog(normalize(alias));
     }
   }
+  const allowCommercialQwen = isQwenCommercialBaseUrl(options?.baseUrl);
   const fromCatalog = type === 'output' ? catalog?.output : catalog?.context;
   const usableCatalogContext =
     type === 'input' &&
     fromCatalog !== undefined &&
-    fromCatalog >= MIN_AUTO_DETECTED_CONTEXT_WINDOW;
+    fromCatalog >= MIN_AUTO_DETECTED_CONTEXT_WINDOW &&
+    (allowCommercialQwen || !matchesCommercialOnlyRow(norm));
   if (usableCatalogContext) {
     return fromCatalog;
   }
@@ -476,7 +490,6 @@ function findTokenLimit(
     return curatedOutputLimit(norm) ?? fromCatalog;
   }
 
-  const allowCommercialQwen = isQwenCommercialBaseUrl(options?.baseUrl);
   for (const [regex, limit, entryOptions] of PATTERNS) {
     if (entryOptions?.commercialQwenOnly && !allowCommercialQwen) {
       continue;

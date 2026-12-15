@@ -21,6 +21,10 @@ vi.mock('../models/model-catalog.js', async (importOriginal) => {
     'qwen-catalog-context-only': { context: 50_000 },
     'qwen-catalog-tiny': { context: 5 },
     'qwen4-catalog-override': { context: 400_000 },
+    // Commercial Qwen catalog entries must still obey endpoint gating on
+    // custom/local baseUrls instead of short-circuiting to 1M.
+    'qwen3-coder-plus': { context: 1_000_000 },
+    'qwen3.7-plus': { context: 1_000_000 },
     // Spelling twins: `findTokenLimit` consults OUTPUT_PATTERNS against the
     // other spelling only when this one matched no row.
     'glm-4-7': { context: 200_000, output: 131_072 },
@@ -336,6 +340,9 @@ describe('tokenLimit', () => {
         tokenLimit('Qwen/Qwen3.5-9B', 'input', { baseUrl: localBaseUrl }),
       ).toBe(262144);
       expect(
+        tokenLimit('qwen3-coder-plus', 'input', { baseUrl: localBaseUrl }),
+      ).toBe(262144);
+      expect(
         tokenLimit('qwen3.7-plus', 'input', { baseUrl: customBaseUrl }),
       ).toBe(262144);
       expect(
@@ -345,7 +352,11 @@ describe('tokenLimit', () => {
         tokenLimit('coder-model', 'input', { baseUrl: localBaseUrl }),
       ).toBe(DEFAULT_TOKEN_LIMIT);
 
-      // DashScope / Qwen commercial endpoints keep the 1M commercial rules.
+      // DashScope / Qwen commercial endpoints and the QWEN_OAUTH sentinel keep
+      // the 1M commercial rules.
+      expect(
+        tokenLimit('qwen3-coder-plus', 'input', { baseUrl: dashscopeBaseUrl }),
+      ).toBe(1000000);
       expect(
         tokenLimit('qwen3.7-plus', 'input', { baseUrl: dashscopeBaseUrl }),
       ).toBe(1000000);
@@ -354,6 +365,11 @@ describe('tokenLimit', () => {
       ).toBe(1000000);
       expect(
         tokenLimit('coder-model', 'input', { baseUrl: dashscopeBaseUrl }),
+      ).toBe(1000000);
+      expect(
+        tokenLimit('coder-model', 'input', {
+          baseUrl: 'DYNAMIC_QWEN_OAUTH_BASE_URL',
+        }),
       ).toBe(1000000);
     });
   });
