@@ -440,6 +440,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/autofixPr/watch-fleet-messages.ts',
       './client/components/autofixPr/watch-fleet-messages.transcript-stub.ts',
     ],
+    [
+      './client/components/monitor/monitor-messages.ts',
+      './client/components/monitor/monitor-messages.transcript-stub.ts',
+    ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],
     ['./client/i18n-ru-part1.ts', './client/i18n-ru-part1.transcript-stub.ts'],

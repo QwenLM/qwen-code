@@ -30,6 +30,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_RU } from './components/messages/markd
 import { OVERVIEW_MESSAGES_RU } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_RU } from './components/dialogs/daemon-ops-messages.js';
 import { WATCH_FLEET_MESSAGES_RU } from './components/autofixPr/watch-fleet-messages.js';
+import { MONITOR_MESSAGES_RU } from './components/monitor/monitor-messages.js';
 import { MANAGED_MCP_MESSAGES_RU } from './components/managed/managed-mcp-messages.js';
 // The Russian catalog is split so `--mode transcript` can stub these
 // modules (see vite.lib.config.ts). Exported HTML would otherwise ship a
@@ -78,4 +79,5 @@ export const RU: Messages = {
   ...OVERVIEW_MESSAGES_RU,
   ...DAEMON_OPS_MESSAGES_RU,
   ...WATCH_FLEET_MESSAGES_RU,
+  ...MONITOR_MESSAGES_RU,
 };
