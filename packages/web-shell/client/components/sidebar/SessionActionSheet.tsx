@@ -80,6 +80,7 @@ export interface SessionActionSheetProps {
   time: string;
   completedUnread: boolean;
   statusLabel?: string;
+  suppressStatusDot?: boolean;
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
@@ -101,6 +102,7 @@ export function SessionActionSheet({
   time,
   completedUnread,
   statusLabel,
+  suppressStatusDot,
   workspaceLabel,
   parentSession,
   childSessionCount,
@@ -319,6 +321,7 @@ export function SessionActionSheet({
             time={time}
             completedUnread={completedUnread}
             statusLabel={statusLabel}
+            suppressStatusDot={suppressStatusDot}
             workspaceLabel={workspaceLabel}
             parentSession={parentSession}
             childSessionCount={childSessionCount}
