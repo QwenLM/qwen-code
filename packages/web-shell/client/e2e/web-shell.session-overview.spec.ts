@@ -276,6 +276,15 @@ test('row opens an interactive side session without selecting it and supports fu
     'data-web-shell-overview-side-session-id',
     'running-session',
   );
+  // The composer's mount focus is handed back on every switch (also under
+  // React StrictMode's dev double-mount), so Alt+Arrow keeps navigating.
+  await expect(sidePane).toBeFocused();
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect(sidePane).toHaveAttribute(
+    'data-web-shell-overview-side-session-id',
+    'idle-session',
+  );
+  await expect(sidePane).toBeFocused();
   await sidePane.locator('[data-web-shell-overview-side-close]').click();
   await expect(sidePane).toHaveCount(0);
   await expect(

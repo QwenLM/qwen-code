@@ -678,6 +678,56 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     );
   });
 
+  it('re-hands a late programmatic composer focus to the pane until the user interacts with the composer', async () => {
+    await renderPanel();
+    const sidePane = () =>
+      container!.querySelector<HTMLElement>(
+        '[data-web-shell-overview-side-pane]',
+      );
+    const composer = () =>
+      container!.querySelector<HTMLInputElement>(
+        '[data-testid="mock-composer-input"]',
+      )!;
+
+    act(() => click(titleButton('Approve work')));
+    expect(document.activeElement).toBe(sidePane());
+
+    // React StrictMode double-invokes the remounted ChatEditor mount effect
+    // after this parent handoff; a late programmatic composer focus must be
+    // handed back so queue shortcuts stay live.
+    act(() => composer().focus());
+    expect(document.activeElement).toBe(sidePane());
+
+    // A user pointerdown on the composer allows its focus.
+    act(() => {
+      composer().dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, composed: true }),
+      );
+      composer().focus();
+    });
+    expect(document.activeElement).toBe(composer());
+
+    // Switching sessions resets that allowance; the new session's late
+    // programmatic composer focus is handed back to the pane again.
+    act(() =>
+      click(container!.querySelector('[data-web-shell-overview-side-next]')!),
+    );
+    expect(
+      sidePane()?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-current');
+    act(() => composer().focus());
+    expect(document.activeElement).toBe(sidePane());
+
+    // Keyboard Tab into the composer is a user gesture and keeps focus there.
+    act(() => {
+      sidePane()!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
+      );
+      composer().focus();
+    });
+    expect(document.activeElement).toBe(composer());
+  });
+
   it('maintains a single active provider on switch, traverses queue with buttons and Alt+Arrows skipping voice, and suspends outer SSE only for matching current session', async () => {
     await renderPanel();
 

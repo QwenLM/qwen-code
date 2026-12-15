@@ -299,23 +299,57 @@ export function OverviewSideSessionPane({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [navigation.next, navigation.previous, onClose, onNavigate, portalRoot]);
 
+  const composerInteractionRef = useRef(false);
+
   useEffect(() => {
+    const pane = paneRef.current;
+    if (!pane) return;
+    composerInteractionRef.current = false;
+    const isComposerTarget = (node: EventTarget | null) =>
+      node instanceof Element &&
+      pane.contains(node) &&
+      node.closest('[data-composer]') !== null;
     // ChatEditor focuses its composer when ChatPane (re)mounts. Hand focus to
     // the pane region so Escape and Alt+Arrow work immediately on open and
     // after stepping to another session instead of being swallowed by the
     // editable-target guard; the user can still tab or click into the composer.
     // Only the composer is handed off: an approval or question control that
     // takes focus belongs to the decision at hand.
-    const pane = paneRef.current;
-    if (!pane) return;
-    const active = deepActiveElement(document);
-    if (
-      active &&
-      pane.contains(active) &&
-      active.closest('[data-composer]') !== null
-    ) {
-      pane.focus({ preventScroll: true });
-    }
+    const handOffComposerFocus = () => {
+      if (isComposerTarget(deepActiveElement(document))) {
+        pane.focus({ preventScroll: true });
+      }
+    };
+    handOffComposerFocus();
+    // React StrictMode double-invokes a newly remounted ChatEditor's mount
+    // effect after this parent effect, so a second programmatic composer focus
+    // can land past the initial handoff. Keep re-handing programmatic composer
+    // focus to the pane until the user interacts with the composer.
+    const onFocusIn = (event: FocusEvent) => {
+      if (composerInteractionRef.current) return;
+      const target = event.composedPath()[0] ?? event.target;
+      if (isComposerTarget(target)) {
+        handOffComposerFocus();
+      }
+    };
+    const onUserIntent = (event: Event) => {
+      const target = event.composedPath()[0] ?? event.target;
+      if (event.type === 'pointerdown') {
+        composerInteractionRef.current = isComposerTarget(target);
+        return;
+      }
+      if ((event as KeyboardEvent).key === 'Tab' || isComposerTarget(target)) {
+        composerInteractionRef.current = true;
+      }
+    };
+    pane.addEventListener('focusin', onFocusIn);
+    pane.addEventListener('pointerdown', onUserIntent, true);
+    pane.addEventListener('keydown', onUserIntent, true);
+    return () => {
+      pane.removeEventListener('focusin', onFocusIn);
+      pane.removeEventListener('pointerdown', onUserIntent, true);
+      pane.removeEventListener('keydown', onUserIntent, true);
+    };
   }, [identity]);
 
   const sessionContext = openSessionContext(card);
