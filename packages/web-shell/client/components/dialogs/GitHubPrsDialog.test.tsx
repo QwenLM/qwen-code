@@ -26,21 +26,45 @@ if (!Element.prototype.scrollIntoView) {
 
 // A STABLE client object: the dialog's fetch effect depends on `client`, so a
 // fresh object per render would re-fire it in a loop.
-const { workspaceGitHubPullRequests, workspaceClient, mockCapabilities } =
-  vi.hoisted(() => {
-    const workspaceGitHubPullRequests = vi.fn();
-    const workspaceClient = {
-      workspaceByCwd: () => ({ workspaceGitHubPullRequests }),
-    };
-    const mockCapabilities: { features: string[] } = {
-      features: ['workspace_github_prs_refresh'],
-    };
-    return { workspaceGitHubPullRequests, workspaceClient, mockCapabilities };
-  });
+const {
+  workspaceGitHubPullRequests,
+  updateSessionMetadata,
+  listWorkspaceSessions,
+  listPrLinks,
+  workspaceClient,
+  workspaceActions,
+  mockCapabilities,
+} = vi.hoisted(() => {
+  const workspaceGitHubPullRequests = vi.fn();
+  const updateSessionMetadata = vi.fn();
+  const listWorkspaceSessions = vi.fn();
+  const listPrLinks = vi.fn();
+  const workspaceClient = {
+    workspaceByCwd: () => ({
+      workspaceGitHubPullRequests,
+      updateSessionMetadata,
+      listWorkspaceSessions,
+    }),
+  };
+  const workspaceActions = { listPrLinks };
+  const mockCapabilities: { features: string[] } = {
+    features: ['workspace_github_prs_refresh'],
+  };
+  return {
+    workspaceGitHubPullRequests,
+    updateSessionMetadata,
+    listWorkspaceSessions,
+    listPrLinks,
+    workspaceClient,
+    workspaceActions,
+    mockCapabilities,
+  };
+});
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({
     client: workspaceClient,
+    actions: workspaceActions,
     capabilities: mockCapabilities,
   }),
 }));
@@ -55,7 +79,9 @@ function mount(
   onSubtitleChange?: (subtitle: string | undefined) => void,
   options?: {
     autofixCtx?: AutofixPrContextValue;
-    onActionTriggered?: () => void;
+    sessionId?: string;
+    onOpenSession?: (sessionId: string) => void;
+    onNewWorktreeSession?: () => void;
   },
 ) {
   container = document.createElement('div');
@@ -64,8 +90,10 @@ function mount(
   const content = (
     <GitHubPrsContent
       workspaceCwd="/repo"
+      sessionId={options?.sessionId}
+      onOpenSession={options?.onOpenSession}
+      onNewWorktreeSession={options?.onNewWorktreeSession}
       onSubtitleChange={onSubtitleChange}
-      onActionTriggered={options?.onActionTriggered}
     />
   );
   act(() => {
@@ -289,7 +317,6 @@ describe('GitHubPrsContent', () => {
   it('shows autofix action buttons, highlights failing PRs, and launches or opens watches', async () => {
     const startInNewSession = vi.fn().mockResolvedValue(undefined);
     const openWatch = vi.fn().mockResolvedValue(undefined);
-    const onActionTriggered = vi.fn();
     const lists = new Map([
       [
         '',
@@ -349,7 +376,7 @@ describe('GitHubPrsContent', () => {
         }),
       ]),
     );
-    mount('en', undefined, { autofixCtx, onActionTriggered });
+    mount('en', undefined, { autofixCtx });
     await flush();
 
     const buttons = Array.from(
@@ -366,7 +393,6 @@ describe('GitHubPrsContent', () => {
       buttons[1]!.click();
       await Promise.resolve();
     });
-    expect(onActionTriggered).toHaveBeenCalledTimes(1);
     expect(startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/43',
       workspaceCwd: '/repo',
@@ -377,7 +403,6 @@ describe('GitHubPrsContent', () => {
       buttons[0]!.click();
       await Promise.resolve();
     });
-    expect(onActionTriggered).toHaveBeenCalledTimes(1);
     expect(openWatch).not.toHaveBeenCalled();
     await act(async () =>
       document
@@ -386,12 +411,572 @@ describe('GitHubPrsContent', () => {
         )!
         .click(),
     );
-    expect(onActionTriggered).toHaveBeenCalledTimes(2);
     expect(openWatch).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'watching' }),
     );
   });
 
+  it('switches state, queries My PRs (@me), filters locally, submits server search, and sorts attention first', async () => {
+    const olderFailing = pr({
+      number: 10,
+      title: 'Fix OAuth retry',
+      headRefName: 'feat/oauth-child',
+      baseRefName: 'feat/oauth-parent',
+      checks: 'failing',
+      reviewDecision: 'changes_requested',
+      updatedAt: Math.floor(Date.now() / 1000) - 600,
+    });
+    const newerClean = pr({
+      number: 20,
+      title: 'Docs typo',
+      headRefName: 'docs/typo',
+      baseRefName: 'main',
+      checks: 'passing',
+      reviewDecision: 'approved',
+      updatedAt: Math.floor(Date.now() / 1000) - 60,
+    });
+    workspaceGitHubPullRequests.mockResolvedValue({
+      ...listPayload([newerClean, olderFailing]),
+      truncated: true,
+      limit: 30,
+    });
+    mount();
+    await flush();
+
+    // Stacked PR target branch displayed for non-default base branch
+    expect(document.body.textContent).toContain(
+      'feat/oauth-child → feat/oauth-parent',
+    );
+    expect(document.body.textContent).not.toContain('docs/typo → main');
+
+    // Truncated banner and Load more step 30 -> 60
+    const loadMoreBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="github-prs-load-more"]',
+    );
+    expect(loadMoreBtn).toBeTruthy();
+    await act(async () => {
+      loadMoreBtn!.click();
+    });
+    await flush();
+    expect(workspaceGitHubPullRequests).toHaveBeenLastCalledWith({
+      state: 'open',
+      limit: 60,
+      signal: expect.any(AbortSignal),
+    });
+
+    // Sort toggle moves failing PR #10 ahead of #20
+    const sortToggle = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="github-prs-sort-toggle"]',
+    )!;
+    await act(async () => {
+      sortToggle.click();
+    });
+    const rowsAfterSort = Array.from(
+      document.body.querySelectorAll('[data-testid^="github-pr-row-"]'),
+    ).map((el) => el.getAttribute('data-testid'));
+    expect(rowsAfterSort).toEqual(['github-pr-row-10', 'github-pr-row-20']);
+
+    // Quick filter My PRs triggers server author: '@me' and resets limit to 30
+    const mineChip = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="github-prs-filter-mine"]',
+    )!;
+    await act(async () => {
+      mineChip.click();
+    });
+    await flush();
+    expect(workspaceGitHubPullRequests).toHaveBeenLastCalledWith({
+      state: 'open',
+      author: '@me',
+      limit: 30,
+      signal: expect.any(AbortSignal),
+    });
+
+    // State switch to Merged passes state: 'merged'
+    workspaceGitHubPullRequests.mockResolvedValue({
+      ...listPayload([
+        pr({ number: 55, title: 'Shipped PR', state: 'merged' }),
+      ]),
+      truncated: false,
+      limit: 30,
+    });
+    const mergedBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="github-prs-state-merged"]',
+    )!;
+    await act(async () => {
+      mergedBtn.click();
+    });
+    await flush();
+    expect(workspaceGitHubPullRequests).toHaveBeenLastCalledWith({
+      state: 'merged',
+      author: '@me',
+      limit: 30,
+      signal: expect.any(AbortSignal),
+    });
+    expect(
+      document.body.querySelector(
+        '[data-testid="github-pr-state-badge-merged-55"]',
+      )?.textContent,
+    ).toBe('Merged');
+
+    // Local search + Enter triggers server search immediately
+    const searchInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="github-prs-search"]',
+    )!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!;
+      setter.call(searchInput, 'Shipped');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      searchInput.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await flush();
+    expect(workspaceGitHubPullRequests).toHaveBeenLastCalledWith({
+      state: 'merged',
+      author: '@me',
+      search: 'Shipped',
+      limit: 30,
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it('shows linked session badges, navigates on click, and supports binding/copying via row actions', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      clipboard: { writeText },
+    });
+    listPrLinks.mockResolvedValue({
+      links: [
+        {
+          url: 'https://github.com/o/r/pull/42',
+          sessionId: 'sess-linked-1',
+          kind: 'binding',
+          role: 'fix',
+        },
+      ],
+    });
+    listWorkspaceSessions.mockResolvedValue([
+      {
+        sessionId: 'sess-linked-1',
+        workspaceCwd: '/repo',
+        displayName: 'Auth PR fix',
+      },
+    ]);
+    updateSessionMetadata.mockResolvedValue({});
+    workspaceGitHubPullRequests.mockResolvedValue(
+      listPayload([
+        pr({ number: 42 }),
+        pr({
+          number: 43,
+          title: 'Unbound PR',
+          url: 'https://github.com/o/r/pull/43',
+          headRefName: 'feat/unbound',
+        }),
+      ]),
+    );
+    const onOpenSession = vi.fn();
+    const onNewWorktreeSession = vi.fn();
+
+    mount('en', undefined, {
+      sessionId: 'sess-current',
+      onOpenSession,
+      onNewWorktreeSession,
+    });
+    await flush();
+
+    // Linked session badge on PR #42
+    const badge = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="github-pr-linked-session-42"]',
+    );
+    expect(badge?.textContent).toContain('Auth PR fix');
+    await act(async () => {
+      badge!.click();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith('sess-linked-1');
+
+    // Open More actions on PR #43 and bind to current session
+    const moreBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="github-pr-more-actions-43"]',
+    )!;
+    await act(async () => {
+      moreBtn.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await flush();
+
+    const bindItem = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((el) => el.textContent?.includes('Bind to current session'));
+    expect(bindItem).toBeTruthy();
+    await act(async () => {
+      bindItem!.click();
+    });
+    await flush();
+
+    expect(updateSessionMetadata).toHaveBeenCalledWith('sess-current', {
+      pr: {
+        number: 43,
+        url: 'https://github.com/o/r/pull/43',
+        state: 'open',
+      },
+    });
+    expect(
+      document.body.querySelector('[data-testid="github-pr-feedback-43"]')
+        ?.textContent,
+    ).toContain('Bound #43 to current session');
+    expect(
+      document.body.querySelector(
+        '[data-testid="github-pr-linked-session-43"]',
+      ),
+    ).toBeTruthy();
+
+    // Open menu again to copy branch and trigger new worktree session
+    await act(async () => {
+      moreBtn.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await flush();
+    const copyBranchItem = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((el) => el.textContent?.includes('Copy branch name'));
+    expect(copyBranchItem).toBeTruthy();
+    await act(async () => {
+      copyBranchItem!.click();
+    });
+    await flush();
+    expect(writeText).toHaveBeenCalledWith('feat/unbound');
+
+    await act(async () => {
+      moreBtn.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await flush();
+    const worktreeItem = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((el) =>
+      el.textContent?.includes('New worktree session for this PR'),
+    );
+    expect(worktreeItem).toBeTruthy();
+    await act(async () => {
+      worktreeItem!.click();
+    });
+    expect(onNewWorktreeSession).toHaveBeenCalledOnce();
+  });
+
+  it('renders row-scoped merged and closed badges distinctly from segmented state controls', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(
+      listPayload([
+        pr({ number: 55, title: 'Shipped PR', state: 'merged' }),
+        pr({ number: 56, title: 'Closed PR', state: 'closed' }),
+      ]),
+    );
+    mount();
+    await flush();
+
+    expect(
+      document.body.querySelector(
+        '[data-testid="github-pr-state-badge-merged-55"]',
+      )?.textContent,
+    ).toBe('Merged');
+    expect(
+      document.body.querySelector(
+        '[data-testid="github-pr-state-badge-closed-56"]',
+      )?.textContent,
+    ).toBe('Closed');
+  });
+
+  it('treats the server search answer as authoritative instead of re-filtering by local fields', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([]));
+    mount();
+    await flush();
+    workspaceGitHubPullRequests.mockResolvedValue(
+      listPayload([
+        pr({
+          number: 77,
+          title: 'Matched by GitHub free-text body search',
+          headRefName: 'feat/unrelated-branch',
+          baseRefName: 'main',
+          author: 'someone',
+        }),
+      ]),
+    );
+    const searchInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="github-prs-search"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    await act(async () => {
+      setter.call(searchInput, 'body-only-token');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      searchInput.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await flush();
+
+    expect(workspaceGitHubPullRequests).toHaveBeenLastCalledWith({
+      state: 'open',
+      search: 'body-only-token',
+      limit: 30,
+      signal: expect.any(AbortSignal),
+    });
+    expect(
+      document.body.querySelector('[data-testid="github-pr-row-77"]'),
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toContain(
+      'No pull requests match the current filters',
+    );
+  });
+
+  it('keeps the current rows visible while a refetch is in flight', async () => {
+    const firstPayload = {
+      ...listPayload([pr({ number: 10 })]),
+      truncated: true,
+      limit: 30,
+    };
+    workspaceGitHubPullRequests.mockResolvedValue(firstPayload);
+    mount();
+    await flush();
+    expect(
+      document.body.querySelector('[data-testid="github-pr-row-10"]'),
+    ).toBeTruthy();
+
+    let resolveNext!: (value: typeof firstPayload) => void;
+    workspaceGitHubPullRequests.mockReturnValueOnce(
+      new Promise<typeof firstPayload>((resolve) => {
+        resolveNext = resolve;
+      }),
+    );
+    const loadMore = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="github-prs-load-more"]',
+    )!;
+    await act(async () => {
+      loadMore.click();
+    });
+    expect(
+      document.body.querySelector('[data-testid="github-pr-row-10"]'),
+    ).toBeTruthy();
+    expect(document.body.querySelector('[class*="prList"]')).toBeTruthy();
+
+    await act(async () => {
+      resolveNext({
+        ...listPayload([pr({ number: 10 }), pr({ number: 11 })]),
+        truncated: false,
+        limit: 60,
+      });
+    });
+    await flush();
+    expect(
+      document.body.querySelector('[data-testid="github-pr-row-11"]'),
+    ).toBeTruthy();
+  });
+
+  it('falls back to document.execCommand for row copy actions when navigator.clipboard is unavailable', async () => {
+    vi.stubGlobal('navigator', {});
+    const execCommand = vi.fn(() => true);
+    const originalExecCommand = document.execCommand;
+    Object.defineProperty(document, 'execCommand', {
+      value: execCommand,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      workspaceGitHubPullRequests.mockResolvedValue(listPayload([pr()]));
+      mount();
+      await flush();
+      const moreBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="github-pr-more-actions-42"]',
+      )!;
+      await act(async () => {
+        moreBtn.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+      await flush();
+      const copyUrlItem = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((el) => el.textContent?.includes('Copy PR URL'));
+      expect(copyUrlItem).toBeTruthy();
+      await act(async () => {
+        copyUrlItem!.click();
+      });
+      await flush();
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      expect(
+        document.body.querySelector('[data-testid="github-pr-feedback-42"]')
+          ?.textContent,
+      ).toContain('PR URL copied');
+    } finally {
+      if (originalExecCommand) {
+        document.execCommand = originalExecCommand;
+      } else {
+        delete (document as { execCommand?: unknown }).execCommand;
+      }
+    }
+  });
+
+  it('persists merged and closed states when binding a row to the current session', async () => {
+    updateSessionMetadata.mockResolvedValue({});
+    workspaceGitHubPullRequests.mockResolvedValue({
+      ...listPayload([
+        pr({
+          number: 44,
+          title: 'Merged PR',
+          url: 'https://github.com/o/r/pull/44',
+          state: 'merged',
+        }),
+        pr({
+          number: 45,
+          title: 'Closed PR',
+          url: 'https://github.com/o/r/pull/45',
+          state: 'closed',
+        }),
+      ]),
+      truncated: false,
+      limit: 30,
+    });
+    mount('en', undefined, { sessionId: 'sess-current' });
+    await flush();
+
+    const bindRow = async (number: number) => {
+      const moreBtn = document.body.querySelector<HTMLButtonElement>(
+        `[data-testid="github-pr-more-actions-${number}"]`,
+      )!;
+      await act(async () => {
+        moreBtn.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+      await flush();
+      const bindItem = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((el) => el.textContent?.includes('Bind to current session'));
+      expect(bindItem).toBeTruthy();
+      await act(async () => {
+        bindItem!.click();
+      });
+      await flush();
+    };
+
+    await bindRow(44);
+    expect(updateSessionMetadata).toHaveBeenLastCalledWith('sess-current', {
+      pr: {
+        number: 44,
+        url: 'https://github.com/o/r/pull/44',
+        state: 'merged',
+      },
+    });
+
+    await bindRow(45);
+    expect(updateSessionMetadata).toHaveBeenLastCalledWith('sess-current', {
+      pr: {
+        number: 45,
+        url: 'https://github.com/o/r/pull/45',
+        state: 'closed',
+      },
+    });
+  });
+
+  it('debounces server search and queries the server after 400ms without pressing Enter', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([pr()]));
+    mount();
+    await flush();
+    expect(workspaceGitHubPullRequests).toHaveBeenCalledTimes(1);
+    const searchInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="github-prs-search"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    const typeValue = async (value: string) => {
+      await act(async () => {
+        setter.call(searchInput, value);
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    await typeValue('first');
+    await typeValue('second');
+    expect(workspaceGitHubPullRequests).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 450));
+    });
+    await flush();
+    expect(workspaceGitHubPullRequests).toHaveBeenCalledTimes(2);
+    expect(workspaceGitHubPullRequests).toHaveBeenLastCalledWith({
+      state: 'open',
+      search: 'second',
+      limit: 30,
+      signal: expect.any(AbortSignal),
+    });
+    expect(
+      workspaceGitHubPullRequests.mock.calls.filter(
+        (call) =>
+          (call[0] as { search?: string } | undefined)?.search === 'first',
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('shows the local-only hint only for leading-dash queries and caps search length', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([pr()]));
+    mount();
+    await flush();
+    const searchInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="github-prs-search"]',
+    )!;
+    expect(searchInput.maxLength).toBe(256);
+    expect(document.body.textContent).not.toContain('Leading "-" filters');
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    await act(async () => {
+      setter.call(searchInput, 'a'.repeat(260));
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(document.body.textContent).not.toContain('Leading "-" filters');
+    await act(async () => {
+      setter.call(searchInput, '-exclude');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(document.body.textContent).toContain('Leading "-" filters');
+  });
+
+  it('localizes the Slice 2 filter bar and truncation controls in zh-CN', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue({
+      ...listPayload([pr()]),
+      truncated: true,
+      limit: 30,
+    });
+    mount('zh-CN');
+    await flush();
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('我的 PR');
+    expect(text).toContain('需关注');
+    expect(text).toContain('加载更多（最多 60 条）');
+  });
   it('shows the updated timestamp and refreshes without blanking existing PRs', async () => {
     const initialFetchedAt = Date.now() - 120_000;
     let resolveRefresh!: (value: ReturnType<typeof listPayload>) => void;

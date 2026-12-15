@@ -9,6 +9,8 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import { isValidSessionPrUrl } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
   GITHUB_PR_ERROR_MESSAGE_MAX,
+  GITHUB_PR_LIST_LIMIT,
+  MAX_PR_LIST_LIMIT,
   createGitHubPullRequest,
   fetchGitHubPullRequestFiles,
   fetchGitHubPullRequests,
@@ -17,9 +19,14 @@ import {
   canonicalGhRepoHost,
   getDefaultBranch,
   ghRepoArgHost,
+  isValidGitHubPrAuthor,
+  isValidGitHubPrListState,
+  isValidGitHubPrSearch,
   pullRequestViewUrl,
   type FetchGitHubPullRequestFilesResult,
+  type FetchGitHubPullRequestsOptions,
   type FetchGitHubPullRequestsResult,
+  type GitHubPullRequestListState,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import type { SendBridgeError } from '../server/error-response.js';
@@ -35,9 +42,88 @@ import {
 import { applyReadHeaders } from './workspace-file-read.js';
 
 const DEFAULT_CACHE_TTL_MS = 60_000;
+const MAX_PR_LIST_CACHE_ENTRIES = 64;
 const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
 const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d*)$/;
+const PR_LIST_LIMIT_PATTERN = /^[1-9]\d{0,2}$/;
 const debugLogger = createDebugLogger('GITHUB_PRS');
+
+interface ParsedPrListQuery {
+  state: GitHubPullRequestListState;
+  author?: string;
+  search?: string;
+  limit: number;
+}
+
+function parsePrListQuery(
+  query: Record<string, unknown>,
+): { ok: true; value: ParsedPrListQuery } | { ok: false; error: string } {
+  let state: GitHubPullRequestListState = 'open';
+  if (query['state'] !== undefined) {
+    const raw = query['state'];
+    if (typeof raw !== 'string' || !isValidGitHubPrListState(raw)) {
+      return {
+        ok: false,
+        error: 'state must be one of open, closed, merged, or all',
+      };
+    }
+    state = raw;
+  }
+
+  let author: string | undefined;
+  if (query['author'] !== undefined) {
+    const raw = query['author'];
+    if (typeof raw !== 'string' || !isValidGitHubPrAuthor(raw)) {
+      return {
+        ok: false,
+        error: 'author must be @me or a valid GitHub login',
+      };
+    }
+    author = raw;
+  }
+
+  let search: string | undefined;
+  if (query['search'] !== undefined) {
+    const raw = query['search'];
+    if (typeof raw !== 'string' || !isValidGitHubPrSearch(raw)) {
+      return {
+        ok: false,
+        error:
+          'search must be a non-empty string up to 256 characters without control characters or a leading "-"',
+      };
+    }
+    search = raw.trim();
+  }
+
+  let limit = GITHUB_PR_LIST_LIMIT;
+  if (query['limit'] !== undefined) {
+    const raw = query['limit'];
+    if (typeof raw !== 'string' || !PR_LIST_LIMIT_PATTERN.test(raw)) {
+      return {
+        ok: false,
+        error: `limit must be an integer between 1 and ${MAX_PR_LIST_LIMIT}`,
+      };
+    }
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_PR_LIST_LIMIT) {
+      return {
+        ok: false,
+        error: `limit must be an integer between 1 and ${MAX_PR_LIST_LIMIT}`,
+      };
+    }
+    limit = parsed;
+  }
+
+  return {
+    ok: true,
+    value: {
+      state,
+      ...(author !== undefined ? { author } : {}),
+      ...(search !== undefined ? { search } : {}),
+      limit,
+    },
+  };
+}
 
 type ParsedResolvePrReference =
   | { kind: 'number'; value: string }
@@ -133,18 +219,26 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     mutate: (opts?: { strict?: boolean }) => RequestHandler;
     /** Coalescing/refresh window for the cached PR list. Defaults to 60s. */
     cacheTtlMs?: number;
+    /** Maximum cached `(workspace, query)` entries before oldest-entry eviction. */
+    maxCacheEntries?: number;
   },
 ): void {
   const ttlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+  const maxCacheEntries = Math.max(
+    1,
+    deps.maxCacheEntries ?? MAX_PR_LIST_CACHE_ENTRIES,
+  );
 
-  // Closure-scoped, git-root-normalized PR cache (one daemon per process).
-  // `gh pr list` with CI rollup is the slow part (multi-second GitHub
-  // round-trips), so normalizing keys via `findGitRoot` lets checkouts and
-  // subdirectories of the same repository share one warm snapshot and save gh
-  // quota. A pending load is reused regardless of age or `?refresh=1`, so
-  // concurrent opens or refreshes coalesce onto one `gh` spawn. Only `ok`
-  // results are cached; failures, `not_a_repo`, and aborted loads clear the
-  // entry immediately.
+  // Closure-scoped, git-root-normalized, per-query PR cache (one daemon per
+  // process). `gh pr list` with CI rollup is the slow part (multi-second
+  // GitHub round-trips); normalizing the workspace key via `findGitRoot` lets
+  // checkouts and subdirectories of the same repository share one warm
+  // snapshot per query variant and save gh quota. A pending load is reused
+  // regardless of age or `?refresh=1`, so concurrent opens or refreshes
+  // coalesce onto one `gh` spawn. Only `ok` results are cached — failures,
+  // `not_a_repo`, and aborted loads clear the entry immediately. Bounded to
+  // `maxCacheEntries` so distinct search queries cannot grow memory without
+  // bound.
   interface CachedPrsOutcome {
     result: FetchGitHubPullRequestsResult;
     fetchedAt: number;
@@ -160,16 +254,47 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
 
   const resolvePrCacheKey = (cwd: string): string => findGitRoot(cwd) ?? cwd;
 
+  const resolvePrCacheEntryKey = (
+    workspaceCwd: string,
+    query: ParsedPrListQuery,
+  ): string =>
+    `${resolvePrCacheKey(workspaceCwd)}\u0000${query.state}\u0000${query.author ?? ''}\u0000${query.search ?? ''}\u0000${query.limit}`;
+
   const invalidatePrsCache = (cwd: string): void => {
-    cache.delete(resolvePrCacheKey(cwd));
+    const rootKey = resolvePrCacheKey(cwd);
+    const prefix = `${rootKey}\u0000`;
+    for (const key of Array.from(cache.keys())) {
+      if (key === rootKey || key.startsWith(prefix)) {
+        cache.delete(key);
+      }
+    }
+  };
+
+  const evictIfFull = (now: number): void => {
+    if (cache.size < maxCacheEntries) return;
+    for (const [key, value] of cache) {
+      if (value.settledAt !== null && now - value.settledAt >= ttlMs) {
+        cache.delete(key);
+        if (cache.size < maxCacheEntries) return;
+      }
+    }
+    for (const [key, value] of cache) {
+      if (value.settledAt !== null) {
+        cache.delete(key);
+        if (cache.size < maxCacheEntries) return;
+      }
+    }
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
   };
 
   const acquirePullRequestsEntry = (
     workspaceCwd: string,
+    query: ParsedPrListQuery,
     env: Readonly<Record<string, string | undefined>> | undefined,
     refresh: boolean,
   ): { cacheKey: string; entry: PrsCacheEntry } => {
-    const cacheKey = resolvePrCacheKey(workspaceCwd);
+    const cacheKey = resolvePrCacheEntryKey(workspaceCwd, query);
     const now = Date.now();
     const existing = cache.get(cacheKey);
     const reusable =
@@ -182,7 +307,16 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       return { cacheKey, entry: existing };
     }
 
+    if (existing !== undefined) cache.delete(cacheKey);
+    evictIfFull(now);
     const abortController = new AbortController();
+    const fetchOptions: FetchGitHubPullRequestsOptions = {
+      state: query.state,
+      limit: query.limit,
+      ...(query.author !== undefined ? { author: query.author } : {}),
+      ...(query.search !== undefined ? { search: query.search } : {}),
+      signal: abortController.signal,
+    };
     const entry: PrsCacheEntry = {
       promise: Promise.resolve({
         result: { kind: 'not_a_repo' },
@@ -193,9 +327,11 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       abortController,
       activeSubscribers: 0,
     };
-    entry.promise = fetchGitHubPullRequests(workspaceCwd, env, {
-      signal: abortController.signal,
-    }).then(
+    entry.promise = fetchGitHubPullRequests(
+      workspaceCwd,
+      env,
+      fetchOptions,
+    ).then(
       (result) => {
         const fetchedAt = Date.now();
         entry.settled = true;
@@ -262,11 +398,23 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     const refresh =
       req.query['refresh'] === '1' || req.query['refresh'] === 'true';
 
+    const parsedQuery = parsePrListQuery(req.query as Record<string, unknown>);
+    if (!parsedQuery.ok) {
+      res.status(400).json({
+        errorKind: 'parse_error',
+        error: parsedQuery.error,
+        code: 'invalid_pr_list_query',
+        status: 400,
+      });
+      return;
+    }
+
     applyReadHeaders(res);
     let releaseSubscriber: ((disconnected: boolean) => void) | undefined;
     try {
       const { cacheKey, entry } = acquirePullRequestsEntry(
         runtime.workspaceCwd,
+        parsedQuery.value,
         runtime.env.effectiveEnv,
         refresh,
       );
@@ -304,6 +452,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
             available: true,
             pullRequests: result.pullRequests,
             fetchedAt,
+            truncated: result.pullRequests.length >= parsedQuery.value.limit,
+            limit: parsedQuery.value.limit,
           });
           return;
         case 'not_a_repo':
@@ -321,6 +471,15 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           });
           return;
         case 'failed': {
+          if (result.reason === 'invalid_query') {
+            res.status(400).json({
+              errorKind: 'parse_error',
+              error: result.message,
+              code: 'invalid_pr_list_query',
+              status: 400,
+            });
+            return;
+          }
           // Raw text stays server-side: the wire body is redacted, and the
           // sweep deletes exactly the token an operator needs to tell which
           // binary or config file failed.

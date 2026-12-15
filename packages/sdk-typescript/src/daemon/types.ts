@@ -680,11 +680,22 @@ export interface DaemonGitHubPullRequest {
   /** Author login, or empty when the account was deleted. */
   author: string;
   headRefName: string;
-  state: 'open' | 'draft';
+  baseRefName?: string;
+  state: 'open' | 'draft' | 'merged' | 'closed';
   reviewDecision: DaemonGitHubPullRequestReviewDecision | null;
   checks: DaemonGitHubPullRequestChecks;
   /** Unix timestamp in seconds. */
   updatedAt: number;
+}
+
+/** Query parameters for `GET /workspaces/:workspace/github/prs`. */
+export interface DaemonGitHubPullRequestsQuery {
+  state?: 'open' | 'closed' | 'merged' | 'all';
+  author?: string;
+  search?: string;
+  limit?: number;
+  refresh?: boolean;
+  signal?: AbortSignal;
 }
 
 /** Response from `GET /workspaces/:workspace/github/prs`. */
@@ -696,6 +707,8 @@ export interface DaemonGitHubPullRequestList {
   pullRequests: DaemonGitHubPullRequest[];
   /** Epoch milliseconds when the list was fetched from GitHub. */
   fetchedAt?: number;
+  truncated?: boolean;
+  limit?: number;
 }
 
 /** One changed file within a pull request's file list. */

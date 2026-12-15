@@ -373,6 +373,7 @@ export type UserTurnRecord =
       message: PartListUnion;
       displayText?: string;
       backgroundTask?: NotificationRecordPayload['backgroundTask'];
+      deliveredTurn?: boolean;
     };
 
 /**
@@ -413,7 +414,15 @@ export function recordUserTurn(config: Config, record: UserTurnRecord): void {
       recorder?.recordCronPrompt(record.message, record.displayText);
       break;
     case 'notification':
-      if (record.backgroundTask !== undefined) {
+      if (record.deliveredTurn) {
+        recorder?.recordNotification(
+          record.message,
+          record.displayText,
+          record.backgroundTask,
+          undefined,
+          true,
+        );
+      } else if (record.backgroundTask !== undefined) {
         recorder?.recordNotification(
           record.message,
           record.displayText,
@@ -5310,6 +5319,8 @@ export class LlmClient {
           !this.backgroundInteractionPromptIds.has(prompt_id),
         options?.ledgerTurnKey,
         options?.retractToolCallsOnRetry,
+        messageType === SendMessageType.Notification ||
+          messageType === SendMessageType.Teammate,
       );
 
       // Assemble the outgoing request. IDE context is merged into the
