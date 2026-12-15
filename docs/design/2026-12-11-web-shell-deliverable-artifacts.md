@@ -60,7 +60,7 @@ In Managed Agent message projection (`managed-session-messages.ts`), `accepted` 
 
 `WebShellArtifactsProvider` exposes:
 
-- `listArtifacts({ sessionId, turnId?, turnIds?, signal? })` → `Promise<{ artifacts: readonly WebShellSessionArtifact[]; truncated?: boolean }>` (`turnId` and `turnIds` are optional public host-provider filter parameters reserved for per-turn queries; built-in hooks currently query session-wide). `truncated` is optional; returning `truncated: true` is what makes the panel render the partial-list notice, so a host that never sets it reports every capped list as complete.
+- `listArtifacts({ sessionId, turnId?, turnIds?, signal? })` → `Promise<{ artifacts: readonly WebShellSessionArtifact[]; truncated?: boolean }>` (`turnId` and `turnIds` are optional public host-provider filter parameters reserved for per-turn queries; built-in hooks currently query session-wide). `truncated` is optional and is currently consumed by `use-managed-deliverables.ts` / `ManagedDeliverablePanel` to render the partial-list notice (so a host that never sets it reports every capped list as complete); `useSessionArtifacts` currently ignores `truncated` and `ArtifactsListPanel` does not render a truncation notice yet.
 - optional `readArtifactContent?(artifact, { sessionId?, signal? })`
 - optional `subscribe?(sessionId, onChange)`
 
