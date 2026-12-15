@@ -2222,6 +2222,7 @@ describe('extension tests', () => {
     it('uninstalls by name when the recorded artifact directory is already gone', async () => {
       const { manager, extension } = await readyInstalled();
       fs.rmSync(extension.path, { recursive: true, force: true });
+      await manager.refreshCache();
 
       const snapshot = await manager.uninstallExtension('My-Extension', false);
 
