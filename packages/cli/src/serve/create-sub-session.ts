@@ -105,7 +105,7 @@ import {
   SUB_SESSION_SOURCE_TYPE,
   WORKSPACE_SEND_SOURCE_TYPE,
 } from '@qwen-code/acp-bridge/sessionSource';
-import { isWithinRoot } from '../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 import {

@@ -378,7 +378,7 @@ import {
   parseVirtualSubagentSessionId,
   type VirtualSubagentSessions,
 } from '../virtual-subagent-sessions.js';
-import { isWithinRoot } from '../../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   captureWorkspaceEntryCurrency,
   failedBatchMember,

@@ -73,6 +73,7 @@ jobs:
       - name: 'Assign area owner'
         env:
           GH_TOKEN: '${{ github.token }}'
+          CI_DEV_BOT_PAT: "${{ !inputs.dry_run && secrets.CI_DEV_BOT_PAT || '' }}"
           ISSUE_NUMBER: '${{ github.event.issue.number || inputs.number }}'
           DRY_RUN: "${{ inputs.dry_run || 'false' }}"
         run: 'node .github/scripts/assign-issue-owner.mjs'
