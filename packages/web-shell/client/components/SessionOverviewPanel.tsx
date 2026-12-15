@@ -159,6 +159,10 @@ import {
   ManagedFleetSection,
   ManagedFleetSectionHeader,
 } from './managed/ManagedFleetSection';
+import {
+  SubSessionsOverview,
+  type SubSessionOpenTarget,
+} from './overview/SubSessionsOverview';
 import styles from './SessionOverviewPanel.module.css';
 
 export { deriveSessionCards, type SessionCard, type SessionCardStatus };
@@ -225,6 +229,7 @@ function colorDotClass(
 
 function SessionOverviewPanelInner({
   onOpenSession,
+  onOpenSessionInPanel,
   onOpenSplit,
   onCurrentSessionRemoved,
   includeOtherWorkspaces,
@@ -240,6 +245,7 @@ function SessionOverviewPanelInner({
     sessionContext?: DaemonProductSessionContext,
     restoredSession?: DaemonSessionClient,
   ) => void;
+  onOpenSessionInPanel?: (target: SubSessionOpenTarget) => void;
   onOpenSplit?: (sessionIds: string[]) => void;
   onCurrentSessionRemoved?: (
     session: SessionIdentity,
@@ -648,6 +654,10 @@ function SessionOverviewPanelInner({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] =
     useState<SessionOverviewFilter>('all');
+  const [overviewViewState, setOverviewViewState] = useState<
+    'sessions' | 'subSessions'
+  >('sessions');
+  const [overviewRefreshVersion, setOverviewRefreshVersion] = useState(0);
   const [groupByParent, setGroupByParent] = useState<boolean>(() =>
     readGroupByParentPreference(),
   );
@@ -784,6 +794,13 @@ function SessionOverviewPanelInner({
     reload: reloadManaged,
     filterCounts,
   } = managed;
+  const overviewView =
+    managed.providerFilter === 'managed' ? 'sessions' : overviewViewState;
+  useEffect(() => {
+    if (managed.providerFilter === 'managed') {
+      setOverviewViewState('sessions');
+    }
+  }, [managed.providerFilter]);
   const filteredCards = useMemo(
     () =>
       searchedCards.filter((card) => matchesOverviewFilter(card, statusFilter)),
@@ -1083,6 +1100,7 @@ function SessionOverviewPanelInner({
     if (refreshing) return;
     setActionError(null);
     setRefreshing(true);
+    setOverviewRefreshVersion((version) => version + 1);
     void Promise.all([
       reloadData(),
       managedEnabled ? reloadManaged() : Promise.resolve(),
@@ -2724,49 +2742,82 @@ function SessionOverviewPanelInner({
           managedAttentionCount={managed.managedAttentionCount}
         />
       )}
-      <div
-        className={cx(
-          'flex flex-wrap items-center justify-between gap-2',
-          styles.touchControlBar,
-        )}
-      >
+      {managed.providerFilter !== 'managed' && (
         <div
           className="flex flex-wrap items-center gap-1"
-          role="group"
-          aria-label={t('sessionsOverview.statusFilter')}
+          role="tablist"
+          aria-label={t('sessionsOverview.view.switchLabel')}
+          data-web-shell-overview-view-switch
         >
-          {STATUS_FILTERS.map((filter) => (
-            <Button
-              key={filter}
-              type="button"
-              size="sm"
-              variant={statusFilter === filter ? 'secondary' : 'ghost'}
-              aria-pressed={statusFilter === filter}
-              data-web-shell-overview-filter={filter}
-              onClick={() => setStatusFilter(filter)}
-            >
-              {t(`sessionsOverview.filter.${filter}`)}
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {filterCounts[filter]}
-              </span>
-            </Button>
-          ))}
-        </div>
-        {managed.providerFilter !== 'managed' && (
           <Button
             type="button"
+            role="tab"
             size="sm"
-            variant={groupByParent ? 'secondary' : 'outline'}
-            aria-pressed={groupByParent}
-            title={t('sessionsOverview.groupByParentHint')}
-            data-web-shell-overview-group-toggle
-            onClick={toggleGroupByParent}
+            variant={overviewView === 'sessions' ? 'secondary' : 'ghost'}
+            aria-selected={overviewView === 'sessions'}
+            data-web-shell-overview-view="sessions"
+            onClick={() => setOverviewViewState('sessions')}
           >
-            <LayersIcon data-icon="inline-start" />
-            {t('sessionsOverview.groupByParent')}
+            {t('sessionsOverview.view.sessions')}
           </Button>
-        )}
-      </div>
+          <Button
+            type="button"
+            role="tab"
+            size="sm"
+            variant={overviewView === 'subSessions' ? 'secondary' : 'ghost'}
+            aria-selected={overviewView === 'subSessions'}
+            data-web-shell-overview-view="subSessions"
+            onClick={() => setOverviewViewState('subSessions')}
+          >
+            {t('sessionsOverview.view.subSessions')}
+          </Button>
+        </div>
+      )}
+      {overviewView === 'sessions' && (
+        <div
+          className={cx(
+            'flex flex-wrap items-center justify-between gap-2',
+            styles.touchControlBar,
+          )}
+        >
+          <div
+            className="flex flex-wrap items-center gap-1"
+            role="group"
+            aria-label={t('sessionsOverview.statusFilter')}
+          >
+            {STATUS_FILTERS.map((filter) => (
+              <Button
+                key={filter}
+                type="button"
+                size="sm"
+                variant={statusFilter === filter ? 'secondary' : 'ghost'}
+                aria-pressed={statusFilter === filter}
+                data-web-shell-overview-filter={filter}
+                onClick={() => setStatusFilter(filter)}
+              >
+                {t(`sessionsOverview.filter.${filter}`)}
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {filterCounts[filter]}
+                </span>
+              </Button>
+            ))}
+          </div>
+          {managed.providerFilter !== 'managed' && (
+            <Button
+              type="button"
+              size="sm"
+              variant={groupByParent ? 'secondary' : 'outline'}
+              aria-pressed={groupByParent}
+              title={t('sessionsOverview.groupByParentHint')}
+              data-web-shell-overview-group-toggle
+              onClick={toggleGroupByParent}
+            >
+              <LayersIcon data-icon="inline-start" />
+              {t('sessionsOverview.groupByParent')}
+            </Button>
+          )}
+        </div>
+      )}
 
       {popupBlocked && (
         <div className={styles.notice} role="alert">
@@ -2783,15 +2834,37 @@ function SessionOverviewPanelInner({
           {t('sessionsOverview.loadFailed')}: {error.message}
         </div>
       )}
-      {managed.enabled && managed.providerFilter !== 'local' && (
-        <ManagedFleetPendingQueue
-          items={managed.fleet.snapshot.pendingQueue}
+      {overviewView === 'subSessions' && (
+        <SubSessionsOverview
+          cards={cards}
+          excludedWorkspaceCwds={excludedWorkspaceCwds}
+          workspaceOptions={workspaceOptions}
           searchQuery={searchQuery}
-          statusFilter={statusFilter}
-          onOpenSession={managed.onOpenSession}
+          workspaceCwd={workspaceCwd}
+          catalogLoading={loading}
+          catalogError={error?.message}
+          canCancelCard={canCancelCard}
+          isCurrentCard={isCurrentCard}
+          onOpenLocalSession={openSession}
+          onOpenInPanel={onOpenSessionInPanel}
+          onRefreshCatalog={() => reloadData()}
+          onRefreshWorkspace={(cwd) =>
+            sessionCatalogController.refreshWorkspace(cwd)
+          }
+          refreshVersion={overviewRefreshVersion}
         />
       )}
-      {managed.providerFilter !== 'managed' && (
+      {overviewView === 'sessions' &&
+        managed.enabled &&
+        managed.providerFilter !== 'local' && (
+          <ManagedFleetPendingQueue
+            items={managed.fleet.snapshot.pendingQueue}
+            searchQuery={searchQuery}
+            statusFilter={statusFilter}
+            onOpenSession={managed.onOpenSession}
+          />
+        )}
+      {managed.providerFilter !== 'managed' && overviewView === 'sessions' && (
         <>
           {managed.enabled && managed.providerFilter === 'all' && (
             <ManagedFleetSectionHeader
@@ -2983,15 +3056,17 @@ function SessionOverviewPanelInner({
         </>
       )}
 
-      {managed.enabled && managed.providerFilter !== 'local' && (
-        <ManagedFleetSection
-          fleet={managed.fleet}
-          statusFilter={statusFilter}
-          searchQuery={searchQuery}
-          showSectionHeader={managed.providerFilter === 'all'}
-          onOpenSession={managed.onOpenSession}
-        />
-      )}
+      {overviewView === 'sessions' &&
+        managed.enabled &&
+        managed.providerFilter !== 'local' && (
+          <ManagedFleetSection
+            fleet={managed.fleet}
+            statusFilter={statusFilter}
+            searchQuery={searchQuery}
+            showSectionHeader={managed.providerFilter === 'all'}
+            onOpenSession={managed.onOpenSession}
+          />
+        )}
 
       <AlertDialog
         open={archiveTarget !== null}
@@ -3146,6 +3221,7 @@ function SessionOverviewPanelInner({
  */
 export function SessionOverviewPanel({
   onOpenSession,
+  onOpenSessionInPanel,
   onOpenSplit,
   onCurrentSessionRemoved,
   includeOtherWorkspaces = true,
@@ -3161,6 +3237,7 @@ export function SessionOverviewPanel({
     sessionContext?: DaemonProductSessionContext,
     restoredSession?: DaemonSessionClient,
   ) => void;
+  onOpenSessionInPanel?: (target: SubSessionOpenTarget) => void;
   onOpenSplit?: (sessionIds: string[]) => void;
   onCurrentSessionRemoved?: (
     session: SessionIdentity,
@@ -3186,6 +3263,7 @@ export function SessionOverviewPanel({
     >
       <SessionOverviewPanelInner
         onOpenSession={onOpenSession}
+        onOpenSessionInPanel={onOpenSessionInPanel}
         onOpenSplit={onOpenSplit}
         onCurrentSessionRemoved={onCurrentSessionRemoved}
         includeOtherWorkspaces={includeOtherWorkspaces}
