@@ -28,6 +28,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markd
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
+import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -4479,19 +4480,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...CHANNEL_EVENTS_MESSAGES_EN,
   'trajectory.title': 'Trajectory',
   'trajectory.description': 'View time and tokens',
-  'trajectory.empty': 'No records in this session yet.',
-  'trajectory.noTiming':
-    'No request or tool durations are recorded for these records.',
-  'trajectory.loadingPages': (v) =>
-    `Loading records… (${v?.pages ?? 0} ${Number(v?.pages) === 1 ? 'page' : 'pages'} so far)`,
-  'trajectory.olderFailed': (v) =>
-    `Earlier records could not be read: ${v?.message ?? ''}`,
-  'trajectory.olderPartial':
-    'Earlier records could only be read in part, so they are left out.',
-  'trajectory.loadFailed': (v) =>
-    `Could not read the transcript: ${v?.message ?? ''}`,
-  'trajectory.partial':
-    'Part of this transcript could not be read, so some records are missing.',
   'trajectory.turn': (v) => `Turn ${v?.index ?? 0}`,
   'trajectory.turnPartial': (v) => `Turn ${v?.index ?? 0} (continued)`,
   'trajectory.turnSummary': (v) =>
@@ -5889,6 +5877,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...OVERVIEW_MESSAGES_EN,
   ...DAEMON_OPS_MESSAGES_EN,
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
+  ...MONITOR_MESSAGES_EN,
 };
 
 /**
