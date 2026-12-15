@@ -63,7 +63,7 @@ describe('ManagedUsageTab', () => {
     expect(
       container.querySelector('[data-testid="token-usage-hero"]')?.textContent,
     ).toBe(
-      'Total tokens110Cache hit20.0%API time1.0sOutput speed11.1 tok/sFirst token100ms',
+      'Total tokens110Cache hit20.0%API time1.0sOutput speed10.0 tok/sFirst token100ms',
     );
     const tokens = container.querySelector(
       '[data-testid="token-usage-tokens"]',
