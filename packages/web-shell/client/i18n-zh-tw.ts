@@ -13,9 +13,11 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { CARE_MODE_MESSAGES_ZH_TW } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
+import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
@@ -1967,6 +1969,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'editor.historyUnpin': '取消置頂',
   'editor.historySend': '立即傳送',
   'editor.historyDelete': '從歷史中移除',
+  'editor.historyMore': '更多操作',
+  'editor.historyCancel': '取消',
+  'editor.historyDeletePrompt': '移除此條歷史？',
+  'editor.historyDeleteConfirm': '移除',
   'editor.newSessionSuggestionTitle': '這條訊息看起來像新話題',
   'editor.newSessionSuggestionStart': '在新會話傳送',
   'editor.btwSuggestionTitle': '這條訊息看起來像順帶一問',
@@ -3442,6 +3448,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.goal': '設定目標並持續工作直到完成',
   'local.recap': '生成會話摘要',
   'recap.label': '回顧',
+  'recap.title': '上輪回顧',
   'recap.dismiss': '關閉回顧',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
@@ -6916,6 +6923,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.tasks.state.cancelled': '已取消',
   'managed.tasks.state.degraded': '降級執行中',
   'managed.tasks.state.recovery_blocked': '結局需要恢復確認',
+  'managed.tasks.state.paused': '已暫停',
+  'managed.tasks.state.pausing': '暫停中',
+  'managed.tasks.state.unknown': '未知狀態',
   'managed.tasks.runtime.unbound': '尚未繫結',
   'managed.tasks.runtime.provisioning': '準備中',
   'managed.tasks.runtime.ready': '就緒',
@@ -7237,7 +7247,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...SPREADSHEET_MESSAGES_ZH_TW,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,
+  ...READ_ALOUD_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
+  ...CARE_MODE_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,

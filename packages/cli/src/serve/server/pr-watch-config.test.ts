@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   prWatchChannelsSignature,
+  resolveAutofixPrConfig,
   resolvePrWatchSubscription,
   resolveSessionPrWatchConfig,
   SESSION_PR_WATCH_EVENTS_ENV,
@@ -503,5 +504,76 @@ describe('prWatchChannelsSignature', () => {
     expect(
       prWatchChannelsSignature([channel({ deliverToBoundSessions: false })]),
     ).not.toBe(base);
+  });
+});
+
+describe('resolveAutofixPrConfig', () => {
+  it('returns conservative defaults when omitted', () => {
+    const warn = vi.fn();
+    expect(resolveAutofixPrConfig(undefined, warn)).toEqual({
+      maxConcurrentRounds: 2,
+      centralDriver: false,
+      onMerged: 'notify_only',
+      deleteMergedBranch: false,
+      configured: false,
+    });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('accepts valid boundary settings without warnings', () => {
+    const warn = vi.fn();
+    expect(
+      resolveAutofixPrConfig(
+        {
+          maxConcurrentRounds: 16,
+          centralDriver: true,
+          onMerged: 'SAFE_CLOSEOUT',
+          deleteMergedBranch: true,
+        },
+        warn,
+      ),
+    ).toEqual({
+      maxConcurrentRounds: 16,
+      centralDriver: true,
+      onMerged: 'safe_closeout',
+      deleteMergedBranch: true,
+      configured: true,
+    });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('warns and falls back to defaults on out-of-range or malformed values', () => {
+    const warnings: string[] = [];
+    expect(
+      resolveAutofixPrConfig(
+        {
+          maxConcurrentRounds: 99,
+          centralDriver: 'yes',
+          onMerged: 'force_delete',
+          deleteMergedBranch: 1,
+          extraUnknown: true,
+        },
+        (msg) => warnings.push(msg),
+      ),
+    ).toEqual({
+      maxConcurrentRounds: 2,
+      centralDriver: false,
+      onMerged: 'notify_only',
+      deleteMergedBranch: false,
+      configured: true,
+    });
+    expect(warnings.length).toBeGreaterThanOrEqual(5);
+
+    const nonObjWarnings: string[] = [];
+    expect(
+      resolveAutofixPrConfig('invalid', (msg) => nonObjWarnings.push(msg)),
+    ).toEqual({
+      maxConcurrentRounds: 2,
+      centralDriver: false,
+      onMerged: 'notify_only',
+      deleteMergedBranch: false,
+      configured: false,
+    });
+    expect(nonObjWarnings).toHaveLength(1);
   });
 });

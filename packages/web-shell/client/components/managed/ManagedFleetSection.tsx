@@ -138,6 +138,8 @@ const KNOWN_TASK_STATES = new Set([
   'cancelled',
   'degraded',
   'recovery_blocked',
+  'paused',
+  'pausing',
 ]);
 
 function taskKindLabel(
@@ -153,7 +155,7 @@ function taskStateLabel(
 ): string {
   return KNOWN_TASK_STATES.has(state)
     ? t(`managed.tasks.state.${state}`)
-    : state;
+    : t('managed.tasks.state.unknown');
 }
 
 function formatEpochRelativeTime(
@@ -503,6 +505,7 @@ function ManagedFleetSessionRow({
     item.tasks.failedCount > 0 ||
     item.tasks.items.length > 0 ||
     item.tasksUnknown ||
+    item.tasks.hasMore ||
     Boolean(item.activity?.latestToolName) ||
     showSharedGit ||
     (git?.readOnlyPrs.length ?? 0) > 0 ||
@@ -736,6 +739,14 @@ function ManagedFleetSessionRow({
               data-web-shell-managed-tasks-unknown
             >
               {t('sessionsOverview.fleet.tasksUnknown')}
+            </span>
+          )}
+          {item.tasks.hasMore && (
+            <span
+              className={pillClass('warning')}
+              data-web-shell-managed-tasks-truncated
+            >
+              {t('sessionsOverview.fleet.tasksTruncated')}
             </span>
           )}
           {item.activity?.latestToolName && (
