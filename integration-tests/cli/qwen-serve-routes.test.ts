@@ -606,6 +606,7 @@ describe('qwen serve — capabilities envelope', () => {
       'voice_transcribe',
       'web_terminal',
       'session_search_stream',
+      'session_automatic_memory_opt_out',
     ]);
   });
 
