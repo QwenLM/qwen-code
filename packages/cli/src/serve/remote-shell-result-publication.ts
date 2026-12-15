@@ -39,7 +39,7 @@ import { extractWorkerTraceHeaders } from './worker-trace-headers.js';
 
 // Coupled with managed-agent-server ToolPublicationDataStore.MAX_VERIFICATION_TIMEOUT (25m),
 // leaving observation headroom within the 30-minute per-operation worker budget.
-export const PUBLICATION_OBSERVATION_TIMEOUT_MS = 30 * 60_000;
+const PUBLICATION_OBSERVATION_TIMEOUT_MS = 30 * 60_000;
 const PUBLICATION_POLL_INITIAL_MS = 25;
 const PUBLICATION_POLL_MAX_MS = 250;
 const PUBLICATION_RETRY_INITIAL_MS = 200;
@@ -80,8 +80,31 @@ function refusal(error: unknown): ToolResultStoreCode | null {
     : null;
 }
 
+// Deadline errors quote the service's last code or state, so the vocabulary is
+// an allowlist: a charset filter would pass a 43-character publication token
+// straight through into the message.
+const DIAGNOSTIC_VOCABULARY: ReadonlySet<string> = new Set([
+  'EXPIRED',
+  'FAILED',
+  'PENDING',
+  'RETRYABLE',
+  'SUCCEEDED',
+  'managed_tool_publication_busy',
+  'managed_tool_publication_claim_expired',
+  'managed_tool_publication_claim_lost',
+  'managed_tool_publication_conflict',
+  'managed_tool_publication_operation_expired',
+  'managed_tool_publication_operation_unknown',
+  'managed_tool_publication_quota_exhausted',
+  'managed_tool_publication_storage_denied',
+  'managed_tool_publication_verification_budget_exceeded',
+  'managed_tool_result_conflict',
+  'managed_tool_result_digest_mismatch',
+  'managed_tool_result_invalid',
+]);
+
 function safeDiagnosticCode(value: string): string {
-  return /^[a-z0-9_.:-]{1,64}$/i.test(value) ? value : 'unknown';
+  return DIAGNOSTIC_VOCABULARY.has(value) ? value : 'unknown';
 }
 
 function describeFailure(failure: unknown): string {

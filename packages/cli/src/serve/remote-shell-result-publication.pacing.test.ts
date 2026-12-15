@@ -8,10 +8,10 @@ import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ToolResultSegmentStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result-store.js';
 import type { ManagedContextBoot } from './managed-context-envelope.js';
-import {
-  PUBLICATION_OBSERVATION_TIMEOUT_MS,
-  RemoteShellResultPublisher,
-} from './remote-shell-result-publication.js';
+import { RemoteShellResultPublisher } from './remote-shell-result-publication.js';
+
+// Pinned independently of the production constant so shortening it fails here.
+const OBSERVATION_TIMEOUT_MS = 30 * 60_000;
 
 const digest = (bytes: Buffer): string =>
   createHash('sha256').update(bytes).digest('hex');
@@ -245,9 +245,15 @@ describe('remote Shell result publication pacing and diagnostics', () => {
           (error: unknown) =>
             error instanceof Error ? error.message : String(error),
         );
-      await vi.advanceTimersByTimeAsync(PUBLICATION_OBSERVATION_TIMEOUT_MS);
+      let settled = false;
+      void attempt.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(OBSERVATION_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
       const message = await attempt;
-      expect(Date.now() - start).toBe(PUBLICATION_OBSERVATION_TIMEOUT_MS);
+      expect(Date.now() - start).toBe(OBSERVATION_TIMEOUT_MS);
       return message;
     };
 
@@ -298,6 +304,21 @@ describe('remote Shell result publication pacing and diagnostics', () => {
     expect(pendingMessage).toBe(
       'Publication operation exceeded its observation deadline (last: state PENDING).',
     );
+
+    // The fixture's publication token matches the old charset filter, so only
+    // an allowlist keeps it out of the error when a service echoes it back.
+    const echoedToken = installation.publicationToken;
+    const tokenMessage = await runUntilDeadline(
+      3,
+      async () =>
+        new Response(JSON.stringify({ error: { code: echoedToken } }), {
+          status: 503,
+        }),
+    );
+    expect(tokenMessage).toBe(
+      'Publication operation exceeded its observation deadline (last: HTTP 503 (unknown)).',
+    );
+    expect(tokenMessage).not.toContain(echoedToken);
   });
 
   it('fails closed immediately without retrying on narrowed verification budget refusal', async () => {
