@@ -122,7 +122,15 @@ describe('recursive locator plans', () => {
           console.log('stable');
         `,
       ],
-      { encoding: 'utf8', timeout: 10_000 },
+      {
+        encoding: 'utf8',
+        timeout: 10_000,
+        env: {
+          ...process.env,
+          NODE_OPTIONS:
+            `${process.env['NODE_OPTIONS'] ?? ''} --disable-warning=UNDICI-EHPA`.trim(),
+        },
+      },
     );
     expect(probe.error).toBeUndefined();
     expect(probe.status).toBe(0);

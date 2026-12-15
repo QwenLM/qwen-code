@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/web-shell",
-  "version": "0.29.10",
+  "version": "0.30.1",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/QwenLM/qwen-code.git",
@@ -121,6 +121,7 @@
     "@qwen-code/channel-email": "file:../channels/email",
     "@qwen-code/channel-github": "file:../channels/github",
     "@qwen-code/sdk": "file:../sdk-typescript",
+    "@qwen-code/sdk-protocol": "file:../sdk-protocol",
     "@tailwindcss/vite": "^4.3.2",
     "@types/browserify": "^12.0.40",
     "@types/node": "^22.0.0",
@@ -140,6 +141,8 @@
     "postcss-selector-parser": "^7.1.4",
     "react": "^19.2.0",
     "react-dom": "^19.0.0",
+    "react-dom18": "npm:react-dom@18.3.1",
+    "react18": "npm:react@18.3.1",
     "rehype-katex": "^7.0.1",
     "remark-math": "^6.0.0",
     "shadcn": "^4.13.0",

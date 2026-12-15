@@ -59,6 +59,10 @@ import { redactUrlCredentials } from './redaction.js';
 import type { LoadExtensionContext } from './variableSchema.js';
 import { Override, type AllExtensionsEnablementConfig } from './override.js';
 import {
+  parseSkillStates,
+  resolveSkillDefaultEnabled,
+} from './skill-states.js';
+import {
   ExtensionPreferencesStore,
   type ExtensionScope,
 } from './extensionPreferences.js';
@@ -127,6 +131,7 @@ import {
   ExtensionStoreInUseError,
   canonicalizeWorkspacePath,
   isExtensionVersionSlot,
+  type ClearWorkspaceActivationOptions,
   type ExtensionActivation,
   type ExtensionActivationResult,
   type ExtensionIdentity,
@@ -428,6 +433,7 @@ export interface CommittedExtensionMutation {
   generation: number;
   versionKey?: string;
   versionSlot?: string;
+  sourceDigest?: string;
   extension?: Extension;
   warnings?: Array<{ code: string; error: string }>;
 }
@@ -962,13 +968,21 @@ export class ExtensionManager {
 
   async pruneUnusedVersions(
     options: PruneUnusedVersionsOptions = {},
+    additionalProtectedIds?: ReadonlySet<string>,
   ): Promise<PruneUnusedVersionsResult> {
     const endMutation = this.beginMutation('pruneUnusedVersions');
     try {
-      const protectedIds = workspaceManifest.collectDeclaredExtensionIds(
-        this.readTrustedWorkspaceManifest().manifest,
-        this.resolveWorkspaceId,
+      const protectedIds = new Set(
+        workspaceManifest.collectDeclaredExtensionIds(
+          this.readTrustedWorkspaceManifest().manifest,
+          this.resolveWorkspaceId,
+        ),
       );
+      if (additionalProtectedIds) {
+        for (const id of additionalProtectedIds) {
+          protectedIds.add(id);
+        }
+      }
       const result = await this.extensionStore.pruneUnusedVersions(
         options,
         protectedIds,
@@ -1039,10 +1053,11 @@ export class ExtensionManager {
         `Skill "${skillName}" does not belong to extension "${extension.name}".`,
       );
     }
-    const defaults = extension.config.skillStates;
     return {
-      defaultEnabled:
-        defaults && Object.hasOwn(defaults, name) ? defaults[name]! : true,
+      defaultEnabled: resolveSkillDefaultEnabled(
+        extension.config.skillStates,
+        name,
+      ),
       workspaceEnabled: snapshot
         ? this.extensionStore.getSkillWorkspaceOverride(
             snapshot,
@@ -1366,6 +1381,7 @@ export class ExtensionManager {
     workspacePath: string,
     activation: WorkspaceActivation,
     onCommitted?: ExtensionCommitCallback,
+    clearOptions?: ClearWorkspaceActivationOptions,
   ): Promise<ExtensionStoreMutationResult> {
     const endMutation = this.beginMutation('setExtensionWorkspaceActivations');
     try {
@@ -1381,7 +1397,12 @@ export class ExtensionManager {
             this.resolveBatchExtensionIdentities(n),
           validateStoreName: validateName,
           removeEntry: (n) =>
-            this.removeWorkspaceManifestEntry(n, workspacePath, false),
+            this.removeWorkspaceManifestEntry(
+              n,
+              workspacePath,
+              false,
+              clearOptions,
+            ),
           toggleEntry: (n, enabled) =>
             this.toggleWorkspaceManifestExtension(n, enabled, workspacePath),
         });
@@ -1390,6 +1411,7 @@ export class ExtensionManager {
           const outcome = await this.extensionStore.clearWorkspaceActivations(
             storeIdentities,
             workspacePath,
+            clearOptions,
           );
           snapshot = outcome.snapshot;
           updated = updated || outcome.updated;
@@ -1429,7 +1451,11 @@ export class ExtensionManager {
     return names.map((name) => {
       const loaded = loadedByName.get(name.toLowerCase());
       return loaded
-        ? { id: loaded.id, name: loaded.name }
+        ? {
+            id: loaded.id,
+            name: loaded.name,
+            ...(loaded.versionSlot ? { versionSlot: loaded.versionSlot } : {}),
+          }
         : { id: hashValue(name.toLowerCase()), name };
     });
   }
@@ -1438,6 +1464,7 @@ export class ExtensionManager {
     name: string,
     workspacePath: string,
     clearLocalSettings: boolean,
+    clearOptions?: ClearWorkspaceActivationOptions,
   ): Promise<ExtensionStoreSnapshot | null> {
     if (!this.isWorkspaceTrusted) return null;
     return workspaceManifest.removeWorkspaceManifestDeclarationEntry({
@@ -1448,6 +1475,7 @@ export class ExtensionManager {
       resolveId: resolveDeclaredExtensionId,
       onManifestUpdated: (m) =>
         this.syncCurrentWorkspaceManifest(workspacePath, m),
+      ...(clearOptions ? { clearOptions } : {}),
     });
   }
 
@@ -1472,6 +1500,7 @@ export class ExtensionManager {
     extensionId: string,
     workspacePath: string,
     onCommitted?: ExtensionCommitCallback,
+    clearOptions?: ClearWorkspaceActivationOptions,
   ): Promise<ExtensionStoreMutationResult> {
     const extension = this.findWorkspaceExtensionById(
       extensionId,
@@ -1485,10 +1514,18 @@ export class ExtensionManager {
           extension.name,
           workspacePath,
           false,
+          clearOptions,
         )) ??
         (await this.extensionStore.clearWorkspaceActivation(
-          { id: extension.id, name: extension.name },
+          {
+            id: extension.id,
+            name: extension.name,
+            ...(extension.versionSlot
+              ? { versionSlot: extension.versionSlot }
+              : {}),
+          },
           workspacePath,
+          clearOptions,
         ));
       onCommitted?.(snapshot.generation);
       this.applyStoreActivation(snapshot);
@@ -3814,7 +3851,11 @@ export class ExtensionManager {
           }
         }
 
-        const metadataString = JSON.stringify(installMetadata, null, 2);
+        const persistedMetadata =
+          useVersionedSlot && installMetadata.sourceDigest !== undefined
+            ? { ...installMetadata, sourceDigest: undefined }
+            : installMetadata;
+        const metadataString = JSON.stringify(persistedMetadata, null, 2);
         const metadataPath = path.join(stagingPath, INSTALL_METADATA_FILENAME);
         await atomicWriteFile(metadataPath, metadataString);
 
@@ -3892,6 +3933,9 @@ export class ExtensionManager {
           ...(canReuseIdempotently ? { idempotent: true } : {}),
           ...(versionSlot ? { versionSlot } : {}),
           ...(!isUpdate ? { initialActivation } : {}),
+          ...(!isUpdate && installMetadata.sourceDigest
+            ? { sourceDigest: installMetadata.sourceDigest }
+            : {}),
           ...(expectedArtifactGeneration === undefined
             ? {}
             : { expectedArtifactGeneration }),
@@ -4198,7 +4242,12 @@ export class ExtensionManager {
             ? { versionSlot: prepared.versionSlot }
             : {}),
           ...(prepared.operation === 'install'
-            ? { initialActivation }
+            ? {
+                initialActivation,
+                ...(prepared.installMetadata.sourceDigest
+                  ? { sourceDigest: prepared.installMetadata.sourceDigest }
+                  : {}),
+              }
             : {
                 expectedArtifactGeneration:
                   prepared.expectedArtifactGeneration ?? 0,
@@ -4281,6 +4330,9 @@ export class ExtensionManager {
           ? { versionKey: prepared.installMetadata.versionKey }
           : {}),
         ...(prepared.versionSlot ? { versionSlot: prepared.versionSlot } : {}),
+        ...(prepared.installMetadata.sourceDigest
+          ? { sourceDigest: prepared.installMetadata.sourceDigest }
+          : {}),
         ...(extension ? { extension } : {}),
         ...(warnings.length > 0 ? { warnings } : {}),
       };
@@ -4912,23 +4964,6 @@ export function resolveDeclaredExtensionId(
       declaration,
       workspaceDir,
     ),
-  );
-}
-
-function parseSkillStates(value: unknown): Record<string, boolean> | undefined {
-  if (value === undefined) return undefined;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('"skillStates" must be an object of boolean values.');
-  }
-  return Object.fromEntries(
-    Object.entries(value).map(([name, enabled]) => {
-      const normalizedName = name.trim().toLowerCase();
-      validateSkillName(normalizedName);
-      if (typeof enabled !== 'boolean') {
-        throw new Error('"skillStates" must be an object of boolean values.');
-      }
-      return [normalizedName, enabled];
-    }),
   );
 }
 

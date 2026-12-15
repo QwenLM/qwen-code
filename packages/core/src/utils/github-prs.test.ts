@@ -391,7 +391,7 @@ describe('fetchGitHubPullRequests', () => {
         '--limit',
         '500',
         '--json',
-        'number,url,headRefName,state',
+        'number,url,headRefName,baseRefName,state',
       ],
       expect.objectContaining({ cwd: dir }),
       expect.any(Function),
@@ -1619,7 +1619,7 @@ describe('fetchGitHubPullRequestView', () => {
         'view',
         url,
         '--json',
-        'url,title,headRefOid,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
+        'url,title,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
       ],
       expect.objectContaining({
         cwd: tmp.dir,
@@ -1658,7 +1658,7 @@ describe('fetchGitHubPullRequestView', () => {
       'view',
       expected,
       '--json',
-      'url,title,headRefOid,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
+      'url,title,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup',
     ]);
   });
 
@@ -3537,14 +3537,14 @@ describe('GitHub PR comment activity', () => {
       ),
     ).toEqual({ unresolvedReviewThreads: 3 });
 
-    // All resolved explicitly reports 0 (clears persisted counts upstream).
-    expect(
-      parseGhPrCommentActivity(
-        withThreads([{ isResolved: true }, { isResolved: true }], true),
-      ),
-    ).toEqual({ unresolvedReviewThreads: 0 });
-
-    // Truncation flag is set only when unresolved > 0 and earlier pages exist.
+    const resolved = [{ isResolved: true }, { isResolved: true }];
+    expect(parseGhPrCommentActivity(withThreads(resolved))).toEqual({
+      unresolvedReviewThreads: 0,
+    });
+    expect(parseGhPrCommentActivity(withThreads(resolved, true))).toEqual({
+      unresolvedReviewThreads: 0,
+      reviewThreadsHasPreviousPage: true,
+    });
     expect(
       parseGhPrCommentActivity(
         withThreads([{ isResolved: false }, { isResolved: true }], true),
@@ -3552,6 +3552,7 @@ describe('GitHub PR comment activity', () => {
     ).toEqual({
       unresolvedReviewThreads: 1,
       unresolvedReviewThreadsTruncated: true,
+      reviewThreadsHasPreviousPage: true,
     });
   });
 });

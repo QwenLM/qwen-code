@@ -1,0 +1,429 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import type {
+  ManagedAgentSessionSummary,
+  ManagedAgentWorkspace,
+} from './managed-agent-provider';
+
+export const MANAGED_WORKSPACE_FILTER_PREFIX = 'managed:';
+
+export interface ManagedSidebarWorkspaceOption {
+  readonly workspaceId: string;
+  readonly label: string;
+  readonly count?: number;
+}
+
+export interface ManagedSidebarSearchCandidate {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly workspaceId?: string;
+  readonly workspaceLabel?: string;
+  readonly updatedAt?: number;
+  readonly onSelect: () => void;
+}
+
+export interface ManagedSidebarSnapshot {
+  readonly workspaces: readonly ManagedSidebarWorkspaceOption[];
+  readonly searchCandidates: readonly ManagedSidebarSearchCandidate[];
+}
+
+export interface ManagedSidebarHostFilters {
+  readonly workspaceFilter: string;
+  readonly archivedSearchQuery: string;
+  readonly archivedWorkspaceFilter: string;
+  readonly useActionSheet: boolean;
+}
+
+export function isManagedWorkspaceFilter(filter: string): boolean {
+  return (
+    filter.startsWith(MANAGED_WORKSPACE_FILTER_PREFIX) &&
+    filter.length > MANAGED_WORKSPACE_FILTER_PREFIX.length
+  );
+}
+
+export function managedWorkspaceIdFromFilter(
+  filter: string,
+): string | undefined {
+  return isManagedWorkspaceFilter(filter)
+    ? filter.slice(MANAGED_WORKSPACE_FILTER_PREFIX.length)
+    : undefined;
+}
+
+export function toManagedWorkspaceFilterValue(workspaceId: string): string {
+  return `${MANAGED_WORKSPACE_FILTER_PREFIX}${workspaceId}`;
+}
+
+export function buildManagedWorkspaceLabelMap(
+  workspaces: readonly ManagedAgentWorkspace[],
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const ws of workspaces) {
+    map.set(ws.workspaceId, ws.displayName || ws.workspaceId);
+  }
+  return map;
+}
+
+export function matchesManagedSearchQuery(
+  candidate: {
+    sessionId: string;
+    title: string;
+    workspaceId?: string;
+    workspaceLabel?: string;
+  },
+  query: string,
+): boolean {
+  const normalized = query.trim().toLocaleLowerCase();
+  if (!normalized) return true;
+  return `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''}`
+    .toLocaleLowerCase()
+    .includes(normalized);
+}
+
+export function filterManagedArchivedSessions(
+  sessions: readonly ManagedAgentSessionSummary[],
+  options: {
+    searchQuery?: string;
+    workspaceFilter?: string;
+    workspaceNames?: ReadonlyMap<string, string>;
+  },
+): ManagedAgentSessionSummary[] {
+  const filter = options.workspaceFilter ?? 'all';
+  const targetManagedWorkspaceId = managedWorkspaceIdFromFilter(filter);
+  // A local workspace filter or standalone filter excludes cloud/managed rows.
+  if (filter !== 'all' && targetManagedWorkspaceId === undefined) {
+    return [];
+  }
+  const query = options.searchQuery?.trim() ?? '';
+  return sessions.filter((session) => {
+    const wsId = session.workspace?.workspaceId;
+    if (
+      targetManagedWorkspaceId !== undefined &&
+      wsId !== targetManagedWorkspaceId
+    ) {
+      return false;
+    }
+    if (!query) return true;
+    const wsLabel = wsId
+      ? (options.workspaceNames?.get(wsId) ?? wsId)
+      : undefined;
+    return matchesManagedSearchQuery(
+      {
+        sessionId: session.sessionId,
+        title: session.title,
+        workspaceId: wsId,
+        workspaceLabel: wsLabel,
+      },
+      query,
+    );
+  });
+}
+
+export function collectManagedArchivedWorkspaceOptions(
+  sessions: readonly ManagedAgentSessionSummary[],
+  workspaceNames?: ReadonlyMap<string, string>,
+): ManagedSidebarWorkspaceOption[] {
+  const counts = new Map<string, number>();
+  for (const session of sessions) {
+    const wsId = session.workspace?.workspaceId;
+    if (!wsId) continue;
+    counts.set(wsId, (counts.get(wsId) ?? 0) + 1);
+  }
+  return [...counts.entries()].map(([workspaceId, count]) => ({
+    workspaceId,
+    label: workspaceNames?.get(workspaceId) ?? workspaceId,
+    count,
+  }));
+}
+
+export function filterManagedNavigationSessionsForQuery(
+  sessions: readonly ManagedAgentSessionSummary[],
+  query: string,
+  workspaceNames: ReadonlyMap<string, string>,
+): ManagedAgentSessionSummary[] {
+  const normalized = query.trim();
+  if (!normalized) return [...sessions];
+  return sessions.filter((session) => {
+    const wsId = session.workspace?.workspaceId;
+    return matchesManagedSearchQuery(
+      {
+        sessionId: session.sessionId,
+        title: session.title,
+        workspaceId: wsId,
+        workspaceLabel: wsId ? workspaceNames.get(wsId) : undefined,
+      },
+      normalized,
+    );
+  });
+}
+
+export function appendManagedArchivedWorkspaceOptions<
+  T extends { value: string; label: string; count?: number },
+>(
+  options: T[],
+  managedWorkspaces: readonly ManagedSidebarWorkspaceOption[] | undefined,
+  archivedWorkspaceFilter: string,
+): T[] {
+  if (
+    !managedWorkspaces?.length &&
+    !isManagedWorkspaceFilter(archivedWorkspaceFilter)
+  ) {
+    return options;
+  }
+  const seen = new Set(options.map((item) => item.value));
+  const result = [...options];
+  for (const ws of managedWorkspaces ?? []) {
+    const value = toManagedWorkspaceFilterValue(ws.workspaceId);
+    if (seen.has(value)) continue;
+    seen.add(value);
+    result.push({ value, label: ws.label, count: ws.count ?? 0 } as T);
+  }
+  if (
+    isManagedWorkspaceFilter(archivedWorkspaceFilter) &&
+    !seen.has(archivedWorkspaceFilter)
+  ) {
+    const id = managedWorkspaceIdFromFilter(archivedWorkspaceFilter)!;
+    result.push({
+      value: archivedWorkspaceFilter,
+      label: id,
+      count: 0,
+    } as T);
+  }
+  return result;
+}
+
+export function useManagedSidebarBridge({
+  sessions,
+  unfilteredSessions,
+  navigationSummaries,
+  listTitleQuery,
+  lifecycleEnabled,
+  sidebarHostFilters,
+  onWorkspacesChange,
+  onSidebarSnapshotChange,
+  onSelectSession,
+}: {
+  sessions: readonly ManagedAgentSessionSummary[];
+  unfilteredSessions: readonly ManagedAgentSessionSummary[];
+  navigationSummaries: readonly ManagedAgentSessionSummary[];
+  listTitleQuery: string;
+  lifecycleEnabled: boolean;
+  sidebarHostFilters?: ManagedSidebarHostFilters;
+  onWorkspacesChange?: (workspaces: ManagedAgentWorkspace[]) => void;
+  onSidebarSnapshotChange?: (snapshot: ManagedSidebarSnapshot) => void;
+  onSelectSession: (sessionId: string, workspaceId?: string) => void;
+}) {
+  const [knownWorkspaces, setKnownWorkspaces] = useState<
+    ManagedAgentWorkspace[]
+  >([]);
+  const workspaceLabelMap = useMemo(
+    () => buildManagedWorkspaceLabelMap(knownWorkspaces),
+    [knownWorkspaces],
+  );
+  const handleKnownWorkspacesChange = useCallback(
+    (next: ManagedAgentWorkspace[]) => {
+      setKnownWorkspaces(next);
+      onWorkspacesChange?.(next);
+    },
+    [onWorkspacesChange],
+  );
+  const navigationSessions = useMemo(() => {
+    if (!listTitleQuery) return [...navigationSummaries];
+    const localMatches = filterManagedNavigationSessionsForQuery(
+      unfilteredSessions,
+      listTitleQuery,
+      workspaceLabelMap,
+    );
+    const merged = new Map<string, ManagedAgentSessionSummary>();
+    for (const s of sessions) merged.set(s.sessionId, s);
+    for (const s of localMatches) {
+      if (!merged.has(s.sessionId)) merged.set(s.sessionId, s);
+    }
+    return [...merged.values()];
+  }, [
+    listTitleQuery,
+    navigationSummaries,
+    sessions,
+    unfilteredSessions,
+    workspaceLabelMap,
+  ]);
+  const callbackRef = useRef(onSidebarSnapshotChange);
+  callbackRef.current = onSidebarSnapshotChange;
+  const selectRef = useRef(onSelectSession);
+  selectRef.current = onSelectSession;
+  const workspaces = useMemo(
+    () =>
+      knownWorkspaces.map((ws) => ({
+        workspaceId: ws.workspaceId,
+        label: ws.displayName || ws.workspaceId,
+      })),
+    [knownWorkspaces],
+  );
+  const searchCandidates = useMemo(() => {
+    const map = new Map<string, ManagedAgentSessionSummary>();
+    for (const s of unfilteredSessions) map.set(s.sessionId, s);
+    for (const s of navigationSessions) map.set(s.sessionId, s);
+    return [...map.values()]
+      .filter((s) => !lifecycleEnabled || s.lifecycleStatus !== 'archived')
+      .map((s) => {
+        const wsId = s.workspace?.workspaceId;
+        return {
+          sessionId: s.sessionId,
+          title: s.title,
+          workspaceId: wsId,
+          workspaceLabel: wsId
+            ? (workspaceLabelMap.get(wsId) ?? wsId)
+            : undefined,
+          updatedAt: s.updatedAt,
+          onSelect: () => selectRef.current(s.sessionId, wsId),
+        };
+      });
+  }, [
+    lifecycleEnabled,
+    navigationSessions,
+    unfilteredSessions,
+    workspaceLabelMap,
+  ]);
+  const hasCallback = onSidebarSnapshotChange !== undefined;
+  useEffect(() => {
+    callbackRef.current?.({ workspaces, searchCandidates });
+  }, [hasCallback, workspaces, searchCandidates]);
+  const filter = sidebarHostFilters?.workspaceFilter ?? 'all';
+  const managedWorkspaceFilterId =
+    filter === 'all'
+      ? undefined
+      : (managedWorkspaceIdFromFilter(filter) ?? '__none__');
+  return {
+    navigationSessions,
+    workspaceLabelMap,
+    handleKnownWorkspacesChange,
+    managedWorkspaceFilterId,
+  };
+}
+
+export function shouldHideManagedWorkspaces(workspaceFilter: string): boolean {
+  return (
+    workspaceFilter !== 'all' && !isManagedWorkspaceFilter(workspaceFilter)
+  );
+}
+
+export function shouldResetArchivedWorkspaceFilter(
+  effectiveArchiveType: string,
+  archivedWorkspaceFilter: string,
+): boolean {
+  if (
+    effectiveArchiveType === 'channels' &&
+    archivedWorkspaceFilter === '__standalone__'
+  ) {
+    return true;
+  }
+  if (effectiveArchiveType === 'cloud') {
+    return (
+      archivedWorkspaceFilter !== 'all' &&
+      !isManagedWorkspaceFilter(archivedWorkspaceFilter)
+    );
+  }
+  return (
+    effectiveArchiveType !== 'all' &&
+    isManagedWorkspaceFilter(archivedWorkspaceFilter)
+  );
+}
+
+/**
+ * Coordinates WebShellSidebar's filter/sheet state with ManagedSessionsPage
+ * and retains legacy DOM-slot reparenting when no structured snapshot is supplied.
+ */
+export function useManagedSidebarHostSync({
+  searchOpen,
+  onDismissSearch,
+  filters,
+  onManagedHostFiltersChange,
+}: {
+  searchOpen: boolean;
+  onDismissSearch: () => void;
+  filters: ManagedSidebarHostFilters;
+  onManagedHostFiltersChange?: (filters: ManagedSidebarHostFilters) => void;
+}) {
+  const [managedSearchSlot, setManagedSearchSlot] =
+    useState<HTMLDivElement | null>(null);
+  const [managedHomeNode, setManagedHomeNode] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const [managedHostNode, setManagedHostNode] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const onFiltersRef = useRef(onManagedHostFiltersChange);
+  onFiltersRef.current = onManagedHostFiltersChange;
+  const hasFiltersCallback = onManagedHostFiltersChange !== undefined;
+  const {
+    workspaceFilter,
+    archivedSearchQuery,
+    archivedWorkspaceFilter,
+    useActionSheet,
+  } = filters;
+  useEffect(() => {
+    onFiltersRef.current?.({
+      workspaceFilter,
+      archivedSearchQuery,
+      archivedWorkspaceFilter,
+      useActionSheet,
+    });
+  }, [
+    hasFiltersCallback,
+    workspaceFilter,
+    archivedSearchQuery,
+    archivedWorkspaceFilter,
+    useActionSheet,
+  ]);
+
+  useLayoutEffect(() => {
+    if (!managedHostNode) return;
+    if (searchOpen && managedSearchSlot) {
+      managedSearchSlot.appendChild(managedHostNode);
+      return () => {
+        managedHomeNode?.appendChild(managedHostNode);
+      };
+    }
+  }, [searchOpen, managedSearchSlot, managedHomeNode, managedHostNode]);
+
+  const dismissRef = useRef(onDismissSearch);
+  dismissRef.current = onDismissSearch;
+  useEffect(() => {
+    if (!managedHostNode || !searchOpen) return;
+    const dismiss = (event: Event) => {
+      const target = event.target;
+      if (
+        !(target instanceof Element) ||
+        !target.closest('[data-managed-session-id]')
+      )
+        return;
+      if (
+        event instanceof KeyboardEvent &&
+        (event.isComposing ||
+          event.keyCode === 229 ||
+          (event.key !== 'Enter' && event.key !== ' '))
+      )
+        return;
+      dismissRef.current();
+    };
+    managedHostNode.addEventListener('click', dismiss);
+    managedHostNode.addEventListener('keydown', dismiss);
+    return () => {
+      managedHostNode.removeEventListener('click', dismiss);
+      managedHostNode.removeEventListener('keydown', dismiss);
+    };
+  }, [managedHostNode, searchOpen]);
+
+  return { setManagedSearchSlot, setManagedHomeNode, setManagedHostNode };
+}

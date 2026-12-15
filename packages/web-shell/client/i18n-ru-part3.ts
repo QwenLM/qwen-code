@@ -137,6 +137,10 @@ export const RU_PART3: Record<
   'editor.historyUnpin': 'Открепить',
   'editor.historySend': 'Отправить',
   'editor.historyDelete': 'Удалить из истории',
+  'editor.historyMore': 'Ещё действия',
+  'editor.historyCancel': 'Отмена',
+  'editor.historyDeletePrompt': 'Удалить эту запись из истории?',
+  'editor.historyDeleteConfirm': 'Удалить',
   'editor.newSessionSuggestionTitle': 'Похоже на новую тему',
   'editor.newSessionSuggestionStart': 'Отправить в новой сессии',
   'editor.btwSuggestionTitle': 'Похоже на побочный вопрос',
@@ -427,6 +431,30 @@ export const RU_PART3: Record<
   'watchManagement.ended': 'Завершены',
   'watchManagement.search': 'Номер, репозиторий или название сеанса',
   'watchManagement.noResults': 'Нет совпадений',
+  'prLinks.bound': 'Привязано',
+  'prLinks.verify': 'Наблюдение Verify',
+  'prLinks.unknown': 'Неизвестно',
+  'prLinks.partial': 'Часть связей PR или истории Channel недоступна.',
+  'prLinks.threads': 'Нерешённые обсуждения',
+  'prLinks.conflicts': 'Состояние слияния',
+  'prLinks.history': 'Недавние Channel',
+  'prLinks.mergeable.mergeable': 'Готов к слиянию',
+  'prLinks.mergeable.conflicting': 'Есть конфликты',
+  'prLinks.lifecycle.link':
+    'Связать задачу (отключить при закрытии или слиянии PR)',
+  'prLinks.lifecycle.pause': 'Приостановить задачу',
+  'prLinks.lifecycle.resume': 'Возобновить задачу',
+  'prLinks.lifecycle.stop': 'Отключить и отвязать',
+  'prLinks.lifecycle.stale': 'Задача изменилась — обновите и повторите.',
+  'prLinks.lifecycle.unlinked': 'Не связано',
+  'prLinks.role.fix': 'Автоисправление',
+  'prLinks.role.review': 'Ревью',
+  'prLinks.role.verify': 'Проверка',
+  'prLinks.state.active': 'Активно',
+  'prLinks.state.paused': 'Пауза',
+  'prLinks.state.closed': 'Закрыт',
+  'prLinks.state.merged': 'Влит',
+  'autofixPrWatches.rowKind': 'Автоисправление',
   'watchManagement.here': 'Этот сеанс',
   'watchManagement.other': 'Другой сеанс',
   'watchManagement.interval': (v) => `Каждые ${v?.minutes} мин`,
@@ -440,7 +468,7 @@ export const RU_PART3: Record<
   'watchManagement.none': 'Нет проверок',
   'autofixPrWatches.title': 'Наблюдение за PR',
   'autofixPrWatches.description':
-    'Наблюдения /autofix-pr ваших рабочих областей: что сделал каждый раунд и что ждёт вас.',
+    'Привязанные сессии, наблюдения Verify и Autofix, а также недавние события GitHub Channel. Наблюдение не означает выполнение.',
   'autofixPrWatches.empty':
     'Наблюдений /autofix-pr ещё нет. Запустите /autofix-pr <PR> в сессии, чтобы начать.',
   'autofixPrWatches.loadFailed': 'Не удалось загрузить наблюдения за PR',
@@ -498,7 +526,7 @@ export const RU_PART3: Record<
   'autofixPr.action.needsHuman': (v) => `Ждёт вас (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `Открыть наблюдение /autofix-pr для PR #${v?.number ?? ''}`,
-  'autofixPr.sessionTitle': (v) => `Автоисправление PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `Наблюдение за PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': 'Отслеживать пулл-реквест',
   'autofixPr.dialog.workspace': 'Рабочая область',
   'autofixPr.dialog.prLabel': 'Пулл-реквест',
@@ -519,7 +547,7 @@ export const RU_PART3: Record<
   'autofixPr.dialog.instructionsPlaceholder':
     'например: Не менять публичный API',
   'autofixPr.dialog.cancel': 'Отмена',
-  'autofixPr.dialog.submit': 'Запустить автоисправление',
+  'autofixPr.dialog.submit': 'Начать наблюдение',
   'autofixPr.dialog.openWatch': 'Открыть наблюдение',
   'autofixPr.dialog.alreadyWatched':
     'Для этого пулл-реквеста уже идёт активное наблюдение.',
@@ -657,6 +685,10 @@ export const RU_PART3: Record<
     'Доступ к локальным файлам заблокирован во фрейме с другого источника. Откройте Web Shell в отдельной вкладке браузера, чтобы подключить каталог.',
   'localFiles.blocker.unsupportedBrowser':
     'В этом браузере нет File System Access API. Чтобы подключить локальный каталог, используйте Chrome или Edge.',
+  'localFiles.blocker.mobileUnsupported':
+    'Этот мобильный браузер не может подключить локальный каталог. Откройте Web Shell на настольном компьютере в Chrome или Edge.',
+  'localFiles.blocker.mobileInsecureContext':
+    'Эта страница не в безопасном контексте, браузер не даст доступ к локальным файлам. Откройте Web Shell по https в Chrome 132+ на Android или используйте Chrome или Edge на компьютере (браузеры iOS не поддерживают доступ к каталогам).',
   'localFiles.blocker.workspaceIneligible':
     'Рабочая область этого диалога не может принять локальный каталог (нет доверия или live-область). Используйте сессию в доверенной обычной рабочей области.',
   'localFiles.blocker.workspaceResolving':
@@ -774,6 +806,8 @@ export const RU_PART3: Record<
   'sidebar.sessionLinkCopied': 'Ссылка на сессию скопирована',
   'sidebar.sessionLinkCopyFailed': 'Не удалось скопировать ссылку на сессию',
   'sidebar.actionBusy': 'Операция выполняется',
+  'sidebar.pullRequests': 'Запросы на слияние',
+  'sidebar.sessionDetails': 'Сведения о сессии',
   'sidebar.workspaceUntrusted': 'нет доверия',
   'sidebar.manageWorkspaces': 'Управление рабочими областями…',
   'sidebar.collapseAllWorkspaces': 'Свернуть все рабочие области',
@@ -1042,6 +1076,7 @@ export const RU_PART3: Record<
   'sidebar.searchNavigate': 'Перейти',
   'sidebar.searchOpen': 'Открыть',
   'sidebar.rename': 'Переименовать',
+  'sidebar.branch': 'Создать ветку чата',
   'sidebar.export': 'Экспортировать запись диалога',
   'sidebar.exportFailed': 'Не удалось экспортировать сессию',
   'sidebar.delete': 'Удалить',
