@@ -2,7 +2,7 @@
 
 Run Qwen Code as an HTTP daemon so multiple clients (IDE plugins, web UIs, CI scripts, custom CLIs) can share agent sessions over HTTP + Server-Sent Events instead of each spawning their own subprocess.
 
-> **Status:** Experimental. The daemon supports local and remote Web Shell/API deployments. Before exposing it beyond loopback, review [Authentication](#authentication) and the [deployment threat model](#default-deployment-threat-model).
+> The daemon supports local and remote Web Shell/API deployments. Before exposing it beyond loopback, review [Authentication](#authentication) and the [deployment threat model](#default-deployment-threat-model).
 
 To connect over Wi-Fi and install the Web Shell on your home screen, see [Use Qwen Code on a phone or tablet](./qwen-serve-mobile.md).
 

@@ -7,6 +7,10 @@ import {
   collectCompletedToolSummaryEntries,
   type ToolSummaryKind,
 } from './messages/ToolGroup';
+import {
+  localizeToolDisplayName,
+  sanitizeControlChars,
+} from './messages/toolFormatting';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 
 type Translate = ReturnType<typeof useI18n>['t'];
@@ -153,6 +157,40 @@ export function TurnSummaryItems({
   );
 }
 
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
+function singleEditName(tools: ACPToolCall[]) {
+  let path: string | undefined;
+  for (const { args, content, locations } of tools) {
+    const candidates = [
+      args?.file_path,
+      args?.filePath,
+      args?.path,
+      ...(content ?? []).map((item) => item.path),
+      ...(locations ?? []).map((location) => location.file),
+    ];
+    const target = candidates.find((value) => value !== undefined);
+    if (
+      typeof target !== 'string' ||
+      candidates.some((value) => value !== undefined && value !== target) ||
+      (path !== undefined && path !== target)
+    ) {
+      return;
+    }
+    path = target;
+  }
+  const name = path?.split(path.startsWith('/') ? '/' : /[\\/]/).pop();
+  if (
+    !name ||
+    name === '.' ||
+    name === '..' ||
+    name.trim() !== name ||
+    /[\t\n\u2028\u2029]/.test(name)
+  )
+    return;
+  return sanitizeControlChars(name) === name ? name : undefined;
+}
+
 export const TurnExecution = memo(function TurnExecution({
   tools,
   compactIcons = false,
@@ -169,6 +207,36 @@ export const TurnExecution = memo(function TurnExecution({
     if (tool.status === 'completed') completed.push(tool);
   }
   const actions = collectCompletedToolSummaryEntries(completed, t, false, true);
+  if (
+    typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+    completed.length === tools.length &&
+    actions.length === 1 &&
+    actions[0].kind === 'editedFiles'
+  ) {
+    const name = singleEditName(completed);
+    if (name) {
+      const label = `${localizeToolDisplayName('edit', t)} ${name}`;
+      return (
+        <span
+          data-turn-execution
+          data-turn-execution-mode={compactIcons ? 'icons' : undefined}
+          data-turn-stat="editedFiles"
+          className={
+            compactIcons
+              ? turnCollapseStyles.iconStat
+              : turnCollapseStyles.executionGroup
+          }
+          title={label}
+          aria-label={label}
+        >
+          {compactIcons && <TurnStatIcon kind="editedFiles" />}
+          <span className={turnCollapseStyles.editName}>
+            {compactIcons ? name : label}
+          </span>
+        </span>
+      );
+    }
+  }
   const stats: Array<{
     kind: TurnStatIconKind;
     count: number;
