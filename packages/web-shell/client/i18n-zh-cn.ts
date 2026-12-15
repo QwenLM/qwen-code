@@ -36,6 +36,7 @@ import { SPREADSHEET_MESSAGES_ZH } from './components/artifacts/spreadsheet-mess
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH } from './components/dialogs/daemon-ops-messages.js';
+import { WORKSPACE_PRS_S2_MESSAGES_ZH } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
@@ -1765,6 +1766,11 @@ export const ZH: Messages = {
   'contextUsage.skills': 'Skills',
   'contextUsage.systemPrompt': '系统提示词',
   'contextUsage.title': '上下文使用情况',
+  'contextUsage.sampledAt': (v) => `读取于 ${v?.time}`,
+  'contextUsage.samples': (v) => `最近 ${v?.count} 次读数`,
+  'contextUsage.beforeCompression': '距自动压缩还剩',
+  'contextUsage.composition': '估算明细',
+  'contextUsage.ofUsed': '占已用量',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': '已用',
   'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
@@ -5599,6 +5605,7 @@ export const ZH: Messages = {
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH,
   ...OVERVIEW_MESSAGES_ZH,
   ...DAEMON_OPS_MESSAGES_ZH,
+  ...WORKSPACE_PRS_S2_MESSAGES_ZH,
   ...WATCH_FLEET_MESSAGES_ZH,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
