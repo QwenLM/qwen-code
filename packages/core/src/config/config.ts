@@ -104,6 +104,7 @@ import {
   resolveContentGeneratorConfigWithSources,
 } from '../core/contentGenerator.js';
 import { tokenLimit } from '../core/tokenLimits.js';
+import { applyLocalServerContextWindowProbe } from '../providers/model-discovery.js';
 import {
   getRuntimeContentGenerator,
   isTopLevelSession,
@@ -880,6 +881,8 @@ export interface ExtensionInstallMetadata {
   installId?: string;
   /** Deterministic version locator key for multi-version store entries. */
   versionKey?: string;
+  /** Optional opaque caller-supplied source digest (e.g. archive SHA-256). */
+  sourceDigest?: string;
   credentialPersistence?: 'stored';
   originSource?: ExtensionOriginSource;
   releaseTag?: string; // Only present for github-release and npm installs.
@@ -5389,7 +5392,11 @@ export class Config {
     return (
       this.getContentGeneratorConfig()?.contextWindowSize ??
       this.modelsConfig.getGenerationConfig().contextWindowSize ??
-      tokenLimit(this.getModel(), 'input')
+      tokenLimit(this.getModel(), 'input', {
+        baseUrl:
+          this.getContentGeneratorConfig()?.baseUrl ??
+          this.modelsConfig.getGenerationConfig().baseUrl,
+      })
     );
   }
 
@@ -5832,6 +5839,12 @@ export class Config {
     );
     const newContentGeneratorConfig = config;
     const requestModel = getRequestModel(newContentGeneratorConfig);
+    await applyLocalServerContextWindowProbe(
+      newContentGeneratorConfig,
+      sources,
+      authMethod,
+      requestModel,
+    );
     const deepSeekRoute =
       getBuiltinDeepSeekReasoning({
         ...priorGeneration,
@@ -6845,7 +6858,11 @@ export class Config {
   getModelPreferenceContextLimit(): number {
     return (
       this.modelPreferenceDefaults?.contextWindowSize ??
-      tokenLimit(stripRuntimeSnapshotPrefix(this.getModel()), 'input')
+      tokenLimit(stripRuntimeSnapshotPrefix(this.getModel()), 'input', {
+        baseUrl:
+          this.getContentGeneratorConfig()?.baseUrl ??
+          this.modelsConfig.getGenerationConfig().baseUrl,
+      })
     );
   }
 
@@ -6908,7 +6925,9 @@ export class Config {
       const contextWindow = preference?.contextWindow;
       const contextLimit =
         defaults.contextWindowSize ??
-        tokenLimit(stripRuntimeSnapshotPrefix(config.model), 'input');
+        tokenLimit(stripRuntimeSnapshotPrefix(config.model), 'input', {
+          baseUrl: config.baseUrl,
+        });
       config.contextWindowSize = defaults.contextWindowSize;
       sources['contextWindowSize'] = defaults.contextWindowSource;
       if (
