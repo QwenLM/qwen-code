@@ -351,6 +351,7 @@ import {
 } from '../utils/sessionIdContext.js';
 import { Storage } from './storage.js';
 import { SESSION_RECENCY_SUFFIX } from '../services/session-recency.js';
+import { SESSION_CWD_SIDECAR_SUFFIX } from '../services/session-cwd-sidecar.js';
 import {
   ChatRecordingService,
   type ChatRecordingFailureEvent,
@@ -1129,7 +1130,7 @@ export interface ConfigParameters {
    * `'full'` renders name + description (default for direct Config construction,
    * preserving existing behavior); `'names'` renders names only, with
    * descriptions discovered on demand via the Skill tool's `query` parameter.
-   * Sourced from `settings.skills.listing` (product default `'names'`).
+   * Sourced from `settings.skills.listing` (product default `'full'`).
    */
   skillListingMode?: 'full' | 'names';
   /**
@@ -8027,6 +8028,7 @@ export class Config {
       `${this.sessionId}.artifacts.json`,
       `${this.sessionId}.goal.json`,
       `${this.sessionId}.attribution.json`,
+      `${this.sessionId}${SESSION_CWD_SIDECAR_SUFFIX}`,
     ].map((fileName) => ({
       from: path.join(oldStorage.getProjectDir(), 'chats', fileName),
       to: path.join(newStorage.getProjectDir(), 'chats', fileName),
@@ -8204,6 +8206,13 @@ export class Config {
     }
     this.targetDir = expected;
     this.cwd = expected;
+    const recorder = this.chatRecordingService;
+    if (
+      recorder &&
+      typeof recorder.writeWorkingDirectoryMarker === 'function'
+    ) {
+      recorder.writeWorkingDirectoryMarker(expected);
+    }
     await this.hookSystem?.refreshFileWatchingForWorkingDirectory();
     resetPreloadedContentGenerator(this.contentGenerator);
     await this.refreshCurrentRuntimeStatus(expected);

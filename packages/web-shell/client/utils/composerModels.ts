@@ -4,6 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonWorkspaceProvidersStatus } from '@qwen-code/sdk/daemon';
+
+export function isUnconfiguredWorkspace(
+  providers: DaemonWorkspaceProvidersStatus | undefined,
+  cwd: string | undefined,
+): boolean {
+  if (!providers?.initialized || providers.workspaceCwd !== cwd) return false;
+  // A fresh daemon reports the discontinued OAuth placeholder as its model.
+  return (
+    !providers.errors?.length &&
+    !providers.current?.authType &&
+    (!providers.current?.modelId ||
+      providers.current.modelId === 'coder-model') &&
+    providers.providers.every(
+      (provider) => provider.status === 'ok' && !provider.current,
+    )
+  );
+}
+
 /**
  * Model IDs hidden from the composer's model picker — internal / duplicate
  * entries that must not be user-selectable. Shared by the main chat composer

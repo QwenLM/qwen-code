@@ -11185,6 +11185,24 @@ describe('Server Config (config.ts)', () => {
     });
   });
 
+  it('relocateWorkingDirectory refreshes the durable session cwd marker', async () => {
+    const config = makeConfig();
+    const writeWorkingDirectoryMarker = vi.fn();
+    internals(config).chatRecordingService = {
+      hasWriteOwnership: () => false,
+      resetStoragePaths: vi.fn(),
+      writeWorkingDirectoryMarker,
+    };
+
+    await config.relocateWorkingDirectory(
+      NEW_DIR,
+      NEW_DIR,
+      SKIP_MOVE_SIDE_EFFECTS,
+    );
+
+    expect(writeWorkingDirectoryMarker).toHaveBeenCalledWith(NEW_DIR);
+  });
+
   it('relocateWorkingDirectory should carry the session pr-bound callback to the fresh SessionService', async () => {
     // The callback is registered once at session init; relocation resets
     // sessionService, so a later `gh pr create` must still reach it.
@@ -11297,6 +11315,7 @@ describe('Server Config (config.ts)', () => {
       '.branch.json',
       '.artifacts.json',
       '.goal.json',
+      '.cwd.json',
       '.attribution.json',
     ]);
     mockProcessCwd(NEW_DIR);
