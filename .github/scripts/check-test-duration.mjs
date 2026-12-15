@@ -164,17 +164,39 @@ export function discoverJunitFiles(repoRoot) {
 }
 
 export function evaluateDurations(suites, changedFiles) {
+  // `null` means the PR file list could not be read, which is not the same
+  // statement as an empty list: only the latter proves nothing was touched.
+  const changedFilesAvailable = changedFiles !== null;
   const changedSet = new Set(
-    Array.from(changedFiles, (p) => p.replace(/\\/g, '/')),
+    Array.from(changedFiles ?? [], (p) => p.replace(/\\/g, '/')),
   );
 
-  // Merge duplicate suite entries for the same path if a test file was retried.
+  // Merge duplicate suite entries for the same path if a test file was retried:
+  // keep the longest run's file-level numbers, but union slow-case observations
+  // so a slow case seen only in a shorter run still warns.
   const byPath = new Map();
   for (const suite of suites) {
     const existing = byPath.get(suite.path);
-    if (!existing || suite.timeSec > existing.timeSec) {
-      byPath.set(suite.path, suite);
+    if (!existing) {
+      byPath.set(suite.path, {
+        ...suite,
+        slowCases: suite.slowCases.map((testCase) => ({ ...testCase })),
+      });
+      continue;
     }
+    if (suite.timeSec > existing.timeSec) {
+      existing.timeSec = suite.timeSec;
+      existing.tests = suite.tests;
+      existing.skipped = suite.skipped;
+    }
+    for (const testCase of suite.slowCases) {
+      const seen = existing.slowCases.find((c) => c.name === testCase.name);
+      if (!seen) existing.slowCases.push({ ...testCase });
+      else if (testCase.timeSec > seen.timeSec) seen.timeSec = testCase.timeSec;
+    }
+  }
+  for (const suite of byPath.values()) {
+    suite.slowCases.sort((a, b) => b.timeSec - a.timeSec);
   }
   const unique = Array.from(byPath.values());
 
@@ -193,6 +215,7 @@ export function evaluateDurations(suites, changedFiles) {
 
   return {
     totalSuites: unique.length,
+    changedFilesAvailable,
     prSuites,
     slowPrFiles: prSuites.filter((s) => s.isSlowFile),
     slowPrCaseFiles: prSuites.filter((s) => s.hasSlowCases),
@@ -268,7 +291,9 @@ export function renderSummary(report, { shard = '' } = {}) {
     lines.push('');
   } else {
     lines.push(
-      `No PR-touched test files ran in this shard (${report.totalSuites} suites measured).`,
+      report.changedFilesAvailable
+        ? `No PR-touched test files ran in this shard (${report.totalSuites} suites measured).`
+        : `PR file list unavailable — reporting shard-wide timings only (${report.totalSuites} suites measured).`,
       '',
     );
   }
@@ -334,7 +359,9 @@ async function main() {
     }
   }
 
-  let changedFiles = [];
+  // Stays null until the list is actually read, so an unread list is reported
+  // as unavailable rather than as "no PR-touched test files ran".
+  let changedFiles = null;
   if (GITHUB_TOKEN && GITHUB_REPOSITORY && PR_NUMBER) {
     try {
       const { files, truncated } = await fetchChangedFiles({

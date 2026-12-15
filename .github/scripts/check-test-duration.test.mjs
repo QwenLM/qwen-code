@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -149,6 +151,89 @@ test('evaluateDurations filters warnings to PR-touched files while keeping shard
   assert.match(summary, /legacy-monolith\.test\.ts/);
 });
 
+test('evaluateDurations merges retried suites without dropping slow cases', () => {
+  const suites = [
+    {
+      path: 'packages/cli/src/retry.test.ts',
+      timeSec: 4.0,
+      tests: 3,
+      skipped: 0,
+      slowCases: [{ name: 'flaky slow case', timeSec: 3.8 }],
+    },
+    // Longer rerun of the same file, with no slow case of its own.
+    {
+      path: 'packages/cli/src/retry.test.ts',
+      timeSec: 9.0,
+      tests: 4,
+      skipped: 0,
+      slowCases: [],
+    },
+    {
+      path: 'packages/cli/src/dup.test.ts',
+      timeSec: 5.0,
+      tests: 1,
+      skipped: 0,
+      slowCases: [{ name: 'same case', timeSec: 3.5 }],
+    },
+    {
+      path: 'packages/cli/src/dup.test.ts',
+      timeSec: 6.0,
+      tests: 1,
+      skipped: 0,
+      slowCases: [{ name: 'same case', timeSec: 4.5 }],
+    },
+  ];
+
+  const report = evaluateDurations(suites, [
+    'packages/cli/src/retry.test.ts',
+    'packages/cli/src/dup.test.ts',
+  ]);
+
+  assert.equal(report.totalSuites, 2);
+  const byPath = Object.fromEntries(report.prSuites.map((s) => [s.path, s]));
+  const retry = byPath['packages/cli/src/retry.test.ts'];
+  // The longest run still supplies the file-level numbers...
+  assert.equal(retry.timeSec, 9.0);
+  assert.equal(retry.tests, 4);
+  // ...but a slow case seen only in the shorter run is not dropped.
+  assert.deepEqual(retry.slowCases, [
+    { name: 'flaky slow case', timeSec: 3.8 },
+  ]);
+  // A case slow in both runs warns once, at its longest observation.
+  assert.deepEqual(byPath['packages/cli/src/dup.test.ts'].slowCases, [
+    { name: 'same case', timeSec: 4.5 },
+  ]);
+  assert.equal(renderAnnotations(report).length, 2);
+});
+
+test('an unreadable PR file list is not reported as "no PR-touched tests ran"', () => {
+  const suites = [
+    {
+      path: 'packages/core/src/b.test.ts',
+      timeSec: 2.0,
+      tests: 4,
+      skipped: 0,
+      slowCases: [],
+    },
+  ];
+
+  // Control: a lookup that succeeded and matched nothing still says so.
+  const known = evaluateDurations(suites, []);
+  assert.equal(known.changedFilesAvailable, true);
+  assert.match(
+    renderSummary(known, { shard: '1' }),
+    /No PR-touched test files ran in this shard \(1 suites measured\)\./,
+  );
+
+  const unknown = evaluateDurations(suites, null);
+  assert.equal(unknown.changedFilesAvailable, false);
+  const summary = renderSummary(unknown, { shard: '1' });
+  assert.ok(!summary.includes('No PR-touched test files ran'));
+  assert.match(summary, /PR file list unavailable/);
+  // Shard-wide timings are still reported.
+  assert.match(summary, /packages\/core\/src\/b\.test\.ts/);
+});
+
 test('discoverJunitFiles finds expected workspace junit.xml paths without traversing node_modules', () => {
   const dir = mkdtempSync(join(tmpdir(), 'check-test-duration-'));
   try {
@@ -278,5 +363,57 @@ test('ci.yml wires Report PR test durations in test job and registers test in HE
       line?.includes('.github/scripts/check-test-duration.test.mjs'),
       `${list} must run this test`,
     );
+  }
+});
+
+test('the reporter falls back to shard-wide timings when the PR file lookup fails', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'check-test-duration-main-'));
+  try {
+    // curl exits 22 on an HTTP error under -f, which curlJson turns into a throw.
+    const bin = join(dir, 'bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'curl'), '#!/bin/sh\nexit 22\n');
+    chmodSync(join(bin, 'curl'), 0o755);
+
+    const repo = join(dir, 'repo');
+    mkdirSync(join(repo, 'packages/core'), { recursive: true });
+    writeFileSync(
+      join(repo, 'packages/core/junit.xml'),
+      `<testsuites><testsuite name="src/a.test.ts" tests="1" time="1.5">
+<testcase classname="src/a.test.ts" name="ok" time="1.5" />
+</testsuite></testsuites>`,
+    );
+    const stepSummary = join(dir, 'step-summary.md');
+    writeFileSync(stepSummary, '');
+
+    const result = spawnSync(
+      process.execPath,
+      [join(repoRoot, '.github/scripts/check-test-duration.mjs')],
+      {
+        cwd: repo,
+        encoding: 'utf8',
+        env: {
+          PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_TOKEN: 'test-token',
+          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+          PR_NUMBER: '20761',
+          SHARD: '1',
+          GITHUB_STEP_SUMMARY: stepSummary,
+        },
+      },
+    );
+
+    // Advisory: a failed lookup must never fail the step.
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(
+      result.stdout,
+      /::warning::test duration: could not fetch PR file list/,
+    );
+    const summary = readFileSync(stepSummary, 'utf8');
+    assert.ok(!summary.includes('No PR-touched test files ran'), summary);
+    assert.match(summary, /PR file list unavailable/);
+    assert.match(summary, /packages\/core\/src\/a\.test\.ts/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
