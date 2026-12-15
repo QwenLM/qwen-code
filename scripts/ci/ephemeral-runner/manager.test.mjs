@@ -1606,7 +1606,15 @@ test('starts through a symlink and reports invalid configuration', async (t) => 
     process.execPath,
     [link, join(f.config.stateDir, 'missing.json')],
     {
-      env: { ...process.env, GH_TOKEN: 'test-only' },
+      // A runner behind an egress proxy exports NODE_USE_ENV_PROXY, which
+      // makes every spawned node print `[UNDICI-EHPA]` before the code under
+      // test runs. Suppress that one warning code; others still arrive.
+      env: {
+        ...process.env,
+        GH_TOKEN: 'test-only',
+        NODE_OPTIONS:
+          `${process.env['NODE_OPTIONS'] ?? ''} --disable-warning=UNDICI-EHPA`.trim(),
+      },
       encoding: 'utf8',
     },
   );
