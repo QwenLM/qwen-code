@@ -229,11 +229,13 @@ Covered immediately:
   non-serialized `markApiHistoryDeliveredNotificationTurn` symbol on the
   projected `Content` for both record shapes, and `LlmChat.sendMessageStream`
   attaches the same symbol on live notification turns so `effectiveHistoryEnd`
-  keeps failed delivered notification turns classifiable as
+  keeps a failed delivered notification turn classifiable as
   `interrupted_prompt` on record-derived callers AND `Content[]`-only callers
   (daemon live/restored recovery and headless `continueInterrupted`), while
-  unadmitted, pre-send-cancelled, and restore-only
-  `background_notification_delivery` records stay cold and trim to `clean`.
+  unadmitted and restore-only `background_notification_delivery` records stay
+  cold and trim to `clean`, as does a pre-send-cancelled turn on the
+  record-derived path. Both `Content[]`-only claims hold for the turn's own
+  first send; see "Not covered yet" for the two cases where they do not.
   `session-recovery.ts` forwards `trailingSystemNotifications` and
   `effectiveHistoryEnd` narrows the trim to it, so an entry is only trimmed
   when its shape matches, it is not marked as a delivered notification turn,
@@ -244,6 +246,28 @@ Not covered yet:
 - A model text stream that disconnects midway but leaves a tail that looks like
   ordinary model text.
 - Fine-grained distinction between graceful abort and unknown crash.
+- A **continuation** of a delivered notification turn that fails again. The
+  mark is granted where the turn's own first send is admitted, and a
+  continuation's first round is `SendMessageType.Retry` (the `firstRoundType`
+  choice in `Session.prompt`), so neither the daemon's `isFirstRound` option nor
+  `LlmClient`'s `Notification || Teammate` condition re-establishes it.
+  `stripOrphanedUserEntriesFromHistory` pops the marked entry and the send path
+  rebuilds an unmarked envelope, so live recovery reports `clean` while a reload
+  of the same transcript still reports `interrupted_prompt` from the persisted
+  mark. Closing it means carrying "this interrupted turn was a delivered
+  notification" from the recovery plan into the continue send, which lands in
+  the foreground continue branch rather than in the notification path.
+- A **pre-send-cancelled** notification turn read live by a `Content[]`-only
+  caller. The cancel path keeps the whole unsent message, so the live tail can be
+  `[<system-reminder>, <task-notification>]`, while
+  `isSystemNotificationContent` requires _every_ part to be an envelope: the
+  reminder part fails the shape gate, nothing trims, and the live verdict is
+  `interrupted_prompt` — a continuation offer for a turn the user deliberately
+  cancelled — where the envelope-only cold record reloads as `clean`. Letting the
+  shape predicate accept a leading `<system-reminder>` would close the
+  divergence, but it changes trim behavior and the predicate's own rule is that
+  it can never widen the trim: a genuine user prompt that merely pasted an
+  envelope must still be kept.
 - A notification turn the `LlmClient` send path **admitted but never offered to
   the model**. The stamp is written where the turn's user entry is recorded,
   which sits above every pre-send refusal gate in `LlmClient.sendMessageStream`
