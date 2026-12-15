@@ -45,14 +45,20 @@ describe('web-shell-visuals.yml install and baseline-cache contract', () => {
   it('keeps client unit-test and markdown edits out of the visual triggers', () => {
     // Pure unit-test or markdown edits inside packages/web-shell/client cannot
     // change rendered pixels and must not trigger the ~30-60m visual capture.
+    // GitHub paths evaluation is last-match-wins, so each `!` exclusion must
+    // appear after the broad `packages/web-shell/client/**` inclusion.
+    const paths = doc.on.pull_request.paths;
+    const clientGlobIndex = paths.indexOf('packages/web-shell/client/**');
+    assert.ok(clientGlobIndex >= 0, 'client/** inclusion must be present');
     for (const excluded of [
       '!packages/web-shell/client/**/*.test.ts',
       '!packages/web-shell/client/**/*.test.tsx',
       '!packages/web-shell/client/**/*.md',
     ]) {
+      const excludedIndex = paths.indexOf(excluded);
       assert.ok(
-        doc.on.pull_request.paths.includes(excluded),
-        `${excluded} must be excluded from visual capture triggers`,
+        excludedIndex > clientGlobIndex,
+        `${excluded} must appear after packages/web-shell/client/**`,
       );
     }
   });
@@ -102,19 +108,64 @@ describe('web-shell-visuals.yml install and baseline-cache contract', () => {
   });
 
   it('reuses an exact baseline cache hit and saves only a clean capture', () => {
+    const clearDirs = steps.find(
+      (step) => step.name === 'Clear stale capture dirs',
+    );
+    const stageVisuals = steps.find((step) => step.id === 'stage_visuals');
+    const baseCacheKey = steps.find((step) => step.id === 'base_cache_key');
     const capture = steps.find(
       (step) => step.name === 'Capture before (base) screenshots',
+    );
+    const compose = steps.find(
+      (step) =>
+        step.name === 'Compose before/after and keep only changed views',
     );
     const baseCacheRestore = steps.find((step) => step.id === 'base_cache');
     const baseInstall = steps.find((step) => step.id === 'base_install');
     const baseCacheSave = steps.find(
       (step) => step.name === 'Save before (base) screenshots cache',
     );
+    assert.ok(
+      steps.indexOf(stageVisuals) >= 0 &&
+        steps.indexOf(stageVisuals) < steps.indexOf(baseCacheKey) &&
+        steps.indexOf(baseCacheKey) < steps.indexOf(baseCacheRestore) &&
+        steps.indexOf(baseCacheRestore) < steps.indexOf(baseInstall) &&
+        steps.indexOf(baseInstall) < steps.indexOf(capture),
+      'staging must run before key computation, cache restore, base install, and base capture',
+    );
+    assert.ok(
+      String(baseCacheKey?.if || '').includes(
+        "steps.stage_visuals.outcome == 'success'",
+      ),
+      'before cache key must require staging to succeed first',
+    );
     assert.match(
       String(baseCacheRestore?.uses || ''),
       /^actions\/cache\/restore@/,
     );
     assert.equal(baseCacheRestore?.with?.['restore-keys'], undefined);
+    // Keep the cache path workspace-relative so actions/cache computes the same
+    // path-version hash across runner instances while isolating each runner's
+    // workspace on shared hosts.
+    const cachePath = '.web-shell-before/screenshots';
+    assert.equal(baseCacheRestore?.with?.path, cachePath);
+    assert.equal(baseCacheSave?.with?.path, cachePath);
+    assert.equal(
+      baseCacheRestore?.with?.key,
+      '${{ steps.base_cache_key.outputs.key }}',
+    );
+    assert.equal(baseCacheSave?.with?.key, baseCacheRestore?.with?.key);
+    assert.equal(
+      capture?.env?.WEB_SHELL_VISUALS_OUTPUT_DIR,
+      '${{ github.workspace }}/.web-shell-before',
+    );
+    assert.equal(compose?.env?.BEFORE_DIR, cachePath);
+    assert.ok(
+      String(clearDirs?.run || '').includes(
+        '"${GITHUB_WORKSPACE:?}/.web-shell-before"',
+      ),
+      'stale capture cleanup must clear the workspace-local before directory',
+    );
     assert.ok(
       String(baseInstall?.if || '').includes(
         "steps.base_cache.outputs.cache-hit != 'true'",
@@ -166,10 +217,10 @@ describe('web-shell-visuals.yml install and baseline-cache contract', () => {
 describe('web-shell-visuals-cache-key.sh before-key invalidation', () => {
   const keyScript = join(scriptsDir, 'web-shell-visuals-cache-key.sh');
 
-  // Runs the real helper against a scratch merge-base checkout holding only the
-  // given files. Every other keyed path resolves to `missing` on both runs, so
-  // the emitted key can differ only because one of them did.
-  const beforeKey = (files) => {
+  // Runs the real helper against a scratch merge-base checkout holding the
+  // given committed files and optional uncommitted stagedFiles (simulating
+  // stage-web-shell-visuals.sh injecting/backporting e2e files into `base/`).
+  const beforeKey = (files, stagedFiles = {}) => {
     const scratch = mkdtempSync(join(tmpdir(), 'web-shell-visuals-key-'));
     try {
       const base = join(scratch, 'base');
@@ -201,6 +252,11 @@ describe('web-shell-visuals-cache-key.sh before-key invalidation', () => {
         ).status,
         0,
       );
+      for (const [name, body] of Object.entries(stagedFiles)) {
+        const target = join(base, name);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, body);
+      }
       const run = spawnSync('bash', [keyScript], {
         cwd: scratch,
         env,
@@ -254,6 +310,66 @@ describe('web-shell-visuals-cache-key.sh before-key invalidation', () => {
       beforeKey({ [patch]: 'a\n' }),
       beforeKey({ [patch]: 'b\n' }),
       'a patches/-only change must invalidate the before key',
+    );
+  });
+
+  it('invalidates on changes to visual sources and shared build inputs', () => {
+    for (const file of [
+      'packages/web-shell/client/App.tsx',
+      'packages/core/src/index.ts',
+      'packages/channels/base/src/index.ts',
+      'packages/channels/github/src/index.ts',
+      'packages/acp-bridge/src/index.ts',
+      'packages/sdk-protocol/src/index.ts',
+      'packages/sdk-typescript/package.json',
+      'tsconfig.json',
+      'package.json',
+      'pnpm-workspace.yaml',
+    ]) {
+      assert.notEqual(
+        beforeKey({ [file]: 'a\n' }),
+        beforeKey({ [file]: 'b\n' }),
+        `${file} change must invalidate the before key`,
+      );
+    }
+  });
+
+  it('changes when staged uncommitted e2e files are injected or modified in base', () => {
+    const committed = {
+      'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts':
+        'base\n',
+    };
+    const unmodified = beforeKey(committed);
+    const modified = beforeKey(committed, {
+      'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts':
+        'backported\n',
+    });
+    const injected = beforeKey(committed, {
+      'packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts':
+        'injected\n',
+    });
+    assert.notEqual(
+      injected,
+      beforeKey(committed, {
+        'packages/web-shell/client/e2e/visuals/exec-tool-code-view.spec.ts':
+          'updated\n',
+      }),
+      'editing the same injected spec must invalidate the before key',
+    );
+    assert.notEqual(
+      unmodified,
+      modified,
+      'backported e2e spec edits must invalidate the before key',
+    );
+    assert.notEqual(
+      unmodified,
+      injected,
+      'injected e2e specs must invalidate the before key',
+    );
+    assert.notEqual(
+      modified,
+      injected,
+      'distinct staged e2e states must produce distinct keys',
     );
   });
 });

@@ -37,13 +37,16 @@ key_hash="$({
   # skipped, and the @pierre/trees patch changes what the file browser renders.
   for p in \
     packages/web-shell \
-    packages/sdk-typescript/src \
+    packages/sdk-typescript \
     packages/channels/github \
     packages/channels/base \
     packages/acp-bridge \
     packages/sdk-protocol \
     packages/core \
     patches \
+    package.json \
+    pnpm-workspace.yaml \
+    tsconfig.json \
     pnpm-lock.yaml \
     package-lock.json; do
     printf '%s=%s\n' "${p}" "$(git -C base rev-parse --verify -q "HEAD:${p}" || echo missing)"
