@@ -155,6 +155,15 @@ function platformScriptArg(
   args: readonly string[],
 ): string | undefined {
   const base = interpreter.toLowerCase().replace(/\.exe$/, '');
+  if (base === 'cmd') {
+    for (let i = 0; i < args.length; i++) {
+      const flag = args[i].toLowerCase();
+      if (flag === '/c' || flag === '/k' || flag === '-c' || flag === '-k') {
+        return args[i + 1];
+      }
+    }
+    return undefined;
+  }
   if (base === 'pwsh' || base === 'powershell') {
     for (let i = 0; i < args.length; i++) {
       const flag = args[i].toLowerCase();
@@ -170,6 +179,7 @@ function platformScriptArg(
     }
     return interpreterScript(args, false);
   }
+  if (!INTERPRETER_RE.test(interpreter)) return undefined;
   return interpreterScript(args, SHELL_INTERPRETER_RE.test(interpreter));
 }
 
@@ -177,9 +187,7 @@ function invocationPlatformMismatch(tokens: readonly string[]): boolean {
   const [head, ...rest] = tokens;
   if (!head) return false;
   if (platformPathToken(head, true)) return true;
-  const interpreter = interpreterName(head);
-  if (!INTERPRETER_RE.test(interpreter)) return false;
-  const script = platformScriptArg(interpreter, rest);
+  const script = platformScriptArg(interpreterName(head), rest);
   return script !== undefined && platformPathToken(script, false);
 }
 

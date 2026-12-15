@@ -100,7 +100,10 @@ core 的 `HookRegistry`：workspace 列表只作用于 `project` hook，user/sys
 因此不会产生这种空转条目。`enable` 只有在请求的作用域自身没有可安全清除的
 条目时，才拒绝仍被其他作用域持有的键；若请求的作用域持有该键，或持有未被
 共享且未被 runtime 占用的非空 name，则清除本作用域这份，界面即可依次清掉
-所有可写持有者，而不会因两个作用域互相拒绝而死锁。
+所有可写持有者，而不会因两个作用域互相拒绝而死锁。当 workspace 设置不活跃
+（例如 workspace 解析到 `$HOME` 并与 user 共用文件）时，`workspace` 作用域
+写入会以 409 `workspace_settings_inactive` 被拒绝——与 CLI 守卫一致；user
+作用域写入仍可用。
 
 `enable` 还会清除以 hook 非空 `name` 写下的禁用项——那是 core 匹配的另一种
 身份。被请求的 key 本身总是被清除——key 寻址区分不了共享同一 key 的两个
@@ -197,13 +200,15 @@ ACP 子进程列表或 idle 占位）做增强：
 - 健康合并保留 child 的 `broken`，不做降级；只有设置位置唯一匹配时，才以
   文件、脚本、跨平台路径与 legacy timeout 静态探测补全 `ok`。
   歧义键不会依据已脱敏数据被上调判定。child 与服务端推导的 health 自由文本，
-  以及 circuit breaker 的 `muteMessage`，只要可能带展开值就不在 HTTP 输出；
-  仅在不涉及 exec 参数、matcher 展开、`$` 命令占位或 resolver 原文元数据时，
-  才显示 literal shell-form spawn 错误；
+  以及 circuit breaker 的 `muteMessage`，只要可能带展开值就不在 HTTP 输出
+  （包括任何非空的 command `env` 或 HTTP `headers` map，其中可能含展开项）；
+  仅在不涉及 exec 参数、matcher 展开、`$` 命令占位、resolver 原文元数据或
+  env/headers map 时，才显示 literal shell-form spawn 错误；
 - `brokenCount` 统计健康为 `broken` 的 entry。
 
 facade 的 `getWorkspaceHooksStatus` 对 primary 与 qualified 两个 GET 都调用
-增强，两个面不会漂移。它在读取设置及任何 fallback 之前先投影 child 输入，
+增强，daemon status 摘要也把 primary runtime 环境传入同一 facade，因此各面
+不会漂移。它在读取设置及任何 fallback 之前先投影 child 输入，
 异常不会把未处理的 child payload 原样返回。session hooks GET 在响应前也应用
 相同投影。被隐藏的值绝不用于推导破坏性身份。
 
@@ -585,9 +590,10 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
   mute 诊断和破坏性管理键全部隐藏。marker 在公开响应前剥离，总开关及原有写入、
   generation 守卫不变。旧 key 或被脱敏数据都不能让旧客户端恢复写权限。
 - **circuit breaker 诊断同样可能带出 secret。** 真实失败可能把展开后的可执行
-  路径写进 mute 原因。现在只要 hook 可能有展开值，或 matcher 已被展开，就不再公开
-  `muteMessage`。core 内部仍保留原始错误；不涉及 exec 参数、matcher 展开、
-  `$` 命令占位或 resolver 原文元数据的 literal shell-form spawn 错误仍可显示。
+  路径写进 mute 原因。现在只要 hook 可能有展开值（包括非空的 command `env` 或
+  HTTP `headers` map），或 matcher 已被展开，就不再公开 `muteMessage`。core
+  内部仍保留原始错误；不涉及 exec 参数、matcher 展开、`$` 命令占位、resolver
+  原文元数据或 env/headers map 的 literal shell-form spawn 错误仍可显示。
   当前投影中的普通 literal command、URL、prompt 仍可展示。
 - **回归臂刻意区分信息保留与隐私。** 一臂让带 key 的展开 command/env/header/text
   故意缺少当前 marker；另一臂证明当前 literal 投影仍保留，同时 transport marker

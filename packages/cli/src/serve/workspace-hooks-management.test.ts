@@ -375,6 +375,30 @@ describe('buildHooksStateWrites', () => {
     ).toEqual([]);
   });
 
+  it('refuses workspace-scope writes when workspace settings are inactive', () => {
+    writeUserSettings({ model: { name: 'keep-me' } });
+    const settings = loadSettings(home, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    expect(settings.workspaceSettingsActive).toBe(false);
+    expect(() =>
+      buildHooksStateWrites(settings, {
+        scope: SettingScope.Workspace,
+        disableAllHooks: true,
+      }),
+    ).toThrow(/not active/i);
+    expect(() =>
+      buildHooksStateWrites(settings, {
+        scope: SettingScope.Workspace,
+        disable: ['k1'],
+      }),
+    ).toThrow(/not active/i);
+    expect(() =>
+      buildHookDeleteWrites(settings, SettingScope.Workspace, 'k1'),
+    ).toThrow(/not active/i);
+  });
+
   it('combines the toggle with key changes and targets the user scope', () => {
     writeUserSettings({ hooks: { disabled: ['a'] } });
     const writes = buildHooksStateWrites(load(), {

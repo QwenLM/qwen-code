@@ -599,8 +599,17 @@ describe('checkHookHealth (read-only static)', () => {
         : 'C:\\hooks\\x.ps1';
     const shellCommands =
       process.platform === 'win32'
-        ? [`powershell -File ${foreign}`, `bash ${foreign}`]
-        : [`powershell -File ${foreign}`, `bash ${foreign}`, `sh "${foreign}"`];
+        ? [
+            `powershell -File ${foreign}`,
+            `bash ${foreign}`,
+            `cmd /c ${foreign}`,
+          ]
+        : [
+            `powershell -File ${foreign}`,
+            `bash ${foreign}`,
+            `sh "${foreign}"`,
+            `cmd /c "${foreign}"`,
+          ];
     for (const command of shellCommands) {
       expect(checkHookHealth({ type: 'command', command }, dir)).toMatchObject({
         status: 'broken',

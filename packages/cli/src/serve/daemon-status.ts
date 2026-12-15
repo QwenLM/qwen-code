@@ -1577,6 +1577,13 @@ async function buildFullStatus(
     route: 'GET /daemon/status',
     workspaceCwd: input.boundWorkspace,
   };
+  const primaryEnv = input.workspaceRegistry?.primary?.env;
+  const hooksEnvironment =
+    primaryEnv === undefined
+      ? undefined
+      : primaryEnv.mode === 'runtime-overlay'
+        ? (primaryEnv.effectiveEnv ?? {})
+        : primaryEnv.effectiveEnv;
   const [mcp, skills, tools, providers, env, preflight, hooks, extensions] =
     await Promise.all([
       collectSection('workspace.mcp', () =>
@@ -1598,7 +1605,12 @@ async function buildFullStatus(
         input.workspace.getWorkspacePreflightStatus(ctx),
       ),
       collectSection('workspace.hooks', () =>
-        input.workspace.getWorkspaceHooksStatus(ctx),
+        input.workspace.getWorkspaceHooksStatus(
+          ctx,
+          hooksEnvironment !== undefined
+            ? { environment: hooksEnvironment }
+            : undefined,
+        ),
       ),
       collectSection('workspace.extensions', () =>
         input.workspace.getWorkspaceExtensionsStatus(ctx),

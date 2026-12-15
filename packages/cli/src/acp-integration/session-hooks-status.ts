@@ -27,6 +27,14 @@ import { workspaceCwd as liveWorkspaceCwd } from './workspace-settings.js';
 
 export { serializeHookConfig };
 
+function hasMapEntries(value: unknown): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    Object.keys(value as Record<string, unknown>).length > 0
+  );
+}
+
 function mayContainExpandedHookSecrets(config: HookConfig): boolean {
   return (
     Object.hasOwn(config, HOOK_ORIGINAL_VALUES) ||
@@ -35,8 +43,10 @@ function mayContainExpandedHookSecrets(config: HookConfig): boolean {
       (config.args !== undefined ||
         'commandForDisplay' in config ||
         typeof config.command !== 'string' ||
-        config.command.includes('$'))) ||
-    (config.type === 'http' && 'urlForDisplay' in config) ||
+        config.command.includes('$') ||
+        hasMapEntries(config.env))) ||
+    (config.type === 'http' &&
+      ('urlForDisplay' in config || hasMapEntries(config.headers))) ||
     (config.type === 'prompt' && 'promptForDisplay' in config)
   );
 }

@@ -322,4 +322,111 @@ describe('hook error text projection', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('suppresses mute messages when an expanded env map can carry secrets', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-mute-env-'));
+    try {
+      const secret = 'env-map-secret';
+      const resolved = resolveEnvVarsInObject(
+        {
+          hooks: {
+            Notification: [
+              {
+                hooks: [
+                  {
+                    type: HookType.Command,
+                    command: path.join(dir, 'literal-missing-hook'),
+                    async: true,
+                    env: { API_TOKEN: '${API_TOKEN}' },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        { API_TOKEN: secret },
+        { resolveCommandHooks: true, processEnvFallback: false },
+      ) as unknown as {
+        hooks: Record<string, Array<{ hooks: CommandHookConfig[] }>>;
+      };
+      const config = resolved.hooks['Notification'][0].hooks[0];
+      expect(config.env?.['API_TOKEN']).toBe(secret);
+      const result = await afterSpawnFailure(config, dir);
+      expect(result.rawMuteMessage).toContain('literal-missing-hook');
+      expect(result.workspace.hooks[0].muteMessage).toBeUndefined();
+      expect(result.session.hooks[0].muteMessage).toBeUndefined();
+      expect(
+        JSON.stringify({
+          workspace: result.workspace,
+          session: result.session,
+        }),
+      ).not.toContain(secret);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('suppresses mute messages when expanded HTTP headers can carry secrets', () => {
+    const secret = 'header-map-secret';
+    const resolved = resolveEnvVarsInObject(
+      {
+        hooks: {
+          Notification: [
+            {
+              hooks: [
+                {
+                  type: HookType.Http,
+                  url: 'https://example.invalid/hook',
+                  headers: { Authorization: 'Bearer ${API_TOKEN}' },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      { API_TOKEN: secret },
+      { resolveCommandHooks: true, processEnvFallback: false },
+    ) as unknown as {
+      hooks: Record<string, Array<{ hooks: HookConfig[] }>>;
+    };
+    const config = resolved.hooks['Notification'][0].hooks[0];
+    const breaker = new HookCircuitBreaker(1);
+    const key = getCircuitBreakerKey(config, HookEventName.Notification);
+    breaker.recordOutcome(key, config, {
+      hookConfig: config,
+      eventName: HookEventName.Notification,
+      success: false,
+      outcome: 'non_blocking_error',
+      error: new Error(`request failed with ${secret}`),
+      duration: 1,
+    });
+    expect(
+      breaker.getMuteState(key, config, HookEventName.Notification)?.message,
+    ).toContain(secret);
+    const entry = {
+      eventName: HookEventName.Notification,
+      hookId: 'http-failure',
+      source: 'user',
+      config,
+    };
+    const hookSystem = {
+      getHookCircuitBreaker: () => breaker,
+      getAllHooks: () => [entry],
+      getSessionHooksManager: () => ({
+        getAllSessionHooks: () => [entry],
+      }),
+    };
+    const world = {
+      getSessionId: () => 'test-session',
+      getTargetDir: () => '/work/current',
+      getDisableAllHooks: () => false,
+      getBareMode: () => false,
+      isSafeMode: () => false,
+      isTrustedFolder: () => true,
+      getHookSystem: () => hookSystem,
+    } as unknown as Config;
+    const workspace = buildWorkspaceHooksStatus(world, true, {});
+    expect(workspace.hooks[0].muteMessage).toBeUndefined();
+    expect(JSON.stringify(workspace)).not.toContain(secret);
+  });
 });

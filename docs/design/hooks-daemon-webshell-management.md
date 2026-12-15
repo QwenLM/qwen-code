@@ -119,7 +119,10 @@ another scope still holds only when the requested scope itself has no safely
 removable entry for it; when the requested scope holds the key, or a non-shared
 non-empty name no runtime claims, it clears that copy so the dialog can clear
 every writable owner in turn instead of deadlocking on two scopes that each
-refuse while the other still holds it.
+refuse while the other still holds it. A `workspace`-scope write is refused
+with 409 `workspace_settings_inactive` when workspace settings are inactive
+(for example the workspace resolves to `$HOME` and shares the user file),
+matching the CLI guard; user-scope writes remain available.
 
 `enable` also clears a disable written as the hook's non-empty `name`, the
 other identity core matches. The requested key itself is always cleared — key
@@ -237,13 +240,17 @@ facade already returns (live ACP child listing, or the idle placeholder):
   and legacy timeout checks); ambiguous keys are not upgraded from masked
   data. Both child- and serve-derived free-form diagnostics, including
   circuit-breaker `muteMessage` text, are stripped when they could carry
-  expanded values. Literal shell-form spawn errors remain visible only when
-  no exec arguments, matcher expansion, `$` command placeholders, or
-  resolver-original-value metadata can be involved;
+  expanded values (including any non-empty command `env` or HTTP `headers`
+  map, which may hold expanded entries). Literal shell-form spawn errors
+  remain visible only when no exec arguments, matcher expansion, `$` command
+  placeholders, resolver-original-value metadata, or env/headers maps can be
+  involved;
 - `brokenCount` counts entries whose health is `broken`.
 
 The facade's `getWorkspaceHooksStatus` calls the enrichment for both the
-primary and the qualified GET, so the two surfaces cannot drift. It projects
+primary and the qualified GET, and the daemon status summary passes the
+primary runtime environment into the same facade, so the surfaces cannot
+drift. It projects
 incoming child data before the settings read/fallback path, so an exception
 cannot expose the unprocessed child payload. The session hooks GET applies the
 same projection before returning its response. Withheld values are never used
@@ -740,12 +747,13 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   an inferred `ok`. Healthy literal fields remain present.
 - **Circuit-breaker diagnostics are another secret-bearing surface.** A real
   failure can put the expanded executable path in the mute reason. Public
-  `muteMessage` is now omitted whenever the hook may have expanded values or
-  its matcher was expanded. Core retains the original error internally. Literal
-  shell-form spawn errors remain visible only when no exec arguments, matcher
-  expansion, `$` command placeholders, or resolver-original-value metadata can
-  be involved. Ordinary literal commands, URLs, and prompts remain visible
-  through the current projection.
+  `muteMessage` is now omitted whenever the hook may have expanded values
+  (including a non-empty command `env` or HTTP `headers` map) or its matcher
+  was expanded. Core retains the original error internally. Literal shell-form
+  spawn errors remain visible only when no exec arguments, matcher expansion,
+  `$` command placeholders, resolver-original-value metadata, or env/headers
+  maps can be involved. Ordinary literal commands, URLs, and prompts remain
+  visible through the current projection.
 - **The regression arms are deliberately asymmetric.** One arm has a legacy
   key alongside expanded command/env/header/text despite having no current
   marker; another proves that a current literal projection survives while the

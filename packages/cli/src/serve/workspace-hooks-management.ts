@@ -37,12 +37,17 @@ export class WorkspaceHookNotFoundError extends Error {
 
 export class WorkspaceHookConflictError extends Error {
   constructor(
-    readonly code: 'ambiguous_hook_key' | 'hook_disabled_in_other_scope',
+    readonly code:
+      | 'ambiguous_hook_key'
+      | 'hook_disabled_in_other_scope'
+      | 'workspace_settings_inactive',
   ) {
     super(
       code === 'ambiguous_hook_key'
         ? 'Multiple hooks match this key in the requested scope.'
-        : 'This hook is disabled in a different scope.',
+        : code === 'workspace_settings_inactive'
+          ? 'Workspace settings are not active here; use the user scope.'
+          : 'This hook is disabled in a different scope.',
     );
   }
 }
@@ -279,6 +284,12 @@ export function buildHooksStateWrites(
   change: HooksStateChange,
   runtimeClaims?: RuntimeHookClaims,
 ): WorkspaceSettingsWrite[] {
+  if (
+    change.scope === SettingScope.Workspace &&
+    !settings.workspaceSettingsActive
+  ) {
+    throw new WorkspaceHookConflictError('workspace_settings_inactive');
+  }
   const writes: WorkspaceSettingsWrite[] = [];
   if (typeof change.disableAllHooks === 'boolean') {
     writes.push({
@@ -449,6 +460,9 @@ export function buildHookDeleteWrites(
   runtimeClaims?: RuntimeHookClaims,
   aliasKeys?: readonly string[],
 ): WorkspaceSettingsWrite[] {
+  if (scope === SettingScope.Workspace && !settings.workspaceSettingsActive) {
+    throw new WorkspaceHookConflictError('workspace_settings_inactive');
+  }
   const resolvedHooks = settings.forScope(scope).settings.hooks as
     | Record<string, unknown>
     | undefined;
