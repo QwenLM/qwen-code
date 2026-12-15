@@ -162,6 +162,7 @@ const FAILURE_PATTERNS: FailurePattern[] = [
     title: 'Local H2 database failed Flyway checksum validation',
     patterns: [
       /Migration checksum mismatch/i,
+      /Frozen V1 Managed schema baseline digest mismatch/i,
       /Validate failed:\s*Migrations have failed validation/i,
       /Flyway migration validation failed before incremental upgrade/i,
     ],

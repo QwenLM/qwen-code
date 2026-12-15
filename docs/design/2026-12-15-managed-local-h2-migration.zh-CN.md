@@ -97,7 +97,7 @@
   - 仅在 Java `/readyz` 就绪探针通过（证明 Flyway 迁移与 `ManagedSchema.validate` 均已成功）后以尽力而为方式原子写入 `storage-meta.json`。启动失败不会覆盖上次成功记录；写入书签时的短暂磁盘/权限错误仅输出 stderr 警告，不中止已健康运行的服务；未传 `runtimeFingerprint` 时保留已有 `lastSuccessfulRuntimeFingerprint`。
 - **可操作的失配诊断（`diagnoseManagedLocalStartupFailure`）**：
   - `managed-local-serve.ts` 在拉起 Java 进程前记录 `logs/server.log` 的字节偏移量；当 Java 异常退出或就绪失败时，仅读取本次启动新增的日志尾部（上限 64 KiB），识别以下 7 类失配模式：
-    - `flyway-checksum-mismatch`
+    - `flyway-checksum-mismatch`（包含 Flyway 启动前 `Frozen V1 Managed schema baseline digest mismatch` 拒绝）
     - `schema-version-newer`
     - `history-only-catalog`
     - `schema-validation-failed`

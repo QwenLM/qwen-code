@@ -621,6 +621,23 @@ describe.skipIf(process.platform === 'win32')(
         backupPath: path.join(temporary!, 'outside-untrusted-backup'),
       });
       expect(boundedDiag?.backupPath).toBe(preUpgrade.backupPath);
+
+      // Production startup V1 digest mismatch (requireFrozenBaseline before Flyway)
+      // is classified under the checksum-mismatch diagnosis kind.
+      const digestOffset = await captureLogOffset(logPath);
+      await writeFile(
+        logPath,
+        (await readFile(logPath, 'utf8')) +
+          'IllegalStateException: Frozen V1 Managed schema baseline digest mismatch: expected 8559, got deadbeef\n',
+        { mode: 0o600 },
+      );
+      const digestDiag = await diagnoseManagedLocalStartupFailure({
+        dataDirectory: directory,
+        logPath,
+        logStartOffset: digestOffset,
+      });
+      expect(digestDiag?.kind).toBe('flyway-checksum-mismatch');
+      expect(digestDiag?.formattedMessage).toContain(preUpgrade.backupPath!);
     });
 
     it('supports verified non-destructive restore of database + state/meta and archive-reset while respecting launcher lock', async () => {

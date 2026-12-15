@@ -97,7 +97,7 @@ Local Managed Agent dogfooding (`qwen serve --managed`) persists all durable sta
   - Called on a best-effort basis only after Java passes its `/readyz` probe (which guarantees Flyway migration and `ManagedSchema.validate` succeeded). Failed upgrades never overwrite `lastSuccessfulCliVersion` / `lastSuccessfulRuntimeFingerprint`; a transient failure writing the bookmark logs a stderr warning instead of killing healthy running services; omitting `runtimeFingerprint` preserves any previously recorded `lastSuccessfulRuntimeFingerprint`.
 - **Actionable startup failure diagnosis (`diagnoseManagedLocalStartupFailure`)**:
   - `managed-local-serve.ts` captures the byte size of `logs/server.log` immediately before spawning Java. If Java exits or fails readiness, `diagnoseJavaFailure` reads only the newly appended tail (bounded to 64 KiB) and classifies known storage/schema failure signatures:
-    - `flyway-checksum-mismatch`
+    - `flyway-checksum-mismatch` (including the startup `Frozen V1 Managed schema baseline digest mismatch` pre-Flyway rejection)
     - `schema-version-newer`
     - `history-only-catalog`
     - `schema-validation-failed`
