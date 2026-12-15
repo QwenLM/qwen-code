@@ -269,6 +269,29 @@ describe('overview model switch', () => {
     ).toBe('ready');
   });
 
+  it('keeps an explicit readback failure instead of reporting pending', async () => {
+    const [card] = deriveSessionCards(
+      [{ sessionId: 's', workspaceCwd: '/repo', clientCount: 1 }],
+      undefined,
+    );
+    const value = context('s');
+    let calls = 0;
+    const client = {
+      sessionContext: vi.fn(async () => {
+        if (calls++ === 0) return value;
+        throw { status: 404 };
+      }),
+      setSessionModel: vi.fn(async () => ({})),
+    };
+    const row = await inspectModel(card!, client);
+    const result: ModelRow[] = [];
+    await runSwitch([row], row.routes[1]!.key, client, (item) =>
+      result.push(item),
+    );
+    expect(result[0]?.status).toBe('offline');
+    expect(result[0]?.guard).toBeUndefined();
+  });
+
   it('keeps a completed result over a concurrent full reload', () => {
     const [card] = deriveSessionCards(
       [{ sessionId: 's', workspaceCwd: '/repo', clientCount: 1 }],

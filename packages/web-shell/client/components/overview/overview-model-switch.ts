@@ -68,8 +68,13 @@ function route(value: unknown): ParsedRoute | undefined {
     return;
   let endpoint = '';
   if (baseUrl !== undefined) {
-    if (typeof baseUrl !== 'string' || !URL.canParse(baseUrl)) return;
-    const url = new URL(baseUrl);
+    if (typeof baseUrl !== 'string') return;
+    let url: URL;
+    try {
+      url = new URL(baseUrl);
+    } catch {
+      return;
+    }
     if (
       !['https:', 'http:'].includes(url.protocol) ||
       url.username ||
@@ -229,14 +234,16 @@ export async function runSwitch(
       return;
     }
     const updated = await inspectModel(row.card, client);
-    onResult({
-      ...updated,
-      status:
-        updated.guard &&
-        updated.current?.id === target.id &&
-        updated.current.key === targetKey
-          ? 'applied'
-          : 'pending',
-    });
+    const applied =
+      updated.guard &&
+      updated.current?.id === target.id &&
+      updated.current.key === targetKey;
+    const readbackStatus: ModelStatus =
+      updated.status === 'offline' ||
+      updated.status === 'changed' ||
+      updated.status === 'unsupported'
+        ? updated.status
+        : 'pending';
+    onResult({ ...updated, status: applied ? 'applied' : readbackStatus });
   });
 }

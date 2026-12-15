@@ -157,6 +157,12 @@ export function hasModelSwitchGuard(req: SetSessionModelRequest): boolean {
   return !!getModelSwitchGuardMeta(req);
 }
 
+export function modelSwitchTimeoutLabel(req: SetSessionModelRequest): string {
+  return hasModelSwitchGuard(req)
+    ? 'guardedSetSessionModel'
+    : 'setSessionModel';
+}
+
 export function queueModelChange<E extends Entry, T>(
   entry: E,
   req: SetSessionModelRequest,
@@ -207,8 +213,13 @@ export function queueModelChange<E extends Entry, T>(
       entry.promptQueue = tail;
       await preceding;
       assertReady(1);
-      const context = guardedContext(entry, await deps.readContext());
+    } catch {
+      throw refused;
+    }
+    const status = await deps.readContext();
+    try {
       assertReady(1);
+      const context = guardedContext(entry, status);
       if (context.modelSwitchGuard?.token !== token) throw refused;
       const target = routeFor(context.state?.models, req.modelId, false);
       if (!target || target.isRuntime) throw refused;

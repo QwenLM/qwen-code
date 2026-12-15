@@ -420,7 +420,10 @@ export function sendBridgeError(
     });
     return;
   }
-  if (err instanceof BridgeTimeoutError && err.label === 'setSessionModel') {
+  if (
+    err instanceof BridgeTimeoutError &&
+    err.label === 'guardedSetSessionModel'
+  ) {
     recordExpectedBridgeError(err, ctx, daemonLog);
     res.status(504).json({
       error: err.message,

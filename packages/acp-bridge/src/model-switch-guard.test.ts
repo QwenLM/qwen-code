@@ -377,6 +377,16 @@ describe('overview model switch guard', () => {
     await turn;
   });
 
+  it('surfaces a fresh context read failure without writing and allows retry', async () => {
+    const { guard, change, write, read } = await setup();
+    const token = await guard();
+    read.mockRejectedValueOnce(new Error('context temporarily unavailable'));
+    await expect(change(token)).rejects.not.toBeInstanceOf(SessionBusyError);
+    expect(write).not.toHaveBeenCalled();
+    await change(token);
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   it('holds a later prompt through timeout until ACP completes', async () => {
     const { guard, change, write, prompt, agent, models } = await setup(500);
     const block = gate();

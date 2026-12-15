@@ -576,7 +576,7 @@ describe('sendBridgeError session writer errors', () => {
 
   it('maps model switch timeouts to pending-safe 504 without retry advice', () => {
     const { response, status, json, set } = responseMock();
-    const error = new BridgeTimeoutError('setSessionModel', 10_000);
+    const error = new BridgeTimeoutError('guardedSetSessionModel', 10_000);
 
     sendBridgeError(response, error);
 

@@ -48,11 +48,7 @@ import {
 } from './session-title-suggestion.js';
 import { randomUUID } from 'node:crypto';
 import { forwardPrompt } from './channel-connection.js';
-import {
-  guardedContext,
-  hasModelSwitchGuard,
-  queueModelChange,
-} from './model-switch-guard.js';
+import * as modelSwitch from './model-switch-guard.js';
 import * as path from 'node:path';
 import {
   type CancelNotification,
@@ -14986,7 +14982,7 @@ export function createSessionControlPlane(
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
       return statusCache.read(sessionId, 'context', async () =>
-        guardedContext(
+        modelSwitch.guardedContext(
           entry,
           await requestSessionStatus<ServeSessionContextStatus>(
             sessionId,
@@ -15613,7 +15609,7 @@ export function createSessionControlPlane(
     async setSessionModel(sessionId, req, context) {
       const entry = byId.get(sessionId);
       if (!entry) {
-        if (hasModelSwitchGuard(req))
+        if (modelSwitch.hasModelSwitchGuard(req))
           throw new SessionBusyError(sessionId, 'Session no longer live');
         throw new SessionNotFoundError(sessionId);
       }
@@ -15686,7 +15682,11 @@ export function createSessionControlPlane(
           const call = conn.unstable_setSessionModel(normalized);
           track(call);
           const result = await raceLongLived(
-            withTimeout(call, initTimeoutMs, 'setSessionModel'),
+            withTimeout(
+              call,
+              initTimeoutMs,
+              modelSwitch.modelSwitchTimeoutLabel(normalized),
+            ),
             transportClosed,
           );
           // Cache the advertised selector as received from the caller. Any
@@ -15720,7 +15720,7 @@ export function createSessionControlPlane(
           }
         }
       };
-      const work = queueModelChange(entry, normalized, apply, {
+      const work = modelSwitch.queueModelChange(entry, normalized, apply, {
         beginSideRequest,
         transportClosed,
         readContext: () =>
