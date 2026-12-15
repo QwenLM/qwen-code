@@ -585,6 +585,30 @@ describe('Managed transcript projection', () => {
     });
   });
 
+  it('names a title-only tool row from its title', () => {
+    const messages = managedEventsToMessages(
+      [
+        event(1, 'tool_started', {
+          toolCallId: 'call-title',
+          title: 'Read spec.md',
+        }),
+      ],
+      '[truncated]',
+    );
+    expect(messages[0]).toMatchObject({
+      role: 'tool_group',
+      tools: [
+        {
+          callId: 'p1:item-1',
+          toolCallId: 'call-title',
+          toolName: 'Read spec.md',
+          title: 'Read spec.md',
+          status: 'in_progress',
+        },
+      ],
+    });
+  });
+
   it('settles cancellation and keeps late Runtime failure separate from a completed answer', () => {
     const events = [
       event(1, 'assistant_delta', { text: 'Done' }),
