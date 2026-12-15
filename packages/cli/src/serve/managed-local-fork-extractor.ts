@@ -94,6 +94,20 @@ const HANDOFF_SECRET_PATTERNS: ReadonlyArray<{
         ? `${prefix}${value}${suffix}`
         : `${prefix}${REDACTED_MARKER}${suffix}`,
   },
+  {
+    pattern:
+      /(\b(?:[A-Z0-9_]*?(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|SESSION_TOKEN|PASSWORD|PASSWD)|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|session[_-]?token|password|passwd|pwd|secret|token|cookie)\b["']?[ \t]*[:=][ \t]*)((?:[ \t]*\n[ \t]*)+)(["']?)([^\s"',;\n]{6,})(["']?)/gi,
+    replace: (fullMatch, prefix, whitespace, openQuote, value, closeQuote) =>
+      value === REDACTED_MARKER
+        ? fullMatch
+        : `${prefix}${whitespace}${openQuote}${REDACTED_MARKER}${closeQuote}`,
+  },
+  {
+    pattern:
+      /\b((?:proxy-)?authorization[ \t]*[:=][ \t]*)(?:(?:bearer|basic|token)[ \t]*)?(?:[ \t]*\n[ \t]*)+(?:(?:bearer|basic|token)[ \t]+)?["']?([^\s"',;\n]{6,})/gi,
+    replace: (fullMatch, prefix, value) =>
+      value === REDACTED_MARKER ? fullMatch : `${prefix}${REDACTED_MARKER}`,
+  },
 ];
 
 export type ManagedForkDeliveryMode = 'draft' | 'submit';

@@ -270,6 +270,29 @@ describe('managed-local-fork extractor', () => {
     expect(result.stats.redactedCount).toBeGreaterThanOrEqual(1);
   });
 
+  it('redacts split-value credentials while preserving benign cross-line prose', () => {
+    const secret = 'abcdef1234567890';
+    const result = redactHandoffText(
+      [
+        `PASSWORD:\n${secret}\nnext line`,
+        `"client_secret":\n  "${secret}"`,
+        `password:\n  ${secret}`,
+        `Authorization: Bearer\n  ${secret}`,
+        `PASSWORD:\n\n${secret}`,
+        'The scheme is Bearer\nand that is all',
+      ].join('\n'),
+    );
+
+    expect(result.text).not.toContain(secret);
+    expect(result.text).toContain('PASSWORD:\n[REDACTED]\nnext line');
+    expect(result.text).toContain('"client_secret":\n  "[REDACTED]"');
+    expect(result.text).toContain('password:\n  [REDACTED]');
+    expect(result.text).toContain('Authorization: [REDACTED]');
+    expect(result.text).toContain('PASSWORD:\n\n[REDACTED]');
+    expect(result.text).toContain('The scheme is Bearer\nand that is all');
+    expect(result.redactedCount).toBe(5);
+  });
+
   it('redacts credential-shaped sourceSessionId values in the handoff header and title fallback', async () => {
     const sessionId = 'sk-proj-abcdefghijklmnopqrstuvwxyz012345';
     await writeFile(
