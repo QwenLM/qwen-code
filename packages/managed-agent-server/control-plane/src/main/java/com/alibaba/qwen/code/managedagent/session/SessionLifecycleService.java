@@ -11,17 +11,18 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSessionCloseProo
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellCommandOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellCwdOperation;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Admits the durable close, archive and delete operations and reads them
@@ -75,8 +76,7 @@ public class SessionLifecycleService {
     public PublicCommandOperation admitPublic(String tenantId,
             String actorId, String idempotencyKey, String sessionId,
             OperationKind kind) {
-        OperationAdmission admission = admit(tenantId,
-                null, actorId,
+        OperationAdmission admission = admit(tenantId, actorId,
                 idempotencyKey, sessionId, kind);
         return publicOperation(admission.operation(), admission.replayed());
     }
@@ -84,38 +84,17 @@ public class SessionLifecycleService {
     public WebShellCommandOperation admitWebShell(String tenantId,
             String actorId, String idempotencyKey, String sessionId,
             OperationKind kind) {
-        OperationAdmission admission = admit(tenantId,
-                null, actorId,
-                idempotencyKey, sessionId, kind);
-        return webShellOperation(admission.operation(),
-                admission.replayed());
-    }
-
-    public PublicCommandOperation admitPublic(SessionPrincipal principal,
-            String idempotencyKey, String sessionId, OperationKind kind) {
-        OperationAdmission admission = admit(
-                principal == null ? null : principal.tenantId(), principal,
-                principal == null ? null : principal.userId(),
-                idempotencyKey, sessionId, kind);
-        return publicOperation(admission.operation(), admission.replayed());
-    }
-
-    public WebShellCommandOperation admitWebShell(
-            SessionPrincipal principal, String idempotencyKey,
-            String sessionId, OperationKind kind) {
-        OperationAdmission admission = admit(
-                principal == null ? null : principal.tenantId(), principal,
-                principal == null ? null : principal.userId(),
+        OperationAdmission admission = admit(tenantId, actorId,
                 idempotencyKey, sessionId, kind);
         return webShellOperation(admission.operation(),
                 admission.replayed());
     }
 
     /** Embedded host only. Public callers cannot supply permanent-retirement authority. */
-    public PublicCommandOperation admitRetiredWorkspaceDelete(SessionPrincipal principal, String idempotencyKey,
-            String sessionId, RetiredWorkspace retired) {
-        java.util.Objects.requireNonNull(retired);
-        OperationAdmission admission = admit(principal.tenantId(), principal, principal.userId(),
+    public PublicCommandOperation admitRetiredWorkspaceDelete(String tenantId, String actorId,
+            String idempotencyKey, String sessionId, RetiredWorkspace retired) {
+        Objects.requireNonNull(retired);
+        OperationAdmission admission = admit(tenantId, actorId,
                 idempotencyKey, sessionId, OperationKind.DELETE, retired);
         return publicOperation(admission.operation(), admission.replayed());
     }
@@ -124,23 +103,8 @@ public class SessionLifecycleService {
     // own contract, every other kind with the command operation.
     public Object getPublicOperation(String tenantId, String actorId,
             String sessionId, String operationId) {
-        return getPublicOperation(tenantId, null, actorId,
-                sessionId, operationId);
-    }
-
-    public Object getPublicOperation(SessionPrincipal principal,
-            String sessionId, String operationId) {
-        return getPublicOperation(principal == null ? null : principal.tenantId(),
-                principal, principal == null ? null : principal.userId(),
-                sessionId, operationId);
-    }
-
-    // The tenant stays explicit so an anonymous caller still reads inside its
-    // own tenant; the read grant admits a legacy no-row Session tenant-wide.
-    private Object getPublicOperation(String tenantId, SessionPrincipal principal,
-            String rawActorId, String sessionId, String operationId) {
-        OperationRecord operation = operation(tenantId, principal, rawActorId,
-                sessionId, operationId);
+        OperationRecord operation = operation(tenantId, actorId, sessionId,
+                operationId);
         if (operation.kind() == OperationKind.CONTEXT_COMPRESSION) {
             return compressions.publicOperation(operation, false);
         }
@@ -149,11 +113,10 @@ public class SessionLifecycleService {
                 : publicOperation(operation, false);
     }
 
-    public PublicSessionCloseProof getPublicCloseProof(SessionPrincipal principal, String sessionId, String operationId) {
-        String tenantId = principal == null ? null : principal.tenantId();
-        OperationRecord operation = operation(tenantId, principal,
-                principal == null ? null : principal.userId(), sessionId, operationId);
-        List<com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt> receipts = List.of();
+    public PublicSessionCloseProof getPublicCloseProof(String tenantId, String actorId,
+            String sessionId, String operationId) {
+        OperationRecord operation = operation(tenantId, actorId, sessionId, operationId);
+        List<RuntimeDrainReceipt> receipts = List.of();
         if ("COMPLETED".equals(operation.state())
                 && (operation.kind() == OperationKind.CLOSE || operation.kind() == OperationKind.DELETE)
                 && runtimeWarmer != null) {
@@ -164,21 +127,8 @@ public class SessionLifecycleService {
 
     public Object getWebShellOperation(String tenantId, String actorId,
             String sessionId, String operationId) {
-        return getWebShellOperation(tenantId, null, actorId,
-                sessionId, operationId);
-    }
-
-    public Object getWebShellOperation(SessionPrincipal principal,
-            String sessionId, String operationId) {
-        return getWebShellOperation(principal == null ? null : principal.tenantId(),
-                principal, principal == null ? null : principal.userId(),
-                sessionId, operationId);
-    }
-
-    private Object getWebShellOperation(String tenantId, SessionPrincipal principal,
-            String rawActorId, String sessionId, String operationId) {
-        OperationRecord operation = operation(tenantId, principal, rawActorId,
-                sessionId, operationId);
+        OperationRecord operation = operation(tenantId, actorId, sessionId,
+                operationId);
         if (operation.kind() == OperationKind.CONTEXT_COMPRESSION) {
             return compressions.webOperation(operation, false);
         }
@@ -229,50 +179,29 @@ public class SessionLifecycleService {
                 && WorkspaceToolProfiles.lifecycleProtocol(session.toolProfile()) != 0;
     }
 
-    private OperationAdmission admit(String tenantId,
-            SessionPrincipal principal,
-            String rawActorId,
+    private OperationAdmission admit(String tenantId, String actorId,
             String idempotencyKey, String sessionId, OperationKind kind) {
-        return admit(tenantId, principal, rawActorId, idempotencyKey, sessionId, kind, null);
+        return admit(tenantId, actorId, idempotencyKey, sessionId, kind, null);
     }
 
-    private OperationAdmission admit(String tenantId, SessionPrincipal principal, String rawActorId,
+    private OperationAdmission admit(String tenantId, String actorId,
             String idempotencyKey, String sessionId, OperationKind kind, RetiredWorkspace retired) {
         ManagedAgentService.validateIdempotencyKey(idempotencyKey);
         SessionRecord session = store.requireSession(tenantId, sessionId);
-        if (principal == null) {
-            sessions.requireReadGrant(session, rawActorId);
-        } else {
-            sessions.requireReadGrant(session, principal);
-        }
+        sessions.requireReadGrant(session, actorId);
         String digest = sessions.lifecycleDigest(sessionId, DIGEST_NAMES.get(kind));
         OperationAdmission admission;
-        if (retired != null && (session.workspace() == null || !retired.workspaceId().equals(session.workspace().getWorkspaceId())
-                || retired.generation() != session.workspace().getWorkspaceGeneration()
-                || !retired.workspaceId().equals(session.workspace().getStorageId()))) {
-            throw com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable();
-        }
         if (session.workspace() != null) {
             boolean activeLifecycle = usesLifecycleProtocol(session, kind);
             boolean supported = activeLifecycle ? coordinator.supportsWorkspaceLifecycle(session)
                     : kind == OperationKind.CLOSE && RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace());
             int protocol = activeLifecycle ? WorkspaceToolProfiles.lifecycleProtocol(session.toolProfile()) : 0;
             admission = retired == null
-                    ? store.beginWorkspaceLifecycle(tenantId, sessionId, kind, rawActorId, actorDigest(rawActorId), idempotencyKey, digest, supported, protocol)
-                    : store.beginRetiredWorkspaceDelete(tenantId, sessionId, rawActorId, actorDigest(rawActorId), idempotencyKey, digest, supported, protocol, retired);
+                    ? store.beginWorkspaceLifecycle(tenantId, sessionId, kind, actorId, actorDigest(actorId), idempotencyKey, digest, supported, protocol)
+                    : store.beginRetiredWorkspaceDelete(tenantId, sessionId, actorId, actorDigest(actorId), idempotencyKey, digest, supported, protocol, retired);
         } else {
-            // The raw route keeps the raw actor end to end: the authority
-            // check and the pre-ownership digest never construct a
-            // byte-bounded principal from a filter-admitted actor (R11-2).
-            if (principal == null) {
-                sessions.requireLegacyWorkspace(tenantId, rawActorId, sessionId);
-            } else {
-                sessions.requireLegacyWorkspace(tenantId, principal, sessionId);
-            }
-            admission = store.beginOperation(tenantId, sessionId, kind,
-                    principal == null ? actorDigest(rawActorId)
-                            : principalDigest(principal),
-                    idempotencyKey, digest);
+            sessions.requireLegacyWorkspace(tenantId, actorId, sessionId);
+            admission = store.beginOperation(tenantId, sessionId, kind, actorDigest(actorId), idempotencyKey, digest);
         }
         OperationRecord operation = admission.operation();
         if (!"COMPLETED".equals(operation.state())) {
@@ -284,20 +213,14 @@ public class SessionLifecycleService {
 
     // A deleted Session's operations stay readable, so this does not hide
     // tombstones as the Session reads do.
-    private OperationRecord operation(String tenantId,
-            SessionPrincipal principal,
-            String rawActorId,
+    private OperationRecord operation(String tenantId, String actorId,
             String sessionId, String operationId) {
         if (operationId.length() > 64) {
             throw new ManagedAgentException(400, "invalid_request",
                     "The operation id is invalid.");
         }
         SessionRecord session = store.requireSession(tenantId, sessionId);
-        if (principal == null) {
-            sessions.requireReadGrant(session, rawActorId);
-        } else {
-            sessions.requireReadGrant(session, principal);
-        }
+        sessions.requireReadGrant(session, actorId);
         return store.findOperation(tenantId, sessionId, operationId)
                 .orElseThrow(() -> new ManagedAgentException(404,
                         "operation_not_found",
@@ -308,31 +231,6 @@ public class SessionLifecycleService {
     private String actorDigest(String actorId) {
         return actorId == null ? ""
                 : digests.digest(Map.of("actorId", actorId));
-    }
-
-    private String principalDigest(SessionPrincipal principal) {
-        if (principal == null) {
-            // An anonymous caller admitted to a legacy no-row Session has no
-            // principal identity; the operation is scoped to the tenant-wide
-            // anonymous actor rather than refused — the SAME empty digest the
-            // pre-ownership code stored, so a rolling deploy still replays
-            // rows recorded before it (R7-4). A row-present Session never
-            // reaches here anonymously — its authority gate answers 404 first.
-            return "";
-        }
-        if (!principal.actorPresent()) {
-            // No business actor: keep the pre-ownership {actorId} digest so
-            // idempotency rows written before this deploy still replay. The
-            // tenant is already a column of the UNIQUE key, so folding it
-            // into the digest adds nothing and only breaks the replay (R7-4).
-            return actorDigest(principal.userId());
-        }
-        Map<String, Object> identity = new java.util.LinkedHashMap<>();
-        identity.put("tenantId", principal.tenantId());
-        identity.put("userId", principal.userId());
-        identity.put("actorPresent", principal.actorPresent());
-        identity.put("actorSubjectId", principal.actorSubjectId());
-        return digests.digest(identity);
     }
 
     public PublicCommandOperation publicOperation(OperationRecord operation, boolean replayed) {

@@ -1475,15 +1475,7 @@ class ManagedActionsTest {
     @Test
     void hostedSessionsAnswerThroughTheirRecordedCreator() throws Exception {
         String tenant = tenant();
-        // Creation now requires a trusted actor; the legacy row-less state
-        // is a historical one, so the fixture drops the ownership row.
         String anonymous = hostedSession(tenant, "creator");
-        jdbc.update("DELETE FROM ma_session_principal"
-                + " WHERE tenant_id = ? AND session_id = ?", tenant, anonymous);
-        jdbc.update("UPDATE ma_request_receipt SET actor_id = NULL"
-                + " WHERE tenant_id = ? AND session_id = ?"
-                + " AND namespace = 'SESSION_COMMAND'"
-                + " AND operation = 'CREATE_SESSION'", tenant, anonymous);
         jdbc.update("UPDATE ma_session SET owner_only = 0, creator_actor_key = NULL,"
                 + " owner_actor_key = NULL WHERE tenant_id = ?"
                 + " AND session_id = ?", tenant, anonymous);
@@ -1597,15 +1589,6 @@ class ManagedActionsTest {
                                         .content("{\"agent_id\":\"qwen-code\",\"input\":[]}"))
                         .path("id")
                         .asText();
-        // The fixture's recorded creator is the SQL "owner" below; drop the
-        // create-time ownership row so the action surface reads it as the
-        // historical creator-recorded state it models.
-        jdbc.update("DELETE FROM ma_session_principal"
-                + " WHERE tenant_id = ? AND session_id = ?", tenant, session);
-        jdbc.update("UPDATE ma_request_receipt SET actor_id = NULL"
-                + " WHERE tenant_id = ? AND session_id = ?"
-                + " AND namespace = 'SESSION_COMMAND'"
-                + " AND operation = 'CREATE_SESSION'", tenant, session);
         String key = UUID.randomUUID().toString();
         jdbc.update("INSERT INTO ma_request_receipt (receipt_key,namespace,tenant_id,scope_kind,scope_ref,scope_id,"
                         + "idempotency_key,idempotency_digest,request_digest,actor_id,session_id,state,gmt_create,gmt_modified)"

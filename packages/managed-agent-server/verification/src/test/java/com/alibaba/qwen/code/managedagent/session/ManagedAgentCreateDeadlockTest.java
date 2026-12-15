@@ -9,7 +9,6 @@ import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.harness.UnavailableHarnessConnector;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -33,7 +32,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -41,7 +39,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ManagedAgentCreateDeadlockTest {
-    private static final SessionPrincipal PRINCIPAL = SessionPrincipal.of("tenant", "actor", "subject");
     private final AgentStateStore store = mock(AgentStateStore.class);
     private final ManagedWorkspaceRegistry workspaces = mock(ManagedWorkspaceRegistry.class);
     private final ManagedAgentService service = new ManagedAgentService(store, new RequestDigests(), null,
@@ -64,19 +61,6 @@ class ManagedAgentCreateDeadlockTest {
     @Test
     void checksOwnershipWhenTheWinnerCommitsDuringTheDeadlock() {
         commitDuringFirstAttempt();
-
-        assertThatThrownBy(this::create).isInstanceOfSatisfying(ManagedAgentException.class,
-                error -> assertThat(error.getCode()).isEqualTo("session_not_found"));
-        verify(store, never()).replayCommand(eq("tenant"), eq("CREATE_SESSION"), eq("key"), anyString());
-        verifyAttempts(1);
-    }
-
-    @Test
-    void checksPrincipalWhenTheWinnerCommitsDuringTheDeadlock() {
-        commitDuringFirstAttempt();
-        when(workspaces.isSessionOwner("tenant", "actor", "session")).thenReturn(true);
-        doThrow(new ManagedAgentException(404, "session_not_found", "The Session was not found."))
-                .when(store).requireSessionAuthority("tenant", "session", PRINCIPAL);
 
         assertThatThrownBy(this::create).isInstanceOfSatisfying(ManagedAgentException.class,
                 error -> assertThat(error.getCode()).isEqualTo("session_not_found"));
@@ -123,8 +107,8 @@ class ManagedAgentCreateDeadlockTest {
 
     @Test
     void retriesAndReturnsFreshAdmissionWhenNoReceiptCommitted() {
-        when(store.insertSessionCommand(eq("tenant"), eq(PRINCIPAL), eq("CREATE_SESSION"), eq("key"), anyString(),
-                eq("qwen-code"), isNull(), eq("title"), eq(List.of()), isNull(), isNull(), isNull()))
+        when(store.insertSessionCommand(eq("tenant"), eq("actor"), eq("CREATE_SESSION"), eq("key"), anyString(),
+                eq("qwen-code"), isNull(), eq("title"), eq(List.of()), isNull()))
                 .thenThrow(new CreationDeadlockException(new SQLException("deadlock", "40001", 1213)))
                 .thenReturn(new Admission("retried", null, false, false));
 
@@ -192,9 +176,8 @@ class ManagedAgentCreateDeadlockTest {
     }
 
     private void failCreate(RuntimeException failure) {
-        when(store.insertSessionCommand(eq("tenant"), eq(PRINCIPAL), eq("CREATE_SESSION"), eq("key"), anyString(),
-                eq("qwen-code"), isNull(), eq("title"), eq(List.of()), isNull(), isNull(), isNull()))
-                .thenThrow(failure);
+        when(store.insertSessionCommand(eq("tenant"), eq("actor"), eq("CREATE_SESSION"), eq("key"), anyString(),
+                eq("qwen-code"), isNull(), eq("title"), eq(List.of()), isNull())).thenThrow(failure);
     }
 
     private void commitDuringFirstAttempt() {
@@ -211,12 +194,11 @@ class ManagedAgentCreateDeadlockTest {
     }
 
     private CommandAdmission create() {
-        return service.createSession(PRINCIPAL, "key", "qwen-code", null, "title", Map.of(), List.of());
+        return service.createSession("tenant", "actor", "key", "qwen-code", null, "title", Map.of(), List.of(), null);
     }
 
     private void verifyAttempts(int attempts) {
-        verify(store, times(attempts)).insertSessionCommand(eq("tenant"), eq(PRINCIPAL), eq("CREATE_SESSION"),
-                eq("key"), anyString(), eq("qwen-code"), isNull(), eq("title"), eq(List.of()), isNull(),
-                isNull(), isNull());
+        verify(store, times(attempts)).insertSessionCommand(eq("tenant"), eq("actor"), eq("CREATE_SESSION"),
+                eq("key"), anyString(), eq("qwen-code"), isNull(), eq("title"), eq(List.of()), isNull());
     }
 }

@@ -102,7 +102,6 @@ export function validateHostedHarnessProfile(
       opts.managedRuntimeBrokerUrl === undefined &&
       opts.managedRuntimeBrokerToken === undefined &&
       opts.managedRuntimeBrokerRequireTls !== false &&
-      opts.hostedHarnessRequireLoopback !== false &&
       opts.hostedHarnessCapabilityDigest === undefined
     ) {
       return;
@@ -110,11 +109,7 @@ export function validateHostedHarnessProfile(
     throw new Error('Hosted Harness options require --profile hosted-harness.');
   }
   const workUrl = process.env[HOSTED_HARNESS_WORK_URL_ENV];
-  if (
-    workUrl === undefined &&
-    opts.hostedHarnessRequireLoopback !== false &&
-    !isLoopbackBind(opts.hostname)
-  ) {
+  if (workUrl === undefined && !isLoopbackBind(opts.hostname)) {
     throw new Error('--profile hosted-harness requires a loopback --hostname.');
   }
   if (opts.mode !== 'http-bridge') {

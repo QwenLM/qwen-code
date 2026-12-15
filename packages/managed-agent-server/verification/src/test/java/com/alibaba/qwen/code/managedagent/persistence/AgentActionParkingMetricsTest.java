@@ -184,7 +184,7 @@ class AgentActionParkingMetricsTest {
         assertThat(store.parkTurnForAction(TENANT, sessionId, t1.turnId(), OWNER)).isTrue();
         events.clear();
         now.addAndGet(4_200L);
-        transaction.execute(ignored -> actionStore.admit(TENANT, sessionId, null, "actor", DigestUtils.sha256Hex("actor"),
+        transaction.execute(ignored -> actionStore.admit(TENANT, sessionId, "actor", DigestUtils.sha256Hex("actor"),
                 "k-decision", "d-decision", ACTION_ID,
                 JSON.createObjectNode().put("optionId", "allow").put("inputRevision", 1)
                         .put("policyRevision", "p1"),

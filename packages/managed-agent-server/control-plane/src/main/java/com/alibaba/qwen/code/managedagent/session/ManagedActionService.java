@@ -9,11 +9,11 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicCommandOperation
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellCommandOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellPage;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.Action;
+import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.PackageChildGrant;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -27,10 +27,12 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -77,21 +79,7 @@ public class ManagedActionService {
 
     public PublicActionList listPublic(
             String tenant, String actor, String session, String cursor, int limit) {
-        return listPublic(tenant, null, actor, session, cursor, limit);
-    }
-
-    public PublicActionList listPublic(
-            SessionPrincipal principal, String session, String cursor, int limit) {
-        return listPublic(principal == null ? null : principal.tenantId(),
-                principal, principal == null ? null : principal.userId(),
-                session, cursor, limit);
-    }
-
-    // The tenant stays explicit so an anonymous caller still reads inside its
-    // own tenant; the read grant admits a legacy no-row Session tenant-wide.
-    private PublicActionList listPublic(String tenant, SessionPrincipal principal,
-            String rawActor, String session, String cursor, int limit) {
-        List<Action> rows = page(tenant, principal, rawActor, session, cursor, limit);
+        List<Action> rows = page(tenant, actor, session, cursor, limit);
         boolean more = rows.size() > limit;
         List<Action> page = rows.subList(0, Math.min(limit, rows.size()));
         return new PublicActionList(
@@ -102,31 +90,17 @@ public class ManagedActionService {
 
     public PublicActionList listPublic(String tenant, String actor, String session,
             String cursor, int limit, boolean includeChildren) {
-        return listPublic(tenant, null, actor, session, cursor, limit,
-                includeChildren);
-    }
-
-    public PublicActionList listPublic(SessionPrincipal principal, String session,
-            String cursor, int limit, boolean includeChildren) {
-        return listPublic(principal == null ? null : principal.tenantId(),
-                principal, principal == null ? null : principal.userId(),
-                session, cursor, limit, includeChildren);
-    }
-
-    private PublicActionList listPublic(String tenant, SessionPrincipal principal,
-            String rawActor, String session, String cursor, int limit,
-            boolean includeChildren) {
         if (!includeChildren) {
-            return listPublic(tenant, principal, rawActor, session, cursor, limit);
+            return listPublic(tenant, actor, session, cursor, limit);
         }
-        var rows = childPage(tenant, principal, rawActor, session, cursor, limit);
+        var rows = childPage(tenant, actor, session, cursor, limit);
         boolean more = rows.size() > limit;
         var page = rows.subList(0, Math.min(limit, rows.size()));
-        var grants = new java.util.HashMap<String, java.util.Optional<ManagedActionStore.PackageChildGrant>>();
+        var grants = new HashMap<String, Optional<PackageChildGrant>>();
         return new PublicActionList(page.stream().map(row -> {
             JsonNode result = view(tenant, row.sessionId(), row.action(), false);
-            if (principal != null && !session.equals(row.sessionId()) && "permission".equals(result.path("kind").asText())) {
-                grants.computeIfAbsent(row.sessionId(), child -> actions.packageChildGrant(principal, session, child))
+            if (!session.equals(row.sessionId()) && "permission".equals(result.path("kind").asText())) {
+                grants.computeIfAbsent(row.sessionId(), child -> actions.packageChildGrant(tenant, actor, session, child))
                         .filter(grant -> grant.childPromptId().equals(row.action().options().path("turnId").textValue()))
                         .ifPresent(grant -> ((ObjectNode) result).putObject("package_child")
                                 .put("parent_session_id", session).put("parent_turn_id", grant.parentTurnId())
@@ -138,28 +112,13 @@ public class ManagedActionService {
 
     public WebShellPage<JsonNode> listWebShell(String tenant, String actor, String session,
             String cursor, int limit, boolean includeChildren) {
-        return listWebShell(tenant, null, actor, session, cursor, limit,
-                includeChildren);
-    }
-
-    public WebShellPage<JsonNode> listWebShell(SessionPrincipal principal,
-            String session, String cursor, int limit, boolean includeChildren) {
-        return listWebShell(principal == null ? null : principal.tenantId(),
-                principal, principal == null ? null : principal.userId(),
-                session, cursor, limit, includeChildren);
-    }
-
-    private WebShellPage<JsonNode> listWebShell(String tenant, SessionPrincipal principal,
-            String rawActor, String session, String cursor, int limit,
-            boolean includeChildren) {
         if (!includeChildren) {
-            return listWebShell(tenant, principal, rawActor, session, cursor, limit);
+            return listWebShell(tenant, actor, session, cursor, limit);
         }
-        var rows = childPage(tenant, principal, rawActor, session, cursor, limit);
+        var rows = childPage(tenant, actor, session, cursor, limit);
         boolean more = rows.size() > limit;
         var page = rows.subList(0, Math.min(limit, rows.size()));
-        return new WebShellPage<>(page.stream().map(row -> view(tenant,
-                row.sessionId(), row.action(), true)).toList(),
+        return new WebShellPage<>(page.stream().map(row -> view(tenant, row.sessionId(), row.action(), true)).toList(),
                 more ? childCursor(tenant, session, page.getLast()) : null, more);
     }
 
@@ -167,10 +126,9 @@ public class ManagedActionService {
         return "children:" + DigestUtils.sha256Hex(tenant + "\u0000" + session) + ":";
     }
 
-    private List<ManagedActionStore.ScopedAction> childPage(String tenant,
-            SessionPrincipal principal, String rawActor, String session,
+    private List<ManagedActionStore.ScopedAction> childPage(String tenant, String actor, String session,
             String cursor, int limit) {
-        var root = readable(tenant, principal, rawActor, session);
+        var root = sessions.requireReadableSession(tenant, actor, session);
         if (root.publicChildAgentsVersion() != 1 || limit < 1 || limit > 100) {
             throw new ManagedAgentException(400, "unsupported_feature", "Child Action aggregation is unavailable");
         }
@@ -200,26 +158,15 @@ public class ManagedActionService {
                 throw new ManagedAgentException(400, "invalid_cursor", "Child Action cursor is invalid");
             }
         }
-        var rows = actions.listWithChildren(tenant, session, before,
-                beforeSession, beforeId, limit + 1);
+        var rows = actions.listWithChildren(tenant, session, before, beforeSession, beforeId, limit + 1);
         Set<String> checkedSessions = new HashSet<>();
         checkedSessions.add(session);
         for (var row : rows) {
             if (checkedSessions.add(row.sessionId())) {
-                readable(tenant, principal, rawActor, row.sessionId());
+                sessions.requireReadableSession(tenant, actor, row.sessionId());
             }
         }
         return rows;
-    }
-
-    // The raw-actor read path keeps its actor verbatim; only a supplied
-    // trusted principal takes the principal read (R7-1).
-    private com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord readable(
-            String tenant, SessionPrincipal principal, String rawActor,
-            String session) {
-        return principal == null
-                ? sessions.requireReadableSession(tenant, rawActor, session)
-                : sessions.requireReadableSession(tenant, principal, session);
     }
 
     private String childCursor(String tenant, String session, ManagedActionStore.ScopedAction row) {
@@ -230,19 +177,7 @@ public class ManagedActionService {
 
     public WebShellPage<JsonNode> listWebShell(
             String tenant, String actor, String session, String cursor, int limit) {
-        return listWebShell(tenant, null, actor, session, cursor, limit);
-    }
-
-    public WebShellPage<JsonNode> listWebShell(SessionPrincipal principal,
-            String session, String cursor, int limit) {
-        return listWebShell(principal == null ? null : principal.tenantId(),
-                principal, principal == null ? null : principal.userId(),
-                session, cursor, limit);
-    }
-
-    private WebShellPage<JsonNode> listWebShell(String tenant, SessionPrincipal principal,
-            String rawActor, String session, String cursor, int limit) {
-        List<Action> rows = page(tenant, principal, rawActor, session, cursor, limit);
+        List<Action> rows = page(tenant, actor, session, cursor, limit);
         boolean more = rows.size() > limit;
         List<Action> page = rows.subList(0, Math.min(limit, rows.size()));
         return new WebShellPage<>(
@@ -252,25 +187,7 @@ public class ManagedActionService {
     }
 
     public JsonNode get(String tenant, String actor, String session, String id, boolean web) {
-        return get(tenant, null, actor, session, id, web);
-    }
-
-    public JsonNode get(SessionPrincipal principal, String session, String id,
-            boolean web) {
-        return get(principal == null ? null : principal.tenantId(),
-                principal, principal == null ? null : principal.userId(),
-                session, id, web);
-    }
-
-    private JsonNode get(String tenant, SessionPrincipal principal, String session,
-            String id, boolean web) {
-        return get(tenant, principal, principal == null ? null : principal.userId(),
-                session, id, web);
-    }
-
-    private JsonNode get(String tenant, SessionPrincipal principal,
-            String rawActor, String session, String id, boolean web) {
-        readable(tenant, principal, rawActor, session);
+        sessions.requireReadableSession(tenant, actor, session);
         return view(
                 tenant,
                 session,
@@ -284,9 +201,6 @@ public class ManagedActionService {
                 web);
     }
 
-    // The raw-actor respond path: the action gate keys on the actor id
-    // alone, so the filter-admitted actor never needs a byte-bounded
-    // principal (R7-1).
     public OperationAdmission respond(
             String tenant,
             String actor,
@@ -296,56 +210,14 @@ public class ManagedActionService {
             String kind,
             JsonNode revision,
             String policy,
-            String option,
-            JsonNode answers,
-            boolean publicNames) {
-        return respondInternal(tenant, null, actor, session, id, key, kind,
-                revision, policy, option, answers, publicNames);
+            String option) {
+        return respond(tenant, actor, session, id, key, kind, revision, policy, option, null, false);
     }
 
-    // The principal keeps its business-actor subject: the read grant and the
-    // admission both key on the Session's ownership record, so a sibling
-    // sharing only the user id is refused exactly as the reads refuse it.
     public OperationAdmission respond(
-            String tenant,
-            SessionPrincipal principal,
-            String session,
-            String id,
-            String key,
-            String kind,
-            JsonNode revision,
-            String policy,
-            String option,
-            JsonNode answers,
-            boolean publicNames) {
-        return respondInternal(tenant, principal,
-                principal == null ? null : principal.userId(), session, id,
-                key, kind, revision, policy, option, answers, publicNames);
-    }
-
-    private OperationAdmission respondInternal(
-            String tenant,
-            SessionPrincipal principal,
-            String actorId,
-            String session,
-            String id,
-            String key,
-            String kind,
-            JsonNode revision,
-            String policy,
-            String option,
-            JsonNode answers,
-            boolean publicNames) {
-        // The full read grant, not a lighter action read: only it enforces the
-        // owner_only fence and, for an unbound Session, the ownership row
-        // (R13-3), and it keys on the principal whenever the caller has one.
-        // The tenant stays explicit so an anonymous caller still reads inside
-        // its own tenant rather than collapsing to a null-tenant 404.
-        if (principal == null) {
-            sessions.requireReadableSession(tenant, actorId, session);
-        } else {
-            sessions.requireReadableSession(principal, session);
-        }
+            String tenant, String actor, String session, String id, String key,
+            String kind, JsonNode revision, String policy, String option, JsonNode answers, boolean publicNames) {
+        sessions.requireReadableSession(tenant, actor, session);
         ManagedAgentService.validateIdempotencyKey(key);
         if (!("permission".equals(kind) || "question".equals(kind))
                 || revision == null
@@ -379,17 +251,15 @@ public class ManagedActionService {
                 actions.admit(
                         tenant,
                         session,
-                        principal,
-                        actorId,
-                        digests.digest(Map.of("actorId", actorId == null ? "" : actorId)),
+                        actor,
+                        digests.digest(Map.of("actorId", actor == null ? "" : actor)),
                         key,
                         digests.digest(Map.of("actionId", id, "response", body)),
                         id,
                         body,
                         clock.millis());
         if (!List.of("COMPLETED", "FAILED").contains(admitted.operation().state())) {
-            coordinator.dispatch(tenant, session,
-                    admitted.operation().operationId());
+            coordinator.dispatch(tenant, session, admitted.operation().operationId());
         }
         return admitted;
     }
@@ -438,9 +308,9 @@ public class ManagedActionService {
                         response.decisionReceiptId());
     }
 
-    private List<Action> page(String tenant, SessionPrincipal principal,
-            String rawActor, String session, String cursor, int limit) {
-        readable(tenant, principal, rawActor, session);
+    private List<Action> page(
+            String tenant, String actor, String session, String cursor, int limit) {
+        sessions.requireReadableSession(tenant, actor, session);
         if (limit < 1 || limit > 100) {
             throw new ManagedAgentException(
                     400, "invalid_limit", "Limit must be between 1 and 100.");

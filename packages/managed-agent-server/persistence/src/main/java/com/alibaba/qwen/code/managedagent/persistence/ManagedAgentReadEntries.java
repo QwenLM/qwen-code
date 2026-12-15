@@ -11,7 +11,6 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
@@ -31,11 +30,10 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Read-only Session, Turn, Workspace, event, message-projection and dispatch-scan delegates.
- * Transactional entries stay declared on the facade so Spring resolves them directly.
+ * Read-only Session, Turn, Workspace, event, message-projection and dispatch-scan delegates. Transactional
+ * entries stay on the facade.
  */
-class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
-    private final AgentSessionAdmissions sessionAdmissions;
+class ManagedAgentReadEntries {
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionQueries sessionQueries;
     private final AgentEventJournal eventJournal;
@@ -44,12 +42,9 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
     private final AgentTurnHandOff turnHandOff;
     private final AgentStoreRows storeRows;
 
-    ManagedAgentReadEntries(AgentSessionAdmissions sessionAdmissions,
-            AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries,
+    ManagedAgentReadEntries(AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries,
             AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
             AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff, AgentStoreRows storeRows) {
-        super(sessionAdmissions, sessionCommands, sessionQueries);
-        this.sessionAdmissions = sessionAdmissions;
         this.sessionCommands = sessionCommands;
         this.sessionQueries = sessionQueries;
         this.eventJournal = eventJournal;
@@ -61,10 +56,6 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
 
     ActionParkingMetrics actionParkingMetrics() {
         return storeRows.actionParkingMetrics();
-    }
-
-    public Optional<Admission> findWorkspaceCreateReplay(String tenantId, String actorId, String idempotencyKey, String requestDigest) {
-        return sessionAdmissions.findWorkspaceCreateReplay(tenantId, actorId, idempotencyKey, requestDigest);
     }
 
     public Admission replayCommand(String tenantId, String operation,
@@ -243,14 +234,6 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
 
     public List<DispatchTarget> findDispatchable(int limit) {
         return turnExecution.findDispatchable(limit);
-    }
-
-    public boolean hasDueHarnessRecoveryParked(long now) {
-        return turnExecution.hasDueHarnessRecoveryParked(now);
-    }
-
-    public List<HarnessObservationTarget> findHarnessRecoveryParked(long now, List<String> bootIds, int limit) {
-        return turnExecution.findHarnessRecoveryParked(now, bootIds, limit);
     }
 
     public List<DispatchTarget> findRuntimeRecoveryParked(int limit) {

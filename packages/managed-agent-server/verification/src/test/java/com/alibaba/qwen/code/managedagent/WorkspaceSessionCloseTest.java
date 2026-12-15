@@ -17,7 +17,6 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.UnavailableHarnessConnector;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
@@ -108,7 +107,6 @@ class WorkspaceSessionCloseTest {
         String tenant = UUID.randomUUID().toString();
         String workspace = "ws";
         String owner = "owner";
-        var principal = new SessionPrincipal(tenant, owner, null);
         var retired = new RetiredWorkspace(workspace, 1, "delete-instance");
         var registration = new ExternalStorageRegistration(
                 new ExternalStorageIdentity("host", tenant, 1),
@@ -139,9 +137,9 @@ class WorkspaceSessionCloseTest {
                 RuntimeSessionRecord.State.ACQUIRING, 0, now));
         bindings.requestStorageFence(tenant, workspace, retired.storageFenceOperationId());
         var delete = OperationKind.DELETE;
-        assertThatThrownBy(() -> lifecycle.admitPublic(principal, "delete", session, delete))
+        assertThatThrownBy(() -> lifecycle.admitPublic(tenant, owner, "delete", session, delete))
                 .isInstanceOf(RuntimeBrokerException.class);
-        assertThatThrownBy(() -> lifecycle.admitRetiredWorkspaceDelete(principal, "delete", session, retired))
+        assertThatThrownBy(() -> lifecycle.admitRetiredWorkspaceDelete(tenant, owner, "delete", session, retired))
                 .hasMessageContaining("blocked");
         var draining = bindings.compareAndSet(ready, ready.withDrainRequested(true, now));
         var receipt = new RuntimeDrainReceipt(draining.getBindingId(), draining.getGeneration(),
@@ -152,9 +150,9 @@ class WorkspaceSessionCloseTest {
         mvc.perform(get("/v1/agents/sessions/" + session).header(TenantContextFilter.HEADER, tenant).principal(actor(tenant, owner)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(session));
         var wrongFence = new RetiredWorkspace(workspace, 1, "migration");
-        assertThatThrownBy(() -> lifecycle.admitRetiredWorkspaceDelete(principal, "delete", session, wrongFence)).hasMessageContaining("blocked");
+        assertThatThrownBy(() -> lifecycle.admitRetiredWorkspaceDelete(tenant, owner, "delete", session, wrongFence)).hasMessageContaining("blocked");
         grant(tenant, "another");
-        assertThatThrownBy(() -> lifecycle.admitRetiredWorkspaceDelete(new SessionPrincipal(tenant, "another", null),
+        assertThatThrownBy(() -> lifecycle.admitRetiredWorkspaceDelete(tenant, "another",
                 "delete", session, retired)).isInstanceOf(ManagedAgentException.class);
         var transport = Mockito.mock(RuntimeTransport.class);
         var provisioner = Mockito.mock(RuntimeProvisioner.class);
@@ -163,12 +161,12 @@ class WorkspaceSessionCloseTest {
                 new JdbcToolExecutionRepository(jdbc.getDataSource()), "broker",
                 Duration.ofMinutes(1), Duration.ofMinutes(1))) {
             runtime.retired.put(session, broker);
-            var operation = lifecycle.admitRetiredWorkspaceDelete(principal, "delete", session, retired);
+            var operation = lifecycle.admitRetiredWorkspaceDelete(tenant, owner, "delete", session, retired);
             await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
                     assertThat(store.findOperation(tenant, session, operation.id()).orElseThrow().state()).isEqualTo("COMPLETED"));
             assertThat(store.requireSession(tenant, session).status()).isEqualTo("DELETED");
             assertThat(store.requireSession(tenant, sibling).status()).isEqualTo("ACTIVE");
-            assertThat(lifecycle.admitRetiredWorkspaceDelete(principal, "delete", session, retired).id()).isEqualTo(operation.id());
+            assertThat(lifecycle.admitRetiredWorkspaceDelete(tenant, owner, "delete", session, retired).id()).isEqualTo(operation.id());
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_binding WHERE tenant_id = ?", Integer.class, tenant)).isOne();
             Mockito.verifyNoInteractions(transport);
             Mockito.verify(provisioner, Mockito.never()).provision(ArgumentMatchers.any());

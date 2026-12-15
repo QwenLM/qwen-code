@@ -10,7 +10,6 @@ import com.alibaba.qwen.code.managedagent.model.DeliverableApiModels.InternalRec
 import com.alibaba.qwen.code.managedagent.model.DeliverableApiModels.InternalRecordDeliverablesResponse;
 import com.alibaba.qwen.code.managedagent.model.DeliverableApiModels.PublicDeliverableArtifact;
 import com.alibaba.qwen.code.managedagent.model.DeliverableApiModels.PublicDeliverableTurnAttribution;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore;
@@ -558,22 +557,15 @@ public class ManagedDeliverableService {
 
     private SessionRecord requireReadableSession(TenantContext tenant,
             String sessionId) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return principal == null
-                ? sessions.requireReadableSession(tenant.tenantId(),
-                        tenant.actorId(), sessionId)
-                : sessions.requireReadableSession(tenant.tenantId(), principal,
-                        sessionId);
+        return sessions.requireReadableSession(tenant.tenantId(),
+                tenant.actorId(), sessionId);
     }
 
     private SessionRecord requireOperableSession(TenantContext tenant,
             String sessionId) {
         SessionRecord session = requireReadableSession(tenant, sessionId);
         if (session.workspace() != null) {
-            SessionPrincipal principal = tenant.subjectPrincipal();
-            String actor = principal != null ? principal.userId()
-                    : tenant.actorId();
-            if (!workspaces.accessOf(session.tenantId(), actor,
+            if (!workspaces.accessOf(session.tenantId(), tenant.actorId(),
                     session.workspace().getWorkspaceId())
                     .atLeast(WorkspaceAccess.OPERATOR)) {
                 throw new ManagedAgentException(403,

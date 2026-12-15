@@ -4,7 +4,6 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtension
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedModelDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ModelDiagnostics;
@@ -35,7 +34,6 @@ final class ManagedSessionUsageRollup {
     private final SessionAdmissionStore lineage;
     private final String tenant;
     private final String actor;
-    private final SessionPrincipal principal;
     private final Set<String> visited = new HashSet<>();
     private final Set<String> reasons = new LinkedHashSet<>();
     private int candidates;
@@ -43,21 +41,18 @@ final class ManagedSessionUsageRollup {
     private boolean truncated;
 
     private ManagedSessionUsageRollup(ManagedAgentService sessions, ManagedExtensionRecordStore records,
-            SessionAdmissionStore lineage, String tenant, String actor, SessionPrincipal principal,
-            SessionRecord root) {
+            SessionAdmissionStore lineage, String tenant, String actor, SessionRecord root) {
         this.sessions = sessions;
         this.records = records;
         this.lineage = lineage;
         this.tenant = tenant;
         this.actor = actor;
-        this.principal = principal;
         visited.add(root.sessionId());
     }
 
     static ObjectNode modelRollup(ManagedAgentService sessions, ManagedExtensionRecordStore records,
-            SessionAdmissionStore lineage, String tenant, String actor, SessionPrincipal principal,
-            SessionRecord root, ModelDiagnostics model) {
-        var rollup = new ManagedSessionUsageRollup(sessions, records, lineage, tenant, actor, principal, root);
+            SessionAdmissionStore lineage, String tenant, String actor, SessionRecord root, ModelDiagnostics model) {
+        var rollup = new ManagedSessionUsageRollup(sessions, records, lineage, tenant, actor, root);
         var models = rollup.new Models();
         models.collect(root, model, 0);
         ObjectNode result = rollup.envelope(models.observed || rollup.candidates > 0 || rollup.truncated,
@@ -68,9 +63,8 @@ final class ManagedSessionUsageRollup {
     }
 
     static ObjectNode activityRollup(ManagedAgentService sessions, ManagedExtensionRecordStore records,
-            SessionAdmissionStore lineage, String tenant, String actor, SessionPrincipal principal,
-            SessionRecord root, JsonNode rootActivity) {
-        var rollup = new ManagedSessionUsageRollup(sessions, records, lineage, tenant, actor, principal, root);
+            SessionAdmissionStore lineage, String tenant, String actor, SessionRecord root, JsonNode rootActivity) {
+        var rollup = new ManagedSessionUsageRollup(sessions, records, lineage, tenant, actor, root);
         var activity = rollup.new Activity();
         activity.collect(root, rootActivity, 0);
         return activity.result();
@@ -144,8 +138,7 @@ final class ManagedSessionUsageRollup {
                     || relation.depth() != body.path("depth").asInt(-1)) {
                 return null;
             }
-            return principal == null ? sessions.requireReadableSession(tenant, actor, child)
-                    : sessions.requireReadableSession(principal, child);
+            return sessions.requireReadableSession(tenant, actor, child);
         } catch (ManagedAgentException error) {
             if (error.getStatus() != 403 && error.getStatus() != 404 && error.getStatus() != 409) {
                 throw error;

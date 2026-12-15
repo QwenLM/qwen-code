@@ -23,7 +23,6 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecove
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessSessionRefusedFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessTransportFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -239,7 +238,7 @@ public class HarnessCoordinator {
 
     public void dispatch(String tenantId, String sessionId, String turnId) {
         runner.dispatchOnce(executor, key(tenantId, sessionId, turnId),
-                () -> coordinate(tenantId, sessionId, turnId, null));
+                () -> coordinate(tenantId, sessionId, turnId));
     }
 
     public void cancel(String tenantId, String sessionId, String turnId) {
@@ -268,18 +267,6 @@ public class HarnessCoordinator {
         for (DispatchTarget target : store.findPullHeldCancels(50)) {
             executor.execute(() -> cancelAdmittedTurn(target.tenantId(), target.sessionId(),
                     target.turnId(), false));
-        }
-        long now = store.databaseNow();
-        recoverBlockedHarnessTurns(now);
-    }
-
-    private void recoverBlockedHarnessTurns(long now) {
-        if (!store.hasDueHarnessRecoveryParked(now)) {
-            return;
-        }
-        for (var target : store.findHarnessRecoveryParked(now, harness.observationBootIds(), 50)) {
-            runner.dispatchOnce(executor, key(target.tenantId(), target.sessionId(), target.turnId()),
-                    () -> coordinate(target.tenantId(), target.sessionId(), target.turnId(), target));
         }
     }
 
@@ -333,10 +320,8 @@ public class HarnessCoordinator {
     }
 
     private void coordinate(String tenantId, String sessionId,
-            String turnId, HarnessObservationTarget observation) {
-        TurnRecord claimed = (observation == null
-                ? claimTurn(tenantId, sessionId, turnId)
-                : store.claimHarnessObservation(observation, owner, leaseDuration).orElse(null));
+            String turnId) {
+        TurnRecord claimed = claimTurn(tenantId, sessionId, turnId);
         if (claimed == null) {
             return;
         }
@@ -346,7 +331,7 @@ public class HarnessCoordinator {
             LOG.warn("Action parking metrics failed on turn claim tenant={} session={} turn={}",
                     tenantId, sessionId, turnId, error);
         }
-        boolean initialDispatch = observation == null && !claimed.submissionAttempted()
+        boolean initialDispatch = !claimed.submissionAttempted()
                 && claimed.retryCount() == 0
                 && "ACCEPTED".equals(claimed.status())
                 && claimed.traceContext() != null;
@@ -363,7 +348,7 @@ public class HarnessCoordinator {
             spanBuilder.root().link(claimed.traceContext());
         }
         try (var span = spanBuilder.start()) {
-            coordinateClaimed(claimed, observation, span);
+            coordinateClaimed(claimed, span);
         }
     }
 
@@ -386,8 +371,7 @@ public class HarnessCoordinator {
         }
     }
 
-    private void coordinateClaimed(TurnRecord claimed, HarnessObservationTarget observation,
-            ManagedTracer.SpanScope span) {
+    private void coordinateClaimed(TurnRecord claimed, ManagedTracer.SpanScope span) {
         String tenantId = claimed.tenantId();
         String sessionId = claimed.sessionId();
         String turnId = claimed.turnId();
@@ -411,10 +395,6 @@ public class HarnessCoordinator {
         DispatchSpanState state = new DispatchSpanState();
         dispatchSpanState.set(state);
         try {
-            if (observation != null) {
-                keepLease = observeBlockedHarness(claimed, observation.bootId(), leaseLost);
-                return;
-            }
             try {
                 keepLease = runClaimed(claimed, leaseLost, submissionAttempted, recoveryPath);
             } catch (HarnessAttachmentLostFailure lost) {
@@ -733,6 +713,10 @@ public class HarnessCoordinator {
         if (!"CANCELLING".equals(claimed.status())
                 && !worktreeReady(claimed.tenantId(), claimed.sessionId())) {
             return false;
+        }
+        if (!"CANCELLING".equals(claimed.status())
+                && AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(claimed.errorCode())) {
+            return observeBlockedHarness(claimed, session, leaseLost);
         }
         // A bound Session re-attaches through the takeover load: failures
         // here wait on the prior generation's lease, a wait bounded by that
@@ -1224,30 +1208,24 @@ public class HarnessCoordinator {
         }
     }
 
-    private boolean observeBlockedHarness(TurnRecord turn, String bootId, AtomicBoolean leaseLost) {
-        requireLease(leaseLost);
+    private boolean observeBlockedHarness(TurnRecord turn, SessionRecord session,
+            AtomicBoolean leaseLost) {
         long lastEventId = turn.harnessLastEventId() == null ? 0 : turn.harnessLastEventId();
         try {
             String holder = harness.pullHolderBoot(turn.tenantId(), turn.sessionId());
             if (holder != null) {
                 // The holder's pusher reports a block that persists with its own end marker.
-                if (!bootId.equals(holder)) {
-                    throw new IllegalStateException(
-                            "Hosted Harness boot changed during recovery observation");
-                }
                 return handOffToHolder(turn, holder, leaseLost);
             }
-            // An ingest-capable Harness publishes its own events, so observing it
-            // here would race its pusher; the park waits for the journal instead.
             if (!harness.supportsEventIngest()) {
                 try (SourceStream stream = harness.observeStream(turn.tenantId(), turn.sessionId(),
-                        bootId, lastEventId, turn.harnessEventEpoch())) {
+                        session.harnessBootId(), lastEventId, turn.harnessEventEpoch())) {
                     requireLease(leaseLost);
                     if (!Objects.equals(turn.harnessEventEpoch(), stream.eventEpoch())) {
                         throw new IllegalStateException("Hosted Harness event epoch changed");
                     }
                     if (!stream.recoveryBlocked(lastEventId)) {
-                        return consumeStream(turn, bootId, stream, leaseLost);
+                        return consumeStream(turn, session.harnessBootId(), stream, leaseLost);
                     }
                 }
             }

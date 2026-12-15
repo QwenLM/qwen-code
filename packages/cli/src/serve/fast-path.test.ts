@@ -887,10 +887,6 @@ describe('serve fast path argument parsing', () => {
       ['experimental-lsp', ['--experimental-lsp']],
       ['profile', ['--profile', 'hosted-harness']],
       [
-        'hosted-harness-require-loopback',
-        ['--hosted-harness-require-loopback=false'],
-      ],
-      [
         'hosted-harness-capability-digest',
         ['--hosted-harness-capability-digest', `sha256:${'a'.repeat(64)}`],
       ],
@@ -961,7 +957,6 @@ describe('serve fast path argument parsing', () => {
       'managed-web-config',
       'profile',
       'hosted-harness-capability-digest',
-      'hosted-harness-require-loopback',
       'experimental-paired-engines',
       'experimental-managed-agents',
       'experimental-managed-runtime-worker',

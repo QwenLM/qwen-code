@@ -43,14 +43,15 @@ public class JdbcHarnessPlacementStore
             + "harness_owner_boot_id, harness_placement_epoch, harness_placement_state";
     private static final String JOIN_COLUMNS = "m.tenant_id, m.session_id, m.workspace_id, m.harness_instance_id, "
             + "m.harness_owner_boot_id, m.harness_placement_epoch, m.harness_placement_state";
-    // Shared by holder routing and discovery of parked Turns on poll-only holders.
-    static final String HOLDER_LIVE = "CASE WHEN m.harness_claim_reserved_until IS NOT NULL THEN CASE"
-            + " WHEN m.harness_claim_reserved_until > " + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END"
+    private static final long CLAIM_RESERVATION_MILLIS = 30_000;
+    private static final int BATCH = 500;
+    // A pull holder counts as live inside its claim reservation, or once it acquired, while its writer lease lasts.
+    private static final String LIVE = "CASE"
+            + " WHEN m.harness_claim_reserved_until IS NOT NULL THEN CASE WHEN m.harness_claim_reserved_until > "
+            + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END"
             + " WHEN EXISTS (SELECT 1 FROM ma_session_head h WHERE h.tenant_id = m.tenant_id"
             + " AND h.harness_session_id = m.session_id AND h.head_kind = 'MANAGED_SESSION'"
             + " AND " + HeadLiveness.writerLive("h") + ") THEN 1 ELSE 0 END";
-    private static final long CLAIM_RESERVATION_MILLIS = 30_000;
-    private static final int BATCH = 500;
     private static final String UNRESERVED_DEMAND = " WHERE harness_claim_requested_at IS NOT NULL"
             + " AND (harness_claim_reserved_until IS NULL OR harness_claim_reserved_until <= " + ManagedSchemaTime.SQL_NOW + ")";
     // Narrower than UNRESERVED_DEMAND: the wake tick only watches for changes, while the gauges must exclude
@@ -106,7 +107,7 @@ public class JdbcHarnessPlacementStore
     }
 
     public Holder holder(String tenant, String session) {
-        var rows = jdbc.query("SELECT " + JOIN_COLUMNS + ", m.is_harness_pull_held, " + HOLDER_LIVE
+        var rows = jdbc.query("SELECT " + JOIN_COLUMNS + ", m.is_harness_pull_held, " + LIVE
                 + " FROM ma_session m WHERE m.tenant_id = ? AND m.session_id = ?",
                 (row, index) -> new Holder(row.getString(4) == null ? null : new Placement(row.getString(1),
                         row.getString(2), row.getString(3), row.getString(4), row.getString(5), row.getLong(6),
@@ -225,7 +226,7 @@ public class JdbcHarnessPlacementStore
                 + " FROM ma_session m WHERE m.tenant_id = ? AND m.session_id = ?"
                 + " AND m.harness_claim_requested_at IS NOT NULL"
                 + " AND NOT (m.is_harness_pull_held = 1 AND m.harness_placement_state <> 'RELEASED'"
-                + " AND " + HOLDER_LIVE + " = 1)",
+                + " AND " + LIVE + " = 1)",
                 (row, index) -> Math.max(0L, row.getLong(2) - row.getLong(1)), tenant, session);
         return rows.isEmpty() ? null : rows.getFirst();
     }
@@ -314,7 +315,7 @@ public class JdbcHarnessPlacementStore
             });
             // OR equality groups keep the optimizer on the primary key; a wide row-constructor IN may not.
             jdbc.query("SELECT m.tenant_id, m.session_id FROM ma_session m WHERE m.is_harness_pull_held = 1"
-                    + " AND m.harness_placement_state <> 'RELEASED' AND " + HOLDER_LIVE + " = 1 AND ("
+                    + " AND m.harness_placement_state <> 'RELEASED' AND " + LIVE + " = 1 AND ("
                     + String.join(" OR ", Collections.nCopies(batch.size(), "(m.tenant_id = ? AND m.session_id = ?)")) + ")",
                     (RowCallbackHandler) row -> held.add(new SessionKey(row.getString(1), row.getString(2))),
                     arguments.toArray());

@@ -66,7 +66,7 @@ class StarterHostTest {
     void partialSchemaReturnsFailureProxiesWithoutStoppingHostBusiness() throws Exception {
         String url = url();
         try (var connection = DriverManager.getConnection(url); var statement = connection.createStatement()) {
-            statement.execute("CREATE TABLE ma_session_principal (id BIGINT)");
+            statement.execute("CREATE TABLE ma_session (id BIGINT)");
         }
         try (var context = start("--qwen.managed-agent.datasource.url=" + url)) {
             assertUnavailable(context.getBean(ManagedAgentService.class))
@@ -93,8 +93,7 @@ class StarterHostTest {
         try (var context = start("--qwen.managed-agent.datasource.url=" + url())) {
             service = context.getBean(ManagedAgentService.class);
         }
-        assertThatThrownBy(() -> service.getPublicSession(
-                new com.alibaba.qwen.code.managedagent.model.SessionPrincipal("tenant", "owner", null), "missing"))
+        assertThatThrownBy(() -> service.getPublicSession("tenant", "owner", "missing"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Embedded Managed Agent is unavailable");
     }
@@ -111,8 +110,7 @@ class StarterHostTest {
     private static void assertNormalSessionRead(org.springframework.context.ApplicationContext context) {
         var consumer = context.getBean(HostConsumer.class);
         assertThat(consumer.service()).isSameAs(context.getBean(ManagedAgentService.class));
-        assertThatThrownBy(() -> consumer.service().getPublicSession(
-                new com.alibaba.qwen.code.managedagent.model.SessionPrincipal("tenant", "owner", null), "missing"))
+        assertThatThrownBy(() -> consumer.service().getPublicSession("tenant", "owner", "missing"))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                     assertThat(error.getStatus()).isEqualTo(404);
                     assertThat(error.getCode()).isEqualTo("session_not_found");
@@ -120,8 +118,7 @@ class StarterHostTest {
     }
 
     private static org.assertj.core.api.AbstractThrowableAssert<?, ?> assertUnavailable(ManagedAgentService service) {
-        return assertThatThrownBy(() -> service.getPublicSession(
-                new com.alibaba.qwen.code.managedagent.model.SessionPrincipal("tenant", "owner", null), "missing"))
+        return assertThatThrownBy(() -> service.getPublicSession("tenant", "owner", "missing"))
                 .isInstanceOf(IllegalStateException.class);
     }
 
@@ -143,8 +140,7 @@ class StarterHostTest {
     static class EarlyInvocationHost extends Host {
         @Bean
         IllegalStateException earlyFailure(@Qualifier("managedAgentService") ManagedAgentService service) {
-            return (IllegalStateException) assertThatThrownBy(() -> service.getPublicSession(
-                    new com.alibaba.qwen.code.managedagent.model.SessionPrincipal("tenant", "owner", null), "missing"))
+            return (IllegalStateException) assertThatThrownBy(() -> service.getPublicSession("tenant", "owner", "missing"))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessage("Embedded Managed Agent is unavailable")
                     .actual();

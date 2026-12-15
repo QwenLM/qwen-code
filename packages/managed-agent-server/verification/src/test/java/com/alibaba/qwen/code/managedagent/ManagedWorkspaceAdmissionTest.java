@@ -1317,86 +1317,6 @@ class ManagedWorkspaceAdmissionTest {
         });
     }
 
-    // A subject-bearing caller's receipt carries the principal encoding, so
-    // the recorded rename must answer that same caller through both replay
-    // comparisons (the service pre-read and the store's replay-owner gate)
-    // while a sibling — a different user, or a different business actor of
-    // the same user — stays refused.
-    @Test
-    void aBoundPrincipalRenameReplaysItsOwnKeyAndRefusesEverySibling() {
-        String tenant = UUID.randomUUID().toString();
-        register(tenant, "ws-a", "storage-a",
-                WorkspaceExecutionProfile.CONFIG_REF,
-                WorkspaceExecutionProfile.POLICY_REF);
-        grant(tenant, "ws-a", "actor-a", true);
-        grant(tenant, "ws-a", "actor-b", true);
-        String sessionId = store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
-                .tenantId(tenant)
-                .actorId("actor-a")
-                .idempotencyKey("create")
-                .requestDigest("sha256:" + "a".repeat(64))
-                .agentId("qwen-code")
-                .selection(new WorkspaceSelection("ws-a",
-                        "."))
-                .build())
-                .sessionId();
-        ManagedAgentProperties enabled = new ManagedAgentProperties();
-        enabled.getHarness().setWorkspaceFilesEnabled(true);
-        ManagedAgentStore gated = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, mapper,
-                Clock.systemUTC(), ignored -> {}, registry, enabled, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
-        UnavailableHarnessConnector harness =
-                new UnavailableHarnessConnector() {
-                    @Override
-                    public boolean isAvailable() {
-                        return true;
-                    }
-
-                    @Override
-                    public boolean isWorkspaceFilesAvailable() {
-                        return true;
-                    }
-
-                    @Override
-                    public Attachment createOrLoad(String tenantId,
-                            String sessionId, boolean loadExisting) {
-                        return new Attachment("boot");
-                    }
-
-                    @Override
-                    public boolean supportsFencedTitles() {
-                        return true;
-                    }
-
-                    @Override
-                    public void rename(String tenantId, String sessionId,
-                            String title) {
-                    }
-                };
-        ManagedAgentService service = new ManagedAgentService(gated,
-                new RequestDigests(), mock(HarnessCoordinator.class), harness,
-                registry, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
-        var recorder = com.alibaba.qwen.code.managedagent.model.SessionPrincipal
-                .of(tenant, "actor-a", "subject-a");
-        TransactionTemplate transaction = new TransactionTemplate(
-                transactionManager);
-        transaction.executeWithoutResult(status -> {
-            assertThat(service.renameSession(recorder, "rename", sessionId,
-                    "new title").replayed()).isFalse();
-            // The recorder's own retry replays, whichever arm answers it.
-            assertThat(service.renameSession(recorder, "rename", sessionId,
-                    "new title").replayed()).isTrue();
-            // A sibling user holding OPERATOR on the Workspace is not the
-            // recorder either: the recorded outcome stays creator-scoped.
-            assertThatThrownBy(() -> service.renameSession(
-                    com.alibaba.qwen.code.managedagent.model.SessionPrincipal
-                            .of(tenant, "actor-b", "subject-b"),
-                    "rename", sessionId, "new title"))
-                    .isInstanceOfSatisfying(ManagedAgentException.class, error ->
-                            assertThat(error.getCode()).isIn("session_not_found",
-                                    "workspace_unavailable"));
-        });
-    }
-
     // The grant-less arm of the rename replay gate: with the key recorded
     // as a completed rename of the Session, every title shape — over-long,
     // blank, control-bearing — must answer the same 404 a fresh key
@@ -1606,52 +1526,39 @@ class ManagedWorkspaceAdmissionTest {
                         }));
     }
 
-    // The unbound requester of the same collision, and the opposite verdict.
-    // An unbound Session is private, so a key recorded on a Workspace-bound
-    // Session must answer the 404 the in-store receipt probe gives once the
-    // receipt lands: requireSessionAuthority passes for a bound recorded
-    // Session, so deleting the pre-read arm turns this answer into
-    // idempotency_conflict, which confirms the foreign key is live. Same actor
-    // and same input on both Sessions, so only the recorded Session's
-    // Workspace binding can decide the verdict — an actor or ownership
-    // difference would refuse it even with the arm deleted.
     @Test
-    void anUnboundSessionReusingABoundRecordedKeyGetsTheReceiptProbesNotFound() {
+    void findPublicTurnByIdempotencyKeyResolvesRecorderAndRefusesCrossSessionKey() {
         String tenant = UUID.randomUUID().toString();
         register(tenant, "ws-a", "storage-a",
                 WorkspaceExecutionProfile.CONFIG_REF,
                 WorkspaceExecutionProfile.POLICY_REF);
+        register(tenant, "ws-b", "storage-b",
+                WorkspaceExecutionProfile.CONFIG_REF,
+                WorkspaceExecutionProfile.POLICY_REF);
         grant(tenant, "ws-a", "actor-a", true);
-        String bound = store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
-                .tenantId(tenant)
-                .actorId("actor-a")
-                .idempotencyKey("create-bound")
-                .requestDigest("sha256:" + "a".repeat(64))
-                .agentId("qwen-code")
-                .selection(new WorkspaceSelection("ws-a", "."))
-                .build()).sessionId();
+        grant(tenant, "ws-b", "actor-b", true);
+        String sessionX = store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+                .tenantId(tenant).actorId("actor-a").idempotencyKey("create-x")
+                .requestDigest("sha256:" + "a".repeat(64)).agentId("qwen-code")
+                .selection(new WorkspaceSelection("ws-a", ".")).build()).sessionId();
+        String sessionY = store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+                .tenantId(tenant).actorId("actor-b").idempotencyKey("create-y")
+                .requestDigest("sha256:" + "b".repeat(64)).agentId("qwen-code")
+                .selection(new WorkspaceSelection("ws-b", ".")).build()).sessionId();
         ManagedAgentService service = boundServiceWithWorkingHarness();
-        TransactionTemplate transaction = new TransactionTemplate(
-                transactionManager);
-        List<InputBlock> input = List.of(new InputBlock("text", "go"));
-        var recorder = com.alibaba.qwen.code.managedagent.model.SessionPrincipal
-                .of(tenant, "actor-a", "subject-a");
-        transaction.executeWithoutResult(status ->
-                service.submitTurn(recorder, "k1", bound, input));
-        String unbound = transaction.execute(status ->
-                service.createSession(recorder, "create-unbound", "qwen-code",
-                        null, "private", Map.of(), List.of()).sessionId());
-        assertThat(store.requireSession(tenant, unbound).workspace()).isNull();
-        assertThat(store.requireSession(tenant, bound).workspace()).isNotNull();
-        transaction.executeWithoutResult(status ->
-                assertThatThrownBy(() -> service.submitTurn(recorder, "k1",
-                        unbound, input))
-                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
-                            assertThat(error.getCode())
-                                    .isEqualTo("session_not_found");
-                            assertThat(error.getStatus())
-                                    .isEqualTo(HttpStatus.NOT_FOUND.value());
-                        }));
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        var turn = transaction.execute(status ->
+                service.submitTurn(tenant, "actor-a", "k-find", sessionX,
+                        List.of(new InputBlock("text", "go"))));
+        assertThat(service.findPublicTurnByIdempotencyKey(tenant, "actor-a", sessionX, "k-missing"))
+                .isEmpty();
+        assertThat(service.findPublicTurnByIdempotencyKey(tenant, "actor-a", sessionX, "k-find"))
+                .hasValueSatisfying(found -> assertThat(found.turnId()).isEqualTo(turn.turnId()));
+        assertThatThrownBy(() -> service.findPublicTurnByIdempotencyKey(tenant, "actor-b", sessionY, "k-find"))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo("idempotency_conflict");
+                    assertThat(error.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
+                });
     }
 
     // The recorded rename's actor gate covers the UNFINISHED row too, not

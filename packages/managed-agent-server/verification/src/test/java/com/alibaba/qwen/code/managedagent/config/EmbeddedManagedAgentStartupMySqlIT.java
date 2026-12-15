@@ -1,7 +1,6 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -40,12 +39,12 @@ class EmbeddedManagedAgentStartupMySqlIT {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase();
                 var connection = database.source().getConnection();
                 var statement = connection.createStatement()) {
-            statement.execute("CREATE TABLE ma_session_principal (id BIGINT)");
+            statement.execute("CREATE TABLE ma_session (id BIGINT)");
             try (var context = start(database)) {
                 var bootstrap = context.getBean(EmbeddedManagedAgentBootstrap.class);
                 assertThat(context.getBean(BusinessBean.class).value()).isEqualTo("host");
                 assertThatThrownBy(() -> context.getBean(ManagedAgentService.class)
-                        .getPublicSession(new SessionPrincipal("tenant", "owner", null), "missing"))
+                        .getPublicSession("tenant", "owner", "missing"))
                         .isInstanceOf(IllegalStateException.class)
                         .hasRootCauseInstanceOf(SQLException.class)
                         .hasStackTraceContaining("must contain exactly");
@@ -98,12 +97,12 @@ class EmbeddedManagedAgentStartupMySqlIT {
     private static org.assertj.core.api.AbstractThrowableAssert<?, ?> assertUnavailable(
             ConfigurableApplicationContext context) {
         return assertThatThrownBy(() -> context.getBean(ManagedAgentService.class)
-                .getPublicSession(new SessionPrincipal("tenant", "owner", null), "missing"))
+                .getPublicSession("tenant", "owner", "missing"))
                 .isInstanceOf(IllegalStateException.class);
     }
 
     private static void assertMissingSession(ManagedAgentService service) {
-        assertThatThrownBy(() -> service.getPublicSession(new SessionPrincipal("tenant", "owner", null), "missing"))
+        assertThatThrownBy(() -> service.getPublicSession("tenant", "owner", "missing"))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                     assertThat(error.getStatus()).isEqualTo(404);
                     assertThat(error.getCode()).isEqualTo("session_not_found");

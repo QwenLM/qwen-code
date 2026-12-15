@@ -3,7 +3,6 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -44,22 +43,7 @@ public class ManagedSessionActivityService {
     }
 
     public JsonNode statistics(String tenant, String actor, String session, boolean includeChildren) {
-        return statistics(tenant, actor, null, session, includeChildren);
-    }
-
-    public JsonNode statistics(SessionPrincipal principal, String session) {
-        return statistics(principal, session, false);
-    }
-
-    public JsonNode statistics(SessionPrincipal principal, String session, boolean includeChildren) {
-        return statistics(principal.tenantId(), principal.userId(), principal, session, includeChildren);
-    }
-
-    private JsonNode statistics(String tenant, String actor, SessionPrincipal principal,
-            String session, boolean includeChildren) {
-        var root = principal == null
-                ? sessions.requireReadableSession(tenant, actor, session)
-                : sessions.requireReadableSession(principal, session);
+        var root = sessions.requireReadableSession(tenant, actor, session);
         JsonNode statistics = records.findActivityStatistics(tenant, session);
         ObjectNode result = envelope(tenant, session, statistics);
         if (statistics == null || !"ready".equals(statistics.path("readiness").asText())) {
@@ -86,7 +70,7 @@ public class ManagedSessionActivityService {
         }
         if (includeChildren) {
             result.set("rollup", ManagedSessionUsageRollup.activityRollup(
-                    sessions, records, lineage, tenant, actor, principal, root, statistics));
+                    sessions, records, lineage, tenant, actor, root, statistics));
         }
         return result;
     }
@@ -99,23 +83,7 @@ public class ManagedSessionActivityService {
     }
 
     public JsonNode list(String tenant, String actor, String session, String kind, String cursor, int limit) {
-        return list(tenant, actor, null, session, kind, cursor, limit);
-    }
-
-    public JsonNode list(SessionPrincipal principal, String session,
-            String kind, String cursor, int limit) {
-        return list(principal.tenantId(), principal.userId(), principal,
-                session, kind, cursor, limit);
-    }
-
-    private JsonNode list(String tenant, String actor,
-            SessionPrincipal principal, String session, String kind,
-            String cursor, int limit) {
-        if (principal == null) {
-            sessions.requireReadableSession(tenant, actor, session);
-        } else {
-            sessions.requireReadableSession(principal, session);
-        }
+        sessions.requireReadableSession(tenant, actor, session);
         String domain = switch (kind) {
             case "tools" -> ManagedActivityDiagnostics.TOOLS;
             case "files" -> ManagedActivityDiagnostics.FILES;

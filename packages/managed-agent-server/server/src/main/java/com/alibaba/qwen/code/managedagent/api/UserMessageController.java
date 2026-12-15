@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.managedagent.api;
 
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Command;
@@ -23,21 +22,13 @@ public class UserMessageController {
 
     @GetMapping("/v1/agents/sessions/{sessionId}/user-messages")
     public Snapshot query(TenantContext tenant, @PathVariable String sessionId) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return principal == null
-                ? messages.queryMessages(tenant.tenantId(), tenant.actorId(),
-                        sessionId)
-                : messages.queryMessages(principal, sessionId);
+        return messages.queryMessages(tenant.tenantId(), tenant.actorId(), sessionId);
     }
 
     @PostMapping("/v1/agents/sessions/{sessionId}/user-messages")
     public Snapshot command(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader("Idempotency-Key") String key, @RequestBody Command command) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return principal == null
-                ? messages.command(tenant.tenantId(), tenant.actorId(),
-                        sessionId, key, command)
-                : messages.command(principal, sessionId, key, command);
+        return messages.command(tenant.tenantId(), tenant.actorId(), sessionId, key, command);
     }
 
     @PostMapping("/api/agent/web-shell/v1/user-messages/query")

@@ -256,8 +256,6 @@ class ManagedApprovalSelectionTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.code").value("unsupported_approval_mode"))
                 .andExpect(jsonPath("$.error.availableApprovalModes.length()").value(0));
-        // An unbound Session still requires a verified principal; only the
-        // approval-mode selection needs a Workspace.
         String legacy =
                 mvc.perform(
                                 post(BASE + "/sessions/create")

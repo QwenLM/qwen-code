@@ -56,30 +56,30 @@ describe('Hosted Harness profile', () => {
     expect(() => validateHostedHarnessProfile(privateOptions)).not.toThrow();
   });
 
-  it('requires separate opt-ins for a private listener and HTTP Broker', () => {
+  it('requires explicit opt-in for an HTTP Broker over a private network', () => {
     const optionsForPrivateNetwork = {
       ...options,
       profile: 'hosted-harness' as const,
-      hostname: '0.0.0.0',
+      hostname: '127.0.0.1',
       token: 'harness-secret',
       serveWebShell: false,
       hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
       managedRuntimeBrokerUrl: 'http://runtime-broker:4182',
       managedRuntimeBrokerToken: 'broker-secret',
     };
-    const validate = (
-      hostedHarnessRequireLoopback: boolean,
-      managedRuntimeBrokerRequireTls: boolean,
-    ) =>
+
+    expect(() =>
       validateHostedHarnessProfile({
         ...optionsForPrivateNetwork,
-        hostedHarnessRequireLoopback,
-        managedRuntimeBrokerRequireTls,
-      });
-
-    expect(() => validate(true, false)).toThrow('loopback --hostname');
-    expect(() => validate(false, true)).toThrow('must use HTTPS');
-    expect(() => validate(false, false)).not.toThrow();
+        managedRuntimeBrokerRequireTls: true,
+      }),
+    ).toThrow('must use HTTPS');
+    expect(() =>
+      validateHostedHarnessProfile({
+        ...optionsForPrivateNetwork,
+        managedRuntimeBrokerRequireTls: false,
+      }),
+    ).not.toThrow();
   });
 
   it.each([
@@ -246,7 +246,6 @@ describe('Hosted Harness profile', () => {
   it.each([
     { managedRuntimeBrokerToken: 'secret' },
     { managedRuntimeBrokerRequireTls: false },
-    { hostedHarnessRequireLoopback: false },
   ])('rejects hosted options outside hosted mode: %j', (option) => {
     expect(() =>
       validateHostedHarnessProfile({

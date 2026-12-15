@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.PackageChildGrant;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -24,15 +23,15 @@ final class PackageChildGrantAdmission {
         this.records = records;
     }
 
-    Optional<PackageChildGrant> packageChildGrant(SessionPrincipal principal, String parent, String child) {
-        if (principal == null) {
+    Optional<PackageChildGrant> packageChildGrant(String tenantId, String actorId, String parent, String child) {
+        if (tenantId == null || actorId == null) {
             return Optional.empty();
         }
-        var lineage = sessions.findChildLineage(principal.tenantId(), child);
+        var lineage = sessions.findChildLineage(tenantId, child);
         if (lineage == null || !parent.equals(lineage.parentSessionId()) || !parent.equals(lineage.rootSessionId()) || lineage.depth() != 1) {
             return Optional.empty();
         }
-        return packageChildGrant(principal, parent, child, lineage.parentChildRunId(), false);
+        return packageChildGrant(tenantId, actorId, parent, child, lineage.parentChildRunId(), false);
     }
 
     SessionLineage lockPackageChildParent(String tenantId, String sessionId) {
@@ -47,20 +46,18 @@ final class PackageChildGrantAdmission {
         return null;
     }
 
-    PackageChildGrant packageChildGrantLocked(String tenantId, String sessionId, SessionPrincipal principal, SessionLineage lineage) {
-        var grant = principal == null || !tenantId.equals(principal.tenantId()) || lineage.depth() != 1
+    PackageChildGrant packageChildGrantLocked(String tenantId, String sessionId, String actorId, SessionLineage lineage) {
+        var grant = actorId == null || lineage.depth() != 1
                 || !lineage.parentSessionId().equals(lineage.rootSessionId()) ? Optional.<PackageChildGrant>empty()
-                : packageChildGrant(principal, lineage.parentSessionId(), sessionId, lineage.parentChildRunId(), true);
+                : packageChildGrant(tenantId, actorId, lineage.parentSessionId(), sessionId, lineage.parentChildRunId(), true);
         return grant.orElseThrow(() -> new ManagedAgentException(409, "child_action_unavailable",
                 "The parent Turn cannot authorize this child Action."));
     }
 
-    Optional<PackageChildGrant> packageChildGrant(SessionPrincipal principal, String parent, String child, String runId, boolean lock) {
-        String tenant = principal.tenantId();
+    Optional<PackageChildGrant> packageChildGrant(String tenant, String actorId, String parent, String child, String runId, boolean lock) {
         if (!ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenant, parent)
                 || !ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenant, child)
-                || !ActionAdmissionGuards.ownerIdentityAdmits(ActionAdmissionGuards.ownerRow(jdbc, tenant, parent), principal.userId())
-                || !ManagedSessionPrincipal.permits(jdbc, tenant, parent, principal)) {
+                || !ActionAdmissionGuards.ownerIdentityAdmits(ActionAdmissionGuards.ownerRow(jdbc, tenant, parent), actorId)) {
             return Optional.empty();
         }
         String suffix = lock ? " FOR UPDATE" : "";

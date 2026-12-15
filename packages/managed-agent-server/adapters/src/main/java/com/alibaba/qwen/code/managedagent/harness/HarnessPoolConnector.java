@@ -990,19 +990,6 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
-    public List<String> observationBootIds() {
-        // A fresh poller is a reachable Harness even when it holds no Session right now.
-        Set<String> boots = new java.util.HashSet<>();
-        holderPollers.forEach((owner, polled) -> {
-            if (fresh(polled)) {
-                boots.add(owner.bootId());
-            }
-        });
-        channels.keySet().forEach(owner -> boots.add(owner.bootId()));
-        return List.copyOf(boots);
-    }
-
-    @Override
     public boolean supportsClientFiles(SessionRecord session) {
         return feature(HarnessFeature.CLIENT_FILES) && sessionProfiles.clientFilesProfile(session);
     }

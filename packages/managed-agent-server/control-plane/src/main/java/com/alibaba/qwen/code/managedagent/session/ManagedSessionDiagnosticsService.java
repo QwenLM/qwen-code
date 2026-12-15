@@ -1,7 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -37,19 +36,7 @@ public class ManagedSessionDiagnosticsService {
     }
 
     public JsonNode context(String tenantId, String actorId, String sessionId) {
-        return context(tenantId,
-                sessions.requireReadableSession(tenantId, actorId, sessionId),
-                sessionId);
-    }
-
-    public JsonNode context(SessionPrincipal principal, String sessionId) {
-        return context(principal.tenantId(),
-                sessions.requireReadableSession(principal, sessionId),
-                sessionId);
-    }
-
-    private JsonNode context(String tenantId, SessionRecord session,
-            String sessionId) {
+        SessionRecord session = sessions.requireReadableSession(tenantId, actorId, sessionId);
         var read = records.findModelDiagnostics(tenantId, sessionId);
         JsonNode context = read.context();
         Set<String> reasons = new LinkedHashSet<>();
@@ -77,22 +64,7 @@ public class ManagedSessionDiagnosticsService {
     }
 
     public JsonNode statistics(String tenantId, String actorId, String sessionId, boolean includeChildren) {
-        return statistics(tenantId, actorId, null, sessionId, includeChildren);
-    }
-
-    public JsonNode statistics(SessionPrincipal principal, String sessionId) {
-        return statistics(principal, sessionId, false);
-    }
-
-    public JsonNode statistics(SessionPrincipal principal, String sessionId, boolean includeChildren) {
-        return statistics(principal.tenantId(), principal.userId(), principal, sessionId, includeChildren);
-    }
-
-    private JsonNode statistics(String tenantId, String actorId, SessionPrincipal principal,
-            String sessionId, boolean includeChildren) {
-        SessionRecord session = principal == null
-                ? sessions.requireReadableSession(tenantId, actorId, sessionId)
-                : sessions.requireReadableSession(principal, sessionId);
+        SessionRecord session = sessions.requireReadableSession(tenantId, actorId, sessionId);
         var read = records.findModelDiagnostics(tenantId, sessionId);
         JsonNode statistics = read.statistics();
         Set<String> reasons = new LinkedHashSet<>(read.coverageGaps());
@@ -106,7 +78,7 @@ public class ManagedSessionDiagnosticsService {
                 "overflow", "recent", "modelBreakdownOmitted", "samplesTruncated"));
         if (includeChildren) {
             result.set("rollup", ManagedSessionUsageRollup.modelRollup(
-                    sessions, records, lineage, tenantId, actorId, principal, session, read));
+                    sessions, records, lineage, tenantId, actorId, session, read));
         }
         return result;
     }

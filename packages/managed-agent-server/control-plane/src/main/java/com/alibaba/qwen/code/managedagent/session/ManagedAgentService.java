@@ -54,7 +54,6 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellWorkspace;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
@@ -289,89 +288,34 @@ public class ManagedAgentService implements UserMessagePolicy {
             String idempotencyKey, String agentId, String agentRevision,
             String title, Map<String, Object> metadata,
             List<InputBlock> blocks) {
-        throw new ManagedAgentException(401, "actor_required",
-                "A trusted actor is required.");
+        return createSession(tenantId, null, idempotencyKey, agentId,
+                agentRevision, title, metadata, blocks);
     }
 
     public CommandAdmission createSession(String tenantId, String actorId,
             String idempotencyKey, String agentId, String agentRevision,
             String title, Map<String, Object> metadata,
             List<InputBlock> blocks) {
-        return createSession(tenantId, actorId, idempotencyKey, agentId,
-                agentRevision, title, metadata, blocks, null);
+        return createSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title, metadata, blocks, null);
     }
 
     public CommandAdmission createSession(String tenantId, String actorId,
             String idempotencyKey, String agentId, String agentRevision,
             String title, Map<String, Object> metadata, List<InputBlock> blocks,
             SessionModelConfig modelConfig) {
-        return createSession(tenantId, actorId, idempotencyKey, agentId,
-                agentRevision, title, metadata, blocks, modelConfig, null);
+        return createSession(tenantId, actorId, idempotencyKey, agentId, agentRevision, title,
+                metadata, blocks, modelConfig, null);
     }
 
     public CommandAdmission createSession(String tenantId, String actorId,
             String idempotencyKey, String agentId, String agentRevision,
             String title, Map<String, Object> metadata, List<InputBlock> blocks,
             SessionModelConfig modelConfig, String memoryStoreId) {
-        return createSession(tenantId, actorId, principalOf(tenantId, actorId),
-                idempotencyKey, agentId, agentRevision, title, metadata, blocks,
-                modelConfig, memoryStoreId);
-    }
-
-    /**
-     * The ownership-enforcing unbound Session creation. The exact
-     * principal is checked on the pre-read replay, the fresh transaction
-     * and the concurrent duplicate-key replay before any recorded result
-     * is returned.
-     */
-    public CommandAdmission createSession(SessionPrincipal principal,
-            String idempotencyKey, String agentId, String agentRevision,
-            String title, Map<String, Object> metadata,
-            List<InputBlock> blocks) {
-        return createSession(principal, idempotencyKey, agentId, agentRevision,
-                title, metadata, blocks, null);
-    }
-
-    public CommandAdmission createSession(SessionPrincipal principal,
-            String idempotencyKey, String agentId, String agentRevision,
-            String title, Map<String, Object> metadata,
-            List<InputBlock> blocks,
-            SessionModelConfig modelConfig) {
-        return createSession(principal == null ? null : principal.tenantId(),
-                principal == null ? null : principal.userId(), principal,
-                idempotencyKey, agentId, agentRevision, title, metadata, blocks,
-                modelConfig, null);
-    }
-
-    public CommandAdmission createSession(SessionPrincipal principal,
-            String idempotencyKey, String agentId, String agentRevision,
-            String title, Map<String, Object> metadata,
-            List<InputBlock> blocks,
-            SessionModelConfig modelConfig,
-            String memoryStoreId) {
-        return createSession(principal == null ? null : principal.tenantId(),
-                principal == null ? null : principal.userId(), principal,
-                idempotencyKey, agentId, agentRevision, title, metadata, blocks,
-                modelConfig, memoryStoreId);
-    }
-
-    /**
-     * Unbound creation under an explicit tenant. A present principal enforces
-     * ownership (creator-gated replay and an ownership row); a null principal
-     * is the legacy tenant-header arm ({@code legacy_create}), which replays
-     * and creates tenant-wide without an ownership row.
-     */
-    private CommandAdmission createSession(String tenantId, String actorId,
-            SessionPrincipal principal, String idempotencyKey, String agentId,
-            String agentRevision, String title, Map<String, Object> metadata,
-            List<InputBlock> blocks,
-            SessionModelConfig modelConfig,
-            String memoryStoreId) {
         validateIdempotencyKey(idempotencyKey);
         validateMemoryBinding(actorId, memoryStoreId);
         var recorded = store.findCommand(tenantId, CREATE, idempotencyKey).orElse(null);
         if (recorded != null) {
-            requireCreationReplayVisibility(recorded, actorId, principal);
+            requireReceiptVisibility(recorded, actorId);
         }
         List<Map<String, Object>> input = inputPolicy.input(blocks, false);
         String effectiveTitle = metadataTitle(title, metadata);
@@ -407,23 +351,24 @@ public class ManagedAgentService implements UserMessagePolicy {
         Admission admission;
         for (int attempt = 1; ; attempt++) {
             try {
-                admission = store.insertSessionCommand(tenantId, principal, CREATE,
-                        idempotencyKey, requestDigest, agentId, agentRevision,
-                        effectiveTitle, input, payloadDigest, modelConfig, memoryStoreId);
+                admission = memoryStoreId != null ? store.insertSessionCommand(tenantId, actorId, CREATE,
+                        idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest,
+                        modelConfig, memoryStoreId)
+                        : modelConfig == null ? store.insertSessionCommand(tenantId, actorId, CREATE,
+                                idempotencyKey, requestDigest, agentId, agentRevision, effectiveTitle, input, payloadDigest)
+                        : store.insertSessionCommand(tenantId, actorId, CREATE,
+                                idempotencyKey, requestDigest, agentId, agentRevision,
+                                effectiveTitle, input, payloadDigest, modelConfig);
                 break;
             } catch (DuplicateKeyException error) {
-                admission = replayCommittedCreation(tenantId, actorId, principal, idempotencyKey, requestDigest);
-                if (admission == null) {
-                    throw new ManagedAgentException(409, "idempotency_conflict",
-                            "The idempotency key is already in use.");
-                }
+                admission = replayVisibleCommand(tenantId, actorId, CREATE, idempotencyKey, requestDigest);
                 break;
             } catch (CreationDeadlockException error) {
                 if (TransactionSynchronizationManager.isActualTransactionActive()) {
                     throw error;
                 }
                 // A committed winner can be replayed without repeating the insert.
-                Admission replay = replayCommittedCreation(tenantId, actorId, principal, idempotencyKey, requestDigest);
+                Admission replay = replayCommittedCreation(tenantId, actorId, idempotencyKey, requestDigest);
                 if (replay != null) {
                     admission = replay;
                     break;
@@ -432,7 +377,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     throw error;
                 }
                 pauseBeforeCreateRetry(attempt, error);
-                replay = replayCommittedCreation(tenantId, actorId, principal, idempotencyKey, requestDigest);
+                replay = replayCommittedCreation(tenantId, actorId, idempotencyKey, requestDigest);
                 if (replay != null) {
                     admission = replay;
                     break;
@@ -443,19 +388,13 @@ public class ManagedAgentService implements UserMessagePolicy {
         return response(admission);
     }
 
-    private void requireCreationReplayVisibility(StoreModels.CommandRecord command,
-            String actorId, SessionPrincipal principal) {
-        requireReceiptVisibility(command, actorId);
-        store.requireSessionAuthority(command.tenantId(), command.sessionId(), principal);
-    }
-
     private Admission replayCommittedCreation(String tenantId, String actorId,
-            SessionPrincipal principal, String idempotencyKey, String requestDigest) {
+            String idempotencyKey, String requestDigest) {
         var committed = store.findCommand(tenantId, CREATE, idempotencyKey).orElse(null);
         if (committed == null) {
             return null;
         }
-        requireCreationReplayVisibility(committed, actorId, principal);
+        requireReceiptVisibility(committed, actorId);
         return store.replayCommand(tenantId, CREATE, idempotencyKey, requestDigest);
     }
 
@@ -504,32 +443,12 @@ public class ManagedAgentService implements UserMessagePolicy {
     public WebShellSessionModels queryWebShellSessionModels(String tenantId, String actorId,
             String sessionId) {
         requireModelActor(actorId);
-        SessionRecord session = requireReadableSession(tenantId, actorId,
-                sessionId);
-        return webShellSessionModels(tenantId, session);
-    }
-
-    public WebShellSessionModels queryWebShellSessionModels(
-            SessionPrincipal principal, String sessionId) {
-        if (principal == null) {
-            // Explicit rejection: SpotBugs cannot model that the tolerant
-            // argument below throws, and every later line dereferences it.
-            throw new ManagedAgentException(401, "actor_required",
-                    "A trusted actor is required");
-        }
-        requireModelActor(principal.userId());
-        SessionRecord session = requireReadableSession(principal, sessionId);
-        return webShellSessionModels(principal.tenantId(), session);
-    }
-
-    private WebShellSessionModels webShellSessionModels(String tenantId,
-            SessionRecord session) {
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
         boolean supported = session.modelConfigDigest() == null && session.workspace() != null && store.workspaceFilesEnabled()
                 && !store.modelOptions().isEmpty() && harness.supportsModelSelection();
         return new WebShellSessionModels(store.modelOptions(),
-                store.findModelSelections(tenantId,
-                        List.of(session.sessionId())).getOrDefault(session.sessionId(),
-                            new WebShellModelSelection(null, 0)), supported);
+                store.findModelSelections(tenantId, List.of(sessionId)).getOrDefault(sessionId,
+                        new WebShellModelSelection(null, 0)), supported);
     }
 
     public WebShellModelChangeResult changeWebShellSessionModel(String tenantId, String actorId,
@@ -538,62 +457,21 @@ public class ManagedAgentService implements UserMessagePolicy {
         validateIdempotencyKey(key);
         String digest = digests.digest(Map.of("sessionId", sessionId, "modelId", modelId,
                 "expectedRevision", expectedRevision));
-        return store.changeSessionModel(tenantId, actorId,
-                sessionId, key, digest, modelId, expectedRevision,
-                harness.supportsModelSelection());
-    }
-
-    public WebShellModelChangeResult changeWebShellSessionModel(
-            SessionPrincipal principal, String sessionId, String key,
-            String modelId, long expectedRevision) {
-        if (principal == null) {
-            // Explicit rejection: SpotBugs cannot model that the tolerant
-            // argument below throws, and every later line dereferences it.
-            throw new ManagedAgentException(401, "actor_required",
-                    "A trusted actor is required");
-        }
-        requireModelActor(principal.userId());
-        // The store enforces the read grant immediately before its receipt
-        // replay; a visibility pre-read here would tombstone-fence retries of
-        // an already-recorded change and answer 404 instead of replaying.
-        validateIdempotencyKey(key);
-        String digest = digests.digest(Map.of("sessionId", sessionId, "modelId", modelId,
-                "expectedRevision", expectedRevision));
-        return store.changeSessionModel(principal.tenantId(), principal.userId(),
-                sessionId, key, digest, modelId, expectedRevision,
-                harness.supportsModelSelection());
+        return store.changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId,
+                expectedRevision, harness.supportsModelSelection());
     }
 
     public WebShellSessionApproval queryWebShellSessionApproval(String tenantId, String actorId, String sessionId) {
         requireModelActor(actorId);
         SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
-        return webShellSessionApproval(tenantId, session, actorId);
-    }
-
-    public WebShellSessionApproval queryWebShellSessionApproval(
-            SessionPrincipal principal, String sessionId) {
-        if (principal == null) {
-            // Explicit rejection: SpotBugs cannot model that the tolerant
-            // argument below throws, and every later line dereferences it.
-            throw new ManagedAgentException(401, "actor_required",
-                    "A trusted actor is required");
-        }
-        requireModelActor(principal.userId());
-        SessionRecord session = requireReadableSession(principal, sessionId);
-        return webShellSessionApproval(principal.tenantId(), session, principal.userId());
-    }
-
-    private WebShellSessionApproval webShellSessionApproval(String tenantId,
-            SessionRecord session, String actorId) {
         var summary = webShellSession(session, actorId);
         if (summary.workspace() == null) {
             throw new ManagedAgentException(400,
                     "unsupported_feature", "Approval selection requires a Workspace Session");
         }
         boolean supported = Boolean.TRUE.equals(summary.capabilities().approvalModeChange());
-        var selected = store.findApprovalSelections(tenantId,
-                List.of(summary.sessionId())).getOrDefault(summary.sessionId(),
-                    new WebShellApprovalSelection(summary.approvalMode(), summary.approvalRevision() == null ? 0 : summary.approvalRevision(), summary.planMode()));
+        var selected = store.findApprovalSelections(tenantId, List.of(sessionId)).getOrDefault(sessionId,
+                new WebShellApprovalSelection(summary.approvalMode(), summary.approvalRevision() == null ? 0 : summary.approvalRevision(), summary.planMode()));
         return new WebShellSessionApproval(selected.mode(), selected.revision(),
                 WorkspaceToolProfiles.sessionApprovalModes(session.toolProfile(), supported,
                         harness.supportsAutoApproval(), selected.mode()), supported,
@@ -603,28 +481,12 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     public WebShellApprovalChangeResult changeWebShellSessionApproval(String tenantId, String actorId,
             String sessionId, String key, String mode, long expectedRevision) {
-        return changeWebShellSessionApproval(tenantId, actorId, sessionId, key,
-                mode, expectedRevision, null, null);
-    }
-
-    public WebShellApprovalChangeResult changeWebShellSessionApproval(
-            SessionPrincipal principal, String sessionId, String key, String mode,
-            long expectedRevision) {
-        return changeWebShellSessionApproval(principal, sessionId, key, mode,
-                expectedRevision, null);
+        return changeWebShellSessionApproval(tenantId, actorId, sessionId, key, mode, expectedRevision, null);
     }
 
     public WebShellApprovalChangeResult changeWebShellSessionApproval(String tenantId, String actorId,
             String sessionId, String key, String mode, long expectedRevision, Boolean planMode) {
-        return changeWebShellSessionApproval(tenantId, actorId, sessionId, key,
-                mode, expectedRevision, planMode, null);
-    }
-
-    public WebShellApprovalChangeResult changeWebShellSessionApproval(
-            SessionPrincipal principal, String sessionId, String key, String mode,
-            long expectedRevision, Boolean planMode) {
-        return changeWebShellSessionApproval(principal, sessionId, key, mode,
-                expectedRevision, planMode, null);
+        return changeWebShellSessionApproval(tenantId, actorId, sessionId, key, mode, expectedRevision, planMode, null);
     }
 
     public WebShellApprovalChangeResult changeWebShellSessionApproval(String tenantId, String actorId,
@@ -637,50 +499,6 @@ public class ManagedAgentService implements UserMessagePolicy {
             throw new ManagedAgentException(400, "invalid_permission_rules", invalid.getMessage());
         }
         validateIdempotencyKey(key);
-        String digest = approvalChangeDigest(sessionId, mode,
-                expectedRevision, planMode, rules);
-        return store.changeSessionApproval(tenantId, actorId,
-                sessionId, key, digest, mode, expectedRevision,
-                harness.supportsApprovalSelection(),
-                harness.supportsAgentDefinitionApprovalSelection(),
-                planMode, harness.supportsPlanMode(), harness.supportsLiveApprovalSelection(), rules,
-                harness.supportsPermissionRules(), harness.supportsAutoApproval());
-    }
-
-    public WebShellApprovalChangeResult changeWebShellSessionApproval(
-            SessionPrincipal principal, String sessionId, String key, String mode,
-            long expectedRevision, Boolean planMode,
-            Map<?, ?> requestedRules) {
-        if (principal == null) {
-            // Explicit rejection: SpotBugs cannot model that the tolerant
-            // argument below throws, and every later line dereferences it.
-            throw new ManagedAgentException(401, "actor_required",
-                    "A trusted actor is required");
-        }
-        requireModelActor(principal.userId());
-        // The store enforces the read grant immediately before its receipt
-        // replay; a visibility pre-read here would tombstone-fence retries of
-        // an already-recorded change and answer 404 instead of replaying.
-        Map<String, List<String>> rules;
-        try {
-            rules = harnessRules.permissionRules(requestedRules);
-        } catch (IllegalArgumentException invalid) {
-            throw new ManagedAgentException(400, "invalid_permission_rules", invalid.getMessage());
-        }
-        validateIdempotencyKey(key);
-        String digest = approvalChangeDigest(sessionId, mode,
-                expectedRevision, planMode, rules);
-        return store.changeSessionApproval(principal.tenantId(), principal.userId(),
-                sessionId, key, digest, mode, expectedRevision,
-                harness.supportsApprovalSelection(),
-                harness.supportsAgentDefinitionApprovalSelection(),
-                planMode, harness.supportsPlanMode(), harness.supportsLiveApprovalSelection(), rules,
-                harness.supportsPermissionRules(), harness.supportsAutoApproval());
-    }
-
-    private String approvalChangeDigest(String sessionId, String mode,
-            long expectedRevision, Boolean planMode,
-            Map<String, List<String>> rules) {
         Map<String, Object> semantic = new LinkedHashMap<>(Map.of("sessionId", sessionId,
                 "mode", mode, "expectedRevision", expectedRevision));
         if (planMode != null) {
@@ -689,7 +507,11 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (rules != null) {
             semantic.put("permissionRules", rules);
         }
-        return digests.digest(semantic);
+        String digest = digests.digest(semantic);
+        return store.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode,
+                expectedRevision, harness.supportsApprovalSelection(), harness.supportsAgentDefinitionApprovalSelection(),
+                planMode, harness.supportsPlanMode(), harness.supportsLiveApprovalSelection(), rules,
+                harness.supportsPermissionRules(), harness.supportsAutoApproval());
     }
 
     private static void requireModelActor(String actorId) {
@@ -722,6 +544,13 @@ public class ManagedAgentService implements UserMessagePolicy {
     private void requireReceiptVisibility(StoreModels.CommandRecord command, String actorId) {
         ManagedWorkspaceRegistry.requireSessionVisibility(
                 store.requireSession(command.tenantId(), command.sessionId()), actorId, workspaces);
+    }
+
+    private Admission replayVisibleCommand(String tenantId, String actorId, String operation,
+            String idempotencyKey, String requestDigest) {
+        store.findCommand(tenantId, operation, idempotencyKey)
+                .ifPresent(command -> requireReceiptVisibility(command, actorId));
+        return store.replayCommand(tenantId, operation, idempotencyKey, requestDigest);
     }
 
     private void requireModelConfiguration(SessionModelConfig configuration) {
@@ -1307,58 +1136,19 @@ public class ManagedAgentService implements UserMessagePolicy {
     public CommandAdmission submitTurn(String tenantId, String actorId,
             String idempotencyKey, String sessionId,
             List<InputBlock> blocks) {
-        return submitTurn(null, actorId, tenantId, idempotencyKey, sessionId,
-                blocks, null);
+        return submitTurn(tenantId, actorId, idempotencyKey, sessionId, blocks, null);
     }
 
     public CommandAdmission submitTurn(String tenantId, String actorId,
             String idempotencyKey, String sessionId,
             List<InputBlock> blocks, List<HostTurnActionSpec> turnHostActions) {
-        return submitTurn(null, actorId, tenantId, idempotencyKey, sessionId,
-                blocks, turnHostActions);
-    }
-
-    public CommandAdmission submitTurn(SessionPrincipal principal,
-            String idempotencyKey, String sessionId,
-            List<InputBlock> blocks) {
-        return submitTurn(principal, principal == null ? null : principal.userId(),
-                principal == null ? null : principal.tenantId(),
-                idempotencyKey, sessionId, blocks, null);
-    }
-
-    public CommandAdmission submitTurn(SessionPrincipal principal,
-            String idempotencyKey, String sessionId,
-            List<InputBlock> blocks, List<HostTurnActionSpec> turnHostActions) {
-        return submitTurn(principal, principal == null ? null : principal.userId(),
-                principal == null ? null : principal.tenantId(),
-                idempotencyKey, sessionId, blocks, turnHostActions);
-    }
-
-    // The queue dispatcher's entry: a bound Session's queued actor stays
-    // raw (a rebuilt principal would 400 a byte-long non-ASCII actor,
-    // R7-1); an unbound dispatch carries its exact durable principal.
-    public CommandAdmission submitQueuedTurn(String tenantId,
-            SessionPrincipal principal, String actorId, String idempotencyKey,
-            String sessionId, List<InputBlock> blocks) {
-        return submitTurn(principal, actorId, tenantId, idempotencyKey,
-                sessionId, blocks, null);
-    }
-
-    // The raw-actor request path keeps its actor verbatim: a principal is
-    // built only in the unbound ownership arms, never for a bound Session
-    // whose Workspace grants compare the raw actor (R7-1). The trusted
-    // principal overload passes its supplied principal through unchanged.
-    private CommandAdmission submitTurn(SessionPrincipal principal,
-            String rawActorId, String tenantId, String idempotencyKey,
-            String sessionId, List<InputBlock> blocks,
-            List<HostTurnActionSpec> turnHostActions) {
         try (var span = tracer.spanBuilder("managed_agent.turn.admit")
                 .attribute("managed_agent.tenant_id", tenantId)
                 .attribute("session.id", sessionId)
                 .start()) {
             try {
                 CommandAdmission admitted = submitTurnInner(
-                        principal, rawActorId, tenantId, idempotencyKey, sessionId, blocks, turnHostActions);
+                        tenantId, actorId, idempotencyKey, sessionId, blocks, turnHostActions);
                 span.setAttribute("managed_agent.turn_id", admitted.turnId());
                 span.setAttribute("managed_agent.replayed", admitted.replayed());
                 return admitted;
@@ -1369,10 +1159,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
     }
 
-    private CommandAdmission submitTurnInner(SessionPrincipal principal,
-            String rawActorId, String tenantId, String idempotencyKey,
-            String sessionId, List<InputBlock> blocks,
-            List<HostTurnActionSpec> turnHostActions) {
+    private CommandAdmission submitTurnInner(String tenantId, String actorId,
+            String idempotencyKey, String sessionId,
+            List<InputBlock> blocks, List<HostTurnActionSpec> turnHostActions) {
         validateIdempotencyKey(idempotencyKey);
         List<HostTurnActionSpec> validatedHostActions = validateHostActions(turnHostActions);
         List<Map<String, Object>> input = inputPolicy.input(blocks, true);
@@ -1391,11 +1180,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         // would meet below the replay, so a reused key's 409 never leaks to
         // one, and a below-OPERATOR reader never reaches a recorded key —
         // the command family's replay is not actor-scoped (#13619).
-        if (principal == null) {
-            inputPolicy.requireSubmitterRole(session, rawActorId);
-        } else {
-            inputPolicy.requireSubmitterRole(session, principal);
-        }
+        inputPolicy.requireSubmitterRole(session, actorId);
         // Replay before the visibility and availability gates, so a
         // recorded submit still answers after a delete and through a
         // Harness outage. See createSession. The gates above pass every
@@ -1406,7 +1191,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         // gate's own refusal still differs from a fresh key's for a
         // fellow OPERATOR; only the below-OPERATOR arms answer uniformly.
         Admission replay = replayForCreator(tenantId, SUBMIT,
-                idempotencyKey, requestDigest, session, principal, rawActorId);
+                idempotencyKey, requestDigest, session, actorId);
         if (replay != null) {
             CommandAdmission body = response(tenantId, replay);
             dispatch(tenantId, replay, session.workspace() != null);
@@ -1420,11 +1205,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         // a re-registration, a DRAINING row or a creator demotion must not
         // retire it.
         inputPolicy.requireVisibleSession(session);
-        if (principal == null) {
-            inputPolicy.requireSubmitterFacts(session, rawActorId);
-        } else {
-            inputPolicy.requireSubmitterFacts(session, principal);
-        }
+        inputPolicy.requireSubmitterFacts(session, actorId);
         requireReadyWorktree(session);
         requireHarness();
         if (!validatedHostActions.isEmpty()) {
@@ -1438,22 +1219,14 @@ public class ManagedAgentService implements UserMessagePolicy {
         Admission admission;
         try {
             if (validatedHostActions.isEmpty()) {
-                admission = principal == null
-                        ? store.insertTurnCommand(tenantId, SUBMIT,
-                                idempotencyKey, requestDigest, sessionId, input,
-                                payloadDigest, rawActorId)
-                        : store.insertTurnCommand(tenantId, SUBMIT,
-                                idempotencyKey, requestDigest, sessionId, input,
-                                payloadDigest, principal);
+                admission = store.insertTurnCommand(tenantId, SUBMIT,
+                        idempotencyKey, requestDigest, sessionId, input,
+                        payloadDigest, actorId);
             } else {
                 admission = hostActions.inTransaction(() -> {
-                    Admission inserted = principal == null
-                            ? store.insertTurnCommand(tenantId, SUBMIT,
-                                    idempotencyKey, requestDigest, sessionId, input,
-                                    payloadDigest, rawActorId)
-                            : store.insertTurnCommand(tenantId, SUBMIT,
-                                    idempotencyKey, requestDigest, sessionId, input,
-                                    payloadDigest, principal);
+                    Admission inserted = store.insertTurnCommand(tenantId, SUBMIT,
+                            idempotencyKey, requestDigest, sessionId, input,
+                            payloadDigest, actorId);
                     if (!inserted.replayed()) {
                         hostActions.saveForTurn(tenantId, sessionId,
                                 inserted.turnId(), validatedHostActions);
@@ -1462,15 +1235,10 @@ public class ManagedAgentService implements UserMessagePolicy {
                 });
             }
         } catch (DuplicateKeyException error) {
-            admission = replayForCreator(tenantId, SUBMIT, idempotencyKey,
-                    requestDigest, session, principal, rawActorId);
-            if (admission == null) {
-                throw new ManagedAgentException(409, "idempotency_conflict",
-                        "The idempotency key is already in use.");
-            }
+            admission = replayVisibleCommand(tenantId, actorId, SUBMIT, idempotencyKey, requestDigest);
         }
         requireReplayedAdmission(tenantId, SUBMIT, idempotencyKey, admission,
-                session, principal, rawActorId);
+                session, actorId);
         // Built before the dispatcher runs, so the body reports the
         // operation as its admission saved it.
         CommandAdmission body = response(tenantId, admission);
@@ -1485,15 +1253,6 @@ public class ManagedAgentService implements UserMessagePolicy {
             return List.of();
         }
         return hostActions.listReceipts(tenantId, sessionId, turnId);
-    }
-
-    public List<HostTurnActionReceipt> listTurnHostActionReceipts(
-            SessionPrincipal principal, String sessionId, String turnId) {
-        SessionRecord session = requireReadableSession(principal, sessionId);
-        if (hostActions == null) {
-            return List.of();
-        }
-        return hostActions.listReceipts(session.tenantId(), sessionId, turnId);
     }
 
     private static List<HostTurnActionSpec> validateHostActions(List<HostTurnActionSpec> specs) {
@@ -1517,20 +1276,6 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     public CommandAdmission cancelTurn(String tenantId, String actorId,
             String idempotencyKey, String sessionId, String turnId) {
-        return cancelTurn(null, actorId, tenantId,
-                idempotencyKey, sessionId, turnId);
-    }
-
-    public CommandAdmission cancelTurn(SessionPrincipal principal,
-            String idempotencyKey, String sessionId, String turnId) {
-        return cancelTurn(principal, principal == null ? null : principal.userId(),
-                principal == null ? null : principal.tenantId(),
-                idempotencyKey, sessionId, turnId);
-    }
-
-    private CommandAdmission cancelTurn(SessionPrincipal principal,
-            String rawActorId, String tenantId, String idempotencyKey,
-            String sessionId, String turnId) {
         validateIdempotencyKey(idempotencyKey);
         String requestDigest = digests.digest(Map.of(
                 "sessionId", sessionId, "turnId", turnId));
@@ -1541,43 +1286,26 @@ public class ManagedAgentService implements UserMessagePolicy {
         // recorded cancel still answers after the Session leaves ACTIVE or
         // Workspace files turn off, and only a fresh key meets the refusals
         // below.
-        if (principal == null) {
-            requireCancellerRole(session, rawActorId);
-        } else {
-            requireCancellerRole(session, principal);
-        }
+        requireCancellerRole(session, actorId);
         Admission replay = replayForCreator(tenantId, CANCEL,
-                idempotencyKey, requestDigest, session, principal, rawActorId);
+                idempotencyKey, requestDigest, session, actorId);
         if (replay != null) {
             CommandAdmission body = response(tenantId, replay);
             dispatch(tenantId, replay, session.workspace() != null);
             return body;
         }
         inputPolicy.requireVisibleSession(session);
-        if (principal == null) {
-            requireCancellerShape(session, rawActorId);
-        } else {
-            requireCancellerShape(session, principal);
-        }
+        requireCancellerShape(session, actorId);
         Admission admission;
         try {
-            admission = principal == null
-                    ? store.insertCancelCommand(tenantId, CANCEL,
-                            idempotencyKey, requestDigest, sessionId, turnId,
-                            rawActorId)
-                    : store.insertCancelCommand(tenantId, CANCEL,
-                            idempotencyKey, requestDigest, sessionId, turnId,
-                            principal);
+            admission = store.insertCancelCommand(tenantId, CANCEL,
+                    idempotencyKey, requestDigest, sessionId, turnId,
+                    actorId);
         } catch (DuplicateKeyException error) {
-            admission = replayForCreator(tenantId, CANCEL, idempotencyKey,
-                    requestDigest, session, principal, rawActorId);
-            if (admission == null) {
-                throw new ManagedAgentException(409, "idempotency_conflict",
-                        "The idempotency key is already in use.");
-            }
+            admission = replayVisibleCommand(tenantId, actorId, CANCEL, idempotencyKey, requestDigest);
         }
         requireReplayedAdmission(tenantId, CANCEL, idempotencyKey, admission,
-                session, principal, rawActorId);
+                session, actorId);
         CommandAdmission body = response(tenantId, admission);
         if (admission.commandEffect()) {
             coordinator.cancel(tenantId, admission.sessionId(),
@@ -1630,28 +1358,12 @@ public class ManagedAgentService implements UserMessagePolicy {
     public SessionMutationResult<PublicSession> renameSession(
             String tenantId, String actorId, String idempotencyKey, String sessionId,
             String title) {
-        return renameSession(null, actorId, tenantId,
-                idempotencyKey, sessionId, title);
-    }
-
-    public SessionMutationResult<PublicSession> renameSession(
-            SessionPrincipal principal, String idempotencyKey,
-            String sessionId, String title) {
-        return renameSession(principal, principal == null ? null : principal.userId(),
-                principal == null ? null : principal.tenantId(),
-                idempotencyKey, sessionId, title);
-    }
-
-    private SessionMutationResult<PublicSession> renameSession(
-            SessionPrincipal principal, String rawActorId, String tenantId,
-            String idempotencyKey, String sessionId, String title) {
         validateIdempotencyKey(idempotencyKey);
         // A recorded rename answers before the shape and availability gates
         // a deleted Session can no longer pass, but only when the recorded
         // command IS this request — the key is tenant-global, so a key
-        // another Session consumed is answered idempotency_conflict by the
-        // cross-Session pre-guard below, gating on the caller's own Session
-        // rather than the recorded one. The actor gates stay ahead
+        // another Session consumed falls through to settleRenameSync,
+        // which answers idempotency_conflict. The actor gates stay ahead
         // of the outcome, exactly as the fresh path applies them — the
         // OPERATOR role, whose 404 arm covers the read grant, and the
         // creator half, because the recorded outcome stays creator-scoped —
@@ -1659,15 +1371,6 @@ public class ManagedAgentService implements UserMessagePolicy {
         // settleRenameSync would create for a fresh key.
         StoreModels.CommandRecord recorded = store.findCommand(tenantId,
                 RENAME, idempotencyKey).orElse(null);
-        if (recorded != null && !recorded.sessionId().equals(sessionId)) {
-            SessionRecord requested = store.requireSession(tenantId, sessionId);
-            if (principal == null) {
-                inputPolicy.requireSubmitterRole(requested, rawActorId);
-            } else {
-                inputPolicy.requireSubmitterRole(requested, principal);
-            }
-            requireRecordedSessionGrant(recorded, requested, principal, rawActorId);
-        }
         if (recorded != null && recorded.sessionId().equals(sessionId)) {
             // The actor gates run ahead of the digest comparison:
             // evaluating the digest first throws invalid_title for an
@@ -1685,18 +1388,9 @@ public class ManagedAgentService implements UserMessagePolicy {
             // refusal still differs from a fresh key's.
             SessionRecord session = store.requireSession(tenantId,
                     sessionId);
-            if (principal == null) {
-                inputPolicy.requireSubmitterRole(session, rawActorId);
-            } else {
-                inputPolicy.requireSubmitterRole(session, principal);
-            }
-            if (session.workspace() == null
-                    || !recordedByCaller(recorded, principal, rawActorId)) {
-                if (principal == null) {
-                    requireReplayCreator(session, rawActorId);
-                } else {
-                    requireReplayCreator(session, principal);
-                }
+            inputPolicy.requireSubmitterRole(session, actorId);
+            if (!recordedByCaller(recorded, actorId)) {
+                requireReplayCreator(session, actorId);
             }
             // The replay comparison digests the title as sent, never the
             // validated form: a title that fails validation cannot match a
@@ -1718,13 +1412,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         // Session read does; the recorded rename above is the only outcome
         // that survives the delete.
         SessionRecord current = inputPolicy.requireVisibleSession(tenantId, sessionId);
-        if (principal == null) {
-            inputPolicy.requireSubmitterRole(current, rawActorId);
-            inputPolicy.requireSubmitterFacts(current, rawActorId);
-        } else {
-            inputPolicy.requireSubmitterRole(current, principal);
-            inputPolicy.requireSubmitterFacts(current, principal);
-        }
+        inputPolicy.requireSubmitterRole(current, actorId);
+        inputPolicy.requireSubmitterFacts(current, actorId);
         requireReadyWorktree(current);
         String effectiveTitle = validRenameTitle(title);
         // The SQL row is the public display authority: settlement is one local
@@ -1732,7 +1421,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         // updated by a best-effort notification afterwards.
         StoreModels.SyncRename result = store.settleRenameSync(tenantId,
                 idempotencyKey, renameDigest(sessionId, title), sessionId,
-                effectiveTitle, rawActorId, principal);
+                effectiveTitle, actorId);
         // Notify only when this call settled a new revision. A pure COMPLETED
         // replay returns revision 0; a legacy FAILED/PENDING receipt re-settles
         // under a new revision even though it reports replayed, and that fresh
@@ -1771,18 +1460,6 @@ public class ManagedAgentService implements UserMessagePolicy {
                 result.replayed());
     }
 
-    public SessionMutationResult<PublicSession> unarchiveSession(
-            SessionPrincipal principal, String idempotencyKey,
-            String sessionId) {
-        var result = unarchive(principal,
-                principal == null ? null : principal.tenantId(),
-                idempotencyKey, sessionId);
-        SessionRecord session = result.replayed()
-                ? asLastVisible(result.session()) : result.session();
-        return new SessionMutationResult<>(publicSession(session),
-                result.replayed());
-    }
-
     public SessionMutationResult<WebShellSession> unarchiveWebShellSession(
             String tenantId, String actorId, String idempotencyKey, String sessionId) {
         var result = unarchive(tenantId, actorId, idempotencyKey, sessionId);
@@ -1792,63 +1469,22 @@ public class ManagedAgentService implements UserMessagePolicy {
                 result.replayed());
     }
 
-    public SessionMutationResult<WebShellSession> unarchiveWebShellSession(
-            SessionPrincipal principal, String idempotencyKey,
-            String sessionId) {
-        var result = unarchive(principal,
-                principal == null ? null : principal.tenantId(),
-                idempotencyKey, sessionId);
-        SessionRecord session = result.replayed()
-                ? asLastVisible(result.session()) : result.session();
-        return new SessionMutationResult<>(webShellSession(session,
-                principal == null ? null : principal.userId()),
-                result.replayed());
-    }
-
     private StoreModels.SessionMutation unarchive(String tenantId, String actorId,
             String idempotencyKey, String sessionId) {
-        // The callee validates the idempotency key before its Session read;
-        // a pre-read here would answer 404 for a missing Session ahead of
-        // that 400.
-        return unarchive(null, actorId, tenantId, idempotencyKey, sessionId);
-    }
-
-    private StoreModels.SessionMutation unarchive(SessionPrincipal principal,
-            String tenantId, String idempotencyKey, String sessionId) {
-        return unarchive(principal,
-                principal == null ? null : principal.userId(), tenantId,
-                idempotencyKey, sessionId);
-    }
-
-    private StoreModels.SessionMutation unarchive(SessionPrincipal principal,
-            String rawActorId, String tenantId, String idempotencyKey,
-            String sessionId) {
         validateIdempotencyKey(idempotencyKey);
         SessionRecord target = store.requireSession(tenantId, sessionId);
-        if (principal == null) {
-            requireReadGrant(target, rawActorId);
-        } else {
-            requireReadGrant(target, principal);
-        }
+        requireReadGrant(target, actorId);
         if (target.workspace() != null) {
             String scopedKey = digests.digest(Map.of("sessionId", sessionId,
-                    "actorDigest", digests.digest(Map.of("actorId", rawActorId)), "idempotencyKey", idempotencyKey));
-            return store.unarchiveWorkspaceSession(tenantId, sessionId, rawActorId,
+                    "actorDigest", digests.digest(Map.of("actorId", actorId)), "idempotencyKey", idempotencyKey));
+            return store.unarchiveWorkspaceSession(tenantId, sessionId, actorId,
                     scopedKey, lifecycleDigest(sessionId, UNARCHIVE));
         }
-        if (principal == null) {
-            inputPolicy.requireLegacyWorkspace(tenantId, rawActorId, sessionId);
-        } else {
-            inputPolicy.requireLegacyWorkspace(tenantId, principal, sessionId);
-        }
-        store.findCommand(tenantId, UNARCHIVE, idempotencyKey)
-                .ifPresent(command -> requireRecordedSessionGrant(command,
-                        target, principal, rawActorId));
+        inputPolicy.requireLegacyWorkspace(tenantId, actorId, sessionId);
         String requestDigest = lifecycleDigest(sessionId, UNARCHIVE);
         SessionMutationCommand command = store.beginSessionMutation(tenantId,
                 UNARCHIVE, idempotencyKey, requestDigest, sessionId,
-                SessionMutationKind.UNARCHIVE,
-                rawActorId, principal);
+                SessionMutationKind.UNARCHIVE, actorId);
         if (!"COMPLETED".equals(command.status())) {
             SessionRecord session = store.completeSessionMutation(tenantId,
                     UNARCHIVE, idempotencyKey, sessionId,
@@ -1873,63 +1509,18 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     public PublicSession getPublicSession(String tenantId, String actorId,
             String sessionId) {
-        SessionRecord session = requireReadableSession(tenantId, actorId,
-                sessionId);
-        return withRecovery(publicSession(session), session, actorId);
-    }
-
-    public PublicSession getPublicSession(SessionPrincipal principal,
-            String sessionId) {
-        return getPublicSession(
-                principal == null ? null : principal.tenantId(), principal,
-                sessionId);
-    }
-
-    private PublicSession getPublicSession(String tenantId,
-            SessionPrincipal principal, String sessionId) {
-        SessionRecord session = requireReadableSession(tenantId, principal,
-                sessionId);
-        return withRecovery(publicSession(session), session, principal);
-    }
-
-    private PublicSession withRecovery(PublicSession body,
-            SessionRecord session, String actorId) {
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
         var recovery = recoveryServices == null ? null : recoveryServices.getIfAvailable();
-        return body.withRecovery(recovery == null
+        return publicSession(session).withRecovery(recovery == null
                 ? null : recovery.projection(session, actorId));
-    }
-
-    private PublicSession withRecovery(PublicSession body,
-            SessionRecord session, SessionPrincipal principal) {
-        var recovery = recoveryServices == null ? null : recoveryServices.getIfAvailable();
-        return body.withRecovery(recovery == null
-                ? null : recovery.projection(session, principal));
     }
 
     public WebShellSession getWebShellSession(String tenantId, String actorId,
             String sessionId) {
-        SessionRecord session = requireReadableSession(tenantId, actorId,
-                sessionId);
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
         var recovery = recoveryServices == null ? null : recoveryServices.getIfAvailable();
         return webShellSession(session, actorId).withRecovery(recovery == null
                 ? null : recovery.projection(session, actorId));
-    }
-
-    public WebShellSession getWebShellSession(SessionPrincipal principal,
-            String sessionId) {
-        return getWebShellSession(
-                principal == null ? null : principal.tenantId(), principal,
-                sessionId);
-    }
-
-    private WebShellSession getWebShellSession(String tenantId,
-            SessionPrincipal principal, String sessionId) {
-        SessionRecord session = requireReadableSession(tenantId, principal,
-                sessionId);
-        String actorId = principal == null ? null : principal.userId();
-        var recovery = recoveryServices == null ? null : recoveryServices.getIfAvailable();
-        return webShellSession(session, actorId).withRecovery(recovery == null
-                ? null : recovery.projection(session, principal));
     }
 
     public PublicList<PublicSession> listPublicSessions(String tenantId,
@@ -1944,32 +1535,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         String titleQuery = titleQuery(requestedTitleQuery);
         int limit = limit(requestedLimit);
         SessionCursor decoded = decodeCursor(cursor, archiveState, titleQuery);
-        SessionPage page = store.listSessions(tenantId, actorId,
-                decoded == null ? null : decoded.createdAt(),
-                decoded == null ? null : decoded.sessionId(), limit,
-                archiveState, titleQuery);
-        return new PublicList<>("list", publicSessions(page.sessions(), page.worktrees()), page.hasMore(),
-                nextSessionCursor(page, archiveState, titleQuery));
-    }
-
-    public PublicList<PublicSession> listPublicSessions(
-            SessionPrincipal principal, String cursor, int requestedLimit,
-            String requestedArchiveState, String requestedTitleQuery) {
-        return listPublicSessions(
-                principal == null ? null : principal.tenantId(), principal,
-                cursor, requestedLimit, requestedArchiveState,
-                requestedTitleQuery);
-    }
-
-    private PublicList<PublicSession> listPublicSessions(String tenantId,
-            SessionPrincipal principal, String cursor, int requestedLimit,
-            String requestedArchiveState, String requestedTitleQuery) {
-        String archiveState = archiveState(requestedArchiveState);
-        String titleQuery = titleQuery(requestedTitleQuery);
-        int limit = limit(requestedLimit);
-        SessionCursor decoded = decodeCursor(cursor, archiveState, titleQuery);
-        SessionPage page = filteredSessions(tenantId, principal, decoded, limit,
-                archiveState, titleQuery);
+        SessionPage page = filteredSessions(tenantId, actorId, decoded, limit, archiveState, titleQuery);
         return new PublicList<>("list", publicSessions(page.sessions(), page.worktrees()), page.hasMore(),
                 nextSessionCursor(page, archiveState, titleQuery));
     }
@@ -1992,46 +1558,18 @@ public class ManagedAgentService implements UserMessagePolicy {
         String titleQuery = titleQuery(requestedTitleQuery);
         int limit = limit(requestedLimit);
         SessionCursor decoded = decodeCursor(cursor, archiveState, titleQuery);
-        SessionPage page = store.listSessions(tenantId, actorId,
-                decoded == null ? null : decoded.createdAt(),
-                decoded == null ? null : decoded.sessionId(), limit,
-                archiveState, titleQuery);
-        return new WebShellPage<>(webShellSessions(page.sessions(), actorId,
-                        page.worktrees()),
+        SessionPage page = filteredSessions(tenantId, actorId, decoded, limit, archiveState, titleQuery);
+        return new WebShellPage<>(webShellSessions(page.sessions(), actorId, page.worktrees()),
                 nextSessionCursor(page, archiveState, titleQuery), page.hasMore());
     }
 
-    public WebShellPage<WebShellSession> listWebShellSessions(
-            SessionPrincipal principal, String cursor, int requestedLimit,
-            String requestedArchiveState, String requestedTitleQuery) {
-        return listWebShellSessions(
-                principal == null ? null : principal.tenantId(), principal,
-                cursor, requestedLimit, requestedArchiveState,
-                requestedTitleQuery);
-    }
-
-    private WebShellPage<WebShellSession> listWebShellSessions(String tenantId,
-            SessionPrincipal principal, String cursor, int requestedLimit,
-            String requestedArchiveState, String requestedTitleQuery) {
-        String archiveState = archiveState(requestedArchiveState);
-        String titleQuery = titleQuery(requestedTitleQuery);
-        int limit = limit(requestedLimit);
-        SessionCursor decoded = decodeCursor(cursor, archiveState, titleQuery);
-        SessionPage page = filteredSessions(tenantId, principal, decoded, limit,
-                archiveState, titleQuery);
-        return new WebShellPage<>(webShellSessions(page.sessions(),
-                        principal == null ? null : principal.userId(),
-                        page.worktrees()),
-                nextSessionCursor(page, archiveState, titleQuery), page.hasMore());
-    }
-
-    private SessionPage filteredSessions(String tenantId,
-            SessionPrincipal principal, SessionCursor cursor,
+    private SessionPage filteredSessions(String tenantId, String actorId, SessionCursor cursor,
             int limit, String archiveState, String titleQuery) {
         Long createdAt = cursor == null ? null : cursor.createdAt();
         String sessionId = cursor == null ? null : cursor.sessionId();
-        return store.listSessions(tenantId, principal, createdAt, sessionId,
-                limit, archiveState, titleQuery);
+        return titleQuery.isEmpty()
+                ? store.listSessions(tenantId, actorId, createdAt, sessionId, limit, archiveState)
+                : store.listSessions(tenantId, actorId, createdAt, sessionId, limit, archiveState, titleQuery);
     }
 
     private static String archiveState(String requested) {
@@ -2071,33 +1609,8 @@ public class ManagedAgentService implements UserMessagePolicy {
             int requestedLimit) {
         int limit = limit(requestedLimit);
         TurnCursor decoded = decodeTurnCursor(cursor);
-        SessionRecord session = requireReadableSession(tenantId, actorId,
-                sessionId);
-        return publicTurnPage(session, decoded, limit);
-    }
-
-    public PublicList<PublicTurn> listPublicTurns(
-            SessionPrincipal principal, String sessionId, String cursor,
-            int requestedLimit) {
-        return listPublicTurns(
-                principal == null ? null : principal.tenantId(), principal,
-                sessionId, cursor, requestedLimit);
-    }
-
-    private PublicList<PublicTurn> listPublicTurns(String tenantId,
-            SessionPrincipal principal, String sessionId, String cursor,
-            int requestedLimit) {
-        int limit = limit(requestedLimit);
-        TurnCursor decoded = decodeTurnCursor(cursor);
-        SessionRecord session = requireReadableSession(tenantId, principal,
-                sessionId);
-        return publicTurnPage(session, decoded, limit);
-    }
-
-    private PublicList<PublicTurn> publicTurnPage(SessionRecord session,
-            TurnCursor decoded, int limit) {
-        TurnPage page = store.listTurns(session.tenantId(),
-                session.sessionId(),
+        requireReadableSession(tenantId, actorId, sessionId);
+        TurnPage page = store.listTurns(tenantId, sessionId,
                 decoded == null ? null : decoded.createdAt(),
                 decoded == null ? null : decoded.turnId(), limit);
         return new PublicList<>("list", page.turns().stream()
@@ -2107,57 +1620,47 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     public PublicTurn getPublicTurn(String tenantId, String actorId,
             String sessionId, String turnId) {
-        requireTurnId(turnId);
-        SessionRecord session = requireReadableSession(tenantId, actorId,
-                sessionId);
+        // The path schema counts characters, not UTF-16 units.
+        if (turnId.codePointCount(0, turnId.length()) > TURN_ID_MAX_LENGTH) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    "The Turn id is invalid.");
+        }
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
         return publicTurnOf(session, turnId);
     }
 
-    public Optional<PublicTurn> findPublicTurnByIdempotencyKey(SessionPrincipal principal,
-            String sessionId, String idempotencyKey) {
-        if (principal == null) {
+    public Optional<PublicTurn> findPublicTurnByIdempotencyKey(String tenantId,
+            String actorId, String sessionId, String idempotencyKey) {
+        if (actorId == null || actorId.isBlank()) {
             throw new ManagedAgentException(401, "actor_required",
                     "A trusted actor is required");
         }
         validateIdempotencyKey(idempotencyKey);
-        SessionRecord session = requireReadableSession(principal, sessionId);
-        StoreModels.CommandRecord command = store.findCommand(principal.tenantId(), SUBMIT,
+        SessionRecord session = requireReadableSession(tenantId, actorId, sessionId);
+        StoreModels.CommandRecord command = store.findCommand(tenantId, SUBMIT,
                 idempotencyKey).orElse(null);
         if (command == null) {
             return Optional.empty();
         }
-        requireReplayGrant(command, session, principal, principal.userId());
+        if (!session.sessionId().equals(command.sessionId())) {
+            requireReceiptVisibility(command, actorId);
+            if (!recordedByCaller(command, actorId)) {
+                requireReplayCreator(session, actorId);
+            }
+            throw new ManagedAgentException(409, "idempotency_conflict",
+                    "The idempotency key was reused with different content.");
+        }
+        if (!recordedByCaller(command, actorId)) {
+            requireReplayCreator(session, actorId);
+        }
         if (command.turnId() == null) {
             return Optional.empty();
         }
         return Optional.of(publicTurnOf(session, command.turnId()));
     }
 
-    public PublicTurn getPublicTurn(SessionPrincipal principal,
-            String sessionId, String turnId) {
-        return getPublicTurn(principal == null ? null : principal.tenantId(),
-                principal, sessionId, turnId);
-    }
-
-    private PublicTurn getPublicTurn(String tenantId,
-            SessionPrincipal principal, String sessionId, String turnId) {
-        requireTurnId(turnId);
-        SessionRecord session = requireReadableSession(tenantId, principal,
-                sessionId);
-        return publicTurnOf(session, turnId);
-    }
-
-    private static void requireTurnId(String turnId) {
-        // The path schema counts characters, not UTF-16 units.
-        if (turnId.codePointCount(0, turnId.length()) > TURN_ID_MAX_LENGTH) {
-            throw new ManagedAgentException(400, "invalid_request",
-                    "The Turn id is invalid.");
-        }
-    }
-
     private PublicTurn publicTurnOf(SessionRecord session, String turnId) {
-        return store.findTurnSummary(session.tenantId(), session.sessionId(),
-                turnId)
+        return store.findTurnSummary(session.tenantId(), session.sessionId(), turnId)
                 .map(ManagedAgentService::publicTurn)
                 .orElseThrow(() -> new ManagedAgentException(404,
                         "turn_not_found", "The Turn was not found."));
@@ -2169,26 +1672,6 @@ public class ManagedAgentService implements UserMessagePolicy {
         requireEventCursor(afterSequence);
         SessionRecord session = requireReadableSession(tenantId, actorId,
                 sessionId);
-        return publicEventPage(session, afterSequence, requestedLimit);
-    }
-
-    public PublicList<PublicEvent> publicEvents(SessionPrincipal principal,
-            String sessionId, long afterSequence, int requestedLimit) {
-        return publicEvents(principal == null ? null : principal.tenantId(),
-                principal, sessionId, afterSequence, requestedLimit);
-    }
-
-    private PublicList<PublicEvent> publicEvents(String tenantId,
-            SessionPrincipal principal, String sessionId, long afterSequence,
-            int requestedLimit) {
-        requireEventCursor(afterSequence);
-        SessionRecord session = requireReadableSession(tenantId, principal,
-                sessionId);
-        return publicEventPage(session, afterSequence, requestedLimit);
-    }
-
-    private PublicList<PublicEvent> publicEventPage(SessionRecord session,
-            long afterSequence, int requestedLimit) {
         int limit = eventLimit(requestedLimit);
         List<EventRecord> rows = replayableEvents(session, afterSequence,
                 limit + 1);
@@ -2207,40 +1690,11 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     public PublicItemList listPublicItems(String tenantId, String actorId, String sessionId,
             String cursor, long afterSequence, int requestedLimit) {
-        requireItemSequence(afterSequence);
-        SessionRecord session = requireReadableSession(tenantId, actorId,
-                sessionId);
-        return publicItemPage(session, cursor, afterSequence, requestedLimit);
-    }
-
-    public PublicItemList listPublicItems(SessionPrincipal principal,
-            String sessionId, String cursor, long afterSequence,
-            int requestedLimit) {
-        return listPublicItems(
-                principal == null ? null : principal.tenantId(), principal,
-                sessionId, cursor, afterSequence, requestedLimit);
-    }
-
-    private PublicItemList listPublicItems(String tenantId,
-            SessionPrincipal principal, String sessionId, String cursor,
-            long afterSequence, int requestedLimit) {
-        requireItemSequence(afterSequence);
-        SessionRecord session = requireReadableSession(tenantId, principal,
-                sessionId);
-        return publicItemPage(session, cursor, afterSequence, requestedLimit);
-    }
-
-    private static void requireItemSequence(long afterSequence) {
         if (afterSequence < 0) {
             throw new ManagedAgentException(400, "invalid_event_cursor", "Item sequence must be non-negative.");
         }
-    }
-
-    private PublicItemList publicItemPage(SessionRecord session, String cursor,
-            long afterSequence, int requestedLimit) {
-        var page = store.findMessagePage(session.tenantId(),
-                session.sessionId(), cursor, limit(requestedLimit), false,
-                afterSequence);
+        requireReadableSession(tenantId, actorId, sessionId);
+        var page = store.findMessagePage(tenantId, sessionId, cursor, limit(requestedLimit), false, afterSequence);
         return new PublicItemList("list", page.items().stream().map(this::publicItem).toList(), page.hasMore(),
                 page.nextCursor(), page.throughSequence());
     }
@@ -2250,38 +1704,10 @@ public class ManagedAgentService implements UserMessagePolicy {
         return messageExportPage(tenantId, actorId, sessionId, cursor, requestedLimit, false);
     }
 
-    public WebShellExportPage exportPage(SessionPrincipal principal,
-            String sessionId, String cursor, int requestedLimit) {
-        return messageExportPage(
-                principal == null ? null : principal.tenantId(), principal,
-                sessionId, cursor, requestedLimit, false);
-    }
-
     public WebShellTranscript transcript(String tenantId, String actorId,
             String sessionId, String cursor, int requestedLimit) {
-        SessionRecord session = requireReadableSession(tenantId, actorId,
-                sessionId);
-        return transcriptPage(session, cursor, requestedLimit);
-    }
-
-    public WebShellTranscript transcript(SessionPrincipal principal,
-            String sessionId, String cursor, int requestedLimit) {
-        return transcript(principal == null ? null : principal.tenantId(),
-                principal, sessionId, cursor, requestedLimit);
-    }
-
-    private WebShellTranscript transcript(String tenantId,
-            SessionPrincipal principal, String sessionId, String cursor,
-            int requestedLimit) {
-        SessionRecord session = requireReadableSession(tenantId, principal,
-                sessionId);
-        return transcriptPage(session, cursor, requestedLimit);
-    }
-
-    private WebShellTranscript transcriptPage(SessionRecord session,
-            String cursor, int requestedLimit) {
-        var page = store.findMessagePage(session.tenantId(), session.sessionId(), cursor,
-                requestedLimit, true);
+        requireReadableSession(tenantId, actorId, sessionId);
+        var page = store.findMessagePage(tenantId, sessionId, cursor, requestedLimit, true);
         return new WebShellTranscript(page.items().stream().map(this::webShellItem).toList(),
                 page.events().stream().map(this::webShellEvent).toList(), page.coveredSequence(),
                 page.nextCursor(), page.hasMore(), page.coveredSequence());
@@ -2292,40 +1718,10 @@ public class ManagedAgentService implements UserMessagePolicy {
         return messageExportPage(tenantId, actorId, sessionId, cursor, requestedLimit, true);
     }
 
-    public WebShellExportPage recentTranscriptItems(
-            SessionPrincipal principal, String sessionId, String cursor,
-            int requestedLimit) {
-        return recentTranscriptItems(
-                principal == null ? null : principal.tenantId(), principal,
-                sessionId, cursor, requestedLimit);
-    }
-
-    private WebShellExportPage recentTranscriptItems(String tenantId,
-            SessionPrincipal principal, String sessionId, String cursor,
-            int requestedLimit) {
-        return messageExportPage(tenantId, principal, sessionId, cursor,
-                requestedLimit, true);
-    }
-
     private WebShellExportPage messageExportPage(String tenantId, String actorId,
             String sessionId, String cursor, int requestedLimit, boolean backward) {
-        SessionRecord session = requireReadableSession(tenantId, actorId,
-                sessionId);
-        return exportPageOf(session, cursor, requestedLimit, backward);
-    }
-
-    private WebShellExportPage messageExportPage(String tenantId,
-            SessionPrincipal principal, String sessionId, String cursor,
-            int requestedLimit, boolean backward) {
-        SessionRecord session = requireReadableSession(tenantId, principal,
-                sessionId);
-        return exportPageOf(session, cursor, requestedLimit, backward);
-    }
-
-    private WebShellExportPage exportPageOf(SessionRecord session, String cursor,
-            int requestedLimit, boolean backward) {
-        var page = store.findMessagePage(session.tenantId(), session.sessionId(), cursor,
-                requestedLimit, backward);
+        requireReadableSession(tenantId, actorId, sessionId);
+        var page = store.findMessagePage(tenantId, sessionId, cursor, requestedLimit, backward);
         return new WebShellExportPage(page.items().stream().map(this::webShellItem).toList(),
                 page.nextCursor(), page.hasMore(), page.throughSequence());
     }
@@ -2866,33 +2262,9 @@ public class ManagedAgentService implements UserMessagePolicy {
     // at all.
     private void requireReplayCreator(SessionRecord session,
             String actorId) {
-        // Same split as requireReadGrant: both arms compare the raw actor.
-        // The unified write authority is the read authority, so the unbound
-        // arm takes its raw-actor twin and never builds a principal for a
-        // replay that may answer before any write (R7-1).
-        if (session.workspace() == null) {
-            store.requireSessionReadAuthority(session.tenantId(),
-                    session.sessionId(), actorId);
-            return;
-        }
-        requireBoundReplayCreator(session, actorId);
-    }
-
-    private void requireReplayCreator(SessionRecord session,
-            SessionPrincipal principal) {
-        if (session.workspace() == null) {
-            store.requireSessionAuthority(session.tenantId(),
-                    session.sessionId(), principal);
-            return;
-        }
-        requireBoundReplayCreator(session,
-                principal == null ? null : principal.userId());
-    }
-
-    private void requireBoundReplayCreator(SessionRecord session,
-            String actorId) {
-        if (!workspaces.createdSession(session.tenantId(), actorId,
-                session.sessionId())) {
+        if (session.workspace() != null
+                && !workspaces.createdSession(session.tenantId(), actorId,
+                        session.sessionId())) {
             // Below the recorder/creator pass, so a recorded outcome still
             // answers its own actors on a tombstone; every other actor
             // meets the reads' 404 there, never the live-Session 409 that
@@ -2915,79 +2287,25 @@ public class ManagedAgentService implements UserMessagePolicy {
     // cancel still answers through an outage — the same split as submit.
     private void requireCancellerRole(SessionRecord session,
             String actorId) {
-        ManagedWorkspaceRegistry.requireSessionVisibility(session, actorId,
-                workspaces);
-        // Same split as requireReadGrant: both arms compare the raw actor.
-        // The unified write authority is the read authority
-        // (SessionAdmissionStore#requireSessionAuthority), so the unbound
-        // arm uses its raw-actor twin rather than building a byte-bounded
-        // principal the tenant filter never required (R7-1).
-        if (session.workspace() == null) {
-            store.requireSessionReadAuthority(session.tenantId(),
-                    session.sessionId(), actorId);
-            return;
-        }
-        if (!workspaces.accessOf(session.tenantId(), actorId,
-                session.workspace().getWorkspaceId())
-                .atLeast(WorkspaceAccess.OPERATOR)) {
-            inputPolicy.requireLegacyWorkspace(session, actorId);
-        }
-    }
-
-    private void requireCancellerRole(SessionRecord session,
-            SessionPrincipal principal) {
-        ManagedWorkspaceRegistry.requireSessionVisibility(session, principal,
-                workspaces);
-        if (session.workspace() == null) {
-            store.requireSessionAuthority(session.tenantId(),
-                    session.sessionId(), principal);
-            return;
-        }
+        ManagedWorkspaceRegistry.requireSessionVisibility(session, actorId, workspaces);
         if (session.workspace() != null
-                && !workspaces.accessOf(session.tenantId(),
-                        principal == null ? null : principal.userId(),
+                && !workspaces.accessOf(session.tenantId(), actorId,
                         session.workspace().getWorkspaceId())
                         .atLeast(WorkspaceAccess.OPERATOR)) {
-            inputPolicy.requireLegacyWorkspace(session, principal);
+            inputPolicy.requireLegacyWorkspace(session, actorId);
         }
     }
 
     private void requireCancellerShape(SessionRecord session,
             String actorId) {
-        if (session.workspace() == null) {
-            // Raw-actor twin, as in requireCancellerRole: the write
-            // authority is the read authority, and a gate-only path must
-            // not construct a principal the filter never required (R7-1).
-            store.requireSessionReadAuthority(session.tenantId(),
-                    session.sessionId(), actorId);
-            return;
-        }
-        if (!inputPolicy.maySubmitShape(session, null)) {
-            inputPolicy.requireLegacyWorkspace(session, actorId);
-        }
-    }
-
-    private void requireCancellerShape(SessionRecord session,
-            SessionPrincipal principal) {
-        if (session.workspace() == null) {
-            store.requireSessionAuthority(session.tenantId(),
-                    session.sessionId(), principal);
-            return;
-        }
         if (session.workspace() != null && !inputPolicy.maySubmitShape(session, null)) {
-            inputPolicy.requireLegacyWorkspace(session, principal);
+            inputPolicy.requireLegacyWorkspace(session, actorId);
         }
     }
 
     void requireRecoveryOperator(SessionRecord session, String actorId) {
         requireCancellerRole(session, actorId);
         requireCancellerShape(session, actorId);
-    }
-
-    void requireRecoveryOperator(SessionRecord session,
-            SessionPrincipal principal) {
-        requireCancellerRole(session, principal);
-        requireCancellerShape(session, principal);
     }
 
     // The tenant-wide command namespace is shared with callers' keys,
@@ -3010,35 +2328,8 @@ public class ManagedAgentService implements UserMessagePolicy {
      * model beyond its read access.
      */
     void requireTaskCanceller(SessionRecord session, String actorId) {
-        // Same split as requireReadGrant: the bound arm compares the raw
-        // actor, never a byte-bounded principal.
-        if (session.workspace() != null) {
-            if (!workspaces.accessOf(session.tenantId(), actorId,
-                    session.workspace().getWorkspaceId())
-                    .atLeast(WorkspaceAccess.OPERATOR)) {
-                throw new ManagedAgentException(403, "task_forbidden",
-                        "Only a Workspace operator may cancel the task.");
-            }
-            return;
-        }
-        // Raw-actor twin: the unified write authority is the read
-        // authority, and this gate constructs no principal (R7-1).
-        store.requireSessionReadAuthority(session.tenantId(),
-                session.sessionId(), actorId);
-    }
-
-    void requireTaskCanceller(SessionRecord session,
-            SessionPrincipal principal) {
-        ManagedWorkspaceRegistry.requireSessionVisibility(session, principal,
-                workspaces);
-        if (session.workspace() == null) {
-            store.requireSessionAuthority(session.tenantId(),
-                    session.sessionId(), principal);
-            return;
-        }
         if (session.workspace() != null
-                && !workspaces.accessOf(session.tenantId(),
-                        principal == null ? null : principal.userId(),
+                && !workspaces.accessOf(session.tenantId(), actorId,
                         session.workspace().getWorkspaceId())
                         .atLeast(WorkspaceAccess.OPERATOR)) {
             throw new ManagedAgentException(403, "task_forbidden",
@@ -3109,85 +2400,20 @@ public class ManagedAgentService implements UserMessagePolicy {
         inputPolicy.requireLegacyWorkspace(tenantId, actorId, sessionId);
     }
 
-    void requireLegacyWorkspace(String tenantId, SessionPrincipal principal,
-            String sessionId) {
-        inputPolicy.requireLegacyWorkspace(tenantId, principal, sessionId);
-    }
-
     public SessionRecord requireReadableSession(String tenantId,
             String actorId, String sessionId) {
-        SessionRecord session = inputPolicy.requireVisibleSession(tenantId,
-                sessionId);
+        SessionRecord session = inputPolicy.requireVisibleSession(tenantId, sessionId);
         requireReadGrant(session, actorId);
         return session;
     }
 
-    public SessionRecord requireReadableSession(SessionPrincipal principal,
-            String sessionId) {
-        return requireReadableSession(
-                principal == null ? null : principal.tenantId(), principal,
-                sessionId);
-    }
-
-    /**
-     * The tenant stays an explicit argument: an actorless legacy caller has a
-     * null principal but still reads inside its own tenant, so re-deriving the
-     * tenant from the principal would collapse the read to a null-tenant 404.
-     */
-    public SessionRecord requireReadableSession(String tenantId,
-            SessionPrincipal principal, String sessionId) {
-        SessionRecord session = inputPolicy.requireVisibleSession(tenantId,
-                sessionId);
-        requireReadGrant(session, principal);
-        return session;
-    }
-
     void requireReadGrant(SessionRecord session, String actorId) {
-        ManagedWorkspaceRegistry.requireSessionVisibility(session, actorId,
-                workspaces);
-        // Both arms compare the raw actor: the filter bounds it in code points
-        // while a principal bounds bytes, so constructing one here would 400 a
-        // long non-ASCII actor these paths served before (R7-1). The store
-        // defers construction until a row actually has to be matched.
-        if (session.workspace() != null) {
-            if (!workspaces.canRead(session.tenantId(), actorId,
-                    session.workspace().getWorkspaceId())) {
-                throw new ManagedAgentException(404,
-                        "session_not_found", "The Session was not found.");
-            }
-            return;
-        }
-        store.requireSessionReadAuthority(session.tenantId(),
-                session.sessionId(), actorId);
-    }
-
-    void requireReadGrant(SessionRecord session,
-            SessionPrincipal principal) {
-        ManagedWorkspaceRegistry.requireSessionVisibility(session, principal,
-                workspaces);
-        if (session.workspace() == null) {
-            // The unified read authority runs for every caller, anonymous
-            // included: a present ownership row is the sole authority (a
-            // null principal never matches it), while a genuine legacy
-            // Session that never wrote a row stays tenant-wide.
-            store.requireSessionReadAuthority(session.tenantId(),
-                    session.sessionId(), principal);
-            return;
-        }
-        if (!workspaces.canRead(session.tenantId(),
-                principal == null ? null : principal.userId(),
-                session.workspace().getWorkspaceId())) {
+        ManagedWorkspaceRegistry.requireSessionVisibility(session, actorId, workspaces);
+        if (session.workspace() != null && !workspaces.canRead(session.tenantId(),
+                actorId, session.workspace().getWorkspaceId())) {
             throw new ManagedAgentException(404,
                     "session_not_found", "The Session was not found.");
         }
-    }
-
-    private static SessionPrincipal principalOf(String tenantId,
-            String actorId) {
-        if (actorId == null || actorId.isBlank()) {
-            return null;
-        }
-        return SessionPrincipal.ofUser(tenantId, actorId);
     }
 
     /**
@@ -3275,42 +2501,20 @@ public class ManagedAgentService implements UserMessagePolicy {
     // the replay.
     private Admission replayForCreator(String tenantId, String operation,
             String idempotencyKey, String requestDigest,
-            SessionRecord session, SessionPrincipal principal,
-            String rawActorId) {
+            SessionRecord session, String actorId) {
         StoreModels.CommandRecord command = store.findCommand(tenantId,
                 operation, idempotencyKey).orElse(null);
         if (command == null) {
             return null;
         }
-        requireReplayGrant(command, session, principal, rawActorId);
+        if (!session.sessionId().equals(command.sessionId())) {
+            requireReceiptVisibility(command, actorId);
+        }
+        if (!recordedByCaller(command, actorId)) {
+            requireReplayCreator(session, actorId);
+        }
         return store.replayCommand(tenantId, operation, idempotencyKey,
                 requestDigest);
-    }
-
-    // The shared replay gate: the recorded Session's read grant, then the
-    // recorder/creator rule. A supplied principal keeps its business-actor
-    // identity; the raw-actor path builds one only in the unbound arms.
-    private void requireReplayGrant(StoreModels.CommandRecord command,
-            SessionRecord session, SessionPrincipal principal,
-            String rawActorId) {
-        SessionRecord recordedSession = requireRecordedSessionGrant(command,
-                session, principal, rawActorId);
-        if (recordedSession.workspace() == null
-                || !recordedByCaller(command, principal, rawActorId)) {
-            if (principal == null) {
-                requireReplayCreator(recordedSession, rawActorId);
-            } else {
-                requireReplayCreator(recordedSession, principal);
-            }
-        }
-    }
-
-    private Admission replayForCreator(String tenantId, String operation,
-            String idempotencyKey, String requestDigest,
-            SessionRecord session, SessionPrincipal principal) {
-        return replayForCreator(tenantId, operation, idempotencyKey,
-                requestDigest, session, principal,
-                principal == null ? null : principal.userId());
     }
 
     // The answer-side half of that gate. The pre-read can miss a key a
@@ -3321,96 +2525,22 @@ public class ManagedAgentService implements UserMessagePolicy {
     // AgentStateStore's replay-probe rule still holds.
     private void requireReplayedAdmission(String tenantId, String operation,
             String idempotencyKey, Admission admission, SessionRecord session,
-            SessionPrincipal principal, String rawActorId) {
+            String actorId) {
         if (!admission.replayed()) {
             return;
         }
-        requireReplayActor(tenantId, operation, idempotencyKey, session,
-                principal, rawActorId);
-    }
-
-    private void requireReplayedAdmission(String tenantId, String operation,
-            String idempotencyKey, Admission admission, SessionRecord session,
-            SessionPrincipal principal) {
-        requireReplayedAdmission(tenantId, operation, idempotencyKey,
-                admission, session, principal,
-                principal == null ? null : principal.userId());
-    }
-
-    // The probe half, standing alone for the mutation routes whose replay
-    // arms carry no Admission: rename's in-store COMPLETED read-back has
-    // only the command row to interrogate. The read stays a plain probe —
-    // never a locking one, so AgentStateStore's replay-probe rule still
-    // holds.
-    private void requireReplayActor(String tenantId, String operation,
-            String idempotencyKey, SessionRecord session,
-            SessionPrincipal principal, String rawActorId) {
-        StoreModels.CommandRecord command = store.findCommand(tenantId,
-                operation, idempotencyKey).orElse(null);
-        if (command == null) {
-            return;
-        }
-        requireReplayGrant(command, session, principal, rawActorId);
-    }
-
-    private SessionRecord requireRecordedSessionGrant(
-            StoreModels.CommandRecord command, SessionRecord requested,
-            SessionPrincipal principal, String rawActorId) {
-        if (command.sessionId().equals(requested.sessionId())) {
-            if (principal == null) {
-                requireReadGrant(requested, rawActorId);
-            } else {
-                requireReadGrant(requested, principal);
-            }
-            return requested;
-        }
-        // Cross-Session reuse of a tenant-global key. The refusal must match the
-        // in-store receipt probe (requireMutationReceiptGrant) so it does not
-        // depend on whether the receipt was visible before the insert.
-        if (requested.workspace() == null) {
-            // Unbound Sessions are private: hide a foreign key's existence by
-            // gating on the recorded Session's ownership. A caller that cannot
-            // read the recorded Session gets 404; the owner's own collision
-            // falls through to idempotency_conflict.
-            // Mirror the in-store rule for a recorded Session bound to a
-            // Workspace: requireSessionAuthority passes for it, so without this
-            // arm the answer would be 409 here and 404 once the receipt lands.
-            if (store.findSession(requested.tenantId(), command.sessionId())
-                    .map(recorded -> recorded.workspace() != null)
-                    .orElse(false)) {
-                throw new ManagedAgentException(404,
-                        "session_not_found", "The Session was not found.");
-            }
-            if (principal == null) {
-                // Raw-actor twin: the write authority is the read
-                // authority, so an ownership-row probe never needs the
-                // byte-bounded principal the filter did not require (R7-1).
-                store.requireSessionReadAuthority(requested.tenantId(),
-                        command.sessionId(), rawActorId);
-            } else {
-                store.requireSessionAuthority(requested.tenantId(),
-                        command.sessionId(), principal);
-            }
-        } else {
-            // Preserve owner-only visibility on the recorded receipt before
-            // checking the caller's authority over the requested Workspace Session.
-            requireReceiptVisibility(command, rawActorId);
-            if (principal == null) {
-                requireReplayCreator(requested, rawActorId);
-            } else {
-                requireReplayCreator(requested, principal);
-            }
-        }
-        throw new ManagedAgentException(409, "idempotency_conflict",
-                "The idempotency key was reused with different content.");
+        store.findCommand(tenantId, operation, idempotencyKey)
+                .filter(command -> !recordedByCaller(command, actorId))
+                .ifPresent(command -> requireReplayCreator(session,
+                        actorId));
     }
 
     // The recorder half of the replay admission: a command receipt names
     // the actor whose own retry the recorded outcome answers. An
     // unattributed or unstamped receipt leaves the creator gate in place.
     private boolean recordedByCaller(StoreModels.CommandRecord command,
-            SessionPrincipal principal, String actorId) {
-        return command.admitsReplayBy(actorId, principal);
+            String actorId) {
+        return command.admitsReplayBy(actorId);
     }
 
     private void requireHarness() {
@@ -3421,35 +2551,18 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
     }
 
-    @Override
     public boolean supportsUserMessageQueue() {
         return inputPolicy.supportsUserMessageQueue();
     }
 
-    @Override
     public SessionRecord authorizeUserMessageActor(String tenantId, String actorId, String sessionId) {
-        return inputPolicy.authorizeUserMessageActor(tenantId, actorId,
-                sessionId);
+        return inputPolicy.authorizeUserMessageActor(tenantId, actorId, sessionId);
     }
 
-    @Override
-    public SessionRecord authorizeUserMessageActor(
-            SessionPrincipal principal, String sessionId) {
-        return inputPolicy.authorizeUserMessageActor(principal, sessionId);
-    }
-
-    @Override
     public SessionRecord authorizeUserMessages(String tenantId, String actorId, String sessionId) {
         return inputPolicy.authorizeUserMessages(tenantId, actorId, sessionId);
     }
 
-    @Override
-    public SessionRecord authorizeUserMessages(
-            SessionPrincipal principal, String sessionId) {
-        return inputPolicy.authorizeUserMessages(principal, sessionId);
-    }
-
-    @Override
     public List<Map<String, Object>> userMessageInput(List<InputBlock> blocks) {
         return inputPolicy.userMessageInput(blocks);
     }

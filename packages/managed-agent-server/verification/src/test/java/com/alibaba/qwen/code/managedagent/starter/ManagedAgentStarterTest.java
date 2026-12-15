@@ -58,8 +58,8 @@ class ManagedAgentStarterTest {
                 "qwen.managed-agent.datasource.url=" + url)
                 .run(context -> {
                     assertThat(context).hasNotFailed();
-                    assertThatThrownBy(() -> context.getBean(ManagedAgentService.class).getPublicSession(
-                            new com.alibaba.qwen.code.managedagent.model.SessionPrincipal("tenant", "owner", null), "missing"))
+                    assertThatThrownBy(() -> context.getBean(ManagedAgentService.class)
+                            .getPublicSession("tenant", "owner", "missing"))
                             .isInstanceOf(IllegalStateException.class)
                             .hasStackTraceContaining("Managed schema validation failed");
                 });

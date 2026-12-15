@@ -249,7 +249,7 @@ class ManagedSessionUsageRollupTest {
     }
 
     private JsonNode tools(ObjectNode activity) {
-        return ManagedSessionUsageRollup.activityRollup(sessions, records, lineage, "t", "a", null,
+        return ManagedSessionUsageRollup.activityRollup(sessions, records, lineage, "t", "a",
                 sessions.requireReadableSession("t", "a", "root"), activity);
     }
 

@@ -14,7 +14,6 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MessagePage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
@@ -1542,9 +1541,7 @@ class ManagedAgentServerIntegrationTest {
                     .isInstanceOfSatisfying(ManagedAgentException.class,
                             error -> assertThat(error.getCode()).isEqualTo("turn_active"));
             jdbc.update("UPDATE ma_turn SET retry_after = retry_after - 15000 WHERE tenant_id = ?", tenant);
-            // A due Harness park belongs to the fenced observation lane only:
-            // an elapsed retry_after never re-enters the normal dispatch lane.
-            assertThat(store.findDispatchable(100)).doesNotContain(target);
+            assertThat(store.findDispatchable(100)).contains(target);
         } else {
             assertThat(store.findDispatchable(100)).doesNotContain(target);
         }
@@ -1599,11 +1596,7 @@ class ManagedAgentServerIntegrationTest {
         assertThat(store.markTurnRecoveryBlocked(tenant, session.sessionId(), turn.turnId(), "first",
                 "hosted_harness_recovery_blocked", "Awaiting original result")).isTrue();
         jdbc.update("UPDATE ma_turn SET retry_after=0 WHERE tenant_id=?", tenant);
-        assertThat(store.claimTurn(tenant, session.sessionId(), turn.turnId(), "observer", Duration.ofMinutes(1)))
-                .isEmpty();
-        var observation = new HarnessObservationTarget(
-                tenant, session.sessionId(), turn.turnId(), "boot", "epoch", 0);
-        var recheck = store.claimHarnessObservation(observation, "observer", Duration.ofMinutes(1))
+        var recheck = store.claimTurn(tenant, session.sessionId(), turn.turnId(), "observer", Duration.ofMinutes(1))
                 .orElseThrow();
         assertThat(recheck.retryCount()).isZero();
         var terminal = List.of(new HarnessEvent(2, "boot:epoch:2",
@@ -3699,8 +3692,5 @@ class ManagedAgentServerIntegrationTest {
     private void legacyState(String tenant, String sessionId) {
         jdbc.update("UPDATE ma_session SET owner_only = 0 WHERE tenant_id = ? AND session_id = ?"
                 + " AND memory_store_id IS NULL", tenant, sessionId);
-        jdbc.update("DELETE FROM ma_session_principal WHERE tenant_id = ? AND session_id = ?", tenant, sessionId);
-        jdbc.update("UPDATE ma_request_receipt SET actor_id = NULL WHERE tenant_id = ? AND session_id = ?"
-                + " AND namespace = 'SESSION_COMMAND' AND operation = 'CREATE_SESSION'", tenant, sessionId);
     }
 }

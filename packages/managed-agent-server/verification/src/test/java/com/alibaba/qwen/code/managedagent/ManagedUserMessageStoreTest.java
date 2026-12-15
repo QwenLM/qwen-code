@@ -9,7 +9,6 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationKind;
@@ -211,9 +210,9 @@ class ManagedUserMessageStoreTest {
             holder.setAutoCommit(false);
             com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository.lockPlacementDomain(holder, TENANT);
             try {
-                messages.startNext(TENANT, session, (actorTenant, principal, actorId, key, target, input) -> {
-                    var admission = store.insertTurnCommand(principal.tenantId(), "queue-test", key, "digest", target,
-                            first.input(), "sha256:" + "0".repeat(64), principal);
+                messages.startNext(TENANT, session, (actorTenant, actorId, key, target, input) -> {
+                    var admission = store.insertTurnCommand(actorTenant, "queue-test", key, "digest", target,
+                            first.input(), "sha256:" + "0".repeat(64), actorId);
                     return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
                             target, admission.turnId(), "ACCEPTED", false);
                 });
@@ -234,7 +233,7 @@ class ManagedUserMessageStoreTest {
                 Map.of(), List.of()).sessionId();
         Message first = messages.command(TENANT, ACTOR, legacy, "legacy-first",
                 submit("legacy")).messages().getFirst();
-        messages.startNext(TENANT, legacy, (actorTenant, principal, actorId, key, target, input) -> {
+        messages.startNext(TENANT, legacy, (actorTenant, actorId, key, target, input) -> {
             var admission = store.insertTurnCommand(actorTenant,
                     "queue-test", key, "digest", target, first.input(),
                     "sha256:" + "0".repeat(64), actorId);
@@ -502,8 +501,7 @@ class ManagedUserMessageStoreTest {
         store.beginOperation(TENANT, session, OperationKind.ARCHIVE, ACTOR, "archive", "digest");
         jdbc.update("UPDATE ma_user_message SET state = 'queued' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
         long beforeUnarchive = queueRevision(session);
-        store.beginSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", "digest", session, SessionMutationKind.UNARCHIVE, ACTOR,
-                SessionPrincipal.ofUser(TENANT, ACTOR));
+        store.beginSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", "digest", session, SessionMutationKind.UNARCHIVE, ACTOR);
         store.completeSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", session, SessionMutationKind.UNARCHIVE, null, null);
         assertThat(store.requireSession(TENANT, session).status()).isEqualTo("CLOSED");
         assertThat(state(queued)).isEqualTo("withdrawn");
@@ -624,21 +622,21 @@ class ManagedUserMessageStoreTest {
 
         // retireClosed() alone produces the withdrawn row above; also pin the dispatch loop the
         // repair replica exists to run: an ACTIVE session's queued message must reach
-        // submitQueuedTurn, not just collect the attempted() stamp from the dispatcher's finally.
+        // submitTurn, not just collect the attempted() stamp from the dispatcher's finally.
         session = agents.createSession(TENANT, ACTOR, "repair-dispatch-" + UUID.randomUUID(),
                 "qwen-code", null, "queue", Map.of(), List.of()).sessionId();
         Message dispatchable = command("dispatchable", submit("dispatchable")).messages().getFirst();
         ManagedAgentService dispatchAgents = mock(ManagedAgentService.class);
-        when(dispatchAgents.submitQueuedTurn(any(), any(), any(), any(), any(), anyList())).thenAnswer(call -> {
-            String target = call.getArgument(4);
-            var admission = store.insertTurnCommand(TENANT, "queue-test", call.getArgument(3), "digest",
+        when(dispatchAgents.submitTurn(any(), any(), any(), any(), anyList())).thenAnswer(call -> {
+            String target = call.getArgument(3);
+            var admission = store.insertTurnCommand(TENANT, "queue-test", call.getArgument(2), "digest",
                     target, dispatchable.input(), "sha256:" + "0".repeat(64), ACTOR);
             return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
                     target, admission.turnId(), "ACCEPTED", false);
         });
         new UserMessageDispatcher(messages, dispatchAgents, harness).dispatch();
         assertThat(state(dispatchable)).isEqualTo("claimed");
-        verify(dispatchAgents).submitQueuedTurn(any(), any(), any(), any(), eq(session), anyList());
+        verify(dispatchAgents).submitTurn(any(), any(), any(), eq(session), anyList());
         // Pin attempted()'s fairness stamp too: readySessions() orders by last_dispatch_at, so
         // dropping it would re-serve the first 32 queues every tick and starve the rest.
         assertThat(jdbc.queryForObject("SELECT last_dispatch_at FROM ma_user_message_queue"

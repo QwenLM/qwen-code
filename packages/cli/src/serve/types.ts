@@ -406,8 +406,6 @@ export interface ServeOptions {
   managedRuntimeBrokerToken?: string;
   /** Deployment-generated digest for the Hosted Harness private contract. */
   hostedHarnessCapabilityDigest?: string;
-  /** Require a loopback Hosted Harness listen address. Defaults to true. */
-  hostedHarnessRequireLoopback?: boolean;
   /**
    * Per-SSE-connection writer stall budget (ms). A stream whose write is
    * stuck waiting for `drain` (the consumer stopped reading) for longer

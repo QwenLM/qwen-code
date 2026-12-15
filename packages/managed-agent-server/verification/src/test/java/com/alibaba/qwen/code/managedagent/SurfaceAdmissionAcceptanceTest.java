@@ -2369,15 +2369,6 @@ public class SurfaceAdmissionAcceptanceTest {
         String session = createSession(tenant, OWNER, false);
         jdbc.update("UPDATE ma_session SET owner_only = 0 WHERE tenant_id = ? AND session_id = ?"
                 + " AND memory_store_id IS NULL", tenant, session);
-        jdbc.update("DELETE FROM ma_session_principal"
-                + " WHERE tenant_id = ? AND session_id = ?", tenant, session);
-        // The structured principal key on the CREATE_SESSION receipt is the
-        // durable exclusion mark; a genuine legacy row carries the raw
-        // creator key (or none), so restore that state too.
-        jdbc.update("UPDATE ma_request_receipt SET actor_id = NULL"
-                + " WHERE tenant_id = ? AND session_id = ?"
-                + " AND namespace = 'SESSION_COMMAND'"
-                + " AND operation = 'CREATE_SESSION'", tenant, session);
         return session;
     }
 

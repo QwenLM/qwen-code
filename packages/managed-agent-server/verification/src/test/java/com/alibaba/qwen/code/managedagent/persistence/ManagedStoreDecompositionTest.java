@@ -44,13 +44,12 @@ class ManagedStoreDecompositionTest {
             JournalWriterLifecycle.class,
             JournalCommit.class,
             ManagedAgentReadEntries.class,
-            ManagedAgentPrincipalEntries.class,
             ManagedStoreAssembly.class);
 
     @Test
     void collaboratorsAreImmutableOrdinaryObjectsWithAcyclicDependencies() {
         for (Class<?> component : COMPONENTS) {
-            if (component != ManagedAgentReadEntries.class && component != ManagedAgentPrincipalEntries.class) {
+            if (component != ManagedAgentReadEntries.class) {
                 assertThat(Modifier.isFinal(component.getModifiers())).as(component.getSimpleName()).isTrue();
             }
             assertThat(Modifier.isPublic(component.getModifiers())).isFalse();
@@ -60,10 +59,8 @@ class ManagedStoreDecompositionTest {
                 assertThat(Modifier.isFinal(field.getModifiers())).as(field.toString()).isTrue();
                 assertThat(field.getType()).isNotIn(ManagedAgentStore.class, JdbcManagedSessionStore.class);
             }
-            if (component != ManagedAgentPrincipalEntries.class) {
-                assertThat(Arrays.stream(component.getDeclaredMethods()))
-                        .noneMatch(method -> method.isAnnotationPresent(Transactional.class));
-            }
+            assertThat(Arrays.stream(component.getDeclaredMethods()))
+                    .noneMatch(method -> method.isAnnotationPresent(Transactional.class));
             requireAcyclic(component, new HashSet<>());
         }
         for (Class<?> ancestor = ManagedAgentStore.class.getSuperclass();
@@ -104,14 +101,6 @@ class ManagedStoreDecompositionTest {
 
     @Test
     void facadesKeepTheExistingEntryAndTransactionPopulation() {
-        // Issue #16605: the seven principal mutation signatures are declared
-        // TWICE on purpose — the bodies stay in ManagedAgentPrincipalEntries
-        // and the facade redeclares them with @Transactional, because an
-        // inherited annotated entry reaches Spring as an annotation-less
-        // bridge and loses its boundary. The population pin therefore
-        // counts each of those seven once more; the permanent witness is
-        // PrincipalEntryTransactionBoundaryTest. The #17006 base sync renamed the
-        // rename entry to settleRenameSync; the principal twin keeps the same shape.
         assertEntries(ManagedAgentStore.class, """
                 findSessionWorktree/2:- findSessionWorktrees/2:- insertSessionCommand/10::REQUIRED:DEFAULT:false
                 insertSessionCommand/11::REQUIRED:DEFAULT:false
@@ -156,8 +145,8 @@ class ManagedStoreDecompositionTest {
                 findTranscriptEvents/4:- findMessagePage/5:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true findMessagePage/6:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true
                 findMessageCoveredSequences/2:- findReplayWindow/2:- findReplayFloorTargets/1:-
                 advanceReplayFloor/3::REQUIRED:DEFAULT:false findMaterializationTargets/1:- materializeNextBatch/3::REQUIRED:READ_COMMITTED:false
-                deferMaterializationTarget/2::REQUIRED:READ_COMMITTED:false findDispatchable/1:- findRuntimeRecoveryParked/1:- findHarnessRecoveryParked/3:- hasDueHarnessRecoveryParked/1:- databaseNow/0:- findLeasedTurn/3:- isHarnessSettledPrompt/3:-
-                claimTurn/5::REQUIRED:READ_COMMITTED:false claimHarnessObservation/3::REQUIRED:DEFAULT:false renewTurn/5::REQUIRED:READ_COMMITTED:false releaseTurnLease/4::REQUIRED:READ_COMMITTED:false
+                deferMaterializationTarget/2::REQUIRED:READ_COMMITTED:false findDispatchable/1:- findRuntimeRecoveryParked/1:- databaseNow/0:- findLeasedTurn/3:- isHarnessSettledPrompt/3:-
+                claimTurn/5::REQUIRED:READ_COMMITTED:false renewTurn/5::REQUIRED:READ_COMMITTED:false releaseTurnLease/4::REQUIRED:READ_COMMITTED:false
                 markTurnRecoveryBlocked/6::REQUIRED:DEFAULT:false markTurnFailureRecovery/5::REQUIRED:DEFAULT:false requestRecoveryRecheck/3::REQUIRED:DEFAULT:false
                 parkTurnForRuntimeRecovery/6::REQUIRED:DEFAULT:false parkTurnForAction/4::REQUIRED:DEFAULT:false deferTurnRetry/5::REQUIRED:DEFAULT:false scheduleTurnRetry/6::REQUIRED:DEFAULT:false
                 bindHarness/5::REQUIRED:DEFAULT:false bindSessionHarness/3::REQUIRED:DEFAULT:false bindRecoveredHarness/6::REQUIRED:DEFAULT:false markSubmissionAttempted/4::REQUIRED:DEFAULT:false
@@ -167,12 +156,6 @@ class ManagedStoreDecompositionTest {
                 failTurn/6::REQUIRED:DEFAULT:false failWorktreeInitialTurns/3::REQUIRED:DEFAULT:false failRecoveryBlockedTurn/5::REQUIRED:DEFAULT:false
                 appendPublicEventIfAbsent/7::REQUIRED:DEFAULT:false appendLiveSessionEventIfAbsent/5::REQUIRED:DEFAULT:false findLastVisibleStatusBeforeDelete/2:-
                 requireSession/2:- readBinding/1:- insertSessionCommand/9::REQUIRED:DEFAULT:false
-                insertSessionCommand/10::REQUIRED:DEFAULT:false insertSessionCommand/11::REQUIRED:DEFAULT:false insertSessionCommand/12::REQUIRED:DEFAULT:false
-                insertTurnCommand/8::REQUIRED:DEFAULT:false insertCancelCommand/7::REQUIRED:DEFAULT:false settleRenameSync/7::REQUIRED:DEFAULT:false beginSessionMutation/8::REQUIRED:DEFAULT:false
-                insertSessionCommand/10::REQUIRED:DEFAULT:false insertSessionCommand/11::REQUIRED:DEFAULT:false insertSessionCommand/12::REQUIRED:DEFAULT:false
-                insertTurnCommand/8::REQUIRED:DEFAULT:false insertCancelCommand/7::REQUIRED:DEFAULT:false settleRenameSync/7::REQUIRED:DEFAULT:false beginSessionMutation/8::REQUIRED:DEFAULT:false
-                listSessions/7:- ownsSession/3:- requireSessionOwnership/3:-
-                requireSessionAuthority/3:- requireSessionReadAuthority/3:- requireSessionReadAuthority/3:-
                 actionParkingMetrics/0:-
                 """);
         assertEntries(JdbcManagedSessionStore.class, """
@@ -214,30 +197,21 @@ class ManagedStoreDecompositionTest {
     }
 
     @Test
-    void principalEntriesLiveInTheFacadeSuperclass() {
-        // Issue #16605: the read arm pure-moved into ManagedAgentReadEntries
-        // to make ratchet headroom for the facade's principal mutation
-        // overrides, so the chain is now facade -> read arm -> principal
-        // arm. Both arms keep the same package-private, non-Spring,
-        // immutable-field shape.
+    void readEntriesLiveInTheFacadeSuperclass() {
         Class<?> readArm = ManagedAgentStore.class.getSuperclass();
         assertThat(readArm).isEqualTo(ManagedAgentReadEntries.class);
-        Class<?> superclass = readArm.getSuperclass();
-        assertThat(superclass).isEqualTo(ManagedAgentPrincipalEntries.class);
-        for (Class<?> arm : List.of(readArm, superclass)) {
-            assertThat(Modifier.isPublic(arm.getModifiers())).isFalse();
-            assertThat(Modifier.isFinal(arm.getModifiers())).isFalse();
-            assertNoSpringComponent(arm);
-            for (var field : arm.getDeclaredFields()) {
-                assertThat(Modifier.isFinal(field.getModifiers())).as(field.toString()).isTrue();
-                assertThat(field.getType()).isIn(AgentSessionAdmissions.class, AgentSessionCommands.class,
-                        AgentSessionQueries.class, AgentEventJournal.class, AgentMessageProjection.class,
-                        AgentTurnExecution.class, AgentTurnHandOff.class, AgentStoreRows.class);
-            }
+        assertThat(readArm.getSuperclass()).isEqualTo(Object.class);
+        assertThat(Modifier.isPublic(readArm.getModifiers())).isFalse();
+        assertThat(Modifier.isFinal(readArm.getModifiers())).isFalse();
+        assertNoSpringComponent(readArm);
+        for (var field : readArm.getDeclaredFields()) {
+            assertThat(Modifier.isFinal(field.getModifiers())).as(field.toString()).isTrue();
+            assertThat(field.getType()).isIn(AgentSessionCommands.class,
+                    AgentSessionQueries.class, AgentEventJournal.class, AgentMessageProjection.class,
+                    AgentTurnExecution.class, AgentTurnHandOff.class, AgentStoreRows.class);
         }
         assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
                 "replayCommand/4:-", "findCommand/3:-", "hasExternalPackageChildAdmission/2:-", "findSession/2:-", "findSessionById/1:-",
-                "findWorkspaceCreateReplay/4:-",
                 "findSessionWorktree/2:-", "findSessionWorktrees/2:-", "findChildWorkspaceCwd/3:-",
                 "findChildLineage/2:-", "hasCompletedWorkspaceClose/2:-", "completedWorkspaceCloses/2:-",
                 "listSessions/5:-", "listSessions/6:-", "listSessions/7:-",
@@ -251,22 +225,8 @@ class ManagedStoreDecompositionTest {
                 "findControlEvents/3:-", "findTranscriptEvents/4:-", "findMessageCoveredSequences/2:-",
                 "findReplayWindow/2:-", "findReplayFloorTargets/1:-", "findMaterializationTargets/1:-",
                 "findDispatchable/1:-", "findRuntimeRecoveryParked/1:-", "findPullHeldCancels/1:-", "databaseNow/0:-",
-                "hasDueHarnessRecoveryParked/1:-", "findHarnessRecoveryParked/3:-", "isHarnessSettledPrompt/3:-",
+                "isHarnessSettledPrompt/3:-",
                 "findLeasedTurn/3:-", "actionParkingMetrics/0:-"));
-        assertThat(entryPopulation(superclass)).containsExactlyInAnyOrderElementsOf(List.of(
-                "insertSessionCommand/10::REQUIRED:DEFAULT:false",
-                "insertSessionCommand/11::REQUIRED:DEFAULT:false",
-                "insertSessionCommand/12::REQUIRED:DEFAULT:false",
-                "requireSessionOwnership/3:-",
-                "requireSessionAuthority/3:-",
-                "requireSessionReadAuthority/3:-",
-                "requireSessionReadAuthority/3:-",
-                "ownsSession/3:-",
-                "insertTurnCommand/8::REQUIRED:DEFAULT:false",
-                "insertCancelCommand/7::REQUIRED:DEFAULT:false",
-                "settleRenameSync/7::REQUIRED:DEFAULT:false",
-                "beginSessionMutation/8::REQUIRED:DEFAULT:false",
-                "listSessions/7:-"));
     }
 
     private static List<String> entryPopulation(Class<?> type) {
@@ -284,7 +244,7 @@ class ManagedStoreDecompositionTest {
     void facadeSourcesContainNoBusinessSql() throws Exception {
         Path sources = Path.of("..", "persistence", "src", "main", "java")
                 .resolve(ManagedAgentStore.class.getPackageName().replace('.', '/'));
-        for (String name : List.of("ManagedAgentStore", "ManagedAgentPrincipalEntries", "ManagedAgentReadEntries",
+        for (String name : List.of("ManagedAgentStore", "ManagedAgentReadEntries",
                 "ManagedStoreAssembly", "JdbcManagedSessionStore")) {
             assertNoBusinessSql(Files.readString(sources.resolve(name + ".java")));
         }

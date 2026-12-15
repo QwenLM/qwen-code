@@ -42,7 +42,7 @@ class ManagedSessionOperationMigrationTest {
                         status ->
                                 store.insertSessionCommand(
                                                 "tenant",
-                                                "actor-a",
+                                                null,
                                                 "CREATE_SESSION",
                                                 "create",
                                                 "digest-create",

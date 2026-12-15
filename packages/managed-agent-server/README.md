@@ -444,10 +444,12 @@ not maintain a separate public-to-Harness Session mapping.
 
 ### Private service connections
 
-A Hosted Harness running in its own Pod can listen directly on a Service's
-target port. For a private network where the operator accepts plaintext HTTP
-between workloads, the following container arguments allow the Harness to
-receive requests on port 4170 and call the Runtime Broker over HTTP:
+A Hosted Harness running in its own Pod connects outbound to the control plane
+in pull mode (`QWEN_HOSTED_HARNESS_WORK_URL` and
+`QWEN_HOSTED_HARNESS_INSTANCE_ID`) without exposing an inbound HTTP listener.
+For a private network where the operator accepts plaintext HTTP between
+workloads, the following container arguments allow the Harness to call the
+Runtime Broker over HTTP:
 
 ```yaml
 command: ['qwen']
@@ -455,42 +457,27 @@ args:
   - serve
   - --profile=hosted-harness
   - --no-web
-  - --hostname=0.0.0.0
-  - --port=4170
-  - --hosted-harness-require-loopback=false
   - --managed-runtime-broker-url=http://managed-agent-internal:4181
   - --managed-runtime-broker-require-tls=false
 ```
 
-Supply `QWEN_SERVER_TOKEN`, `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST` and
-`QWEN_MANAGED_RUNTIME_BROKER_TOKEN` through the deployment's usual secret
-configuration. Both transport arguments default to `true`. The first permits
-the chosen listen address, which can also be a Pod IP. The second permits
-HTTP only for the configured Broker origin.
+Supply `QWEN_SERVER_TOKEN`, `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST`,
+`QWEN_HOSTED_HARNESS_WORK_URL`, `QWEN_HOSTED_HARNESS_INSTANCE_ID`, and
+`QWEN_MANAGED_RUNTIME_BROKER_TOKEN` through the deployment's usual secret and
+environment configuration. `--managed-runtime-broker-require-tls` defaults to
+`true`; setting it to `false` permits HTTP only for the configured Broker
+origin.
 
-The Runtime Broker and Session Store share the Managed Agent Spring internal
-connector. Configure `qwen.managed-agent.internal-server.port=4181`, set
-`qwen.managed-agent.internal-server.address` to the Managed Agent Pod IP,
-and provision `qwen.managed-agent.session-store.binding-key`. Point the
-internal Service at that connector and set `session-store.base-url` to
-`http://managed-agent-internal:4181` when using the Session Store. Restrict the
-Service to the intended workloads. Callers with its Broker bearer can use
-the Broker across tenants.
-
-If the Service exposes port 4171 and targets port 4170, pass these application
-arguments to the Managed Agent JVM:
-
-```text
---qwen.managed-agent.harness.base-url=http://harness:4171
---qwen.managed-agent.harness.require-remote-tls=false
-```
-
-The Java setting defaults to `true` and applies to both single and pooled
-Harness endpoints. HTTPS endpoints still verify certificates. Remote HTTPS
-pool members require mutual TLS. With a single Harness, a Session Store
-reached via remote HTTP needs its own `session-store.base-url` and
-`session-store.allow-insecure-http=true`. Pool mode requires a Session Store
-with secure writer transport. [Configuration reference](../../docs/users/managed-agent-configuration-reference.md#qwenmanaged-agentsession-store)
+The Runtime Broker, pull-mode work endpoints, and Session Store share the
+Managed Agent Spring internal connector. Configure
+`qwen.managed-agent.internal-server.port=4181`, set
+`qwen.managed-agent.internal-server.address` to the Managed Agent Pod IP, and
+provision `qwen.managed-agent.session-store.binding-key`. Point the internal
+Service at that connector and set `session-store.base-url` to
+`http://managed-agent-internal:4181` (with
+`session-store.allow-insecure-http=true` when reaching the Session Store over
+remote HTTP). Restrict the Service to the intended workloads. Callers with its
+Broker bearer can use the Broker across tenants. [Configuration reference](../../docs/users/managed-agent-configuration-reference.md#qwenmanaged-agentsession-store)
 
 ## Personal memory (opt-in)
 

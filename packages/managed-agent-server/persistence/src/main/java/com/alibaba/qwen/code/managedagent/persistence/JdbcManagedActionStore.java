@@ -8,7 +8,6 @@ import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationTarget;
@@ -428,15 +427,14 @@ public class JdbcManagedActionStore
     }
 
     @Override
-    public Optional<PackageChildGrant> packageChildGrant(SessionPrincipal principal, String parent, String child) {
-        return packageChildGrants.packageChildGrant(principal, parent, child);
+    public Optional<PackageChildGrant> packageChildGrant(String tenantId, String actorId, String parent, String child) {
+        return packageChildGrants.packageChildGrant(tenantId, actorId, parent, child);
     }
 
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public OperationAdmission admit(
             String tenantId,
             String sessionId,
-            SessionPrincipal principal,
             String actorId,
             String actorDigest,
             String key,
@@ -454,7 +452,7 @@ public class JdbcManagedActionStore
                 tenantId,
                 sessionId);
         if (lineage != null) {
-            var grant = packageChildGrants.packageChildGrantLocked(tenantId, sessionId, principal, lineage);
+            var grant = packageChildGrants.packageChildGrantLocked(tenantId, sessionId, actorId, lineage);
             if (find(tenantId, sessionId, actionId).filter(action -> grant.childPromptId()
                     .equals(action.options().path("turnId").textValue())).isEmpty()) {
                 throw new ManagedAgentException(409, "child_action_unavailable", "The parent Turn cannot authorize this child Action.");
@@ -463,12 +461,8 @@ public class JdbcManagedActionStore
         ActionAdmissionGuards.OwnerRow ownerRow = ActionAdmissionGuards.ownerRow(jdbc, tenantId, sessionId);
         // The immutable owner arms answer before the replay; the mutable
         // Workspace role arm follows it, so a role revoked after admission
-        // still resolves a retry to the caller's own operation. The owner
-        // arm holds the caller to the ownership record's granularity (R13-4).
-        // Owner identity compares the raw actor id, and the principal ownership
-        // recheck stays on top of it (R13-4).
-        boolean admitted = ActionAdmissionGuards.ownerIdentityAdmits(ownerRow, actorId)
-                && ManagedSessionPrincipal.permits(jdbc, tenantId, sessionId, principal);
+        // still resolves a retry to the caller's own operation.
+        boolean admitted = ActionAdmissionGuards.ownerIdentityAdmits(ownerRow, actorId);
         List<String> replay =
                 jdbc.query(
                         "SELECT operation_id FROM ma_operation WHERE scope_kind = 'SESSION' AND scope_id = ? AND target_id ="

@@ -6,7 +6,6 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -35,7 +34,6 @@ final class AgentTurnExecution {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final JdbcJournalPacks packs;
-    private final AgentTurnDispatch turnDispatch;
     private final Duration leaseDuration;
 
     AgentTurnExecution(AgentEventJournal eventJournal,
@@ -55,7 +53,6 @@ final class AgentTurnExecution {
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.packs = packs;
-        this.turnDispatch = new AgentTurnDispatch(storeRows, jdbc, clock);
         this.leaseDuration = leaseDuration;
     }
 
@@ -68,26 +65,51 @@ final class AgentTurnExecution {
     }
 
     List<DispatchTarget> findDispatchable(int limit) {
-        return turnDispatch.findDispatchable(limit);
-    }
-
-    boolean hasDueHarnessRecoveryParked(long now) {
-        return turnDispatch.hasDueHarnessRecoveryParked(now);
-    }
-
-    List<HarnessObservationTarget> findHarnessRecoveryParked(long now, List<String> bootIds, int limit) {
-        return turnDispatch.findHarnessRecoveryParked(now, bootIds, limit);
+        // Workflow/Runtime parks have separate settlement paths. A due
+        // Harness park enters only the coordinator's read-only observation
+        // branch; cancellation still uses the normal dispatch lane.
+        return jdbc.query(
+                "SELECT tenant_id, session_id, turn_id FROM ma_turn WHERE status IN ('ACCEPTED', 'RUNNING', 'CANCELLING') AND (dispatch_lease_until IS NULL OR dispatch_lease_until < " + ManagedSchemaTime.SQL_NOW + " OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (retry_after IS NULL OR retry_after <= " + ManagedSchemaTime.SQL_NOW + " OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (status = 'CANCELLING' OR error_code IS NULL OR error_code NOT IN ('" + AgentStateStore.WORKFLOW_RECOVERY_BLOCKED + "', '" + AgentStateStore.RUNTIME_RECOVERY_BLOCKED + "')) AND (status = 'CANCELLING' OR NOT EXISTS (SELECT 1 FROM ma_session_worktree w WHERE w.tenant_id = ma_turn.tenant_id AND w.session_id = ma_turn.session_id AND w.state <> 'READY')) ORDER BY gmt_modified ASC LIMIT ?",
+                (result, row) -> new DispatchTarget(
+                        result.getString("tenant_id"),
+                        result.getString("session_id"),
+                        result.getString("turn_id")), limit);
     }
 
     List<DispatchTarget> findRuntimeRecoveryParked(int limit) {
-        return turnDispatch.findRuntimeRecoveryParked(limit);
+        // D7-2: a Turn whose parked Runtime execution still cannot be proved
+        // either way waits for its recheck, never for a dispatch. A cancel
+        // is not scanned here: the normal sweep owns that lane.
+        return jdbc.query(
+                "SELECT tenant_id, session_id, turn_id FROM ma_turn WHERE status IN ('ACCEPTED', 'RUNNING') AND error_code = '"
+                        + AgentStateStore.RUNTIME_RECOVERY_BLOCKED
+                        + "' AND (dispatch_lease_until IS NULL OR dispatch_lease_until < " + ManagedSchemaTime.SQL_NOW
+                        + ") AND (retry_after IS NULL OR retry_after <= " + ManagedSchemaTime.SQL_NOW
+                        + ") ORDER BY retry_after ASC, gmt_modified ASC LIMIT ?",
+                (result, row) -> new DispatchTarget(
+                        result.getString("tenant_id"),
+                        result.getString("session_id"),
+                        result.getString("turn_id")), limit);
     }
 
-    Optional<TurnRecord> claimTurn(String tenantId, String sessionId, String turnId, String owner,
-            Duration leaseDuration, HarnessObservationTarget observation) {
-        return JournalFencing.normalizeDeadlock(
-                "Turn claim transaction was selected as a deadlock victim.",
-                () -> turnDispatch.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration, observation));
+    Optional<TurnRecord> claimTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
+        return JournalFencing.normalizeDeadlock("Turn claim transaction was selected as a deadlock victim.", () -> {
+            int updated = jdbc.update("UPDATE ma_turn SET"
+                            + " dispatch_owner = ?, dispatch_lease_until = " + ManagedSchemaTime.SQL_NOW + " + ?,"
+                            + " error_code = CASE WHEN error_code = ? THEN NULL ELSE error_code END,"
+                            + " gmt_modified = ?, version = version + 1 WHERE"
+                            + " tenant_id = ? AND session_id = ? AND turn_id = ?"
+                            + " AND status IN ('ACCEPTED', 'RUNNING',"
+                            + " 'CANCELLING') AND (dispatch_lease_until IS NULL"
+                            + " OR dispatch_lease_until < " + ManagedSchemaTime.SQL_NOW + " OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (retry_after IS"
+                            + " NULL OR retry_after <= " + ManagedSchemaTime.SQL_NOW + " OR " + AgentTurnHandOff.HARNESS_HELD_CANCEL + ") AND (status = 'CANCELLING' OR NOT EXISTS"
+                            + " (SELECT 1 FROM ma_session_worktree w WHERE w.tenant_id = ma_turn.tenant_id"
+                            + " AND w.session_id = ma_turn.session_id AND w.state <> 'READY'))",
+                    owner, leaseDuration.toMillis(), AgentStateStore.HARNESS_ACTION_PARKED,
+                    clock.millis(), tenantId, sessionId, turnId);
+            return updated == 0 ? Optional.empty()
+                    : storeRows.findTurn(tenantId, sessionId, turnId);
+        });
     }
 
     boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {

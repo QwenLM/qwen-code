@@ -3141,9 +3141,7 @@ async function runQwenServeImpl(
   const hostedHarnessPullMode = isHostedHarnessPullMode(optsIn);
   const { token, generated: generatedToken } = resolveRemoteServeToken(
     optsIn.token,
-    hostedHarnessPullMode ||
-      optsIn.profile === 'hosted-harness' ||
-      isLoopbackBind(optsIn.hostname),
+    hostedHarnessPullMode || isLoopbackBind(optsIn.hostname),
   );
   const hostedHarnessCapabilityDigest =
     optsIn.hostedHarnessCapabilityDigest ??
@@ -3266,7 +3264,6 @@ async function runQwenServeImpl(
   if (
     !hostedHarnessPullMode &&
     optsIn.profile === 'hosted-harness' &&
-    isLoopbackBind(optsIn.hostname) &&
     !isLoopbackAddress(bindHostname)
   ) {
     throw new Error(

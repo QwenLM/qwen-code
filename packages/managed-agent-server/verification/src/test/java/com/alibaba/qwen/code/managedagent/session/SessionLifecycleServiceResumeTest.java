@@ -7,7 +7,6 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -346,14 +345,13 @@ class SessionLifecycleServiceResumeTest {
         SessionLifecycleService service = new SessionLifecycleService(store, sessions,
                 new RequestDigests(), mock(SessionLifecycleCoordinator.class));
         service.setRuntimeWarmer(runtimeWarmer);
-        SessionPrincipal principal = new SessionPrincipal(TENANT, "owner", null);
 
-        assertThat(service.getPublicCloseProof(principal, sessionId, operationId).drainReceipts()).isEmpty();
+        assertThat(service.getPublicCloseProof(TENANT, "owner", sessionId, operationId).drainReceipts()).isEmpty();
         verify(runtimeWarmer, never()).drainHarnessReceipts(anyString(), anyString());
 
         var denied = new ManagedAgentException(403, "workspace_forbidden", "Workspace cannot be read.");
-        doThrow(denied).when(sessions).requireReadGrant(any(), eq(new SessionPrincipal(TENANT, "other", null)));
-        assertThatThrownBy(() -> service.getPublicCloseProof(new SessionPrincipal(TENANT, "other", null), sessionId, operationId))
+        doThrow(denied).when(sessions).requireReadGrant(any(), eq("other"));
+        assertThatThrownBy(() -> service.getPublicCloseProof(TENANT, "other", sessionId, operationId))
                 .isSameAs(denied);
         verify(runtimeWarmer, never()).drainHarnessReceipts(anyString(), anyString());
 
@@ -364,13 +362,13 @@ class SessionLifecycleServiceResumeTest {
                 .thenReturn(CompletableFuture.completedFuture(List.of()));
         assertThat(store.completeOperation(TENANT, sessionId, operationId, "worker", claimed.claimGeneration(), true)).isTrue();
 
-        var proof = service.getPublicCloseProof(principal, sessionId, operationId);
+        var proof = service.getPublicCloseProof(TENANT, "owner", sessionId, operationId);
 
         assertThat(proof.operation().status()).isEqualTo("completed");
         assertThat(proof.drainReceipts()).containsExactly(receipt);
         assertThat(proof.operation().id()).isEqualTo(operationId);
         verify(runtimeWarmer).drainHarnessReceipts(TENANT, sessionId);
-        assertThat(service.getPublicCloseProof(principal, sessionId, operationId).drainReceipts()).isEmpty();
+        assertThat(service.getPublicCloseProof(TENANT, "owner", sessionId, operationId).drainReceipts()).isEmpty();
     }
 
     // D3: ordinary files moved to lifecycle v2; external-files keeps v1, so
