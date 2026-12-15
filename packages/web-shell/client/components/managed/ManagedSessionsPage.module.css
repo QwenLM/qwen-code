@@ -155,6 +155,15 @@
   max-height: 62%;
 }
 
+/* While a decision card is active on narrow mobile portraits, static
+   workspace/worktree chrome yields its height to the decision actions so the
+   Submit control stays inside the viewport across engine font metrics. */
+@media (max-width: 640px) {
+  .decisionActiveChrome {
+    display: none;
+  }
+}
+
 /* Narrow mobile portrait: tighten standalone header chrome so approval/question
    cards + transcript never crowd each other out. */
 @media (max-width: 640px) {

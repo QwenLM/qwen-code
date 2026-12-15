@@ -3069,7 +3069,7 @@ function ManagedSessionsContent({
             ))}
           {summary?.workspace && !home && (
             <div
-              className={`rounded-md border px-3 py-2 text-sm ${pageStyles.standaloneSecondaryChrome}`}
+              className={`rounded-md border px-3 py-2 text-sm ${pageStyles.standaloneSecondaryChrome} ${pendingApproval ? pageStyles.decisionActiveChrome : ''}`}
               data-managed-workspace-binding
             >
               <p>
@@ -3091,7 +3091,7 @@ function ManagedSessionsContent({
               <div
                 className={
                   !home && summary.worktree.state === 'ready'
-                    ? pageStyles.standaloneSecondaryChrome
+                    ? `${pageStyles.standaloneSecondaryChrome} ${pendingApproval ? pageStyles.decisionActiveChrome : ''}`
                     : undefined
                 }
               >

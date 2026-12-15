@@ -159,7 +159,10 @@ Shell and blocked daily use:
   `@media (max-height: 520px)` and `:global([data-visual-viewport-occluded])` so
   landscape phones (`844x390`, `568x320`) and overlay-keyboard states always
   retain readable transcript height and keep the composer inside the visible
-  viewport.
+  viewport. On narrow mobile portraits, static workspace/worktree chrome also
+  yields its height while a decision card is active (`.decisionActiveChrome`)
+  so the question `Submit` control stays inside the viewport across engine
+  font metrics.
 
 ## Constraints & Risks
 

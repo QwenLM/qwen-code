@@ -52,7 +52,7 @@ V5（会话主区域）与 V6（移动端布局）跨模式验收识别出 3 类
   - `.chatTranscript { flex: 1 1 0%; min-height: 96px; }`（矮视口或键盘遮挡态为 `64px`；在 `[data-managed-empty]` 下清零为 `flex: 0 0 auto; min-height: 0` 以保护空态欢迎页垂直居中）
   - `.decisionSheet { flex: 0 1 auto; min-height: 0; max-height: min(60%, 440px); overflow-y: auto; overscroll-behavior: contain; }`（窄屏竖屏下放宽至 `64%` 使单题提问卡的 `Submit` 按钮首屏完整可见）
   - 当 `approvals.actions.length === 1` 时由 `ManagedPendingActionsHeader` 渲染紧凑单行元数据条（保留完整文案、按钮与可访问性属性），同时在审批/提问态收紧 Todo 列表最大高度。
-- 将独立模式会话操作收束为单行横向可滚主栏（有活跃会话时将 `ManagedUpgrade` 与 `ManagedSurfaceDecisionsDialog` 合并进该操作栏），并在 `@media (max-height: 520px)` 与 `:global([data-visual-viewport-occluded])` 下隐藏静态次要卡片与固定模型提示（`.standaloneMetaRow`、`.standaloneSecondaryChrome`、`.composerFixedHint`），确保手机横屏（`844x390`、`568x320`）与软键盘弹出态始终保留可读消息区且输入框绝不溢出视口。
+- 将独立模式会话操作收束为单行横向可滚主栏（有活跃会话时将 `ManagedUpgrade` 与 `ManagedSurfaceDecisionsDialog` 合并进该操作栏），并在 `@media (max-height: 520px)` 与 `:global([data-visual-viewport-occluded])` 下隐藏静态次要卡片与固定模型提示（`.standaloneMetaRow`、`.standaloneSecondaryChrome`、`.composerFixedHint`），确保手机横屏（`844x390`、`568x320`）与软键盘弹出态始终保留可读消息区且输入框绝不溢出视口；窄屏竖屏下决策卡片激活时静态工作区/worktree 卡片也让出高度（`.decisionActiveChrome`），使提问 `Submit` 控件在不同引擎字体度量下都留在视口内。
 
 ## 约束与风险
 
