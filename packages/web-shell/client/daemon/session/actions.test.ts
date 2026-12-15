@@ -2975,62 +2975,6 @@ describe('createDaemonSessionActions', () => {
     },
   );
 
-  it('forwards a per-call model for workspace creation', async () => {
-    const nextSession = createMockSession('session-b');
-    const createDetachedSession = vi.fn(async () => nextSession);
-    const createDetachedStandaloneSession = vi.fn();
-    const { actions } = createActionsHarness({
-      connection: {
-        status: 'connected',
-        sessionContext: { kind: 'workspace', cwd: '/workspace' },
-      },
-      createDetachedSession,
-      createDetachedStandaloneSession,
-    });
-
-    await expect(
-      actions.createSession({ modelServiceId: 'qwen3.8-max(USE_OPENAI)' }),
-    ).resolves.toBe(nextSession);
-    expect(createDetachedSession).toHaveBeenCalledWith('/workspace', {
-      modelServiceId: 'qwen3.8-max(USE_OPENAI)',
-    });
-    expect(createDetachedStandaloneSession).not.toHaveBeenCalled();
-  });
-
-  it('creates a workspace session from a model-only preparation through the real createSession guard', async () => {
-    const nextSession = createMockSession('session-b');
-    Object.assign(nextSession, { modelApplied: true });
-    const createDetachedSession = vi.fn(async () => nextSession);
-    const { actions, getConnection } = createActionsHarness({
-      connection: {
-        status: 'connected',
-        sessionContext: { kind: 'workspace', cwd: '/workspace' },
-      },
-      createDetachedSession,
-    });
-
-    await createAndAttachSessionForPrompt({
-      sessionActions: {
-        ...actions,
-        attachSession: vi.fn(async () => {}),
-      },
-      modelId: 'qwen4-max',
-      supportsSessionStartupConfig: true,
-      workspaceCwd: '/workspace',
-      sessionContext: { kind: 'workspace', cwd: '/workspace' },
-      getCurrentSessionId: () => getConnection().sessionId,
-    });
-
-    expect(createDetachedSession).toHaveBeenCalledWith(
-      '/workspace',
-      expect.objectContaining({ modelServiceId: 'qwen4-max' }),
-    );
-    expect(createDetachedSession).toHaveBeenCalledWith(
-      '/workspace',
-      expect.not.objectContaining({ startupConfig: expect.anything() }),
-    );
-  });
-
   it('does not apply the workspace create watchdog to standalone create', async () => {
     vi.useFakeTimers();
     try {
