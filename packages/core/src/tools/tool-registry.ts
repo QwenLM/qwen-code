@@ -1108,6 +1108,7 @@ export class ToolRegistry {
         if (exposure === 'exec') return true;
         return (
           exposure === 'direct-only' &&
+          this.isAsyncUserQuestionAvailable(tool.name) &&
           (!allowedNames || allowedNames.has(tool.name))
         );
       })
@@ -1486,7 +1487,16 @@ export class ToolRegistry {
     return declarations;
   }
 
+  private isAsyncUserQuestionAvailable(name: string): boolean {
+    return (
+      (name !== ToolNames.ASK_USER_QUESTION_ASYNC &&
+        name !== ToolNames.WAIT_FOR_USER_INPUT) ||
+      this.config.getAsyncUserQuestionWaiter() !== undefined
+    );
+  }
+
   isToolDeclared(name: string): boolean {
+    if (!this.isAsyncUserQuestionAvailable(name)) return false;
     const tool = this.tools.get(name);
     if (tool && isMediaPolicyToolHiddenFromModel(this.config, tool)) {
       return false;

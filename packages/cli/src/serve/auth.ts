@@ -12,6 +12,10 @@ import {
 } from './local-control/credentials.js';
 import { listenerIdentityOf } from './local-control/listener-identity.js';
 import { ACCESS_LOG_REJECT_LOCAL } from './server/access-log.js';
+import {
+  isCookieCsrfRequestAllowed,
+  setRequestOAuthSession,
+} from './remote-oauth/csrf.js';
 
 /**
  * Stamp the access-log reject marker so the line is charged to the
@@ -556,6 +560,32 @@ export function bearerAuth(
     }
     const header = req.headers.authorization;
     if (!header) {
+      const browserSession = credentials.verifyBrowserSession?.(
+        req.headers.cookie,
+        listener,
+      );
+      if (!browserSession) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+      if (
+        !isCookieCsrfRequestAllowed(
+          req,
+          credentials.trustedBrowserOrigin?.(listener),
+        )
+      ) {
+        markPreAuthReject(res);
+        res.status(403).json({ error: 'Cross-site request rejected' });
+        return;
+      }
+      setRequestOAuthSession(req, browserSession);
+      (req as Request & { [AUTHENTICATED_REQUEST]?: true })[
+        AUTHENTICATED_REQUEST
+      ] = true;
+      next();
+      return;
+    }
+    if (credentials.allowsBearer?.(listener) === false) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }

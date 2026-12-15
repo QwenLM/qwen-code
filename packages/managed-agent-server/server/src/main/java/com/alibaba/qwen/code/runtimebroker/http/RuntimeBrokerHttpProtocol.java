@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.http;
 
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
@@ -13,6 +14,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.protocol.ProviderRuntimeProtocol;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
+import org.apache.commons.lang3.StringUtils;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -1001,6 +1003,15 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
         RuntimeBrokerException failure;
         if (actual instanceof RuntimeBrokerException brokerFailure) {
             failure = brokerFailure;
+        } else if (actual instanceof ManagedAgentException managedFailure
+                && managedFailure.getStatus() == 503
+                && "tenant_guard_contended".equals(managedFailure.getCode())) {
+            String message = managedFailure.getMessage();
+            failure = new RuntimeBrokerException(503,
+                    "tenant_guard_contended",
+                    StringUtils.isBlank(message)
+                            ? "Tenant guard is contended; retry." : message,
+                    true, managedFailure, managedFailure.getDetails());
         } else if (actual instanceof IllegalArgumentException) {
             failure = new RuntimeBrokerException(400,
                     "runtime_broker_invalid_request",

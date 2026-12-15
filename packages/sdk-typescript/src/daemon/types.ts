@@ -28,6 +28,7 @@ import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type {
   DaemonStatusChannelSnapshot,
   DaemonStatusReportIssue,
+  DaemonStatusReportSecurity,
 } from './status-report-types.js';
 export type { DaemonStatusReportIssue } from './status-report-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
@@ -38,6 +39,7 @@ import type { DaemonHookEntry } from './hook-status-types.js';
 import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
 import type { DaemonSessionPrInfo } from './session-pr-types.js';
 import type { DaemonSessionTurnIndexPageOptions } from './session-turn-chapter-types.js';
+import type { DaemonWorktreeInfo } from './worktree-types.js';
 
 export type {
   DaemonHookEntry,
@@ -51,6 +53,11 @@ export type {
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
 } from './session-turn-chapter-types.js';
+export type {
+  DaemonWorktreeBranchResult,
+  DaemonWorktreeHandoffResult,
+  DaemonWorktreeInfo,
+} from './worktree-types.js';
 
 export type {
   DaemonPendingInteraction,
@@ -881,7 +888,8 @@ export interface DaemonUpdateStatus {
 }
 
 /** Detail level accepted by `GET /daemon/status?detail=`. */
-export type DaemonStatusReportDetail = 'summary' | 'full';
+export type DaemonStatusReportDetail = 'health' | 'summary' | 'full';
+export type { DaemonStatusHealthReport } from './daemon-status-health-types.js';
 
 /** Overall health rollup of a daemon status report. */
 export type DaemonStatusReportLevel = 'ok' | 'warning' | 'error';
@@ -1040,7 +1048,7 @@ export interface DaemonSlowRouteSummary {
  */
 export interface DaemonStatusReport {
   v: 1;
-  detail: DaemonStatusReportDetail;
+  detail: 'summary' | 'full';
   generatedAt: string;
   status: DaemonStatusReportLevel;
   issues: DaemonStatusReportIssue[];
@@ -1071,14 +1079,7 @@ export interface DaemonStatusReport {
     /** Present only in `detail=full` responses. */
     logDroppedBytes?: number;
   };
-  security: {
-    tokenConfigured: boolean;
-    requireAuth: boolean;
-    loopbackBind: boolean;
-    allowOriginConfigured: boolean;
-    allowOriginMode: string;
-    sessionShellCommandEnabled: boolean;
-  };
+  security: DaemonStatusReportSecurity;
   limits: {
     maxRegisteredWorkspaces?: number;
     maxChannelControlWorkspaces?: number;
@@ -1484,49 +1485,6 @@ export interface DaemonStatusReport {
       pendingDeviceFlowCount: number;
     };
   };
-}
-
-/** Worktree metadata returned when a session is created with worktree isolation. */
-export interface DaemonWorktreeInfo {
-  slug: string;
-  path: string;
-  /** Empty string while the worktree is detached (no branch ref). */
-  branch: string;
-  /**
-   * The base tip the worktree was created from (its physical creation base).
-   * A legacy sidecar without `worktreeBase` is restored from
-   * `originalHeadCommit`, so this is populated on restore even for worktrees
-   * persisted before the field. The commit fallback prefers the session's own
-   * top-level start commit over this derived tip, so a plain session that
-   * hands off into a worktree keeps its pre-handoff commits.
-   */
-  baseCommit?: string;
-  /**
-   * The branch the worktree was created from (its upstream base). The commit
-   * fallback excludes commits reachable from it so integrating upstream does
-   * not re-list pre-session work. Absent when unknown.
-   */
-  baseBranch?: string;
-  /** Read-only stack metadata persisted with the worktree binding. */
-  dependsOnSessionIds?: readonly string[];
-  /** An owned checkout removed after capturing its retained snapshot. */
-  worktreeRemoved?: { archiveKey: string };
-  /** True only after a matching archive pair passed strict validation. */
-  canRestore?: boolean;
-}
-
-/** Result of `POST /session/:id/worktree-branch` ("Create branch here"). */
-export interface DaemonWorktreeBranchResult {
-  sessionId: string;
-  worktree: DaemonWorktreeInfo;
-}
-
-/** Result of `POST /session/:id/worktree-handoff` ("Hand off"). */
-export interface DaemonWorktreeHandoffResult {
-  sessionId: string;
-  /** Null after handing off to the local checkout. */
-  worktree: DaemonWorktreeInfo | null;
-  currentCwd: string;
 }
 
 /** Result of `POST /session/:id/move`. */
@@ -2172,7 +2130,10 @@ export interface DaemonWorkspaceSessionLiveState {
 }
 
 export interface DaemonSessionLiveStateBatchRequest {
-  /** 1–20 registered workspace ids or absolute cwd paths. */
+  /**
+   * 1–100 registered workspace ids or absolute cwd paths (see
+   * `limits.maxSessionLiveStateBatchWorkspaces`; older daemons cap at 20).
+   */
   workspaces: string[];
 }
 
@@ -6752,3 +6713,10 @@ export interface DaemonWeixinLoginFlow {
   /** Set on the failure terminals only; `ready` carries none. */
   errorCode?: string;
 }
+
+export type {
+  ManagedLocalLogSource,
+  ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsStatusResponse,
+  ManagedLocalOpsWorkerItem,
+} from './managed-local-ops-types.js';

@@ -67,6 +67,7 @@ import {
 import { getErrorStatus, isAbortError } from '../utils/errors.js';
 import { unescapePath } from '../utils/paths.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { coerceUsageCount, recordedUsageTokens } from './usage-recording.js';
 import {
   containsXmlToolCalls,
   tryRecoverXmlToolCalls,
@@ -129,10 +130,6 @@ import {
   effectiveHistoryEnd,
 } from './turn-interruption.js';
 import { STRUCTURED_OUTPUT_REDACTED_ARGS } from '../tools/syntheticOutput.js';
-import {
-  getToolOutputRecovery,
-  setToolOutputRecovery,
-} from '../tools/tool-output-recovery.js';
 import type { StructuredError } from './turn.js';
 import {
   logContentRetry,
@@ -154,7 +151,6 @@ import {
 } from '../services/chatCompressionService.js';
 import { acquireSleepInhibitor } from '../services/sleepInhibitor.js';
 import {
-  getFunctionResponseParts,
   resolveCompactionTuning,
   resolveSlimmingConfig,
   slimCompactionInput,
@@ -244,7 +240,9 @@ import type { GoalTurnPermit } from '../goals/goal-protocol.js';
 import {
   markApiHistoryPrompt,
   cloneApiHistory,
+  copyContentContainer,
 } from '../services/session-api-history.js';
+import { projectSessionReferenceHistory } from '../services/session-reference-context.js';
 import { isAgentEnvelopeContent } from '../agents/session-agents/envelope.js';
 import {
   clearApiHistoryDirectoryContext,
@@ -594,39 +592,6 @@ function getHardRescueFailureMessage(
     `compression status: ${compressionStatus}. ` +
     `Start a new session or reduce the resumed history before continuing.`
   );
-}
-
-/**
- * Defensive coercion for API-reported token counts.
- *
- * Hostile providers (broken upstream, OpenAI-compat proxy returning
- * `null`/`NaN`, misconfigured override) can yield non-finite or negative
- * token counts on `usageMetadata`. This function coerces the four fields that
- * feed the compaction gate, its cache-hit telemetry, or OTel spans —
- * `promptTokenCount`, `totalTokenCount`, `candidatesTokenCount`, and
- * `cachedContentTokenCount`. Letting hostile values
- * flow into the compaction gate arithmetic is catastrophic:
- *
- * - `lastPromptTokenCount + NaN >= hard` is always false → hard-rescue is
- *   silently disabled, eventually OOMing the V8 heap.
- * - `Infinity >= hard` is always true → hard-rescue fires on every send.
- *
- * Coercing unknown / negative / non-finite to `0` keeps the gate well-defined
- * and is a no-op for any provider returning sane values.
- *
- * `Number.isFinite(-1)` is `true`, so the explicit `>= 0` check is required
- * in addition to `isFinite`.
- */
-function coerceUsageCount(value: unknown, field?: string): number {
-  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
-    return value;
-  }
-  if (value != null && field) {
-    debugLogger.warn(
-      `coerceUsageCount: hostile ${field}=${String(value)}, coercing to 0`,
-    );
-  }
-  return 0;
 }
 
 export enum StreamEventType {
@@ -1899,31 +1864,6 @@ function appendCuratedContent(
   }
 
   curatedHistory.push(content);
-}
-
-function copyContentContainer(content: Content): Content {
-  return {
-    ...content,
-    ...(content.parts ? { parts: content.parts.map(copyPartContainer) } : {}),
-  };
-}
-
-function copyPartContainer(part: Part): Part {
-  const nested = getFunctionResponseParts(part);
-  const copy = nested
-    ? {
-        ...part,
-        functionResponse: {
-          ...part.functionResponse,
-          parts: nested.map((inner) => ({ ...inner })),
-        },
-      }
-    : { ...part };
-  const recovery = getToolOutputRecovery(part);
-  if (recovery) {
-    setToolOutputRecovery(copy, recovery);
-  }
-  return copy;
 }
 
 function stripThoughtPartsFromContent(content: Content): Content | null {
@@ -6354,6 +6294,11 @@ export class LlmChat {
   ): Promise<AsyncGenerator<GenerateContentResponse>> {
     const generator =
       overrides?.contentGenerator ?? this.config.getContentGenerator();
+    requestContents = projectSessionReferenceHistory(
+      requestContents,
+      this.isForkedChat ? undefined : this.config,
+      prompt_id,
+    );
     // Bound to the `request.config` snapshot below: `request` is built once and
     // every retry re-sends it, so re-reading this per dispatch would let a
     // setter that fires during backoff relabel stale usage as current.
@@ -7733,9 +7678,7 @@ export class LlmChat {
             message: parts.map(
               (part) => redactStructuredOutputArgsForRecording(part) ?? part,
             ),
-            tokens: coercedUsage
-              ? { ...usageMetadata, ...coercedUsage }
-              : usageMetadata,
+            tokens: recordedUsageTokens(usageMetadata, coercedUsage),
             contextWindowSize:
               this.config.getContentGeneratorConfig()?.contextWindowSize,
             ...(goalContext ? { goalContext: { ...goalContext } } : {}),
@@ -8198,9 +8141,7 @@ export class LlmChat {
             ? redactStructuredOutputArgsForRecording(part)!
             : part,
         ),
-        tokens: coercedUsage
-          ? { ...usageMetadata, ...coercedUsage }
-          : usageMetadata,
+        tokens: recordedUsageTokens(usageMetadata, coercedUsage),
         contextWindowSize,
         ...(goalContext ? { goalContext: { ...goalContext } } : {}),
       };

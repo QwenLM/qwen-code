@@ -14,7 +14,9 @@ import type {
 // with writable, enumerable and configurable all true, but V8 defines it
 // through an inline cache instead of a runtime call, which is much cheaper on
 // every streamed chunk. Returning the target from the base constructor puts
-// the field on that existing object.
+// the field on that existing object. This needs define (not assignment)
+// class-field semantics: assignment lowering would throw on the SDK's
+// getter-only prototype accessor instead of shadowing it.
 class ReturnTarget {
   constructor(target: object) {
     return target;

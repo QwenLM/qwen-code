@@ -90,7 +90,19 @@ describe('createSessionScanNdjsonMachine framing', () => {
     const { machine, delivered, violations } = setup();
     const line = record('k', '会话🙂');
     const text = `${HEADER}\n${line}\n${DONE}\n`;
-    const mid = Math.floor(text.length / 2);
+    // Split inside the astral character so a surrogate pair really straddles
+    // the boundary; a midpoint split lands between ASCII letters and leaves
+    // the property in this test's name unwitnessed. No ceiling is set here:
+    // every production caller feeds StringDecoder output, so a split pair is
+    // out of contract for the byte measure (see the impl's ceiling comment).
+    const pairAt = text.indexOf('🙂');
+    expect(pairAt).toBeGreaterThan(-1);
+    const mid = pairAt + 1;
+    // Pin the boundary itself: without this, a fixture edit that drops the
+    // astral character would leave mid at 0, pushText('') would be a no-op and
+    // the whole document would arrive in one chunk with the test still green.
+    expect(text.charCodeAt(mid - 1)).toBe(0xd83d);
+    expect(text.charCodeAt(mid)).toBe(0xde42);
     machine.pushText(text.slice(0, mid));
     machine.pushText(text.slice(mid));
     machine.finish();
@@ -187,14 +199,63 @@ describe('createSessionScanNdjsonMachine caps', () => {
   });
 
   it('enforces the ceiling on the pushLine path too', () => {
-    // No production pushLine caller sets a ceiling today, so this is the only
-    // witness for handleLine's own ceiling re-check.
+    // No production pushLine caller sets a ceiling today, so this case and the
+    // byte-unit one below are the only witnesses for handleLine's own ceiling
+    // re-check. Neither is a duplicate of the pushText cap tests: those fire
+    // the assembly check before handleLine is reached.
     const line = record('a');
     const { machine, violations, delivered } = setup({
       maxLineChars: line.length - 1,
     });
     machine.pushLine(HEADER);
     machine.pushLine(line);
+    expect(machine.sawHeader).toBe(true);
+    expect(violations).toEqual(['line exceeded byte/char cap']);
+    expect(delivered).toEqual([]);
+  });
+
+  it('enforces a byte ceiling on the pushLine path in UTF-8 bytes', () => {
+    // The char-unit case above cannot separate `measure(line)` from
+    // `line.length`: only a multi-byte line under a byte cap does that, and
+    // every other byte-ceiling test drives pushText, whose assembly check
+    // fires before handleLine is reached.
+    const line = record('k', '会'.repeat(6));
+    const cap = line.length + 1;
+    expect(Buffer.byteLength(line, 'utf8')).toBeGreaterThan(cap);
+    expect(HEADER.length).toBeLessThan(cap);
+    const { machine, violations, delivered } = setup({ maxLineBytes: cap });
+    machine.pushLine(HEADER);
+    machine.pushLine(line);
+    expect(machine.sawHeader).toBe(true);
+    expect(violations).toEqual(['line exceeded byte/char cap']);
+    expect(delivered).toEqual([]);
+  });
+
+  it('bounds an unterminated multi-byte tail in bytes', () => {
+    // The tail branch is the third measure() call site. With ASCII the byte
+    // and char measures are numerically identical, so only a multi-byte tail
+    // separates `measure(tail)` from `tail.length` here.
+    const { machine, violations, delivered } = setup({
+      maxLineBytes: HEADER.length + 8,
+    });
+    machine.pushText(`${HEADER}\n`);
+    machine.pushText('会'.repeat(13));
+    expect(machine.sawHeader).toBe(true);
+    expect(violations).toEqual(['unterminated line exceeded byte/char cap']);
+    expect(delivered).toEqual([]);
+  });
+
+  it('measures the newline branch against the accumulated prefix, not the last chunk', () => {
+    // The over-cap line arrives in pieces, so the segment that carries the
+    // newline is itself under the cap. Only `pendingSize + segmentSize`
+    // rejects it; measuring the segment alone would accept the stream.
+    const line = record('a');
+    const { machine, violations, delivered } = setup({
+      maxLineChars: line.length,
+    });
+    machine.pushText(`${HEADER}\n`);
+    machine.pushText(line.slice(0, 8));
+    machine.pushText(`${line.slice(8)}\r\n`);
     expect(machine.sawHeader).toBe(true);
     expect(violations).toEqual(['line exceeded byte/char cap']);
     expect(delivered).toEqual([]);
