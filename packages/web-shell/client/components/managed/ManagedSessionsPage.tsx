@@ -2322,6 +2322,7 @@ function ManagedSessionsContent({
       <Button
         type="button"
         variant="outline"
+        size="sm"
         disabled={busy}
         onClick={() => void cancel()}
       >
@@ -2925,6 +2926,7 @@ function ManagedSessionsContent({
                     {terminalButton}
                     {sideQueryButtons}
                     {localFilesButton}
+                    {pendingApproval && cancelButton}
                   </span>
                 }
                 hideWorkspaceIcon={!showManagedSessionHeader}
@@ -2988,6 +2990,7 @@ function ManagedSessionsContent({
                   {terminalButton}
                   {sideQueryButtons}
                   {localFilesButton}
+                  {pendingApproval && cancelButton}
                   {provider.tasks &&
                     (summary.capabilities.tasks === true ||
                       taskCancel.pendingTaskIds.length > 0) && (
@@ -3938,7 +3941,7 @@ function ManagedSessionsContent({
               />
             </ToolDetailsContext.Provider>
           )}
-          {(!composerVisible || Boolean(pendingApproval)) && cancelButton && (
+          {!composerVisible && cancelButton && (
             <div className="flex shrink-0 justify-end">{cancelButton}</div>
           )}
           {interactive &&

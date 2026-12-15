@@ -104,10 +104,14 @@ Shell and blocked daily use:
 - Use `useIsTouchComposer()` in `ManagedSessionsPage` so the external
   `Cancel turn` button inside `composerFooter` renders only on non-touch
   viewports when draft text or attachments turn the primary composer button
-  into Send, and keep the fallback outside `ChatSurface` whenever
-  `!composerVisible` (`workspaceTurns: false`) or a decision card hides the
-  composer. Every running state renders exactly one reachable stop control.
-  Task-cancel live-status spans render outside the hideable standalone meta row.
+  into Send, and keep the in-flow fallback outside `ChatSurface` when
+  `!composerVisible` (`workspaceTurns: false`). When a decision card hides the
+  composer during a running turn, `Cancel turn` renders in the session header
+  action row so it stays reachable without consuming vertical space; the
+  single-pending-action strip stays on one line with a truncated prompt so
+  mobile question `Submit` controls stay above the fold. Every running state
+  renders exactly one reachable stop control. Task-cancel live-status spans
+  render outside the hideable standalone meta row.
 - Stamp `source: 'turn_error'` on Managed `failed` transcript events and on a
   summary `failureMessage` only while `summary.phase === 'failed'` (stream-level
   `detail.stoppedReason` values such as `session gone` / `history pruned` are

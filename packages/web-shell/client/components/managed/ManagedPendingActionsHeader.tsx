@@ -55,12 +55,12 @@ export function ManagedPendingActionsHeader({
                 aria-pressed={selected}
                 className={
                   single
-                    ? 'h-auto max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 py-1 text-start text-xs'
+                    ? 'h-auto max-w-full items-center gap-x-2 overflow-hidden whitespace-nowrap py-1 text-start text-xs'
                     : 'h-auto max-w-full flex-col items-start whitespace-normal py-1.5 text-start text-xs'
                 }
                 onClick={() => onSelect(action)}
               >
-                <span className="text-xs text-muted-foreground">
+                <span className="shrink-0 text-xs text-muted-foreground">
                   {action.sessionId === sessionId
                     ? t('managed.actions.root')
                     : t('managed.actions.child', {
@@ -73,12 +73,12 @@ export function ManagedPendingActionsHeader({
                       : 'managed.actions.permission',
                   )}
                 </span>
-                <span>
+                <span className="min-w-0 truncate">
                   {action.kind === 'question'
                     ? action.questions[0]?.prompt
                     : action.toolName}
                 </span>
-                <span className="text-xs text-muted-foreground">
+                <span className="shrink-0 text-xs text-muted-foreground">
                   {Date.now() >= action.expiresAt
                     ? t('managed.actions.expired')
                     : t('managed.actions.expires', {
