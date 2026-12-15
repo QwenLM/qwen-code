@@ -78,6 +78,7 @@ let workspaceLiveStateOptions: {
   enabled: boolean;
   pollIntervalMs?: number;
   workspaceCwds?: string[];
+  maxBatchWorkspaces?: number;
 };
 let statusReportOptions: { autoLoad?: boolean; detail?: string };
 const sessionCatalogController = vi.hoisted(() => ({
@@ -171,6 +172,7 @@ vi.mock('../session-catalog/workspace-session-live-state', () => ({
       enabled: boolean;
       workspaceCwds?: string[];
       pollIntervalMs?: number;
+      maxBatchWorkspaces?: number;
     },
   ) => {
     workspaceLiveStateOptions = options;
@@ -4236,10 +4238,20 @@ describe('SessionOverviewPanel polling', () => {
       features: ['workspace_session_live_state'],
       workspaceCwd: '/w',
       sessionLiveStatePollIntervalMs: 10_000,
+      limits: { maxSessionLiveStateBatchWorkspaces: 100 },
     };
     render();
     expect(workspaceLiveStateOptions.enabled).toBe(true);
     expect(workspaceLiveStateOptions.pollIntervalMs).toBe(10_000);
+    expect(workspaceLiveStateOptions.maxBatchWorkspaces).toBe(100);
+
+    workspaceCapabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      sessionLiveStatePollIntervalMs: 10_000,
+    };
+    render();
+    expect(workspaceLiveStateOptions.maxBatchWorkspaces).toBeUndefined();
   });
 
   it('keeps the old status-report details fresh', async () => {
