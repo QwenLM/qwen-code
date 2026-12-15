@@ -3753,13 +3753,12 @@ describe('qwen-triage: flakiness gate — behavioral, under the production wrapp
     mkdirSync(gateDir, { recursive: true });
     chmodSync(gateDir, gateHomeMode);
     if (withCorepackSeed) {
-      const pinnedVersion = '11.24.0';
-      mkdirSync(join(gateDir, 'corepack-seed', 'v1', 'pnpm', pinnedVersion), {
+      mkdirSync(join(gateDir, 'corepack-seed', 'v1', 'pnpm', '11.24.0'), {
         recursive: true,
       });
       writeFileSync(
         join(gateDir, 'corepack-seed', 'pinned-version'),
-        `${seedMarker ?? pinnedVersion}\n`,
+        `${seedMarker ?? '11.24.0'}\n`,
       );
     }
     if (list !== null) {
@@ -4464,27 +4463,16 @@ describe('qwen-triage: flakiness gate — behavioral, under the production wrapp
     assert.equal(res.status, 0, res.stderr);
     assert.equal(outputs.flake_verdict, 'error');
   });
-
-  it('a missing trusted corepack seed degrades to the `error` verdict, exit 0', () => {
-    const { res, outputs } = runGate({
-      layout: UNIT,
-      list: 'scripts/tests/a.test.js\n',
-      withCorepackSeed: false,
-    });
-    assert.equal(res.status, 0, res.stderr);
-    assert.equal(outputs.flake_verdict, 'error');
-    assert.match(
-      outputs.flake_summary,
-      /the trusted pinned corepack seed is missing/,
-    );
-  });
-
-  it('dot-only trusted corepack markers degrade to the `error` verdict, exit 0', () => {
-    for (const marker of ['.', '..']) {
+  it('missing or dot-only corepack markers degrade to the `error` verdict', () => {
+    for (const [marker, options] of [
+      ['missing', { withCorepackSeed: false }],
+      ['.', { seedMarker: '.' }],
+      ['..', { seedMarker: '..' }],
+    ]) {
       const { res, outputs } = runGate({
         layout: UNIT,
         list: 'scripts/tests/a.test.js\n',
-        seedMarker: marker,
+        ...options,
       });
       assert.equal(res.status, 0, `${marker}: ${res.stderr}`);
       assert.equal(outputs.flake_verdict, 'error', marker);
