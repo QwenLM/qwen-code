@@ -67,7 +67,13 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
     editor.insertText(text);
     if (editor.getText() === text) {
       firingRef.current = true;
-      onCommitFollowup();
+      try {
+        onCommitFollowup();
+      } finally {
+        queueMicrotask(() => {
+          firingRef.current = false;
+        });
+      }
     }
   }
 

@@ -157,6 +157,23 @@ describe('FollowupSuggestions', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it('toggles full suggestion text and preview state', () => {
+    const el = renderSuggestions({ suggestions: ['A long suggestion'] });
+    const toggle = el.querySelector<HTMLButtonElement>('button[aria-pressed]')!;
+    const text = el.querySelector('[data-web-shell-followup-fill] span')!;
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle.textContent).toBe('Show full text');
+    expect(text.classList.contains('line-clamp-2')).toBe(true);
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(toggle.textContent).toBe('Show previews');
+    expect(text.classList.contains('line-clamp-2')).toBe(false);
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle.textContent).toBe('Show full text');
+    expect(text.classList.contains('line-clamp-2')).toBe(true);
+  });
+
   it('drops empty and duplicate-normalized suggestions', () => {
     const el = renderSuggestions({
       suggestions: ['Show totals', 'Show   totals', '   ', 'Compare costs'],
@@ -300,6 +317,23 @@ describe('useFollowupTranscriptTail', () => {
     });
     expect(editor.insertText).toHaveBeenCalledExactlyOnceWith('A');
     expect(editor.selectFollowupChip).not.toHaveBeenCalled();
+    expect(commit).toHaveBeenCalledOnce();
+  });
+
+  it('releases the fill latch when the host keeps the list mounted', async () => {
+    mount({ suggestions: ['A', 'B'] });
+    editor.getText
+      .mockReturnValueOnce('')
+      .mockReturnValueOnce('A')
+      .mockReturnValue('A');
+    act(() => button('[data-web-shell-followup-fill]').click());
+    expect(commit).toHaveBeenCalledOnce();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => button('[data-web-shell-followup-fill]').click());
+    expect(editor.insertText).toHaveBeenCalledOnce();
+    expect(button('[role=status]').textContent).toContain('Draft kept');
     expect(commit).toHaveBeenCalledOnce();
   });
 

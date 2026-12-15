@@ -64,7 +64,7 @@ async function openList(page: Page, info: TestInfo) {
   return { group, daemon, editor, readDraft };
 }
 
-test('follow-up body fills an editable draft without sending', async ({
+test('@smoke follow-up body fills an editable draft without sending', async ({
   page,
 }, info) => {
   const { group, daemon, editor, readDraft } = await openList(page, info);
@@ -79,7 +79,7 @@ test('follow-up body fills an editable draft without sending', async ({
   expect(daemon.promptRequests()).toHaveLength(1);
 });
 
-test('expand and send a complete follow-up separately from the selected draft', async ({
+test('@smoke expand and send a complete follow-up separately from the selected draft', async ({
   page,
 }, info) => {
   const { group, daemon, editor, readDraft } = await openList(page, info);
@@ -117,7 +117,7 @@ test('expand and send a complete follow-up separately from the selected draft', 
   expect(await readDraft()).toBe('keep this draft');
 });
 
-test('fold and restore the group then dismiss without sending', async ({
+test('@smoke fold and restore the group then dismiss without sending', async ({
   page,
 }, info) => {
   const { group, daemon } = await openList(page, info);
