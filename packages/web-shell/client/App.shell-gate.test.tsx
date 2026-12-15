@@ -83,6 +83,72 @@ describe('App daemon shell capability gating', () => {
     unmount();
   });
 
+  it('treats multiline bang text as prose unless the composer marks shell mode', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['session_shell_command'],
+    } as typeof mockWorkspace.capabilities;
+    const { unmount } = renderApp();
+    try {
+      await flush();
+      await act(async () => {
+        testState.latestChatEditorProps?.onSubmit('!git\nstatus');
+        await Promise.resolve();
+      });
+      await flush();
+      expect(mockSessionActions.sendShellCommand).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+        '!git\nstatus',
+        expect.anything(),
+      );
+      mockSessionActions.sendPrompt.mockClear();
+      await act(async () => {
+        testState.latestChatEditorProps?.onSubmit(
+          '!git\nstatus',
+          undefined,
+          undefined,
+          undefined,
+          { shellMode: true },
+        );
+        await Promise.resolve();
+      });
+      await flush();
+      expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith(
+        'git\nstatus',
+      );
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
+  });
+
+  it('refuses a shell submit with staged attachments in App', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['session_shell_command'],
+    } as typeof mockWorkspace.capabilities;
+    const onToast = vi.fn();
+    const { unmount } = renderApp({ onToast });
+    try {
+      await flush();
+      let accepted: boolean | void;
+      act(() => {
+        accepted = testState.latestChatEditorProps?.onSubmit('!ls', [
+          { data: 'iVBORw0KGgo=', media_type: 'image/png' },
+        ]);
+      });
+      expect(accepted).toBe(false);
+      expect(mockSessionActions.sendShellCommand).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(onToast).toHaveBeenCalledWith(
+        'error',
+        'Remove attachments before running a shell command.',
+      );
+    } finally {
+      unmount();
+    }
+  });
+
   it('keeps queued bang-prefixed prose insertable when the capability is absent', async () => {
     const features = mockConnection.capabilities.features;
     mockConnection.capabilities.features = [

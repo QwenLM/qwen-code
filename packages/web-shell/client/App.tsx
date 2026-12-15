@@ -4300,6 +4300,10 @@ export function App({
     workspace.capabilities?.features?.includes(
       'workspace_model_preferences',
     ) === true;
+  const shellCommandEnabled =
+    workspace.capabilities?.features?.includes(
+      SESSION_SHELL_COMMAND_FEATURE,
+    ) === true;
   const [skillsSource, setSkillsSource] = useState<{
     client: typeof workspace.client;
     cwd: string;
@@ -14612,10 +14616,7 @@ export function App({
           text: preparedPrompt,
           images,
           files,
-          shellCommandEnabled:
-            workspace.capabilities?.features?.includes(
-              SESSION_SHELL_COMMAND_FEATURE,
-            ) === true,
+          shellCommandEnabled,
         })
       ) {
         pendingWelcomeToken = Symbol('pending-welcome-prompt');
@@ -15059,7 +15060,7 @@ export function App({
       sessionActions,
       sessionOwnerGuard,
       store,
-      workspace.capabilities?.features,
+      shellCommandEnabled,
     ],
   );
 
@@ -15621,10 +15622,7 @@ export function App({
     canQueryPendingPrompts:
       connection.capabilities?.features.includes('session_prompt') === true,
     canInjectMidTurnMedia,
-    shellCommandEnabled:
-      workspace.capabilities?.features?.includes(
-        SESSION_SHELL_COMMAND_FEATURE,
-      ) === true,
+    shellCommandEnabled,
     workspaceFileActions: artifactWorkspaceActions,
     streamingState,
     sessionHasActivePrompt,
@@ -23865,9 +23863,7 @@ export function App({
         // network submissions are gated.
         return false;
       } else if (
-        workspace.capabilities?.features?.includes(
-          SESSION_SHELL_COMMAND_FEATURE,
-        ) === true &&
+        shellCommandEnabled &&
         text.startsWith('!') &&
         (metadata?.shellMode === true || !/[\r\n]/.test(text))
       ) {
@@ -24055,6 +24051,7 @@ export function App({
       workspaceActions,
       workspace.capabilities,
       workspace.client,
+      shellCommandEnabled,
       workspaceContextActive,
       composerAttachmentsEnabled,
       effectiveSessionContext,
@@ -30676,10 +30673,7 @@ export function App({
                             queued={{
                               prompts: queuedPrompts,
                               t,
-                              shellCommandEnabled:
-                                workspace.capabilities?.features?.includes(
-                                  SESSION_SHELL_COMMAND_FEATURE,
-                                ) === true,
+                              shellCommandEnabled,
                               canMutateMidTurn,
                               canInsertMidTurn:
                                 streamingState !== 'idle' ||
@@ -30782,10 +30776,7 @@ export function App({
                           btwEnabled:
                             Boolean(connection.sessionId) &&
                             !hiddenCommands.has('btw'),
-                          shellModeEnabled:
-                            workspace.capabilities?.features?.includes(
-                              SESSION_SHELL_COMMAND_FEATURE,
-                            ) === true,
+                          shellModeEnabled: shellCommandEnabled,
                           oneShotShellMode: true,
                           onImageIngestionNotice: pushToast,
                           preparePastedImage:

@@ -273,7 +273,6 @@ describe('shell-mode-input', () => {
       shellModeEnabled: true,
       draft: '',
       selectionStart: 0,
-      selectionEnd: 0,
     };
     expect(
       resolveShellPaste({ ...base, shellMode: false, text: '!git status' }),
@@ -303,7 +302,6 @@ describe('shell-mode-input', () => {
         text: '!git',
         draft: 'draft',
         selectionStart: 5,
-        selectionEnd: 5,
       }),
     ).toBeNull();
     expect(
@@ -313,7 +311,6 @@ describe('shell-mode-input', () => {
         text: '!ls',
         draft: 'echo hi',
         selectionStart: 0,
-        selectionEnd: 0,
       }),
     ).toBeNull();
     expect(
@@ -323,7 +320,6 @@ describe('shell-mode-input', () => {
         text: '!ls',
         draft: 'echo hi',
         selectionStart: 0,
-        selectionEnd: 3,
       }),
     ).toBeNull();
     expect(

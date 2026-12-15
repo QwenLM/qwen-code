@@ -90,7 +90,6 @@ export function resolveShellPaste({
   shellModeEnabled: boolean;
   draft: string;
   selectionStart: number;
-  selectionEnd?: number;
 }): { text: string; enter: boolean } | null {
   if (!shellModeEnabled) return null;
   const normalized = text.replace(/\r?\n$/, '');

@@ -166,7 +166,6 @@ export function useComposerShellModeInput(
         shellModeEnabled: true,
         draft: view.state.doc.toString(),
         selectionStart: selection.from,
-        selectionEnd: selection.to,
       });
       if (!change) return false;
       event.preventDefault();
