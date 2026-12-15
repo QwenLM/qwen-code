@@ -13,7 +13,10 @@ import {
   startHttpServer,
 } from '../test-utils/mcp-oauth-runtime-fixtures.js';
 import { MCPOAuthTokenStorage } from './oauth-token-storage.js';
-import { SilentMcpOAuthClientProvider } from './silent-oauth-client-provider.js';
+import {
+  McpOAuthReauthRequiredError,
+  SilentMcpOAuthClientProvider,
+} from './silent-oauth-client-provider.js';
 
 describe('SilentMcpOAuthClientProvider state resets', () => {
   let tempQwenHome: string;
@@ -234,6 +237,33 @@ describe('SilentMcpOAuthClientProvider state resets', () => {
       (error: Error) => error.message,
     );
     expect(outcome).not.toMatch(/temporarily unavailable/i);
+  });
+
+  it('marks re-authentication when the 401 credential read throws', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    vi.spyOn(storage, 'getCredentials').mockRejectedValue(
+      new Error('Keychain is not available'),
+    );
+    const onAuthRequired = vi.fn();
+    const provider = new SilentMcpOAuthClientProvider({
+      serverName: 'unreadable',
+      mcpServerConfig: { httpUrl: 'https://mcp.example/mcp' },
+      oauthConfig: { enabled: true, clientId: 'reset-client' },
+      tokenStorage: storage,
+      onAuthRequired,
+    });
+
+    await expect(
+      provider.onUnauthorized({
+        response: new Response(null, {
+          status: 401,
+          headers: { 'www-authenticate': 'Bearer realm="unreadable"' },
+        }),
+        serverUrl: new URL('https://mcp.example/mcp'),
+        fetchFn: fetch,
+      }),
+    ).rejects.toBeInstanceOf(McpOAuthReauthRequiredError);
+    expect(onAuthRequired).toHaveBeenCalledWith('Bearer realm="unreadable"');
   });
 
   it('resumes absorbing sibling 401s after a genuine rejection of the refreshed token', async () => {

@@ -357,13 +357,43 @@ function loopbackBindHost(hostname: string): string | null {
   return IPV4_LOOPBACK.test(host) ? host : null;
 }
 
-/** True when the authority text carries a port, even the protocol default. */
-function hasExplicitPort(redirectUri: string, protocol: string): boolean {
-  const authority = redirectUri
-    .slice(protocol.length + 2)
-    .split(/[/?#]/)[0]
-    .replace(/^[^@]*@/, '');
-  return /:\d*$/.test(authority);
+/**
+ * True when the input names a port for its scheme, including the scheme's
+ * default port that WHATWG normalization drops from `parsed.port`.
+ *
+ * A non-default port survives in `parsed.port`. For the default port, swap
+ * the scheme in the sanitized input to the sibling http(s) protocol where
+ * that port is not the default and re-parse: delegating to the same URL
+ * parser that validated the value handles leading whitespace/controls and
+ * backslash authority separators consistently.
+ */
+function hasExplicitPort(redirectUri: string, parsed: URL): boolean {
+  if (parsed.port !== '') {
+    return true;
+  }
+  // Mirror the URL parser's input preprocessing without a regex range over
+  // control characters: strip leading C0/space and every ASCII tab/LF/CR.
+  let sanitized = '';
+  for (const ch of redirectUri) {
+    const code = ch.codePointAt(0)!;
+    if (code === 0x09 || code === 0x0a || code === 0x0d) {
+      continue;
+    }
+    if (sanitized.length === 0 && code <= 0x20) {
+      continue;
+    }
+    sanitized += ch;
+  }
+  const siblingScheme = parsed.protocol === 'https:' ? 'http:' : 'https:';
+  const swapped = sanitized.replace(/^https?:/i, siblingScheme);
+  if (swapped === sanitized) {
+    return false;
+  }
+  try {
+    return new URL(swapped).port !== '';
+  } catch {
+    return false;
+  }
 }
 
 function resolveCallbackBinding(
@@ -404,6 +434,11 @@ function resolveCallbackBinding(
         explicitRedirectUri: config.redirectUri,
       };
     }
+    if (parsed.protocol !== 'http:') {
+      throw new Error(
+        `OAuth redirectUri "${config.redirectUri}" uses https on a loopback host, but Qwen Code does not terminate TLS; use an http:// loopback URL, or a public https URL reverse-proxied to the local listener.`,
+      );
+    }
     // WHATWG normalization blanks the protocol-default port, so `:80` on http
     // reads back as portless. Honour the port the user actually wrote instead
     // of rejecting the one thing they supplied.
@@ -412,7 +447,7 @@ function resolveCallbackBinding(
       : parsed.protocol === 'https:'
         ? 443
         : 80;
-    if (!hasExplicitPort(config.redirectUri, parsed.protocol) || port === 0) {
+    if (!hasExplicitPort(config.redirectUri, parsed) || port === 0) {
       // Binding 7777 while advertising :80/:443 sends the browser somewhere
       // nothing listens, and the flow dies on the callback timeout. :0 parses
       // as an explicit port but is equally unusable in a browser.
@@ -1658,7 +1693,16 @@ export class MCPOAuthProvider {
                   attemptedRefreshToken,
                 )
               ) {
-                await this.tokenStorage.deleteCredentials(serverName);
+                try {
+                  await this.tokenStorage.deleteCredentials(serverName);
+                } catch (deleteError) {
+                  // The endpoint already declared the grant dead; a backend
+                  // that throws on delete must not demote that verdict to
+                  // 'transient' and keep retrying the revoked grant.
+                  debugLogger.warn(
+                    `Could not delete revoked OAuth credentials for MCP server ${serverName}: ${getErrorMessage(deleteError)}`,
+                  );
+                }
               } else if (currentToken && !needsRefresh(currentToken)) {
                 debugLogger.info(
                   `Preserving freshly rotated OAuth credentials for MCP server: ${serverName}`,

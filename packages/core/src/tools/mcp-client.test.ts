@@ -719,7 +719,12 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
         );
       stubGlobalFetch(401);
 
-      await expect(connectHttp()).resolves.toBeDefined();
+      await expect(
+        connectHttp({
+          httpUrl: 'http://test-server/mcp',
+          headers: { Authorization: 'Bearer revoked-static', 'X-Tenant': 't' },
+        }),
+      ).resolves.toBeDefined();
 
       expect(discoverOAuthConfig).toHaveBeenCalledWith('http://test-server');
       expectAuthenticated(authenticate);
@@ -731,7 +736,10 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
         _requestInit?: { headers?: Record<string, string> };
         _authProvider?: { token: () => Promise<string | undefined> };
       };
-      expect(oauthTransport._requestInit?.headers).toBeUndefined();
+      expect(
+        oauthTransport._requestInit?.headers?.['Authorization'],
+      ).toBeUndefined();
+      expect(oauthTransport._requestInit?.headers?.['X-Tenant']).toBe('t');
       await expect(oauthTransport._authProvider?.token()).resolves.toBe(
         'access-token',
       );
@@ -745,6 +753,7 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       await expect(
         connectHttp({
           httpUrl: 'http://test-server/mcp',
+          headers: { Authorization: 'Bearer revoked-static', 'X-Tenant': 't' },
           agentPluginV1: true,
         }),
       ).resolves.toBeDefined();
@@ -758,6 +767,7 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       // Without the provider the retry resends the revoked static bearer.
       await expect(t._authProvider?.token()).resolves.toBe('access-token');
       expect(t._requestInit?.headers?.['Authorization']).toBeUndefined();
+      expect(t._requestInit?.headers?.['X-Tenant']).toBe('t');
       expect(t._requestInit?.redirect).toBe('manual');
     });
 

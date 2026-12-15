@@ -83,16 +83,71 @@ describe('oauth-file-lock liveness and cleanup edges', () => {
     }
   });
 
-  it('reclaims a dead foreign lock whose stamps are ahead of the local clock', async () => {
-    // Another host's clock is a minute fast. Its pid cannot be probed here, so
-    // only the age comparison can retire the lock.
+  it('does not reclaim a future-stamped dead foreign lock before the skew elapses', async () => {
+    // Another host's clock is a minute fast. Clamping its stamp to `now`
+    // starts the TTL from our clock, so the lock is not instantly reclaimable.
     await seedForeignLock('future-stamped', 60_000);
 
-    const lock = await acquireMcpOAuthRefreshLock('future-stamped', {
-      waitMs: 1_000,
-      staleMs: 30_000,
+    await expect(
+      acquireMcpOAuthRefreshLock('future-stamped', {
+        waitMs: 300,
+        staleMs: 30_000,
+      }),
+    ).rejects.toBeInstanceOf(McpOAuthLockTimeoutError);
+  });
+
+  it('reclaims a future-stamped dead foreign lock once skew plus staleMs elapses', async () => {
+    const skewMs = 400;
+    const staleMs = 400;
+    const startedAt = Date.now();
+    await seedForeignLock('future-aged', skewMs);
+
+    const lock = await acquireMcpOAuthRefreshLock('future-aged', {
+      waitMs: 3_000,
+      staleMs,
     });
-    await lock.release();
+    try {
+      // Mapping a future stamp to epoch would acquire immediately; clamping
+      // to `now` waits for the skew before the TTL starts counting.
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(skewMs);
+    } finally {
+      await lock.release();
+    }
+  });
+
+  it('keeps a live heartbeating foreign holder whose stamps are ahead', async () => {
+    const lockPath = getMcpOAuthLockFilePath('future-live');
+    await fs.mkdir(path.dirname(lockPath), { recursive: true });
+    const stamp = () => new Date(Date.now() + 2_000);
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        ownerId: 'foreign-live-holder',
+        pid: 999_999_999,
+        hostname: `${os.hostname()}-other`,
+        createdAt: stamp().getTime(),
+      }),
+      'utf-8',
+    );
+    await fs.utimes(lockPath, stamp(), stamp());
+    const beat = setInterval(() => {
+      void fs.utimes(lockPath, stamp(), stamp()).catch(() => {});
+    }, 200);
+    try {
+      await expect(
+        acquireMcpOAuthRefreshLock('future-live', {
+          waitMs: 300,
+          staleMs: 30_000,
+        }),
+      ).rejects.toBeInstanceOf(McpOAuthLockTimeoutError);
+      const survivor = JSON.parse(await fs.readFile(lockPath, 'utf-8')) as {
+        ownerId: string;
+      };
+      expect(survivor.ownerId).toBe('foreign-live-holder');
+    } finally {
+      clearInterval(beat);
+      await fs.rm(lockPath, { force: true });
+    }
   });
 
   it('still reclaims the same dead foreign lock with a past stamp', async () => {
@@ -324,18 +379,26 @@ describe('oauth-file-lock liveness and cleanup edges', () => {
     await expect(fs.stat(`${lockPath}.reclaim`)).resolves.toBeTruthy();
   });
 
-  it('does not treat a pid owned by another user as dead', async () => {
+  it('does not treat a pid that answers EPERM as dead', async () => {
     const lockPath = getMcpOAuthLockFilePath('eperm-pid');
     await fs.mkdir(path.dirname(lockPath), { recursive: true });
     // pid 1 exists but belongs to another uid, so kill(pid, 0) reports EPERM,
-    // not ESRCH. Only an ESRCH answer proves the holder is gone.
-    let eperm = false;
-    try {
-      process.kill(1, 0);
-    } catch (error) {
-      eperm = (error as NodeJS.ErrnoException).code === 'EPERM';
-    }
-    expect(eperm).toBe(true);
+    // not ESRCH. Only an ESRCH answer proves the holder is gone. Mock the probe
+    // so the test does not depend on host uid or on pid 1 existing.
+    const realKill = process.kill.bind(process);
+    vi.spyOn(process, 'kill').mockImplementation(((
+      pid: number,
+      signal?: NodeJS.Signals | number,
+    ) => {
+      if (pid === 1) {
+        const error = new Error(
+          'Operation not permitted',
+        ) as NodeJS.ErrnoException;
+        error.code = 'EPERM';
+        throw error;
+      }
+      return realKill(pid, signal);
+    }) as typeof process.kill);
 
     await fs.writeFile(
       lockPath,

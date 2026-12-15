@@ -184,9 +184,11 @@ function isLockStale(
   const rawActivityMs = Math.max(stat.mtimeMs, metadata?.createdAt ?? 0);
   // Both clocks are stamped by the holder, which may be another host. A stamp
   // ahead of us would keep `now - lastActivity` negative forever, so a crashed
-  // foreign holder could never be reclaimed. Treat a future stamp as ancient;
-  // clamping to `now` instead would pin elapsed at ~0 and never age it out.
-  const lastActivityMs = rawActivityMs > now ? 0 : rawActivityMs;
+  // foreign holder could never be reclaimed. Clamp to `now`: elapsed starts at
+  // 0 and ages the lock out once the skew plus `staleMs` passes, while a live
+  // holder with a fast clock keeps its lock. Mapping the future stamp to epoch
+  // instead would reclaim a live foreign holder immediately.
+  const lastActivityMs = Math.min(rawActivityMs, now);
   if (now - lastActivityMs >= staleMs) {
     return true;
   }

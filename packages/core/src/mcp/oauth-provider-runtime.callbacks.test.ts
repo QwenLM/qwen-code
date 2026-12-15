@@ -217,6 +217,38 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
     expect(listenCalls[0]).toMatchObject({ port: 80, host: '127.0.0.1' });
   });
 
+  it('accepts a loopback redirectUri whose scheme is preceded by whitespace', async () => {
+    const probe = await startHttpServer((_, res) => res.end());
+    const loopbackPort = probe.port;
+    await probe.close();
+
+    const listenCalls = stubListenWithoutBinding();
+    const events = new EventEmitter();
+    const authUrls: string[] = [];
+    events.on(OAUTH_AUTH_URL_EVENT, (url: string) => authUrls.push(url));
+
+    const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+    const pending = provider.authenticate(
+      'whitespace-server',
+      {
+        enabled: true,
+        clientId: 'ws-client',
+        authorizationUrl: 'https://auth.example.com/authorize',
+        tokenUrl: 'https://auth.example.com/token',
+        redirectUri: ` http://127.0.0.1:${loopbackPort}/oauth/callback`,
+      },
+      undefined,
+      events,
+    );
+    pending.catch(() => {});
+
+    await vi.waitFor(() => expect(authUrls).toHaveLength(1));
+    expect(listenCalls[0]).toMatchObject({
+      port: loopbackPort,
+      host: '127.0.0.1',
+    });
+  });
+
   it('names the fixed local port when a public redirectUri cannot bind', async () => {
     // null means the port was already taken externally, which still satisfies
     // the EADDRINUSE precondition.
@@ -654,11 +686,12 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
   });
 
   it.each([
-    'http://localhost/oauth/callback',
-    'http://localhost:0/oauth/callback',
+    ['http://localhost/oauth/callback', /must include an explicit port/i],
+    ['http://localhost:0/oauth/callback', /must include an explicit port/i],
+    ['https://localhost:8443/oauth/callback', /does not terminate TLS/i],
   ])(
-    'rejects a loopback redirectUri with no usable port: %s',
-    async (redirectUri) => {
+    'rejects an unusable loopback redirectUri: %s',
+    async (redirectUri, message) => {
       const listenCalls = stubListenWithoutBinding();
       const provider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
       await expect(
@@ -669,7 +702,7 @@ describe('MCPOAuthProvider callback binding and liveness', () => {
           tokenUrl: 'https://auth.example.com/token',
           redirectUri,
         }),
-      ).rejects.toThrow(/must include an explicit port/i);
+      ).rejects.toThrow(message);
       expect(listenCalls).toHaveLength(0);
     },
   );

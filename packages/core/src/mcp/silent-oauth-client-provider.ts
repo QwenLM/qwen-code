@@ -8,6 +8,7 @@ import type { AuthProvider } from '@modelcontextprotocol/client';
 import type { OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { MCPServerConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { getErrorMessage } from '../utils/errors.js';
 import {
   MCPOAuthProvider,
   type MCPOAuthConfig,
@@ -250,7 +251,18 @@ export class SilentMcpOAuthClientProvider implements AuthProvider {
     // or rotated by a peer since it was read.
     this.cachedCredentials = undefined;
     const wwwAuthenticate = ctx.response.headers.get('www-authenticate') ?? '';
-    const credentials = await this.tokenStorage.getCredentials(this.serverName);
+    let credentials: OAuthCredentials | null;
+    try {
+      credentials = await this.tokenStorage.getCredentials(this.serverName);
+    } catch (error) {
+      // The store is unreadable, so no silent refresh can be attempted; tell
+      // the user to re-authenticate instead of surfacing a raw store error
+      // with no requirement marker.
+      debugLogger.warn(
+        `Could not read stored OAuth credentials for MCP server '${this.serverName}' after 401: ${getErrorMessage(error)}`,
+      );
+      this.redirectToAuthorization(ctx.serverUrl, wwwAuthenticate);
+    }
 
     if (
       credentials &&

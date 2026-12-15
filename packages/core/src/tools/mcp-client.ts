@@ -1505,8 +1505,16 @@ async function createTransportWithOAuth(
       );
     }
 
-    // No SSE arm: an SSE 401 escalates to re-authentication guidance before
-    // reaching either call site, so this builder only ever sees httpUrl.
+    if (mcpServerConfig.url) {
+      const sseOptions: SSEClientTransportOptions = {
+        authProvider: silentAuthProvider,
+      };
+      if (customHeaders) {
+        sseOptions.requestInit = { headers: customHeaders };
+      }
+      return new SSEClientTransport(new URL(mcpServerConfig.url), sseOptions);
+    }
+
     return null;
   } catch (error) {
     debugLogger.error(

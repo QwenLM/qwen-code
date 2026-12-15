@@ -700,8 +700,10 @@ describe('MCPOAuthProvider refresh credential safety and lock degradation', () =
 
   it('still reports revoked when the compare-before-delete read throws', async () => {
     const storage = new MCPOAuthTokenStorage();
+    let endpointAnswered = false;
     const tokenServer = await startHttpServer(async (req, res) => {
       await readBody(req);
+      endpointAnswered = true;
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'invalid_grant' }));
     });
@@ -722,13 +724,12 @@ describe('MCPOAuthProvider refresh credential safety and lock degradation', () =
       'https://mcp.example/mcp',
     );
 
-    // Reads: pre-guard, post-lock double-check, then compare-before-delete.
-    // Only the third one fails, so the endpoint's verdict is already known.
+    // The compare-before-delete read is the first read after the endpoint
+    // answered; keying on that fact survives folding or reordering the reads
+    // that precede it.
     const realGet = storage.getCredentials.bind(storage);
-    let reads = 0;
     vi.spyOn(storage, 'getCredentials').mockImplementation(async (name) => {
-      reads += 1;
-      if (reads >= 3) {
+      if (endpointAnswered) {
         throw new Error('Keychain is not available');
       }
       return realGet(name);
@@ -745,6 +746,47 @@ describe('MCPOAuthProvider refresh credential safety and lock degradation', () =
     ).resolves.toBeNull();
     // An unreadable store must not turn a definite revocation into "retry later".
     expect(kinds).toEqual(['revoked']);
+  });
+
+  it('still reports revoked when the compare-before-delete delete throws', async () => {
+    const storage = new MCPOAuthTokenStorage();
+    const tokenServer = await startHttpServer(async (req, res) => {
+      await readBody(req);
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'invalid_grant' }));
+    });
+    cleanups.push(tokenServer.close);
+
+    const tokenUrl = `${tokenServer.baseUrl}/token`;
+    await storage.saveToken(
+      'delete-throws-server',
+      {
+        accessToken: 'tok-expired',
+        refreshToken: 'rt-dead',
+        tokenType: 'Bearer',
+        expiresAt: Date.now() - 60_000,
+      },
+      'dt-client',
+      tokenUrl,
+      'https://mcp.example/mcp',
+    );
+    // Encrypted backends throw when the entry is already gone or the keychain
+    // is unavailable; a failed delete must not demote the endpoint's verdict.
+    vi.spyOn(storage, 'deleteCredentials').mockRejectedValue(
+      new Error('No credentials found for delete-throws-server'),
+    );
+
+    const kinds: string[] = [];
+    const provider = new MCPOAuthProvider(storage);
+    await expect(
+      provider.getValidToken(
+        'delete-throws-server',
+        { clientId: 'dt-client' },
+        { onRefreshFailure: (kind) => kinds.push(kind) },
+      ),
+    ).resolves.toBeNull();
+    expect(kinds).toEqual(['revoked']);
+    expect(await storage.getCredentials('delete-throws-server')).not.toBeNull();
   });
 
   it('keeps a newer generation written while the token endpoint was answering', async () => {
