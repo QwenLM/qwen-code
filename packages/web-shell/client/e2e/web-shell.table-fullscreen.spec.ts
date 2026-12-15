@@ -205,7 +205,10 @@ test.describe('enhanced table fullscreen', () => {
   }, testInfo) => {
     await openFixture(page, testInfo);
     await collapseLongText(page);
-    await page.locator('tbody [data-overflow-tooltip="cell"]').first().hover();
+    await page
+      .locator('tbody td[data-column-index="3"] [data-overflow-tooltip="cell"]')
+      .first()
+      .hover();
     await expect(
       page.locator('[data-overflow-tooltip-content]'),
     ).toBeInViewport();
@@ -224,7 +227,8 @@ test.describe('enhanced table fullscreen', () => {
     },
     {
       action: 'row details',
-      target: '[data-row-index="2"] [data-overflow-tooltip="cell"]',
+      target:
+        '[data-row-index="2"][data-column-index="0"] [data-overflow-tooltip="cell"]',
       control: /details for row 2$/,
     },
   ]) {
@@ -257,7 +261,7 @@ test.describe('enhanced table fullscreen', () => {
     });
     await collapseLongText(page);
     const target = page.locator(
-      'td[data-row-index="2"] [data-overflow-tooltip="cell"]',
+      'td[data-row-index="2"][data-column-index="0"] [data-overflow-tooltip="cell"]',
     );
     const covered = page.locator(
       'td[data-row-index="1"][data-column-index="0"]',
@@ -290,7 +294,7 @@ test.describe('enhanced table fullscreen', () => {
     const box = (await covered.boundingBox())!;
     await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
     await expect(
-      page.getByRole('dialog', { name: 'Current field value', exact: true }),
+      page.getByRole('dialog', { name: /^Current field value/ }),
     ).toContainText('Team 2 Additional project ownership');
   });
 
@@ -506,8 +510,7 @@ test.describe('enhanced table fullscreen', () => {
       .locator('td[data-row-index="0"][data-column-index="3"]')
       .dblclick();
     const cell = page.getByRole('dialog', {
-      name: 'Current field value',
-      exact: true,
+      name: /^Current field value/,
     });
     await expect(cell).toBeVisible();
     await expect(cell).toContainText('A detailed description for item 1');
@@ -773,8 +776,7 @@ test.describe('enhanced table fullscreen', () => {
       .locator('td[data-row-index="0"][data-column-index="0"]')
       .dblclick();
     const cell = page.getByRole('dialog', {
-      name: 'Current field value',
-      exact: true,
+      name: /^Current field value/,
     });
     await expect(cell).toBeVisible();
     const cellCloseButtons = cell.getByRole('button', {

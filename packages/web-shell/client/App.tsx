@@ -13,7 +13,6 @@ import {
   workspaceRelativeChangePath,
 } from './components/artifacts/workspace-file-changes';
 import { DaemonConnectionBanner } from './components/DaemonConnectionBanner.js';
-import * as Triage from './components/triage/TriageWorkspaceMount';
 import { ProjectHooksApprovalCard } from './components/ProjectHooksApprovalCard.js';
 import { useDaemonAvailability } from './daemon/availability-context.js';
 import { isDaemonUnavailableError } from './daemon/availability.js';
@@ -369,6 +368,7 @@ import {
 } from './hooks/use-session-pr-header-sync';
 import { WelcomeHeader } from './components/WelcomeHeader';
 import {
+  useFirstTaskSuggestions,
   useWelcomeSuggestions,
   WelcomeSuggestions,
 } from './components/WelcomeSuggestions';
@@ -1929,7 +1929,6 @@ type MainView =
   | 'cockpit'
   | 'scheduledTasks'
   | 'prWatches'
-  | 'prTriage'
   | 'workflows'
   | 'goals'
   | 'artifacts'
@@ -11801,7 +11800,6 @@ export function App({
       (!projectFeaturesAvailable &&
         (mainView === 'scheduledTasks' ||
           mainView === 'prWatches' ||
-          mainView === 'prTriage' ||
           mainView === 'goals' ||
           mainView === 'artifacts' ||
           mainView === 'split'))
@@ -11917,13 +11915,6 @@ export function App({
     nonce: prLinkTargetNonce,
     open: openPrWatches,
   } = usePrWatchesNavigation(closeMobileDrawer, openFullPage);
-  const openPrTriage = useCallback(() => {
-    closeMobileDrawer();
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    showChat();
-    setMainView('prTriage');
-  }, [closeMobileDrawer, showChat]);
   // A daemon that stops listing watches (another daemon behind the same
   // origin) leaves no page to show.
   useEffect(() => {
@@ -13144,7 +13135,6 @@ export function App({
       mainView === 'cockpit' ||
       mainView === 'scheduledTasks' ||
       mainView === 'prWatches' ||
-      mainView === 'prTriage' ||
       mainView === 'workflows' ||
       mainView === 'goals' ||
       mainView === 'artifacts'
@@ -13686,13 +13676,16 @@ export function App({
   type PreparationOwner = {
     retainOnNavigation: boolean;
     retainAttachedSession: boolean;
-    showInSidebar?: (title?: string) => void;
+    showInSidebar?: (title?: string, token?: symbol) => void;
   };
   const sessionPreparationOwnersRef = useRef(
     new WeakMap<object, PreparationOwner>(),
   );
   const { begin: beginSidebarCreation, creations } = useSidebarCreations(
     workspace.client,
+    sidebarSwitchingSessionId === null
+      ? activePendingWelcomePrompt?.token
+      : undefined,
   );
   const ensureSessionForPrompt = useCallback(
     (
@@ -13701,6 +13694,7 @@ export function App({
       options?: {
         retainOnNavigation?: boolean;
         retainAttachedSession?: boolean;
+        welcomeToken?: symbol;
       },
     ) => {
       const retainOnNavigation = options?.retainOnNavigation ?? true;
@@ -13718,7 +13712,7 @@ export function App({
           if (owner && retainOnNavigation) owner.retainOnNavigation = true;
           if (owner && options?.retainAttachedSession) {
             owner.retainAttachedSession = true;
-            owner.showInSidebar?.(initialTitle);
+            owner.showInSidebar?.(initialTitle, options.welcomeToken);
           }
           return createSessionPromiseRef.current;
         }
@@ -13823,12 +13817,19 @@ export function App({
           creationSessionContext?.kind === 'workspace'
             ? creationSessionContext.cwd
             : undefined;
+        const requestsWorktree =
+          creationSessionContext?.kind === 'workspace' &&
+          gitModeIntentRef.current.mode === 'worktree';
+        const worktreeRequest =
+          requestsWorktree && gitModeIntentRef.current.mode === 'worktree'
+            ? { slug: gitModeIntentRef.current.slug }
+            : undefined;
         let sidebarCreation:
           | ReturnType<typeof beginSidebarCreation>
           | undefined;
         if (catalogWorkspaceCwd && !managedModeRef.current) {
           const source = sessionSourceTypeRef.current;
-          preparationOwner.showInSidebar = (title) => {
+          preparationOwner.showInSidebar = (title, token) => {
             if (sidebarCreation) return;
             sidebarCreation = beginSidebarCreation(
               catalogWorkspaceCwd,
@@ -13836,13 +13837,15 @@ export function App({
               pendingManualTitle?.displayName ||
                 title ||
                 t('sidebar.untitledSession'),
+              token,
+              requestsWorktree,
             );
             if (allocatedSessionId) {
               sidebarCreation.allocated(allocatedSessionId);
             }
           };
           if (options?.retainAttachedSession) {
-            preparationOwner.showInSidebar(initialTitle);
+            preparationOwner.showInSidebar(initialTitle, options.welcomeToken);
           }
         }
         const draftProviders = connectionRef.current.providers;
@@ -13871,11 +13874,7 @@ export function App({
             planMode,
             workspaceCwd: targetWorkspaceCwd,
             sessionContext: creationSessionContext,
-            worktree:
-              creationSessionContext?.kind === 'workspace' &&
-              gitModeIntentRef.current.mode === 'worktree'
-                ? { slug: gitModeIntentRef.current.slug }
-                : undefined,
+            worktree: worktreeRequest,
             branch:
               creationSessionContext?.kind === 'workspace' &&
               gitModeIntentRef.current.mode === 'branch'
@@ -14691,7 +14690,7 @@ export function App({
           opts?.suppressSessionTitle
             ? undefined
             : titleFromPrompt(preparedPrompt, preparedInputAnnotations),
-          { retainAttachedSession: true },
+          { retainAttachedSession: true, welcomeToken: pendingWelcomeToken },
         );
         allocatedSessionId = allocation?.sessionId;
         detachedSession = allocation?.detachedSession;
@@ -25943,6 +25942,28 @@ export function App({
     : welcomeComposer && composerPlaceholderState === 'idle'
       ? t('welcome.placeholder')
       : t(getComposerPlaceholderKey(composerPlaceholderInputState));
+  const renderFirstTasks = useFirstTaskSuggestions(
+    workspace,
+    connection.sessionId,
+    standalone &&
+      welcomeComposer &&
+      !welcomeSuggestions &&
+      !renderWelcomeFooter &&
+      !CustomComposerHeader &&
+      !lockedWorkspaceCwd &&
+      !lockedWorkspaceCapability &&
+      workspaceContextActive &&
+      mainView === 'chat' &&
+      !activePanel &&
+      !isDisabled &&
+      !interactionBlocked &&
+      !approvalOverlayActive &&
+      !hasQueuedPrompts &&
+      composerPlaceholderState === 'idle' &&
+      hideTipsSetting?.values.effective === false
+      ? composerWorkspaceCwd
+      : undefined,
+  );
   const welcomeComposerVersion = composerSourceVersionRef.current;
   const welcomeSuggestionList = useWelcomeSuggestions(
     welcomeSuggestions,
@@ -28115,7 +28136,6 @@ export function App({
                         onOpenPrWatches: () => openPrWatches(),
                       }
                     : {})}
-                  onOpenPrTriage={openPrTriage}
                   onOpenSessions={openSessionsOverviewFromSidebar}
                   onOpenLiveMonitor={() => {
                     closeMobileDrawer();
@@ -28738,12 +28758,6 @@ export function App({
                   <DaemonConnectionBanner />
                 )}
               {chatActive && <SubSessionFleetBanner {...subSessions.banner} />}
-              <Triage.AttentionQueueCoordinator
-                enabled={!managedMode && projectFeaturesAvailable}
-                lockedWorkspaceCwd={lockedWorkspaceCwd}
-                onOpenSession={handleOpenSessionFromOverview}
-                onOpenPrTriage={openPrTriage}
-              />
               <div
                 ref={contextBodyRef}
                 data-testid="context-body"
@@ -29336,6 +29350,31 @@ export function App({
                             ? appLiveStateWorkspaceCwds
                             : undefined
                         }
+                        sideSessionHost={{
+                          customization,
+                          mcpAppsVisible: !artifactPanelFullscreen,
+                          onError: reportError,
+                          onImageIngestionNotice: pushToast,
+                          onSlashCommand,
+                          modelManagement,
+                          unavailableModels,
+                          mountUnavailableModelTooltip,
+                          onOpenGoals: openGoals,
+                          onRightPanelOpen: handleTurnOutputOpen,
+                          onOpenMonitor: openMonitorPanel,
+                          onPaneArtifactsChange: handlePaneArtifactsChange,
+                          registerContextUsageControls,
+                          onBeforeContextCompress: preparePaneContextCompression,
+                          onOpenContextUsage: openPaneContextUsagePanel,
+                          messageTurnOutputs,
+                          restartSseOnPrompt,
+                          historyPageSize,
+                          sessionWorkflowEnabled,
+                          showResponseTokensPerSecond,
+                          planControlVisible:
+                            visibleComposerToolbarActions.includes('plan'),
+                          onAssistantTurnSettled,
+                        }}
                         managedFleet={
                           managedAgentProvider
                             ? {
@@ -29629,13 +29668,6 @@ export function App({
                     </div>
                   </div>
                 )}
-              <Triage.PrTriageView
-                active={projectFeaturesAvailable && mainView === 'prTriage'}
-                lockedWorkspaceCwd={lockedWorkspaceCwd}
-                onBack={navigationRailVisible ? undefined : returnToChat}
-                onOpenSession={handleOpenSessionFromOverview}
-                onCurrentSessionRemoved={handleCurrentSessionRemoved}
-              />
               {projectFeaturesAvailable && mainView === 'goals' && (
                 <div className={styles.fullPage} data-testid="goals-page">
                   <div className={styles.fullPageHeader}>
@@ -31068,6 +31100,7 @@ export function App({
                             : 'header',
                           mobileControlsRow: isChatEmptyState,
                           welcomeComposer,
+                          renderFirstTasks,
                           tokenCount: observedContextUsageAvailable
                             ? (connection.tokenCount ?? 0)
                             : 0,

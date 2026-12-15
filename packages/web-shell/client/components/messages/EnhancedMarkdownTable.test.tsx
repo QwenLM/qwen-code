@@ -1043,7 +1043,7 @@ describe('EnhancedMarkdownTable', () => {
     expect(rowTexts(container)).toEqual(['$3', '$20', '$100']);
   });
 
-  it('filters percentage values as fractions', () => {
+  it('filters percentage values on the percentage-point scale', () => {
     const container = renderTableContent([
       <thead key="head">
         <tr>
@@ -1068,11 +1068,11 @@ describe('EnhancedMarkdownTable', () => {
       container.querySelector<HTMLInputElement>(
         'input[name="markdown-table-number-filter-0"]',
       )!,
-      '.45',
+      '50',
     );
     click(textButton(container, 'Confirm'));
 
-    expect(rowTexts(container)).toEqual(['0.5', '75%']);
+    expect(rowTexts(container)).toEqual(['75%']);
   });
 
   it('preserves source alignment without applying it to row details', () => {
@@ -3085,8 +3085,8 @@ describe('EnhancedMarkdownTable', () => {
         </tr>
       </tbody>,
     ]);
-
-    expect(textButton(container, 'Collapse text')).toBeDefined();
+    collapseLongText(container);
+    expect(textButton(container, 'Expand text')).toBeDefined();
 
     click(button(container, 'Filter Team'));
     selectValue(
@@ -3104,7 +3104,7 @@ describe('EnhancedMarkdownTable', () => {
     click(textButton(container, 'Confirm'));
 
     expect(rowTexts(container)).toEqual(['Short|ok']);
-    expect(container.textContent).not.toContain('Collapse text');
+    expect(container.textContent).not.toContain('Expand text');
   });
 
   it('only shows the long text toolbar action for visible columns', () => {
@@ -3124,13 +3124,13 @@ describe('EnhancedMarkdownTable', () => {
         </tr>
       </tbody>,
     ]);
-
-    expect(textButton(container, 'Collapse text')).toBeDefined();
+    collapseLongText(container);
+    expect(textButton(container, 'Expand text')).toBeDefined();
 
     toggleTableColumn(container, 'Note');
 
     expect(rowTexts(container)).toEqual(['Alpha']);
-    expect(container.textContent).not.toContain('Collapse text');
+    expect(container.textContent).not.toContain('Expand text');
   });
 
   it.each(['Copy', 'Table density'])(
@@ -3471,7 +3471,7 @@ describe('EnhancedMarkdownTable', () => {
     expect(container.textContent).not.toContain('--$');
   });
 
-  it('uses plain number formatting for mixed currencies', () => {
+  it('omits aggregates for mixed currencies that were never converted', () => {
     const container = renderTableContent([
       <thead key="head">
         <tr>
@@ -3490,10 +3490,9 @@ describe('EnhancedMarkdownTable', () => {
 
     dragCells(dataCell(container, 0, 0), dataCell(container, 1, 0));
 
-    expect(container.textContent).toContain('Sum 30');
-    expect(container.textContent).toContain('Average 15');
-    expect(container.textContent).not.toContain('Sum $');
-    expect(container.textContent).not.toContain('Sum €');
+    expect(container.textContent).toContain('Numeric 2');
+    expect(container.textContent).not.toContain('Sum ');
+    expect(container.textContent).not.toContain('Average ');
   });
 
   it('normalizes negative zero in selection statistics', () => {
