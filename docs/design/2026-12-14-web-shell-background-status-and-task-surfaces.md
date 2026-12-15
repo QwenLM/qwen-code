@@ -98,7 +98,7 @@ Today, four presentation gaps force operators to hover tooltips or jump across p
     - Structured metadata row (`id`, live `pid` / parsed fallback `pid`, truncated `output file` with full title) and filtered remaining non-boilerplate output only when present.
     - Direct button to open `ShellTaskDetail` via `shellDetails.onOpen({ taskId })`, with in-flight deduplication and graceful fallback notice if unavailable.
   - Compact summary badge (`BackgroundShellSummaryBadge`) is rendered once per background shell tool (inside `SingleToolSummary` when the row header is hidden, otherwise in the row header) and displays live status without nesting interactive buttons.
-  - Document export mode (`documentMode` and `BackgroundShellCard.transcript-stub.tsx`) degrades to lightweight plain-text metadata (`Background shell · <id>`, `pid`, `output file` rendered as separate block elements so line breaks never collapse, output file sanitized) and a plain-text summary badge (`Shell · <id>`), sharing `parseBackgroundShellMeta` from `backgroundShellMeta.ts` with zero interactive dependencies.
+  - Document export mode (`documentMode` and `BackgroundShellCard.transcript-stub.tsx`) degrades to a lightweight plain-text task-id summary (`Shell · <id>`) in both the summary badge and card body, with zero interactive dependencies and no CLI boilerplate, keeping the document export renderer within its byte budget without modifying `packages/web-templates`.
 - **`ToolGroup.tsx` (net `<= 35` lines)**, **`ChatPane.tsx`**, **`App.tsx` (net `<= 18` lines)**:
   - `ToolGroup.tsx` integrates `BackgroundShellSummaryBadge` once in `SingleToolSummary` / row header and `BackgroundShellCard` in `ToolLine` for shell calls with a `backgroundShellTaskId`.
   - `ChatPane.tsx` mounts `OptionalShellDetailsProvider` backed by its `sessionTasks` + `actions` + inherited `useShellDetailsOpener()`.
@@ -125,7 +125,7 @@ Today, four presentation gaps force operators to hover tooltips or jump across p
 
 - All new interactive strings live in `packages/web-shell/client/components/background-status-messages.ts` covering `en`, `zh-CN`, `zh-TW`, `ru`, and `ar`, wired into `i18n.tsx`, `i18n-zh-cn.ts`, `i18n-zh-tw.ts`, `i18n-ru.ts`, and `i18n-ar.ts`.
 - `packages/web-shell/client/components/background-status-messages.transcript-stub.ts` exports empty objects for `--mode transcript` and is registered in `packages/web-shell/vite.lib.config.ts` alongside `BackgroundShellCard.transcript-stub.tsx`.
-- Document export mode reuses existing transcript-safe keys (`tasks.kind.shell`, `tasks.detail.pid`, `tasks.detail.outputFile`) and shares `parseBackgroundShellMeta` from `backgroundShellMeta.ts` with zero interactive dependencies so `@qwen-code/web-templates` document export JS stays below the warning threshold and hard ceiling without modifying `packages/web-templates`.
+- Document export mode reuses the existing transcript-safe `tasks.kind.shell` key and `backgroundShellTaskId` helper with zero interactive dependencies so `@qwen-code/web-templates` document export JS stays below the hard ceiling without modifying `packages/web-templates`.
 
 ## Verification Plan and Acceptance Criteria
 
