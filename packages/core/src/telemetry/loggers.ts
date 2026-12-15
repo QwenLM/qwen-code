@@ -153,6 +153,7 @@ import type {
 } from './types.js';
 import type { HookCallEvent } from './types.js';
 import type { UiEvent, UiSubagentIdentity } from './uiTelemetry.js';
+import { usageHistory } from './usage-history.js';
 import { uiTelemetryService } from './uiTelemetry.js';
 import {
   recordPromptHookTiming,
@@ -362,6 +363,18 @@ export function logToolCall(config: Config, event: ToolCallEvent): void {
     'event.timestamp': new Date().toISOString(),
   } as UiEvent;
   runToolTelemetrySink(() => {
+    if (
+      event.started_at_ms !== undefined &&
+      !isInternalPromptId(event.prompt_id)
+    )
+      usageHistory(config)?.span(
+        'tool',
+        event.started_at_ms,
+        event.started_at_ms + event.duration_ms,
+        event.prompt_id,
+        undefined,
+        normalizedEvent.function_name,
+      );
     uiTelemetryService.addEvent(uiEvent, config.getSessionId());
   });
   runToolTelemetrySink(() => {
@@ -992,6 +1005,7 @@ export function logContentRetry(
   config: Config,
   event: ContentRetryEvent,
 ): void {
+  if (!isInternalPromptId(event.prompt_id)) usageHistory(config)?.mark('retry');
   QwenLogger.getInstance(config)?.logContentRetryEvent(event);
   if (!isTelemetrySdkInitialized()) return;
 
@@ -1069,6 +1083,7 @@ export function logContentRetryFailure(
  */
 export function logApiRetry(config: Config, event: ApiRetryEvent): void {
   apiActivityTracker.recordRetry(); // sink 0 — see fan-out above
+  if (!isInternalPromptId(event.prompt_id)) usageHistory(config)?.mark('retry');
   QwenLogger.getInstance(config)?.logApiRetryEvent(event);
   if (!isTelemetrySdkInitialized()) return;
 
@@ -1487,6 +1502,12 @@ export function logPromptSuggestion(
   }
   if (event.similarity !== undefined) {
     attributes['similarity'] = event.similarity;
+  }
+  if (event.generation_ms !== undefined) {
+    attributes['generation_ms'] = event.generation_ms;
+  }
+  if (event.generated_count !== undefined) {
+    attributes['generated_count'] = event.generated_count;
   }
   if (event.was_focused_when_shown !== undefined) {
     attributes['was_focused_when_shown'] = event.was_focused_when_shown;

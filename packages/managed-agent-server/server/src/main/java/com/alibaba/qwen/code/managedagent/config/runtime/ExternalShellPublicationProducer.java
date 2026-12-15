@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.config.runtime;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
@@ -21,7 +22,6 @@ import org.apache.commons.codec.digest.DigestUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.time.Duration;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -79,16 +79,23 @@ public final class ExternalShellPublicationProducer
      */
     private static final Set<String> PERMANENT = Set.of(
             "managed_tool_publication_storage_denied",
-            "managed_tool_publication_quota_exhausted");
+            "managed_tool_publication_quota_exhausted",
+            "managed_tool_publication_verification_budget_exceeded");
     private static final ObjectMapper JSON = new ObjectMapper();
     private final HttpRuntimeTransport transport;
     private final ToolPublicationDataStore publications;
     private final ExternalStorageRegistrationStore registrations;
     // Same virtual-thread rule as the other guarded repository lanes: a JDBC
     // call must not pin the carrier of the stage that scheduled it.
-    private final ExecutorService worker =
+    private final ExecutorService rawWorker =
             Executors.newThreadPerTaskExecutor(
                     Thread.ofVirtual().name("external-shell-publication-", 0).factory());
+    private volatile ExecutorService worker = rawWorker;
+
+    public void configureTracer(ManagedTracer tracer) {
+        ManagedTracer resolved = tracer == null ? ManagedTracer.NOOP : tracer;
+        this.worker = resolved.wrap(rawWorker);
+    }
 
     public ExternalShellPublicationProducer(HttpRuntimeTransport transport,
             ToolPublicationDataStore publications,
@@ -487,7 +494,7 @@ public final class ExternalShellPublicationProducer
      */
     private JsonNode operation(JsonNode key, String publicationId, String token,
             String operationId, Supplier<JsonNode> submit) {
-        long deadline = System.nanoTime() + Duration.ofMinutes(30).toNanos();
+        long deadline = System.nanoTime() + ToolPublicationDataStore.OBSERVATION_TIMEOUT.toNanos();
         int recoveries = 0;
         JsonNode status = null;
         while (System.nanoTime() < deadline) {

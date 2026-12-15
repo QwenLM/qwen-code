@@ -942,6 +942,9 @@ export function mountAcpHttp(
             sessionRuntimeBaseDir: primarySessionRuntimeBaseDir,
           };
     },
+    undefined,
+    (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) !== undefined,
+    opts.workspaceRegistry,
   );
   dispatcherRef.current = dispatcher;
 
@@ -1468,6 +1471,8 @@ export function mountAcpHttp(
       rt.provenance === 'live-conversation'
         ? opts.standaloneSessionService
         : undefined,
+      (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) === rt,
+      opts.workspaceRegistry,
     );
     secondaryDispatcherRef.current = secondaryDispatcher;
     return {
@@ -1774,6 +1779,10 @@ export function mountAcpHttp(
       // to 127.0.0.1 carry the external origin, so this check must apply
       // to loopback too (CSWSH defence).
       const origin = req.headers['origin'];
+      const trustedOAuthOrigin = upgradeCredentials.trustedBrowserOrigin?.(
+        upgradeListenerIdentity,
+      );
+      let isSameOriginForCookie = false;
       if (origin) {
         try {
           const isLoopbackOrigin = isSameLoopbackOrigin(
@@ -1797,13 +1806,18 @@ export function mountAcpHttp(
           const isPrimaryOrigin =
             authenticatedRemoteBind &&
             new URL(`${scheme}://${host}`).origin === origin;
+          const isOAuthPublicOrigin =
+            trustedOAuthOrigin !== undefined && origin === trustedOAuthOrigin;
+          isSameOriginForCookie =
+            isLoopbackOrigin || isPrimaryOrigin || isOAuthPublicOrigin;
           const allowed =
             upgradeListenerIdentity.kind === 'remote-access'
               ? upgradeListenerIdentity.allowedOrigins?.allows(origin) === true
               : isLoopbackOrigin ||
                 isAllowlistedOrigin ||
                 isListenerOrigin ||
-                isPrimaryOrigin;
+                isPrimaryOrigin ||
+                isOAuthPublicOrigin;
           if (!allowed) {
             logReject(`origin-not-allowed ${origin}`);
             socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
@@ -1846,7 +1860,8 @@ export function mountAcpHttp(
       if (!upgradeCredentials.isOpen(upgradeListenerIdentity)) {
         // Accept the token from `Authorization` (non-browser clients) or the
         // `qwen-bearer.*` subprotocol (browsers, which can't set Authorization
-        // on a WebSocket). Hash-compare in constant time, same posture as REST.
+        // on a WebSocket), or an OAuth browser session cookie paired with a
+        // verified same-origin `Origin` header (CSWSH defense).
         const presented = extractUpgradeBearer(req);
         desktopRelayClaim =
           presented && upgradeListenerIdentity.kind === 'primary'
@@ -1855,11 +1870,25 @@ export function mountAcpHttp(
                 rawPath,
               )
             : undefined;
-        if (
-          !presented ||
-          (!desktopRelayClaim &&
-            !upgradeCredentials.verify(presented, upgradeListenerIdentity))
-        ) {
+        let authenticated = Boolean(desktopRelayClaim);
+        if (!authenticated && presented) {
+          if (
+            upgradeCredentials.allowsBearer?.(upgradeListenerIdentity) !== false
+          ) {
+            authenticated = upgradeCredentials.verify(
+              presented,
+              upgradeListenerIdentity,
+            );
+          }
+        } else if (!authenticated && !presented && isSameOriginForCookie) {
+          authenticated = Boolean(
+            upgradeCredentials.verifyBrowserSession?.(
+              req.headers.cookie,
+              upgradeListenerIdentity,
+            ),
+          );
+        }
+        if (!authenticated) {
           logReject('auth-mismatch');
           socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
           socket.destroy();

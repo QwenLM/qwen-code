@@ -7,7 +7,11 @@
 import type { PermissionManager } from '../permissions/permission-manager.js';
 import type { Config } from '../config/config.js';
 import type { SkillManager } from '../skills/skill-manager.js';
-import type { SkillConfig, SkillLevel } from '../skills/types.js';
+import {
+  skillRestrictionNames,
+  type SkillConfig,
+  type SkillLevel,
+} from '../skills/types.js';
 import {
   getSkillSource,
   getTurnSkillSnapshot,
@@ -15,6 +19,7 @@ import {
 } from '../skills/turn-skill-snapshot.js';
 import type { ToolRegistry } from './tool-registry.js';
 import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
+import { isBundledAutofixPr } from './autofix-pr-grants.js';
 import { ToolNames } from './tool-names.js';
 import { escapeXml } from '../utils/xml.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -125,6 +130,13 @@ export interface CollectedAvailableSkills {
   modelInvocableCommands: ReadonlyArray<{ name: string; description: string }>;
   /** File-based skills hidden from model invocation. */
   hiddenSkillNames?: Set<string>;
+  /**
+   * Both spellings of every hidden skill, lowercased — matching only, never
+   * display. This set outlives the live discovery cache by up to the memo TTL,
+   * so a name whose skill has since left the cache can only be attributed here,
+   * and an extension's authored alias is absent from `hiddenSkillNames`.
+   */
+  hiddenSkillSpellings?: Set<string>;
   /** Normalized entries, ready for `renderAvailableSkillsBlock`. */
   entries: AvailableSkillEntry[];
 }
@@ -233,6 +245,11 @@ async function collectAvailableSkillEntriesUncached(
   const hiddenSkillNames = new Set(
     allSkills.filter((s) => s.disableModelInvocation).map((s) => s.name),
   );
+  const hiddenSkillSpellings = new Set(
+    allSkills
+      .filter((s) => s.disableModelInvocation)
+      .flatMap((s) => skillRestrictionNames(s)),
+  );
 
   // Track still-pending conditional skills so validation can emit a distinct
   // "gated by paths:" hint. Disabled conditional skills are excluded — no point
@@ -286,6 +303,7 @@ async function collectAvailableSkillEntriesUncached(
     pendingConditionalSkillNames,
     modelInvocableCommands,
     hiddenSkillNames,
+    hiddenSkillSpellings,
     entries,
   };
 }
@@ -754,7 +772,7 @@ export async function applySkillSideEffects(
       throw new ReviewWorkflowActivationError(error);
     }
   }
-  if (skill.level === 'bundled' && skill.name === 'autofix-pr') {
+  if (isBundledAutofixPr(skill)) {
     try {
       await config.enableAutofixPrTool();
     } catch (error) {

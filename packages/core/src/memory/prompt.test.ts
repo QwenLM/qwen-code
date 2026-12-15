@@ -1216,7 +1216,7 @@ describe('managed auto-memory prompt helpers', () => {
           'Write the memory to its own file inside the directory chosen by its `<scope>`',
         );
         expect(prompt).toContain(
-          'The runtime rebuilds the PROJECT and TEAM indexes from topic files.',
+          'The runtime rebuilds every `MEMORY.md` index (PROJECT, USER, and TEAM) from topic files.',
         );
         expect(prompt).toContain('in any of your memory directories');
         expect(prompt).toContain('— never save them to TEAM');
@@ -1296,8 +1296,8 @@ describe("the main session's resident auto-memory policy", () => {
       'remember or update a memory, save the change now',
     ],
     [
-      'forget and the user index update',
-      'Remove its index pointer separately for USER memory.',
+      'forget guidance',
+      'When asked to forget, find and remove the matching entry.',
     ],
     [
       'the user type and its scope',
@@ -1319,12 +1319,14 @@ describe("the main session's resident auto-memory policy", () => {
     ['the frontmatter template', 'the lists `keywords` and `usage_scenarios`'],
     ['the category list', 'Pick one category from basic_information'],
     ['metadata limits', 'keep it within 64 characters'],
-    ['the same-directory index', "in the same directory's `MEMORY.md`"],
     [
-      'no body or frontmatter in the index',
-      'Use only pointers under ~150 characters, without frontmatter',
+      'the generated indexes',
+      'The runtime generates the PROJECT, USER, and TEAM `MEMORY.md` indexes from topic files.',
     ],
-    ['the generated project index', 'The runtime generates the PROJECT index'],
+    [
+      'no manual MEMORY.md edits',
+      'Save changes directly to the topics; do not edit `MEMORY.md`.',
+    ],
     ['deduplication', 'Check the current catalog for duplicates first'],
     ['when to read memory', 'asks to check, recall, or remember'],
     [

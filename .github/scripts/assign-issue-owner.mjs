@@ -21,12 +21,13 @@ function isStringArray(value) {
 }
 
 // A changed-file prefix for assign-pr-owner.mjs: relative, no `//`, no
-// backslash, no `.`/`..` segments, and ending in `/` so startsWith cannot
-// leak into a sibling directory (packages/core matching packages/coredump/).
+// backslash, no `.`/`..` segments, and ending in `/` or an explicit filename wildcard to avoid
+// leaking into a sibling directory (packages/core matching packages/coredump/).
 function isPathPrefix(prefix) {
   if (typeof prefix !== 'string' || prefix.length === 0) return false;
   if (prefix.startsWith('/') || prefix.startsWith('./')) return false;
-  if (!prefix.endsWith('/')) return false;
+  if (!prefix.endsWith('/') && !/\/[^/*]+\*$/.test(prefix)) return false;
+  if (prefix.slice(0, -1).includes('*')) return false;
   if (prefix.includes('\\') || prefix.includes('//')) return false;
   return !prefix
     .split('/')
@@ -64,17 +65,24 @@ export function loadPolicy(raw) {
     }
     areaNames.add(area.name);
     if (
-      !isStringArray(area.labels) ||
-      area.labels.length === 0 ||
-      area.labels.some((label) => label.length === 0)
+      !(area.labels === undefined && area.paths !== undefined) &&
+      (!isStringArray(area.labels) ||
+        area.labels.length === 0 ||
+        area.labels.some((label) => label.length === 0))
     ) {
       throw new Error(`${OWNERS_FILE}: area ${area.name} needs labels`);
     }
     if (!Array.isArray(area.owners) || area.owners.length === 0) {
       throw new Error(`${OWNERS_FILE}: area ${area.name} needs owners`);
     }
+    if (area.backups !== undefined && !isStringArray(area.backups)) {
+      throw new Error(`${OWNERS_FILE}: invalid backups in ${area.name}`);
+    }
+    if (area.assignAll !== undefined && typeof area.assignAll !== 'boolean') {
+      throw new Error(`${OWNERS_FILE}: invalid assignAll in ${area.name}`);
+    }
     const seen = new Set();
-    for (const owner of area.owners) {
+    for (const owner of [...area.owners, ...(area.backups ?? [])]) {
       // Rejected here rather than at the gh call so a typo fails the config,
       // not a single assignment attempt.
       if (typeof owner !== 'string' || !LOGIN.test(owner)) {
@@ -131,7 +139,7 @@ export function matchArea(policy, issue) {
   const labels = new Set(issue.labels.map((label) => label.name));
   return (
     policy.areas.find((area) =>
-      area.labels.some((label) => labels.has(label)),
+      area.labels?.some((label) => labels.has(label)),
     ) ?? null
   );
 }
@@ -146,8 +154,11 @@ export function pickOwner(owners, loadByOwner, issueNumber) {
   );
 }
 
-function gh(args) {
+function gh(args, token = process.env.GH_TOKEN) {
+  const env = { ...process.env, GH_TOKEN: token };
+  delete env.CI_DEV_BOT_PAT;
   const result = spawnSync('gh', args, {
+    env,
     encoding: 'utf8',
     maxBuffer: 10 * 1024 * 1024,
   });
@@ -219,18 +230,20 @@ function main() {
   }
 
   const policy = loadPolicy(readFileSync(OWNERS_FILE, 'utf8'));
-  const issue = JSON.parse(
-    gh([
-      'issue',
-      'view',
-      String(issueNumber),
-      '--repo',
-      repository,
-      '--json',
-      'state,labels,assignees',
-    ]),
-  );
-
+  function readIssue() {
+    return JSON.parse(
+      gh([
+        'issue',
+        'view',
+        String(issueNumber),
+        '--repo',
+        repository,
+        '--json',
+        'state,labels,assignees',
+      ]),
+    );
+  }
+  const issue = readIssue();
   const skip = skipReason(policy, issue);
   if (skip) {
     record([`Assignment: skipped — ${skip}`]);
@@ -265,38 +278,57 @@ function main() {
     return;
   }
 
-  const latestIssue = JSON.parse(
-    gh([
-      'issue',
-      'view',
-      String(issueNumber),
-      '--repo',
-      repository,
-      '--json',
-      'state,labels,assignees',
-    ]),
-  );
-  const latestSkip = skipReason(policy, latestIssue);
-  if (latestSkip) {
-    record([`Assignment: skipped — ${latestSkip}`]);
-    return;
-  }
-  if (matchArea(policy, latestIssue)?.name !== area.name) {
-    record(['Assignment: skipped — issue labels changed']);
-    return;
+  function stillAssignable() {
+    const latestIssue = readIssue();
+    const latestSkip = skipReason(policy, latestIssue);
+    if (latestSkip) {
+      record([`Assignment: skipped — ${latestSkip}`]);
+      return false;
+    }
+    if (matchArea(policy, latestIssue)?.name !== area.name) {
+      record(['Assignment: skipped — issue labels changed']);
+      return false;
+    }
+    return true;
   }
 
-  gh([
-    'issue',
-    'edit',
-    String(issueNumber),
-    '--repo',
-    repository,
-    '--add-assignee',
-    assignee,
-  ]);
+  const args = [
+    'api',
+    '-X',
+    'POST',
+    `repos/${repository}/issues/${issueNumber}/assignees`,
+    '-f',
+    `assignees[]=${assignee}`,
+    '--jq',
+    '.assignees[].login',
+  ];
+  if (!stillAssignable()) return;
+  let pat = process.env.CI_DEV_BOT_PAT;
+  let assigned;
+  try {
+    assigned = gh(args, pat || process.env.GH_TOKEN);
+  } catch (error) {
+    // A timeout or rate limit is not evidence that the PAT is invalid.
+    if (
+      !pat ||
+      !/HTTP 401\b|Resource not accessible by personal access token.*HTTP 403\b/i.test(
+        error.message,
+      )
+    )
+      throw error;
+    console.warn(
+      '::warning::CI_DEV_BOT_PAT rejected; retrying with github.token',
+    );
+    if (!stillAssignable()) return;
+    pat = undefined;
+    assigned = gh(args);
+  }
+  if (!assigned.toLowerCase().split('\n').includes(assignee.toLowerCase())) {
+    throw new Error(`GitHub did not assign @${assignee}`);
+  }
   record([
     `Area: ${area.name}`,
+    `Credential: ${pat ? 'CI_DEV_BOT_PAT' : 'github.token'}`,
     `Assignment: assigned @${assignee} (${loadByOwner.get(assignee)} open)`,
   ]);
 }

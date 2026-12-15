@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPol
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
+import com.alibaba.qwen.code.managedagent.repository.HarnessBootLeaseStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
@@ -17,6 +18,7 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -45,6 +47,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
 
 /**
  * Work pull: hands released or never-placed Sessions to the Harness poller that claims them, and delivers its
@@ -68,6 +71,12 @@ public class HarnessWorkPoll {
     private static final int MAX_REFUSAL_REASON_LENGTH = 64;
     private static final List<String> REQUIRED_FEATURES = List.of("work-pull/1", "harness-pool-owner/1",
             "harness-instance-lifecycle/1", "holder-channel/1", "event-ingest/1", "first-placement/1");
+    private static final String BOOT_LEASE_FEATURE = "boot-lease/1";
+    // A boot lease lapses only after 60 s without a write, so a write skipped within this window hides no lapse.
+    static final long BOOT_RENEW_NANOS = TimeUnit.SECONDS.toNanos(15);
+    // A held poll may belong to a process that has since crashed, and a claim made on it would wait out its
+    // reservation. Only a poll's first check, or a check this soon after the poll arrived, reserves claims.
+    private static final long CLAIM_FRESH_NANOS = TimeUnit.SECONDS.toNanos(2);
     private static final Set<String> SKIPPED_CLAIMS = Set.of("harness_owner_still_live",
             "harness_placement_changed", "harness_placement_not_admitted", "session_not_found",
             "harness_session_scope_ambiguous", "workspace_lifecycle_claim_fenced", "tenant_guard_contended");
@@ -75,15 +84,19 @@ public class HarnessWorkPoll {
 
     private final HarnessPlacementStore placements;
     private final HarnessRequestStore requests;
+    private final HarnessBootLeaseStore boots;
     private final HarnessConnector harness;
     private final ManagedAgentSettings settings;
     private final WriterCredentialPolicy credentials;
     private final HolderRequestCredentials bodyCredentials;
+    private final LongSupplier nanoClock;
     private final ConcurrentMap<ProcessKey, Waiter> waiters = new ConcurrentHashMap<>();
     private final ConcurrentMap<ProcessKey, Waiter> inFlight = new ConcurrentHashMap<>();
     // Processes whose check was skipped while another ran; that one checks the current waiter again when it ends.
     private final Set<ProcessKey> missed = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean wakePending = new AtomicBoolean();
+    // The boots whose lease this instance last wrote, when, and the epoch the write left.
+    private final ConcurrentMap<String, BootRenewal> bootRenewals = new ConcurrentHashMap<>();
     // One poll of this instance claims at a time, so the others never build loads for and queue on the same candidates.
     private final ReentrantLock claiming = new ReentrantLock();
     // A poll skipped its claims while another claimed; that one wakes every poll again when it ends.
@@ -189,6 +202,8 @@ public class HarnessWorkPoll {
      */
     private record Offers(List<ClaimOffer> claims, boolean answer) {
         static final Offers NONE = new Offers(List.of(), false);
+        // Ends an older poll with no claims, so a live process polls again at once and claims on that poll.
+        static final Offers HAND_BACK = new Offers(List.of(), true);
     }
 
     /** {@code sessionId} is null for Session-free work, such as a package preparation. */
@@ -196,8 +211,18 @@ public class HarnessWorkPoll {
             String method, String path, Map<String, String> headers, byte[] body, long deadline) {
     }
 
-    public record Reply(List<ClaimOffer> claims, List<RequestItem> requests) {
+    /** {@code bootLeaseEpoch}: the boot's lease epoch, for a poller that negotiated {@code boot-lease/1}. */
+    public record Reply(List<ClaimOffer> claims, List<RequestItem> requests,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Long bootLeaseEpoch) {
         public static final Reply EMPTY = new Reply(List.of(), List.of());
+
+        public Reply(List<ClaimOffer> claims, List<RequestItem> requests) {
+            this(claims, requests, null);
+        }
+
+        Reply withBootLeaseEpoch(long epoch) {
+            return new Reply(claims, requests, epoch);
+        }
     }
 
     public record RequestReply(String tenantId, String instanceId, String bootId, int status,
@@ -212,13 +237,25 @@ public class HarnessWorkPoll {
     private record ProcessKey(String instanceId, String bootId) {
     }
 
-    private record Waiter(ProcessKey key, Poll poll, long deadline, CompletableFuture<Reply> reply) {
+    private record Waiter(ProcessKey key, Poll poll, long deadline, long arrived, AtomicBoolean checked,
+            CompletableFuture<Reply> reply) {
     }
 
-    public HarnessWorkPoll(HarnessPlacementStore placements, HarnessRequestStore requests, HarnessConnector harness,
-            ManagedAgentSettings settings) {
+    private record BootRenewal(long at, long epoch) {
+    }
+
+    @Autowired
+    public HarnessWorkPoll(HarnessPlacementStore placements, HarnessRequestStore requests, HarnessBootLeaseStore boots,
+            HarnessConnector harness, ManagedAgentSettings settings) {
+        this(placements, requests, boots, harness, settings, System::nanoTime);
+    }
+
+    HarnessWorkPoll(HarnessPlacementStore placements, HarnessRequestStore requests, HarnessBootLeaseStore boots,
+            HarnessConnector harness, ManagedAgentSettings settings, LongSupplier nanoClock) {
+        this.nanoClock = nanoClock;
         this.placements = placements;
         this.requests = requests;
+        this.boots = boots;
         this.harness = harness;
         this.settings = settings;
         this.credentials = new WriterCredentialPolicy(settings);
@@ -248,6 +285,7 @@ public class HarnessWorkPoll {
     public CompletableFuture<Reply> poll(String token, Poll poll) {
         byte[] capabilities = authenticate(token, poll);
         harness.recordHolderPoller(poll.instanceId(), poll.bootId(), capabilities);
+        Long bootEpoch = poll.features().contains(BOOT_LEASE_FEATURE) ? renewBootLease(poll) : null;
         if (poll.suspension() != null) {
             try {
                 actionParkingMetrics.recordHarnessSuspension(poll.suspension().toDelta());
@@ -263,7 +301,8 @@ public class HarnessWorkPoll {
         if (wait > 0) {
             reply.completeOnTimeout(Reply.EMPTY, wait, TimeUnit.MILLISECONDS);
         }
-        var waiter = new Waiter(key, poll, System.currentTimeMillis() + wait, reply);
+        var waiter = new Waiter(key, poll, System.currentTimeMillis() + wait, nanoClock.getAsLong(),
+                new AtomicBoolean(), reply);
         // One open poll per process: a newer poll supersedes an older one, whose caller has given up,
         // so the same reserved claim is never offered twice and free slots are never counted twice.
         Waiter older = waiters.put(key, waiter);
@@ -271,7 +310,20 @@ public class HarnessWorkPoll {
             older.reply().complete(Reply.EMPTY);
         }
         poller.execute(() -> attempt(waiter));
-        return waiter.reply();
+        return bootEpoch == null ? waiter.reply()
+                : waiter.reply().thenApply(answer -> answer.withBootLeaseEpoch(bootEpoch));
+    }
+
+    private long renewBootLease(Poll poll) {
+        long now = System.nanoTime();
+        BootRenewal last = bootRenewals.get(poll.bootId());
+        if (last != null && now - last.at() < BOOT_RENEW_NANOS) {
+            return last.epoch();
+        }
+        long epoch = boots.renew(poll.bootId(), poll.instanceId());
+        bootRenewals.values().removeIf(renewal -> now - renewal.at() >= BOOT_RENEW_NANOS);
+        bootRenewals.put(poll.bootId(), new BootRenewal(now, epoch));
+        return epoch;
     }
 
     /** Records the holder's reply to a request it received in a poll; a request no longer open refuses it. */
@@ -454,9 +506,11 @@ public class HarnessWorkPoll {
                 waiters.remove(waiter.key(), waiter);
                 return true;
             }
+            boolean fresh = !waiter.checked().getAndSet(true)
+                    || nanoClock.getAsLong() - waiter.arrived() < CLAIM_FRESH_NANOS;
             Offers offers;
             try {
-                offers = offers(waiter.poll());
+                offers = offers(waiter.poll(), fresh);
             } catch (RuntimeException failure) {
                 LOG.warn("work poll attempt failed instance={} failure={}", waiter.poll().instanceId(),
                         failure.getMessage(), failure);
@@ -494,7 +548,7 @@ public class HarnessWorkPoll {
         }
     }
 
-    private Offers offers(Poll poll) {
+    private Offers offers(Poll poll, boolean fresh) {
         boolean acceptsNew = harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId());
         List<ClaimOffer> offers = new ArrayList<>();
         boolean answer = false;
@@ -533,6 +587,13 @@ public class HarnessWorkPoll {
                 if (offers.size() >= poll.freeSlots()) {
                     break;
                 }
+                if (!fresh) {
+                    // A crashed process never polls again, so nothing is reserved for it.
+                    if (serves(next(poll, candidate), candidate)) {
+                        return Offers.HAND_BACK;
+                    }
+                    continue;
+                }
                 ClaimOffer offer = claim(poll, candidate);
                 if (offer != null) {
                     offers.add(offer);
@@ -553,8 +614,7 @@ public class HarnessWorkPoll {
         Placement current = candidate.placement();
         // Preflight eligibility and any load before reserving. A same-boot lifecycle claim
         // can retain the previous epoch, and lifecycle claims carry no poll-driven load.
-        Placement next = new Placement(current.tenantId(), current.sessionId(), current.workspaceId(),
-                poll.instanceId(), poll.bootId(), current.epoch() + 1, "ACTIVE");
+        Placement next = next(poll, candidate);
         if (!serves(next, candidate)) {
             return null;
         }
@@ -581,6 +641,12 @@ public class HarnessWorkPoll {
             }
         }
         return offer(claim, load);
+    }
+
+    private static Placement next(Poll poll, Candidate candidate) {
+        Placement current = candidate.placement();
+        return new Placement(current.tenantId(), current.sessionId(), current.workspaceId(),
+                poll.instanceId(), poll.bootId(), current.epoch() + 1, "ACTIVE");
     }
 
     private List<Request> deliver(Poll poll) {

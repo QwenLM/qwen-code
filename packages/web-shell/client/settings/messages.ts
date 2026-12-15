@@ -48,11 +48,15 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Leave empty to infer the limit from the model ID. Existing sessions need a restart to use the new limit.',
   'settings.models.windowSaved': 'Saved. Restart existing sessions to apply.',
   'settings.models.saved': 'Saved',
+  'model.setCompaction': 'Set Compaction Model',
   'settings.label.advisorModel': 'Advisor Model',
+  'settings.label.compactionModel': 'Compaction Model',
   'settings.label.imageModel': 'Image Model',
   'settings.label.voiceModel': 'Voice Model',
   'settings.description.advisorModel':
     'Model used to review recent conversation progress. Leave empty to use the main model.',
+  'settings.description.compactionModel':
+    'Model used for conversation compaction. Leave empty to use the main model (recommended for prompt cache sharing).',
   'settings.description.imageModel':
     'Model used for image generation. Add a custom model with Image generation purpose, then select it here.',
   'settings.description.voiceModel':
@@ -158,6 +162,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': 'Remote access & connections',
   'settings.localControl.openInSettings': 'Open Local Control in Settings',
   'settings.models.title': 'Models',
+  'settings.models.auxiliary': 'Auxiliary models',
+  'settings.models.advanced': 'Advanced settings',
   'settings.models.count': (v) =>
     v?.count === 1 ? '1 model' : `${v?.count ?? 0} models`,
   'settings.models.currentSummary': (v) => `Current: ${v?.model ?? ''}`,
@@ -257,10 +263,14 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '留空根据模型 ID 自动推断。已有会话需重启后使用新窗口大小。',
   'settings.models.windowSaved': '已保存，重启已有会话后生效。',
   'settings.models.saved': '已保存',
+  'model.setCompaction': '设置压缩模型',
   'settings.label.advisorModel': '顾问模型',
+  'settings.label.compactionModel': '压缩模型',
   'settings.label.imageModel': '生图模型',
   'settings.label.voiceModel': '语音转写模型',
   'settings.description.advisorModel': '用于复查近期对话进展，默认使用主模型。',
+  'settings.description.compactionModel':
+    '用于压缩对话上下文，留空则使用主模型（推荐，优先复用提示词缓存）。',
   'settings.description.imageModel':
     '用于生成图片。添加自定义模型时选择“生图”用途，再在这里选择。',
   'settings.description.voiceModel':
@@ -341,6 +351,8 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': '远程访问与连接',
   'settings.localControl.openInSettings': '在设置中打开本地控制',
   'settings.models.title': '模型',
+  'settings.models.auxiliary': '辅助模型',
+  'settings.models.advanced': '高级设置',
   'settings.models.count': (v) => `${v?.count ?? 0} 个模型`,
   'settings.models.currentSummary': (v) => `当前：${v?.model ?? ''}`,
   'settings.models.filter': '筛选模型',
@@ -748,11 +760,15 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.windowSaved':
     'Сохранено. Перезапустите существующие сессии, чтобы применить.',
   'settings.models.saved': 'Сохранено',
+  'model.setCompaction': 'Задать модель сжатия',
   'settings.label.advisorModel': 'Модель Advisor',
+  'settings.label.compactionModel': 'Модель сжатия',
   'settings.label.imageModel': 'Модель изображений',
   'settings.label.voiceModel': 'Голосовая модель',
   'settings.description.advisorModel':
     'Модель для проверки недавнего хода разговора. Оставьте пустым, чтобы использовать основную модель.',
+  'settings.description.compactionModel':
+    'Модель для сжатия контекста разговора. Оставьте пустым, чтобы использовать основную модель (рекомендуется для совместного использования кэша подсказок).',
   'settings.description.imageModel':
     'Модель для генерации изображений. Добавьте пользовательскую модель с назначением «генерация изображений», затем выберите её здесь.',
   'settings.description.voiceModel':
@@ -859,6 +875,8 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': 'Удалённый доступ и подключения',
   'settings.localControl.openInSettings': 'Открыть Local Control в настройках',
   'settings.models.title': 'Модели',
+  'settings.models.auxiliary': 'Вспомогательные модели',
+  'settings.models.advanced': 'Дополнительные настройки',
   'settings.models.count': (v) => `Моделей: ${v?.count ?? 0}`,
   'settings.models.currentSummary': (v) => `Текущая: ${v?.model ?? ''}`,
   'settings.models.filter': 'Фильтр моделей',
@@ -924,7 +942,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.option.ui.chatWidth.wide': 'Сверхширокая',
   'settings.label.visionModel': 'Модель зрения',
   'settings.description.visionModel':
-    'Модель с поддержкой изображений, используемая как мост зрения. Оставьте пустым для автовыбора.',
+    'Модель с поддержкой изображений, используемая как визуальный мост. Оставьте пустым для автовыбора.',
   'settings.category.General': 'Общие',
   'settings.category.Review': 'Ревью',
   'settings.category.UI': 'Интерфейс',
@@ -1056,9 +1074,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.fastModel': 'Быстрая модель',
   'settings.description.fastModel':
     'Модель для подсказок ввода и спекулятивного исполнения. Оставьте пустым, чтобы использовать основную. Более маленькая/быстрая модель (например qwen3-coder-flash) снижает задержку и стоимость.',
-  'settings.label.visionBridgeTimeoutMs': 'Тайм-аут моста зрения (мс)',
+  'settings.label.visionBridgeTimeoutMs': 'Тайм-аут визуального моста (мс)',
   'settings.description.visionBridgeTimeoutMs':
-    'Тайм-аут одной попытки в миллисекундах для вызова транскрипции изображений моста зрения (положительное целое до 2147483647). Без значения используются встроенные 30 с. Увеличьте для медленных или проксируемых vision-эндпоинтов. Задаётся через /model --vision --timeout <секунды>.',
+    'Тайм-аут одной попытки в миллисекундах для вызова транскрипции изображений визуального моста (положительное целое до 2147483647). Без значения используются встроенные 30 с. Увеличьте для медленных или проксируемых vision-эндпоинтов. Задаётся через /model --vision --timeout <секунды>.',
   'settings.label.modelFallbacks': 'Резервные модели',
   'settings.description.modelFallbacks':
     'Список ID резервных моделей (через запятую, до 3), которые пробуются по порядку при ошибках ёмкости основной (429/503/529). Например «qwen-plus,qwen-turbo». Можно задать CLI --fallback-model.',
@@ -1093,7 +1111,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.tools.toolSearch.threshold':
     'Порог предзагрузки отложенных инструментов (%)',
   'settings.description.tools.toolSearch.threshold':
-    'Процент окна контекста, отведённый на предзагрузку обычных отложенных инструментов при запуске сессии, включая встроенные и MCP-инструменты. По умолчанию 0, поэтому предзагрузка по порогу отключена. Такие инструменты обычно доступны через стабильный мост ToolSearch + ToolCall, поэтому перед первым использованием требуется дополнительный вызов tool_search. Если задано N и схемы всех подходящих отложенных инструментов укладываются в N% окна контекста, инструменты объявляются сразу и доступны для прямых вызовов без обращения к мосту. В противном случае они остаются доступны через мост, пока оба его инструмента зарегистрированы. Инструменты, переведённые в отложенные через tools.eager, не участвуют в предзагрузке и остаются доступны по запросу, пока мост зарегистрирован. Если один из инструментов моста не зарегистрирован (значение false для tools.toolSearch.enabled отключает оба, а правило запрета tool_search или tool_call отключает один), модель не видит оставшиеся скрытыми инструменты и не может вызвать их через мост в этой сессии. В журнал записывается предупреждение. Эти правила работы моста и выдачи предупреждений относятся к режиму прямого вызова. В режиме CodeModeOnly схемы отложенных инструментов ищутся через tool_search верхнего уровня, а вызовы выполняются через exec. Предзагрузка отложенных инструментов и стартовые каталоги пропускаются. Настройка tools.eager также сокращает начальное описание exec. Если поиск недоступен в текущей области, описание exec включает сигнатуры всех разрешённых инструментов. В режиме прямого вызова инструменты остаются зарегистрированными, поэтому вызов по имени проходит обычную проверку и согласование. Даже при пороге 0 отложенные инструменты могут объявляться через tools.visible, проверку истории при каждом обновлении набора инструментов (включая возобновление сессии, обнаружение MCP, первый вход в режим планирования и изменение определений субагентов), резервную немедленную загрузку при неполном мосте и позднюю регистрацию ACP в демоне, которая явно раскрывает и закрепляет create_sub_session.',
+    'Процент окна контекста, отведённый на предзагрузку обычных отложенных инструментов при запуске сессии, включая встроенные и MCP-инструменты. По умолчанию 0, поэтому предзагрузка по порогу отключена. Такие инструменты обычно доступны через стабильный мост ToolSearch + ToolCall, поэтому перед первым использованием требуется дополнительный вызов tool_search. Если задано N и схемы всех подходящих отложенных инструментов укладываются в N% окна контекста, инструменты объявляются сразу и доступны для прямых вызовов без обращения к мосту. В противном случае они остаются доступны через мост, пока оба его инструмента зарегистрированы. Инструменты, переведённые в отложенные через tools.eager, не участвуют в предзагрузке и остаются доступны по запросу, пока мост зарегистрирован. Если один из инструментов моста не зарегистрирован (значение false для tools.toolSearch.enabled отключает оба, а правило запрета tool_search или tool_call отключает один), модель не видит оставшиеся скрытыми инструменты и не может вызвать их через мост в этой сессии. В журнал записывается предупреждение. Эти правила работы моста и выдачи предупреждений относятся к режиму прямого вызова. В режиме CodeModeOnly схемы отложенных инструментов ищутся через tool_search верхнего уровня, а вызовы выполняются через exec. Предзагрузка отложенных инструментов и стартовые каталоги пропускаются. Настройка tools.eager также сокращает начальное описание exec. Если поиск недоступен в текущей области, описание exec включает сигнатуры всех разрешённых инструментов. В режиме прямого вызова инструменты остаются зарегистрированными, поэтому вызов по имени проходит обычную проверку и согласование. Даже при пороге 0 отложенные инструменты могут объявляться через tools.visible, проверку истории при каждом обновлении набора инструментов (включая возобновление сессии, обнаружение MCP, первый вход в режим планирования и изменение определений субагентов), резервную немедленную загрузку при неполном мосте. Поздняя регистрация ACP в демоне оставляет инструменты подсессий отложенными.',
   'settings.label.tools.webSearch.enabled': 'Включить WebSearch',
   'settings.description.tools.webSearch.enabled':
     'false отключает встроенный инструмент web_search. Автозапуск при старте требует, чтобы enabled, model и бэкенд только из переменных окружения оставались незаданными; при true автовывод разрешён, только если бэкенд только из переменных окружения тоже не задан, иначе модель нужно указать. Переопределение: ENABLE_WEB_SEARCH.',
@@ -1238,11 +1256,15 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.windowSaved':
     'تم الحفظ. أعد تشغيل الجلسات الحالية لتطبيق التغيير.',
   'settings.models.saved': 'تم الحفظ',
+  'model.setCompaction': 'تعيين نموذج الضغط',
   'settings.label.advisorModel': 'نموذج المستشار',
+  'settings.label.compactionModel': 'نموذج الضغط',
   'settings.label.imageModel': 'نموذج الصور',
   'settings.label.voiceModel': 'نموذج الصوت',
   'settings.description.advisorModel':
     'النموذج المستخدم لمراجعة تقدم المحادثة الأخيرة. اتركه فارغاً لاستخدام النموذج الرئيسي.',
+  'settings.description.compactionModel':
+    'النموذج المستخدم لضغط سياق المحادثة. اتركه فارغاً لاستخدام النموذج الرئيسي (موصى به لمشاركة ذاكرة التخزين المؤقت).',
   'settings.description.imageModel':
     'النموذج المستخدم لتوليد الصور. أضف نموذجاً مخصصاً بغرض توليد الصور، ثم اختره هنا.',
   'settings.description.voiceModel':
@@ -1327,6 +1349,8 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.localControl.openConnections': 'الوصول عن بُعد والاتصالات',
   'settings.localControl.openInSettings': 'فتح التحكم المحلي في الإعدادات',
   'settings.models.title': 'النماذج',
+  'settings.models.auxiliary': 'النماذج المساعدة',
+  'settings.models.advanced': 'إعدادات متقدمة',
   'settings.models.count': (v) => `عدد النماذج: ${v?.count ?? 0}`,
   'settings.models.currentSummary': (v) => `الحالي: ${v?.model ?? ''}`,
   'settings.models.filter': 'تصفية النماذج',

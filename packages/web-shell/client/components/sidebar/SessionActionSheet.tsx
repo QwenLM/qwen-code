@@ -7,31 +7,39 @@ import { CheckIcon, PlusIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
   SidebarActionSheet,
+  type SidebarActionSheetSubpage,
   type SidebarSheetAction,
 } from '../../sidebar-core/SidebarActionSheet';
 import {
   ActionIcon,
   getGroupDotClass,
   getGroupDotStyle,
+  GroupColorDot,
+  SessionActionContent,
   sessionActionGroups,
+  splitBindPrSubActions,
 } from './SessionActionMenuItems';
 import {
   SessionDetailsContent,
   type SessionDetailsContentProps,
   type SessionDetailsParentInfo,
 } from './SessionDetailsTooltip';
+import type { SessionStackDetails } from './SessionTreeControls';
 import styles from './WebShellSidebar.module.css';
 
 export type SessionActionSheetItemId =
   | 'copyLink'
   | 'pin'
   | 'rename'
+  | 'branch'
+  | 'pullRequests'
   | 'bindPr'
   | 'autofixOpen'
   | 'autofixResume'
   | 'autofixStart'
   | 'group'
   | 'move'
+  | 'details'
   | 'archive'
   | 'unarchive'
   | 'export'
@@ -42,6 +50,7 @@ export interface SessionActionSheetItem
   extends Omit<SidebarSheetAction, 'icon' | 'opensSubpage'> {
   id: SessionActionSheetItemId;
   opensGroupSubpage?: boolean;
+  subActions?: readonly SessionActionSheetItem[];
   trailingColor?: DaemonSessionGroupColor;
 }
 
@@ -74,8 +83,10 @@ export interface SessionActionSheetProps {
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
+  stack?: SessionStackDetails;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
+  prActions?: SessionDetailsContentProps['prActions'];
   showDetails: boolean;
   actions: readonly SessionActionSheetItem[];
   groupPicker?: SessionActionSheetGroupPicker;
@@ -93,8 +104,10 @@ export function SessionActionSheet({
   workspaceLabel,
   parentSession,
   childSessionCount,
+  stack,
   readOnly = false,
   onRefreshPr,
+  prActions,
   showDetails,
   actions,
   groupPicker,
@@ -106,26 +119,186 @@ export function SessionActionSheet({
     groupPicker.selectedGroupId === null &&
     groupPicker.selectedColor === null;
 
+  const pullRequestsItem = actions.find(
+    (item) => item.id === 'pullRequests' && (item.subActions?.length ?? 0) > 0,
+  );
+
   const toSheetAction = ({
     opensGroupSubpage,
+    subActions,
     trailingColor,
     ...item
   }: SessionActionSheetItem): SidebarSheetAction => ({
     ...item,
     icon: <ActionIcon id={item.id} />,
-    opensSubpage: opensGroupSubpage,
+    subpageId:
+      item.subpageId ??
+      (opensGroupSubpage
+        ? 'group'
+        : subActions && subActions.length > 0
+          ? item.id
+          : undefined),
     trailingIcon: trailingColor ? (
-      <span
-        className={`${styles.groupMenuDot} ${getGroupDotClass(trailingColor) ?? ''}`}
-        style={getGroupDotStyle(trailingColor)}
-        data-web-shell-action-trailing-color={trailingColor}
-        aria-hidden="true"
-      />
+      <GroupColorDot color={trailingColor} />
     ) : undefined,
   });
   const actionGroups = sessionActionGroups(actions).map((group) =>
     group.map(toSheetAction),
   );
+
+  const subpages: Record<string, SidebarActionSheetSubpage> = {};
+  if (groupPicker) {
+    subpages.group = {
+      title: t('sidebar.sessionGroup'),
+      loading: groupPicker.loading,
+      onLoad: groupPicker.onLoad,
+      render: (closeAndRun) => (
+        <div
+          className="flex flex-col gap-0.5"
+          role="menu"
+          aria-label={t('sidebar.sessionGroup')}
+        >
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={ungroupedSelected}
+            className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-popover-foreground transition-colors active:bg-accent"
+            onClick={() => {
+              onOpenChange(false);
+              groupPicker.onAssignGroup(null);
+            }}
+          >
+            <span className={styles.groupMenuEmptyDot} aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">
+              {t('sidebar.groupUngrouped')}
+            </span>
+            {ungroupedSelected && (
+              <CheckIcon className="size-4 shrink-0" aria-hidden="true" />
+            )}
+          </button>
+          {groupPicker.colorOptions.map((color) => {
+            const selected = groupPicker.selectedColor === color;
+            return (
+              <button
+                key={`color:${color}`}
+                type="button"
+                role="menuitemradio"
+                aria-checked={selected}
+                className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-popover-foreground transition-colors active:bg-accent"
+                onClick={() => {
+                  onOpenChange(false);
+                  groupPicker.onAssignColor(color);
+                }}
+              >
+                <span
+                  className={`${styles.groupMenuDot} ${getGroupDotClass(color) ?? ''}`}
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 flex-1 truncate">
+                  {t(`sidebar.groupColor.${color}`)}
+                </span>
+                {selected && (
+                  <CheckIcon className="size-4 shrink-0" aria-hidden="true" />
+                )}
+              </button>
+            );
+          })}
+          {groupPicker.groups.map((group) => {
+            const selected = groupPicker.selectedGroupId === group.id;
+            return (
+              <button
+                key={group.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={selected}
+                className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-popover-foreground transition-colors active:bg-accent"
+                onClick={() => {
+                  onOpenChange(false);
+                  groupPicker.onAssignGroup(group.id);
+                }}
+              >
+                <span
+                  className={`${styles.groupMenuDot} ${getGroupDotClass(group.color) ?? ''}`}
+                  style={getGroupDotStyle(group.color)}
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 flex-1 truncate">{group.name}</span>
+                {selected && (
+                  <CheckIcon className="size-4 shrink-0" aria-hidden="true" />
+                )}
+              </button>
+            );
+          })}
+          <div className="my-1 h-px bg-border" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-popover-foreground transition-colors active:bg-accent"
+            onClick={() => closeAndRun(groupPicker.onCreateGroup)}
+          >
+            <PlusIcon className="size-4 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">
+              {t('sidebar.groupCreate')}
+            </span>
+          </button>
+        </div>
+      ),
+    };
+  }
+  if (pullRequestsItem?.subActions?.length) {
+    const { primary: prActions, bind: bindActions } = splitBindPrSubActions(
+      pullRequestsItem.subActions,
+    );
+    subpages.pullRequests = {
+      title: pullRequestsItem.label,
+      render: (closeAndRun) => {
+        const renderSubButton = (subItem: SessionActionSheetItem) => {
+          const reason = subItem.disabled
+            ? (subItem.disabledTitle ?? t('sidebar.actionBusy'))
+            : undefined;
+          return (
+            <button
+              key={subItem.key ?? subItem.id}
+              type="button"
+              role="menuitem"
+              disabled={subItem.disabled}
+              title={reason}
+              className={`flex min-h-12 w-full ${reason ? 'items-start' : 'items-center'} gap-3 rounded-lg px-3 py-2 text-left text-sm text-popover-foreground transition-colors active:bg-accent disabled:pointer-events-none disabled:opacity-50`}
+              onClick={() => {
+                if (subItem.disabled) return;
+                if (subItem.opensDialog) {
+                  closeAndRun(subItem.onSelect);
+                  return;
+                }
+                onOpenChange(false);
+                subItem.onSelect();
+              }}
+            >
+              <SessionActionContent
+                item={subItem}
+                reason={reason}
+                hideSubChevron
+                labelClassName="block whitespace-normal leading-snug"
+              />
+            </button>
+          );
+        };
+        return (
+          <div
+            className="flex flex-col gap-0.5"
+            role="menu"
+            aria-label={pullRequestsItem.label}
+          >
+            {prActions.map(renderSubButton)}
+            {prActions.length > 0 && bindActions.length > 0 && (
+              <div className="my-1 h-px bg-border" role="separator" />
+            )}
+            {bindActions.map(renderSubButton)}
+          </div>
+        );
+      },
+    };
+  }
 
   return (
     <SidebarActionSheet
@@ -149,120 +322,17 @@ export function SessionActionSheet({
             workspaceLabel={workspaceLabel}
             parentSession={parentSession}
             childSessionCount={childSessionCount}
+            stack={stack}
             readOnly={readOnly}
             onRefreshPr={onRefreshPr}
+            prActions={prActions}
             variant="sheet"
             resetSignal={open}
             onActionTriggered={() => onOpenChange(false)}
           />
         )
       }
-      subpage={
-        groupPicker && {
-          title: t('sidebar.sessionGroup'),
-          loading: groupPicker.loading,
-          onLoad: groupPicker.onLoad,
-          render: (closeAndRun) => (
-            <div
-              className="flex flex-col gap-0.5"
-              role="menu"
-              aria-label={t('sidebar.sessionGroup')}
-            >
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={ungroupedSelected}
-                className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-popover-foreground transition-colors active:bg-accent"
-                onClick={() => {
-                  onOpenChange(false);
-                  groupPicker.onAssignGroup(null);
-                }}
-              >
-                <span className={styles.groupMenuEmptyDot} aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate">
-                  {t('sidebar.groupUngrouped')}
-                </span>
-                {ungroupedSelected && (
-                  <CheckIcon className="size-4 shrink-0" aria-hidden="true" />
-                )}
-              </button>
-              {groupPicker.colorOptions.map((color) => {
-                const selected = groupPicker.selectedColor === color;
-                return (
-                  <button
-                    key={`color:${color}`}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={selected}
-                    className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-popover-foreground transition-colors active:bg-accent"
-                    onClick={() => {
-                      onOpenChange(false);
-                      groupPicker.onAssignColor(color);
-                    }}
-                  >
-                    <span
-                      className={`${styles.groupMenuDot} ${getGroupDotClass(color) ?? ''}`}
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0 flex-1 truncate">
-                      {t(`sidebar.groupColor.${color}`)}
-                    </span>
-                    {selected && (
-                      <CheckIcon
-                        className="size-4 shrink-0"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-              {groupPicker.groups.map((group) => {
-                const selected = groupPicker.selectedGroupId === group.id;
-                return (
-                  <button
-                    key={group.id}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={selected}
-                    className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-popover-foreground transition-colors active:bg-accent"
-                    onClick={() => {
-                      onOpenChange(false);
-                      groupPicker.onAssignGroup(group.id);
-                    }}
-                  >
-                    <span
-                      className={`${styles.groupMenuDot} ${getGroupDotClass(group.color) ?? ''}`}
-                      style={getGroupDotStyle(group.color)}
-                      aria-hidden="true"
-                    />
-                    <span className="min-w-0 flex-1 truncate">
-                      {group.name}
-                    </span>
-                    {selected && (
-                      <CheckIcon
-                        className="size-4 shrink-0"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-              <div className="my-1 h-px bg-border" role="separator" />
-              <button
-                type="button"
-                role="menuitem"
-                className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-popover-foreground transition-colors active:bg-accent"
-                onClick={() => closeAndRun(groupPicker.onCreateGroup)}
-              >
-                <PlusIcon className="size-4 shrink-0" aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate">
-                  {t('sidebar.groupCreate')}
-                </span>
-              </button>
-            </div>
-          ),
-        }
-      }
+      subpages={Object.keys(subpages).length > 0 ? subpages : undefined}
     />
   );
 }
