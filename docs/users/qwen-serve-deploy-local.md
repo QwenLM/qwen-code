@@ -4,6 +4,8 @@ Reference templates for running `qwen serve` as a long-lived background process 
 
 > **Audience**: developers who want the daemon up across reboots, with logs going somewhere durable, and a clean `restart-on-failure` story. If you only need the daemon for the duration of a single shell session, plain `qwen serve` (foreground, Ctrl-C to stop) is fine; if you only need a detached local process, `qwen daemon start` is simpler.
 
+For phone access, first test [Local Control and HTTPS](./qwen-serve-mobile.md) in the foreground. The templates below do not enable Local Control.
+
 ## Generate a bearer token (once)
 
 ```bash
