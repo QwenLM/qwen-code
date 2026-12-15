@@ -106,7 +106,11 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                         // background runs only: filtering in the row mapper
                         // let 256 foreground PREPARED rows starve every
                         // background run sorting past the cutoff.
+                        // Exclude terminal holds (terminal-attach:*:process):
+                        // terminals have no shell-publisher outbox and would
+                        // otherwise poll as missing every cooldown tick.
                         + " AND e.execution_call_id LIKE '%:process'"
+                        + " AND e.execution_call_id NOT LIKE 'terminal-attach:%'"
                         + " ORDER BY e.binding_id, e.execution_call_id LIMIT 256",
                 (rs, index) -> {
                     String rawCallId = utf8(rs, "execution_call_id");
