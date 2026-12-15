@@ -313,6 +313,7 @@ for (const theme of ['light', 'dark']) {
     await compress.click();
     await expect.poll(() => submitted.length).toBe(2);
     await ring.hover();
+    await hover.hover();
     await expect(hover).toHaveAttribute('data-state', 'open');
     await expect(
       hover.getByRole('button', { name: 'Cancel compression', exact: true }),
