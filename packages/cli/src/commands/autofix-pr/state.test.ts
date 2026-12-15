@@ -437,6 +437,8 @@ describe('stateDefect', () => {
       ['needsHuman', [{ sha: 'a', at: 'b' }]],
       ['inPlace', 'yes'],
       ['inPlaceWatch', 1],
+      ['autonomous', false],
+      ['autonomous', 'yes'],
     ] as const) {
       expect(stateDefect({ ...valid, [field]: value } as AutofixPrState)).toBe(
         field,

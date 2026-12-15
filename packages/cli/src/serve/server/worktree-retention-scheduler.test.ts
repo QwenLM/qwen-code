@@ -10,7 +10,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
-import { createWorkspaceRegistry } from '../workspace-registry.js';
+import {
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
@@ -477,8 +480,9 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
     );
     let secondController: ReturnType<typeof startWorktreeRetention> | undefined;
     try {
-      await Promise.resolve();
-      expect(repoTopSpy).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(repoTopSpy).toHaveBeenCalledTimes(1);
+      });
       registry.add(second.runtime);
       secondController = startWorktreeRetention(
         second.runtime,
@@ -598,5 +602,350 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
       readdirObserver.targetDir = undefined;
       readdirObserver.count = 0;
     }
+  });
+
+  function makePlainWorkspace(
+    template: WorkspaceRuntime,
+    name: string,
+    workspaceCwd: string,
+    primary = false,
+  ): WorkspaceRuntime {
+    return {
+      ...template,
+      workspaceId: name,
+      workspaceCwd,
+      primary,
+      removable: !primary,
+      registrationIds: [],
+    } as WorkspaceRuntime;
+  }
+
+  it('skips git rev-parse and avoids spurious preserved-state logs across periodic ticks for non-git workspaces', async () => {
+    const template = makeRetentionRepo(root, 'template');
+    const plainRoot = path.join(root, 'plain-root');
+    fs.mkdirSync(plainRoot, { recursive: true });
+    const plainWorkspaces = Array.from({ length: 5 }, (_, index) => {
+      const dir = path.join(plainRoot, `ws-${index}`);
+      fs.mkdirSync(dir, { recursive: true });
+      return makePlainWorkspace(
+        template.runtime,
+        `plain-${index}`,
+        dir,
+        index === 0,
+      );
+    });
+
+    const registry = createWorkspaceRegistry(plainWorkspaces);
+    const listSpy = vi.spyOn(registry, 'list');
+    const repoTopSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'getRepoTopLevel',
+    );
+    const scopeLines: string[] = [];
+    const preservedLines: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk) => {
+        const text = String(chunk);
+        if (text.includes('retention scopes=')) scopeLines.push(text);
+        if (text.includes('management root cannot be uniquely attested')) {
+          preservedLines.push(text);
+        }
+        return true;
+      });
+
+    const controllers = plainWorkspaces.map((runtime) =>
+      startWorktreeRetention(runtime, registry, coordinator, 25),
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      expect(repoTopSpy).not.toHaveBeenCalled();
+      expect(preservedLines).toEqual([]);
+      expect(scopeLines).toEqual(['qwen serve: retention scopes=[]\n']);
+    } finally {
+      await Promise.all(controllers.map((controller) => controller.stop()));
+      stderrSpy.mockRestore();
+    }
+  });
+
+  it('caches repo-top discovery across periodic ticks and refreshes after TTL expires', async () => {
+    const w1 = makeRetentionRepo(root, 'primary');
+    const w2 = makeRetentionRepo(root, 'idle-git-2');
+    const plainDir = path.join(root, 'idle-plain');
+    fs.mkdirSync(plainDir, { recursive: true });
+    const plain = makePlainWorkspace(w1.runtime, 'idle-plain', plainDir);
+
+    const registry = createWorkspaceRegistry([w1.runtime, w2.runtime, plain]);
+    const listSpy = vi.spyOn(registry, 'list');
+    const repoTopSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'getRepoTopLevel',
+    );
+    const realNow = Date.now;
+    let timeOffsetMs = 0;
+    const nowSpy = vi
+      .spyOn(Date, 'now')
+      .mockImplementation(() => realNow() + timeOffsetMs);
+
+    const c1 = startWorktreeRetention(w1.runtime, registry, coordinator, 25);
+    const c2 = startWorktreeRetention(w2.runtime, registry, coordinator, 25);
+    const cPlain = startWorktreeRetention(plain, registry, coordinator, 25);
+    try {
+      await vi.waitFor(
+        () => {
+          expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      // Only the 2 git workspaces probe git once; subsequent ticks within TTL
+      // hit the cache and the plain workspace never spawns git.
+      expect(repoTopSpy).toHaveBeenCalledTimes(2);
+
+      // Advance past the 5-minute TTL and confirm the next cycle refreshes.
+      const listsBeforeExpiry = listSpy.mock.calls.length;
+      timeOffsetMs += 5 * 60 * 1000 + 1;
+      await vi.waitFor(
+        () => {
+          expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(
+            listsBeforeExpiry + 2,
+          );
+          expect(repoTopSpy).toHaveBeenCalledTimes(4);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+    } finally {
+      nowSpy.mockRestore();
+      await Promise.all([c1.stop(), c2.stop(), cPlain.stop()]);
+    }
+  });
+
+  it('refreshes cached repo-top discovery on triggerWorktreeRetentionSweep and workspace re-registration', async () => {
+    const template = makeRetentionRepo(root, 'trigger-template');
+    const wsDir = path.join(root, 'later-git-ws');
+    fs.mkdirSync(wsDir, { recursive: true });
+    const wsRuntime = makePlainWorkspace(
+      template.runtime,
+      'later-git',
+      wsDir,
+      true,
+    );
+
+    const registry = createWorkspaceRegistry([wsRuntime]);
+    const listSpy = vi.spyOn(registry, 'list');
+    const repoTopSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'getRepoTopLevel',
+    );
+    const scopeLines: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk) => {
+        const text = String(chunk);
+        if (text.includes('retention scopes=')) scopeLines.push(text);
+        return true;
+      });
+
+    let controller = startWorktreeRetention(
+      wsRuntime,
+      registry,
+      coordinator,
+      25,
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      expect(repoTopSpy).not.toHaveBeenCalled();
+
+      // Initialize a git repository after the non-git result was cached.
+      git(wsDir, template.home, 'init', '-q');
+      const listsAfterInit = listSpy.mock.calls.length;
+      await vi.waitFor(
+        () => {
+          expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(
+            listsAfterInit + 2,
+          );
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      // Periodic tick stays cached within TTL.
+      expect(repoTopSpy).not.toHaveBeenCalled();
+
+      // Explicit trigger forces fresh discovery and picks up the new repo.
+      expect(triggerWorktreeRetentionSweep(registry)).toBe(true);
+      await vi.waitFor(
+        () => {
+          expect(repoTopSpy).toHaveBeenCalledTimes(1);
+          expect(
+            scopeLines.some((line) => line.includes('"id":"later-git"')),
+          ).toBe(true);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+
+      // Stopping and re-registering invalidates the workspace's cache entry.
+      await controller.stop();
+      controller = startWorktreeRetention(wsRuntime, registry, coordinator, 25);
+      await vi.waitFor(
+        () => {
+          expect(repoTopSpy).toHaveBeenCalledTimes(2);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+    } finally {
+      await controller.stop();
+      stderrSpy.mockRestore();
+    }
+  });
+
+  it('fails closed without caching when corrupt .git metadata exists and recovers once cleared', async () => {
+    const template = makeRetentionRepo(root, 'corrupt-template');
+    const wsDir = path.join(root, 'corrupt-ws');
+    fs.mkdirSync(path.join(wsDir, '.git'), { recursive: true });
+    const wsRuntime = makePlainWorkspace(
+      template.runtime,
+      'corrupt-ws',
+      wsDir,
+      true,
+    );
+
+    const registry = createWorkspaceRegistry([wsRuntime]);
+    const listSpy = vi.spyOn(registry, 'list');
+    const pausedLines: string[] = [];
+    const scopeLines: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk) => {
+        const text = String(chunk);
+        if (text.includes('worktree retention paused')) {
+          pausedLines.push(text);
+        }
+        if (text.includes('retention scopes=')) {
+          scopeLines.push(text);
+        }
+        return true;
+      });
+    const repoTopSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'getRepoTopLevel',
+    );
+
+    const controller = startWorktreeRetention(
+      wsRuntime,
+      registry,
+      coordinator,
+      25,
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(
+            pausedLines.some((line) =>
+              line.includes(
+                'Git metadata exists but the repository root is unavailable',
+              ),
+            ),
+          ).toBe(true);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      expect(repoTopSpy).toHaveBeenCalled();
+
+      // Remove the corrupt .git directory; because errors are never cached,
+      // a subsequent periodic tick recovers immediately and stops spawning git.
+      fs.rmSync(path.join(wsDir, '.git'), { recursive: true, force: true });
+      await vi.waitFor(
+        () => {
+          expect(scopeLines).toEqual(['qwen serve: retention scopes=[]\n']);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      const callsAfterRecovery = repoTopSpy.mock.calls.length;
+      const listsAfterRecovery = listSpy.mock.calls.length;
+      await vi.waitFor(
+        () => {
+          expect(listSpy.mock.calls.length).toBeGreaterThanOrEqual(
+            listsAfterRecovery + 2,
+          );
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      expect(repoTopSpy.mock.calls.length).toBe(callsAfterRecovery);
+    } finally {
+      await controller.stop();
+      stderrSpy.mockRestore();
+    }
+  });
+
+  it('handles symlinks into/out of git repos and fails closed for missing subdirectories under a repo', async () => {
+    const repo = makeRetentionRepo(root, 'primary');
+    const plainDir = path.join(root, 'plain-outside');
+    fs.mkdirSync(plainDir, { recursive: true });
+    const linkOutOfRepo = path.join(repo.repo, 'link-to-plain');
+    fs.symlinkSync(plainDir, linkOutOfRepo, 'junction');
+
+    const linkOutRuntime = makePlainWorkspace(
+      repo.runtime,
+      'link-out',
+      linkOutOfRepo,
+      true,
+    );
+    const repoTopSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'getRepoTopLevel',
+    );
+
+    // Symlink inside a git repo pointing outside resolves to the plain target
+    // and skips git rev-parse completely.
+    const outRegistry = createWorkspaceRegistry([linkOutRuntime]);
+    const outReport = await sweepWorktreeRetentionOnce(
+      linkOutRuntime,
+      outRegistry,
+      coordinator,
+    );
+    expect(outReport.removed).toEqual([]);
+    expect(repoTopSpy).not.toHaveBeenCalled();
+
+    // Symlink outside a git repo pointing into a repo subdirectory resolves
+    // through realpath, finds `.git`, and discovers the repository.
+    const repoSubdir = path.join(repo.repo, 'packages', 'sub');
+    fs.mkdirSync(repoSubdir, { recursive: true });
+    const linkIntoRepo = path.join(plainDir, 'link-into-repo');
+    fs.symlinkSync(repoSubdir, linkIntoRepo, 'junction');
+    const linkInRuntime = makePlainWorkspace(
+      repo.runtime,
+      'link-in',
+      linkIntoRepo,
+      true,
+    );
+    const inRegistry = createWorkspaceRegistry([linkInRuntime]);
+    await sweepWorktreeRetentionOnce(linkInRuntime, inRegistry, coordinator);
+    expect(repoTopSpy).toHaveBeenCalledTimes(1);
+
+    // Missing subdirectory under a git repo still finds the ancestor `.git`
+    // and fails closed because the repository root is unavailable for cwd.
+    const missingSubdir = path.join(repo.repo, 'does-not-exist', 'nested');
+    const missingRuntime = makePlainWorkspace(
+      repo.runtime,
+      'missing-sub',
+      missingSubdir,
+    );
+    const missingRegistry = createWorkspaceRegistry([
+      repo.runtime,
+      missingRuntime,
+    ]);
+    await expect(
+      sweepWorktreeRetentionOnce(repo.runtime, missingRegistry, coordinator),
+    ).rejects.toThrow(
+      'Git metadata exists but the repository root is unavailable',
+    );
   });
 });
