@@ -330,6 +330,7 @@ describe('autofix-pr watch routes', () => {
         v: 1,
         available: false,
         watches: [],
+        reason: 'not-a-repository',
       });
     } finally {
       rmSync(plain, { recursive: true, force: true });
@@ -1366,7 +1367,12 @@ describe('autofix-pr watch routes', () => {
       process.env['LANG'] = 'de_DE.UTF-8';
       try {
         const view = await listAutofixPrWatches(plainDir);
-        expect(view).toEqual({ v: 1, available: false, watches: [] });
+        expect(view).toEqual({
+          v: 1,
+          available: false,
+          watches: [],
+          reason: 'not-a-repository',
+        });
         const calls = readFileSync(logFile, 'utf8')
           .trim()
           .split('\n')

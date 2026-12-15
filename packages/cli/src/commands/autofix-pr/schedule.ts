@@ -89,6 +89,9 @@ export function scheduledTask(
       `Run /autofix-pr tick ${repo}#${state.prNumber}` +
       (watch.task ? ` --task ${watch.task}` : '') +
       (state.inPlace ? ' --in-place' : '') +
+      (state.autonomous && state.authorCanPush === true
+        ? ' --autonomous'
+        : '') +
       (watch.reply ? '' : ' --no-reply') +
       (watch.resolve === false ? ' --no-resolve' : '') +
       (watch.instructions ? ` -- ${watch.instructions}` : ''),
