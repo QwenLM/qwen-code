@@ -1030,4 +1030,49 @@ describe('pruneManagedNpmUpdateVersions', () => {
       lockSpy.mockRestore();
     }
   });
+
+  it('marks the pass incomplete when a version prune lock is compromised during release', async () => {
+    const root = mkTempRoot();
+    const launcherRoot = path.join(root, LAUNCHER_ID);
+    const versionsDir = path.join(launcherRoot, 'versions');
+    fs.mkdirSync(versionsDir, { recursive: true });
+    const oldDate = new Date(Date.now() - 10 * DAY_MS);
+    writeVersion(versionsDir, '0.29.2', oldDate);
+    writeVersion(versionsDir, '0.29.1', oldDate);
+    fs.writeFileSync(
+      path.join(launcherRoot, 'active.json'),
+      JSON.stringify({ version: '0.29.2' }),
+    );
+
+    const originalLock = lockfile.lock.bind(lockfile);
+    let lockCalls = 0;
+    const lockSpy = vi
+      .spyOn(lockfile, 'lock')
+      .mockImplementation(async (...args: Parameters<typeof lockfile.lock>) => {
+        const release = await originalLock(...args);
+        lockCalls += 1;
+        if (lockCalls === 2) {
+          return async () => {
+            args[1]?.onCompromised?.(
+              Object.assign(new Error('lock lost'), { code: 'ECOMPROMISED' }),
+            );
+            await release();
+          };
+        }
+        return release;
+      });
+    try {
+      const res = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 1,
+        minAgeMs: 0,
+        pinned: null,
+      });
+      expect(res.removed).toBe(1);
+      expect(res.incomplete).toBe(true);
+      expect(res.incompleteReason).toBe('managed_updates_busy');
+    } finally {
+      lockSpy.mockRestore();
+    }
+  });
 });
