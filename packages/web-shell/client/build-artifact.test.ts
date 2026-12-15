@@ -8,6 +8,8 @@ import { LIVE_MESSAGES_EN } from './live/messages';
 import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages';
 import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive';
 import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript';
+import { getTranslator } from './i18n';
+import { ZH } from './i18n-zh-cn';
 
 const DIST_DIR = resolve(__dirname, '../dist');
 const DIST_PATH = resolve(DIST_DIR, 'index.js');
@@ -821,6 +823,33 @@ describe('build artifact — transcript entry (#11031)', () => {
       expect(bundle).not.toContain(`"${key}"`);
       expect(bundle).not.toContain(`'${key}'`);
     }
+  });
+
+  it('keeps mobile local-files blocker copy in the interactive entry only', () => {
+    const transcript = readTranscriptBundle();
+    const interactive = readPackageJavascript();
+    const en = getTranslator('en');
+    for (const key of [
+      'localFiles.blocker.mobileUnsupported',
+      'localFiles.blocker.mobileInsecureContext',
+    ] as const) {
+      expect(transcript).not.toContain(`"${key}"`);
+      expect(transcript).not.toContain(`'${key}'`);
+      expect(interactive).toContain(key);
+      const values = [en(key), ZH[key]].filter(
+        (value): value is string => typeof value === 'string',
+      );
+      expect(values).toHaveLength(2);
+      for (const value of values) {
+        expect(value).not.toBe(key);
+        expect(transcript).not.toContain(value);
+        expect(interactive).toContain(value);
+      }
+    }
+    // The desktop insecure-context entry shares the catalog, so its presence
+    // shows the absence above is the transcript prune rather than a missing
+    // local-files dictionary.
+    expect(transcript).toContain('localFiles.blocker.insecureContext');
   });
 
   it('keeps Usage & Time copy and lookups in the interactive entry only', () => {

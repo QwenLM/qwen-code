@@ -3497,6 +3497,34 @@ describe('ChatPane', () => {
     expect(testid('pane-messages')?.getAttribute('data-approval')).toBe('no');
   });
 
+  it('queues async answers only in a writable pane without occupying the composer', async () => {
+    streamingStateValue = 'responding';
+    const options = ['May', 'June'].map((s) => ({ label: s, description: s }));
+    transcriptBlocksMock = [
+      {
+        kind: 'tool',
+        toolName: 'ask_user_question_async',
+        toolCallId: 'question-1',
+        status: 'completed',
+        rawInput: {
+          questions: [{ header: 'Range', question: 'Month?', options }],
+        },
+      },
+    ];
+    render({ readOnly: true });
+    expect(testid('ask-approval')).toBeNull();
+    rerender();
+    expect(testid('ask-approval')).not.toBeNull();
+    expect(testid('pane-dialogopen')?.textContent).toBe('false');
+    expect(testid('pane-running')?.textContent).toBe('true');
+    const { onConfirm } = latestAskUserQuestionProps;
+    await onConfirm('question-1', 'submit', { 0: 'June' });
+    expect(enqueuePrompt).toHaveBeenCalledOnce();
+    expect(sendQueuedPromptNow).not.toHaveBeenCalled();
+    expect(submitPermission).not.toHaveBeenCalled();
+    expect(insertText).not.toHaveBeenCalled();
+  });
+
   it('invokes onClose from the header close button', () => {
     const onClose = vi.fn();
     render({ onClose });
