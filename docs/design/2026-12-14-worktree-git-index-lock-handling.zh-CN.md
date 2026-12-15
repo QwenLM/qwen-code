@@ -150,7 +150,7 @@ export interface WorktreeGitLockDetails {
 - `packages/web-shell/client/daemon/session/actions.ts`：在 `dispatchActionError()` 中统一调用 `buildWorktreeGitLockedNoticeOverride(error)`，使 `createSession`、`branchSession`、`handoffWorktree` 三条路径均发出 `code: 'worktree_git_locked'`、`gitLock` 及 `severity: gitLock.stale ? 'error' : 'warning'`。
 - `packages/web-shell/client/daemon/session/worktree-lock-error.ts`：新增 `buildWorktreeGitLockedNoticeOverride(error)` 与 `formatWorktreeGitLockedMessage(t, gitLock)`，格式化多语言恢复提示与紧凑锁龄（`<1m`、`Nm`、`Nh`、`Nd`）。
 - `packages/web-shell/client/App.tsx`：在 notice 转 toast 副作用及 `reportError()` 中调用 `formatWorktreeGitLockedMessage(t, gitLock)`。
-- 在独立的仅交互式多语言模块（`packages/web-shell/client/daemon/session/worktree-lock-messages.ts`，并在 `packages/web-shell/vite.lib.config.ts` 映射 `worktree-lock-messages.transcript-stub.ts` 使离线导出渲染器仅保留空 stub 展开）中定义全部五种语言的文案键，展开至五个 Web Shell 语言包（`i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、`i18n-ru.ts`、`i18n-ar.ts`），并在 `worktree-lock-error.test.ts` 锁定五语言 parity 与 `zh-TW` 繁体字形守卫：
+- 在独立的仅交互式多语言模块（`packages/web-shell/client/components/dialogs/worktree-lock-messages.ts`，位于 `client/daemon/**` 之外以满足 managed-host 边界守卫，并在 `packages/web-shell/vite.lib.config.ts` 映射 `worktree-lock-messages.transcript-stub.ts` 使离线导出渲染器仅保留空 stub 展开）中定义全部五种语言的文案键，展开至五个 Web Shell 语言包（`i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、`i18n-ru.ts`、`i18n-ar.ts`），并在 `worktree-lock-error.test.ts` 锁定五语言 parity 与 `zh-TW` 繁体字形守卫：
   - `daemon.worktree.gitLockPathInDaemonLog`
   - `daemon.worktree.gitLockedLive`
   - `daemon.worktree.gitLockedStale`

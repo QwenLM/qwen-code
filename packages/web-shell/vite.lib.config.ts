@@ -445,8 +445,8 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/monitor/monitor-messages.transcript-stub.ts',
     ],
     [
-      './client/daemon/session/worktree-lock-messages.ts',
-      './client/daemon/session/worktree-lock-messages.transcript-stub.ts',
+      './client/components/dialogs/worktree-lock-messages.ts',
+      './client/components/dialogs/worktree-lock-messages.transcript-stub.ts',
     ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],

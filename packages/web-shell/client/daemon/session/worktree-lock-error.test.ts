@@ -13,16 +13,16 @@ import {
   formatGitLockAgeCompact,
   formatWorktreeGitLockedMessage,
 } from './worktree-lock-error.js';
-import * as worktreeLockReal from './worktree-lock-messages.js';
-import * as worktreeLockStub from './worktree-lock-messages.transcript-stub.js';
+import * as worktreeLockReal from '../../components/dialogs/worktree-lock-messages.js';
+import * as worktreeLockStub from '../../components/dialogs/worktree-lock-messages.transcript-stub.js';
 
 const VITE_LIB_CONFIG_PATH = resolve(
   import.meta.dirname,
   '../../../vite.lib.config.ts',
 );
-const MESSAGES_MODULE = './client/daemon/session/worktree-lock-messages.ts';
+const MESSAGES_MODULE = './client/components/dialogs/worktree-lock-messages.ts';
 const MESSAGES_STUB =
-  './client/daemon/session/worktree-lock-messages.transcript-stub.ts';
+  './client/components/dialogs/worktree-lock-messages.transcript-stub.ts';
 
 function transcriptStubPairs(): string[][] {
   const source = readFileSync(VITE_LIB_CONFIG_PATH, 'utf8').replace(
