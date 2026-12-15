@@ -28,7 +28,6 @@
     "packages/cli/src/config/path-comparison.ts",
     "packages/cli/src/config/permission-settings.ts",
     "packages/cli/src/config/settings.ts",
-    "packages/cli/src/config/settingsSchema.ts",
     "packages/cli/src/config/settingsUtils.ts",
     "packages/cli/src/config/shared-env-keys.ts",
     "packages/cli/src/config/skill-settings.ts",
