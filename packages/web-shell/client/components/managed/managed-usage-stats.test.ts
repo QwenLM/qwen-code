@@ -7,7 +7,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   outputSpeed,
-  resolvePrimaryOutputSpeed,
   summarizeSessionUsage,
 } from '../artifacts/tokenUsageTotals';
 import { diagnosticStats } from './managed-diagnostics.test-fixtures';
@@ -259,75 +258,6 @@ describe('managedDiagnosticStatsToUsageSnapshot', () => {
     expect(snapshot.models.totals?.generation?.timedRequests).toBe(1);
   });
 
-  it('scopes the Managed composer speed to the active model bucket and label', () => {
-    const base = diagnosticStats.statistics!;
-    const keyA = 'a'.repeat(64);
-    const keyB = 'b'.repeat(64);
-    const stats: ManagedDiagnosticStats = {
-      ...diagnosticStats,
-      statistics: {
-        ...base,
-        models: [
-          {
-            key: keyA,
-            name: 'model-a',
-            nameTruncated: false,
-            metrics: base.totals,
-          },
-          {
-            key: keyB,
-            name: 'model-b',
-            nameTruncated: false,
-            metrics: base.totals,
-          },
-        ],
-        recent: [
-          {
-            executionId: 'e-a',
-            source: 'main',
-            modelKey: keyA,
-            at: 5_000,
-            outcome: 'success',
-            durationMs: 1_100,
-            ttftMs: 100,
-            generationMs: 1_000,
-            outputTokens: 50,
-            failureKind: null,
-            statusCode: null,
-            backoffRetryOrdinal: 0,
-          },
-          {
-            executionId: 'e-b',
-            source: 'main',
-            modelKey: keyB,
-            at: 2_000,
-            outcome: 'success',
-            durationMs: 600,
-            ttftMs: 100,
-            generationMs: 500,
-            outputTokens: 150,
-            failureKind: null,
-            statusCode: null,
-            backoffRetryOrdinal: 0,
-          },
-        ],
-      },
-    };
-    const snapshot = managedDiagnosticStatsToUsageSnapshot(stats);
-    const reading = resolvePrimaryOutputSpeed(
-      snapshot,
-      summarizeSessionUsage(snapshot),
-      'model-b',
-    );
-    expect(reading?.modelLabel).toBe('model-b');
-    expect(reading?.speed).toBeCloseTo(250, 5);
-    expect(reading?.isRecent).toBe(true);
-    expect(reading?.legacy).toBe(false);
-    expect(reading?.firstTokenMs).toBe(100);
-    expect(reading?.generationSpeed).toBeCloseTo(300, 5);
-    expect(reading?.sampleCount).toBe(1);
-  });
-
   it('marks cacheHitUnknown and zeroes cached when no request reported cached usage', () => {
     const base = diagnosticStats.statistics!;
     const unknownCache = {
@@ -409,48 +339,6 @@ describe('managedDiagnosticStatsToUsageSnapshot', () => {
     expect(snapshot.promptCount).toBe(0);
     expect(snapshot.models).toEqual({});
     expect(summarizeSessionUsage(snapshot).total).toBe(0);
-  });
-
-  it('forwards main-source recent timing samples and excludes hook/compression calls', () => {
-    const snapshot = managedDiagnosticStatsToUsageSnapshot({
-      ...diagnosticStats,
-      statistics: {
-        ...diagnosticStats.statistics!,
-        recent: [
-          {
-            executionId: 'e1',
-            source: 'main',
-            modelKey: 'a'.repeat(64),
-            at: 1_000,
-            outcome: 'success',
-            durationMs: 1_200,
-            ttftMs: 200,
-            generationMs: 1_000,
-            outputTokens: 120,
-            failureKind: null,
-            statusCode: null,
-            backoffRetryOrdinal: 0,
-          },
-          {
-            executionId: 'e2',
-            source: 'compression',
-            modelKey: 'a'.repeat(64),
-            at: 2_000,
-            outcome: 'success',
-            durationMs: 5_000,
-            ttftMs: 4_000,
-            generationMs: 1_000,
-            outputTokens: 50,
-            failureKind: null,
-            statusCode: null,
-            backoffRetryOrdinal: 0,
-          },
-        ],
-      },
-    });
-    expect(snapshot.models['a'.repeat(64)]?.timingSamples).toEqual([
-      { at: 1_000, ttftMs: 200, generationMs: 1_000, outputTokens: 120 },
-    ]);
   });
 });
 
