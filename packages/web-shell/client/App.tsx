@@ -80,6 +80,7 @@ import {
   getLatestUserBlockId,
 } from './utils/userBlocks';
 import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
+import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
   createRef,
   useCallback,
@@ -26270,21 +26271,36 @@ export function App({
     workspacesByOrigin,
   });
   const [composerSubmitBlocked, setComposerSubmitBlocked] = useState(false);
-  const { tailContent: transcriptTail, tailKey: transcriptTailKey } =
+  const tailDisabled =
+    composerSubmitBlocked ||
+    isDisabled ||
+    interactionBlocked ||
+    approvalOverlayActive ||
+    isStartingNewSessionSuggestion ||
+    (collaborationAvailable && agentChatEntry.pending);
+  const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
       leadingTail: sessionAgentTail,
       leadingTailKey: 'session-agent-runs',
       suggestions: followupSuggestions,
-      disabled:
-        composerSubmitBlocked ||
-        isDisabled ||
-        interactionBlocked ||
-        approvalOverlayActive ||
-        isStartingNewSessionSuggestion ||
-        (collaborationAvailable && agentChatEntry.pending),
+      disabled: tailDisabled,
       editorRef,
       onCommitFollowup: clearFollowup,
     });
+  const transcriptTail = useAsyncUserQuestionTail({
+    blocks: getLatestBlocks(),
+    sessionId: connection.sessionId,
+    queuedPrompts,
+    enqueuePrompt: rawEnqueuePrompt,
+    onError: reportError,
+    disabled:
+      tailDisabled ||
+      !connected ||
+      connection.runtimeStopped ||
+      connection.catchingUp,
+    customInputLabel: askUserFreeTextLabel,
+    tail: followupTail,
+  });
   const composerAtProviders = useMemo(
     () =>
       collaborationAvailable
@@ -28892,6 +28908,9 @@ export function App({
                         }
                         onOpenSession={handleOpenSessionFromOverview}
                         currentSessionId={connection.sessionId ?? undefined}
+                        managedLocalOpsEnabled={
+                          managedAgentProvider !== undefined || undefined
+                        }
                       />
                     ) : activePanel === 'extensions' ? (
                       <ExtensionsManagerPage

@@ -74,6 +74,7 @@ export function createChannelInitializeRequest(
     clientCapabilities: {
       _meta: {
         'qwen.goalProposals': true,
+        'qwen.asyncUserQuestions': true,
         'qwen.mcpAppHost': true,
         [MOD_ROWS_CLIENT_CAPABILITY]: WEB_SHELL_MOD_ROW_SITES,
         ...(sameHostStaging
