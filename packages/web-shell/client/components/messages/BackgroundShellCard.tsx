@@ -18,6 +18,7 @@ import { formatShellTaskSummary } from '../composer/composerTaskHelpers';
 import { sanitizeControlChars } from './toolFormatting';
 import { parseBackgroundShellMeta } from './backgroundShellMeta';
 import { useI18n } from '../../i18n';
+import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import styles from './BackgroundShellCard.module.css';
 
 const OUTPUT_BANNER_RE =
@@ -96,29 +97,31 @@ export function filterBackgroundShellOutput(
 
 export function BackgroundShellSummaryBadge({
   tool,
-  documentMode = false,
+  documentMode,
 }: {
   tool: ACPToolCall;
   documentMode?: boolean;
 }) {
   const { t } = useI18n();
+  const renderModeDocument = useTranscriptRenderMode() === 'document';
+  const isDocumentMode = documentMode ?? renderModeDocument;
   const shellDetails = useShellDetails();
   const taskId = backgroundShellTaskId(tool);
   const liveTask =
-    !documentMode && taskId ? shellDetails?.getTask(taskId) : undefined;
+    !isDocumentMode && taskId ? shellDetails?.getTask(taskId) : undefined;
   const isRunning = liveTask?.status === 'running';
   const now = useSharedNow(isRunning);
 
   if (!taskId) return null;
 
-  if (documentMode || !liveTask) {
+  if (isDocumentMode || !liveTask) {
     return (
       <span
         className={`${styles.summaryBadge} ${styles.statusNeutral}`}
         data-testid="bg-shell-summary-badge"
         data-bg-shell-status="unknown"
       >
-        {documentMode
+        {isDocumentMode
           ? `${t('tasks.kind.shell')} · ${taskId}`
           : t('bgStatus.shellCard.fallback', { id: taskId })}
       </span>
@@ -180,12 +183,14 @@ export function BackgroundShellSummaryBadge({
 
 export function BackgroundShellCard({
   tool,
-  documentMode = false,
+  documentMode,
 }: {
   tool: ACPToolCall;
   documentMode?: boolean;
 }) {
   const { t } = useI18n();
+  const renderModeDocument = useTranscriptRenderMode() === 'document';
+  const isDocumentMode = documentMode ?? renderModeDocument;
   const shellDetails = useShellDetails();
   const meta = useMemo(() => parseBackgroundShellMeta(tool), [tool]);
   const command =
@@ -214,7 +219,7 @@ export function BackgroundShellCard({
     [meta, tool.rawOutput],
   );
   const liveTask =
-    !documentMode && meta ? shellDetails?.getTask(meta.taskId) : undefined;
+    !isDocumentMode && meta ? shellDetails?.getTask(meta.taskId) : undefined;
   const isRunning = liveTask?.status === 'running';
   const now = useSharedNow(isRunning);
   const requestRef = useRef<object | null>(null);
@@ -242,7 +247,7 @@ export function BackgroundShellCard({
   const outputFile = liveTask?.outputFile ?? meta.outputFile;
   const safeOutputFile = outputFile ? sanitizeControlChars(outputFile) : '';
 
-  if (documentMode) {
+  if (isDocumentMode) {
     return (
       <div
         className={styles.documentSummary}

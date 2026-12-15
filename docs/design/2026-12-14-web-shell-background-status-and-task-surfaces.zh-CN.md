@@ -93,7 +93,7 @@
     - 结构化元信息（`id`、优先取实时快照的 `pid` 及回退 `pid`、带完整 title 的输出文件路径）及仅在存在剩余有效输出时展示去噪输出。
     - 点击直达 `ShellTaskDetail` 面板的按钮（调用 `shellDetails.onOpen({ taskId })`，带防重入保护，详情不可用时优雅降级提示）。
   - 轻量徽标 `BackgroundShellSummaryBadge` 对每个后台 Shell 仅渲染一次（行头隐藏时在 `SingleToolSummary` 内，否则在行头）并展示实时状态，不嵌套交互按钮。
-  - 文档导出模式（`documentMode` 与 `BackgroundShellCard.transcript-stub.tsx`）降级为纯文本元信息（`后台 Shell · <id>`、`pid`、`output file` 以独立块元素渲染避免换行折叠，且输出文件路径经过净化）与纯文本摘要徽标（`Shell · <id>`），使用与真实组件相同的生产者横幅/旧版信封语义的紧凑本地解析器且不带交互依赖，避免把共享解析模块打入导出包。
+  - 文档导出模式（`documentMode` 与 `BackgroundShellCard.transcript-stub.tsx`）降级为纯文本元信息（`后台 Shell · <id>`、`pid`、`output file` 以独立块元素渲染避免换行折叠，且输出文件路径经过净化）与纯文本摘要徽标（`Shell · <id>`），使用紧凑的 stub 本地解析器且不带交互依赖，避免把共享解析模块打入导出包。
 - **`ToolGroup.tsx`（净增 `<= 35` 行）、`ChatPane.tsx`、`App.tsx`（净增 `<= 18` 行）**：
   - `ToolGroup.tsx` 对带 `backgroundShellTaskId` 的 Shell 工具在 `SingleToolSummary` / 行头接入一次 `BackgroundShellSummaryBadge`，并在 `ToolLine` 中接入 `BackgroundShellCard`。
   - `ChatPane.tsx` 基于自身 `sessionTasks` + `actions` + 继承自 `useShellDetailsOpener()` 的 opener 挂载 `OptionalShellDetailsProvider`。

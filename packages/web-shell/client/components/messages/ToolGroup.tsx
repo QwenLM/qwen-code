@@ -676,7 +676,7 @@ interface ToolLineProps {
   forceExpanded?: boolean;
   detailsVisible?: boolean;
   hideHeader?: boolean;
-  hideBgShellBadge?: boolean;
+  noBg?: boolean;
   hideCollapsedOutput?: boolean;
   /** Bumped by the enclosing group to open this row from elsewhere. */
   revealSeq?: number;
@@ -993,7 +993,6 @@ function SingleToolSummary({
   workspaceCwd?: string;
 }) {
   const { t } = useI18n();
-  const documentMode = useTranscriptRenderMode() === 'document';
   const isAskUserQuestion = isAskUserQuestionToolName(tool.toolName);
   const isActive = isActiveToolStatus(tool.status);
   const isBackgroundAgent = isBackgroundSubAgentToolCall(tool);
@@ -1039,7 +1038,7 @@ function SingleToolSummary({
           <span className={styles.lineName}>{info.displayName}</span>
         )}
         <ToolHeaderExtra info={info} />
-        <BackgroundShellSummaryBadge tool={tool} documentMode={documentMode} />
+        <BackgroundShellSummaryBadge tool={tool} />
       </span>
     </>
   );
@@ -1374,7 +1373,7 @@ function areToolLinePropsEqual(
   if (prev.forceExpanded !== next.forceExpanded) return false;
   if (prev.detailsVisible !== next.detailsVisible) return false;
   if (prev.hideHeader !== next.hideHeader) return false;
-  if (prev.hideBgShellBadge !== next.hideBgShellBadge) return false;
+  if (prev.noBg !== next.noBg) return false;
   if (prev.hideCollapsedOutput !== next.hideCollapsedOutput) return false;
   if (prev.revealSeq !== next.revealSeq) return false;
   const a = prev.tool;
@@ -1494,7 +1493,7 @@ export const ToolLine = memo(function ToolLine({
   forceExpanded = false,
   detailsVisible = true,
   hideHeader = false,
-  hideBgShellBadge = false,
+  noBg = false,
   hideCollapsedOutput = false,
   revealSeq,
 }: ToolLineProps) {
@@ -1961,12 +1960,7 @@ export const ToolLine = memo(function ToolLine({
               workspaceCwd,
             }}
           />
-          {bgShell && !hideBgShellBadge && (
-            <BackgroundShellSummaryBadge
-              tool={tool}
-              documentMode={transcriptRenderMode === 'document'}
-            />
-          )}
+          {bgShell && !noBg && <BackgroundShellSummaryBadge tool={tool} />}
           {interactive && (
             <span
               className={
@@ -2100,10 +2094,7 @@ export const ToolLine = memo(function ToolLine({
                 ) : isShell ? (
                   <>
                     {bgShell ? (
-                      <BackgroundShellCard
-                        tool={tool}
-                        documentMode={transcriptRenderMode === 'document'}
-                      />
+                      <BackgroundShellCard tool={tool} />
                     ) : (
                       <ShellToolOutput tool={tool} />
                     )}
@@ -2635,7 +2626,7 @@ export const ToolGroup = memo(function ToolGroup({
                         }
                         detailsVisible={showGroupContent}
                         hideHeader={!!singleTool && !compactToolLines}
-                        hideBgShellBadge={!!singleTool}
+                        noBg={!!singleTool}
                         revealSeq={revealSeqFor(tool)}
                       />,
                     ];
