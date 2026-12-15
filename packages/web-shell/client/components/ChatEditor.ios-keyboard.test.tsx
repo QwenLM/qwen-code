@@ -9,7 +9,11 @@
 import { act, createRef, type RefObject } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WebShellCustomizationProvider } from '../customization';
+import {
+  WebShellCustomizationProvider,
+  type WebShellAtProvider,
+} from '../customization';
+import type { AtMentionMenuState } from '../hooks/useAtMentionMenu';
 import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { ChatEditor } from './ChatEditor';
@@ -17,6 +21,15 @@ import { ChatEditor } from './ChatEditor';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 Element.prototype.scrollIntoView = vi.fn();
+
+class ResizeObserverMock {
+  observe = vi.fn();
+  unobserve = vi.fn();
+  disconnect = vi.fn();
+}
+
+globalThis.ResizeObserver =
+  ResizeObserverMock as unknown as typeof ResizeObserver;
 
 Object.defineProperty(window, 'matchMedia', {
   writable: true,
@@ -40,7 +53,37 @@ interface MockMobileComposer {
 
 const composerCoreState = vi.hoisted(() => ({
   mobileComposer: null as MockMobileComposer | null,
+  atMenu: null as AtMentionMenuState | null,
 }));
+
+function atCategoriesMenu(): AtMentionMenuState {
+  const provider: WebShellAtProvider = {
+    id: 'files',
+    label: 'Files',
+    description: 'Reference workspace files',
+    search: async () => [],
+  };
+  return {
+    from: 0,
+    to: 1,
+    query: '',
+    level: 'categories',
+    selectedIndex: 0,
+    providers: [
+      {
+        id: provider.id,
+        provider,
+        label: 'Files',
+        textValue: 'Files',
+        description: provider.description,
+        tabs: provider.tabs,
+        renderItem: provider.renderItem,
+      },
+    ],
+    items: [],
+    loading: false,
+  };
+}
 
 vi.mock('../hooks/useComposerWorkspace.js', async (importOriginal) => {
   const actual =
@@ -138,7 +181,7 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
       closeSlashMenu: vi.fn(),
       selectSlashCompletion: vi.fn(),
       acceptSlashCompletion: vi.fn(),
-      atMenu: null,
+      atMenu: composerCoreState.atMenu,
       closeAtMenu: vi.fn(),
       selectAtCompletion: vi.fn(),
       acceptAtCompletion: vi.fn(),
@@ -211,6 +254,7 @@ describe('ChatEditor iOS native keyboard-dismiss deduplication', () => {
       entry.portalRoot.remove();
     }
     composerCoreState.mobileComposer = null;
+    composerCoreState.atMenu = null;
     restoreNavigator();
   });
 
@@ -234,26 +278,32 @@ describe('ChatEditor iOS native keyboard-dismiss deduplication', () => {
     const root = createRoot(container);
     mounted.push({ root, container, portalRoot });
 
+    const renderEditor = () => (
+      <WebShellPortalRootContext.Provider value={portalRoot}>
+        <WebShellCustomizationProvider value={{}}>
+          <I18nProvider language="en">
+            <ChatEditor
+              onSubmit={() => undefined}
+              commands={[]}
+              showChatWidthToggle={false}
+              currentMode="default"
+              currentModel="qwen"
+              {...props}
+            />
+          </I18nProvider>
+        </WebShellCustomizationProvider>
+      </WebShellPortalRootContext.Provider>
+    );
     act(() => {
-      root.render(
-        <WebShellPortalRootContext.Provider value={portalRoot}>
-          <WebShellCustomizationProvider value={{}}>
-            <I18nProvider language="en">
-              <ChatEditor
-                onSubmit={() => undefined}
-                commands={[]}
-                showChatWidthToggle={false}
-                currentMode="default"
-                currentModel="qwen"
-                {...props}
-              />
-            </I18nProvider>
-          </WebShellCustomizationProvider>
-        </WebShellPortalRootContext.Provider>,
-      );
+      root.render(renderEditor());
     });
+    const rerender = () => {
+      act(() => {
+        root.render(renderEditor());
+      });
+    };
 
-    return { container, portalRoot, backend };
+    return { container, portalRoot, backend, rerender };
   }
 
   it('omits the inline and expanded Hide keyboard buttons on iPhone while keeping collapse when blurred', () => {
@@ -312,13 +362,84 @@ describe('ChatEditor iOS native keyboard-dismiss deduplication', () => {
       platform: 'MacIntel',
       maxTouchPoints: 5,
     });
-    const { container } = mountMobileEditor();
+    const { container, portalRoot } = mountMobileEditor();
 
     expect(container.querySelector('[aria-label="Hide keyboard"]')).toBeNull();
     expect(
       container.querySelectorAll('[data-web-shell-mobile-editing-keys] button')
         .length,
     ).toBe(7);
+
+    // The expanded editor dialog omits Hide keyboard here too.
+    const expandButton = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Expand editor"]',
+    );
+    expect(expandButton).not.toBeNull();
+    act(() => expandButton!.click());
+    const dialog = portalRoot.querySelector('[data-web-shell-expanded-editor]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.querySelector('[aria-label="Hide keyboard"]')).toBeNull();
+    expect(
+      Array.from(dialog!.querySelectorAll('button')).some(
+        (btn) => btn.textContent?.trim() === 'Done',
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps the mention panel open across the iOS tap ordering and closes it when the accessory bar blurs the composer', async () => {
+    stubNavigator({
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+      platform: 'iPhone',
+      maxTouchPoints: 5,
+    });
+    const { container, backend, rerender } = mountMobileEditor();
+    composerCoreState.atMenu = atCategoriesMenu();
+    rerender();
+    const panel = document.querySelector<HTMLElement>(
+      '[data-web-shell-mobile-at-mention-panel]',
+    );
+    expect(panel).not.toBeNull();
+    const row = panel!.querySelector<HTMLButtonElement>('[role="option"]');
+    expect(row).not.toBeNull();
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-web-shell-composer-editor]',
+    )!;
+    const blurWithNoTarget = () =>
+      act(() => {
+        textarea.dispatchEvent(
+          new FocusEvent('focusout', { bubbles: true, relatedTarget: null }),
+        );
+      });
+
+    // A bare accessory-bar dismissal carries no pointer event and closes it.
+    blurWithNoTarget();
+    expect(backend.onBlur).toHaveBeenLastCalledWith(expect.anything(), {
+      keepSlashMenu: false,
+      keepAtMenu: false,
+    });
+
+    // iOS tap order: touchstart -> touchend -> focusout(null) -> mousedown ->
+    // click. The blur must not unmount the panel before the row click lands.
+    act(() => {
+      row!.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      row!.dispatchEvent(new Event('touchend', { bubbles: true }));
+    });
+    blurWithNoTarget();
+    expect(backend.onBlur).toHaveBeenLastCalledWith(expect.anything(), {
+      keepSlashMenu: false,
+      keepAtMenu: true,
+    });
+
+    // The keep window expires so a later keyboard dismissal still closes it.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 450));
+    });
+    blurWithNoTarget();
+    expect(backend.onBlur).toHaveBeenLastCalledWith(expect.anything(), {
+      keepSlashMenu: false,
+      keepAtMenu: false,
+    });
   });
 
   it('keeps both inline and expanded Hide keyboard buttons functional on Android', () => {

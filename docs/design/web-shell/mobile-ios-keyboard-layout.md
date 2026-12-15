@@ -51,28 +51,29 @@ On iPhone browsers (iOS Safari, iOS Chrome/Edge, and Home Screen PWAs — all ba
 
 ### 3. Omit redundant `Hide keyboard` on iOS / iPadOS WebKit browsers
 
-- `packages/web-shell/client/hooks/useIsTouchComposer.ts` exports `isIosBrowser(nav?)`:
+- `packages/web-shell/client/utils/iosBrowser.ts` exports the pure `isIosBrowser(nav?)` (re-exported from `hooks/useIsTouchComposer.ts`) plus `isIosMobileDevice(use)`, which maps a Playwright project's device emulation through the same predicate so e2e specs branch on the same decision the app makes:
   - Returns `true` when `userAgent` contains `iPhone`, `iPad`, or `iPod` (excluding `Android`), or when desktop-mode iPadOS reports `maxTouchPoints > 1` with a `Macintosh` user agent or `MacIntel` platform.
   - Returns `false` on Android, desktop macOS (`maxTouchPoints <= 1`), Linux/Windows desktop, and missing `navigator`.
   - Works on both real iOS devices and Playwright's Linux `mobile-webkit` (`iPhone 13` profile, where `maxTouchPoints` is `0` but `userAgent` includes `iPhone`).
 - `packages/web-shell/client/components/ChatEditor.tsx`:
   - In `.mobileEditingTail`: keeps `mobile-collapse-composer` (`Hide input`) when `!mobileFocused && onCollapseComposer`; otherwise omits `mobile-hide-keyboard` (including its hidden placeholder on welcome/empty sessions) when `isIosBrowser()` is `true`.
   - In `.mobileExpandedHeader`: omits the `<KeyboardIcon />` button when `isIosBrowser()` is `true`, keeping `Done` and the iOS native accessory bar.
-- `packages/web-shell/client/hooks/useComposerCore.ts`: `handleMobileBlur` now also closes the `@`-mention menu. The removed inline button used to call `closeAtMenu()` itself, and the native accessory bar fires no in-page pointer event, so `ChatEditor`'s window-level outside-pointer guard never sees that dismissal. The close is skipped when focus moved into the panel itself (`relatedTarget` inside `[data-web-shell-mobile-at-mention-panel]`), which keeps the panel's search field usable.
+- `packages/web-shell/client/hooks/useComposerCore.ts`: `handleMobileBlur` now also closes the `@`-mention menu. The removed inline button used to call `closeAtMenu()` itself, and the native accessory bar fires no in-page pointer event, so `ChatEditor`'s window-level outside-pointer guard never sees that dismissal. The close is skipped when focus moved into the panel itself (`relatedTarget` inside `[data-web-shell-mobile-at-mention-panel]`) or while the composer's 400 ms panel-pointer window (`keepAtMenu`) is active — iOS fires `focusout` with `relatedTarget: null` between `touchend` and the row's synthetic click, so a bare close on that blur would swallow the tap. The same pointer window already guarded the slash panel; it is now shared by both panels.
 - `packages/web-shell/client/components/ChatEditor.module.css`:
   - Inside `@container (max-width: 313px)`, adds `.editorShell[data-web-shell-mobile-composer] .mobileEditingTail:has(> :only-child) { flex: 1 1 0; }` so a single-button tail (`Expand editor` alone when `Hide keyboard` is omitted on iOS) shares equal `1/7` width with the 6 editing keys instead of stretching to `2/7` under the 2-button `flex: 2 1 0` rule.
 
 ## Constraints and Risks
 
-- `ChatEditor.tsx` sits at its `scripts/ts-file-size-ratchet.json` ceiling (`6100` lines); the iOS detection helper lives in `useIsTouchComposer.ts` so `ChatEditor.tsx` stays within its pinned limit.
+- `ChatEditor.tsx` is above `scripts/ts-file-size-ratchet.mjs`'s 5,000-line hard limit (`HARD_LIMIT_LINES = 5000`), so this diff-scoped guard allows it at most +30 net lines per PR (`HARD_MAX_NET_GROWTH = 30`). The iOS detection helper lives in a separate module to keep that budget flat.
 - Real iOS physical devices were not directly instrumented in this Linux environment; layout and iOS browser behavior are verified in both Chromium and Debian 12 containerized WebKit (`devices['iPhone 13']`, WebKit 26.5) with explicit `padding-bottom: 34px` safe-area and `visualViewport` keyboard simulation. Linux WebKit differs from physical iOS Safari in `maxTouchPoints === 0`, `-webkit-touch-callout` support, and native UIKit keyboard rendering; none of those affect `isIosBrowser()` (which matches the `iPhone` UA token), `visualViewportContentBottomInset`, or the CSS layout rules verified here.
 
 ## Verification and Acceptance Criteria
 
 - Unit & CSS contract suites:
   - `visualViewportInset.test.ts`: safe-area subtraction, sub-safe-area clamping to `0`, and zero/negative/`NaN` padding handling.
-  - `useIsTouchComposer.test.tsx`: `isIosBrowser` coverage across iPhone Safari/Chrome, Playwright WebKit iPhone, iPad/iPod, desktop-UA iPadOS, Android (including `Android ... iPhone` guard), desktop macOS (`maxTouchPoints` 0 and 1), and `undefined`.
-  - `ChatEditor.ios-keyboard.test.tsx`: inline and expanded `Hide keyboard` omitted on iPhone and desktop-UA iPadOS, `Hide input` preserved when blurred, and Android inline/expanded `Hide keyboard` kept functional.
+  - `useIsTouchComposer.test.tsx`: `isIosBrowser` coverage across iPhone Safari/Chrome, Playwright WebKit iPhone, iPad/iPod, desktop-UA iPadOS, Android (including `Android ... iPhone` guard), desktop macOS (`maxTouchPoints` 0 and 1), and `undefined`; also pins that `isIosMobileDevice` agrees with `isIosBrowser` for the iPhone, desktop-UA iPadOS, `Android ... iPhone`, Pixel 7, and touchless desktop shapes.
+  - `ChatEditor.ios-keyboard.test.tsx`: inline and expanded `Hide keyboard` omitted on iPhone and desktop-UA iPadOS, `Hide input` preserved when blurred, Android inline/expanded `Hide keyboard` kept functional, and the mention panel survives the iOS tap ordering (`touchstart`/`touchend` → `focusout(null)` keeps `keepAtMenu: true`) while a bare accessory-bar blur closes it and the 400 ms window expires.
+  - `useComposerCore.mobile.dom.test.tsx`: pins the real hook's `handleMobileBlur` honoring `keepAtMenu` (panel stays) versus an ordinary blur (panel closes).
   - `App.css.test.ts`: `--web-shell-chat-viewport-inset-bottom` fallback chain on `.chatPane` and `.chatViewWrap`, `display: none` on `[data-web-shell-composer-usage]` under occlusion, and `:has(> :only-child) { flex: 1 1 0; }` in `@container (max-width: 313px)`.
 - Dual-engine mobile Playwright E2E (`mobile-chromium` Pixel 7 and `mobile-webkit` iPhone 13):
   - `web-shell.ios-keyboard-layout.mobile.spec.ts` (`@smoke`): verifies 34 px safe-area deduplication (`356px` full vs `322px` chat inset), sub-safe-area non-occlusion (`12px` → `0px`), composer resting within `<= 16px` of keyboard top (reclaiming `60px`: `74px → 14px`), usage bar hidden during occlusion and restored on dismiss with zero extra `/stats` fetch, welcome composer flush clearance, narrow `240px`/`310px` equal-width single-child tail on WebKit, and iOS vs Android `Hide keyboard` parity.

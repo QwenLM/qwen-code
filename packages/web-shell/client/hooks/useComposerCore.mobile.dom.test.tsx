@@ -2351,6 +2351,27 @@ describe('mobile composer slash completion', () => {
     expect(latest!.slashMenu).toBeNull();
   });
 
+  it('keeps atMenu open on keepAtMenu blur and closes it on an ordinary blur', async () => {
+    mockTouchDevice();
+    await mount({ sessionId: 'session-1', atWorkspaceCwd: '/work' });
+
+    act(() => latest!.pressEditingKey('at'));
+    expect(latest!.atMenu).not.toBeNull();
+
+    // iOS blurs the textarea between touchend and the row click; the pointer
+    // window's keepAtMenu flag must hold the panel open across that blur.
+    act(() => {
+      latest!.mobileComposer!.onBlur(undefined, { keepAtMenu: true });
+    });
+    expect(latest!.atMenu).not.toBeNull();
+
+    // An accessory-bar dismissal (no pointer activity) still closes it.
+    act(() => {
+      latest!.mobileComposer!.onBlur();
+    });
+    expect(latest!.atMenu).toBeNull();
+  });
+
   it('keeps slashMenu open on keepSlashMenu blur and closes it on ordinary blur, dialog, shell, disabled, clear, and session switch', async () => {
     mockTouchDevice();
     const mounted = await mount({

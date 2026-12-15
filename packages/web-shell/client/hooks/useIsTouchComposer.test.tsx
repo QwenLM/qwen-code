@@ -14,6 +14,7 @@ import {
   isIosBrowser,
   useIsTouchComposer,
 } from './useIsTouchComposer';
+import { isIosMobileDevice } from '../utils/iosBrowser';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -289,5 +290,64 @@ describe('isIosBrowser', () => {
       }
     }
     expect(isIosBrowser()).toBe(false);
+  });
+});
+
+describe('isIosMobileDevice', () => {
+  const macUa =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
+  const iphoneUa =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Mobile/15E148 Safari/604.1';
+  const pixelUa =
+    'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
+  const androidWithIphoneUa =
+    'Mozilla/5.0 (Linux; Android 14; like iPhone) Chrome/130.0';
+  it.each<{
+    label: string;
+    device: { userAgent?: string; hasTouch?: boolean };
+    browser: { userAgent: string; platform: string; maxTouchPoints: number };
+    expected: boolean;
+  }>([
+    {
+      label: 'iPhone 13 device',
+      device: { userAgent: iphoneUa, hasTouch: true },
+      browser: { userAgent: iphoneUa, platform: 'iPhone', maxTouchPoints: 5 },
+      expected: true,
+    },
+    {
+      label: 'desktop-UA iPadOS (Macintosh UA + touch)',
+      device: { userAgent: macUa, hasTouch: true },
+      browser: { userAgent: macUa, platform: 'MacIntel', maxTouchPoints: 5 },
+      expected: true,
+    },
+    {
+      label: 'Android UA that mentions iPhone',
+      device: { userAgent: androidWithIphoneUa, hasTouch: true },
+      browser: {
+        userAgent: androidWithIphoneUa,
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+      },
+      expected: false,
+    },
+    {
+      label: 'Pixel 7 device',
+      device: { userAgent: pixelUa, hasTouch: true },
+      browser: {
+        userAgent: pixelUa,
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+      },
+      expected: false,
+    },
+    {
+      label: 'touchless desktop Safari',
+      device: { userAgent: macUa, hasTouch: false },
+      browser: { userAgent: macUa, platform: 'MacIntel', maxTouchPoints: 0 },
+      expected: false,
+    },
+  ])('agrees with isIosBrowser: $label', ({ device, browser, expected }) => {
+    expect(isIosMobileDevice(device)).toBe(expected);
+    expect(isIosBrowser(browser)).toBe(expected);
   });
 });

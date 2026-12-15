@@ -43,6 +43,8 @@ export function AtMentionPanel({
   onBack,
   onSearch,
   onSelectTab,
+  onPanelInteractStart,
+  onPanelInteractEnd,
 }: {
   menu: AtMentionMenuState;
   anchorRef: RefObject<HTMLElement | null>;
@@ -54,6 +56,8 @@ export function AtMentionPanel({
   onBack: () => boolean;
   onSearch: (query: string) => boolean;
   onSelectTab: (tabId: string) => boolean;
+  onPanelInteractStart?: () => void;
+  onPanelInteractEnd?: () => void;
 }) {
   const portalRoot = useWebShellPortalRoot();
   const { t } = useI18n();
@@ -251,10 +255,18 @@ export function AtMentionPanel({
         }
         role="region"
         aria-label={listboxLabel}
+        onPointerDown={() => onPanelInteractStart?.()}
+        onPointerUp={() => onPanelInteractEnd?.()}
+        onPointerCancel={() => onPanelInteractEnd?.()}
+        onTouchStart={() => onPanelInteractStart?.()}
+        onTouchEnd={() => onPanelInteractEnd?.()}
+        onTouchCancel={() => onPanelInteractEnd?.()}
         onMouseDown={(event) => {
+          onPanelInteractStart?.();
           if (event.target instanceof HTMLInputElement) return;
           event.preventDefault();
         }}
+        onMouseUp={() => onPanelInteractEnd?.()}
       >
         {menu.level === 'items' && (
           <div className={styles.atPanelHeaderWrap}>

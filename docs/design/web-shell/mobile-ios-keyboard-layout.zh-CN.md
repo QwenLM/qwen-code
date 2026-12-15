@@ -51,28 +51,29 @@
 
 ### 3. 在 iOS / iPadOS WebKit 浏览器中省略重复的 `Hide keyboard`
 
-- `packages/web-shell/client/hooks/useIsTouchComposer.ts` 导出 `isIosBrowser(nav?)`：
+- `packages/web-shell/client/utils/iosBrowser.ts` 导出纯 `isIosBrowser(nav?)`（由 `hooks/useIsTouchComposer.ts` 再导出）与 `isIosMobileDevice(use)`——后者把 Playwright 项目的设备模拟映射到同一判定，使 e2e 与运行时走同一决策：
   - 当 `userAgent` 包含 `iPhone`、`iPad` 或 `iPod`（且不含 `Android`），或桌面 UA 模式下的 iPadOS 满足 `maxTouchPoints > 1` 且 `userAgent` 含 `Macintosh` 或 `platform === 'MacIntel'` 时返回 `true`。
   - 对 Android、桌面 macOS（`maxTouchPoints <= 1`）、桌面 Linux/Windows 及缺失 `navigator` 返回 `false`。
   - 同时兼容真机 iOS 与 Playwright Linux `mobile-webkit`（`iPhone 13` 配置的 `maxTouchPoints` 为 `0`，但 `userAgent` 含 `iPhone`）。
 - `packages/web-shell/client/components/ChatEditor.tsx`：
   - 在 `.mobileEditingTail` 中：`!mobileFocused && onCollapseComposer` 仍渲染 `mobile-collapse-composer`（`Hide input`）；其余分支在 `isIosBrowser()` 为 `true` 时直接返回 `null`（不渲染 `mobile-hide-keyboard` 及欢迎态下的隐藏占位符）。
   - 在 `.mobileExpandedHeader` 中：`isIosBrowser()` 为 `true` 时省略 `<KeyboardIcon />` 按钮，保留 `Done` 与系统辅助栏。
-- `packages/web-shell/client/hooks/useComposerCore.ts`：`handleMobileBlur` 现在同时关闭 `@` 提及菜单。被删除的行内按钮原本自己调用 `closeAtMenu()`，而系统辅助栏不会产生页面内指针事件，`ChatEditor` 的 window 级 outside-pointer 守卫收不到这次收起。当焦点是移入面板自身时（`relatedTarget` 位于 `[data-web-shell-mobile-at-mention-panel]` 内）跳过关闭，保证面板内搜索框仍可用。
+- `packages/web-shell/client/hooks/useComposerCore.ts`：`handleMobileBlur` 现在同时关闭 `@` 提及菜单。被删除的行内按钮原本自己调用 `closeAtMenu()`，而系统辅助栏不会产生页面内指针事件，`ChatEditor` 的 window 级 outside-pointer 守卫收不到这次收起。当焦点是移入面板自身时（`relatedTarget` 位于 `[data-web-shell-mobile-at-mention-panel]` 内），或输入框的 400ms 面板指针窗口（`keepAtMenu`）仍处于活动期时跳过关闭——iOS 会在 `touchend` 与行点击的合成 `click` 之间触发 `relatedTarget` 为 `null` 的 `focusout`，此时单纯关闭会吞掉这次点击。同一指针窗口原本就守卫斜杠面板，现在两个面板共用。
 - `packages/web-shell/client/components/ChatEditor.module.css`：
   - 在 `@container (max-width: 313px)` 内新增 `.editorShell[data-web-shell-mobile-composer] .mobileEditingTail:has(> :only-child) { flex: 1 1 0; }`，确保 iOS 省略 `Hide keyboard` 后仅余单个 `Expand editor` 按钮时与左侧 6 个编辑键按 `1/7` 等宽分配，而不被双按钮的 `flex: 2 1 0` 拉伸为两倍宽。
 
 ## 约束与风险
 
-- `ChatEditor.tsx` 已逼近 `scripts/ts-file-size-ratchet.json` 上限（`6100` 行）；iOS 检测逻辑放在 `useIsTouchComposer.ts`，使 `ChatEditor.tsx` 保持在上限以内。
+- `ChatEditor.tsx` 已高于 `scripts/ts-file-size-ratchet.mjs` 的 5000 行硬上限（`HARD_LIMIT_LINES = 5000`），该 diff 级守卫允许它每个 PR 最多净增 30 行（`HARD_MAX_NET_GROWTH = 30`）。iOS 检测辅助函数放在独立模块中，以不占用该预算。
 - 本 Linux 环境无法直接运行物理 iOS 真机；布局与 iOS 浏览器行为已在 Chromium 与 Debian 12 容器内 Playwright WebKit（`devices['iPhone 13']`，WebKit 26.5）双引擎上通过显式 `padding-bottom: 34px` 安全区与 `visualViewport` 键盘模拟完成实测。Linux WebKit 与物理 iOS Safari 的差异在于 `maxTouchPoints === 0`、不支持 `-webkit-touch-callout` 及无原生 UIKit 键盘，这些差异均不影响 `isIosBrowser()`（通过 `iPhone` UA 命中）、`visualViewportContentBottomInset` 及本次验证的 CSS 布局规则。
 
 ## 验证与验收标准
 
 - 单元测试与 CSS 契约测试：
   - `visualViewportInset.test.ts`：覆盖底部安全区扣减、低于安全区时的 `0` 钳位，以及 `0`/负数/`NaN` 内边距处理。
-  - `useIsTouchComposer.test.tsx`：覆盖 iPhone Safari/Chrome、Playwright WebKit iPhone、iPad/iPod、桌面 UA iPadOS、Android（含 `Android ... iPhone` 负例）、桌面 macOS（`maxTouchPoints` 为 0 和 1）及 `undefined`。
-  - `ChatEditor.ios-keyboard.test.tsx`：覆盖 iPhone 与桌面 UA iPadOS 下行内与展开弹窗省略 `Hide keyboard`、失焦时保留 `Hide input`，以及 Android 下行内与展开弹窗 `Hide keyboard` 正常工作。
+  - `useIsTouchComposer.test.tsx`：覆盖 iPhone Safari/Chrome、Playwright WebKit iPhone、iPad/iPod、桌面 UA iPadOS、Android（含 `Android ... iPhone` 负例）、桌面 macOS（`maxTouchPoints` 为 0 和 1）及 `undefined`；同时钉住 `isIosMobileDevice` 在 iPhone、桌面 UA iPadOS、`Android ... iPhone`、Pixel 7 与无触控桌面形态下与 `isIosBrowser` 一致。
+  - `ChatEditor.ios-keyboard.test.tsx`：覆盖 iPhone 与桌面 UA iPadOS 下行内与展开弹窗省略 `Hide keyboard`、失焦时保留 `Hide input`，以及 Android 下行内与展开弹窗 `Hide keyboard` 正常工作；并覆盖提及面板穿过 iOS 点按顺序（`touchstart`/`touchend` → `focusout(null)` 仍保持 `keepAtMenu: true`），而裸辅助栏失焦会关闭它且 400ms 窗口会过期。
+  - `useComposerCore.mobile.dom.test.tsx`：钉住真实 hook 的 `handleMobileBlur` 尊重 `keepAtMenu`（面板保留）与普通失焦（面板关闭）的差异。
   - `App.css.test.ts`：覆盖 `.chatPane` 与 `.chatViewWrap` 的 `--web-shell-chat-viewport-inset-bottom` 及回退链、键盘遮挡态 `[data-web-shell-composer-usage]` 的 `display: none`，以及 `@container (max-width: 313px)` 下 `:has(> :only-child) { flex: 1 1 0; }`。
 - 双引擎移动端 Playwright E2E（`mobile-chromium` Pixel 7 与 `mobile-webkit` iPhone 13）：
   - `web-shell.ios-keyboard-layout.mobile.spec.ts`（`@smoke`）：验证 34px 安全区去重（完整 `356px` vs 内容区 `322px`）、小于安全区的 `12px` 抖动不触发遮挡、输入框底边距键盘顶边控制在 `<= 16px`（从 `74px` 降至 `14px`，回收 `60px`）、统计栏键盘态隐藏且收起后零新增 `/stats` 请求即刻恢复、欢迎态同样消除 34px 黑带、WebKit 在 `240px`/`310px` 窄屏下 `Expand editor` 与编辑键等宽，以及 iOS 与 Android 的 `Hide keyboard` 分叉行为。

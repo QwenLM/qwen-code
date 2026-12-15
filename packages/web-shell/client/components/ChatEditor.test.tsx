@@ -6706,6 +6706,7 @@ describe('ChatEditor mobile composer actions', () => {
     });
     expect(backend.onBlur).toHaveBeenCalledWith(expect.anything(), {
       keepSlashMenu: true,
+      keepAtMenu: false,
     });
 
     // mousedown preserves focus without prematurely accepting before click.
