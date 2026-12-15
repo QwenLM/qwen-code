@@ -14,11 +14,8 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  BUILT_IN_OUTPUT_STYLES,
-  type Config,
-  type OutputStyleDefinition,
-} from '@qwen-code/qwen-code-core';
+import type { Config, OutputStyleDefinition } from '@qwen-code/qwen-code-core';
+import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core/core/output-styles.js';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { type LoadedSettings, SettingScope } from '../../config/settings.js';

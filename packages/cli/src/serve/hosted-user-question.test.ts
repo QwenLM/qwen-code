@@ -439,12 +439,6 @@ it.each(scenarios)(
       });
       const prepare = vi.spyOn(HostedWorkspaceBroker.prototype, 'prepare');
       const execute = vi.spyOn(HostedWorkspaceBroker.prototype, 'execute');
-      let workspaceContext: string | undefined;
-      if (cancelAfterAnswerAcquire)
-        vi.spyOn(
-          HostedWorkspaceBroker.prototype,
-          'workspaceContext',
-        ).mockResolvedValue([]);
       const waiters = new HostedApprovalWaiters();
       if (restart !== 'none')
         vi.spyOn(waiters, 'wait').mockImplementation(
@@ -493,19 +487,6 @@ it.each(scenarios)(
           {
             profile,
             publicPlanMode: planMode,
-            ...(cancelAfterAnswerAcquire
-              ? {
-                  context: {
-                    read: () => workspaceContext,
-                    write: (value: string) => {
-                      workspaceContext = value;
-                    },
-                    invalidate: () => {
-                      workspaceContext = undefined;
-                    },
-                  },
-                }
-              : {}),
             ...(child ? { childDepth: 1 } : {}),
             ...extra,
           },

@@ -409,6 +409,7 @@ export async function settleCancelledHarnessTurn(
       },
     }),
   );
+  session.eventIngests?.get(promptId)?.wake();
 }
 
 // True when a cancellation takeover may settle this park without ever
@@ -585,6 +586,7 @@ export async function settleCancelledHookTurn(
         },
       ),
     );
+    session.eventIngests?.get(promptId)?.wake();
     liftRecoveryBlock(session);
   } finally {
     session.hooksBusy = false;
@@ -691,6 +693,7 @@ export function runSettleProjection(
           },
         }),
       );
+      session.eventIngests?.get(promptId)?.wake();
       if (brokerOptions) await retryHostedCleanup(session, brokerOptions);
     });
     liftRecoveryBlock(session);

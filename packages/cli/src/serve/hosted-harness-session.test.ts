@@ -40,7 +40,7 @@ import {
   HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
 import * as stdio from '../utils/stdioHelpers.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import { HostedContextCompression } from './hosted-context-compression.js';
 import { hostedTurnStoreFetch } from './hosted-turn-timing.js';
@@ -136,6 +136,21 @@ describe('Hosted Harness no-tool session', () => {
     expect(state.storeOptions.at(-1)).toMatchObject({
       fetchFn: hostedTurnStoreFetch,
     });
+    const openPrefix = 'qwen serve debug: Hosted cold open timing ';
+    const opens = () =>
+      stderr.mock.calls
+        .map(([line]) => line)
+        .filter((line) => line.startsWith(openPrefix))
+        .map((line) => JSON.parse(line.slice(openPrefix.length)));
+    await vi.waitFor(() => expect(opens()).toHaveLength(1));
+    expect(opens()[0]).toMatchObject({ sessionId: SESSION_ID, status: 200 });
+    expect(Object.keys(opens()[0].marks)).toEqual([
+      'slot',
+      'writer',
+      'journal',
+      'recovered',
+      'ended',
+    ]);
     const prompt = [{ type: 'text', text: 'timed' }];
     const prefix = 'qwen serve debug: Hosted Turn timing ';
     const lines = () =>
@@ -177,6 +192,16 @@ describe('Hosted Harness no-tool session', () => {
     const pushed = await run(randomUUID());
     expect(pushed.receivedAt).toBeGreaterThanOrEqual(before);
     expect(pushed.marks.route).toBe(0);
+    const load = () =>
+      headers(supertest(server).post(`/session/${SESSION_ID}/load`)).send({
+        managedSessionStore: store(),
+      });
+    // The Session is still attached, so this load takes no slot.
+    await load().expect(409);
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`));
+    await load().expect(200);
+    await vi.waitFor(() => expect(opens()).toHaveLength(2));
+    expect(opens()[1]).toMatchObject({ sessionId: SESSION_ID });
     await headers(supertest(server).delete(`/session/${SESSION_ID}`));
   }, 60_000);
 

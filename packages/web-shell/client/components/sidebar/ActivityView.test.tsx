@@ -126,6 +126,25 @@ afterEach(() => {
 });
 
 describe('ActivityView', () => {
+  it('refreshes preview on transcript changes without moving turn recency', async () => {
+    const entry = makeEntry('a');
+    entry.session.recencyAt = stamp;
+    props.entries = [entry];
+    await render();
+    await settle();
+    expect(props.loadPreview).toHaveBeenCalledTimes(1);
+    props.entries = [
+      {
+        ...entry,
+        session: { ...entry.session, updatedAt: '2026-10-31T12:01:00.000Z' },
+      },
+    ];
+    await render();
+    await settle();
+    expect(props.loadPreview).toHaveBeenCalledTimes(2);
+    expect(props.loadPreview).toHaveBeenLastCalledWith(props.entries[0]);
+  });
+
   it.each([false, true])(
     'retains archive progress and undo across closing the view (reopen before completion: %s)',
     async (reopenBeforeCompletion) => {

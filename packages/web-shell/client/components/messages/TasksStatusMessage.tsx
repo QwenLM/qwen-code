@@ -50,8 +50,13 @@ import {
   localizeToolDisplayName,
   sanitizeControlChars,
 } from './toolFormatting';
-import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { TaskStatusActions } from '../../tasks-core/TaskStatusActions';
+import { TaskStatusBadge } from '../../tasks-core/TaskStatusBadge';
+import { TaskStopButton } from '../../tasks-core/TaskStopButton';
+import { TaskDetailField } from '../../tasks-core/TaskDetailField';
+import { isActiveTaskStatus } from '../../tasks-core/task-status';
+import coreStyles from '../../tasks-core/tasks-core.module.css';
 import styles from './TasksStatusMessage.module.css';
 
 const ACTIVE_EVENT = 'web-shell:tasks-panel-active';
@@ -103,11 +108,7 @@ function dispatchActive(id: string, sessionId: string, active: boolean): void {
 }
 
 function isActive(task: DaemonSessionTaskStatus): boolean {
-  return (
-    task.status === 'running' ||
-    task.status === 'pausing' ||
-    task.status === 'paused'
-  );
+  return isActiveTaskStatus(task.status);
 }
 
 function sortTasks(
@@ -373,6 +374,28 @@ function workflowRefusalMessage(error: unknown): string | undefined {
     return undefined;
   }
   return sanitizeControlChars(message.trim());
+}
+
+export function TasksStatusSnapshot({
+  message,
+}: {
+  message: SerializedTasksMessage;
+}) {
+  const { t } = useI18n();
+  const tasks = tasksForView(message.snapshot.tasks, 'all');
+  if (!tasks.length) return <div>{t('tasks.empty')}</div>;
+  return (
+    <div>
+      <strong>{t('tasks.title')}</strong>
+      <ul>
+        {tasks.map((task) => (
+          <li key={task.id}>
+            {rowLabel(task, false)} — {statusLabel(task.status, t)}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 export function TasksStatusMessage({
@@ -1292,25 +1315,15 @@ export function MonitorTaskDetail({
           <div className={styles.monitorDescription}>
             {currentTask.description}
           </div>
-          <div className={styles.monitorStatusActions}>
-            <Badge
-              variant="outline"
-              className={styles.monitorStatusTag}
-              data-status={currentTask.status}
-            >
-              {statusLabel(currentTask.status, t)}
-            </Badge>
+          <TaskStatusActions>
+            <TaskStatusBadge
+              status={currentTask.status}
+              label={statusLabel(currentTask.status, t)}
+            />
             {currentTask.status === 'running' && (
-              <button
-                type="button"
-                className={styles.monitorStopButton}
-                disabled={busy}
-                onClick={() => void handleCancel()}
-              >
-                {busy ? t('common.loading') : t('tasks.action.stop')}
-              </button>
+              <TaskStopButton busy={busy} onClick={() => void handleCancel()} />
             )}
-          </div>
+          </TaskStatusActions>
         </div>
         {actionError && (
           <div className={styles.monitorActionError}>{actionError}</div>
@@ -1503,27 +1516,18 @@ export function ShellTaskDetail({
               ? currentTask.description
               : t('tasks.kind.shell')}
           </div>
-          <div className={styles.monitorStatusActions}>
-            <Badge
-              variant="outline"
-              className={styles.monitorStatusTag}
-              data-status={currentTask.status}
-            >
-              {statusLabel(currentTask.status, t)}
-            </Badge>
+          <TaskStatusActions>
+            <TaskStatusBadge
+              status={currentTask.status}
+              label={statusLabel(currentTask.status, t)}
+            />
             {currentTask.status === 'running' && (
-              <button
-                type="button"
-                className={styles.monitorStopButton}
-                disabled={busy || stopRequested}
+              <TaskStopButton
+                busy={busy || stopRequested}
                 onClick={() => void handleCancel()}
-              >
-                {busy || stopRequested
-                  ? t('common.loading')
-                  : t('tasks.action.stop')}
-              </button>
+              />
             )}
-          </div>
+          </TaskStatusActions>
         </div>
         <div className={styles.monitorCommandSection}>
           <div className={styles.monitorSectionHeader}>
@@ -2073,13 +2077,13 @@ function TaskDetail({
 
       {task.kind === 'shell' && (
         <>
-          <DetailField
+          <TaskDetailField
             label={t('tasks.detail.workingDir')}
             value={task.cwd}
             machine
           />
           {task.outputFile && (
-            <DetailField
+            <TaskDetailField
               label={t('tasks.detail.outputFile')}
               value={task.outputFile}
               machine
@@ -2089,7 +2093,7 @@ function TaskDetail({
       )}
 
       {task.kind === 'monitor' && (
-        <DetailField
+        <TaskDetailField
           label={t('tasks.detail.command')}
           value={task.command}
           machine
@@ -2097,14 +2101,14 @@ function TaskDetail({
       )}
 
       {task.kind === 'agent' && task.subagentType && (
-        <DetailField
+        <TaskDetailField
           label={t('tasks.detail.type')}
           value={localizeAgentTypeName(task.subagentType, t)}
         />
       )}
 
       {task.kind === 'agent' && (task.depth ?? 0) > 0 && (
-        <DetailField
+        <TaskDetailField
           label={t('tasks.detail.nesting')}
           value={
             // User-facing level = launch depth + 1 (depth 0 = spawned by
@@ -2125,11 +2129,11 @@ function TaskDetail({
       {task.kind === 'agent' &&
         task.recentActivities &&
         task.recentActivities.length > 0 && (
-          <div className={styles.detailField}>
-            <div className={styles.detailFieldLabel}>
+          <div className={coreStyles.detailField}>
+            <div className={coreStyles.detailFieldLabel}>
               {t('tasks.detail.progress')}
             </div>
-            <div className={styles.detailContent}>
+            <div className={coreStyles.detailContent}>
               {task.recentActivities
                 .slice(documentMode ? 0 : -MAX_DISPLAYED_ACTIVITIES)
                 .map((a, i, arr) => {
@@ -2152,11 +2156,11 @@ function TaskDetail({
         )}
 
       {task.kind === 'agent' && task.prompt && (
-        <div className={styles.detailField}>
-          <div className={styles.detailFieldLabel}>
+        <div className={coreStyles.detailField}>
+          <div className={coreStyles.detailFieldLabel}>
             {t('tasks.detail.prompt')}
           </div>
-          <div className={styles.promptContent}>
+          <div className={coreStyles.detailContent}>
             {promptLines
               .slice(0, documentMode ? undefined : 5)
               .map((line, i, arr) => (
@@ -2173,7 +2177,7 @@ function TaskDetail({
       )}
 
       {task.kind === 'agent' && task.outputFile && (
-        <DetailField
+        <TaskDetailField
           label={t('tasks.detail.outputFile')}
           value={task.outputFile}
           machine
@@ -2183,8 +2187,11 @@ function TaskDetail({
       {task.kind === 'agent' &&
         task.status === 'paused' &&
         task.resumeBlockedReason && (
-          <div className={styles.detailField}>
-            <div className={`${styles.detailFieldLabel} ${styles.error}`}>
+          <div className={coreStyles.detailField}>
+            {/* Label stays foreground (as in base); only the value is toned.
+                Composing the tone here would let cross-module CSS order decide
+                the label colour. */}
+            <div className={coreStyles.detailFieldLabel}>
               {t('tasks.detail.resumeBlocked')}
             </div>
             <div className={styles.error}>{task.resumeBlockedReason}</div>
@@ -2204,14 +2211,8 @@ function TaskDetail({
       )}
 
       {task.error && (
-        <div className={styles.detailField}>
-          <div
-            className={`${styles.detailFieldLabel} ${
-              task.kind === 'monitor' && task.status !== 'failed'
-                ? styles.warning
-                : styles.error
-            }`}
-          >
+        <div className={coreStyles.detailField}>
+          <div className={coreStyles.detailFieldLabel}>
             {task.kind === 'monitor' && task.status !== 'failed'
               ? t('tasks.detail.stoppedBecause')
               : t('tasks.detail.error')}
@@ -2227,25 +2228,6 @@ function TaskDetail({
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-function DetailField({
-  label,
-  value,
-  machine = false,
-}: {
-  label: string;
-  value: string;
-  machine?: boolean;
-}) {
-  return (
-    <div className={styles.detailField}>
-      <div className={styles.detailFieldLabel}>{label}</div>
-      <div className={styles.detailContent} dir={machine ? 'ltr' : undefined}>
-        {value}
-      </div>
     </div>
   );
 }

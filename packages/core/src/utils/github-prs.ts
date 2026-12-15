@@ -17,6 +17,7 @@ import { gitEnv, gitRemoteEnv } from './git-branches.js';
 import { createDebugLogger } from './debugLogger.js';
 import type {
   SessionPrCommentActivity,
+  SessionPrMergeStateStatus,
   SessionPrState,
 } from '../services/session-pr-service.js';
 
@@ -478,9 +479,9 @@ export const GITHUB_PR_ERROR_MESSAGE_MAX = 512;
 export const GITHUB_PR_LIST_LIMIT = 30;
 
 const GH_PR_LIST_FIELDS =
-  'number,title,url,author,headRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
+  'number,title,url,author,headRefName,baseRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
 
-const GH_PR_LIST_FIELDS_SLIM = 'number,url,headRefName,state';
+const GH_PR_LIST_FIELDS_SLIM = 'number,url,headRefName,baseRefName,state';
 
 export type GitHubPullRequestState = 'open' | 'draft' | 'merged' | 'closed';
 
@@ -502,6 +503,11 @@ export interface GitHubPullRequest {
   /** Author login, or empty when the account was deleted. */
   author: string;
   headRefName: string;
+  /**
+   * The branch the PR targets — the upstream a stacked PR builds on. Absent
+   * when gh reports none (a deleted base, or a field set that predates it).
+   */
+  baseRefName?: string;
   state: GitHubPullRequestState;
   reviewDecision: GitHubPullRequestReviewDecision | null;
   /** Aggregated CI rollup — the raw per-check array stays on the daemon. */
@@ -617,6 +623,9 @@ function isPendingRollupEntry(entry: GitHubCheckRollupEntry): boolean {
       (state === undefined || !FAILING_STATUS_CONTEXT_STATES.has(state))
     );
   }
+  if (entry.__typename !== 'CheckRun' && entry.__typename !== undefined) {
+    return false;
+  }
   return checkRunConclusion(entry) === undefined;
 }
 
@@ -648,8 +657,11 @@ function rollupEntryIdentity(
   const workflow = typeof workflowName === 'string' ? workflowName : '';
   if (workflow !== '') return `check:${workflow}\0${name}`;
   // Non-Actions apps omit `workflowName`; use the `detailsUrl` host when
-  // present so two different apps sharing a check name stay distinct while
-  // retries from the same app still collapse.
+  // present so distinct honest apps sharing a check name stay separate while
+  // retries from the same app still collapse. Because `detailsUrl` is
+  // app-controlled (the rollup carries no server-derived app id), a second
+  // repo-installed app can target the same host+name key; branch protection
+  // still gates merges.
   const host = extractUrlHost(detailsUrl);
   return host !== undefined ? `check-app:${host}\0${name}` : `check:\0${name}`;
 }
@@ -689,111 +701,210 @@ function rollupStartTimestamp(
   return parseRollupTimestamp((entry as GhStatusContext).createdAt);
 }
 
-function isNewerRollupEntry(
-  candidate: GitHubCheckRollupEntry,
-  current: GitHubCheckRollupEntry,
-): boolean {
-  const candStart = rollupStartTimestamp(candidate);
-  const currStart = rollupStartTimestamp(current);
+interface IndexedRollupEntry {
+  entry: GitHubCheckRollupEntry;
+  index: number;
+  done: number | undefined;
+  effectiveTime: number | undefined;
+  pending: boolean;
+  jobRef: { repoPrefix: string; jobId: bigint } | undefined;
+}
 
-  // Real execution start timestamps win over job-creation IDs so a job created
-  // earlier but queued and executed later (and failing) is not masked by a
-  // newer-created job that ran and succeeded earlier.
-  if (candStart !== undefined && currStart !== undefined) {
-    if (candStart !== currStart) return candStart > currStart;
-    const candPending = isPendingRollupEntry(candidate);
-    const currPending = isPendingRollupEntry(current);
-    if (candPending !== currPending) return candPending;
+function sharedActionsRepoPrefix(
+  items: readonly IndexedRollupEntry[],
+): string | undefined {
+  let prefix: string | undefined;
+  for (const item of items) {
+    if (item.jobRef === undefined) return undefined;
+    if (prefix === undefined) {
+      prefix = item.jobRef.repoPrefix;
+    } else if (prefix !== item.jobRef.repoPrefix) {
+      return undefined;
+    }
+  }
+  return prefix;
+}
+
+// The final tie-break shared by every selection path: a same-repo Actions job
+// ID when the pool shares one repo prefix, otherwise the later rollup position.
+// `sharedRepoPrefix` is only defined when every entry carries a job reference,
+// so the non-null assertions below are guarded by that contract.
+function compareByJobIdThenIndex(
+  a: IndexedRollupEntry,
+  b: IndexedRollupEntry,
+  sharedRepoPrefix: string | undefined,
+): number {
+  if (sharedRepoPrefix !== undefined && a.jobRef!.jobId !== b.jobRef!.jobId) {
+    return a.jobRef!.jobId > b.jobRef!.jobId ? 1 : -1;
+  }
+  return a.index - b.index;
+}
+
+function compareDatedRollupEntries(
+  a: IndexedRollupEntry,
+  b: IndexedRollupEntry,
+  sharedRepoPrefix: string | undefined,
+): number {
+  // Lexicographic comparison over pure per-entry keys forms a strict total
+  // order, making selection order-independent for all entries that differ on
+  // any timestamp or Actions job-ID key (missing `completedAt` maps to
+  // `-Infinity` so real completion timestamps deterministically sort above it,
+  // and rollup `index` serves only as the final tie-break for full ties).
+  if (a.effectiveTime! !== b.effectiveTime!) {
+    return a.effectiveTime! > b.effectiveTime! ? 1 : -1;
+  }
+  if (a.pending !== b.pending) return a.pending ? 1 : -1;
+  const aDone = a.done ?? -Infinity;
+  const bDone = b.done ?? -Infinity;
+  if (aDone !== bDone) return aDone > bDone ? 1 : -1;
+  return compareByJobIdThenIndex(a, b, sharedRepoPrefix);
+}
+
+function selectLatestRollupEntry(
+  group: readonly IndexedRollupEntry[],
+): GitHubCheckRollupEntry {
+  if (group.length === 1) return group[0]!.entry;
+
+  // Non-decisive runs (`SKIPPED`, `CANCELLED`, `STALE`) never hide an executed
+  // or active attempt of the same check, regardless of rollup order.
+  const decisive = group.filter(
+    (item) => !isNonDecisiveRollupEntry(item.entry),
+  );
+  const pool = decisive.length > 0 ? decisive : group;
+  if (pool.length === 1) return pool[0]!.entry;
+
+  const dated: IndexedRollupEntry[] = [];
+  const undated: IndexedRollupEntry[] = [];
+  for (const item of pool) {
+    if (item.effectiveTime !== undefined) {
+      dated.push(item);
+    } else {
+      undated.push(item);
+    }
   }
 
-  const candDone =
-    candidate.__typename === 'StatusContext'
-      ? undefined
-      : parseRollupTimestamp((candidate as GhCheckRun).completedAt);
-  const currDone =
-    current.__typename === 'StatusContext'
-      ? undefined
-      : parseRollupTimestamp((current as GhCheckRun).completedAt);
-  if (
-    candDone !== undefined &&
-    currDone !== undefined &&
-    candDone !== currDone
-  ) {
-    return candDone > currDone;
+  if (dated.length === 0) {
+    const repoPrefix = sharedActionsRepoPrefix(undated);
+    let best = undated[0]!;
+    for (let i = 1; i < undated.length; i += 1) {
+      const cand = undated[i]!;
+      if (compareByJobIdThenIndex(cand, best, repoPrefix) > 0) best = cand;
+    }
+    return best.entry;
   }
 
-  // When one entry carries only `startedAt` and the other carries only
-  // `completedAt`, compare those timestamps rather than falling back to array
-  // order. Do not run when both carry `completedAt` (which already tied above).
-  if (
-    (candStart === undefined &&
-      candDone !== undefined &&
-      currStart !== undefined &&
-      currDone === undefined) ||
-    (currStart === undefined &&
-      currDone !== undefined &&
-      candStart !== undefined &&
-      candDone === undefined)
-  ) {
-    const candTime = candStart ?? candDone!;
-    const currTime = currStart ?? currDone!;
-    if (candTime !== currTime) return candTime > currTime;
+  // Real execution timestamps (`startedAt ?? completedAt`) win over job
+  // creation IDs so an earlier-created job that queued longer and failed is
+  // not masked by a newer-created job that ran and succeeded earlier.
+  const datedRepoPrefix = sharedActionsRepoPrefix(dated);
+  let bestDated = dated[0]!;
+  for (let i = 1; i < dated.length; i += 1) {
+    if (compareDatedRollupEntries(dated[i]!, bestDated, datedRepoPrefix) > 0) {
+      bestDated = dated[i]!;
+    }
   }
 
-  // Same-repo GitHub Actions job ID settles remaining ties — including an
-  // unstarted queued rerun (Go zero-time `startedAt`/`completedAt`) vs a
-  // completed attempt, or two runs with identical/absent timestamps.
-  const candJob = extractActionsJobRef(candidate);
-  const currJob = extractActionsJobRef(current);
-  if (
-    candJob !== undefined &&
-    currJob !== undefined &&
-    candJob.repoPrefix === currJob.repoPrefix &&
-    candJob.jobId !== currJob.jobId
-  ) {
-    return candJob.jobId > currJob.jobId;
+  if (undated.length === 0) return bestDated.entry;
+
+  if (datedRepoPrefix !== undefined) {
+    let maxDatedJobId = dated[0]!.jobRef!.jobId;
+    for (let i = 1; i < dated.length; i += 1) {
+      const id = dated[i]!.jobRef!.jobId;
+      if (id > maxDatedJobId) maxDatedJobId = id;
+    }
+
+    // An undated *pending* same-repo Actions entry (most commonly a Go
+    // zero-time `QUEUED` rerun) supersedes `bestDated` only when its job ID
+    // exceeds the maximum job ID of *all* dated attempts of this identity,
+    // keeping 3+ attempt reductions independent of rollup order. An undated
+    // entry that already concluded never supersedes a dated verdict here: it
+    // carries no execution time to rank against the dated attempts, so it is
+    // left to the same-repo skip below. Without Actions job-ID evidence,
+    // undated pending entries (including genuine queued non-Actions retries
+    // until they emit a real `startedAt`) never override a dated verdict.
+    let bestNewerJob: IndexedRollupEntry | undefined;
+    for (const item of undated) {
+      if (
+        item.pending &&
+        item.jobRef !== undefined &&
+        item.jobRef.repoPrefix === datedRepoPrefix &&
+        item.jobRef.jobId > maxDatedJobId &&
+        (bestNewerJob === undefined ||
+          compareByJobIdThenIndex(item, bestNewerJob, datedRepoPrefix) > 0)
+      ) {
+        bestNewerJob = item;
+      }
+    }
+    if (bestNewerJob !== undefined) return bestNewerJob.entry;
   }
 
-  // Without Actions job-ID evidence, an undated/zero-time pending entry (e.g.
-  // an abandoned queued check from a per-retry non-Actions app) must not
-  // override a completed attempt that carries real timestamps, in either
-  // rollup order.
-  const candHasTime = candStart !== undefined || candDone !== undefined;
-  const currHasTime = currStart !== undefined || currDone !== undefined;
-  if (!candHasTime && currHasTime && isPendingRollupEntry(candidate)) {
-    return false;
+  // Undated concluded entries (e.g. an undated StatusContext or a fixture
+  // omitting timestamps) only supersede `bestDated` when they appear after it in
+  // rollup order, never masking a later dated attempt. A concluded entry whose
+  // Actions job URL shares the repo prefix of *all* dated attempts is skipped
+  // outright: real completed runs always report timestamps, so that shape is
+  // synthetic and must not out-rank a dated failure by job ID or by position.
+  // When the dated attempts share no single repo prefix there is no "same-repo"
+  // classification to apply, so such an entry falls back to the rollup-index
+  // rule above — the boundary decision 5 documents.
+  let bestUndatedConcluded: IndexedRollupEntry | undefined;
+  for (const item of undated) {
+    if (item.pending) continue;
+    if (
+      datedRepoPrefix !== undefined &&
+      item.jobRef !== undefined &&
+      item.jobRef.repoPrefix === datedRepoPrefix
+    ) {
+      continue;
+    }
+    if (
+      item.index > bestDated.index &&
+      (bestUndatedConcluded === undefined ||
+        item.index > bestUndatedConcluded.index)
+    ) {
+      bestUndatedConcluded = item;
+    }
   }
-
-  return true;
+  return bestUndatedConcluded !== undefined
+    ? bestUndatedConcluded.entry
+    : bestDated.entry;
 }
 
 function latestRollupEntries(
   rollup: readonly GitHubCheckRollupEntry[],
 ): GitHubCheckRollupEntry[] {
-  const latest = new Map<string, GitHubCheckRollupEntry>();
+  const groups = new Map<string, IndexedRollupEntry[]>();
   for (let i = 0; i < rollup.length; i += 1) {
     const entry = rollup[i];
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
       continue;
     }
     const key = rollupEntryIdentity(entry, i);
-    const seen = latest.get(key);
-    if (!seen) {
-      latest.set(key, entry);
-      continue;
-    }
-    // Non-decisive runs (`SKIPPED`, `CANCELLED`, `STALE`) never hide an
-    // executed or active attempt of the same check.
-    const seenNonDecisive = isNonDecisiveRollupEntry(seen);
-    const entryNonDecisive = isNonDecisiveRollupEntry(entry);
-    if (
-      (seenNonDecisive && !entryNonDecisive) ||
-      (seenNonDecisive === entryNonDecisive && isNewerRollupEntry(entry, seen))
-    ) {
-      latest.set(key, entry);
+    const start = rollupStartTimestamp(entry);
+    const done =
+      entry.__typename === 'StatusContext'
+        ? undefined
+        : parseRollupTimestamp((entry as GhCheckRun).completedAt);
+    const indexed: IndexedRollupEntry = {
+      entry,
+      index: i,
+      done,
+      effectiveTime: start ?? done,
+      pending: isPendingRollupEntry(entry),
+      jobRef: extractActionsJobRef(entry),
+    };
+    const list = groups.get(key);
+    if (list) {
+      list.push(indexed);
+    } else {
+      groups.set(key, [indexed]);
     }
   }
-  return [...latest.values()];
+  const result: GitHubCheckRollupEntry[] = [];
+  for (const group of groups.values()) {
+    result.push(selectLatestRollupEntry(group));
+  }
+  return result;
 }
 
 function aggregateLatestChecks(
@@ -831,11 +942,26 @@ function aggregateLatestChecks(
  * else `passing`, or `none` when no decisive or passing check exists. One
  * definition for the PR panel and the daemon's PR-state watch.
  *
- * Multiple runs of the same check (`workflowName` + `name` for check runs,
- * `context` for status contexts) collapse to the latest run, preferring any
- * decisive/active run over a non-decisive (`SKIPPED`, `CANCELLED`, `STALE`)
- * one so a later skipped or cancelled attempt cannot mask an earlier failure
- * while a rerun that turned green or is in progress supersedes it.
+ * Multiple runs of the same check (`workflowName` + `name` for Actions check
+ * runs, `detailsUrl` host + `name` or `name` alone for non-Actions check runs,
+ * `context` for status contexts) collapse via a per-check reduction that is
+ * order-independent for entries differing on any timestamp or Actions job-ID
+ * key (falling back to rollup index only on full ties or unkeyed undated
+ * entries): decisive/active attempts always beat non-decisive (`SKIPPED`,
+ * `CANCELLED`, `STALE`) ones; dated attempts are ordered totally by
+ * `startedAt ?? completedAt` (with pending-over-completed, `completedAt`,
+ * same-repo Actions job ID, and rollup index breaking ties); and an undated
+ * *pending* entry supersedes a dated verdict only when its same-repo Actions job
+ * ID exceeds the maximum job ID of all dated attempts of that check (so genuine
+ * queued non-Actions retries stay invisible until they emit a real `startedAt`).
+ * An undated entry that already concluded never out-ranks a dated attempt by job
+ * ID: with a same-repo Actions job URL it is skipped outright, and otherwise it
+ * can only win by appearing later in the rollup (the index-fallback boundary
+ * covers unkeyed undated entries and a dated pool sharing no single repo). When
+ * no attempt of a check carries a usable timestamp, the group resolves by the
+ * highest same-repo Actions job ID if every attempt left after the non-decisive
+ * partition shares one repo prefix, and by the latest rollup index otherwise;
+ * pending does not break that tie.
  */
 export function aggregateChecks(
   rollup: readonly GitHubCheckRollupEntry[] | undefined,
@@ -865,6 +991,7 @@ interface GhPrListEntry {
   url?: string;
   author?: { login?: string } | null;
   headRefName?: string;
+  baseRefName?: string;
   isDraft?: boolean;
   state?: string;
   reviewDecision?: string | null;
@@ -895,6 +1022,7 @@ function mapEntry(entry: GhPrListEntry): GitHubPullRequest | null {
     url: entry.url ?? '',
     author: entry.author?.login ?? '',
     headRefName: entry.headRefName ?? '',
+    ...(entry.baseRefName ? { baseRefName: entry.baseRefName } : {}),
     state,
     reviewDecision: mapReviewDecision(entry.reviewDecision),
     checks: aggregateChecks(entry.statusCheckRollup),
@@ -920,9 +1048,9 @@ export interface FetchGitHubPullRequestsOptions {
   /** `open` (default, glanceable panel) or `all` (merged/closed heads too). */
   state?: 'open' | 'all';
   /**
-   * Request only number/url/headRefName/state. The panel's CI rollup field
-   * makes large `--state all` queries hit GitHub GraphQL server timeouts
-   * (504); branch-mapping consumers like PR backfill don't need it.
+   * Request only number/url/headRefName/baseRefName/state. The panel's CI
+   * rollup field makes large `--state all` queries hit GitHub GraphQL server
+   * timeouts (504); branch-mapping consumers like PR backfill don't need it.
    */
   slim?: boolean;
   /**
@@ -1028,6 +1156,41 @@ export function canonicalGhRepoHost(hostToken: string): string {
   return host === 'www.github.com' ? 'github.com' : host;
 }
 
+const GITHUB_RATE_LIMIT_MESSAGE_RE =
+  /api rate limit(?:\s+already)?\s+exceeded|secondary rate limit|\bhttp 429\b|\b429 too many requests\b|abuse detection/i;
+
+/**
+ * Returns true when a GitHub CLI or GraphQL error message indicates a primary
+ * or secondary rate limit. Shared between batched core helpers and the daemon
+ * PR watch circuit breaker so both sides classify the same errors identically.
+ */
+export function isGitHubRateLimitMessage(message: string): boolean {
+  return GITHUB_RATE_LIMIT_MESSAGE_RE.test(message);
+}
+
+/**
+ * Run gh in `cwd` with the wrappers' shared conventions (the resolved binary,
+ * the scrubbed env, the buffer cap) and return the raw tracked outcome without
+ * discarding stdout on non-zero exits (needed for batched `gh api graphql`
+ * partial-error responses, where `gh` exits 1 while still printing JSON data).
+ */
+async function runGhRaw(
+  args: readonly string[],
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  timeoutMs = GH_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<TrackedGhExecResult> {
+  const childEnv = ghEnv(env);
+  return execTrackedGhSubprocess(resolveGhBinary(childEnv, cwd), args, {
+    cwd,
+    timeout: timeoutMs,
+    maxBuffer: GH_MAX_BUFFER,
+    env: childEnv,
+    signal,
+  });
+}
+
 /**
  * Run gh in `cwd` with the wrappers' shared conventions (the resolved
  * binary, the scrubbed env, the buffer cap) and resolve its stdout. A
@@ -1043,17 +1206,12 @@ async function runGh(
   timeoutMs = GH_TIMEOUT_MS,
   signal?: AbortSignal,
 ): Promise<string> {
-  const childEnv = ghEnv(env);
-  const { error, stdout, stderr } = await execTrackedGhSubprocess(
-    resolveGhBinary(childEnv, cwd),
+  const { error, stdout, stderr } = await runGhRaw(
     args,
-    {
-      cwd,
-      timeout: timeoutMs,
-      maxBuffer: GH_MAX_BUFFER,
-      env: childEnv,
-      signal,
-    },
+    cwd,
+    env,
+    timeoutMs,
+    signal,
   );
   if (error) throw Object.assign(error, { stderr });
   return stdout;
@@ -1173,12 +1331,54 @@ export async function fetchGitHubPullRequests(
 // ── View one PR ────────────────────────────────────────────
 
 const GH_PR_VIEW_FIELDS =
-  'url,title,headRefOid,mergeable,reviewDecision,state,statusCheckRollup';
+  'url,title,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,isDraft,reviewDecision,state,statusCheckRollup';
 
 /** Upper bound on the failing check names a view reports. */
 export const GITHUB_PR_VIEW_FAILING_CHECKS_MAX = 20;
+/** Upper bound on the pending check names a view reports. */
+export const GITHUB_PR_VIEW_PENDING_CHECKS_MAX = 20;
 
 export type GitHubPullRequestMergeable = 'mergeable' | 'conflicting';
+export type GitHubPullRequestMergeStateStatus = SessionPrMergeStateStatus;
+
+/**
+ * Unambiguous, same-repo GitHub Actions check-run failure extracted from
+ * `gh pr view --json statusCheckRollup`. `runAttempt` is intentionally absent
+ * here because the rollup does not carry it; callers resolve and verify it via
+ * {@link fetchGitHubActionsJobFailure}.
+ */
+export interface GitHubPullRequestActionsFailure {
+  headSha: string;
+  /** Canonical endpoint `host[:port]` shared by the PR URL and `detailsUrl`. */
+  host: string;
+  /** `owner/repo` shared by the PR URL and `detailsUrl`. */
+  repo: string;
+  runId: number;
+  jobId: number;
+  workflowName: string;
+  checkName: string;
+  /** Uppercase failing conclusion from the rollup (e.g. `FAILURE`, `TIMED_OUT`). */
+  conclusion: string;
+}
+
+/**
+ * Verified single GitHub Actions failure identity after checking the Actions
+ * job REST payload for repo/host/head/run/job/workflow/check and real
+ * `runAttempt`. Matches `PrCiFailure`.
+ */
+export interface VerifiedGitHubActionsFailure {
+  headSha: string;
+  runId: number;
+  runAttempt: number;
+  workflowName: string;
+  checkName: string;
+}
+
+export type FetchGitHubActionsJobFailureResult =
+  | { kind: 'ok'; failure: VerifiedGitHubActionsFailure }
+  | { kind: 'ambiguous'; reason: string }
+  | { kind: 'cli_unavailable'; binary?: string }
+  | { kind: 'failed'; message: string; binary?: string };
 
 /** One PR as `gh pr view <url>` reports it, for the daemon's PR-state watch. */
 export interface GitHubPullRequestView {
@@ -1188,10 +1388,21 @@ export interface GitHubPullRequestView {
   title: string;
   /** `headRefOid`: the PR head commit. */
   headSha: string;
-  /** Draft PRs are `open`: the watch does not distinguish them. */
+  /**
+   * The PR's head and base branches. Absent when gh reports none, or on a
+   * payload that predates the fields. The base is the upstream a stacked PR
+   * builds on.
+   */
+  headRefName?: string;
+  baseRefName?: string;
+  /** Draft PRs are `open` for watch lifecycle transitions; `isDraft` carries draft status for UI. */
   state: SessionPrState;
+  /** Present when GitHub reports `isDraft`; absent on legacy fixtures. */
+  isDraft?: boolean;
   /** Absent for `UNKNOWN` (GitHub still computing) or any unrecognised value. */
   mergeable?: GitHubPullRequestMergeable;
+  /** GitHub merge-gate status (`CLEAN`, `BLOCKED`, `BEHIND`, `DIRTY`, `DRAFT`, `HAS_HOOKS`, `UNKNOWN`, `UNSTABLE`). */
+  mergeStateStatus?: GitHubPullRequestMergeStateStatus;
   /** Absent when GitHub reports no decision or an unrecognised value. */
   reviewDecision?: GitHubPullRequestReviewDecision;
   checks: GitHubPullRequestChecks;
@@ -1208,6 +1419,16 @@ export interface GitHubPullRequestView {
   failingChecks: string[];
   /** Total distinct failing rollup entries when greater than `failingChecks.length`. */
   failingChecksTotal?: number;
+  /** Pending rollup names, using the same labelling and deduplication as failing checks. */
+  pendingChecks?: string[];
+  /** Total distinct pending rollup entries when greater than `pendingChecks.length`. */
+  pendingChecksTotal?: number;
+  /**
+   * Present only when `statusCheckRollup` has exactly one failing latest entry,
+   * no malformed entries were dropped, and that entry is a completed same-repo
+   * GitHub Actions check run with safe positive run and job IDs.
+   */
+  singleActionsFailure?: GitHubPullRequestActionsFailure;
 }
 
 /**
@@ -1243,10 +1464,40 @@ interface GhPrViewEntry {
   url?: unknown;
   title?: unknown;
   headRefOid?: unknown;
+  headRefName?: unknown;
+  baseRefName?: unknown;
+  isDraft?: unknown;
   mergeable?: unknown;
+  mergeStateStatus?: unknown;
   reviewDecision?: unknown;
   state?: unknown;
   statusCheckRollup?: unknown;
+}
+
+function mapMergeStateStatus(
+  value: unknown,
+): GitHubPullRequestMergeStateStatus | null {
+  if (typeof value !== 'string') return null;
+  switch (value.toUpperCase()) {
+    case 'BEHIND':
+      return 'behind';
+    case 'BLOCKED':
+      return 'blocked';
+    case 'CLEAN':
+      return 'clean';
+    case 'DIRTY':
+      return 'dirty';
+    case 'DRAFT':
+      return 'draft';
+    case 'HAS_HOOKS':
+      return 'has_hooks';
+    case 'UNKNOWN':
+      return 'unknown';
+    case 'UNSTABLE':
+      return 'unstable';
+    default:
+      return null;
+  }
 }
 
 /**
@@ -1271,13 +1522,139 @@ function isOptionalString(value: unknown): boolean {
   return value === undefined || value === null || typeof value === 'string';
 }
 
-/** Exported for tests — the exec wrapper stays thin on purpose. */
-export function parseGhPrView(stdout: string): GitHubPullRequestView {
-  const parsed: unknown = JSON.parse(stdout);
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('unexpected gh output: expected a JSON object');
+const HEAD_SHA_PATTERN = /^[a-f0-9]{40}$/i;
+const SAFE_OWNER_REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const ACTIONS_JOB_PATH_PATTERN =
+  /^\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/([1-9]\d*)\/job\/([1-9]\d*)$/;
+const ACTIONS_API_RESOURCE_PATH_PATTERN =
+  /^(?:\/api\/v3)?\/repos\/([\w.-]+)\/([\w.-]+)\/actions\/(jobs|runs)\/([1-9]\d*)$/;
+const MAX_ACTIONS_IDENTITY_TEXT_LENGTH = 1024;
+
+function isSafeOwnerRepo(repo: string): boolean {
+  if (!SAFE_OWNER_REPO_PATTERN.test(repo) || repo.startsWith('-')) return false;
+  const [owner, name] = repo.split('/');
+  return owner !== '.' && owner !== '..' && name !== '.' && name !== '..';
+}
+
+function parsePositiveSafeId(raw: string): number | undefined {
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 && String(value) === raw
+    ? value
+    : undefined;
+}
+
+function parseActionsJobWebUrl(raw: unknown):
+  | {
+      protocol: 'http:' | 'https:';
+      host: string;
+      repo: string;
+      runId: number;
+      jobId: number;
+    }
+  | undefined {
+  if (typeof raw !== 'string') return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return undefined;
   }
-  const entry = parsed as GhPrViewEntry;
+  if (
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    parsed.username ||
+    parsed.password
+  ) {
+    return undefined;
+  }
+  const match = ACTIONS_JOB_PATH_PATTERN.exec(parsed.pathname);
+  if (!match) return undefined;
+  const repo = `${match[1]}/${match[2]}`;
+  if (!isSafeOwnerRepo(repo)) return undefined;
+  const runId = parsePositiveSafeId(match[3]!);
+  const jobId = parsePositiveSafeId(match[4]!);
+  if (runId === undefined || jobId === undefined) return undefined;
+  return {
+    protocol: parsed.protocol,
+    host: canonicalGhRepoHost(parsed.host),
+    repo,
+    runId,
+    jobId,
+  };
+}
+
+function extractSingleActionsFailure(
+  viewUrl: string,
+  headSha: string,
+  latestRollup: readonly GitHubCheckRollupEntry[],
+  droppedAny: boolean,
+): GitHubPullRequestActionsFailure | undefined {
+  if (droppedAny || !HEAD_SHA_PATTERN.test(headSha)) return undefined;
+  const failing = latestRollup.filter(isFailingRollupEntry);
+  if (failing.length !== 1) return undefined;
+  const item = failing[0]!;
+  if (item.__typename !== 'CheckRun') return undefined;
+  const check = item as GhCheckRun;
+  const status =
+    typeof check.status === 'string' ? check.status.toUpperCase() : '';
+  const conclusion = checkRunConclusion(check);
+  if (
+    status !== 'COMPLETED' ||
+    conclusion === undefined ||
+    !FAILING_CHECK_RUN_CONCLUSIONS.has(conclusion)
+  ) {
+    return undefined;
+  }
+  if (
+    typeof check.workflowName !== 'string' ||
+    check.workflowName.trim().length === 0 ||
+    check.workflowName.length > MAX_ACTIONS_IDENTITY_TEXT_LENGTH ||
+    typeof check.name !== 'string' ||
+    check.name.trim().length === 0 ||
+    check.name.length > MAX_ACTIONS_IDENTITY_TEXT_LENGTH
+  ) {
+    return undefined;
+  }
+  const canonicalPrUrl = pullRequestViewUrl(viewUrl);
+  if (!canonicalPrUrl) return undefined;
+  const prParsed = new URL(canonicalPrUrl);
+  const prMatch = PULL_REQUEST_URL_PATH.exec(prParsed.pathname);
+  if (!prMatch) return undefined;
+  const prHost = canonicalGhRepoHost(prParsed.host);
+  const prRepo = `${prMatch[1]}/${prMatch[2]}`;
+  if (!isSafeOwnerRepo(prRepo)) return undefined;
+  const details = parseActionsJobWebUrl(check.detailsUrl);
+  if (
+    !details ||
+    details.protocol !== prParsed.protocol ||
+    details.host !== prHost ||
+    details.repo.toLowerCase() !== prRepo.toLowerCase()
+  ) {
+    return undefined;
+  }
+  return {
+    headSha,
+    host: prHost,
+    repo: prRepo,
+    runId: details.runId,
+    jobId: details.jobId,
+    workflowName: check.workflowName,
+    checkName: check.name,
+    conclusion,
+  };
+}
+
+/**
+ * A branch ref as gh reports it. An empty or non-string value is not a ref:
+ * GitHub reports one for a deleted branch, and treating it as a name would
+ * make every such PR match every other one. The persisted bound and
+ * control-character gate live in the sidecar validator, which declines the
+ * write instead of storing a hostile name.
+ */
+function ghRefName(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+function parseGhPrViewEntry(entry: GhPrViewEntry): GitHubPullRequestView {
   if (typeof entry.url !== 'string' || entry.url === '') {
     throw new Error('unexpected gh output: missing url');
   }
@@ -1301,23 +1678,51 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
   // Entries gh would never print — not an object, or a state or conclusion
   // that is neither a string, null nor absent — are dropped rather than
   // failing the whole view.
-  const rollup = Array.isArray(entry.statusCheckRollup)
-    ? (entry.statusCheckRollup as Array<GhCheckRun | GhStatusContext>).filter(
+  const rawRollup = Array.isArray(entry.statusCheckRollup)
+    ? entry.statusCheckRollup
+    : undefined;
+  const rollup = rawRollup
+    ? (rawRollup as Array<GhCheckRun | GhStatusContext>).filter(
         (item) =>
           item !== null &&
           typeof item === 'object' &&
           !Array.isArray(item) &&
+          (item.__typename === undefined ||
+            item.__typename === 'CheckRun' ||
+            item.__typename === 'StatusContext') &&
           isOptionalString((item as GhStatusContext).state) &&
           isOptionalString((item as GhCheckRun).conclusion),
       )
     : undefined;
+  const droppedAny =
+    rawRollup !== undefined &&
+    rollup !== undefined &&
+    rollup.length !== rawRollup.length;
   const latestRollup = rollup ? latestRollupEntries(rollup) : [];
   const failingChecks: string[] = [];
   const seenFailing = new Set<string>();
   let failingChecksTotal = 0;
+  const pendingChecks: string[] = [];
+  const seenPending = new Set<string>();
+  let pendingChecksTotal = 0;
   for (const item of latestRollup) {
-    if (!isFailingRollupEntry(item)) continue;
+    const pending = isPendingRollupEntry(item);
+    if (!isFailingRollupEntry(item) && !pending) continue;
     const name = rollupEntryLabel(item);
+    if (pending) {
+      if (name !== undefined) {
+        if (!seenPending.has(name)) {
+          seenPending.add(name);
+          pendingChecksTotal += 1;
+          if (pendingChecks.length < GITHUB_PR_VIEW_PENDING_CHECKS_MAX) {
+            pendingChecks.push(name);
+          }
+        }
+      } else {
+        pendingChecksTotal += 1;
+      }
+      continue;
+    }
     if (name !== undefined) {
       if (seenFailing.has(name)) continue;
       seenFailing.add(name);
@@ -1329,6 +1734,12 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
       failingChecksTotal += 1;
     }
   }
+  const singleActionsFailure = extractSingleActionsFailure(
+    entry.url,
+    entry.headRefOid,
+    latestRollup,
+    droppedAny,
+  );
   const view: GitHubPullRequestView = {
     url: entry.url,
     title: typeof entry.title === 'string' ? entry.title : '',
@@ -1339,6 +1750,11 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
     ...(failingChecksTotal > failingChecks.length
       ? { failingChecksTotal }
       : {}),
+    pendingChecks,
+    ...(pendingChecksTotal > pendingChecks.length
+      ? { pendingChecksTotal }
+      : {}),
+    ...(singleActionsFailure ? { singleActionsFailure } : {}),
   };
   // UNKNOWN (still computing) and anything unrecognised map to absent, so a
   // caller never overwrites a known value with a guess.
@@ -1346,9 +1762,25 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
     typeof entry.mergeable === 'string' ? entry.mergeable.toUpperCase() : '';
   if (mergeable === 'MERGEABLE') view.mergeable = 'mergeable';
   else if (mergeable === 'CONFLICTING') view.mergeable = 'conflicting';
+  if (typeof entry.isDraft === 'boolean') view.isDraft = entry.isDraft;
+  const headRefName = ghRefName(entry.headRefName);
+  if (headRefName !== undefined) view.headRefName = headRefName;
+  const baseRefName = ghRefName(entry.baseRefName);
+  if (baseRefName !== undefined) view.baseRefName = baseRefName;
+  const mergeStateStatus = mapMergeStateStatus(entry.mergeStateStatus);
+  if (mergeStateStatus !== null) view.mergeStateStatus = mergeStateStatus;
   const reviewDecision = mapReviewDecision(entry.reviewDecision);
   if (reviewDecision !== null) view.reviewDecision = reviewDecision;
   return view;
+}
+
+/** Exported for tests — the exec wrapper stays thin on purpose. */
+export function parseGhPrView(stdout: string): GitHubPullRequestView {
+  const parsed: unknown = JSON.parse(stdout);
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('unexpected gh output: expected a JSON object');
+  }
+  return parseGhPrViewEntry(parsed as GhPrViewEntry);
 }
 
 /**
@@ -1502,6 +1934,737 @@ export async function fetchGitHubPullRequestView(
       message: ghErrorMessage(error, 'gh pr view'),
     };
   }
+}
+
+// ── Verify one GitHub Actions job failure ──────────────────
+
+function parseBareEndpointHost(host: string): URL | undefined {
+  if (!host || host.startsWith('-') || canonicalGhRepoHost(host) !== host) {
+    return undefined;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(`https://${host}`);
+  } catch {
+    return undefined;
+  }
+  if (
+    parsed.username ||
+    parsed.password ||
+    parsed.pathname !== '/' ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    return undefined;
+  }
+  return parsed;
+}
+
+function isValidActionsJobCandidate(
+  candidate: GitHubPullRequestActionsFailure,
+): boolean {
+  return (
+    HEAD_SHA_PATTERN.test(candidate.headSha) &&
+    parseBareEndpointHost(candidate.host) !== undefined &&
+    isSafeOwnerRepo(candidate.repo) &&
+    Number.isSafeInteger(candidate.runId) &&
+    candidate.runId > 0 &&
+    Number.isSafeInteger(candidate.jobId) &&
+    candidate.jobId > 0 &&
+    typeof candidate.workflowName === 'string' &&
+    candidate.workflowName.trim().length > 0 &&
+    candidate.workflowName.length <= MAX_ACTIONS_IDENTITY_TEXT_LENGTH &&
+    typeof candidate.checkName === 'string' &&
+    candidate.checkName.trim().length > 0 &&
+    candidate.checkName.length <= MAX_ACTIONS_IDENTITY_TEXT_LENGTH &&
+    FAILING_CHECK_RUN_CONCLUSIONS.has(candidate.conclusion)
+  );
+}
+
+function matchesActionsApiRepoResource(
+  raw: unknown,
+  expectedHost: string,
+  expectedRepo: string,
+  kind: 'jobs' | 'runs',
+  expectedId: number,
+): boolean {
+  if (typeof raw !== 'string') return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    parsed.username ||
+    parsed.password
+  ) {
+    return false;
+  }
+  const parsedHost = canonicalGhRepoHost(parsed.host);
+  const hostOk =
+    parsedHost === expectedHost ||
+    (expectedHost === 'github.com' && parsedHost === 'api.github.com') ||
+    (/^[^./:]+\.ghe\.com$/i.test(expectedHost) &&
+      parsedHost === `api.${expectedHost}`);
+  if (!hostOk) return false;
+  const match = ACTIONS_API_RESOURCE_PATH_PATTERN.exec(parsed.pathname);
+  if (!match) return false;
+  const repo = `${match[1]}/${match[2]}`;
+  const id = parsePositiveSafeId(match[4]!);
+  return (
+    repo.toLowerCase() === expectedRepo.toLowerCase() &&
+    match[3] === kind &&
+    id === expectedId
+  );
+}
+
+/**
+ * Parse and cross-verify a `GET repos/<owner>/<repo>/actions/jobs/<jobId>`
+ * payload against the rollup candidate. Never guesses `runAttempt` or ignores
+ * mismatches: any missing or conflicting field returns `ambiguous` so callers
+ * omit `ciFailure` and preserve both deliveries.
+ */
+export function parseGhActionsJobFailure(
+  stdout: string,
+  candidate: GitHubPullRequestActionsFailure,
+):
+  | { kind: 'ok'; failure: VerifiedGitHubActionsFailure }
+  | { kind: 'ambiguous'; reason: string } {
+  if (!isValidActionsJobCandidate(candidate)) {
+    return { kind: 'ambiguous', reason: 'invalid Actions failure candidate' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { kind: 'ambiguous', reason: 'unparsable Actions job JSON' };
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      kind: 'ambiguous',
+      reason: 'Actions job payload is not an object',
+    };
+  }
+  const job = parsed as Record<string, unknown>;
+  if (typeof job['id'] !== 'number' || job['id'] !== candidate.jobId) {
+    return { kind: 'ambiguous', reason: 'Actions job id mismatch' };
+  }
+  if (typeof job['run_id'] !== 'number' || job['run_id'] !== candidate.runId) {
+    return { kind: 'ambiguous', reason: 'Actions job run_id mismatch' };
+  }
+  const runAttempt = job['run_attempt'];
+  if (
+    typeof runAttempt !== 'number' ||
+    !Number.isSafeInteger(runAttempt) ||
+    runAttempt <= 0
+  ) {
+    return {
+      kind: 'ambiguous',
+      reason: 'missing or invalid Actions run_attempt',
+    };
+  }
+  const headSha = job['head_sha'];
+  if (
+    typeof headSha !== 'string' ||
+    !HEAD_SHA_PATTERN.test(headSha) ||
+    headSha.toLowerCase() !== candidate.headSha.toLowerCase()
+  ) {
+    return { kind: 'ambiguous', reason: 'Actions job head_sha mismatch' };
+  }
+  const status =
+    typeof job['status'] === 'string' ? job['status'].toUpperCase() : '';
+  const conclusion =
+    typeof job['conclusion'] === 'string'
+      ? job['conclusion'].toUpperCase()
+      : '';
+  if (
+    status !== 'COMPLETED' ||
+    !FAILING_CHECK_RUN_CONCLUSIONS.has(conclusion) ||
+    conclusion !== candidate.conclusion
+  ) {
+    return {
+      kind: 'ambiguous',
+      reason: 'Actions job status or conclusion mismatch',
+    };
+  }
+  if (typeof job['name'] !== 'string' || job['name'] !== candidate.checkName) {
+    return { kind: 'ambiguous', reason: 'Actions job name mismatch' };
+  }
+  if (
+    typeof job['workflow_name'] !== 'string' ||
+    job['workflow_name'] !== candidate.workflowName
+  ) {
+    return { kind: 'ambiguous', reason: 'Actions job workflow_name mismatch' };
+  }
+  const htmlJob = parseActionsJobWebUrl(job['html_url']);
+  if (
+    !htmlJob ||
+    htmlJob.host !== candidate.host ||
+    htmlJob.repo.toLowerCase() !== candidate.repo.toLowerCase() ||
+    htmlJob.runId !== candidate.runId ||
+    htmlJob.jobId !== candidate.jobId
+  ) {
+    return { kind: 'ambiguous', reason: 'Actions job html_url mismatch' };
+  }
+  if (
+    job['url'] !== undefined &&
+    job['url'] !== null &&
+    !matchesActionsApiRepoResource(
+      job['url'],
+      candidate.host,
+      candidate.repo,
+      'jobs',
+      candidate.jobId,
+    )
+  ) {
+    return { kind: 'ambiguous', reason: 'Actions job url mismatch' };
+  }
+  if (
+    job['run_url'] !== undefined &&
+    job['run_url'] !== null &&
+    !matchesActionsApiRepoResource(
+      job['run_url'],
+      candidate.host,
+      candidate.repo,
+      'runs',
+      candidate.runId,
+    )
+  ) {
+    return { kind: 'ambiguous', reason: 'Actions job run_url mismatch' };
+  }
+  return {
+    kind: 'ok',
+    failure: {
+      headSha: candidate.headSha,
+      runId: candidate.runId,
+      runAttempt,
+      workflowName: candidate.workflowName,
+      checkName: candidate.checkName,
+    },
+  };
+}
+
+/**
+ * Bounded `gh api repos/<owner>/<repo>/actions/jobs/<jobId>` lookup for a
+ * single new GitHub Actions failure candidate, verifying repo/host/head/run/
+ * job/workflow/check and obtaining the exact `runAttempt`.
+ */
+export async function fetchGitHubActionsJobFailure(
+  candidate: GitHubPullRequestActionsFailure,
+  cwd: string,
+  env?: Readonly<Record<string, string | undefined>>,
+  options?: { signal?: AbortSignal },
+): Promise<FetchGitHubActionsJobFailureResult> {
+  if (!isValidActionsJobCandidate(candidate)) {
+    return { kind: 'ambiguous', reason: 'invalid Actions failure candidate' };
+  }
+  const parsedHost = parseBareEndpointHost(candidate.host);
+  if (!parsedHost) {
+    return { kind: 'ambiguous', reason: 'invalid Actions failure host' };
+  }
+  const cwdProblem = viewWorkingDirectoryProblem(cwd);
+  if (cwdProblem !== undefined) {
+    return { kind: 'failed', message: cwdProblem.message };
+  }
+  const hasPort = parsedHost.port.length > 0;
+  const hostArgs = hasPort ? [] : ['--hostname', parsedHost.hostname];
+  const childEnv = hasPort
+    ? { ...(env ?? process.env), GH_HOST: parsedHost.host }
+    : env;
+  const endpoint = `repos/${candidate.repo}/actions/jobs/${candidate.jobId}`;
+  let stdout: string;
+  try {
+    stdout = await runGh(
+      ['api', ...hostArgs, endpoint],
+      cwd,
+      childEnv,
+      GH_TIMEOUT_MS,
+      options?.signal,
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return {
+        kind: 'cli_unavailable',
+        ...fallbackBinaryField(ghEnv(childEnv), cwd),
+      };
+    }
+    return {
+      kind: 'failed',
+      message: ghErrorMessage(error, 'gh api'),
+      ...fallbackBinaryField(ghEnv(childEnv), cwd),
+    };
+  }
+  return parseGhActionsJobFailure(stdout, candidate);
+}
+
+// ── Batched GraphQL PR observation ─────────────────────────
+
+/**
+ * Maximum number of PRs combined into one `gh api graphql` view query.
+ * Bounded at 20 (`20 * 100 = 2,000` context nodes << GitHub's 500k node cap)
+ * to prevent 502/504 timeouts on busy repositories.
+ */
+export const GITHUB_PR_VIEW_BATCH_SIZE = 20;
+
+/**
+ * Maximum number of open PRs combined into one `gh api graphql` comment
+ * activity query (`15 * ~441 = ~6,615` nodes << GitHub's 500k node cap).
+ */
+export const GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE = 15;
+
+const GITHUB_PR_VIEW_MAX_CONTEXT_PAGES = 10;
+const GH_BATCH_TIMEOUT_MS = 20_000;
+
+const GH_PR_VIEW_BATCH_ROLLUP_FIELDS = `nodes {
+  __typename
+  ... on StatusContext {
+    context
+    state
+    createdAt
+  }
+  ... on CheckRun {
+    name
+    checkSuite {
+      workflowRun {
+        workflow {
+          name
+        }
+      }
+    }
+    status
+    conclusion
+    startedAt
+    completedAt
+    detailsUrl
+  }
+}
+pageInfo {
+  hasNextPage
+  endCursor
+}`;
+
+const GH_PR_VIEW_BATCH_FRAGMENT = `fragment PrViewFields on PullRequest {
+  url
+  title
+  headRefOid
+  headRefName
+  baseRefName
+  mergeable
+  mergeStateStatus
+  isDraft
+  reviewDecision
+  state
+  commits(last: 1) {
+    nodes {
+      commit {
+        oid
+        statusCheckRollup {
+          contexts(first: 100) {
+            ${GH_PR_VIEW_BATCH_ROLLUP_FIELDS}
+          }
+        }
+      }
+    }
+  }
+}`;
+
+const GH_PR_VIEW_PAGE_FRAGMENT = `fragment PrRollupContextPage on StatusCheckRollupContextConnection {
+  ${GH_PR_VIEW_BATCH_ROLLUP_FIELDS}
+}`;
+
+interface BatchOptions {
+  signal?: AbortSignal;
+  canStart?: () => boolean;
+}
+
+type BatchEnv = Readonly<Record<string, string | undefined>>;
+type ViewResult = FetchGitHubPullRequestViewResult;
+type CommentResult = FetchGitHubPullRequestCommentActivityResult;
+type BatchFailure = Exclude<ViewResult, { kind: 'ok' }>;
+
+interface BatchItem {
+  url: string;
+  urls: string[];
+  number: number;
+  first?: GhPrViewEntry;
+  contexts: unknown[];
+  cursors: Set<string>;
+  cursor?: string;
+}
+
+interface PageNode extends GhPrViewEntry {
+  commits?: {
+    nodes?: Array<{
+      commit?: {
+        oid?: string;
+        statusCheckRollup?: {
+          contexts?: {
+            nodes?: unknown[];
+            pageInfo?: { hasNextPage?: boolean; endCursor?: string };
+          };
+        } | null;
+      };
+    }>;
+  };
+}
+
+function consumeViewPage(
+  item: BatchItem,
+  node: PageNode,
+): ViewResult | undefined {
+  item.first ??= node;
+  const commit = node.commits?.nodes?.[0]?.commit;
+  if (!commit?.oid || commit.oid !== item.first.headRefOid)
+    throw new Error('inconsistent PR head');
+  const rollup = commit.statusCheckRollup;
+  if (rollup !== null || item.cursor) {
+    const contexts = rollup?.contexts;
+    const info = contexts?.pageInfo;
+    if (
+      !Array.isArray(contexts?.nodes) ||
+      typeof info?.hasNextPage !== 'boolean'
+    )
+      throw new Error('incomplete rollup');
+    for (const context of contexts.nodes) {
+      const run = context as {
+        __typename?: string;
+        checkSuite?: { workflowRun?: { workflow?: { name?: string } } };
+      } | null;
+      item.contexts.push(
+        run?.__typename === 'CheckRun'
+          ? {
+              ...run,
+              workflowName: run.checkSuite?.workflowRun?.workflow?.name,
+            }
+          : run,
+      );
+    }
+    if (info.hasNextPage) {
+      const cursor = info.endCursor;
+      if (
+        typeof cursor !== 'string' ||
+        !cursor ||
+        item.cursors.has(cursor) ||
+        item.cursors.size >= GITHUB_PR_VIEW_MAX_CONTEXT_PAGES - 1
+      )
+        throw new Error('invalid or excessive pagination');
+      item.cursors.add(cursor);
+      item.cursor = cursor;
+      return undefined;
+    }
+  }
+  return {
+    kind: 'ok',
+    view: parseGhPrViewEntry({
+      ...item.first,
+      statusCheckRollup: item.contexts,
+    }),
+  };
+}
+
+function batchQuery(items: BatchItem[], comments: boolean) {
+  const variables = ['$owner: String!', '$repo: String!'];
+  const args: string[] = [];
+  const aliases = items.map(({ number, cursor }, i) => {
+    let fields = comments ? '...PrCommentActivityFields' : '...PrViewFields';
+    if (cursor) {
+      variables.push(`$c${i}: String!`);
+      args.push('-f', `c${i}=${cursor}`);
+      fields = `commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $c${i}) { ...PrRollupContextPage } } } } }`;
+    }
+    return `pr${i}: pullRequest(number: ${number}) { ${fields} }`;
+  });
+  const fragment = comments
+    ? GH_PR_COMMENT_ACTIVITY_BATCH_FRAGMENT
+    : items[0].cursor
+      ? GH_PR_VIEW_PAGE_FRAGMENT
+      : GH_PR_VIEW_BATCH_FRAGMENT;
+  return [
+    '-f',
+    `query=query(${variables.join(', ')}) { repository(owner: $owner, name: $repo) { ${aliases.join('\n')} } }\n${fragment}`,
+    ...args,
+  ];
+}
+
+interface BatchError {
+  type?: string;
+  path?: unknown[];
+  message?: string;
+}
+
+function batchEnvelope(stdout: string) {
+  try {
+    return JSON.parse(stdout) as {
+      data?: { repository?: Record<string, PageNode> };
+      errors?: BatchError[];
+      message?: string;
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+async function runGroupedBatch<T extends ViewResult | CommentResult>(
+  urls: readonly string[],
+  cwd: string,
+  env: BatchEnv | undefined,
+  options: BatchOptions | undefined,
+  comments: boolean,
+  single: (
+    url: string,
+    cwd: string,
+    env?: BatchEnv,
+    options?: BatchOptions,
+  ) => Promise<T>,
+  consume: (item: BatchItem, node: PageNode) => T | undefined,
+  failure: (error: BatchFailure) => T,
+): Promise<Map<string, T>> {
+  const size = comments
+    ? GITHUB_PR_COMMENT_ACTIVITY_BATCH_SIZE
+    : GITHUB_PR_VIEW_BATCH_SIZE;
+  const results = new Map<string, T>();
+  const groups = new Map<string, Map<number, BatchItem>>();
+  const problem = viewWorkingDirectoryProblem(cwd);
+  for (const raw of urls) {
+    const url = pullRequestViewUrl(raw);
+    if (!url || problem) {
+      results.set(
+        raw,
+        failure(
+          !url
+            ? {
+                kind: 'failed',
+                reason: 'not_a_pr_url',
+                message: 'not a pull request URL',
+              }
+            : { kind: 'failed', ...problem! },
+        ),
+      );
+      continue;
+    }
+    const parsed = new URL(url);
+    const [, owner, repo, n] = PULL_REQUEST_URL_PATH.exec(parsed.pathname)!;
+    const key =
+      `${parsed.protocol}//${canonicalGhRepoHost(parsed.host)}/${owner}/${repo}`.toLowerCase();
+    let group = groups.get(key);
+    if (!group) {
+      group = new Map();
+      groups.set(key, group);
+    }
+    const number = Number(n);
+    const item: BatchItem = group.get(number) ?? {
+      url,
+      number,
+      urls: [],
+      contexts: [],
+      cursors: new Set(),
+    };
+    item.urls.push(raw);
+    group.set(number, item);
+  }
+  const put = (item: BatchItem, value: T) => {
+    for (const url of item.urls) results.set(url, value);
+  };
+  const limited = new Map<string, T>();
+  let unavailable: T | undefined;
+  const canStart = () =>
+    !options?.signal?.aborted && (options?.canStart?.() ?? true);
+  for (const group of groups.values()) {
+    const items = [...group.values()];
+    const parsed = new URL(items[0].url);
+    const host = canonicalGhRepoHost(parsed.host);
+    const [, owner, repo] = PULL_REQUEST_URL_PATH.exec(parsed.pathname)!;
+    const childEnv = parsed.port
+      ? { ...(env ?? process.env), GH_HOST: host }
+      : env;
+    const hostArgs = parsed.port ? [] : ['--hostname', host];
+    for (let offset = 0; offset < items.length; offset += size) {
+      let pending = items.slice(offset, offset + size);
+      const retry: BatchItem[] = [];
+      let timedOut = false;
+      if (pending.length === 1 || parsed.protocol === 'http:') {
+        retry.push(...pending);
+        pending = [];
+      }
+      while (pending.length && !limited.has(host) && !unavailable) {
+        if (!canStart()) return results;
+        const raw = await runGhRaw(
+          [
+            'api',
+            'graphql',
+            ...hostArgs,
+            '-f',
+            `owner=${owner}`,
+            '-f',
+            `repo=${repo}`,
+            ...batchQuery(pending, comments),
+          ],
+          cwd,
+          childEnv,
+          GH_BATCH_TIMEOUT_MS,
+          options?.signal,
+        );
+        if (raw.aborted || options?.signal?.aborted) return results;
+        if (raw.error?.code === 'ENOENT') {
+          unavailable = failure({
+            kind: 'cli_unavailable',
+            ...fallbackBinaryField(ghEnv(childEnv), cwd),
+          });
+          break;
+        }
+        // gh exits 1 even when stdout contains complete data for sibling aliases.
+        const envelope = batchEnvelope(raw.stdout);
+        const errors = Array.isArray(envelope?.errors)
+          ? envelope.errors.filter((e) => e && typeof e === 'object')
+          : [];
+        const rate = (e: BatchError) =>
+          e.type === 'RATE_LIMITED' ||
+          isGitHubRateLimitMessage(String(e.message ?? ''));
+        const failed = (message: string) =>
+          failure({
+            kind: 'failed',
+            reason: 'gh_failed',
+            message,
+            ...fallbackBinaryField(ghEnv(childEnv), cwd),
+          });
+        const throttled =
+          errors.some(rate) ||
+          isGitHubRateLimitMessage(raw.stderr) ||
+          isGitHubRateLimitMessage(String(envelope?.message ?? ''));
+        if (throttled) limited.set(host, failed('API rate limit exceeded'));
+        const repository = envelope?.data?.repository;
+        const globalError = errors.find(
+          (e) =>
+            e.path?.[0] !== 'repository' ||
+            !pending.some((_, i) => e.path?.[1] === `pr${i}`),
+        );
+        if (
+          !repository ||
+          globalError ||
+          (throttled && !errors.some(rate)) ||
+          (raw.error && !errors.length)
+        ) {
+          if (
+            !throttled &&
+            globalError?.path?.length === 1 &&
+            globalError.path[0] === 'repository' &&
+            ['NOT_FOUND', 'FORBIDDEN'].includes(globalError.type ?? '')
+          ) {
+            const result = failed(
+              globalError.type === 'NOT_FOUND'
+                ? typeof globalError.message === 'string' &&
+                  /could not resolve to a repository\b/i.test(
+                    globalError.message,
+                  )
+                  ? globalError.message.slice(0, GH_ERROR_RAW_MAX)
+                  : 'Could not resolve to a Repository'
+                : 'Repository access forbidden',
+            );
+            for (const item of pending) put(item, result);
+            pending = [];
+          }
+          timedOut = raw.error?.killed === true;
+          break;
+        }
+        const next: BatchItem[] = [];
+        for (const [i, item] of pending.entries()) {
+          const alias = `pr${i}`;
+          const local = errors.filter((e) => e.path?.[1] === alias);
+          const direct = local.find(
+            (e) =>
+              e.path?.length === 2 &&
+              (e.type === 'NOT_FOUND' ||
+                e.type === 'FORBIDDEN' ||
+                /could not resolve to a pullrequest\b/i.test(
+                  String(e.message),
+                )),
+          );
+          const node = repository[alias];
+          if (local.some(rate)) {
+            put(item, limited.get(host)!);
+            continue;
+          }
+          if (direct) {
+            const message =
+              typeof direct.message === 'string'
+                ? direct.message.slice(0, GH_ERROR_RAW_MAX)
+                : '';
+            put(
+              item,
+              failed(
+                direct.type === 'NOT_FOUND' &&
+                  !/could not resolve to a pullrequest\b/i.test(message)
+                  ? 'Could not resolve to a PullRequest'
+                  : message || 'Access forbidden',
+              ),
+            );
+          } else if (
+            local.length ||
+            !node ||
+            typeof node !== 'object' ||
+            Array.isArray(node)
+          ) {
+            retry.push(item);
+          } else {
+            try {
+              const result = consume(item, node);
+              if (result) put(item, result);
+              else next.push(item);
+            } catch {
+              retry.push(item);
+            }
+          }
+        }
+        pending = next;
+      }
+      let timeoutFailure: T | undefined;
+      for (const item of [...retry, ...pending]) {
+        const blocked = unavailable ?? limited.get(host) ?? timeoutFailure;
+        if (blocked) {
+          put(item, blocked);
+          continue;
+        }
+        if (!canStart()) return results;
+        const result = await single(item.url, cwd, env, options);
+        if (options?.signal?.aborted) return results;
+        put(item, result);
+        if (result.kind === 'cli_unavailable') unavailable = result;
+        if (result.kind === 'failed') {
+          if (isGitHubRateLimitMessage(result.message))
+            limited.set(host, result);
+          else if (
+            timedOut &&
+            ('reason' in result
+              ? result.reason === 'timed_out'
+              : /timed out/i.test(result.message))
+          )
+            timeoutFailure = result;
+        }
+      }
+    }
+  }
+  return results;
+}
+
+/** As with single views, callers must allowlist hosts before passing URLs. */
+export function fetchGitHubPullRequestViewsBatch(
+  urls: readonly string[],
+  cwd: string,
+  env?: BatchEnv,
+  options?: BatchOptions,
+) {
+  return runGroupedBatch<ViewResult>(
+    urls,
+    cwd,
+    env,
+    options,
+    false,
+    fetchGitHubPullRequestView,
+    consumeViewPage,
+    (error) => error,
+  );
 }
 
 // ── PR changed files ───────────────────────────────────────
@@ -1683,14 +2846,14 @@ export async function fetchGitHubPullRequestFiles(
 
 // ── Latest PR comment activity ─────────────────────────────
 
-// Bounded window: `comments(last: 1)` is the latest conversation comment, and
+// Bounded window: `comments(last: 1)` is the latest conversation comment,
 // `reviews(last: 20)` with `comments(last: 10)` covers recent submitted reviews
-// and inline comments (~221 max GraphQL nodes instead of 10,100). `body` is
-// checked for emptiness in memory only and is never returned or persisted.
-const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
-  repository(owner: $owner, name: $repo) {
-    pullRequest(number: $number) {
-      comments(last: 1) {
+// and inline comments, `reviewThreads(last: 100)` with each thread's first
+// comment review state counts unresolved submitted inline threads, and
+// `latestOpinionatedReviews(last: 20)` reads active approver logins (~441 max
+// GraphQL nodes instead of 10,100). `body` is checked for emptiness in memory
+// only and is never returned or persisted.
+const GH_PR_COMMENT_ACTIVITY_FIELDS = `      comments(last: 1) {
         nodes { id createdAt author { login } }
       }
       reviews(last: 20) {
@@ -1701,12 +2864,45 @@ const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $nu
           }
         }
       }
+      latestOpinionatedReviews(last: 20) {
+        nodes {
+          state
+          submittedAt
+          author { login }
+        }
+      }
+      reviewThreads(last: 100) {
+        pageInfo { hasPreviousPage }
+        nodes {
+          isResolved
+          comments(first: 1) {
+            nodes { pullRequestReview { state } }
+          }
+        }
+      }`;
+
+const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+${GH_PR_COMMENT_ACTIVITY_FIELDS}
     }
   }
 }`;
 
+const GH_PR_COMMENT_ACTIVITY_BATCH_FRAGMENT = `fragment PrCommentActivityFields on PullRequest {
+${GH_PR_COMMENT_ACTIVITY_FIELDS}
+}`;
+
 export interface GitHubPullRequestCommentActivity {
   latestComment?: SessionPrCommentActivity;
+  /** Unresolved submitted inline review threads in the last-100 window (0 when all resolved). */
+  unresolvedReviewThreads?: number;
+  /** True when unresolvedReviewThreads > 0 and earlier review threads exist outside the window. */
+  unresolvedReviewThreadsTruncated?: true;
+  /** True whenever earlier review threads exist outside the last-100 window, even if all visible threads are resolved. */
+  reviewThreadsHasPreviousPage?: true;
+  /** Active approving reviewer logins from `latestOpinionatedReviews(last: 20)`, newest first; empty when none. */
+  approvedBy?: string[];
 }
 
 export type FetchGitHubPullRequestCommentActivityResult =
@@ -1719,6 +2915,40 @@ function hasControlChar(value: string): boolean {
     const code = character.charCodeAt(0);
     return code <= 31 || code === 127;
   });
+}
+
+/**
+ * Render-safe bounded text for persisted PR activity: strips the characters
+ * that could reorder or hide what a UI renders, trims, and cuts at
+ * `maxLength` UTF-16 units (what the sidecar validators measure) without
+ * splitting a code point.
+ */
+export function sanitizeBoundedText(raw: string, maxLength: number): string {
+  const joined = Array.from(raw)
+    .filter((ch) => {
+      const code = ch.codePointAt(0) ?? 0;
+      // C0/C1 control characters, plus the bidi overrides, isolates and
+      // zero-width marks that could reorder or hide a rendered tooltip.
+      if (code <= 31 || (code >= 127 && code <= 159)) return false;
+      if (code >= 0x200b && code <= 0x200f) return false;
+      if (code >= 0x202a && code <= 0x202e) return false;
+      if (code >= 0x2066 && code <= 0x2069) return false;
+      return code !== 0xfeff;
+    })
+    .join('')
+    .trim();
+  // Cutting at a unit offset can split an astral character and persist a
+  // lone surrogate. Stop at the last whole code point that still fits.
+  let units = 0;
+  let end = 0;
+  for (const ch of joined) {
+    if (units + ch.length > maxLength) {
+      break;
+    }
+    units += ch.length;
+    end += ch.length;
+  }
+  return joined.slice(0, end);
 }
 
 function commentCandidate(
@@ -1762,31 +2992,10 @@ function commentNodes(value: unknown): unknown[] {
   return Array.isArray(nodes) ? nodes : [];
 }
 
-/** Parse the bounded GraphQL comment envelope into one latest visible item. */
-export function parseGhPrCommentActivity(
-  raw: string,
+/** Parse one GraphQL pullRequest node into bounded comment/thread/approver metadata. */
+function parseGhPrCommentActivityRecord(
+  record: Record<string, unknown>,
 ): GitHubPullRequestCommentActivity {
-  const parsed = JSON.parse(raw) as unknown;
-  if (parsed === null || typeof parsed !== 'object') {
-    throw new Error('gh api graphql returned no pull request data');
-  }
-  const envelope = parsed as Record<string, unknown>;
-  if (Array.isArray(envelope['errors']) && envelope['errors'].length > 0) {
-    throw new Error('gh api graphql returned errors');
-  }
-  const data = envelope['data'];
-  const repository =
-    data !== null && typeof data === 'object'
-      ? (data as Record<string, unknown>)['repository']
-      : undefined;
-  const pr =
-    repository !== null && typeof repository === 'object'
-      ? (repository as Record<string, unknown>)['pullRequest']
-      : undefined;
-  if (pr === null || typeof pr !== 'object') {
-    throw new Error('gh api graphql returned no pull request data');
-  }
-  const record = pr as Record<string, unknown>;
   const candidates: SessionPrCommentActivity[] = [];
   for (const node of commentNodes(record['comments'])) {
     const candidate = commentCandidate(node);
@@ -1814,7 +3023,151 @@ export function parseGhPrCommentActivity(
       left.id.localeCompare(right.id),
   );
   const latestComment = candidates.at(-1);
-  return latestComment ? { latestComment } : {};
+
+  const threadsContainer = record['reviewThreads'];
+  let unresolvedReviewThreads: number | undefined;
+  let unresolvedReviewThreadsTruncated: true | undefined;
+  let reviewThreadsHasPreviousPage: true | undefined;
+  if (
+    threadsContainer !== null &&
+    typeof threadsContainer === 'object' &&
+    !Array.isArray(threadsContainer)
+  ) {
+    const rawThreads = (threadsContainer as Record<string, unknown>)['nodes'];
+    if (Array.isArray(rawThreads)) {
+      let count = 0;
+      for (const thread of rawThreads) {
+        if (thread === null || typeof thread !== 'object') continue;
+        const threadRecord = thread as Record<string, unknown>;
+        if (threadRecord['isResolved'] !== false) continue;
+        const firstComment = commentNodes(threadRecord['comments'])[0];
+        if (firstComment !== null && typeof firstComment === 'object') {
+          const reviewNode = (firstComment as Record<string, unknown>)[
+            'pullRequestReview'
+          ];
+          if (
+            reviewNode !== null &&
+            typeof reviewNode === 'object' &&
+            (reviewNode as Record<string, unknown>)['state'] === 'PENDING'
+          ) {
+            continue;
+          }
+        }
+        count += 1;
+      }
+      unresolvedReviewThreads = count;
+      const pageInfo = (threadsContainer as Record<string, unknown>)[
+        'pageInfo'
+      ];
+      if (
+        pageInfo !== null &&
+        typeof pageInfo === 'object' &&
+        (pageInfo as Record<string, unknown>)['hasPreviousPage'] === true
+      ) {
+        reviewThreadsHasPreviousPage = true;
+        if (count > 0) {
+          unresolvedReviewThreadsTruncated = true;
+        }
+      }
+    }
+  }
+
+  const latestOpinionatedContainer = record['latestOpinionatedReviews'];
+  let approvedBy: string[] | undefined;
+  if (
+    latestOpinionatedContainer !== null &&
+    typeof latestOpinionatedContainer === 'object' &&
+    !Array.isArray(latestOpinionatedContainer)
+  ) {
+    const rawOpinionated = (
+      latestOpinionatedContainer as Record<string, unknown>
+    )['nodes'];
+    if (Array.isArray(rawOpinionated)) {
+      const byLoginKey = new Map<
+        string,
+        { login: string; submittedAtMs: number }
+      >();
+      for (const review of rawOpinionated) {
+        if (review === null || typeof review !== 'object') continue;
+        const reviewRecord = review as Record<string, unknown>;
+        if (reviewRecord['state'] !== 'APPROVED') continue;
+        const authorNode = reviewRecord['author'];
+        const rawLogin =
+          authorNode !== null && typeof authorNode === 'object'
+            ? (authorNode as Record<string, unknown>)['login']
+            : undefined;
+        if (typeof rawLogin !== 'string' || hasControlChar(rawLogin)) {
+          continue;
+        }
+        const login = sanitizeBoundedText(rawLogin, 100);
+        if (login.length === 0) {
+          continue;
+        }
+        const loginKey = login.toLowerCase();
+        const rawSubmittedAt = reviewRecord['submittedAt'];
+        const parsedMs =
+          typeof rawSubmittedAt === 'string' && rawSubmittedAt.length <= 64
+            ? Date.parse(rawSubmittedAt)
+            : Number.NaN;
+        const submittedAtMs = Number.isFinite(parsedMs)
+          ? parsedMs
+          : Number.NEGATIVE_INFINITY;
+        const existing = byLoginKey.get(loginKey);
+        if (!existing || submittedAtMs >= existing.submittedAtMs) {
+          byLoginKey.set(loginKey, { login, submittedAtMs });
+        }
+      }
+      approvedBy = [...byLoginKey.entries()]
+        .sort(([leftKey, left], [rightKey, right]) => {
+          if (left.submittedAtMs !== right.submittedAtMs) {
+            return right.submittedAtMs > left.submittedAtMs ? 1 : -1;
+          }
+          return leftKey.localeCompare(rightKey);
+        })
+        .map(([, entry]) => entry.login);
+    }
+  }
+
+  return {
+    ...(latestComment ? { latestComment } : {}),
+    ...(unresolvedReviewThreads !== undefined
+      ? { unresolvedReviewThreads }
+      : {}),
+    ...(unresolvedReviewThreadsTruncated
+      ? { unresolvedReviewThreadsTruncated: true }
+      : {}),
+    ...(reviewThreadsHasPreviousPage
+      ? { reviewThreadsHasPreviousPage: true }
+      : {}),
+    ...(approvedBy !== undefined ? { approvedBy } : {}),
+  };
+}
+
+/** Parse the bounded GraphQL comment envelope into one latest visible item. */
+export function parseGhPrCommentActivity(
+  raw: string,
+): GitHubPullRequestCommentActivity {
+  const parsed = JSON.parse(raw) as unknown;
+  if (parsed === null || typeof parsed !== 'object') {
+    throw new Error('gh api graphql returned no pull request data');
+  }
+  const envelope = parsed as Record<string, unknown>;
+  if (Array.isArray(envelope['errors']) && envelope['errors'].length > 0) {
+    throw new Error('gh api graphql returned errors');
+  }
+  const data = envelope['data'];
+  const repository =
+    data !== null && typeof data === 'object'
+      ? (data as Record<string, unknown>)['repository']
+      : undefined;
+  const pr =
+    repository !== null && typeof repository === 'object'
+      ? (repository as Record<string, unknown>)['pullRequest']
+      : undefined;
+  if (pr === null || typeof pr !== 'object') {
+    throw new Error('gh api graphql returned no pull request data');
+  }
+  return parseGhPrCommentActivityRecord(pr as Record<string, unknown>);
 }
 
 /**
@@ -1882,6 +3235,33 @@ export async function fetchGitHubPullRequestCommentActivity(
       ...fallbackBinaryField(ghEnv(childEnv), cwd),
     };
   }
+}
+
+export function fetchGitHubPullRequestCommentActivitiesBatch(
+  urls: readonly string[],
+  cwd: string,
+  env?: BatchEnv,
+  options?: BatchOptions,
+) {
+  return runGroupedBatch<CommentResult>(
+    urls,
+    cwd,
+    env,
+    options,
+    true,
+    fetchGitHubPullRequestCommentActivity,
+    (_item, node) => {
+      const record = node as Record<string, unknown>;
+      if (!record['comments'] || !record['reviews'])
+        throw new Error('incomplete PR activity');
+      return { kind: 'ok', ...parseGhPrCommentActivityRecord(record) };
+    },
+    (error) => {
+      if (error.kind === 'cli_unavailable') return error;
+      const { message, binary } = error;
+      return { kind: 'failed', message, ...(binary ? { binary } : {}) };
+    },
+  );
 }
 
 // ── Create PR ──────────────────────────────────────────────

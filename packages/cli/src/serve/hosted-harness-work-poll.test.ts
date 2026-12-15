@@ -219,6 +219,7 @@ describe('Hosted Harness work poll', () => {
     expect(contract.features).toContain('work-pull/1');
     expect(contract.features).toContain('holder-channel/1');
     expect(contract.features).toContain('first-placement/1');
+    expect(contract.features).toContain('boot-lease/1');
     expect(self.loads[0]).toEqual({
       path: `/session/${SESSION_ID}/load`,
       headers: {
@@ -545,6 +546,71 @@ describe('Hosted Harness work poll', () => {
         waitMillis: 20_000,
       }),
     );
+  });
+
+  it('polls briefly only while its claim loads take every cold-open slot', async () => {
+    let loadDone = false;
+    const java = await controlPlane((poll) =>
+      poll === 1
+        ? {
+            status: 200,
+            body: {
+              claims: [claim],
+              requests: [
+                {
+                  requestId: 'decision-1',
+                  tenantId: 'tenant-a',
+                  sessionId: '33333333-3333-4333-8333-333333333333',
+                  placementEpoch: 2,
+                  method: 'POST',
+                  path: '/session/33333333-3333-4333-8333-333333333333/decision',
+                  headers: {},
+                  body: null,
+                  deadline: Date.now() + 30_000,
+                },
+              ],
+            },
+          }
+        : loadDone
+          ? undefined
+          : { status: 200, body: { claims: [], requests: [] } },
+    );
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const app = express();
+    app.get('/capabilities', (_req, res) => {
+      res.json(DEFAULT_CAPABILITIES);
+    });
+    app.post('/session/:id/decision', (_req, res) => {
+      res.status(202).json({});
+    });
+    app.post('/session/:id/load', async (_req, res) => {
+      await finished;
+      res.json({});
+    });
+    // The slot stays taken after the load, as when the Session limit is full.
+    let polled = 0;
+    start(java.url, localDispatch(app), () => (polled++ === 0 ? 1 : 0));
+
+    await vi.waitFor(() => expect(java.polls.length).toBeGreaterThan(2));
+    expect(java.polls[0]!.body).toMatchObject({
+      freeSlots: 1,
+      waitMillis: 20_000,
+    });
+    expect(java.polls[2]!.body).toMatchObject({
+      freeSlots: 0,
+      waitMillis: 250,
+    });
+    finish();
+    await vi.waitFor(() =>
+      expect(java.polls.at(-1)!.body).toMatchObject({
+        freeSlots: 0,
+        waitMillis: 20_000,
+      }),
+    );
+    loadDone = true;
   });
 
   it('counts only delivered prompts against its Turn slots, and frees a refused prompt once its refusal is posted', async () => {
@@ -986,6 +1052,7 @@ describe('Hosted Harness work poll', () => {
     await vi.waitFor(() => expect(loadEvents).toEqual(['claim-start']));
     // An unrelated Session's request runs while the claim load is still open.
     await vi.waitFor(() => expect(otherCalls).toEqual([otherSessionId]));
+    await vi.waitFor(() => expect(java.replies).toHaveLength(1));
     expect(java.replies.map((reply) => reply.target)).toEqual([
       'other-session-call:reply',
     ]);
@@ -1257,6 +1324,42 @@ describe('Hosted Harness work poll', () => {
     expect(logged()).toContain(
       'qwen serve: Harness work poll stalled; stopped writer renewal of 1 held Session(s)',
     );
+  });
+
+  it('renews its held writers once a poll reply carries a new boot lease epoch', async () => {
+    const epochs = [undefined, 1, 1, 2, 2];
+    const java = await controlPlane((poll) =>
+      poll <= epochs.length
+        ? {
+            status: 200,
+            body: {
+              claims: [],
+              ...(epochs[poll - 1] === undefined
+                ? {}
+                : { bootLeaseEpoch: epochs[poll - 1] }),
+            },
+          }
+        : undefined,
+    );
+    const self = await harness();
+    const renewWriters = vi.fn();
+    stops.add(
+      startHostedHarnessWorkPoll({
+        workUrl: java.url,
+        dispatch: self.dispatch,
+        token: 'harness-secret',
+        contract,
+        freeSlots: () => 3,
+        owns: () => true,
+        stopWriterRenewal: () => {},
+        renewWriters,
+        pauseMs: 20,
+      }),
+    );
+
+    await vi.waitFor(() => expect(java.polls).toHaveLength(epochs.length + 1));
+    // The first epoch seen sets the baseline; only the move to 2 renews.
+    expect(renewWriters).toHaveBeenCalledTimes(1);
   });
 
   it('stops writer renewal when a claim load finishes after polls have stalled', async () => {

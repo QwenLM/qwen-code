@@ -16,13 +16,27 @@ import {
   boundActionTemplateEntries,
   resolveBoundActionTemplate,
   validateBoundActionEntries,
-  PR_BINDING_ROLES,
   type BoundActionKeyVocabulary,
-} from '@qwen-code/channel-base';
-import {
-  PR_TRANSITION_TYPES,
-  type PrTransitionType,
-} from './pr-watch-store.js';
+} from '@qwen-code/channel-base/bound-session-prompt';
+import { PR_BINDING_ROLES } from '@qwen-code/channel-base/types';
+
+export type PrTransitionType =
+  | 'ci_failure'
+  | 'merge_conflict'
+  | 'head_change'
+  | 'state_change';
+
+/**
+ * The closed transition vocabulary. Exported so the operator setting's
+ * validation and the persisted-entry check cannot drift apart.
+ */
+export const PR_TRANSITION_TYPES: ReadonlySet<PrTransitionType> =
+  new Set<PrTransitionType>([
+    'ci_failure',
+    'merge_conflict',
+    'head_change',
+    'state_change',
+  ]);
 
 export const SESSION_PR_WATCH_EVENTS_ENV = 'QWEN_SESSION_PR_WATCH_EVENTS';
 export const SESSION_PR_WATCH_WAKE_DORMANT_ENV =

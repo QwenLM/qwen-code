@@ -37,6 +37,7 @@ import {
   buildApiHistoryFromConversation,
   computeUniqueBranchTitle,
   getApiHistoryPromptId,
+  markApiHistoryPrompt,
   normalizeDerivedBranchTitle,
   getResumePromptTokenCount,
   getResumeTokenCounts,
@@ -68,6 +69,10 @@ import {
   removeSessionPromptTimeSidecar,
 } from './session-prompt-time-sidecar.js';
 import { SessionWriterLostError } from './session-writer-lease.js';
+import {
+  collectMicrocompactionEdits,
+  microcompactHistory,
+} from './microcompaction/microcompact.js';
 import {
   content,
   fnCall,
@@ -655,6 +660,9 @@ describe('SessionService', () => {
       if (mode === 'fork') {
         vi.mocked(jsonl.parseLineTolerant).mockImplementation(
           actualJsonl.parseLineTolerant,
+        );
+        vi.mocked(jsonl.parseLineTolerantWithIntegrity).mockImplementation(
+          actualJsonl.parseLineTolerantWithIntegrity,
         );
       }
       if (mode === 'write') {
@@ -1575,7 +1583,10 @@ describe('SessionService', () => {
       expect(loaded?.conversation.messages).toHaveLength(2);
       expect(vi.mocked(jsonl.read)).toHaveBeenCalledWith(
         expect.stringContaining(`/chats/archive/${sessionIdB}.jsonl`),
-        { onIncompleteRead: expect.any(Function) },
+        {
+          maxBytes: SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+          onIncompleteRead: expect.any(Function),
+        },
       );
       expect(statSyncSpy).toHaveBeenCalledTimes(1);
     });
@@ -2005,8 +2016,8 @@ describe('SessionService', () => {
 
       expect(assertCanMutate).toHaveBeenCalledOnce();
       // One fence check per cleanup step: main's goal + artifact-summary +
-      // branch sidecars (11) plus prompt-time sidecar removal (1) → 12.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(12);
+      // branch sidecars (11) plus prompt-time (1) and attribution (1) → 13.
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(13);
       expect(removeOrganizationSpy).toHaveBeenCalledWith(sessionIdA, {
         assertCanCommit: assertCleanupOwned,
       });
@@ -4060,8 +4071,27 @@ describe('SessionService', () => {
   });
 
   describe('readGeneratedUiStates', () => {
+    let realPath: RealDisk['realPath'];
+    let service: SessionService;
+    let cwd: string;
+    useRealDisk(
+      'generated-ui-states-',
+      (disk) => ({ realPath, service, cwd } = disk),
+      'fork',
+    );
     const [sessionId] = realDiskIds;
     const cardId = 'gc_aaaaaaaaaaaaaaaaaaaaaa';
+    const writeTranscript = (records: Line[]) => {
+      const chatsDir = realPath.join(
+        service['storage'].getProjectDir(),
+        'chats',
+      );
+      fs.mkdirSync(chatsDir, { recursive: true });
+      writeJsonl(
+        realPath.join(chatsDir, `${sessionId}.jsonl`),
+        records.map((record) => ({ ...record, cwd })),
+      );
+    };
     const prompt = msgLine(sessionId, 'prompt', null, 'user', 0, 'hello');
     const answer = (uuid: string, parentUuid: string) =>
       msgLine(sessionId, uuid, parentUuid, 'assistant', 2, 'answer');
@@ -4085,20 +4115,16 @@ describe('SessionService', () => {
     ])(
       'reports an active transcript with %s as unavailable',
       async (_, tail) => {
-        vi.mocked(jsonl.readLines).mockResolvedValueOnce([
-          prompt,
-          save('prompt', 1, 'retained'),
-          ...tail,
-        ]);
+        writeTranscript([prompt, save('prompt', 1, 'retained'), ...tail]);
 
-        await expect(
-          sessionService.readGeneratedUiStates(sessionId),
-        ).resolves.toEqual({ unavailable: true });
+        await expect(service.readGeneratedUiStates(sessionId)).resolves.toEqual(
+          { unavailable: true },
+        );
       },
     );
 
     it('restores state after a rewind despite broken abandoned ancestry', async () => {
-      vi.mocked(jsonl.readLines).mockResolvedValueOnce([
+      writeTranscript([
         prompt,
         save('prompt', 1, 'retained'),
         answer('abandoned', 'missing'),
@@ -4109,9 +4135,7 @@ describe('SessionService', () => {
         }),
       ]);
 
-      await expect(
-        sessionService.readGeneratedUiStates(sessionId),
-      ).resolves.toEqual({
+      await expect(service.readGeneratedUiStates(sessionId)).resolves.toEqual({
         states: new Map([[cardId, { revision: 1, value: 'retained' }]]),
         maxRevision: 2,
       });
@@ -4310,12 +4334,6 @@ describe('SessionService', () => {
         states: new Map(),
         maxRevision: 0,
       });
-      const actualJsonl = await vi.importActual<
-        typeof import('../utils/jsonl-utils.js')
-      >('../utils/jsonl-utils.js');
-      vi.mocked(jsonl.readLinesWithIntegrity).mockImplementation(
-        actualJsonl.readLinesWithIntegrity,
-      );
       fs.unlinkSync(file);
       fs.mkdirSync(file);
       await expect(service.readGeneratedUiStates(oldId)).resolves.toEqual({
@@ -4441,6 +4459,55 @@ describe('SessionService', () => {
       expect(approvalRecords[0].systemPayload).toEqual({ mode: 'default' });
     });
 
+    it('replays cleared images and files in forks of the session', async () => {
+      const image = { inlineData: { mimeType: 'image/png', data: 'YQ==' } };
+      const media = [
+        image,
+        {
+          fileData: { mimeType: 'application/pdf', fileUri: 'file:///old.pdf' },
+        },
+        image,
+      ];
+      const prompts = media.map((part, index): Content => {
+        const message: Content = { role: 'user', parts: [part] };
+        markApiHistoryPrompt(message, `${oldId}########${index + 2}`);
+        return message;
+      });
+      const compacted = microcompactHistory(
+        prompts,
+        null,
+        { toolResultsNumToKeep: 1 },
+        { force: true },
+      ).history;
+      const edits = collectMicrocompactionEdits(prompts, compacted);
+      const { file } = seedSession([
+        ...prompts.map((message, index) =>
+          msg(
+            `media-${index}`,
+            index === 0 ? 'u2' : `media-${index - 1}`,
+            'user',
+            index + 2,
+            '',
+            { message, promptId: getApiHistoryPromptId(message) },
+          ),
+        ),
+        sys('clear-media', 'media-2', 'microcompaction', 5, { edits }),
+      ]);
+      const firstFork = await fork();
+      const secondFork = await service.forkSession(newId, nestedId);
+
+      for (const filePath of [file, firstFork.filePath, secondFork.filePath]) {
+        const history = buildApiHistoryFromConversation({
+          messages: readJsonl(filePath),
+        });
+        expect(history.slice(-3).map(({ parts }) => parts)).toEqual([
+          [{ text: '[Old inline media cleared: image/png]' }],
+          [{ text: '[Old inline media cleared: application/pdf]' }],
+          [image],
+        ]);
+      }
+    });
+
     it('remaps persisted telemetry prompt ids into the fork', async () => {
       seedSession([
         sys('telemetry-1', 'u2', 'ui_telemetry', 2, {
@@ -4558,6 +4625,32 @@ describe('SessionService', () => {
       });
       expect(telemetry.systemPayload.uiEvent).not.toHaveProperty('promptId');
       expect(telemetry.systemPayload.uiEvent).not.toHaveProperty('prompt_id');
+    });
+
+    it('slims response_text when copying telemetry into a fork', async () => {
+      const legacy = {
+        'event.name': 'qwen-code.api_response',
+        response_text: 'legacy',
+        prompt_id: `${oldId}#Explore#0`,
+      };
+      seedSession([
+        sys('telemetry-slim', 'u2', 'ui_telemetry', 2, { uiEvent: legacy }),
+      ]);
+      const result = await fork();
+      const slimmed = readJsonl(result.filePath).find(
+        (r) => r.uuid === 'telemetry-slim',
+      );
+      expect(slimmed.systemPayload.uiEvent).not.toHaveProperty('response_text');
+      expect(slimmed.systemPayload.uiEvent.prompt_id).toBe(
+        `${newId}#Explore#0`,
+      );
+      const source = readJsonl(transcriptPath(oldId)).find(
+        (r) => r.uuid === 'telemetry-slim',
+      );
+      expect(source.systemPayload.uiEvent).toHaveProperty(
+        'response_text',
+        'legacy',
+      );
     });
 
     it('remaps record and chat_compression promptIds into the fork', async () => {

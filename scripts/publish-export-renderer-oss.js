@@ -298,7 +298,7 @@ async function publishOrVerifyExportRenderer(
         continue;
       }
       console.log(
-        `Uploading export renderer ${asset.file} to oss://${args.bucket}/${asset.objectKey} (${existing.reason})...`,
+        `Uploading export renderer ${asset.file} to oss://${args.bucket}/${asset.objectKey} (public probe returned ${existing.reason})...`,
       );
       uploadAssetToOss(
         asset,

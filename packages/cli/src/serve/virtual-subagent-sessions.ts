@@ -10,14 +10,19 @@ import { createReadStream } from 'node:fs';
 import readline from 'node:readline';
 import {
   getSubagentSessionDir,
-  isProcessRunning,
+  readAgentMeta,
+} from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import { isProcessRunning } from '@qwen-code/qwen-code-core/agents/workflow-checkpoint.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
   parseLineTolerant,
   read as readJsonl,
-  readAgentMeta,
-  Storage,
-  type ChatRecord,
-  type SessionTranscriptCursorState,
-  type SessionTranscriptRecordPage,
+} from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
+import { restoreToolResultDisplayEnvelope } from '@qwen-code/qwen-code-core/utils/tool-result-display-envelope.js';
+import type {
+  ChatRecord,
+  SessionTranscriptCursorState,
+  SessionTranscriptRecordPage,
 } from '@qwen-code/qwen-code-core';
 import {
   EventBus,
@@ -179,9 +184,13 @@ function findToolCallMetrics(
   records: readonly ChatRecord[],
   toolCallId: string,
 ): ToolCallMetrics {
-  const toolResult = records.find(
+  const rawResult = records.find(
     (record) => record.toolCallResult?.callId === toolCallId,
   )?.toolCallResult;
+  const toolResult = rawResult
+    ? restoreToolResultDisplayEnvelope({ toolCallResult: rawResult })
+        .toolCallResult
+    : undefined;
   const display = asRecord(toolResult?.resultDisplay);
   const summary = asRecord(display?.['executionSummary']);
   return {
