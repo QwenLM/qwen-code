@@ -229,6 +229,50 @@ describe('StandaloneAuth OAuth login integration', () => {
     },
   );
 
+  it('keeps the config request latched after a deterministic 404', async () => {
+    let configCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/capabilities')) {
+          return jsonResponse({ error: 'Unauthorized' }, 401);
+        }
+        if (url.endsWith('/auth/oauth/config')) {
+          configCalls += 1;
+          return jsonResponse({}, 404);
+        }
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <StandaloneAuth baseUrl={window.location.origin}>
+          {() => <div>connected</div>}
+        </StandaloneAuth>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(configCalls).toBe(1);
+    expect(container.textContent).not.toContain('Sign in with GitHub');
+
+    const form = container.querySelector('form');
+    expect(form).toBeTruthy();
+    await act(async () => {
+      form!.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(configCalls).toBe(1);
+    expect(container.textContent).not.toContain('Sign in with GitHub');
+  });
+
   it('scrubs ?oauth_error= from URL and shows localized Chinese error copy and provider button', async () => {
     window.history.replaceState(null, '', '/?oauth_error=not_authorized');
     vi.stubGlobal(

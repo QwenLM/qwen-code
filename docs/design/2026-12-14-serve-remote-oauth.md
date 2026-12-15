@@ -104,6 +104,7 @@ All new routes are **process-global** and scoped exclusively to the **`primary` 
 4. **Cold-Start Bootstrap (`packages/cli/src/serve/run-qwen-serve.ts`)**:
    - `createDelegatingServeApp` treats `/auth/oauth/config`, `/auth/oauth/login/*`, and `/auth/oauth/callback/*` as pre-auth routes and shares the same OAuth session authenticator across `bootstrapApp` and `runtimeApp`.
    - During the bootstrap phase, OAuth login/callback routes mount the configured rate limiter when rate limiting is enabled, so login-initiation churn is throttled before the runtime app is ready.
+   - The bootstrap pre-auth limiter stays active while `bootstrapApp` remains the fallback after a recoverable runtime startup failure; it is disposed only during terminal server shutdown, with the runtime app's limiter disposed on per-runtime teardown.
 
 ### 5. Web Shell Integration
 

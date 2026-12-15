@@ -39,12 +39,37 @@ vi.mock('./rate-limit.js', async (importOriginal) => {
   };
 });
 
+import * as acpBridge from '@qwen-code/acp-bridge/bridge';
+import * as serverModule from './server.js';
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 import { getRateLimiter } from './rate-limit.js';
-import './server.js';
 import './core-runtime.js';
 import './remote-oauth/bootstrap.js';
 import '../config/settings.js';
+
+function writeOAuthConfig(dir: string): string {
+  const oauthConfigPath = path.join(dir, 'oauth.json');
+  fs.writeFileSync(
+    oauthConfigPath,
+    JSON.stringify({
+      enabled: true,
+      publicOrigin: 'http://127.0.0.1:4170',
+      persistSessions: false,
+      providers: [
+        {
+          id: 'github',
+          type: 'github',
+          clientId: 'cid',
+          clientSecret: 'secret',
+          webBaseUrl: 'http://127.0.0.1:9',
+          apiBaseUrl: 'http://127.0.0.1:9',
+          allowedSubjects: ['42'],
+        },
+      ],
+    }),
+  );
+  return oauthConfigPath;
+}
 
 const SNAPSHOT: BridgeDaemonStatusSnapshot = {
   limits: {
@@ -121,26 +146,7 @@ describe('runQwenServe bootstrap rate limiter wiring', () => {
   it('samples and disposes the bootstrap pre-auth limiter alongside the runtime app', async () => {
     const workspace = path.join(tmpDir, 'project');
     fs.mkdirSync(workspace);
-    const oauthConfigPath = path.join(tmpDir, 'oauth.json');
-    fs.writeFileSync(
-      oauthConfigPath,
-      JSON.stringify({
-        enabled: true,
-        publicOrigin: 'http://127.0.0.1:4170',
-        persistSessions: false,
-        providers: [
-          {
-            id: 'github',
-            type: 'github',
-            clientId: 'cid',
-            clientSecret: 'secret',
-            webBaseUrl: 'http://127.0.0.1:9',
-            apiBaseUrl: 'http://127.0.0.1:9',
-            allowedSubjects: ['42'],
-          },
-        ],
-      }),
-    );
+    const oauthConfigPath = writeOAuthConfig(tmpDir);
 
     const samplerCallbacks: Array<() => void> = [];
     const realSetInterval = globalThis.setInterval;
@@ -198,4 +204,62 @@ describe('runQwenServe bootstrap rate limiter wiring', () => {
     expect(disposedApps).toContain(bootstrapApp);
     expect(bootstrapDispose).toHaveBeenCalledTimes(1);
   }, 45_000);
+
+  it('keeps the bootstrap pre-auth limiter enforcing after a failed runtime startup', async () => {
+    const workspace = path.join(tmpDir, 'project');
+    fs.mkdirSync(workspace);
+    const oauthConfigPath = writeOAuthConfig(tmpDir);
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(() =>
+      makeFakeBridge(),
+    );
+    const realCreateServeApp = serverModule.createServeApp;
+    vi.spyOn(serverModule, 'createServeApp').mockImplementation((...args) => {
+      const app = realCreateServeApp(...args);
+      const acpHandle = app.locals['acpHandle'] as {
+        attachServer?: (server: unknown) => void;
+      };
+      Object.defineProperty(acpHandle, 'attachServer', {
+        configurable: true,
+        value: () => {
+          throw new Error('runtime boom');
+        },
+      });
+      return app;
+    });
+
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        serveWebShell: false,
+        rateLimit: true,
+        rateLimitRead: 1,
+        rateLimitWindowMs: 60_000,
+        oauthConfig: oauthConfigPath,
+      },
+      {
+        preheatBridge: false,
+        trustedWorkspace: true,
+        daemonLogBaseDir: path.join(tmpDir, 'debug'),
+        resolveOnListen: true,
+      },
+    );
+    await handle.runtimeReady.catch(() => undefined);
+
+    const configRes = await fetch(`${handle.url}/auth/oauth/config`);
+    expect(configRes.status).toBe(200);
+    const first = await fetch(`${handle.url}/auth/oauth/login/github`, {
+      redirect: 'manual',
+    });
+    expect(first.status).toBe(302);
+    const second = await fetch(`${handle.url}/auth/oauth/login/github`, {
+      redirect: 'manual',
+    });
+    expect(second.status).toBe(429);
+
+    await handle.close();
+    handle = undefined;
+  }, 60_000);
 });

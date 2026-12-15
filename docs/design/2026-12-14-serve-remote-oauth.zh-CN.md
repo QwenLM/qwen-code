@@ -104,6 +104,7 @@ OAuth 配置位于操作员级 settings 作用域（`user`、`system`、`system-
 4. **冷启动 Bootstrap（`packages/cli/src/serve/run-qwen-serve.ts`）**：
    - `createDelegatingServeApp` 将 `/auth/oauth/config`、`/auth/oauth/login/*`、`/auth/oauth/callback/*` 纳入 pre-auth 放行，并在 `bootstrapApp` 与 `runtimeApp` 间共享同一套 OAuth 会话验证器。
    - Bootstrap 阶段的 OAuth 登录/回调路由在启用限流时同样挂载配置的限流器，避免 runtime app 就绪前登录发起请求冲击。
+   - 可恢复的 runtime 启动失败后，`bootstrapApp` 继续作为回退服务，其预鉴权限流器保持生效；该限流器只在服务器最终关闭时销毁，runtime app 的限流器仍在单次 runtime teardown 时销毁。
 
 ### 5. Web Shell 端到端集成
 

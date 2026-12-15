@@ -5032,7 +5032,7 @@ async function runQwenServeImpl(
       }
     }
 
-    disposeRateLimiters([app, bootstrapApp], (err) => {
+    disposeRateLimiters([app], (err) => {
       daemonLog.warn(
         `rate limiter dispose error: ${
           err instanceof Error ? err.message : String(err)
@@ -11094,6 +11094,13 @@ async function runQwenServeImpl(
                 }
                 startProcessRegistryShutdown();
                 disposeRuntimeAppResources(appForCleanup);
+                disposeRateLimiters([bootstrapApp], (err) => {
+                  daemonLog.warn(
+                    `rate limiter dispose error: ${
+                      err instanceof Error ? err.message : String(err)
+                    }`,
+                  );
+                });
                 disposeDaemonEventLoopMonitor();
                 // Writer terminals are already in flight. Stop the worker
                 // before tearing down the bridge state it is attached to.
