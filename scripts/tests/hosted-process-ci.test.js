@@ -968,9 +968,10 @@ describe('Hosted real-process gates', () => {
     ['hosted-harness-mysql', 306, 339, 33],
     // Thirty deterministic E2E arms at 10 each plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
-    // bound-session rig at 10; the capped MySQL tool staging at 10; the
-    // allowance is ~13 minutes of setup plus 2.
-    ['hosted-failover-e2e', 330, 345, 15],
+    // bound-session rig at 10 plus the managed-local serve smoke at 10;
+    // the capped MySQL tool staging at 10; the allowance is ~13 minutes of
+    // setup plus 2.
+    ['hosted-failover-e2e', 340, 355, 15],
   ])(
     'keeps the %s job ceiling above its summed step ceilings',
     (name, steps, ceiling, allowance) => {
@@ -1008,14 +1009,15 @@ describe('Hosted real-process gates', () => {
     expect(job.services).toBeUndefined();
     expect(job.env.QWEN_E2E_REGISTER_STORAGE).toBe('1');
     // Every arm the job runs has a row above, so none runs unpinned. The
-    // PR-watch bound-session rig is not one of the failover arm rows; it is
-    // pinned by its own case below.
+    // PR-watch bound-session rig and the managed-local serve smoke are not
+    // failover arm rows; each is pinned by its own case below.
     expect(
       job.steps
         .filter(
           (step) =>
             /^Run .* E2E$/.test(step.name ?? '') &&
-            step.name !== 'Run managed PR-watch bound-session E2E',
+            step.name !== 'Run managed PR-watch bound-session E2E' &&
+            step.name !== 'Run managed-local serve smoke E2E',
         )
         .map((step) => step.name)
         .sort(),
@@ -1083,6 +1085,42 @@ describe('Hosted real-process gates', () => {
     expect(step.if).toBe(
       "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}",
     );
+  });
+
+  it('pins the managed-local serve smoke into the Hosted failover job', () => {
+    const script = 'test:e2e:managed-local-smoke';
+    expect(pkg.scripts[script]).toBe(
+      'node scripts/run-managed-local-smoke.mjs',
+    );
+    expect(
+      existsSync(
+        new URL('../../scripts/run-managed-local-smoke.mjs', import.meta.url),
+      ),
+    ).toBe(true);
+    const job = java.jobs['hosted-failover-e2e'];
+    const step = job.steps.find(
+      (s) => s.name === 'Run managed-local serve smoke E2E',
+    );
+    expect(step).toBeDefined();
+    expect(step.run).toContain(`npm run ${script}`);
+    expect(step['timeout-minutes']).toBe(10);
+    expect(step['continue-on-error']).toBeUndefined();
+    const bundle = job.steps.findIndex(
+      (s) => s.name === 'Install, build and bundle CLI',
+    );
+    const pack = job.steps.findIndex(
+      (s) => s.name === 'Package the Managed Agent server',
+    );
+    const install = job.steps.findIndex(
+      (s) => s.name === 'Install MySQL binaries for the failover E2E',
+    );
+    expect(bundle).toBeGreaterThan(-1);
+    expect(pack).toBeGreaterThan(bundle);
+    expect(install).toBeGreaterThan(pack);
+    const smokeIndex = job.steps.indexOf(step);
+    expect(smokeIndex).toBeGreaterThan(pack);
+    expect(smokeIndex).toBeLessThan(install);
+    expect(step.if).toBe('${{ !cancelled() }}');
   });
 
   it.each(failoverArms)(
