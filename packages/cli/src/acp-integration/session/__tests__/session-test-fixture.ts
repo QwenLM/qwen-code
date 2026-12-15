@@ -757,6 +757,30 @@ function pinLegacyLoop(): void {
   mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(false);
 }
 
+/**
+ * Has the mocked chat count a user-content push for each send, as LlmChat
+ * pushes each request's message into history: the shared loop tells a sent
+ * message from an unsent one, and one response from the next, by that count.
+ */
+function countChatPushes(): void {
+  mockChat.getUserContentPushCount = vi.fn(
+    () => vi.mocked(mockChat.sendMessageStream).mock.calls.length,
+  );
+}
+
+/**
+ * Has the mocked chat report `tokens` as the last prompt's size once
+ * `afterSends` requests went out; the client checks the session token limit
+ * against it before each request.
+ */
+function reportLastPromptTokens(tokens: number, afterSends = 0): void {
+  mockChat.getLastPromptTokenCount = vi.fn(() =>
+    vi.mocked(mockChat.sendMessageStream).mock.calls.length >= afterSends
+      ? tokens
+      : 0,
+  );
+}
+
 export {
   debugLoggerWarnSpy,
   readActualSettingsSnapshot,
@@ -823,6 +847,8 @@ export {
   runExitPlanModeApprovalPrompt,
   enableSessionWorkflowRevisionContext,
   pinLegacyLoop,
+  countChatPushes,
+  reportLastPromptTokens,
 };
 
 // Module state is isolated per test file; each case still creates a fresh Session.

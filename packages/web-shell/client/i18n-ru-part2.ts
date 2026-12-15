@@ -686,6 +686,11 @@ export const RU_PART2: Record<
   'contextUsage.skills': 'Skills',
   'contextUsage.systemPrompt': 'Системный промпт',
   'contextUsage.title': 'Использование контекста',
+  'contextUsage.sampledAt': (v) => `Замер в ${v?.time}`,
+  'contextUsage.samples': (v) => `Последние замеры: ${v?.count}`,
+  'contextUsage.beforeCompression': 'До автосжатия осталось',
+  'contextUsage.composition': 'Примерная разбивка',
+  'contextUsage.ofUsed': '% от использованных токенов',
   'contextUsage.tokens': 'токены',
   'contextUsage.used': 'Использовано',
   'contextUsage.accessibleUsage': (v) =>
