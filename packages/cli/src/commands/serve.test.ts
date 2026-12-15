@@ -84,7 +84,137 @@ function buildParser(): Argv {
   );
 }
 
+const sharedMocks = [
+  ['openBrowserSecurely', mockOpenBrowserSecurely],
+  ['shouldLaunchBrowser', mockShouldLaunchBrowser],
+  ['runQwenServe', mockRunQwenServe],
+  ['runManagedWebServe', mockRunManagedWebServe],
+  ['applyOpenWithAuth', mockApplyOpenWithAuth],
+  ['qrcode.generate', mockQr.generate],
+  ['qrcode.setErrorLevel', mockQr.setErrorLevel],
+  ['listLanCandidates', mockListLanCandidates],
+  ['listExplicitCandidates', mockListExplicitCandidates],
+] as const;
+
+// Catch any fire-and-forget handler continuation that invokes a shared mock
+// after its owning test body has already returned.
+async function assertNoLateSharedMockCalls(): Promise<void> {
+  const countsAtTestEnd = sharedMocks.map(([, fn]) => fn.mock.calls.length);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const lateCalls = sharedMocks.flatMap(([name, fn], index) => {
+    const delta = fn.mock.calls.length - countsAtTestEnd[index];
+    return delta > 0 ? [`${name} (+${delta})`] : [];
+  });
+  expect(
+    lateCalls,
+    `shared mock(s) called after test body returned: ${lateCalls.join(', ')}`,
+  ).toEqual([]);
+}
+
+async function startServeHandlerWithArgs(
+  args: string,
+  settle?: () => void,
+): Promise<void> {
+  const handler = serveCommand.handler;
+  if (!handler) throw new Error('serve handler missing');
+  const priorRunCalls = mockRunQwenServe.mock.calls.length;
+  const priorQrCalls = mockQr.generate.mock.calls.length;
+  const priorShouldLaunchCalls = mockShouldLaunchBrowser.mock.calls.length;
+  const priorOpenBrowserCalls = mockOpenBrowserSecurely.mock.calls.length;
+
+  const argv = buildParser().parseSync(args);
+  let handlerFailed = false;
+  let handlerError: unknown;
+  void Promise.resolve(handler(argv as Parameters<typeof handler>[0])).catch(
+    (err) => {
+      handlerFailed = true;
+      handlerError = err;
+    },
+  );
+
+  const waitForCondition = async (check: () => void) => {
+    await vi.waitFor(() => {
+      if (handlerFailed) return;
+      check();
+    });
+    if (handlerFailed) {
+      throw handlerError;
+    }
+  };
+
+  await waitForCondition(() => {
+    expect(mockRunQwenServe.mock.calls.length).toBeGreaterThan(priorRunCalls);
+  });
+
+  const lastRunResult = mockRunQwenServe.mock.results.at(-1);
+  let handle:
+    | { webShellMounted?: boolean; runtimeReady?: Promise<void> }
+    | undefined;
+  if (lastRunResult?.type === 'return') {
+    try {
+      handle = (await lastRunResult.value) as
+        | { webShellMounted?: boolean; runtimeReady?: Promise<void> }
+        | undefined;
+    } catch {
+      // Handler catch block processes the rejection and updates handlerFailed.
+    }
+  }
+  if (handlerFailed) {
+    throw handlerError;
+  }
+
+  if (argv['local-control']) {
+    await waitForCondition(() => {
+      expect(mockQr.generate.mock.calls.length).toBeGreaterThan(priorQrCalls);
+    });
+  }
+
+  const openRequested = Boolean(argv['open'] || argv['open-with-auth']);
+  if (openRequested && handle?.webShellMounted) {
+    await waitForCondition(() => {
+      expect(mockShouldLaunchBrowser.mock.calls.length).toBeGreaterThan(
+        priorShouldLaunchCalls,
+      );
+    });
+    const shouldLaunch = Boolean(
+      mockShouldLaunchBrowser.mock.results.at(-1)?.value,
+    );
+    if (shouldLaunch || argv['open-with-auth']) {
+      let runtimeReadyRejected = false;
+      try {
+        await handle.runtimeReady;
+      } catch {
+        runtimeReadyRejected = true;
+      }
+      if (shouldLaunch && !runtimeReadyRejected) {
+        await waitForCondition(() => {
+          expect(mockOpenBrowserSecurely.mock.calls.length).toBeGreaterThan(
+            priorOpenBrowserCalls,
+          );
+        });
+        const openResult = mockOpenBrowserSecurely.mock.results.at(-1);
+        if (openResult?.type === 'return') {
+          await Promise.resolve(openResult.value).catch(() => undefined);
+        }
+      } else {
+        await Promise.resolve();
+      }
+    }
+  }
+
+  if (settle) {
+    await waitForCondition(settle);
+  }
+  if (handlerFailed) {
+    throw handlerError;
+  }
+}
+
 describe('serve command args', () => {
+  afterEach(async () => {
+    await assertNoLateSharedMockCalls();
+  });
+
   it('accepts a Conversations root without changing the supplied path', () => {
     const root = '/persistent/Qwen Conversations ';
     expect(
@@ -583,9 +713,13 @@ describe('serve rate limit env parsing', () => {
     process.env = { ...originalEnv, QWEN_CODE_SUPPRESS_YOLO_WARNING: '1' };
   });
 
-  afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
+  afterEach(async () => {
+    try {
+      await assertNoLateSharedMockCalls();
+    } finally {
+      process.env = originalEnv;
+      vi.restoreAllMocks();
+    }
   });
 
   async function invokeServeHandler() {
@@ -593,29 +727,6 @@ describe('serve rate limit env parsing', () => {
     if (!handler) throw new Error('serve handler missing');
     const argv = buildParser().parseSync('--rate-limit --no-web');
     await handler(argv as Parameters<typeof handler>[0]);
-  }
-
-  async function startServeHandler() {
-    const handler = serveCommand.handler;
-    if (!handler) throw new Error('serve handler missing');
-    const argv = buildParser().parseSync('--rate-limit --no-web');
-    void handler(argv as Parameters<typeof handler>[0]);
-    await vi.waitFor(() => {
-      expect(mockRunQwenServe).toHaveBeenCalled();
-    });
-  }
-
-  // Call this at most once per test: it waits on `toHaveBeenCalled()`, which a
-  // previous call in the same test already satisfies, so a second invocation
-  // returns before its own args land and assertions read the first call's.
-  async function startServeHandlerWithArgs(args: string) {
-    const handler = serveCommand.handler;
-    if (!handler) throw new Error('serve handler missing');
-    const argv = buildParser().parseSync(args);
-    void handler(argv as Parameters<typeof handler>[0]);
-    await vi.waitFor(() => {
-      expect(mockRunQwenServe).toHaveBeenCalled();
-    });
   }
 
   it.each([
@@ -645,7 +756,7 @@ describe('serve rate limit env parsing', () => {
       webShellMounted: false,
     });
 
-    await startServeHandler();
+    await startServeHandlerWithArgs('--rate-limit --no-web');
 
     expect(mockRunQwenServe).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -729,9 +840,6 @@ describe('serve rate limit env parsing', () => {
     );
 
     await startServeHandlerWithArgs('--open-with-auth');
-    // Wait out the fire-and-forget handler's browser-open phase so its
-    // openBrowserSecurely call cannot land in the next test.
-    await vi.waitFor(() => expect(mockOpenBrowserSecurely).toHaveBeenCalled());
 
     expect(mockApplyOpenWithAuth).toHaveBeenCalledWith(expect.any(Object));
     expect(tokenAtBoot).toBe('generated-token');
@@ -751,12 +859,11 @@ describe('serve rate limit env parsing', () => {
       resolvedToken: 'generated-token',
     });
 
-    await startServeHandlerWithArgs('--open-with-auth');
-    await vi.waitFor(() =>
+    await startServeHandlerWithArgs('--open-with-auth', () => {
       expect(stderrWrites.join('')).toContain(
         'http://127.0.0.1:4170/#token=generated-token',
-      ),
-    );
+      );
+    });
     expect(mockOpenBrowserSecurely).not.toHaveBeenCalled();
   });
 
@@ -868,7 +975,6 @@ describe('serve rate limit env parsing', () => {
     await startServeHandlerWithArgs(
       '--local-control --open --port 443 --tls-cert cert.pem --tls-key key.pem',
     );
-    await vi.waitFor(() => expect(mockQr.generate).toHaveBeenCalled());
 
     const options = mockRunQwenServe.mock.calls[0]?.[0];
     expect(options).toEqual(
@@ -888,11 +994,7 @@ describe('serve rate limit env parsing', () => {
     expect(stdoutWrites.join('')).toContain('Local Control is on');
     expect(stdoutWrites.join('')).toContain('Sleep is inhibited');
     expect(stdoutWrites.join('')).toContain('Traffic is encrypted');
-    await vi.waitFor(() =>
-      expect(mockOpenBrowserSecurely).toHaveBeenCalledWith(
-        'https://127.0.0.1/',
-      ),
-    );
+    expect(mockOpenBrowserSecurely).toHaveBeenCalledWith('https://127.0.0.1/');
   });
 
   it('keeps Local Control pairing separate from the temporary primary token', async () => {
@@ -913,7 +1015,6 @@ describe('serve rate limit env parsing', () => {
     });
 
     await startServeHandlerWithArgs('--local-control --open-with-auth');
-    await vi.waitFor(() => expect(mockQr.generate).toHaveBeenCalled());
 
     expect(mockRunQwenServe).toHaveBeenCalledWith(
       expect.objectContaining({ token: 'generated-token' }),
@@ -928,6 +1029,45 @@ describe('serve rate limit env parsing', () => {
       expect.stringContaining('generated-token'),
       expect.anything(),
       expect.anything(),
+    );
+  });
+
+  it('quiesces delayed pairing and browser-open phases inside startServeHandlerWithArgs', async () => {
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const delay = <T>(ms: number, value: T) =>
+      new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+    const enable = vi.fn(() =>
+      delay(60, {
+        active: true,
+        url: 'http://192.168.1.20:4170/#token=pairing-token',
+        interfaceName: 'en0',
+        sleepInhibited: false,
+        encrypted: false,
+      }),
+    );
+    mockRunQwenServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      webShellMounted: true,
+      resolvedToken: 'generated-token',
+      runtimeReady: delay(60, undefined),
+      getLocalControl: () => ({ enable }),
+    });
+
+    await startServeHandlerWithArgs('--local-control --open-with-auth');
+
+    expect(mockQr.generate).toHaveBeenCalledOnce();
+    expect(mockOpenBrowserSecurely).toHaveBeenCalledWith(
+      'http://127.0.0.1:4170/#token=generated-token',
+    );
+  });
+
+  it('detects shared mock calls fired after a test body returns', async () => {
+    queueMicrotask(() => {
+      mockOpenBrowserSecurely('http://127.0.0.1:4170/');
+    });
+    await expect(assertNoLateSharedMockCalls()).rejects.toThrow(
+      /openBrowserSecurely/,
     );
   });
 
@@ -951,9 +1091,6 @@ describe('serve rate limit env parsing', () => {
     await startServeHandlerWithArgs(
       '--local-control --token fixed --allow-origin http://localhost:3000 --port 0',
     );
-    // Wait out the fire-and-forget handler's pairing phase so it cannot
-    // consume the one-shot QR mock the next test installs.
-    await vi.waitFor(() => expect(mockQr.generate).toHaveBeenCalled());
 
     const options = mockRunQwenServe.mock.calls[0]?.[0];
     expect(options).toEqual(
@@ -1045,7 +1182,6 @@ describe('serve rate limit env parsing', () => {
     await startServeHandlerWithArgs(
       '--local-control --local-control-address 203.0.113.10',
     );
-    await vi.waitFor(() => expect(mockQr.generate).toHaveBeenCalled());
 
     // The flag is what distinguishes the operator's explicit pick from an
     // HTTP-posted string; the service records it as the standing grant.
@@ -1874,23 +2010,17 @@ describe('serve tokenQr resolution', () => {
     });
   });
 
-  afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
+  afterEach(async () => {
+    try {
+      await assertNoLateSharedMockCalls();
+    } finally {
+      process.env = originalEnv;
+      vi.restoreAllMocks();
+    }
   });
 
-  async function startWith(args: string) {
-    const handler = serveCommand.handler;
-    if (!handler) throw new Error('serve handler missing');
-    const argv = buildParser().parseSync(args);
-    void handler(argv as Parameters<typeof handler>[0]);
-    await vi.waitFor(() => {
-      expect(mockRunQwenServe).toHaveBeenCalled();
-    });
-  }
-
   it('sets tokenQr from the --token-qr flag', async () => {
-    await startWith('--token-qr --no-web');
+    await startServeHandlerWithArgs('--token-qr --no-web');
     expect(mockRunQwenServe).toHaveBeenCalledWith(
       expect.objectContaining({ tokenQr: true }),
       expect.objectContaining({ updateRestartArgv: process.argv.slice(2) }),
@@ -1898,7 +2028,7 @@ describe('serve tokenQr resolution', () => {
   });
 
   it('passes an explicit --no-token-qr through as false', async () => {
-    await startWith('--no-token-qr --no-web');
+    await startServeHandlerWithArgs('--no-token-qr --no-web');
     expect(mockRunQwenServe).toHaveBeenCalledWith(
       expect.objectContaining({ tokenQr: false }),
       expect.objectContaining({ updateRestartArgv: process.argv.slice(2) }),
@@ -1906,7 +2036,7 @@ describe('serve tokenQr resolution', () => {
   });
 
   it('leaves tokenQr unset by default', async () => {
-    await startWith('--no-web');
+    await startServeHandlerWithArgs('--no-web');
     expect(mockRunQwenServe.mock.calls[0]?.[0]).not.toHaveProperty('tokenQr');
   });
 });
