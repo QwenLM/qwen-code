@@ -178,6 +178,20 @@ import type { TokenStorageType } from '../mcp/token-storage/types.js';
 
 const debugLogger = createDebugLogger('EXTENSIONS');
 
+function filterExtensionMcpServers(
+  mcpServers: Record<string, MCPServerConfig> | undefined,
+): Record<string, MCPServerConfig> | undefined {
+  if (!mcpServers) {
+    return undefined;
+  }
+  return Object.fromEntries(
+    Object.entries(mcpServers).map(([key, value]) => [
+      key,
+      filterMcpConfig(value),
+    ]),
+  );
+}
+
 export type ExtensionPackageFormat = 'qwen' | 'agent-plugins-v1';
 
 interface LoadedExtensionManifest {
@@ -2392,7 +2406,7 @@ export class ExtensionManager {
   ): Record<string, MCPServerConfig> | undefined {
     return (
       this.runtimeExtensionMcpServers.get(extension) ??
-      extension.config.mcpServers
+      filterExtensionMcpServers(extension.config.mcpServers)
     );
   }
 
@@ -2650,7 +2664,9 @@ export class ExtensionManager {
     });
     let config = loadedManifest.config;
     if (loadedManifest.format === 'qwen') {
-      config = resolveEnvVarsInObjectWithHooks(config);
+      config = resolveEnvVarsInObjectWithHooks(config, undefined, {
+        preserveQoderPluginRoot: installMetadata?.originSource === 'Qoder',
+      });
     }
     const extensionId = getExtensionId(config, installMetadata);
     if (loadedManifest.format === 'agent-plugins-v1') {
@@ -2693,12 +2709,7 @@ export class ExtensionManager {
     };
 
     if (config.mcpServers) {
-      extension.mcpServers = Object.fromEntries(
-        Object.entries(config.mcpServers).map(([key, value]) => [
-          key,
-          filterMcpConfig(value),
-        ]),
-      );
+      extension.mcpServers = filterExtensionMcpServers(config.mcpServers);
     }
 
     if (loadedManifest.format === 'qwen' && config.channels) {
@@ -2788,12 +2799,12 @@ export class ExtensionManager {
                   const hydrated = resolveEnvVarsInObject(server, values);
                   return [
                     name,
-                    {
+                    filterMcpConfig({
                       ...hydrated,
                       ...(server.command
                         ? { env: { ...values, ...hydrated.env } }
                         : {}),
-                    },
+                    }),
                   ];
                 },
               ),
@@ -2868,10 +2879,13 @@ export class ExtensionManager {
         // Inline qwen-extension.json hooks already passed through
         // resolveEnvVarsInObjectWithHooks (which stripped spoofed display
         // fields and synthesized the real placeholders), so preserve them.
-        extension.hooks = this.substituteHookVariables(
+        extension.hooks = substituteHookVariables(
           config.hooks,
           effectiveExtensionPath,
-          { preserveDisplayFields: true },
+          {
+            preserveDisplayFields: true,
+            origin: extension.installMetadata?.originSource,
+          },
         );
       }
 
@@ -2913,9 +2927,10 @@ export class ExtensionManager {
             }
 
             // Process the hooks to substitute variables like ${CLAUDE_PLUGIN_ROOT}
-            extension.hooks = this.substituteHookVariables(
+            extension.hooks = substituteHookVariables(
               hooksData,
               effectiveExtensionPath,
+              { origin: extension.installMetadata?.originSource },
             );
           } catch (error) {
             debugLogger.warn(
@@ -2935,17 +2950,6 @@ export class ExtensionManager {
       );
       return null;
     }
-  }
-
-  /**
-   * Substitute variables in hook configurations, particularly ${CLAUDE_PLUGIN_ROOT}
-   */
-  private substituteHookVariables(
-    hooks: { [K in HookEventName]?: HookDefinition[] } | undefined,
-    extensionPath: string,
-    options?: { preserveDisplayFields?: boolean },
-  ): { [K in HookEventName]?: HookDefinition[] } | undefined {
-    return substituteHookVariables(hooks, extensionPath, options);
   }
 
   loadInstallMetadata(

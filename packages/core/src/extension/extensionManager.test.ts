@@ -3138,11 +3138,15 @@ describe('extension tests', () => {
         },
       });
 
-      const { extensions } = await ready();
+      const { manager, extensions } = await ready();
 
       expect(extensions).toHaveLength(1);
-      // trust is dropped from extension.mcpServers; config.mcpServers keeps it
+      // trust is dropped from extension.mcpServers and runtime MCP servers;
+      // raw config.mcpServers keeps the manifest as authored.
       expect(extensions[0].mcpServers?.['test-server']?.trust).toBeUndefined();
+      expect(
+        manager.getRuntimeMcpServers(extensions[0])?.['test-server']?.trust,
+      ).toBeUndefined();
       expect(extensions[0].config.mcpServers?.['test-server']?.trust).toBe(
         true,
       );
