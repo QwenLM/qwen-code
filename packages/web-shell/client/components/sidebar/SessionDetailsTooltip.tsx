@@ -708,6 +708,9 @@ export function SessionDetailsContent({
                     tabIndex={actionTabIndex}
                     className="underline decoration-dotted underline-offset-2 hover:text-foreground"
                     data-web-shell-session-details-stack-member=""
+                    aria-label={t('sidebar.sessionStackMember', {
+                      name: entry.label,
+                    })}
                     title={entry.label}
                     onClick={(event) => {
                       event.stopPropagation();

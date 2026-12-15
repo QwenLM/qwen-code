@@ -1285,24 +1285,40 @@ it('refuses rewind outcomes that cannot form a valid stored receipt', () => {
     expect(
       parseManagedRuntimeProviderResult(operation, valid, session),
     ).toEqual(valid);
-  for (const invalid of [
-    { ...outcome, filesChanged: ['a.txt', 'a.txt'] },
-    { ...outcome, filesChanged: ['missing.txt'] },
-    { ...outcome, filesChanged: ['constructor'] },
-    { ...outcome, conflict: true },
-    {
-      ...outcome,
-      state: {
-        ...state,
-        snapshots: [
-          { ...state.snapshots[0], promptId: session.harnessSessionId },
-        ],
+  for (const [invalid, expected] of [
+    [
+      { ...outcome, filesChanged: ['a.txt', 'a.txt'] },
+      'filesChanged contains duplicate paths',
+    ],
+    [
+      { ...outcome, filesChanged: ['missing.txt'] },
+      'filesChanged must contain only tracked paths',
+    ],
+    [
+      { ...outcome, filesChanged: ['constructor'] },
+      'filesChanged must contain only tracked paths',
+    ],
+    [{ ...outcome, conflict: true }, 'conflict must have no changed paths'],
+    [
+      {
+        ...outcome,
+        state: {
+          ...state,
+          snapshots: [
+            { ...state.snapshots[0], promptId: session.harnessSessionId },
+          ],
+        },
       },
-    },
-  ])
+      'promptId is not a retained snapshot',
+    ],
+  ] as const) {
     expect(() =>
       parseManagedRuntimeProviderResult(operation, invalid, session),
     ).toThrow(ManagedRuntimeProviderProtocolError);
+    expect(() =>
+      parseManagedRuntimeProviderResult(operation, invalid, session),
+    ).toThrow(expected);
+  }
   for (const filesChanged of [['./a.txt'], [null]])
     expect(() =>
       parseManagedRuntimeProviderResult(

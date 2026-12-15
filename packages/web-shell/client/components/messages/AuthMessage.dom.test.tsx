@@ -191,7 +191,7 @@ describe('AuthMessage runtime provider sync', () => {
 
     expect(onMessage).toHaveBeenCalledWith(
       expect.stringContaining(
-        'Provider saved.\n\nThe change was saved, but running sessions could not be refreshed.',
+        'Model configuration saved.\n\nThe change was saved, but running sessions could not be refreshed.',
       ),
     );
     expect(onClose).toHaveBeenCalledOnce();
@@ -200,12 +200,12 @@ describe('AuthMessage runtime provider sync', () => {
   });
 
   it.each([undefined, 'applied', 'deferred'] as const)(
-    'keeps the existing success message for runtime sync %s',
+    'localizes the chat provider confirmation for runtime sync %s',
     async (status) => {
       const { onMessage, onClose, onChatProviderConfigured } =
         await install(status);
 
-      expect(onMessage).toHaveBeenCalledWith('Provider saved.');
+      expect(onMessage).toHaveBeenCalledWith('Model configuration saved.');
       expect(onClose).toHaveBeenCalledOnce();
       expect(onChatProviderConfigured).toHaveBeenCalledOnce();
       expect(sessionActions.refreshModels).toHaveBeenCalledExactlyOnceWith(
@@ -240,9 +240,9 @@ describe('AuthMessage runtime provider sync', () => {
         expect(onMessage).toHaveBeenCalledExactlyOnceWith(
           outcome === 'failure'
             ? expect.stringContaining(
-                'Provider saved.\n\nThe change was saved, but running sessions could not be refreshed.',
+                'Model configuration saved.\n\nThe change was saved, but running sessions could not be refreshed.',
               )
-            : 'Provider saved.',
+            : 'Model configuration saved.',
         );
         expect(onClose).toHaveBeenCalledOnce();
       }

@@ -122,6 +122,7 @@ async function openFixture(
   baseURL: string,
   failNextPage = false,
   reply: 'final' | 'prompt-only' | 'intermediate' = 'final',
+  language = 'en',
 ) {
   const user = {
     ...userTextEvent('Inspect these hook executions.', { id: 1 }),
@@ -194,7 +195,7 @@ async function openFixture(
       },
     });
   });
-  await page.goto(`/session/${sessionId}?language=en`);
+  await page.goto(`/session/${sessionId}?language=${language}`);
   await daemon.sse.waitForConnection(sessionId);
   await daemon.sendEvent(
     replayCompleteEvent({ sessionId, replayedCount: events.length }),
@@ -212,6 +213,45 @@ async function openFixture(
     },
   };
 }
+
+test('Chinese hook counts stay closer to their own labels', async ({
+  page,
+}, testInfo) => {
+  await openFixture(
+    page,
+    String(testInfo.project.use.baseURL),
+    false,
+    'final',
+    'zh-CN',
+  );
+  const trigger = page.getByRole('button', { name: '钩子统计', exact: true });
+  await trigger.hover();
+  await expect(page.getByRole('tooltip')).toContainText(
+    '执行 55 次 · 拦截 1 次 · 失败 1 次 · 总耗时 530 ms',
+  );
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: '钩子统计' });
+  await expect(dialog.locator('dt')).toHaveText([
+    '执行',
+    '拦截',
+    '失败',
+    '总耗时',
+  ]);
+  await expect(dialog.locator('dd')).toHaveText([
+    '55 次',
+    '1 次',
+    '1 次',
+    '530 ms',
+  ]);
+  await expect(dialog.getByText('已拦截')).toBeVisible();
+  const gaps = await dialog.locator('dt, dd').evaluateAll((nodes) => {
+    const [runs, count, blocked] = nodes.map((node) =>
+      node.getBoundingClientRect(),
+    );
+    return { own: count.left - runs.right, next: blocked.left - count.right };
+  });
+  expect(gaps.own).toBeLessThan(gaps.next);
+});
 
 for (const theme of ['light', 'dark']) {
   test(`hook statistics compact hover, focus, frozen pages and retry (${theme})`, async ({
