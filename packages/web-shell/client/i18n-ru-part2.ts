@@ -5,8 +5,8 @@ export const RU_PART2: Record<
   string | ((vars?: Record<string, string | number>) => string)
 > = {
   'agent.edit.tools': 'Изменить инструменты',
-  'agent.editColorTitle': (v) => `Изменить цвет: ${v?.name ?? ''}`,
-  'agent.editTitle': (v) => `Изменить ${v?.name ?? ''}`,
+  'agent.editColorTitle': (v) => `Изменить цвет: ${v?.['name'] ?? ''}`,
+  'agent.editTitle': (v) => `Изменить ${v?.['name'] ?? ''}`,
   'agent.empty': 'Субагенты не найдены.',
   'agent.noMatches': 'Подходящие субагенты не найдены.',
   'agent.footer.back': 'Esc — назад',
@@ -52,7 +52,7 @@ export const RU_PART2: Record<
   'agent.detail.mcp': 'MCP',
   'agent.detail.hooks': 'Hooks',
   'agent.detail.systemPrompt': 'Системный промпт',
-  'agent.toolsUpdated': (v) => `Обновлены инструменты для ${v?.name ?? ''}`,
+  'agent.toolsUpdated': (v) => `Обновлены инструменты для ${v?.['name'] ?? ''}`,
   'agent.usingCount': (v) =>
     `Используется: ${v?.count ?? 0} ${ruPlural(v?.count, 'агент', 'агента', 'агентов')}`,
   'agent.view': 'Просмотр',
@@ -92,7 +92,12 @@ export const RU_PART2: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'параллельный агент', 'параллельных агента', 'параллельных агентов')}`,
   'timeline.noActivity': 'Нет активности',
   'timeline.sessionTimeline': 'Лента сессии',
+  'timeline.outline': 'Оглавление беседы',
+  'turn.failedCalls': (v) => `Неудачных вызовов: ${v?.count ?? 0}`,
   'timeline.turnPrefix': (v) => `Ход ${v?.index ?? 0}`,
+  'timeline.chapter': 'Глава беседы',
+  'timeline.chapterTurns': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'ход', 'хода', 'ходов')}`,
   'timeline.currentTurn': 'Текущий ход',
   'timeline.kind.thought': 'размышление',
   'timeline.kind.commentary': 'обновление ассистента',
@@ -135,6 +140,9 @@ export const RU_PART2: Record<
   'artifact.previewFailed': (v) =>
     `Не удалось загрузить предпросмотр: ${v?.message ?? ''}`,
   'artifact.showSource': 'Показать исходник',
+  'artifact.field.turn': 'Ход',
+  'artifact.field.revision': 'Версия',
+  'artifact.field.content': 'Содержимое',
   'common.na': 'н/д',
   'common.server': 'Сервер',
   'common.agent': 'Агент',
@@ -181,6 +189,10 @@ export const RU_PART2: Record<
   'approval.goal.failed': 'Не удалось отправить выбор. Повторите попытку.',
   'approval.execQuestion': (v) => `Разрешить выполнение: '${v?.tool ?? ''}'?`,
   'approval.changeQuestion': 'Применить это изменение?',
+  'approval.localOnly.hint':
+    'Этот демон принимает подтверждения только на своей машине, поэтому выбор здесь может быть отклонён.',
+  'approval.localOnly.refused':
+    'Этот демон принимает подтверждения только на своей машине. Одобрите запрос там; отсюда его можно только отклонить.',
   'approval.launchAgentQuestion': 'Запустить этого агента?',
   'approval.explain': 'Объяснить',
   'approval.explanation': 'Объяснение команды',
@@ -212,7 +224,7 @@ export const RU_PART2: Record<
   'agentMessage.tokens': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'токен', 'токена', 'токенов')}`,
   'agentMessage.steps': 'Шаги',
-  'agentMessage.noAction': (v) => `${v?.name ?? ''} не требовал действий`,
+  'agentMessage.noAction': (v) => `${v?.['name'] ?? ''} не требовал действий`,
   'agentMessage.step.running': 'Выполняется',
   'agentMessage.step.completed': 'Готово',
   'agentMessage.step.failed': 'Ошибка',
@@ -221,6 +233,9 @@ export const RU_PART2: Record<
   'at.category.extensions.description': 'Ссылаться на активные расширения',
   'at.category.files': 'Файлы',
   'at.category.files.description': 'Ссылаться на файлы рабочей области',
+  'at.category.sessions': 'Сеансы',
+  'at.category.sessions.description':
+    'Ссылаться на прошлые сеансы рабочей области',
   'at.files.upload': 'Загрузить файл',
   'at.files.upload.description': 'Загрузить файл в эту папку',
   'composer.upload.pending': 'Ожидание',
@@ -250,6 +265,13 @@ export const RU_PART2: Record<
   'composerMobile.advancedMode': 'Перейти в расширенный режим',
   'composerMobile.simpleMode': 'Перейти в простой режим',
   'composerMobile.hideKeyboard': 'Скрыть клавиатуру',
+  'composerMobile.collapseComposer': 'Скрыть поле ввода',
+  'composerMobile.expandComposer': 'Показать поле ввода',
+  'composerMobile.expandComposerWithDraft':
+    'Показать поле ввода (есть неотправленный черновик)',
+  'composerMobile.expandComposerRunning': 'Показать поле ввода (идёт ответ)',
+  'composerMobile.expandComposerRunningWithDraft':
+    'Показать поле ввода (идёт ответ, есть неотправленный черновик)',
   'composerMobile.done': 'Готово',
   'composerMobile.photos': 'Фото',
   'composerMobile.camera': 'Сделать фото',
@@ -257,6 +279,13 @@ export const RU_PART2: Record<
   'composerMobile.commands': 'Все команды',
   'composerMobile.searchCommands': 'Поиск команд',
   'composerMobile.history': 'История ввода',
+  'composerMobile.acceptFollowup': 'Принять предложение',
+  'composerMobile.dismissFollowup': 'Скрыть предложение',
+  'composerMobile.caretUp': 'Курсор вверх',
+  'composerMobile.caretDown': 'Курсор вниз',
+  'composerMobile.caretRight': 'Курсор вправо',
+  'composerMobile.insertSlash': 'Вставить слэш',
+  'composerMobile.insertAt': 'Вставить @',
   'composerMobile.stop': 'Стоп',
   'composerMobile.attachments': (v) => `Вложения/изображения: ${v?.count ?? 0}`,
   'composerAdd.emptyState': 'Здесь нет доступных действий добавления',
@@ -290,6 +319,21 @@ export const RU_PART2: Record<
   'composerAdd.btw.label': 'Задать побочный вопрос',
   'composerAdd.btw.description': 'Не прерывать основную задачу',
   'composerAdd.btw.textOnly': 'Сначала уберите вложения',
+  'local.send': 'Отправить сообщение в другой сеанс',
+  'send.noAttachments':
+    '/send принимает только текст; сначала уберите вложения',
+  'send.workspaceLocked':
+    'Здесь можно отправлять сообщения и открывать сеансы только в текущем рабочем пространстве.',
+  'send.remoteSessionUnavailable': (v) =>
+    `Этот подсеанс выполняется на связанном демоне «${v?.['name'] ?? ''}». Подключите этот браузер к этому демону, чтобы открыть его.`,
+  'send.daemonUnavailable':
+    'Чтобы использовать /send --daemon, обновите Web Shell, SDK и демон отправителя.',
+  'send.missingMessage': 'Добавьте сообщение после параметров /send.',
+  'send.missingValue': (v) => `Для ${v?.option ?? ''} нужно значение`,
+  'send.duplicateOption': (v) => `${v?.option ?? ''} указан дважды`,
+  'send.option.daemon': 'Имя связанного демона (требуется --workspace)',
+  'send.option.workspace': 'Рабочее пространство для отправки',
+  'send.option.sessionId': 'Сеанс для отправки (по умолчанию новый)',
   'at.category.mcpResources': 'Ресурсы MCP',
   'at.category.mcpResources.description': 'Ссылаться на ресурсы сервера MCP',
   'at.menu': 'Меню ссылок',
@@ -322,6 +366,30 @@ export const RU_PART2: Record<
     'Эта старая сессия отменена, но причина не записана. Подтвердите, прежде чем продолжать.',
   'session.recovery.confirmCancellation':
     'Этот ход, возможно, остановили намеренно. Продолжить его?',
+  'restartRecovery.title': (v) =>
+    `После перезапуска прервано задач: ${v?.['count'] ?? 0}`,
+  'restartRecovery.review': 'Просмотреть',
+  'restartRecovery.hide': 'Скрыть',
+  'restartRecovery.continue': 'Продолжить',
+  'restartRecovery.continueAll': 'Продолжить все',
+  'restartRecovery.confirmToolTurn': 'Подтвердить и продолжить',
+  'restartRecovery.toolTurnHint':
+    'Задача прервана во время вызова инструмента. Продолжение сначала закроет незавершённый вызов как ошибку.',
+  'restartRecovery.inFlight': 'Процесс прерван',
+  'restartRecovery.daemonShutdown': 'Перезапуск daemon',
+  'restartRecovery.interrupted': 'Прервано',
+  'restartRecovery.cancellationNeedsConversation':
+    'Откройте разговор, чтобы подтвердить отмену.',
+  'restartRecovery.notContinuable': 'Задача больше не ждёт восстановления.',
+  'restartRecovery.failed': 'Не удалось продолжить',
+  'restartRecovery.batchStopped':
+    'Нет ответа daemon. Предыдущие сессии могут уже выполняться; проверьте их состояние перед повторной попыткой.',
+  'restartRecovery.loadFailed': 'Не удалось прочитать прерванные задачи',
+  'restartRecovery.retry': 'Повторить',
+  'restartRecovery.truncated':
+    'Возможно, есть ещё прерванные задачи сверх лимита сканирования. Повторите сканирование.',
+  'restartRecovery.scanFailedWorkspaces': (v) =>
+    `Не удалось просканировать: ${v?.workspaces ?? ''}`,
   'session.archived': 'Этот разговор в архиве',
   'session.archivedDescription':
     'Сначала разархивируйте его, чтобы открыть разговор.',
@@ -401,10 +469,18 @@ export const RU_PART2: Record<
 
 Напиши объяснение как самодостаточный однофайловый HTML (встроенный CSS, без внешних ресурсов). Требование к языку: вся страница на русском — каждый заголовок, предложение, пункт списка и подпись только по-русски; не смешивай языки. Используй правила контролируемого языка ASD-STE100: одна мысль в предложении, активный залог, короткие предложения (примерно до 20 слов), один термин на понятие, условие перед действием, список при трёх и более пунктах, без метафор и восклицаний. Код, команды, пути и ключи конфигурации оставляй как есть. Покрой фон каждого вопроса, смысл каждого варианта, различия, влияние и риски, а также рекомендацию с причинами. Не отвечай на вопросы за меня и не меняй основную сессию. Сохрани файл в .qwen/tmp/ (например .qwen/tmp/ask-details.html), затем ответь путём к файлу и одним предложением-резюме.`,
   'askUser.multiHint': 'несколько вариантов',
+  'askUser.recommended': 'Рекомендуется',
   'askUser.progress': (v) =>
     `${v?.current ?? 0}/${v?.total ?? 0} ${ruPlural(v?.total, 'вопрос', 'вопроса', 'вопросов')}`,
   'askUser.selectAnswer': 'Выберите ответ',
   'askUser.typePlaceholder': 'Введите текст...',
+  'chat.promptNotConfirmed': 'Запрос не подтверждён',
+  'chat.promptNotAdmitted': 'Запрос не принят',
+  'chat.failedToSend': 'Не удалось отправить сообщение',
+  'chat.followupSuggestions': 'Вы также можете спросить',
+  'chat.approvalNotAccepted': 'Одобрение не принято',
+  'chat.acknowledgeUnknown': 'Я проверил сессию',
+  'chat.stopNotConfirmed': 'Запрос на остановку не подтверждён',
   'askUser.shortcuts.previous': '← назад',
   'askUser.shortcuts.optionsSingle': '↑↓ выбрать · Enter отправить',
   'askUser.shortcuts.optionsNext': '↑↓ выбрать · Enter далее',
@@ -692,11 +768,12 @@ export const RU_PART2: Record<
   'daemon.runtime.channelDown': 'недоступен',
   'daemon.runtime.startingUp': 'Runtime запускается...',
   'daemon.runtime.startFailed': 'Не удалось запустить Runtime',
-  'daemon.runtime.channelWorker': 'Воркер канала',
+  'daemon.runtime.channelWorker': 'Воркер каналов сообщений',
   'daemon.runtime.channelWorkerRestarts': 'Перезапуски воркера',
   'daemon.runtime.memory': 'Память (RSS / куча)',
   'daemon.transport.title': 'Транспорт',
   'daemon.transport.restSse': 'Потоки REST SSE',
+  'daemon.transport.sseAdmission': 'Допуск SSE (занято / лимит)',
   'daemon.transport.acpDisabled': 'Транспорт ACP отключён',
   'daemon.transport.acpConnections': 'Подключения ACP',
   'daemon.transport.acpStreams': 'Потоки ACP (сессия/SSE/WS)',
@@ -717,7 +794,7 @@ export const RU_PART2: Record<
   'daemon.limits.maxConnections': 'Макс. подключений слушателя',
   'daemon.limits.eventRing': 'Размер кольца событий',
   'daemon.limits.promptDeadline': 'Дедлайн промпта',
-  'daemon.limits.sessionIdle': 'Таймаут простоя сессии',
+  'daemon.limits.sessionIdle': 'Тайм-аут простоя сессии',
   'daemon.capabilities.title': 'Возможности',
   'daemon.capabilities.titleCount': (v) => `Возможности (${v?.count ?? 0})`,
   'daemon.full.sessions.title': 'Сессии',
@@ -772,6 +849,12 @@ export const RU_PART2: Record<
   'daemon.charts.tokensIn': 'Вход',
   'daemon.charts.tokensOut': 'Выход',
   'daemon.charts.peak': 'пик',
+  'daemon.charts.syncBarLabel': 'Синхронизированная шкала времени',
+  'daemon.charts.syncLive': 'В реальном времени',
+  'daemon.charts.syncComparing': 'Сравнение',
+  'daemon.charts.syncPinned': 'Закреплено',
+  'daemon.charts.syncHint': 'Наведите или коснитесь графика для синхронизации',
+  'daemon.charts.syncClear': 'Сбросить',
   'daemon.charts.concurrency.help':
     'Живая нагрузка на каждой выборке: промпты, которые выполняются сейчас, промпты в очереди (приняты, но ещё не отправлены) и активные сессии. Рост очереди выше активных — это обратное давление.',
   'daemon.charts.requests.help':

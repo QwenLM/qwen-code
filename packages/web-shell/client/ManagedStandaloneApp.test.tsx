@@ -58,6 +58,39 @@ describe('Managed standalone application', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([undefined, false, 'true', true])(
+    'only accepts literal upgrade opt-in from boot: %s',
+    async (enableDeploymentUpgrade) => {
+      window.history.replaceState(null, '', '/?enableDeploymentUpgrade=true');
+      fetch
+        .mockResolvedValueOnce(
+          Response.json({ ...BOOT, enableDeploymentUpgrade }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            ...BOOT,
+            enableDeploymentUpgrade,
+            managedOnly: true,
+          }),
+        );
+      const child = vi.fn(() => null);
+      for (const key of ['mixed', 'managed']) {
+        await act(async () =>
+          root.render(
+            <ManagedStandaloneApp key={key}>{child}</ManagedStandaloneApp>,
+          ),
+        );
+      }
+      expect(child).toHaveBeenCalledWith(
+        expect.anything(),
+        enableDeploymentUpgrade === true,
+      );
+      expect(gateway.props.at(-1)?.enableDeploymentUpgrade).toBe(
+        enableDeploymentUpgrade === true,
+      );
+    },
+  );
+
   it('selects managed mode only from the server HTML marker', () => {
     window.history.replaceState(
       null,
@@ -262,17 +295,22 @@ describe('Managed standalone application', () => {
     ).toEqual(modelPresets);
   });
 
-  it('waits for authenticated boot before composing the shell', async () => {
+  it.each([
+    ['en', 'Connecting…'],
+    ['zh-CN', '正在连接…'],
+    ['zh-TW', '正在連線…'],
+    ['ru', 'Подключение…'],
+  ] as const)('shows the boot status in %s', async (language, expected) => {
     fetch.mockReturnValue(new Promise(() => {}));
     await act(async () =>
       root.render(
-        <ManagedStandaloneApp daemonToken="browser-token" language="zh-CN">
+        <ManagedStandaloneApp daemonToken="browser-token" language={language}>
           {renderShell}
         </ManagedStandaloneApp>,
       ),
     );
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      '正在连接…',
+      expected,
     );
     expect(renderShell).not.toHaveBeenCalled();
   });

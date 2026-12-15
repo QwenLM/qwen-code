@@ -1,0 +1,331 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "import", "react", "vitest"],
+  "categories": {
+    "correctness": "off"
+  },
+  "ignorePatterns": [
+    "node_modules/**",
+    "packages/**/dist/**",
+    "packages/web-shell/dist-managed-host/**",
+    "packages/web-templates/src/generated/**",
+    "packages/web-shell/client/utils/unicodeConfusables.ts",
+    "integrations/**/dist/**",
+    "bundle/**",
+    "package/bundle/**",
+    ".integration-tests/**",
+    "packages/**/.integration-test/**",
+    "dist/**",
+    "demo/**/dist/**",
+    "docs-site/.next/**",
+    "docs-site/out/**",
+    ".qwen/**",
+    "scripts/codemod/fixtures/**",
+    "scripts/lib/vendor/**",
+    "packages/desktop/runtime/**",
+    "packages/core/src/skills/bundled/browser-use/runtime/**",
+    "packages/desktop/src-tauri/target/**",
+    "packages/managed-agent-server/**/target/**",
+    "packages/sdk-java/**/target/**",
+    "packages/live-host/**",
+    "packages/cua-driver/**",
+    "packages/mobile-mcp/**",
+    "packages/harness/**"
+  ],
+  "rules": {
+    "constructor-super": "error",
+    "for-direction": "error",
+    "no-array-constructor": "error",
+    "no-async-promise-executor": "error",
+    "no-case-declarations": "error",
+    "no-class-assign": "error",
+    "no-compare-neg-zero": "error",
+    "no-cond-assign": "error",
+    "no-const-assign": "error",
+    "no-constant-binary-expression": "error",
+    "no-constant-condition": "error",
+    "no-control-regex": "error",
+    "no-debugger": "error",
+    "no-delete-var": "error",
+    "no-dupe-class-members": "error",
+    "no-dupe-else-if": "error",
+    "no-dupe-keys": "error",
+    "no-duplicate-case": "error",
+    "no-empty": "error",
+    "no-empty-character-class": "error",
+    "no-empty-pattern": "error",
+    "no-empty-static-block": "error",
+    "no-ex-assign": "error",
+    "no-extra-boolean-cast": "error",
+    "no-fallthrough": "error",
+    "no-func-assign": "error",
+    "no-global-assign": "error",
+    "no-import-assign": "error",
+    "no-invalid-regexp": "error",
+    "no-irregular-whitespace": "error",
+    "no-loss-of-precision": "error",
+    "no-misleading-character-class": "error",
+    "no-new-native-nonconstructor": "error",
+    "no-nonoctal-decimal-escape": "error",
+    "no-obj-calls": "error",
+    "no-prototype-builtins": "error",
+    "no-redeclare": "error",
+    "no-regex-spaces": "error",
+    "no-self-assign": "error",
+    "no-setter-return": "error",
+    "no-shadow-restricted-names": "error",
+    "no-sparse-arrays": "error",
+    "no-this-before-super": "error",
+    "no-unsafe-finally": "error",
+    "no-unsafe-negation": "error",
+    "no-unused-expressions": "error",
+    "no-unused-labels": "error",
+    "no-unused-private-class-members": "error",
+    "no-unused-vars": "error",
+    "no-useless-backreference": "error",
+    "no-useless-catch": "error",
+    "no-useless-escape": "error",
+    "no-with": "error",
+    "require-yield": "error",
+    "use-isnan": "error",
+    "valid-typeof": "error",
+    "typescript/ban-ts-comment": "error",
+    "typescript/no-duplicate-enum-values": "error",
+    "typescript/no-empty-object-type": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-extra-non-null-assertion": "error",
+    "typescript/no-misused-new": "error",
+    "typescript/no-namespace": "error",
+    "typescript/no-non-null-asserted-optional-chain": "error",
+    "typescript/no-require-imports": "error",
+    "typescript/no-this-alias": "error",
+    "typescript/no-unnecessary-type-constraint": "error",
+    "typescript/no-unsafe-declaration-merging": "error",
+    "typescript/no-unsafe-function-type": "error",
+    "typescript/no-wrapper-object-types": "error",
+    "typescript/prefer-as-const": "error",
+    "typescript/prefer-namespace-keyword": "error",
+    "typescript/triple-slash-reference": "error",
+    "react/display-name": "error",
+    "react/jsx-key": "error",
+    "react/jsx-no-comment-textnodes": "error",
+    "react/jsx-no-duplicate-props": "error",
+    "react/jsx-no-target-blank": "error",
+    "react/jsx-no-undef": "error",
+    "react/no-danger-with-children": "error",
+    "react/no-direct-mutation-state": "error",
+    "react/no-find-dom-node": "error",
+    "react/no-is-mounted": "error",
+    "react/no-render-return-value": "error",
+    "react/no-string-refs": "error",
+    "react/no-unescaped-entities": "error",
+    "react/no-unknown-property": "error",
+    "react/require-render-return": "error"
+  },
+  "overrides": [
+    {
+      "files": ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"],
+      "rules": {
+        "no-redeclare": "off",
+        "no-var": "error",
+        "prefer-const": "error",
+        "prefer-rest-params": "error",
+        "prefer-spread": "error"
+      }
+    },
+    {
+      "files": ["packages/cli/src/**/*.{ts,tsx}"],
+      "rules": {
+        "import/default": "error",
+        "import/export": "error",
+        "import/named": "error",
+        "import/no-default-export": "warn",
+        "import/no-named-as-default-member": "warn"
+      }
+    },
+    {
+      "files": [
+        "packages/**/src/**/*.{ts,tsx}",
+        "integrations/**/src/**/*.{ts,tsx}"
+      ],
+      "rules": {
+        "typescript/array-type": ["error", { "default": "array-simple" }],
+        "eqeqeq": ["error", "always", { "null": "ignore" }],
+        "typescript/consistent-type-assertions": [
+          "error",
+          { "assertionStyle": "as" }
+        ],
+        "typescript/explicit-member-accessibility": [
+          "error",
+          { "accessibility": "no-public" }
+        ],
+        "typescript/no-explicit-any": "error",
+        "typescript/no-inferrable-types": [
+          "error",
+          { "ignoreParameters": true, "ignoreProperties": true }
+        ],
+        "typescript/consistent-type-imports": [
+          "error",
+          { "disallowTypeAnnotations": false }
+        ],
+        "typescript/no-namespace": ["error", { "allowDeclarations": true }],
+        "no-unused-vars": [
+          "error",
+          {
+            "argsIgnorePattern": "^_",
+            "varsIgnorePattern": "^_",
+            "caughtErrorsIgnorePattern": "^_"
+          }
+        ],
+        "no-console": "error",
+        "no-unused-expressions": [
+          "error",
+          { "allowShortCircuit": true, "allowTernary": true }
+        ],
+        "object-shorthand": "error",
+        "one-var": ["error", "never"],
+        "prefer-arrow-callback": "error",
+        "prefer-const": ["error", { "destructuring": "all" }],
+        "radix": "error",
+        "default-case": "error"
+      }
+    },
+    {
+      "files": [
+        "packages/web-shell/client/**/*.{ts,tsx}",
+        "packages/web-shell/*.config.ts"
+      ],
+      "rules": {
+        "typescript/consistent-type-imports": [
+          "error",
+          { "disallowTypeAnnotations": false }
+        ],
+        "typescript/no-explicit-any": "error",
+        "no-unused-vars": [
+          "error",
+          {
+            "argsIgnorePattern": "^_",
+            "varsIgnorePattern": "^_",
+            "caughtErrorsIgnorePattern": "^_"
+          }
+        ],
+        "no-console": ["error", { "allow": ["warn", "error"] }],
+        "object-shorthand": "error",
+        "prefer-const": ["error", { "destructuring": "all" }]
+      }
+    },
+    {
+      "files": ["packages/web-shell/client/daemon/**/*.{ts,tsx}"],
+      "rules": {
+        "no-console": ["error", { "allow": ["debug", "warn", "error"] }]
+      }
+    },
+    {
+      "files": [
+        "packages/web-shell/client/**/*.test.{ts,tsx}",
+        "packages/web-shell/client/test/**/*.{ts,tsx}",
+        "packages/*/src/**/*.test.{ts,tsx}",
+        "packages/**/test/**/*.test.{ts,tsx}",
+        "integrations/**/src/**/*.test.{ts,tsx}"
+      ],
+      "rules": {
+        "vitest/no-identical-title": "error",
+        "vitest/valid-describe-callback": "error",
+        "vitest/valid-title": "error",
+        "no-console": "off",
+        "no-unused-vars": [
+          "error",
+          {
+            "argsIgnorePattern": "^_",
+            "varsIgnorePattern": "^_",
+            "caughtErrorsIgnorePattern": "^_"
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/web-shell/client/e2e/**/*.{ts,tsx}"],
+      "rules": {
+        "no-console": "off"
+      }
+    },
+    {
+      "files": [
+        "scripts/**/*.js",
+        "scripts/**/*.mjs",
+        "esbuild.config.js",
+        "packages/*/scripts/**/*.js",
+        "packages/*/scripts/**/*.mjs",
+        "packages/*/build.mjs",
+        "packages/managed-agent-server/verification/src/test/resources/**/*.mjs",
+        "packages/sdk-java/managed-kubernetes-archive/verification/src/test/resources/**/*.mjs",
+        "packages/sdk-java/managed-kubernetes-archive/scripts/**/*.js",
+        "packages/sdk-java/managed-kubernetes-archive/scripts/**/*.mjs",
+        "packages/*/src/export-html/*.mjs",
+        "docs/**/*.mjs",
+        "packages/cli/src/serve/cdp-tunnel/acceptance/**/*.mjs",
+        "packages/desktop/.agents/skills/**/scripts/**/*.mjs"
+      ],
+      "rules": {
+        "no-console": "off",
+        "no-unused-vars": [
+          "error",
+          {
+            "argsIgnorePattern": "^_",
+            "varsIgnorePattern": "^_",
+            "caughtErrorsIgnorePattern": "^_"
+          }
+        ]
+      }
+    },
+    {
+      "files": ["**/*.cjs"],
+      "rules": {
+        "typescript/no-require-imports": "off"
+      }
+    },
+    {
+      "files": [
+        "packages/vscode-ide-companion/**/*.ts",
+        "packages/vscode-ide-companion/**/*.tsx",
+        "packages/vscode-ide-companion/**/*.js",
+        "packages/chrome-extension/**/*.ts",
+        "packages/chrome-extension/**/*.tsx",
+        "packages/cli/src/acp-integration/acpAgent.ts",
+        "packages/cli/src/utils/stdioHelpers.ts",
+        "packages/web-templates/src/**/*.{js,jsx,ts,tsx}",
+        "packages/web-templates/*.mjs",
+        "integration-tests/**/*.{js,ts,tsx}"
+      ],
+      "rules": {
+        "no-console": "off"
+      }
+    },
+    {
+      "files": ["packages/vscode-ide-companion/esbuild.js"],
+      "rules": {
+        "typescript/no-require-imports": "off",
+        "no-console": "off"
+      }
+    },
+    {
+      "files": ["integration-tests/**/*.{js,ts,tsx}"],
+      "rules": {
+        "no-unused-vars": [
+          "error",
+          {
+            "argsIgnorePattern": "^_",
+            "varsIgnorePattern": "^_",
+            "caughtErrorsIgnorePattern": "^_"
+          }
+        ]
+      }
+    },
+    {
+      "files": ["docs-site/**/*.{js,jsx}"],
+      "rules": {
+        "no-unused-vars": "off"
+      }
+    }
+  ]
+}

@@ -8,8 +8,7 @@ name: 'Assign PR owner'
 # the API, so PR content never executes here.
 
 on:
-  pull_request_target:
-    types: ['opened', 'synchronize', 'reopened', 'ready_for_review']
+  workflow_call:
   workflow_dispatch:
     inputs:
       number:
@@ -25,12 +24,11 @@ on:
 permissions:
   contents: 'read'
 
-concurrency:
-  group: 'assign-pr-owner-${{ github.event.pull_request.number || inputs.number }}'
-  cancel-in-progress: false
-
 jobs:
   assign:
+    concurrency:
+      group: 'assign-pr-owner-${{ github.event.pull_request.number || inputs.number }}'
+      cancel-in-progress: false
     if: "${{ github.repository == 'QwenLM/qwen-code' }}"
     # In-repo heads, write-access authors and dispatches run on the ECS pool
     # (#13245: this job sat 26 minutes in the hosted queue); runs triggered by

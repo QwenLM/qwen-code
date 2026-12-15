@@ -60,6 +60,17 @@ describe('managed scratch workspace boundary', () => {
     ).toBe(false);
   });
 
+  it('rejects a workspace nested under a child whose name starts with ".."', () => {
+    // `path.relative` spells this child `..config`; a bare startsWith('..')
+    // escape test read it as disjoint and admitted the nesting (#19588).
+    expect(isScratchRootCompatible('/managed/..config', '/managed')).toBe(
+      false,
+    );
+    expect(isScratchRootCompatible('/managed', '/managed/..config')).toBe(
+      false,
+    );
+  });
+
   it('creates a private direct child and revalidates the root identity', async () => {
     const parent = await mkdtemp(join(realpathSync.native(tmpdir()), 'qws-'));
     cleanup.push(parent);

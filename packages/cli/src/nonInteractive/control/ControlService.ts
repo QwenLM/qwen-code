@@ -32,7 +32,6 @@ import type {
   PermissionServiceAPI,
   SystemServiceAPI,
   // McpServiceAPI,
-  // HookServiceAPI,
 } from './types/serviceAPIs.js';
 
 /**
@@ -162,17 +161,6 @@ export class ControlService {
   //       return [...new Set([...sdkServers, ...cliServers])];
   //     },
   //   };
-  // }
-
-  /**
-   * Hook Domain API
-   *
-   * Handles hook callback processing (placeholder for future expansion).
-   * Delegates to the shared HookController instance.
-   */
-  // get hook(): HookServiceAPI {
-  //   // HookController has no public methods yet - controller access reserved for future use
-  //   return {};
   // }
 
   /**

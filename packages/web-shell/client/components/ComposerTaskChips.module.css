@@ -23,7 +23,8 @@
   box-sizing: border-box;
   align-items: center;
   gap: 6px;
-  padding: 0 10px 0 8px;
+  padding-block: 0;
+  padding-inline: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--background);
@@ -32,6 +33,16 @@
   font-size: 12.5px;
   line-height: 1;
   cursor: pointer;
+}
+
+@supports (container-type: inline-size) {
+  @container (max-width: 480px) {
+    .chip {
+      gap: 4px;
+      padding-inline: 7px 8px;
+      font-size: 12px;
+    }
+  }
 }
 
 .chip:hover,
@@ -54,6 +65,21 @@
 .state svg {
   width: 13px;
   height: 13px;
+}
+
+.chip[data-waiting] {
+  border-color: var(--warning-border, var(--border));
+  background: var(--warning-bg, var(--background));
+}
+
+.chip[data-waiting] .state,
+.waitingTag {
+  color: var(--warning-color, var(--foreground));
+}
+
+.waitingTag {
+  flex-shrink: 0;
+  font-size: 12px;
 }
 
 .chipLabel {
@@ -130,7 +156,7 @@
   color: var(--foreground);
   font: inherit;
   font-size: 13px;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 

@@ -1,10 +1,11 @@
+import { fileURLToPath } from 'node:url';
 import {
   expect,
   test,
   type Locator,
   type Page,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -256,6 +257,19 @@ test('submits a prompt and renders a streamed assistant response @smoke', async 
   );
 });
 
+async function openReasoning(page: Page) {
+  await page.locator('[data-web-shell-model-button]').click();
+  await page.locator('[data-web-shell-model-submenu-trigger]').click();
+}
+
+async function closeReasoningPicker(page: Page) {
+  await page.keyboard.press('Escape');
+  const trigger = page.locator('[data-web-shell-model-submenu-trigger]');
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeHidden();
+}
+
 test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   page,
 }, testInfo) => {
@@ -268,19 +282,38 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   const daemon = await installScenario(page, scenario, testInfo);
   await gotoSession(page, scenario, daemon);
 
-  await page.locator('[data-web-shell-model-button]').click();
-  const controls = page.locator('[data-web-shell-model-reasoning]');
   const modelButton = page.locator('[data-web-shell-model-button]');
-  const modelSubmenu = page.locator('[data-web-shell-model-submenu-trigger]');
+  await modelButton.click();
+  const picker = page.locator('[data-web-shell-toolbar-popover]');
+  await expect(picker).toBeFocused();
+  await expect(picker.getByRole('searchbox')).toHaveCount(0);
+  await expect(picker.locator('[data-model-id="qwen-test-alt"]')).toBeVisible();
+  const trigger = page.locator('[data-web-shell-model-submenu-trigger]');
+  const controls = page.locator('[data-web-shell-model-reasoning]');
+  await expect(controls).toBeHidden();
+  await trigger.press('ArrowRight');
   const thinking = controls.locator('[data-web-shell-thinking-toggle]');
   const medium = controls.locator('[data-web-shell-effort="medium"]');
   const xhigh = controls.locator('[data-web-shell-effort="xhigh"]');
   await expect(controls).toBeVisible();
-  await expect(modelSubmenu).toBeVisible();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true');
   await expect(modelButton).toContainText('Extra High');
   await expect(thinking).toBeChecked();
+  const thumb = thinking.locator('[data-slot="switch-thumb"]');
+  await expect(thinking).toHaveCSS('width', '36px');
+  await expect(thinking).toHaveCSS('height', '20px');
+  await expect(thinking).toHaveCSS('border-radius', '3px');
+  await expect(thumb).toHaveCSS('border-radius', '3px');
+  await expect(thumb).toHaveCSS('width', '16px');
+  await expect(thumb).toHaveCSS('height', '16px');
   await expect(xhigh).toHaveAttribute('aria-pressed', 'true');
+  await expect(thinking).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(controls).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(picker.locator('[data-model-id="qwen-test-alt"]')).toBeVisible();
 
+  await trigger.click();
   await medium.click();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(1);
   expect(
@@ -288,7 +321,7 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(medium).toHaveAttribute('aria-pressed', 'true');
   await expect(modelButton).toContainText('Medium');
@@ -298,14 +331,10 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).not.toBeChecked();
-  await expect(medium).toBeDisabled();
-  await expect(medium).toHaveAttribute('aria-pressed', 'false');
-  await expect(
-    controls.locator('[data-web-shell-effort="xhigh"]'),
-  ).toHaveAttribute('aria-pressed', 'true');
+  await expect(controls.locator('[data-web-shell-effort]')).toHaveCount(0);
   await expect(modelButton).toContainText('Thinking Off');
 
   await thinking.click();
@@ -313,16 +342,11 @@ test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
   expect(requestBodyRecord(daemon.configOptionRequests()[2]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'xhigh',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).toBeChecked();
+  await expect(xhigh).toHaveAttribute('aria-pressed', 'true');
   await expect(modelButton).toContainText('Extra High');
-
-  await modelSubmenu.click();
-  await expect(page.locator('[data-web-shell-model-submenu]')).toBeVisible();
-  await expect(
-    page.locator('[data-web-shell-model-submenu] input[type="search"]'),
-  ).toBeVisible();
 });
 
 test('keeps mandatory qwen3.8-max effort switchable after messages and while running @smoke', async ({
@@ -346,7 +370,7 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
     'Completed answer',
   );
   const modelButton = page.locator('[data-web-shell-model-button]');
-  await modelButton.click();
+  await openReasoning(page);
   const controls = page.locator('[data-web-shell-model-reasoning]');
   const thinking = controls.locator('[data-web-shell-thinking-toggle]');
   const medium = controls.locator('[data-web-shell-effort="medium"]');
@@ -361,14 +385,14 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
 
-  await page.keyboard.press('Escape');
+  await closeReasoningPicker(page);
   await fillComposer(page, 'Keep switching while this prompt runs');
   await page.locator('[data-web-shell-composer-submit]').click();
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
-  await modelButton.click();
+  await openReasoning(page);
   const low = controls.locator('[data-web-shell-effort="low"]');
   await expect(low).toBeEnabled();
   await low.click();
@@ -376,7 +400,7 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'low',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(modelButton).toContainText('Low');
 });
@@ -453,7 +477,7 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
 
   const modelButton = page.locator('[data-web-shell-model-button]');
   await expect(modelButton).toContainText('qwen3.8-max · Extra High');
-  await modelButton.click();
+  await openReasoning(page);
   const controls = page.locator('[data-web-shell-model-reasoning]');
   await expect(controls).toBeVisible();
   await expect(
@@ -474,15 +498,15 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
   const thinking = controls.locator('[data-web-shell-thinking-toggle]');
   await thinking.click();
   await expect(thinking).not.toBeChecked();
-  await expect(medium).toBeDisabled();
-  await expect(medium).toHaveAttribute('aria-pressed', 'false');
-  await expect(
-    controls.locator('[data-web-shell-effort="xhigh"]'),
-  ).toHaveAttribute('aria-pressed', 'true');
+  await expect(controls.locator('[data-web-shell-effort]')).toHaveCount(0);
   await expect(modelButton).toContainText('qwen3.8-max · Thinking Off');
   await thinking.click();
   await expect(thinking).toBeChecked();
   await expect(medium).toBeEnabled();
+  await expect(medium).toHaveAttribute('aria-pressed', 'false');
+  await expect(
+    controls.locator('[data-web-shell-effort="xhigh"]'),
+  ).toHaveAttribute('aria-pressed', 'true');
   await expect(modelButton).toContainText('qwen3.8-max · Extra High');
   expect(daemon.configOptionRequests()).toHaveLength(0);
   expect(
@@ -490,16 +514,18 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
       (request) => request.method === 'POST' && request.path === '/session',
     ),
   ).toHaveLength(0);
-  await page.locator('[data-web-shell-model-submenu-trigger]').click();
+  await page.keyboard.press('Escape');
   await page
-    .locator('[data-web-shell-model-submenu]')
+    .locator('[data-web-shell-toolbar-popover]:visible')
     .getByRole('button', { name: 'qwen3.8-max-preview', exact: true })
     .click();
   await expect(modelButton).toContainText('qwen3.8-max-preview');
   await expect(modelButton).not.toContainText('Extra High');
 
   await modelButton.click();
-  await expect(page.locator('[data-web-shell-model-reasoning]')).toHaveCount(0);
+  await expect(
+    page.locator('[data-web-shell-model-submenu-trigger]'),
+  ).toHaveCount(0);
   await page
     .locator('[data-web-shell-toolbar-popover]:visible')
     .getByRole('button', { name: 'qwen3.8-max-latest', exact: true })
@@ -521,7 +547,7 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
     .getByRole('button', { name: 'qwen3.8-max', exact: true })
     .click();
   await expect(modelButton).toContainText('qwen3.8-max · Extra High');
-  await modelButton.click();
+  await openReasoning(page);
   await page.locator('[data-web-shell-effort="medium"]').click();
   await expect(modelButton).toContainText('qwen3.8-max · Medium');
   expect(
@@ -530,7 +556,7 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
     ),
   ).toHaveLength(0);
 
-  await page.keyboard.press('Escape');
+  await closeReasoningPicker(page);
   scenario.providersDelayMs = 500;
   const staleProvidersResponse = page.waitForResponse(
     (response) =>
@@ -553,7 +579,7 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   await daemon.sendEvent(
@@ -581,7 +607,7 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
   expect(modelRequestIndex).toBeLessThan(configRequestIndex);
   expect(configRequestIndex).toBeLessThan(promptRequestIndex);
   await expect(modelButton).toContainText('qwen3.8-max · Medium');
-  await modelButton.click();
+  await openReasoning(page);
   await expect(page.locator('[data-web-shell-thinking-toggle]')).toBeChecked();
   await expect(page.locator('[data-web-shell-thinking-toggle]')).toBeEnabled();
   await expect(
@@ -595,7 +621,7 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
         /^\/workspaces\/[^/]+\/providers\/?$/.test(request.path),
     ).length;
   const providersBeforeClear = qualifiedProviderRequestCount();
-  await page.keyboard.press('Escape');
+  await closeReasoningPicker(page);
   await page
     .getByRole('button', { name: 'New session', exact: true })
     .first()
@@ -654,7 +680,7 @@ test('keeps mandatory qwen3.8-max effort switchable before lazy session creation
   await gotoEmptyMobileWelcomeHarness(page);
 
   const modelButton = page.locator('[data-web-shell-model-button]');
-  await modelButton.click();
+  await openReasoning(page);
   const thinking = page.locator('[data-web-shell-thinking-toggle]');
   await expect(thinking).toBeChecked();
   await expect(thinking).toBeDisabled();
@@ -666,7 +692,7 @@ test('keeps mandatory qwen3.8-max effort switchable before lazy session creation
   await expect(modelButton).toContainText('Medium');
   expect(daemon.configOptionRequests()).toHaveLength(0);
 
-  await page.keyboard.press('Escape');
+  await closeReasoningPicker(page);
   await fillComposer(page, 'Create the mandatory-thinking session');
   await page.locator('[data-web-shell-composer-submit]').click();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(1);
@@ -675,7 +701,7 @@ test('keeps mandatory qwen3.8-max effort switchable before lazy session creation
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
 });
@@ -724,9 +750,8 @@ test('keeps the target welcome preference when switching away and back @smoke', 
   const modelButton = page.locator('[data-web-shell-model-button]');
   await expect(modelButton).toContainText('qwen3.8-max · Medium');
   await modelButton.click();
-  await page.locator('[data-web-shell-model-submenu-trigger]').click();
   await page
-    .locator('[data-web-shell-model-submenu]')
+    .locator('[data-web-shell-toolbar-popover]:visible')
     .getByRole('button', { name: 'qwen-plus', exact: true })
     .click();
   await expect(modelButton).toContainText('qwen-plus');
@@ -779,9 +804,10 @@ test('cancels the first prompt when live reasoning capability is missing @smoke'
   await gotoEmptyMobileWelcomeHarness(page);
 
   const modelButton = page.locator('[data-web-shell-model-button]');
-  await modelButton.click();
+  await expect(modelButton).toContainText('qwen3.8-max · Extra High');
+  await openReasoning(page);
   await page.locator('[data-web-shell-effort="medium"]').click();
-  await page.keyboard.press('Escape');
+  await closeReasoningPicker(page);
   const prompt = 'Keep this prompt for retry';
   await fillComposer(page, prompt);
   await page.locator('[data-web-shell-composer-submit]').click();
@@ -799,7 +825,7 @@ test('cancels the first prompt when live reasoning capability is missing @smoke'
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'medium',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
 });
@@ -837,7 +863,9 @@ test('does not invent welcome reasoning for an older daemon @smoke', async ({
   await expect(modelButton).toContainText('qwen3.8-max');
   await expect(modelButton).not.toContainText('Extra High');
   await modelButton.click();
-  await expect(page.locator('[data-web-shell-model-reasoning]')).toHaveCount(0);
+  await expect(
+    page.locator('[data-web-shell-model-submenu-trigger]'),
+  ).toHaveCount(0);
   expect(
     daemon.requests.filter(
       (request) => request.method === 'POST' && request.path === '/session',
@@ -917,7 +945,9 @@ test('does not fall back to welcome preview when live context lacks reasoning @s
   await expect(modelButton).not.toContainText('Extra High');
   await expect(modelButton).not.toContainText('Thinking');
   await modelButton.click();
-  await expect(page.locator('[data-web-shell-model-reasoning]')).toHaveCount(0);
+  await expect(
+    page.locator('[data-web-shell-model-submenu-trigger]'),
+  ).toHaveCount(0);
 });
 
 test('toggles reasoning without effort tiers for qwen3.7-plus @smoke', async ({
@@ -933,7 +963,7 @@ test('toggles reasoning without effort tiers for qwen3.7-plus @smoke', async ({
   await gotoSession(page, scenario, daemon);
 
   const modelButton = page.locator('[data-web-shell-model-button]');
-  await modelButton.click();
+  await openReasoning(page);
   const controls = page.locator('[data-web-shell-model-reasoning]');
   const thinking = controls.locator('[data-web-shell-thinking-toggle]');
   await expect(controls).toBeVisible();
@@ -950,7 +980,7 @@ test('toggles reasoning without effort tiers for qwen3.7-plus @smoke', async ({
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).not.toBeChecked();
   await expect(modelButton).toContainText('Thinking Off');
@@ -960,7 +990,7 @@ test('toggles reasoning without effort tiers for qwen3.7-plus @smoke', async ({
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'default',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect(thinking).toBeChecked();
   await expect(modelButton).toContainText('Thinking');
@@ -999,8 +1029,7 @@ test('configures toggle-only reasoning on Welcome without creating an empty sess
   const daemon = await installScenario(page, scenario, testInfo);
   await gotoEmptyMobileWelcomeHarness(page);
 
-  const modelButton = page.locator('[data-web-shell-model-button]');
-  await modelButton.click();
+  await openReasoning(page);
   const controls = page.locator('[data-web-shell-model-reasoning]');
   const thinking = controls.locator('[data-web-shell-thinking-toggle]');
   await expect(controls).toBeVisible();
@@ -1019,7 +1048,7 @@ test('configures toggle-only reasoning on Welcome without creating an empty sess
     ),
   ).toHaveLength(0);
 
-  await page.keyboard.press('Escape');
+  await closeReasoningPicker(page);
   await fillComposer(page, 'Create the toggle-only session');
   await page.locator('[data-web-shell-composer-submit]').click();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(1);
@@ -1028,7 +1057,7 @@ test('configures toggle-only reasoning on Welcome without creating an empty sess
   ).toEqual({
     configId: 'reasoning_effort',
     value: 'default',
-    persist: true,
+    persistIfUnset: true,
   });
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
 });
@@ -1206,7 +1235,7 @@ test('uploads an Extension archive from the manager @smoke', async ({
     );
   expect(uploadHeaders['content-type']).toBe('application/octet-stream');
   expect(uploadHeaders['x-qwen-client-id']).toBe(scenario.clientId);
-  expect(uploadBody?.toString()).toBe('archive-content');
+  expect((uploadBody as Buffer | null)?.toString()).toBe('archive-content');
   await expect(
     page.getByRole('heading', { name: 'Add Extension' }),
   ).toHaveCount(0);
@@ -1245,6 +1274,47 @@ test('pastes long plain text as editable composer content @smoke', async ({
     requestBodyRecord(firstRequest(daemon.promptRequests())),
     edited,
   );
+});
+
+test('allows drafting while session history loads and sends after replay @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installScenario(page, scenario, testInfo);
+  const loadPath = `/session/${encodeURIComponent(scenario.sessionId)}/load`;
+  const loadGate = Promise.withResolvers<void>();
+  await page.route(
+    (url) => url.pathname === loadPath,
+    async (route) => {
+      await loadGate.promise;
+      await route.fallback();
+    },
+  );
+  const loadStarted = page.waitForRequest(
+    (request) => new URL(request.url()).pathname === loadPath,
+  );
+  await page.goto(`/session/${encodeURIComponent(scenario.sessionId)}`);
+  await loadStarted;
+
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  const send = page.locator('[data-web-shell-composer-submit]');
+  const draft = 'Draft written while history is loading';
+  await expect(editor).toBeEditable();
+  await fillComposer(page, draft);
+  await expect(send).toBeDisabled();
+  await page.keyboard.press('Enter');
+  await expect(editor).toHaveText(draft);
+  expect(daemon.promptRequests()).toHaveLength(0);
+
+  loadGate.resolve();
+  await completeReplay(page, daemon, scenario.sessionId);
+  await expect(editor).toHaveText(draft);
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  const request = firstRequest(daemon.promptRequests());
+  expect(request.path).toBe(`/session/${scenario.sessionId}/prompt`);
+  expectPromptBodyToContainText(requestBodyRecord(request), draft);
 });
 
 test('keeps later SSE connections alive when an earlier one is cancelled @smoke', async ({
@@ -1312,8 +1382,12 @@ test('submits permission decisions through the fake daemon @smoke', async ({
 
   await gotoSession(page, scenario, daemon);
 
-  await expect(page.locator('[data-web-shell-permission-panel]')).toBeVisible();
-  await page
+  const panel = page.locator('[data-web-shell-permission-panel]');
+  await expect(panel).toBeVisible();
+  await expect(
+    panel.getByRole('button', { name: 'Approval options' }),
+  ).toHaveCount(0);
+  await panel
     .locator('[data-web-shell-permission-option][data-option-id="allow_once"]')
     .click();
 
@@ -1326,6 +1400,160 @@ test('submits permission decisions through the fake daemon @smoke', async ({
   expect(requestBodyRecord(permissionRequest)).toEqual({
     outcome: { outcome: 'selected', optionId: 'allow_once' },
   });
+});
+
+for (const width of [1280, 375]) {
+  test(`submits permission scopes from the approval menu at ${width}px @smoke`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.addInitScript(() => {
+      localStorage.setItem('qwen-code-web-shell-theme', 'light');
+    });
+    const scenario = createWebShellDaemonScenario({
+      events: [
+        {
+          id: 1,
+          v: 1,
+          type: 'permission_request',
+          data: {
+            requestId: 'perm-scopes',
+            toolCall: {
+              title: 'Shell',
+              kind: 'execute',
+              rawInput: {
+                command: 'printf web-shell-e2e',
+                description: 'Print a test message',
+              },
+            },
+            options: [
+              {
+                optionId: 'proceed_always_project',
+                label: 'Project',
+                kind: 'allow_always',
+              },
+              {
+                optionId: 'proceed_always_user',
+                label: 'User',
+                kind: 'allow_always',
+              },
+              { optionId: 'allow_once', label: 'Allow', kind: 'allow_once' },
+              { optionId: 'cancel', label: 'Reject', kind: 'reject_once' },
+            ],
+          },
+        },
+      ],
+    });
+    const daemon = await installScenario(page, scenario, testInfo);
+    await gotoSession(page, scenario, daemon);
+
+    const panel = page.locator('[data-web-shell-permission-panel]');
+    await expect(panel.getByText('Shell', { exact: true })).toHaveCSS(
+      'font-size',
+      '13px',
+    );
+    const icon = panel.getByText('?', { exact: true });
+    const description = panel.getByText('Print a test message', {
+      exact: true,
+    });
+    const commandBlock = panel.locator('div:has(> pre)').filter({
+      hasText: 'printf web-shell-e2e',
+    });
+    const iconLeft = (await icon.boundingBox())!.x;
+    expect((await description.boundingBox())!.x).toBeCloseTo(iconLeft, 0);
+    expect((await commandBlock.boundingBox())!.x).toBeCloseTo(iconLeft, 0);
+    const reject = panel.getByRole('button', { name: 'Reject', exact: true });
+    const allow = panel.getByRole('button', {
+      name: 'Yes, allow once',
+      exact: true,
+    });
+    const trigger = panel.getByRole('button', { name: 'Approval options' });
+    await expect(panel.locator('[data-option-id]')).toHaveCount(2);
+    // Reproduce the embedded cascade with preflight after the component CSS.
+    await page.addStyleTag({
+      path: fileURLToPath(new URL('../styles/preflight.css', import.meta.url)),
+    });
+    await expect(reject).toHaveCSS('border-top-width', '1px');
+    await expect(reject).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(reject).toHaveCSS('padding', '6px 12px');
+    for (const button of [allow, trigger]) {
+      await expect(button).toHaveCSS('background-color', 'rgb(21, 21, 23)');
+      await expect(button).toHaveCSS('color', 'rgb(250, 250, 250)');
+    }
+    await expect(allow).toHaveCSS('padding', '6px 12px');
+    await expect(trigger).toHaveCSS('padding', '6px 8px');
+    const rejectBox = (await reject.boundingBox())!;
+    const allowBox = (await allow.boundingBox())!;
+    const triggerBox = (await trigger.boundingBox())!;
+    const panelBox = (await panel.boundingBox())!;
+    expect(rejectBox.x + rejectBox.width).toBeLessThan(allowBox.x);
+    expect(allowBox.x + allowBox.width).toBeCloseTo(triggerBox.x, 0);
+    expect(
+      panelBox.x + panelBox.width - triggerBox.x - triggerBox.width,
+    ).toBeLessThan(24);
+
+    await trigger.press('ArrowDown');
+    const menu = page.getByRole('menu', { name: 'Approval options' });
+    await expect(menu.getByRole('menuitem')).toHaveText([
+      'Yes, allow once',
+      'Always allow for this user',
+      'Always allow in this project',
+    ]);
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(daemon.permissionRequests()).toHaveLength(0);
+
+    if (width === 1280) {
+      await trigger.press('ArrowDown');
+      await page.keyboard.press('End');
+      await expect(
+        menu.getByRole('menuitem', { name: 'Always allow in this project' }),
+      ).toBeFocused();
+      await page.keyboard.press('Enter');
+    } else {
+      await trigger.click();
+      await menu
+        .getByRole('menuitem', { name: 'Always allow in this project' })
+        .click();
+    }
+    await expect
+      .poll(() => daemon.permissionRequests().map(requestBodyRecord))
+      .toEqual([
+        {
+          outcome: { outcome: 'selected', optionId: 'proceed_always_project' },
+        },
+      ]);
+  });
+}
+
+test('resets inline permission scopes when the request changes @smoke', async ({
+  page,
+}) => {
+  await page.goto('/e2e/fixtures/inline-approval.html');
+  const trigger = page.getByRole('button', { name: 'Approval options' });
+  const menu = page.locator('#portal').getByRole('menu');
+  const reject = page.getByRole('button', { name: 'Reject' });
+  const decision = page.getByRole('status', { name: 'Decision' });
+
+  await expect(reject).toBeFocused();
+  await trigger.press('Enter');
+  await expect(menu).toBeVisible();
+  await page
+    .getByRole('button', { name: 'Replace request' })
+    .evaluate((button: HTMLButtonElement) => button.click());
+  await expect(menu).toBeHidden();
+  await expect(reject).toBeFocused();
+  await expect(decision).toBeEmpty();
+
+  await trigger.press('Enter');
+  await expect(menu).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+  await expect(decision).toBeEmpty();
+  await page.keyboard.press('Escape');
+  await expect(decision).toHaveText('second/reject');
 });
 
 test('aligns shell explanation and permission actions @smoke', async ({
@@ -1450,6 +1678,7 @@ test('selects and scrolls scheduled-task prompt references @smoke', async ({
   page,
 }, testInfo) => {
   const extensions = Array.from({ length: 20 }, (_, index) => ({
+    kind: 'extension' as const,
     id: `extension-${index + 1}`,
     name: `extension-${index + 1}`,
     displayName: `Extension ${index + 1}`,
@@ -1457,7 +1686,16 @@ test('selects and scrolls scheduled-task prompt references @smoke', async ({
     version: '1.0.0',
     isActive: true,
     path: `/extensions/${index + 1}`,
-    capabilities: {},
+    capabilities: {
+      mcpServerCount: 0,
+      skillCount: 0,
+      agentCount: 0,
+      hookCount: 0,
+      commandCount: 0,
+      contextFileCount: 0,
+      channelCount: 0,
+      hasSettings: false,
+    },
   }));
   const scenario = createWebShellDaemonScenario({
     extensions: { extensions },
@@ -1937,12 +2175,13 @@ for (const viewportHeight of COMPOSER_VIEWPORT_HEIGHTS) {
 
     const modelButton = page.locator('[data-web-shell-model-button]');
     await modelButton.click();
-    await expect(
-      page.locator('[data-web-shell-toolbar-popover] input[type="search"]'),
-    ).toBeVisible();
+    await expect(page.locator('[data-model-id="qwen-test"]')).toBeVisible();
     await modeButton.click();
     await expect(modeDropdown).toBeVisible();
-    await expect(modeDropdown.locator('input[type="search"]')).toHaveCount(0);
+    await expect(modeDropdown).toHaveAttribute(
+      'data-web-shell-mode-popover',
+      '',
+    );
     await page.keyboard.press('Escape');
 
     await replaceComposerText(page, 'Short draft');
@@ -2069,6 +2308,64 @@ test('lets a pasted image grow the composer without collapsing the text viewport
   await image.locator('..').getByRole('button').click();
   await expect(image).toHaveCount(0);
   await expect.poll(() => composerHeight(page)).toBe(initialHeight);
+});
+
+test('pasted image upload blocks sending until both references are ready @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  scenario.capabilities.features.push('session_attachments');
+  const daemon = await installScenario(page, scenario, testInfo);
+  const completions = [
+    Promise.withResolvers<void>(),
+    Promise.withResolvers<void>(),
+  ];
+  let uploads = 0;
+  await page.route(
+    (url) =>
+      url.pathname.endsWith(`/session/${scenario.sessionId}/attachments`),
+    async (route) => {
+      const request = route.request();
+      if (request.method() !== 'POST') return route.fallback();
+      const index = uploads++;
+      await completions[index]?.promise;
+      return route.fulfill({
+        status: 201,
+        json: {
+          type: 'image',
+          attachmentId: `pasted-${index + 1}.png`,
+          mimeType: 'image/png',
+          size: request.postDataBuffer()?.length,
+        },
+      });
+    },
+  );
+  await gotoSession(page, scenario, daemon);
+  await pasteComposerImages(page, 2);
+  await expect.poll(() => uploads).toBe(2);
+
+  const submit = page.locator('[data-web-shell-composer-submit]');
+  const progress = page.getByRole('progressbar', { name: 'Uploading' });
+  await expect(progress).toHaveCount(2);
+  await expect(submit).toBeDisabled();
+  await page.locator('.cm-content').press('Enter');
+  expect(daemon.promptRequests()).toHaveLength(0);
+
+  completions[0]!.resolve();
+  await expect(progress).toHaveCount(1);
+  await expect(submit).toBeDisabled();
+  completions[1]!.resolve();
+  await expect(submit).toBeEnabled();
+  await submit.click();
+
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expect(uploads).toBe(2);
+  const { prompt } = requestBodyRecord(firstRequest(daemon.promptRequests()));
+  expect(prompt).toEqual([
+    { type: 'text', text: '' },
+    expect.objectContaining({ attachmentId: 'pasted-1.png' }),
+    expect.objectContaining({ attachmentId: 'pasted-2.png' }),
+  ]);
 });
 
 test('drops ordered PNG and BMP images and submits them without text @smoke', async ({

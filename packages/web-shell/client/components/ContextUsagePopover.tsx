@@ -133,8 +133,12 @@ export function ContextUsagePopover({
         onPointerCancel={() => {
           pointerDown.current = false;
         }}
-        onFocus={() => {
-          if (suppressFocusOpen.current) return;
+        onFocus={(event) => {
+          if (
+            suppressFocusOpen.current ||
+            event.currentTarget.dataset.focusRestore === '1'
+          )
+            return;
           cancelOpen();
           cancelClose();
           if (!pointerDown.current) setOpen(true);

@@ -22,17 +22,19 @@ import { type CommandContext } from './types.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import { MessageType } from '../types.js';
 import { setLanguageAsync } from '../../i18n/index.js';
+import type {
+  Config,
+  ModelMetrics,
+  ModelMetricsCore,
+} from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import {
-  ApiResponseEvent,
-  AuthType,
-  type Config,
-  MAIN_SOURCE,
-  type ModelMetrics,
-  type ModelMetricsCore,
-  Storage,
   getTokenUsageFilePath,
   recordTokenUsageFromApiResponse,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/tokenUsageService.js';
+import { ApiResponseEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import { MAIN_SOURCE } from '@qwen-code/qwen-code-core/utils/subagentNameContext.js';
 
 const fsPromisesMock = vi.hoisted(() => ({
   open: vi.fn<typeof import('node:fs/promises').open>(),
@@ -216,6 +218,11 @@ describe('statsCommand', () => {
     it('should return text stats without calling addItem', async () => {
       if (!statsCommand.action) throw new Error('Command has no action');
 
+      // The visible Prompts statistic reads userPromptCount, not the mint
+      // counter (promptCount); distinct values pin that the right one renders.
+      nonInteractiveContext.session.stats.userPromptCount = 7;
+      nonInteractiveContext.session.stats.promptCount = 9;
+
       const result = (await statsCommand.action(nonInteractiveContext, '')) as {
         type: string;
         messageType: string;
@@ -225,7 +232,7 @@ describe('statsCommand', () => {
       expect(result.type).toBe('message');
       expect(result.messageType).toBe('info');
       expect(result.content).toContain('Session duration');
-      expect(result.content).toContain('Prompts');
+      expect(result.content).toContain('Prompts: 7');
       expect(nonInteractiveContext.ui.addItem).not.toHaveBeenCalled();
     });
 

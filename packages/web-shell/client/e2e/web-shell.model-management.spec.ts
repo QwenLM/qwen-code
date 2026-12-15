@@ -1,10 +1,15 @@
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
+import {
+  chooseModelAction,
+  expandModel,
+  openModelActions,
+} from './utils/modelSettings';
 import {
   completeReplay,
   fillComposer,
@@ -113,11 +118,11 @@ test('default host retains add and delete controls @smoke', async ({
     page.getByRole('button', { name: '+ Add Model', exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole('button', {
-      name: 'Delete Managed Test Model',
-      exact: true,
+    (await openModelActions(page, 'Managed Test Model')).filter({
+      hasText: 'Delete',
     }),
   ).toBeVisible();
+  await page.keyboard.press('Escape');
   await evidence(page, 'default-model-controls');
 });
 for (const allowAdd of [true, false]) {
@@ -134,14 +139,15 @@ for (const allowAdd of [true, false]) {
         page.getByRole('button', { name: '+ Add Model', exact: true }),
       ).toHaveCount(allowAdd ? 1 : 0);
       await expect(
-        page.getByRole('button', {
-          name: 'Delete Managed Test Model',
-          exact: true,
+        (await openModelActions(page, 'Managed Test Model')).filter({
+          hasText: 'Delete',
         }),
       ).toHaveCount(allowDelete ? 1 : 0);
+      await page.keyboard.press('Escape');
+      await expandModel(page, 'Managed Test Model');
       await expect(
         page.getByRole('button', {
-          name: 'Edit context window Managed Test Model',
+          name: 'Provider window limit Managed Test Model',
           exact: true,
         }),
       ).toBeVisible();
@@ -230,12 +236,8 @@ test('closing deletion permission clears pending confirmation @smoke', async ({
 }, testInfo) => {
   await openHarness(page, testInfo);
   await openModels(page);
-  await page
-    .getByRole('button', { name: 'Delete Managed Test Model', exact: true })
-    .click();
-  const confirm = page.getByRole('button', {
-    name: /Confirm.*Managed Test Model/,
-  });
+  await chooseModelAction(page, 'Managed Test Model', 'Delete');
+  const confirm = page.getByRole('alertdialog');
   await expect(confirm).toBeVisible();
   await page.evaluate(() =>
     window.dispatchEvent(
@@ -253,9 +255,8 @@ test('closing deletion permission clears pending confirmation @smoke', async ({
     ),
   );
   await expect(
-    page.getByRole('button', {
-      name: 'Delete Managed Test Model',
-      exact: true,
+    (await openModelActions(page, 'Managed Test Model')).filter({
+      hasText: 'Delete',
     }),
   ).toBeVisible();
   await expect(confirm).toHaveCount(0);

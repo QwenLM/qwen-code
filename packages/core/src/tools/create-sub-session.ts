@@ -41,12 +41,17 @@ import {
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import { StructuredToolError, ToolErrorType } from './tool-error.js';
 import { buildPermissionCheckContext } from '../core/permission-helpers.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import type { Config, SubSessionWorkspaceBinding } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
+  isValidSubSessionBaseRef,
+  MAX_SUB_SESSION_DEPENDENCIES,
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
+  mergeSubSessionDependencies,
 } from './sub-session-constants.js';
+import { remoteSessionMarkdownLink } from './remote-session-link.js';
 import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
@@ -57,11 +62,19 @@ export { MAX_SUB_SESSION_PROMPT_CHARS } from './sub-session-constants.js';
 export interface CreateSubSessionParams {
   prompt: string;
   completion?: 'sent' | 'first-turn';
+  isolation?: 'worktree';
+  baseSessionId?: string;
+  baseRef?: string;
+  dependsOnSessionIds?: string[];
   model?: string;
   name?: string;
   workspace?: string;
+  daemon?: string;
   sessionId?: string;
 }
+
+/** A link name, as `qwen daemon link add` accepts it. */
+const DAEMON_LINK_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 const DAEMON_ONLY_MESSAGE =
   'create_sub_session is only available when running under `qwen serve` ' +
@@ -114,6 +127,10 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
 > {
   private destination?: SubSessionWorkspaceBinding;
   private approvedDestination?: SubSessionWorkspaceBinding;
+  private automaticApprovalMode?: ApprovalMode;
+  private isAutomaticallyApproved = false;
+  private permissionApprovalMode?: ApprovalMode;
+  private requestedWorkspaceAsk = false;
 
   constructor(
     private config: Config,
@@ -136,6 +153,9 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
         ? `to ${JSON.stringify(this.params.sessionId)}`
         : undefined,
       workspace ? `in ${JSON.stringify(workspace)}` : undefined,
+      this.params.daemon
+        ? `on daemon ${JSON.stringify(this.params.daemon)}`
+        : undefined,
     ]
       .filter((part) => part !== undefined)
       .join(' ');
@@ -151,12 +171,49 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
    * so the delegated prompt would never be reviewed. `'ask'` lets AUTO route
    * the call through the classifier, which resolves it without a human.
    */
-  override async getDefaultPermission(): Promise<PermissionDecision> {
+  override async getDefaultPermission(
+    abortSignal?: AbortSignal,
+  ): Promise<PermissionDecision> {
+    abortSignal?.throwIfAborted();
+    if (this.params.workspace !== undefined) {
+      const permissions = this.config.getPermissionManager?.();
+      if (permissions) {
+        const context = buildPermissionCheckContext(
+          ToolNames.CREATE_SUB_SESSION,
+          { ...this.params },
+          this.config.getTargetDir?.() ?? '',
+        );
+        this.requestedWorkspaceAsk = permissions.hasMatchingAskRule(context);
+        if (permissions.findMatchingDenyRule(context)) return 'ask';
+      }
+      await this.resolveDestination(abortSignal);
+      this.permissionApprovalMode = this.config.getApprovalMode();
+    }
     return 'ask';
   }
 
+  override requiresAutoReviewOnAllow(): boolean {
+    return (
+      this.params.workspace !== undefined &&
+      this.destination?.sameWorkspace !== true
+    );
+  }
+
   override requiresUserInteraction(): boolean {
-    return this.params.workspace !== undefined;
+    if (this.params.workspace === undefined) return false;
+    if (this.destination) {
+      this.updateRequestedWorkspaceAsk(this.destination);
+    }
+    const approvalMode = this.config.getApprovalMode();
+    if (approvalMode === ApprovalMode.PLAN || this.requestedWorkspaceAsk) {
+      return true;
+    }
+    if (this.destination?.sameWorkspace === true) return false;
+    return !this.isYolo() && approvalMode !== ApprovalMode.AUTO;
+  }
+
+  private isYolo(): boolean {
+    return this.config.getApprovalMode() === ApprovalMode.YOLO;
   }
 
   override async getConfirmationDetails(
@@ -165,18 +222,46 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
     if (this.params.workspace === undefined) {
       return super.getConfirmationDetails(abortSignal);
     }
-    const resolveWorkspace = this.config.getSubSessionWorkspaceResolver();
-    if (!resolveWorkspace) throw new Error(DAEMON_ONLY_MESSAGE);
-
-    const destination = await resolveWorkspace(this.params.workspace);
-    abortSignal.throwIfAborted();
-    this.assertWorkspaceAllowed(destination);
-    this.destination = destination;
+    const destination = await this.resolveDestination(abortSignal);
+    if (
+      destination.sameWorkspace &&
+      this.config.getApprovalMode() !== ApprovalMode.PLAN
+    ) {
+      const confirmation = await super.getConfirmationDetails(abortSignal);
+      return {
+        ...confirmation,
+        onAutoConfirm: async () => {
+          this.updateRequestedWorkspaceAsk(destination);
+          if (this.requestedWorkspaceAsk) {
+            throw new StructuredToolError(
+              'This named workspace requires one-time human approval under the current permission rules.',
+              ToolErrorType.EXECUTION_DENIED,
+            );
+          }
+          this.automaticApprovalMode = undefined;
+          this.approvedDestination = destination;
+          this.isAutomaticallyApproved = true;
+        },
+        onConfirm: async (outcome, payload) => {
+          this.automaticApprovalMode = undefined;
+          this.isAutomaticallyApproved = false;
+          this.approvedDestination =
+            outcome === ToolConfirmationOutcome.ProceedOnce ||
+            outcome === ToolConfirmationOutcome.ProceedOnceAndSwitchToDefault
+              ? destination
+              : undefined;
+          await confirmation.onConfirm(outcome, payload);
+        },
+      };
+    }
     return {
       type: 'exec',
       title: this.getDescription(),
       command: this.params.prompt.trim(),
       approvalText:
+        (this.params.daemon
+          ? `Daemon: ${JSON.stringify(this.params.daemon)}\n`
+          : '') +
         `Workspace: ${JSON.stringify(destination.workspaceCwd)}\n` +
         (this.params.sessionId
           ? `Session: ${JSON.stringify(this.params.sessionId)}\n`
@@ -186,7 +271,21 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
       // A tool-wide rule cannot record which workspace the user approved.
       hideAlwaysAllow: true,
       permissionRules: [],
+      onAutoConfirm: async (approvalMode) => {
+        this.updateRequestedWorkspaceAsk(destination);
+        if (this.requestedWorkspaceAsk) {
+          throw new StructuredToolError(
+            'This named workspace requires one-time human approval under the current permission rules.',
+            ToolErrorType.EXECUTION_DENIED,
+          );
+        }
+        this.approvedDestination = destination;
+        this.automaticApprovalMode = approvalMode;
+        this.isAutomaticallyApproved = true;
+      },
       onConfirm: async (outcome) => {
+        this.automaticApprovalMode = undefined;
+        this.isAutomaticallyApproved = false;
         this.approvedDestination =
           outcome === ToolConfirmationOutcome.ProceedOnce ||
           outcome === ToolConfirmationOutcome.ProceedOnceAndSwitchToDefault
@@ -194,6 +293,55 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
             : undefined;
       },
     };
+  }
+
+  private async resolveDestination(
+    abortSignal?: AbortSignal,
+  ): Promise<SubSessionWorkspaceBinding> {
+    abortSignal?.throwIfAborted();
+    if (this.destination) {
+      this.assertWorkspaceAllowed(this.destination);
+      this.updateRequestedWorkspaceAsk(this.destination);
+      return this.destination;
+    }
+    const resolveWorkspace = this.config.getSubSessionWorkspaceResolver();
+    if (!resolveWorkspace) throw new Error(DAEMON_ONLY_MESSAGE);
+    const destination = abortSignal
+      ? await raceCancellation(
+          () => resolveWorkspace(this.params.workspace!, this.params.daemon),
+          abortSignal,
+        )
+      : await resolveWorkspace(this.params.workspace!, this.params.daemon);
+    if (destination === CANCELLED) throw abortSignal!.reason;
+    abortSignal?.throwIfAborted();
+    this.assertWorkspaceAllowed(destination);
+    this.updateRequestedWorkspaceAsk(destination);
+    this.destination = destination;
+    return destination;
+  }
+
+  private updateRequestedWorkspaceAsk(
+    destination: SubSessionWorkspaceBinding,
+  ): void {
+    const permissions = this.config.getPermissionManager?.();
+    if (!permissions) {
+      this.requestedWorkspaceAsk = false;
+      return;
+    }
+    const selectors = new Set([
+      this.params.workspace,
+      destination.workspaceCwd,
+      destination.workspaceId,
+    ]);
+    this.requestedWorkspaceAsk = [...selectors].some((workspace) => {
+      if (workspace === undefined) return false;
+      const context = buildPermissionCheckContext(
+        ToolNames.CREATE_SUB_SESSION,
+        { ...this.params, workspace },
+        this.config.getTargetDir?.() ?? '',
+      );
+      return permissions.hasMatchingAskRule(context);
+    });
   }
 
   private assertWorkspaceAllowed(
@@ -240,30 +388,118 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
     let requestStarted = false;
 
     try {
-      const res = await raceCancellation(() => {
-        const destination = this.approvedDestination;
-        this.approvedDestination = undefined;
-        if (this.params.workspace !== undefined && !destination) {
-          throw new Error('A named workspace requires one-time approval.');
-        }
-        if (destination) this.assertWorkspaceAllowed(destination);
-        requestStarted = true;
-        return spawner({
-          prompt,
-          completion,
-          ...(this.params.model ? { model: this.params.model } : {}),
-          ...(this.params.name ? { name: this.params.name } : {}),
-          ...(this.params.workspace !== undefined
-            ? {
-                workspace: this.params.workspace,
-                workspaceGeneration: destination?.workspaceGeneration,
+      const resolution =
+        this.params.workspace !== undefined && !this.destination
+          ? await raceCancellation(
+              () => this.resolveDestination(signal),
+              signal,
+            )
+          : undefined;
+      const res =
+        resolution === CANCELLED
+          ? CANCELLED
+          : await raceCancellation(async () => {
+              const approvedDestination = this.approvedDestination;
+              const isAutomaticallyApproved = this.isAutomaticallyApproved;
+              this.approvedDestination = undefined;
+              this.isAutomaticallyApproved = false;
+              const approvalMode = this.config.getApprovalMode();
+              this.permissionApprovalMode ??= approvalMode;
+              const autoApproved =
+                (approvalMode === ApprovalMode.AUTO &&
+                  this.permissionApprovalMode === ApprovalMode.AUTO) ||
+                (approvalMode === ApprovalMode.YOLO &&
+                  (this.permissionApprovalMode === ApprovalMode.AUTO ||
+                    this.permissionApprovalMode === ApprovalMode.YOLO));
+              const destination =
+                approvalMode === ApprovalMode.PLAN
+                  ? undefined
+                  : (approvedDestination ??
+                    (this.destination?.sameWorkspace === true || autoApproved
+                      ? this.destination
+                      : undefined));
+              const requiresYolo =
+                approvalMode === ApprovalMode.YOLO &&
+                (this.automaticApprovalMode === ApprovalMode.YOLO ||
+                  (approvedDestination === undefined && autoApproved));
+              const requiresAutoMode =
+                this.params.workspace !== undefined &&
+                this.destination?.sameWorkspace !== true &&
+                !requiresYolo &&
+                (this.automaticApprovalMode === ApprovalMode.AUTO ||
+                  (approvedDestination === undefined &&
+                    autoApproved &&
+                    approvalMode === ApprovalMode.AUTO));
+              const automaticApprovalMode = this.automaticApprovalMode;
+              if (
+                automaticApprovalMode !== undefined &&
+                automaticApprovalMode !== approvalMode
+              ) {
+                this.approvedDestination = undefined;
+                this.automaticApprovalMode = undefined;
+                throw new StructuredToolError(
+                  'Approval mode changed before execution. Please retry.',
+                  ToolErrorType.EXECUTION_DENIED,
+                );
               }
-            : {}),
-          ...(this.params.sessionId
-            ? { sessionId: this.params.sessionId }
-            : {}),
-        });
-      }, signal);
+              this.automaticApprovalMode = undefined;
+              if (this.params.workspace !== undefined && !destination) {
+                throw new Error(
+                  'A named workspace requires one-time approval.',
+                );
+              }
+              if (destination) {
+                this.assertWorkspaceAllowed(destination);
+                if (
+                  !approvedDestination ||
+                  automaticApprovalMode !== undefined ||
+                  isAutomaticallyApproved
+                ) {
+                  this.updateRequestedWorkspaceAsk(destination);
+                  if (this.requestedWorkspaceAsk) {
+                    this.approvedDestination = undefined;
+                    this.automaticApprovalMode = undefined;
+                    throw new StructuredToolError(
+                      'This named workspace requires one-time human approval under the current permission rules.',
+                      ToolErrorType.EXECUTION_DENIED,
+                    );
+                  }
+                }
+              }
+              requestStarted = true;
+              return spawner({
+                prompt,
+                completion,
+                ...(this.params.isolation
+                  ? { isolation: this.params.isolation }
+                  : {}),
+                ...(this.params.baseSessionId
+                  ? { baseSessionId: this.params.baseSessionId }
+                  : {}),
+                ...(this.params.baseRef
+                  ? { baseRef: this.params.baseRef }
+                  : {}),
+                ...(this.params.dependsOnSessionIds
+                  ? { dependsOnSessionIds: this.params.dependsOnSessionIds }
+                  : {}),
+                ...(this.params.model ? { model: this.params.model } : {}),
+                ...(this.params.name ? { name: this.params.name } : {}),
+                ...(this.params.workspace !== undefined
+                  ? {
+                      workspace: this.params.workspace,
+                      workspaceGeneration: destination?.workspaceGeneration,
+                      ...(this.params.daemon
+                        ? { daemon: this.params.daemon }
+                        : {}),
+                      ...(requiresYolo ? { requiresYolo: true } : {}),
+                      ...(requiresAutoMode ? { requiresAutoMode: true } : {}),
+                    }
+                  : {}),
+                ...(this.params.sessionId
+                  ? { sessionId: this.params.sessionId }
+                  : {}),
+              });
+            }, signal);
 
       if (res === CANCELLED) {
         // Cancellation here stops the caller's wait. The daemon owns any
@@ -292,7 +528,22 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
       const workspaceQuery = res.workspaceCwd
         ? `?${new URLSearchParams({ workspace: res.workspaceCwd })}`
         : '';
-      const sessionLink = `[🧵 ${res.sessionId.slice(0, 8)}](qwen-session://${res.sessionId}${workspaceQuery})`;
+      // A session on another daemon links by its workspace binding there.
+      const daemon = this.params.daemon;
+      const location = res.worktreePath
+        ? ` (workspace: ${JSON.stringify(res.workspaceCwd)}, worktree: ${JSON.stringify(res.worktreePath)})`
+        : '';
+      const sessionLink = !daemon
+        ? `[${res.sessionId.slice(0, 8)}](qwen-session://${res.sessionId}${workspaceQuery})${location}`
+        : `${
+            this.destination
+              ? remoteSessionMarkdownLink({
+                  daemon,
+                  sessionId: res.sessionId,
+                  ...this.destination,
+                })
+              : res.sessionId
+          } on daemon ${JSON.stringify(daemon)}`;
 
       // The sub-session exists and is linked in memory, but the daemon reported
       // that the parent lineage was NOT durably written to its transcript — so
@@ -305,6 +556,8 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
             'live-only — it will not survive a daemon restart.'
           : '';
 
+      const taskId = res.taskId ?? (followUp ? undefined : res.sessionId);
+      const taskLine = taskId ? `\ntaskId: ${taskId}` : '';
       if (completion === 'sent') {
         // Fire-and-forget: report the id; the caller did not wait for a result.
         return {
@@ -314,8 +567,21 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
               ? 'accepted the prompt into its queue. '
               : 'created and the prompt was dispatched. ') +
             'It runs independently — this call did not wait for a ' +
-            `result.${parentWarning}`,
+            `result.${parentWarning}${taskLine}`,
           returnDisplay: `${sessionLink} ${followUp ? 'queued' : 'started'}`,
+        };
+      }
+
+      if (res.stopReason === 'timeout') {
+        return {
+          llmContent:
+            (followUp
+              ? `Timed out waiting for ${sessionLink}. The original prompt may still be queued or running.`
+              : `Timed out waiting for the first turn of ${sessionLink}. It may still be running.`) +
+            parentWarning +
+            taskLine +
+            (res.result ? `\n\nPartial output:\n\n${res.result}` : ''),
+          returnDisplay: `${sessionLink} timed out`,
         };
       }
 
@@ -327,7 +593,7 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
           : `Sub-session ${sessionLink} completed its ` +
             `${followUp ? 'turn' : 'first turn'} but produced no text output.`;
       return {
-        llmContent: `Sub-session ${sessionLink} ${followUp ? 'result' : 'first-turn result'}${stop}:\n\n${body}${parentWarning}`,
+        llmContent: `Sub-session ${sessionLink} ${followUp ? 'result' : 'first-turn result'}${stop}:${taskLine}\n\n${body}${parentWarning}`,
         returnDisplay: `${sessionLink} completed${stop}`,
       };
     } catch (error) {
@@ -372,17 +638,44 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
         'when you follow one up, you are told when it finishes, with its ' +
         'result. That result comes back on its own, so do not ask the ' +
         'sub-session to report back (for example with send_message).\n\n' +
-        '## Another workspace\n' +
+        '## Workspace and isolation\n' +
+        'Omit `workspace` to inherit the current workspace. Use `isolation: "worktree"` for parallel edits, not another workspace. Only select another workspace at the user’s explicit request.\n' +
         'Set `workspace` to run the sub-session in another workspace ' +
         "registered with this daemon, with that workspace's own instructions, " +
-        'skills and settings. The user approves each call that names a ' +
-        'workspace. Both workspaces must be trusted; an unknown name is ' +
-        'refused with the list of workspaces you can use.\n\n' +
+        'skills and settings. A selector for the current workspace follows ' +
+        'the ordinary permission flow; explicitly named workspaces stay ' +
+        'blocked in Plan mode. Cross-workspace calls need one-time ' +
+        'approval in default/auto-edit, use the classifier in auto, and are ' +
+        'auto-approved in yolo; deny and explicit ask rules still apply. ' +
+        'Both workspaces must be trusted; an unknown name is refused with ' +
+        'the list of workspaces you can use.' +
+        '\n\n' +
+        '## Stacked worktrees\n' +
+        'With `isolation: "worktree"`, set `baseSessionId` to stack on another ' +
+        "session in this workspace: the new checkout starts at that session's " +
+        'committed HEAD (never its uncommitted edits) and records its branch ' +
+        'as the base, so the change overview shows only the new work. Or set ' +
+        '`baseRef` to start from an existing branch, tag or commit. The two ' +
+        'are mutually exclusive, and an unresolvable base is refused rather ' +
+        'than silently falling back to the parent HEAD.\n' +
+        '`dependsOnSessionIds` records read-only stack metadata for the ' +
+        'session list; `baseSessionId` is merged into it. It does not order ' +
+        'or block execution — the parent session coordinates that itself.' +
+        '\n\n' +
+        '## Another daemon\n' +
+        'Set `daemon` to the name of a daemon the operator linked, and ' +
+        '`workspace` to a workspace on it, to run the sub-session there ' +
+        "under that daemon's own runtime. The same approval rules apply. " +
+        'To continue a sub-session started here through the same link, ' +
+        'include its `sessionId` with the same `daemon` and `workspace`.' +
+        '\n\n' +
         '## Following up\n' +
-        'Set `sessionId` to send the prompt to a sub-session you created ' +
-        "earlier instead of creating a new one; it keeps that session's " +
-        'context. Also set `workspace` if it is in another workspace. Only ' +
-        'sub-sessions this session created can be followed up this way.',
+        'Set `sessionId` to send the prompt to an existing session instead ' +
+        "of creating a new one. It keeps that session's context. On this " +
+        'daemon you can name any other active session. The destination must ' +
+        'support follow-ups and have a compatible approval mode. ' +
+        'Also set `workspace` if it is ' +
+        'in another workspace.',
       Kind.Other,
       {
         type: 'object',
@@ -414,18 +707,44 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
             description:
               'Optional display name for the sub-session in the session list.',
           },
+          isolation: {
+            type: 'string',
+            enum: ['worktree'],
+            description:
+              'New local session only. Create a separate Git checkout from the parent HEAD without uncommitted edits. Omit workspace, daemon and sessionId. Not a filesystem sandbox.',
+          },
+          baseSessionId: {
+            type: 'string',
+            description:
+              'Stack on another session in this workspace: create the worktree at that session\'s committed HEAD and record its branch as the base, so the change overview shows only this session\'s own work. Requires isolation: "worktree". Mutually exclusive with baseRef. The session must be in this workspace with a live Git checkout; it is never resumed or modified.',
+          },
+          baseRef: {
+            type: 'string',
+            description:
+              'Create the worktree at an existing Git revision in this workspace (branch, tag, commit SHA, or an ancestor selector such as HEAD~1). Requires isolation: "worktree". Mutually exclusive with baseSessionId. It must resolve to exactly one commit — no ranges, reflog selectors or options.',
+          },
+          dependsOnSessionIds: {
+            type: 'array',
+            items: { type: 'string' },
+            maxItems: MAX_SUB_SESSION_DEPENDENCIES,
+            description: `Read-only stack metadata: up to ${MAX_SUB_SESSION_DEPENDENCIES} session ids this one builds on, shown in the session list. Requires isolation: "worktree". baseSessionId is merged in automatically. It does NOT schedule, block or order execution; the parent session coordinates that itself.`,
+          },
           workspace: {
             type: 'string',
             description:
-              'Optional absolute path or id of another workspace registered ' +
-              'with this daemon to run the sub-session in. Omit to use the ' +
-              'current workspace.',
+              'Registered absolute path or ID only for user-requested cross-workspace work. Omit by default. Not for isolation.',
+          },
+          daemon: {
+            type: 'string',
+            description:
+              'Optional name of a linked daemon to run the sub-session on. ' +
+              'Requires `workspace`, which then names a workspace on that daemon.',
           },
           sessionId: {
             type: 'string',
             description:
-              'Optional id of a sub-session you created earlier, to send this ' +
-              'prompt to instead of creating a new one. Cannot be combined ' +
+              'Optional id of an existing session to send this prompt to ' +
+              'instead of creating a new one. Cannot be combined ' +
               'with `model` or `name`.',
           },
         },
@@ -468,10 +787,64 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
       return `Parameter "model" must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters.`;
     }
     if (
+      params.isolation !== undefined &&
+      (params.isolation !== 'worktree' ||
+        params.workspace !== undefined ||
+        params.daemon !== undefined ||
+        params.sessionId !== undefined)
+    ) {
+      return 'Use isolation: "worktree" without workspace, daemon or sessionId.';
+    }
+    if (params.baseSessionId !== undefined && params.baseRef !== undefined) {
+      return 'Parameters "baseSessionId" and "baseRef" are mutually exclusive.';
+    }
+    if (
+      (params.baseSessionId !== undefined ||
+        params.baseRef !== undefined ||
+        params.dependsOnSessionIds !== undefined) &&
+      params.isolation !== 'worktree'
+    ) {
+      return 'Parameters "baseSessionId", "baseRef" and "dependsOnSessionIds" require isolation: "worktree".';
+    }
+    if (
+      params.baseSessionId !== undefined &&
+      !isValidCronTaskRoutingId(params.baseSessionId)
+    ) {
+      return `Parameter "baseSessionId" must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters.`;
+    }
+    if (
+      params.baseRef !== undefined &&
+      !isValidSubSessionBaseRef(params.baseRef)
+    ) {
+      return 'Parameter "baseRef" must be a single Git ref or commit SHA: no leading "-", no whitespace or control characters, and no "..", "@{" or "\\".';
+    }
+    if (params.dependsOnSessionIds !== undefined) {
+      const ids = params.dependsOnSessionIds;
+      if (
+        !Array.isArray(ids) ||
+        ids.length === 0 ||
+        !ids.every((id) => isValidCronTaskRoutingId(id))
+      ) {
+        return `Parameter "dependsOnSessionIds" must be a non-empty array of at most ${MAX_SUB_SESSION_DEPENDENCIES} session ids, each a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters.`;
+      }
+      const merged = mergeSubSessionDependencies(ids, params.baseSessionId);
+      if (merged && merged.length > MAX_SUB_SESSION_DEPENDENCIES) {
+        return `Parameter "dependsOnSessionIds" plus "baseSessionId" exceeds the ${MAX_SUB_SESSION_DEPENDENCIES}-dependency limit after deduplication.`;
+      }
+    }
+    if (
       params.workspace !== undefined &&
       !isValidWorkspaceSelector(params.workspace)
     ) {
       return `Parameter "workspace" must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters.`;
+    }
+    if (params.daemon !== undefined) {
+      if (!DAEMON_LINK_NAME.test(params.daemon)) {
+        return 'Parameter "daemon" must be a link name: letters, digits, ".", "_" or "-", at most 64 characters.';
+      }
+      if (params.workspace === undefined) {
+        return 'Parameter "daemon" requires "workspace", a workspace on that daemon.';
+      }
     }
     if (
       params.sessionId !== undefined &&
@@ -501,7 +874,14 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
       prompt: params.prompt,
       completion: params.completion ?? 'first-turn',
       ...(params.model ? { model: params.model } : {}),
+      ...(params.isolation ? { isolation: params.isolation } : {}),
+      ...(params.baseSessionId ? { baseSessionId: params.baseSessionId } : {}),
+      ...(params.baseRef ? { baseRef: params.baseRef } : {}),
+      ...(params.dependsOnSessionIds
+        ? { dependsOnSessionIds: params.dependsOnSessionIds }
+        : {}),
       ...(params.workspace ? { workspace: params.workspace } : {}),
+      ...(params.daemon ? { daemon: params.daemon } : {}),
       ...(params.sessionId ? { sessionId: params.sessionId } : {}),
     };
   }

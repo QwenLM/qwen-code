@@ -1,0 +1,241 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Storage } from '../config/storage.js';
+import { makeFakeConfig } from '../test-utils/config.js';
+import { sessionIdContext } from '../utils/sessionIdContext.js';
+import { SkillManager } from './skill-manager.js';
+import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
+
+let root: string;
+let dir: string;
+let runtime: string;
+const content =
+  '---\nname: one\ndescription: first\nallowedTools: [read_file]\n---\nhello';
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-skills-'));
+  runtime = Storage.getRuntimeBaseDir();
+  Storage.setRuntimeBaseDir(path.join(root, 'runtime'));
+  dir = path.join(root, '.qwen', 'skills');
+  fs.mkdirSync(path.join(dir, 'one'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'one', 'SKILL.md'), content);
+});
+afterEach(() => {
+  Storage.setRuntimeBaseDir(runtime);
+  fs.rmSync(root, { recursive: true, force: true });
+  vi.restoreAllMocks();
+});
+function session(cwd = root, customSkillDirs: string[] = [], disabled = false) {
+  const config = makeFakeConfig({
+    cwd,
+    targetDir: root,
+    customSkillDirs,
+    mcpServers: disabled ? { privateServer: { command: 'private' } } : {},
+    disabledSkillLevels: ['bundled', 'extension', 'user'],
+    disabledSkillNamesProvider: () => new Set(disabled ? ['one'] : []),
+  });
+  const manager = new SkillManager(config);
+  const scan = vi.spyOn(manager, 'loadSkillsFromDir');
+  const list = (force = false) =>
+    sessionIdContext.run(config.getSessionId(), () =>
+      manager.listSkills({ level: 'project', force }),
+    );
+  return {
+    config,
+    manager,
+    list,
+    listOutsideSession: () => manager.listSkills({ level: 'project' }),
+    scans: () => scan.mock.calls.filter(([d]) => d === dir).length,
+  };
+}
+it('skips the whole project directory scan without sharing tool permissions or enabled state', async () => {
+  const a = session(root, [], true);
+  const [one] = await a.list();
+  expect(a.scans()).toBe(1);
+  expect(a.config.isSkillEnabled(one)).toBe(false);
+  expect(one.allowedTools).toEqual(['read_file']);
+  one.allowedTools?.push('other');
+  one.body = 'local';
+  const b = session();
+  const [two] = await b.list();
+  expect(b.scans()).toBe(0);
+  expect(a.config.getMcpServers()?.['privateServer']).toBeDefined();
+  expect(b.config.getMcpServers()?.['privateServer']).toBeUndefined();
+  expect(two.body).toBe('hello');
+  expect(two.allowedTools).toEqual(['read_file']);
+  expect(b.config.isSkillEnabled(two)).toBe(true);
+  two.allowedTools?.pop();
+  expect((await session().list())[0].allowedTools).toEqual(['read_file']);
+  await b.list(true);
+  expect(b.scans()).toBe(1);
+});
+it('does not reuse a warm snapshot outside a session context', async () => {
+  const warm = session();
+  await warm.list();
+  expect(warm.scans()).toBe(1);
+  const outside = session();
+  await outside.listOutsideSession();
+  expect(outside.scans()).toBe(1);
+});
+it('partitions a common discovery root by cwd, settings and runtime', async () => {
+  await session().list();
+  for (const s of [session(dir), session(root, [dir])]) {
+    expect((await s.list())[0].body).toBe('hello');
+    expect(s.scans()).toBe(1);
+  }
+  Storage.setRuntimeBaseDir(path.join(root, 'other'));
+  const changed = session();
+  await changed.list();
+  expect(changed.scans()).toBe(1);
+});
+it('detects missing manifests appearing, edits, parse failures, repair and removal', async () => {
+  fs.mkdirSync(path.join(dir, 'two'));
+  const file = path.join(dir, 'two', 'SKILL.md');
+  const names = async () => (await session().list()).map((s) => s.name).sort();
+  expect(await names()).toEqual(['one']);
+  fs.writeFileSync(file, content.replace('one', 'two'));
+  expect(await names()).toEqual(['one', 'two']);
+  fs.writeFileSync(file, 'bad');
+  expect(await names()).toEqual(['one']);
+  const retry = session();
+  await retry.list();
+  expect(retry.scans()).toBe(1);
+  fs.writeFileSync(file, content.replace('one', 'third'));
+  expect(await names()).toEqual(['one', 'third']);
+  fs.unlinkSync(file);
+  expect(await names()).toEqual(['one']);
+});
+it('rechecks a previously absent provider directory before reusing an empty result', async () => {
+  const missing = path.join(root, 'missing');
+  const scan = vi.fn(async () => []);
+  const load = () =>
+    discoverWorkspaceSkills(missing, missing, true, scan, vi.fn());
+  await load();
+  await load();
+  expect(scan).toHaveBeenCalledTimes(1);
+  fs.mkdirSync(missing);
+  await load();
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+
+it('reuses the warm snapshot when another session starts its watchers', async () => {
+  const warm = session();
+  await warm.list();
+  expect(warm.scans()).toBe(1);
+  const next = session();
+  try {
+    await sessionIdContext.run(next.config.getSessionId(), () =>
+      next.manager.startWatching(),
+    );
+    expect(next.scans()).toBe(0);
+  } finally {
+    next.manager.stopWatching();
+  }
+});
+it('rescans when an already-warm manager starts its watchers', async () => {
+  const warm = session();
+  await warm.list();
+  expect(warm.scans()).toBe(1);
+  try {
+    await sessionIdContext.run(warm.config.getSessionId(), () =>
+      warm.manager.startWatching(),
+    );
+    expect(warm.scans()).toBe(2);
+  } finally {
+    warm.manager.stopWatching();
+  }
+});
+it('rescans on a no-argument refresh even when the snapshot is warm', async () => {
+  const warm = session();
+  await warm.list();
+  expect(warm.scans()).toBe(1);
+  await sessionIdContext.run(warm.config.getSessionId(), () =>
+    warm.manager.refreshCache(),
+  );
+  expect(warm.scans()).toBe(2);
+});
+it('invalidates a snapshot whose file changed during the scan', async () => {
+  const file = path.join(dir, 'one', 'SKILL.md');
+  const scan = vi.fn(async (observe: (p: string) => Promise<void>) => {
+    await observe(file);
+    fs.appendFileSync(file, 'x');
+    return [];
+  });
+  await discoverWorkspaceSkills(dir, dir, true, scan, vi.fn());
+  await discoverWorkspaceSkills(dir, dir, true, scan, vi.fn());
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+it('detects a same-size edit whose mtime is restored, because ctime moved', async () => {
+  const file = path.join(dir, 'one', 'SKILL.md');
+  // Integer seconds survive utimes exactly, so size and mtimeNs are identical
+  // across the edit and only ctimeNs can expose it. The kernel stamps ctime
+  // from a coarse clock, so the edit has to land in a later tick.
+  const epoch = 1_700_000_000;
+  fs.utimesSync(file, epoch, epoch);
+  const scan = vi.fn(async (observe: (p: string) => Promise<void>) => {
+    await observe(file);
+    return [];
+  });
+  const load = () => discoverWorkspaceSkills(dir, dir, true, scan, vi.fn());
+  await load();
+  await load();
+  expect(scan).toHaveBeenCalledTimes(1);
+  const before = fs.statSync(file, { bigint: true });
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  fs.writeFileSync(file, content.replace('hello', 'world'));
+  fs.utimesSync(file, epoch, epoch);
+  const after = fs.statSync(file, { bigint: true });
+  expect(after.size).toBe(before.size);
+  expect(after.mtimeNs).toBe(before.mtimeNs);
+  expect(after.ctimeNs).not.toBe(before.ctimeNs);
+  await load();
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+it('evicts the least recently used directory, not the recently hit one', async () => {
+  const scan = vi.fn(async () => []);
+  const load = (id: number) =>
+    discoverWorkspaceSkills(`${dir}:${id}`, dir, true, scan, vi.fn());
+  for (let i = 0; i < 64; i++) await load(i);
+  await load(0);
+  await load(64);
+  await load(0);
+  expect(scan).toHaveBeenCalledTimes(65);
+  await load(1);
+  expect(scan).toHaveBeenCalledTimes(66);
+});
+it('still caches a directory holding a symlink to a regular file', async () => {
+  const target = path.join(root, 'plain.txt');
+  fs.writeFileSync(target, 'not a skill');
+  fs.symlinkSync(target, path.join(dir, 'linked'));
+  const first = session();
+  expect((await first.list()).map((s) => s.name)).toEqual(['one']);
+  expect(first.scans()).toBe(1);
+  const second = session();
+  expect((await second.list()).map((s) => s.name)).toEqual(['one']);
+  expect(second.scans()).toBe(0);
+});
+it('notices a skipped symlink whose target becomes a skill directory', async () => {
+  // The link and the skills directory are untouched: only the target path
+  // changes from a file to a directory, so the directory stamp cannot see it.
+  const target = path.join(root, 'promoted');
+  fs.writeFileSync(target, 'not a skill');
+  fs.symlinkSync(target, path.join(dir, 'linked'));
+  expect((await session().list()).map((s) => s.name)).toEqual(['one']);
+  fs.unlinkSync(target);
+  fs.mkdirSync(target);
+  fs.writeFileSync(
+    path.join(target, 'SKILL.md'),
+    content.replace('one', 'two'),
+  );
+  expect((await session().list()).map((s) => s.name).sort()).toEqual([
+    'one',
+    'two',
+  ]);
+});
