@@ -9206,8 +9206,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
   it('loads env when a fork copy targets the daemon own workspace', async () => {
     // The companion branch of the foreign case above: when the copy target
-    // IS the daemon's own root, the read must stay a one-argument loadSettings
-    // call so the workspace's .env still loads. An unconditional
+    // IS the daemon's own root, the read must not pass skipLoadEnvironment
+    // so the workspace's .env still loads. An unconditional
     // skipLoadEnvironment guard would silently stop that, and the foreign
     // assertion alone cannot see it.
     const sessionId = '11111111-1111-4111-8111-111111111111';
@@ -9254,7 +9254,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       ).resolves.toEqual({ warnings: [] });
 
       expect(bootstrap).toHaveBeenCalledOnce();
-      expect(loadSettings).toHaveBeenCalledWith(own);
+      expect(loadSettings).toHaveBeenCalledWith(own, {
+        preserveInvalidWorkspaceSettings: true,
+      });
       expect(loadSettings).not.toHaveBeenCalledWith(
         own,
         expect.objectContaining({ skipLoadEnvironment: true }),
