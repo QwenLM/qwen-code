@@ -1095,6 +1095,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_session_live_state_batch',
   'restart_recovery',
   'workspace_session_metadata',
+  'session_pr_actions',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',
@@ -1208,6 +1209,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'non_blocking_prompt' &&
       f !== 'session_language' &&
       f !== 'session_message_deletion' &&
+      f !== 'session_pr_actions' &&
       f !== 'session_rewind' &&
       f !== 'workspace_hooks' &&
       f !== 'session_hooks' &&
@@ -1335,6 +1337,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'restart_recovery',
   'workspace_session_metadata',
   'session_pr_refresh',
+  'session_pr_actions',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',
@@ -4048,7 +4051,10 @@ describe('createServeApp', () => {
       // predicate must be false, otherwise the tag would fail the
       // "default-off" property baseline tags get for free.
       for (const [feature, predicate] of CONDITIONAL_SERVE_FEATURES) {
-        if (feature === 'session_message_deletion') {
+        if (
+          feature === 'session_message_deletion' ||
+          feature === 'session_pr_actions'
+        ) {
           expect(predicate({ hostedHarness: true })).toBe(false);
           expect(predicate({})).toBe(true);
           expect(
