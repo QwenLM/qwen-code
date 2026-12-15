@@ -13,7 +13,6 @@ import {
   workspaceRelativeChangePath,
 } from './components/artifacts/workspace-file-changes';
 import { DaemonConnectionBanner } from './components/DaemonConnectionBanner.js';
-import * as Triage from './components/triage/TriageWorkspaceMount';
 import { ProjectHooksApprovalCard } from './components/ProjectHooksApprovalCard.js';
 import { useDaemonAvailability } from './daemon/availability-context.js';
 import { isDaemonUnavailableError } from './daemon/availability.js';
@@ -1931,7 +1930,6 @@ type MainView =
   | 'cockpit'
   | 'scheduledTasks'
   | 'prWatches'
-  | 'prTriage'
   | 'workflows'
   | 'goals'
   | 'artifacts'
@@ -11803,7 +11801,6 @@ export function App({
       (!projectFeaturesAvailable &&
         (mainView === 'scheduledTasks' ||
           mainView === 'prWatches' ||
-          mainView === 'prTriage' ||
           mainView === 'goals' ||
           mainView === 'artifacts' ||
           mainView === 'split'))
@@ -11919,13 +11916,6 @@ export function App({
     nonce: prLinkTargetNonce,
     open: openPrWatches,
   } = usePrWatchesNavigation(closeMobileDrawer, openFullPage);
-  const openPrTriage = useCallback(() => {
-    closeMobileDrawer();
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    showChat();
-    setMainView('prTriage');
-  }, [closeMobileDrawer, showChat]);
   // A daemon that stops listing watches (another daemon behind the same
   // origin) leaves no page to show.
   useEffect(() => {
@@ -13146,7 +13136,6 @@ export function App({
       mainView === 'cockpit' ||
       mainView === 'scheduledTasks' ||
       mainView === 'prWatches' ||
-      mainView === 'prTriage' ||
       mainView === 'workflows' ||
       mainView === 'goals' ||
       mainView === 'artifacts'
@@ -28125,7 +28114,6 @@ export function App({
                         onOpenPrWatches: () => openPrWatches(),
                       }
                     : {})}
-                  onOpenPrTriage={openPrTriage}
                   onOpenSessions={openSessionsOverviewFromSidebar}
                   onOpenLiveMonitor={() => {
                     closeMobileDrawer();
@@ -28748,12 +28736,6 @@ export function App({
                   <DaemonConnectionBanner />
                 )}
               {chatActive && <SubSessionFleetBanner {...subSessions.banner} />}
-              <Triage.AttentionQueueCoordinator
-                enabled={!managedMode && projectFeaturesAvailable}
-                lockedWorkspaceCwd={lockedWorkspaceCwd}
-                onOpenSession={handleOpenSessionFromOverview}
-                onOpenPrTriage={openPrTriage}
-              />
               <div
                 ref={contextBodyRef}
                 data-testid="context-body"
@@ -29639,13 +29621,6 @@ export function App({
                     </div>
                   </div>
                 )}
-              <Triage.PrTriageView
-                active={projectFeaturesAvailable && mainView === 'prTriage'}
-                lockedWorkspaceCwd={lockedWorkspaceCwd}
-                onBack={navigationRailVisible ? undefined : returnToChat}
-                onOpenSession={handleOpenSessionFromOverview}
-                onCurrentSessionRemoved={handleCurrentSessionRemoved}
-              />
               {projectFeaturesAvailable && mainView === 'goals' && (
                 <div className={styles.fullPage} data-testid="goals-page">
                   <div className={styles.fullPageHeader}>

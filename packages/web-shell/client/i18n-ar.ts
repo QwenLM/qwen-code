@@ -34,7 +34,6 @@ import { MANAGED_LOCAL_OPS_MESSAGES_AR } from './components/managed/managed-loca
 import { MONITOR_MESSAGES_AR } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_AR } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_AR } from './components/tasks/task-observability-messages.js';
-import { TRIAGE_MESSAGES_AR } from './components/triage/triage-messages.js';
 
 export const AR: Messages = {
   ...AR_TRANSCRIPT_MESSAGES,
@@ -72,5 +71,4 @@ export const AR: Messages = {
   ...MONITOR_MESSAGES_AR,
   ...WORKTREE_LOCK_MESSAGES_AR,
   ...TASK_OBSERVABILITY_MESSAGES_AR,
-  ...TRIAGE_MESSAGES_AR,
 };
