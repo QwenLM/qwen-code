@@ -2088,7 +2088,7 @@ function resolvedServeMaxSessionsPerChild(
   return resolved === Infinity ? undefined : resolved;
 }
 
-function currentServeFeaturesForRunQwenServe(
+export function currentServeFeaturesForRunQwenServe(
   opts: ServeOptions,
   sessionShellCommandEnabled: boolean,
   sessionArtifactsPersistenceAvailable: boolean,
@@ -2100,6 +2100,7 @@ function currentServeFeaturesForRunQwenServe(
   gitWorkspaceCloneAvailable: boolean,
 ): string[] {
   return getAdvertisedServeFeatures(undefined, {
+    hostedHarness: opts.profile === 'hosted-harness',
     requireAuth: opts.requireAuth === true,
     mcpPoolActive: opts.mcpPoolActive !== false,
     externalToolGuardActive: opts.externalToolGuard?.mode === 'required',
