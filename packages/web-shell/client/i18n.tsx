@@ -1716,6 +1716,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Hide details for row ${v?.index ?? ''}`,
   'markdownTable.detailsHeader': 'Row details',
   'markdownTable.cellDialogTitle': 'Current field value',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `Current field value · ${v.column}` : 'Current field value',
   'markdownTable.copyCell': 'Copy',
   'markdownTable.close': 'Close',
   'markdownTable.actions': 'Actions',
@@ -5138,10 +5140,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'thinking.inputTokens': (v) => `Input tokens: ${v?.count ?? '--'}`,
   'thinking.outputTokens': (v) => `Output tokens: ${v?.count ?? '--'}`,
   'sessionsOverview.current': 'Current',
-  'sessionsOverview.empty': 'No sessions yet',
+  'sessionsOverview.empty':
+    'Send a message to start a session and track its status here.',
+  'changeOverview.emptyUncommitted':
+    'After editing a workspace file, refresh to see uncommitted changes.',
   'sessionsOverview.loadFailed': 'Failed to load sessions',
   'sessionsOverview.loading': 'Loading sessions…',
-  'sessionsOverview.noData': 'No data',
+  'sessionsOverview.noData': 'No matching sessions',
   'sessionsOverview.openInSplit': 'Open in split',
   'sessionsOverview.openInSplitHint':
     'Show the selected sessions side by side in this window',
@@ -5888,6 +5893,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'welcome.placeholder': 'Describe a task or use @ to reference a file',
   'welcome.prompt': 'What would you like to do?',
   'welcome.taskSuggestions': 'Task suggestions',
+  'welcome.explore': 'Explore project',
+  'welcome.explorePrompt':
+    'Explain what this project does and point out its main files. Do not change any files.',
+  'welcome.run': 'How to run',
+  'welcome.runPrompt':
+    'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,

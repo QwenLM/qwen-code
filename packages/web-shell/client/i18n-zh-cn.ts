@@ -1692,6 +1692,8 @@ export const ZH: Messages = {
   'markdownTable.closeRowDetailsAria': (v) => `收起第 ${v?.index ?? ''} 行详情`,
   'markdownTable.detailsHeader': '单行详情',
   'markdownTable.cellDialogTitle': '当前字段值',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `当前字段值 · ${v.column}` : '当前字段值',
   'markdownTable.copyCell': '复制',
   'markdownTable.close': '关闭',
   'markdownTable.actions': '操作',
@@ -4862,10 +4864,12 @@ export const ZH: Messages = {
   'welcome.changeModel': '(/model 切换)',
   'welcome.defaultModel': '未知模型',
   'sessionsOverview.current': '当前',
-  'sessionsOverview.empty': '暂无会话',
+  'sessionsOverview.empty': '发送消息开始会话，在这里查看会话状态。',
+  'changeOverview.emptyUncommitted':
+    '修改工作区文件后，刷新即可查看未提交的变更。',
   'sessionsOverview.loadFailed': '加载会话失败',
   'sessionsOverview.loading': '正在加载会话…',
-  'sessionsOverview.noData': '暂无数据',
+  'sessionsOverview.noData': '没有匹配的会话',
   'sessionsOverview.openInSplit': '分屏打开',
   'sessionsOverview.openInSplitHint': '在本窗口内并排显示选中的会话',
   'sessionsOverview.splitLimit': (v) =>
@@ -5571,6 +5575,12 @@ export const ZH: Messages = {
   'welcome.placeholder': '描述任务，或用 @ 引用文件',
   'welcome.prompt': '你想构建什么？',
   'welcome.taskSuggestions': '任务建议',
+  'welcome.explore': '了解项目',
+  'welcome.explorePrompt':
+    '请介绍这个项目的用途，指出主要文件并说明它们的作用。不要修改文件。',
+  'welcome.run': '如何运行',
+  'welcome.runPrompt':
+    '请查看项目文档和配置，告诉我如何在本地启动项目。不要执行命令或修改文件。',
   'welcome.titlePrefix': '欢迎使用',
   'welcome.tipLabel': '提示：',
   ...BROWSER_NOTIFICATION_MESSAGES_ZH,
