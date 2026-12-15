@@ -333,7 +333,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // FORBIDDEN_DOCUMENT_INPUTS guard passes and the third-party input mix is
 // unchanged. Re-track the merged measurement and retain the derived 713 /
 // 1,713 byte warning and ceiling margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_150_380;
+// Merging main 96f6b408b4e0 on top of the 8cd4d89b76e3 row measures
+// 2,149,421 injected JS bytes on Node 22.23.4 x64 (component CSS 1,964,180),
+// including this Care Mode branch's 264 JS bytes of stable attribute hooks
+// while all Care Mode CSS, copy, attribute and prop stay out of the transcript
+// entry. Merging main f9537b888cad on top of that row (#20403 spreadsheet
+// preview, #20481 async user questions, #20516 turn-header follow-ups) measures
+// 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
+// merged measurement with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_150_486;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

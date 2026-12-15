@@ -153,6 +153,7 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.more': (v) =>
     `+${plural(v?.['count'], 'more task')}`,
   'sessionsOverview.fleet.tasksUnknown': 'Tasks not checked',
+  'sessionsOverview.fleet.tasksTruncated': 'More tasks not loaded',
   'sessionsOverview.fleet.enrichmentNotice': (v) =>
     `${v?.['count'] ?? 0} Managed sessions were outside the task-check budget; their task status is unknown.`,
   'sessionsOverview.fleet.activity.runningTool': (v) =>
@@ -310,6 +311,7 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.openChild': '查看子会话',
   'sessionsOverview.fleet.tasks.more': (v) => `另有 ${v?.['count'] ?? 0} 个`,
   'sessionsOverview.fleet.tasksUnknown': '任务未检查',
+  'sessionsOverview.fleet.tasksTruncated': '还有更多任务未加载',
   'sessionsOverview.fleet.enrichmentNotice': (v) =>
     `有 ${v?.['count'] ?? 0} 个托管会话未在任务检查范围内，任务状态未知。`,
   'sessionsOverview.fleet.activity.runningTool': (v) =>
@@ -467,6 +469,7 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.openChild': '檢視子會話',
   'sessionsOverview.fleet.tasks.more': (v) => `另有 ${v?.['count'] ?? 0} 個`,
   'sessionsOverview.fleet.tasksUnknown': '任務未檢查',
+  'sessionsOverview.fleet.tasksTruncated': '還有更多任務未載入',
   'sessionsOverview.fleet.enrichmentNotice': (v) =>
     `有 ${v?.['count'] ?? 0} 個託管工作階段未在任務檢查範圍內，任務狀態未知。`,
   'sessionsOverview.fleet.activity.runningTool': (v) =>
@@ -634,6 +637,7 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.fleet.tasks.more': (v) =>
     `ещё ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'задача', 'задачи', 'задач')}`,
   'sessionsOverview.fleet.tasksUnknown': 'Задачи не проверены',
+  'sessionsOverview.fleet.tasksTruncated': 'Часть задач не загружена',
   'sessionsOverview.fleet.enrichmentNotice': (v) =>
     `Проверка задач пропущена для ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'управляемой сессии', 'управляемых сессий', 'управляемых сессий')}; статус задач неизвестен.`,
   'sessionsOverview.fleet.activity.runningTool': (v) =>
@@ -926,6 +930,7 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
       `${v?.['count'] ?? 0} مهمة إضافية`,
     ),
   'sessionsOverview.fleet.tasksUnknown': 'لم يتم فحص المهام',
+  'sessionsOverview.fleet.tasksTruncated': 'لم يتم تحميل بعض المهام',
   'sessionsOverview.fleet.enrichmentNotice': (v) =>
     arPlural(
       v?.['count'],
