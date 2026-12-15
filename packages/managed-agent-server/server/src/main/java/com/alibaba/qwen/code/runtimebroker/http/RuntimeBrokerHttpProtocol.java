@@ -1223,7 +1223,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 toolName = reference.get("name");
             }
             if (toolName instanceof String name && !name.isBlank()) {
-                traced.setAttribute("gen_ai.tool.name", name);
+                String trimmed = name.trim();
+                traced.setAttribute("gen_ai.tool.name",
+                        trimmed.length() > 128 ? trimmed.substring(0, 128) : trimmed);
             }
         }
     }

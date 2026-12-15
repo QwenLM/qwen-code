@@ -695,12 +695,14 @@ public class HarnessCoordinator {
                 && !claimed.submissionAttempted()) {
             store.cancelBeforeAdmission(claimed.tenantId(),
                     claimed.sessionId(), claimed.turnId(), owner);
+            recordDispatchState("cancelled", null, true, false);
             return true;
         }
         if ("CANCELLING".equals(claimed.status())
                 && claimed.harnessEventEpoch() == null
                 && store.cancelUnadmittedTurn(claimed.tenantId(),
                         claimed.sessionId(), claimed.turnId(), owner)) {
+            recordDispatchState("cancelled", null, true, false);
             return true;
         }
         boolean recoveringCancellation =
@@ -987,6 +989,7 @@ public class HarnessCoordinator {
                     // generation first.
                     store.cancelBeforeAdmission(claimed.tenantId(),
                             claimed.sessionId(), claimed.turnId(), owner);
+                    recordDispatchState("cancelled", null, true, false);
                     return true;
                 }
                 bound = store.bindHarness(session.tenantId(),
@@ -1173,9 +1176,14 @@ public class HarnessCoordinator {
         if (leaseLost.get()) {
             return false;
         }
-        return store.markTurnRecoveryBlocked(turn.tenantId(), turn.sessionId(),
+        boolean parked = store.markTurnRecoveryBlocked(turn.tenantId(), turn.sessionId(),
                 turn.turnId(), owner, AgentStateStore.HARNESS_RECOVERY_BLOCKED,
                 "The Hosted Harness outcome remains unconfirmed; awaiting its journal.");
+        if (parked) {
+            recordDispatchState("parked_harness_recovery",
+                    AgentStateStore.HARNESS_RECOVERY_BLOCKED, false, true);
+        }
+        return parked;
     }
 
     // A Session whose work poller is reached only through its poll never streams. The holder takes the Turn's
@@ -1239,7 +1247,10 @@ public class HarnessCoordinator {
                                 AgentStateStore.HARNESS_RECOVERY_BLOCKED,
                                 "The Hosted Harness stopped with recovery blocked;"
                                         + " reconcile its saved execution before continuing.");
-                        if (!parked) {
+                        if (parked) {
+                            recordDispatchState("parked_harness_recovery",
+                                    AgentStateStore.HARNESS_RECOVERY_BLOCKED, false, true);
+                        } else {
                             LOG.warn("Managed Harness recovery-blocked mark lost to a lease CAS"
                                             + " tenant={} session={} turn={}",
                                     turn.tenantId(), turn.sessionId(), turn.turnId());
@@ -1879,15 +1890,18 @@ public class HarnessCoordinator {
     }
 
     private boolean parkRuntimeRecovery(TurnRecord turn, String diagnostic) {
-        if (!store.parkTurnForRuntimeRecovery(turn.tenantId(),
+        boolean parked = store.parkTurnForRuntimeRecovery(turn.tenantId(),
                 turn.sessionId(), turn.turnId(), owner,
                 diagnostic,
-                OperationReconciler.RECHECK.toMillis())) {
+                OperationReconciler.RECHECK.toMillis());
+        if (parked) {
+            recordDispatchState("parked_runtime", AgentStateStore.RUNTIME_RECOVERY_BLOCKED, false, false);
+        } else {
+            recordDispatchState("cas_lost", null, false, false);
             LOG.warn("Managed runtime recovery park lost to a lease CAS"
                             + " tenant={} session={} turn={}",
                     turn.tenantId(), turn.sessionId(), turn.turnId());
         }
-        recordDispatchState("parked_runtime", AgentStateStore.RUNTIME_RECOVERY_BLOCKED, false, false);
         return true;
     }
 
@@ -2260,24 +2274,24 @@ public class HarnessCoordinator {
     private boolean blockWorkflowRecovery(TurnRecord claimed,
             AtomicBoolean leaseLost) {
         if (leaseLost.get()) {
+            recordDispatchState("lease_lost", null, false, false);
             return true;
         }
-        if (!store.markTurnRecoveryBlocked(claimed.tenantId(),
+        boolean blocked = store.markTurnRecoveryBlocked(claimed.tenantId(),
                 claimed.sessionId(), claimed.turnId(), owner,
                 AgentStateStore.WORKFLOW_RECOVERY_BLOCKED,
                 "The Harness generation running this workflow was lost;"
                         + " the in-process run's outcome was never"
-                        + " observed.")) {
-            // The fenced CAS missed — the lease lapsed between the attach
-            // and this write, so the Turn is neither marked nor parked.
-            // The next claim re-walks the refusal; the lost durable guard
-            // must never be silent.
+                        + " observed.");
+        if (blocked) {
+            recordDispatchState("blocked_workflow", AgentStateStore.WORKFLOW_RECOVERY_BLOCKED, false, true);
+        } else {
+            recordDispatchState("cas_lost", null, false, false);
             LOG.warn("Managed workflow Turn recovery-blocked mark lost to"
                             + " a lease CAS tenant={} session={} turn={}",
                     claimed.tenantId(), claimed.sessionId(),
                     claimed.turnId());
         }
-        recordDispatchState("blocked_workflow", AgentStateStore.WORKFLOW_RECOVERY_BLOCKED, false, true);
         return true;
     }
 

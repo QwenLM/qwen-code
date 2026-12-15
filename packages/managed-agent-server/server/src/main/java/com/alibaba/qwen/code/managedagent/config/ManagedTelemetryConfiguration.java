@@ -372,6 +372,7 @@ public class ManagedTelemetryConfiguration {
         "org.springframework.http.server.observation.ServerRequestObservationContext",
         "org.springframework.http.server.observation.DefaultServerRequestObservationConvention"
     })
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.telemetry", name = "enabled", havingValue = "true")
     static class NoiseFiltering {
         @Bean
         ObservationPredicate managedAgentServerObservationPredicate() {

@@ -102,7 +102,11 @@ public interface ManagedTracer {
         } else if (cause instanceof ToolPublicationStorageException failure && failure.getReason() != null) {
             code = failure.getReason().name().toLowerCase(Locale.ROOT);
         }
-        return code == null || code.isBlank() ? null : code;
+        if (code == null || code.isBlank()) {
+            return null;
+        }
+        String trimmed = code.trim();
+        return trimmed.length() > 128 ? trimmed.substring(0, 128) : trimmed;
     }
 
     /** Unwraps async wrapper exceptions ({@link CompletionException}, {@link ExecutionException}). */

@@ -523,7 +523,7 @@ public class ClientFilesRelayService {
                     ? ClientFilesModels.ERROR_OFFLINE : failureCode;
             waiter.span.setAttribute("managed_agent.outcome", "failed");
             waiter.span.setAttribute("managed_agent.error_code", code);
-            waiter.span.setError(ClientFilesModels.ERROR_OFFLINE, null);
+            waiter.span.setError(code, null);
         } else {
             waiter.span.setAttribute("managed_agent.outcome", "answered");
         }
