@@ -23,6 +23,7 @@ import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/w
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { CARE_MODE_MESSAGES_EN } from './care-mode/care-mode-messages.js';
@@ -5902,6 +5903,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
   ...SESSION_STACK_MESSAGES_EN,
+  ...WORKSPACE_PAGINATION_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
   ...CARE_MODE_MESSAGES_EN,
