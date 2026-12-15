@@ -20,6 +20,7 @@ import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
@@ -2978,6 +2979,53 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `正在重新整理 PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': '重新整理失敗，仍顯示上一份快照。',
+  'sidebar.sessionPrActionsMenu': 'PR 操作',
+  'sidebar.sessionPrActionsMenuFor': (v) => `PR #${v?.['number'] ?? ''} 操作`,
+  'sidebar.sessionPrUpdateBranch': '更新分支',
+  'sidebar.sessionPrUpdatingBranch': '正在更新…',
+  'sidebar.sessionPrUpdateBranchFor': (v) =>
+    `更新 PR #${v?.['number'] ?? ''} 分支`,
+  'sidebar.sessionPrUpdateBranchConflictHint': '存在合併衝突，請先在本地解決',
+  'sidebar.sessionPrUpdateBranchSucceeded': '分支已更新。',
+  'sidebar.sessionPrUpdateBranchFailed': '更新分支失敗。',
+  'sidebar.sessionPrUpdateBranchConfirmTitle': (v) =>
+    `確認更新 PR #${v?.['number'] ?? ''} 分支？`,
+  'sidebar.sessionPrUpdateBranchConfirmDesc':
+    '在 GitHub 上合併目標分支會觸發新一輪 CI，並可能依儲存庫規則使現有核准失效。',
+  'sidebar.sessionPrUpdateBranchConfirmAction': '確認更新',
+  'sidebar.sessionPrDismissReview': '解除修改要求…',
+  'sidebar.sessionPrDismissReviewMenu': '解除修改要求…',
+  'sidebar.sessionPrDismissReviewTitle': (v) =>
+    `解除 PR #${v?.['number'] ?? ''} 的修改要求`,
+  'sidebar.sessionPrDismissReviewDesc':
+    '勾選要解除的阻擋審核，並填寫將記錄於 GitHub 上的原因。',
+  'sidebar.sessionPrDismissReviewLoading': '正在載入阻擋審核…',
+  'sidebar.sessionPrDismissReviewLoadFailed': '無法載入阻擋審核。',
+  'sidebar.sessionPrDismissReviewRetry': '重試',
+  'sidebar.sessionPrDismissReviewEmpty':
+    '目前已無處於「需要修改」狀態的阻擋審核。',
+  'sidebar.sessionPrDismissReviewTerminal': '此 PR 已不再處於開啟狀態。',
+  'sidebar.sessionPrDismissReviewTruncated': '僅顯示最近 50 筆意見審核。',
+  'sidebar.sessionPrDismissReviewStaleCommit': (v) =>
+    `基於舊提交 ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewCurrentCommit': (v) =>
+    `基於目前提交 ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewActor': (v) =>
+    `將以 @${v?.['login'] ?? ''} 身分在 GitHub 上執行`,
+  'sidebar.sessionPrDismissReviewReasonLabel': '解除原因',
+  'sidebar.sessionPrDismissReviewReasonPlaceholder': '說明為何解除該修改要求…',
+  'sidebar.sessionPrDismissReviewPresetAddressed': '已在最新提交中修復',
+  'sidebar.sessionPrDismissReviewPresetOutdated': '審核意見已過時',
+  'sidebar.sessionPrDismissReviewPresetNonBlocking': '不再阻擋合併',
+  'sidebar.sessionPrDismissReviewSubmit': (v) =>
+    `解除 ${v?.['count'] ?? 0} 筆審核`,
+  'sidebar.sessionPrDismissReviewSubmitting': '正在解除…',
+  'sidebar.sessionPrDismissReviewSucceeded': (v) =>
+    `已解除 ${v?.['count'] ?? 0} 筆修改要求。`,
+  'sidebar.sessionPrDismissReviewPartialFailed': (v) =>
+    `已解除 ${v?.['dismissed'] ?? 0} 筆，另有 ${v?.['failed'] ?? 0} 筆失敗。`,
+  'sidebar.sessionPrDismissReviewFailed': '解除審核失敗。',
+  'sidebar.sessionPrActionCancel': '取消',
   'sidebar.sessionPrCiPendingCount': (v) => `檢查待完成（${v?.count ?? 0}）`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
     `${v?.count ?? 0} 則未解決行內留言`,
@@ -3370,6 +3418,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.approvalMode': '切換審批模式',
   'local.auth': '連線模型供應商',
   'auth.title': '連線供應商',
+  'auth.connectModel': '連線模型',
+  'auth.required': '請先連線模型，再傳送訊息。',
+  'auth.saved': '已儲存模型設定。',
   'auth.step.group': '型別',
   'auth.step.authorization': '授權',
   'auth.step.provider': '供應商',
@@ -7255,6 +7306,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...READ_ALOUD_MESSAGES_ZH_TW,
   ...EVENT_INBOX_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
+  ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
