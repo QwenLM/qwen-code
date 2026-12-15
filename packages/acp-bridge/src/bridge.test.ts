@@ -145,6 +145,11 @@ import {
   writeSessionPrs,
   type SessionPr,
 } from '@qwen-code/qwen-code-core';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  sessionTitleSidecarPath,
+  writeSessionTitleSidecar,
+} from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
 import {
   FakeAgent,
   type ChannelHandle,
@@ -30575,7 +30580,48 @@ describe('createAcpSessionBridge', () => {
         displayName: 'Fix login button on mobile',
         titleSource: 'auto',
       });
+      expect(bridge.getSessionSummary(session.sessionId).displayName).toBe(
+        'Fix login button on mobile',
+      );
       abort.abort();
+      await bridge.shutdown();
+    });
+
+    it('never lets a late auto title overwrite a live manual rename', async () => {
+      let capturedConn: AgentSideConnection | undefined;
+      const bridge = makeBridge({
+        channelFactory: titleFactory((c) => (capturedConn = c)),
+      });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      bridge.updateSessionMetadata(session.sessionId, {
+        displayName: 'My manual name',
+      });
+      expect(bridge.getSessionSummary(session.sessionId).displayName).toBe(
+        'My manual name',
+      );
+
+      const abort = new AbortController();
+      const iter = bridge.subscribeEvents(session.sessionId, {
+        signal: abort.signal,
+      });
+      const seen: string[] = [];
+      const collecting = (async () => {
+        for await (const e of iter) seen.push(e.type);
+      })();
+
+      void capturedConn!.extNotification('qwen/notify/session/title-update', {
+        v: 1,
+        sessionId: session.sessionId,
+        title: 'Late auto title',
+        titleSource: 'auto',
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      abort.abort();
+      await collecting;
+      expect(seen.filter((t) => t === 'session_metadata_updated')).toEqual([]);
+      expect(bridge.getSessionSummary(session.sessionId).displayName).toBe(
+        'My manual name',
+      );
       await bridge.shutdown();
     });
 
@@ -30618,6 +30664,40 @@ describe('createAcpSessionBridge', () => {
       await collecting;
       expect(seen.filter((t) => t === 'session_metadata_updated')).toEqual([]);
       await bridge.shutdown();
+    });
+  });
+
+  describe('session restore title hydration', () => {
+    it('reports the persisted title in the summary after restore', async () => {
+      const runtime = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-restore-title-'),
+      );
+      const sid = '550e8400-e29b-41d4-a716-446655440000';
+      const service = new SessionService(WS_A, { runtimeBaseDir: runtime });
+      const transcriptPath = service.getSessionTranscriptPath(sid);
+      await fsp.mkdir(path.dirname(transcriptPath), { recursive: true });
+      writeSessionTitleSidecar(
+        sessionTitleSidecarPath(path.dirname(transcriptPath), sid),
+        'Persisted name',
+        'auto',
+      );
+      const handle = makeChannel({ loadSessionImpl: () => ({}) });
+      const bridge = makeBridge({
+        artifactSnapshotRuntimeBaseDir: runtime,
+        channelFactory: async () => handle.channel,
+      });
+      try {
+        const session = await bridge.loadSession({
+          sessionId: sid,
+          workspaceCwd: WS_A,
+        });
+        expect(bridge.getSessionSummary(session.sessionId).displayName).toBe(
+          'Persisted name',
+        );
+      } finally {
+        await bridge.shutdown();
+        await fsp.rm(runtime, { recursive: true, force: true });
+      }
     });
   });
 
@@ -33108,7 +33188,10 @@ describe('createAcpSessionBridge', () => {
 
         expect(
           bridge.initializeSessionTitle?.(sessionId, 'First prompt'),
-        ).toEqual({ displayName: undefined });
+        ).toEqual({ displayName: 'First prompt' });
+        expect(bridge.getSessionSummary(sessionId).displayName).toBe(
+          'First prompt',
+        );
         await vi.waitFor(() => expect(titleUpdates).toHaveLength(1));
         expect(titleUpdates[0]).toEqual({
           sessionId,

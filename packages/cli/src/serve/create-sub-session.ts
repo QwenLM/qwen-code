@@ -411,6 +411,8 @@ interface SubSessionPromptSource {
   sessionId: string;
   workspaceCwd: string;
   title?: string;
+  /** Whether a person forwarded this (`/send`) or an agent dispatched it. */
+  origin?: 'agent' | 'user';
 }
 
 function sessionTitle(
@@ -428,6 +430,7 @@ function promptSource(
   bridge: AcpSessionBridge,
   sessionId: string,
   workspaceCwd: string,
+  byPerson: boolean,
 ): SubSessionPromptSource {
   const title = sessionTitle(bridge, sessionId);
   return {
@@ -435,6 +438,7 @@ function promptSource(
     sessionId,
     workspaceCwd,
     ...(title ? { title } : {}),
+    origin: byPerson ? 'user' : 'agent',
   };
 }
 
@@ -2283,7 +2287,12 @@ export function createSubSessionLauncher(
           ? undefined
           : remote
             ? remote.source
-            : promptSource(bridge, info.callerSessionId, boundWorkspace);
+            : promptSource(
+                bridge,
+                info.callerSessionId,
+                boundWorkspace,
+                byPerson,
+              );
         const assertApprovalCurrent =
           dispatchApproval?.assertCanDispatch ?? assertLocalCurrent;
         turn = withPrimedTranscriptTailUuid(
@@ -3287,7 +3296,12 @@ export function createSubSessionLauncher(
         },
         ...(releaseCompletionSlot ? { releaseCompletionSlot } : {}),
         report,
-        source: promptSource(bridge, info.callerSessionId, boundWorkspace),
+        source: promptSource(
+          bridge,
+          info.callerSessionId,
+          boundWorkspace,
+          byPerson,
+        ),
       });
     } catch (error) {
       releaseCompletionSlot?.();

@@ -53,15 +53,49 @@
 }
 
 /* An agent's post in the session: named like an agent reply, but kept on the
-   message's own side. */
+   message's own side. Rendered as a compact lineage pill. */
 .sentFrom {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
+  max-width: 100%;
   margin-bottom: 4px;
-  overflow: hidden;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 60%, var(--background));
   color: var(--muted-foreground);
   font-size: 12px;
+}
+
+.sentFromButton {
+  cursor: pointer;
+}
+
+.sentFromButton:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.sentFromIcon {
+  flex-shrink: 0;
+}
+
+.sentFromLabel {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sentFromPersonBadge {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--foreground);
+  font-size: 11px;
 }
 
 .author {
@@ -100,6 +134,13 @@
   padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 82%, var(--background));
+}
+
+/* A prompt forwarded from another session: bordered and lightly tinted so it
+   reads apart from a locally typed bubble without becoming a full card. */
+.forwardedBubble {
+  border: 1px solid var(--border);
   background: color-mix(in srgb, var(--accent) 82%, var(--background));
 }
 

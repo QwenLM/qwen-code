@@ -211,6 +211,8 @@ import { useRecentSession } from './hooks/useRecentSession';
 import { TurnOutlineSlot } from './components/TurnOutline';
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
+import type { OpenSessionRequest } from './subagentDetailsContext';
+import { MessageSenderProvider } from './messageSenderContext';
 import { TurnCallsProvider } from './turnCallsContext';
 import {
   useModelConfigurations,
@@ -7045,6 +7047,38 @@ export function App({
       setArtifactPanelOpen(true);
     },
     [getDefaultReviewPanelWidth, lockedWorkspaceCwd, pushToast, t],
+  );
+  // Opening the session that sent a prompt obeys the same workspace lock as
+  // the header parent link — no `repliedHere` bypass.
+  const openSenderSession = useCallback(
+    (request: OpenSessionRequest) => {
+      const workspaceCwd = request.workspaceCwd ?? connection.workspaceCwd;
+      if (!workspaceCwd) return;
+      openSessionPanel({
+        sessionId: request.sessionId,
+        workspaceCwd,
+        label: request.title,
+      });
+    },
+    [connection.workspaceCwd, openSessionPanel],
+  );
+  const messageSenderContextValue = useMemo(
+    () => ({
+      parentSessionId:
+        currentSessionSummary?.sessionId === connection.sessionId
+          ? currentSessionSummary?.parentSessionId
+          : undefined,
+      workspaceCwd: connection.workspaceCwd,
+      client: workspace.client,
+      onOpenSession: openSenderSession,
+    }),
+    [
+      connection.sessionId,
+      connection.workspaceCwd,
+      currentSessionSummary,
+      openSenderSession,
+      workspace.client,
+    ],
   );
   const openImagePanel = useCallback(
     (src: string, alt?: string, source?: ImageTabSource) => {
@@ -29919,6 +29953,7 @@ export function App({
                         workspaceCwd={lockedWorkspaceCwd}
                         onExit={handleSplitExit}
                         onOpenSessionInChat={handleOpenSessionFromSplit}
+                        onOpenSession={openSenderSession}
                         toolbarActions={
                           showMobileAccess ? (
                             <LocalControlQrButton
@@ -30324,7 +30359,11 @@ export function App({
                                   });
                                 }}
                               >
-                                {messageListWithWorkflowDetails}
+                                <MessageSenderProvider
+                                  value={messageSenderContextValue}
+                                >
+                                  {messageListWithWorkflowDetails}
+                                </MessageSenderProvider>
                               </SubagentDetailsProvider>
                             );
                             const messageList = monitorDetailsSupported ? (

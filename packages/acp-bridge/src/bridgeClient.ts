@@ -787,6 +787,8 @@ export interface BridgeClientSessionEntry {
   parentSessionId?: string;
   sourceType?: string;
   sourceId?: string;
+  displayName?: string;
+  displayNameSource?: 'auto' | 'manual';
   events: EventBus;
   restoreState?: BridgeSessionState;
   artifacts: SessionArtifactStore;
@@ -3467,6 +3469,18 @@ export class BridgeClient implements Client {
         return;
       const entry = this.resolveEntry(sessionId);
       if (!entry) return;
+      const titleSource =
+        typeof params['titleSource'] === 'string'
+          ? params['titleSource']
+          : undefined;
+      // A manual rename held in memory outranks a late auto title, the same
+      // precedence the persist path enforces; applying it here would regress
+      // the live summary until the next catalog refresh.
+      if (titleSource !== 'manual' && entry.displayNameSource === 'manual') {
+        return;
+      }
+      entry.displayName = title;
+      entry.displayNameSource = titleSource === 'manual' ? 'manual' : 'auto';
       // The child appends the automatic title as a `custom_title` record to
       // the session's JSONL — the same file the persisted catalog scan reads
       // — before notifying, so this is a daemon-observed catalog change. The

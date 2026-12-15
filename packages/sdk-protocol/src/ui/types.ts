@@ -169,6 +169,8 @@ export interface DaemonInputSourceAnnotation {
   sessionId: string;
   workspaceCwd: string;
   title?: string;
+  /** Whether a person forwarded this (`/send`) or an agent dispatched it. */
+  origin?: 'agent' | 'user';
 }
 
 export interface DaemonTextDeltaMeta extends Record<string, unknown> {

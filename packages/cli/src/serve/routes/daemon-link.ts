@@ -549,6 +549,10 @@ export function registerDaemonLinkRoutes(
           title: launch.callerTitle
             ? `${grant.label} · ${launch.callerTitle}`
             : grant.label,
+          // The immediate sender is a remote daemon, never a local person:
+          // `byPerson` privileges must not cross the link, so a claim to be a
+          // person is refused above and the origin stays agent.
+          origin: 'agent' as const,
         },
         link: { capKey: `daemon-link:${grant.id}` },
       };

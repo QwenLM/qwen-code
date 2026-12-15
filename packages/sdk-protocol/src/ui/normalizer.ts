@@ -1298,12 +1298,14 @@ function extractUpdateMeta(
       const sessionId = getString(annotation, 'sessionId');
       const workspaceCwd = getString(annotation, 'workspaceCwd');
       const title = getString(annotation, 'title');
+      const origin = getString(annotation, 'origin');
       if (sessionId && workspaceCwd && !displayMeta['sourceAnnotation']) {
         const source: DaemonInputSourceAnnotation = {
           type: 'source',
           sessionId,
           workspaceCwd,
           ...(title !== undefined ? { title } : {}),
+          ...(origin === 'agent' || origin === 'user' ? { origin } : {}),
         };
         displayMeta['sourceAnnotation'] = source;
       }

@@ -778,6 +778,8 @@ interface SessionEntry {
   effectiveCwd: string;
   createdAt: string;
   displayName?: string;
+  /** Precedence guard: a late auto title must not overwrite a manual rename. */
+  displayNameSource?: 'auto' | 'manual';
   /** Id of the session that spawned this one (via `create_sub_session`).
    * Immutable — written once at creation, never on attach. Absent for a
    * top-level session. */
@@ -9685,6 +9687,23 @@ export function createSessionControlPlane(
           state._meta['hasRunningBackgroundTasks'];
       }
       Object.assign(entry, extractAutomaticMemoryMeta(state._meta));
+      if (entry.displayName === undefined) {
+        // The child's load response carries no title; recover the persisted
+        // one so a restored session's summary (and any sub-session it
+        // dispatches) reports its real name. A read failure leaves it unnamed.
+        try {
+          const titleInfo = new SessionService(workspaceKey, {
+            runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
+          }).getSessionTitleInfo(req.sessionId);
+          if (titleInfo.title) {
+            entry.displayName = titleInfo.title;
+            entry.displayNameSource =
+              titleInfo.source === 'manual' ? 'manual' : 'auto';
+          }
+        } catch {
+          /* title stays unknown */
+        }
+      }
       if (replayPartial === true) {
         entry.restoreReplayPartial = true;
       }
@@ -14006,6 +14025,10 @@ export function createSessionControlPlane(
       if (!entry) throw new SessionNotFoundError(sessionId);
       resolveTrustedClientId(entry, context?.clientId);
       if (entry.displayName === undefined) {
+        // Mirror updateSessionMetadata: the live summary must report the title
+        // immediately, not only after the child's async persist settles.
+        entry.displayName = displayName;
+        entry.displayNameSource = 'auto';
         // Keep the route's session lease free for admission and renames.
         void entry.connection
           .extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
@@ -14020,7 +14043,8 @@ export function createSessionControlPlane(
             // behind the automatic title write.
             if (
               byId.get(sessionId) !== entry ||
-              entry.displayName !== undefined
+              entry.displayNameSource === 'manual' ||
+              entry.displayName !== displayName
             ) {
               return;
             }
@@ -14098,6 +14122,7 @@ export function createSessionControlPlane(
         validateSessionDisplayName(metadata.displayName);
         const nextDisplayName = metadata.displayName || undefined;
         const titleSource = metadata.titleSource ?? 'manual';
+        entry.displayNameSource = nextDisplayName ? titleSource : undefined;
         if (entry.displayName !== nextDisplayName) {
           entry.displayName = nextDisplayName;
           // The catalog exposes display names; an actual rename is a

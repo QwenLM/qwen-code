@@ -1,0 +1,122 @@
+import { expect, test, type Page, type TestInfo } from './utils/test';
+import type { DaemonEvent } from '@qwen-code/sdk/daemon';
+import {
+  assistantTextEvent,
+  createWebShellDaemonScenario,
+  installMockDaemon,
+  replayCompleteEvent,
+  turnCompleteEvent,
+  userTextEvent,
+} from './utils/mockDaemon';
+
+test.beforeEach(async ({ page }) => {
+  await page.route('**/workspace/models', async (route) => {
+    if (route.request().method() === 'GET')
+      await route.fulfill({ json: { models: [] } });
+    else await route.fallback();
+  });
+});
+
+const PARENT_SESSION_ID = 'parent-session-e2e';
+
+/** A user prompt stamped with the sender source annotation, as the daemon
+ * replays it for a sub-session's first instruction. */
+function sourcedUserEvent(
+  text: string,
+  id: number,
+  origin?: 'agent' | 'user',
+): DaemonEvent {
+  return {
+    id,
+    v: 1,
+    type: 'session_update',
+    data: {
+      update: {
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text },
+        _meta: {
+          promptId: `prompt-${id}`,
+          inputAnnotations: [
+            {
+              type: 'source',
+              sessionId: PARENT_SESSION_ID,
+              workspaceCwd: '/tmp/qwen-web-shell-e2e',
+              title: 'Parent title',
+              ...(origin ? { origin } : {}),
+            },
+          ],
+        },
+      },
+    },
+  };
+}
+
+function childSummary(scenario: { sessionId: string; workspaceCwd: string }) {
+  return [
+    {
+      sessionId: scenario.sessionId,
+      workspaceCwd: scenario.workspaceCwd,
+      displayName: 'Child session',
+      parentSessionId: PARENT_SESSION_ID,
+    },
+  ];
+}
+
+async function replay(page: Page, info: TestInfo, events: DaemonEvent[]) {
+  const scenario = createWebShellDaemonScenario({
+    displayName: 'Child session',
+    events,
+  });
+  // The status route reads the addressed entry from the session list; give the
+  // current session a parent so the sender pill resolves the parent label.
+  scenario.sessions = childSummary(scenario);
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(info.project.use.baseURL),
+  });
+  await page.goto(`/session/${scenario.sessionId}?theme=dark&lang=en`);
+  const connection = await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: connection.sessionId,
+      replayedCount: scenario.events.length,
+    }),
+  );
+  await expect(page.getByText('Working on it.')).toBeVisible();
+}
+
+test('marks a parent-dispatched prompt and leaves a local prompt plain', async ({
+  page,
+}, info) => {
+  await replay(page, info, [
+    sourcedUserEvent('Dispatched instruction', 1, 'user'),
+    assistantTextEvent('Working on it.', { id: 2 }),
+    turnCompleteEvent('one', { id: 3 }),
+    userTextEvent('My own follow-up', { id: 4, promptId: 'prompt-4' }),
+    assistantTextEvent('Done.', { id: 5 }),
+    turnCompleteEvent('two', { id: 6 }),
+  ]);
+
+  const pill = page.locator('[data-web-shell-user-sent-from]');
+  await expect(pill).toHaveCount(1);
+  await expect(pill).toContainText('Parent session · Parent title');
+  // origin:user adds the person badge.
+  await expect(pill).toContainText('Sent by person');
+  // The host wires navigation, so the pill is an actionable button.
+  await expect(pill).toHaveRole('button');
+
+  const bubbles = page.locator('[data-web-shell-user-bubble]');
+  await expect(bubbles).toHaveCount(2);
+  await expect(bubbles.nth(0)).toHaveClass(/forwardedBubble/);
+  await expect(bubbles.nth(1)).not.toHaveClass(/forwardedBubble/);
+});
+
+test('an agent dispatch carries no person badge', async ({ page }, info) => {
+  await replay(page, info, [
+    sourcedUserEvent('Dispatched instruction', 1, 'agent'),
+    assistantTextEvent('Working on it.', { id: 2 }),
+    turnCompleteEvent('one', { id: 3 }),
+  ]);
+  const pill = page.locator('[data-web-shell-user-sent-from]');
+  await expect(pill).toContainText('Parent session · Parent title');
+  await expect(pill).not.toContainText('Sent by person');
+});

@@ -2835,6 +2835,9 @@ async function handleDaemonRoute(
           ? statusEntry.displayName
           : scenario.displayName,
       ...(statusEntry?.prs ? { prs: statusEntry.prs } : {}),
+      ...(statusEntry?.parentSessionId
+        ? { parentSessionId: statusEntry.parentSessionId }
+        : {}),
     });
     return;
   }

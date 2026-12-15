@@ -23,6 +23,8 @@ import {
 } from '../../transcriptRenderMode';
 import { MessageItem } from '../MessageItem';
 import { UserMessage } from './UserMessage';
+import { MessageSenderProvider } from '../../messageSenderContext';
+import * as sessionCatalogStore from '../../session-catalog/session-catalog-store';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -162,10 +164,185 @@ describe('UserMessage', () => {
     );
     expect(
       container.querySelector('[data-web-shell-user-sent-to]')?.textContent,
-    ).toBe('To projB · Untitled session');
+    ).toBe('To projB · kid');
     expect(
       container.querySelector('[data-web-shell-user-sent-from]'),
     ).toBeNull();
+  });
+
+  it('labels the parent session and omits the workspace prefix in-workspace', () => {
+    const container = render(
+      <I18nProvider language="en">
+        <MessageSenderProvider
+          value={{ parentSessionId: 'caller', workspaceCwd: '/work/projA' }}
+        >
+          <UserMessage
+            content="look"
+            sentFrom={{
+              type: 'source',
+              sessionId: 'caller',
+              workspaceCwd: '/work/projA',
+              title: 'Caller',
+            }}
+          />
+        </MessageSenderProvider>
+      </I18nProvider>,
+    );
+    expect(
+      container.querySelector('[data-web-shell-user-sent-from]')?.textContent,
+    ).toBe('Parent session · Caller');
+  });
+
+  it('keeps the workspace prefix for a cross-workspace parent', () => {
+    const container = render(
+      <I18nProvider language="en">
+        <MessageSenderProvider
+          value={{ parentSessionId: 'caller', workspaceCwd: '/work/projB' }}
+        >
+          <UserMessage
+            content="look"
+            sentFrom={{
+              type: 'source',
+              sessionId: 'caller',
+              workspaceCwd: '/work/projA',
+              title: 'Caller',
+            }}
+          />
+        </MessageSenderProvider>
+      </I18nProvider>,
+    );
+    expect(
+      container.querySelector('[data-web-shell-user-sent-from]')?.textContent,
+    ).toBe('Parent session · projA · Caller');
+  });
+
+  it('falls back to the catalog title, then the short id, never Untitled', () => {
+    const peek = vi.spyOn(sessionCatalogStore, 'peekSessionCatalogSummary');
+    peek.mockReturnValue({
+      sessionId: 'caller',
+      displayName: 'Catalog Name',
+    } as never);
+    const container = render(
+      <I18nProvider language="en">
+        <MessageSenderProvider
+          value={{ client: {} as never, workspaceCwd: '/work/projA' }}
+        >
+          <UserMessage
+            content="look"
+            sentFrom={{
+              type: 'source',
+              sessionId: 'caller',
+              workspaceCwd: '/work/projA',
+            }}
+          />
+        </MessageSenderProvider>
+      </I18nProvider>,
+    );
+    expect(
+      container.querySelector('[data-web-shell-user-sent-from]')?.textContent,
+    ).toBe('From projA · Catalog Name');
+    peek.mockReturnValue(undefined);
+    const container2 = render(
+      <I18nProvider language="en">
+        <MessageSenderProvider
+          value={{ client: {} as never, workspaceCwd: '/work/projA' }}
+        >
+          <UserMessage
+            content="look"
+            sentFrom={{
+              type: 'source',
+              sessionId: 'abcdefgh12345678',
+              workspaceCwd: '/work/projA',
+            }}
+          />
+        </MessageSenderProvider>
+      </I18nProvider>,
+    );
+    expect(
+      container2.querySelector('[data-web-shell-user-sent-from]')?.textContent,
+    ).toBe('From projA · abcdefgh');
+  });
+
+  it('opens the sender session when the host allows navigation', () => {
+    const onOpenSession = vi.fn();
+    const container = render(
+      <I18nProvider language="en">
+        <MessageSenderProvider
+          value={{ workspaceCwd: '/work/projA', onOpenSession }}
+        >
+          <UserMessage
+            content="look"
+            sentFrom={{
+              type: 'source',
+              sessionId: 'caller',
+              workspaceCwd: '/work/projA',
+              title: 'Caller',
+            }}
+          />
+        </MessageSenderProvider>
+      </I18nProvider>,
+    );
+    const pill = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-user-sent-from]',
+    );
+    expect(pill?.tagName).toBe('BUTTON');
+    act(() => pill?.click());
+    expect(onOpenSession).toHaveBeenCalledWith({
+      sessionId: 'caller',
+      workspaceCwd: '/work/projA',
+      title: 'Caller',
+    });
+  });
+
+  it('renders a static pill without an open callback', () => {
+    const container = render(
+      <I18nProvider language="en">
+        <UserMessage
+          content="look"
+          sentFrom={{
+            type: 'source',
+            sessionId: 'caller',
+            workspaceCwd: '/work/projA',
+            title: 'Caller',
+          }}
+        />
+      </I18nProvider>,
+    );
+    expect(
+      container.querySelector('[data-web-shell-user-sent-from]')?.tagName,
+    ).toBe('DIV');
+  });
+
+  it('badges a person-forwarded message and tints the forwarded bubble', () => {
+    const container = render(
+      <I18nProvider language="en">
+        <UserMessage
+          content="look"
+          sentFrom={{
+            type: 'source',
+            sessionId: 'caller',
+            workspaceCwd: '/work/projA',
+            title: 'Caller',
+            origin: 'user',
+          }}
+        />
+      </I18nProvider>,
+    );
+    expect(
+      container.querySelector('[data-web-shell-user-sent-from]')?.textContent,
+    ).toContain('Sent by person');
+    const bubble = container.querySelector('[data-web-shell-user-bubble]');
+    expect(bubble?.className).toContain('forwardedBubble');
+  });
+
+  it('does not tint a locally typed bubble', () => {
+    const container = render(
+      <I18nProvider language="en">
+        <UserMessage content="look" />
+      </I18nProvider>,
+    );
+    const bubble = container.querySelector('[data-web-shell-user-bubble]');
+    expect(bubble?.className).not.toContain('forwardedBubble');
   });
 
   it('renders content', () => {

@@ -400,6 +400,7 @@ describe('POST /daemon-link/sub-sessions', () => {
         sessionId: 'caller-1',
         workspaceCwd: '/home/me/repo',
         title: 'devbox · Fix CI',
+        origin: 'agent',
       },
     });
   });

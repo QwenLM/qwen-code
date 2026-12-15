@@ -2839,6 +2839,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.removeWorkspaceVoiceSessions': (v) => `語音會話：${v?.count ?? 0}`,
   'sidebar.noSessions': '暫無會話',
   'sidebar.untitledSession': '未命名會話',
+  'user.sentFrom': (v) => `來自 ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentTo': (v) => `發給 ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromParent': (v) => `父會話 · ${v?.session ?? ''}`,
+  'user.sentFromParentWorkspace': (v) =>
+    `父會話 · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromByPerson': '真人轉發',
   'sidebar.projectFallback': '工作區',
   'sidebar.sessionsOverview': '會話總覽',
   'sidebar.splitView': '分屏',

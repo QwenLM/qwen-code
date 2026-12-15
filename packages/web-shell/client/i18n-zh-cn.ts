@@ -2923,6 +2923,10 @@ export const ZH: Messages = {
   'sidebar.untitledSession': '未命名会话',
   'user.sentFrom': (v) => `来自 ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `发给 ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromParent': (v) => `父会话 · ${v?.session ?? ''}`,
+  'user.sentFromParentWorkspace': (v) =>
+    `父会话 · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromByPerson': '真人转发',
   'sidebar.projectFallback': '工作区',
   'sidebar.sessionsOverview': '会话总览',
   'sidebar.splitView': '分屏',
