@@ -46,7 +46,11 @@ Ink 已有自己的选取与右键菜单；本变更定义 OpenTUI 的行为，�
   shell。设置 `ui.mouseTracking: false`
   可把右键菜单交还给终端。
 - 虚拟化 transcript 已卸载的历史无法复制。
-- Ink 既有的选取与右键行为不变。
+- Ink 的选取与右键交互模型不变。但 Ink 的复制与贴上路径也会调用的共用剪贴板工具
+  有所改变：Linux 上 `copyToClipboard()` 会在 OSC 52 之前先尝试原生 addon；
+  `readClipboardText()` 在 macOS、Windows，以及未安装剪贴板工具的 Linux 上改由
+  addon 读取（见行为 8）。Ink 的 `/copy`、选取复制、上下文菜单复制与 composer 贴上
+  都会沿用这些后备。
 
 ## 设计方案
 
@@ -58,6 +62,7 @@ Ink 已有自己的选取与右键菜单；本变更定义 OpenTUI 的行为，�
 | `selection-auto-copy.ts`                   | `useSelectionAutoCopy()`：复制任何非空的 OpenTUI 选取并回报成功。                                                             |
 | `copy-notice.tsx`                          | 右下角暂时显示的 `Copied N chars` 确认；两秒后消失。                                                                          |
 | `transcript-mouse.ts`                      | `handleTranscriptRightClick()`：纯右键策略（清除选取或贴上）。                                                                |
+| `selection-anchor.ts`                      | `findPinnedSelectionIndex()`：拖拽进行中时，找出持有选取 anchor 的 transcript 条目。                                          |
 | `scrollbar-visibility.ts`                  | `openTuiScrollbarOptions()`：把设置映射为 `{ visible: false }` 或 `undefined`（OpenTUI 默认）。                               |
 | `native-clipboard.ts`                      | 原生剪贴板桥接：写入与读取都在 Node 子进程执行；只有子进程无法运行时，读取才在进程内使用 addon。包含 Windows/macOS 文字读取。 |
 | `jump-to-bottom-hint.tsx`                  | 新增的底部判断与浮动提示。                                                                                                    |
@@ -95,7 +100,14 @@ Ink 已有自己的选取与右键菜单；本变更定义 OpenTUI 的行为，�
    `scrollbarOptions={openTuiScrollbarOptions(settings.merged.ui?.showOpenTuiScrollbar)}`。
    未设置或为 false 时隐藏滚动条；为 true 时 `scrollbarOptions` 保持 undefined，
    让 OpenTUI 使用自己的显示规则：内容超出视口时显示滚动条。
-7. Linux 剪贴板写入使用共用的 `copyToClipboard()` 分派：
+7. 由于每个选取现在都会被复制，触发自动滚动的拖拽必须让 anchor 保持挂载。在
+   `renderer.getSelection()?.isDragging` 期间，`findPinnedSelectionIndex()` 以
+   anchor 的绝对 Y 找出包含它的条目 box（找不到时退回选取节点的父链），
+   `computeTranscriptWindow()` 在结果不超过 `MAX_MOUNTED_ITEMS` 时扩张窗口以纳入该
+   条目。放不下时，窗口跟随视口，transcript 清除选取，而不是复制已挂载的前段、冻结
+   在陈旧的范围，或复制到被重新定位的选取。见
+   [transcript 窗口化设计](2026-10-08-opentui-transcript-windowing.zh-CN.md)的决定 1。
+8. Linux 剪贴板写入使用共用的 `copyToClipboard()` 分派：
    Wayland 上 `wl-copy` → `xclip` → `xsel`；X11 上 `xclip` → `xsel`；之后是原生
    `@teddyzhu/clipboard` addon → OSC 52。
    即使 addon 能在进程内加载，原生写入也一律在 Node 子进程执行：clipboard-rs 在替
@@ -107,8 +119,10 @@ Ink 已有自己的选取与右键菜单；本变更定义 OpenTUI 的行为，�
    文字没有保留下来，或读回已执行但失败／逾时，复制会回报失败，`copyToClipboard()` 改走 OSC 52，而不是确认一
    个已经消失的复制。读取基于同样的理由也在子进程执行，只有无法启动 Node 子进程时
    （例如 PATH 上没有 Node）才在进程内使用 addon；子进程已执行但失败时不会退回。
-   Node 路径来自 `QWEN_NODE_BINARY`（由 npm Bun handoff 设置）或 `NVM_BIN`，因为
-   Bun 的 snap PATH 可能不包含 nvm。
+   helper 的 Node 依序解析：`QWEN_NODE_BINARY`（由 npm Bun handoff 设置）；进程本
+   身已是 Node 时使用当前可执行文件；`$NVM_BIN/node` 存在时使用它，因为 Bun 的 snap
+   PATH 可能不包含 nvm；最后是 PATH 上的 `node`。这两个变量都在
+   `PROJECT_ENV_HARDCODED_EXCLUSIONS` 中，项目 `.env` 或 `settings.env` 无法设置它们。
    右键贴上只有在没有安装 `wl-paste`/`xclip` 时，读取才使用同一个 addon 后备；可用
    工具的回答（包括剪贴板为空）即为最终结果。读取会重试 addon 暂时性的
    `Somebody else owns the clipboard now` 拥有权错误，并把这个字符串从读取结果中滤
@@ -131,7 +145,10 @@ Ink 已有自己的选取与右键菜单；本变更定义 OpenTUI 的行为，�
 
 ### 设置
 
-在 `settingsSchema.ts` 的 `ui` 下新增：
+在 `config/settings-schema-opentui.ts` 中定义该选项，并在 `settingsSchema.ts` 的
+`ui` 里、滚动条设置原本所在的位置展开（让 `settingsSchema.ts` 保持在体积上限之下，
+生成的 schema 顺序也保持不变）。既有的 `ui.showScrollbar` 一并移到该文件，其描述注明
+OpenTUI renderer 不读取它：
 
 ```json
 "showOpenTuiScrollbar": false
@@ -141,6 +158,9 @@ Ink 已有自己的选取与右键菜单；本变更定义 OpenTUI 的行为，�
 - `requiresRestart: true`，让 scrollbox 用新选项重建，而不是依赖移除的 prop 来重
   置显示状态。
 - 默认 `false`，把多出的一列让给对话。
+- 与其他终端专用 UI key 一样，把 `ui.showOpenTuiScrollbar` 注册到
+  `TUI_ONLY_SETTINGS`（`serve/routes/workspace-settings.ts`），并重新生成
+  `settings.schema.json`。
 
 ### i18n
 
@@ -163,11 +183,20 @@ Ink 已有自己的选取与右键菜单；本变更定义 OpenTUI 的行为，�
 - `packages/cli/src/ui/utils/commandUtils.ts` / `clipboardUtils.ts`（后备整合）
 - `packages/cli/src/utils/npm-runtime.ts`（把 Node 可执行文件传给 Bun）
 - `packages/cli/src/ui/opentui/jump-to-bottom-hint.tsx`（新增）
-- `packages/cli/src/ui/opentui/transcript-view.tsx`（条目点击的左键判断）
+- `packages/cli/src/ui/opentui/transcript-view.tsx`（条目点击的左键判断；拖拽
+  anchor 固定与清除选取）
+- `packages/cli/src/ui/opentui/transcript-window.ts`（`pinnedIndex`、
+  `windowContains()`）
+- `packages/cli/src/ui/opentui/dialogs-mcp.tsx` / `dialogs-settings.tsx`（对话框行
+  的左键判断）
 - `packages/cli/src/ui/opentui/input-submission.ts`
 - `packages/cli/src/ui/opentui/input-prompt.tsx`
 - `packages/cli/src/ui/opentui/opentui-app-shell.tsx`
-- `packages/cli/src/config/settingsSchema.ts`
+- `packages/cli/src/config/settingsSchema.ts` 与 `settings-schema-opentui.ts`（新增）
+- `packages/cli/src/config/shared-env-keys.ts`（禁止项目 env 设置
+  `QWEN_NODE_BINARY` / `NVM_BIN`）
+- `packages/cli/src/serve/routes/workspace-settings.ts`（`TUI_ONLY_SETTINGS`）
+- `packages/vscode-ide-companion/schemas/settings.schema.json`（生成）
 - `packages/cli/src/i18n/mustTranslateKeys.ts` 与九个语言文件
 - 新模块旁的新测试，以及更新的 app shell 测试
 
@@ -198,7 +227,8 @@ Ink 已有自己的选取与右键菜单；本变更定义 OpenTUI 的行为，�
   可执行文件；snap 版 Bun 无法启动 nvm 的 Node（本地 OpenTUI 构建请使用附带的
   Bun 1.4.4）。子进程写入后多存活 150 ms，让剪贴板管理器接手；没有这段停顿，紧接
   着的右键读取常会读到空剪贴板。在没有剪贴板管理器的 X11 上，原生复制无法在子进程
-  结束后保留；读回检查会把它转为改走 OSC 52，而终端仍可能忽略 OSC 52。
+  结束后保留；读回检查会把它转为改走 OSC 52，而终端仍可能忽略 OSC 52。helper 会启
+  动解析器找到的 Node；项目 `.env` 无法改变它，但启动环境与 home `.env` 可以。
 - 自动复制涵盖所有 OpenTUI 选取，包括 composer 与对话框文字；编辑时复制是刻意的
   行为，但可能覆盖剪贴板。
 - 右键贴上依赖 `ui.mouseTracking`；关闭后鼠标交还给终端。
@@ -218,11 +248,18 @@ Ink 已有自己的选取与右键菜单；本变更定义 OpenTUI 的行为，�
   外）右键也会贴上；有属于 transcript 的选取时调用 `clearSelection` 而不贴上；单
   纯点击留下的零长度选取仍会贴上；PageUp/PageDown（包括 Ctrl+PageUp）与
   Ctrl+Home/End 仍正常。composer 测试通过已挂载的 handle 贴上，transcript 测试钉
-  住右键放开不会展开思考块或工具卡片。
+  住右键放开不会展开思考块或工具卡片；MCP 对话框测试钉住在服务器行或操作上右键不
+  起作用，而左键会打开它。
+- 拖拽固定：`selection-anchor.test.ts` 涵盖 anchor 定位（选取节点为文字子节点、两
+  个 box 共用一行、零高度 wrapper、向上拖拽、父链后备，以及只在拖拽中固定）；
+  `transcript-window.test.ts` 涵盖保留 anchor 挂载、向下扩张，以及不超过挂载上限。
+  transcript-view 的接线由下面的手动验证覆盖。
+- `environment.clipboard-env.test.ts` 钉住项目 `.env` 与 `settings.env` 都无法设置
+  helper 的 Node。
 - 使用附带 Bun 的 OpenTUI 构建进行手动 E2E：选取 transcript／footer／composer 文
   字并确认自动复制与提示，对话框文字复制时不显示提示；右键贴上；右键取消选取；
   PageUp/PageDown；Ctrl+Home/End；跳到底部提示；默认隐藏滚动条；重启后
-  `ui.showOpenTuiScrollbar: true`。
+  `ui.showOpenTuiScrollbar: true`；transcript 窗口化设计「验证」中的拖拽选取验收步骤。
 - i18n 必须翻译测试与相关 OpenTUI 测试。
 
 ## 待决问题

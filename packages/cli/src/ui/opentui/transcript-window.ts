@@ -94,8 +94,9 @@ export function computeTranscriptWindow(opts: {
    *  the visible span that many rows too early. */
   trailingRows?: number;
   /** Item holding the active selection anchor. Kept mounted while a drag
-   *  auto-scrolls the window, as long as the expanded window stays under
-   *  `MAX_MOUNTED_ITEMS`; otherwise the caller keeps its last mounted window. */
+   *  auto-scrolls the window, as long as the expanded window holds at most
+   *  `MAX_MOUNTED_ITEMS`; otherwise the window ignores the pin and the caller
+   *  clears the selection. */
   pinnedIndex?: number;
 }): TranscriptWindow {
   const { itemCount, offsets } = opts;
@@ -132,8 +133,8 @@ export function computeTranscriptWindow(opts: {
   // A drag that auto-scrolls must keep its anchor mounted: when the anchor's
   // item leaves the window, unmounting its renderable re-targets the selection
   // onto rows the drag never covered. Expand the window only when the result
-  // still fits the mount cap; otherwise the caller keeps its last mounted
-  // slice until the drag ends.
+  // still fits the mount cap; otherwise the window follows the viewport and
+  // the caller clears the selection.
   const pinned = opts.pinnedIndex;
   if (
     pinned !== undefined &&

@@ -55,7 +55,13 @@ defines the OpenTUI behavior rather than copying Ink's menu model.
   when one owns input. Setting `ui.mouseTracking: false` gives
   the right-click menu back to the terminal.
 - History unmounted by the virtualized transcript cannot be copied.
-- Ink's existing selection and right-click behavior is unchanged.
+- Ink's selection and right-click interaction model is unchanged. The shared
+  clipboard utilities that Ink's copy and paste paths also call do change:
+  on Linux `copyToClipboard()` tries the native addon before OSC 52, and
+  `readClipboardText()` reads through the addon on macOS and Windows and on
+  Linux when no clipboard tool is installed (see Behavior 8). Ink's `/copy`,
+  selection copy, context-menu copy, and composer paste inherit those
+  fallbacks.
 
 ## Proposed design
 
@@ -67,6 +73,7 @@ defines the OpenTUI behavior rather than copying Ink's menu model.
 | `selection-auto-copy.ts`                   | `useSelectionAutoCopy()`: copy any non-empty OpenTUI selection and report success.                                                                           |
 | `copy-notice.tsx`                          | Transient bottom-right `Copied N chars` confirmation; expires after two seconds.                                                                             |
 | `transcript-mouse.ts`                      | `handleTranscriptRightClick()`: pure right-click policy (clear selection vs paste).                                                                          |
+| `selection-anchor.ts`                      | `findPinnedSelectionIndex()`: during an active drag, the transcript item that holds the selection anchor.                                                    |
 | `scrollbar-visibility.ts`                  | `openTuiScrollbarOptions()`: map the setting to `{ visible: false }` or `undefined` (OpenTUI default).                                                       |
 | `native-clipboard.ts`                      | Native clipboard bridge: writes and reads run in a Node child; reads use the in-process addon only when no child can run. Includes Windows/macOS text reads. |
 | `jump-to-bottom-hint.tsx`                  | New tail predicate and floating hint.                                                                                                                        |
@@ -115,7 +122,17 @@ defines the OpenTUI behavior rather than copying Ink's menu model.
    Missing/false hides the bar; true leaves `scrollbarOptions` undefined so
    OpenTUI keeps its own visibility rule: the bar shows whenever the content
    overflows.
-7. Linux clipboard writes use the shared `copyToClipboard()` dispatch:
+7. Because every selection is now copied, a drag that auto-scrolls the
+   virtualized transcript must keep its anchor mounted. While
+   `renderer.getSelection()?.isDragging`, `findPinnedSelectionIndex()` locates
+   the item whose box contains the anchor's absolute Y (falling back to the
+   selected nodes' parent chain), and `computeTranscriptWindow()` expands the
+   window to include it when the result holds at most `MAX_MOUNTED_ITEMS`.
+   When it cannot fit, the window follows the viewport and the transcript
+   clears the selection, rather than copying a partial mounted prefix, freezing
+   on a stale range, or copying a re-targeted selection. See Decision 1 of the
+   [transcript windowing design](2026-10-08-opentui-transcript-windowing.md).
+8. Linux clipboard writes use the shared `copyToClipboard()` dispatch:
    on Wayland `wl-copy` → `xclip` → `xsel`; on X11 `xclip` → `xsel`; then the
    native `@teddyzhu/clipboard` addon → OSC 52.
    Native writes always run in a Node child, even when the addon loads in
@@ -131,8 +148,11 @@ defines the OpenTUI behavior rather than copying Ink's menu model.
    of confirming a copy that is gone. Reads also run in the child for the same
    reason, and use the addon in process only when no Node child can start (for
    example, no Node on PATH); a child that ran and failed does not fall back.
-   The Node path comes from `QWEN_NODE_BINARY` (set by the npm Bun handoff) or
-   `NVM_BIN`, since Bun's snap PATH may omit nvm.
+   The helper's Node is resolved in order: `QWEN_NODE_BINARY` (set by the npm
+   Bun handoff); the current executable when the process is already Node;
+   `$NVM_BIN/node` when it exists, since Bun's snap PATH may omit nvm; then
+   `node` on PATH. Both variables are in `PROJECT_ENV_HARDCODED_EXCLUSIONS`,
+   so a project `.env` or `settings.env` cannot set them.
    Right-click paste uses the same addon fallback for reads only when no
    `wl-paste`/`xclip` is installed; a reachable tool's answer, including an
    empty clipboard, is final. Reads retry the addon's transient
@@ -158,7 +178,11 @@ defines the OpenTUI behavior rather than copying Ink's menu model.
 
 ### Settings
 
-Add under `ui` in `settingsSchema.ts`:
+Define the option in `config/settings-schema-opentui.ts`, which is spread into
+`ui` in `settingsSchema.ts` at the position the scrollbar settings already
+occupied (keeping `settingsSchema.ts` under its size ratchet and the generated
+schema order stable). The existing `ui.showScrollbar` moves into the same file
+and its description notes that the OpenTUI renderer does not read it:
 
 ```json
 "showOpenTuiScrollbar": false
@@ -168,6 +192,9 @@ Add under `ui` in `settingsSchema.ts`:
 - `requiresRestart: true` so the scrollbox is rebuilt with the new option
   instead of relying on a removed prop to reset visibility.
 - Default `false` gives the conversation the extra column.
+- Register `ui.showOpenTuiScrollbar` in `TUI_ONLY_SETTINGS`
+  (`serve/routes/workspace-settings.ts`) like the other terminal-only UI keys,
+  and regenerate `settings.schema.json`.
 
 ### i18n
 
@@ -192,11 +219,20 @@ The new user-facing strings are:
 - `packages/cli/src/utils/npm-runtime.ts` (pass the Node binary to Bun)
 - `packages/cli/src/ui/opentui/jump-to-bottom-hint.tsx` (new)
 - `packages/cli/src/ui/opentui/transcript-view.tsx` (left-button guard on item
-  clicks)
+  clicks; drag-anchor pin and selection clear)
+- `packages/cli/src/ui/opentui/transcript-window.ts` (`pinnedIndex`,
+  `windowContains()`)
+- `packages/cli/src/ui/opentui/dialogs-mcp.tsx` /
+  `dialogs-settings.tsx` (left-button guard on dialog rows)
 - `packages/cli/src/ui/opentui/input-submission.ts`
 - `packages/cli/src/ui/opentui/input-prompt.tsx`
 - `packages/cli/src/ui/opentui/opentui-app-shell.tsx`
-- `packages/cli/src/config/settingsSchema.ts`
+- `packages/cli/src/config/settingsSchema.ts` and
+  `settings-schema-opentui.ts` (new)
+- `packages/cli/src/config/shared-env-keys.ts` (exclude `QWEN_NODE_BINARY` /
+  `NVM_BIN` from project env)
+- `packages/cli/src/serve/routes/workspace-settings.ts` (`TUI_ONLY_SETTINGS`)
+- `packages/vscode-ide-companion/schemas/settings.schema.json` (generated)
 - `packages/cli/src/i18n/mustTranslateKeys.ts` and the nine locale files
 - New tests beside the new modules and updated app-shell tests
 
@@ -233,7 +269,9 @@ The new user-facing strings are:
   so the clipboard manager can take over; without that pause an immediate
   right-click read often sees an empty clipboard. On X11 with no clipboard
   manager the native copy cannot outlive the child; the read-back turns that
-  into a fallback to OSC 52, which a terminal may still ignore.
+  into a fallback to OSC 52, which a terminal may still ignore. The helper
+  spawns whichever Node the resolver finds; a project `.env` cannot redirect
+  it, but the launch environment and a home `.env` can.
 - Auto-copy covers every OpenTUI selection, including composer and dialog text;
   copying while editing is intentional but may overwrite the clipboard.
 - Right-click paste depends on `ui.mouseTracking`; disabling it returns the
@@ -259,12 +297,21 @@ The new user-facing strings are:
   by a plain click still pastes; PageUp/PageDown (including Ctrl+PageUp) and
   Ctrl+Home/End still pass. Composer tests paste through the mounted handle,
   and transcript tests pin that a right mouse-up does not expand a thought or a
-  tool card.
+  tool card; MCP dialog tests pin that a right-click on a server row or action
+  does nothing while a left-click opens it.
+- Drag pin: `selection-anchor.test.ts` covers anchor lookup (text-child
+  selections, shared rows, zero-height wrappers, upward drags, the parent-chain
+  fallback, and pinning only while dragging); `transcript-window.test.ts`
+  covers keeping the anchor mounted, expanding downward, and not exceeding the
+  mount cap. The transcript-view wiring is covered by the manual leg below.
+- `environment.clipboard-env.test.ts` pins that neither a project `.env` nor
+  `settings.env` can set the helper's Node.
 - Manual E2E with the bundled Bun OpenTUI build: select transcript/footer/
   composer text and verify auto-copy + toast, and dialog text copies without a
   toast; right-click paste;
   right-click dismiss; PageUp/PageDown; Ctrl+Home/End; jump hint; hidden
-  scrollbar by default; `ui.showOpenTuiScrollbar: true` after restart.
+  scrollbar by default; `ui.showOpenTuiScrollbar: true` after restart; the
+  drag-select acceptance leg in the transcript windowing design's Validation.
 - i18n must-translate suite and focused OpenTUI suites.
 
 ## Open questions

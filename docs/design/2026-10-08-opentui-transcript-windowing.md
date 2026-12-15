@@ -71,10 +71,11 @@ scrollbox edge auto-scrolls; the window move that follows must not unmount the
 renderable holding the live selection anchor, because `Renderable.destroy()`
 never clears the renderer's selection and the anchor would silently re-target
 onto rows the drag never covered. While `renderer.getSelection()?.isDragging`,
-the window is expanded to keep the anchor's item mounted, provided the result
-stays under `MAX_MOUNTED_ITEMS`; if it cannot fit, the selection is cleared so
-the viewport can follow the scroll instead of copying a partial mounted prefix
-or painting a stale range. OpenTUI copy-on-selection reads that selection, so
+the window is expanded to keep the anchor's item mounted, provided the
+expanded window holds at most `MAX_MOUNTED_ITEMS` items; if it cannot fit, the
+window follows the viewport and the selection is cleared, instead of copying a
+partial mounted prefix, freezing on a stale range, or copying a re-targeted
+selection. OpenTUI copy-on-selection reads that selection, so
 this is now a correctness guard rather than a painted-only limitation.
 
 The window is computed during render, not in an effect: a streaming turn
@@ -209,7 +210,10 @@ a 353-row viewport for one-row items, 753 for two-row items. From there up to a
 `MAX_MOUNTED_ITEMS`-row viewport the mounted items still cover the viewport and
 only the bottom overscan is trimmed; above that no window can cover it at all,
 and the shrink keeps the top rows, where reading starts. A realistic viewport of
-60 rows yields at most `60 + 2 * 24 + 1` items.
+60 rows yields at most `60 + 2 * 24 + 1` items. The drag-select pin in
+Decision 1 is the exception: while a drag holds its anchor, the window may grow
+up to `MAX_MOUNTED_ITEMS` items in any viewport, and returns to the bound above
+once the drag ends.
 
 ## Decision 7 — the session preview is top-anchored
 
@@ -315,6 +319,12 @@ a turn the previous commit already had mounted`
   Its `@opentui/react` mock also gained the `useRenderer` export the windowing
   hook reads; without it the five Space-to-preview tests throw.
 - The whole `src/ui/opentui` suite passes (1715 tests over 84 files).
+- The drag-select guard in Decision 1 (added later with the OpenTUI selection
+  clipboard) is pinned by three more `transcript-window.test.ts` tests: a
+  pinned anchor stays mounted when auto-scroll moves past it, the window expands
+  downward for an anchor below the viewport, and a far-away anchor never pushes
+  the window past `MAX_MOUNTED_ITEMS`. `selection-anchor.test.ts` pins which
+  item holds the anchor and that only an active drag pins one.
 
 Real machine (opentui leg under Bun, 100x32 pty, `--resume` of the reported
 session, before/after built from the same tree with only this change applied):
@@ -334,6 +344,14 @@ all three dimensions the harness writes (plain text, the padded cell grid, and
 the ANSI/SGR rendition) plus the raw pty stream. They are not vacuous: `s18x`'s
 four styled captures carry three distinct digests, with `00-bottom` and
 `03-back-bottom` matching each other as expected, and `s18w`'s three carry two.
+
+Drag-select acceptance (real machine; no jsdom test reaches the transcript-view
+wiring): in a transcript longer than the viewport, start a drag, hold it past
+the bottom edge until auto-scroll has moved the window more than
+`OVERSCAN_ROWS`, and release; the copied text must be exactly the dragged range.
+Then hold a drag long enough that the anchor's item cannot stay within
+`MAX_MOUNTED_ITEMS`; the selection must clear and the viewport keep scrolling,
+with no partial copy.
 
 ## Follow-ups
 
