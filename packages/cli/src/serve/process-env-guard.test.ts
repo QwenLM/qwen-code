@@ -357,8 +357,12 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/managed-local-serve.ts',
     {
       reason:
-        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved.',
-      accesses: { whole: 2 },
+        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, and derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env.',
+      accesses: {
+        'key:OTEL_SERVICE_NAME': 2,
+        'key:QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME': 1,
+        whole: 2,
+      },
     },
   ],
   [
@@ -477,6 +481,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     {
       reason:
         'The certificate-loader oracle child inherits the daemon process environment so it uses the same OpenSSL configuration as channel workers, while stripping NODE_OPTIONS that can alter eval input or corrupt its protocol.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/cli/src/serve/remote-oauth/config.ts',
+    {
+      reason:
+        'OAuth configuration resolves clientSecretEnv variables from the process environment when embedded callers omit the environment argument; the serve bootstrap passes its frozen base environment explicitly.',
       accesses: { whole: 1 },
     },
   ],

@@ -358,6 +358,20 @@ function getSettingsFileKeyWarnings(
     );
   }
 
+  const autofixPr = settings['autofixPr'];
+  if (isPlainObject(autofixPr)) {
+    const allowed = new Set(
+      Object.keys(getSettingsSchema().autofixPr?.properties ?? {}),
+    );
+    for (const key of Object.keys(autofixPr)) {
+      if (!allowed.has(key)) {
+        const warning = `Warning: Unknown setting 'autofixPr.${key}' will be ignored in ${settingsFilePath}.`;
+        debugLogger.warn(warning);
+        warnings.push(warning);
+      }
+    }
+  }
+
   return warnings;
 }
 

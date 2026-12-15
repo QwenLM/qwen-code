@@ -1573,6 +1573,15 @@ export class AcpDispatcher {
     return value;
   }
 
+  private parseIncludeModels(params: Record<string, unknown>): boolean {
+    const value = params['includeModels'];
+    if (value === undefined) return true;
+    if (typeof value !== 'boolean') {
+      throw new AcpParamError('`includeModels` must be a boolean');
+    }
+    return value;
+  }
+
   private rejectActiveLiveSessionMutation(
     conn: AcpConnection,
     id: JsonRpcId | undefined,
@@ -4037,8 +4046,10 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/voice`: {
+          const includeModels = this.parseIncludeModels(params);
           const result = await this.workspace.getWorkspaceVoiceStatus(
             this.wsCtx(conn, method),
+            includeModels ? undefined : { includeModels: false },
           );
           assertGenerationOpen?.();
           this.replyConn(conn, id, result as unknown);
@@ -4337,6 +4348,9 @@ export class AcpDispatcher {
             // supported-commands surface on an untrusted workspace.
             includeWorkflows:
               this.isWorkspaceTrusted() && params['includeWorkflows'] === true,
+            ...(params['includeMonitorEvents'] === true
+              ? { includeMonitorEvents: true }
+              : {}),
           });
           this.replyConn(conn, id, result as unknown);
           return;
@@ -4346,6 +4360,7 @@ export class AcpDispatcher {
           const sessionId = String(params['sessionId'] ?? '');
           if (!this.requireOwned(conn, sessionId, id)) return;
           const taskId = params['taskId'];
+          const tailBytes = params['tailBytes'];
           if (typeof taskId !== 'string' || taskId.length === 0) {
             if (id !== undefined) {
               conn.sendConn(
@@ -4354,10 +4369,29 @@ export class AcpDispatcher {
             }
             return;
           }
-          const result = await this.bridge.getSessionTaskRuntime(
-            sessionId,
-            taskId,
-          );
+          if (
+            tailBytes !== undefined &&
+            (typeof tailBytes !== 'number' ||
+              !Number.isSafeInteger(tailBytes) ||
+              tailBytes <= 0)
+          ) {
+            if (id !== undefined) {
+              conn.sendConn(
+                error(
+                  id,
+                  RPC.INVALID_PARAMS,
+                  '`tailBytes` must be a positive integer',
+                ),
+              );
+            }
+            return;
+          }
+          const result =
+            tailBytes !== undefined
+              ? await this.bridge.getSessionTaskRuntime(sessionId, taskId, {
+                  tailBytes,
+                })
+              : await this.bridge.getSessionTaskRuntime(sessionId, taskId);
           this.replyConn(conn, id, result as unknown);
           return;
         }

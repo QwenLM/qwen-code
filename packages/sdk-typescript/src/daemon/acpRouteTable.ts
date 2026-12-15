@@ -489,6 +489,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       method: '_qwen/session/tasks',
       extractParams: (segs, _body, _method, query) => ({
         sessionId: segs[0],
+        ...boolParam(query, 'includeMonitorEvents'),
         ...boolParam(query, 'includeWorkflows'),
       }),
     },
@@ -666,7 +667,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: /^\/workspace\/voice\/?$/,
     mapping: {
       method: '_qwen/workspace/voice',
-      extractParams: () => ({}),
+      extractParams: (_s, _b, _m, q) => boolParam(q, 'includeModels'),
     },
   },
   // POST /workspace/voice → _qwen/workspace/voice/set

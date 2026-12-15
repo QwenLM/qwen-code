@@ -5,9 +5,15 @@
  */
 
 import { act, useState, type Dispatch, type SetStateAction } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
+import {
+  MCPServerStatus,
+  recordMCPServerLastError,
+  removeMCPServerStatus,
+  updateMCPServerStatus,
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import {
   loadSettings,
   SettingScope,
@@ -36,9 +42,9 @@ vi.mock('../../../config/settings.js', async (importOriginal) => ({
   loadSettings: vi.fn(),
 }));
 
-const createConfig = (): Config =>
+const createConfig = (mcpServers: Record<string, unknown> = {}): Config =>
   ({
-    getMcpServers: () => ({}),
+    getMcpServers: () => mcpServers,
     getToolRegistry: () => undefined,
     getPromptRegistry: () => undefined,
     getResourceRegistry: () => undefined,
@@ -47,6 +53,10 @@ const createConfig = (): Config =>
   }) as unknown as Config;
 
 describe('MCPManagementDialog', () => {
+  afterEach(() => {
+    removeMCPServerStatus('dialog-broken-server');
+  });
+
   it('uses the same rounded outer border as other dialogs', () => {
     const { lastFrame, unmount } = renderWithProviders(
       <MCPManagementDialog onClose={vi.fn()} />,
@@ -180,4 +190,40 @@ describe('MCPManagementDialog', () => {
       }
     },
   );
+
+  it('surfaces recorded lastError when selecting a disconnected server', async () => {
+    recordMCPServerLastError(
+      'dialog-broken-server',
+      'Connection closed\nstderr: Error: missing token',
+    );
+    updateMCPServerStatus('dialog-broken-server', MCPServerStatus.DISCONNECTED);
+
+    const { lastFrame, stdin } = renderWithProviders(
+      <MCPManagementDialog onClose={vi.fn()} />,
+      {
+        config: createConfig({
+          'dialog-broken-server': { command: 'node', args: ['broken.js'] },
+        }),
+      },
+    );
+
+    await vi.waitFor(() => {
+      expect(lastFrame()).toContain('❯ dialog-broken-server');
+    });
+
+    // Yield a macrotask so ServerListStep's useKeypress effect finishes subscribing
+    // with the fetched server list before Enter is dispatched.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    act(() => {
+      stdin.write('\r');
+    });
+
+    await vi.waitFor(() => {
+      const frame = lastFrame() ?? '';
+      expect(frame).toContain('Error:');
+      expect(frame).toContain('Error: missing token');
+    });
+  });
 });

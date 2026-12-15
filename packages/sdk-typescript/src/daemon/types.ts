@@ -28,6 +28,7 @@ import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type {
   DaemonStatusChannelSnapshot,
   DaemonStatusReportIssue,
+  DaemonStatusReportSecurity,
 } from './status-report-types.js';
 export type { DaemonStatusReportIssue } from './status-report-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
@@ -38,6 +39,10 @@ import type { DaemonHookEntry } from './hook-status-types.js';
 import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
 import type { DaemonSessionPrInfo } from './session-pr-types.js';
 import type { DaemonSessionTurnIndexPageOptions } from './session-turn-chapter-types.js';
+import type {
+  DaemonSessionMonitorTaskStatus,
+  DaemonSessionShellTaskStatus,
+} from './task-runtime-types.js';
 import type { DaemonWorktreeInfo } from './worktree-types.js';
 
 export type {
@@ -52,6 +57,16 @@ export type {
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
 } from './session-turn-chapter-types.js';
+export type {
+  DaemonSessionMonitorRecentEvent,
+  DaemonSessionMonitorTaskStatus,
+  DaemonSessionProcessTaskLifecycleStatus,
+  DaemonSessionShellChildProcess,
+  DaemonSessionShellTaskRuntime,
+  DaemonSessionShellTaskStatus,
+  DaemonSessionTaskRuntimeOptions,
+  DaemonSessionTaskRuntimeStatus,
+} from './task-runtime-types.js';
 export type {
   DaemonWorktreeBranchResult,
   DaemonWorktreeHandoffResult,
@@ -887,7 +902,8 @@ export interface DaemonUpdateStatus {
 }
 
 /** Detail level accepted by `GET /daemon/status?detail=`. */
-export type DaemonStatusReportDetail = 'summary' | 'full';
+export type DaemonStatusReportDetail = 'health' | 'summary' | 'full';
+export type { DaemonStatusHealthReport } from './daemon-status-health-types.js';
 
 /** Overall health rollup of a daemon status report. */
 export type DaemonStatusReportLevel = 'ok' | 'warning' | 'error';
@@ -1046,7 +1062,7 @@ export interface DaemonSlowRouteSummary {
  */
 export interface DaemonStatusReport {
   v: 1;
-  detail: DaemonStatusReportDetail;
+  detail: 'summary' | 'full';
   generatedAt: string;
   status: DaemonStatusReportLevel;
   issues: DaemonStatusReportIssue[];
@@ -1077,14 +1093,7 @@ export interface DaemonStatusReport {
     /** Present only in `detail=full` responses. */
     logDroppedBytes?: number;
   };
-  security: {
-    tokenConfigured: boolean;
-    requireAuth: boolean;
-    loopbackBind: boolean;
-    allowOriginConfigured: boolean;
-    allowOriginMode: string;
-    sessionShellCommandEnabled: boolean;
-  };
+  security: DaemonStatusReportSecurity;
   limits: {
     maxRegisteredWorkspaces?: number;
     maxChannelControlWorkspaces?: number;
@@ -2135,7 +2144,10 @@ export interface DaemonWorkspaceSessionLiveState {
 }
 
 export interface DaemonSessionLiveStateBatchRequest {
-  /** 1–20 registered workspace ids or absolute cwd paths. */
+  /**
+   * 1–100 registered workspace ids or absolute cwd paths (see
+   * `limits.maxSessionLiveStateBatchWorkspaces`; older daemons cap at 20).
+   */
   workspaces: string[];
 }
 
@@ -3706,12 +3718,6 @@ export type DaemonSessionTaskLifecycleStatus =
   | 'failed'
   | 'cancelled';
 
-export type DaemonSessionProcessTaskLifecycleStatus =
-  | 'running'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
-
 export interface DaemonSessionAgentTaskStatus {
   kind: 'agent';
   id: string;
@@ -3746,44 +3752,6 @@ export interface DaemonSessionAgentTaskStatus {
   parentName?: string;
   /** Launch depth (0-based; 0 = spawned by the top-level session). */
   depth?: number;
-}
-
-export interface DaemonSessionShellTaskStatus {
-  kind: 'shell';
-  id: string;
-  label: string;
-  description: string;
-  status: DaemonSessionProcessTaskLifecycleStatus;
-  startTime: number;
-  endTime?: number;
-  runtimeMs: number;
-  outputFile?: string;
-  command: string;
-  cwd: string;
-  pid?: number;
-  exitCode?: number;
-  error?: string;
-  toolUseId?: string;
-}
-
-export interface DaemonSessionMonitorTaskStatus {
-  kind: 'monitor';
-  id: string;
-  label: string;
-  description: string;
-  status: DaemonSessionProcessTaskLifecycleStatus;
-  startTime: number;
-  endTime?: number;
-  runtimeMs: number;
-  command: string;
-  pid?: number;
-  eventCount: number;
-  lastEventTime: number;
-  droppedLines: number;
-  exitCode?: number;
-  error?: string;
-  ownerAgentId?: string;
-  toolUseId?: string;
 }
 
 export interface DaemonWorkflowPhaseVisit {
@@ -4022,30 +3990,6 @@ export interface DaemonSessionTasksStatus {
   subSessions?: DaemonSessionSubSessionTaskStatus[];
   /** Active in-memory session-scoped cron jobs and pending loop wakeups. */
   scheduledTasks?: DaemonSessionScheduledTaskStatus[];
-}
-
-/**
- * On-demand detail for one shell task. `memoryBytes` is the resident memory
- * of the shell's process tree (shared pages counted once per process);
- * `outputTail` is the last few KB of the captured stdout/stderr.
- */
-export interface DaemonSessionShellTaskRuntime {
-  memoryBytes?: number;
-  outputBytes?: number;
-  outputModifiedAt?: number;
-  outputTail?: string;
-  outputTailTruncated?: boolean;
-  outputError?: string;
-}
-
-export interface DaemonSessionTaskRuntimeStatus {
-  v: 1;
-  sessionId: string;
-  taskId: string;
-  /** Null when the task is unknown/evicted or is not a shell task. */
-  runtime: DaemonSessionShellTaskRuntime | null;
-  /** Reconstructed terminal shell task metadata when evicted from memory. */
-  task?: DaemonSessionShellTaskStatus;
 }
 
 export interface DaemonSessionAgentsStatus {
@@ -6720,3 +6664,10 @@ export interface DaemonWeixinLoginFlow {
   /** Set on the failure terminals only; `ready` carries none. */
   errorCode?: string;
 }
+
+export type {
+  ManagedLocalLogSource,
+  ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsStatusResponse,
+  ManagedLocalOpsWorkerItem,
+} from './managed-local-ops-types.js';

@@ -1,4 +1,6 @@
 import './styles/globals.css';
+import './care-mode/care-mode.css';
+import { applyCareModeAttribute, useCareMode } from './care-mode';
 import shellStyles from './App.module.css';
 import {
   useCallback,
@@ -24,7 +26,10 @@ import {
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { WindowToastHost } from './components/ToastHost';
-import { WebShellCustomizationProvider } from './customization';
+import {
+  WebShellCustomizationProvider,
+  type MarkdownTableMode,
+} from './customization';
 import {
   I18nProvider,
   languageDirection,
@@ -100,17 +105,21 @@ export interface ManagedAgentWebShellProps
   baseUrl?: string;
   /** Opt into the text and permission conversation pilot on the MA Java origin. */
   acpConversationCwd?: string;
-  /** Transport mode for `ManagedAcpConversation` (`'http'` default, `'ws'`, or `'auto'`). */
+  /** Transport mode for `ManagedAcpConversation` (`'auto'` default, `'ws'`, or `'http'`). */
   acpTransport?: ManagedAcpTransportMode;
   /** Only open the existing Session explicitly selected by the host. */
   hostSessionOnly?: boolean;
   /** Turn off Up/Down prompt recall for this shell, regardless of the browser preference. */
   disableArrowKeyHistory?: boolean;
+  /** Render Markdown tables with interactive controls (`'advanced'`, default) or plain HTML (`'basic'`). */
+  markdownTableMode?: MarkdownTableMode;
   sessionId?: string;
   onSessionChange?: (sessionId: string | undefined) => void;
   language?: WebShellLanguage | 'zh' | 'zh-cn' | 'ru-ru' | 'ar-sa';
   theme?: WebShellTheme;
   brand?: WebShellBrand;
+  /** Optional Care Mode override; defaults to browser-local Care Mode preference. */
+  careMode?: boolean;
   className?: string;
   style?: CSSProperties;
   /** Change after external CSS updates to refresh both navigation slots. */
@@ -171,7 +180,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     style,
     baseUrl,
     acpConversationCwd,
-    acpTransport,
+    acpTransport = 'auto',
     credentials,
     fetch: fetchImpl,
     getHeaders,
@@ -185,6 +194,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     onArchivedSessionsStatusChange,
     navigationActive,
     navigationSearch,
+    markdownTableMode = 'advanced',
   } = props;
   const resolvedLanguage = normalizeLanguage(language);
   // Function props may be inline closures: route them through a ref so the
@@ -316,6 +326,9 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     selectedSessionId = selection.selectedSessionId;
   }
   const [portalRoot, setPortalRoot] = useState<HTMLDivElement | null>(null);
+  const { enabled: effectiveCareMode } = useCareMode({
+    override: props.careMode,
+  });
   const shellRootRef = useRef<HTMLDivElement | null>(null);
   // Stable, or React detaches the inline callback with null in every commit's
   // mutation phase and `syncSlot` below sees no root.
@@ -336,6 +349,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       const root = shellRootRef.current;
       if (!root) return;
       const computed = getComputedStyle(root);
+      applyCareModeAttribute([slot], effectiveCareMode);
       slot.classList.toggle('dark', theme === WebShellThemeId.Dark);
       slot.lang = resolvedLanguage;
       slot.dir = languageDirection(resolvedLanguage);
@@ -354,7 +368,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
         if (!current.has(name)) slot.style.removeProperty(name);
       slotTokenNames.set(slot, current);
     },
-    [theme, resolvedLanguage, slotTokenNames],
+    [effectiveCareMode, theme, resolvedLanguage, slotTokenNames],
   );
   const registerHostSlot = useCallback(
     (element: HTMLDivElement | null) => {
@@ -384,6 +398,10 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     props.tokenSyncKey,
   ]);
   const emptyMap = useMemo(() => new Map(), []);
+  const customization = useMemo(
+    () => ({ markdownTableMode }),
+    [markdownTableMode],
+  );
   if (acpConversationCwd !== undefined && baseUrl == null) {
     throw new Error(
       'Managed ACP conversation requires a Java Managed Agent baseUrl.',
@@ -409,7 +427,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
         <BrandProvider value={brand}>
           <I18nProvider language={resolvedLanguage}>
             <WebShellPortalRootContext.Provider value={portalRoot}>
-              <WebShellCustomizationProvider value={{}}>
+              <WebShellCustomizationProvider value={customization}>
                 <TodoContextsProvider timeline={emptyMap} details={emptyMap}>
                   <CompactModeContext.Provider value={false}>
                     <div
@@ -418,6 +436,9 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                       style={style}
                       data-web-shell-root
                       data-web-shell-shadcn
+                      data-web-shell-care-mode={
+                        effectiveCareMode ? 'true' : undefined
+                      }
                       lang={resolvedLanguage}
                       dir={languageDirection(resolvedLanguage)}
                     >
