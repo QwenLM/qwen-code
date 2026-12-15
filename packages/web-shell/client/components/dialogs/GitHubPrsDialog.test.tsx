@@ -139,6 +139,13 @@ describe('GitHubPrsContent', () => {
     expect(text).toContain('octocat');
     expect(text).toContain('2 minutes ago');
     expect(text).toContain('Approved');
+    const rowButton = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-row-42"]',
+    );
+    expect(rowButton?.getAttribute('aria-label')).toBeNull();
+    expect(
+      rowButton?.getAttribute('aria-label') ?? rowButton?.textContent ?? '',
+    ).toContain('Fix the flaky test');
   });
 
   it('opens the pull request through the desktop opener when a row is clicked', async () => {
@@ -420,6 +427,9 @@ describe('GitHubPrsContent', () => {
     ).toBeTruthy();
     expect(document.body.textContent).toContain('src/flaky.test.ts');
     expect(onSubtitleChange).toHaveBeenLastCalledWith('#42');
+    expect(document.activeElement).toBe(
+      document.querySelector('[data-testid="pr-detail-back"]'),
+    );
 
     await act(async () => {
       document
@@ -430,6 +440,9 @@ describe('GitHubPrsContent', () => {
 
     expect(document.querySelector('[data-testid="pr-detail-view"]')).toBeNull();
     expect(document.querySelector('[data-testid="pr-row-42"]')).toBeTruthy();
+    expect(document.activeElement).toBe(
+      document.querySelector('[data-testid="pr-row-42"]'),
+    );
     expect(workspaceGitHubPullRequests).toHaveBeenCalledTimes(1);
   });
 
@@ -444,9 +457,33 @@ describe('GitHubPrsContent', () => {
     );
     expect(newPrBtn).toBeTruthy();
     expect(newPrBtn?.textContent).toContain('New PR');
+    expect(newPrBtn?.getAttribute('aria-label')).toBeNull();
+    expect(
+      newPrBtn?.getAttribute('aria-label') ?? newPrBtn?.textContent ?? '',
+    ).toContain('New PR');
     await act(async () => {
       newPrBtn!.click();
     });
     expect(onCreatePr).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits the + New PR shortcut when onCreatePr is not provided', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([pr()]));
+    mount();
+    await flush();
+
+    expect(
+      document.querySelector('[data-testid="prs-new-pr-button"]'),
+    ).toBeNull();
+  });
+
+  it('omits the + New PR shortcut when the workspace is unavailable', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([], false));
+    mount('en', undefined, { onCreatePr: vi.fn() });
+    await flush();
+
+    expect(
+      document.querySelector('[data-testid="prs-new-pr-button"]'),
+    ).toBeNull();
   });
 });

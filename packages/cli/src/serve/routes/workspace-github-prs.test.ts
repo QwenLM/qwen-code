@@ -633,6 +633,107 @@ describe('workspace GitHub PR routes', () => {
     expect(closed.body.code).toBe('workspace_runtime_unavailable');
   });
 
+  it('reads the PR template from an owned managed-worktree cwd instead of the workspace root', async () => {
+    const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-template-wt-'));
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-template-home-'));
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    };
+    try {
+      execFileSync('git', ['init', '-b', 'main'], {
+        cwd: wsDir,
+        env: gitEnv,
+        stdio: 'ignore',
+      });
+      fs.writeFileSync(path.join(wsDir, 'README.md'), 'hi\n');
+      execFileSync('git', ['add', 'README.md'], {
+        cwd: wsDir,
+        env: gitEnv,
+        stdio: 'ignore',
+      });
+      execFileSync(
+        'git',
+        ['-c', 'commit.gpgsign=false', 'commit', '-m', 'init'],
+        { cwd: wsDir, env: gitEnv, stdio: 'ignore' },
+      );
+      const wtDir = path.join(wsDir, '.qwen', 'worktrees', 'wt-template');
+      fs.mkdirSync(path.dirname(wtDir), { recursive: true });
+      execFileSync('git', ['worktree', 'add', '-b', 'wt-template', wtDir], {
+        cwd: wsDir,
+        env: gitEnv,
+        stdio: 'ignore',
+      });
+      const realWsDir = fs.realpathSync(wsDir);
+      const realWtDir = fs.realpathSync(wtDir);
+      const wtSessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const wtRuntimeEnv = {
+        ...process.env,
+        HOME: tmpHome,
+        QWEN_RUNTIME_DIR: tmpHome,
+      };
+      const wtRuntime = {
+        ...runtime('primary', realWsDir, true, wtRuntimeEnv),
+        bridge: {
+          publishWorkspaceEvent: vi.fn(),
+          getSessionExecutionSnapshot: (id: string) =>
+            id === wtSessionId
+              ? {
+                  sessionId: id,
+                  workspaceCwd: realWsDir,
+                  worktree: { path: realWtDir },
+                }
+              : { sessionId: id, workspaceCwd: realWsDir },
+        } as unknown as AcpSessionBridge,
+      } as WorkspaceRuntime;
+      const sidecarPath =
+        createWorkspaceRuntimeSessionService(wtRuntime).getWorktreeSessionPath(
+          wtSessionId,
+        );
+      fs.mkdirSync(path.dirname(sidecarPath), { recursive: true });
+      fs.writeFileSync(
+        sidecarPath,
+        JSON.stringify({ worktreePath: realWtDir }),
+      );
+      fs.writeFileSync(
+        path.join(realWtDir, WORKTREE_SESSION_FILE),
+        `${wtSessionId}\n`,
+      );
+      readGitHubPullRequestTemplateMock.mockResolvedValueOnce(
+        '## Worktree Template',
+      );
+      const app = express();
+      registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+        workspaceRegistry: registry([wtRuntime]),
+        sendBridgeError,
+        mutate: passthroughMutate,
+      });
+
+      const res = await request(app)
+        .get('/workspaces/primary/github/pr-template')
+        .query({ cwd: realWtDir, sessionId: wtSessionId });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        v: 1,
+        workspaceCwd: realWsDir,
+        template: '## Worktree Template',
+      });
+      expect(readGitHubPullRequestTemplateMock).toHaveBeenCalledWith(realWtDir);
+      expect(readGitHubPullRequestTemplateMock).not.toHaveBeenCalledWith(
+        realWsDir,
+      );
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+      fs.rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
   it('returns the default branch for a trusted workspace', async () => {
     getDefaultBranchMock.mockResolvedValue('origin/main');
     const app = express();

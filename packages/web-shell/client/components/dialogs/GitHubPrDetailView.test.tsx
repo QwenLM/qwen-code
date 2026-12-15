@@ -154,7 +154,9 @@ describe('GitHubPrDetailView', () => {
     expect(text).toContain(
       'feat(web-shell): add in-app pull request detail view with full untruncated title wrapping',
     );
-    expect(text).toContain('Open');
+    expect(
+      container.querySelector('[data-testid="pr-detail-state"]')?.textContent,
+    ).toBe('Open');
     expect(text).toContain('feat/pr-detail-drawer');
     expect(text).toContain('main');
     expect(text).toContain('@octocat');
@@ -241,7 +243,7 @@ describe('GitHubPrDetailView', () => {
     ).toHaveLength(4);
   });
 
-  it('handles unavailable, error + retry, and cli_unavailable states', async () => {
+  it('handles unavailable and error + retry states', async () => {
     workspaceGitHubPullRequestFiles
       .mockRejectedValueOnce({ body: { error: 'rate limit exceeded' } })
       .mockResolvedValueOnce(filesPayload());
@@ -265,6 +267,72 @@ describe('GitHubPrDetailView', () => {
       container.querySelectorAll('[data-testid="pr-detail-file-row"]'),
     ).toHaveLength(4);
   });
+
+  it('shows gh install guidance and suppresses raw detail for github_cli_unavailable', async () => {
+    workspaceGitHubPullRequestFiles.mockRejectedValue({
+      body: {
+        code: 'github_cli_unavailable',
+        error: 'raw /secret/path from gh',
+      },
+    });
+    mount();
+    await flush();
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain(
+      'The GitHub CLI (gh) is not installed',
+    );
+    expect(alert?.textContent).not.toContain('/secret/path');
+    expect(alert?.textContent).not.toContain('github_cli_unavailable');
+  });
+
+  it('scopes filter counter and no-match copy to loaded files when files are truncated', async () => {
+    workspaceGitHubPullRequestFiles.mockResolvedValue(
+      filesPayload({ hiddenCount: 12 }),
+    );
+    mount();
+    await flush();
+
+    const filterInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="pr-detail-file-filter"]',
+    )!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(filterInput, 'hidden-only-file');
+      filterInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    expect(container.textContent).toContain('0 of 4 loaded shown');
+    expect(container.textContent).toContain(
+      'No loaded changed files match that path filter.',
+    );
+    expect(container.textContent).not.toContain(
+      'No changed files match that path filter.',
+    );
+  });
+
+  it.each([
+    ['open', 'Open'],
+    ['draft', 'Draft'],
+    ['merged', 'Merged'],
+    ['closed', 'Closed'],
+  ] as const)(
+    'renders the %s PR state badge with its own label',
+    async (state, label) => {
+      workspaceGitHubPullRequestFiles.mockResolvedValue(
+        filesPayload({ files: [], additions: 0, deletions: 0 }),
+      );
+      mount({ pr: samplePr({ state }) });
+      await flush();
+
+      expect(
+        container.querySelector('[data-testid="pr-detail-state"]')?.textContent,
+      ).toBe(label);
+    },
+  );
 
   it('renders unavailable state when daemon reports available:false', async () => {
     workspaceGitHubPullRequestFiles.mockResolvedValue(

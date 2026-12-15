@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircleIcon,
   ArrowLeftIcon,
@@ -28,20 +28,13 @@ import type {
   DaemonGitHubPullRequestFiles,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { getDaemonErrorCode } from '../../daemon/session/session-context';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import styles from './GitHubPrDetailView.module.css';
 
-export function daemonErrorCode(err: unknown): unknown {
-  const body =
-    err && typeof err === 'object' ? (err as { body?: unknown }).body : null;
-  return body && typeof body === 'object'
-    ? (body as { code?: unknown }).code
-    : undefined;
-}
-
-export function daemonErrorMessage(err: unknown): string | null {
+function daemonErrorMessage(err: unknown): string | null {
   if (err && typeof err === 'object') {
     const body = (err as { body?: unknown }).body;
     if (body && typeof body === 'object') {
@@ -126,11 +119,16 @@ export function GitHubPrDetailView({
   const { client } = useWorkspace();
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
+  const backButtonRef = useRef<HTMLButtonElement>(null);
   const [filesState, setFilesState] = useState<FilesLoadState>({
     kind: 'loading',
   });
   const [reloadNonce, setReloadNonce] = useState(0);
   const [filterQuery, setFilterQuery] = useState('');
+
+  useEffect(() => {
+    backButtonRef.current?.focus();
+  }, [pr.number]);
 
   useEffect(() => {
     setFilterQuery('');
@@ -153,7 +151,7 @@ export function GitHubPrDetailView({
       .catch((err: unknown) => {
         if (cancelled) return;
         const cliUnavailable =
-          daemonErrorCode(err) === 'github_cli_unavailable';
+          getDaemonErrorCode(err) === 'github_cli_unavailable';
         setFilesState({
           kind: 'error',
           cliUnavailable,
@@ -165,6 +163,9 @@ export function GitHubPrDetailView({
     };
   }, [client, workspaceCwd, pr.number, gitCwd, gitSessionId, reloadNonce]);
 
+  const hiddenCount =
+    filesState.kind === 'ready' ? filesState.data.hiddenCount : 0;
+  const hasHiddenFiles = hiddenCount > 0;
   const trimmedQuery = filterQuery.trim().toLowerCase();
   const filteredFiles = useMemo(() => {
     if (filesState.kind !== 'ready') return [];
@@ -251,6 +252,7 @@ export function GitHubPrDetailView({
     <div className={styles.container} data-testid="pr-detail-view">
       <div className={styles.topBar}>
         <button
+          ref={backButtonRef}
           type="button"
           className={styles.backButton}
           onClick={onBack}
@@ -440,17 +442,28 @@ export function GitHubPrDetailView({
                   </div>
                   {trimmedQuery && (
                     <span className={styles.filterCount}>
-                      {t('githubPrDetail.files.filterMatches', {
-                        shown: filteredFiles.length,
-                        total: filesState.data.files.length,
-                      })}
+                      {t(
+                        hasHiddenFiles
+                          ? 'githubPrDetail.files.filterMatchesLoaded'
+                          : 'githubPrDetail.files.filterMatches',
+                        {
+                          shown: filteredFiles.length,
+                          total: filesState.data.files.length,
+                        },
+                      )}
                     </span>
                   )}
                 </div>
 
                 {filteredFiles.length === 0 ? (
                   <div className={styles.statusBox}>
-                    <span>{t('githubPrDetail.files.filterNoMatches')}</span>
+                    <span>
+                      {t(
+                        hasHiddenFiles
+                          ? 'githubPrDetail.files.filterNoMatchesLoaded'
+                          : 'githubPrDetail.files.filterNoMatches',
+                      )}
+                    </span>
                   </div>
                 ) : (
                   <div

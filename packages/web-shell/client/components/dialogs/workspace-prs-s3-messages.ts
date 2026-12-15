@@ -13,8 +13,6 @@ type MessageEntry =
 export const WORKSPACE_PRS_S3_MESSAGES_EN: Record<string, MessageEntry> = {
   'githubPrDetail.back': 'Back to list',
   'githubPrDetail.openOnGitHub': 'Open on GitHub',
-  'githubPrDetail.viewDetails': (v) =>
-    `Inspect pull request #${v?.['number'] ?? ''} details`,
   'githubPrDetail.state.open': 'Open',
   'githubPrDetail.state.draft': 'Draft',
   'githubPrDetail.state.merged': 'Merged',
@@ -34,8 +32,12 @@ export const WORKSPACE_PRS_S3_MESSAGES_EN: Record<string, MessageEntry> = {
   'githubPrDetail.files.filterClear': 'Clear file filter',
   'githubPrDetail.files.filterMatches': (v) =>
     `${v?.['shown'] ?? 0} of ${v?.['total'] ?? 0} shown`,
+  'githubPrDetail.files.filterMatchesLoaded': (v) =>
+    `${v?.['shown'] ?? 0} of ${v?.['total'] ?? 0} loaded shown`,
   'githubPrDetail.files.filterNoMatches':
     'No changed files match that path filter.',
+  'githubPrDetail.files.filterNoMatchesLoaded':
+    'No loaded changed files match that path filter.',
   'githubPrDetail.files.truncated': (v) => {
     const n = Number(v?.['count'] ?? 0);
     return `+${n} more ${n === 1 ? 'file' : 'files'} not shown — open on GitHub to view all`;
@@ -46,7 +48,6 @@ export const WORKSPACE_PRS_S3_MESSAGES_EN: Record<string, MessageEntry> = {
   'githubPrDetail.files.statusNeutral': 'No line diff',
   'githubPrDetail.headSha': (v) => `Commit ${v?.['sha'] ?? ''}`,
   'gitPrCreate.newPrButton': 'New PR',
-  'gitPrCreate.newPrAria': 'Create a new pull request',
   'gitPrCreate.draftCheckbox': 'Create as draft',
   'gitPrCreate.submitDraft': 'Create draft',
   'gitPrCreate.draftCreated': (v) =>
@@ -57,8 +58,6 @@ export const WORKSPACE_PRS_S3_MESSAGES_EN: Record<string, MessageEntry> = {
 export const WORKSPACE_PRS_S3_MESSAGES_ZH: Record<string, MessageEntry> = {
   'githubPrDetail.back': '返回列表',
   'githubPrDetail.openOnGitHub': '在 GitHub 打开',
-  'githubPrDetail.viewDetails': (v) =>
-    `查看拉取请求 #${v?.['number'] ?? ''} 详情`,
   'githubPrDetail.state.open': '开放',
   'githubPrDetail.state.draft': '草稿',
   'githubPrDetail.state.merged': '已合并',
@@ -76,7 +75,11 @@ export const WORKSPACE_PRS_S3_MESSAGES_ZH: Record<string, MessageEntry> = {
   'githubPrDetail.files.filterClear': '清空文件筛选',
   'githubPrDetail.files.filterMatches': (v) =>
     `显示 ${v?.['shown'] ?? 0} / ${v?.['total'] ?? 0}`,
+  'githubPrDetail.files.filterMatchesLoaded': (v) =>
+    `显示 ${v?.['shown'] ?? 0} / ${v?.['total'] ?? 0} 个已加载文件`,
   'githubPrDetail.files.filterNoMatches': '没有符合该路径筛选的改动文件。',
+  'githubPrDetail.files.filterNoMatchesLoaded':
+    '已加载的改动文件中没有符合该路径筛选的文件。',
   'githubPrDetail.files.truncated': (v) =>
     `另有 ${v?.['count'] ?? 0} 个改动文件未显示——可在 GitHub 查看全部`,
   'githubPrDetail.files.statusAdded': '仅新增行',
@@ -85,7 +88,6 @@ export const WORKSPACE_PRS_S3_MESSAGES_ZH: Record<string, MessageEntry> = {
   'githubPrDetail.files.statusNeutral': '无行级差异',
   'githubPrDetail.headSha': (v) => `提交 ${v?.['sha'] ?? ''}`,
   'gitPrCreate.newPrButton': '新建 PR',
-  'gitPrCreate.newPrAria': '创建新的拉取请求',
   'gitPrCreate.draftCheckbox': '创建为草稿 PR',
   'gitPrCreate.submitDraft': '创建草稿',
   'gitPrCreate.draftCreated': (v) => `已创建草稿 PR #${v?.['number'] ?? ''}`,
@@ -95,8 +97,6 @@ export const WORKSPACE_PRS_S3_MESSAGES_ZH: Record<string, MessageEntry> = {
 export const WORKSPACE_PRS_S3_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'githubPrDetail.back': '返回清單',
   'githubPrDetail.openOnGitHub': '在 GitHub 開啟',
-  'githubPrDetail.viewDetails': (v) =>
-    `檢視拉取請求 #${v?.['number'] ?? ''} 詳情`,
   'githubPrDetail.state.open': '開啟中',
   'githubPrDetail.state.draft': '草稿',
   'githubPrDetail.state.merged': '已合併',
@@ -114,7 +114,11 @@ export const WORKSPACE_PRS_S3_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'githubPrDetail.files.filterClear': '清除檔案篩選',
   'githubPrDetail.files.filterMatches': (v) =>
     `顯示 ${v?.['shown'] ?? 0} / ${v?.['total'] ?? 0}`,
+  'githubPrDetail.files.filterMatchesLoaded': (v) =>
+    `顯示 ${v?.['shown'] ?? 0} / ${v?.['total'] ?? 0} 個已載入檔案`,
   'githubPrDetail.files.filterNoMatches': '沒有符合該路徑篩選的變更檔案。',
+  'githubPrDetail.files.filterNoMatchesLoaded':
+    '已載入的變更檔案中沒有符合該路徑篩選的檔案。',
   'githubPrDetail.files.truncated': (v) =>
     `另有 ${v?.['count'] ?? 0} 個變更檔案未顯示——可在 GitHub 檢視全部`,
   'githubPrDetail.files.statusAdded': '僅新增行',
@@ -123,7 +127,6 @@ export const WORKSPACE_PRS_S3_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'githubPrDetail.files.statusNeutral': '無行級差異',
   'githubPrDetail.headSha': (v) => `提交 ${v?.['sha'] ?? ''}`,
   'gitPrCreate.newPrButton': '新增 PR',
-  'gitPrCreate.newPrAria': '建立新的拉取請求',
   'gitPrCreate.draftCheckbox': '建立為草稿 PR',
   'gitPrCreate.submitDraft': '建立草稿',
   'gitPrCreate.draftCreated': (v) => `已建立草稿 PR #${v?.['number'] ?? ''}`,
@@ -133,8 +136,6 @@ export const WORKSPACE_PRS_S3_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 export const WORKSPACE_PRS_S3_MESSAGES_RU: Record<string, MessageEntry> = {
   'githubPrDetail.back': 'К списку',
   'githubPrDetail.openOnGitHub': 'Открыть на GitHub',
-  'githubPrDetail.viewDetails': (v) =>
-    `Просмотр сведений о PR #${v?.['number'] ?? ''}`,
   'githubPrDetail.state.open': 'Открыт',
   'githubPrDetail.state.draft': 'Черновик',
   'githubPrDetail.state.merged': 'Слит',
@@ -157,11 +158,16 @@ export const WORKSPACE_PRS_S3_MESSAGES_RU: Record<string, MessageEntry> = {
   'githubPrDetail.files.filterClear': 'Сбросить фильтр файлов',
   'githubPrDetail.files.filterMatches': (v) =>
     `Показано ${v?.['shown'] ?? 0} из ${v?.['total'] ?? 0}`,
+  'githubPrDetail.files.filterMatchesLoaded': (v) =>
+    `Показано ${v?.['shown'] ?? 0} из ${v?.['total'] ?? 0} загруженных`,
   'githubPrDetail.files.filterNoMatches':
     'Нет изменённых файлов, подходящих под фильтр.',
+  'githubPrDetail.files.filterNoMatchesLoaded':
+    'Среди загруженных изменённых файлов совпадений нет.',
   'githubPrDetail.files.truncated': (v) => {
     const n = Number(v?.['count'] ?? 0);
-    return `Ещё ${n} ${ruPlural(n, 'файл', 'файла', 'файлов')} скрыто — откройте на GitHub`;
+    const predicate = ruPlural(n, 'Скрыт ещё', 'Скрыты ещё', 'Скрыто ещё');
+    return `${predicate} ${n} ${ruPlural(n, 'файл', 'файла', 'файлов')} — откройте на GitHub`;
   },
   'githubPrDetail.files.statusAdded': 'Только добавления',
   'githubPrDetail.files.statusDeleted': 'Только удаления',
@@ -169,7 +175,6 @@ export const WORKSPACE_PRS_S3_MESSAGES_RU: Record<string, MessageEntry> = {
   'githubPrDetail.files.statusNeutral': 'Без строчного diff',
   'githubPrDetail.headSha': (v) => `Коммит ${v?.['sha'] ?? ''}`,
   'gitPrCreate.newPrButton': 'Новый PR',
-  'gitPrCreate.newPrAria': 'Создать новый pull request',
   'gitPrCreate.draftCheckbox': 'Создать как черновик',
   'gitPrCreate.submitDraft': 'Создать черновик',
   'gitPrCreate.draftCreated': (v) =>
@@ -180,8 +185,6 @@ export const WORKSPACE_PRS_S3_MESSAGES_RU: Record<string, MessageEntry> = {
 export const WORKSPACE_PRS_S3_MESSAGES_AR: Record<string, MessageEntry> = {
   'githubPrDetail.back': 'العودة إلى القائمة',
   'githubPrDetail.openOnGitHub': 'فتح على GitHub',
-  'githubPrDetail.viewDetails': (v) =>
-    `عرض تفاصيل طلب السحب #${v?.['number'] ?? ''}`,
   'githubPrDetail.state.open': 'مفتوح',
   'githubPrDetail.state.draft': 'مسودة',
   'githubPrDetail.state.merged': 'مدمج',
@@ -212,8 +215,12 @@ export const WORKSPACE_PRS_S3_MESSAGES_AR: Record<string, MessageEntry> = {
   'githubPrDetail.files.filterClear': 'مسح تصفية الملفات',
   'githubPrDetail.files.filterMatches': (v) =>
     `عرض ${v?.['shown'] ?? 0} من ${v?.['total'] ?? 0}`,
+  'githubPrDetail.files.filterMatchesLoaded': (v) =>
+    `عرض ${v?.['shown'] ?? 0} من ${v?.['total'] ?? 0} محمّل`,
   'githubPrDetail.files.filterNoMatches':
     'لا توجد ملفات معدّلة تطابق هذا المرشح.',
+  'githubPrDetail.files.filterNoMatchesLoaded':
+    'لا توجد ملفات معدّلة محمّلة تطابق هذا المرشح.',
   'githubPrDetail.files.truncated': (v) => {
     const n = Number(v?.['count'] ?? 0);
     const label = arPlural(
@@ -233,7 +240,6 @@ export const WORKSPACE_PRS_S3_MESSAGES_AR: Record<string, MessageEntry> = {
   'githubPrDetail.files.statusNeutral': 'بدون فرق سطري',
   'githubPrDetail.headSha': (v) => `الالتزام ${v?.['sha'] ?? ''}`,
   'gitPrCreate.newPrButton': 'طلب سحب جديد',
-  'gitPrCreate.newPrAria': 'إنشاء طلب سحب جديد',
   'gitPrCreate.draftCheckbox': 'إنشاء كمسودة',
   'gitPrCreate.submitDraft': 'إنشاء مسودة',
   'gitPrCreate.draftCreated': (v) =>

@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { constants as fsConstants } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import { findGitRoot } from './gitUtils.js';
+import { openNoFollow } from './no-follow-open.js';
 
 export const GITHUB_PR_TEMPLATE_MAX_BYTES = 16 * 1024;
 
@@ -56,11 +56,6 @@ export async function readGitHubPullRequestTemplate(
     return null;
   }
 
-  const openFlags =
-    (fsConstants.O_RDONLY ?? 0) |
-    (fsConstants.O_NOFOLLOW ?? 0) |
-    (fsConstants.O_NONBLOCK ?? 0);
-
   for (const candidate of GITHUB_PR_TEMPLATE_CANDIDATES) {
     const parts = candidate.split('/');
     let dir = realRoot;
@@ -86,19 +81,10 @@ export async function readGitHubPullRequestTemplate(
 
     const target = path.join(dir, parts[parts.length - 1]!);
     if (!isWithinRoot(realRoot, target)) continue;
-    // POSIX rejects symlinks atomically via O_NOFOLLOW; on platforms without
-    // O_NOFOLLOW (e.g. Windows where it is 0/undefined), fall back to lstat.
-    if (!fsConstants.O_NOFOLLOW) {
-      try {
-        if ((await fsPromises.lstat(target)).isSymbolicLink()) continue;
-      } catch {
-        continue;
-      }
-    }
 
     let fh: fsPromises.FileHandle;
     try {
-      fh = await fsPromises.open(target, openFlags);
+      fh = await openNoFollow(target, { nonBlocking: true });
     } catch {
       continue;
     }

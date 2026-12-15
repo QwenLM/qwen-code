@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CheckIcon,
   ClockIcon,
@@ -22,10 +22,11 @@ import type {
   DaemonGitHubPullRequestList,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { getDaemonErrorCode } from '../../daemon/session/session-context';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
-import { GitHubPrDetailView, daemonErrorCode } from './GitHubPrDetailView';
+import { GitHubPrDetailView } from './GitHubPrDetailView';
 import styles from './GitHubPrsDialog.module.css';
 
 function ReviewBadge({
@@ -121,6 +122,8 @@ export function GitHubPrsContent({
   const { client } = useWorkspace();
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const restoreRowNumberRef = useRef<number | null>(null);
   const [list, setList] = useState<DaemonGitHubPullRequestList | null>(null);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<
@@ -154,7 +157,7 @@ export function GitHubPrsContent({
       .catch((err: unknown) => {
         if (cancelled) return;
         setFailure(
-          daemonErrorCode(err) === 'github_cli_unavailable'
+          getDaemonErrorCode(err) === 'github_cli_unavailable'
             ? 'github_cli_unavailable'
             : 'other',
         );
@@ -177,16 +180,29 @@ export function GitHubPrsContent({
     onSubtitleChange?.(subtitle);
   }, [selectedPr, list, onSubtitleChange, t]);
 
+  useEffect(() => {
+    if (selectedPr) return;
+    const number = restoreRowNumberRef.current;
+    if (number === null) return;
+    restoreRowNumberRef.current = null;
+    contentRef.current
+      ?.querySelector<HTMLButtonElement>(`[data-testid="pr-row-${number}"]`)
+      ?.focus();
+  }, [selectedPr]);
+
   if (selectedPr) {
     return (
-      <div className={styles.content}>
+      <div className={styles.content} ref={contentRef}>
         <GitHubPrDetailView
           pr={selectedPr}
           workspaceCwd={workspaceCwd}
           gitCwd={gitCwd}
           gitSessionId={gitSessionId}
           now={now}
-          onBack={() => setSelectedPr(null)}
+          onBack={() => {
+            restoreRowNumberRef.current = selectedPr.number;
+            setSelectedPr(null);
+          }}
           onActionTriggered={onActionTriggered}
         />
       </div>
@@ -200,14 +216,13 @@ export function GitHubPrsContent({
     list?.available === true;
 
   return (
-    <div className={styles.content}>
+    <div className={styles.content} ref={contentRef}>
       {showNewPrButton && (
         <div className={styles.toolbar}>
           <button
             type="button"
             className={styles.newPrBtn}
             onClick={onCreatePr}
-            aria-label={t('gitPrCreate.newPrAria')}
             data-testid="prs-new-pr-button"
           >
             <PlusIcon size={14} aria-hidden="true" />
@@ -247,9 +262,6 @@ export function GitHubPrsContent({
                   type="button"
                   className={styles.prMain}
                   onClick={() => setSelectedPr(pr)}
-                  aria-label={t('githubPrDetail.viewDetails', {
-                    number: pr.number,
-                  })}
                   data-testid={`pr-row-${pr.number}`}
                 >
                   <div className={styles.prLine}>

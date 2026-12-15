@@ -20,6 +20,7 @@ describe('buildPrCreatePrompt', () => {
     expect(prompt).toContain('## Summary');
     expect(prompt).toContain('## Changes');
     expect(prompt).toContain('## Verification');
+    expect(prompt).toMatch(/do not reference file names or function names/i);
     expect(prompt).toContain('abc1234 feat: add widget');
     // Must not hardcode QwenLM/qwen-code-specific template blocks for arbitrary repos.
     expect(prompt).not.toContain('中文说明');
@@ -59,6 +60,7 @@ describe('buildPrCreatePrompt', () => {
     expect(prompt).toContain('## Motivation');
     expect(prompt).toContain('## Rollout Plan');
     expect(prompt).toContain('<<<END_REPOSITORY_PR_TEMPLATE>>>');
+    expect(prompt).toMatch(/do not reference file names or function names/i);
     expect(prompt).not.toContain('## Verification');
     expect(prompt).not.toContain('中文说明');
   });

@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import * as realMessages from './workspace-prs-s3-messages';
 import * as stubMessages from './workspace-prs-s3-messages.transcript-stub';
 
@@ -18,9 +19,6 @@ const SAMPLE_VARS: Record<string, string | number> = {
   total: 5,
   sha: 'abcdef1',
 };
-
-const SIMPLIFIED_ONLY_GLYPHS =
-  /[这个们为与无从时后会动发关设请处显运检错败试览页录复删档选闭并载仅]/;
 
 function evalEntry(
   entry: string | ((vars?: Record<string, string | number>) => string),
@@ -80,6 +78,20 @@ describe('workspace-prs-s3-messages i18n pack', () => {
         expect(ar.trim().length, `ar ${key} (${count})`).toBeGreaterThan(0);
       }
     }
+  });
+
+  it('agrees the Russian truncation predicate with boundary counts', () => {
+    const entry =
+      realMessages.WORKSPACE_PRS_S3_MESSAGES_RU[
+        'githubPrDetail.files.truncated'
+      ]!;
+    const render = (count: number) => evalEntry(entry, { count });
+    expect(render(1)).toBe('Скрыт ещё 1 файл — откройте на GitHub');
+    expect(render(2)).toBe('Скрыты ещё 2 файла — откройте на GitHub');
+    expect(render(5)).toBe('Скрыто ещё 5 файлов — откройте на GitHub');
+    expect(render(11)).toBe('Скрыто ещё 11 файлов — откройте на GitHub');
+    expect(render(21)).toBe('Скрыт ещё 21 файл — откройте на GitHub');
+    expect(render(22)).toBe('Скрыты ещё 22 файла — откройте на GitHub');
   });
 
   it('exports empty matching symbols from transcript-stub and registers in vite.lib.config.ts', () => {

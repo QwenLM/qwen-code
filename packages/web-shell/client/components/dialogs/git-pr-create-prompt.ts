@@ -34,6 +34,7 @@ export function buildPrCreatePrompt(input: BuildPrCreatePromptInput): string {
     '- Line 1: concise PR title in conventional commit format (under 70 chars).',
     '- Line 2: blank line.',
     '- Line 3+: PR description in Markdown.',
+    '- Describe the change in prose; do not reference file names or function names.',
     '- Do not hard-wrap paragraphs at a fixed column width; write each paragraph or list item on a single line.',
     '- Output only the title and description, with no surrounding code fences or extra commentary.',
     '',

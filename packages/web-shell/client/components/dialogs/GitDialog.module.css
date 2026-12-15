@@ -50,6 +50,10 @@
   margin-top: 8px;
 }
 
+.commitPanel[hidden] {
+  display: none;
+}
+
 .commitMessage {
   width: 100%;
   min-height: 80px;

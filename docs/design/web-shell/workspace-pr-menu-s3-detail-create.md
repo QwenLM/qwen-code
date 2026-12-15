@@ -54,9 +54,8 @@ The Workspace Pull Requests tab in `GitDialog` currently has two major UX gaps�
    - Security invariants:
      - Resolve `gitRoot = findGitRoot(cwd)` and canonicalize `realGitRoot = await fsPromises.realpath(gitRoot)`. Return `null` outside a git repository.
      - For candidates inside subdirectories (`.github/`, `docs/`), verify the directory segment with `lstat` (rejecting symlinks and non-directories) and confirm `realpath` stays strictly within `realGitRoot`.
-     - Open the target file with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, then verify `await fh.stat()` reports `isFile()` (rejecting directories, FIFOs, sockets, and devices—even writer-fed FIFOs).
-     - On platforms where `O_NOFOLLOW` is unavailable (0), also check `lstat` for `isSymbolicLink()` before reading.
-     - Read strictly through the opened file descriptor `fh` up to `GITHUB_PR_TEMPLATE_MAX_BYTES`, trim any trailing incomplete UTF-8 multibyte sequence when truncated at the byte cap, and close `fh` with best-effort `.catch(() => {})` so a close failure does not mask a successful read.
+     - Open the target file through the shared `openNoFollow(target, { nonBlocking: true })` helper, which applies `O_NOFOLLOW | O_NONBLOCK` where supported and falls back to `lstat` → `open` → `fstat` dev/ino identity verification on platforms without `O_NOFOLLOW`; then verify `await fh.stat()` reports `isFile()` (rejecting directories, FIFOs, sockets, and devices—even writer-fed FIFOs).
+     - Read strictly through the opened file descriptor `fh` up to `GITHUB_PR_TEMPLATE_MAX_BYTES`, trim any trailing incomplete UTF-8 multibyte sequence when truncated at the byte cap, and close `fh` with best-effort `.catch(() => {})` so a close failure does not mask a successful read; fall through to the next candidate when `openNoFollow` refuses a path (including unverifiable inode-0 volumes).
      - Skip missing, unreadable, non-regular, symlinked, or whitespace-only files and continue to the next candidate. Never throw host paths to callers.
 
 ### 3.2 CLI Daemon Routes (`packages/cli/src/serve/routes/workspace-github-prs.ts`)
@@ -89,11 +88,12 @@ The Workspace Pull Requests tab in `GitDialog` currently has two major UX gaps�
    - Changed files section:
      - Lazily fetches `workspaceGitHubPullRequestFiles(pr.number, gitCwd, gitSessionId)` with cancellation on unmount/PR change and a retry trigger.
      - Displays total changed file count (`files.length + hiddenCount`), PR-wide `+additions / -deletions`, and short 7-char `headSha`.
-     - Includes a case-insensitive path filter input (with clear button and match count) when files are present.
+     - Includes a case-insensitive path filter input (with clear button and match count) when files are present; when `hiddenCount > 0`, the counter and no-match copy are explicitly scoped to the loaded files.
      - Each file row renders a line-change status badge (`+` additions-only, `−` deletions-only, `±` mixed edits, `•` zero line delta—honestly reflecting the fields returned by `gh pr view --json files`), safe-wrapping file path, and `tabular-nums` `+N / -M`.
      - Displays a truncation notice when `hiddenCount > 0`.
      - Handles loading, unavailable (`available: false`), `github_cli_unavailable`, and error states with sanitized plain-text error rendering and a Retry button.
    - Optional `extraSections` slot at the bottom for future Discussion/Verify panels.
+   - Keyboard/mobile: focus moves to the Back button when the detail view opens and returns to the originating PR row on Back; each row body and `+ New PR` button expose accessible names containing their visible text.
    - Mobile (`375px`): single-column responsive flow, wrapping action bar, `>= 44px` touch targets on Back and external link buttons, and zero horizontal viewport overflow on long paths.
 
 2. **`GitHubPrsDialog.tsx` & `GitHubPrsDialog.module.css`**:
@@ -112,7 +112,7 @@ The Workspace Pull Requests tab in `GitDialog` currently has two major UX gaps�
 ## 4. Constraints, Security, and Risks
 
 - **File-size ratchet**: `DaemonClient.ts` (>11k lines) and `types.ts` (>6.7k lines) are over the 5,000-line hard limit; net additions must stay well below `+30` lines (targeting `<= 15`). `github-prs.ts` (3,700 lines) stays under `+80` net lines. `GitDialog.tsx` shrinks substantially.
-- **Symlink & FIFO safety**: `readGitHubPullRequestTemplate` refuses symlinked directories and files, rejects non-regular files (including writer-fed FIFOs) via `O_NOFOLLOW | O_NONBLOCK` + `fh.stat().isFile()`, bounds reads to 16 KiB on the opened handle, and never exposes host paths on error.
+- **Symlink & FIFO safety**: `readGitHubPullRequestTemplate` refuses symlinked directories and files, opens through the shared `openNoFollow` helper (including its lstat/open/fstat fallback when `O_NOFOLLOW` is unavailable), rejects non-regular files (including writer-fed FIFOs) via `fh.stat().isFile()`, bounds reads to 16 KiB on the opened handle, and never exposes host paths on error.
 - **Backward compatibility with older daemons**: Calling `GET /pr-template` degrades cleanly to `null` (generic prompt) if the route is unavailable (404/error). Calling `POST /create` omits `draft` when unchecked so older daemons continue to accept normal PR creation.
 - **Prompt injection defense**: Repository PR templates come from workspace files; `buildPrCreatePrompt` treats the template strictly as a section skeleton inside explicit boundary delimiters.
 

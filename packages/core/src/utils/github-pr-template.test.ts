@@ -19,18 +19,20 @@ const fsControl = vi.hoisted(() => ({
     | undefined,
 }));
 
-vi.mock('node:fs/promises', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return {
-    ...actual,
-    open: async (...args: Parameters<typeof actual.open>) => {
-      const fh = await actual.open(...args);
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const promises = {
+    ...actual.promises,
+    open: async (...args: Parameters<typeof actual.promises.open>) => {
+      const fh = await actual.promises.open(...args);
       if (fsControl.afterOpen) {
         await fsControl.afterOpen(String(args[0]), fh);
       }
       return fh;
     },
   };
+  const modified = { ...actual, promises };
+  return { ...modified, default: modified };
 });
 
 import {

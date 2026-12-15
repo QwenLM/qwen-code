@@ -153,6 +153,8 @@ export function GitDialog({
     if (!isCommit) return;
     if (skipCommitGenRef.current) {
       skipCommitGenRef.current = false;
+      setGenerating(false);
+      setGenFailed(false);
       return;
     }
     const abort = new AbortController();
@@ -430,8 +432,8 @@ export function GitDialog({
             />
           )}
         </div>
-        {isCommit && (
-          <div className={styles.commitPanel}>
+        {commitTabVisible && (
+          <div className={styles.commitPanel} hidden={!isCommit}>
             <textarea
               ref={textareaRef}
               className={styles.commitMessage}

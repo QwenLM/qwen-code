@@ -1508,4 +1508,194 @@ describe('GitDialog', () => {
     expect(prPrompt).toContain('## Verification');
     expect(prPrompt).not.toContain('中文说明');
   });
+
+  it('clears stale generating state when + New PR skips commit generation after an aborted run', async () => {
+    workspaceGitDiff.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      filesCount: 1,
+      linesAdded: 1,
+      linesRemoved: 0,
+      files: [{ path: 'src/a.ts', added: 1, removed: 0, isBinary: false }],
+      hiddenCount: 0,
+    });
+    workspaceGitLog.mockResolvedValue({ available: true, entries: [] });
+    workspaceGitHubPullRequests.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      pullRequests: [],
+    });
+    workspaceGitHubDefaultBranch.mockResolvedValue({ branch: 'origin/main' });
+    workspaceGitHubPullRequestTemplate.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      template: null,
+    });
+    workspaceGitBranches.mockResolvedValue({ local: [], remote: [] });
+    workspaceGit.mockResolvedValue({ branch: 'feat/x', detached: false });
+    btwSession.mockReturnValue(new Promise(() => {}));
+    mockState.capabilities = { features: ['workspace_github_prs'] };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <GitDialog
+            workspaceCwd="/repo"
+            initialView="commit"
+            sessionId="sess-1"
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    const generatingTextarea = document.body.querySelector<HTMLTextAreaElement>(
+      '[data-web-shell-dialog] textarea',
+    )!;
+    expect(generatingTextarea.disabled).toBe(true);
+    expect(generatingTextarea.placeholder).toBe('Generating commit message…');
+
+    await act(async () => {
+      document.getElementById('git-dialog-tab-prs')!.click();
+    });
+    await flush();
+
+    const newPrBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="prs-new-pr-button"]',
+    )!;
+    expect(newPrBtn).toBeTruthy();
+    await act(async () => {
+      newPrBtn.click();
+    });
+    await flush();
+
+    const idleTextarea = document.body.querySelector<HTMLTextAreaElement>(
+      '[data-web-shell-dialog] textarea',
+    )!;
+    expect(idleTextarea.disabled).toBe(false);
+    expect(idleTextarea.placeholder).toBe(
+      'Commit message (⌘/Ctrl+Enter to commit)',
+    );
+    expect(idleTextarea.value).toBe('');
+  });
+
+  it('preserves PR form state and draft selection across tab switches', async () => {
+    workspaceGitDiff.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      filesCount: 0,
+      linesAdded: 0,
+      linesRemoved: 0,
+      files: [],
+      hiddenCount: 0,
+    });
+    workspaceGitLog.mockResolvedValue({
+      available: true,
+      entries: [{ shortSha: 'abc1234', subject: 'feat: add x' }],
+    });
+    workspaceGitHubPullRequests.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      pullRequests: [],
+    });
+    workspaceGitHubDefaultBranch.mockResolvedValue({ branch: 'origin/main' });
+    workspaceGitHubPullRequestTemplate.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      template: null,
+    });
+    workspaceGitBranches.mockResolvedValue({
+      local: [{ name: 'feat/x', isHead: true, upstream: 'origin/feat/x' }],
+      remote: [{ name: 'origin/main' }],
+    });
+    workspaceGit.mockResolvedValue({ branch: 'feat/x', detached: false });
+    btwSession.mockResolvedValue({
+      answer: 'feat: add x\n\n## Summary\nBody.',
+    });
+    workspaceGitHubCreatePullRequest.mockResolvedValue({
+      number: 99,
+      url: 'https://github.com/o/r/pull/99',
+    });
+    updateSessionMetadata.mockResolvedValue({});
+    mockState.capabilities = { features: ['workspace_github_prs'] };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <GitDialog
+            workspaceCwd="/repo"
+            initialView="prs"
+            sessionId="sess-1"
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="prs-new-pr-button"]')!
+        .click();
+    });
+    await flush();
+    await flush();
+
+    expect(btwSession).toHaveBeenCalledTimes(1);
+    const checkbox = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="pr-create-draft-checkbox"]',
+    )!;
+    await act(async () => {
+      checkbox.click();
+    });
+    const titleInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="git-pr-create-form"] input',
+    )!;
+    expect(titleInput.value).toBe('feat: add x');
+
+    await act(async () => {
+      document.getElementById('git-dialog-tab-diff')!.click();
+    });
+    await flush();
+    await act(async () => {
+      document.getElementById('git-dialog-tab-commit')!.click();
+    });
+    await flush();
+
+    const checkboxAfter = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="pr-create-draft-checkbox"]',
+    )!;
+    expect(checkboxAfter).toBeTruthy();
+    expect(checkboxAfter.checked).toBe(true);
+    expect(
+      document.body.querySelector<HTMLInputElement>(
+        '[data-testid="git-pr-create-form"] input',
+      )?.value,
+    ).toBe('feat: add x');
+    expect(btwSession).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="pr-create-submit"]')!
+        .click();
+    });
+    await flush();
+
+    expect(workspaceGitHubCreatePullRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ draft: true }),
+      undefined,
+      undefined,
+    );
+  });
 });
