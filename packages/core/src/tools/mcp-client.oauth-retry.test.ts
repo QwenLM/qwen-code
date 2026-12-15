@@ -99,4 +99,68 @@ describe('MCP OAuth retry transport wiring', () => {
     expect(connect).toHaveBeenCalledTimes(2);
     expect(connect.mock.calls[1][0]).toBeInstanceOf(SSEClientTransport);
   });
+
+  it('pins the HTTP OAuth retry transport: silent provider, no static bearer, plugin redirect', async () => {
+    const connect = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('HTTP 401 Unauthorized'))
+      .mockResolvedValueOnce(undefined);
+    vi.mocked(ClientLib.Client).mockReturnValue({
+      connect,
+      registerCapabilities: vi.fn(),
+      setRequestHandler: vi.fn(),
+      notification: vi.fn(),
+    } as unknown as ClientLib.Client);
+
+    const getCredentials = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        clientId: 'client-id',
+        mcpServerUrl: 'http://test-server/mcp',
+      });
+    vi.mocked(MCPOAuthTokenStorage).mockImplementation(
+      () => ({ getCredentials }) as unknown as MCPOAuthTokenStorage,
+    );
+    vi.mocked(MCPOAuthProvider).mockImplementation(
+      () =>
+        ({
+          authenticate: vi.fn().mockResolvedValue(undefined),
+          getValidToken: vi.fn().mockResolvedValue('access-token'),
+        }) as unknown as MCPOAuthProvider,
+    );
+    vi.spyOn(OAuthUtils, 'discoverOAuthConfig').mockResolvedValue({
+      authorizationUrl: 'https://auth.example/authorize',
+      tokenUrl: 'https://auth.example/token',
+      scopes: ['mcp.read'],
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(null, { status: 401 }),
+    );
+
+    await expect(
+      connectToMcpServer(
+        'http-server',
+        {
+          httpUrl: 'http://test-server/mcp',
+          headers: { Authorization: 'Bearer revoked-static', 'X-Tenant': 't' },
+          agentPluginV1: true,
+        } as MCPServerConfig,
+        false,
+        workspace(),
+      ),
+    ).resolves.toBeDefined();
+    expect(connect).toHaveBeenCalledTimes(2);
+    const t = connect.mock.calls[1][0] as {
+      _requestInit?: {
+        redirect?: string;
+        headers?: Record<string, string>;
+      };
+      _authProvider?: { token: () => Promise<string | undefined> };
+    };
+    await expect(t._authProvider?.token()).resolves.toBe('access-token');
+    expect(t._requestInit?.headers?.['Authorization']).toBeUndefined();
+    expect(t._requestInit?.headers?.['X-Tenant']).toBe('t');
+    expect(t._requestInit?.redirect).toBe('manual');
+  });
 });

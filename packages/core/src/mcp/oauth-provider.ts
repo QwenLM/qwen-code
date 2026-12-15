@@ -442,13 +442,9 @@ function resolveCallbackBinding(
     // WHATWG normalization blanks the protocol-default port, so `:80` on http
     // reads back as portless. Honour the port the user actually wrote instead
     // of rejecting the one thing they supplied.
-    const port = parsed.port
-      ? Number(parsed.port)
-      : parsed.protocol === 'https:'
-        ? 443
-        : 80;
+    const port = parsed.port ? Number(parsed.port) : 80;
     if (!hasExplicitPort(config.redirectUri, parsed) || port === 0) {
-      // Binding 7777 while advertising :80/:443 sends the browser somewhere
+      // Binding 7777 while advertising :80 sends the browser somewhere
       // nothing listens, and the flow dies on the callback timeout. :0 parses
       // as an explicit port but is equally unusable in a browser.
       throw new Error(
