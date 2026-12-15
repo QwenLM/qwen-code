@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useAutoContinueInterruptedTurn } from './use-auto-continue-interrupted-turn.js';
 import { createDaemonClient } from '../availability.js';
 import {
   useDaemonAvailability,
@@ -1053,6 +1054,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     autoConnect = true,
     autoReconnect = true,
     restartEventStreamOnPrompt = false,
+    autoContinueInterruptedTurn = false,
     reconnectDelayMs = 1_000,
     maxReconnectDelayMs = 10_000,
     heartbeatIntervalMs = 30_000,
@@ -1969,6 +1971,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const settleCurrentSessionRestoredPromptRef = useRef<() => boolean>(
     () => false,
   );
+  // Only a recovery snapshot that a session load itself published is eligible
+  // for an automatic continuation: a live `turn_error` republishes the
+  // snapshot with `canContinue: true` and must not re-run a turn the user just
+  // watched fail. React re-renders and a StrictMode double-invoke must not
+  // enqueue two turns either, so each snapshot is claimed at most once.
+  const autoContinueLoadRecoveryRef =
+    useRef<DaemonSessionContextStatus['recovery']>(undefined);
   // Apply the buffered transcript batch from outside the connect closure. The
   // action layer must settle against a committed store, not one that is still
   // 16ms behind (#9487).
@@ -2279,6 +2288,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         const availabilityGeneration = availabilityRef.current?.getGeneration();
         const skipMetadataRefreshThisIteration = skipMetadataRefresh;
         skipMetadataRefresh = false;
+        // An incremental reconnect keeps the session client, so only a fresh
+        // load may re-arm the auto-continue fence below.
+        const loadedSessionThisIteration = session === undefined;
         let loadingRequestedSession = false;
         let generatedUiRestoreTarget:
           | { scopeId: string; sessionId: string }
@@ -4000,6 +4012,19 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                         state: {},
                       }
                     : undefined));
+            const publishedRecovery = recoverySnapshotCurrent
+              ? context?.recovery
+              : ((current.context?.sessionId === activeSession.sessionId
+                  ? current.context.recovery
+                  : undefined) ??
+                (context?.recovery
+                  ? { ...context.recovery, canContinue: false }
+                  : undefined));
+            if (loadedSessionThisIteration) {
+              autoContinueLoadRecoveryRef.current = recoverySnapshotCurrent
+                ? context?.recovery
+                : undefined;
+            }
             return {
               ...current,
               status: 'connected',
@@ -4069,14 +4094,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               context: nextContext
                 ? {
                     ...nextContext,
-                    recovery: recoverySnapshotCurrent
-                      ? context?.recovery
-                      : ((current.context?.sessionId === activeSession.sessionId
-                          ? current.context.recovery
-                          : undefined) ??
-                        (context?.recovery
-                          ? { ...context.recovery, canContinue: false }
-                          : undefined)),
+                    recovery: publishedRecovery,
                   }
                 : undefined,
               // Reconcile rather than reference-compare: the load response and
@@ -6132,6 +6150,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     if (promptStatus !== 'idle') return;
     queueMicrotask(() => tryLiveJournalRepairRef.current?.());
   }, [promptStatus]);
+  useAutoContinueInterruptedTurn(
+    autoContinueInterruptedTurn,
+    connection,
+    promptStatus,
+    actions,
+    autoContinueLoadRecoveryRef,
+  );
   const loadMoreTranscript = useCallback<DaemonTranscriptHistory['loadMore']>(
     async (options) => {
       const history = transcriptHistoryRef.current;
