@@ -100,14 +100,19 @@ const createMockSettings = (
     new Set(),
   );
 
-vi.mock('../../config/settingsSchema.js', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('../../config/settingsSchema.js')>();
-  return {
-    ...original,
-    getSettingsSchema: vi.fn(original.getSettingsSchema),
-  };
-});
+vi.mock(
+  '@qwen-code/settings/config/settingsSchema.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/settings/config/settingsSchema.js')
+      >();
+    return {
+      ...original,
+      getSettingsSchema: vi.fn(original.getSettingsSchema),
+    };
+  },
+);
 
 vi.mock('../contexts/VimModeContext.js', async () => {
   const actual = await vi.importActual('../contexts/VimModeContext.js');

@@ -411,6 +411,7 @@ describe('managed-fleet-adapter pure helpers', () => {
     expect(summary.workflows).toBe(1);
     expect(summary.failedCount).toBe(1);
     expect(summary.activeTotal).toBe(7);
+    expect(summary.hasMore).toBe(true);
     expect(summary.items[0]?.state).not.toBe('failed');
 
     // recovery_blocked tasks must count as failed/blocked, NOT actively running
@@ -430,6 +431,7 @@ describe('managed-fleet-adapter pure helpers', () => {
     });
     expect(blockedTasks.activeTotal).toBe(0);
     expect(blockedTasks.failedCount).toBe(1);
+    expect(blockedTasks.hasMore).toBe(false);
     expect(
       deriveManagedFleetStatus(
         makeSession({ phase: 'completed' }),
@@ -1240,6 +1242,103 @@ describe('fetchManagedFleetSnapshot orchestration', () => {
     const counts = countManagedFleetFilters(snapshot.sessions);
     expect(counts.error).toBe(1);
     expect(counts.attention).toBe(1);
+  });
+
+  it('aligns status filters with derived row status and excludes truncated task pages from idle', async () => {
+    const listTasks = vi.fn(async (sessionId: string) => {
+      if (sessionId === 'ms-running-failed') {
+        return {
+          data: [
+            {
+              taskId: 't-failed',
+              sessionId,
+              kind: 'background_shell' as const,
+              state: 'failed' as const,
+              createdAt: 100,
+              settledAt: 110,
+              artifactRefs: [],
+              actionCapabilities: [],
+            },
+          ],
+          hasMore: false,
+        };
+      }
+      if (sessionId === 'ms-approval-running') {
+        return {
+          data: [
+            {
+              taskId: 't-active',
+              sessionId,
+              kind: 'background_shell' as const,
+              state: 'running' as const,
+              createdAt: 100,
+              artifactRefs: [],
+              actionCapabilities: [],
+            },
+          ],
+          hasMore: false,
+        };
+      }
+      return { data: [], hasMore: true, nextCursor: 'page-2' };
+    });
+    const listPending = vi.fn(async (sessionId: string) =>
+      sessionId === 'ms-approval-running'
+        ? [futurePendingAction({ actionId: 'a-1', sessionId })]
+        : [],
+    );
+    const provider = makeTestProvider({
+      listSessions: vi.fn(async () => ({
+        sessions: [
+          makeSession({
+            sessionId: 'ms-running-failed',
+            phase: 'agent_running',
+          }),
+          makeSession({
+            sessionId: 'ms-approval-running',
+            phase: 'agent_running',
+          }),
+          makeSession({
+            sessionId: 'ms-truncated',
+            phase: 'completed',
+          }),
+        ],
+      })),
+      actions: { listPending, respond: vi.fn() },
+      tasks: { list: listTasks },
+    });
+    const snapshot = await fetchManagedFleetSnapshot(provider, {
+      clientId: 'c1',
+    });
+    const runningFailed = snapshot.sessions.find(
+      (item) => item.sessionId === 'ms-running-failed',
+    )!;
+    expect(runningFailed.status).toBe('running');
+    expect(matchesManagedFleetFilter(runningFailed, 'error')).toBe(false);
+    expect(matchesManagedFleetFilter(runningFailed, 'attention')).toBe(false);
+
+    const approval = snapshot.sessions.find(
+      (item) => item.sessionId === 'ms-approval-running',
+    )!;
+    expect(approval.status).toBe('needsApproval');
+    expect(matchesManagedFleetFilter(approval, 'running')).toBe(false);
+    expect(matchesManagedFleetFilter(approval, 'attention')).toBe(true);
+
+    const truncated = snapshot.sessions.find(
+      (item) => item.sessionId === 'ms-truncated',
+    )!;
+    expect(truncated.status).toBe('idle');
+    expect(truncated.tasks.hasMore).toBe(true);
+    expect(truncated.tasksUnknown).toBe(false);
+    expect(matchesManagedFleetFilter(truncated, 'idle')).toBe(false);
+
+    const counts = countManagedFleetFilters(snapshot.sessions);
+    expect(counts).toMatchObject({
+      attention: 1,
+      error: 0,
+      running: 1,
+      background: 1,
+      idle: 0,
+    });
   });
 
   it('pages Managed workspace listings and treats duplicate names across pages as ambiguous', async () => {

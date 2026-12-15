@@ -113,6 +113,10 @@ The installer converts the Qoder manifest to `qwen-extension.json` and preserves
 
 When a Qoder plugin contains `system-prompt.md` at its root, Qwen Code loads it as extension context. If the plugin also contains `QWEN.md` or declares other context files, all context files are retained and deduplicated.
 
+Qoder [command hooks](../features/hooks.md) can locate bundled scripts through `QODER_PLUGIN_ROOT`. Define hooks inline in the plugin manifest, point `hooks` to a relative JSON file, or use `hooks/hooks.json` by default. In Bash, quote the path as in `bash "${QODER_PLUGIN_ROOT}/hooks/check.sh"`. In exec form, use `${QODER_PLUGIN_ROOT}` in `command` or individual `args` without adding shell quotes.
+
+If the same directory also contains a supported [Agent Plugins v1](./agent-plugins.md) manifest at its root, a direct install uses that format and skips plugin hooks.
+
 #### From Agent Plugins v1
 
 Qwen Code natively loads portable Agent Plugins v1 packages without converting or rewriting `plugin.json`, `mcp.json`, or `SKILL.md` files:

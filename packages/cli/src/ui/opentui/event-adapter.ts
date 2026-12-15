@@ -23,6 +23,7 @@
 import {
   isAdvisorDisplay,
   formatAdvisorDisplay,
+  type ToolCallConfirmationDetails,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { GoalSnapshotLike } from '../utils/goal-card-view.js';
 import { formatSubscriptionQuotaDisplay } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
@@ -114,7 +115,13 @@ type OpenTuiStreamEventData =
        * machine via the vision model. */
       visionBridgeNotice?: string;
     }
-  | { type: 'confirm'; id: string; tool: string; title: string }
+  | {
+      type: 'confirm';
+      id: string;
+      tool: string;
+      title: string;
+      confirmType?: ToolCallConfirmationDetails['type'];
+    }
   /** The call left awaiting_approval (approved, declined, or bounced):
    * releases the transcript card's pending marker and records how it left
    * — 'rejected' when the scheduler cancelled the call (No/Esc), otherwise
@@ -669,7 +676,10 @@ export function createEventMapper(
             name: string;
             args?: Record<string, unknown>;
           };
-          details: { title?: string };
+          details: {
+            title?: string;
+            type?: ToolCallConfirmationDetails['type'];
+          };
         };
         const id = v.request.callId ?? `tool-${++toolSeq}`;
         out.push({
@@ -677,6 +687,9 @@ export function createEventMapper(
           id,
           tool: v.request.name,
           title: v.details.title ?? v.request.name,
+          ...(v.details.type !== undefined
+            ? { confirmType: v.details.type }
+            : {}),
         });
         const args = formatToolArgs(v.request.args);
         if (args) out.push({ type: 'tool-args', id, args });

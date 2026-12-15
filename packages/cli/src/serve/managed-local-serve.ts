@@ -53,7 +53,8 @@ export function managedLocalJavaEnvironment(
     Object.entries(process.env).filter(
       ([name]) =>
         !name.startsWith('SPRING_') &&
-        !name.startsWith('QWEN_MANAGED_AGENT_') &&
+        (!name.startsWith('QWEN_MANAGED_AGENT_') ||
+          name.startsWith('QWEN_MANAGED_AGENT_TELEMETRY_')) &&
         !name.startsWith('QWEN_HOSTED_') &&
         name !== 'QWEN_SERVER_TOKEN',
     ),
@@ -289,6 +290,11 @@ export async function runManagedLocalServe(
       ],
       {
         ...process.env,
+        OTEL_SERVICE_NAME:
+          process.env['QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME'] ??
+          (process.env['OTEL_SERVICE_NAME']
+            ? `${process.env['OTEL_SERVICE_NAME']}-harness`
+            : 'qwen-hosted-harness'),
         QWEN_SERVER_TOKEN: state.harnessToken,
         QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: state.capabilityDigest,
         QWEN_HOSTED_HARNESS_INSTANCE_ID: 'managed-local',
@@ -299,7 +305,8 @@ export async function runManagedLocalServe(
       },
       true,
     );
-    start(
+    const startedAt = new Date().toISOString();
+    const serverChild = start(
       'server',
       runtime.java,
       ['-jar', runtime.serverJar],
@@ -402,6 +409,20 @@ export async function runManagedLocalServe(
           productScope: `local:${state.installationId}`,
           agentId: 'qwen-code',
           modelPresets,
+          dataDirectory: directory,
+          localOps: {
+            startedAt,
+            javaPid: serverChild.pid,
+            harnessPid: harnessChild.pid,
+            redactedSecrets: [
+              state.publicToken,
+              state.signingKey,
+              state.harnessToken,
+              state.brokerToken,
+              state.writerBindingKey,
+              state.runtimeCredentialKey,
+            ],
+          },
         },
       },
     );
