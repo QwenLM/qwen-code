@@ -16,6 +16,7 @@ import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_EN } from './settings/messages.js';
 import { MANAGED_TASK_MESSAGES_EN } from './components/managed/managed-task-messages.js';
 import { BROWSER_NOTIFICATION_MESSAGES_EN } from './browser-notifications/messages.js';
+import { READ_ALOUD_MESSAGES_EN } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
@@ -24,6 +25,7 @@ import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
+import { CARE_MODE_MESSAGES_EN } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_EN } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
@@ -2140,6 +2142,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'editor.historyUnpin': 'Unpin',
   'editor.historySend': 'Send now',
   'editor.historyDelete': 'Remove from history',
+  'editor.historyMore': 'More actions',
+  'editor.historyCancel': 'Cancel',
+  'editor.historyDeletePrompt': 'Remove this entry from history?',
+  'editor.historyDeleteConfirm': 'Remove',
   'editor.newSessionSuggestionTitle': 'This looks like a new topic',
   'editor.newSessionSuggestionStart': 'Send in new session',
   'editor.btwSuggestionTitle': 'This looks like a side question',
@@ -3633,6 +3639,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.goal': 'Set a goal and keep working until it is met',
   'local.recap': 'Generate a session recap',
   'recap.label': 'Recap',
+  'recap.title': 'Last turn recap',
   'recap.dismiss': 'Dismiss recap',
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
@@ -5863,6 +5870,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,
+  ...READ_ALOUD_MESSAGES_EN,
   ...MCP_APP_MESSAGES_EN,
   ...VOICE_MESSAGES_EN,
   ...LIVE_MESSAGES_EN,
@@ -5883,6 +5891,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...SESSION_STACK_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
+  ...CARE_MODE_MESSAGES_EN,
   ...SPREADSHEET_MESSAGES_EN,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
   ...OVERVIEW_MESSAGES_EN,
