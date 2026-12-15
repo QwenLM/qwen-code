@@ -11,6 +11,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
 > = {
   health: [],
   daemon_status: [],
+  daemon_status_lightweight: [],
   daemon_update: [],
   capabilities: [],
   session_create: [],
