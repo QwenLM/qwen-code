@@ -28,6 +28,7 @@ const {
   workspaceGitPush,
   workspaceGitBranches,
   workspaceGitHubDefaultBranch,
+  workspaceGitHubPullRequestTemplate,
   workspaceGit,
   workspaceGitHubCreatePullRequest,
   updateSessionMetadata,
@@ -44,6 +45,7 @@ const {
   const workspaceGitPush = vi.fn();
   const workspaceGitBranches = vi.fn();
   const workspaceGitHubDefaultBranch = vi.fn();
+  const workspaceGitHubPullRequestTemplate = vi.fn();
   const workspaceGit = vi.fn();
   const workspaceGitHubCreatePullRequest = vi.fn();
   const updateSessionMetadata = vi.fn();
@@ -62,6 +64,7 @@ const {
       workspaceGitPush,
       workspaceGitBranches,
       workspaceGitHubDefaultBranch,
+      workspaceGitHubPullRequestTemplate,
       workspaceGit,
       workspaceGitHubCreatePullRequest,
       updateSessionMetadata,
@@ -80,6 +83,7 @@ const {
     workspaceGitPush,
     workspaceGitBranches,
     workspaceGitHubDefaultBranch,
+    workspaceGitHubPullRequestTemplate,
     workspaceGit,
     workspaceGitHubCreatePullRequest,
     updateSessionMetadata,
@@ -1316,5 +1320,192 @@ describe('GitDialog', () => {
       workspaceCwd: '/repo',
       sessionTitle: 'Autofix PR #108',
     });
+  });
+
+  it('opens the PR form directly from the Pull Requests tab, loads the repo template, and submits a draft PR', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      pullRequests: [],
+    });
+    workspaceGitDiff.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      filesCount: 1,
+      linesAdded: 10,
+      linesRemoved: 2,
+      files: [{ path: 'src/app.ts', added: 10, removed: 2, isBinary: false }],
+      hiddenCount: 0,
+    });
+    workspaceGitLog.mockResolvedValue({
+      available: true,
+      entries: [{ shortSha: 'a1b2c3d', subject: 'feat: draft support' }],
+    });
+    workspaceGit.mockResolvedValue({ branch: 'feat/draft', detached: false });
+    workspaceGitHubDefaultBranch.mockResolvedValue({ branch: 'origin/main' });
+    workspaceGitHubPullRequestTemplate.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      template: '## Custom Motivation\n\n## Custom Rollout',
+    });
+    workspaceGitBranches.mockResolvedValue({
+      local: [
+        { name: 'feat/draft', isHead: true, upstream: 'origin/feat/draft' },
+      ],
+      remote: [{ name: 'origin/main' }],
+    });
+    btwSession.mockResolvedValue({
+      answer:
+        'feat: add draft pull requests\n\n## Custom Motivation\nAllows drafting.',
+    });
+    workspaceGitHubCreatePullRequest.mockResolvedValue({
+      number: 120,
+      url: 'https://github.com/o/r/pull/120',
+    });
+    updateSessionMetadata.mockResolvedValue({});
+    mockState.capabilities = { features: ['workspace_github_prs'] };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <GitDialog
+            workspaceCwd="/repo"
+            initialView="prs"
+            sessionId="sess-1"
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    // Click "+ New PR" directly from the Pull Requests tab.
+    const newPrBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="prs-new-pr-button"]',
+    );
+    expect(newPrBtn).toBeTruthy();
+    await act(async () => {
+      newPrBtn!.click();
+    });
+    await flush();
+    await flush();
+
+    // Skipping redundant commit-message generation means btwSession ran once,
+    // strictly for PR generation with the discovered repository template.
+    expect(btwSession).toHaveBeenCalledTimes(1);
+    const prPrompt = btwSession.mock.calls[0]?.[1] as string;
+    expect(prPrompt).toContain('## Custom Motivation');
+    expect(prPrompt).toContain('## Custom Rollout');
+    expect(prPrompt).not.toContain('中文说明');
+
+    expect(
+      document.body.querySelector('[data-testid="pr-template-loaded-hint"]')
+        ?.textContent,
+    ).toContain('Repository PR template loaded');
+
+    // Toggle "Create as draft" checkbox.
+    const draftCheckbox = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="pr-create-draft-checkbox"]',
+    )!;
+    expect(draftCheckbox).toBeTruthy();
+    await act(async () => {
+      draftCheckbox.click();
+    });
+    await flush();
+
+    const submitBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-create-submit"]',
+    )!;
+    expect(submitBtn.textContent).toContain('Create draft');
+
+    await act(async () => {
+      submitBtn.click();
+    });
+    await flush();
+
+    expect(workspaceGitHubCreatePullRequest).toHaveBeenCalledWith(
+      {
+        title: 'feat: add draft pull requests',
+        body: '## Custom Motivation\nAllows drafting.',
+        base: 'main',
+        draft: true,
+      },
+      undefined,
+      undefined,
+    );
+    expect(
+      document.body.querySelector('[data-testid="pr-create-status"]')
+        ?.textContent,
+    ).toContain('Draft Pull Request #120 created');
+  });
+
+  it('degrades gracefully to the generic PR prompt when the daemon template route fails (404)', async () => {
+    workspaceGitDiff.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      filesCount: 0,
+      linesAdded: 0,
+      linesRemoved: 0,
+      files: [],
+      hiddenCount: 0,
+    });
+    workspaceGitLog.mockResolvedValue({
+      available: true,
+      entries: [{ shortSha: '999aaaa', subject: 'fix: fallback prompt' }],
+    });
+    workspaceGit.mockResolvedValue({ branch: 'fix/fallback', detached: false });
+    workspaceGitHubDefaultBranch.mockResolvedValue({ branch: 'origin/main' });
+    workspaceGitHubPullRequestTemplate.mockRejectedValue(
+      new Error('404 Not Found'),
+    );
+    workspaceGitBranches.mockResolvedValue({
+      local: [{ name: 'main' }],
+      remote: [{ name: 'origin/main' }],
+    });
+    btwSession.mockResolvedValue({
+      answer: 'fix: fallback prompt\n\n## Summary\nFallback works.',
+    });
+    mockState.capabilities = { features: ['workspace_github_prs'] };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <GitDialog
+            workspaceCwd="/repo"
+            initialView="commit"
+            sessionId="sess-1"
+            onClose={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    const createPrBtn = Array.from(
+      document.body.querySelectorAll('[data-web-shell-dialog] button'),
+    ).find((b) => b.textContent?.includes('Create Pull Request'));
+    await act(async () => {
+      createPrBtn!.click();
+    });
+    await flush();
+    await flush();
+
+    expect(
+      document.body.querySelector('[data-testid="pr-template-loaded-hint"]'),
+    ).toBeNull();
+    const prPrompt = btwSession.mock.calls.at(-1)?.[1] as string;
+    expect(prPrompt).toContain('## Summary');
+    expect(prPrompt).toContain('## Changes');
+    expect(prPrompt).toContain('## Verification');
+    expect(prPrompt).not.toContain('中文说明');
   });
 });

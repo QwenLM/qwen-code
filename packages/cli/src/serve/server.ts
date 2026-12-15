@@ -3242,7 +3242,7 @@ export function createServeApp(
   });
   mountLazyRoutes(app, {
     match: (req) =>
-      /^\/workspaces\/[^/]+\/github\/(?:prs(?:\/|$)|default-branch\/?$)/i.test(
+      /^\/workspaces\/[^/]+\/github\/(?:prs(?:\/|$)|default-branch\/?$|pr-template\/?$)/i.test(
         req.path,
       ),
     register: async (r) =>

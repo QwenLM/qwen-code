@@ -26,12 +26,24 @@ if (!Element.prototype.scrollIntoView) {
 
 // A STABLE client object: the dialog's fetch effect depends on `client`, so a
 // fresh object per render would re-fire it in a loop.
-const { workspaceGitHubPullRequests, workspaceClient } = vi.hoisted(() => {
+const {
+  workspaceGitHubPullRequests,
+  workspaceGitHubPullRequestFiles,
+  workspaceClient,
+} = vi.hoisted(() => {
   const workspaceGitHubPullRequests = vi.fn();
+  const workspaceGitHubPullRequestFiles = vi.fn();
   const workspaceClient = {
-    workspaceByCwd: () => ({ workspaceGitHubPullRequests }),
+    workspaceByCwd: () => ({
+      workspaceGitHubPullRequests,
+      workspaceGitHubPullRequestFiles,
+    }),
   };
-  return { workspaceGitHubPullRequests, workspaceClient };
+  return {
+    workspaceGitHubPullRequests,
+    workspaceGitHubPullRequestFiles,
+    workspaceClient,
+  };
 });
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -49,6 +61,7 @@ function mount(
   options?: {
     autofixCtx?: AutofixPrContextValue;
     onActionTriggered?: () => void;
+    onCreatePr?: () => void;
   },
 ) {
   container = document.createElement('div');
@@ -59,6 +72,7 @@ function mount(
       workspaceCwd="/repo"
       onSubtitleChange={onSubtitleChange}
       onActionTriggered={options?.onActionTriggered}
+      onCreatePr={options?.onCreatePr}
     />
   );
   act(() => {
@@ -375,5 +389,64 @@ describe('GitHubPrsContent', () => {
     expect(openWatch).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'watching' }),
     );
+  });
+
+  it('opens the in-app detail view when clicking a PR row and returns without re-fetching the list', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([pr()]));
+    workspaceGitHubPullRequestFiles.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      number: 42,
+      files: [{ path: 'src/flaky.test.ts', additions: 5, deletions: 2 }],
+      hiddenCount: 0,
+      additions: 5,
+      deletions: 2,
+      headSha: '1234567890',
+    });
+    const onSubtitleChange = vi.fn();
+    mount('en', onSubtitleChange);
+    await flush();
+
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="pr-row-42"]')!
+        .click();
+    });
+    await flush();
+
+    expect(
+      document.querySelector('[data-testid="pr-detail-view"]'),
+    ).toBeTruthy();
+    expect(document.body.textContent).toContain('src/flaky.test.ts');
+    expect(onSubtitleChange).toHaveBeenLastCalledWith('#42');
+
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="pr-detail-back"]')!
+        .click();
+    });
+    await flush();
+
+    expect(document.querySelector('[data-testid="pr-detail-view"]')).toBeNull();
+    expect(document.querySelector('[data-testid="pr-row-42"]')).toBeTruthy();
+    expect(workspaceGitHubPullRequests).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders a + New PR shortcut in both populated and empty PR lists when onCreatePr is provided', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([]));
+    const onCreatePr = vi.fn();
+    mount('en', undefined, { onCreatePr });
+    await flush();
+
+    const newPrBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="prs-new-pr-button"]',
+    );
+    expect(newPrBtn).toBeTruthy();
+    expect(newPrBtn?.textContent).toContain('New PR');
+    await act(async () => {
+      newPrBtn!.click();
+    });
+    expect(onCreatePr).toHaveBeenCalledTimes(1);
   });
 });
