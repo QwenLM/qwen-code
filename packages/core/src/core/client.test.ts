@@ -276,6 +276,29 @@ vi.mock('../utils/gitUtils.js', async (importOriginal) => {
     getRecentGitStatus: vi.fn().mockReturnValue(null),
   };
 });
+vi.mock('../utils/git-status-cache.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/git-status-cache.js')>();
+  const gitUtils = await import('../utils/gitUtils.js');
+  class MockClientGitStatusState extends actual.ClientGitStatusState {
+    override async getAsync(
+      config: Parameters<
+        InstanceType<typeof actual.ClientGitStatusState>['getAsync']
+      >[0],
+      bypassCache = false,
+    ): Promise<string | null> {
+      if (bypassCache) this.invalidate();
+      return this.getSync(config, gitUtils.getRecentGitStatus);
+    }
+  }
+  return {
+    ...actual,
+    getRecentGitStatusAsync: vi.fn(async (cwd: string) =>
+      gitUtils.getRecentGitStatus(cwd),
+    ),
+    ClientGitStatusState: MockClientGitStatusState,
+  };
+});
 vi.mock('../utils/nextSpeakerChecker', () => ({
   checkNextSpeaker: vi.fn().mockResolvedValue(null),
 }));

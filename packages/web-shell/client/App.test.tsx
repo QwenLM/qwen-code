@@ -7658,10 +7658,30 @@ describe('task activity key', () => {
     if (restored?.kind !== 'shell')
       throw new Error('Shell tab was not restored');
     expect(restored.title).toBe('npm');
+    await restored.sessionActions!.getTasks({
+      silent: true,
+      includeMonitorEvents: true,
+    });
+    expect(mockWorkspace.client.sessionTasks).toHaveBeenLastCalledWith(
+      'nested-session',
+      undefined,
+      { includeMonitorEvents: true },
+    );
     await restored.sessionActions!.getTaskRuntime('shell-1');
     expect(mockWorkspace.client.sessionTaskRuntime).toHaveBeenCalledWith(
       'nested-session',
       'shell-1',
+    );
+    await restored.sessionActions!.getTaskRuntime('shell-1', {
+      tailBytes: 65536,
+    });
+    expect(mockWorkspace.client.sessionTaskRuntime).toHaveBeenLastCalledWith(
+      'nested-session',
+      'shell-1',
+      undefined,
+      {
+        tailBytes: 65536,
+      },
     );
     expect(mockSessionActions.getTaskRuntime).not.toHaveBeenCalled();
   });

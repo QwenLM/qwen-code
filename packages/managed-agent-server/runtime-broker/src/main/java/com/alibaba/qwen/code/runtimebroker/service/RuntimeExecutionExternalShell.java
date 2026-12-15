@@ -32,11 +32,14 @@ final class RuntimeExecutionExternalShell {
     // every other claim. Virtual threads need no shutdown of their own.
     private final Thread.Builder.OfVirtual channelRenewals =
             Thread.ofVirtual().name("external-shell-renew-", 0);
+    private final RuntimeProvisionTracing tracing;
 
     RuntimeExecutionExternalShell(RuntimePublicationVerifier publicationVerifier,
-            ToolExecutionRepository executionRepository) {
+            ToolExecutionRepository executionRepository,
+            RuntimeProvisionTracing tracing) {
         this.publicationVerifier = publicationVerifier;
         this.executionRepository = executionRepository;
+        this.tracing = tracing;
     }
 
     private static boolean ownsDispatch(ToolExecutionRecord current,
@@ -183,7 +186,7 @@ final class RuntimeExecutionExternalShell {
         // renewal itself is an attested HTTP exchange. The tick thread also
         // renews every other claim, so neither may run on it: hand the pair
         // to a virtual thread and let the next tick start on time.
-        channelRenewals.start(() -> {
+        channelRenewals.start(tracing.tracer().wrap(() -> {
             try {
                 var current = publicationVerifier.verify(original,
                         grant.publicationId(), grant.token());
@@ -194,6 +197,6 @@ final class RuntimeExecutionExternalShell {
                 // observes the same refusal, so this must not settle or
                 // abandon anything here.
             }
-        });
+        }));
     }
 }

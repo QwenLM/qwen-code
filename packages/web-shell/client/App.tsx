@@ -38,6 +38,8 @@ import type {
 } from './unavailableModels';
 import type { WebShellModelPickerOptions } from './model-picker';
 import './styles/globals.css';
+import './care-mode/care-mode.css';
+import { CareModeQuickToggle, useCareMode } from './care-mode';
 import {
   useMessageNavigation,
   type WebShellMessageNavigationRequest,
@@ -224,6 +226,7 @@ import {
   findComposerTaskTab,
   getRemoteRunChipTasks,
   isComposerTask,
+  lockedWorkspaceTabs,
   sessionTabId,
   type ComposerChipTask,
 } from './utils/composerTasks';
@@ -341,6 +344,7 @@ import {
   SessionPrHeaderStatus,
   useHeaderPrSession,
 } from './components/SessionPrHeaderStatus';
+import { useHostSessionPrRefreshFactory } from './components/sidebar/session-pr-refresh';
 import {
   restoreSessionStatusSummary,
   useSessionPrHeaderSync,
@@ -368,6 +372,11 @@ import {
 import { ModelFallbacksDialog } from './components/dialogs/ModelFallbacksDialog';
 import { WorkspaceHooksDialog } from './components/dialogs/WorkspaceHooksDialog';
 import { ManagedSessionsPage } from './components/managed/ManagedSessionsPage';
+import type { ManagedArchivedSessionsStatus } from './components/managed/ManagedArchivedSessions';
+import type {
+  ManagedSidebarHostFilters,
+  ManagedSidebarSnapshot,
+} from './components/managed/managed-sidebar-bridge';
 import type {
   ManagedAgentProvider,
   ManagedAgentWorkspace,
@@ -406,6 +415,7 @@ import {
   DaemonStatusDialog,
 } from './components/dialogs/DaemonStatusDialog';
 import { SessionOverviewPanel } from './components/SessionOverviewPanel';
+import { EventInboxPanel } from './components/event-inbox/EventInboxPanel';
 import { RestartRecoveryPanel } from './components/RestartRecoveryPanel';
 import { createTrajectoryPageLoader } from './trajectory/transcriptPageLoader';
 import { trajectoryTabId } from './trajectory/trajectory-navigation';
@@ -3834,11 +3844,16 @@ export function App({
     useState<HTMLElement | null>(null);
   const [managedArchivedNavigationTarget, setManagedArchivedNavigationTarget] =
     useState<HTMLDivElement | null>(null);
-  const [managedArchivedStatus, setManagedArchivedStatus] = useState({
-    count: 0,
-    loading: false,
-    error: false,
-  });
+  const [managedArchivedStatus, setManagedArchivedStatus] =
+    useState<ManagedArchivedSessionsStatus>({
+      count: 0,
+      loading: false,
+      error: false,
+    });
+  const [managedSidebarSnapshot, setManagedSidebarSnapshot] =
+    useState<ManagedSidebarSnapshot>();
+  const [managedSidebarHostFilters, setManagedSidebarHostFilters] =
+    useState<ManagedSidebarHostFilters>();
   const [managedNavigationSearch, setManagedNavigationSearch] = useState('');
   const [managedWorkspaceId, setManagedWorkspaceId] = useState<string | null>();
   const [managedWorkspaceCreationOpen, setManagedWorkspaceCreationOpen] =
@@ -7004,10 +7019,10 @@ export function App({
       task: Pick<
         DaemonSessionSubSessionTaskStatus,
         'sessionId' | 'workspaceCwd' | 'label'
-      > & { remote?: RemoteSessionTarget },
+      > & { remote?: RemoteSessionTarget; repliedHere?: boolean },
     ) => {
       // A remote session's workspace is on its own daemon, not this view's.
-      const locked = !task.remote && lockedWorkspaceCwd;
+      const locked = !task.remote && !task.repliedHere && lockedWorkspaceCwd;
       if (locked && task.workspaceCwd !== lockedWorkspaceCwd) {
         pushToast('error', t('send.workspaceLocked'));
         return;
@@ -7019,6 +7034,7 @@ export function App({
         sessionId: task.sessionId,
         workspaceCwd: task.workspaceCwd,
         remote: task.remote,
+        ...(task.repliedHere ? { repliedHere: true } : {}),
       };
       setArtifactPanelTabs((tabs) =>
         tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
@@ -7663,13 +7679,38 @@ export function App({
           if (task?.kind === 'monitor' || task?.kind === 'shell') {
             const crossSessionActions: DaemonSessionActions = {
               ...sessionActions,
-              getTasks: () =>
-                workspace.client.sessionTasks(tab.sourceSessionId),
-              getTaskRuntime: (taskId) =>
-                workspace.client.sessionTaskRuntime(
-                  tab.sourceSessionId,
-                  taskId,
-                ),
+              getTasks: (opts) => {
+                const queryOpts = {
+                  ...(opts?.includeSubSessions
+                    ? { includeSubSessions: true }
+                    : {}),
+                  ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
+                    ? { includeRemoteSubSessions: true }
+                    : {}),
+                  ...(opts?.includeMonitorEvents
+                    ? { includeMonitorEvents: true }
+                    : {}),
+                };
+                return Object.keys(queryOpts).length > 0
+                  ? workspace.client.sessionTasks(
+                      tab.sourceSessionId,
+                      undefined,
+                      queryOpts,
+                    )
+                  : workspace.client.sessionTasks(tab.sourceSessionId);
+              },
+              getTaskRuntime: (taskId, options) =>
+                options !== undefined
+                  ? workspace.client.sessionTaskRuntime(
+                      tab.sourceSessionId,
+                      taskId,
+                      undefined,
+                      options,
+                    )
+                  : workspace.client.sessionTaskRuntime(
+                      tab.sourceSessionId,
+                      taskId,
+                    ),
               cancelTask: (taskId, kind) =>
                 workspace.client.sessionTaskCancel(
                   tab.sourceSessionId,
@@ -11573,6 +11614,7 @@ export function App({
     | 'agents'
     | 'channels'
     | 'channel-events'
+    | 'event-inbox'
     | 'live'
     | 'workspaces';
   const [daemonStatusTabRequest, setDaemonStatusTabRequest] = useState<{
@@ -12161,7 +12203,9 @@ export function App({
           ? 'prWatches'
           : page === 'channel-events'
             ? 'channelEvents'
-            : page;
+            : page === 'event-inbox'
+              ? 'eventInbox'
+              : page;
     const allowed =
       page === 'chat' ||
       (page === 'settings'
@@ -12201,6 +12245,7 @@ export function App({
       return nextPage === 'plugins' ||
         nextPage === 'channels' ||
         nextPage === 'channel-events' ||
+        nextPage === 'event-inbox' ||
         nextPage === 'live' ||
         nextPage === 'settings'
         ? nextPage
@@ -16003,11 +16048,7 @@ export function App({
     };
     const sessionId = connection.sessionId;
     const workspaceCwd = connection.workspaceCwd;
-    showRecapMessage(
-      requestId,
-      `※ ${t('recap.label')}: ${t('recap.loading')}`,
-      anchor,
-    );
+    showRecapMessage(requestId, t('recap.loading'), anchor);
     sessionActions.recapSession().then(
       (result) => {
         if (
@@ -16015,13 +16056,7 @@ export function App({
           connectionRef.current.workspaceCwd !== workspaceCwd
         )
           return;
-        showRecapMessage(
-          requestId,
-          result.recap
-            ? `※ ${t('recap.label')}: ${result.recap}`
-            : t('recap.empty'),
-          anchor,
-        );
+        showRecapMessage(requestId, result.recap || t('recap.empty'), anchor);
       },
       (error: unknown) => {
         if (
@@ -24848,7 +24883,10 @@ export function App({
         // Escape is being handled inside the sidebar. Scope the panel close to
         // Escape originating outside the sidebar drawer.
         const target = e.target as HTMLElement | null;
-        if (!target?.closest('[data-sidebar-shell]')) {
+        if (
+          !target?.closest('[data-sidebar-shell]') &&
+          !isEditableTarget(target)
+        ) {
           e.preventDefault();
           live.returnToChat();
         }
@@ -26296,7 +26334,7 @@ export function App({
       onCommitFollowup: clearFollowup,
     });
   const transcriptTail = useAsyncUserQuestionTail({
-    blocks,
+    blocks: getLatestBlocks(),
     sessionId: connection.sessionId,
     queuedPrompts,
     enqueuePrompt: rawEnqueuePrompt,
@@ -26785,6 +26823,7 @@ export function App({
     setChatWidthMode(mode);
     writeChatWidthMode(mode);
   }, []);
+  const { enabled: careMode, applyTo: syncCareMode } = useCareMode();
 
   useLayoutEffect(() => {
     const footer = footerRef.current;
@@ -26876,6 +26915,7 @@ export function App({
         nextVariables.set(name, computedStyle.getPropertyValue(name));
       }
       portalRoot.dataset.webShellShadcn = '';
+      syncCareMode([portalRoot]);
       portalRoot.classList.toggle(
         'dark',
         selectedTheme === WebShellThemeId.Dark,
@@ -26913,7 +26953,14 @@ export function App({
       window.removeEventListener('resize', scheduleSync);
       if (frameId !== null) cancelAnimationFrame(frameId);
     };
-  }, [appClassName, appStyle, portalRoot, selectedLanguage, selectedTheme]);
+  }, [
+    appClassName,
+    appStyle,
+    portalRoot,
+    selectedLanguage,
+    selectedTheme,
+    syncCareMode,
+  ]);
 
   const prepareContextCompression = useCallback(() => {
     disarmSubmittedPromptRetry();
@@ -26970,12 +27017,7 @@ export function App({
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
     onOpenArtifact: openArtifactPanel,
-    tabs: lockedWorkspaceCwd
-      ? artifactPanelTabs.filter(
-          (tab) =>
-            tab.kind !== 'session' || tab.workspaceCwd === lockedWorkspaceCwd,
-        )
-      : artifactPanelTabs,
+    tabs: lockedWorkspaceTabs(artifactPanelTabs, lockedWorkspaceCwd),
     contextUsageControls,
     activeTabId: activeArtifactPanelTabId,
     reviewChanges,
@@ -27192,6 +27234,32 @@ export function App({
     sidebarRailLayout: sidebarRailEnabled,
     sidebarPage,
   });
+  const getHeaderPrRefreshAction = useHostSessionPrRefreshFactory({
+    workspaces,
+    workspaceCapabilities: workspace.capabilities,
+    connectionCapabilities: connection.capabilities,
+    connectionWorkspaceCwd: connection.workspaceCwd,
+    lockedWorkspaceCwd,
+    features:
+      connection.capabilities?.features ?? workspace.capabilities?.features,
+    client: workspace.client,
+    refreshWorkspace: sessionCatalogController.refreshWorkspace,
+  });
+  const headerPrRefreshAction = useMemo(
+    () =>
+      currentSessionSummary &&
+      currentSessionSummary.sessionId === connection.sessionId
+        ? getHeaderPrRefreshAction(currentSessionSummary, {
+            standalone: sessionIsStandalone,
+          })
+        : undefined,
+    [
+      connection.sessionId,
+      currentSessionSummary,
+      getHeaderPrRefreshAction,
+      sessionIsStandalone,
+    ],
+  );
   const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
   const resolveUsageNavigation = useUsageNavigation(
     getLatestBlocks,
@@ -27201,6 +27269,35 @@ export function App({
     artifactPanelFullscreen || useFloatingArtifactPanel,
     closeArtifactPanel,
   );
+
+  const embeddedChatPaneProps = {
+    showResponseTokensPerSecond,
+    modelManagement,
+    unavailableModels,
+    mountUnavailableModelTooltip,
+    planControlVisible: visibleComposerToolbarActions.includes('plan'),
+    onAssistantTurnSettled,
+    onError: reportError,
+    onImageIngestionNotice: pushToast,
+    onSlashCommand,
+    onOpenGoals: openGoals,
+    onRightPanelOpen: handleTurnOutputOpen,
+    onOpenMonitor: openMonitorPanel,
+    onPaneArtifactsChange: handlePaneArtifactsChange,
+    registerContextUsageControls,
+    onBeforeContextCompress: preparePaneContextCompression,
+    onOpenContextUsage: openPaneContextUsagePanel,
+    messageTurnOutputs,
+    restartSseOnPrompt,
+    historyPageSize,
+    voiceUserRevision,
+    voiceWorkspaceRevisions,
+    voiceWorkspaces:
+      workspace.capabilities?.workspaces || lockedWorkspaceCapability
+        ? ordinaryWorkspaces
+        : undefined,
+    sessionWorkflowEnabled,
+  };
 
   // BrandProvider sits above I18nProvider so portals and every pane see it. The
   // prettier-ignore keeps adding it from re-indenting the whole subtree, the
@@ -27240,6 +27337,7 @@ export function App({
           style={appStyle}
           data-web-shell-root
           data-web-shell-shadcn
+          data-web-shell-care-mode={careMode ? 'true' : undefined}
           data-compact-sidebar={compactShell ? '' : undefined}
           lang={selectedLanguage}
           dir={languageDirection(selectedLanguage)}
@@ -27883,6 +27981,10 @@ export function App({
                         }
                       : undefined
                   }
+                  onOpenEventInbox={() => {
+                    closeMobileDrawer();
+                    openPanel('event-inbox');
+                  }}
                   onOpenManagedSessions={
                     managedAgentProvider
                       ? () => {
@@ -28007,6 +28109,14 @@ export function App({
                     managedAgentProvider ? (
                       <div ref={setManagedNavigationTarget} />
                     ) : undefined
+                  }
+                  managedSidebarSnapshot={
+                    managedAgentProvider ? managedSidebarSnapshot : undefined
+                  }
+                  onManagedHostFiltersChange={
+                    managedAgentProvider
+                      ? setManagedSidebarHostFilters
+                      : undefined
                   }
                   archivedSessionsTarget={archivedSessionsTarget}
                   managedArchivedSessions={
@@ -28373,6 +28483,7 @@ export function App({
                             compact={false}
                             hidePrSummary={!headerPrSession}
                             onOpen={refreshCurrentSessionStatus}
+                            onRefreshPr={headerPrRefreshAction}
                             onSendSyncFollowUp={sendStackSyncFollowUp}
                           />
                         ) : undefined
@@ -28481,6 +28592,7 @@ export function App({
                                     compact
                                     actionClassName={actionClassName}
                                     onOpen={refreshCurrentSessionStatus}
+                                    onRefreshPr={headerPrRefreshAction}
                                     onSendSyncFollowUp={sendStackSyncFollowUp}
                                   />
                                 ) : null}
@@ -28515,6 +28627,9 @@ export function App({
                         {t('workflow.title')}
                       </Button>
                     )}
+                  {!renderChatHeader && (
+                    <CareModeQuickToggle showWhenOff={false} className="me-3" />
+                  )}
                 </div>
               )}
               {!artifactPanelFullscreen &&
@@ -28616,7 +28731,9 @@ export function App({
                                   ? t('workspacesOverview.title')
                                   : activePanel === 'monitor'
                                     ? t('monitor.title')
-                                : t('sessionsOverview.title')
+                                    : activePanel === 'event-inbox'
+                                      ? t('eventInbox.title')
+                                      : t('sessionsOverview.title')
                   }
                 >
                   {activePanel !== 'extensions' &&
@@ -28625,6 +28742,7 @@ export function App({
                     activePanel !== 'agents' &&
                     activePanel !== 'plugins' &&
                     activePanel !== 'channels' &&
+                    activePanel !== 'event-inbox' &&
                     activePanel !== 'live' &&
                     activePanel !== 'workspaces' &&
                     !isCustomSidebarPageKey(activePanel) && (
@@ -28754,6 +28872,7 @@ export function App({
                           ? pluginTabRef
                           : activePanel === 'extensions' ||
                               activePanel === 'channels' ||
+                              activePanel === 'event-inbox' ||
                               activePanel === 'live' ||
                               activePanel === 'workspaces'
                             ? panelHeadingRef
@@ -28916,6 +29035,9 @@ export function App({
                         }
                         onOpenSession={handleOpenSessionFromOverview}
                         currentSessionId={connection.sessionId ?? undefined}
+                        managedLocalOpsEnabled={
+                          managedAgentProvider !== undefined || undefined
+                        }
                       />
                     ) : activePanel === 'extensions' ? (
                       <ExtensionsManagerPage
@@ -29094,6 +29216,19 @@ export function App({
                         onOpenSession={handleOpenSessionFromOverview}
                         onOpenSplit={isLargeScreen ? openSplitView : undefined}
                         workspaceCwd={lockedWorkspaceCwd}
+                      />
+                    ) : activePanel === 'event-inbox' ? (
+                      <EventInboxPanel
+                        onClose={navigationRailVisible ? undefined : returnToChat}
+                        onOpenSession={handleOpenSessionFromOverview}
+                        onCurrentSessionRemoved={handleCurrentSessionRemoved}
+                        onOpenDaemonStatus={handleOpenDaemonStatus}
+                        includeOtherWorkspaces={!lockedWorkspaceCwd}
+                        workspaceCwd={lockedWorkspaceCwd}
+                        onLiveStateWorkspaceCwdsChange={reportOverviewLiveStateWorkspaceCwds}
+                        hostLiveStateWorkspaceCwds={appLiveStateEnabled ? appLiveStateWorkspaceCwds : undefined}
+                        sideSessionHost={{ ...embeddedChatPaneProps, customization, mcpAppsVisible: !artifactPanelFullscreen }}
+                        initialFocusRef={panelHeadingRef}
                       />
                     ) : (
                       <SessionOverviewPanel
@@ -29693,15 +29828,8 @@ export function App({
                   <WebShellCustomizationProvider value={customization}>
                     <McpAppVisibilityContext.Provider value={!activePanel && !artifactPanelFullscreen}>
                       <SplitView
-                        showResponseTokensPerSecond={showResponseTokensPerSecond}
-                        modelManagement={modelManagement}
-                        unavailableModels={unavailableModels}
-                        mountUnavailableModelTooltip={
-                          mountUnavailableModelTooltip
-                        }
-                        planControlVisible={visibleComposerToolbarActions.includes('plan')}
+                        {...embeddedChatPaneProps}
                         sessionIds={splitSessionIds}
-                        onAssistantTurnSettled={onAssistantTurnSettled}
                         showSessionDetails={
                           (sidebarOptions.sessionActions?.items ??
                             DEFAULT_SESSION_ACTION_ITEMS).includes('details')
@@ -29728,29 +29856,7 @@ export function App({
                             />
                           ) : undefined
                         }
-                        onError={reportError}
-                        onImageIngestionNotice={pushToast}
-                        onSlashCommand={onSlashCommand}
-                        onOpenGoals={openGoals}
-                        onRightPanelOpen={handleTurnOutputOpen}
-                        onOpenMonitor={openMonitorPanel}
-                        onPaneArtifactsChange={handlePaneArtifactsChange}
-                        registerContextUsageControls={registerContextUsageControls}
-                        onBeforeContextCompress={preparePaneContextCompression}
-                        onOpenContextUsage={openPaneContextUsagePanel}
-                        messageTurnOutputs={messageTurnOutputs}
-                        restartSseOnPrompt={restartSseOnPrompt}
-                        historyPageSize={historyPageSize}
                         renderPaneHeaderActions={resolvedPaneHeaderActions}
-                        voiceUserRevision={voiceUserRevision}
-                        voiceWorkspaceRevisions={voiceWorkspaceRevisions}
-                        voiceWorkspaces={
-                          workspace.capabilities?.workspaces ||
-                          lockedWorkspaceCapability
-                            ? ordinaryWorkspaces
-                            : undefined
-                        }
-                        sessionWorkflowEnabled={sessionWorkflowEnabled}
                       />
                     </McpAppVisibilityContext.Provider>
                   </WebShellCustomizationProvider>
@@ -29817,6 +29923,8 @@ export function App({
                       }
                       archivedNavigationTarget={managedArchivedNavigationTarget}
                       onArchivedSessionsStatusChange={setManagedArchivedStatus}
+                      sidebarHostFilters={managedSidebarHostFilters}
+                      onSidebarSnapshotChange={setManagedSidebarSnapshot}
                     />
                   </WebShellCustomizationProvider>
                 </div>
@@ -30142,6 +30250,7 @@ export function App({
                                     sessionId: request.sessionId,
                                     workspaceCwd,
                                     label: request.title,
+                                    repliedHere: true,
                                   });
                                 }}
                               >

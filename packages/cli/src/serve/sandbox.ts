@@ -27,7 +27,7 @@ import {
   MODEL_CATALOG_REFRESH_ENV,
   MODEL_CATALOG_URL_ENV,
 } from '@qwen-code/qwen-code-core/models/model-catalog-refresh.js';
-import { BWRAP_MIGRATION_MESSAGE } from '../config/execution-sandbox-settings.js';
+import { BWRAP_MIGRATION_MESSAGE } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { randomBytes } from 'node:crypto';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 import { parseSandboxImageName } from '@qwen-code/serve/support/utils/sandboxImageName.js';

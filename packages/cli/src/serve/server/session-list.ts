@@ -394,8 +394,14 @@ export function peekFreshPersistedSessionListVersions(
   scope: PersistedSessionListScope,
   watchDir: string | undefined,
   signal?: AbortSignal,
+  focusSessionIds?: readonly string[],
 ): Promise<PersistedSessionListFreshVersion | undefined> {
-  return persistedSessionListCache.peekFreshVersion(scope, watchDir, signal);
+  return persistedSessionListCache.peekFreshVersion(
+    scope,
+    watchDir,
+    signal,
+    focusSessionIds,
+  );
 }
 
 export async function hasActivePersistedSessionsCached(
