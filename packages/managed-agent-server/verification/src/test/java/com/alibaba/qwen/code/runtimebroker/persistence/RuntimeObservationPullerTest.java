@@ -379,8 +379,36 @@ class RuntimeObservationPullerTest {
         assertThat(pull.getParentSpanContext().isValid()).isFalse();
         assertThat(SpanRecorder.links(pull)).containsExactly(admission);
         assertThat(SpanRecorder.attribute(pull, "managed_agent.execution_call_id")).isEqualTo("call-1");
+        assertThat(SpanRecorder.attribute(pull, "session.id")).isEqualTo(harnessSessionId);
+        assertThat(SpanRecorder.attribute(pull, "managed_agent.tenant_id")).isEqualTo(TENANT);
+        assertThat(SpanRecorder.attribute(pull, "managed_agent.observation.status")).isEqualTo("held");
+        assertThat(spans.spans("managed_agent.runtime.observation_pull"))
+                .noneMatch(span -> Long.valueOf(0).equals(span.getAttributes()
+                        .get(AttributeKey.longKey("managed_agent.observation.entry_count")))
+                        && span.getStatus().getStatusCode() != io.opentelemetry.api.trace.StatusCode.ERROR);
         assertThat(spans.spans("managed_agent.runtime.worker_call"))
-                .anySatisfy(call -> assertThat(call.getParentSpanId()).isEqualTo(pull.getSpanId()));
+                .noneMatch(call -> "/internal/managed-runtime/v3/observations/pull"
+                        .equals(SpanRecorder.attribute(call, "http.route")));
+    }
+
+    @Test
+    void findPullableRunsExcludesTerminalAttachExecutions() throws Exception {
+        RuntimeBrokerService owner = newBroker("broker-owner");
+        HttpResponse<String> acquired = postBroker(newHttpServer(owner), "/tool-sessions:acquire", Map.of(
+                "protocolVersion", 1,
+                "requestId", "acq-term",
+                "harnessSessionId", harnessSessionId,
+                "runtimeSessionId", runtimeSessionId,
+                "turnKind", "bootstrap"));
+        assertThat(acquired.statusCode()).isEqualTo(200);
+        var binding = bindingRepo.findActive(new com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest(
+                scope, null, "static"));
+        seedBackgroundRun(binding.getBindingId(), binding.getGeneration(), "call-normal");
+        seedBackgroundRun(binding.getBindingId(), binding.getGeneration(), "terminal-attach:t1:process");
+
+        assertThat(stageStore.findPullableRuns())
+                .extracting(com.alibaba.qwen.code.runtimebroker.RuntimeStageStore.PullableRun::executionCallId)
+                .containsExactly("call-normal");
     }
 
     private RuntimeBrokerService newBroker(String ownerId) {
