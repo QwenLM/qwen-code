@@ -154,8 +154,11 @@ export function pickOwner(owners, loadByOwner, issueNumber) {
   );
 }
 
-function gh(args) {
+function gh(args, token = process.env.GH_TOKEN) {
+  const env = { ...process.env, GH_TOKEN: token };
+  delete env.CI_DEV_BOT_PAT;
   const result = spawnSync('gh', args, {
+    env,
     encoding: 'utf8',
     maxBuffer: 10 * 1024 * 1024,
   });
@@ -227,18 +230,20 @@ function main() {
   }
 
   const policy = loadPolicy(readFileSync(OWNERS_FILE, 'utf8'));
-  const issue = JSON.parse(
-    gh([
-      'issue',
-      'view',
-      String(issueNumber),
-      '--repo',
-      repository,
-      '--json',
-      'state,labels,assignees',
-    ]),
-  );
-
+  function readIssue() {
+    return JSON.parse(
+      gh([
+        'issue',
+        'view',
+        String(issueNumber),
+        '--repo',
+        repository,
+        '--json',
+        'state,labels,assignees',
+      ]),
+    );
+  }
+  const issue = readIssue();
   const skip = skipReason(policy, issue);
   if (skip) {
     record([`Assignment: skipped — ${skip}`]);
@@ -273,38 +278,57 @@ function main() {
     return;
   }
 
-  const latestIssue = JSON.parse(
-    gh([
-      'issue',
-      'view',
-      String(issueNumber),
-      '--repo',
-      repository,
-      '--json',
-      'state,labels,assignees',
-    ]),
-  );
-  const latestSkip = skipReason(policy, latestIssue);
-  if (latestSkip) {
-    record([`Assignment: skipped — ${latestSkip}`]);
-    return;
-  }
-  if (matchArea(policy, latestIssue)?.name !== area.name) {
-    record(['Assignment: skipped — issue labels changed']);
-    return;
+  function stillAssignable() {
+    const latestIssue = readIssue();
+    const latestSkip = skipReason(policy, latestIssue);
+    if (latestSkip) {
+      record([`Assignment: skipped — ${latestSkip}`]);
+      return false;
+    }
+    if (matchArea(policy, latestIssue)?.name !== area.name) {
+      record(['Assignment: skipped — issue labels changed']);
+      return false;
+    }
+    return true;
   }
 
-  gh([
-    'issue',
-    'edit',
-    String(issueNumber),
-    '--repo',
-    repository,
-    '--add-assignee',
-    assignee,
-  ]);
+  const args = [
+    'api',
+    '-X',
+    'POST',
+    `repos/${repository}/issues/${issueNumber}/assignees`,
+    '-f',
+    `assignees[]=${assignee}`,
+    '--jq',
+    '.assignees[].login',
+  ];
+  if (!stillAssignable()) return;
+  let pat = process.env.CI_DEV_BOT_PAT;
+  let assigned;
+  try {
+    assigned = gh(args, pat || process.env.GH_TOKEN);
+  } catch (error) {
+    // A timeout or rate limit is not evidence that the PAT is invalid.
+    if (
+      !pat ||
+      !/HTTP 401\b|Resource not accessible by personal access token.*HTTP 403\b/i.test(
+        error.message,
+      )
+    )
+      throw error;
+    console.warn(
+      '::warning::CI_DEV_BOT_PAT rejected; retrying with github.token',
+    );
+    if (!stillAssignable()) return;
+    pat = undefined;
+    assigned = gh(args);
+  }
+  if (!assigned.toLowerCase().split('\n').includes(assignee.toLowerCase())) {
+    throw new Error(`GitHub did not assign @${assignee}`);
+  }
   record([
     `Area: ${area.name}`,
+    `Credential: ${pat ? 'CI_DEV_BOT_PAT' : 'github.token'}`,
     `Assignment: assigned @${assignee} (${loadByOwner.get(assignee)} open)`,
   ]);
 }
