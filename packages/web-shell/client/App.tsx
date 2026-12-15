@@ -19233,8 +19233,12 @@ export function App({
     generateContent: generateSuggestionContent,
   });
 
+  const [recapInputEmpty, setRecapInputEmpty] = useState(true);
   const handleComposerTextChange = useCallback(
     (text: string) => {
+      if ((text === '') !== (composerTextRef.current === '')) {
+        setRecapInputEmpty(text === '');
+      }
       composerTextRef.current = text;
       if (mobileComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
@@ -30269,6 +30273,15 @@ export function App({
                       )}
                       <AutoRecapHint
                         recap={autoRecapEnabled ? autoRecap : null}
+                        suggestions={tailDisabled ? [] : followupSuggestions}
+                        inline={
+                          !tailDisabled &&
+                          !effectiveComposerCollapsed &&
+                          recapInputEmpty &&
+                          followupState?.isVisible
+                            ? followupState.suggestion
+                            : null
+                        }
                         onDismiss={dismissAutoRecap}
                       />
                       {effectiveComposerCollapsed && (

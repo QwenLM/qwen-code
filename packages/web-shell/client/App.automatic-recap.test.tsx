@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import {
   mockConnection,
+  mockFollowup,
   mockSessionActions,
   mockWorkspace,
   mockStore,
@@ -45,6 +46,35 @@ describe('App automatic recap', () => {
       'Current session recap',
     );
     expect(visibleRecapTexts()).toEqual([]);
+  });
+
+  it('keeps the recap when a draft hides the inline suggestion', async () => {
+    mockFollowup.inline = 'Run tests';
+    const { recap, container } = await triggerAutoRecap();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Run tests' });
+      await recap.promise;
+    });
+    expect(getAutoRecap(container)?.textContent).toBe('Next step in composer');
+    act(() => testState.latestChatEditorProps?.onInputTextChange?.(' '));
+    expect(getAutoRecap(container)?.textContent).toContain('Run tests');
+    act(() => testState.latestChatEditorProps?.onInputTextChange?.(''));
+    expect(getAutoRecap(container)?.textContent).toBe('Next step in composer');
+  });
+
+  it('tracks ready suggestions without a second recap request', async () => {
+    mockFollowup.followupSuggestions = ['Run tests', 'Review changes'];
+    const { recap, container, rerender } = await triggerAutoRecap();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Run tests' });
+      await recap.promise;
+    });
+    expect(getAutoRecap(container)?.textContent).toBe('Next steps below reply');
+    mockFollowup.followupSuggestions = [];
+    rerender();
+    expect(getAutoRecap(container)?.textContent).toContain('Run tests');
+    expect(getAutoRecap(container)?.textContent).not.toContain('Next steps');
+    expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
   });
 
   it('leaves manual recap available when automatic recap is off', async () => {

@@ -1533,6 +1533,21 @@ export function SettingsMessage({
       );
     }
 
+    if (
+      setting.key === 'ui.followupSuggestionCount' &&
+      setting.type === 'number' &&
+      typeof value === 'number' &&
+      [1, 2, 3].includes(value)
+    ) {
+      return renderSelect(
+        String(value),
+        (next) => handleSetValue(setting.key, Number(next)),
+        ['1', '2', '3'].map((count) => ({ value: count, label: count })),
+        formatSettingLabel(setting, t),
+        disabled,
+      );
+    }
+
     if (setting.type === 'enum' && setting.options?.length) {
       const currentIndex = setting.options.findIndex(
         (option) => option.value === value,
