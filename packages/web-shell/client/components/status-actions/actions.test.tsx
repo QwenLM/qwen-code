@@ -147,10 +147,13 @@ it.each(WEB_SHELL_LANGUAGES)(
     const options = {
       ...owner,
       connection: owner,
-      settings: { settings: [] },
+      primary: true,
+      idle: true,
+      showTasks: true,
+      workspaceSettingsState: { status: { settings: [] } },
       leading: 'before',
       sessionKey: 'a',
-      enabled: true,
+      blocked: false,
       empty: true,
       editorRef: { current: editor },
       expand: vi.fn(),
@@ -170,23 +173,35 @@ it.each(WEB_SHELL_LANGUAGES)(
         ),
       );
     }
+    const off = {
+      settings: [
+        { key: 'ui.enableFollowupSuggestions', values: { effective: false } },
+      ],
+    };
     try {
       for (const blocked of [
-        { enabled: false },
+        { blocked: true },
         { connection: { ...owner, catchingUp: true } },
         { connection: { ...owner, runtimeStopped: true } },
         { connection: { ...owner, loadingTranscript: true } },
         { connection: { ...owner, workspaceCwd: '/other' } },
-        { settings: undefined },
+        { idle: false },
+        { workspaceSettingsState: {} },
         {
-          settings: {
-            settings: [
-              {
-                key: 'ui.enableFollowupSuggestions',
-                values: { effective: false },
-              },
-            ],
+          workspaceSettingsState: {
+            ...options.workspaceSettingsState,
+            error: new Error('offline'),
           },
+        },
+        { primary: false },
+        { primary: false, qualifiedWorkspaceSettings: off },
+        { workspaceSettingsState: { status: off } },
+        { showTasks: false, tasks: input.tasks },
+        {
+          git,
+          gitDiffWorkspaceCwd: '/tree',
+          worktreeResolvedSessionId: 'other',
+          tasks: [],
         },
         { empty: false },
         { suggestions: [`  ${text.prompt} `] },
@@ -194,7 +209,16 @@ it.each(WEB_SHELL_LANGUAGES)(
         render(blocked);
         expect(host.textContent).toBe('before');
       }
-      render({ git, checkout: '/tree', tasks: input.tasks });
+      render({
+        primary: false,
+        workspaceSettingsState: { status: off },
+        qualifiedWorkspaceSettings: { settings: [] },
+        git,
+        worktreeResolvedSessionId: owner.sessionId,
+        gitDiffWorkspaceCwd: owner.workspaceCwd,
+        worktreePath: '/tree',
+        tasks: input.tasks,
+      });
       const buttons = host.querySelectorAll('button');
       act(() => {
         buttons[0]!.click();

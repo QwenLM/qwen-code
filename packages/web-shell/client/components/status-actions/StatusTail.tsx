@@ -14,7 +14,19 @@ import { Button } from '../ui/button';
 import { statusActions, type StatusInput } from './actions';
 import { statusMessages } from './messages';
 
-interface Options extends Omit<StatusInput, 'sessionId'> {
+interface Settings {
+  settings: readonly { key: string; values: { effective?: unknown } }[];
+}
+
+interface Options extends Omit<StatusInput, 'sessionId' | 'checkout'> {
+  idle: boolean;
+  primary: boolean;
+  workspaceSettingsState: { status?: Settings; error?: unknown };
+  qualifiedWorkspaceSettings?: Settings;
+  worktreeResolvedSessionId?: string;
+  gitDiffWorkspaceCwd?: string;
+  worktreePath?: string;
+  showTasks: boolean;
   connection: {
     sessionId?: string;
     workspaceCwd?: string;
@@ -22,11 +34,8 @@ interface Options extends Omit<StatusInput, 'sessionId'> {
     catchingUp?: boolean;
     loadingTranscript?: boolean;
   };
-  settings?: {
-    settings: readonly { key: string; values: { effective?: unknown } }[];
-  };
   leading: ReactNode;
-  enabled: boolean;
+  blocked: boolean;
   sessionKey?: string;
   suggestions?: readonly string[];
   empty: boolean;
@@ -40,7 +49,7 @@ export function useStatusTail(options: Options) {
   const {
     leading,
     sessionKey,
-    enabled,
+    blocked,
     summary,
     editorRef,
     onTasks,
@@ -51,9 +60,19 @@ export function useStatusTail(options: Options) {
   const [dismissed, setDismissed] = useState<string>();
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
   const [, expire] = useState(0);
-  const { connection, settings } = options;
+  const { connection, workspaceSettingsState, gitDiffWorkspaceCwd } = options;
+  const settings =
+    options.primary && !workspaceSettingsState.error
+      ? workspaceSettingsState.status
+      : options.qualifiedWorkspaceSettings;
+  const checkout =
+    options.worktreeResolvedSessionId === connection.sessionId &&
+    gitDiffWorkspaceCwd
+      ? (options.worktreePath ?? gitDiffWorkspaceCwd)
+      : undefined;
   const visible =
-    enabled &&
+    !blocked &&
+    options.idle &&
     sessionKey &&
     dismissed !== sessionKey &&
     !connection.runtimeStopped &&
@@ -65,10 +84,10 @@ export function useStatusTail(options: Options) {
       ?.values.effective !== false;
   const items = visible
     ? statusActions(
-        { ...options, sessionId: connection.sessionId },
+        { ...options, checkout, sessionId: connection.sessionId },
         Date.now(),
       ).filter(({ kind }) => {
-        if (kind === 'failed' && !onTasks) return false;
+        if (kind === 'failed' && (!options.showTasks || !onTasks)) return false;
         if (kind === 'draft' && !options.empty) return false;
         const key = followupKey(kind === 'draft' ? text.prompt : text[kind]);
         return !suggestions?.some((s) => followupKey(s) === key);

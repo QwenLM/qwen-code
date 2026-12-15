@@ -26291,30 +26291,22 @@ export function App({
     (collaborationAvailable && agentChatEntry.pending);
   const leadingTail = useStatusTail({
     leading: sessionAgentTail,
-    enabled:
-      !tailDisabled &&
-      connected &&
-      !transcriptSummary.rawPendingApproval &&
-      streamingState === 'idle' &&
-      !sessionHasActivePrompt,
+    blocked: tailDisabled || !connected || sessionHasActivePrompt,
+    idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
     connection,
-    settings:
-      mainVoiceTarget?.route === 'legacy-primary' &&
-      !workspaceSettingsState.error
-        ? workspaceSettingsState.status
-        : qualifiedWorkspaceSettings,
+    primary: mainVoiceTarget?.route === 'legacy-primary',
+    workspaceSettingsState,
+    qualifiedWorkspaceSettings,
     sessionKey: logicalSessionKey,
     workspaceCwd: activeWorkspaceCwd,
     summary: currentSessionSummary,
-    checkout:
-      worktreeResolvedSessionId === connection.sessionId && gitDiffWorkspaceCwd
-        ? (sessionWorktree?.path ?? gitDiffWorkspaceCwd)
-        : undefined,
+    worktreeResolvedSessionId,
+    gitDiffWorkspaceCwd,
+    worktreePath: sessionWorktree?.path,
     git: selectedWorkspaceGitStatus,
     tasks: subSessions.currentTasks,
-    onTasks: environmentPanelItems.includes('subSessions')
-      ? subSessions.banner.onOpenPanel
-      : undefined,
+    showTasks: environmentPanelItems.includes('subSessions'),
+    onTasks: subSessions.banner.onOpenPanel,
     onGit: handleOpenGitDiff,
     suggestions: followupSuggestions,
     empty: !hasComposerText && !hasComposerAttachments,
