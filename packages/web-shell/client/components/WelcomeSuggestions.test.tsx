@@ -75,6 +75,31 @@ describe('WelcomeSuggestions', () => {
     expect(container.textContent).toBe('');
   });
 
+  it('keeps the first-task renderer stable across rerenders for the same workspace', () => {
+    const capabilities = {
+      v: 1,
+      mode: 'http-bridge',
+      features: [],
+      modelServices: [],
+      firstTaskAvailable: true as const,
+      workspaces: [{ ...WORKSPACE, primary: true, trusted: true }],
+    };
+    const renderers: Array<unknown> = [];
+    function Probe({ tick }: { tick: number }) {
+      const render = useFirstTaskSuggestions(
+        { status: 'connected', capabilities },
+        undefined,
+        WORKSPACE.cwd,
+      );
+      renderers.push(render);
+      return <span>{tick}</span>;
+    }
+    act(() => root.render(<Probe tick={0} />));
+    act(() => root.render(<Probe tick={1} />));
+    expect(typeof renderers[0]).toBe('function');
+    expect(renderers[1]).toBe(renderers[0]);
+  });
+
   it('only fills an editor that is still empty when clicked', () => {
     const editor = {
       hasInput: vi.fn(() => false),

@@ -5973,12 +5973,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'welcome.placeholder': '描述任務，或用 @ 引用檔案',
   'welcome.prompt': '你想構建什麼？',
   'welcome.taskSuggestions': '任務建議',
-  'welcome.explore': '瞭解專案',
-  'welcome.explorePrompt':
-    '請介紹這個專案的用途，指出主要檔案並說明它們的作用。不要修改檔案。',
-  'welcome.run': '如何執行',
-  'welcome.runPrompt':
-    '請查看專案文件和設定，告訴我如何在本機啟動專案。不要執行命令或修改檔案。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'welcome.explore': '瞭解專案',
+        'welcome.explorePrompt':
+          '請介紹這個專案的用途，指出主要檔案並說明它們的作用。不要修改檔案。',
+        'welcome.run': '如何執行',
+        'welcome.runPrompt':
+          '請查看專案文件和設定，告訴我如何在本機啟動專案。不要執行命令或修改檔案。',
+      } satisfies Record<string, MessageValue>)),
   'welcome.titlePrefix': '歡迎使用',
   'welcome.tipLabel': '提示：',
   'browserNotifications.label': '任務通知',

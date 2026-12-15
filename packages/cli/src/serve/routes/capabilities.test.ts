@@ -138,6 +138,17 @@ describe('GET /capabilities caching and ETag / 304', () => {
     ).toBeUndefined();
   });
 
+  it('hides first tasks while another non-live workspace is registered', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'first-task-'));
+    tmpDirs.push(home);
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(home);
+    vi.spyOn(Storage, 'getRuntimeBaseDir').mockReturnValue(home);
+    const { app, runtimes } = createCapabilitiesApp({ workspaceCount: 2 });
+    Object.assign(runtimes[0]!, { sessionRuntimeBaseDir: home });
+    const res = await request(app).get('/capabilities').expect(200);
+    expect(res.body.firstTaskAvailable).toBeUndefined();
+  });
+
   it('preserves weak ETag and serves 304 Not Modified on both gzip and identity paths', async () => {
     const { app } = createCapabilitiesApp({ workspaceCount: 17 });
 
