@@ -310,7 +310,7 @@ describe('Hosted real-process gates', () => {
     expect(download.with.name).toBe('unit-test-tree');
     expect(
       job.steps.find((step) => step.name === 'Unpack the built tree').run,
-    ).toContain('unit-test-tree.tgz');
+    ).toContain('unit-test-tree.tar.xz');
     expect(
       ci.jobs.test_build.steps.find((step) => step.name === 'Build').run,
     ).toBe('node scripts/ci-build-cache.mjs build .qwen-build-cache');
@@ -427,6 +427,7 @@ describe('Hosted real-process gates', () => {
     const shards = Object.keys(hostedRoster);
     expect(shards).toHaveLength(4);
     expect(hostedRoster['public-workspace']).toEqual([
+      'com.alibaba.qwen.code.managedagent.HostedBootLeaseFaultGatesIT',
       'com.alibaba.qwen.code.managedagent.HostedPublicWorkspaceIT',
     ]);
     expect(job.strategy).toEqual({
@@ -742,6 +743,13 @@ describe('Hosted real-process gates', () => {
     expect(read(hostedTestPath('HostedHookStreamGapIT'))).toContain(
       '"target/fg13-cases"',
     );
+    // The boot-lease fault gates copy each Harness log there.
+    expect(upload.with.path).toContain(
+      'packages/managed-agent-server/verification/target/boot-lease-cases/',
+    );
+    expect(read(hostedTestPath('HostedBootLeaseFaultGatesIT'))).toContain(
+      '"target", "boot-lease-cases"',
+    );
     // The runner writes the Step 3 gate evidence under .qwen/, a hidden
     // path that upload-artifact drops silently without the flag. The arms
     // that write it run in the failover job, so the upload lives there.
@@ -959,13 +967,13 @@ describe('Hosted real-process gates', () => {
   });
 
   it.each([
-    // Step ceilings today (216 + 20 + 50 + 20): Verify, the Broker fault
+    // Step ceilings today (226 + 20 + 50 + 20): Verify, the Broker fault
     // gates, admission and O4. The failover arms moved to their own job.
     // The MySQL job's ceiling carries 33 minutes of setup allowance, above
     // the 13-minute floor: a Verify that timed out used to skip admission,
     // and now that path too can fill all four ceilings, so a slow setup
     // must still leave the O4 gates time to run.
-    ['hosted-harness-mysql', 306, 339, 33],
+    ['hosted-harness-mysql', 316, 349, 33],
     // Thirty deterministic E2E arms at 10 each plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
     // bound-session rig at 10 plus the managed-local serve smoke at 10;
@@ -1317,11 +1325,13 @@ describe('Hosted real-process gates', () => {
       // fork to 11862 and the step to 209 minutes. The Action parking slice
       // cases add a provisional 420 s, moving the fork to 12282 and the
       // step to 216 minutes until
-      // CI measures it: the relational check above tolerates anything up to
+      // CI measures it. The boot-lease fault gates add 592 s (2x their
+      // measured 295.6 s), moving the fork to 12874 and the step to 226
+      // minutes. The relational check above tolerates anything up to
       // step*60, so the value is pinned literally here — an unnoticed raise
       // has no other red to land on.
       if (profile === 'hosted-harness-mysql') {
-        expect(forkSeconds).toBe(12282);
+        expect(forkSeconds).toBe(12874);
       }
     },
   );
@@ -1754,12 +1764,14 @@ describe('Hosted real-process gates', () => {
   // HostedCleanupRetentionMySqlIT expanded to 21 cases in #19397 and measured
   // 146.5s on Linux CI (run 47820205631, runtime-relay shard); moving its
   // booking from 60s to 300s (~2x measured) adds 240s, bringing the healthy
-  // sum to 11168s. The largest ceiling (900s) plus that healthy sum still fits
-  // the fork. A larger ceiling lets failsafe kill the fork mid-run, and the
-  // classes left unrun never report, failing the gate undiagnosably (#13780).
+  // sum to 11168s. HostedBootLeaseFaultGatesIT adds 592s (2x its measured
+  // 295.6s on one macOS host), bringing it to 11760s. The largest ceiling
+  // (900s) plus that healthy sum still fits the fork. A larger ceiling lets
+  // failsafe kill the fork mid-run, and the classes left unrun never report,
+  // failing the gate undiagnosably (#13780).
   // Keep the existing margin until CI measures the two remaining Hosted
   // cleanup cases and the move of the burst test to the ordinary MySQL job.
-  const hostedForkHealthySeconds = 11168;
+  const hostedForkHealthySeconds = 11760;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1821,6 +1833,7 @@ describe('Hosted real-process gates', () => {
       'HostedAcpIT',
       'HostedAutomationFaultGatesIT',
       'HostedAutomationSpringCrashIT',
+      'HostedBootLeaseFaultGatesIT',
       'HostedChannelFaultGatesIT',
       'HostedChannelProcessCrashIT',
       'HostedCleanupRetentionMySqlIT',

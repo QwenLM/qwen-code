@@ -1226,6 +1226,9 @@ importers:
       fdir:
         specifier: ^6.4.6
         version: 6.5.0(picomatch@4.0.5)
+      fflate:
+        specifier: ^0.8.2
+        version: 0.8.3
       fzf:
         specifier: ^0.5.2
         version: 0.5.2

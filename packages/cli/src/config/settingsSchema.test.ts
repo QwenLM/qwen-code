@@ -813,11 +813,11 @@ describe('SettingsSchema', () => {
       ]);
     });
 
-    it('defines skills.listing as a restart-required names/full enum defaulting to names', () => {
+    it('defines skills.listing as a restart-required names/full enum defaulting to full', () => {
       const listing = getSettingsSchema().skills.properties.listing;
 
       expect(listing.type).toBe('enum');
-      expect(listing.default).toBe('names');
+      expect(listing.default).toBe('full');
       expect(listing.requiresRestart).toBe(true);
       expect(listing.options?.map((option) => option.value)).toEqual([
         'names',
@@ -1024,6 +1024,11 @@ describe('SettingsSchema', () => {
       expect(serve.maxConcurrentSubSessionsTotal.maximum).toBe(
         MAX_TRACKED_SPAWNED_SESSIONS,
       );
+      expect(serve.autofixPr.properties.maxConcurrentRounds.type).toBe(
+        'integer',
+      );
+      expect(serve.autofixPr.properties.maxConcurrentRounds.minimum).toBe(1);
+      expect(serve.autofixPr.properties.maxConcurrentRounds.maximum).toBe(16);
     });
 
     it('should infer Settings type correctly', () => {

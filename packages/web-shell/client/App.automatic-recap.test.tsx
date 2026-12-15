@@ -58,9 +58,7 @@ describe('App automatic recap', () => {
       recap.resolve({ sessionId: 'session-1', recap: 'Manual recap' });
       await recap.promise;
     });
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Manual recap'),
-    ]);
+    expect(visibleRecapTexts()).toEqual(['Manual recap']);
     expect(getAutoRecap(container)).toBeNull();
   });
 
