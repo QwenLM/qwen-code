@@ -963,15 +963,28 @@ export class LoggingContentGenerator implements ContentGenerator {
 
     // Idle timeout: if no chunks arrive for this duration the consumer has
     // likely abandoned the generator without calling .return(). Close the
-    // span so it doesn't leak forever. The timer resets on every chunk,
-    // so legitimately long-running streams are never affected.
+    // span so it doesn't leak forever. Every chunk restarts the wait, so
+    // legitimately long-running streams are never affected. The timer is armed
+    // once and re-arms itself until no chunk has arrived for the full duration,
+    // which is cheaper than clearing and recreating it on every chunk.
     const STREAM_IDLE_TIMEOUT_MS = 5 * 60_000; // 5 minutes
     let spanEndTimeout: ReturnType<typeof setTimeout> | undefined;
+    let lastChunkAt = 0;
     const resetSpanTimeout = span
       ? () => {
           if (spanEndedByTimeout) return;
-          if (spanEndTimeout !== undefined) clearTimeout(spanEndTimeout);
-          spanEndTimeout = setTimeout(() => {
+          lastChunkAt = performance.now();
+          if (spanEndTimeout !== undefined) return;
+          const onIdle = () => {
+            const idleFor = performance.now() - lastChunkAt;
+            if (idleFor < STREAM_IDLE_TIMEOUT_MS) {
+              spanEndTimeout = setTimeout(
+                onIdle,
+                STREAM_IDLE_TIMEOUT_MS - idleFor,
+              );
+              spanEndTimeout.unref();
+              return;
+            }
             refreshLateUsageMetadata();
             const cancelled =
               abortedBeforeStreamCompletion &&
@@ -1033,7 +1046,8 @@ export class LoggingContentGenerator implements ContentGenerator {
             }
             spanEndedByTimeout = true;
             abortSignal?.removeEventListener('abort', markStreamAborted);
-          }, STREAM_IDLE_TIMEOUT_MS);
+          };
+          spanEndTimeout = setTimeout(onIdle, STREAM_IDLE_TIMEOUT_MS);
           spanEndTimeout.unref();
         }
       : undefined;

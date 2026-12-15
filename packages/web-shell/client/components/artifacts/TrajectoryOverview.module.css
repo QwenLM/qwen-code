@@ -33,7 +33,7 @@
 .labels {
   position: relative;
   border-inline-end: 1px solid var(--border);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.05;
   color: var(--muted-foreground);
 }
@@ -57,6 +57,21 @@
 
 .labels span:nth-child(3) {
   top: 39px;
+}
+
+.overview[data-lanes='2'] {
+  .labels span:first-child {
+    top: 6px;
+  }
+  .labels span:nth-child(2) {
+    top: 36px;
+  }
+  .span[data-lane='0'] {
+    --lane-offset: 5px;
+  }
+  .span[data-lane='1'] {
+    --lane-offset: 35px;
+  }
 }
 
 .plot {
@@ -191,7 +206,7 @@
   justify-content: space-between;
   align-items: center;
   padding: 0 6px;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
@@ -223,7 +238,7 @@
   padding: 2px 5px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: 11px;
   cursor: pointer;
 }
 
@@ -241,7 +256,7 @@
   overflow: hidden;
   padding: 0 6px;
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: 11px;
   white-space: nowrap;
 }
 
@@ -285,25 +300,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
+  width: 24px;
+  height: 24px;
   padding: 0;
-  border: none;
-  border-radius: 3px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
   background: transparent;
-  color: var(--muted-foreground);
+  color: var(--foreground);
   cursor: pointer;
-}
-
-/* A 24px target around the 14px box. */
-.zoomButton::after {
-  content: '';
-  position: absolute;
-  inset: -5px;
-}
-
-.zoomButton:last-of-type {
-  margin-inline-end: 0;
 }
 
 .srOnly {
