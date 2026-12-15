@@ -73,6 +73,7 @@ import {
   goalRequiresExactPermit,
   PAUSED_GOAL_SYSTEM_REMINDER,
   sameGoalPermit,
+  type GoalExpectedVersion,
   type GoalTurnPermit,
 } from '../goals/goal-protocol.js';
 import {
@@ -103,6 +104,10 @@ import {
   restorableAskUserQuestionCallIds,
 } from './ask-user-question-restore.js';
 import { getRecentGitStatus } from '../utils/gitUtils.js';
+import {
+  buildWorkingDirectoryChangedContent,
+  ClientGitStatusState,
+} from '../utils/git-status-cache.js';
 import {
   assembleSystemPrompt,
   getArenaSystemReminder,
@@ -320,6 +325,7 @@ function hostContinuationOptions(
     // turn's pending block. The owning turn's own continuations carry no flag
     // and keep draining.
     ...(options?.isConcurrentSideQuery && { isConcurrentSideQuery: true }),
+    ...(options?.heldGoal && { heldGoal: options.heldGoal }),
     // A Goal turn's continuation runs under the same permit.
     ...(options?.goalPermit && {
       goalPermit: options.goalPermit,
@@ -367,6 +373,7 @@ export type UserTurnRecord =
       message: PartListUnion;
       displayText?: string;
       backgroundTask?: NotificationRecordPayload['backgroundTask'];
+      deliveredTurn?: boolean;
     };
 
 /**
@@ -407,7 +414,15 @@ export function recordUserTurn(config: Config, record: UserTurnRecord): void {
       recorder?.recordCronPrompt(record.message, record.displayText);
       break;
     case 'notification':
-      if (record.backgroundTask !== undefined) {
+      if (record.deliveredTurn) {
+        recorder?.recordNotification(
+          record.message,
+          record.displayText,
+          record.backgroundTask,
+          undefined,
+          true,
+        );
+      } else if (record.backgroundTask !== undefined) {
         recorder?.recordNotification(
           record.message,
           record.displayText,
@@ -513,6 +528,8 @@ export interface SendMessageOptions {
   todoWorkChainId?: string;
   /** Model override from skill execution. When present, overrides the session model for this turn. */
   modelOverride?: string;
+  /** The user turn and its continuations run outside this host-held Goal. */
+  heldGoal?: GoalExpectedVersion;
   /** Exact runtime permit authorizing this Goal-bound turn. */
   goalPermit?: GoalTurnPermit;
   /** Stable key used by the runtime to bind recursive segments to one permit. */
@@ -764,7 +781,7 @@ export class LlmClient {
   private readonly stopHookChains = new Map<string, StopHookChain>();
   private toolCallCount = 0;
   private skillsModifiedInSession = false;
-  private cachedGitStatus: string | null | undefined;
+  private readonly gitStatusState = new ClientGitStatusState();
   private readonly surfacedRelevantAutoMemoryPaths = new Set<string>();
   private shutdownRequested = false;
   private readonly settledSteerInputs = new WeakSet<SteerInput>();
@@ -2290,7 +2307,7 @@ export class LlmClient {
 
     this.initializedSessionId = undefined;
     this.surfacedRelevantAutoMemoryPaths.clear();
-    this.cachedGitStatus = undefined;
+    this.gitStatusState.invalidate();
     this.lastApiCompletionTimestamp = null;
     this.lastHookMicrocompactionTimestamp = null;
     this.recentCompletedToolNames = [];
@@ -2361,20 +2378,15 @@ export class LlmClient {
     this.surfacedRelevantAutoMemoryPaths.clear();
     this.lastDeliveredMemoryTreeRevision = undefined;
     this.config.getMemoryManager().resetMemoryBodyStateForSession();
-    this.cachedGitStatus = undefined;
+    this.gitStatusState.invalidate();
     await this.refreshSystemInstruction();
-    const gitStatus = this.getCachedGitStatus();
-    const context: Content = {
-      role: 'user',
-      parts: [
-        {
-          text:
-            `The session's working directory has changed from ${oldDir} to ${newDir} via /cd. ` +
-            `The startup directory context above is stale. All tool calls and relative paths now resolve from ${newDir}.`,
-        },
-        ...(gitStatus ? [{ text: wrapSystemReminder(gitStatus) }] : []),
-      ],
-    };
+    const gitStatus = await this.gitStatusState.getAsync(this.config, true);
+    const context: Content = buildWorkingDirectoryChangedContent(
+      oldDir,
+      newDir,
+      gitStatus,
+      wrapSystemReminder,
+    );
     const chat = this.getChat();
     const pendingQuestion = chat.peekLastHistoryEntry();
     if (findRestorableAskUserQuestion(pendingQuestion)) {
@@ -2403,21 +2415,13 @@ export class LlmClient {
   }
 
   private getCachedGitStatus(): string | null {
-    if (
-      this.config.getExecutionEnvironment?.() ||
-      this.config.getShellExecutionSandbox?.()
-    ) {
-      // Even git status can execute repository-configured filters on the host.
-      return null;
-    }
-    if (this.cachedGitStatus === undefined) {
-      // Git status (branch + recent commits) for the main agent's startup
-      // prelude, so it treats version history as authoritative context.
-      // Only injected when cwd is a git repo.
-      this.cachedGitStatus = getRecentGitStatus(this.config.getCwd());
-    }
-    return this.cachedGitStatus;
+    return this.gitStatusState.getSync(this.config, getRecentGitStatus);
   }
+
+  // Bound outside startChat() so its V8 Context never pins local `history`.
+  private readonly resolveMainSessionSystemInstruction = (
+    model?: string,
+  ): string => this.getMainSessionSystemInstruction(model);
 
   private getMainSessionSystemInstruction(
     model = getSystemPromptModel(
@@ -2612,7 +2616,9 @@ export class LlmClient {
     const boundedPercent = Math.min(thresholdPercent, 100);
     const contextWindow =
       this.config.getContentGeneratorConfig()?.contextWindowSize ??
-      tokenLimit(this.config.getModel(), 'input');
+      tokenLimit(this.config.getModel(), 'input', {
+        baseUrl: this.config.getContentGeneratorConfig()?.baseUrl,
+      });
     if (!contextWindow || contextWindow <= 0) {
       return;
     }
@@ -3239,9 +3245,9 @@ export class LlmClient {
       );
       [history, snapshotEntries] = await profiler.time(
         'initial_chat_history',
-        () =>
+        async () =>
           getInitialChatHistory(this.config, extraHistory, {
-            gitStatus: this.getCachedGitStatus(),
+            gitStatus: await this.gitStatusState.getAsync(this.config),
           }),
       );
       this.config
@@ -3273,8 +3279,8 @@ export class LlmClient {
             uiTelemetryService,
           ),
       );
-      chat.setSystemInstructionResolver((model) =>
-        this.getMainSessionSystemInstruction(model),
+      chat.setSystemInstructionResolver(
+        this.resolveMainSessionSystemInstruction,
       );
       chat.enableManualPlanExitNotices();
       chat.enableCodeModeSessionOwnership();
@@ -4742,9 +4748,19 @@ export class LlmClient {
         goalOrigin = 'user';
       }
 
-      const goalRequiresPermit = goalRuntime
-        ? goalRequiresExactPermit(goalRuntime.getSnapshot())
-        : false;
+      const snapshot = goalRuntime?.getSnapshot();
+      const heldUserTurn =
+        options?.heldGoal &&
+        (messageType === SendMessageType.UserQuery ||
+          messageType === SendMessageType.ToolResult ||
+          messageType === SendMessageType.Steer ||
+          messageType === SendMessageType.Retry ||
+          messageType === SendMessageType.Hook) &&
+        snapshot?.activity === 'idle' &&
+        snapshot.goal?.goalId === options.heldGoal.goalId &&
+        snapshot.goal.revision === options.heldGoal.revision;
+      const goalRequiresPermit =
+        snapshot && !heldUserTurn && goalRequiresExactPermit(snapshot);
       if (goalPermit) {
         if (!goalRuntime || !goalTurnKey) {
           throw new Error('Goal turn admission is unavailable');
@@ -5303,6 +5319,8 @@ export class LlmClient {
           !this.backgroundInteractionPromptIds.has(prompt_id),
         options?.ledgerTurnKey,
         options?.retractToolCallsOnRetry,
+        messageType === SendMessageType.Notification ||
+          messageType === SendMessageType.Teammate,
       );
 
       // Assemble the outgoing request. IDE context is merged into the

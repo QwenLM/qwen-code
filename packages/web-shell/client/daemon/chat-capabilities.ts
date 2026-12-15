@@ -223,6 +223,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   extension_git_credentials: [],
   extension_local_path_install: [],
   local_extension_atomic_update_v1: [],
+  versioned_workspace_extensions: [],
   workspace_persisted_transcript: [],
   workspace_session_export: ['sessionOps'],
   workspace_archived_session_export: ['sessionOps'],
@@ -231,6 +232,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   restart_recovery: [],
   workspace_session_metadata: ['sessionOps'],
   session_pr_refresh: [],
+  session_pr_actions: [],
   session_worktree_persistence_v1: [],
   session_worktree_reset_v1: [],
   session_worktree_restore_v1: [],
@@ -246,4 +248,5 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   realtime_voice_web: [],
   web_terminal: ['terminal'],
   session_search_stream: [],
+  session_automatic_memory_opt_out: [],
 };

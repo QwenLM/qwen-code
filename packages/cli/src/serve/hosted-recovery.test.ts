@@ -15,6 +15,7 @@ import { ManagedHookActivationController } from '@qwen-code/qwen-code-core/manag
 import { collectNestedResourceRefs } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { LlmPreparedRequest } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import type { Part } from '@google/genai';
+import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import {
   hostedRuntimeSessionId,
   HostedWorkspaceBroker,
@@ -979,7 +980,7 @@ it('retracts only the original streamed message after replacement, once', async 
   }
 });
 
-it.each([true, false, 'image-history'])(
+it.each([true, false, 'image-history', 'atomic'])(
   'recognizes committed final output as terminal-only compensation (saved request=%s)',
   async (saved) => {
     const f = await fixture();
@@ -1005,23 +1006,7 @@ it.each([true, false, 'image-history'])(
         undefined,
         { bootId: 'source-boot', eventEpoch: 'source-epoch' },
       );
-      await new ManagedHookActivationController(f.session).runTurn(
-        f.promptId,
-        async (scope) => {
-          const finish = await scope.beginMainAttempt(
-            'fixture',
-            saved
-              ? await publishHostedModelRequest(f.session, request)
-              : undefined,
-          );
-          await finish(true, {});
-        },
-      );
-      if (saved === 'image-history')
-        expect(
-          await findHostedModelRequest(f.session, f.promptId),
-        ).toBeUndefined();
-      await f.session.sink.write({
+      const record: ChatRecord = {
         uuid: request.messageId,
         parentUuid: null,
         sessionId: f.session.authority.sessionHeader.sessionKey.sessionId,
@@ -1032,7 +1017,24 @@ it.each([true, false, 'image-history'])(
         cwd: '/fixture',
         version: 'test',
         message: { role: 'model', parts: [{ text: 'already committed' }] },
-      });
+      };
+      await new ManagedHookActivationController(f.session).runTurn(
+        f.promptId,
+        async (scope) => {
+          const finish = await scope.beginMainAttempt(
+            'fixture',
+            saved
+              ? await publishHostedModelRequest(f.session, request)
+              : undefined,
+          );
+          await finish(true, {}, saved === 'atomic' ? record : undefined);
+        },
+      );
+      if (saved === 'image-history')
+        expect(
+          await findHostedModelRequest(f.session, f.promptId),
+        ).toBeUndefined();
+      if (saved !== 'atomic') await f.session.sink.write(record);
       expect(
         await findHostedModelRequest(f.session, f.promptId),
       ).toBeUndefined();

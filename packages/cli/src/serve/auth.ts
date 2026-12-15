@@ -350,10 +350,10 @@ export function allowOriginCors(
   // (DAEMON-001): it must survive preflight AND be readable from the
   // response, or cross-origin clients silently lose stale-cursor detection.
   const allowedHeaders =
-    'Authorization, Content-Type, Cache-Control, X-Qwen-Client-Id, Last-Event-ID, X-Qwen-Event-Epoch, X-Qwen-Mux-Stream-Token, If-None-Match';
+    'Authorization, Content-Type, Cache-Control, X-Qwen-Client-Id, Last-Event-ID, X-Qwen-Event-Epoch, X-Qwen-Mux-Stream-Token, If-None-Match, traceparent, tracestate, X-Request-Id';
   const maxAgeSeconds = '86400';
   const exposedHeaders =
-    'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id, X-Qwen-Mux-Stream-Token';
+    'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id, X-Qwen-Mux-Stream-Token, X-Request-Id, X-Trace-Id';
   return (req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
     if (!origin) {
@@ -826,4 +826,30 @@ export function createMutationGate(
   };
   return (opts: MutationGateOptions = {}): RequestHandler =>
     opts.strict ? strictDenier : passthrough;
+}
+
+/**
+ * Predicate for process-global daemon control routes (`/daemon/update`,
+ * `/daemon/cleanup`) that require the primary listener and runtime credential
+ * (or an open primary listener when no runtime token is configured).
+ */
+export function createPrimaryRuntimeCredentialGate(
+  runtimeToken: string | undefined,
+): (req: Request) => boolean {
+  const credentials = singleTokenCredentials(runtimeToken);
+  return (req: Request): boolean => {
+    const listener = listenerIdentityOf(req);
+    if (listener.kind !== 'primary') return false;
+    if (credentials.isOpen(listener)) return true;
+    const header = req.headers.authorization ?? '';
+    const separator = header.indexOf(' ');
+    return (
+      separator > 0 &&
+      header.slice(0, separator).toLowerCase() === 'bearer' &&
+      credentials.verify(
+        header.slice(separator + 1).replace(/^[ \t]+/, ''),
+        listener,
+      )
+    );
+  };
 }

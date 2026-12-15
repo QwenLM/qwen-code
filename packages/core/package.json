@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/qwen-code-core",
   "private": true,
-  "version": "0.29.10",
+  "version": "0.30.2",
   "description": "Qwen Code Core",
   "repository": {
     "type": "git",
@@ -146,6 +146,7 @@
     "fast-levenshtein": "^2.0.6",
     "fast-uri": "^3.1.9",
     "fdir": "^6.4.6",
+    "fflate": "^0.8.2",
     "fzf": "^0.5.2",
     "glob": "^14.0.6",
     "google-auth-library": "^10.5.0",
