@@ -1028,6 +1028,13 @@ fn two() {}`;
     expect(findings(baseline, baseline.replace('"hi"', '"ho"'))).toEqual(
       expect.arrayContaining([expect.stringContaining('string content "hi"')]),
     );
+    const rawQuote = 'fn f() -> u32 { let s = r#"a"b"#; 1 }';
+    expect(findings(rawQuote, rawQuote)).toEqual([]);
+    expect(
+      findings(rawQuote, rawQuote.replace('a"b', 'a b')).filter((finding) =>
+        finding.includes('string content'),
+      ),
+    ).toHaveLength(1);
   });
 
   it('clears macro body ownership after a one-line macro before a braced trait', () => {

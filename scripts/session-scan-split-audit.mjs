@@ -201,7 +201,7 @@ function maskComments(lines, documentation = [], literals = []) {
       }
       if (rawHashes >= 0) {
         out[i] = ' ';
-        if (ch !== '"') literalLine[i] = ch;
+        literalLine[i] = ch;
         if (
           ch === '"' &&
           line.slice(i + 1, i + 1 + rawHashes) === '#'.repeat(rawHashes)
