@@ -1,0 +1,252 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {
+  DaemonGitWorktree,
+  DaemonGitWorktreeStatus,
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+
+export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type WorktreeStatusEntry =
+  | { kind: 'loading' }
+  | { kind: 'ready'; data: DaemonGitWorktreeStatus }
+  | { kind: 'error' };
+
+export type WorktreeGovernanceFilter =
+  | 'all'
+  | 'safe'
+  | 'terminalPr'
+  | 'noSession'
+  | 'clean'
+  | 'dirty'
+  | 'stale7d';
+
+export const WORKTREE_GOVERNANCE_FILTERS: readonly WorktreeGovernanceFilter[] =
+  ['all', 'safe', 'terminalPr', 'noSession', 'clean', 'dirty', 'stale7d'];
+
+export type WorktreeSafetyBlockReason =
+  | 'main'
+  | 'current_workspace'
+  | 'bare'
+  | 'locked'
+  | 'running_session'
+  | 'dirty'
+  | 'status_pending'
+  | 'status_unavailable';
+
+export type WorktreeTerminalPrState = 'merged' | 'closed' | null;
+
+export interface WorktreeGovernanceEntry {
+  worktree: DaemonGitWorktree;
+  sessions: readonly DaemonSessionSummary[];
+  status: WorktreeStatusEntry | undefined;
+  isPrunable: boolean;
+  isClean: boolean;
+  isDirty: boolean;
+  dirtyCount: number;
+  hasRunningSession: boolean;
+  hasNoSession: boolean;
+  terminalPrState: WorktreeTerminalPrState;
+  hasMergedOrClosedPr: boolean;
+  lastActivityMs: number | null;
+  isStale7d: boolean;
+  isSafeToClean: boolean;
+  blockReason: WorktreeSafetyBlockReason | null;
+}
+
+export type WorktreeGovernanceCounts = Record<WorktreeGovernanceFilter, number>;
+
+export function getWorktreeDisplayName(worktree: DaemonGitWorktree): string {
+  return (
+    worktree.slug ??
+    worktree.branch ??
+    worktree.path.split(/[/\\]/).filter(Boolean).at(-1) ??
+    worktree.path
+  );
+}
+
+export function isSessionRunningOrActive(
+  session: DaemonSessionSummary,
+): boolean {
+  return (
+    session.hasActivePrompt === true ||
+    (session.pendingPromptCount ?? 0) > 0 ||
+    session.activeWorkState === 'active' ||
+    session.hasRunningBackgroundTasks === true ||
+    session.isWaitingForPermission === true ||
+    session.isWaitingForUserQuestion === true ||
+    (session.pendingInteractionCount ?? 0) > 0
+  );
+}
+
+function parseTimestampMs(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function latestSessionActivityMs(
+  sessions: readonly DaemonSessionSummary[],
+): number | null {
+  let latest: number | null = null;
+  for (const session of sessions) {
+    for (const candidate of [
+      session.recencyAt,
+      session.lastUserPromptAt,
+      session.updatedAt,
+      session.createdAt,
+    ]) {
+      const ts = parseTimestampMs(candidate);
+      if (ts !== null && (latest === null || ts > latest)) {
+        latest = ts;
+      }
+    }
+  }
+  return latest;
+}
+
+function classifyTerminalPrState(
+  sessions: readonly DaemonSessionSummary[],
+): WorktreeTerminalPrState {
+  const allPrs: DaemonSessionPrInfo[] = [];
+  for (const session of sessions) {
+    if (session.prs && session.prs.length > 0) {
+      allPrs.push(...session.prs);
+    }
+  }
+  if (allPrs.length === 0) return null;
+  const ownedPrs = allPrs.filter((pr) => pr.source !== 'review');
+  const relevant = ownedPrs.length > 0 ? ownedPrs : allPrs;
+  let hasMerged = false;
+  for (const pr of relevant) {
+    if (pr.state === 'merged') {
+      hasMerged = true;
+    } else if (pr.state !== 'closed') {
+      return null;
+    }
+  }
+  return hasMerged ? 'merged' : 'closed';
+}
+
+function computeDirtyCount(status: DaemonGitWorktreeStatus): number {
+  return (
+    (status.staged ?? 0) +
+    (status.unstaged ?? 0) +
+    (status.untracked ?? 0) +
+    (status.conflicted ?? 0)
+  );
+}
+
+export function classifyWorktreeGovernance(
+  worktree: DaemonGitWorktree,
+  status: WorktreeStatusEntry | undefined,
+  sessions: readonly DaemonSessionSummary[],
+  nowMs: number = Date.now(),
+): WorktreeGovernanceEntry {
+  const isPrunable = worktree.prunable !== undefined;
+  const hasRunningSession = sessions.some(isSessionRunningOrActive);
+  const hasNoSession = !worktree.isMain && sessions.length === 0;
+  const terminalPrState = classifyTerminalPrState(sessions);
+  const hasMergedOrClosedPr = terminalPrState !== null;
+  const lastActivityMs = latestSessionActivityMs(sessions);
+  const isStale7d =
+    lastActivityMs !== null &&
+    !hasRunningSession &&
+    nowMs - lastActivityMs >= SEVEN_DAYS_MS;
+
+  const readyAvailable =
+    status?.kind === 'ready' && status.data.available === true;
+  const dirtyCount = readyAvailable ? computeDirtyCount(status.data) : 0;
+  const isClean = readyAvailable && dirtyCount === 0;
+  const isDirty = readyAvailable && dirtyCount > 0;
+
+  let blockReason: WorktreeSafetyBlockReason | null = null;
+  if (worktree.isMain) {
+    blockReason = 'main';
+  } else if (worktree.isWorkspace) {
+    blockReason = 'current_workspace';
+  } else if (worktree.bare) {
+    blockReason = 'bare';
+  } else if (worktree.locked !== undefined) {
+    blockReason = 'locked';
+  } else if (hasRunningSession) {
+    blockReason = 'running_session';
+  } else if (!isPrunable) {
+    if (status === undefined || status.kind === 'loading') {
+      blockReason = 'status_pending';
+    } else if (!readyAvailable) {
+      blockReason = 'status_unavailable';
+    } else if (isDirty) {
+      blockReason = 'dirty';
+    }
+  }
+
+  return {
+    worktree,
+    sessions,
+    status,
+    isPrunable,
+    isClean,
+    isDirty,
+    dirtyCount,
+    hasRunningSession,
+    hasNoSession,
+    terminalPrState,
+    hasMergedOrClosedPr,
+    lastActivityMs,
+    isStale7d,
+    isSafeToClean: blockReason === null,
+    blockReason,
+  };
+}
+
+export function matchesGovernanceFilter(
+  entry: WorktreeGovernanceEntry,
+  filter: WorktreeGovernanceFilter,
+): boolean {
+  switch (filter) {
+    case 'all':
+      return true;
+    case 'safe':
+      return entry.isSafeToClean;
+    case 'terminalPr':
+      return entry.hasMergedOrClosedPr;
+    case 'noSession':
+      return entry.hasNoSession;
+    case 'clean':
+      return entry.isClean;
+    case 'dirty':
+      return entry.isDirty;
+    case 'stale7d':
+      return entry.isStale7d;
+  }
+}
+
+export function computeGovernanceCounts(
+  entries: readonly WorktreeGovernanceEntry[],
+): WorktreeGovernanceCounts {
+  const counts: WorktreeGovernanceCounts = {
+    all: entries.length,
+    safe: 0,
+    terminalPr: 0,
+    noSession: 0,
+    clean: 0,
+    dirty: 0,
+    stale7d: 0,
+  };
+  for (const entry of entries) {
+    if (entry.isSafeToClean) counts.safe += 1;
+    if (entry.hasMergedOrClosedPr) counts.terminalPr += 1;
+    if (entry.hasNoSession) counts.noSession += 1;
+    if (entry.isClean) counts.clean += 1;
+    if (entry.isDirty) counts.dirty += 1;
+    if (entry.isStale7d) counts.stale7d += 1;
+  }
+  return counts;
+}
