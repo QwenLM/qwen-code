@@ -8899,6 +8899,74 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it('rejects enabling an MCP server covered by an exclusion glob', async () => {
+    const server = {
+      command: 'node',
+      args: ['server.js'],
+      scope: 'project' as const,
+    };
+    const discover = vi.fn().mockResolvedValue(undefined);
+    let workspaceExcluded = ['aone*'];
+    let sessionExcluded = ['aone*'];
+    mockConfig = {
+      ...mockConfig,
+      getMcpServers: vi.fn().mockReturnValue({ aone: server }),
+      getExcludedMcpServers: vi.fn(() => workspaceExcluded),
+      setExcludedMcpServers: vi.fn((next: string[]) => {
+        workspaceExcluded = next;
+      }),
+      getToolRegistry: vi.fn().mockReturnValue({
+        discoverToolsForServer: discover,
+      }),
+      getTargetDir: vi.fn().mockReturnValue('/tmp'),
+    } as unknown as Config;
+    const innerConfig = await setupSessionMocks('glob-excluded-session');
+    Object.assign(innerConfig, {
+      getMcpServers: vi.fn().mockReturnValue({ aone: server }),
+      getExcludedMcpServers: vi.fn(() => sessionExcluded),
+      setExcludedMcpServers: vi.fn((next: string[]) => {
+        sessionExcluded = next;
+      }),
+      getToolRegistry: vi.fn().mockReturnValue({
+        discoverToolsForServer: discover,
+      }),
+    });
+    const { agent, agentPromise } = await bootAcpAgent();
+    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    const actionSettings = {
+      ...makeSessionSettings(),
+      forScope: vi.fn((scope: SettingScope) => ({
+        settings:
+          scope === SettingScope.User
+            ? { mcp: { excluded: ['aone*'] } }
+            : { mcpServers: {} },
+      })),
+      setValue: vi.fn(),
+    } as unknown as LoadedSettings;
+    vi.mocked(loadSettings).mockImplementation(() => actionSettings);
+
+    const error = await agent
+      .extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+        serverName: 'aone',
+        action: 'enable',
+      })
+      .catch((e: unknown) => e);
+
+    expect(error).toMatchObject({
+      message: expect.stringContaining(
+        'MCP server is excluded by pattern: aone*',
+      ),
+      errorKind: 'mcp_excluded_by_pattern',
+      patterns: ['aone*'],
+    });
+    expect(actionSettings.setValue).not.toHaveBeenCalled();
+    expect(workspaceExcluded).toEqual(['aone*']);
+    expect(discover).not.toHaveBeenCalled();
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
   it('releases a Todo Stop Guard that yielded to a cancelled FIFO prompt', async () => {
     const sessionId = '11111111-1111-1111-1111-111111111111';
     await setupSessionMocks(sessionId);

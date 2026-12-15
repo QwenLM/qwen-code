@@ -1912,6 +1912,37 @@ describe('applyMcpServerAction (real server actions)', () => {
     expect(result.message).toContain('Enabled');
   });
 
+  it('refuses enable when a glob exclusion still covers the server', async () => {
+    const discoverToolsForServer = vi.fn(async () => {});
+    const setExcludedMcpServers = vi.fn();
+    const config = stubConfig({
+      getMcpServers: (() => ({
+        'srv-1': {},
+      })) as unknown as Config['getMcpServers'],
+      getToolRegistry: (() => ({
+        discoverToolsForServer,
+      })) as unknown as Config['getToolRegistry'],
+      getExcludedMcpServers: (() => [
+        'srv-*',
+      ]) as unknown as Config['getExcludedMcpServers'],
+      setExcludedMcpServers,
+    } as Partial<Config>);
+    const { settings, written } = createFakeSettings({
+      user: { mcp: { excluded: ['srv-*'] } } as Settings,
+    });
+    const result = await applyMcpServerAction(
+      config,
+      settings,
+      serverInfo({ name: 'srv-1', isDisabled: true }),
+      'toggle-disable',
+    );
+    expect(result.changed).toBe(false);
+    expect(result.message).toContain('excluded by pattern(s) srv-*');
+    expect(discoverToolsForServer).not.toHaveBeenCalled();
+    expect(setExcludedMcpServers).not.toHaveBeenCalled();
+    expect(written).toEqual([]);
+  });
+
   it('clear-auth deletes stored tokens and disconnects', async () => {
     const { MCPOAuthTokenStorage } = await import('@qwen-code/qwen-code-core');
     const deleteCredentials = vi
