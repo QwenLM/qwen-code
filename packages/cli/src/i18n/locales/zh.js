@@ -3040,4 +3040,5 @@ export default {
     '记忆仅为建议性上下文，并非强制规则。必须强制执行的规则请使用 /permissions。',
   'advisory context only; use /permissions for enforced rules':
     '仅为建议性上下文；强制规则请使用 /permissions',
+  'Plugin selection requires an interactive terminal.': '插件选择需要交互式终端。',
 };

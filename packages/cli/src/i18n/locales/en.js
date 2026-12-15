@@ -3182,4 +3182,5 @@ export default {
     'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.',
   'advisory context only; use /permissions for enforced rules':
     'advisory context only; use /permissions for enforced rules',
+  'Plugin selection requires an interactive terminal.': 'Plugin selection requires an interactive terminal.',
 };

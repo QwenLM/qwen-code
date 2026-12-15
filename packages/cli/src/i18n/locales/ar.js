@@ -3121,4 +3121,5 @@ export default {
     'الذكريات سياق استشاري فقط وليست قواعد ملزمة. استخدم /permissions للقواعد التي يجب فرضها.',
   'advisory context only; use /permissions for enforced rules':
     'سياق استشاري فقط؛ استخدم /permissions للقواعد الملزمة',
+  'Plugin selection requires an interactive terminal.': 'اختيار المكوّن الإضافي يتطلب طرفية تفاعلية.',
 };

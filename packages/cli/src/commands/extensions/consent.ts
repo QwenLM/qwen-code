@@ -50,6 +50,10 @@ export async function requestChoicePluginNonInteractive(
     throw new Error(t('No plugins available in this marketplace.'));
   }
 
+  if (!process.stdin.isTTY) {
+    throw new Error(t('Plugin selection requires an interactive terminal.'));
+  }
+
   // Build choices for prompts select
 
   const choices = plugins.map((plugin) => ({

@@ -3220,4 +3220,5 @@ export default {
     'Записи памяти — это рекомендательный контекст, а не обязательные правила. Для правил, которые должны строго соблюдаться, используйте /permissions.',
   'advisory context only; use /permissions for enforced rules':
     'только рекомендательный контекст; для обязательных правил используйте /permissions',
+  'Plugin selection requires an interactive terminal.': 'Выбор плагина требует интерактивного терминала.',
 };

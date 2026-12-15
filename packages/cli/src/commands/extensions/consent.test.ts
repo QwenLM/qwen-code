@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import stripAnsi from 'strip-ansi';
 import { HookType } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
@@ -433,8 +433,40 @@ describe('requestConsentOrFail', () => {
 });
 
 describe('requestChoicePluginNonInteractive', () => {
+  let originalIsTTY: PropertyDescriptor | undefined;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    originalIsTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+    Object.defineProperty(process.stdin, 'isTTY', {
+      configurable: true,
+      value: true,
+    });
+  });
+
+  afterEach(() => {
+    if (originalIsTTY) {
+      Object.defineProperty(process.stdin, 'isTTY', originalIsTTY);
+    } else {
+      delete (process.stdin as { isTTY?: boolean }).isTTY;
+    }
+  });
+
+  it('should reject when stdin is not a terminal', async () => {
+    Object.defineProperty(process.stdin, 'isTTY', {
+      configurable: true,
+      value: false,
+    });
+    const marketplace: ClaudeMarketplaceConfig = {
+      name: 'test-marketplace',
+      owner: { name: 'Test Owner', email: 'test@example.com' },
+      plugins: [{ name: 'plugin1', version: '1.0.0', source: 'src1' }],
+    };
+
+    await expect(
+      requestChoicePluginNonInteractive(marketplace),
+    ).rejects.toThrow('Plugin selection requires an interactive terminal.');
+    expect(prompts).not.toHaveBeenCalled();
   });
 
   it('should throw error when plugins array is empty', async () => {

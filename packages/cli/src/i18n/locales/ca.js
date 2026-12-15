@@ -2968,4 +2968,5 @@ export default {
     'Espai o d per commutar · Esc per tornar',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Per afegir o modificar hooks, editeu settings.json directament o demaneu-ho a Qwen Code.',
+  'Plugin selection requires an interactive terminal.': 'La selecció del complement requereix una terminal interactiva.',
 };

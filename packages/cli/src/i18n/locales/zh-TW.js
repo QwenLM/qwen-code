@@ -2847,4 +2847,5 @@ export default {
     '記憶僅為建議性上下文，並非強制規則。必須強制執行的規則請使用 /permissions。',
   'advisory context only; use /permissions for enforced rules':
     '僅為建議性上下文；強制規則請使用 /permissions',
+  'Plugin selection requires an interactive terminal.': '外掛選擇需要互動式終端機。',
 };

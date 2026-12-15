@@ -2300,4 +2300,5 @@ export default {
     'Space または d で切り替え · Esc で戻る',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'フックを追加または変更するには、settings.json を直接編集するか、Qwen Code に尋ねてください。',
+  'Plugin selection requires an interactive terminal.': 'プラグインの選択には対話的なターミナルが必要です。',
 };

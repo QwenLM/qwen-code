@@ -2446,4 +2446,5 @@ export default {
     'Leertaste oder d zum Umschalten · Esc zum Zurückgehen',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Um Hooks hinzuzufügen oder zu ändern, bearbeiten Sie settings.json direkt oder fragen Sie Qwen Code.',
+  'Plugin selection requires an interactive terminal.': 'Die Plugin-Auswahl erfordert ein interaktives Terminal.',
 };

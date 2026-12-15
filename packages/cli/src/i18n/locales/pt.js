@@ -2425,4 +2425,5 @@ export default {
     'Espaço ou d para alternar · Esc para voltar',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'Para adicionar ou modificar hooks, edite settings.json diretamente ou pergunte ao Qwen Code.',
+  'Plugin selection requires an interactive terminal.': 'A seleção do plugin requer um terminal interativo.',
 };
