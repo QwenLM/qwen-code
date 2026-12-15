@@ -351,7 +351,20 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // preview, #20481 async user questions, #20516 turn-header follow-ups) measures
 // 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
 // merged measurement with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_150_486;
+// Merging main d987c59ed4c3 on top of that row with the
+// session-external-records branch measures 2,153,436 injected JS bytes
+// (component CSS 1,988,057, byte identical to main's own build of the same
+// base), +1,750 over main's 2,151,686. The growth is this branch's extension
+// of parseQwenAgentMessageMeta in @qwen-code/sdk-protocol/session-agents: the
+// three bounded validators for the new _meta.qwenAgentMessage fields
+// (parseFiniteTimestamp, parseAgentMessageUsage, parseRemoteTarget) and their
+// allowlist spreads are called from the parser the document entry already uses
+// to render agent turns, so they are reachable and cannot be shaken out. Only
+// first-party input grows (2,149,722 -> 2,153,724); the third-party mix is
+// unchanged (lucide-react 1,574,512, katex 601,340, react-dom 545,403) and no
+// FORBIDDEN_DOCUMENT_INPUTS violation is reported. Re-track to the actual
+// merged measurement with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_153_436;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
