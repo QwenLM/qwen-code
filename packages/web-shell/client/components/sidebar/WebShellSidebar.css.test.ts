@@ -755,12 +755,29 @@ describe('detailed row branch badge truncation', () => {
     );
   });
 
-  it('centers the touch status slot on the raised title and guards PR hover tint', () => {
+  it('keeps action-sheet detailed rows and the status dot tied to the scaled title', () => {
+    const actionText = declsOf(
+      '.sidebar[data-action-sheet] .detailedRow:not(:has(.sessionTreeToggle)) .sessionText',
+    );
+    expect(actionText.get('line-height')).toBe('1.23077');
     expect(
-      declsOf(
-        '.sidebar[data-action-sheet] .detailedRow .sessionStatusSlot',
-      ).get('top'),
-    ).toBe('12px');
+      declsOf('.sidebar[data-action-sheet] .sessionRow.detailedRow')
+        .get('grid-template-rows')
+        ?.replace(/\s+/g, ' '),
+    ).toBe('minmax(20px, auto) minmax(36px, auto)');
+    expect(
+      declsOf('.detailedRow .sessionStatusSlot')
+        .get('top')
+        ?.replace(/\s+/g, ' '),
+    ).toBe('calc(6px + var(--web-shell-text-sm, 13px) * 1.38462 / 2)');
+  });
+
+  it('centers the touch status slot on the raised title and guards PR hover tint', () => {
+    const touchStatusTop = declsOf(
+      '.sidebar[data-action-sheet] .detailedRow .sessionStatusSlot',
+    ).get('top');
+    expect(touchStatusTop).toContain('var(--web-shell-text-sm, 13px)');
+    expect(touchStatusTop).not.toBe('12px');
     const prHoverSelector =
       '.detailedRow .sessionSecondaryMeta [data-web-shell-pr-badge]:hover';
     const prHover = declsOf(prHoverSelector);

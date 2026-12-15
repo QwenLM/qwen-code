@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import postcss from 'postcss';
 import { describe, expect, it } from 'vitest';
 
 // jsdom neither computes the cascade nor lays anything out, so the pairing that
@@ -13,6 +14,7 @@ const markdownCss = readFileSync(
   fileURLToPath(new URL('./Markdown.module.css', import.meta.url)),
   'utf8',
 ).replace(/\/\*[\s\S]*?\*\//g, '');
+const markdownRoot = postcss.parse(markdownCss);
 const markdownSource = readFileSync(
   fileURLToPath(new URL('./Markdown.tsx', import.meta.url)),
   'utf8',
@@ -87,15 +89,30 @@ describe('Markdown list trailing spacing contract', () => {
     expect(headingsRule).not.toMatch(/font-size:/);
 
     const headingSize = (tags: string[]) => {
-      const selectors = tags.map((tag) => `\\.content\\s+${tag}`).join(',\\s*');
-      const pattern = new RegExp(`${selectors}\\s*\\{[^}]*\\}`, 'g');
-      return [...markdownCss.matchAll(pattern)]
-        .map((match) => match[0].match(/font-size:\s*([^;]+);/)?.[1])
-        .find(Boolean);
+      const expected = tags.map((tag) => `.content ${tag}`);
+      const sizes: string[] = [];
+      for (const node of markdownRoot.nodes) {
+        if (node.type !== 'rule') continue;
+        const selectors = node.selectors.map((selector) =>
+          selector.replace(/\s+/g, ' ').trim(),
+        );
+        if (
+          selectors.length !== expected.length ||
+          !expected.every((selector) => selectors.includes(selector))
+        ) {
+          continue;
+        }
+        node.each((child) => {
+          if (child.type === 'decl' && child.prop === 'font-size') {
+            sizes.push(child.value);
+          }
+        });
+      }
+      return sizes;
     };
-    expect(headingSize(['h1'])).toBe('1.45em');
-    expect(headingSize(['h2'])).toBe('1.25em');
-    expect(headingSize(['h3'])).toBe('1.12em');
-    expect(headingSize(['h4', 'h5', 'h6'])).toBe('1.05em');
+    expect(headingSize(['h1'])).toEqual(['1.45em']);
+    expect(headingSize(['h2'])).toEqual(['1.25em']);
+    expect(headingSize(['h3'])).toEqual(['1.12em']);
+    expect(headingSize(['h4', 'h5', 'h6'])).toEqual(['1.05em']);
   });
 });

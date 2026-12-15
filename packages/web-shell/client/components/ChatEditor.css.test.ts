@@ -638,7 +638,21 @@ describe('Composer font-scale contract', () => {
     }
   });
 
-  it('bounds the upload caption inside the scaled thumbnail so it cannot clip', () => {
+  it('pins the at-tab scroll chevron to the token and keeps its 22px box', () => {
+    const last = entries((candidate) => candidate === '.atTabScrollButton').at(
+      -1,
+    );
+    expect(last?.decls).toEqual(
+      expect.arrayContaining([
+        'width: 22px',
+        'padding: 0',
+        'font-size: var(--web-shell-text-lg, 16px)',
+        'line-height: 1',
+      ]),
+    );
+  });
+
+  it('truncates the upload caption on its own text box inside the scaled thumbnail', () => {
     expect(single('.imageThumb')).toEqual(
       expect.arrayContaining([
         'width: calc(48px * var(--web-shell-font-scale, 1))',
@@ -650,6 +664,13 @@ describe('Composer font-scale contract', () => {
       'font-size: min(var(--web-shell-text-3xs, 10px), 12px)',
     );
     expect(caption).toContain('overflow: hidden');
-    expect(caption).toContain('text-overflow: ellipsis');
+    expect(caption).not.toContain('text-overflow');
+    const captionText = normalized('.imageUploadStatusText');
+    expect(captionText).toContain('display: block');
+    expect(captionText).toContain('min-width: 0');
+    expect(captionText).toContain('max-width: 100%');
+    expect(captionText).toContain('overflow: hidden');
+    expect(captionText).toContain('text-overflow: ellipsis');
+    expect(captionText).toContain('white-space: nowrap');
   });
 });

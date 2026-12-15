@@ -36,9 +36,10 @@ export function useSyncFontScaleToElements(
 ): void {
   const { preference, scale } = useFontScale();
   const sync = useCallback(() => {
-    applyFontScaleToElement(rootRef.current, preference, scale);
+    const root = rootRef.current;
+    applyFontScaleToElement(root, preference, scale);
     applyFontScaleToElement(portalRoot, preference, scale);
-    if (portalRoot) {
+    if (portalRoot && portalRoot !== root) {
       const rootNode = portalRoot.getRootNode();
       if (typeof ShadowRoot !== 'undefined' && rootNode instanceof ShadowRoot) {
         applyFontScaleToElement(

@@ -418,27 +418,38 @@ describe('build artifact — package boundary', () => {
     });
 
     // The theme provides the ladder; the scoped block must bind every rung of
-    // it, or a larger preset leaves `text-xl` smaller than `text-base`.
-    expect([...themeTextSizes].sort()).toEqual([
-      '--text-2xl',
-      '--text-base',
-      '--text-lg',
-      '--text-sm',
-      '--text-xl',
-      '--text-xs',
-    ]);
+    // it with the exact baseline token, or a larger preset leaves `text-xl`
+    // smaller than `text-base` or silently aliases a rung to the wrong token.
+    expect([...themeTextSizes]).toEqual(
+      expect.arrayContaining([
+        '--text-xs',
+        '--text-sm',
+        '--text-base',
+        '--text-lg',
+        '--text-xl',
+        '--text-2xl',
+      ]),
+    );
+    const expectedScaleOverrides: Record<string, string> = {
+      '--text-xs': 'var(--web-shell-text-xs, 12px)',
+      '--text-sm': 'var(--web-shell-text-base, 14px)',
+      '--text-base': 'var(--web-shell-text-lg, 16px)',
+      '--text-lg': 'calc(var(--web-shell-text-lg, 16px) * 1.125)',
+      '--text-xl': 'calc(var(--web-shell-text-lg, 16px) * 1.25)',
+      '--text-2xl': 'calc(var(--web-shell-text-lg, 16px) * 1.5)',
+      '--text-3xl': 'calc(var(--web-shell-text-lg, 16px) * 1.875)',
+    };
+    const compact = (value: string | undefined) =>
+      (value ?? '').replace(/\s+/g, '');
     for (const token of themeTextSizes) {
       expect(
-        { [token]: scaleOverrides.get(token) },
+        scaleOverrides.has(token),
         `${token} must bind to the shell typography scale`,
-      ).toEqual({
-        [token]: expect.stringContaining('var(--web-shell-text-'),
-      });
-    }
-    for (const token of ['--text-lg', '--text-xl', '--text-2xl']) {
-      expect(scaleOverrides.get(token), `${token} ratio`).toMatch(
-        /^calc\(var\(--web-shell-text-lg,\s*16px\)\s*\*\s*[\d.]+\)$/,
-      );
+      ).toBe(true);
+      expect(
+        compact(scaleOverrides.get(token)),
+        `${token} must bind to its exact shell typography token`,
+      ).toBe(compact(expectedScaleOverrides[token]));
     }
   });
 

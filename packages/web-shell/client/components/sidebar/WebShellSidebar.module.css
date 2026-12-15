@@ -1672,7 +1672,7 @@ button.livePendingSession:hover {
   border-radius: 4px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   line-height: 1.4;
   text-align: start;
   cursor: pointer;
@@ -2273,7 +2273,7 @@ button.livePendingSession:hover {
 }
 
 .detailedRow .sessionStatusSlot {
-  top: 15px;
+  top: calc(6px + var(--web-shell-text-sm, 13px) * 1.38462 / 2);
 }
 
 .detailedRow .sessionSecondaryMeta {
@@ -2386,7 +2386,7 @@ button.livePendingSession:hover {
   .detailedRow:not(:has(.sessionTreeToggle))
   .sessionText {
   align-self: end;
-  line-height: 16px;
+  line-height: 1.23077;
 }
 
 /* Keep the full PR hit area below the title while raising its label. */
@@ -2407,11 +2407,14 @@ button.livePendingSession:hover {
 
 .sidebar[data-action-sheet] .sessionRow.detailedRow {
   padding-block: 0;
-  grid-template-rows: 20px 36px;
+  grid-template-rows: minmax(20px, auto) minmax(36px, auto);
 }
 
 .sidebar[data-action-sheet] .detailedRow .sessionStatusSlot {
-  top: 12px;
+  top: max(
+    calc(var(--web-shell-text-sm, 13px) * 1.23077 / 2),
+    calc(20px - var(--web-shell-text-sm, 13px) * 1.23077 / 2)
+  );
 }
 
 .sidebar[data-action-sheet] .detailedRow .sessionMetaSlot {

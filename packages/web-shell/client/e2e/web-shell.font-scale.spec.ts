@@ -30,21 +30,17 @@ async function openShell(
   testInfo: TestInfo,
   options: {
     stored?: string;
-    rootFontSize?: string;
     sessionLayout?: 'detailed';
   } = {},
 ) {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewportSize({ width: 1365, height: 1000 });
-  if (options.stored ?? options.rootFontSize ?? options.sessionLayout) {
+  if (options.stored ?? options.sessionLayout) {
     await page.addInitScript(
-      ([stored, rootFontSize, sessionLayout]) => {
+      ([stored, sessionLayout]) => {
         if (stored) {
           window.localStorage.setItem('qwen-code-web-shell-font-scale', stored);
-        }
-        if (rootFontSize) {
-          document.documentElement.style.fontSize = rootFontSize;
         }
         if (sessionLayout) {
           window.localStorage.setItem(
@@ -53,11 +49,7 @@ async function openShell(
           );
         }
       },
-      [
-        options.stored ?? '',
-        options.rootFontSize ?? '',
-        options.sessionLayout ?? '',
-      ] as const,
+      [options.stored ?? '', options.sessionLayout ?? ''] as const,
     );
   }
   const scenario = createWebShellDaemonScenario({
@@ -115,7 +107,19 @@ async function readTypography(page: Page) {
     ).find((b) => /^New (chat|session)$/.test(b.textContent?.trim() ?? ''));
     const clipped = Array.from(
       document.querySelectorAll('[data-web-shell-session-title]'),
-    ).filter((el) => el.scrollHeight - el.clientHeight > 1).length;
+    ).filter((el) => {
+      if (!el.textContent?.trim()) return false;
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const rects = Array.from(range.getClientRects());
+      if (rects.length === 0) {
+        return el.scrollHeight - el.clientHeight > 1;
+      }
+      const top = Math.min(...rects.map((rect) => rect.top));
+      const bottom = Math.max(...rects.map((rect) => rect.bottom));
+      const box = el.getBoundingClientRect();
+      return top < box.top - 0.5 || bottom > box.bottom + 0.5;
+    }).length;
     return {
       htmlFontSize: Number.parseFloat(
         getComputedStyle(document.documentElement).fontSize,
@@ -155,6 +159,8 @@ test('standard preset keeps the reading baseline and restores heading hierarchy 
   expect(m.rootAttr).toBe('standard');
   expect(m.portalAttr).toBe('standard');
   expect(m.body).toBeCloseTo(14, 1);
+  expect(m.rootBaseVar).toBe('14px');
+  expect(m.inlineCode).toBeCloseTo(13, 1);
   expect(m.composer).toBeCloseTo(14, 1);
   // Surfaces that used to inherit keep inheriting: pinning them smaller would
   // silently shrink the shell at the default preset.
@@ -199,6 +205,9 @@ test('quick switcher scales every core surface without touching the host root @s
 
   expect(largest.rootAttr).toBe('xxlarge');
   expect(largest.body).toBeCloseTo(21, 1);
+  expect(largest.rootBaseVar).toBe('21px');
+  expect(largest.inlineCode).toBeCloseTo(19.2, 1);
+  expect(largest.inlineCode!).toBeGreaterThan(base.inlineCode!);
   expect(largest.h1!).toBeGreaterThan(largest.body!);
   expect(largest.clippedTitles).toBe(0);
   // The bubble's own 1.5 leading relaxes by the shared multiplier instead of
@@ -361,4 +370,39 @@ test('detailed session rows keep their standard-preset height', async ({
   // 18px title track: the row stays 48px (6 + 18 + 20 + 4) at the default preset.
   expect(geometry).toEqual({ row: 48, slot: 26 });
   expect(errors).toEqual([]);
+});
+
+test.describe('action-sheet detailed rows', () => {
+  test.use({ hasTouch: true });
+
+  test('keeps action-sheet detailed-row titles inside their line box at xxlarge', async ({
+    page,
+  }, testInfo) => {
+    const { errors } = await openShell(page, testInfo, {
+      sessionLayout: 'detailed',
+    });
+    const sidebar = page.locator('aside[data-action-sheet]');
+    await expect(sidebar).toBeVisible();
+    const base = await readTypography(page);
+    expect(base.clippedTitles).toBe(0);
+
+    for (let step = 0; step < 3; step += 1) {
+      await page.locator(INCREASE).first().click();
+    }
+    await expect(page.locator(VALUE).first()).toHaveText('150%');
+    const largest = await readTypography(page);
+    expect(largest.rootAttr).toBe('xxlarge');
+    expect(largest.clippedTitles).toBe(0);
+
+    const geometry = await sidebar
+      .locator('[data-web-shell-session-title]')
+      .first()
+      .evaluate((el) => ({
+        fontSize: Number.parseFloat(getComputedStyle(el).fontSize),
+        lineHeight: Number.parseFloat(getComputedStyle(el).lineHeight),
+      }));
+    expect(geometry.fontSize).toBeCloseTo(19.8, 1);
+    expect(geometry.lineHeight).toBeGreaterThan(geometry.fontSize);
+    expect(errors).toEqual([]);
+  });
 });

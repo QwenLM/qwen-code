@@ -1026,7 +1026,8 @@
 .atTabScrollButton {
   width: 22px;
   padding: 0;
-  font-size: 16px;
+  font-size: var(--web-shell-text-lg, 16px);
+  line-height: 1;
 }
 
 .atTab:hover,
@@ -2153,7 +2154,7 @@
 .modelPickerContent :global([data-web-shell-model-new]),
 :global([data-web-shell-model-pricing] [aria-current='time'] em) {
   flex: none;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   font-style: normal;
   color: color-mix(
     in oklab,
@@ -2164,9 +2165,13 @@
 
 .modelPickerContent :global([data-web-shell-model-new]) {
   padding: 0 8px;
-  line-height: 22px;
+  line-height: 1.83334;
   border-radius: 6px;
   background: color-mix(in oklab, currentColor 10%, transparent);
+}
+
+:global([data-web-shell-model-pricing] [aria-current='time']) em {
+  line-height: 1.66667;
 }
 
 .modelPickerContent :global([data-web-shell-model-rate]) {
@@ -2183,8 +2188,8 @@
   border-radius: 8px;
   background: var(--popover);
   color: var(--muted-foreground);
-  font-size: 14px;
-  line-height: 20px;
+  font-size: var(--web-shell-text-base, 14px);
+  line-height: 1.42858;
   box-shadow:
     0 0 0 1px var(--border),
     0 4px 8px #0002;
@@ -2255,7 +2260,8 @@
 .dropdownSubmenuTrigger span:first-child {
   margin-inline-end: auto;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.83334;
 }
 
 .dropdownSubmenuTrigger svg {
@@ -3101,9 +3107,16 @@
   color: var(--chat-editor-text-primary);
   font-size: min(var(--web-shell-text-3xs, 10px), 12px);
   line-height: 1.2;
+  pointer-events: none;
+}
+
+.imageUploadStatusText {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  pointer-events: none;
 }
 
 .imageUploadStatus progress {

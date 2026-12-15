@@ -39,7 +39,7 @@ export const FontSizeSettingsControl = React.forwardRef<
   HTMLDivElement,
   FontSizeSettingsControlProps
 >(function FontSizeSettingsControl({ className }, ref) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const { preference, scale, standalone, setPreference } = useFontScale();
   const previewVars = React.useMemo(
     () => getFontScaleCssVars(scale) as React.CSSProperties,
@@ -50,10 +50,15 @@ export const FontSizeSettingsControl = React.forwardRef<
   const optionRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
   const handleRadioKeyDown = React.useCallback(
     (index: number, event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+        return;
+      }
+      const nextKey = isRtl ? 'ArrowLeft' : 'ArrowRight';
+      const prevKey = isRtl ? 'ArrowRight' : 'ArrowLeft';
       let delta = 0;
-      if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      if (event.key === nextKey || event.key === 'ArrowDown') {
         delta = 1;
-      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      } else if (event.key === prevKey || event.key === 'ArrowUp') {
         delta = -1;
       } else {
         return;
@@ -66,7 +71,7 @@ export const FontSizeSettingsControl = React.forwardRef<
       setPreference(nextOption);
       optionRefs.current[nextIndex]?.focus();
     },
-    [setPreference],
+    [isRtl, setPreference],
   );
 
   return (

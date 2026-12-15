@@ -171,9 +171,9 @@ describe('EnhancedMarkdownTable CSS contracts', () => {
     expect(scroller.get('border-radius')).toBe('0 0 11px 11px');
   });
 
-  it('uses 14px table typography with medium header weight and muted regular toolbar summary', () => {
+  it('uses the base-scaled table typography with medium header weight and muted regular toolbar summary', () => {
     const table = findRules(css, '.table')[0]!;
-    expect(table.get('font-size')).toBe('14px');
+    expect(table.get('font-size')).toBe('var(--web-shell-text-base, 14px)');
 
     const headerCells = findRules(css, '.headerCell');
     expect(

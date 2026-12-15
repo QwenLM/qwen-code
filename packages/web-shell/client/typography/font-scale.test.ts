@@ -312,6 +312,43 @@ describe('FontScaleProvider & DOM synchronization', () => {
     shadowHost.remove();
   });
 
+  it('does not write to a shadow host when portalRoot is the shell root itself', () => {
+    const shadowHost = document.createElement('div');
+    const shadow = shadowHost.attachShadow({ mode: 'open' });
+    const shared = document.createElement('div');
+    shared.setAttribute('data-web-shell-root', '');
+    shared.setAttribute('data-web-shell-portal-root', '');
+    shadow.append(shared);
+    document.body.append(shadowHost);
+    const shellRootRef = createRef<HTMLDivElement>();
+    shellRootRef.current = shared;
+
+    try {
+      act(() => {
+        root.render(
+          createElement(
+            FontScaleProvider,
+            { standalone: true },
+            createElement(FontScaleRootSync, {
+              rootRef: shellRootRef,
+              portalRoot: shared,
+            }),
+          ),
+        );
+      });
+      expect(shared.getAttribute('data-web-shell-font-scale')).toBe('standard');
+      expect(shared.style.getPropertyValue('--web-shell-text-base')).toBe(
+        '14px',
+      );
+      expect(shadowHost.hasAttribute('data-web-shell-font-scale')).toBe(false);
+      expect(shadowHost.style.getPropertyValue('--web-shell-text-base')).toBe(
+        '',
+      );
+    } finally {
+      shadowHost.remove();
+    }
+  });
+
   it('synchronizes sibling providers cleanly across consecutive step() calls without updater side effects', () => {
     const consoleErrorSpy = vi
       .spyOn(console, 'error')

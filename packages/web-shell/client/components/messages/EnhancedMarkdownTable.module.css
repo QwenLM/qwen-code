@@ -599,7 +599,7 @@
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   table-layout: fixed;
 }
 

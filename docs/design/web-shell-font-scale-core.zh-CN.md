@@ -131,7 +131,7 @@
 
 ### 5.4 模块化国际化与导出文档体积隔离
 
-- 新建 `packages/web-shell/client/typography/font-scale-messages.ts`，覆盖 `EN` / `ZH` / `ZH_TW` / `RU` / `AR` 五语。
+- 新建 `packages/web-shell/client/typography/font-scale-messages.ts`，覆盖 `EN` / `ZH` / `ZH_TW` / `RU` / `AR` 五语的 `fontScale.*` 与 `settings.*.ui.fontSize` 键。
 - 配套 `packages/web-shell/client/typography/font-scale-messages.transcript-stub.ts` 并在 `vite.lib.config.ts` 的 `TRANSCRIPT_STUBS` 登记，确保只读导出入口 `@qwen-code/web-shell/transcript` 不引入任何交互式字号文案字节。
 
 ## 6. 验收标准与验证计划
@@ -145,7 +145,7 @@
    - `standard-line-box.test.ts`：§3.4 不变量——所有由固定 `px` 换算为比值的行高在标准档与原行盒偏差不超过 `0.001px` 且不低于原行盒；`.sessionDetailsTitle` 必须声明自己的行高，而不是继承提示层的比值。
    - 样式契约测试（`Markdown.css.test.ts`、`WebShellSidebar.css.test.ts`、`ChatEditor.css.test.ts`）：共享标题块无字号且逐级阶梯字号、胶囊与「更多」菜单行使用 `min-height`、折叠开关基规则 `min-height`、两个输入框的 `max(16px, …)` 下限、`.container` 上带缩放的附件上限，以及缩放缩略图内受约束的上传说明。
 2. **构建与静态门禁**：
-   - `npm run build`、`npm run typecheck`、`build-artifact.test.ts`（含 iOS `max(16px, ...)` 契约、Tailwind 字号 token 绑定检查与 transcript stub 隔离断言）、`scripts/tests/ts-file-size-ratchet.test.js`、改动文件 `eslint`，以及 `packages/web-templates` 构建与体积门验证。
+   - `npm run build`、`npm run typecheck`、`build-artifact.test.ts`（含 iOS `max(16px, ...)` 契约、Tailwind 字号 token 绑定检查与 transcript stub 隔离断言）、`scripts/tests/ts-file-size-ratchet.test.js`、改动文件 `npm run lint`，以及 `packages/web-templates` 构建与体积门验证。
 3. **真实浏览器前后对比验证**：
    - `client/e2e/web-shell.font-scale.spec.ts`（标准基线与快捷切换用例带 `@smoke` 标签以进入 PR 车道）在 Chromium 中用 mock daemon 跑真实整应用：标准基线、100 → 150% 缩放、`system` 跟随经 CDP 触发的真实浏览器默认字号变更、刷新与跨标签页同步、设置页实时预览，以及标准档下详细会话行保持 48px。
    - 使用 Playwright / Headless Chromium 对比 `standard (100%)` 与 `xlarge (130%)` / `xxlarge (150%)` 的真实渲染效果（Markdown 标题与正文、输入框、侧栏快捷切换、设置页实时预览），直接校验 DOM `getComputedStyle(...).fontSize` 数值并输出对比截图。

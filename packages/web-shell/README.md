@@ -1068,7 +1068,7 @@ daemon 不净化它读到的文件。该配置只从 User / System / SystemDefau
 主题可通过 `footer.items` 中的 `theme` 显示为底部按钮；若宿主希望把主题放入自己的
 设置，省略该项，在宿主设置中更新受控的 `theme` 属性，并通过 `onThemeChange`
 接收 WebShell 内的主题切换。`footer.items` 还支持 `fontScale`（字号快捷切换控件），
-设置白名单（`settings.presentation.includeItems`）需包含 `builtin:font-size` 才会显示
+设置白名单（`settings.includeItems`）需包含 `builtin:font-size` 才会显示
 设置页的「字号大小」一栏；两者共享同一份浏览器本地字号偏好。
 
 双栏模式下，桌面端左侧包含常驻图标栏和可收起的首页栏。

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import postcss from 'postcss';
 import { describe, expect, it } from 'vitest';
+import { computeTypographyTokens, type TypographyTokens } from './font-scale';
 
 /**
  * §3.4 of docs/design/web-shell-font-scale-core.md promises every converted
@@ -12,15 +13,28 @@ import { describe, expect, it } from 'vitest';
  * operand cannot move the standard-preset line box unnoticed.
  */
 const COMPONENTS_DIR = new URL('../components/', import.meta.url);
+const STANDARD_TOKENS = computeTypographyTokens(1);
 
-const RATIO_ENTRIES: Array<
-  [
-    string,
-    Array<
-      [selector: string, fontPx: number, ratio: number, originalPx: number]
-    >,
-  ]
-> = [
+const TOKEN_FIELD_BY_CSS_VAR: Record<string, keyof TypographyTokens> = {
+  '--web-shell-text-3xs': 'text3xs',
+  '--web-shell-text-2xs': 'text2xs',
+  '--web-shell-text-xs': 'textXs',
+  '--web-shell-text-sm': 'textSm',
+  '--web-shell-text-base': 'textBase',
+  '--web-shell-text-md': 'textMd',
+  '--web-shell-text-lg': 'textLg',
+  '--web-shell-text-code': 'textCode',
+};
+
+type RatioEntry = [
+  selector: string,
+  fontPx: number,
+  ratio: number,
+  originalPx: number,
+  declaresFontSize?: boolean,
+];
+
+const RATIO_ENTRIES: Array<[string, RatioEntry[]]> = [
   [
     'ChatEditor.module.css',
     [
@@ -65,6 +79,26 @@ const RATIO_ENTRIES: Array<
       ['.atSearchInput', 12, 1.5, 18],
       ['.fileChipMeta', 12, 1.5, 18],
       ['.fileChipExpand', 12, 1.5, 18],
+      ['.dropdownSubmenuTrigger span:first-child', 12, 1.83334, 22],
+      [
+        '.modelPickerContent :global([data-web-shell-model-new])',
+        12,
+        1.83334,
+        22,
+        false,
+      ],
+      [
+        ":global([data-web-shell-model-pricing] [aria-current='time']) em",
+        12,
+        1.66667,
+        20,
+        false,
+      ],
+      [':global([data-web-shell-model-pricing])', 14, 1.42858, 20],
+      ['.shellPrefix', 14, 1.6, 22.4],
+      ['.editorArea .cm-content', 14, 1.6, 22.4],
+      ['.mobileTextarea', 16, 1.6, 25.6],
+      ['.mobileExpandedTextarea', 16, 1.5, 24],
     ],
   ],
   [
@@ -90,6 +124,14 @@ const RATIO_ENTRIES: Array<
       ['.projectRow', 14, 1.57143, 22],
       ['.sessionGroupHeader', 13, 1.53847, 20],
       ['.sessionText', 13, 1.53847, 20],
+      ['.detailedRow .sessionText', 13, 1.38462, 18, false],
+      [
+        '.sidebar[data-action-sheet] .detailedRow:not(:has(.sessionTreeToggle)) .sessionText',
+        13,
+        1.23077,
+        16,
+        false,
+      ],
       ['.searchInput', 13, 1.53847, 20],
       ['.groupMenuItem', 13, 1.53847, 20],
       ['.confirmDescription', 14, 1.57143, 22],
@@ -103,6 +145,22 @@ const RATIO_ENTRIES: Array<
       ['.groupHexField', 12, 1.5, 18],
     ],
   ],
+  [
+    'UserMessage.module.css',
+    [
+      ['.chatBubble', 14, 1.5, 21],
+      ['.scheduledTaskPrompt', 14, 1.55, 21.7],
+    ],
+  ],
+  [
+    'AssistantMessage.module.css',
+    [
+      ['.thinkingBody', 13, 1.5, 19.5],
+      ['.translationContent', 14, 1.55, 21.7],
+      ['.contentBody pre', 14, 1.6, 22.4],
+    ],
+  ],
+  ['Markdown.module.css', [['.content', 14, 1.6, 22.4]]],
 ];
 
 const TOLERANCE_PX = 0.001;
@@ -110,6 +168,12 @@ const TOLERANCE_PX = 0.001;
 const FILE_PATHS: Record<string, string> = {
   'ChatEditor.module.css': 'ChatEditor.module.css',
   'WebShellSidebar.module.css': 'sidebar/WebShellSidebar.module.css',
+  'WorkspaceSection.module.css': 'sidebar/WorkspaceSection.module.css',
+  'UserMessage.module.css': 'messages/UserMessage.module.css',
+  'AssistantMessage.module.css': 'messages/AssistantMessage.module.css',
+  'Markdown.module.css': 'messages/Markdown.module.css',
+  'EnhancedMarkdownTable.module.css':
+    'messages/EnhancedMarkdownTable.module.css',
 };
 
 function readRules(
@@ -136,16 +200,31 @@ function readRules(
   return rules;
 }
 
+function tokenStandardPx(token: string): number | null {
+  const field = TOKEN_FIELD_BY_CSS_VAR[token];
+  if (!field) return null;
+  const value = STANDARD_TOKENS[field];
+  return typeof value === 'string' ? Number.parseFloat(value) : null;
+}
+
 function baselinePx(value: string | undefined): number | null {
   if (!value) return null;
   const viaToken = value.match(
-    /^var\(--web-shell-text-[\w-]+,\s*([\d.]+)px\)$/,
+    /^var\((--web-shell-text-[\w-]+),\s*[\d.]+px\)$/,
   );
-  if (viaToken) return Number(viaToken[1]);
-  const viaLg = value.match(
-    /^calc\(var\(--web-shell-text-lg,\s*16px\)\s*\*\s*([\d.]+)\)$/,
+  if (viaToken) return tokenStandardPx(viaToken[1]!);
+  const viaCalcToken = value.match(
+    /^calc\(var\((--web-shell-text-[\w-]+),\s*[\d.]+px\)\s*\*\s*([\d.]+)\)$/,
   );
-  if (viaLg) return 16 * Number(viaLg[1]);
+  if (viaCalcToken) {
+    const base = tokenStandardPx(viaCalcToken[1]!);
+    return base === null ? null : base * Number(viaCalcToken[2]);
+  }
+  const viaMax = value.match(/^max\(([\d.]+)px,\s*(.+)\)$/);
+  if (viaMax) {
+    const inner = baselinePx(viaMax[2]);
+    return inner === null ? null : Math.max(Number(viaMax[1]), inner);
+  }
   const viaPx = value.match(/^([\d.]+)px$/);
   return viaPx ? Number(viaPx[1]) : null;
 }
@@ -157,7 +236,11 @@ function standardRatio(value: string | undefined): number | null {
   const scaled = value.match(
     /^calc\(([\d.]+)\s*\*\s*var\(--web-shell-leading-scale,\s*1\)\)$/,
   );
-  return scaled ? Number(scaled[1]) : null;
+  if (scaled) return Number(scaled[1]);
+  const leadingBody = value.match(
+    /^var\(--web-shell-leading-body,\s*([\d.]+)\)$/,
+  );
+  return leadingBody ? Number(leadingBody[1]) : null;
 }
 
 describe('standard preset line-box baseline', () => {
@@ -165,12 +248,19 @@ describe('standard preset line-box baseline', () => {
     'keeps %s line boxes within 0.001px of their original height',
     (fileName, entries) => {
       const rules = readRules(fileName);
-      for (const [selector, fontPx, ratio, originalPx] of entries) {
-        const candidates = (rules.get(selector) ?? []).filter(
-          (decls) =>
-            baselinePx(decls['font-size']) === fontPx &&
-            standardRatio(decls['line-height']) === ratio,
-        );
+      for (const [
+        selector,
+        fontPx,
+        ratio,
+        originalPx,
+        declaresFontSize = true,
+      ] of entries) {
+        const candidates = (rules.get(selector) ?? []).filter((decls) => {
+          const fontMatches = declaresFontSize
+            ? baselinePx(decls['font-size']) === fontPx
+            : decls['font-size'] === undefined;
+          return fontMatches && standardRatio(decls['line-height']) === ratio;
+        });
         expect(
           candidates.length,
           `${fileName} ${selector}: expected a rule declaring font-size ${fontPx}px and standard-preset leading ${ratio}`,
@@ -189,6 +279,37 @@ describe('standard preset line-box baseline', () => {
     },
   );
 
+  it.each(Object.keys(FILE_PATHS))(
+    'keeps every %s font-size token fallback equal to computeTypographyTokens(1)',
+    (fileName) => {
+      const rules = readRules(fileName);
+      let checked = 0;
+      for (const declarations of rules.values()) {
+        for (const decls of declarations) {
+          const value = decls['font-size'];
+          if (!value) continue;
+          const tokenPattern =
+            /var\((--web-shell-text-[\w-]+),\s*([\d.]+)px\)/g;
+          for (const match of value.matchAll(tokenPattern)) {
+            const expected = tokenStandardPx(match[1]!);
+            expect(
+              expected,
+              `${fileName}: unknown typography token ${match[1]}`,
+            ).not.toBeNull();
+            expect(
+              Number(match[2]),
+              `${fileName}: fallback for ${match[1]} drifted from computeTypographyTokens(1)`,
+            ).toBe(expected);
+            checked += 1;
+          }
+        }
+      }
+      expect(checked, `${fileName}: no token font-size found`).toBeGreaterThan(
+        0,
+      );
+    },
+  );
+
   it('gives the details-popover title its own leading instead of inheriting the tooltip ratio', () => {
     // `.sessionDetailsTooltip` owns a 1.66667 ratio derived from its 12px font.
     // Without its own leading the 14px title inherits it and computes
@@ -201,10 +322,10 @@ describe('standard preset line-box baseline', () => {
       '.sessionDetailsTitle must declare its own line-height',
     ).toBeDefined();
     const fontPx = baselinePx(decls?.['font-size']);
-    const ratio = Number(decls?.['line-height']);
+    const ratio = standardRatio(decls?.['line-height']);
     expect(fontPx).toBe(14);
-    expect(Number.isFinite(ratio)).toBe(true);
-    expect(fontPx! * ratio).toBeGreaterThanOrEqual(20);
-    expect(fontPx! * ratio - 20).toBeLessThanOrEqual(TOLERANCE_PX);
+    expect(ratio).not.toBeNull();
+    expect(fontPx! * ratio!).toBeGreaterThanOrEqual(20);
+    expect(fontPx! * ratio! - 20).toBeLessThanOrEqual(TOLERANCE_PX);
   });
 });

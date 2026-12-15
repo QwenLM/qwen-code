@@ -29,13 +29,38 @@ describe('TerminalSurface font-scale synchronization', () => {
     dispose: ReturnType<typeof vi.fn>;
   }>;
   let sentFrames: string[];
+  let pendingWriteCallbacks: Array<() => void>;
+  let recordedObservers: Array<{
+    disconnect: ReturnType<typeof vi.fn>;
+  }>;
+  let currentSocket: WebSocket;
   let surface: TerminalSurface | undefined;
 
   beforeEach(() => {
+    const NativeMutationObserver = globalThis.MutationObserver;
+    recordedObservers = [];
+    class RecordingMutationObserver {
+      private inner: MutationObserver;
+      disconnect = vi.fn(() => {
+        this.inner.disconnect();
+      });
+      constructor(callback: MutationCallback) {
+        this.inner = new NativeMutationObserver(callback);
+        recordedObservers.push(this);
+      }
+      observe(...args: Parameters<MutationObserver['observe']>) {
+        this.inner.observe(...args);
+      }
+      takeRecords() {
+        return this.inner.takeRecords();
+      }
+    }
     vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    vi.stubGlobal('MutationObserver', RecordingMutationObserver);
     fitCalls = 0;
     createdTerminals = [];
     sentFrames = [];
+    pendingWriteCallbacks = [];
 
     rootEl = document.createElement('div');
     rootEl.setAttribute('data-web-shell-root', '');
@@ -51,7 +76,7 @@ describe('TerminalSurface font-scale synchronization', () => {
     vi.unstubAllGlobals();
   });
 
-  function createSurface() {
+  function createSurface(options?: { deferWrites?: boolean }) {
     class FakeFitAddon {
       fit() {
         fitCalls += 1;
@@ -80,7 +105,11 @@ describe('TerminalSurface font-scale synchronization', () => {
         this.rows = rows;
       }
       write(_data: string, cb?: () => void) {
-        cb?.();
+        if (options?.deferWrites) {
+          pendingWriteCallbacks.push(() => cb?.());
+        } else {
+          cb?.();
+        }
       }
       writeln() {}
       focus() {}
@@ -95,6 +124,7 @@ describe('TerminalSurface font-scale synchronization', () => {
       },
       close: vi.fn(),
     } as unknown as WebSocket;
+    currentSocket = fakeSocket;
 
     return new TerminalSurface({
       runtime: {
@@ -148,6 +178,12 @@ describe('TerminalSurface font-scale synchronization', () => {
     applyFontScaleToElement(rootEl, 'standard', 1);
     surface = createSurface();
     surface.dispose();
+    expect(recordedObservers.length).toBeGreaterThan(0);
+    expect(
+      recordedObservers.every(
+        (observer) => observer.disconnect.mock.calls.length > 0,
+      ),
+    ).toBe(true);
 
     applyFontScaleToElement(rootEl, 'xxlarge', 1.5);
     rootEl.style.setProperty('--web-shell-font-scale', '1.5');
@@ -156,5 +192,33 @@ describe('TerminalSurface font-scale synchronization', () => {
     expect(createdTerminals[0]!.options.fontSize).toBe(13);
     expect(fitCalls).toBe(0);
     expect(sentFrames).toHaveLength(0);
+  });
+
+  it('resizes a snapshot-restored successor terminal while it is still restoring', () => {
+    applyFontScaleToElement(rootEl, 'standard', 1);
+    surface = createSurface({ deferWrites: true });
+    const socket = currentSocket;
+    surface.handleMessage(
+      {
+        data: `${'\x00'}${JSON.stringify({
+          type: 'snapshot',
+          replay: true,
+          handlesPrimaryDa: false,
+        })}`,
+      } as MessageEvent,
+      socket,
+    );
+    surface.handleMessage(
+      { data: new TextEncoder().encode('screen').buffer } as MessageEvent,
+      socket,
+    );
+    expect(createdTerminals).toHaveLength(2);
+    expect(createdTerminals[1]!.options.fontSize).toBe(13);
+
+    applyFontScaleToElement(rootEl, 'xxlarge', 1.5);
+    expect(createdTerminals[1]!.options.fontSize).toBe(20);
+
+    for (const resume of pendingWriteCallbacks) resume();
+    expect(createdTerminals[1]!.options.fontSize).toBe(20);
   });
 });

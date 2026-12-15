@@ -143,6 +143,38 @@ describe('FontSizeSettingsControl', () => {
     expect(document.activeElement).toBe(largeBtn);
   });
 
+  it('mirrors arrow keys in RTL and ignores modified navigation chords', () => {
+    renderControl({ language: 'ar' });
+    const standardBtn = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-font-scale-option="standard"]',
+    )!;
+    standardBtn.focus();
+    act(() => {
+      standardBtn.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }),
+      );
+    });
+    const largeBtn = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-font-scale-option="large"]',
+    )!;
+    expect(largeBtn.getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(largeBtn);
+    expect(localStorage.getItem(FONT_SCALE_STORAGE_KEY)).toBe('large');
+
+    act(() => {
+      largeBtn.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ArrowRight',
+          altKey: true,
+          bubbles: true,
+        }),
+      );
+    });
+    expect(largeBtn.getAttribute('aria-checked')).toBe('true');
+    expect(standardBtn.getAttribute('aria-checked')).toBe('false');
+    expect(localStorage.getItem(FONT_SCALE_STORAGE_KEY)).toBe('large');
+  });
+
   it('renders complete localized Simplified Chinese copy for controls and preview', () => {
     renderControl({ language: 'zh-CN' });
     expect(host.textContent).toContain('字号大小');
