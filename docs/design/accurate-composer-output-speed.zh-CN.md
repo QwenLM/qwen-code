@@ -48,7 +48,7 @@
 ### D3 — 流建立前以最后一次真实发包为准
 
 - 在 `packages/core/src/core/loggingContentGenerator/request-dispatch.ts` 导出 `wrapFetchForRequestDispatch(fetchFn)`，在每次实际 HTTP 请求发出前调用 `markRequestDispatched()`。
-- 在存在 SDK 内部重试的 `OpenAI`（`default.ts`）、`DashScope`（`dashscope.ts`）、`Anthropic`（`anthropicContentGenerator.ts`）与 `Qwen subscription` 客户端 `fetch` 边界挂载打点（subscription 的 401 刷新重发仍只记一次）；`OpenAI Responses`（`responses-pipeline.ts`）本身已是单次 `fetch` 前直接调用 `markRequestDispatched()`。保留原有调用 SDK 前的 `markRequestDispatched()` 作为单测桩回退。
+- 在存在 SDK 内部重试的 `OpenAI`（`default.ts`）、`DashScope`（`dashscope.ts`）与 `Anthropic`（`anthropicContentGenerator.ts`）客户端 `fetch` 边界挂载打点；`Qwen subscription` 在 `send()` 内每次实际 `baseFetch` 之前（`getToken()` 之后、401 token 刷新之后）调用 `markRequestDispatched()`，使取 token 与刷新耗时不计入 TTFT；`OpenAI Responses`（`responses-pipeline.ts`）本身已是单次 `fetch` 前直接调用 `markRequestDispatched()`。保留原有调用 SDK 前的 `markRequestDispatched()` 作为单测桩回退。
 - `LoggingContentGenerator.generateContentStream` 去掉“仅首次有效”的锁存判断，在 `this.wrapped.generateContentStream(...)` 尚未返回流之前，每次尝试发包都刷新 `dispatchedAt` 与 `requestIssuedAtMs`。
 - 嵌套的非流式请求、嵌套流式请求以及流读取阶段继续通过 `observeRequestDispatch(undefined, ...)` 清除监听，并用 `withStreamContext` / `bindAsyncGeneratorToContext` 隔离流上下文，因此嵌套请求（包括晚于外层打点的嵌套发包）不会干扰外层计时。
 - 由于 `requestBuildMs = dispatchedAt - startTime`，span 中的 `sampling_ms`、`RESPONSE_PROCESSING`（`durationMs - requestBuildMs - ttftMs`）以及 `first_visible_offset_ms`（`firstVisibleAt - startTime`）数学恒等式保持不变。
@@ -65,7 +65,7 @@
   - 新增中英文感知权重函数 `estimateStreamingWeightedChars(text)`（ASCII 记 1 单位、非 ASCII 记 6 单位，除以 4 等价于 `asciiChars / 4 + nonAsciiChars * 1.5`，与 `packages/core/src/services/tokenEstimation.ts` 的 `estimateContextTextTokens` 对齐，纯 ASCII 结果仍严格等于 `chars / 4`）。
   - 将 `block.kind === 'thought'` 及其 `streaming` 状态纳入展示用 token 估算；按块 id / 长度 / `updatedAt` 缓存各块加权字符数并增量计算追加后缀，轮次锚点变化时重置。
   - 放开 `gap > 200` 时的动画追赶步长（`Math.max(50, Math.round(gap * 0.35))`），解除 125 t/s 上限。
-  - 使速率分子与分母覆盖同一口径：`actualOutputTokens` 仅统计未节流的主助手流式文本（不含思考、工具参数 JSON 与子 agent token 数），`receivingElapsedMs` 仅在 `streamingState === 'responding' && isAssistantStreaming` 期间累计（思考与工具等待暂停，整轮结束或新用户轮次清零；中途挂载且已有助手文本时以 `startedAt` 折算初始耗时，输出轮均值而非 tokens / 挂载后秒数）。
+  - 使速率分子与分母覆盖同一口径：`actualOutputTokens` 仅统计未节流的主助手流式文本（不含思考、工具参数 JSON 与子 agent token 数），`receivingElapsedMs` 仅在 `streamingState === 'responding' && isAssistantStreaming` 期间累计（思考与工具等待暂停，整轮结束或新用户轮次清零；中途挂载且已有助手文本时以 `startedAt` 折算初始耗时，输出轮均值而非 tokens / 挂载后秒数）。同一活跃轮次内 `startedAt` 因工具静默间隙掉为 `undefined` 后恢复，或因重试切换锚点，都不会重置已累计的接收时长；只有重新激活与新轮次锚点才重置。
 - 在 `packages/web-shell/client/components/StreamingStatus.tsx`：
   - 向 `useStreamingLoadingMetrics(isActive, startedAt)` 传入 `isActive` 与 `startedAt`，避免工具静默间隙（`hasActivePrompt === true`）误清零。
   - 当 `actualOutputTokens > 0` 且 `receivingElapsedMs >= 500` 时按 `actualOutputTokens / (receivingElapsedMs / 1000)` 计算实时 `t/s`。
@@ -80,11 +80,11 @@
 ## 验证计划
 
 - **Core 单元测试**：
-  - `request-dispatch.test.ts`、`loggingContentGenerator.test.ts`、`loggingContentGenerator.dispatch-timing.test.ts`、`default.test.ts`、`dashscope.test.ts`、`anthropic-fetch-dispatch.test.ts` 与 `subscription-content-generator.test.ts`：验证 SDK 重试发包刷新 `dispatchedAt` 与 `requestIssuedAtMs`，退避等待不计入 `ttft_ms` 和 `TTFC`，`sampling_ms`、`first_visible_offset_ms`、各提供商 `fetch` 边界接线（401 重发仍只记一次）以及嵌套请求/晚到嵌套打点隔离均成立。
+  - `request-dispatch.test.ts`、`loggingContentGenerator.test.ts`、`loggingContentGenerator.dispatch-timing.test.ts`、`default.test.ts`、`dashscope.test.ts`、`anthropic-fetch-dispatch.test.ts` 与 `subscription-content-generator.test.ts`：验证 SDK 重试发包刷新 `dispatchedAt` 与 `requestIssuedAtMs`，退避等待不计入 `ttft_ms` 和 `TTFC`，`sampling_ms`、`first_visible_offset_ms`、各提供商 `fetch` 边界接线（每次实际外发尝试都在取 token 之后、实际 fetch 之前打点，含订阅 401 刷新重发）以及嵌套请求/晚到嵌套打点隔离均成立。
   - `internalPromptIds.test.ts`、`uiTelemetry.test.ts` 与 `chatCompressionService.test.ts`：验证 `generation:*`/`compress-*` 与带会话轮次 id 的 `timing_excluded` 自动压缩事件仍保留 token/请求计数但不进入 `generation` 与 `timingSamples`，且压缩确实运行在辅助计时上下文内。
 - **Web Shell 单元测试**：
   - `tokenUsageTotals.output-speed.test.ts`：验证当前模型匹配（含 `model(openai)`、`model::variant`）、最近 10 次主对话窗口与 `at` 排序、零输出与子代理过滤、100ms 纯生成门槛、匹配模型累计速度与最近活跃主模型回退、`totals` 标签抑制、`firstTokenMs`、可访问/5 语言 tooltip（含俄/阿按数量变格）及 legacy 回退。
   - `ComposerUsageStats.test.tsx`、`TokenUsagePanel.output-speed.test.tsx`、`ArtifactPanel.token-usage-model.test.tsx`、`ManagedRightPanel.usage.test.tsx` 与 `managed-usage-stats.test.ts`：验证输入框与面板同一格式化字符串、多模型+后台任务（含子代理-only 累计读数披露）、同口径首 token、`ArtifactPanel` 会话守卫、`ManagedUsageTab`/`ManagedRightPanel` 模型透传，以及无 `timingSamples` 夹具兼容。
-  - `StreamingStatus.test.tsx` 与 `StreamingStatus.response-speed.test.tsx`：验证 `thought` 块计入、中文估算、超过 125 t/s 不截顶与比例追赶、思考+回答/中途挂载/500ms 与零 token 守卫、生产 `responding` 状态下工具等待剔除、失活重试重置、连续排队轮次重置与块权重增量更新。
+  - `StreamingStatus.test.tsx` 与 `StreamingStatus.response-speed.test.tsx`：验证 `thought` 块计入、中文估算、超过 125 t/s 不截顶与比例追赶、思考+回答/中途挂载/500ms 与零 token 守卫、生产 `responding` 状态下工具等待剔除、静默间隙 `startedAt` 掉失/恢复与重试锚点切换保留累计接收时长、非 `responding` 状态不累计、失活重试重置、连续排队轮次重置与块权重增量更新。
 - **真实浏览器验证与 PR 配图**：
   - 在构建后的 Web Shell 产物上运行 Playwright Chromium E2E（`web-shell.composer-usage.spec.ts` 与 `web-shell.token-usage.spec.ts`），并生成覆盖多模型近期速度、tooltip、右侧面板对齐与实时流式速率的前后对比真实截图。

@@ -16,7 +16,7 @@ import {
   DEFAULT_MAX_RETRIES,
   resolveRequestTimeout,
 } from '../core/openaiContentGenerator/constants.js';
-import { wrapFetchForRequestDispatch } from '../core/loggingContentGenerator/request-dispatch.js';
+import { markRequestDispatched } from '../core/loggingContentGenerator/request-dispatch.js';
 import { buildSessionAwareFetch } from '../core/outbound-session-id.js';
 import { retryContext } from '../utils/retryContext.js';
 import { buildRuntimeFetchOptions } from '../utils/runtimeFetchOptions.js';
@@ -57,7 +57,7 @@ class SubscriptionProvider extends DefaultOpenAICompatibleProvider {
       maxRetries: this.contentGeneratorConfig.maxRetries ?? DEFAULT_MAX_RETRIES,
       defaultHeaders: this.buildHeaders(),
       ...(runtimeOptions || {}),
-      fetch: wrapFetchForRequestDispatch(async (input, init) => {
+      fetch: async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : input);
         if (url.href !== `${QWEN_SUBSCRIPTION_BASE_URL}/chat/completions`) {
           throw new Error('Unsupported Qwen Subscription inference request.');
@@ -82,6 +82,7 @@ class SubscriptionProvider extends DefaultOpenAICompatibleProvider {
         const send = async (accessToken: string) => {
           const headers = new Headers(init?.headers);
           headers.set('Authorization', `Bearer ${accessToken}`);
+          markRequestDispatched();
           const response = await baseFetch(input, {
             ...init,
             headers,
@@ -97,7 +98,7 @@ class SubscriptionProvider extends DefaultOpenAICompatibleProvider {
         await response.body?.cancel();
         const refreshed = await getToken(token);
         return send(refreshed);
-      }),
+      },
     });
   }
 }

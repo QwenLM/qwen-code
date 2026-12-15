@@ -176,7 +176,6 @@ export function useStreamingLoadingMetrics(
   const receivingSegmentStartRef = useRef<number | null>(null);
   const wasActiveRef = useRef(false);
   const prevSeededAnchorRef = useRef<string | null | undefined>(undefined);
-  const prevSeededStartedAtRef = useRef<number | undefined>(undefined);
   const cacheRef = useRef<ScanCache>({
     anchorId: null,
     texts: new Map(),
@@ -292,19 +291,20 @@ export function useStreamingLoadingMetrics(
     );
   };
 
-  // Seed or reset the per-turn clock on mount, turn change, or new startedAt so
-  // a mid-turn mount keeps the turn average instead of inflating the rate.
+  // Seed or reset the per-turn clock on activation or turn change so a
+  // mid-turn mount keeps the turn average instead of inflating the rate.
+  // Within one active turn a silent tool gap drops the host's startedAt to
+  // undefined and restores it on resume (or a retry swaps its anchor); the
+  // accumulated receiving time must survive those changes.
   useEffect(() => {
     if (!active) {
       wasActiveRef.current = false;
       return;
     }
     const anchorChanged = scan.turnAnchorId !== prevSeededAnchorRef.current;
-    const startedChanged = startedAt !== prevSeededStartedAtRef.current;
-    if (!wasActiveRef.current || anchorChanged || startedChanged) {
+    if (!wasActiveRef.current || anchorChanged) {
       wasActiveRef.current = true;
       prevSeededAnchorRef.current = scan.turnAnchorId;
-      prevSeededStartedAtRef.current = startedAt;
       accumulatedReceivingMsRef.current =
         scanRef.current.assistantWeightedChars > 0 &&
         startedAt !== undefined &&

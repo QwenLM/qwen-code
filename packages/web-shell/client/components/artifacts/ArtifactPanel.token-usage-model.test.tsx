@@ -64,8 +64,23 @@ vi.mock('./TokenUsagePanel', () => ({
   ),
 }));
 
+vi.mock('./TrajectoryPanel', () => ({
+  TrajectoryPanel: ({
+    navigation,
+  }: {
+    navigation?: { sessionId?: string };
+  }) => (
+    <div
+      data-testid="stub-trajectory"
+      data-navigation={navigation?.sessionId ?? ''}
+    />
+  ),
+}));
+
 const { ArtifactPanel } = await import('./ArtifactPanel');
 type ArtifactPanelTab = import('./ArtifactPanel').ArtifactPanelTab;
+type TrajectoryNavigation =
+  import('../../trajectory/trajectory-links').TrajectoryNavigation;
 
 const mounted: { root: Root; container: HTMLElement }[] = [];
 
@@ -109,6 +124,42 @@ function renderTokenUsageTab(sessionId?: string, currentSessionId?: string) {
   return container.querySelector('[data-testid="stub-token-usage"]');
 }
 
+function renderTrajectoryTab(
+  sessionId: string,
+  trajectoryNavigation?: TrajectoryNavigation,
+) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mounted.push({ root, container });
+  const tab: ArtifactPanelTab = {
+    id: 'trajectory-tab',
+    kind: 'trajectory',
+    title: 'Trajectory',
+    sessionId,
+  };
+  act(() => {
+    root.render(
+      <I18nProvider language="en">
+        <ArtifactPanel
+          tabs={[tab]}
+          activeTabId={tab.id}
+          artifacts={[]}
+          reviewChanges={[]}
+          selectedReviewPath={null}
+          currentSessionId="active-session"
+          trajectoryNavigation={trajectoryNavigation}
+          onOpenFilePreview={vi.fn()}
+          onSelectTab={vi.fn()}
+          onCloseTab={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+  });
+  return container.querySelector('[data-testid="stub-trajectory"]');
+}
+
 describe('ArtifactPanel token usage currentModel scoping', () => {
   it('forwards currentModel only when the tab belongs to the active session', () => {
     expect(
@@ -125,6 +176,31 @@ describe('ArtifactPanel token usage currentModel scoping', () => {
       renderTokenUsageTab(undefined, 'active-session')?.getAttribute(
         'data-model',
       ),
+    ).toBe('');
+  });
+
+  it('forwards trajectoryNavigation only to a trajectory tab of that session', () => {
+    const navigation = (sessionId: string) =>
+      ({
+        sessionId,
+        loader: vi.fn(),
+        consume: vi.fn(),
+        locate: vi.fn(),
+      }) as unknown as TrajectoryNavigation;
+    expect(
+      renderTrajectoryTab(
+        'tab-session',
+        navigation('tab-session'),
+      )?.getAttribute('data-navigation'),
+    ).toBe('tab-session');
+    expect(
+      renderTrajectoryTab(
+        'tab-session',
+        navigation('other-session'),
+      )?.getAttribute('data-navigation'),
+    ).toBe('');
+    expect(
+      renderTrajectoryTab('tab-session')?.getAttribute('data-navigation'),
     ).toBe('');
   });
 });

@@ -181,34 +181,7 @@ export function managedDiagnosticStatsToUsageSnapshot(
     return empty;
   }
   const cacheHitUnknown = hasIncompleteCacheCoverage(statistics);
-  const models: Record<string, SessionUsageModelMetrics> = {};
-  if (statistics.models.length > 0) {
-    const keys = new Set(statistics.models.map((model) => model.key));
-    for (const model of statistics.models) {
-      if (model.metrics.requests.total <= 0) continue;
-      models[model.key] = {
-        ...bucketMetrics(
-          model.metrics,
-          statistics.recent,
-          (key) => key === model.key,
-          statistics.samplesTruncated,
-        ),
-        label: model.name
-          ? model.nameTruncated
-            ? `${model.name}…`
-            : model.name
-          : model.key.slice(0, 12),
-      };
-    }
-    if (statistics.overflow.requests.total > 0) {
-      models.overflow = bucketMetrics(
-        statistics.overflow,
-        statistics.recent,
-        (key) => !keys.has(key),
-        statistics.samplesTruncated,
-      );
-    }
-  }
+  const models = projectModelBuckets(statistics);
   if (Object.keys(models).length === 0) {
     models.totals = bucketMetrics(
       totals,
@@ -319,6 +292,43 @@ function bucketMetrics(
   };
 }
 
+function projectModelBuckets(
+  statistics: NonNullable<ManagedDiagnosticStats['statistics']>,
+  labels?: ManagedUsagePanelLabels,
+): Record<string, SessionUsageModelMetrics> {
+  const models: Record<string, SessionUsageModelMetrics> = {};
+  if (statistics.models.length === 0) return models;
+  const keys = new Set(statistics.models.map((model) => model.key));
+  for (const model of statistics.models) {
+    if (model.metrics.requests.total <= 0) continue;
+    models[model.key] = {
+      ...bucketMetrics(
+        model.metrics,
+        statistics.recent,
+        (key) => key === model.key,
+        statistics.samplesTruncated,
+      ),
+      label: model.name
+        ? model.nameTruncated
+          ? `${model.name}…`
+          : model.name
+        : model.key.slice(0, 12),
+    };
+  }
+  if (statistics.overflow.requests.total > 0) {
+    models.overflow = {
+      ...bucketMetrics(
+        statistics.overflow,
+        statistics.recent,
+        (key) => !keys.has(key),
+        statistics.samplesTruncated,
+      ),
+      ...(labels?.overflow ? { label: labels.overflow } : {}),
+    };
+  }
+  return models;
+}
+
 /**
  * Projects a Managed session's diagnostic statistics onto the full panel
  * snapshot consumed by {@link TokenUsagePanel}: per-model rows when the
@@ -351,37 +361,8 @@ export function managedDiagnosticStatsToPanelSnapshot(
   if (totals.requests.total <= 0) {
     return empty;
   }
-  const models: Record<string, SessionUsageModelMetrics> = {};
-  if (statistics.models.length > 0) {
-    const keys = new Set(statistics.models.map((model) => model.key));
-    for (const model of statistics.models) {
-      if (model.metrics.requests.total <= 0) continue;
-      models[model.key] = {
-        ...bucketMetrics(
-          model.metrics,
-          statistics.recent,
-          (key) => key === model.key,
-          statistics.samplesTruncated,
-        ),
-        label: model.name
-          ? model.nameTruncated
-            ? `${model.name}…`
-            : model.name
-          : model.key.slice(0, 12),
-      };
-    }
-    if (statistics.overflow.requests.total > 0) {
-      models.overflow = {
-        ...bucketMetrics(
-          statistics.overflow,
-          statistics.recent,
-          (key) => !keys.has(key),
-          statistics.samplesTruncated,
-        ),
-        ...(labels?.overflow ? { label: labels.overflow } : {}),
-      };
-    }
-  } else {
+  const models = projectModelBuckets(statistics, labels);
+  if (statistics.models.length === 0) {
     models.totals = {
       ...bucketMetrics(
         totals,

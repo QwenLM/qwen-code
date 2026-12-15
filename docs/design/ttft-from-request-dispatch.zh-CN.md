@@ -31,7 +31,7 @@ TTFT 从 `LoggingContentGenerator.generateContentStream` 开头开始计时。�
 - Gemini generator：`models.generateContentStream` 之前；
 - OpenAI Responses pipeline：`fetch` 之前。
 
-从不上报的 generator 保持原起点，即 `generateContentStream` 开头。存在 SDK 内部重试的 provider 客户端（OpenAI 兼容、DashScope、Anthropic、Qwen subscription）还会通过 `wrapFetchForRequestDispatch` 在每次实际 HTTP 尝试时上报发包；OpenAI Responses 在单次 `fetch` 之前直接上报一次。最终打点之后的 SDK 处理和建立连接仍计入。打点中，会话第一个请求的这部分约 26 ms，之后不到 4 ms。
+从不上报的 generator 保持原起点，即 `generateContentStream` 开头。存在 SDK 内部重试的 provider 客户端（OpenAI 兼容、DashScope、Anthropic）还会通过 `wrapFetchForRequestDispatch` 在每次实际 HTTP 尝试时上报发包；Qwen subscription 在自己的 `send` 辅助函数内、每次实际 `baseFetch` 之前（取到 OAuth token 及 401 刷新之后）调用 `markRequestDispatched()`；OpenAI Responses 在单次 `fetch` 之前直接上报一次。最终打点之后的 SDK 处理和建立连接仍计入。打点中，会话第一个请求的这部分约 26 ms，之后不到 4 ms。
 
 ### D2 — 流建立前以最后一次真实发包为准
 

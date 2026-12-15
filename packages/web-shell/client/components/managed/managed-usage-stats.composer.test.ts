@@ -124,4 +124,55 @@ describe('managedDiagnosticStatsToUsageSnapshot composer speed', () => {
       { at: 1_000, ttftMs: 200, generationMs: 1_000, outputTokens: 120 },
     ]);
   });
+
+  it('skips zero-request model buckets and keeps the totals fallback', () => {
+    const base = diagnosticStats.statistics!;
+    const zeroBucket = {
+      ...base.totals,
+      requests: {
+        total: 0,
+        success: 0,
+        error: 0,
+        cancelled: 0,
+        interrupted: 0,
+      },
+      tokens: { prompt: 0, candidates: 0, total: 0, cached: 0, thoughts: 0 },
+      usageKnown: {
+        prompt: 0,
+        candidates: 0,
+        total: 0,
+        cached: 0,
+        thoughts: 0,
+      },
+      latencyMs: 0,
+      timing: {
+        ttftCount: 0,
+        totalTtftMs: 0,
+        generationCount: 0,
+        totalGenerationMs: 0,
+        throughputOutputTokens: 0,
+      },
+    };
+    const snapshot = managedDiagnosticStatsToUsageSnapshot({
+      ...diagnosticStats,
+      statistics: {
+        ...base,
+        models: [
+          {
+            key: 'z'.repeat(64),
+            name: 'idle-model',
+            nameTruncated: false,
+            metrics: zeroBucket,
+          },
+        ],
+      },
+    });
+    expect(Object.keys(snapshot.models)).toEqual(['totals']);
+    const totals = summarizeSessionUsage(snapshot);
+    expect(totals.total).toBe(110);
+    expect(resolvePrimaryOutputSpeed(snapshot, totals)?.speed).toBeCloseTo(
+      10,
+      5,
+    );
+  });
 });

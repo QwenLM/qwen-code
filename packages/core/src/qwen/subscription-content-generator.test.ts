@@ -705,22 +705,48 @@ it('marks each SDK retry attempt once within one observed request', async () => 
   expect(onDispatch).toHaveBeenCalledTimes(2);
 });
 
-it('marks one dispatch per SDK attempt even when a 401 refresh resends', async () => {
+it('marks each outbound attempt after token acquisition when a 401 refresh resends', async () => {
+  const events: string[] = [];
+  const onDispatch = vi.fn(() => {
+    events.push('dispatch');
+  });
   session.getAccessToken
-    .mockResolvedValueOnce('synthetic-old')
-    .mockResolvedValueOnce('synthetic-new');
+    .mockImplementationOnce(async () => {
+      events.push('token-1');
+      return 'synthetic-old';
+    })
+    .mockImplementationOnce(async () => {
+      events.push('token-refresh');
+      expect(onDispatch).toHaveBeenCalledTimes(1);
+      return 'synthetic-new';
+    });
   fetchMock
-    .mockResolvedValueOnce(
-      Response.json(
+    .mockImplementationOnce(async () => {
+      events.push('fetch-1');
+      expect(onDispatch).toHaveBeenCalledTimes(1);
+      return Response.json(
         { error: { code: 'PROXY_TOKEN_INVALID' } },
         { status: 401 },
-      ),
-    )
-    .mockResolvedValueOnce(completion());
-  const onDispatch = vi.fn();
+      );
+    })
+    .mockImplementationOnce(async () => {
+      events.push('fetch-2');
+      expect(onDispatch).toHaveBeenCalledTimes(2);
+      return completion();
+    });
   await observeRequestDispatch(onDispatch, () =>
     generator().generateContent(request, 'prompt'),
   );
   expect(fetchMock).toHaveBeenCalledTimes(2);
-  expect(onDispatch).toHaveBeenCalledTimes(1);
+  expect(onDispatch).toHaveBeenCalledTimes(2);
+  // Token acquisition and the OAuth refresh happen before the dispatch anchor
+  // is refreshed, so only the actual outbound attempts are timed.
+  expect(events).toEqual([
+    'token-1',
+    'dispatch',
+    'fetch-1',
+    'token-refresh',
+    'dispatch',
+    'fetch-2',
+  ]);
 });

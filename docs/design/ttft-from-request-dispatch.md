@@ -31,7 +31,7 @@ The same build time also lands in the span's derived timing: `sampling_ms` and t
 - the Gemini generator, before `models.generateContentStream`;
 - the OpenAI Responses pipeline, before `fetch`.
 
-A generator that never reports dispatch keeps the old start, the beginning of `generateContentStream`. Providers whose SDK retries wrap outbound HTTP fetch (OpenAI-compatible, DashScope, Anthropic, Qwen subscription) also report dispatch on each HTTP attempt via `wrapFetchForRequestDispatch`; OpenAI Responses reports once immediately before its single `fetch`. SDK work or connection setup after the final mark still counts. On the first request of a session these took about 26 ms in the probes, and under 4 ms afterwards.
+A generator that never reports dispatch keeps the old start, the beginning of `generateContentStream`. Providers whose SDK retries wrap outbound HTTP fetch (OpenAI-compatible, DashScope, Anthropic) also report dispatch on each HTTP attempt via `wrapFetchForRequestDispatch`; Qwen subscription calls `markRequestDispatched()` inside its send helper right before each actual `baseFetch` attempt (after OAuth token acquisition and any 401 refresh), and OpenAI Responses reports once immediately before its single `fetch`. SDK work or connection setup after the final mark still counts. On the first request of a session these took about 26 ms in the probes, and under 4 ms afterwards.
 
 ### D2 — Latest outbound attempt before the stream opens wins
 

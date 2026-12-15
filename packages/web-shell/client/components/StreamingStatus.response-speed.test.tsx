@@ -59,6 +59,35 @@ function render(props: {
   return container;
 }
 
+function renderLive(initial: {
+  hasActivePrompt?: boolean;
+  startedAt?: number;
+}): {
+  container: HTMLElement;
+  rerender: (props: { hasActivePrompt?: boolean; startedAt?: number }) => void;
+} {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mounted.push({ root, container });
+  const rerender = (props: {
+    hasActivePrompt?: boolean;
+    startedAt?: number;
+  }) => {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellCustomizationProvider value={{}}>
+            <StreamingStatus showResponseTokensPerSecond {...props} />
+          </WebShellCustomizationProvider>
+        </I18nProvider>,
+      );
+    });
+  };
+  rerender(initial);
+  return { container, rerender };
+}
+
 function stream(text: string): void {
   mocks.blocks = [
     {
@@ -480,5 +509,169 @@ describe('StreamingStatus response speed', () => {
       vi.advanceTimersByTime(2_000);
     });
     expect(metaText(container)).toContain('200 t/s');
+  });
+
+  it.each([
+    ['the original turn anchor', 100_000],
+    ['a fresh local anchor', 124_000],
+  ])(
+    'keeps accumulated receiving time when startedAt drops during a silent tool gap and resumes with %s',
+    (_label, resumedStartedAt) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(100_000);
+      mocks.streamingState = 'responding';
+      mocks.blocks = [
+        {
+          kind: 'user',
+          id: 'u1',
+          text: 'turn 1',
+          createdAt: 1,
+          updatedAt: 1,
+          clientReceivedAt: 1,
+        },
+        {
+          kind: 'assistant',
+          id: 'a1',
+          text: 'x'.repeat(6400), // 1600 tok over 4s => 400 t/s
+          streaming: true,
+          createdAt: 2,
+          updatedAt: 2,
+          clientReceivedAt: 2,
+        },
+      ];
+      const { container, rerender } = renderLive({
+        hasActivePrompt: true,
+        startedAt: 100_000,
+      });
+      act(() => {
+        vi.advanceTimersByTime(4000);
+      });
+      expect(metaText(container)).toContain('400 t/s');
+
+      // Silent gap: streamingState goes idle while hasActivePrompt keeps the
+      // turn alive, so the host drops startedAt to undefined.
+      mocks.streamingState = 'idle';
+      mocks.blocks = [
+        mocks.blocks[0]!,
+        { ...mocks.blocks[1]!, streaming: false } as DaemonTranscriptBlock,
+      ];
+      rerender({ hasActivePrompt: true, startedAt: undefined });
+      act(() => {
+        vi.advanceTimersByTime(20_000);
+      });
+      expect(container.textContent).not.toContain('t/s');
+
+      // Resume: 2400 total tok over 4s + 2s of receiving = 400 t/s.
+      mocks.streamingState = 'responding';
+      mocks.blocks = [
+        ...mocks.blocks,
+        {
+          kind: 'assistant',
+          id: 'a2',
+          text: 'x'.repeat(3200), // +800 tok
+          streaming: true,
+          createdAt: 3,
+          updatedAt: 3,
+          clientReceivedAt: 3,
+        },
+      ];
+      rerender({ hasActivePrompt: true, startedAt: resumedStartedAt });
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(metaText(container)).toContain('400 t/s');
+    },
+  );
+
+  it('keeps accumulated receiving time when a retry replaces a defined startedAt mid-turn', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    mocks.streamingState = 'responding';
+    mocks.blocks = [
+      {
+        kind: 'user',
+        id: 'u1',
+        text: 'turn 1',
+        createdAt: 1,
+        updatedAt: 1,
+        clientReceivedAt: 1,
+      },
+      {
+        kind: 'assistant',
+        id: 'a1',
+        text: 'x'.repeat(6400), // 1600 tok over 4s => 400 t/s
+        streaming: true,
+        createdAt: 2,
+        updatedAt: 2,
+        clientReceivedAt: 2,
+      },
+    ];
+    const { container, rerender } = renderLive({
+      hasActivePrompt: true,
+      startedAt: 100_000,
+    });
+    act(() => {
+      vi.advanceTimersByTime(4000);
+    });
+    expect(metaText(container)).toContain('400 t/s');
+
+    mocks.blocks = [
+      ...mocks.blocks,
+      {
+        kind: 'assistant',
+        id: 'a2',
+        text: 'x'.repeat(1600), // +400 tok => 2000 total
+        streaming: true,
+        createdAt: 3,
+        updatedAt: 3,
+        clientReceivedAt: 3,
+      },
+    ];
+    rerender({ hasActivePrompt: true, startedAt: 104_000 });
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    // 2000 tok over 6s of receiving => 333 t/s, not a reset to 0 or the
+    // 104_000 anchor that would inflate it to 1000 t/s.
+    expect(metaText(container)).toContain('333 t/s');
+    expect(metaText(container)).not.toContain('1000 t/s');
+  });
+
+  it('does not accrue receiving time while streamingState is not responding', () => {
+    vi.useFakeTimers();
+    mocks.streamingState = 'thinking';
+    mocks.blocks = [
+      {
+        kind: 'user',
+        id: 'u1',
+        text: 'turn 1',
+        createdAt: 1,
+        updatedAt: 1,
+        clientReceivedAt: 1,
+      },
+      {
+        kind: 'assistant',
+        id: 'a1',
+        text: 'x'.repeat(4000), // 1000 tok
+        streaming: true,
+        createdAt: 2,
+        updatedAt: 2,
+        clientReceivedAt: 2,
+      },
+    ];
+    const { container, rerender } = renderLive({ hasActivePrompt: true });
+    // While thinking, an assistant block still marked streaming must not
+    // advance the receiving clock.
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    mocks.streamingState = 'responding';
+    rerender({ hasActivePrompt: true });
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    // 1000 tok over 1s of responding => 1000 t/s, not 1000 / 6s = 167 t/s.
+    expect(metaText(container)).toContain('1000 t/s');
+    expect(metaText(container)).not.toContain('167 t/s');
   });
 });
