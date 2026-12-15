@@ -26,11 +26,14 @@ import { PR_ATTENTION_MESSAGES_RU } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
+import { SPREADSHEET_MESSAGES_RU } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_RU } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_RU } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_RU } from './components/dialogs/daemon-ops-messages.js';
 import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_RU } from './components/managed/local-workspace-managed-import-messages.js';
+import { MANAGED_LOCAL_OPS_MESSAGES_RU } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_RU } from './components/monitor/monitor-messages.js';
+import { WORKTREE_LOCK_MESSAGES_RU } from './components/dialogs/worktree-lock-messages.js';
 import { MANAGED_MCP_MESSAGES_RU } from './components/managed/managed-mcp-messages.js';
 // The Russian catalog is split so `--mode transcript` can stub these
 // modules (see vite.lib.config.ts). Exported HTML would otherwise ship a
@@ -75,9 +78,12 @@ export const RU: Messages = {
   ...SESSION_STACK_MESSAGES_RU,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
+  ...SPREADSHEET_MESSAGES_RU,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_RU,
   ...OVERVIEW_MESSAGES_RU,
   ...DAEMON_OPS_MESSAGES_RU,
   ...LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_RU,
+  ...MANAGED_LOCAL_OPS_MESSAGES_RU,
   ...MONITOR_MESSAGES_RU,
+  ...WORKTREE_LOCK_MESSAGES_RU,
 };

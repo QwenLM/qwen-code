@@ -13,6 +13,13 @@ import type { Application, ErrorRequestHandler } from 'express';
 import { isLoopbackAddress } from './loopback-binds.js';
 import { mountManagedLocalAssetsBridgeRoutes } from './managed-local-assets-bridge.js';
 
+export interface ManagedLocalOpsRuntimeContext {
+  startedAt: string;
+  javaPid?: number;
+  harnessPid?: number;
+  redactedSecrets?: readonly string[];
+}
+
 export interface ManagedLocalWebOptions {
   javaUrl: string;
   signingKey: string;
@@ -28,6 +35,7 @@ export interface ManagedLocalWebOptions {
     label: string;
     modelId?: string;
   }>;
+  localOps?: ManagedLocalOpsRuntimeContext;
 }
 
 const MANAGED_TERMINAL_UPGRADE_PATH =
