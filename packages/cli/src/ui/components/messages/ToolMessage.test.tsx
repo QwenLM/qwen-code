@@ -441,6 +441,26 @@ describe('<ToolMessage />', () => {
     expect(output).toContain('MockMarkdown:Test result'); // not collapsed
   });
 
+  it('renders MCP progress as a rounded label instead of the raw float', () => {
+    const { lastFrame } = renderWithContext(
+      <ToolMessage
+        {...baseProps}
+        name="mcp-progress"
+        status={ToolCallStatus.Executing}
+        resultDisplay={{
+          type: 'mcp_tool_progress',
+          progress: 5.000000000000001,
+          total: 6,
+          message: 'request is still running',
+        }}
+      />,
+      StreamingState.Responding,
+    );
+    const output = lastFrame();
+    expect(output).toContain('◌ request is still running (83%)');
+    expect(output).not.toContain('5.000000000000001');
+  });
+
   it('renders structured terminal image results through TerminalImage', () => {
     const { lastFrame } = renderWithContext(
       <ToolMessage
