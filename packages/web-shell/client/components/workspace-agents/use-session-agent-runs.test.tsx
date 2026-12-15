@@ -174,7 +174,9 @@ describe('useSessionAgentRuns', () => {
     let state: ((state: AgentStreamState) => void) | undefined;
     const unsubscribe = vi.fn();
     const api: SessionAgentsApi = {
-      listRuns: vi.fn().mockResolvedValue({ frames: snapshot }),
+      listRuns: vi
+        .fn()
+        .mockResolvedValue({ frames: snapshot, authoritative: true }),
       mention: vi.fn(),
       cancelRun: vi.fn(),
       retryRun: vi.fn().mockResolvedValue({}),
@@ -356,22 +358,88 @@ describe('useSessionAgentRuns', () => {
     expect(latest.runs).toEqual([]);
   });
 
+  it.each([false, undefined])(
+    'keeps a live run through an uninitialized daemon snapshot (authority %s)',
+    async (authoritative) => {
+      const queued = frame('recovering', {
+        status: 'queued',
+        executionMode: 'managed-host',
+      });
+      const stream = fakeApi([queued]);
+      mount({ api: stream.api, sessionId: 's1', settledRunIds: new Set() });
+      stream.setState('open');
+      await act(async () => {});
+      expect(latest.runs).toEqual([queued]);
+
+      vi.mocked(stream.api.listRuns).mockResolvedValue({
+        frames: [],
+        authoritative,
+      });
+      stream.setState('closed');
+      stream.setState('open');
+      await act(async () => {});
+      expect(latest.runs).toEqual([queued]);
+
+      const recovered = { ...queued, status: 'running' as const };
+      stream.emit(recovered);
+      expect(latest.runs).toEqual([recovered]);
+    },
+  );
+
+  it('removes a queued run cancelled during a quick disconnect and keeps concurrent stream frames', async () => {
+    const stream = fakeApi([]);
+    type Snapshot = { frames: SessionAgentRunFrame[] };
+    const initial = Promise.withResolvers<Snapshot>();
+    const reconnect = Promise.withResolvers<Snapshot>();
+    vi.mocked(stream.api.listRuns)
+      .mockReturnValueOnce(initial.promise)
+      .mockReturnValueOnce(reconnect.promise);
+    mount({ api: stream.api, sessionId: 's1', settledRunIds: new Set() });
+    stream.setState('open');
+    const queued = frame('cancelled', {
+      status: 'queued',
+      executionMode: 'managed-host',
+    });
+    stream.emit(queued);
+    stream.emit(frame('ongoing'));
+    expect(latest.runs.map((run) => run.runId)).toEqual([
+      'cancelled',
+      'ongoing',
+    ]);
+
+    stream.setState('closed');
+    stream.setState('open');
+    const progress = frame('ongoing', { outputText: 'new output' });
+    const started = frame('started');
+    stream.emit(progress);
+    stream.emit(started);
+    await act(async () => reconnect.resolve({ frames: [frame('ongoing')] }));
+    expect(latest.runs).toEqual([progress, started]);
+
+    // Neither a replayed frame nor a slower GET can resurrect old runs.
+    stream.emit(queued);
+    await act(async () => initial.resolve({ frames: [frame('already-gone')] }));
+    expect(latest.runs).toEqual([progress, started]);
+  });
+
   it('polls the snapshot while the stream is down', async () => {
     vi.useFakeTimers();
     try {
       const stream = fakeApi([]);
       mount({ api: stream.api, sessionId: 's1', settledRunIds: new Set() });
       expect(stream.api.listRuns).toHaveBeenCalledTimes(1);
+      stream.emit(frame('cancelled', { status: 'queued' }));
       stream.setState('closed');
       await act(async () => {
         vi.advanceTimersByTime(5_000);
       });
       expect(stream.api.listRuns).toHaveBeenCalledTimes(2);
+      expect(latest.runs).toEqual([]);
       stream.setState('open');
       await act(async () => {
         vi.advanceTimersByTime(20_000);
       });
-      expect(stream.api.listRuns).toHaveBeenCalledTimes(2);
+      expect(stream.api.listRuns).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }
@@ -414,7 +482,7 @@ describe('useSessionAgentRuns', () => {
         await availability.check(true);
       });
       expect(stream.api.listRuns).toHaveBeenCalledTimes(2);
-      expect(latest.runs.map((run) => run.runId)).toEqual(['r1', 'r2']);
+      expect(latest.runs.map((run) => run.runId)).toEqual(['r2']);
       expect(stream.api.subscribe).toHaveBeenCalledTimes(1);
       await act(async () => availability.check(true));
       expect(stream.api.listRuns).toHaveBeenCalledTimes(2);

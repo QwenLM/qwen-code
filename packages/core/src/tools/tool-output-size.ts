@@ -105,6 +105,10 @@ export function getToolOutputProvenance(
   return (part as MeasuredPart)[provenanceKey];
 }
 
+export function isToolOutputTruncated(parts: Part[]): boolean {
+  return parts.some((part) => getToolOutputProvenance(part)?.truncated);
+}
+
 export function attachToolOutputProvenance(
   parts: Part[],
   provenance: ToolOutputProvenance,

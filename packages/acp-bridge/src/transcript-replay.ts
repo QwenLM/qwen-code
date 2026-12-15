@@ -111,6 +111,8 @@ export interface TranscriptReplayStateV1 {
 
 export interface TranscriptReplayToolMetadata {
   readonly title: string;
+  /** Present when the producer knows whether this title is machine text. */
+  readonly titleIsMachine?: boolean;
   readonly locations: readonly ToolCallLocation[];
   readonly kind: ToolKind;
 }
@@ -575,9 +577,24 @@ export function createTranscriptUsageUpdate(
         }
       : {}),
   };
+  // ACP's usage fields are numeric, so an unreported side is sent as 0. The
+  // marker keeps "not reported" distinguishable from a measured zero for
+  // readers that chart or rank per-request usage.
+  const usageMissing = [
+    ...(finiteNumber(usageMetadata.promptTokenCount) === undefined
+      ? ['input']
+      : []),
+    ...(finiteNumber(usageMetadata.candidatesTokenCount) === undefined
+      ? ['output']
+      : []),
+  ];
   const meta = buildUpdateMeta({
     ...options,
-    extra: { usage, ...(options.extra ?? {}) },
+    extra: {
+      usage,
+      ...(usageMissing.length > 0 ? { usageMissing } : {}),
+      ...(options.extra ?? {}),
+    },
   });
   return {
     sessionUpdate: 'agent_message_chunk',
@@ -938,7 +955,8 @@ function parseTelemetryTiming(
       ? payload['uiEvent']
       : undefined
     : undefined;
-  if (!uiEvent) return undefined;
+  // Classifier API metrics are replayed into session stats only.
+  if (!uiEvent || uiEvent['permission_classifier'] === true) return undefined;
   const eventName = uiEvent['event.name'];
   if (
     eventName !== EVENT_API_RESPONSE &&
@@ -1044,6 +1062,9 @@ export function createTranscriptToolCallStartUpdate(
         provenance: provenance.provenance,
         ...(provenance.serverId ? { serverId: provenance.serverId } : {}),
         ...(options.extra ?? {}),
+        ...(options.metadata.titleIsMachine !== undefined
+          ? { titleIsMachine: options.metadata.titleIsMachine }
+          : {}),
       },
     }),
   } as SessionUpdate;

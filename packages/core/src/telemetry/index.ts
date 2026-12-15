@@ -4,20 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export enum TelemetryTarget {
-  GCP = 'gcp',
-  LOCAL = 'local',
-}
-
-const DEFAULT_TELEMETRY_TARGET = TelemetryTarget.LOCAL;
-const DEFAULT_OTLP_ENDPOINT = 'http://localhost:4317';
-
-export { DEFAULT_TELEMETRY_TARGET, DEFAULT_OTLP_ENDPOINT };
 export {
+  TelemetryTarget,
+  DEFAULT_TELEMETRY_TARGET,
+  DEFAULT_OTLP_ENDPOINT,
   DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
   SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
   isValidSensitiveSpanAttributeMaxLength,
+  MODEL_FAILURE_REASON_ATTRIBUTE,
+  MODEL_FAILURE_REASONS,
+  isModelFailureReason,
+  sanitizeModelFailureReason,
 } from './constants.js';
+export {
+  classifyModelFailureReason,
+  type ModelFailureReasonContext,
+} from './model-failure-reason.js';
 export {
   initializeTelemetry,
   shutdownTelemetry,
@@ -38,7 +40,6 @@ export {
   logUserPrompt,
   logUserRetry,
   logToolCall,
-  logRepeatedToolFailureGuard,
   logApiRequest,
   logApiError,
   logApiCancel,
@@ -111,7 +112,6 @@ export {
   MemorySearchEvent,
   MemoryMigrationEvent,
   MemoryRecallModeTransitionEvent,
-  RepeatedToolFailureGuardEvent,
 } from './types.js';
 export {
   makeSlashCommandEvent,
@@ -139,7 +139,6 @@ export {
   // Core metrics functions
   recordToolCallMetrics,
   recordToolExecutionMetrics,
-  recordRepeatedToolFailureGuardMetrics,
   recordTokenUsageMetrics,
   recordApiResponseMetrics,
   recordApiErrorMetrics,
@@ -187,6 +186,7 @@ export {
   startLLMRequestSpan,
   endLLMRequestSpan,
   startToolSpan,
+  setToolSpanApproval,
   endToolSpan,
   runInToolSpanContext,
   startToolExecutionSpan,
@@ -203,12 +203,17 @@ export {
   truncateSpanError,
 } from './session-tracing.js';
 export type {
+  InteractionSpanConfig,
   StartInteractionOptions,
   StartLLMRequestSpanOptions,
   EndInteractionOptions,
   InteractionSpanResultStatus,
   LLMRequestMetadata,
+  ModelFailureReason,
   ToolSpanMetadata,
+  ToolFailureKind,
+  ToolApprovalOutcome,
+  ToolApprovalSource,
   ToolBlockedDecision,
   ToolBlockedSource,
   HookEvent,
@@ -282,5 +287,9 @@ export {
   areSensitiveSpanAttributesEnabled,
   truncateContent,
 } from './detailed-span-attributes.js';
-export { getTraceContext, formatTraceparent } from './trace-context.js';
+export {
+  getTraceContext,
+  formatTraceparent,
+  getInternalTracePropagationHeaders,
+} from './trace-context.js';
 export type { TraceContext } from './trace-context.js';

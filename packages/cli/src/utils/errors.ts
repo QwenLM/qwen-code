@@ -6,17 +6,17 @@
 
 import type { SubscriptionQuotaTranslator } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { JsonFormatter } from '@qwen-code/qwen-code-core/output/json-formatter.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { parseAndFormatApiError } from '@qwen-code/qwen-code-core/utils/errorParsing.js';
 import {
-  OutputFormat,
-  JsonFormatter,
-  parseAndFormatApiError,
   FatalTurnLimitedError,
   FatalCancellationError,
   FatalBudgetExceededError,
-  ToolErrorType,
-  createDebugLogger,
-  stripAnsiAndControl,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/errors.js';
+import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
 import type { BudgetExceeded } from './runBudget.js';
 import { runExitCleanup } from './cleanup.js';
 import { writeStderrLine } from './stdioHelpers.js';

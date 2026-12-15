@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { DaemonSessionContextUsageStatus } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -89,10 +89,23 @@ for (const theme of ['light', 'dark']) {
     });
     const surface = page.locator('[data-web-shell-composer-surface]');
     const composer = page.locator('[data-web-shell-composer-content]');
-    const focusColor =
-      theme === 'dark' ? 'rgb(74, 158, 255)' : 'rgb(11, 102, 195)';
     const restingColor =
       theme === 'dark' ? 'rgb(42, 45, 52)' : 'rgb(212, 215, 226)';
+    const { focusColor, rawAccentColor } = await composer.evaluate(
+      (element) => {
+        const probe = document.createElement('div');
+        element.append(probe);
+        probe.style.borderTopColor =
+          'color-mix(in srgb, var(--chat-editor-accent-color) 72%, var(--foreground))';
+        const resolvedFocus = getComputedStyle(probe).borderTopColor;
+        probe.style.borderTopColor = 'var(--chat-editor-accent-color)';
+        const resolvedAccent = getComputedStyle(probe).borderTopColor;
+        probe.remove();
+        return { focusColor: resolvedFocus, rawAccentColor: resolvedAccent };
+      },
+    );
+    expect(focusColor).not.toBe(restingColor);
+    expect(focusColor).not.toBe(rawAccentColor);
     await page.evaluate(() =>
       (document.activeElement as HTMLElement | null)?.blur(),
     );
@@ -436,7 +449,9 @@ for (const theme of ['light', 'dark']) {
           .locator('[class*="value"]');
         await expect(usedValue).toHaveText('120.0k (>100%)');
         await expect(usedValue).toHaveCSS('color', errorColor);
-        await expect(usedValue).toHaveCSS('text-align', 'right');
+        // Logical alignment: Chromium reports the keyword, not the edge it
+        // resolves to, so the RTL-capable value reads back as `end`.
+        await expect(usedValue).toHaveCSS('text-align', 'end');
       }
     }
   });

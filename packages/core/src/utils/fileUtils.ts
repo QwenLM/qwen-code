@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from './tool-call-source.js';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
@@ -67,8 +68,11 @@ import {
   TEXT_RANGE_FAST_PATH_MAX_SIZE,
 } from './text-range-constants.js';
 import {
+  boundedSize,
+  fitsVisualBudget,
   IMAGE_MAX_SOURCE_BYTES,
   ImageViewError,
+  orientedSize,
   renderImageOverview,
   renderImageBufferOverview,
 } from './image-view.js';
@@ -1048,6 +1052,7 @@ export async function detectFileType(
 }
 
 export interface ProcessedFileReadResult {
+  codeModeData?: import('../tools/tools.js').ToolResult['codeModeData'];
   // string for text; a single Part for image / native-PDF / unreadable binary;
   // an array of image Parts when a PDF is rendered page-by-page (vision
   // fallback / bridge transcription).
@@ -1055,9 +1060,11 @@ export interface ProcessedFileReadResult {
   returnDisplay: string;
   error?: string; // Optional error message for the LLM if file processing failed
   errorType?: ToolErrorType; // Structured error type
+  emptyTextRange?: true;
   originalLineCount?: number; // For text files, the total number of lines in the original file
   originalLineCountExact?: boolean; // False when a large range read stopped before EOF
   isTruncated?: boolean; // Indicates if displayed content was truncated
+  nextLineOffset?: number;
   linesShown?: [number, number]; // For text files [startLine, endLine] (1-based for display)
   /**
    * The Stats taken at the start of the read pipeline, before the
@@ -1663,9 +1670,34 @@ export async function processSingleFileContent(
         const startLine = offset || 0;
         const selectedLineCount =
           content.length === 0 ? 0 : selectedLines.length;
-        const hasOriginalLineCount = _meta?.originalLineCount !== undefined;
+        const reportedLines = _meta?.originalLineCount;
+        const hasOriginalLineCount = reportedLines !== undefined;
+        // A remote editor can return an empty selection from an unsaved buffer.
+        // Only the reader's own line count can distinguish a blank line from EOF.
+        if (
+          content === '' &&
+          !_meta?.truncatedByBytes &&
+          (reportedLines === undefined || startLine >= reportedLines)
+        ) {
+          const exact =
+            reportedLines !== undefined &&
+            _meta?.originalLineCountExact !== false;
+          return {
+            llmContent: '',
+            returnDisplay: exact
+              ? `Read 0 lines at offset ${startLine} (EOF, ${reportedLines} total lines).`
+              : `No text returned at offset ${startLine}. The total line count is unknown.`,
+            emptyTextRange: true,
+            ...(exact && {
+              originalLineCount: reportedLines,
+              originalLineCountExact: true,
+            }),
+            isTruncated: true,
+            stats,
+          };
+        }
         const originalLineCount =
-          _meta?.originalLineCount ??
+          reportedLines ??
           (stats.size >= TEXT_RANGE_FAST_PATH_MAX_SIZE
             ? startLine + selectedLineCount
             : await countFileLines(contentPath));
@@ -1731,6 +1763,10 @@ export async function processSingleFileContent(
         }
 
         const actualEndLine = startLine + linesIncluded;
+        // If the last line was clipped, a continuation must reread that line.
+        const nextLineOffset = contentLengthTruncated
+          ? actualEndLine - 1
+          : actualEndLine;
         const contentRangeTruncated =
           startLine > 0 ||
           !originalLineCountExact ||
@@ -1758,6 +1794,11 @@ export async function processSingleFileContent(
           originalLineCount,
           originalLineCountExact,
           linesShown: [startLine + 1, actualEndLine],
+          ...(!_meta?.truncatedByBytes &&
+            nextLineOffset > startLine &&
+            (contentLengthTruncated ||
+              !originalLineCountExact ||
+              nextLineOffset < originalLineCount) && { nextLineOffset }),
           stats,
         };
       }
@@ -1913,19 +1954,84 @@ export async function processSingleFileContent(
         if (contentBuffer === undefined) return mediaTooLarge();
         signal?.throwIfAborted();
         if (mediaMimeType === 'image/gif') {
-          // GIFs skip the overview renderer, so nothing has validated the
-          // bytes yet: a corrupt or mislabeled .gif would reach the provider
-          // and trip the same request-validation 400 that aborts the session
-          // (#9291). Validate decodability before forwarding; when sharp is
-          // unavailable, keep the legacy forward-verbatim behaviour.
+          // GIFs skip the canonical overview renderer (which rejects GIF so
+          // zoom_image never treats it as static crop-eligible media). Validate
+          // decodability here (#9291) and downscale oversized GIFs to the same
+          // visual budget as JPEG/PNG/WebP so a high-resolution GIF cannot
+          // exceed provider pixel limits and trigger a 400 (#20115). Small
+          // GIFs stay verbatim to preserve animation and original bytes; when
+          // sharp is unavailable, keep the legacy forward-verbatim behaviour.
           const sharpModule = await import('sharp').catch(() => undefined);
           if (sharpModule) {
             try {
-              await sharpModule
+              const metadata = await sharpModule
                 .default(contentBuffer, {
                   failOn: 'error',
                 })
                 .metadata();
+              const { width, height } = orientedSize(metadata);
+              if (
+                !preserveUnsupportedImage &&
+                width > 0 &&
+                height > 0 &&
+                !fitsVisualBudget({ width, height })
+              ) {
+                const target = boundedSize(width, height, 1);
+                const resized = await sharpModule
+                  .default(contentBuffer, {
+                    failOn: 'error',
+                    limitInputPixels: true,
+                  })
+                  .rotate()
+                  .resize(target.width, target.height, {
+                    fit: 'fill',
+                    kernel: sharpModule.default.kernel.lanczos3,
+                  })
+                  .flatten({ background: '#ffffff' })
+                  .jpeg({
+                    quality: 92,
+                    chromaSubsampling: '4:4:4',
+                  })
+                  .toBuffer();
+                signal?.throwIfAborted();
+                const resizedBase64 = resized.toString('base64');
+                if (
+                  mediaLimits &&
+                  resizedBase64.length > mediaLimits.maxInlineMediaBase64Bytes
+                ) {
+                  return mediaTooLarge();
+                }
+                const resizedSizeInMB = resizedBase64.length / (1024 * 1024);
+                if (resizedSizeInMB > 9.9) {
+                  return {
+                    llmContent: `File exceeds the 10MB data URI limit after base64 encoding (${resizedSizeInMB.toFixed(2)}MB encoded).`,
+                    returnDisplay: `File exceeds the 10MB data URI limit after base64 encoding.`,
+                    error: `File exceeds the 10MB data URI limit after base64 encoding: ${displayPath} (${resizedSizeInMB.toFixed(2)}MB encoded)`,
+                    errorType: ToolErrorType.FILE_TOO_LARGE,
+                  };
+                }
+                const frameNote =
+                  (metadata.pages ?? 1) > 1
+                    ? ' (first frame of animated GIF)'
+                    : '';
+                return {
+                  llmContent: [
+                    {
+                      text:
+                        `Image overview: ${target.width}x${target.height}; ` +
+                        `source: ${width}x${height}${frameNote}.`,
+                    },
+                    {
+                      inlineData: {
+                        data: resizedBase64,
+                        mimeType: 'image/jpeg',
+                        displayName,
+                      },
+                    },
+                  ],
+                  returnDisplay: `Read image file: ${relativePathForDisplay}`,
+                };
+              }
             } catch {
               signal?.throwIfAborted();
               if (!preserveUnsupportedImage) {
@@ -2121,11 +2227,13 @@ export async function processSingleFileContent(
               }
             }
             const parts = toImageParts(render.images, startPage);
-            if (
+            const reportedPageCount =
               pageRange &&
               pdfPageCount != null &&
               pageRange.lastPage > pdfPageCount
-            ) {
+                ? pdfPageCount
+                : undefined;
+            if (reportedPageCount !== undefined) {
               parts.push({
                 text: `[The document has ${pdfPageCount} pages; rendered pages ${startPage}-${startPage + render.images.length - 1}.]`,
               });
@@ -2148,6 +2256,23 @@ export async function processSingleFileContent(
             }
             return {
               llmContent: parts,
+              ...(parts.length > render.images.length &&
+                codeModeFields(() => {
+                  const lastPage = startPage + render.images.length - 1;
+                  return {
+                    firstPage: startPage,
+                    lastPage,
+                    ...(reportedPageCount !== undefined && {
+                      totalPages: reportedPageCount,
+                    }),
+                    ...((render.bytesTruncated ||
+                      (!pageRange &&
+                        render.images.length >= PDF_MAX_PAGES_PER_READ)) && {
+                      nextPage: lastPage + 1,
+                      morePages: render.bytesTruncated ? 'known' : 'possible',
+                    }),
+                  };
+                })),
               returnDisplay: `Read pdf as ${render.images.length} image(s): ${relativePathForDisplay}`,
               stats,
             };
@@ -2313,6 +2438,13 @@ export async function processSingleFileContent(
             }
             return {
               llmContent: parts,
+              ...(continuation &&
+                codeModeFields(() => ({
+                  firstPage,
+                  lastPage: renderedLastPage,
+                  nextPage: continuation.firstPage,
+                  morePages: continuation.certainty,
+                }))),
               returnDisplay: `Rendered ${render.images.length} page(s) for transcription: ${relativePathForDisplay}`,
               stats,
               ...(candidate && { pdfVisionBridgeCandidate: candidate }),
@@ -2366,11 +2498,12 @@ export async function processSingleFileContent(
       }
       case 'notebook': {
         try {
-          const { content, isTruncated } = descriptor
+          const { content, isTruncated, codeModeData } = descriptor
             ? formatNotebookWithMetadata((await readBytes()).toString('utf8'))
             : await readNotebookWithMetadata(contentPath);
           return {
             llmContent: content,
+            ...(codeModeData && { codeModeData }),
             returnDisplay: `Read notebook: ${relativePathForDisplay}`,
             isTruncated,
             stats,

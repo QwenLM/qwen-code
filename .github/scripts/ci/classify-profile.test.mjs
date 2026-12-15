@@ -26,7 +26,9 @@ test('skips application tests for Markdown on any path outside src/ and fixtures
   for (const file of [
     '.qwen/skills/example/SKILL.md',
     '.qwen/e2e-tests/web-shell/plan.md',
-    '.github/pull_request_template.md',
+    // Not the pull request template: e2e-workflow.test.js names that path, so
+    // it keeps the full profile (see TEST_READ_MARKDOWN).
+    '.github/workflows/qwen-autofix-round-seed.md',
     'packages/web-shell/README.md',
     'integrations/external-context/GUIDE.MD',
   ]) {
@@ -63,6 +65,9 @@ test('lists every lightweight Markdown a test names in TEST_READ_MARKDOWN', () =
     tracked.filter(
       (file) =>
         /\.md$/i.test(file) &&
+        // Explicit GITHUB_CI_ONLY_FILES Markdown is covered by the dep-free
+        // helper lane that runs on github_ci_only, not treated as test-free.
+        !GITHUB_CI_ONLY_FILES.has(file) &&
         classifyChangedFiles([file]) === 'github_ci_only',
     ),
   );
@@ -165,8 +170,90 @@ test('uses github_ci_only for the allowed GitHub CI helper files', () => {
 });
 
 test('uses github_ci_only for each allowed GitHub CI helper file', () => {
+  assert.deepEqual(
+    [...GITHUB_CI_ONLY_FILES].sort(),
+    [
+      '.github/CODEOWNERS',
+      '.github/actionlint.yaml',
+      '.github/scripts/pr-safety-precheck.mjs',
+      '.github/scripts/pr-safety-precheck.test.mjs',
+      '.github/scripts/pr-safety-precheck.workflow.test.mjs',
+      '.github/scripts/update-ecs-runner-qwen-workflow.test.mjs',
+      '.github/workflows/qwen-pr-safety-precheck.yml',
+      '.github/workflows/update-ecs-runner-qwen.yml',
+      'CONTRIBUTING.md',
+      'docs/developers/contributing.md',
+      'docs/users/features/headless.md',
+    ].sort(),
+  );
   for (const file of GITHUB_CI_ONLY_FILES) {
-    assert.equal(classifyChangedFiles([file]), 'github_ci_only');
+    assert.equal(classifyChangedFiles([file]), 'github_ci_only', file);
+  }
+});
+
+test('routes test-read docs pages to full or github_ci_only instead of docs_only', () => {
+  // settings.md is read by both pr-safety-precheck.test.mjs and the full-only
+  // packages/cli/src/config/settings-docs-sync.test.ts suite.
+  assert.equal(
+    classifyChangedFiles(['docs/users/configuration/settings.md']),
+    'full',
+  );
+  assert.equal(
+    classifyChangedFiles([
+      'docs/users/configuration/settings.md',
+      'docs/usage.md',
+    ]),
+    'full',
+  );
+  assert.equal(
+    classifyChangedFiles([
+      {
+        filename: 'docs/users/configuration/settings-next.md',
+        previous_filename: 'docs/users/configuration/settings.md',
+        status: 'renamed',
+      },
+    ]),
+    'full',
+  );
+  // headless.md is read only by the dep-free precheck helper suite.
+  assert.equal(
+    classifyChangedFiles(['docs/users/features/headless.md']),
+    'github_ci_only',
+  );
+  assert.equal(
+    classifyChangedFiles(['docs/users/features/headless.md', 'docs/usage.md']),
+    'github_ci_only',
+  );
+  assert.equal(
+    classifyChangedFiles([
+      {
+        filename: 'docs/users/features/headless-next.md',
+        previous_filename: 'docs/users/features/headless.md',
+        status: 'renamed',
+      },
+    ]),
+    'full',
+  );
+  // Both contributor guides are read by contributor-merge-gate-docs.test.mjs
+  // in the dep-free helper lane, so a page-only edit must not drop to docs_only.
+  for (const guide of ['CONTRIBUTING.md', 'docs/developers/contributing.md']) {
+    assert.equal(classifyChangedFiles([guide]), 'github_ci_only', guide);
+    assert.equal(
+      classifyChangedFiles([guide, 'docs/usage.md']),
+      'github_ci_only',
+      guide,
+    );
+    assert.equal(
+      classifyChangedFiles([
+        {
+          filename: 'docs/developers/contributing-next.md',
+          previous_filename: guide,
+          status: 'renamed',
+        },
+      ]),
+      'full',
+      guide,
+    );
   }
 });
 
@@ -326,6 +413,16 @@ test('keeps docs mixed with helper files or Markdown off application tests', () 
     'github_ci_only',
   );
   assert.equal(
+    classifyChangedFiles(['.github/scripts/pr-safety-precheck.test.mjs']),
+    'github_ci_only',
+  );
+  assert.equal(
+    classifyChangedFiles([
+      '.github/scripts/pr-safety-precheck.workflow.test.mjs',
+    ]),
+    'github_ci_only',
+  );
+  assert.equal(
     classifyChangedFiles(['docs/usage.md', 'packages/web-shell/README.md']),
     'github_ci_only',
   );
@@ -382,6 +479,64 @@ test('keeps Java files that TypeScript suites read on the full profile', () => {
         filename: 'packages/sdk-java/client/src/A.java',
         status: 'renamed',
         previous_filename: 'packages/cli/src/A.java',
+      },
+    ]),
+    'full',
+  );
+});
+
+test('uses harness_only for changes confined to packages/qwen and the Harness', () => {
+  assert.equal(
+    classifyChangedFiles([
+      'packages/harness/core/src/index.ts',
+      'packages/harness/cli/package.json',
+      'packages/qwen/src/main.ts',
+    ]),
+    'harness_only',
+  );
+  assert.equal(
+    classifyChangedFiles([
+      'packages/harness/harness-source.json',
+      'pnpm-lock.yaml',
+      '.pnpmfile.mjs',
+      'docs/usage.md',
+      '.github/CODEOWNERS',
+    ]),
+    'harness_only',
+  );
+});
+
+test('keeps lockfile changes without a Harness change on the full profile', () => {
+  assert.equal(classifyChangedFiles(['pnpm-lock.yaml']), 'full');
+  assert.equal(
+    classifyChangedFiles(['pnpm-lock.yaml', '.pnpmfile.mjs', 'README.md']),
+    'full',
+  );
+  assert.equal(
+    classifyChangedFiles(['pnpm-lock.yaml', 'packages/sdk-java/pom.xml']),
+    'full',
+  );
+});
+
+test('keeps Harness changes mixed with other packages on the full profile', () => {
+  for (const other of [
+    'packages/cli/src/index.ts',
+    'packages/sdk-java/client/pom.xml',
+    'package.json',
+    'packages/qwen-live/src/index.ts',
+  ]) {
+    assert.equal(
+      classifyChangedFiles(['packages/qwen/src/main.ts', other]),
+      'full',
+      other,
+    );
+  }
+  assert.equal(
+    classifyChangedFiles([
+      {
+        filename: 'packages/qwen/src/a.ts',
+        status: 'renamed',
+        previous_filename: 'packages/cli/src/a.ts',
       },
     ]),
     'full',

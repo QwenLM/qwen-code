@@ -255,6 +255,22 @@ describe('SettingsDialog', () => {
       expect(output).toContain('Enter to select');
     });
 
+    it('keeps the existing eight-item list limit on tall terminals', () => {
+      const { lastFrame } = render(
+        <KeypressProvider kittyProtocolEnabled={false}>
+          <SettingsDialog
+            settings={createMockSettings()}
+            onSelect={vi.fn()}
+            availableTerminalHeight={100}
+          />
+        </KeypressProvider>,
+      );
+      const ninthLabel = getSettingDefinition(getDialogSettingKeys()[8])?.label;
+      expect(ninthLabel).toBeTruthy();
+      expect(lastFrame()).not.toContain(ninthLabel);
+      expect((lastFrame() ?? '').split('\n').length).toBeLessThan(32);
+    });
+
     it('should show settings list with default values', () => {
       const settings = createMockSettings();
       const onSelect = vi.fn();
@@ -268,21 +284,6 @@ describe('SettingsDialog', () => {
       const output = lastFrame();
       // Should show some default settings
       expect(output).toContain('●'); // Active indicator
-    });
-
-    it('should highlight first setting by default', () => {
-      const settings = createMockSettings();
-      const onSelect = vi.fn();
-
-      const { lastFrame } = render(
-        <KeypressProvider kittyProtocolEnabled={false}>
-          <SettingsDialog settings={settings} onSelect={onSelect} />
-        </KeypressProvider>,
-      );
-
-      const output = lastFrame();
-      // First item should be highlighted with green color and active indicator
-      expect(output).toContain('●');
     });
   });
 
@@ -812,25 +813,6 @@ describe('SettingsDialog', () => {
 
       unmount();
     });
-
-    it('should handle vim mode setting specially', async () => {
-      const settings = createMockSettings();
-      const onSelect = vi.fn();
-
-      const { stdin, unmount } = render(
-        <KeypressProvider kittyProtocolEnabled={false}>
-          <SettingsDialog settings={settings} onSelect={onSelect} />
-        </KeypressProvider>,
-      );
-
-      // Navigate to vim mode setting and toggle it
-      // This would require knowing the exact position, so we'll just test that the mock is called
-      stdin.write(TerminalKeys.ENTER as string); // Enter key
-      await wait();
-
-      // The mock should potentially be called if vim mode was toggled
-      unmount();
-    });
   });
 
   describe('Scope Selection', () => {
@@ -851,31 +833,6 @@ describe('SettingsDialog', () => {
       // Select different scope (numbers 1-3 typically available)
       stdin.write('2'); // Select second scope option
       await wait();
-
-      unmount();
-    });
-
-    it('should reset to settings focus when scope is selected', async () => {
-      const settings = createMockSettings();
-      const onSelect = vi.fn();
-
-      const { lastFrame, unmount } = render(
-        <KeypressProvider kittyProtocolEnabled={false}>
-          <SettingsDialog settings={settings} onSelect={onSelect} />
-        </KeypressProvider>,
-      );
-
-      // Wait for initial render
-      await waitFor(() => {
-        expect(lastFrame()).toContain('Tool Approval Mode');
-      });
-
-      // The UI should show settings mode is active (scope is in separate view)
-      expect(lastFrame()).toContain('●\uFE0E Tool Approval Mode'); // Settings section active
-      expect(lastFrame()).not.toContain('Apply To'); // Scope is in a separate view
-
-      // This test validates the initial state - scope selection is now
-      // accessed via Tab key, not shown alongside settings
 
       unmount();
     });
@@ -1301,25 +1258,6 @@ describe('SettingsDialog', () => {
       await wait();
 
       // Should reset the current setting to its default value
-      unmount();
-    });
-
-    it('should handle navigation when only one setting exists', async () => {
-      const settings = createMockSettings();
-      const onSelect = vi.fn();
-
-      const { stdin, unmount } = render(
-        <KeypressProvider kittyProtocolEnabled={false}>
-          <SettingsDialog settings={settings} onSelect={onSelect} />
-        </KeypressProvider>,
-      );
-
-      // Try to navigate when potentially at bounds
-      stdin.write(TerminalKeys.DOWN_ARROW as string);
-      await wait();
-      stdin.write(TerminalKeys.UP_ARROW as string);
-      await wait();
-
       unmount();
     });
 

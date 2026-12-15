@@ -1,7 +1,14 @@
 import { useDaemonTargetOptional } from '../../config/daemon-target';
+import {
+  RightPanelShell,
+  type RightPanelEmptyAction,
+  type RightPanelMenuEntry,
+  type RightPanelTabDescriptor,
+} from '../right-panel/RightPanelShell';
 import { hasReloadSurvivableDaemonToken } from '../../config/daemon';
 import type {
   DaemonSessionArtifact,
+  DaemonSessionScheduledTaskStatus,
   SessionSource,
   DaemonSessionMonitorTaskStatus,
   DaemonSessionShellTaskStatus,
@@ -19,6 +26,10 @@ import {
   type DaemonSessionActions,
   type DaemonScheduledTask,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import {
+  scheduledTaskRuntimeKey,
+  type SessionDurableScheduledTask,
+} from '../../hooks/useSessionScheduledTasks';
 import { EditorState } from '@codemirror/state';
 import { basicSetup, EditorView } from 'codemirror';
 import { DownloadIcon } from 'lucide-react';
@@ -30,7 +41,6 @@ import {
   CirclePlusIcon,
   Code2Icon,
   EyeIcon,
-  ExpandIcon,
   FileDiffIcon,
   GaugeIcon,
   GlobeIcon,
@@ -41,14 +51,10 @@ import {
   ListTreeIcon,
   MessageCirclePlusIcon,
   PackageIcon,
-  PanelRightIcon,
-  PlusIcon,
-  ShrinkIcon,
   SquareActivityIcon,
   SquareTerminalIcon,
   NetworkIcon,
 } from 'lucide-react';
-import { Skeleton } from '../ui/skeleton';
 import { Button } from '../ui/button';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { RootErrorFallback } from '../RootErrorFallback';
@@ -97,22 +103,32 @@ import {
 import taskStyles from '../dialogs/ScheduledTasksDialog.module.css';
 import {
   artifactKindLabel,
+  canPreviewWorkspaceArtifact,
+  delimitedPreviewKind,
   downloadWorkspaceFile,
+  fileExtensionLabel,
   formatArtifactSize,
   getArtifactFreshnessKey,
   getArtifactLocation,
   getArtifactImageMimeType,
   getImageMimeTypeFromPath,
   getReviewDownloadMimeType,
+  isAutomationSnapshotArtifact,
+  isCodeReviewArtifact,
   isDownloadOnlyWorkspaceArtifact,
+  isDelimitedTableFile,
   isDocxFile,
   isExcelFile,
+  isHtmlArtifact,
+  isMarkdownArtifact,
   isPdfArtifact,
+  isWebPreviewSnapshotArtifact,
   MAX_WORKSPACE_FILE_BLOB_BYTES,
   normalizeArtifactMimeType,
   normalizePath,
   readWorkspaceFileAsBlob,
-  loadArtifactPreviewDocument,
+  loadArtifactPreviewBody,
+  wrapArtifactPreview,
 } from './artifactUtils';
 import {
   displayPath,
@@ -126,14 +142,24 @@ import {
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
+import {
+  getDeliverableDetailFields,
+  isArtifactContentReadBlocked,
+  type WebShellSessionArtifact,
+} from './session-artifact-contract';
 import { ArtifactIcon } from './ArtifactIcon';
+import {
+  useWorkspaceFileDownload,
+  WorkspaceFileDownloadFrame,
+} from './WorkspaceFileDownloadBar';
 import DocxPreview from './DocxPreview';
-import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
+import DelimitedTablePreview from './DelimitedTablePreview';
 import { SubagentDetail } from './SubagentDetail';
 import { AgentWorkflow } from './AgentWorkflow';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
 import { SideTaskPanel } from './SideTaskPanel';
-import { SessionPanel } from './SessionPanel';
+import { SessionPanel, type RemoteSessionTarget } from './SessionPanel';
+import { imageDownloadName } from './image-download-name';
 import type { WebShellModelManagementOptions } from '../../modelManagement';
 import type {
   WebShellUnavailableModel,
@@ -146,13 +172,12 @@ import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
-import { TokenUsagePanel } from './TokenUsagePanel';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
 import { ChangeOverviewPanel } from './ChangeOverviewPanel';
-import { TrajectoryPanel } from './TrajectoryPanel';
+import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
+import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
 import type { TrajectoryPageLoader } from '../../trajectory/useTrajectoryWindow';
 import type { ContextUsageControls } from '../../hooks/useContextUsageControls';
-import { ContextUsagePanel } from './ContextUsagePanel';
 import {
   useArtifactWorkspaceTarget,
   resolveArtifactWorkspaceOwner,
@@ -363,6 +388,7 @@ export type ArtifactPanelTab =
       title: string;
       sessionId: string;
       workspaceCwd: string;
+      remote?: RemoteSessionTarget;
     }
   | {
       id: string;
@@ -457,12 +483,6 @@ function getArtifactPanelTabKind(
   return tab.kind === 'pending' ? tab.targetKind : tab.kind;
 }
 
-function imageDownloadName(src: string): string {
-  const match = src.match(/^data:image\/([a-z0-9+.+-]+)/i);
-  const ext = (match?.[1] ?? 'png').split('+')[0].toLowerCase();
-  return `image.${ext}`;
-}
-
 export interface SideTaskListItem {
   sessionId: string;
   title: string;
@@ -535,6 +555,7 @@ interface ArtifactPanelProps {
    * than for any trajectory tab at all.
    */
   trajectoryTabId?: string;
+  trajectoryNavigation?: TrajectoryNavigation;
   onOpenFiles?: () => void;
   onReferenceFile?: (path: string) => void;
   onOpenWebPreview?: () => void;
@@ -544,6 +565,8 @@ interface ArtifactPanelProps {
   sideTasks?: readonly SideTaskListItem[];
   archivedSideTasks?: readonly SideTaskListItem[];
   sideTasksLoading?: boolean;
+  /** Disables New side task controls while daemon load admission is paused. */
+  overloadPaused?: boolean;
   onCreateSideTask?: () => void;
   onOpenSideTask?: (sideTask: SideTaskListItem) => void;
   onArchiveSideTasks?: (
@@ -610,6 +633,34 @@ interface ArtifactPanelProps {
     canvasMode?: boolean;
   };
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
+  liveSessionScheduledTasks?: ReadonlyMap<
+    string,
+    DaemonSessionScheduledTaskStatus
+  >;
+  /** Owner of the live snapshot; other sessions must not borrow it. */
+  liveSessionScheduledTasksOwnerSessionId?: string;
+  liveDurableScheduledTasks?: readonly SessionDurableScheduledTask[];
+  /** Workspace covered by `hasLiveDurableScheduledSnapshot` (`null` = primary). */
+  liveDurableScheduledTasksWorkspaceId?: string | null;
+  confirmedDeletedDurableTaskKeys?: ReadonlySet<string>;
+  confirmedCancelledSessionTaskIds?: ReadonlySet<string>;
+  hasLiveDurableScheduledSnapshot?: boolean;
+  hasLiveSessionScheduledSnapshot?: boolean;
+  onCancelSessionScheduledTask?: (
+    taskId: string,
+    source?: 'cron' | 'wakeup',
+  ) => Promise<boolean>;
+  onSessionScheduledTaskStopped?: (
+    taskId: string,
+    sourceSessionId?: string,
+    source?: 'cron' | 'wakeup',
+  ) => void;
+  onDurableScheduledTaskDeleted?: (
+    id: string,
+    workspaceId: string | undefined,
+    sourceSessionId: string | undefined,
+  ) => void;
+  onScheduledTasksMutated?: () => void;
   deferSubagentMount?: boolean;
   onClose: () => void;
   variant?: 'docked' | 'drawer';
@@ -754,6 +805,7 @@ export function ArtifactPanel({
   onOpenTerminal,
   onOpenTrajectory,
   trajectoryTabId,
+  trajectoryNavigation,
   onOpenFiles,
   onReferenceFile,
   onOpenWebPreview,
@@ -763,6 +815,7 @@ export function ArtifactPanel({
   sideTasks = [],
   archivedSideTasks = [],
   sideTasksLoading = false,
+  overloadPaused = false,
   onCreateSideTask,
   onOpenSideTask,
   onArchiveSideTasks,
@@ -789,6 +842,18 @@ export function ArtifactPanel({
   mountUnavailableModelTooltip,
   workflow,
   onImageIngestionNotice,
+  liveSessionScheduledTasks,
+  liveSessionScheduledTasksOwnerSessionId,
+  liveDurableScheduledTasks,
+  liveDurableScheduledTasksWorkspaceId,
+  confirmedDeletedDurableTaskKeys,
+  confirmedCancelledSessionTaskIds,
+  hasLiveDurableScheduledSnapshot = false,
+  hasLiveSessionScheduledSnapshot = false,
+  onCancelSessionScheduledTask,
+  onSessionScheduledTaskStopped,
+  onDurableScheduledTaskDeleted,
+  onScheduledTasksMutated,
   deferSubagentMount = false,
   onClose,
   variant = 'docked',
@@ -834,6 +899,11 @@ export function ArtifactPanel({
     [],
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const liveSnapshotBelongsToActiveTask =
+    activeTab?.kind !== 'scheduled_task' ||
+    !activeTab.sourceSessionId ||
+    !liveSessionScheduledTasksOwnerSessionId ||
+    activeTab.sourceSessionId === liveSessionScheduledTasksOwnerSessionId;
   const sourceHtmlPreview =
     activeTab?.kind === 'file' &&
     activeTab.sourcePreview &&
@@ -886,15 +956,6 @@ export function ArtifactPanel({
     changeOverviewAvailable &&
     Boolean(onOpenChangeOverview) &&
     !tabs.some((tab) => tab.id === 'change_overview');
-  const showAddMenu =
-    Boolean(activeTab) &&
-    (showFilesMenuItem ||
-      showReviewMenuItem ||
-      showSideTaskMenuItems ||
-      showTerminalMenuItem ||
-      showWebPreviewMenuItem ||
-      showTrajectoryMenuItem ||
-      showChangeOverviewMenuItem);
   const activeWorkspaceIdentity =
     activeTab && isWorkspaceScopedTab(activeTab)
       ? {
@@ -906,7 +967,11 @@ export function ArtifactPanel({
     activeWorkspaceIdentity?.workspaceCwd,
   );
   const activeWorkspaceActions =
-    activeWorkspaceTarget?.workspaceId === activeWorkspaceIdentity?.workspaceId
+    activeWorkspaceTarget?.workspaceId ===
+      activeWorkspaceIdentity?.workspaceId ||
+    (activeTab?.kind === 'scheduled_task' &&
+      activeWorkspaceTarget?.primary === true &&
+      activeWorkspaceIdentity?.workspaceId === undefined)
       ? activeWorkspaceTarget?.actions
       : undefined;
   const activeTabArtifact =
@@ -914,754 +979,560 @@ export function ArtifactPanel({
       ? artifacts.find((item) => item.id === activeTab.artifactId)
       : undefined;
 
-  return (
-    <aside
-      className={`${styles.panel} ${variant === 'drawer' ? styles.panelDrawer : ''} ${fullscreen ? styles.panelFullscreen : ''}`}
-      style={
-        variant === 'docked' && panelWidth && !fullscreen
-          ? { flexBasis: panelWidth, width: panelWidth }
-          : undefined
-      }
-      aria-label="Right panel"
-    >
-      <div className={styles.header}>
-        {tabs.length > 0 && (
-          <div className={styles.tabs} role="tablist" aria-label="Right panel">
-            {tabs.map((tab) => (
-              <div
-                key={tab.id}
-                className={[
-                  styles.tabItem,
-                  tab.id === activeTab?.id ? styles.tabActive : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={tab.id === activeTab?.id}
-                  className={styles.tab}
-                  onClick={() => onSelectTab(tab.id)}
-                  onMouseEnter={(event) =>
-                    measureSessionTitleScroll(event.currentTarget)
-                  }
-                  onFocus={(event) =>
-                    measureSessionTitleScroll(event.currentTarget)
-                  }
-                  title={
-                    tab.kind === 'turn_calls' ? t('turnCalls.title') : tab.title
-                  }
-                >
-                  {/* Another session's tab is named by its title alone. */}
-                  {tab.kind !== 'session' && (
-                    <span
-                      className={`${styles.tabIcon} ${getArtifactPanelTabKind(tab) === 'artifact' ? styles.tabArtifactIcon : ''}`}
-                      aria-hidden="true"
-                    >
-                      {getArtifactPanelTabKind(tab) === 'review' ? (
-                        <TabReviewIcon />
-                      ) : tab.kind === 'files' ? (
-                        <FilesIcon className={styles.tabIconSvg} />
-                      ) : tab.kind === 'workflow' ? (
-                        <NetworkIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'file' ? (
-                        <FileTypeIcon
-                          name={tab.workspacePath}
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : getArtifactPanelTabKind(tab) === 'artifact' ? (
-                        <ArtifactIcon
-                          artifact={artifacts.find(
-                            (artifact) =>
-                              'artifactId' in tab &&
-                              artifact.id === tab.artifactId,
-                          )}
-                          className={styles.tabIconSvg}
-                        />
-                      ) : getArtifactPanelTabKind(tab) === 'subagent' ? (
-                        <TabSubagentIcon />
-                      ) : getArtifactPanelTabKind(tab) === 'monitor' ? (
-                        <SquareActivityIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : getArtifactPanelTabKind(tab) === 'shell' ? (
-                        <SquareTerminalIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : getArtifactPanelTabKind(tab) === 'side_task' ? (
-                        <MessageCirclePlusIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'web_preview' ? (
-                        <GlobeIcon className={styles.tabIconSvg} />
-                      ) : tab.kind === 'terminal' ? (
-                        <SquareTerminalIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : getArtifactPanelTabKind(tab) === 'image' ? (
-                        <ImageIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'context_usage' ? (
-                        <LayersIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'token_usage' ? (
-                        <GaugeIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'artifacts' ? (
-                        <PackageIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'turn_calls' ? (
-                        <WrenchIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'trajectory' ? (
-                        <ListTreeIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : tab.kind === 'change_overview' ? (
-                        <FileDiffIcon
-                          className={styles.tabIconSvg}
-                          strokeWidth={1.6}
-                        />
-                      ) : (
-                        <TabScheduledTaskIcon />
-                      )}
-                    </span>
-                  )}
-                  <span
-                    className={styles.tabTitle}
-                    data-web-shell-session-title
-                  >
-                    <span className={styles.tabTitleInner}>
-                      {tab.kind === 'turn_calls'
-                        ? t('turnCalls.title')
-                        : tab.title}
-                    </span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className={styles.tabCloseButton}
-                  onClick={() => onCloseTab(tab.id)}
-                  aria-label={`Close ${tab.kind === 'turn_calls' ? t('turnCalls.title') : tab.title}`}
-                  title="Close"
-                >
-                  <CloseIcon />
-                </button>
-              </div>
-            ))}
-          </div>
+  const renderTabIcon = (tab: ArtifactPanelTab): ReactNode => {
+    const kind = getArtifactPanelTabKind(tab);
+    return kind === 'review' ? (
+      <TabReviewIcon />
+    ) : tab.kind === 'files' ? (
+      <FilesIcon className={styles.tabIconSvg} />
+    ) : tab.kind === 'workflow' ? (
+      <NetworkIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'file' ? (
+      <FileTypeIcon
+        name={tab.workspacePath}
+        className={styles.tabIconSvg}
+        strokeWidth={1.6}
+      />
+    ) : kind === 'artifact' ? (
+      <ArtifactIcon
+        artifact={artifacts.find(
+          (artifact) => 'artifactId' in tab && artifact.id === tab.artifactId,
         )}
-        <div className={styles.headerActions}>
-          {explainTask && onExplainTask && (
-            <button
-              type="button"
-              className={styles.iconButton}
-              aria-label={t('tasks.explain.aria', {
-                label: explainDisplayLabel(explainTask.label),
-              })}
-              title={t('tasks.explain.tooltip')}
-              data-testid="artifact-panel-explain"
-              onClick={() => onExplainTask(explainTask)}
-            >
-              <CircleHelpIcon className={styles.toolbarIcon} aria-hidden />
-            </button>
-          )}
-          {showAddMenu && (
-            <DropdownMenu modal={false}>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className={`${styles.iconButton} ${styles.addButton}`}
-                  aria-label={t('rightPanel.add')}
-                  title={t('rightPanel.add')}
-                >
-                  <PlusIcon className={styles.toolbarIcon} />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-64">
-                {showFilesMenuItem && (
-                  <DropdownMenuItem onSelect={onOpenFiles}>
-                    <FilesIcon />
-                    <span className={styles.sideTaskListTitle}>
-                      {t('files.title')}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-                {showReviewMenuItem && (
-                  <DropdownMenuItem
-                    disabled={!latestReviewAvailable || !onOpenLatestReview}
-                    onSelect={onOpenLatestReview}
+        className={styles.tabIconSvg}
+      />
+    ) : kind === 'subagent' ? (
+      <TabSubagentIcon />
+    ) : kind === 'monitor' ? (
+      <SquareActivityIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : kind === 'shell' ? (
+      <SquareTerminalIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : kind === 'side_task' ? (
+      <MessageCirclePlusIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'web_preview' ? (
+      <GlobeIcon className={styles.tabIconSvg} />
+    ) : tab.kind === 'terminal' ? (
+      <SquareTerminalIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : kind === 'image' ? (
+      <ImageIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'context_usage' ? (
+      <LayersIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'token_usage' ? (
+      <GaugeIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'artifacts' ? (
+      <PackageIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'turn_calls' ? (
+      <WrenchIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'trajectory' ? (
+      <ListTreeIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'change_overview' ? (
+      <FileDiffIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : (
+      <TabScheduledTaskIcon />
+    );
+  };
+  const tabDescriptors: RightPanelTabDescriptor[] = tabs.map((tab) => ({
+    id: tab.id,
+    title: tab.kind === 'turn_calls' ? t('turnCalls.title') : tab.title,
+    icon: tab.kind === 'session' ? undefined : renderTabIcon(tab),
+    iconClassName:
+      getArtifactPanelTabKind(tab) === 'artifact'
+        ? styles.tabArtifactIcon
+        : undefined,
+  }));
+  const menuEntries: RightPanelMenuEntry[] = [
+    ...(showFilesMenuItem
+      ? [
+          {
+            key: 'files',
+            icon: <FilesIcon />,
+            label: t('files.title'),
+            onSelect: onOpenFiles,
+          },
+        ]
+      : []),
+    ...(showReviewMenuItem
+      ? [
+          {
+            key: 'review',
+            icon: <TabReviewIcon />,
+            label: t('turnOutputs.review'),
+            disabled: !latestReviewAvailable || !onOpenLatestReview,
+            onSelect: onOpenLatestReview,
+          },
+        ]
+      : []),
+    ...(showChangeOverviewMenuItem
+      ? [
+          {
+            key: 'changeOverview',
+            icon: (
+              <FileDiffIcon
+                className={styles.sideTaskNewIcon}
+                strokeWidth={1.6}
+                aria-hidden="true"
+              />
+            ),
+            label: t('changeOverview.title'),
+            onSelect: onOpenChangeOverview,
+          },
+        ]
+      : []),
+    ...((showReviewMenuItem || showChangeOverviewMenuItem) &&
+    showSideTaskMenuItems
+      ? [{ key: 'sep-review-side-task', separator: true as const }]
+      : []),
+    ...(showSideTaskMenuItems
+      ? [
+          {
+            key: 'sideTask',
+            icon: (
+              <MessageCirclePlusIcon
+                className={styles.sideTaskNewIcon}
+                strokeWidth={1.6}
+                aria-hidden="true"
+              />
+            ),
+            label: t('sideTask.create'),
+            disabled: sideTasksLoading || overloadPaused,
+            onSelect: onCreateSideTask,
+          },
+        ]
+      : []),
+    ...(showTerminalMenuItem && (showReviewMenuItem || showSideTaskMenuItems)
+      ? [{ key: 'sep-terminal', separator: true as const }]
+      : []),
+    ...(showTerminalMenuItem
+      ? [
+          {
+            key: 'terminal',
+            icon: (
+              <SquareTerminalIcon
+                className={styles.sideTaskNewIcon}
+                strokeWidth={1.6}
+                aria-hidden="true"
+              />
+            ),
+            label: t('terminal.title'),
+            onSelect: () => onOpenTerminal?.(),
+          },
+        ]
+      : []),
+    ...(showWebPreviewMenuItem
+      ? [
+          {
+            key: 'webPreview',
+            icon: <GlobeIcon className={styles.sideTaskNewIcon} />,
+            label: t('webPreview.title'),
+            onSelect: onOpenWebPreview,
+          },
+        ]
+      : []),
+    ...(showTrajectoryMenuItem
+      ? [
+          {
+            key: 'trajectory',
+            icon: (
+              <ListTreeIcon
+                className={styles.sideTaskNewIcon}
+                strokeWidth={1.6}
+                aria-hidden="true"
+              />
+            ),
+            label: t('trajectory.title'),
+            onSelect: () => onOpenTrajectory?.(),
+          },
+        ]
+      : []),
+  ];
+  const emptyActions: RightPanelEmptyAction[] = [
+    ...(items.includes('files')
+      ? [
+          {
+            key: 'files',
+            icon: <FilesIcon />,
+            title: t('files.title'),
+            hint: t('files.description'),
+            disabled: !onOpenFiles,
+            onSelect: onOpenFiles,
+          },
+        ]
+      : []),
+    ...(items.includes('review')
+      ? [
+          {
+            key: 'review',
+            icon: <TabReviewIcon />,
+            title: t('turnOutputs.review'),
+            hint: t('turnOutputs.reviewLatest'),
+            disabled: !latestReviewAvailable || !onOpenLatestReview,
+            onSelect: onOpenLatestReview,
+          },
+        ]
+      : []),
+    ...(showChangeOverviewMenuItem
+      ? [
+          {
+            key: 'changeOverview',
+            icon: <FileDiffIcon strokeWidth={1.6} />,
+            title: t('changeOverview.title'),
+            hint: t('changeOverview.description'),
+            onSelect: onOpenChangeOverview,
+          },
+        ]
+      : []),
+    ...(items.includes('sideTask') && sideTaskAvailable && onCreateSideTask
+      ? [
+          sideTasks.length === 0 && archivedSideTasks.length === 0
+            ? {
+                key: 'sideTask',
+                icon: <MessageCirclePlusIcon strokeWidth={1.6} />,
+                title: t('sideTask.title'),
+                hint: t('sideTask.description'),
+                disabled: sideTasksLoading || overloadPaused,
+                busy: sideTasksLoading,
+                onSelect: onCreateSideTask,
+              }
+            : {
+                key: 'sideTask',
+                node: (
+                  <DropdownMenu
+                    open={sideTaskMenuOpen}
+                    onOpenChange={setSideTaskMenuOpen}
+                    modal={false}
                   >
-                    <TabReviewIcon />
-                    <span className={styles.sideTaskListTitle}>
-                      {t('turnOutputs.review')}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-                {showChangeOverviewMenuItem && (
-                  <DropdownMenuItem onSelect={onOpenChangeOverview}>
-                    <FileDiffIcon
-                      className={styles.sideTaskNewIcon}
-                      strokeWidth={1.6}
-                      aria-hidden="true"
-                    />
-                    <span className={styles.sideTaskListTitle}>
-                      {t('changeOverview.title')}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-                {(showReviewMenuItem || showChangeOverviewMenuItem) &&
-                  showSideTaskMenuItems && <DropdownMenuSeparator />}
-                {showSideTaskMenuItems && (
-                  <DropdownMenuItem
-                    disabled={sideTasksLoading}
-                    onSelect={onCreateSideTask}
-                  >
-                    <MessageCirclePlusIcon
-                      className={styles.sideTaskNewIcon}
-                      strokeWidth={1.6}
-                      aria-hidden="true"
-                    />
-                    <span className={styles.sideTaskListTitle}>
-                      {t('sideTask.create')}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-                {showTerminalMenuItem &&
-                  (showReviewMenuItem || showSideTaskMenuItems) && (
-                    <DropdownMenuSeparator />
-                  )}
-                {showTerminalMenuItem && (
-                  <DropdownMenuItem onSelect={() => onOpenTerminal?.()}>
-                    <SquareTerminalIcon
-                      className={styles.sideTaskNewIcon}
-                      strokeWidth={1.6}
-                      aria-hidden="true"
-                    />
-                    <span className={styles.sideTaskListTitle}>
-                      {t('terminal.title')}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-                {showWebPreviewMenuItem && (
-                  <DropdownMenuItem onSelect={onOpenWebPreview}>
-                    <GlobeIcon className={styles.sideTaskNewIcon} />
-                    <span className={styles.sideTaskListTitle}>
-                      {t('webPreview.title')}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-                {showTrajectoryMenuItem && (
-                  <DropdownMenuItem onSelect={() => onOpenTrajectory?.()}>
-                    <ListTreeIcon
-                      className={styles.sideTaskNewIcon}
-                      strokeWidth={1.6}
-                      aria-hidden="true"
-                    />
-                    <span className={styles.sideTaskListTitle}>
-                      {t('trajectory.title')}
-                    </span>
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-          {onToggleFullscreen && (
-            <button
-              type="button"
-              className={`${styles.iconButton} ${styles.fullscreenButton} ${fullscreen ? styles.iconButtonActive : ''}`}
-              onClick={onToggleFullscreen}
-              aria-label={t(
-                fullscreen ? 'common.exitFullscreen' : 'common.fullscreen',
-              )}
-              aria-pressed={fullscreen}
-              title={t(
-                fullscreen ? 'common.exitFullscreen' : 'common.fullscreen',
-              )}
-            >
-              {fullscreen ? (
-                <ShrinkIcon className={styles.toolbarIcon} aria-hidden />
-              ) : (
-                <ExpandIcon className={styles.toolbarIcon} aria-hidden />
-              )}
-            </button>
-          )}
-          <button
-            type="button"
-            className={`${styles.iconButton} ${styles.panelToggleButton}`}
-            onClick={onClose}
-            aria-label={t('chatHeader.toggleRightPanel')}
-            aria-pressed="true"
-            title={t('chatHeader.toggleRightPanel')}
-          >
-            <PanelRightIcon className={styles.panelToggleIcon} />
-          </button>
-        </div>
-      </div>
-      {(fullscreen || variant === 'drawer') && <DaemonConnectionBanner />}
-      {taskExplanation &&
-        explainTask &&
-        taskExplanation.taskId === explainTask.id && (
-          <div
-            className={styles.explainBlock}
-            data-testid="artifact-panel-explanation"
-          >
-            <BtwMessage
-              key={taskExplanation.messageId}
-              question={taskExplanation.question}
-              answer={taskExplanation.answer}
-              isPending={taskExplanation.isPending}
-              hidePrefix
-              hideShortcuts
-            />
-          </div>
-        )}
-      <div
-        className={`${styles.body} ${
-          activeTab?.kind === 'side_task' || activeTab?.kind === 'files'
-            ? styles.bodySideTask
-            : ''
-        }`.trim()}
-      >
-        {tabs
-          .filter((tab) => tab.kind === 'web_preview')
-          .map((tab) => (
-            <div
-              key={tab.id}
-              className="h-full"
-              hidden={tab.id !== activeTab?.id}
-            >
-              <WebPreviewPanel
-                state={tab}
-                onChange={(state) => onWebPreviewChange?.(tab.id, state)}
-              />
-            </div>
-          ))}
-        {tabs
-          .filter((tab) => tab.kind === 'files')
-          .map((tab) => (
-            <div
-              key={tab.id}
-              className="h-full"
-              hidden={tab.id !== activeTab?.id}
-            >
-              <WorkspaceFilesPane
-                onClose={() => onCloseTab(tab.id)}
-                tab={tab}
-                workspaceCwd={workspaceCwd}
-                onOpenFilePreview={onOpenFilePreview}
-                onReferenceFile={onReferenceFile}
-              />
-            </div>
-          ))}
-        {tabs
-          .filter((tab) => tab.kind === 'terminal')
-          .map((tab) => (
-            <div
-              key={tab.id}
-              className={`${styles.terminalPane} ${
-                tab.id === activeTab?.id ? '' : styles.terminalPaneHidden
-              }`.trim()}
-              aria-hidden={tab.id === activeTab?.id ? undefined : true}
-            >
-              <TerminalPanel
-                terminalId={tab.id}
-                cwd={tab.workspaceCwd ?? workspaceCwd}
-                active={tab.id === activeTab?.id}
-                enabled={tab.initialized !== false}
-              />
-            </div>
-          ))}
-        {canPreviewAttachment && (
-          <button
-            type="button"
-            className={styles.attachmentPreviewButton}
-            onClick={() =>
-              setPreviewAttachmentId(
-                attachmentPreview ? undefined : activeTab?.id,
-              )
-            }
-            aria-label={t(
-              attachmentPreview
-                ? 'attachment.showSource'
-                : 'attachment.showPreview',
-            )}
-            aria-pressed={attachmentPreview}
-          >
-            {attachmentPreview ? (
-              <Code2Icon aria-hidden />
-            ) : (
-              <EyeIcon aria-hidden />
-            )}
-            {t(
-              attachmentPreview
-                ? 'attachment.showSource'
-                : 'attachment.showPreview',
-            )}
-          </button>
-        )}
-        {restoring && !activeTab ? (
-          <div
-            className="flex flex-col gap-4 p-5"
-            data-testid="right-panel-loading-skeleton"
-            role="status"
-            aria-label={t('common.loading')}
-          >
-            <Skeleton className="h-5 w-2/5" />
-            <Skeleton className="h-32 w-full" />
-            <Skeleton className="h-4 w-4/5" />
-            <Skeleton className="h-4 w-3/5" />
-          </div>
-        ) : activeTab?.kind === 'terminal' ||
-          activeTab?.kind === 'web_preview' ||
-          activeTab?.kind === 'files' ? null : !activeTab ? (
-          <div
-            className={styles.emptyActions}
-            data-testid="right-panel-empty-actions"
-          >
-            {items.includes('files') && (
-              <button
-                type="button"
-                className={styles.emptyAction}
-                disabled={!onOpenFiles}
-                onClick={onOpenFiles}
-              >
-                <span className={styles.emptyActionIcon} aria-hidden="true">
-                  <FilesIcon />
-                </span>
-                <span className={styles.emptyActionTitle}>
-                  {t('files.title')}
-                </span>
-                <span className={styles.emptyActionHint}>
-                  {t('files.description')}
-                </span>
-                <ChevronRightIcon
-                  className={styles.emptyActionChevron}
-                  strokeWidth={1.6}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
-            {items.includes('review') && (
-              <button
-                type="button"
-                className={styles.emptyAction}
-                disabled={!latestReviewAvailable || !onOpenLatestReview}
-                onClick={onOpenLatestReview}
-              >
-                <span className={styles.emptyActionIcon} aria-hidden="true">
-                  <TabReviewIcon />
-                </span>
-                <span className={styles.emptyActionTitle}>
-                  {t('turnOutputs.review')}
-                </span>
-                <span className={styles.emptyActionHint}>
-                  {t('turnOutputs.reviewLatest')}
-                </span>
-                <ChevronRightIcon
-                  className={styles.emptyActionChevron}
-                  strokeWidth={1.6}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
-            {showChangeOverviewMenuItem && (
-              <button
-                type="button"
-                className={styles.emptyAction}
-                onClick={onOpenChangeOverview}
-              >
-                <span className={styles.emptyActionIcon} aria-hidden="true">
-                  <FileDiffIcon strokeWidth={1.6} />
-                </span>
-                <span className={styles.emptyActionTitle}>
-                  {t('changeOverview.title')}
-                </span>
-                <span className={styles.emptyActionHint}>
-                  {t('changeOverview.description')}
-                </span>
-                <ChevronRightIcon
-                  className={styles.emptyActionChevron}
-                  strokeWidth={1.6}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
-            {items.includes('sideTask') &&
-              sideTaskAvailable &&
-              onCreateSideTask &&
-              (sideTasks.length === 0 && archivedSideTasks.length === 0 ? (
-                <button
-                  type="button"
-                  className={styles.emptyAction}
-                  disabled={sideTasksLoading}
-                  aria-busy={sideTasksLoading}
-                  onClick={onCreateSideTask}
-                >
-                  <span className={styles.emptyActionIcon} aria-hidden="true">
-                    <MessageCirclePlusIcon strokeWidth={1.6} />
-                  </span>
-                  <span className={styles.emptyActionTitle}>
-                    {t('sideTask.title')}
-                  </span>
-                  <span className={styles.emptyActionHint}>
-                    {t('sideTask.description')}
-                  </span>
-                  <ChevronRightIcon
-                    className={styles.emptyActionChevron}
-                    strokeWidth={1.6}
-                    aria-hidden="true"
-                  />
-                </button>
-              ) : (
-                <DropdownMenu
-                  open={sideTaskMenuOpen}
-                  onOpenChange={setSideTaskMenuOpen}
-                  modal={false}
-                >
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      type="button"
-                      className={styles.emptyAction}
-                      aria-expanded={sideTaskMenuOpen}
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        className={styles.emptyAction}
+                        aria-expanded={sideTaskMenuOpen}
+                        onMouseEnter={openSideTaskMenu}
+                        onMouseLeave={scheduleSideTaskMenuClose}
+                      >
+                        <span
+                          className={styles.emptyActionIcon}
+                          aria-hidden="true"
+                        >
+                          <MessageCirclePlusIcon strokeWidth={1.6} />
+                        </span>
+                        <span className={styles.emptyActionTitle}>
+                          {t('sideTask.title')}
+                        </span>
+                        <span className={styles.emptyActionHint}>
+                          {t('sideTask.description')}
+                        </span>
+                        <ChevronRightIcon
+                          className={styles.emptyActionChevron}
+                          strokeWidth={1.6}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      align="end"
+                      className="w-80"
                       onMouseEnter={openSideTaskMenu}
                       onMouseLeave={scheduleSideTaskMenuClose}
                     >
-                      <span
-                        className={styles.emptyActionIcon}
-                        aria-hidden="true"
-                      >
-                        <MessageCirclePlusIcon strokeWidth={1.6} />
-                      </span>
-                      <span className={styles.emptyActionTitle}>
-                        {t('sideTask.title')}
-                      </span>
-                      <span className={styles.emptyActionHint}>
-                        {t('sideTask.description')}
-                      </span>
-                      <ChevronRightIcon
-                        className={styles.emptyActionChevron}
-                        strokeWidth={1.6}
-                        aria-hidden="true"
-                      />
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent
-                    align="end"
-                    className="w-80"
-                    onMouseEnter={openSideTaskMenu}
-                    onMouseLeave={scheduleSideTaskMenuClose}
-                  >
-                    {sideTasks.map((sideTask) => {
-                      const content = (
-                        <>
-                          <span className={styles.sideTaskListTitle}>
-                            {sideTask.title}
-                          </span>
-                          {sideTask.updatedAt && (
-                            <span className={styles.sideTaskListTime}>
-                              {formatRelativeTime(sideTask.updatedAt, t)}
+                      {sideTasks.map((sideTask) => {
+                        const content = (
+                          <>
+                            <span className={styles.sideTaskListTitle}>
+                              {sideTask.title}
                             </span>
-                          )}
-                        </>
-                      );
-                      if (!onArchiveSideTasks) {
-                        return (
-                          <DropdownMenuItem
-                            key={sideTask.sessionId}
-                            onSelect={() => onOpenSideTask?.(sideTask)}
-                          >
-                            {content}
-                          </DropdownMenuItem>
+                            {sideTask.updatedAt && (
+                              <span className={styles.sideTaskListTime}>
+                                {formatRelativeTime(sideTask.updatedAt, t)}
+                              </span>
+                            )}
+                          </>
                         );
-                      }
-                      return (
-                        <DropdownMenuSub key={sideTask.sessionId}>
-                          <DropdownMenuSubTrigger>
-                            {content}
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent
-                            onMouseEnter={openSideTaskMenu}
-                            onMouseLeave={scheduleSideTaskMenuClose}
-                          >
+                        if (!onArchiveSideTasks) {
+                          return (
                             <DropdownMenuItem
+                              key={sideTask.sessionId}
                               onSelect={() => onOpenSideTask?.(sideTask)}
                             >
-                              <EyeIcon />
-                              {t('common.open')}
+                              {content}
                             </DropdownMenuItem>
-                            <DropdownMenuItem
-                              disabled={sideTask.archivable !== true}
-                              title={
-                                sideTask.archivable === true
-                                  ? undefined
-                                  : t('sideTask.archiveUnavailable')
-                              }
-                              onSelect={() => {
-                                void onArchiveSideTasks([sideTask]);
-                              }}
+                          );
+                        }
+                        return (
+                          <DropdownMenuSub key={sideTask.sessionId}>
+                            <DropdownMenuSubTrigger>
+                              {content}
+                            </DropdownMenuSubTrigger>
+                            <DropdownMenuSubContent
+                              onMouseEnter={openSideTaskMenu}
+                              onMouseLeave={scheduleSideTaskMenuClose}
                             >
-                              <ArchiveIcon />
-                              {t('sidebar.archive')}
-                            </DropdownMenuItem>
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      );
-                    })}
-                    {onArchiveSideTasks && sideTasks.length > 0 && (
-                      <DropdownMenuSeparator />
-                    )}
-                    {onArchiveSideTasks && sideTasks.length > 0 && (
-                      <DropdownMenuItem
-                        disabled={!hasArchivableSideTasks}
-                        onSelect={() => {
-                          void onArchiveSideTasks(sideTasks);
-                        }}
-                      >
-                        <ArchiveIcon />
-                        <span className={styles.sideTaskListTitle}>
-                          {t('sideTask.archiveCompleted')}
-                        </span>
-                      </DropdownMenuItem>
-                    )}
-                    {onUnarchiveSideTasks && archivedSideTasks.length > 0 && (
-                      <>
-                        {sideTasks.length > 0 && <DropdownMenuSeparator />}
-                        <DropdownMenuSub>
-                          <DropdownMenuSubTrigger>
-                            <ArchiveRestoreIcon />
-                            <span className={styles.sideTaskListTitle}>
-                              {t('sidebar.archivedTitle')} (
-                              {archivedSideTasks.length})
-                            </span>
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent
-                            className="max-h-(--radix-dropdown-menu-content-available-height) overflow-x-hidden overflow-y-auto"
-                            onMouseEnter={openSideTaskMenu}
-                            onMouseLeave={scheduleSideTaskMenuClose}
-                          >
-                            {archivedSideTasks.map((sideTask) => (
                               <DropdownMenuItem
-                                key={sideTask.sessionId}
+                                onSelect={() => onOpenSideTask?.(sideTask)}
+                              >
+                                <EyeIcon />
+                                {t('common.open')}
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                disabled={sideTask.archivable !== true}
+                                title={
+                                  sideTask.archivable === true
+                                    ? undefined
+                                    : t('sideTask.archiveUnavailable')
+                                }
                                 onSelect={() => {
-                                  void onUnarchiveSideTasks([sideTask]);
+                                  void onArchiveSideTasks([sideTask]);
                                 }}
                               >
-                                <ArchiveRestoreIcon />
-                                <span className={styles.sideTaskListTitle}>
-                                  {sideTask.title}
-                                </span>
-                                <span className={styles.sideTaskListTime}>
-                                  {t('sidebar.unarchive')}
-                                </span>
+                                <ArchiveIcon />
+                                {t('sidebar.archive')}
                               </DropdownMenuItem>
-                            ))}
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                      </>
-                    )}
-                    {sideTasks.length > 0 && <DropdownMenuSeparator />}
-                    <DropdownMenuItem onSelect={onCreateSideTask}>
-                      <CirclePlusIcon
-                        className={styles.sideTaskNewIcon}
-                        strokeWidth={1.6}
-                        aria-hidden="true"
-                      />
-                      <span className={styles.sideTaskListTitle}>
-                        {t('sideTask.new')}
-                      </span>
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              ))}
-            {showWebPreviewMenuItem && (
-              <button
-                type="button"
-                className={styles.emptyAction}
-                data-testid="right-panel-open-web-preview"
-                onClick={onOpenWebPreview}
-              >
-                <span className={styles.emptyActionIcon} aria-hidden="true">
-                  <GlobeIcon strokeWidth={1.6} />
-                </span>
-                <span className={styles.emptyActionTitle}>
-                  {t('webPreview.title')}
-                </span>
-                <span className={styles.emptyActionHint}>
-                  {t('webPreview.openHint')}
-                </span>
-                <ChevronRightIcon
-                  className={styles.emptyActionChevron}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
-            {showTrajectoryMenuItem && (
-              <button
-                type="button"
-                className={styles.emptyAction}
-                onClick={() => onOpenTrajectory?.()}
-                data-testid="right-panel-open-trajectory"
-              >
-                <span className={styles.emptyActionIcon} aria-hidden="true">
-                  <ListTreeIcon strokeWidth={1.6} />
-                </span>
-                <span className={styles.emptyActionTitle}>
-                  {t('trajectory.title')}
-                </span>
-                <span className={styles.emptyActionHint}>
-                  {t('trajectory.description')}
-                </span>
-                <ChevronRightIcon
-                  className={styles.emptyActionChevron}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
-            {onOpenTerminal && (
-              <button
-                type="button"
-                className={styles.emptyAction}
-                onClick={() => onOpenTerminal()}
-              >
-                <span className={styles.emptyActionIcon} aria-hidden="true">
-                  <SquareTerminalIcon strokeWidth={1.6} />
-                </span>
-                <span className={styles.emptyActionTitle}>
-                  {t('terminal.title')}
-                </span>
-                <span className={styles.emptyActionHint}>
-                  {t('terminal.open')}
-                </span>
-                <ChevronRightIcon
-                  className={styles.emptyActionChevron}
-                  strokeWidth={1.6}
-                  aria-hidden="true"
-                />
-              </button>
-            )}
+                            </DropdownMenuSubContent>
+                          </DropdownMenuSub>
+                        );
+                      })}
+                      {onArchiveSideTasks && sideTasks.length > 0 && (
+                        <DropdownMenuSeparator />
+                      )}
+                      {onArchiveSideTasks && sideTasks.length > 0 && (
+                        <DropdownMenuItem
+                          disabled={!hasArchivableSideTasks}
+                          onSelect={() => {
+                            void onArchiveSideTasks(sideTasks);
+                          }}
+                        >
+                          <ArchiveIcon />
+                          <span className={styles.sideTaskListTitle}>
+                            {t('sideTask.archiveCompleted')}
+                          </span>
+                        </DropdownMenuItem>
+                      )}
+                      {onUnarchiveSideTasks && archivedSideTasks.length > 0 && (
+                        <>
+                          {sideTasks.length > 0 && <DropdownMenuSeparator />}
+                          <DropdownMenuSub>
+                            <DropdownMenuSubTrigger>
+                              <ArchiveRestoreIcon />
+                              <span className={styles.sideTaskListTitle}>
+                                {t('sidebar.archivedTitle')} (
+                                {archivedSideTasks.length})
+                              </span>
+                            </DropdownMenuSubTrigger>
+                            <DropdownMenuSubContent
+                              className="max-h-(--radix-dropdown-menu-content-available-height) overflow-x-hidden overflow-y-auto"
+                              onMouseEnter={openSideTaskMenu}
+                              onMouseLeave={scheduleSideTaskMenuClose}
+                            >
+                              {archivedSideTasks.map((sideTask) => (
+                                <DropdownMenuItem
+                                  key={sideTask.sessionId}
+                                  onSelect={() => {
+                                    void onUnarchiveSideTasks([sideTask]);
+                                  }}
+                                >
+                                  <ArchiveRestoreIcon />
+                                  <span className={styles.sideTaskListTitle}>
+                                    {sideTask.title}
+                                  </span>
+                                  <span className={styles.sideTaskListTime}>
+                                    {t('sidebar.unarchive')}
+                                  </span>
+                                </DropdownMenuItem>
+                              ))}
+                            </DropdownMenuSubContent>
+                          </DropdownMenuSub>
+                        </>
+                      )}
+                      {sideTasks.length > 0 && <DropdownMenuSeparator />}
+                      <DropdownMenuItem
+                        disabled={sideTasksLoading || overloadPaused}
+                        onSelect={onCreateSideTask}
+                      >
+                        <CirclePlusIcon
+                          className={styles.sideTaskNewIcon}
+                          strokeWidth={1.6}
+                          aria-hidden="true"
+                        />
+                        <span className={styles.sideTaskListTitle}>
+                          {t('sideTask.new')}
+                        </span>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ),
+              },
+        ]
+      : []),
+    ...(showWebPreviewMenuItem
+      ? [
+          {
+            key: 'webPreview',
+            icon: <GlobeIcon strokeWidth={1.6} />,
+            title: t('webPreview.title'),
+            hint: t('webPreview.openHint'),
+            testId: 'right-panel-open-web-preview',
+            chevronStrokeWidth: 2,
+            onSelect: onOpenWebPreview,
+          },
+        ]
+      : []),
+    ...(showTrajectoryMenuItem
+      ? [
+          {
+            key: 'trajectory',
+            icon: <ListTreeIcon strokeWidth={1.6} />,
+            title: t('trajectory.title'),
+            hint: t('trajectory.description'),
+            testId: 'right-panel-open-trajectory',
+            chevronStrokeWidth: 2,
+            onSelect: () => onOpenTrajectory?.(),
+          },
+        ]
+      : []),
+    ...(onOpenTerminal
+      ? [
+          {
+            key: 'terminal',
+            icon: <SquareTerminalIcon strokeWidth={1.6} />,
+            title: t('terminal.title'),
+            hint: t('terminal.open'),
+            onSelect: () => onOpenTerminal(),
+          },
+        ]
+      : []),
+  ];
+
+  return (
+    <RightPanelShell
+      tabs={tabDescriptors}
+      activeTabId={activeTabId}
+      onSelectTab={onSelectTab}
+      onCloseTab={onCloseTab}
+      menuEntries={menuEntries}
+      emptyActions={emptyActions}
+      headerLeading={
+        explainTask && onExplainTask ? (
+          <button
+            type="button"
+            className={styles.iconButton}
+            aria-label={t('tasks.explain.aria', {
+              label: explainDisplayLabel(explainTask.label),
+            })}
+            title={t('tasks.explain.tooltip')}
+            data-testid="artifact-panel-explain"
+            onClick={() => onExplainTask(explainTask)}
+          >
+            <CircleHelpIcon className={styles.toolbarIcon} aria-hidden />
+          </button>
+        ) : undefined
+      }
+      banner={<DaemonConnectionBanner />}
+      explain={
+        taskExplanation &&
+        explainTask &&
+        taskExplanation.taskId === explainTask.id ? (
+          <BtwMessage
+            key={taskExplanation.messageId}
+            question={taskExplanation.question}
+            answer={taskExplanation.answer}
+            isPending={taskExplanation.isPending}
+            hidePrefix
+            hideShortcuts
+          />
+        ) : undefined
+      }
+      bodyClassName={
+        activeTab?.kind === 'side_task' || activeTab?.kind === 'files'
+          ? styles.bodySideTask
+          : undefined
+      }
+      restoring={restoring}
+      panelWidth={panelWidth}
+      variant={variant}
+      fullscreen={fullscreen}
+      onToggleFullscreen={onToggleFullscreen}
+      onClose={onClose}
+    >
+      {tabs
+        .filter((tab) => tab.kind === 'web_preview')
+        .map((tab) => (
+          <div
+            key={tab.id}
+            className="h-full"
+            hidden={tab.id !== activeTab?.id}
+          >
+            <WebPreviewPanel
+              state={tab}
+              onChange={(state) => onWebPreviewChange?.(tab.id, state)}
+            />
           </div>
-        ) : activeTab.kind === 'pending' ? (
+        ))}
+      {tabs
+        .filter((tab) => tab.kind === 'files')
+        .map((tab) => (
+          <div
+            key={tab.id}
+            className="h-full"
+            hidden={tab.id !== activeTab?.id}
+          >
+            <WorkspaceFilesPane
+              onClose={() => onCloseTab(tab.id)}
+              tab={tab}
+              workspaceCwd={workspaceCwd}
+              onOpenFilePreview={onOpenFilePreview}
+              onReferenceFile={onReferenceFile}
+            />
+          </div>
+        ))}
+      {tabs
+        .filter((tab) => tab.kind === 'terminal')
+        .map((tab) => (
+          <div
+            key={tab.id}
+            className={`${styles.terminalPane} ${
+              tab.id === activeTab?.id ? '' : styles.terminalPaneHidden
+            }`.trim()}
+            aria-hidden={tab.id === activeTab?.id ? undefined : true}
+          >
+            <TerminalPanel
+              terminalId={tab.id}
+              cwd={tab.workspaceCwd ?? workspaceCwd}
+              active={tab.id === activeTab?.id}
+              enabled={tab.initialized !== false}
+            />
+          </div>
+        ))}
+      {canPreviewAttachment && (
+        <button
+          type="button"
+          className={styles.attachmentPreviewButton}
+          onClick={() =>
+            setPreviewAttachmentId(
+              attachmentPreview ? undefined : activeTab?.id,
+            )
+          }
+          aria-label={t(
+            attachmentPreview
+              ? 'attachment.showSource'
+              : 'attachment.showPreview',
+          )}
+          aria-pressed={attachmentPreview}
+        >
+          {attachmentPreview ? (
+            <Code2Icon aria-hidden />
+          ) : (
+            <EyeIcon aria-hidden />
+          )}
+          {t(
+            attachmentPreview
+              ? 'attachment.showSource'
+              : 'attachment.showPreview',
+          )}
+        </button>
+      )}
+      {activeTab &&
+      activeTab.kind !== 'terminal' &&
+      activeTab.kind !== 'web_preview' &&
+      activeTab.kind !== 'files' ? (
+        activeTab.kind === 'pending' ? (
           <div
             className={styles.empty}
             role={activeTab.loadError ? 'alert' : 'status'}
@@ -1778,9 +1649,19 @@ export function ArtifactPanel({
               previewData={activeTab.previewData}
               previewMimeType={activeTab.previewMimeType}
               previewOnly={activeTab.previewOnly}
+              showDownloadBar={
+                Boolean(activeWorkspaceActions) &&
+                !activeTab.previewOnly &&
+                !activeTab.previewData
+              }
               previewKind={
                 sourceHtmlPreview ||
-                (activeTab.previewOnly && !attachmentPreview)
+                (activeTab.previewOnly &&
+                  !attachmentPreview &&
+                  !isDelimitedTableFile(
+                    activeTab.workspacePath,
+                    activeTab.previewMimeType || activeTab.previewData?.type,
+                  ))
                   ? 'source'
                   : undefined
               }
@@ -1831,6 +1712,7 @@ export function ArtifactPanel({
             sessionId={activeTab.sessionId}
             workspaceCwd={activeTab.workspaceCwd}
             title={activeTab.title}
+            remote={activeTab.remote}
             onRightPanelOpen={onNestedRightPanelOpen}
             onArtifactsChange={onNestedArtifactsChange}
             onError={onError}
@@ -1887,29 +1769,23 @@ export function ArtifactPanel({
               {activeTab.loadError ?? t('common.loading')}
             </div>
           )
-        ) : activeTab.kind === 'context_usage' ? (
-          <ContextUsagePanel
-            key={activeTab.id}
-            controls={contextUsageControls?.[activeTab.sessionId]}
-            sessionActions={activeTab.sessionActions}
-            sessionId={activeTab.sessionId}
+        ) : activeTab.kind === 'context_usage' ||
+          activeTab.kind === 'token_usage' ||
+          activeTab.kind === 'trajectory' ? (
+          <SessionAnalyticsTabPanel
+            tab={activeTab}
+            controls={
+              activeTab.kind === 'context_usage'
+                ? contextUsageControls?.[activeTab.sessionId]
+                : undefined
+            }
             onOpenMemoryFile={onOpenMemoryFile}
-          />
-        ) : activeTab.kind === 'trajectory' ? (
-          <TrajectoryPanel
-            key={activeTab.id}
-            loadPage={activeTab.loadPage}
-            historyGapRevision={activeTab.historyGapRevision}
-          />
-        ) : activeTab.kind === 'token_usage' ? (
-          <TokenUsagePanel
-            key={activeTab.id}
-            sessionActions={activeTab.sessionActions}
-            sessionId={activeTab.sessionId}
+            navigation={trajectoryNavigation}
           />
         ) : activeTab.kind === 'artifacts' ? (
           <ArtifactsListPanel
             key={activeTab.id}
+            sessionId={activeTab.sessionId}
             artifacts={sessionArtifacts ?? artifacts}
             loading={loading}
             onOpenArtifact={onOpenArtifact}
@@ -1938,10 +1814,71 @@ export function ArtifactPanel({
             key={activeTab.id}
             task={activeTab.task}
             actions={activeWorkspaceActions}
+            liveSessionTask={
+              liveSnapshotBelongsToActiveTask
+                ? liveSessionScheduledTasks?.get(
+                    scheduledTaskRuntimeKey({
+                      scope: 'session',
+                      source:
+                        activeTab.task.cron === '@wakeup' ? 'wakeup' : 'cron',
+                      id: activeTab.task.id,
+                    }),
+                  )
+                : undefined
+            }
+            hasLiveSessionSnapshot={
+              hasLiveSessionScheduledSnapshot && liveSnapshotBelongsToActiveTask
+            }
+            hasLiveDurableScheduledSnapshot={
+              hasLiveDurableScheduledSnapshot &&
+              liveSnapshotBelongsToActiveTask &&
+              (liveDurableScheduledTasksWorkspaceId === undefined ||
+                (activeTab.task.workspaceId ?? null) ===
+                  liveDurableScheduledTasksWorkspaceId)
+            }
+            liveDurableTask={
+              activeTab.task.durable && liveSnapshotBelongsToActiveTask
+                ? liveDurableScheduledTasks?.find(
+                    (entry) =>
+                      entry.id === activeTab.task.id &&
+                      entry.workspaceId === activeTab.task.workspaceId &&
+                      entry.task.sessionId === activeTab.sourceSessionId,
+                  )?.task
+                : undefined
+            }
+            confirmedDurableDeletion={
+              activeTab.task.durable &&
+              liveSnapshotBelongsToActiveTask &&
+              confirmedDeletedDurableTaskKeys?.has(
+                JSON.stringify([
+                  activeTab.task.workspaceId ?? null,
+                  activeTab.task.id,
+                ]),
+              )
+            }
+            confirmedSessionCancellation={
+              !activeTab.task.durable &&
+              liveSnapshotBelongsToActiveTask &&
+              Boolean(
+                confirmedCancelledSessionTaskIds?.has(
+                  scheduledTaskRuntimeKey({
+                    scope: 'session',
+                    source:
+                      activeTab.task.cron === '@wakeup' ? 'wakeup' : 'cron',
+                    id: activeTab.task.id,
+                  }),
+                ),
+              )
+            }
+            sourceSessionId={activeTab.sourceSessionId}
+            onCancelSessionTask={onCancelSessionScheduledTask}
+            onSessionTaskStopped={onSessionScheduledTaskStopped}
+            onDurableTaskDeleted={onDurableScheduledTaskDeleted}
+            onMutated={onScheduledTasksMutated}
           />
-        )}
-      </div>
-    </aside>
+        )
+      ) : null}
+    </RightPanelShell>
   );
 }
 
@@ -1959,25 +1896,6 @@ function TabSubagentIcon() {
         d="M6.5 19c.7-3.1 2.5-4.7 5.5-4.7s4.8 1.6 5.5 4.7"
         stroke="currentColor"
         strokeWidth="1.6"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-function CloseIcon() {
-  return (
-    <svg
-      className={styles.tabCloseIcon}
-      viewBox="0 0 16 16"
-      fill="none"
-      focusable="false"
-      aria-hidden="true"
-    >
-      <path
-        d="m4.5 4.5 7 7M11.5 4.5l-7 7"
-        stroke="currentColor"
-        strokeWidth="1.7"
         strokeLinecap="round"
       />
     </svg>
@@ -2062,6 +1980,7 @@ function ArtifactDetailTab({
   loading?: boolean;
   error?: string | null;
 }) {
+  const { t } = useI18n();
   const artifact = artifacts.find((item) => item.id === artifactId);
   if (artifact) {
     return (
@@ -2074,20 +1993,113 @@ function ArtifactDetailTab({
     );
   }
   if (loading) {
-    return <div className={styles.empty}>Loading artifact...</div>;
+    return <div className={styles.empty}>{t('artifact.loading')}</div>;
   }
   if (error) {
     return <div className={styles.empty}>{error}</div>;
   }
-  return <div className={styles.empty}>Artifact not found.</div>;
+  return <div className={styles.empty}>{t('artifact.notFound')}</div>;
+}
+
+function matchesScheduledTaskScope(
+  candidate: DaemonScheduledTask,
+  id: string,
+  workspaceId: string | undefined,
+  sourceSessionId: string | undefined,
+  unboundCreation = false,
+): boolean {
+  if (
+    candidate.id !== id ||
+    (candidate.workspaceId !== undefined &&
+      candidate.workspaceId !== workspaceId)
+  ) {
+    return false;
+  }
+  if (unboundCreation) return true;
+  return candidate.sessionId == null || candidate.sessionId === sourceSessionId;
+}
+
+function findScopedDurableTask(
+  tasks: readonly DaemonScheduledTask[],
+  id: string,
+  workspaceId: string | undefined,
+  sourceSessionId: string | undefined,
+  unboundCreation: boolean,
+): DaemonScheduledTask | null {
+  if (unboundCreation) {
+    const matches = tasks.filter((item) =>
+      matchesScheduledTaskScope(item, id, workspaceId, sourceSessionId, true),
+    );
+    if (matches.length === 1) return matches[0]!;
+    return matches.find((item) => item.sessionId == null) ?? null;
+  }
+  return (
+    tasks.find(
+      (item) =>
+        item.id === id &&
+        item.sessionId === sourceSessionId &&
+        (item.workspaceId === undefined || item.workspaceId === workspaceId),
+    ) ??
+    tasks.find((item) =>
+      matchesScheduledTaskScope(item, id, workspaceId, sourceSessionId, false),
+    ) ??
+    null
+  );
+}
+
+function isTaskNotFoundError(err: unknown): boolean {
+  if (err && typeof err === 'object') {
+    const candidate = err as { status?: unknown; code?: unknown };
+    if (candidate.status === 404 || candidate.code === 'task_not_found') {
+      return true;
+    }
+  }
+  return (
+    err instanceof Error &&
+    (err.message.includes('task_not_found') ||
+      err.message.includes('Task not found'))
+  );
 }
 
 function ScheduledTaskDetail({
   task,
+  sourceSessionId,
   actions,
+  liveSessionTask,
+  hasLiveSessionSnapshot = false,
+  hasLiveDurableScheduledSnapshot = false,
+  liveDurableTask,
+  confirmedDurableDeletion = false,
+  confirmedSessionCancellation = false,
+  onCancelSessionTask,
+  onSessionTaskStopped,
+  onDurableTaskDeleted,
+  onMutated,
 }: {
   task: TurnOutputScheduledTask;
+  sourceSessionId?: string;
   actions: ArtifactWorkspaceActions | undefined;
+  liveSessionTask?: DaemonSessionScheduledTaskStatus;
+  hasLiveSessionSnapshot?: boolean;
+  hasLiveDurableScheduledSnapshot?: boolean;
+  liveDurableTask?: DaemonScheduledTask;
+  confirmedDurableDeletion?: boolean;
+  confirmedSessionCancellation?: boolean;
+  onCancelSessionTask?: (
+    taskId: string,
+    source?: 'cron' | 'wakeup',
+  ) => Promise<boolean>;
+  onSessionTaskStopped?: (
+    taskId: string,
+    sourceSessionId?: string,
+    source?: 'cron' | 'wakeup',
+  ) => void;
+  onDurableTaskDeleted?: (
+    id: string,
+    workspaceId: string | undefined,
+    sourceSessionId: string | undefined,
+  ) => void;
+  onMutated?: () => void;
 }) {
   const { t } = useI18n();
   const [loadedTask, setLoadedTask] = useState<DaemonScheduledTask | null>(
@@ -2105,17 +2117,34 @@ function ScheduledTaskDetail({
   const [busy, setBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [stopConfirmed, setStopConfirmed] = useState(false);
+  const [durableDeletionConfirmed, setDurableDeletionConfirmed] =
+    useState(false);
+  const detailRef = useRef<HTMLDivElement>(null);
+  const showFormRef = useRef(showForm);
+  showFormRef.current = showForm;
+  const liveDurableSnapshotRef = useRef({
+    hasLiveDurableScheduledSnapshot,
+    liveDurableTask,
+  });
+  liveDurableSnapshotRef.current = {
+    hasLiveDurableScheduledSnapshot,
+    liveDurableTask,
+  };
   const requestRef = useRef(0);
   const loadRequestRef = useRef(0);
+  const pendingLoadRequestsRef = useRef(new Set<number>());
   const requestScopeRef = useRef({
     actions,
     taskId: task.id,
     workspaceId: task.workspaceId,
+    sourceSessionId,
   });
   requestScopeRef.current = {
     actions,
     taskId: task.id,
     workspaceId: task.workspaceId,
+    sourceSessionId,
   };
   const isCurrentRequest = useCallback(
     (
@@ -2123,13 +2152,15 @@ function ScheduledTaskDetail({
       requestActions: ArtifactWorkspaceActions,
       taskId: string,
       workspaceId: string | undefined,
+      sourceSessionId: string | undefined,
     ) => {
       const scope = requestScopeRef.current;
       return (
         request === requestRef.current &&
         scope.actions === requestActions &&
         scope.taskId === taskId &&
-        scope.workspaceId === workspaceId
+        scope.workspaceId === workspaceId &&
+        scope.sourceSessionId === sourceSessionId
       );
     },
     [],
@@ -2140,13 +2171,15 @@ function ScheduledTaskDetail({
       requestActions: ArtifactWorkspaceActions,
       taskId: string,
       workspaceId: string | undefined,
+      sourceSessionId: string | undefined,
     ) => {
       const scope = requestScopeRef.current;
       return (
         request === loadRequestRef.current &&
         scope.actions === requestActions &&
         scope.taskId === taskId &&
-        scope.workspaceId === workspaceId
+        scope.workspaceId === workspaceId &&
+        scope.sourceSessionId === sourceSessionId
       );
     },
     [],
@@ -2159,17 +2192,24 @@ function ScheduledTaskDetail({
     [],
   );
   useEffect(() => {
+    pendingLoadRequestsRef.current.clear();
+    setLoading(false);
     setBusy(false);
     setSubmitting(false);
     setFormError(null);
-  }, [actions, task.id, task.workspaceId]);
+  }, [actions, task.id, task.workspaceId, sourceSessionId]);
+  useEffect(() => {
+    setStopConfirmed(false);
+    setDurableDeletionConfirmed(false);
+  }, [task.id, task.workspaceId, sourceSessionId]);
 
+  const hasKnownTaskId = task.id !== task.toolCallId;
+  const isUnboundCreation = task.durable && task.unboundCreation === true;
   const loadTask = useCallback(async () => {
-    const request = ++requestRef.current;
     const loadRequest = ++loadRequestRef.current;
     const taskId = task.id;
     const workspaceId = task.workspaceId;
-    if (!task.durable || !actions) {
+    if (!task.durable || !actions || !hasKnownTaskId || !sourceSessionId) {
       setLoadedTask(null);
       setName('');
       setPrompt(task.prompt);
@@ -2178,13 +2218,40 @@ function ScheduledTaskDetail({
       setLoading(false);
       return;
     }
+    pendingLoadRequestsRef.current.add(loadRequest);
     setLoading(true);
     setLoadError(null);
     try {
       const tasks = await actions.listScheduledTasks(workspaceId);
-      if (!isCurrentRequest(request, actions, taskId, workspaceId)) return;
-      const match = tasks.find((item) => item.id === task.id) ?? null;
+      if (
+        !isCurrentLoad(
+          loadRequest,
+          actions,
+          taskId,
+          workspaceId,
+          sourceSessionId,
+        )
+      )
+        return;
+      const candidate = findScopedDurableTask(
+        tasks,
+        task.id,
+        workspaceId,
+        sourceSessionId,
+        isUnboundCreation,
+      );
+      const snapshot = liveDurableSnapshotRef.current;
+      const match =
+        !isUnboundCreation &&
+        candidate &&
+        candidate.sessionId === sourceSessionId &&
+        sourceSessionId !== undefined &&
+        snapshot.hasLiveDurableScheduledSnapshot &&
+        !snapshot.liveDurableTask
+          ? null
+          : candidate;
       setLoadedTask(match);
+      if (showFormRef.current) return;
       if (match) {
         setName(match.name ?? '');
         setPrompt(match.prompt);
@@ -2195,36 +2262,111 @@ function ScheduledTaskDetail({
         setBuilder(parseCronToBuilder(task.cron));
       }
     } catch (err) {
-      if (isCurrentLoad(loadRequest, actions, taskId, workspaceId)) {
+      if (
+        isCurrentLoad(
+          loadRequest,
+          actions,
+          taskId,
+          workspaceId,
+          sourceSessionId,
+        )
+      ) {
         setLoadError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      if (isCurrentLoad(loadRequest, actions, taskId, workspaceId)) {
-        setLoading(false);
-      }
+      pendingLoadRequestsRef.current.delete(loadRequest);
+      setLoading(pendingLoadRequestsRef.current.size > 0);
     }
   }, [
     actions,
+    hasKnownTaskId,
     isCurrentLoad,
-    isCurrentRequest,
+    isUnboundCreation,
     task.cron,
     task.durable,
     task.id,
     task.prompt,
     task.workspaceId,
+    sourceSessionId,
   ]);
 
   useEffect(() => {
     void loadTask();
   }, [loadTask]);
 
+  useEffect(() => {
+    if (confirmedDurableDeletion) {
+      loadRequestRef.current += 1;
+      setLoadedTask(null);
+      setLoading(false);
+      setLoadError(null);
+      setShowForm(false);
+      setShowDeleteConfirm(false);
+      return;
+    }
+    if (liveDurableTask) {
+      loadRequestRef.current += 1;
+      setLoadedTask(liveDurableTask);
+      setLoading(false);
+      setLoadError(null);
+      // External updates must not replace a draft the user is still editing.
+      if (showFormRef.current) return;
+      setName(liveDurableTask.name ?? '');
+      setPrompt(liveDurableTask.prompt);
+      setBuilder(parseCronToBuilder(liveDurableTask.cron));
+      return;
+    }
+    if (hasLiveDurableScheduledSnapshot && sourceSessionId) {
+      // The session-filtered snapshot only lists tasks bound to
+      // sourceSessionId; an unbound-created task (whether still null or adopted
+      // into its own dedicated task session by keepalive) is legitimately
+      // absent from it and keeps its workspace-list hydration.
+      setLoadedTask((previous) =>
+        previous && (isUnboundCreation || previous.sessionId == null)
+          ? previous
+          : null,
+      );
+    }
+  }, [
+    confirmedDurableDeletion,
+    hasLiveDurableScheduledSnapshot,
+    isUnboundCreation,
+    liveDurableTask,
+    sourceSessionId,
+  ]);
+
+  useEffect(() => {
+    if (stopConfirmed) detailRef.current?.focus();
+  }, [stopConfirmed]);
+
   const isSessionScoped = !task.durable;
-  const isDeleted = task.durable && !loading && !loadError && !loadedTask;
-  const canEdit = Boolean(loadedTask);
+  const sessionCancellationConfirmed =
+    isSessionScoped && (stopConfirmed || confirmedSessionCancellation);
+  const hasSessionScopedLiveTask = isSessionScoped && Boolean(liveSessionTask);
+  const isSessionScopedPaused =
+    hasSessionScopedLiveTask &&
+    !sessionCancellationConfirmed &&
+    liveSessionTask?.enabled === false;
+  const isSessionScopedCancelled =
+    isSessionScoped && hasLiveSessionSnapshot && sessionCancellationConfirmed;
+  const isDeleted =
+    task.durable &&
+    hasKnownTaskId &&
+    (confirmedDurableDeletion || durableDeletionConfirmed);
+  const hasUnavailableDurableLiveState =
+    task.durable && !isDeleted && !loading && !loadError && !loadedTask;
+  const canEdit =
+    Boolean(loadedTask && actions && sourceSessionId) && !isDeleted;
+  const canCancelSession =
+    hasSessionScopedLiveTask &&
+    !sessionCancellationConfirmed &&
+    Boolean(onCancelSessionTask);
   const detailTitle = loadedTask?.name || loadedTask?.prompt || task.title;
-  const detailPrompt = loadedTask?.prompt ?? task.prompt;
-  const detailCron = loadedTask?.cron ?? task.cron;
-  const detailRecurring = loadedTask?.recurring ?? task.recurring;
+  const detailPrompt =
+    loadedTask?.prompt ?? liveSessionTask?.prompt ?? task.prompt;
+  const detailCron = loadedTask?.cron ?? liveSessionTask?.cronExpr ?? task.cron;
+  const detailRecurring =
+    loadedTask?.recurring ?? liveSessionTask?.recurring ?? task.recurring;
   const detailEnabled = loadedTask?.enabled;
 
   const openEdit = useCallback(() => {
@@ -2245,8 +2387,88 @@ function ScheduledTaskDetail({
     setBuilder(parseCronToBuilder(loadedTask.cron));
   }, [loadedTask]);
 
+  const runWithCurrentTaskOwner = useCallback(
+    async <T,>(
+      request: number,
+      currentTask: DaemonScheduledTask,
+      mutate: (expectedOwner: string | null) => Promise<T>,
+    ): Promise<T> => {
+      const workspaceId = task.workspaceId;
+      let expectedOwner: string | null = currentTask.sessionId ?? null;
+      if (isUnboundCreation && expectedOwner === null) {
+        const refreshed = findScopedDurableTask(
+          await actions!.listScheduledTasks(workspaceId),
+          task.id,
+          workspaceId,
+          sourceSessionId,
+          true,
+        );
+        if (
+          !isCurrentRequest(
+            request,
+            actions!,
+            task.id,
+            workspaceId,
+            sourceSessionId,
+          )
+        ) {
+          throw new DOMException('Request superseded', 'AbortError');
+        }
+        if (refreshed?.sessionId) {
+          expectedOwner = refreshed.sessionId;
+        }
+      }
+      try {
+        return await mutate(expectedOwner);
+      } catch (err) {
+        if (
+          !isUnboundCreation ||
+          expectedOwner !== null ||
+          !isTaskNotFoundError(err) ||
+          !isCurrentRequest(
+            request,
+            actions!,
+            task.id,
+            workspaceId,
+            sourceSessionId,
+          )
+        ) {
+          throw err;
+        }
+        const refreshed = findScopedDurableTask(
+          await actions!.listScheduledTasks(workspaceId),
+          task.id,
+          workspaceId,
+          sourceSessionId,
+          true,
+        );
+        if (
+          !isCurrentRequest(
+            request,
+            actions!,
+            task.id,
+            workspaceId,
+            sourceSessionId,
+          ) ||
+          !refreshed?.sessionId
+        ) {
+          throw err;
+        }
+        return mutate(refreshed.sessionId);
+      }
+    },
+    [
+      actions,
+      isCurrentRequest,
+      isUnboundCreation,
+      sourceSessionId,
+      task.id,
+      task.workspaceId,
+    ],
+  );
+
   const handleSave = useCallback(async () => {
-    if (!loadedTask || !actions) return;
+    if (!loadedTask || !actions || !sourceSessionId) return;
     const cron = buildCron(builder);
     if (!cron) {
       setFormError(t('scheduledTasks.error.invalidSchedule'));
@@ -2257,32 +2479,64 @@ function ScheduledTaskDetail({
       return;
     }
     const request = ++requestRef.current;
+    loadRequestRef.current += 1;
     const taskId = task.id;
     const workspaceId = task.workspaceId;
     setSubmitting(true);
     setFormError(null);
     try {
-      const updated = await actions.updateScheduledTask(
-        loadedTask.id,
-        {
-          cron,
-          prompt: prompt.trim(),
-          name: name.trim() || null,
-        },
-        workspaceId,
+      const updated = await runWithCurrentTaskOwner(
+        request,
+        loadedTask,
+        (expectedOwner) =>
+          actions.updateScheduledTask(
+            loadedTask.id,
+            {
+              cron,
+              prompt: prompt.trim(),
+              name: name.trim() || null,
+            },
+            workspaceId,
+            expectedOwner,
+          ),
       );
-      if (!isCurrentRequest(request, actions, taskId, workspaceId)) return;
+      if (
+        !isCurrentRequest(
+          request,
+          actions,
+          taskId,
+          workspaceId,
+          sourceSessionId,
+        )
+      )
+        return;
+      if (
+        !matchesScheduledTaskScope(
+          updated,
+          taskId,
+          workspaceId,
+          sourceSessionId,
+          isUnboundCreation,
+        )
+      ) {
+        throw new Error(t('scheduledTasks.error.workspaceUnavailable'));
+      }
       setLoadedTask(updated);
       setName(updated.name ?? '');
       setPrompt(updated.prompt);
       setBuilder(parseCronToBuilder(updated.cron));
       setShowForm(false);
+      onMutated?.();
     } catch (err) {
-      if (isCurrentRequest(request, actions, taskId, workspaceId)) {
+      if (
+        isCurrentRequest(request, actions, taskId, workspaceId, sourceSessionId)
+      ) {
         setFormError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      if (isCurrentRequest(request, actions, taskId, workspaceId)) {
+      if (
+        isCurrentRequest(request, actions, taskId, workspaceId, sourceSessionId)
+      ) {
         setSubmitting(false);
       }
     }
@@ -2290,70 +2544,194 @@ function ScheduledTaskDetail({
     actions,
     builder,
     isCurrentRequest,
+    isUnboundCreation,
     loadedTask,
     name,
+    onMutated,
     prompt,
+    runWithCurrentTaskOwner,
+    sourceSessionId,
     t,
     task.id,
     task.workspaceId,
   ]);
 
   const handleToggle = useCallback(async () => {
-    if (!loadedTask || !actions) return;
+    if (!loadedTask || !actions || !sourceSessionId) return;
     const request = ++requestRef.current;
+    loadRequestRef.current += 1;
     const taskId = task.id;
     const workspaceId = task.workspaceId;
     setBusy(true);
     setFormError(null);
     try {
-      const updated = await actions.updateScheduledTask(
-        loadedTask.id,
-        {
-          enabled: !loadedTask.enabled,
-        },
-        workspaceId,
+      const updated = await runWithCurrentTaskOwner(
+        request,
+        loadedTask,
+        (expectedOwner) =>
+          actions.updateScheduledTask(
+            loadedTask.id,
+            {
+              enabled: !loadedTask.enabled,
+            },
+            workspaceId,
+            expectedOwner,
+          ),
       );
-      if (!isCurrentRequest(request, actions, taskId, workspaceId)) return;
+      if (
+        !isCurrentRequest(
+          request,
+          actions,
+          taskId,
+          workspaceId,
+          sourceSessionId,
+        )
+      )
+        return;
+      if (
+        !matchesScheduledTaskScope(
+          updated,
+          taskId,
+          workspaceId,
+          sourceSessionId,
+          isUnboundCreation,
+        )
+      ) {
+        throw new Error(t('scheduledTasks.error.workspaceUnavailable'));
+      }
       setLoadedTask(updated);
+      onMutated?.();
     } catch (err) {
-      if (isCurrentRequest(request, actions, taskId, workspaceId)) {
+      if (
+        isCurrentRequest(request, actions, taskId, workspaceId, sourceSessionId)
+      ) {
         setFormError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      if (isCurrentRequest(request, actions, taskId, workspaceId)) {
+      if (
+        isCurrentRequest(request, actions, taskId, workspaceId, sourceSessionId)
+      ) {
         setBusy(false);
       }
     }
-  }, [actions, isCurrentRequest, loadedTask, task.id, task.workspaceId]);
+  }, [
+    actions,
+    isCurrentRequest,
+    isUnboundCreation,
+    loadedTask,
+    onMutated,
+    runWithCurrentTaskOwner,
+    sourceSessionId,
+    t,
+    task.id,
+    task.workspaceId,
+  ]);
 
   const handleDelete = useCallback(async () => {
-    if (!loadedTask || !actions) return;
+    if (!loadedTask || !actions || !sourceSessionId) return;
     const request = ++requestRef.current;
+    loadRequestRef.current += 1;
     const taskId = task.id;
     const workspaceId = task.workspaceId;
     setBusy(true);
     setFormError(null);
     try {
-      await actions.deleteScheduledTask(loadedTask.id, workspaceId);
-      if (!isCurrentRequest(request, actions, taskId, workspaceId)) return;
+      let deletedOwner: string | null = loadedTask.sessionId ?? null;
+      await runWithCurrentTaskOwner(request, loadedTask, (expectedOwner) => {
+        deletedOwner = expectedOwner;
+        return actions.deleteScheduledTask(
+          loadedTask.id,
+          workspaceId,
+          expectedOwner,
+        );
+      });
+      if (
+        !isCurrentRequest(
+          request,
+          actions,
+          taskId,
+          workspaceId,
+          sourceSessionId,
+        )
+      )
+        return;
       setLoadedTask(null);
+      setDurableDeletionConfirmed(true);
       setShowDeleteConfirm(false);
+      onDurableTaskDeleted?.(
+        loadedTask.id,
+        task.workspaceId,
+        deletedOwner ?? undefined,
+      );
+      onMutated?.();
     } catch (err) {
-      if (isCurrentRequest(request, actions, taskId, workspaceId)) {
+      if (
+        isCurrentRequest(request, actions, taskId, workspaceId, sourceSessionId)
+      ) {
         setFormError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      if (isCurrentRequest(request, actions, taskId, workspaceId)) {
+      if (
+        isCurrentRequest(request, actions, taskId, workspaceId, sourceSessionId)
+      ) {
         setBusy(false);
       }
     }
-  }, [actions, isCurrentRequest, loadedTask, task.id, task.workspaceId]);
+  }, [
+    actions,
+    isCurrentRequest,
+    loadedTask,
+    onDurableTaskDeleted,
+    onMutated,
+    runWithCurrentTaskOwner,
+    sourceSessionId,
+    task.id,
+    task.workspaceId,
+  ]);
+
+  const handleCancelSessionTask = useCallback(async () => {
+    if (!onCancelSessionTask || !liveSessionTask) return;
+    setBusy(true);
+    setFormError(null);
+    try {
+      const cancelled = await onCancelSessionTask(
+        liveSessionTask.id,
+        liveSessionTask.source,
+      );
+      if (!cancelled) {
+        setFormError(t('scheduledTasks.error.cancelFailed'));
+        return;
+      }
+      onSessionTaskStopped?.(
+        liveSessionTask.id,
+        sourceSessionId,
+        liveSessionTask.source,
+      );
+      setStopConfirmed(true);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [
+    liveSessionTask,
+    onCancelSessionTask,
+    onSessionTaskStopped,
+    sourceSessionId,
+    t,
+  ]);
 
   const previewCron = buildCron(builder);
   const previewLabel = previewCron ? describeCron(previewCron, t) : null;
 
   return (
-    <div className={styles.detail}>
+    <div
+      ref={detailRef}
+      className={styles.detail}
+      role="group"
+      aria-label={t('environment.scheduledTasks')}
+      tabIndex={-1}
+    >
       {loading && (
         <div className={styles.empty}>{t('scheduledTasks.loading')}</div>
       )}
@@ -2363,90 +2741,108 @@ function ScheduledTaskDetail({
           {t('scheduledTasks.deletedSnapshot')}
         </div>
       )}
+      {hasUnavailableDurableLiveState && (
+        <div className={styles.empty}>
+          {t('scheduledTasks.durableHistoricalSnapshot')}
+        </div>
+      )}
       {isSessionScoped && (
         <div className={styles.empty}>
-          {t('scheduledTasks.sessionScopedSnapshot')}
+          {isSessionScopedCancelled
+            ? t('scheduledTasks.sessionScopedCancelled')
+            : hasSessionScopedLiveTask
+              ? isSessionScopedPaused
+                ? t('scheduledTasks.sessionScopedPaused')
+                : t('scheduledTasks.sessionScopedActive')
+              : t('scheduledTasks.sessionScopedSnapshot')}
         </div>
       )}
-      {!isDeleted && (
-        <div className={styles.section}>
-          <div className={styles.fieldGrid}>
-            <span className={styles.fieldLabel}>
-              {t('scheduledTasks.name')}
-            </span>
-            <span className={styles.fieldValue}>{detailTitle}</span>
-            <span className={styles.fieldLabel}>
-              {t('scheduledTasks.taskId')}
-            </span>
-            <span className={styles.fieldValue}>{task.id}</span>
-            <span className={styles.fieldLabel}>
-              {t('scheduledTasks.schedule')}
-            </span>
-            <span className={styles.fieldValue}>
-              {describeCron(detailCron, t)}
-            </span>
-            <span className={styles.fieldLabel}>Cron</span>
-            <span className={styles.fieldValue}>{detailCron}</span>
-            <span className={styles.fieldLabel}>
-              {t('scheduledTasks.type')}
-            </span>
-            <span className={styles.fieldValue}>
-              {detailRecurring
-                ? t('scheduledTasks.repeats')
-                : t('scheduledTasks.runsOnce')}
-            </span>
-            {detailEnabled !== undefined && (
-              <>
-                <span className={styles.fieldLabel}>
-                  {t('scheduledTasks.status')}
-                </span>
-                <span className={styles.fieldValue}>
-                  {detailEnabled
-                    ? t('scheduledTasks.enable')
-                    : t('scheduledTasks.disable')}
-                </span>
-              </>
-            )}
-          </div>
+      <div className={styles.section}>
+        <div className={styles.fieldGrid}>
+          <span className={styles.fieldLabel}>{t('scheduledTasks.name')}</span>
+          <span className={styles.fieldValue}>{detailTitle}</span>
+          <span className={styles.fieldLabel}>
+            {t('scheduledTasks.taskId')}
+          </span>
+          <span className={styles.fieldValue}>{task.id}</span>
+          <span className={styles.fieldLabel}>
+            {t('scheduledTasks.schedule')}
+          </span>
+          <span className={styles.fieldValue}>
+            {detailCron === '@wakeup'
+              ? t('environment.scheduledTasks.scopeWakeup')
+              : describeCron(detailCron, t)}
+          </span>
+          <span className={styles.fieldLabel}>Cron</span>
+          <span className={styles.fieldValue}>{detailCron}</span>
+          <span className={styles.fieldLabel}>{t('scheduledTasks.type')}</span>
+          <span className={styles.fieldValue}>
+            {detailRecurring
+              ? t('scheduledTasks.repeats')
+              : t('scheduledTasks.runsOnce')}
+          </span>
+          {detailEnabled !== undefined && (
+            <>
+              <span className={styles.fieldLabel}>
+                {t('scheduledTasks.status')}
+              </span>
+              <span className={styles.fieldValue}>
+                {detailEnabled
+                  ? t('scheduledTasks.enable')
+                  : t('scheduledTasks.disable')}
+              </span>
+            </>
+          )}
         </div>
-      )}
+      </div>
 
-      {!isDeleted && (
-        <div className={styles.section}>
-          <div className={styles.sectionTitle}>Prompt</div>
-          <div className={styles.description}>{detailPrompt}</div>
-        </div>
-      )}
+      <div className={styles.section}>
+        <div className={styles.sectionTitle}>{t('scheduledTasks.prompt')}</div>
+        <div className={styles.description}>{detailPrompt}</div>
+      </div>
 
       {formError && <div className={taskStyles.formError}>{formError}</div>}
 
       <div className={styles.actionsRow}>
-        <button
-          type="button"
-          className={taskStyles.primaryButton}
-          disabled={!canEdit || busy}
-          onClick={openEdit}
-        >
-          {t('scheduledTasks.edit')}
-        </button>
-        <button
-          type="button"
-          className={taskStyles.secondaryButton}
-          disabled={!canEdit || busy}
-          onClick={() => void handleToggle()}
-        >
-          {loadedTask?.enabled
-            ? t('scheduledTasks.disable')
-            : t('scheduledTasks.enable')}
-        </button>
-        <button
-          type="button"
-          className={taskStyles.secondaryButton}
-          disabled={!canEdit || busy}
-          onClick={() => setShowDeleteConfirm(true)}
-        >
-          {t('scheduledTasks.delete')}
-        </button>
+        {isSessionScoped && canCancelSession ? (
+          <button
+            type="button"
+            className={taskStyles.secondaryButton}
+            disabled={busy}
+            onClick={() => void handleCancelSessionTask()}
+          >
+            {t('scheduledTasks.stopSessionTask')}
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={taskStyles.primaryButton}
+              disabled={!canEdit || busy}
+              onClick={openEdit}
+            >
+              {t('scheduledTasks.edit')}
+            </button>
+            <button
+              type="button"
+              className={taskStyles.secondaryButton}
+              disabled={!canEdit || busy}
+              onClick={() => void handleToggle()}
+            >
+              {loadedTask?.enabled
+                ? t('scheduledTasks.disable')
+                : t('scheduledTasks.enable')}
+            </button>
+            <button
+              type="button"
+              className={taskStyles.secondaryButton}
+              disabled={!canEdit || busy}
+              onClick={() => setShowDeleteConfirm(true)}
+            >
+              {t('scheduledTasks.delete')}
+            </button>
+          </>
+        )}
       </div>
 
       {showDeleteConfirm && loadedTask && (
@@ -2674,7 +3070,12 @@ function ScheduledTaskDetail({
                 type="button"
                 className={taskStyles.primaryButton}
                 onClick={() => void handleSave()}
-                disabled={submitting}
+                disabled={
+                  submitting ||
+                  hasUnavailableDurableLiveState ||
+                  isDeleted ||
+                  !sourceSessionId
+                }
               >
                 {submitting
                   ? t('scheduledTasks.saving')
@@ -2706,7 +3107,7 @@ function ReviewChanges({
   ) => Promise<void>;
   onDownloadError: (error: unknown) => void;
 }) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const [isTreeOpen, setIsTreeOpen] = useState(false);
   const [isFileListOpen, setIsFileListOpen] = useState(true);
   const [isReviewStacked, setIsReviewStacked] = useState(false);
@@ -2780,10 +3181,10 @@ function ReviewChanges({
       };
 
       const handlePointerMove = (moveEvent: PointerEvent) => {
-        pendingWidth = Math.min(
-          maxWidth,
-          Math.max(180, startWidth + (moveEvent.clientX - startX)),
-        );
+        const deltaX = isRtl
+          ? startX - moveEvent.clientX
+          : moveEvent.clientX - startX;
+        pendingWidth = Math.min(maxWidth, Math.max(180, startWidth + deltaX));
         if (animationFrame === null) {
           animationFrame = window.requestAnimationFrame(flushWidth);
         }
@@ -2811,10 +3212,10 @@ function ReviewChanges({
       window.addEventListener('pointerup', handlePointerUp);
       window.addEventListener('pointercancel', handlePointerUp);
     },
-    [],
+    [isRtl],
   );
   if (changes.length === 0) {
-    return <div className={styles.empty}>No file changes to review.</div>;
+    return <div className={styles.empty}>{t('artifact.noFileChanges')}</div>;
   }
 
   const totals = sumLineStats(changes);
@@ -3030,8 +3431,9 @@ function ReviewChanges({
 }
 
 function DiffPreview({ change }: { change: TurnOutputFileChange }) {
+  const { t } = useI18n();
   if (change.diffs.length === 0) {
-    return <div className={styles.diffEmpty}>No diff available.</div>;
+    return <div className={styles.diffEmpty}>{t('artifact.noDiff')}</div>;
   }
   const diffs = getDisplayDiffs(change.diffs);
   return (
@@ -3071,6 +3473,7 @@ function CodeMirrorDiff({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [isWide, setIsWide] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { t } = useI18n();
 
   useEffect(() => {
     const host = hostRef.current;
@@ -3154,7 +3557,9 @@ function CodeMirrorDiff({
     <div className={styles.codeMirrorDiffWrap}>
       <div ref={hostRef} className={styles.codeMirrorDiff} />
       {error && (
-        <div className={styles.diffError}>Diff unavailable: {error}</div>
+        <div className={styles.diffError}>
+          {t('artifact.diffUnavailable', { error })}
+        </div>
       )}
     </div>
   );
@@ -3178,6 +3583,7 @@ function TreeNode({
 }) {
   const isFile = Boolean(node.file);
   const [isOpen, setIsOpen] = useState(true);
+  const { t } = useI18n();
   const rowClassName = [
     styles.treeRow,
     isFile ? styles.treeFile : styles.treeFolder,
@@ -3185,7 +3591,7 @@ function TreeNode({
     .filter(Boolean)
     .join(' ');
   const rowStyle = {
-    paddingLeft: 10 + depth * 18,
+    paddingInlineStart: 10 + depth * 18,
     '--tree-row-line-left': `${19 + Math.max(0, depth - 1) * 18}px`,
   } as CSSProperties;
   const childrenStyle = {
@@ -3216,7 +3622,7 @@ function TreeNode({
         <span className={styles.treeName}>{node.name}</span>
       </span>
       {node.file?.isArtifact && (
-        <span className={styles.reviewBadge}>artifact</span>
+        <span className={styles.reviewBadge}>{t('artifact.badge')}</span>
       )}
     </>
   );
@@ -3463,50 +3869,37 @@ function fileName(value: string) {
   return parts.at(-1) ?? value;
 }
 
-function fileExtensionLabel(value: string) {
-  const name = fileName(value);
-  const extension = name.includes('.')
-    ? name.split('.').pop()?.toLowerCase()
-    : '';
-  if (!extension) return 'FILE';
-  const labels: Record<string, string> = {
-    css: 'CSS',
-    html: 'HTML',
-    js: 'JS',
-    json: 'JSON',
-    jsx: 'JSX',
-    md: 'MD',
-    ts: 'TS',
-    tsx: 'TSX',
-  };
-  return labels[extension] ?? extension.slice(0, 3).toUpperCase();
-}
-
-function ArtifactDetail({
+export function ArtifactDetail({
   artifact,
   sourceSessionId,
   workspaceActions,
   previewContent,
+  onSnapshotSessionNotFound,
 }: {
   artifact: DaemonSessionArtifact;
   sourceSessionId?: string;
   workspaceActions: ArtifactWorkspaceActions;
   previewContent?: string;
+  onSnapshotSessionNotFound?: () => void;
 }) {
   const { t } = useI18n();
   const openExternalLink = useExternalLinkOpener();
   const location = getArtifactLocation(artifact);
   const safeUrl = isSafeHref(artifact.url) ? artifact.url : undefined;
-  const isAutomationSnapshot =
-    artifact.metadata?.['artifactType'] === 'automation_snapshot';
-  const isCodeReview = artifact.metadata?.['artifactType'] === 'code_review';
+  const isAutomationSnapshot = isAutomationSnapshotArtifact(artifact);
+  const isCodeReview = isCodeReviewArtifact(artifact);
   const canPreviewWorkspaceFile =
-    artifact.storage === 'workspace' && Boolean(artifact.workspacePath);
+    !isArtifactContentReadBlocked(artifact as WebShellSessionArtifact) &&
+    canPreviewWorkspaceArtifact(artifact);
   const imageMimeType = getArtifactImageMimeType(artifact);
 
-  if (artifact.metadata?.['artifactType'] === 'web_preview_snapshot') {
+  if (isWebPreviewSnapshotArtifact(artifact)) {
     return (
-      <SavedWebPreview artifact={artifact} sourceSessionId={sourceSessionId} />
+      <SavedWebPreview
+        artifact={artifact}
+        sourceSessionId={sourceSessionId}
+        onSessionNotFound={onSnapshotSessionNotFound}
+      />
     );
   }
 
@@ -3531,6 +3924,7 @@ function ArtifactDetail({
       isDownloadOnlyWorkspaceArtifact(artifact) ||
       ((isDocxFile(artifact.workspacePath, artifact.mimeType) ||
         isExcelFile(artifact.workspacePath, artifact.mimeType) ||
+        isDelimitedTableFile(artifact.workspacePath, artifact.mimeType) ||
         isPdfArtifact(artifact)) &&
         artifact.status !== 'available' &&
         artifact.status !== 'changed')
@@ -3553,6 +3947,10 @@ function ArtifactDetail({
           isPdfArtifact(artifact) ? 'application/pdf' : artifact.mimeType
         }
         imageMimeType={imageMimeType}
+        showDownloadBar={
+          Boolean(workspaceActions) &&
+          (artifact.status === 'available' || artifact.status === 'changed')
+        }
         previewKind={
           isHtmlArtifact(artifact)
             ? 'html'
@@ -3560,7 +3958,10 @@ function ArtifactDetail({
               ? 'markdown'
               : imageMimeType
                 ? 'image'
-                : 'source'
+                : delimitedPreviewKind(
+                    artifact.workspacePath,
+                    artifact.mimeType,
+                  )
         }
       />
     );
@@ -3570,52 +3971,121 @@ function ArtifactDetail({
     <div className={styles.detail}>
       <div className={styles.section}>
         <div className={styles.sectionTitle}>
-          {isAutomationSnapshot ? 'Automation Snapshot' : 'Artifact'}
+          {isAutomationSnapshot
+            ? t('artifact.automationSnapshot')
+            : t('artifact.detailTitle')}
         </div>
         <div className={styles.fieldGrid}>
           <Field
-            label="Type"
-            value={artifactKindLabel(artifact.kind, artifact.workspacePath)}
+            label={t('artifact.field.type')}
+            value={artifactProtocolValue(
+              'kind',
+              artifactKindLabel(artifact.kind, artifact.workspacePath),
+              t,
+            )}
           />
-          <Field label="Storage" value={artifact.storage} />
-          <Field label="Status" value={artifact.status} />
-          <Field label="Source" value={artifact.source} />
-          <Field label="Size" value={formatArtifactSize(artifact.sizeBytes)} />
-          <Field label="Created" value={artifact.createdAt} />
-          <Field label="Updated" value={artifact.updatedAt} />
+          <Field
+            label={t('artifact.field.storage')}
+            value={artifactProtocolValue('storage', artifact.storage, t)}
+          />
+          <Field
+            label={t('artifact.field.status')}
+            value={artifactProtocolValue('status', artifact.status, t)}
+          />
+          <Field
+            label={t('artifact.field.source')}
+            value={artifactProtocolValue('source', artifact.source, t)}
+          />
+          <Field
+            label={t('artifact.field.size')}
+            value={formatArtifactSize(artifact.sizeBytes)}
+          />
+          <Field
+            label={t('artifact.field.created')}
+            value={artifactTime(artifact.createdAt)}
+            title={artifact.createdAt}
+          />
+          <Field
+            label={t('artifact.field.updated')}
+            value={artifactTime(artifact.updatedAt)}
+            title={artifact.updatedAt}
+          />
           {artifact.toolName && (
-            <Field label="Tool" value={artifact.toolName} />
+            <Field label={t('artifact.field.tool')} value={artifact.toolName} />
           )}
           {artifact.toolCallId && (
-            <Field label="Tool call" value={artifact.toolCallId} />
+            <Field
+              label={t('artifact.field.toolCall')}
+              value={artifact.toolCallId}
+            />
           )}
+          {getDeliverableDetailFields(
+            artifact as WebShellSessionArtifact,
+            t,
+          ).map((field) => (
+            <Field key={field.key} label={field.label} value={field.value} />
+          ))}
         </div>
       </div>
 
       {artifact.description && (
         <div className={styles.section}>
-          <div className={styles.sectionTitle}>Description</div>
+          <div className={styles.sectionTitle}>
+            {t('artifact.descriptionSection')}
+          </div>
           <div className={styles.description}>{artifact.description}</div>
         </div>
       )}
 
       {isAutomationSnapshot && artifact.metadata && (
         <div className={styles.section}>
-          <div className={styles.sectionTitle}>Details</div>
+          <div className={styles.sectionTitle}>
+            {t('artifact.detailsSection')}
+          </div>
           <div className={styles.fieldGrid}>
-            {metadataField(artifact.metadata, 'automationId', 'Automation ID')}
-            {metadataField(artifact.metadata, 'schedule', 'Schedule')}
-            {metadataField(artifact.metadata, 'timezone', 'Timezone')}
-            {metadataField(artifact.metadata, 'status', 'Status')}
-            {metadataField(artifact.metadata, 'nextRunAt', 'Next run')}
-            {metadataField(artifact.metadata, 'prompt', 'Prompt')}
+            {metadataField(
+              artifact.metadata,
+              'automationId',
+              t('artifact.automationId'),
+            )}
+            {metadataField(
+              artifact.metadata,
+              'schedule',
+              t('artifact.schedule'),
+            )}
+            {metadataField(
+              artifact.metadata,
+              'timezone',
+              t('artifact.timezone'),
+            )}
+            {metadataField(
+              artifact.metadata,
+              'status',
+              t('artifact.field.status'),
+            )}
+            {metadataField(
+              artifact.metadata,
+              'nextRunAt',
+              t('artifact.nextRun'),
+              true,
+              typeof artifact.metadata.timezone === 'string'
+                ? artifact.metadata.timezone
+                : undefined,
+            )}
+            {metadataField(
+              artifact.metadata,
+              'prompt',
+              t('scheduledTasks.prompt'),
+            )}
           </div>
         </div>
       )}
 
       {(location || safeUrl) && (
         <div className={styles.section}>
-          <div className={styles.sectionTitle}>Location</div>
+          <div className={styles.sectionTitle}>
+            {t('artifact.locationSection')}
+          </div>
           {safeUrl ? (
             <div className={styles.locationRow}>
               <a
@@ -3664,27 +4134,6 @@ function CodeReviewWorkspaceRequired() {
   );
 }
 
-function isHtmlArtifact(artifact: DaemonSessionArtifact) {
-  const path = artifact.workspacePath?.toLowerCase() ?? '';
-  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
-  return (
-    artifact.kind === 'html' ||
-    path.endsWith('.html') ||
-    path.endsWith('.htm') ||
-    mimeType === 'text/html'
-  );
-}
-
-function isMarkdownArtifact(artifact: DaemonSessionArtifact) {
-  const path = artifact.workspacePath?.toLowerCase() ?? '';
-  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
-  return (
-    path.endsWith('.md') ||
-    path.endsWith('.markdown') ||
-    mimeType === 'text/markdown'
-  );
-}
-
 function DownloadableWorkspaceArtifact({
   artifact,
   workspaceActions,
@@ -3696,38 +4145,15 @@ function DownloadableWorkspaceArtifact({
   workspaceActions: ArtifactWorkspaceActions;
 }) {
   const { t } = useI18n();
-  const [error, setError] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState(false);
-  const mountedRef = useRef(true);
+  const [error, setError] = useState<string | undefined>();
   const location = artifact.workspacePath;
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const download = async () => {
-    if (!artifact.workspacePath) return;
-    setDownloading(true);
-    setError(null);
-    try {
-      await downloadWorkspaceFile(
-        workspaceActions,
-        artifact.workspacePath,
-        artifact.mimeType,
-        () => !mountedRef.current,
-      );
-    } catch (err: unknown) {
-      if (!mountedRef.current) return;
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (mountedRef.current) {
-        setDownloading(false);
-      }
-    }
-  };
+  const { downloading, startDownload } = useWorkspaceFileDownload({
+    workspacePath: artifact.workspacePath,
+    workspaceActions,
+    mimeType: artifact.mimeType,
+    formatError: (err) => (err instanceof Error ? err.message : String(err)),
+    onError: setError,
+  });
 
   return (
     <div className={styles.detail}>
@@ -3735,22 +4161,36 @@ function DownloadableWorkspaceArtifact({
         <div className={styles.sectionTitle}>{t('common.download')}</div>
         <div className={styles.fieldGrid}>
           <Field
-            label="Type"
-            value={artifactKindLabel(artifact.kind, artifact.workspacePath)}
+            label={t('artifact.field.type')}
+            value={artifactProtocolValue(
+              'kind',
+              artifactKindLabel(artifact.kind, artifact.workspacePath),
+              t,
+            )}
           />
-          <Field label="Size" value={formatArtifactSize(artifact.sizeBytes)} />
-          {location ? <Field label="Location" value={location} /> : null}
+          <Field
+            label={t('artifact.field.size')}
+            value={formatArtifactSize(artifact.sizeBytes)}
+          />
+          {location ? (
+            <Field label={t('artifact.locationSection')} value={location} />
+          ) : null}
           {artifact.status !== 'available' && artifact.status !== 'changed' ? (
-            <Field label="Status" value={artifact.status ?? 'missing'} />
+            <Field
+              label={t('artifact.field.status')}
+              value={artifactProtocolValue(
+                'status',
+                artifact.status ?? 'missing',
+                t,
+              )}
+            />
           ) : null}
         </div>
         <div className={styles.downloadRow}>
           <button
             type="button"
             className={styles.downloadButton}
-            onClick={() => {
-              void download();
-            }}
+            onClick={startDownload}
             disabled={
               downloading ||
               (artifact.status !== 'available' && artifact.status !== 'changed')
@@ -3885,7 +4325,9 @@ function SourceDetail({
               <a
                 href={downloadUrl}
                 download={source.title}
-                aria-label={`Download ${source.title}`}
+                aria-label={t('artifact.downloadFile', {
+                  name: source.title,
+                })}
                 title={t('common.download')}
               >
                 <DownloadIcon />
@@ -3984,6 +4426,7 @@ function SourceBlobPreview({
   showDownload?: boolean;
 }) {
   const [url, setUrl] = useState<string>();
+  const { t } = useI18n();
   useEffect(() => {
     const objectUrl = URL.createObjectURL(data);
     setUrl(objectUrl);
@@ -4002,7 +4445,11 @@ function SourceBlobPreview({
         />
       )}
       {showDownload && (
-        <a href={url} download={title} aria-label={`Download ${title}`}>
+        <a
+          href={url}
+          download={title}
+          aria-label={t('artifact.downloadFile', { name: title })}
+        >
           <DownloadIcon />
         </a>
       )}
@@ -4021,6 +4468,7 @@ function WorkspaceFilePreview({
   imageMimeType,
   previewKind,
   previewOnly,
+  showDownloadBar,
   onLoadError,
   sourceRenderer,
   downloadName,
@@ -4035,8 +4483,9 @@ function WorkspaceFilePreview({
   previewData?: Blob;
   previewMimeType?: string;
   imageMimeType?: string;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   previewOnly?: boolean;
+  showDownloadBar?: boolean;
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
@@ -4136,33 +4585,7 @@ function WorkspaceFilePreview({
         ? 'markdown'
         : resolvedImageMimeType
           ? 'image'
-          : 'source');
-  if (resolvedPreviewKind === 'html') {
-    return (
-      <HtmlArtifactPreview
-        workspacePath={workspacePath}
-        artifactVersion={artifactVersion}
-        workspaceActions={workspaceActions}
-        previewContent={previewContent}
-        previewSizeBytes={previewSizeBytes}
-        previewOnly={previewOnly}
-        onLoadError={onLoadError}
-      />
-    );
-  }
-  if (resolvedPreviewKind === 'markdown') {
-    return (
-      <MarkdownArtifactPreview
-        workspacePath={workspacePath}
-        artifactVersion={artifactVersion}
-        workspaceActions={workspaceActions}
-        previewContent={previewContent}
-        previewSizeBytes={previewSizeBytes}
-        previewOnly={previewOnly}
-        onLoadError={onLoadError}
-      />
-    );
-  }
+          : delimitedPreviewKind(workspacePath, previewMimeType));
   if (resolvedPreviewKind === 'image' && resolvedImageMimeType) {
     return (
       <ImageArtifactPreview
@@ -4174,17 +4597,54 @@ function WorkspaceFilePreview({
       />
     );
   }
-  return (
-    <FileArtifactPreview
-      sourceRenderer={sourceRenderer}
-      workspacePath={workspacePath}
-      artifactVersion={artifactVersion}
-      workspaceActions={workspaceActions}
-      previewContent={previewContent}
-      previewOnly={previewOnly}
-      onLoadError={onLoadError}
-    />
-  );
+  const commonProps = {
+    workspacePath,
+    artifactVersion,
+    workspaceActions,
+    previewContent,
+    previewOnly,
+    onLoadError,
+  };
+  const preview =
+    resolvedPreviewKind === 'html' ? (
+      <HtmlArtifactPreview
+        {...commonProps}
+        previewSizeBytes={previewSizeBytes}
+      />
+    ) : resolvedPreviewKind === 'markdown' ? (
+      <MarkdownArtifactPreview
+        {...commonProps}
+        previewSizeBytes={previewSizeBytes}
+      />
+    ) : resolvedPreviewKind === 'delimited' ? (
+      <DelimitedTablePreview
+        {...commonProps}
+        previewSizeBytes={previewSizeBytes}
+        mimeType={previewMimeType}
+        renderSource={(rawContent) => (
+          <FileArtifactPreview
+            {...commonProps}
+            previewContent={rawContent}
+            previewOnly
+            sourceRenderer={sourceRenderer}
+          />
+        )}
+      />
+    ) : (
+      <FileArtifactPreview {...commonProps} sourceRenderer={sourceRenderer} />
+    );
+  if (showDownloadBar && !previewOnly) {
+    return (
+      <WorkspaceFileDownloadFrame
+        workspacePath={workspacePath}
+        workspaceActions={workspaceActions}
+        mimeType={previewMimeType}
+      >
+        {preview}
+      </WorkspaceFileDownloadFrame>
+    );
+  }
+  return preview;
 }
 
 function AttachmentBlobPreview({
@@ -4199,7 +4659,7 @@ function AttachmentBlobPreview({
   workspaceActions: ArtifactWorkspaceActions;
   data: Blob;
   mimeType?: string;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   onLoadError?: (error: string) => void;
 }) {
   const resolvedMimeType = (mimeType || data.type || 'application/octet-stream')
@@ -4229,6 +4689,7 @@ function AttachmentBlobPreview({
       workspacePath={workspacePath}
       workspaceActions={workspaceActions}
       data={data}
+      mimeType={resolvedMimeType}
       previewKind={previewKind}
       onLoadError={onLoadError}
     />
@@ -4239,13 +4700,15 @@ function TextAttachmentPreview({
   workspacePath,
   workspaceActions,
   data,
+  mimeType,
   previewKind,
   onLoadError,
 }: {
   workspacePath: string;
   workspaceActions: ArtifactWorkspaceActions;
   data: Blob;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  mimeType?: string;
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
@@ -4276,6 +4739,7 @@ function TextAttachmentPreview({
       workspaceActions={workspaceActions}
       previewContent={content}
       previewSizeBytes={data.size}
+      previewMimeType={mimeType}
       previewOnly
       previewKind={previewKind}
     />
@@ -4428,7 +4892,9 @@ function PdfAttachmentPreview({
           <a
             href={src}
             download={fileName(title)}
-            aria-label={`Download ${fileName(title)}`}
+            aria-label={t('artifact.downloadFile', {
+              name: fileName(title),
+            })}
           >
             <DownloadIcon aria-hidden="true" />
             {t('common.download')}
@@ -4441,7 +4907,7 @@ function PdfAttachmentPreview({
         <iframe
           className={`${styles.pdfAttachmentPreview} min-h-0 flex-1`}
           src={src}
-          title={`Preview ${title}`}
+          title={t('artifact.previewTitle', { path: title })}
         />
       )}
     </div>
@@ -4486,6 +4952,7 @@ function ImageArtifactPreview({
 }) {
   const [src, setSrc] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { t } = useI18n();
 
   useEffect(() => {
     let cancelled = false;
@@ -4531,14 +4998,16 @@ function ImageArtifactPreview({
             className={styles.imageDownloadButton}
             href={src}
             download={fileName(workspacePath)}
-            aria-label={`Download ${fileName(workspacePath)}`}
-            title="Download"
+            aria-label={t('artifact.downloadFile', {
+              name: fileName(workspacePath),
+            })}
+            title={t('common.download')}
           >
             <DownloadIcon size={16} strokeWidth={1.8} />
           </a>
         </>
       ) : !error ? (
-        <div className={styles.empty}>Loading image...</div>
+        <div className={styles.empty}>{t('artifact.loadingImage')}</div>
       ) : null}
       {error && <div className={styles.previewError}>{error}</div>}
     </div>
@@ -4563,6 +5032,8 @@ function useWorkspaceFileContent({
   maxPreviewBytes?: number;
 }) {
   const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [content, setContent] = useState<string | null>(previewContent ?? null);
   const [sizeBytes, setSizeBytes] = useState<number>();
   const [error, setError] = useState<string | null>(null);
@@ -4578,10 +5049,10 @@ function useWorkspaceFileContent({
       .then((stat) => {
         if (cancelled) return;
         if (stat.type === 'directory') {
-          throw new Error('Directories cannot be opened as artifacts.');
+          throw new Error(tRef.current('artifact.directoryUnsupported'));
         }
         if (maxPreviewBytes !== undefined && stat.sizeBytes > maxPreviewBytes)
-          throw new Error(t('files.sourceTooLarge'));
+          throw new Error(tRef.current('files.sourceTooLarge'));
         return workspaceActions.readWorkspaceFile(workspacePath, {
           maxBytes: 256 * 1024,
         });
@@ -4627,7 +5098,6 @@ function useWorkspaceFileContent({
     workspaceActions,
     workspacePath,
     maxPreviewBytes,
-    t,
   ]);
 
   return { content, error, sizeBytes };
@@ -4659,10 +5129,13 @@ function HtmlArtifactPreview({
     onLoadError,
   });
 
+  const { t } = useI18n();
   return (
     <div className={styles.htmlPreviewWrap}>
       {content === null ? (
-        !error && <div className={styles.empty}>Loading preview...</div>
+        !error && (
+          <div className={styles.empty}>{t('attachment.loadingPreview')}</div>
+        )
       ) : (
         <LargeDocumentPreview
           content={content}
@@ -4690,24 +5163,29 @@ function RenderedHtmlPreview({
   content: string;
   workspacePath: string;
 }) {
-  const title = `Preview ${workspacePath}`;
   const { t } = useI18n();
-  const [document, setDocument] = useState<string | null>(null);
+  const title = t('artifact.previewTitle', { path: workspacePath });
+  const [previewBody, setPreviewBody] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    setDocument(null);
+    setPreviewBody(null);
     setError(null);
-    void loadArtifactPreviewDocument(content, title, controller.signal).then(
-      (document) => {
-        if (!controller.signal.aborted) setDocument(document);
+    void loadArtifactPreviewBody(content, controller.signal).then(
+      (body) => {
+        if (!controller.signal.aborted) setPreviewBody(body);
       },
       (error: unknown) => {
         if (!controller.signal.aborted) setError(extractErrorDetail(error));
       },
     );
     return () => controller.abort();
-  }, [content, title]);
+  }, [content]);
+  const document = useMemo(
+    () =>
+      previewBody === null ? null : wrapArtifactPreview(previewBody, title),
+    [previewBody, title],
+  );
   if (error)
     return (
       <div className={styles.previewError}>
@@ -4780,10 +5258,13 @@ function FileArtifactPreview({
     return () => view.destroy();
   }, [content, sourceRenderer]);
 
+  const { t } = useI18n();
   return (
     <div className={styles.filePreviewWrap}>
       {content === null ? (
-        !error && <div className={styles.empty}>Loading file...</div>
+        !error && (
+          <div className={styles.empty}>{t('attachment.loadingFile')}</div>
+        )
       ) : sourceRenderer ? (
         <div className={styles.codeMirrorFile}>{sourceRenderer(content)}</div>
       ) : (
@@ -4823,7 +5304,7 @@ function LargeDocumentPreview({
       <div className="flex shrink-0 items-center gap-2 text-sm text-muted-foreground">
         <span>{t('artifact.longDocument')}</span>
         <Button
-          className="ml-auto shrink-0"
+          className="ms-auto shrink-0"
           variant="outline"
           size="sm"
           onClick={() => setRenderedContent(rendered ? null : content)}
@@ -4873,10 +5354,13 @@ function MarkdownArtifactPreview({
     onLoadError,
   });
 
+  const { t } = useI18n();
   return (
     <div className={styles.htmlPreviewWrap}>
       {content === null ? (
-        !error && <div className={styles.empty}>Loading preview...</div>
+        !error && (
+          <div className={styles.empty}>{t('attachment.loadingPreview')}</div>
+        )
       ) : (
         <LargeDocumentPreview
           content={content}
@@ -4896,22 +5380,124 @@ function MarkdownArtifactPreview({
   );
 }
 
-function Field({ label, value }: { label: string; value?: string }) {
+function Field({
+  label,
+  value,
+  title,
+}: {
+  label: string;
+  value?: string;
+  title?: string;
+}) {
   if (!value) return null;
   return (
     <>
       <span className={styles.fieldLabel}>{label}</span>
-      <span className={styles.fieldValue}>{value}</span>
+      <span className={styles.fieldValue} title={title}>
+        {value}
+      </span>
     </>
   );
+}
+
+function formatLocalDateTime(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function formatLocalUtcOffset(ms: number): string {
+  const offsetMinutes = -new Date(ms).getTimezoneOffset();
+  if (offsetMinutes === 0) return 'UTC';
+  const sign = offsetMinutes > 0 ? '+' : '-';
+  const abs = Math.abs(offsetMinutes);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `UTC${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+}
+
+function formatDateTimeInZone(ms: number, timeZone: string): string | null {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+      hourCycle: 'h23',
+    }).formatToParts(new Date(ms));
+    const pick = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((part) => part.type === type)?.value;
+    const year = pick('year');
+    const month = pick('month');
+    const day = pick('day');
+    const rawHour = pick('hour');
+    const minute = pick('minute');
+    const second = pick('second');
+    if (!year || !month || !day || !rawHour || !minute || !second) return null;
+    const hour = rawHour === '24' ? '00' : rawHour;
+    return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
+  } catch {
+    return null;
+  }
+}
+
+// Daemon timestamps are ISO 8601 UTC; always include the date on record
+// fields (touch devices cannot hover for the full ISO), keeping the raw
+// string as the hover title.
+function artifactTime(iso?: string): string | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? iso : formatLocalDateTime(ms);
+}
+
+// Scheduled next-run timestamps sit next to the snapshot's timezone row:
+// render in that timezone when valid so the two rows agree, or append an
+// explicit UTC offset to local time when no valid timezone is present.
+function artifactScheduledTime(
+  iso?: string,
+  timeZone?: string,
+): string | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  if (timeZone) {
+    const inZone = formatDateTimeInZone(ms, timeZone);
+    if (inZone) return inZone;
+  }
+  return `${formatLocalDateTime(ms)} ${formatLocalUtcOffset(ms)}`;
+}
+
+// Closed protocol sets are localized through the catalog; unknown protocol
+// values pass through verbatim.
+function artifactProtocolValue(
+  group: 'kind' | 'storage' | 'source' | 'status',
+  value: string,
+  t: (key: string) => string,
+): string {
+  const key = `artifact.value.${group}.${value}`;
+  const localized = t(key);
+  return localized === key ? value : localized;
 }
 
 function metadataField(
   metadata: NonNullable<DaemonSessionArtifact['metadata']>,
   key: string,
   label: string,
+  timestamp = false,
+  timeZone?: string,
 ) {
   const value = metadata[key];
   if (value === undefined || value === null || value === '') return null;
-  return <Field key={key} label={label} value={String(value)} />;
+  const text = String(value);
+  return (
+    <Field
+      key={key}
+      label={label}
+      value={timestamp ? artifactScheduledTime(text, timeZone) : text}
+      title={timestamp ? text : undefined}
+    />
+  );
 }

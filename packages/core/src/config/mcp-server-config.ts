@@ -159,6 +159,8 @@ export class MCPServerConfig {
     readonly versionNegotiation?: 'auto' | 'legacy',
     readonly appResourceMaxBytes?: number,
     readonly appResourceTimeoutMs?: number,
+    /** Internal artifact identity of an extension-provided transport. */
+    readonly extensionArtifactRevision?: string,
   ) {}
 }
 
@@ -168,3 +170,5 @@ export class MCPServerConfig {
 export function isSdkMcpServerConfig(config: MCPServerConfig): boolean {
   return config.type === 'sdk';
 }
+
+export const RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG = '__qwenRuntimeMcpIfAbsent';

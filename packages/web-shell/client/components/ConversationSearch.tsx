@@ -20,6 +20,7 @@ import { useDaemonHistoryNavigationStore } from '../daemon/session/DaemonSession
 import {
   createConversationSearchSnippet,
   type ConversationSearchHit,
+  type ConversationSearchMatch,
   type ConversationSearchResult,
 } from '../daemon/session/turn-navigation-store';
 import { transcriptBlocksToLocalizedMessages } from '../adapters/localizedMessages';
@@ -29,12 +30,9 @@ import { DialogShell } from './dialogs/DialogShell';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 
-interface SearchResult {
+interface SearchResult extends ConversationSearchMatch {
   key: string;
   role: 'user' | 'assistant';
-  snippet: string;
-  matchStart: number;
-  matchEnd: number;
   messageId?: string;
   hit?: ConversationSearchHit;
 }
@@ -294,7 +292,8 @@ export function ConversationSearch({
             result.hit,
             () => intent === navigationIntent.current,
           )
-        : result.messageId && list?.scrollToMessage(result.messageId);
+        : result.messageId &&
+          list?.scrollToMessage(result.messageId, undefined, result);
       if (intent !== navigationIntent.current) return;
       if (found === true) setOpen(false);
       else if (found !== 'cancelled') setLocateError(true);
@@ -490,7 +489,7 @@ export function ConversationSearch({
                     aria-selected={index === activeIndex}
                     disabled={locating}
                     aria-current={index === activeIndex ? 'true' : undefined}
-                    className={`w-full min-w-0 rounded-lg p-3 text-left text-sm whitespace-pre-wrap break-words [overflow-wrap:anywhere] hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring ${index === activeIndex ? 'bg-muted' : ''}`}
+                    className={`w-full min-w-0 rounded-lg p-3 text-start text-sm whitespace-pre-wrap break-words [overflow-wrap:anywhere] hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring ${index === activeIndex ? 'bg-muted' : ''}`}
                     ref={(node) => {
                       if (node && index === activeIndex)
                         node.scrollIntoView?.({ block: 'nearest' });

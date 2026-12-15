@@ -10,14 +10,18 @@ import { createReadStream } from 'node:fs';
 import readline from 'node:readline';
 import {
   getSubagentSessionDir,
-  isProcessRunning,
+  readAgentMeta,
+} from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import { isProcessRunning } from '@qwen-code/qwen-code-core/agents/workflow-checkpoint.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
   parseLineTolerant,
   read as readJsonl,
-  readAgentMeta,
-  Storage,
-  type ChatRecord,
-  type SessionTranscriptCursorState,
-  type SessionTranscriptRecordPage,
+} from '@qwen-code/qwen-code-core/utils/jsonl-utils.js';
+import type {
+  ChatRecord,
+  SessionTranscriptCursorState,
+  SessionTranscriptRecordPage,
 } from '@qwen-code/qwen-code-core';
 import {
   EventBus,
@@ -42,6 +46,7 @@ interface VirtualSubagentSessionKey {
 
 interface VirtualSubagentSubscribeOptions {
   signal: AbortSignal;
+  clientId?: string;
   lastEventId?: number;
   maxQueued?: number;
   onSubscriberDiagnostic?: (
@@ -315,6 +320,7 @@ class VirtualSubagentTarget {
   private snapshotPromise: Promise<void> = Promise.resolve();
   private pollTimer: NodeJS.Timeout | undefined;
   private subscribers = 0;
+  private readonly inFlightSubscribes = new Map<string, Set<() => void>>();
   private retentionTimer: NodeJS.Timeout | undefined;
 
   constructor(
@@ -704,8 +710,29 @@ class VirtualSubagentTarget {
       this.retentionTimer = undefined;
     }
     this.subscribers++;
+    const clientId = opts.clientId;
+    let detachedBeforeSubscribe = false;
+    const markDetached = () => {
+      detachedBeforeSubscribe = true;
+    };
+    const untrackInFlight = () => {
+      if (!clientId) return;
+      const pending = this.inFlightSubscribes.get(clientId);
+      pending?.delete(markDetached);
+      if (pending?.size === 0) this.inFlightSubscribes.delete(clientId);
+    };
+    if (clientId) {
+      let pending = this.inFlightSubscribes.get(clientId);
+      if (!pending) {
+        pending = new Set();
+        this.inFlightSubscribes.set(clientId, pending);
+      }
+      pending.add(markDetached);
+    }
     try {
       await this.refreshLive();
+      untrackInFlight();
+      if (detachedBeforeSubscribe || opts.signal.aborted) return;
       if (!this.snapshotDelivered) {
         this.events.length = 0;
         this.snapshotDelivered = true;
@@ -718,6 +745,7 @@ class VirtualSubagentTarget {
       }
       yield* this.bus.subscribe(opts);
     } finally {
+      untrackInFlight();
       this.subscribers--;
       if (this.subscribers === 0) {
         if (this.pollTimer) clearInterval(this.pollTimer);
@@ -731,6 +759,20 @@ class VirtualSubagentTarget {
     return {
       [Symbol.asyncIterator]: () => this.iterate(opts),
     };
+  }
+
+  detachClient(clientId: string): number {
+    let closed = 0;
+    const inFlight = this.inFlightSubscribes.get(clientId);
+    if (inFlight) {
+      for (const markDetached of inFlight) {
+        markDetached();
+        closed++;
+      }
+      this.inFlightSubscribes.delete(clientId);
+    }
+    closed += this.bus.closeClientSubscribers(clientId);
+    return closed;
   }
 
   private scheduleRetention(): void {
@@ -1029,5 +1071,15 @@ export class VirtualSubagentSessions {
     opts: VirtualSubagentSubscribeOptions,
   ): Promise<AsyncIterable<BridgeEvent> | undefined> {
     return (await this.getTarget(runtime, sessionId))?.subscribe(opts);
+  }
+
+  detachClient(
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+    clientId: string | undefined,
+  ): number {
+    if (!clientId) return 0;
+    const target = this.targets.get(`${runtime.workspaceId}:${sessionId}`);
+    return target ? target.detachClient(clientId) : 0;
   }
 }

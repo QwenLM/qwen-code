@@ -19,6 +19,7 @@ import {
   estimateDaemonTranscriptBlockBytes,
   rebuildDaemonTranscriptBlockIndex,
   reduceDaemonTranscriptEvents,
+  updateLocalUserTranscriptMessage,
 } from './transcript.js';
 
 export function createDaemonTranscriptStore(
@@ -103,6 +104,29 @@ export function createDaemonTranscriptStore(
         files,
         ...reducerOptions,
       });
+      blockChangeSummary = invalidateTailAppend(blockChangeSummary);
+      scheduleNotify();
+    },
+    updateLocalUserMessage(
+      blockId: string,
+      patch: {
+        files?: Array<{
+          name: string;
+          mimeType: string;
+          data?: Blob;
+          text?: string;
+          attachmentId?: string;
+        }>;
+      },
+    ) {
+      const previous = state;
+      state = updateLocalUserTranscriptMessage(
+        previous,
+        blockId,
+        patch,
+        reducerOptions,
+      );
+      if (state === previous) return;
       blockChangeSummary = invalidateTailAppend(blockChangeSummary);
       scheduleNotify();
     },

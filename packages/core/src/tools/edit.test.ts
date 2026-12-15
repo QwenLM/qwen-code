@@ -30,6 +30,7 @@ vi.mock('../telemetry/loggers.js', () => ({
   logFileOperation: vi.fn(),
 }));
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import type { Mock } from 'vitest';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { EditToolParams } from './edit.js';
@@ -96,6 +97,7 @@ describe('EditTool', () => {
   let baseLlmClient: any;
   let fileReadCache: FileReadCache;
   let mockFileHistoryService: { trackEdit: ReturnType<typeof vi.fn> };
+  let commitAttributionService: CommitAttributionService;
   let fsService: StandardFileSystemService;
 
   beforeEach(() => {
@@ -107,6 +109,7 @@ describe('EditTool', () => {
     fs.mkdirSync(rootDir);
     fileReadCache = new FileReadCache();
     mockFileHistoryService = { trackEdit: vi.fn() };
+    commitAttributionService = new CommitAttributionService();
     fsService = new StandardFileSystemService();
     llmClient = { generateJson: mockGenerateJson };
     baseLlmClient = { generateJson: vi.fn() };
@@ -157,6 +160,7 @@ describe('EditTool', () => {
       getFileReadCache: () => fileReadCache,
       getFileReadCacheDisabled: vi.fn().mockReturnValue(false),
       getFileHistoryService: () => mockFileHistoryService,
+      getCommitAttributionService: () => commitAttributionService,
       isRecordArtifactEnabled: vi.fn().mockReturnValue(false),
     } as unknown as Config;
 
@@ -1325,10 +1329,6 @@ describe('EditTool', () => {
     // tests for `recordEdit` exist; these guard the wiring at the tool
     // boundary (e.g. someone moving the call out of the success path).
     describe('commit-attribution wiring', () => {
-      beforeEach(() => {
-        CommitAttributionService.resetInstance();
-      });
-
       it('records AI-originated edits in the attribution service', async () => {
         const updated = 'new line';
         // Prior-read enforcement (origin/main #3774) requires the file
@@ -1338,7 +1338,7 @@ describe('EditTool', () => {
         await run(edit(filePath));
 
         const attribution =
-          CommitAttributionService.getInstance().getFileAttribution(filePath);
+          commitAttributionService.getFileAttribution(filePath);
         expect(attribution).toBeDefined();
         // The exact char count is a computeCharContribution detail; only
         // assert the entry exists with a positive contribution.
@@ -1353,7 +1353,7 @@ describe('EditTool', () => {
         await run(edit(filePath, 'old', 'new', { modified_by_user: true }));
 
         expect(
-          CommitAttributionService.getInstance().getFileAttribution(filePath),
+          commitAttributionService.getFileAttribution(filePath),
         ).toBeUndefined();
       });
     });
@@ -1447,9 +1447,12 @@ describe('EditTool', () => {
     it('should successfully replace multiple occurrences when replace_all is true', async () => {
       seedFile(filePath, 'old text\nold text\nold text');
 
-      const result = await run(
-        edit(filePath, 'old', 'new', { replace_all: true }),
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        run(edit(filePath, 'old', 'new', { replace_all: true })),
       );
+      expect(result.codeModeData).toEqual({
+        fields: { created: false, replacements: 3 },
+      });
 
       expect(result.llmContent).toBe(`The file: ${filePath} has been updated.`);
       expect(result.llmContent).not.toMatch(/Showing lines/);

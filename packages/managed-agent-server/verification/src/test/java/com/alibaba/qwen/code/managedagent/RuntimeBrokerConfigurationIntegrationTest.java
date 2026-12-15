@@ -38,8 +38,6 @@ import static org.mockito.Mockito.mock;
                 + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "qwen.managed-agent.runtime-broker.enabled=true",
-        "qwen.managed-agent.runtime-broker.host=127.0.0.1",
-        "qwen.managed-agent.runtime-broker.port=0",
         "qwen.managed-agent.runtime-broker.token=broker-token",
         "qwen.managed-agent.runtime-broker.credential-key-id=test-key",
         "qwen.managed-agent.runtime-broker.credential-key="
@@ -78,6 +76,12 @@ class RuntimeBrokerConfigurationIntegrationTest {
         assertThat(context.containsBean("runtimeRecoveryScheduler")).isTrue();
         assertThat(context.getBean("runtimeRecoveryScheduler"))
                 .isNotSameAs(context.getBean("managedAgentScheduler"));
+        assertThat(context.containsBean("runtimeRetentionScheduler")).isTrue();
+        assertThat(context.getBean("runtimeRetentionScheduler"))
+                .isNotSameAs(context.getBean("managedAgentScheduler"));
+        assertThat(context.getBean(
+                com.alibaba.qwen.code.managedagent.workspace.runtime.RuntimeRetentionJob.class))
+                .isNotNull();
         var scheduled = EmbeddedRuntimeBroker.class.getMethod("recoverSavedRuntimes")
                 .getAnnotation(org.springframework.scheduling.annotation.Scheduled.class);
         assertThat(scheduled.scheduler()).isEqualTo("runtimeRecoveryScheduler");

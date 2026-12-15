@@ -9,11 +9,6 @@ on:
       source:
         required: true
         type: 'string'
-    secrets:
-      ALIYUN_OSS_ACCESS_KEY_ID:
-        required: true
-      ALIYUN_OSS_ACCESS_KEY_SECRET:
-        required: true
   workflow_dispatch:
     inputs:
       version:
@@ -36,16 +31,45 @@ jobs:
   sync:
     name: 'Mirror Qwen Live Host to Aliyun OSS'
     if: "${{ github.repository == 'QwenLM/qwen-code' }}"
-    runs-on: 'ubuntu-latest'
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.ECS_RELEASE_HOST_RUNNER_ENABLED == ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen-release-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 30
     environment:
       name: 'production-release'
     permissions:
       actions: 'read'
       contents: 'read'
+      id-token: 'write'
     steps:
+      - name: 'Prepare isolated release runner'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        working-directory: '${{ runner.temp }}'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          WORKFLOW_SHA: '${{ github.workflow_sha }}'
+        shell: 'bash'
+        run: |-
+          set -euo pipefail
+          bootstrap=$(mktemp -d "${RUNNER_TEMP:?}/release-bootstrap.XXXXXX")
+          trap 'rm -rf -- "$bootstrap"' EXIT
+          export GH_CONFIG_DIR="$bootstrap/gh"
+          mkdir -p "$GH_CONFIG_DIR"
+          for script in prepare-release-runner.sh check-disk-floor.sh; do
+            for attempt in 1 2 3; do
+              if gh api "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/${script}?ref=${WORKFLOW_SHA}" --jq .content | base64 --decode > "$bootstrap/$script" && [ -s "$bootstrap/$script" ]; then
+                break
+              fi
+              [ "$attempt" -lt 3 ] || exit 1
+              sleep 2
+            done
+          done
+          bash "$bootstrap/prepare-release-runner.sh"
+          node -e 'if (Number(process.versions.node.split(".")[0]) !== 22) throw new Error("Release hosts require Node 22")'
+          bash "$bootstrap/check-disk-floor.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
       - name: 'Checkout'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          persist-credentials: false
 
       - name: 'Resolve release'
         id: 'release'
@@ -120,30 +144,39 @@ jobs:
         run: |
           set -euo pipefail
           tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
           curl -fsSL --connect-timeout 15 --max-time 300 "$OSSUTIL_URL" -o "$tmp_dir/ossutil.zip"
           echo "$OSSUTIL_SHA256  $tmp_dir/ossutil.zip" | sha256sum -c -
           unzip -q "$tmp_dir/ossutil.zip" -d "$tmp_dir"
           ossutil_path="$(find "$tmp_dir" -type f \( -name 'ossutil' -o -name 'ossutil64' \) -print -quit)"
           if [[ -z "$ossutil_path" ]]; then echo '::error::ossutil binary not found'; exit 1; fi
           chmod +x "$ossutil_path"
-          mkdir -p "$HOME/.local/bin"
-          install -m 0755 "$ossutil_path" "$HOME/.local/bin/ossutil"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/ossutil-bin"
+          install -m 0755 "$ossutil_path" "$RUNNER_TEMP/ossutil-bin/ossutil"
+          echo "$RUNNER_TEMP/ossutil-bin" >> "$GITHUB_PATH"
           rm -rf "$tmp_dir"
-          "$HOME/.local/bin/ossutil" >/dev/null
+          "$RUNNER_TEMP/ossutil-bin/ossutil" >/dev/null
+
+      - name: 'Authenticate to Aliyun via OIDC'
+        uses: 'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6' # v1.1.0
+        with:
+          oidc-provider-arn: '${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}'
+          role-to-assume: '${{ vars.ALIYUN_OSS_ROLE_ARN }}'
+          audience: 'sts.aliyuncs.com'
+          role-session-name: 'gh-run-${{ github.run_id }}'
+          role-session-expiration: '900'
 
       - name: 'Configure Aliyun OSS credentials'
         env:
-          ALIYUN_OSS_ACCESS_KEY_ID: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}'
-          ALIYUN_OSS_ACCESS_KEY_SECRET: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}'
           ALIYUN_OSS_ENDPOINT: "${{ vars.ALIYUN_OSS_ENDPOINT || 'https://oss-cn-hangzhou.aliyuncs.com' }}"
         run: |
           set -euo pipefail
-          if [[ -z "$ALIYUN_OSS_ACCESS_KEY_ID" || -z "$ALIYUN_OSS_ACCESS_KEY_SECRET" ]]; then
-            echo '::error::Missing Aliyun OSS credentials in the production-release environment.'
+          umask 077
+          if [[ -z "${ALIBABA_CLOUD_ACCESS_KEY_ID:-}" || -z "${ALIBABA_CLOUD_ACCESS_KEY_SECRET:-}" || -z "${ALIBABA_CLOUD_SECURITY_TOKEN:-}" ]]; then
+            echo '::error::Missing Aliyun STS credentials from OIDC authentication in the production-release environment.'
             exit 1
           fi
-          ossutil config -e "$ALIYUN_OSS_ENDPOINT" -i "$ALIYUN_OSS_ACCESS_KEY_ID" -k "$ALIYUN_OSS_ACCESS_KEY_SECRET" -L EN -c "$RUNNER_TEMP/.ossutilconfig"
+          ossutil config -e "$ALIYUN_OSS_ENDPOINT" -i "$ALIBABA_CLOUD_ACCESS_KEY_ID" -k "$ALIBABA_CLOUD_ACCESS_KEY_SECRET" -t "$ALIBABA_CLOUD_SECURITY_TOKEN" -L EN -c "$RUNNER_TEMP/.ossutilconfig"
 
       - name: 'Upload versioned assets to Aliyun OSS'
         env:
@@ -219,4 +252,4 @@ jobs:
 
       - name: 'Cleanup Aliyun OSS credentials'
         if: '${{ always() }}'
-        run: 'rm -f "$RUNNER_TEMP/.ossutilconfig"'
+        run: 'rm -f "$RUNNER_TEMP/.ossutilconfig" /tmp/token'
