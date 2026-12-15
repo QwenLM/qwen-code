@@ -24,7 +24,7 @@ import {
   HostedApprovalWaiters,
   resolveHostedAction,
 } from './hosted-tool-approval.js';
-import { slowHostBudgetMs } from '../test-utils/slow-test-host.js';
+import { slowHostBudgetMs } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 
 // The observed chain is a serial run of fsync-backed publishes and journal
 // commits; a fixed 10s budget flaked on a loaded runner (#14084, #15176).

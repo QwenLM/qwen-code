@@ -37,10 +37,12 @@ vi.mock('../serve/daemon-discovery.js', async (importOriginal) => {
 });
 
 import {
+  awaitDaemonStartupSettled,
   buildDaemonStartArgs,
   buildDaemonStartEnv,
   buildDaemonRestartPlan,
   canonicalizeStartWorkspaces,
+  classifyDaemonStartupSettlement,
   daemonCommand,
   daemonRejectsToken,
   formatDaemonAge,
@@ -99,7 +101,7 @@ describe('qwen daemon command', () => {
     expect(typeof daemonCommand.handler).toBe('function');
   });
 
-  it('registers start, status, logs, stop, restart and token subcommands', () => {
+  it('registers start, status, logs, stop, restart, token and link subcommands', () => {
     const mockYargs = {
       command: vi.fn().mockReturnThis(),
       demandCommand: vi.fn().mockReturnThis(),
@@ -112,7 +114,7 @@ describe('qwen daemon command', () => {
     builder(mockYargs as unknown as Argv);
 
     expect(mockYargs.command.mock.calls.map((call) => call[0].command)).toEqual(
-      ['start', 'status', 'logs', 'stop', 'restart', 'token'],
+      ['start', 'status', 'logs', 'stop', 'restart', 'token', 'link'],
     );
   });
 
@@ -382,6 +384,34 @@ describe('qwen daemon command', () => {
         'tsx',
         '/opt/qwen/index.ts',
       ]);
+    });
+
+    it('refuses plain daemon restart for a managedLocal front door and prints qwen serve --managed guidance', () => {
+      const result = plan(
+        recorded({
+          port: 4178,
+          managedLocal: {
+            enabled: true,
+            dataDirectory: '/tmp/managed-local-data',
+          },
+        }),
+      );
+      expect(result.startArgs).toBeUndefined();
+      expect(result.error).toContain('qwen serve --managed');
+      expect(result.error).toContain('--port 4178');
+      expect(result.error).toContain('/tmp/managed-local-data');
+
+      const hostileDir = "/tmp/a b/$(echo pwn)/x'y";
+      const hostile = plan(
+        recorded({
+          port: 4179,
+          managedLocal: { enabled: true, dataDirectory: hostileDir },
+        }),
+      );
+      expect(hostile.error).toContain(
+        `--managed-data-dir '/tmp/a b/$(echo pwn)/x'\\''y'`,
+      );
+      expect(hostile.error).not.toContain(JSON.stringify(hostileDir));
     });
 
     it('selects one target without advising --all', () => {
@@ -802,6 +832,135 @@ describe('qwen daemon command', () => {
     expect(fetchDetail).toHaveBeenCalledTimes(1);
   });
 
+  // The record is published from the listener callback, before the daemon
+  // builds its runtime, so a published record alone is not a started daemon.
+  it('fails a published record whose child dies during runtime startup', async () => {
+    const probe = vi.fn(async () => 'unavailable');
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: 1, signalCode: null },
+        1_000,
+        1,
+        probe,
+        () => false,
+      ),
+    ).resolves.toBe('exited');
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('fails a recorded pid that is gone even while the child handle is quiet', async () => {
+    const probe = vi.fn(async () => ({ status: 'ok', issues: [] }));
+    const alive = vi.fn(() => false);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        1_000,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('exited');
+    expect(alive).toHaveBeenCalledWith(entry(4170).record.pid);
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('reports a daemon that mounted its runtime within the grace window', async () => {
+    const probe = vi.fn(async () => ({ status: 'ok', issues: [] }));
+    const alive = vi.fn(() => true);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        1_000,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('serving');
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the published-record contract for a runtime still booting at the deadline', async () => {
+    const probe = vi.fn(async () => ({
+      status: 'warning',
+      issues: ['daemon_runtime_starting'],
+      starting: true,
+    }));
+    const alive = vi.fn(() => true);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        0,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('starting');
+  });
+
+  it('keeps the published-record contract while the listener says it is booting', async () => {
+    // A summary that is not ready is still an answer: the listener is up.
+    const probe = vi.fn(async () => ({
+      status: 'warning',
+      issues: ['channel restore failed'],
+      starting: true,
+    }));
+    const alive = vi.fn(() => true);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        0,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('starting');
+  });
+
+  it('reports a runtime failure that happens inside the window', async () => {
+    const probe = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 'warning', starting: true, issues: [] })
+      .mockResolvedValueOnce({ status: 'error', issues: ['runtime failed'] });
+    const alive = vi.fn(() => true);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        1_000,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('exited');
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it('classifies the settlement of a status detail', () => {
+    expect(
+      classifyDaemonStartupSettlement({ status: 'ok', issues: [] }, false),
+    ).toBe('serving');
+    expect(
+      classifyDaemonStartupSettlement(
+        { status: 'warning', starting: true, issues: [] },
+        false,
+      ),
+    ).toBe('starting');
+    expect(classifyDaemonStartupSettlement('unavailable', false)).toBe(
+      'starting',
+    );
+    expect(classifyDaemonStartupSettlement('unavailable', true)).toBe('exited');
+    expect(
+      classifyDaemonStartupSettlement(
+        { status: 'error', issues: ['boom'] },
+        false,
+      ),
+    ).toBe('exited');
+  });
   it('summarizes a daemon status response', () => {
     const summary = summarizeDaemonStatus({
       v: 1,
@@ -883,6 +1042,72 @@ describe('qwen daemon command', () => {
       ).not.toHaveProperty('detail');
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/health');
+    } finally {
+      stdout.mockRestore();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('marks managedLocal daemons in table and JSON status output, and omits the field for plain daemons', async () => {
+    const dir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-managed-status-'),
+    );
+    vi.stubEnv('QWEN_RUNTIME_DIR', dir);
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ v: 1, status: 'ok' }))),
+    );
+    try {
+      writeDaemonDiscovery({
+        ...entry(4170).record,
+        pid: process.pid,
+        managedLocal: {
+          enabled: true,
+          dataDirectory: '/tmp/managed-local-data',
+        },
+      });
+      writeDaemonDiscovery({
+        ...entry(4171).record,
+        pid: process.pid,
+      });
+      const run = (args: string[]) =>
+        yargs([])
+          .exitProcess(false)
+          .fail(false)
+          .command(daemonCommand)
+          .parseAsync(['daemon', 'status', ...args]);
+
+      await run(['--json']);
+      const rows = stdout.mock.calls
+        .map(([text]) => String(text).trim())
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(
+        rows.find((row) => row['port'] === 4170)?.['managedLocal'],
+      ).toEqual({ enabled: true, dataDirectory: '/tmp/managed-local-data' });
+      const plain = rows.find((row) => row['port'] === 4171);
+      expect(plain).toBeDefined();
+      expect(Object.hasOwn(plain!, 'managedLocal')).toBe(false);
+
+      stdout.mockClear();
+      await run([]);
+      const tableLines = stdout.mock.calls
+        .map(([text]) => String(text))
+        .join('')
+        .split('\n')
+        .filter(
+          (line) =>
+            line.includes('127.0.0.1:4170') || line.includes('127.0.0.1:4171'),
+        );
+      expect(tableLines.find((line) => line.includes(':4170'))).toContain(
+        '[managed-local]',
+      );
+      expect(tableLines.find((line) => line.includes(':4171'))).not.toContain(
+        '[managed-local]',
+      );
     } finally {
       stdout.mockRestore();
       vi.unstubAllGlobals();
@@ -1163,6 +1388,7 @@ describe('qwen daemon command', () => {
         QWEN_SERVER_TOKEN: 'old',
         QWEN_CODE_SESSION_ID: 'sid',
         QWEN_CODE_SERVE: '1',
+        QWEN_CODE_MANAGED_RUNTIME: '1',
         QWEN_DAEMON_TOKEN: 'daemon',
         QWEN_CODE_PRIVATE_ACP_CAPABILITY: 'capability',
       },
@@ -1172,6 +1398,7 @@ describe('qwen daemon command', () => {
     expect(env['QWEN_SERVER_TOKEN']).toBe('new-token');
     expect(env['QWEN_CODE_SESSION_ID']).toBeUndefined();
     expect(env['QWEN_CODE_SERVE']).toBeUndefined();
+    expect(env['QWEN_CODE_MANAGED_RUNTIME']).toBeUndefined();
     expect(env['QWEN_DAEMON_TOKEN']).toBeUndefined();
     expect(env['QWEN_CODE_PRIVATE_ACP_CAPABILITY']).toBeUndefined();
   });

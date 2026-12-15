@@ -27,7 +27,7 @@
 
 .overflowHint {
   color: var(--muted-foreground);
-  padding-left: 2ch;
+  padding-inline-start: 2ch;
 }
 
 .header {
@@ -152,7 +152,7 @@
   gap: 8px;
   max-height: min(520px, 50vh);
   overflow-y: auto;
-  padding-right: 4px;
+  padding-inline-end: 4px;
 }
 
 .detailTop {
@@ -194,71 +194,10 @@
   white-space: nowrap;
 }
 
-.monitorStatusActions {
-  align-items: center;
-  display: flex;
-  flex: 0 0 auto;
-  gap: 6px;
-}
-
-.monitorStatusTag {
-  border-color: transparent;
-  flex: 0 0 auto;
-}
-
-.monitorStatusTag::before {
-  background: currentColor;
-  border-radius: 50%;
-  content: '';
-  height: 6px;
-  width: 6px;
-}
-
-.monitorStatusTag[data-status='running'] {
-  background: color-mix(in srgb, var(--agent-blue-500) 12%, transparent);
-  border-color: color-mix(in srgb, var(--agent-blue-500) 35%, transparent);
-  color: var(--agent-blue-500);
-}
-
-.monitorStatusTag[data-status='completed'] {
-  background: var(--success-bg);
-  border-color: color-mix(in srgb, var(--success-color) 35%, transparent);
-  color: var(--success-color);
-}
-
-.monitorStatusTag[data-status='failed'],
-.monitorStatusTag[data-status='cancelled'] {
-  background: color-mix(in srgb, var(--error-color) 12%, transparent);
-  border-color: color-mix(in srgb, var(--error-color) 35%, transparent);
-  color: var(--error-color);
-}
-
-.monitorStopButton {
-  appearance: none;
-  background: transparent;
-  border: 1px solid color-mix(in srgb, var(--error-color) 45%, var(--border));
-  border-radius: 6px;
-  color: var(--error-color);
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-  line-height: 20px;
-  padding: 0 9px;
-}
-
-.monitorStopButton:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--error-color) 10%, transparent);
-}
-
-.monitorStopButton:disabled {
-  cursor: default;
-  opacity: 0.65;
-}
-
 .monitorActionError {
   color: var(--error-color);
   font-size: 12px;
-  text-align: right;
+  text-align: end;
 }
 
 .monitorMetrics {
@@ -361,6 +300,7 @@
   border: 1px solid var(--border);
   border-radius: 6px;
   color: var(--foreground);
+  direction: ltr;
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.5;
@@ -398,6 +338,7 @@
   border: 1px solid var(--border);
   border-radius: 6px;
   color: var(--foreground);
+  direction: ltr;
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.5;
@@ -425,7 +366,7 @@
 .embeddedPanel .detail {
   max-height: none;
   overflow: visible;
-  padding-right: 0;
+  padding-inline-end: 0;
 }
 
 .embeddedPanel .list {
@@ -512,26 +453,6 @@
   top: 8px;
 }
 
-.detailField {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 4px 6px;
-}
-
-.detailFieldLabel {
-  color: var(--foreground);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.detailContent {
-  color: var(--muted-foreground);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
 .compactSummary {
   color: var(--muted-foreground);
   font-size: 12px;
@@ -609,13 +530,6 @@
 }
 
 .activityPast {
-  color: var(--muted-foreground);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.promptContent {
   color: var(--muted-foreground);
   font-size: 12px;
   overflow-wrap: anywhere;

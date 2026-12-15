@@ -1,5 +1,5 @@
 import { useEffect, useId } from 'react';
-import { useI18n } from '../../i18n';
+import { useI18n, type WebShellLanguage } from '../../i18n';
 import { useFilterInput } from '../../hooks/useFilterInput';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { Button } from '../ui/button';
@@ -52,7 +52,7 @@ const TEXT = {
 
 function localized(
   value: readonly [string, ...string[]],
-  language: 'en' | 'zh-CN' | 'zh-TW' | 'ru',
+  language: WebShellLanguage,
 ): string {
   const index = ['en', 'zh-CN', 'zh-TW', 'ru'].indexOf(language);
   return value[index] ?? value[0];
@@ -197,7 +197,7 @@ export function ManagedSurfaceDecisionsDialog() {
         </Button>
       </DialogTrigger>
       <DialogContent
-        className="max-h-[85vh] overflow-y-auto sm:max-w-3xl"
+        className="max-h-[calc(85vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-3xl"
         data-managed-surface-decisions
         closeLabel={t('common.close')}
       >

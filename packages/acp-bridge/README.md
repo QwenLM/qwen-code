@@ -120,6 +120,14 @@ Both variants are stable across the F1 lift.
 
 ## Backward compatibility
 
+For explicit user close, the session control plane cancels ordinary turn
+permissions as `agent_cancelled` before native close drains the turn. Lifecycle
+shutdown resolves them as `session_closed`; ACP can preserve eligible unanswered
+questions when restoration is enabled even if that response precedes the native
+abort. Detached workflow approvals keep their existing `session_closed` cleanup.
+Idle-only close does not cancel work, and workspace-runtime stop keeps lifecycle
+intent. Existing routes, permission reason values and public APIs are unchanged.
+
 CLI code imports event-bus and in-memory channel primitives directly from
 `@qwen-code/acp-bridge/eventBus` and
 `@qwen-code/acp-bridge/inMemoryChannel`.

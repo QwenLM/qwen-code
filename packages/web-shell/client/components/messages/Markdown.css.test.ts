@@ -66,3 +66,31 @@ describe('Markdown bidirectional text contract', () => {
     );
   });
 });
+
+describe('Markdown list trailing spacing contract', () => {
+  it('clears bottom margin on the final list item', () => {
+    const lastListItem = markdownCss.match(
+      /\.content\s+li:last-child\s*\{[^}]*\}/,
+    )?.[0];
+    expect(lastListItem).toMatch(/margin-bottom:\s*0;/);
+  });
+
+  it('keeps headings at 14px and bold text at weight 500', () => {
+    const boldRule = markdownCss.match(
+      /\.content\s+strong,\s*\.content\s+b\s*\{[^}]*\}/,
+    )?.[0];
+    expect(boldRule).toMatch(/font-weight:\s*500;/);
+
+    const headingsRule = markdownCss.match(
+      /\.content\s+h1,[\s\S]*?\.content\s+h6\s*\{[^}]*\}/,
+    )?.[0];
+    expect(headingsRule).toMatch(/font-size:\s*14px;/);
+
+    for (const tag of ['h1', 'h2', 'h3']) {
+      const rule = markdownCss.match(
+        new RegExp(`\\.content\\s+${tag}\\s*\\{[^}]*\\}`),
+      )?.[0];
+      expect(rule).not.toMatch(/font-size:/);
+    }
+  });
+});
