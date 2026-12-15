@@ -593,4 +593,52 @@ describe('MonitorTaskDetail enhancements', () => {
     );
     expect(rowAfter).toBe(rowBefore);
   });
+
+  it('skips fetching settled monitor events when eventCount is 0', async () => {
+    const settledEmpty = makeMonitorTask({
+      status: 'completed',
+      endTime: Date.now(),
+      eventCount: 0,
+      recentEvents: undefined,
+    });
+    const { container } = mount(settledEmpty);
+    await flush();
+    expect(actions.getTasks).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('No events emitted yet.');
+  });
+
+  it('preserves ticked duration on optimistic stop and avoids duplicate getTasks on legacy daemons', async () => {
+    vi.useFakeTimers();
+    const t0 = 1_700_000_000_000;
+    vi.setSystemTime(t0);
+    const legacyRunning = makeMonitorTask({
+      startTime: t0 - 10_000,
+      runtimeMs: 10_000,
+      eventCount: 3,
+      recentEvents: undefined,
+    });
+    actions.cancelTask.mockResolvedValue({ cancelled: true });
+    actions.getTasks.mockRejectedValue(new Error('transient refresh error'));
+
+    const { container } = mount(legacyRunning);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(container.textContent).toContain('12s');
+
+    await act(async () => {
+      findButton(container, 'Stop')?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Must not jump backward to the pre-tick 10s value when post-cancel refresh fails.
+    expect(container.textContent).toContain('12s');
+    expect(container.textContent).toContain('Stopped');
+    // Must issue only the single post-cancel refresh, not a duplicate settled-events fetch.
+    expect(actions.getTasks).toHaveBeenCalledTimes(1);
+    expect(actions.getTasks).toHaveBeenCalledWith({
+      silent: true,
+      includeMonitorEvents: true,
+    });
+  });
 });

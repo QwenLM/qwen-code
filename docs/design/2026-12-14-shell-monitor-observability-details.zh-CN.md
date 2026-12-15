@@ -36,7 +36,7 @@ Web Shell 中长时间运行的后台 Shell 任务与 Monitor 任务目前缺少
 
 ### 范围外（归属其他并行切片）
 
-- 不修改 `EnvironmentPanel.tsx`、`ComposerTaskChips.tsx`、`useBackgroundTasks.ts`、`ToolGroup.tsx`、`SubagentDetail.tsx`、`WebShellSidebar.tsx`、`SessionDetailsTooltip.tsx`、`SessionOverviewPanel.tsx`、`SessionPrHeaderStatus.tsx` 或 `session-pr-bindings.ts`；`App.tsx` 仅增加还原任务面板对可选 `getTaskRuntime` 选项的透传。
+- 不修改 `EnvironmentPanel.tsx`、`ComposerTaskChips.tsx`、`useBackgroundTasks.ts`、`ToolGroup.tsx`、`SubagentDetail.tsx`、`WebShellSidebar.tsx`、`SessionDetailsTooltip.tsx`、`SessionOverviewPanel.tsx`、`SessionPrHeaderStatus.tsx` 或 `session-pr-bindings.ts`；`App.tsx` 仅增加还原任务面板对可选 `getTasks` 与 `getTaskRuntime` 选项的透传。
 - 绝不擅自读取命令重定向指向的任何磁盘路径。
 
 ## 设计方案
@@ -121,7 +121,7 @@ export interface ShellProcessHealthSnapshot {
 2. `node scripts/ts-file-size-ratchet.mjs` 与 `scripts/tests/ts-file-size-ratchet.test.js` 零违规通过；`Session.ts` 净增 `<= 0` 行，`session.ts` 净增 `<= 15` 行，`TasksStatusMessage.tsx` 净减。
 3. 单元与真实进程测试全绿：
    - `packages/core`：`shell-process-probe.test.ts`（真实 spawn `bash -c "node -e ..."` 校验 `childProcesses`/`childProcessCount`/`processState`/`cpuTimeMs`/`memoryBytes`，以及重定向识别单测）、`shell-process-probe.posix.test.ts`（以 `execFile` mock 钉住共享 `ps` 调用）、`shell-process-probe.proc.test.ts`（有界 `/proc` 读取并发）、`backgroundShellRegistry.runtime-tail.test.ts`（`maxBytes` 钳位、软链/目录/带写者 FIFO 负对照）、`monitorRegistry.test.ts`（50 条环形缓冲上限、净化截断与向后兼容）。
-   - `packages/cli`：`shell-task-runtime.test.ts`、`shell-task-runtime.health-cache.test.ts`、`tasksSnapshot.test.ts`、`tasksSnapshot.monitor-events.test.ts`、`acpAgent.test.ts`、`server.test.ts`、`transport.test.ts`（`tailBytes` 参数校验与透传及 `includeMonitorEvents`），另有 `packages/acp-bridge/src/bridge.test.ts` 验证 RPC 透传。
+   - `packages/cli`：`shell-task-runtime.test.ts`、`shell-task-runtime.health-cache.test.ts`、`tasksSnapshot.test.ts`、`tasksSnapshot.monitor-events.test.ts`、`acpAgent.test.ts`、`shell-task-runtime-route.test.ts`、`transport.test.ts`（`tailBytes` 参数校验与透传及 `includeMonitorEvents`），另有 `packages/acp-bridge/src/bridge.test.ts` 验证 RPC 透传。
    - `packages/sdk-typescript`：`DaemonClient.task-runtime.test.ts`（带与不带 `tailBytes` 的 `sessionTaskRuntime`，以及 `includeMonitorEvents` 任务查询后缀）。
    - `packages/web-shell`：`components/messages/ShellTaskDetail.test.tsx`、`components/tasks/ShellTaskDetailObservability.test.tsx`、`components/tasks/MonitorTaskDetail.test.tsx`、`components/tasks/task-runtime-format.test.ts`、`components/tasks/tasks-detail-css.test.ts`、`components/tasks/task-observability-messages.test.ts`、`components/rtl-code-direction.css.test.ts`、`components/messages/TasksStatusMessage.test.tsx`、`components/artifacts/ArtifactPanel.test.tsx`、`i18n.test.ts`（5 种语言逐 key 门禁）、`build-artifact.test.ts`。
    - `packages/web-templates`：导出 HTML 构建及渲染器 JS 体积门禁通过。

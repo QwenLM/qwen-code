@@ -71,6 +71,10 @@ describe('shell-process-probe parsers', () => {
     expect(parsePosixCpuTimeMs('02:03:04')).toBe(7_384_000);
     expect(parsePosixCpuTimeMs('1-00:00:05.25')).toBe(86_405_250);
     expect(parsePosixCpuTimeMs('invalid')).toBeUndefined();
+    expect(parsePosixCpuTimeMs('-01:02')).toBeUndefined();
+    expect(parsePosixCpuTimeMs(':05')).toBeUndefined();
+    expect(parsePosixCpuTimeMs('1-:05')).toBeUndefined();
+    expect(parsePosixCpuTimeMs('-')).toBeUndefined();
   });
 
   it('normalizes platform process states', () => {

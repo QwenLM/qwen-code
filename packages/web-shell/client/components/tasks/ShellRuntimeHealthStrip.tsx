@@ -7,6 +7,7 @@
 import type { DaemonSessionShellTaskRuntime } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { formatRuntime } from '../../utils/formatRuntime';
+import { sanitizeControlChars } from '../messages/toolFormatting';
 import {
   formatCpuDuration,
   formatDeltaMs,
@@ -30,7 +31,9 @@ export function ShellRuntimeHealthStrip({
   const { t } = useI18n();
   if (!runtime) return null;
 
-  const redirectedTarget = runtime.outputRedirectedTarget;
+  const redirectedTarget = runtime.outputRedirectedTarget
+    ? sanitizeControlChars(runtime.outputRedirectedTarget)
+    : undefined;
   const isEmptyCapturedOutput =
     !runtime.outputTail &&
     (runtime.outputBytes === undefined || runtime.outputBytes === 0);
@@ -118,19 +121,22 @@ export function ShellRuntimeHealthStrip({
             <div className={styles.section}>
               <div className={styles.sectionLabel}>{childHeader}</div>
               <div className={styles.childProcessList}>
-                {children.map((child) => (
-                  <div
-                    key={child.pid}
-                    className={styles.childProcessRow}
-                    title={child.command}
-                  >
-                    <span className={styles.childPid}>#{child.pid}</span>
-                    {child.state && (
-                      <span className={styles.childState}>{child.state}</span>
-                    )}
-                    <span className={styles.childCommand}>{child.command}</span>
-                  </div>
-                ))}
+                {children.map((child) => {
+                  const safeCommand = sanitizeControlChars(child.command);
+                  return (
+                    <div
+                      key={child.pid}
+                      className={styles.childProcessRow}
+                      title={safeCommand}
+                    >
+                      <span className={styles.childPid}>#{child.pid}</span>
+                      {child.state && (
+                        <span className={styles.childState}>{child.state}</span>
+                      )}
+                      <span className={styles.childCommand}>{safeCommand}</span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

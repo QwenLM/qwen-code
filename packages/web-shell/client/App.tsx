@@ -7652,8 +7652,26 @@ export function App({
           if (task?.kind === 'monitor' || task?.kind === 'shell') {
             const crossSessionActions: DaemonSessionActions = {
               ...sessionActions,
-              getTasks: () =>
-                workspace.client.sessionTasks(tab.sourceSessionId),
+              getTasks: (opts) => {
+                const queryOpts = {
+                  ...(opts?.includeSubSessions
+                    ? { includeSubSessions: true }
+                    : {}),
+                  ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
+                    ? { includeRemoteSubSessions: true }
+                    : {}),
+                  ...(opts?.includeMonitorEvents
+                    ? { includeMonitorEvents: true }
+                    : {}),
+                };
+                return Object.keys(queryOpts).length > 0
+                  ? workspace.client.sessionTasks(
+                      tab.sourceSessionId,
+                      undefined,
+                      queryOpts,
+                    )
+                  : workspace.client.sessionTasks(tab.sourceSessionId);
+              },
               getTaskRuntime: (taskId, options) =>
                 options !== undefined
                   ? workspace.client.sessionTaskRuntime(

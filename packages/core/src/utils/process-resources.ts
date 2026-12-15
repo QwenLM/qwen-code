@@ -77,8 +77,9 @@ export function parsePosixCpuTimeMs(raw: string): number | undefined {
   let rest = trimmed;
   const dashIdx = rest.indexOf('-');
   if (dashIdx >= 0) {
-    days = Number(rest.slice(0, dashIdx));
-    if (!Number.isFinite(days) || days < 0) return undefined;
+    const dayStr = rest.slice(0, dashIdx);
+    if (!/^\d+$/.test(dayStr)) return undefined;
+    days = Number(dayStr);
     rest = rest.slice(dashIdx + 1);
   }
 
@@ -86,23 +87,27 @@ export function parsePosixCpuTimeMs(raw: string): number | undefined {
   if (parts.length !== 2 && parts.length !== 3) return undefined;
 
   let hours = 0;
-  let minutes = 0;
-  let seconds = 0;
+  let minutesStr = '';
+  let secondsStr = '';
   if (parts.length === 3) {
+    if (!/^\d+$/.test(parts[0]!)) return undefined;
     hours = Number(parts[0]);
-    minutes = Number(parts[1]);
-    seconds = Number(parts[2]);
+    minutesStr = parts[1]!;
+    secondsStr = parts[2]!;
   } else {
-    minutes = Number(parts[0]);
-    seconds = Number(parts[1]);
+    minutesStr = parts[0]!;
+    secondsStr = parts[1]!;
   }
+  if (!/^\d+$/.test(minutesStr) || !/^\d+(?:\.\d+)?$/.test(secondsStr)) {
+    return undefined;
+  }
+  const minutes = Number(minutesStr);
+  const seconds = Number(secondsStr);
   if (
+    !Number.isFinite(days) ||
     !Number.isFinite(hours) ||
     !Number.isFinite(minutes) ||
-    !Number.isFinite(seconds) ||
-    hours < 0 ||
-    minutes < 0 ||
-    seconds < 0
+    !Number.isFinite(seconds)
   ) {
     return undefined;
   }

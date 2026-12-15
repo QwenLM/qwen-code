@@ -658,9 +658,15 @@ describe('ShellTaskDetail observability enhancements', () => {
     expect(actions.getTaskRuntime).toHaveBeenCalledTimes(2);
   });
 
-  it('sanitizes control characters in command, description, and captured output', async () => {
+  it('sanitizes control characters in command, description, health strip, and captured output', async () => {
     actions.getTaskRuntime.mockResolvedValue(
       runtimeResponse({
+        processState: 'R',
+        childProcesses: [
+          { pid: 77, command: 'node \u001b[31mworker\u0007.js', state: 'R' },
+        ],
+        childProcessCount: 1,
+        outputRedirectedTarget: '/tmp/\u001b[31mwatch\u0007.log',
         outputBytes: 10,
         outputTail: 'bad\u001b[31m \u0007 line',
       }),
@@ -669,7 +675,7 @@ describe('ShellTaskDetail observability enhancements', () => {
       makeShellTask({
         description: 'desc\u0007with\u001b[31mcontrols',
         command: 'echo \u001b[31mhi',
-        status: 'completed',
+        status: 'running',
       }),
     );
     await flush();
@@ -678,5 +684,86 @@ describe('ShellTaskDetail observability enhancements', () => {
     expect(text.includes('\u0007')).toBe(false);
     expect(text).toContain('\\u001b');
     expect(text).toContain('\\u0007');
+    expect(
+      container.querySelector('[data-shell-redirected-notice="true"]')
+        ?.textContent,
+    ).toContain('/tmp/\\u001b[31mwatch\\u0007.log');
+  });
+
+  it('does not falsely report CPU idle on sub-2s cached tail loads and clears stale delta when tree CPU resets', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    actions.getTaskRuntime
+      .mockResolvedValueOnce(
+        runtimeResponse({
+          processState: 'R',
+          cpuTimeMs: 4_000,
+          outputBytes: 30_000,
+          outputTail: 'initial',
+          outputTailTruncated: true,
+        }),
+      )
+      .mockResolvedValueOnce(
+        runtimeResponse({
+          processState: 'R',
+          cpuTimeMs: 4_000,
+          outputBytes: 30_000,
+          outputTail: 'initial + expanded',
+          outputTailTruncated: false,
+        }),
+      )
+      .mockResolvedValueOnce(
+        runtimeResponse({
+          processState: 'R',
+          cpuTimeMs: 4_500,
+          outputBytes: 30_000,
+          outputTail: 'initial + expanded',
+        }),
+      )
+      .mockResolvedValueOnce(
+        runtimeResponse({
+          processState: 'S',
+          cpuTimeMs: 300,
+          outputBytes: 30_000,
+          outputTail: 'initial + expanded',
+        }),
+      );
+
+    const { container } = mount(makeShellTask());
+    await flush();
+
+    // User clicks Load 64 KB 500ms later (inside backend 2s health cache TTL):
+    // identical cached cpuTimeMs must NOT mark an active process as Idle.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    const loadMoreBtn = findButton(container, 'Load 64 KB');
+    expect(loadMoreBtn).toBeDefined();
+    await act(async () => {
+      loadMoreBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const cpuAfterCacheHit =
+      container.querySelector('[data-cpu-metric="true"]')?.textContent ?? '';
+    expect(cpuAfterCacheHit).not.toContain('Idle');
+
+    // 3s poll advances CPU -> Active (+500 ms).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_500);
+    });
+    expect(
+      container.querySelector('[data-cpu-metric="true"]')?.textContent,
+    ).toContain('Active (+500 ms)');
+
+    // Next 3s poll after child exits (tree CPU drops from 4500ms to 300ms):
+    // stale Active delta must clear rather than freeze.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    const cpuAfterReset =
+      container.querySelector('[data-cpu-metric="true"]')?.textContent ?? '';
+    expect(cpuAfterReset).not.toContain('Active');
+    expect(cpuAfterReset).not.toContain('Idle');
   });
 });

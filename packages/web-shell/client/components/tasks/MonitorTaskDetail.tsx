@@ -68,6 +68,7 @@ export function MonitorTaskDetail({
   const activeTaskIdRef = useRef(currentTask.id);
   activeTaskIdRef.current = currentTask.id;
   const pausedByUnavailableRef = useRef(false);
+  const settledEventsRequestedForRef = useRef<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -96,6 +97,8 @@ export function MonitorTaskDetail({
     isRunning,
     currentTask.runtimeMs,
   );
+  const liveRuntimeMsRef = useRef(liveRuntimeMs);
+  liveRuntimeMsRef.current = liveRuntimeMs;
 
   // Independent 3-second polling while running, respecting daemon availability
   // and task/session switches. Intentionally waits for the first interval tick
@@ -175,17 +178,21 @@ export function MonitorTaskDetail({
   }, [actions, availability, available, currentTask.id, isRunning]);
 
   const missingSettledEvents =
-    !isRunning && currentTask.recentEvents === undefined;
+    !isRunning &&
+    currentTask.eventCount > 0 &&
+    currentTask.recentEvents === undefined;
   useEffect(() => {
     if (
       !available ||
       !missingSettledEvents ||
+      settledEventsRequestedForRef.current === currentTask.id ||
       typeof actions.getTasks !== 'function'
     ) {
       return;
     }
     let cancelled = false;
     const targetTaskId = currentTask.id;
+    settledEventsRequestedForRef.current = targetTaskId;
     Promise.resolve(
       actions.getTasks({ silent: true, includeMonitorEvents: true }),
     )
@@ -206,12 +213,15 @@ export function MonitorTaskDetail({
       })
       .catch((error: unknown) => {
         if (
-          cancelled ||
           isDaemonUnavailableError(error) ||
           isSessionDisconnectedError(error)
         ) {
+          if (settledEventsRequestedForRef.current === targetTaskId) {
+            settledEventsRequestedForRef.current = null;
+          }
           return;
         }
+        if (cancelled) return;
         console.warn('[web-shell] failed to load monitor events:', error);
       });
     return () => {
@@ -233,12 +243,15 @@ export function MonitorTaskDetail({
         setActionError(t('tasks.alreadyStopped'));
         return;
       }
+      settledEventsRequestedForRef.current = requestedTaskId;
+      const stoppedRuntimeMs = liveRuntimeMsRef.current;
       setCurrentTask((prev) =>
         prev.id === requestedTaskId
           ? {
               ...prev,
               status: 'cancelled',
               endTime: Date.now(),
+              runtimeMs: Math.max(prev.runtimeMs, stoppedRuntimeMs),
             }
           : prev,
       );
@@ -263,6 +276,14 @@ export function MonitorTaskDetail({
             setCurrentTask(updatedTask);
           }
         } catch (error: unknown) {
+          if (
+            isDaemonUnavailableError(error) ||
+            isSessionDisconnectedError(error)
+          ) {
+            if (settledEventsRequestedForRef.current === requestedTaskId) {
+              settledEventsRequestedForRef.current = null;
+            }
+          }
           console.warn('[web-shell] failed to refresh stopped monitor:', error);
         }
       }

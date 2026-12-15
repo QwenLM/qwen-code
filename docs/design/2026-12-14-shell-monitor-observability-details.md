@@ -36,7 +36,7 @@ Long-running background shell tasks and monitor tasks in Web Shell currently lac
 
 ### Out of Scope (Owned by Other Slices)
 
-- No changes to `EnvironmentPanel.tsx`, `ComposerTaskChips.tsx`, `useBackgroundTasks.ts`, `ToolGroup.tsx`, `SubagentDetail.tsx`, `WebShellSidebar.tsx`, `SessionDetailsTooltip.tsx`, `SessionOverviewPanel.tsx`, `SessionPrHeaderStatus.tsx`, or `session-pr-bindings.ts`. `App.tsx` changes only by forwarding optional `getTaskRuntime` options for restored task tabs.
+- No changes to `EnvironmentPanel.tsx`, `ComposerTaskChips.tsx`, `useBackgroundTasks.ts`, `ToolGroup.tsx`, `SubagentDetail.tsx`, `WebShellSidebar.tsx`, `SessionDetailsTooltip.tsx`, `SessionOverviewPanel.tsx`, `SessionPrHeaderStatus.tsx`, or `session-pr-bindings.ts`. `App.tsx` changes only by forwarding optional `getTasks` and `getTaskRuntime` options for restored task tabs.
 - Never reading arbitrary redirection target files from disk.
 
 ## Proposed Solution
@@ -121,7 +121,7 @@ export interface ShellProcessHealthSnapshot {
 2. `node scripts/ts-file-size-ratchet.mjs` and `scripts/tests/ts-file-size-ratchet.test.js` pass with zero violations, `Session.ts` has `<= 0` net lines, `session.ts` has `<= 15` net lines, and `TasksStatusMessage.tsx` shrinks.
 3. Unit and real-process tests pass:
    - `packages/core`: `shell-process-probe.test.ts` (real spawned `bash -c "node -e ..."` verifying live `childProcesses`, `childProcessCount`, `processState`, `cpuTimeMs`, `memoryBytes`, plus static redirection cases), `shell-process-probe.posix.test.ts` (shared `ps` invocation pinned through `execFile` mock), `shell-process-probe.proc.test.ts` (bounded `/proc` read concurrency), `backgroundShellRegistry.runtime-tail.test.ts` (`maxBytes` clamping, symlink/directory/writer-fed FIFO negative controls), `monitorRegistry.test.ts` (50-event ring buffer cap, sanitization, truncation, backward compatibility).
-   - `packages/cli`: `shell-task-runtime.test.ts`, `shell-task-runtime.health-cache.test.ts`, `tasksSnapshot.test.ts`, `tasksSnapshot.monitor-events.test.ts`, `acpAgent.test.ts`, `server.test.ts`, `transport.test.ts` (`tailBytes` validation & forwarding and `includeMonitorEvents`), plus `packages/acp-bridge/src/bridge.test.ts` for RPC forwarding.
+   - `packages/cli`: `shell-task-runtime.test.ts`, `shell-task-runtime.health-cache.test.ts`, `tasksSnapshot.test.ts`, `tasksSnapshot.monitor-events.test.ts`, `acpAgent.test.ts`, `shell-task-runtime-route.test.ts`, `transport.test.ts` (`tailBytes` validation & forwarding and `includeMonitorEvents`), plus `packages/acp-bridge/src/bridge.test.ts` for RPC forwarding.
    - `packages/sdk-typescript`: `DaemonClient.task-runtime.test.ts` (`sessionTaskRuntime` with and without `tailBytes`, `includeMonitorEvents` task suffix).
    - `packages/web-shell`: `components/messages/ShellTaskDetail.test.tsx`, `components/tasks/ShellTaskDetailObservability.test.tsx`, `components/tasks/MonitorTaskDetail.test.tsx`, `components/tasks/task-runtime-format.test.ts`, `components/tasks/tasks-detail-css.test.ts`, `components/tasks/task-observability-messages.test.ts`, `components/rtl-code-direction.css.test.ts`, `components/messages/TasksStatusMessage.test.tsx`, `components/artifacts/ArtifactPanel.test.tsx`, `i18n.test.ts` (all 5 locales pinned), `build-artifact.test.ts`.
    - `packages/web-templates`: export HTML build and renderer JS byte-budget gate pass.

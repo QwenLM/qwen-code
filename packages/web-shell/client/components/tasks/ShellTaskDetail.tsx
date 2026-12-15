@@ -35,6 +35,8 @@ import {
 } from './task-runtime-format';
 import styles from './tasks-detail.module.css';
 
+const HEALTH_CACHE_MIN_DELTA_MS = 2_000;
+
 function shellStatusLabel(
   status: DaemonSessionShellTaskStatus['status'],
   t: ReturnType<typeof useI18n>['t'],
@@ -84,7 +86,11 @@ export function ShellTaskDetail({
   const lastTaskIdRef = useRef(currentTask.id);
   const expandedTailBytesRef = useRef<number | undefined>(undefined);
   const runtimeSampledAtRef = useRef<number | null>(null);
-  const prevCpuRef = useRef<{ taskId: string; cpuTimeMs: number } | null>(null);
+  const prevCpuRef = useRef<{
+    taskId: string;
+    cpuTimeMs: number;
+    sampledAt: number;
+  } | null>(null);
   const mountedRef = useRef(true);
   const activeTaskIdRef = useRef(currentTask.id);
   activeTaskIdRef.current = currentTask.id;
@@ -126,17 +132,26 @@ export function ShellTaskDetail({
 
   const applyRuntimeSample = useCallback(
     (taskId: string, nextRuntime: DaemonSessionShellTaskRuntime | null) => {
+      const sampledAt = Date.now();
       setRuntime(nextRuntime);
       setRuntimeFailed(false);
       setRuntimeLoaded(true);
-      runtimeSampledAtRef.current = Date.now();
+      runtimeSampledAtRef.current = sampledAt;
       const nextCpu = nextRuntime?.cpuTimeMs;
       if (nextCpu !== undefined) {
         const prev = prevCpuRef.current;
-        if (prev && prev.taskId === taskId && nextCpu >= prev.cpuTimeMs) {
+        if (!prev || prev.taskId !== taskId) {
+          prevCpuRef.current = { taskId, cpuTimeMs: nextCpu, sampledAt };
+        } else if (nextCpu > prev.cpuTimeMs) {
           setCpuDeltaMs(nextCpu - prev.cpuTimeMs);
+          prevCpuRef.current = { taskId, cpuTimeMs: nextCpu, sampledAt };
+        } else if (nextCpu < prev.cpuTimeMs) {
+          setCpuDeltaMs(undefined);
+          prevCpuRef.current = { taskId, cpuTimeMs: nextCpu, sampledAt };
+        } else if (sampledAt - prev.sampledAt >= HEALTH_CACHE_MIN_DELTA_MS) {
+          setCpuDeltaMs(0);
+          prevCpuRef.current = { taskId, cpuTimeMs: nextCpu, sampledAt };
         }
-        prevCpuRef.current = { taskId, cpuTimeMs: nextCpu };
       }
     },
     [],
