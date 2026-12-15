@@ -395,6 +395,109 @@ describe('extractCommentExcerpt rendered semantics', () => {
     ).toBe('VISIBLEMARK request');
   });
 
+  it('collects the leading renderer line when a summary nests another details', () => {
+    // The renderer's first visible line is the outer summary's leading text;
+    // pairing the outer summary with the inner closer used to expose HIDDEN.
+    expect(
+      extractCommentExcerpt(
+        '<details><summary>S<details><summary>B</summary>X</details>HIDDEN</details>',
+      ),
+    ).toBe('S');
+    expect(
+      extractCommentExcerpt(
+        '<details><summary>S<details><summary>B</summary>X</details>HIDDEN</summary></details>',
+      ),
+    ).toBe('S');
+    expect(
+      extractCommentExcerpt(
+        '<details><summary>S<details><summary>B</summary>X</details>HIDDEN</details>\n\n<details><summary>Next</summary>hidden</details>',
+      ),
+    ).toBe('S');
+    // A summary that is only a nested collapsed details still shows the inner
+    // summary, and a stray later closer after a blank line cannot swallow the
+    // enclosing block's visible prose.
+    expect(
+      extractCommentExcerpt(
+        '<details><summary><details><summary>B</summary>X</details></summary></details>',
+      ),
+    ).toBe('B');
+    expect(
+      extractCommentExcerpt(
+        '<details><summary><details>X</details>Visible</summary></details>',
+      ),
+    ).toBe('Visible');
+    expect(
+      extractCommentExcerpt(
+        '<details><summary><details><summary>B</summary>X</details>Visible</summary></details>',
+      ),
+    ).toBe('B');
+    expect(
+      extractCommentExcerpt(
+        '<details><summary>S<details><summary>B</summary>X</details>HIDDEN</details>\n\nVISIBLE tail',
+      ),
+    ).toBe('VISIBLE tail');
+    expect(
+      extractCommentExcerpt(
+        '<details><summary>S<details><summary>B</summary>X</details>HIDDEN</details>\n\nVISIBLE </summary> text',
+      ),
+    ).toBe('VISIBLE text');
+    expect(
+      extractCommentExcerpt(
+        '<details><summary><details>\n\nRun `npm test\n</details>\n\nVISIBLE after\n\nThanks `bye`</summary>hidden</details>',
+      ),
+    ).toBe('VISIBLE after');
+  });
+
+  it('bounds code-span pairing to one Markdown block', () => {
+    const body =
+      '<details>\n\nRun `npm test to reproduce\n</details>\n\n' +
+      'Visible after closer\n\nThanks `bye`';
+    expect(extractCommentExcerpt(body)).toBe('Visible after closer');
+    expect(extractCommentExcerpt(body.replace(/`bye`/, 'bye'))).toBe(
+      'Visible after closer',
+    );
+    expect(
+      extractCommentExcerpt('Run `npm test\n# Heading\nvisible `end`'),
+    ).toBe('Run `npm test');
+    expect(
+      extractCommentExcerpt('Run `npm test\n```js\nconst x = `end`;\n```'),
+    ).toBe('Run `npm test');
+    // An unmatched backtick in one block must not mask the real details closer
+    // when a blank line, heading, fence, list, HTML block or HTML comment
+    // separates it from a later backtick.
+    expect(
+      extractCommentExcerpt(
+        '<details>\n\nRun `stray\n\nbefore </details> after `close',
+      ),
+    ).toBe('after `close');
+    for (const breaker of [
+      '# Heading\n',
+      '```js\ncode\n```\n',
+      '- item\n',
+      '<div>x</div>\n',
+      '<!-- c -->\n',
+    ]) {
+      expect(
+        extractCommentExcerpt(
+          '<details>\n\nRun `stray\n' +
+            breaker +
+            'before </details> after `close',
+        ),
+      ).toBe('after `close');
+    }
+    // A backtick run only pairs with an equal-length run.
+    expect(
+      extractCommentExcerpt(
+        '<details>\n\nRun `stray\nbefore </details> after ``close``',
+      ),
+    ).toBe('after close');
+    expect(
+      extractCommentExcerpt(
+        '<details>\n\nRun ``stray\nbefore </details> after `close`',
+      ),
+    ).toBe('after close');
+  });
+
   it('boundaries block-level tags when stripping but keeps inline prose intact', () => {
     expect(
       extractCommentExcerpt(
