@@ -82,6 +82,7 @@ import {
   getLatestUserBlockId,
 } from './utils/userBlocks';
 import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
+import { useStatusTail } from './components/status-actions/StatusTail';
 import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
   createRef,
@@ -370,6 +371,7 @@ import {
 } from './hooks/use-session-pr-header-sync';
 import { WelcomeHeader } from './components/WelcomeHeader';
 import {
+  useFirstTaskSuggestions,
   useWelcomeSuggestions,
   WelcomeSuggestions,
 } from './components/WelcomeSuggestions';
@@ -13681,13 +13683,16 @@ export function App({
   type PreparationOwner = {
     retainOnNavigation: boolean;
     retainAttachedSession: boolean;
-    showInSidebar?: (title?: string) => void;
+    showInSidebar?: (title?: string, token?: symbol) => void;
   };
   const sessionPreparationOwnersRef = useRef(
     new WeakMap<object, PreparationOwner>(),
   );
   const { begin: beginSidebarCreation, creations } = useSidebarCreations(
     workspace.client,
+    sidebarSwitchingSessionId === null
+      ? activePendingWelcomePrompt?.token
+      : undefined,
   );
   const ensureSessionForPrompt = useCallback(
     (
@@ -13696,6 +13701,7 @@ export function App({
       options?: {
         retainOnNavigation?: boolean;
         retainAttachedSession?: boolean;
+        welcomeToken?: symbol;
       },
     ) => {
       const retainOnNavigation = options?.retainOnNavigation ?? true;
@@ -13713,7 +13719,7 @@ export function App({
           if (owner && retainOnNavigation) owner.retainOnNavigation = true;
           if (owner && options?.retainAttachedSession) {
             owner.retainAttachedSession = true;
-            owner.showInSidebar?.(initialTitle);
+            owner.showInSidebar?.(initialTitle, options.welcomeToken);
           }
           return createSessionPromiseRef.current;
         }
@@ -13818,12 +13824,19 @@ export function App({
           creationSessionContext?.kind === 'workspace'
             ? creationSessionContext.cwd
             : undefined;
+        const requestsWorktree =
+          creationSessionContext?.kind === 'workspace' &&
+          gitModeIntentRef.current.mode === 'worktree';
+        const worktreeRequest =
+          requestsWorktree && gitModeIntentRef.current.mode === 'worktree'
+            ? { slug: gitModeIntentRef.current.slug }
+            : undefined;
         let sidebarCreation:
           | ReturnType<typeof beginSidebarCreation>
           | undefined;
         if (catalogWorkspaceCwd && !managedModeRef.current) {
           const source = sessionSourceTypeRef.current;
-          preparationOwner.showInSidebar = (title) => {
+          preparationOwner.showInSidebar = (title, token) => {
             if (sidebarCreation) return;
             sidebarCreation = beginSidebarCreation(
               catalogWorkspaceCwd,
@@ -13831,13 +13844,15 @@ export function App({
               pendingManualTitle?.displayName ||
                 title ||
                 t('sidebar.untitledSession'),
+              token,
+              requestsWorktree,
             );
             if (allocatedSessionId) {
               sidebarCreation.allocated(allocatedSessionId);
             }
           };
           if (options?.retainAttachedSession) {
-            preparationOwner.showInSidebar(initialTitle);
+            preparationOwner.showInSidebar(initialTitle, options.welcomeToken);
           }
         }
         const draftProviders = connectionRef.current.providers;
@@ -13866,11 +13881,7 @@ export function App({
             planMode,
             workspaceCwd: targetWorkspaceCwd,
             sessionContext: creationSessionContext,
-            worktree:
-              creationSessionContext?.kind === 'workspace' &&
-              gitModeIntentRef.current.mode === 'worktree'
-                ? { slug: gitModeIntentRef.current.slug }
-                : undefined,
+            worktree: worktreeRequest,
             branch:
               creationSessionContext?.kind === 'workspace' &&
               gitModeIntentRef.current.mode === 'branch'
@@ -14686,7 +14697,7 @@ export function App({
           opts?.suppressSessionTitle
             ? undefined
             : titleFromPrompt(preparedPrompt, preparedInputAnnotations),
-          { retainAttachedSession: true },
+          { retainAttachedSession: true, welcomeToken: pendingWelcomeToken },
         );
         allocatedSessionId = allocation?.sessionId;
         detachedSession = allocation?.detachedSession;
@@ -25938,6 +25949,28 @@ export function App({
     : welcomeComposer && composerPlaceholderState === 'idle'
       ? t('welcome.placeholder')
       : t(getComposerPlaceholderKey(composerPlaceholderInputState));
+  const renderFirstTasks = useFirstTaskSuggestions(
+    workspace,
+    connection.sessionId,
+    standalone &&
+      welcomeComposer &&
+      !welcomeSuggestions &&
+      !renderWelcomeFooter &&
+      !CustomComposerHeader &&
+      !lockedWorkspaceCwd &&
+      !lockedWorkspaceCapability &&
+      workspaceContextActive &&
+      mainView === 'chat' &&
+      !activePanel &&
+      !isDisabled &&
+      !interactionBlocked &&
+      !approvalOverlayActive &&
+      !hasQueuedPrompts &&
+      composerPlaceholderState === 'idle' &&
+      hideTipsSetting?.values.effective === false
+      ? composerWorkspaceCwd
+      : undefined,
+  );
   const welcomeComposerVersion = composerSourceVersionRef.current;
   const welcomeSuggestionList = useWelcomeSuggestions(
     welcomeSuggestions,
@@ -26390,9 +26423,33 @@ export function App({
     approvalOverlayActive ||
     isStartingNewSessionSuggestion ||
     (collaborationAvailable && agentChatEntry.pending);
+  const leadingTail = useStatusTail({
+    leading: sessionAgentTail,
+    blocked: tailDisabled || !connected || sessionHasActivePrompt,
+    idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
+    connection,
+    primary: mainVoiceTarget?.route === 'legacy-primary',
+    workspaceSettingsState,
+    qualifiedWorkspaceSettings,
+    sessionKey: logicalSessionKey,
+    workspaceCwd: activeWorkspaceCwd,
+    summary: currentSessionSummary,
+    worktreeResolvedSessionId,
+    gitDiffWorkspaceCwd,
+    worktreePath: sessionWorktree?.path,
+    git: selectedWorkspaceGitStatus,
+    tasks: subSessions.currentTasks,
+    showTasks: environmentPanelItems.includes('subSessions'),
+    onTasks: subSessions.banner.onOpenPanel,
+    onGit: handleOpenGitDiff,
+    suggestions: followupSuggestions,
+    empty: !hasComposerText && !hasComposerAttachments,
+    editorRef,
+    expand: expandMobileComposerIfCollapsed,
+  });
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
-      leadingTail: sessionAgentTail,
+      leadingTail,
       leadingTailKey: 'session-agent-runs',
       suggestions: followupSuggestions,
       disabled: tailDisabled,
@@ -29301,6 +29358,31 @@ export function App({
                             ? appLiveStateWorkspaceCwds
                             : undefined
                         }
+                        sideSessionHost={{
+                          customization,
+                          mcpAppsVisible: !artifactPanelFullscreen,
+                          onError: reportError,
+                          onImageIngestionNotice: pushToast,
+                          onSlashCommand,
+                          modelManagement,
+                          unavailableModels,
+                          mountUnavailableModelTooltip,
+                          onOpenGoals: openGoals,
+                          onRightPanelOpen: handleTurnOutputOpen,
+                          onOpenMonitor: openMonitorPanel,
+                          onPaneArtifactsChange: handlePaneArtifactsChange,
+                          registerContextUsageControls,
+                          onBeforeContextCompress: preparePaneContextCompression,
+                          onOpenContextUsage: openPaneContextUsagePanel,
+                          messageTurnOutputs,
+                          restartSseOnPrompt,
+                          historyPageSize,
+                          sessionWorkflowEnabled,
+                          showResponseTokensPerSecond,
+                          planControlVisible:
+                            visibleComposerToolbarActions.includes('plan'),
+                          onAssistantTurnSettled,
+                        }}
                         managedFleet={
                           managedAgentProvider
                             ? {
@@ -31026,6 +31108,7 @@ export function App({
                             : 'header',
                           mobileControlsRow: isChatEmptyState,
                           welcomeComposer,
+                          renderFirstTasks,
                           tokenCount: observedContextUsageAvailable
                             ? (connection.tokenCount ?? 0)
                             : 0,

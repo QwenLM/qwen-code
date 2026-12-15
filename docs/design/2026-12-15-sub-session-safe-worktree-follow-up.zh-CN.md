@@ -33,6 +33,7 @@ daemon 回调调用新增的 `restoreSessionForFollowUp`，后者以 `action: 'r
 ## 风险与限制
 
 - 严格 worktree 会话恢复失败后，bridge 中可能短暂残留一个已恢复的活跃条目；目标就绪断言仍会阻止 prompt 派发，但该条目可能短暂出现在会话列表中。
+- 追派触发的恢复复用 daemon 恢复链路，但不接收客户端断开取消谓词；一旦开始，会运行至派发或拒绝完成。
 - 无 `workspaceCwd` 的 legacy sidecar 保留正常恢复的免锁 legacy 行为；严格 sidecar 会校验记录的工作区与归属。
 - 未信任工作区或 `worktree.root` 无效仍保持 fail-closed。
 - 本改动不热修补已安装 daemon，不改远端 daemon 协议，也不覆盖 PR 阶段 CI 跳过的 macOS/Windows 单机 job。

@@ -202,6 +202,16 @@ export class HookAggregator {
       case HookEventName.PermissionRequest:
         merged = this.mergePermissionRequestOutputs(outputs);
         break;
+      case HookEventName.PermissionDenied:
+        merged = this.mergeSimple(outputs);
+        // Any hook may allow the retry; a later hook's output must not drop it.
+        if (outputs.some((o) => o.hookSpecificOutput?.['retry'] === true)) {
+          merged.hookSpecificOutput = {
+            ...merged.hookSpecificOutput,
+            retry: true,
+          };
+        }
+        break;
       default:
         merged = this.mergeSimple(outputs);
     }
