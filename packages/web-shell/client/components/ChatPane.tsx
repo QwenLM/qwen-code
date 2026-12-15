@@ -2202,14 +2202,18 @@ export function ChatPane({
     void setComposerMode(executionMode, !planMode);
   }, [setComposerMode, executionMode, planMode]);
   const handleSelectModel = useCallback(
-    (modelId: string) => {
-      actions
-        .setModel(modelId)
-        .catch((error: unknown) =>
-          reportError(error, 'Failed to switch model'),
-        );
+    async (modelId: string) => {
+      if (!connectionRef.current.sessionId) return false;
+      const owner = sessionOwnerGuard.capture();
+      try {
+        await actions.setModel(modelId);
+        return owner.isCurrent();
+      } catch (error) {
+        if (owner.isCurrent()) reportError(error, 'Failed to switch model');
+        return false;
+      }
     },
-    [actions, reportError],
+    [actions, reportError, sessionOwnerGuard],
   );
   const handleWorkflowModeChange = useCallback(
     (requested: boolean) => {
@@ -2230,16 +2234,24 @@ export function ChatPane({
     ],
   );
   const handleSelectReasoningEffort = useCallback(
-    (value: ReasoningSelection) =>
-      actions
-        .setReasoningEffort(value, {
+    async (value: ReasoningSelection) => {
+      if (!connectionRef.current.sessionId) return false;
+      const owner = sessionOwnerGuard.capture();
+      const model = connectionRef.current.currentModel;
+      try {
+        await actions.setReasoningEffort(value, {
           persistModelPreference:
-            connection.sessionContext?.kind !== 'standalone',
-        })
-        .catch((error: unknown) =>
-          reportError(error, t('reasoning.updateFailed')),
-        ),
-    [actions, connection.sessionContext?.kind, reportError, t],
+            connectionRef.current.sessionContext?.kind !== 'standalone',
+        });
+        return (
+          owner.isCurrent() && connectionRef.current.currentModel === model
+        );
+      } catch (error) {
+        if (owner.isCurrent()) reportError(error, t('reasoning.updateFailed'));
+        return false;
+      }
+    },
+    [actions, reportError, sessionOwnerGuard, t],
   );
 
   const matchedDisplayNameHint =

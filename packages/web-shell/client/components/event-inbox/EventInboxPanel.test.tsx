@@ -884,4 +884,111 @@ describe('EventInboxPanel', () => {
       expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(2);
     });
   });
+
+  it('persists acknowledged event keys across remounts and wakes on PR signal changes', async () => {
+    const makePrSession = (failingChecksTotal: number) =>
+      makeSession({
+        sessionId: 'sess-ack',
+        displayName: 'PR Ack Task',
+        prs: [
+          {
+            number: 20433,
+            url: 'https://github.com/QwenLM/qwen-code/pull/20433',
+            state: 'open',
+            activity: { checks: 'failing', failingChecksTotal },
+          },
+        ],
+      });
+    const prSession = makePrSession(2);
+    mocks.scopedSessions = [prSession];
+    render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    const prCard = await screen.findByTestId('event-inbox-card');
+    expect(prCard.getAttribute('data-event-kind')).toBe('pr_attention');
+    fireEvent.click(screen.getByTestId('event-inbox-card-ack'));
+    await waitFor(() => {
+      expect(screen.queryAllByTestId('event-inbox-card')).toHaveLength(0);
+    });
+
+    const storedRaw = window.localStorage.getItem(
+      'qwen-web-shell-event-inbox-acks-v1',
+    );
+    expect(storedRaw).not.toBeNull();
+    const stored = JSON.parse(storedRaw!) as Record<
+      string,
+      { fingerprint: string; ackedAt: number }
+    >;
+    const entries = Object.entries(stored);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.[0]).toBe('/repo/alpha\0sess-ack\0pr_attention');
+    expect(entries[0]?.[1].fingerprint).toBe('pr:20433:failingCi:2');
+    expect(typeof entries[0]?.[1].ackedAt).toBe('number');
+
+    cleanup();
+    const unackedError = makeSession({
+      sessionId: 'sess-err',
+      displayName: 'Other Error',
+      hasTurnError: true,
+    });
+    mocks.scopedSessions = [prSession, unackedError];
+    const { rerender } = render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    await waitFor(() => {
+      const cards = screen.getAllByTestId('event-inbox-card');
+      expect(cards).toHaveLength(1);
+      expect(cards[0]?.getAttribute('data-event-kind')).toBe('turn_errored');
+    });
+
+    mocks.scopedSessions = [makePrSession(3), unackedError];
+    rerender(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    await waitFor(() => {
+      const cards = screen.getAllByTestId('event-inbox-card');
+      expect(cards).toHaveLength(2);
+      expect(
+        cards.some(
+          (card) => card.getAttribute('data-event-kind') === 'pr_attention',
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it('ignores malformed persisted ack JSON on mount and overwrites it on ack', async () => {
+    window.localStorage.setItem(
+      'qwen-web-shell-event-inbox-acks-v1',
+      '{broken-json',
+    );
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'sess-corrupt',
+        displayName: 'Corrupt Ack Task',
+        hasTurnError: true,
+      }),
+    ];
+    render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    const card = await screen.findByTestId('event-inbox-card');
+    expect(card.getAttribute('data-event-kind')).toBe('turn_errored');
+    fireEvent.click(screen.getByTestId('event-inbox-card-ack'));
+    await waitFor(() => {
+      expect(screen.queryAllByTestId('event-inbox-card')).toHaveLength(0);
+    });
+    const raw = window.localStorage.getItem(
+      'qwen-web-shell-event-inbox-acks-v1',
+    );
+    expect(raw).not.toBeNull();
+    expect(Object.keys(JSON.parse(raw!))).toHaveLength(1);
+  });
 });

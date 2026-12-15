@@ -3556,6 +3556,35 @@ describe('ChatPane', () => {
     },
   );
 
+  it('rejects pane receipts after a failure, model drift, or owner change', async () => {
+    connectionState.currentModel = 'model-a';
+    render({ onError: vi.fn() });
+    setModel.mockRejectedValueOnce(new Error('model failed'));
+    setReasoningEffort.mockRejectedValueOnce(new Error('effort failed'));
+    await act(async () => {
+      expect(await latestChatEditorProps.onSelectModel('model-b')).toBe(false);
+      expect(
+        await latestChatEditorProps.onSelectReasoningEffort('medium'),
+      ).toBe(false);
+    });
+    setReasoningEffort.mockImplementationOnce(async () => {
+      connectionState.currentModel = 'model-b';
+    });
+    await act(async () => {
+      expect(
+        await latestChatEditorProps.onSelectReasoningEffort('medium'),
+      ).toBe(false);
+    });
+    const pending = deferred<void>();
+    setModel.mockReturnValueOnce(pending.promise);
+    await act(async () => {
+      const receipt = latestChatEditorProps.onSelectModel('model-c');
+      ownerVersion += 1;
+      pending.resolve();
+      expect(await receipt).toBe(false);
+    });
+  });
+
   it('renders no maximize toggle without onToggleMaximize', () => {
     render({ onClose: () => {} });
     expect(container!.querySelector('[aria-label="Maximize pane"]')).toBeNull();

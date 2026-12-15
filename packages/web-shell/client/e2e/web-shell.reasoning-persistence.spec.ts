@@ -80,13 +80,14 @@ test('remembers Welcome-selected effort across sessions when the daemon confirms
     page.locator('[data-web-shell-root]:not([data-web-shell-gate])'),
   ).toBeVisible();
   const modelButton = page.locator('[data-web-shell-model-button]');
-  await expect(modelButton).toContainText('qwen3.8-max · Extra High');
+  await expect(modelButton).toHaveAccessibleName(/Extra High/);
 
   await openReasoning(page);
-  const medium = page.locator('[data-web-shell-effort="medium"]');
+  const controls = page.locator('[data-web-shell-model-reasoning]');
+  const medium = controls.locator('[data-web-shell-effort="medium"]');
   await medium.click();
-  await expect(modelButton).toContainText('qwen3.8-max · Medium');
-  await closeReasoningPicker(page);
+  await expect(controls).toBeHidden();
+  await expect(modelButton).toHaveAccessibleName(/Medium/);
 
   await fillComposer(page, 'Create a session with the Welcome effort');
   await page.locator('[data-web-shell-composer-submit]').click();
@@ -118,20 +119,12 @@ test('remembers Welcome-selected effort across sessions when the daemon confirms
   await expect(
     page.locator('[data-web-shell-root]:not([data-web-shell-gate])'),
   ).toBeVisible();
-  await expect(modelButton).toContainText('qwen3.8-max · Medium');
+  await expect(modelButton).toHaveAccessibleName(/Medium/);
 });
 
 async function openReasoning(page: Page) {
   await page.locator('[data-web-shell-model-button]').click();
-  await page.locator('[data-web-shell-model-submenu-trigger]').click();
-}
-
-async function closeReasoningPicker(page: Page) {
-  await page.keyboard.press('Escape');
-  const trigger = page.locator('[data-web-shell-model-submenu-trigger]');
-  await expect(trigger).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(trigger).toBeHidden();
+  await expect(page.locator('[data-web-shell-model-reasoning]')).toBeVisible();
 }
 
 async function installScenario(
