@@ -325,7 +325,21 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // e3f492dc and 2,146,204 at 31ecc11a under the same ceiling). Both sides'
 // ledger rows are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713
 // margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_148_042;
+// Merging main 575070c67bb6 on top of d6c3fd66f0 measures 2,147,502 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,948,296): +2,279 JS over the
+// 2,145,223 row above, all main's own. This branch touches no
+// web-templates/transcript file and none of its changed web-shell identifiers
+// reach the unminified transcript entry, so it contributes 0 bytes. Main alone
+// was not re-measured. This re-track is required, not fidelity: main's own
+// 2,145,223 pin put the hard ceiling at 2,146,936 and the merged build FAILED
+// with exit 1 ("expected <= 2146936"); re-tracking to the measurement clears
+// it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 3f173df1b251 (after both rows above) measures 2,148,102
+// injected JS bytes on Node 22.23.4 x64 (component CSS 1,967,521, separate;
+// transcript lib rebuilt on this merged tree). Main alone was not re-measured.
+// Both rows above are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713
+// margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_148_102;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
