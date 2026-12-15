@@ -1,24 +1,16 @@
-import { useEffect, useReducer, useState, type ReactNode } from 'react';
+import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { PencilIcon, CheckIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
 import {
+  channelAliasFor,
   channelHealth,
-  subscribeChannels,
   notifyChannels,
+  subscribeChannels,
+  validChannelKey,
+  writeChannelAlias,
 } from '../utils/model-channel';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
-
-function aliasKey(key: string) {
-  return `qwen.modelAlias.v1.${key}`;
-}
-function aliasFor(key: string) {
-  try {
-    return localStorage.getItem(aliasKey(key))?.slice(0, 32) ?? '';
-  } catch {
-    return '';
-  }
-}
 
 export function ModelChannel({
   channelKey,
@@ -37,14 +29,22 @@ export function ModelChannel({
       clearInterval(timer);
     };
   }, []);
-  const { count, rate, ms } = channelHealth(channelKey);
-  const alias = aliasFor(channelKey);
+  const key = validChannelKey(channelKey);
+  if (!key) {
+    return (
+      <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
+        {label}
+      </span>
+    );
+  }
+  const { count, rate, ms } = channelHealth(key);
+  const alias = channelAliasFor(key);
   return (
     <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
       <span className="block">
         {label}{' '}
         <bdi className="font-mono text-xs text-muted-foreground">
-          #{channelKey.slice(0, 8)}
+          #{key.slice(0, 8)}
         </bdi>
       </span>
       {alias && <bdi className="block font-medium">{alias}</bdi>}
@@ -67,15 +67,20 @@ export function ChannelAlias({
 }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState<string>();
-  const label = `${t('model.alias')} #${channelKey.slice(0, 8)}`;
+  const skipBlurSaveRef = useRef(false);
+  const key = validChannelKey(channelKey);
+  if (!key) return <>{children}</>;
+  const validKey: string = key;
+  const label = `${t('model.alias')} #${validKey.slice(0, 8)}`;
+  function startEdit() {
+    skipBlurSaveRef.current = false;
+    setDraft(channelAliasFor(validKey));
+  }
   function save() {
+    if (skipBlurSaveRef.current) return;
     const value = draft?.trim();
-    try {
-      if (value) localStorage.setItem(aliasKey(channelKey), value);
-      else localStorage.removeItem(aliasKey(channelKey));
-    } catch {
-      return;
-    }
+    if (!writeChannelAlias(validKey, value || undefined)) return;
+    skipBlurSaveRef.current = true;
     setDraft(undefined);
     notifyChannels();
   }
@@ -92,7 +97,7 @@ export function ChannelAlias({
             data-channel-alias
             aria-label={label}
             title={label}
-            onClick={() => setDraft(aliasFor(channelKey))}
+            onClick={startEdit}
           >
             <PencilIcon />
           </Button>
@@ -101,12 +106,14 @@ export function ChannelAlias({
         <>
           <Input
             autoFocus
+            className="h-11 md:h-8"
             data-channel-input
             aria-label={label}
             placeholder={label}
             maxLength={32}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
+            onBlur={save}
             onKeyDown={(event) => {
               event.stopPropagation();
               if (event.nativeEvent.isComposing) return;
@@ -114,7 +121,11 @@ export function ChannelAlias({
                 event.preventDefault();
                 save();
               }
-              if (event.key === 'Escape') setDraft(undefined);
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                skipBlurSaveRef.current = true;
+                setDraft(undefined);
+              }
             }}
           />
           <Button

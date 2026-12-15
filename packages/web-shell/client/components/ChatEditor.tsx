@@ -118,6 +118,10 @@ import type {
 } from '../unavailableModels';
 import { ModelChannel, ChannelAlias } from './ModelChannel';
 import { appendUnavailableComposerModels } from '../utils/composerModels';
+import {
+  subscribeChannelAliases,
+  withChannelAliasSearch,
+} from '../utils/model-channel';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
   VoiceStatusRevision,
@@ -1088,6 +1092,14 @@ function ToolbarPopover({
   const { t, isRtl } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
   const [submenuOpen, setSubmenuOpen] = useState(false);
+  const [, setChannelAliasRevision] = useState(0);
+  useEffect(
+    () =>
+      subscribeChannelAliases(() =>
+        setChannelAliasRevision((revision) => revision + 1),
+      ),
+    [],
+  );
   // Touch and narrow viewports open toolbar pickers (model and approval mode)
   // as bottom sheets instead of anchored popovers.
   const mobileSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
@@ -1112,8 +1124,21 @@ function ToolbarPopover({
   const isHostOverlayEvent = (event: Event) =>
     isModelPickerOverlayEvent(overlayRoot, event);
   const hasRichItems = items.some((item) => item.description || item.icon);
+  const searchableItems = searchable
+    ? items.map((item) =>
+        item.channelKey
+          ? {
+              ...item,
+              searchText: withChannelAliasSearch(
+                item.searchText ?? '',
+                item.channelKey,
+              ),
+            }
+          : item,
+      )
+    : items;
   const visibleItems = searchable
-    ? filterToolbarDropdownItems(items, searchQuery)
+    ? filterToolbarDropdownItems(searchableItems, searchQuery)
     : items;
 
   useEffect(() => {

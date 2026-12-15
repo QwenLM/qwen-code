@@ -1139,7 +1139,11 @@ describe('Session', () => {
           }),
           expect.any(String),
           permit,
-          { isSessionTurn: true, retractToolCallsOnRetry: true },
+          {
+            isSessionTurn: true,
+            retractToolCallsOnRetry: true,
+            onChannelSample: expect.any(Function),
+          },
         );
         expect(mockGoalRuntime.markTurnDelivered).toHaveBeenCalledWith(
           'goal-runtime:turn-1',
@@ -3568,6 +3572,7 @@ describe('Session', () => {
           {
             isSessionTurn: true,
             retractToolCallsOnRetry: true,
+            onChannelSample: expect.any(Function),
             promptId: 'test-session-id########1',
           },
         );
@@ -3684,6 +3689,7 @@ describe('Session', () => {
           {
             isSessionTurn: true,
             retractToolCallsOnRetry: true,
+            onChannelSample: expect.any(Function),
             promptId: 'test-session-id########2',
           },
         );
@@ -3934,6 +3940,7 @@ describe('Session', () => {
           {
             isSessionTurn: true,
             retractToolCallsOnRetry: true,
+            onChannelSample: expect.any(Function),
             promptId: 'test-session-id########2',
           },
         );

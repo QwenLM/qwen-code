@@ -1709,7 +1709,10 @@ export class AcpDispatcher {
       currentModelId,
       availableModels: options.map((opt: unknown) => {
         const o = opt as Record<string, unknown>;
-        return { id: String(o['value'] ?? o['id'] ?? '') };
+        return {
+          id: String(o['value'] ?? o['id'] ?? ''),
+          ...(o['_meta'] !== undefined ? { _meta: o['_meta'] } : {}),
+        };
       }),
     };
   }

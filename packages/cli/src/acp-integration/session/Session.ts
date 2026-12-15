@@ -9229,15 +9229,10 @@ export class Session implements SessionContext {
             toolCallPreparations: true,
             retractToolCallsOnRetry: true,
             onChannelSample: (sample) => {
-              void this.client
-                .sessionUpdate({
-                  sessionId: this.sessionId,
-                  update: {
-                    sessionUpdate: 'session_info_update',
-                    _meta: { modelChannel: sample },
-                  },
-                })
-                .catch(() => undefined);
+              void this.sendUpdate({
+                sessionUpdate: 'session_info_update',
+                _meta: { modelChannel: sample },
+              }).catch(() => undefined);
             },
             ...round.options,
           },

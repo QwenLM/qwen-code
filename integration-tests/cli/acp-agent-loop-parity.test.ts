@@ -284,6 +284,38 @@ const isPromptUpdate = (update: unknown) => {
   );
 };
 
+/** Per-attempt channel telemetry carries arm-specific timing and endpoint keys. */
+const comparableUpdates = (updates: unknown[]) => {
+  return updates.map((update) => {
+    const frame = update as JsonObject | undefined;
+    const meta = frame?.['_meta'] as JsonObject | undefined;
+    const sample = meta?.['modelChannel'] as JsonObject | undefined;
+    if (!meta || !sample) return update;
+    return {
+      ...frame,
+      _meta: {
+        ...meta,
+        modelChannel: {
+          ...sample,
+          ...(typeof sample['channelKey'] === 'string'
+            ? { channelKey: '<channel-key>' }
+            : {}),
+          ...(typeof sample['executionId'] === 'string'
+            ? { executionId: '<execution-id>' }
+            : {}),
+          ...(typeof sample['at'] === 'number' ? { at: 0 } : {}),
+          ...('ttftMs' in sample
+            ? {
+                ttftMs:
+                  typeof sample['ttftMs'] === 'number' ? 0 : sample['ttftMs'],
+              }
+            : {}),
+        },
+      },
+    };
+  });
+};
+
 /** The usage and the request end a finished response reports. */
 const isResponseEnd = (update: unknown) => {
   const meta = (update as JsonObject)?.['_meta'] as JsonObject | undefined;
@@ -973,11 +1005,13 @@ const allowOnce = () => ({
         expect(kernel.goalTurnEnds).toEqual(shared.goalTurnEnds);
         expect(kernel.backgroundTurnEnds).toEqual(shared.backgroundTurnEnds);
         if (scenario.concurrent) {
-          expect(byToolCall(kernel.updates)).toEqual(
-            byToolCall(shared.updates),
+          expect(byToolCall(comparableUpdates(kernel.updates))).toEqual(
+            byToolCall(comparableUpdates(shared.updates)),
           );
         } else {
-          expect(kernel.updates).toEqual(shared.updates);
+          expect(comparableUpdates(kernel.updates)).toEqual(
+            comparableUpdates(shared.updates),
+          );
         }
         expect(kernel.permissions).toEqual(shared.permissions);
         for (const arm of [shared, kernel]) {
@@ -1063,7 +1097,9 @@ const allowOnce = () => ({
 
       const { shared, kernel } = await arms(scenario, { sequential: true });
 
-      expect(kernel.updates).toEqual(shared.updates);
+      expect(comparableUpdates(kernel.updates)).toEqual(
+        comparableUpdates(shared.updates),
+      );
       expect(submitCalls).toEqual([1, 1, 1, 2, 1, 1, 1, 2]);
       expect(postCalls).toEqual([0, 1, 2, 2, 0, 1, 2, 2]);
       expect(results).toEqual(postCalls);
@@ -1144,7 +1180,9 @@ const allowOnce = () => ({
       expect(kernel.stopReasons).toEqual(shared.stopReasons);
       expect(kernel.permissions).toEqual([]);
       expect(kernel.requests).toEqual(shared.requests);
-      expect(kernel.updates).toEqual(shared.updates);
+      expect(comparableUpdates(kernel.updates)).toEqual(
+        comparableUpdates(shared.updates),
+      );
       // One reading per run, and neither wrote the file.
       expect(written).toEqual([false, false]);
     }, 120_000);

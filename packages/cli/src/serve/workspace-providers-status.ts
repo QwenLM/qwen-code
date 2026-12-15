@@ -452,7 +452,7 @@ function buildWorkspaceProvidersStatus(
         channelKey: modelChannelKey(
           model.authType,
           model.id,
-          preferenceBaseUrl ?? model.baseUrl,
+          model.baseUrl,
           model.envKey,
         ),
         ...(configurationKey ? { configurationKey } : {}),

@@ -1,12 +1,15 @@
 type Sample = {
   executionId: string;
   at: number;
+  receivedAt: number;
   success: boolean;
   ttftMs?: number;
 };
 const samples = new Map<string, Sample[]>();
 const windowMs = 30 * 60_000;
 const listeners = new Set<() => void>();
+const aliasListeners = new Set<() => void>();
+const aliasPrefix = 'qwen.modelAlias.v1.';
 
 export function subscribeChannels(listener: () => void) {
   listeners.add(listener);
@@ -17,6 +20,12 @@ export function subscribeChannels(listener: () => void) {
 export function notifyChannels() {
   for (const listener of listeners) listener();
 }
+export function subscribeChannelAliases(listener: () => void) {
+  aliasListeners.add(listener);
+  return () => {
+    aliasListeners.delete(listener);
+  };
+}
 
 export function validChannelKey(value: unknown) {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
@@ -24,20 +33,51 @@ export function validChannelKey(value: unknown) {
     : undefined;
 }
 
+export function channelAliasFor(key: string | undefined) {
+  const valid = validChannelKey(key);
+  if (!valid) return '';
+  try {
+    return localStorage.getItem(`${aliasPrefix}${valid}`)?.slice(0, 32) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function withChannelAliasSearch(
+  searchText: string,
+  channelKey: string | undefined,
+) {
+  const alias = channelAliasFor(channelKey);
+  return alias ? `${searchText}\n${alias}` : searchText;
+}
+
+export function writeChannelAlias(
+  key: string,
+  value: string | undefined,
+): boolean {
+  const valid = validChannelKey(key);
+  if (!valid) return false;
+  try {
+    if (value) localStorage.setItem(`${aliasPrefix}${valid}`, value);
+    else localStorage.removeItem(`${aliasPrefix}${valid}`);
+  } catch {
+    return false;
+  }
+  for (const listener of aliasListeners) listener();
+  return true;
+}
+
 export function recordChannelSample(raw: Record<string, unknown> | undefined) {
   if (!raw) return;
   const { executionId, at, success, ttftMs } = raw;
   const key = validChannelKey(raw['channelKey']);
-  const now = Date.now();
   if (
     !key ||
     typeof executionId !== 'string' ||
     !/^[a-f0-9-]{36}$/.test(executionId) ||
     typeof success !== 'boolean' ||
     typeof at !== 'number' ||
-    !Number.isSafeInteger(at) ||
-    at <= now - windowMs ||
-    at > now + 60_000
+    !Number.isSafeInteger(at)
   )
     return;
   const recent = samples.get(key) ?? [];
@@ -52,8 +92,17 @@ export function recordChannelSample(raw: Record<string, unknown> | undefined) {
   samples.delete(key);
   samples.set(
     key,
-    [...recent, { executionId, at, success, ttftMs: timing }]
-      .sort((a, b) => b.at - a.at)
+    [
+      ...recent,
+      {
+        executionId,
+        at,
+        receivedAt: Date.now(),
+        success,
+        ...(timing !== undefined ? { ttftMs: timing } : {}),
+      },
+    ]
+      .sort((a, b) => b.at - a.at || b.receivedAt - a.receivedAt)
       .slice(0, 20),
   );
   if (samples.size > 128) samples.delete(samples.keys().next().value!);
@@ -62,7 +111,7 @@ export function recordChannelSample(raw: Record<string, unknown> | undefined) {
 
 export function channelHealth(key: string) {
   const cutoff = Date.now() - windowMs;
-  const recent = (samples.get(key) ?? []).filter((s) => s.at > cutoff);
+  const recent = (samples.get(key) ?? []).filter((s) => s.receivedAt > cutoff);
   const count = recent.length;
   if (count < 3) return { count };
   const successes = recent.filter((s) => s.success);

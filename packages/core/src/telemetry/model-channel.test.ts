@@ -1,11 +1,26 @@
 import { expect, it, vi } from 'vitest';
-import { modelChannelKey, observeModelChannel } from './model-channel.js';
+import {
+  createModelChannelAttempt,
+  modelChannelKey,
+  modelChannelKeyForCatalogModel,
+  modelChannelKeyForRequest,
+  observeModelChannel,
+} from './model-channel.js';
 import {
   startModelInvocationObservation,
   withModelObservationSource,
 } from './model-observation.js';
 
-it('separates same-name routes without forwarding configuration or provider errors', () => {
+const observation = () =>
+  startModelInvocationObservation({
+    sessionId: 's',
+    executionId: 'attempt',
+    model: 'same',
+    startedAt: Date.now(),
+    retryAttempt: 1,
+  });
+
+it('separates same-name routes and downgrades pending success when validation fails', () => {
   const endpoint = 'https://user:pass@private.invalid/v1?key=secret';
   const key = modelChannelKey('openai', 'same', endpoint, 'SOURCE');
   expect(key).toMatch(/^[a-f0-9]{64}$/);
@@ -18,45 +33,149 @@ it('separates same-name routes without forwarding configuration or provider erro
       modelChannelKey('openai', 'different', endpoint, 'SOURCE'),
     ]).size,
   ).toBe(5);
+
   const emit = vi.fn();
-  const attempt = () =>
-    startModelInvocationObservation({
-      sessionId: 's',
-      executionId: 'attempt',
-      model: 'same',
-      startedAt: Date.now(),
-      retryAttempt: 1,
-    });
-  const stream = observeModelChannel('s', key, emit, () => {
+  const attempt = createModelChannelAttempt(key, emit);
+  const stream = observeModelChannel('s', attempt, () => {
     withModelObservationSource('compression', () =>
-      attempt()?.finish('success'),
+      observation()?.finish('error'),
     );
-    withModelObservationSource('hook', () => attempt()?.finish('error'));
-    attempt()?.finish('cancelled');
-    attempt()?.finish('interrupted');
-    attempt()?.finish('error', new Error(endpoint));
-    return attempt();
+    withModelObservationSource('hook', () => observation()?.finish('error'));
+    observation()?.finish('cancelled');
+    observation()?.finish('interrupted');
+    observation()?.finish('error', new Error(endpoint));
+    return observation();
   });
   stream?.update(undefined, 'provider-alias', { ttftMs: 123 });
   stream?.finish('success');
-  stream?.finish('error');
-  expect(emit.mock.calls).toEqual([
-    [
+  expect(emit).toHaveBeenCalledTimes(1);
+  expect(emit).toHaveBeenLastCalledWith({
+    channelKey: key,
+    executionId: 'attempt',
+    at: expect.any(Number),
+    success: false,
+  });
+  attempt.confirm();
+  expect(emit).toHaveBeenLastCalledWith({
+    channelKey: key,
+    executionId: 'attempt',
+    at: expect.any(Number),
+    success: true,
+    ttftMs: 123,
+  });
+
+  const failedEmit = vi.fn();
+  const failedAttempt = createModelChannelAttempt(key, failedEmit);
+  const failedStream = observeModelChannel('s', failedAttempt, observation);
+  failedStream?.update(undefined, undefined, { ttftMs: 321 });
+  failedStream?.finish('success');
+  expect(failedEmit).not.toHaveBeenCalled();
+  failedAttempt.fail();
+  failedAttempt.confirm();
+  expect(failedEmit).toHaveBeenCalledTimes(1);
+  expect(failedEmit).toHaveBeenCalledWith({
+    channelKey: key,
+    executionId: 'attempt',
+    at: expect.any(Number),
+    success: false,
+  });
+
+  const cancelledEmit = vi.fn();
+  const cancelledAttempt = createModelChannelAttempt(key, cancelledEmit);
+  const cancelledStream = observeModelChannel(
+    's',
+    cancelledAttempt,
+    observation,
+  );
+  cancelledStream?.finish('success');
+  cancelledAttempt.cancel();
+  cancelledAttempt.confirm();
+  expect(cancelledEmit).not.toHaveBeenCalled();
+});
+
+it('resolves stable catalog keys across endpoint overrides and runtime routes', () => {
+  const routes = [
+    {
+      authType: 'openai',
+      id: 'shared',
+      baseUrl: 'https://api.openai.com/v1',
+      envKey: 'KEY',
+    },
+    {
+      authType: 'openai',
+      id: 'shared',
+      baseUrl: 'https://b.example/v1',
+      envKey: 'KEY',
+      registryBaseUrl: 'https://b.example/v1',
+    },
+  ];
+  const [implicitKey, explicitKey] = routes.map((route) =>
+    modelChannelKeyForCatalogModel(route),
+  );
+  expect(implicitKey).toBe(
+    modelChannelKey('openai', 'shared', 'https://api.openai.com/v1', 'KEY'),
+  );
+  expect(explicitKey).toBe(
+    modelChannelKey('openai', 'shared', 'https://b.example/v1', 'KEY'),
+  );
+  expect(
+    modelChannelKeyForRequest(
+      'shared',
       {
-        channelKey: key,
-        executionId: 'attempt',
-        at: expect.any(Number),
-        success: false,
+        authType: 'openai',
+        baseUrl: 'https://override.example/v1',
+        apiKeyEnvKey: 'KEY',
       },
-    ],
-    [
+      routes,
+      { registryBaseUrl: null },
+    ),
+  ).toBe(implicitKey);
+  expect(
+    modelChannelKeyForRequest(
+      'shared',
       {
-        channelKey: key,
-        executionId: 'attempt',
-        at: expect.any(Number),
-        success: true,
-        ttftMs: 123,
+        authType: 'openai',
+        baseUrl: 'https://b.example/v1',
+        apiKeyEnvKey: 'KEY',
       },
-    ],
-  ]);
+      routes,
+      { registryBaseUrl: 'https://b.example/v1' },
+    ),
+  ).toBe(explicitKey);
+
+  const runtimeRoute = {
+    authType: 'openai',
+    id: 'runtime-model',
+    runtimeSnapshotId: 'runtime-snapshot',
+    isRuntimeModel: true,
+  };
+  const runtimeKey = modelChannelKeyForCatalogModel(runtimeRoute, {
+    baseUrl: 'https://runtime.example/v1',
+    apiKeyEnvKey: 'RUNTIME_KEY',
+  });
+  expect(runtimeKey).toBe(
+    modelChannelKey(
+      'openai',
+      'runtime-model',
+      'https://runtime.example/v1',
+      'RUNTIME_KEY',
+    ),
+  );
+  expect(
+    modelChannelKeyForRequest(
+      'runtime-model',
+      {
+        authType: 'openai',
+        baseUrl: 'https://runtime.example/v1',
+        apiKeyEnvKey: 'RUNTIME_KEY',
+      },
+      [runtimeRoute],
+      {
+        runtime: {
+          baseUrl: 'https://runtime.example/v1',
+          apiKeyEnvKey: 'RUNTIME_KEY',
+        },
+      },
+    ),
+  ).toBe(runtimeKey);
 });

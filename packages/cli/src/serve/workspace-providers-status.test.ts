@@ -198,12 +198,12 @@ describe('createWorkspaceProvidersStatusProvider', () => {
       const models = status.providers
         .filter(({ authType }) => authType === 'openai')
         .flatMap((provider) => provider.models);
+      const defaultBaseUrl = 'https://api.openai.com/v1';
       expect(new Set(models.map((model) => model.channelKey))).toEqual(
         new Set([
-          ...[implicit, ...endpoints].map((url) =>
-            modelChannelKey('openai', 'shared', url),
-          ),
-          modelChannelKey('openai', 'another', implicit),
+          modelChannelKey('openai', 'shared', defaultBaseUrl),
+          ...endpoints.map((url) => modelChannelKey('openai', 'shared', url)),
+          modelChannelKey('openai', 'another', defaultBaseUrl),
         ]),
       );
       expect(new Set(models.map((model) => model.preferenceKey))).toEqual(

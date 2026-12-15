@@ -411,7 +411,7 @@ import {
   copyModelPreferences,
   getModelPreferenceKey,
 } from '@qwen-code/qwen-code-core/models/model-preferences.js';
-import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
+import { modelChannelKeyForCatalogModel } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import { applyRestoredSessionApprovalMode } from './session-approval-mode-persistence.js';
 import { HistoryReplayer } from './session/history-replayer.js';
 import { renderPreparedGoalUpdate } from './session/recovered-goal-update.js';
@@ -9403,7 +9403,7 @@ class QwenAgent implements Agent {
               model.thinkingStrength,
             );
         const providerModel: ServeWorkspaceProviderModel = {
-          channelKey: catalogChannelKey(config, model, isCurrent),
+          channelKey: catalogChannelKey(config, model),
           modelId,
           baseModelId: parseAcpBaseModelId(effectiveModelId),
           name: model.label,
@@ -19000,11 +19000,7 @@ class QwenAgent implements Agent {
       name: model.label,
       description: model.description ?? null,
       _meta: {
-        channelKey: catalogChannelKey(
-          config,
-          model,
-          currentModelId === modelId,
-        ),
+        channelKey: catalogChannelKey(config, model),
         contextLimit:
           model.contextWindowSize ??
           tokenLimit(model.id, 'input', { baseUrl: model.baseUrl }),
@@ -19090,6 +19086,7 @@ class QwenAgent implements Agent {
         value: modelId,
         name: model.label,
         description: model.description ?? '',
+        _meta: { channelKey: catalogChannelKey(config, model) },
       }),
     );
 
@@ -19355,18 +19352,11 @@ class QwenAgent implements Agent {
 function catalogChannelKey(
   config: Config,
   model: ReturnType<Config['getAllConfiguredModels']>[number],
-  current: boolean,
 ) {
-  const active = current ? config.getContentGeneratorConfig?.() : undefined;
-  if (active?.authType === model.authType && active?.model === model.id) {
-    return modelChannelKey(
-      model.authType,
-      model.id,
-      active.baseUrl,
-      active.apiKeyEnvKey,
-    );
-  }
-  return modelChannelKey(model.authType, model.id, model.baseUrl, model.envKey);
+  return modelChannelKeyForCatalogModel(
+    model,
+    model.isRuntimeModel ? config.getActiveRuntimeModelSnapshot?.() : undefined,
+  );
 }
 
 function diffSettingsKeys(

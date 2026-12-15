@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
-import { withModelObservationScope } from './model-observation.js';
+import {
+  type ModelInvocationObservation,
+  withModelObservationScope,
+} from './model-observation.js';
 
 export function modelChannelKey(
   authType: string,
@@ -12,6 +15,91 @@ export function modelChannelKey(
     .digest('hex');
 }
 
+export interface ModelChannelRoute {
+  authType: string;
+  id: string;
+  baseUrl?: string;
+  envKey?: string;
+  registryBaseUrl?: string;
+  runtimeSnapshotId?: string;
+  isRuntimeModel?: boolean;
+}
+
+export function modelChannelKeyForCatalogModel(
+  model: Pick<
+    ModelChannelRoute,
+    'authType' | 'id' | 'baseUrl' | 'envKey' | 'isRuntimeModel'
+  >,
+  runtime?: { baseUrl?: string; apiKeyEnvKey?: string },
+) {
+  if (model.isRuntimeModel && runtime) {
+    return modelChannelKey(
+      model.authType,
+      model.id,
+      runtime.baseUrl,
+      runtime.apiKeyEnvKey,
+    );
+  }
+  return modelChannelKey(model.authType, model.id, model.baseUrl, model.envKey);
+}
+
+export function modelChannelKeyForRequest(
+  model: string,
+  request: { authType: string; baseUrl?: string; apiKeyEnvKey?: string },
+  routes: readonly ModelChannelRoute[],
+  options: {
+    registryBaseUrl?: string | null;
+    runtime?: { baseUrl?: string; apiKeyEnvKey?: string };
+  } = {},
+): string {
+  const candidates = routes.filter(
+    (route) =>
+      route.authType === request.authType &&
+      (route.id === model || route.runtimeSnapshotId === model),
+  );
+  const runtime = candidates.find((route) => route.isRuntimeModel === true);
+  if (runtime) {
+    return modelChannelKey(
+      request.authType,
+      runtime.id,
+      options.runtime?.baseUrl ?? runtime.baseUrl ?? request.baseUrl,
+      options.runtime?.apiKeyEnvKey ?? runtime.envKey ?? request.apiKeyEnvKey,
+    );
+  }
+  const requestBaseUrl = request.baseUrl ?? undefined;
+  const requestEnvKey = request.apiKeyEnvKey ?? undefined;
+  const exact = candidates.find(
+    (route) =>
+      (route.baseUrl ?? undefined) === requestBaseUrl &&
+      (route.envKey ?? undefined) === requestEnvKey,
+  );
+  const sameEndpoint = candidates.find(
+    (route) => (route.baseUrl ?? undefined) === requestBaseUrl,
+  );
+  const exactRoute =
+    options.registryBaseUrl !== undefined
+      ? candidates.find(
+          (route) =>
+            (route.registryBaseUrl ?? null) === options.registryBaseUrl,
+        )
+      : undefined;
+  const sameEnv = candidates.filter(
+    (route) => (route.envKey ?? undefined) === requestEnvKey,
+  );
+  const route =
+    exact ??
+    sameEndpoint ??
+    exactRoute ??
+    (sameEnv.length === 1 ? sameEnv[0] : undefined) ??
+    (candidates.length === 1 ? candidates[0] : undefined);
+  return modelChannelKey(
+    request.authType,
+    route?.id ?? model,
+    route ? route.baseUrl : requestBaseUrl,
+    route ? route.envKey : requestEnvKey,
+  );
+}
+
 export type ChannelSample = {
   channelKey: string;
   executionId: string;
@@ -20,10 +108,73 @@ export type ChannelSample = {
   ttftMs?: number;
 };
 
-export function observeModelChannel<T>(
-  sessionId: string,
+export interface ChannelAttempt {
+  observe(observation: ModelInvocationObservation): void;
+  confirm(): void;
+  fail(): void;
+  cancel(): void;
+}
+
+export function createModelChannelAttempt(
   channelKey: string,
   emit: (sample: ChannelSample) => void,
+): ChannelAttempt {
+  let pending: ChannelSample | undefined;
+  let settled = false;
+  return {
+    observe({ source, executionId, at, outcome, ttftMs }) {
+      if (
+        settled ||
+        source !== 'main' ||
+        (outcome !== 'success' && outcome !== 'error')
+      ) {
+        return;
+      }
+      const sample: ChannelSample = {
+        channelKey,
+        executionId,
+        at,
+        success: outcome === 'success',
+        ...(outcome === 'success' && ttftMs !== undefined ? { ttftMs } : {}),
+      };
+      if (outcome === 'success') {
+        pending = sample;
+        return;
+      }
+      emit(sample);
+    },
+    confirm() {
+      if (settled) return;
+      settled = true;
+      const sample = pending;
+      pending = undefined;
+      if (sample) emit(sample);
+    },
+    fail() {
+      if (settled) return;
+      settled = true;
+      const sample = pending;
+      pending = undefined;
+      if (sample) {
+        emit({
+          channelKey: sample.channelKey,
+          executionId: sample.executionId,
+          at: sample.at,
+          success: false,
+        });
+      }
+    },
+    cancel() {
+      if (settled) return;
+      settled = true;
+      pending = undefined;
+    },
+  };
+}
+
+export function observeModelChannel<T>(
+  sessionId: string,
+  attempt: ChannelAttempt,
   dispatch: () => T,
 ): T {
   return withModelObservationScope(
@@ -31,17 +182,7 @@ export function observeModelChannel<T>(
       sessionId,
       source: 'main',
       observationFailed: () => {},
-      observe({ source, executionId, at, outcome, ttftMs }) {
-        if (source !== 'main' || (outcome !== 'success' && outcome !== 'error'))
-          return;
-        emit({
-          channelKey,
-          executionId,
-          at,
-          success: outcome === 'success',
-          ...(outcome === 'success' && ttftMs !== undefined ? { ttftMs } : {}),
-        });
-      },
+      observe: (observation) => attempt.observe(observation),
     },
     dispatch,
   );

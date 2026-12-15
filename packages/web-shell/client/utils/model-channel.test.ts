@@ -16,7 +16,7 @@ const sample = (id: number) => ({
 afterEach(() => {
   vi.useRealTimers();
 });
-it('accepts only model session info, not tool updates, and keeps missing TTFT out of the mean', () => {
+it('accepts only model session info, tolerates clock skew, and keeps missing TTFT out of the mean', () => {
   vi.useFakeTimers();
   function send(data: object, sessionUpdate = 'session_info_update') {
     updateConnectionFromDaemonEvent(
@@ -30,12 +30,13 @@ it('accepts only model session info, not tool updates, and keeps missing TTFT ou
     );
   }
   send(sample(1), 'tool_call_update');
-  send({ ...sample(2), at: Date.now() - 1800001 });
+  send({ ...sample(2), at: Number.NaN });
   send({ ...sample(3), success: 'true' });
   expect(channelHealth(key)).toEqual({ count: 0 });
-  send({ ...sample(4), ttftMs: 211 });
+  const now = Date.now();
+  send({ ...sample(4), at: now + 61_000, ttftMs: 211 });
   send(sample(4));
-  send(sample(5));
+  send({ ...sample(5), at: now - 120_000 });
   expect(channelHealth(key)).toEqual({ count: 2 });
   send({ ...sample(6), success: false, ttftMs: 400 });
   expect(channelHealth(key)).toEqual({ count: 3, rate: 67, ms: 211 });

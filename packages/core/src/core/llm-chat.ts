@@ -12,7 +12,9 @@ import {
 } from '../tools/tool-output-size.js';
 import {
   type ChannelSample,
+  createModelChannelAttempt,
   modelChannelKey,
+  modelChannelKeyForRequest,
   observeModelChannel,
 } from '../telemetry/model-channel.js';
 import { usageHistory } from '../telemetry/usage-history.js';
@@ -5597,6 +5599,7 @@ export class LlmChat {
                 promptTokensForClamp,
                 retryEvent.isContinuation === true,
                 onModelRequestDispatched,
+                options?.onChannelSample,
               );
               for await (const chunk of stream) {
                 yield { type: StreamEventType.CHUNK, value: chunk };
@@ -6323,6 +6326,36 @@ export class LlmChat {
     const actualConfig =
       overrides?.contentGeneratorConfig ??
       this.config.getContentGeneratorConfig();
+    let channelAttempt:
+      | ReturnType<typeof createModelChannelAttempt>
+      | undefined;
+    if (onChannelSample && actualConfig?.authType) {
+      const fallbackChannelKey = modelChannelKey(
+        actualConfig.authType,
+        model,
+        actualConfig.baseUrl,
+        actualConfig.apiKeyEnvKey,
+      );
+      let channelKey = fallbackChannelKey;
+      try {
+        channelKey = modelChannelKeyForRequest(
+          model,
+          {
+            authType: actualConfig.authType,
+            baseUrl: actualConfig.baseUrl,
+            apiKeyEnvKey: actualConfig.apiKeyEnvKey,
+          },
+          this.config.getAllConfiguredModels?.() ?? [],
+          {
+            registryBaseUrl: this.config.getCurrentModelRegistryBaseUrl?.(),
+            runtime: this.config.getActiveRuntimeModelSnapshot?.(),
+          },
+        );
+      } catch {
+        channelKey = fallbackChannelKey;
+      }
+      channelAttempt = createModelChannelAttempt(channelKey, onChannelSample);
+    }
     if (onPreparedRequest) {
       const {
         abortSignal: _signal,
@@ -6420,16 +6453,10 @@ export class LlmChat {
       onModelRequestDispatched?.();
       const dispatch = () =>
         generator.generateContentStream(request, prompt_id);
-      if (!onChannelSample || !actualConfig?.authType) return dispatch();
+      if (!channelAttempt) return dispatch();
       return observeModelChannel(
         this.config.getSessionId(),
-        modelChannelKey(
-          actualConfig.authType,
-          model,
-          actualConfig.baseUrl,
-          actualConfig.apiKeyEnvKey,
-        ),
-        onChannelSample,
+        channelAttempt,
         dispatch,
       );
     };
@@ -6504,7 +6531,7 @@ export class LlmChat {
       pendingStream,
       params.config?.abortSignal,
     );
-    return this.processStreamResponse(
+    const processedStream = this.processStreamResponse(
       model,
       rejectDegradedPlaceholderResponse(streamResponse),
       routeKey,
@@ -6515,6 +6542,22 @@ export class LlmChat {
       params.config?.abortSignal,
       { authType, extraRetryErrorCodes },
     );
+    if (!channelAttempt) return processedStream;
+    return (async function* () {
+      try {
+        yield* processedStream;
+        channelAttempt.confirm();
+      } catch (error) {
+        if (isAbortError(error) || params.config?.abortSignal?.aborted) {
+          channelAttempt.cancel();
+        } else {
+          channelAttempt.fail();
+        }
+        throw error;
+      } finally {
+        channelAttempt.cancel();
+      }
+    })();
   }
 
   private async *makeFallbackStream(
