@@ -3,6 +3,8 @@ import type {
   DaemonSessionAgentTaskStatus,
   DaemonSessionAttachmentReference,
   DaemonSessionArtifact,
+  DaemonSessionSubSessionTaskStatus,
+  DaemonSessionSummary,
   DaemonSessionTaskWithWorkflowStatus,
   DaemonWorkspaceGitStatus,
 } from '@qwen-code/sdk/daemon';
@@ -49,6 +51,8 @@ import { FileTypeIcon } from '../FileTypeIcon';
 import { Skeleton } from '../ui/skeleton';
 import styles from './EnvironmentPanel.module.css';
 import { SourcesSection, type SourcesState } from './SourcesSection';
+import { SubSessionFleetPanel } from './SubSessionFleetPanel';
+export { SubSessionFleetBanner } from './SubSessionFleetBanner';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
 
 interface EnvironmentPanelProps {
@@ -65,6 +69,10 @@ interface EnvironmentPanelProps {
   gitStatus?: DaemonWorkspaceGitStatus;
   tasks: readonly DaemonSessionTaskWithWorkflowStatus[];
   agentTasks?: readonly EnvironmentAgentTask[];
+  subSessions?: readonly DaemonSessionSubSessionTaskStatus[];
+  subSessionWorkspaceCwd?: string;
+  subSessionCatalogSummaries?: ReadonlyMap<string, DaemonSessionSummary>;
+  cancellingSubSessionIds?: ReadonlySet<string>;
   scheduledTasks?: readonly SessionScheduledTask[];
   scheduledTaskBusyIds?: ReadonlySet<string>;
   manualRunActive?: boolean;
@@ -83,6 +91,10 @@ interface EnvironmentPanelProps {
   onOpenGitLog?: () => void;
   onOpenAgent?: (task: DaemonSessionAgentTaskStatus) => void;
   onOpenAgentWorkflow?: () => void;
+  onOpenSubSession?: (task: DaemonSessionSubSessionTaskStatus) => void;
+  onCancelSubSession?: (
+    task: DaemonSessionSubSessionTaskStatus,
+  ) => Promise<void> | void;
   onOpenTask: (task: DaemonSessionTaskWithWorkflowStatus) => void;
   onOpenScheduledTask?: (task: SessionScheduledTask) => void;
   onToggleScheduledTask?: (task: SessionDurableScheduledTask) => void;
@@ -113,6 +125,7 @@ const DEFAULT_ENVIRONMENT_PANEL_ITEMS: readonly WebShellEnvironmentPanelItem[] =
     'environment',
     'sources',
     'subagents',
+    'subSessions',
     'backgroundTasks',
     'scheduledTasks',
     'artifacts',
@@ -208,6 +221,10 @@ export function EnvironmentPanel({
   gitStatus,
   tasks,
   agentTasks,
+  subSessions = [],
+  subSessionWorkspaceCwd,
+  subSessionCatalogSummaries,
+  cancellingSubSessionIds,
   scheduledTasks,
   scheduledTaskBusyIds,
   manualRunActive = false,
@@ -226,6 +243,8 @@ export function EnvironmentPanel({
   onOpenGitLog,
   onOpenAgent,
   onOpenAgentWorkflow,
+  onOpenSubSession,
+  onCancelSubSession,
   onOpenTask,
   onOpenScheduledTask,
   onToggleScheduledTask,
@@ -252,6 +271,7 @@ export function EnvironmentPanel({
   const backgroundTasks = tasks.filter(isComposerTask);
   const [environmentExpanded, setEnvironmentExpanded] = useState(true);
   const [agentsExpanded, setAgentsExpanded] = useState(true);
+  const [subSessionsExpanded, setSubSessionsExpanded] = useState(true);
   const [tasksExpanded, setTasksExpanded] = useState(true);
   const [scheduledTasksExpanded, setScheduledTasksExpanded] = useState(true);
   const [artifactsExpanded, setArtifactsExpanded] = useState(true);
@@ -639,6 +659,32 @@ export function EnvironmentPanel({
                 </li>
               ))}
             </ul>
+          )}
+        </section>
+      )}
+
+      {items.includes('subSessions') && subSessions.length > 0 && (
+        <section className={styles.section}>
+          <button
+            type="button"
+            className={styles.sectionHeader}
+            aria-expanded={subSessionsExpanded}
+            onClick={() => setSubSessionsExpanded((expanded) => !expanded)}
+          >
+            <span>{t('environment.subSessions')}</span>
+            {!subSessionsExpanded && (
+              <ChevronRightIcon className="rtl:-scale-x-100" />
+            )}
+          </button>
+          {subSessionsExpanded && (
+            <SubSessionFleetPanel
+              subSessions={subSessions}
+              baseWorkspaceCwd={subSessionWorkspaceCwd ?? workspaceCwd}
+              catalogSummaries={subSessionCatalogSummaries}
+              onOpenSubSession={onOpenSubSession}
+              onCancelSubSession={onCancelSubSession}
+              cancellingSubSessionIds={cancellingSubSessionIds}
+            />
           )}
         </section>
       )}

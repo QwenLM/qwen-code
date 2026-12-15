@@ -1232,6 +1232,49 @@ describe('DataProcessor', () => {
   });
 
   describe('generateMetrics', () => {
+    it('counts a recorded ACP Goal input and its linked result once', async () => {
+      const input: ChatRecord = {
+        type: 'user',
+        uuid: 'goal-input',
+        parentUuid: null,
+        sessionId: 'session1',
+        timestamp: '2025-01-15T10:00:00Z',
+        cwd: '',
+        version: '',
+        promptId: 'goal-prompt',
+        message: { role: 'user', parts: [{ text: '/goal' }] },
+      };
+      const result: ChatRecord = {
+        ...input,
+        type: 'system',
+        uuid: 'goal-result',
+        parentUuid: input.uuid,
+        subtype: 'slash_command',
+        message: undefined,
+        systemPayload: {
+          phase: 'result',
+          rawCommand: '/goal',
+          sentToModel: false,
+        },
+      };
+      mockedReadJsonlFile.mockResolvedValue([input, result]);
+
+      const metrics = await (
+        dataProcessor as unknown as {
+          generateMetrics(
+            files: Array<{ path: string; mtime: number }>,
+          ): Promise<unknown>;
+        }
+      ).generateMetrics([{ path: '/test/chat.jsonl', mtime: 1234567890 }]);
+
+      const timestamp = new Date(input.timestamp);
+      expect(metrics).toMatchObject({
+        totalMessages: 1,
+        heatmap: { [dayKey(timestamp)]: 1 },
+        activeHours: { [timestamp.getHours()]: 1 },
+      });
+    });
+
     it('should generate metrics from chat files', async () => {
       const mockRecords: ChatRecord[] = [
         {

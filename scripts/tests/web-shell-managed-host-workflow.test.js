@@ -67,6 +67,8 @@ describe('managed host build lane', () => {
       'packages/acp-bridge/src/**',
       'packages/core/package.json',
       'packages/core/src/**',
+      'packages/sdk-protocol/package.json',
+      'packages/sdk-protocol/src/**',
       'packages/sdk-typescript/package.json',
       'packages/sdk-typescript/src/**',
       'packages/web-shell/client/**',
@@ -93,7 +95,10 @@ describe('managed host build lane', () => {
     // as much a read as `secrets.TOKEN`. The conflict check below is the
     // control — the workflow's own `${{ github.* }}` expressions, which a guard
     // broadened to every expression would red on instead of passing silently.
-    const secretRef = /\$\{\{[^}]*\bsecrets\b/;
+    const secretRef = /\$\{\{(?:'[^']*'|[^'}]|\}(?!\}))*\bsecrets\b/i;
+    expect("${{ format('{0}', secrets.X) }}").toMatch(secretRef);
+    expect("${{ format('{{{0}}}', secrets.X) }}").toMatch(secretRef);
+    expect('${{ github.ref }} # no secrets').not.toMatch(secretRef);
     expect(workflowSource).not.toMatch(secretRef);
     expect(workflowSource).toMatch(/\$\{\{\s*github\./);
     // Both self-hosted arms keep this credential-free boundary. The split is
@@ -117,6 +122,12 @@ describe('managed host build lane', () => {
     // hosted 20. The trust terms are spelled exactly as runs-on spells them.
     expect(job['timeout-minutes']).toBe(
       "${{ (github.repository == 'QwenLM/qwen-code' && github.event_name == 'pull_request' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && !(github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON('[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]'), github.event.pull_request.author_association))) && 90 || 20 }}",
+    );
+    // Key pushes by commit SHA so queued post-merge runs cannot displace each
+    // other: GitHub keeps only one pending run per concurrency group regardless
+    // of cancel-in-progress.
+    expect(workflow.concurrency.group).toBe(
+      "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
     );
     expect(workflow.concurrency['cancel-in-progress']).toBe(
       "${{ github.event_name == 'pull_request' }}",
@@ -173,6 +184,9 @@ describe('managed host build lane', () => {
     expect(stepNamed('Build acp-bridge for the SDK reference build').run).toBe(
       'corepack pnpm --filter @qwen-code/acp-bridge build',
     );
+    expect(
+      stepNamed('Build sdk-protocol for the SDK reference build').run,
+    ).toBe('corepack pnpm --filter @qwen-code/sdk-protocol build');
     expect(stepNamed('Build the SDK for the managed host entry').run).toBe(
       'corepack pnpm --filter @qwen-code/sdk build',
     );
@@ -182,6 +196,7 @@ describe('managed host build lane', () => {
     expect(buildOrder).toEqual([
       'Build core for the managed host entry',
       'Build acp-bridge for the SDK reference build',
+      'Build sdk-protocol for the SDK reference build',
       'Build the SDK for the managed host entry',
       'Build the managed host entry',
     ]);
@@ -232,13 +247,11 @@ describe('managed host build lane', () => {
     const verify = stepNamed(
       'Verify the host output stays outside the app build directory',
     );
-    expect(verify.run).toContain('packages/web-shell/dist/managed-host');
-    const config = readFileSync(
-      path.join(repoRoot, 'packages/web-shell/vite.lib.config.ts'),
-      'utf8',
+    expect(verify.run).toContain(
+      "configFile: 'vite.lib.config.ts', mode: 'managed-host'",
     );
-    expect(config).toContain(
-      "mode === 'managed-host' ? 'dist-managed-host' : 'dist'",
+    expect(verify.run).toContain(
+      "resolve(root, build.outDir) !== resolve('dist-managed-host')",
     );
   });
 });

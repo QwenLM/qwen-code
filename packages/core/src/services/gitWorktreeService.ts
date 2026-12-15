@@ -32,6 +32,31 @@ import {
   parseWorktreeRoot,
   type ParsedWorktreeRoot,
 } from '../utils/worktree-root.js';
+import {
+  DISPOSABLE_IGNORED_ROOTS,
+  DISPOSABLE_IGNORED_SUBPATHS,
+  disposableSubpathsUnderIgnoredDir,
+  isCollapsedIgnoredDirOnlyDisposable,
+  isDisposableIgnoredEntry,
+} from './worktree-disposable-paths.js';
+import {
+  WORKTREE_GIT_LOCKED_CODE,
+  buildWorktreeGitLockedRefusal,
+  captureStashCreateSafe,
+  classifyGitIndexLockFailure,
+  probeWorktreeCarryPreflightRefusal,
+  type WorktreeGitLockDetails,
+} from './git-index-lock.js';
+
+export {
+  DISPOSABLE_IGNORED_ROOTS,
+  DISPOSABLE_IGNORED_SUBPATHS,
+  WORKTREE_GIT_LOCKED_CODE,
+  disposableSubpathsUnderIgnoredDir,
+  isCollapsedIgnoredDirOnlyDisposable,
+  isDisposableIgnoredEntry,
+  type WorktreeGitLockDetails,
+};
 
 const debugLogger = createDebugLogger('GIT_WORKTREE_SERVICE');
 
@@ -140,23 +165,6 @@ export class WorktreeDirtyCarryConflictError extends Error {
     this.restoreFailed = options?.restoreFailed ?? false;
   }
 }
-
-/**
- * Ignored directories whose contents are regenerable build or
- * dependency output. They are exempt from the ignored-content check in
- * {@link worktreeHasWork} so a checkout where an agent ran `npm install`
- * or a build stays cleanable; every other ignored entry (agent artifacts
- * like `.qwen/pr-drafts/`) still counts as work. An entry matches when
- * its first path segment is in the set (root output, `node_modules/…`)
- * or when it is an ignored directory whose last segment is in the set
- * (a monorepo's `packages/app/node_modules/`); a nested ignored file
- * outside those trees still counts as work.
- */
-export const DISPOSABLE_IGNORED_ROOTS: ReadonlySet<string> = new Set([
-  'node_modules',
-  'dist',
-  'coverage',
-]);
 
 /**
  * One path of the dirty overlay a creation carried, with the content
@@ -800,7 +808,9 @@ export async function worktreeHasPopulatedGitlink(
 export async function worktreeHasWork(
   worktreePath: string,
   carriedEntries?: readonly CarriedEntry[],
+  options?: { worktreeRoot?: string },
 ): Promise<boolean> {
+  const worktreeRoot = options?.worktreeRoot;
   // A hidden index bit (assume-unchanged / skip-worktree) hides a path's
   // worktree changes from `git status`, so a session edit under such a bit
   // would read clean and be deleted bare. Refuse on any hidden bit before
@@ -824,6 +834,7 @@ export async function worktreeHasWork(
     return hasNonCarriedWork(
       worktreePath,
       new Map(carriedEntries.map((e) => [e.path, e])),
+      worktreeRoot,
     );
   }
   try {
@@ -857,7 +868,16 @@ export async function worktreeHasWork(
           WORKTREE_SESSION_TMP_PATTERN.test(entry))
       ) {
         waived = 'session-marker';
-      } else if (status === '!!' && isDisposableIgnoredEntry(entry)) {
+      } else if (
+        status === '!!' &&
+        (isDisposableIgnoredEntry(entry, worktreeRoot) ||
+          (await isCollapsedIgnoredDirOnlyDisposable(
+            worktreePath,
+            entry,
+            (rel) => isSymlinkEntry(worktreePath, rel),
+            worktreeRoot,
+          )))
+      ) {
         waived = 'disposable-output';
       } else if (
         (status === '!!' || status === '??') &&
@@ -932,6 +952,7 @@ function carriedEntryMatches(
 async function hasNonCarriedWork(
   worktreePath: string,
   carried: ReadonlyMap<string, CarriedEntry>,
+  worktreeRoot?: string,
 ): Promise<boolean> {
   try {
     await fs.access(path.join(worktreePath, '.git'));
@@ -1011,7 +1032,16 @@ async function hasNonCarriedWork(
           WORKTREE_SESSION_TMP_PATTERN.test(entry))
       ) {
         waived = 'session-marker';
-      } else if (status === '!!' && isDisposableIgnoredEntry(entry)) {
+      } else if (
+        status === '!!' &&
+        (isDisposableIgnoredEntry(entry, worktreeRoot) ||
+          (await isCollapsedIgnoredDirOnlyDisposable(
+            worktreePath,
+            entry,
+            (rel) => isSymlinkEntry(worktreePath, rel),
+            worktreeRoot,
+          )))
+      ) {
         waived = 'disposable-output';
       } else if (
         (status === '!!' || status === '??') &&
@@ -1031,28 +1061,6 @@ async function hasNonCarriedWork(
     );
     return true;
   }
-}
-
-/**
- * Disposable build output at the root (`node_modules/`) or as a workspace
- * package's own ignored directory (`packages/app/node_modules/`). That nested
- * rendering depends on how the ignore rule is spelled rather than holding for
- * every monorepo: git collapses the entry to `!! <dir>/` only when a rule
- * matches the *directory* itself (`node_modules/`, or a bare `node_modules`).
- * A rule matching the directory's *contents* instead (a package-local
- * `node_modules/**`) makes git list them individually
- * (`!! packages/app/node_modules/x/`), whose last segment is not in the set,
- * so such a tree still counts as work (the reaper snapshots it before
- * deleting). The snapshot's exclusion matcher reads the same listing, so it
- * archives exactly this content rather than dropping it (R6-1).
- */
-export function isDisposableIgnoredEntry(entry: string): boolean {
-  const segments = entry.replace(/\/$/, '').split('/');
-  if (DISPOSABLE_IGNORED_ROOTS.has(segments[0] ?? '')) return true;
-  return (
-    entry.endsWith('/') &&
-    DISPOSABLE_IGNORED_ROOTS.has(segments[segments.length - 1] ?? '')
-  );
 }
 
 /**
@@ -1885,6 +1893,7 @@ export interface CreateWorktreeResult {
    * failures, which callers map to a server fault.
    */
   code?: string;
+  gitLock?: WorktreeGitLockDetails;
   /**
    * Repo-relative paths the dirty carry applied (tracked + untracked),
    * present when carryDirtyState was requested. A prepared-worktree
@@ -2299,31 +2308,18 @@ export class GitWorktreeService {
     repoTop: string;
     captureError: string | null;
     unmergedIndex: boolean;
+    gitLock: WorktreeGitLockDetails | null;
   }> {
     // NOTE: `git stash create` does NOT support --include-untracked;
     // untracked files are handled separately via file copy.
-    let stashCommit = '';
-    let captureError: string | null = null;
+    const captured = await captureStashCreateSafe(
+      this.sourceRepoPath,
+      carryApplyErrorDetection,
+    );
+    const { stashCommit, captureError } = captured;
+    let { gitLock } = captured;
     let unmergedIndex = false;
-    try {
-      // Judge `stash create` by its real exit status, not stderr presence:
-      // some git builds (e.g. 2.39.5 with a held index.lock) exit non-zero
-      // writing NOTHING to either stream, which simple-git's default
-      // detection resolves as an empty "nothing to carry" (R8-6). A dedicated
-      // instance with exit-code detection surfaces that silent failure so a
-      // carry-requesting caller refuses instead of silently dropping the
-      // tracked overlay. It still calls `.stash(['create'])`, so the mocked
-      // getGit().stash seam in the unit tests is unchanged.
-      const { simpleGit } = await loadSimpleGit();
-      const captureGit = simpleGit(this.sourceRepoPath, {
-        errors: carryApplyErrorDetection,
-      }).env(gitEnv());
-      stashCommit = (await captureGit.stash(['create'])).trim();
-    } catch (error) {
-      // An environment failure (held index.lock, read-only git dir) is NOT
-      // "nothing to carry": record it so a carry-requesting caller refuses
-      // instead of moving the session without the user's tracked edits.
-      captureError = error instanceof Error ? error.message : String(error);
+    if (captureError !== null) {
       // `stash create` also fails on an unmerged index (an in-progress merge
       // or rebase). That is a state the user can clear, not a daemon fault:
       // distinguish it so a carry-requesting caller answers a readable 409
@@ -2334,6 +2330,12 @@ export class GitWorktreeService {
         .raw(['ls-files', '-u'])
         .catch(() => '');
       unmergedIndex = unmerged.trim().length > 0;
+      if (!unmergedIndex && gitLock === null) {
+        gitLock = await classifyGitIndexLockFailure(
+          this.sourceRepoPath,
+          captureError,
+        );
+      }
     }
     // The tracked paths the stash carries, so a rollback can exempt
     // exactly the carried overlay from its cleanliness gate.
@@ -2384,6 +2386,7 @@ export class GitWorktreeService {
       repoTop: repoTop ?? this.sourceRepoPath,
       captureError,
       unmergedIndex,
+      gitLock,
     };
   }
 
@@ -4025,6 +4028,18 @@ export class GitWorktreeService {
           code: 'invalid_worktree_root',
         };
       }
+      if (options?.carryDirtyState === true) {
+        const dirtySource = options.dirtyStateSource ?? this.sourceRepoPath;
+        const preflightRefusal = await raceWithAbort(signal, () =>
+          probeWorktreeCarryPreflightRefusal(dirtySource, {
+            knownGitDir:
+              dirtySource === this.sourceRepoPath && rawGitDir
+                ? rawGitDir
+                : undefined,
+          }),
+        );
+        if (preflightRefusal !== null) return preflightRefusal;
+      }
       await fs.mkdir(worktreesDir, { recursive: true });
       signal?.throwIfAborted();
       // Keep managed checkouts out of the parent repo's status and file walks.
@@ -4099,7 +4114,10 @@ export class GitWorktreeService {
                 'Resolve or abort it before starting a worktree session.',
             };
           }
-          // A genuine environment fault (held index.lock, read-only git dir)
+          if (dirtyState.gitLock !== null) {
+            return buildWorktreeGitLockedRefusal(dirtyState.gitLock);
+          }
+          // A genuine environment fault (read-only git dir, unwritable objects)
           // keeps the hard refusal so a session is never relocated without
           // the user's tracked edits.
           return {
@@ -5567,7 +5585,8 @@ export class GitWorktreeService {
    * carried, which the source checkout still holds. Any other file
    * refuses the removal. Callers: the branch-worktree route cleanup and
    * the startup journal recovery, both passing the journal's
-   * `carriedPaths` and `worktreeBranch !== ''` ownership.
+   * `carriedPaths` and a named branch. Sub-session rollback uses
+   * owner-or-null, no overlay, `branchOwned = false`, pre-admission.
    */
   async removePreparedUserWorktree(
     slug: string,

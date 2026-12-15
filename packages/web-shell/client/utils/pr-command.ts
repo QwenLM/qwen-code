@@ -131,7 +131,11 @@ export function canonicalPrUrl(
 }
 
 /**
- * Mirrors core `canonicalSessionPrUrl` for same-PR equality checks.
+ * Same-PR equality key, by the rule of core `canonicalSessionPrUrl`: host
+ * and path case, trailing slashes, the query and the fragment never change
+ * which PR a URL names. A URL the parser refuses is keyed by the same rule,
+ * and surrounding whitespace is ignored as the parser ignores it. Core's
+ * fallback keeps such a URL's query, fragment and whitespace.
  */
 export function canonicalSessionPrUrl(url: string): string {
   try {
@@ -140,7 +144,11 @@ export function canonicalSessionPrUrl(url: string): string {
       .toLowerCase()
       .replace(/\/+$/, '');
   } catch {
-    return url.trim();
+    return url
+      .trim()
+      .toLowerCase()
+      .replace(/[?#].*$/, '')
+      .replace(/\/+$/, '');
   }
 }
 
@@ -226,11 +234,10 @@ export async function executeDirectPrCommand(
   const status = await client
     .sessionStatus(sessionId, clientId)
     .catch(() => undefined);
-  if (status?.prsUnreadable) {
-    return {
-      message: `${t('prCommand.readFailed')}\n${t('prCommand.usage')}`,
-    };
-  }
+  // Explicit `/pr <number | url>` proceeds even when `status?.prsUnreadable`
+  // is set, matching CLI `/pr` and `BindSessionPrDialog` so a corrupt sidecar
+  // can be recovered instead of deadlocking. Real non-ENOENT I/O errors still
+  // fail inside `upsertSessionPr` on the metadata PATCH route.
   const beforePrs = status?.prs;
   const effectiveWorktreePath = worktreePath ?? status?.worktree?.path;
 

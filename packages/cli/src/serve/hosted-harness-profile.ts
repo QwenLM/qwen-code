@@ -14,6 +14,7 @@ import { resolveHostedHarnessWorkUrl } from './hosted-harness-work-poll.js';
 import { isLoopbackBind } from './loopback-binds.js';
 
 const HOSTED_HARNESS_MAX_SESSIONS_ENV = 'QWEN_HOSTED_HARNESS_MAX_SESSIONS';
+const HOSTED_HARNESS_MAX_TURNS_ENV = 'QWEN_HOSTED_HARNESS_MAX_TURNS';
 export const HOSTED_HARNESS_DRAIN_TIMEOUT_MS_ENV =
   'QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS';
 export const DEFAULT_HOSTED_HARNESS_DRAIN_TIMEOUT_MS = 45_000;
@@ -28,14 +29,21 @@ export function isHostedHarnessPullMode(
   );
 }
 
-export function hostedHarnessMaxSessions(): number | undefined {
-  const value = process.env[HOSTED_HARNESS_MAX_SESSIONS_ENV];
+function positiveLimit(name: string): number | undefined {
+  const value = process.env[name];
   if (value === undefined) return undefined;
   if (!/^[1-9][0-9]{0,8}$/u.test(value))
-    throw new Error(
-      `${HOSTED_HARNESS_MAX_SESSIONS_ENV} must be a positive integer.`,
-    );
+    throw new Error(`${name} must be a positive integer.`);
   return Number(value);
+}
+
+export function hostedHarnessMaxSessions(): number | undefined {
+  return positiveLimit(HOSTED_HARNESS_MAX_SESSIONS_ENV);
+}
+
+/** Turns this Harness runs at once before the control plane holds its prompts back. */
+export function hostedHarnessMaxTurns(): number | undefined {
+  return positiveLimit(HOSTED_HARNESS_MAX_TURNS_ENV);
 }
 
 export function hostedHarnessDrainTimeoutMs(
@@ -139,5 +147,6 @@ export function validateHostedHarnessProfile(
       );
   }
   hostedHarnessMaxSessions();
+  hostedHarnessMaxTurns();
   hostedHarnessDrainTimeoutMs();
 }

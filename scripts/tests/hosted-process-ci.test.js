@@ -7,10 +7,12 @@
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -28,20 +30,12 @@ const hostedActive = "${{ steps.hosted_shard.outputs.active == 'true' }}";
 const hostedGateShards = {
   'Run Runtime Broker fault gates': 'runtime-relay',
   'Verify Hosted admission gates': 'workflow-extensions',
-  'Verify O4 filesystem process and capacity gates': 'workspace',
+  'Verify O4 filesystem process and capacity gates': 'runtime-relay',
 };
-const hostedGateCondition = (shard) => {
-  const owner = "matrix.shard == '" + shard + "'";
-  const scope =
-    shard === 'workspace'
-      ? owner
-      : '(' + owner + " || steps.hosted_shard.outputs.sharded == 'false')";
-  return (
-    "${{ !cancelled() && steps.managed_dependencies.outcome == 'success' && " +
-    scope +
-    ' }}'
-  );
-};
+const hostedGateCondition = (shard) =>
+  "${{ !cancelled() && steps.managed_dependencies.outcome == 'success' && (matrix.shard == '" +
+  shard +
+  "' || steps.hosted_shard.outputs.sharded == 'false') }}";
 const focused = 'test:integration:hosted:sandbox:none';
 const windowsRun = [
   `npm run ${focused} -- --reporter=default --reporter=json --outputFile.json=hosted-process-suite.json`,
@@ -321,7 +315,13 @@ describe('Hosted real-process gates', () => {
       ci.jobs.test_build.steps.find((step) => step.name === 'Build').run,
     ).toBe('node scripts/ci-build-cache.mjs build .qwen-build-cache');
     const buildCache = read('scripts/ci-build-cache.mjs');
-    expect(buildCache).toContain("run('npm run build')");
+    // #20179 added the test-tree env argument to the build invocation. Pin that
+    // exact shape: a looser command-only pin would also accept a different
+    // argument object and stop constraining the axis #20179 introduced.
+    expect(buildCache).toContain("run('npm run build', testTreeEnv)");
+    // Pin the env value too: the exact call shape alone still accepts a wrong
+    // QWEN_CI_TEST_TREE, which is the other half of the same axis.
+    expect(buildCache).toContain("QWEN_CI_TEST_TREE: '1'");
     expect(buildCache).toContain("run('npm run bundle')");
     const run = job.steps.find(
       (step) => step.name === 'Run required no-AK integration gate',
@@ -425,7 +425,10 @@ describe('Hosted real-process gates', () => {
     expect(job.services).toBeUndefined();
     expect(job.if).toBe("${{ inputs.tier != 'fast' }}");
     const shards = Object.keys(hostedRoster);
-    expect(shards).toHaveLength(3);
+    expect(shards).toHaveLength(4);
+    expect(hostedRoster['public-workspace']).toEqual([
+      'com.alibaba.qwen.code.managedagent.HostedPublicWorkspaceIT',
+    ]);
     expect(job.strategy).toEqual({
       'fail-fast': false,
       matrix: { shard: shards },
@@ -462,6 +465,7 @@ describe('Hosted real-process gates', () => {
     expect(nonHostedLane.strategy.matrix.suite).toEqual([
       'unit',
       'integration',
+      'persistence',
     ]);
     expect(
       nonHostedLane.steps.find(
@@ -536,10 +540,9 @@ describe('Hosted real-process gates', () => {
     // it would narrow the run unrecorded.
     const selection = /it\.test|includesFile|excludesFile|<test>/;
     expect(
-      read('.github/workflows/sdk-java.yml').replace(
-        'selection+=("-Dit.test=${HOSTED_SELECTOR}")',
-        '',
-      ),
+      read('.github/workflows/sdk-java.yml')
+        .replace('selection+=("-Dit.test=${HOSTED_SELECTOR}")', '')
+        .replace('integration_flags+=("-Dit.test=${selector}")', ''),
     ).not.toMatch(selection);
     const multiNode = pom
       .split('<id>event-transport-multi-node-gates</id>')[1]
@@ -580,18 +583,19 @@ describe('Hosted real-process gates', () => {
         'packages/managed-agent-server/verification/src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension',
       ).trim(),
     ).toBe('com.alibaba.qwen.code.managedagent.HostedMySqlIsolationExtension');
-    // The non-Hosted MySQL job must not narrow its selection either, or an IT outside
-    // the Hosted family would silently run nowhere.
+    // Only the complete source-derived shard selector may narrow ordinary MySQL.
     const mysqlRun = java.jobs['mysql-integration'].steps.find(
       (step) =>
         step.name ===
         'Install and verify Managed Agent dependencies, tests, Checkstyle, and MySQL integration',
     );
     expect(mysqlRun.run).toContain('-Pmysql-integration');
-    expect(mysqlRun.run).not.toContain('-Dit.test');
-    // The H2 unit suite belongs to the non-Hosted profile: the Hosted job's
-    // three Maven steps would each repeat it. Both engine legs run it, so this
-    // lane pays that suite twice — the accepted cost of keeping MariaDB covered.
+    expect(mysqlRun.run).toContain('mysql-shard-selector');
+    expect(mysqlRun.run.match(/-Dit\.test/g)).toHaveLength(1);
+    expect(mysqlRun.run).toContain(
+      'integration_flags+=("-Dit.test=${selector}")',
+    );
+    // Only the unit leg runs the H2 suite. Each Hosted profile must skip it.
     const profile = (id) =>
       pom.split(`<id>${id}</id>`)[1].split('</profile>')[0];
     const skipsUnits =
@@ -646,10 +650,13 @@ describe('Hosted real-process gates', () => {
     // integration-test step.
     const mysqlCheck =
       nonHostedLane.steps[nonHostedLane.steps.indexOf(mysqlRun) + 1];
-    expect(mysqlCheck.run).toBe(
+    expect(mysqlCheck.run).toContain('mysql-shard "${MYSQL_SHARD}"');
+    expect(mysqlCheck.run).toContain(
       'node scripts/check-failsafe-reports.js non-hosted packages/managed-agent-server',
     );
-    expect(mysqlCheck.if).toBe("${{ matrix.suite == 'integration' }}");
+    expect(mysqlCheck.if).toBe(
+      "${{ matrix.suite != 'unit' && steps.managed_validation.outputs.mode != 'skip' }}",
+    );
     expect(mysqlCheck['continue-on-error']).toBeUndefined();
     expect(job.steps[job.steps.indexOf(run) + 1]).toBe(coverage);
     expect(coverage['continue-on-error']).toBeUndefined();
@@ -685,7 +692,7 @@ describe('Hosted real-process gates', () => {
     expect(
       job.steps.find((step) => step.name === 'Upload O4 gate reports').if,
     ).toBe(
-      "${{ always() && steps.o4_mysql.outcome != 'skipped' && matrix.shard == 'workspace' }}",
+      "${{ always() && steps.o4_mysql.outcome != 'skipped' && steps.hosted_shard.outputs.active == 'true' }}",
     );
     expect(upload.with.path).toContain('failsafe-reports');
     // The admission and O4 steps both run `clean verify` on the module, so
@@ -791,7 +798,7 @@ describe('Hosted real-process gates', () => {
     );
   });
 
-  it('selects all three class rosters and runs legacy refs on Workspace only', () => {
+  it('selects four Hosted rosters and respects three-shard and unsharded releases', () => {
     const steps = java.jobs['hosted-harness-mysql'].steps;
     const detect = steps.find((step) => step.id === 'hosted_shard');
     const select = steps.find((step) => step.id === 'hosted_selector');
@@ -799,7 +806,7 @@ describe('Hosted real-process gates', () => {
       steps.findIndex((step) => step.name === 'Checkout') + 1,
     );
     expect(select.if).toBe(
-      "${{ steps.hosted_shard.outputs.sharded == 'true' }}",
+      "${{ steps.hosted_shard.outputs.active == 'true' && steps.hosted_shard.outputs.sharded == 'true' }}",
     );
     for (const name of [
       'Disk floor gate (self-hosted)',
@@ -843,6 +850,30 @@ describe('Hosted real-process gates', () => {
           'sharded=false',
         ]);
       }
+      mkdirSync(path.join(temp, 'scripts'));
+      const manifest = path.join(temp, 'scripts/hosted-failsafe-shards.json');
+      const legacy = structuredClone(hostedRoster);
+      legacy.workspace.push(...legacy['public-workspace']);
+      delete legacy['public-workspace'];
+      writeFileSync(manifest, JSON.stringify(legacy));
+      for (const shard of Object.keys(hostedRoster)) {
+        expect(runStep(detect, shard, temp)).toEqual([
+          'active=' + (shard !== 'public-workspace'),
+          'sharded=true',
+        ]);
+      }
+      writeFileSync(manifest, JSON.stringify({ ...legacy, unknown: [] }));
+      const result = spawnSync('bash', ['-e', '-c', detect.run], {
+        cwd: temp,
+        env: {
+          ...process.env,
+          HOSTED_SHARD: 'workspace',
+          GITHUB_OUTPUT: output,
+        },
+        encoding: 'utf8',
+      });
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain('Unsupported Hosted shard layout');
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
@@ -937,9 +968,10 @@ describe('Hosted real-process gates', () => {
     ['hosted-harness-mysql', 306, 339, 33],
     // Thirty deterministic E2E arms at 10 each plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
-    // bound-session rig at 10; the capped MySQL tool staging at 10; the
-    // allowance is ~13 minutes of setup plus 2.
-    ['hosted-failover-e2e', 330, 345, 15],
+    // bound-session rig at 10 plus the managed-local serve smoke at 10;
+    // the capped MySQL tool staging at 10; the allowance is ~13 minutes of
+    // setup plus 2.
+    ['hosted-failover-e2e', 340, 355, 15],
   ])(
     'keeps the %s job ceiling above its summed step ceilings',
     (name, steps, ceiling, allowance) => {
@@ -977,14 +1009,15 @@ describe('Hosted real-process gates', () => {
     expect(job.services).toBeUndefined();
     expect(job.env.QWEN_E2E_REGISTER_STORAGE).toBe('1');
     // Every arm the job runs has a row above, so none runs unpinned. The
-    // PR-watch bound-session rig is not one of the failover arm rows; it is
-    // pinned by its own case below.
+    // PR-watch bound-session rig and the managed-local serve smoke are not
+    // failover arm rows; each is pinned by its own case below.
     expect(
       job.steps
         .filter(
           (step) =>
             /^Run .* E2E$/.test(step.name ?? '') &&
-            step.name !== 'Run managed PR-watch bound-session E2E',
+            step.name !== 'Run managed PR-watch bound-session E2E' &&
+            step.name !== 'Run managed-local serve smoke E2E',
         )
         .map((step) => step.name)
         .sort(),
@@ -1052,6 +1085,42 @@ describe('Hosted real-process gates', () => {
     expect(step.if).toBe(
       "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}",
     );
+  });
+
+  it('pins the managed-local serve smoke into the Hosted failover job', () => {
+    const script = 'test:e2e:managed-local-smoke';
+    expect(pkg.scripts[script]).toBe(
+      'node scripts/run-managed-local-smoke.mjs',
+    );
+    expect(
+      existsSync(
+        new URL('../../scripts/run-managed-local-smoke.mjs', import.meta.url),
+      ),
+    ).toBe(true);
+    const job = java.jobs['hosted-failover-e2e'];
+    const step = job.steps.find(
+      (s) => s.name === 'Run managed-local serve smoke E2E',
+    );
+    expect(step).toBeDefined();
+    expect(step.run).toContain(`npm run ${script}`);
+    expect(step['timeout-minutes']).toBe(10);
+    expect(step['continue-on-error']).toBeUndefined();
+    const bundle = job.steps.findIndex(
+      (s) => s.name === 'Install, build and bundle CLI',
+    );
+    const pack = job.steps.findIndex(
+      (s) => s.name === 'Package the Managed Agent server',
+    );
+    const install = job.steps.findIndex(
+      (s) => s.name === 'Install MySQL binaries for the failover E2E',
+    );
+    expect(bundle).toBeGreaterThan(-1);
+    expect(pack).toBeGreaterThan(bundle);
+    expect(install).toBeGreaterThan(pack);
+    const smokeIndex = job.steps.indexOf(step);
+    expect(smokeIndex).toBeGreaterThan(pack);
+    expect(smokeIndex).toBeLessThan(install);
+    expect(step.if).toBe('${{ !cancelled() }}');
   });
 
   it.each(failoverArms)(
@@ -1681,11 +1750,16 @@ describe('Hosted real-process gates', () => {
   // provisionally reserves 200s (141s measured on one macOS host), so it
   // becomes 10748s until CI measures it. The ACP end-to-end fixture
   // provisionally reserves 180s (its 120s method ceiling plus 60s for
-  // process/context cleanup), so it becomes 10928s until CI measures it. The
-  // largest ceiling (900s) plus that healthy sum still fits the fork. A
-  // larger ceiling lets failsafe kill the fork mid-run, and the classes left
-  // unrun never report, failing the gate undiagnosably (#13780).
-  const hostedForkHealthySeconds = 10928;
+  // process/context cleanup), so it becomes 10928s until CI measures it.
+  // HostedCleanupRetentionMySqlIT expanded to 21 cases in #19397 and measured
+  // 146.5s on Linux CI (run 47820205631, runtime-relay shard); moving its
+  // booking from 60s to 300s (~2x measured) adds 240s, bringing the healthy
+  // sum to 11168s. The largest ceiling (900s) plus that healthy sum still fits
+  // the fork. A larger ceiling lets failsafe kill the fork mid-run, and the
+  // classes left unrun never report, failing the gate undiagnosably (#13780).
+  // Keep the existing margin until CI measures the two remaining Hosted
+  // cleanup cases and the move of the burst test to the ordinary MySQL job.
+  const hostedForkHealthySeconds = 11168;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1752,7 +1826,6 @@ describe('Hosted real-process gates', () => {
       'HostedCleanupRetentionMySqlIT',
       'HostedClientFilesRelayIT',
       'HostedCommittedEventLineReplayIT',
-      'HostedConcurrentTurnBurstMySqlIT',
       'HostedExtensionsIT',
       'HostedHarnessMySqlIT',
       'HostedHookCancelFaultGatesIT',
@@ -1852,13 +1925,23 @@ describe('Hosted real-process gates', () => {
     },
   );
 
-  // The Hosted*IT classes share one fork, and Spring caches a test context
-  // for the rest of it. A Managed Agent context's recovery scans cover
-  // every tenant of its schema, so one left open on the shared MySQL schema
-  // claims the work of the classes that run after it. A context inherited
-  // from a base class or a meta-annotation is not seen here; none exists.
-  it('closes the Spring test context each Hosted IT class declares', () => {
-    const contexts = hostedTestClasses()
+  it('runs the inherited cleanup tests only in the ordinary MySQL job', () => {
+    expect(hostedTestSource('CleanupRetentionMySqlIT')).toMatch(
+      /class CleanupRetentionMySqlIT\s+extends HostedCleanupRetentionTest\b/,
+    );
+    expect(hostedTestSource('HostedCleanupRetentionMySqlIT')).not.toContain(
+      'extends HostedCleanupRetentionTest',
+    );
+  });
+
+  // Spring caches contexts for the rest of the fork. Stop recovery scans
+  // before the shared schema is reused or the burst database is dropped.
+  it('closes the Spring contexts declared by Hosted and burst tests', () => {
+    const burst = 'ConcurrentTurnBurstMySqlIT';
+    const contexts = [
+      ...hostedTestClasses(),
+      { name: burst, file: hostedTestPath(burst) },
+    ]
       .map(({ name, file }) => {
         const code = javaCode(read(file));
         const declaration = code.search(new RegExp(`\\bclass\\s+${name}\\b`));
@@ -1882,10 +1965,7 @@ describe('Hosted real-process gates', () => {
         ),
       );
     expect(contexts.map(({ name }) => name)).toEqual(
-      expect.arrayContaining([
-        'HostedConcurrentTurnBurstMySqlIT',
-        'HostedWorkspaceRecoveryWorkerIT',
-      ]),
+      expect.arrayContaining([burst, 'HostedWorkspaceRecoveryWorkerIT']),
     );
     for (const { name, header } of contexts) {
       const dirties = header.match(

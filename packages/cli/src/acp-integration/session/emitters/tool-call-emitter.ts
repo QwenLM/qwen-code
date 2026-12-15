@@ -25,12 +25,12 @@ import type {
 import {
   formatVisionBridgeNoticeDisplay,
   isVisionBridgeNoticeDisplay,
-  toolResultBoundaryArtifact,
-  ToolNames,
-  Kind,
-  createToolLifecycle,
-  createDebugLogger,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
+import { toolResultBoundaryArtifact } from '@qwen-code/qwen-code-core/tools/tool-result-boundary-diagnostics.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { Kind } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { createToolLifecycle } from '@qwen-code/qwen-code-core/telemetry/tool-lifecycle.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   createTranscriptToolLifecycleUpdate,
   createTranscriptToolCallResultUpdate,
@@ -357,11 +357,16 @@ export class ToolCallEmitter extends BaseEmitter {
       toolName,
       subagentMeta,
     );
+    const isTodoWrite = this.isTodoWriteTool(toolName);
+    const todoWriteTitle = isTodoWrite
+      ? this.resolveToolMetadata(toolName, undefined).title
+      : undefined;
     const update = createTranscriptToolCallResultUpdate({
       toolName,
       callId,
       success: false,
       errorMessage: error.message,
+      ...(isTodoWrite ? { title: todoWriteTitle, kind: 'think' as const } : {}),
       extra: {
         ...timing,
         ...subagentMeta,
@@ -369,15 +374,7 @@ export class ToolCallEmitter extends BaseEmitter {
         ...(provenance.serverId ? { serverId: provenance.serverId } : {}),
       },
     });
-    if (!this.isTodoWriteTool(toolName)) {
-      await this.sendUpdate(update);
-      return;
-    }
-    // A todo_write never emits a tool_call start frame, so channel transports
-    // have no remembered kind to fall back on and drop a kindless update.
-    // `think` matches the kind ACP receives for TodoWriteTool's `Kind.Think`.
-    const { title } = this.resolveToolMetadata(toolName, undefined);
-    await this.sendUpdate({ ...update, title, kind: 'think' });
+    await this.sendUpdate(update);
   }
 
   /**

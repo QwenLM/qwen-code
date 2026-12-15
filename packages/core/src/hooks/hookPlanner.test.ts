@@ -233,6 +233,54 @@ describe('HookPlanner', () => {
       ]);
     });
 
+    it('keeps copies with different if conditions apart', () => {
+      const guard = (condition?: string) =>
+        entry(PreToolUse, {
+          config: {
+            type: HookType.Command,
+            command: 'guard.sh',
+            if: condition,
+          },
+        });
+      const judge = (condition?: string) =>
+        entry(PreToolUse, {
+          config: { type: HookType.Prompt, prompt: 'Safe?', if: condition },
+        });
+      register(
+        guard(),
+        guard(''),
+        guard('Bash(rm *)'),
+        guard('Bash(git *)'),
+        guard('Bash(git *)'),
+        judge('Bash(rm *)'),
+        judge('Edit'),
+      );
+
+      const result = planner.createExecutionPlan(PreToolUse);
+
+      expect(
+        result!.hookConfigs.map((config) => (config as { if?: string }).if),
+      ).toEqual([undefined, 'Bash(rm *)', 'Bash(git *)', 'Bash(rm *)', 'Edit']);
+    });
+
+    it('merges a copy whose if is malformed with the copy without one', () => {
+      const guard = (condition?: string) =>
+        entry(PreToolUse, {
+          config: {
+            type: HookType.Command,
+            command: 'guard.sh',
+            if: condition,
+          },
+        });
+      register(guard(), guard('Bash(rm *'), guard('  '), guard('Bash(rm *)'));
+
+      const result = planner.createExecutionPlan(PreToolUse);
+
+      expect(
+        result!.hookConfigs.map((config) => (config as { if?: string }).if),
+      ).toEqual([undefined, 'Bash(rm *)']);
+    });
+
     it.each([
       ...[
         HookEventName.FileChanged,

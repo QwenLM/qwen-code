@@ -1,11 +1,13 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.SshWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -139,6 +141,70 @@ public class WorkspaceFileStore {
         }
     }
 
+    /**
+     * Reads a root Workspace's instruction files for the one-time import,
+     * outside any transaction and without an actor: the caller has already
+     * decided the Workspace is the one to import. Returns null when this
+     * server cannot read the storage; any other failure throws.
+     */
+    public List<InstructionTexts.InstructionFile> instructionFiles(String tenant, String workspaceId) {
+        WorkspaceStorageKindGuard.requireFreshTransaction();
+        var rows = jdbc.queryForList("SELECT w.workspace_generation, w.storage_id, s.storage_kind FROM ma_workspace w"
+                + " JOIN ma_storage s ON s.tenant_id = w.tenant_id AND s.storage_id = w.storage_id"
+                + " WHERE w.tenant_id = ? AND w.workspace_id = ? AND w.workspace_kind = 'ROOT' AND w.state = 'ACTIVE'",
+                tenant, workspaceId);
+        if (rows.size() != 1) {
+            throw unavailable();
+        }
+        String kind = (String) rows.getFirst().get("storage_kind");
+        if (!"LOCAL".equals(kind) && !"SSH_LOCAL".equals(kind)) {
+            return null;
+        }
+        var binding = new ContextBinding(tenant, workspaceId,
+                ((Number) rows.getFirst().get("workspace_generation")).longValue(),
+                (String) rows.getFirst().get("storage_id"), ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
+        Map<String, Object> files = Map.of("protocolVersion", 1, "operation", "instructions");
+        if (!reads.tryAcquire()) {
+            throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
+        }
+        try {
+            var result = "SSH_LOCAL".equals(kind) ? ssh.files(binding, files)
+                    : local(guard.fileRootForRead(binding), binding, null, files);
+            if (!(result.get("files") instanceof Map<?, ?> contents)
+                    || !Integer.valueOf(1).equals(mapper.convertValue(contents.get("protocolVersion"), Integer.class))) {
+                throw unavailable();
+            }
+            var read = mapper.convertValue(contents.get("files"), InstructionTexts.InstructionFile[].class);
+            if (read == null) {
+                throw unavailable();
+            }
+            return List.of(read);
+        } catch (IllegalArgumentException | NullPointerException error) {
+            throw unavailable();
+        } finally {
+            reads.release();
+        }
+    }
+
+    private Map<String, Object> local(Map<String, String> root, ContextBinding binding,
+            Map<String, Object> sessionFileScope, Map<String, Object> files) {
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("protocolVersion", 1);
+        request.put("operation", "probe");
+        request.put("nodeId", "local-files");
+        request.put("stateDirectory", properties.getRuntimeBroker().getStateDirectory());
+        request.put("root", root.get("root"));
+        request.put("allowedRoots", List.of(root.get("root")));
+        request.put("cwdRelative", binding.getCwdRelative());
+        request.put("localRootIdentity", Map.of("device", root.get("device"), "inode", root.get("inode")));
+        if (sessionFileScope != null) {
+            request.put("sessionFileScope", sessionFileScope);
+        }
+        request.put("files", files);
+        return localFiles.readFiles(properties.getRuntimeBroker().getNodeExecutable(),
+                properties.getRuntimeBroker().getWorkerEntry(), request);
+    }
+
     record Scope(ContextBinding binding, String kind, String revision, Map<String, Object> sessionFileScope, Long mountRevision) {
     }
 
@@ -160,21 +226,7 @@ public class WorkspaceFileStore {
                 result = ssh.files(before.binding(), files);
             } else if ("LOCAL".equals(before.kind())) {
                 var root = guard.fileRoot(before.binding());
-                Map<String, Object> request = new LinkedHashMap<>();
-                request.put("protocolVersion", 1);
-                request.put("operation", "probe");
-                request.put("nodeId", "local-files");
-                request.put("stateDirectory", properties.getRuntimeBroker().getStateDirectory());
-                request.put("root", root.get("root"));
-                request.put("allowedRoots", List.of(root.get("root")));
-                request.put("cwdRelative", before.binding().getCwdRelative());
-                request.put("localRootIdentity", Map.of("device", root.get("device"), "inode", root.get("inode")));
-                if (before.sessionFileScope() != null) {
-                    request.put("sessionFileScope", before.sessionFileScope());
-                }
-                request.put("files", files);
-                result = localFiles.readFiles(properties.getRuntimeBroker().getNodeExecutable(),
-                        properties.getRuntimeBroker().getWorkerEntry(), request);
+                result = local(root, before.binding(), before.sessionFileScope(), files);
                 if (!root.equals(guard.fileRoot(before.binding()))) {
                     throw changed();
                 }

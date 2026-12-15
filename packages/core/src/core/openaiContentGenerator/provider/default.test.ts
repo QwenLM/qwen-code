@@ -687,6 +687,49 @@ describe('DefaultOpenAICompatibleProvider', () => {
       expect(result['reasoning']).toEqual({ effort: 'max' });
     });
 
+    it.each([
+      ['qwen4-35b-a3b', 'low', 'low'],
+      ['qwen4-35b-a3b', 'high', 'high'],
+      ['qwen4-35b-a3b', 'xhigh', 'xhigh'],
+      ['qwen4-35b-a3b', 'medium', 'high'],
+      ['qwen4-35b-a3b', 'max', 'xhigh'],
+      ['Qwen4-35B-A3B-Q4_K_M', 'low', 'low'],
+      ['qwen4-max', 'medium', 'high'],
+      ['qwen3.8-max', 'low', 'low'],
+      ['qwen3.8-flash', 'medium', 'medium'],
+    ])(
+      'flattens tiered Qwen %s effort %s to top-level reasoning_effort %s on generic endpoints',
+      (model, effort, expected) => {
+        const result = build(hello(model, { reasoning: { effort } }));
+
+        expect(result['reasoning_effort']).toBe(expected);
+        expect(result['reasoning']).toBeUndefined();
+      },
+    );
+
+    it('keeps nested reasoning for tiered Qwen models on OpenRouter or with raw overrides', () => {
+      const openRouterResult = build(
+        hello('qwen4-35b-a3b', { reasoning: { effort: 'low' } }),
+        providerWith({ baseUrl: 'https://openrouter.ai/api/v1' }),
+      );
+      expect(openRouterResult['reasoning']).toEqual({ effort: 'low' });
+      expect(openRouterResult['reasoning_effort']).toBeUndefined();
+
+      const withSampling = build(
+        hello('qwen4-35b-a3b', { reasoning: { effort: 'low' } }),
+        providerWith({ samplingParams: { reasoning: { effort: 'low' } } }),
+      );
+      expect(withSampling['reasoning']).toEqual({ effort: 'low' });
+      expect(withSampling['reasoning_effort']).toBeUndefined();
+
+      const withExtraEffort = build(
+        hello('qwen4-35b-a3b', { reasoning: { effort: 'low' } }),
+        providerWith({ extra_body: { reasoning_effort: 'xhigh' } }),
+      );
+      expect(withExtraEffort['reasoning_effort']).toBe('xhigh');
+      expect(withExtraEffort['reasoning']).toBeUndefined();
+    });
+
     it('should merge extra_body into the request', () => {
       const p = providerWith({
         extra_body: {

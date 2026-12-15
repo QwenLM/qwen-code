@@ -35,6 +35,10 @@ import {
   TranscriptsUnavailableError,
 } from './lib/coverage.js';
 import {
+  buildCoverageOpener,
+  missingPlanCoverageEntry,
+} from './lib/coverage-disclosure.js';
+import {
   compressSummary,
   BASELINES,
   DIRECTIONS,
@@ -1495,6 +1499,8 @@ export interface ComposeReviewInput {
    * JSON by CLI callers.
    */
   prevLedger?: Partial<Ledger>;
+  /** Trusted-caller marker for isolated fork COMMENT-only publication; stripped from untrusted state JSON. */
+  isolatedForkPublication?: boolean;
   /**
    * The cumulative reverse-audit findings file at loop end — the same file
    * every round's `agent-prompt --findings` received, after the final merge.
@@ -5824,14 +5830,9 @@ function composeReviewBody(
     // recorded title could not vouch for leaves its Critical unverified.
     criticalsUnverified = criticalsNeedingVerify >= 1;
   } else if (!input.planPath) {
-    coverageEntries.push({
-      subject: 'coverage',
-      reason:
-        'no plan was given, so this run cannot show that any of the diff ' +
-        'was read',
-      subjectZh: '覆盖情况',
-      reasonZh: '未提供 plan，本次运行无法证明 diff 的任何部分被读过',
-    });
+    coverageEntries.push(
+      missingPlanCoverageEntry(input.isolatedForkPublication),
+    );
     criticalsUnverified = criticalsNeedingVerify >= 1;
   } else {
     try {
@@ -7658,19 +7659,11 @@ function composeReviewBody(
     missingReceipts.length > 0 ||
     uncoverable.length > 0 ||
     unplannedDeclared.length > 0;
-  const coverageOpener: Bi | undefined = nothingCertified
-    ? {
-        keep: 1,
-        en: '⚠️ This run could not certify that any of this diff was reviewed.',
-        zh: '⚠️ 本次运行无法证明这个 diff 的任何部分经过了审查。',
-      }
-    : hasCoverageGaps
-      ? {
-          keep: 1,
-          en: 'Partially reviewed — gaps disclosed.',
-          zh: '仅完成部分审查，审查缺口已披露。',
-        }
-      : undefined;
+  const coverageOpener: Bi | undefined = buildCoverageOpener(
+    nothingCertified,
+    hasCoverageGaps,
+    input.isolatedForkPublication,
+  );
 
   // The round-kind disclosure, on its own line — never inside the lint
   // gate's "Not fully linted" wrapper: a decided-stop re-rule is not a tool
@@ -8235,6 +8228,7 @@ function composeReviewBody(
         // marker's OWN predicate, and the recovered round's recorded anchor.
         anchorChainBroken:
           !planIsFocusedNavigation(input.planPath) &&
+          input.isolatedForkPublication !== true &&
           !convergence.prev.anchored &&
           (convergence.prev.round ?? 0) > 0 &&
           anchorFailsClosed(cappedBy, scopeUnproven, dimensionGapsAreDepthOnly),
@@ -9686,6 +9680,7 @@ export const composeReviewCommand: CommandModule = {
     delete parsed.draftedComments;
     delete parsed.ledgerPrNumber;
     delete parsed.prevLedger;
+    delete parsed.isolatedForkPublication;
     // The inline counts are counted, not accepted — `submit` has refused them
     // since the count-beside-the-comments bug, and this boundary refusing them
     // too is what makes the Step 6 line and the posted verdict the same

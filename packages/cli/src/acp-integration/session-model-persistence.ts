@@ -4,15 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  AuthType,
-  buildRuntimeSnapshotId,
-  createDebugLogger,
-  stripRuntimeSnapshotPrefix,
-  type Config,
-  type SessionModelRecordPayload,
-  type SessionRestoreProjection,
+import type {
+  Config,
+  SessionModelRecordPayload,
+  SessionRestoreProjection,
 } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import {
+  buildRuntimeSnapshotId,
+  stripRuntimeSnapshotPrefix,
+} from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { selectSubscriptionModel } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { RequestError } from '@agentclientprotocol/sdk';
 import { pickAuthMethodsForAuthRequired } from './authMethods.js';
@@ -205,6 +207,7 @@ export async function restoreSessionModelThenAuthenticate(
   projection: SessionRestoreProjection | undefined,
   authenticate: () => Promise<void>,
   subscriptionFallbackModel?: string,
+  enforcedType?: AuthType | string,
 ): Promise<void> {
   const originalAuth = liveAuthType(config);
   const originalModel = config.getModel();
@@ -263,7 +266,12 @@ export async function restoreSessionModelThenAuthenticate(
         );
       } catch (cause) {
         const authError = RequestError.authRequired(
-          { authMethods: pickAuthMethodsForAuthRequired(originalAuth) },
+          {
+            authMethods: pickAuthMethodsForAuthRequired(
+              originalAuth,
+              enforcedType,
+            ),
+          },
           'Authentication failed: ' + (cause as Error).message,
         );
         authError.cause = cause;

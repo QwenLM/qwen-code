@@ -22,20 +22,25 @@ const {
   gitRawMock: vi.fn(),
 }));
 
-vi.mock('./aone-client.js', async (importOriginal) => {
-  // The cause helper stays REAL: the composeUrl/resolveRepo catches must
-  // run the transport's actual extraction, not a mocked re-implementation.
-  const { execErrorCause } =
-    await importOriginal<typeof import('./aone-client.js')>();
-  return {
-    a1Json: a1JsonMock,
-    a1JsonOnce: a1JsonOnceMock,
-    a1Once: a1OnceMock,
-    a1: vi.fn(),
-    ensureAoneAuthenticated: ensureAuthMock,
-    execErrorCause,
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/platform/aone-client.js',
+  async (importOriginal) => {
+    // The cause helper stays REAL: the composeUrl/resolveRepo catches must
+    // run the transport's actual extraction, not a mocked re-implementation.
+    const { execErrorCause } =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/review/lib/platform/aone-client.js')
+      >();
+    return {
+      a1Json: a1JsonMock,
+      a1JsonOnce: a1JsonOnceMock,
+      a1Once: a1OnceMock,
+      a1: vi.fn(),
+      ensureAoneAuthenticated: ensureAuthMock,
+      execErrorCause,
+    };
+  },
+);
 
 vi.mock('../git.js', () => ({
   git: gitMock,

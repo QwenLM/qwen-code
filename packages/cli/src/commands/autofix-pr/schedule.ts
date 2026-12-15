@@ -26,6 +26,7 @@ import {
   type AutofixPrState,
   type AutofixPrWatchOptions,
 } from './state.js';
+import { appendActivity } from './activity.js';
 import { assertNoFixInFlight } from './fix.js';
 
 /** The interval a watch uses when the user gives none (Section 10). */
@@ -88,6 +89,9 @@ export function scheduledTask(
       `Run /autofix-pr tick ${repo}#${state.prNumber}` +
       (watch.task ? ` --task ${watch.task}` : '') +
       (state.inPlace ? ' --in-place' : '') +
+      (state.autonomous && state.authorCanPush === true
+        ? ' --autonomous'
+        : '') +
       (watch.reply ? '' : ' --no-reply') +
       (watch.resolve === false ? ' --no-resolve' : '') +
       (watch.instructions ? ` -- ${watch.instructions}` : ''),
@@ -215,7 +219,15 @@ export function runSchedule(
     // Checked before anything is recorded: a task that cannot be made is
     // not one to start again.
     const task = scheduledTask(state, watch, inDaemonSession());
-    writeState(paths.statePath, { ...state, watch });
+    const { lastWatch: _replaced, ...restState } = state;
+    writeState(paths.statePath, {
+      ...restState,
+      watch,
+      activity: appendActivity(
+        state.activity,
+        args.again || state.lastWatch ? 'resumed' : 'scheduled',
+      ),
+    });
     return { ...task, ...watch };
   });
 }

@@ -121,6 +121,19 @@ describe('BundledSkillLoader', () => {
     expect(commands).toEqual([]);
   });
 
+  it('omits skill body from SlashCommand.skillDetail metadata', async () => {
+    mockSkillManager.listSkills.mockResolvedValue([makeSkill()]);
+    const [command] = await new BundledSkillLoader(mockConfig).loadCommands(
+      signal,
+    );
+    expect(command.skillDetail).toEqual({
+      name: 'review',
+      description: 'Review code changes',
+      level: 'bundled',
+    });
+    expect(command.skillDetail).not.toHaveProperty('body');
+  });
+
   it('should return empty array when SkillManager is not available', async () => {
     const config = {
       getSkillManager: vi.fn().mockReturnValue(null),
