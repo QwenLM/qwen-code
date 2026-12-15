@@ -108,17 +108,11 @@ describe('ProcessTransport clean child exit', () => {
       if (order === 'after-close') child.stdin.emit('error', error);
       await expect(transport.waitForExit()).resolves.toBeUndefined();
       expect(transport.exitError).toBeNull();
-      if (order === 'before-close') {
-        expect(stderr).toHaveBeenCalledWith(
-          expect.stringContaining(
-            'Discarding stdin error after successful child exit: CLI stdin error: write EPIPE',
-          ),
-        );
-      } else {
-        expect(stderr.mock.calls.flat().join('\n')).not.toContain(
-          'CLI stdin error',
-        );
-      }
+      expect(stderr).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Discarding stdin error after successful child exit: CLI stdin error: write EPIPE',
+        ),
+      );
     },
   );
 
@@ -140,10 +134,12 @@ describe('ProcessTransport clean child exit', () => {
     child.exitCode = 1;
     await expect(transport.waitForExit()).rejects.toMatchObject({
       cause: original,
+      message: expect.stringContaining('CLI process exited with code 1'),
     });
     child.emit('close', 1, null);
     await expect(transport.waitForExit()).rejects.toMatchObject({
       cause: original,
+      message: expect.stringContaining('CLI process exited with code 1'),
     });
   });
 });
