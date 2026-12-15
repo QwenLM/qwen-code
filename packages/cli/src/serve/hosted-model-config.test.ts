@@ -77,6 +77,8 @@ describe('Hosted Session model configuration', () => {
     { generation_config: { temperature: 3 } },
     { generation_config: { top_p: -1 } },
     { generation_config: { max_tokens: 0.5 } },
+    { generation_config: { max_completion_tokens: 0 } },
+    { generation_config: { max_new_tokens: 1.5 } },
     { generation_config: { seed: 2147483648 } },
     { generation_config: null },
   ])('rejects invalid configuration: %j', (overrides) => {
@@ -87,6 +89,20 @@ describe('Hosted Session model configuration', () => {
       ),
     ).toThrow(HostedModelUnavailableError);
   });
+
+  it.each(['max_completion_tokens', 'max_new_tokens'])(
+    'admits an output budget under %s so GPT-5 / o-series hosts can set one',
+    (key) => {
+      const parsed = parseHostedModelConfig(
+        {
+          digest,
+          config: { ...config, generation_config: { [key]: 256 } },
+        },
+        digest,
+      );
+      expect(parsed.samplingParams).toEqual({ [key]: 256 });
+    },
+  );
 
   it('fails closed on a different digest or malformed envelope', () => {
     expect(parseHostedModelConfigDigest(undefined)).toBeUndefined();

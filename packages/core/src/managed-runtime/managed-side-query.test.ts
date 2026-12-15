@@ -15,7 +15,12 @@ import type {
 import type { ManagedSessionResourceStore } from './managed-session-storage.js';
 import { prepareManagedSideQuery } from './managed-side-query.js';
 
-function fixture() {
+function fixture(
+  modelConfig: Parameters<typeof prepareManagedSideQuery>[3] = {
+    model: 'qwen-plus',
+    samplingParams: { max_tokens: 1000 },
+  },
+) {
   const events: ManagedSessionEvent[] = [];
   const bodies = new Map<string, Buffer>();
   const resources: ManagedSessionResourceStore = {
@@ -100,7 +105,7 @@ function fixture() {
       },
       events,
       resources,
-      { model: 'qwen-plus', samplingParams: { max_tokens: 1000 } },
+      modelConfig,
     );
   return { events, event, message, turn, prepare, resources };
 }
@@ -201,6 +206,16 @@ describe('frozen Managed side-query input', () => {
     expect(contents).not.toMatch(
       /injection|reasoning|secret|functionCall|background instruction/,
     );
+  });
+
+  it('sizes a btw window by a ceiling configured under max_completion_tokens', async () => {
+    const f = fixture({
+      model: 'gpt-5.5',
+      samplingParams: { max_completion_tokens: 1234 },
+    });
+    f.turn('good', 'completed', 'question', 'answer');
+    const request = await f.prepare('btw');
+    expect(request?.config?.maxOutputTokens).toBe(1234);
   });
 
   it('does not call a model for an empty recap context', async () => {
