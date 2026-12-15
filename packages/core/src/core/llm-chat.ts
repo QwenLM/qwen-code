@@ -54,7 +54,7 @@ import {
 import { abortableProviderStream } from './abortable-provider-stream.js';
 import { syncFunctionCallsField } from './function-calls-field.js';
 import { movePromptContextAheadOfUserText } from './prompt-context-order.js';
-import { requestInspector } from './request-inspector.js';
+import { markMainRequest, requestInspector } from './request-inspector.js';
 import {
   appendPermissionContext,
   findLatestPermissionContext,
@@ -6420,6 +6420,7 @@ export class LlmChat {
         }),
       };
       onModelRequestDispatched?.();
+      if (!this.isForkedChat) markMainRequest(this.config, request);
       return generator.generateContentStream(request, prompt_id);
     };
     const authType = overrides?.retryAuthType ?? actualConfig?.authType;

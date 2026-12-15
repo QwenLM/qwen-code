@@ -489,7 +489,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       method: '_qwen/session/context_requests_capture',
       extractParams: (segs, body) => ({
         sessionId: segs[0],
-        ...(isRecord(body) ? body : {}),
+        action: isRecord(body) ? body['action'] : undefined,
       }),
     },
   },

@@ -94,6 +94,7 @@ import {
 } from '../../telemetry/gen-ai-request.js';
 import { DEFAULT_TOKEN_LIMIT } from '../tokenLimits.js';
 import {
+  consumeMainRequest,
   requestInspector,
   type CapturedRequestHandle,
 } from '../request-inspector.js';
@@ -469,11 +470,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       retryAttempt: retrySnapshot.attempt,
     });
     const session = this.startCaptureSession();
-    const inspectorHandle = this.beginRequestInspection(
-      req,
-      userPromptId,
-      ownerSessionId,
-    );
+    let inspectorHandle: CapturedRequestHandle | undefined;
     const lifecycle = startRequestLifecycle(
       this.config,
       executionId,
@@ -506,9 +503,14 @@ export class LoggingContentGenerator implements ContentGenerator {
         }
         // A nested call must not report dispatch to the enclosing stream.
         const result = await session.wrap(() =>
-          observeRequestDispatch(undefined, () =>
-            this.wrapped.generateContent(req, userPromptId),
-          ),
+          observeRequestDispatch(undefined, () => {
+            inspectorHandle = this.beginRequestInspection(
+              req,
+              userPromptId,
+              ownerSessionId,
+            );
+            return this.wrapped.generateContent(req, userPromptId);
+          }),
         );
         responseCompleted = true;
         observation?.update(result.usageMetadata, result.modelVersion);
@@ -686,11 +688,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       retryAttempt: retrySnapshot.attempt,
     });
     const session = this.startCaptureSession();
-    const inspectorHandle = this.beginRequestInspection(
-      req,
-      userPromptId,
-      ownerSessionId,
-    );
+    let inspectorHandle: CapturedRequestHandle | undefined;
     const lifecycle = startRequestLifecycle(
       this.config,
       executionId,
@@ -727,7 +725,14 @@ export class LoggingContentGenerator implements ContentGenerator {
               dispatchedAt = Date.now();
               requestIssuedAtMs = performance.now();
             },
-            () => this.wrapped.generateContentStream(req, userPromptId),
+            () => {
+              inspectorHandle = this.beginRequestInspection(
+                req,
+                userPromptId,
+                ownerSessionId,
+              );
+              return this.wrapped.generateContentStream(req, userPromptId);
+            },
           );
           return {
             stream,
@@ -903,16 +908,16 @@ export class LoggingContentGenerator implements ContentGenerator {
     ownerSessionId: string,
   ): CapturedRequestHandle | undefined {
     try {
-      const inspector = requestInspector(this.config, ownerSessionId);
-      if (!inspector?.isEnabled()) return undefined;
+      const inspector = consumeMainRequest(req);
+      if (
+        !inspector ||
+        inspector !== requestInspector(this.config, ownerSessionId)
+      )
+        return undefined;
       return inspector.beginRequest({
         request: req,
         promptId,
         authType: this.generatorAuthType,
-        runtimeSecrets: [
-          this.generatorConfig.apiKey,
-          this.config.getContentGeneratorConfig?.()?.apiKey,
-        ],
       });
     } catch {
       return undefined;

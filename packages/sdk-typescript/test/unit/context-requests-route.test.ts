@@ -34,7 +34,7 @@ describe('acpRouteTable context-requests routes', () => {
     expect(
       matched!.mapping.extractParams(
         matched!.segments,
-        { action: 'enable' },
+        { action: 'enable', sessionId: 'wrong-owner', payload: 'ignored' },
         'POST',
         new URLSearchParams(),
       ),

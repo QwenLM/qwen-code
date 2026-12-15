@@ -810,9 +810,10 @@ export interface DaemonSessionActions {
      * surfaces that re-collect automatically and report failures inline. */
     silent?: boolean;
   }): Promise<DaemonSessionContextUsageStatus>;
-  getContextRequests?(): Promise<DaemonSessionContextRequestsStatus>;
+  getContextRequests?(id: string): Promise<DaemonSessionContextRequestsStatus>;
   setContextRequestsCapture?(
     action: DaemonContextRequestsCaptureAction,
+    id: string,
   ): Promise<DaemonSessionContextRequestsStatus>;
   renameSession(displayName: string): Promise<SessionMetadataResult>;
   /** Manually bind a GitHub PR to the current session (supplementary registration). */

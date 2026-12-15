@@ -203,14 +203,17 @@ describe('ContextRequestInspector', () => {
     await waitFor(() =>
       expect(screen.getByTestId('context-requests-empty')).toBeTruthy(),
     );
-    expect(setContextRequestsCapture).toHaveBeenCalledWith('enable');
+    expect(setContextRequestsCapture).toHaveBeenCalledWith('enable', 'sess-1');
 
     // Refresh to load captured requests + compression evidence
     fireEvent.click(screen.getByTestId('context-requests-refresh-btn'));
     await waitFor(() =>
       expect(screen.getByTestId('context-requests-entry-list')).toBeTruthy(),
     );
-    expect(screen.getByText('Continue after compression')).toBeTruthy();
+    expect(screen.queryByText('Continue after compression')).toBeNull();
+    expect(
+      screen.getByTestId('context-requests-entry-list').children,
+    ).toHaveLength(3);
 
     // Jump into Compression tab and compare before & after
     fireEvent.click(screen.getByTestId('context-requests-tab-compression'));
@@ -240,7 +243,10 @@ describe('ContextRequestInspector', () => {
     await waitFor(() =>
       expect(screen.getByTestId('context-requests-opt-in')).toBeTruthy(),
     );
-    expect(setContextRequestsCapture).toHaveBeenLastCalledWith('disable');
+    expect(setContextRequestsCapture).toHaveBeenLastCalledWith(
+      'disable',
+      'sess-1',
+    );
   });
 
   it('resets state cleanly when switching sessionId so sessions never cross-contaminate', async () => {
@@ -293,7 +299,7 @@ describe('ContextRequestInspector', () => {
 
     fireEvent.click(screen.getByTestId('context-request-inspector-toggle'));
     await waitFor(() =>
-      expect(screen.getByText('Secret Session A message')).toBeTruthy(),
+      expect(screen.getByTestId('context-requests-entry-list')).toBeTruthy(),
     );
 
     rerender(

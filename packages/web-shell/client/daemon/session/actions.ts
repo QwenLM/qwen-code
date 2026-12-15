@@ -3616,16 +3616,16 @@ export function createDaemonSessionActions({
       }
     },
 
-    getContextRequests() {
+    getContextRequests(id) {
       return readSessionContextRequestsAction(
-        sessionRef.current,
+        sessionRef.current?.sessionId === id ? sessionRef.current : null,
         withActionTimeout,
       );
     },
 
-    setContextRequestsCapture(action) {
+    setContextRequestsCapture(action, id) {
       return mutateSessionContextRequestsCaptureAction(
-        sessionRef.current,
+        sessionRef.current?.sessionId === id ? sessionRef.current : null,
         action,
         withActionTimeout,
       );

@@ -29,7 +29,7 @@ export const CONTEXT_REQUEST_MESSAGES_EN: Record<string, MessageEntry> = {
   'contextRequests.emptyAfterEnable':
     'Capture is active for this session. Send a message to inspect the actual ordered model request; past transcript turns are not backfilled.',
   'contextRequests.boundaryNote':
-    'Captured before provider adapter wire encoding (no HTTP headers or credentials).',
+    'Structure only, before provider encoding. Configuration first, then parts in input order. User-role parts may include generated context.',
   'contextRequests.tabSequence': 'Order',
   'contextRequests.tabDiff': 'Compare',
   'contextRequests.tabCompression': 'Compression',
@@ -139,7 +139,7 @@ export const CONTEXT_REQUEST_MESSAGES_ZH: Record<string, MessageEntry> = {
   'contextRequests.emptyAfterEnable':
     '本次会话已开启采集。发送新消息后将按顺序显示实际发往模型的安全投影；不会回填历史转录。',
   'contextRequests.boundaryNote':
-    '采集点位于 provider 适配器编码前（不含 HTTP 头与凭证）。',
+    '仅展示适配器编码前的结构。先列配置，再按输入顺序列出各项。用户角色可能含自动注入的上下文。',
   'contextRequests.tabSequence': '顺序',
   'contextRequests.tabDiff': '对比',
   'contextRequests.tabCompression': '压缩前后',
@@ -247,7 +247,7 @@ export const CONTEXT_REQUEST_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'contextRequests.emptyAfterEnable':
     '本次工作階段已開啟採集。傳送新訊息後將依序顯示實際送往模型的安全投影；不會回填歷史轉錄。',
   'contextRequests.boundaryNote':
-    '採集點位於 provider 配接器編碼前（不含 HTTP 標頭與憑證）。',
+    '僅顯示配接器編碼前的結構。先列設定，再依輸入順序列出各項。使用者角色可能含自動注入的內容。',
   'contextRequests.tabSequence': '順序',
   'contextRequests.tabDiff': '比對',
   'contextRequests.tabCompression': '壓縮前後',
@@ -357,7 +357,7 @@ export const CONTEXT_REQUEST_MESSAGES_RU: Record<string, MessageEntry> = {
   'contextRequests.emptyAfterEnable':
     'Запись включена. Отправьте сообщение, чтобы увидеть порядок безопасных фрагментов фактического запроса; прошлые сообщения не подставляются.',
   'contextRequests.boundaryNote':
-    'Захват до кодирования адаптером провайдера (без HTTP-заголовков и учётных данных).',
+    'Только структура до кодирования: настройки, затем части по порядку. Роль пользователя может включать автоматически добавленный контекст.',
   'contextRequests.tabSequence': 'Порядок',
   'contextRequests.tabDiff': 'Сравнение',
   'contextRequests.tabCompression': 'Сжатие',
@@ -470,7 +470,7 @@ export const CONTEXT_REQUEST_MESSAGES_AR: Record<string, MessageEntry> = {
   'contextRequests.emptyAfterEnable':
     'الالتقاط مفعّل لهذه الجلسة. أرسل رسالة لمعاينة الترتيب الآمن للطلب الفعلي؛ لا يتم ملء الرسائل السابقة من السجل.',
   'contextRequests.boundaryNote':
-    'يُلتقط قبل ترميز محوّل المزوّد (بدون ترويسات HTTP أو بيانات اعتماد).',
+    'البنية فقط قبل الترميز: الإعدادات ثم الأجزاء بالترتيب. قد يتضمن دور المستخدم سياقاً آلياً.',
   'contextRequests.tabSequence': 'الترتيب',
   'contextRequests.tabDiff': 'مقارنة',
   'contextRequests.tabCompression': 'الضغط',

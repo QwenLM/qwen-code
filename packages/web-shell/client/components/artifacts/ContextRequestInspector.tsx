@@ -4,20 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useState, useRef, useMemo } from 'react';
 import {
   ChevronDownIcon,
-  ChevronLeftIcon,
   ChevronRightIcon,
-  RefreshCwIcon,
-  ShieldAlertIcon,
+  ChevronLeftIcon,
 } from 'lucide-react';
 import type {
   DaemonContextRequestsCaptureAction,
-  DaemonSafeCompressionEvidenceRecord,
-  DaemonSafeModelRequestSnapshot,
-  DaemonSafeRequestEntry,
   DaemonSessionContextRequestsStatus,
+  DaemonSafeRequestEntry,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { formatTokenCount } from '../../utils/formatTokenCount';
@@ -25,355 +21,82 @@ import { Button } from '../ui/button';
 import {
   diffSafeRequests,
   filterRequestDiffItems,
-  locateChangedItemIndices,
   type RequestDiffFilter,
-  type RequestDiffItem,
 } from './contextRequestDiff';
 import styles from './ContextRequestInspector.module.css';
 
 export interface ContextRequestInspectorProps {
   sessionId: string;
-  getContextRequests?: () => Promise<DaemonSessionContextRequestsStatus>;
+  getContextRequests?: (
+    id: string,
+  ) => Promise<DaemonSessionContextRequestsStatus>;
   setContextRequestsCapture?: (
     action: DaemonContextRequestsCaptureAction,
+    id: string,
   ) => Promise<DaemonSessionContextRequestsStatus>;
 }
 
-type InspectorTab = 'sequence' | 'diff' | 'compression';
-
-const EMPTY_REQUESTS: readonly DaemonSafeModelRequestSnapshot[] = [];
-const EMPTY_COMPRESSIONS: readonly DaemonSafeCompressionEvidenceRecord[] = [];
-
-function formatShortTime(ts: number): string {
-  const date = new Date(ts);
-  if (Number.isNaN(date.getTime())) return '—';
-  return date.toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+export function ContextRequestInspector(props: ContextRequestInspectorProps) {
+  return <SessionInspector key={props.sessionId} {...props} />;
 }
 
-function formatSignedDelta(delta: number): string {
-  if (delta === 0) return '0';
-  const abs = formatTokenCount(Math.abs(delta));
-  return delta > 0 ? `+${abs}` : `-${abs}`;
-}
-
-function classifyUnavailableError(
-  error: unknown,
-): 'untrusted' | 'unavailable' | 'error' {
-  const rec = error as {
-    status?: unknown;
-    code?: unknown;
-    body?: unknown;
-  };
-  const body =
-    rec?.body && typeof rec.body === 'object' && !Array.isArray(rec.body)
-      ? (rec.body as Record<string, unknown>)
-      : undefined;
-  const code = body?.['code'] ?? rec?.code;
-  const errorKind = body?.['errorKind'];
-  if (
-    rec?.status === 403 ||
-    code === 'untrusted_workspace' ||
-    errorKind === 'untrusted_workspace'
-  ) {
-    return 'untrusted';
-  }
-  if (
-    rec?.status === 501 ||
-    code === 'not_implemented' ||
-    (rec?.status === 404 && code !== 'session_not_found')
-  ) {
-    return 'unavailable';
-  }
-  return 'error';
-}
-
-function EntryDetail({
-  entry,
-  t,
-}: {
-  entry: DaemonSafeRequestEntry;
-  t: ReturnType<typeof useI18n>['t'];
-}) {
-  if (entry.visibility === 'safe_excerpt') {
-    return (
-      <>
-        {entry.excerpt && <p className={styles.excerpt}>{entry.excerpt}</p>}
-        <div className={styles.metaRow}>
-          {entry.redacted && (
-            <span className={styles.badge} data-tone="warn">
-              {t('contextRequests.badgeRedacted')}
-            </span>
-          )}
-          {entry.truncated && (
-            <span className={styles.badge}>
-              {t('contextRequests.badgeTruncated')}
-            </span>
-          )}
-        </div>
-      </>
-    );
-  }
-
-  if (entry.kind === 'tool_declarations') {
-    const names = (entry.toolNames ?? []).join(', ');
-    return (
-      <p className={styles.omittedDetail}>
-        {t('contextRequests.toolDeclSummary', {
-          count: entry.toolCount ?? entry.toolNames?.length ?? 0,
-          names,
-        })}
-      </p>
-    );
-  }
-
-  if (entry.kind === 'tool_call') {
-    return (
-      <p className={styles.omittedDetail}>
-        {entry.toolName ? `${entry.toolName} · ` : ''}
-        {t('contextRequests.toolCallKeys', {
-          keys:
-            entry.argKeys && entry.argKeys.length > 0
-              ? entry.argKeys.join(', ')
-              : '—',
-        })}
-        {' · '}
-        {t('contextRequests.omitted.raw_tool_payload')}
-      </p>
-    );
-  }
-
-  if (entry.kind === 'tool_result') {
-    return (
-      <p className={styles.omittedDetail}>
-        {entry.toolName ? `${entry.toolName} · ` : ''}
-        {t('contextRequests.toolResultStatus', {
-          status: entry.toolOutcome ?? 'unknown',
-        })}
-        {' · '}
-        {t('contextRequests.omitted.raw_tool_payload')}
-      </p>
-    );
-  }
-
-  if (entry.kind === 'media_attachment') {
-    return (
-      <p className={styles.omittedDetail}>
-        {t('contextRequests.mediaMime', { mime: entry.mimeType ?? 'unknown' })}
-        {' · '}
-        {t('contextRequests.omitted.binary_media')}
-      </p>
-    );
-  }
-
-  const reasonKey = `contextRequests.omitted.${entry.omittedReason ?? 'internal_instruction'}`;
-  return <p className={styles.omittedDetail}>{t(reasonKey)}</p>;
-}
-
-export function ContextRequestInspector({
+function SessionInspector({
   sessionId,
   getContextRequests,
   setContextRequestsCapture,
 }: ContextRequestInspectorProps) {
   const { t } = useI18n();
-  const hasBackend =
-    typeof getContextRequests === 'function' &&
-    typeof setContextRequestsCapture === 'function';
-
-  const [expanded, setExpanded] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [mutating, setMutating] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [snapshot, setSnapshot] =
-    useState<DaemonSessionContextRequestsStatus | null>(null);
-  const [errorKind, setErrorKind] = useState<
-    null | 'untrusted' | 'unavailable' | 'error'
-  >(null);
-  const [tab, setTab] = useState<InspectorTab>('sequence');
-  const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
-  const [diffFromSeq, setDiffFromSeq] = useState<number | null>(null);
-  const [diffToSeq, setDiffToSeq] = useState<number | null>(null);
-  const [diffFilter, setDiffFilter] = useState<RequestDiffFilter>('all');
-  const [activeChangeCursor, setActiveChangeCursor] = useState(0);
-
-  const generationRef = useRef(0);
-  const diffItemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
-
-  // Strict per-session reset: switching sessions drops all prior view state and invalidates in-flight fetches.
-  useEffect(() => {
-    generationRef.current += 1;
-    setExpanded(false);
-    setLoading(false);
-    setMutating(false);
-    setSnapshot(null);
-    setErrorKind(null);
-    setTab('sequence');
-    setSelectedSeq(null);
-    setDiffFromSeq(null);
-    setDiffToSeq(null);
-    setDiffFilter('all');
-    setActiveChangeCursor(0);
-  }, [sessionId, getContextRequests, setContextRequestsCapture]);
-
-  const syncSelections = useCallback(
-    (next: DaemonSessionContextRequestsStatus) => {
-      const reqs = next.requests;
-      if (reqs.length === 0) {
-        setSelectedSeq(null);
-        setDiffFromSeq(null);
-        setDiffToSeq(null);
+    useState<DaemonSessionContextRequestsStatus>();
+  const [error, setError] = useState<'unavailable' | 'untrusted' | 'error'>();
+  const available =
+    getContextRequests &&
+    setContextRequestsCapture &&
+    error !== 'unavailable' &&
+    snapshot?.available !== false;
+  async function update(action?: DaemonContextRequestsCaptureAction) {
+    if (busy || !getContextRequests || !setContextRequestsCapture) return;
+    setBusy(true);
+    setError(undefined);
+    setSnapshot(undefined);
+    try {
+      const result = await (action
+        ? setContextRequestsCapture(action, sessionId)
+        : getContextRequests(sessionId));
+      if (
+        result.sessionId !== sessionId ||
+        result.captureBoundary !== 'pre_provider_adapter' ||
+        result.v !== 1 ||
+        result.requests.length > 12 ||
+        result.requests.some((r) => r.entries.length > 80)
+      ) {
+        setError('unavailable');
         return;
       }
-      const seqSet = new Set(reqs.map((r) => r.seq));
-      const latest = reqs[reqs.length - 1]!.seq;
-      const prev = reqs.length >= 2 ? reqs[reqs.length - 2]!.seq : latest;
-      setSelectedSeq((cur) => (cur !== null && seqSet.has(cur) ? cur : latest));
-      setDiffToSeq((cur) => (cur !== null && seqSet.has(cur) ? cur : latest));
-      setDiffFromSeq((cur) => (cur !== null && seqSet.has(cur) ? cur : prev));
-    },
-    [],
-  );
-
-  const loadSnapshot = useCallback(async () => {
-    if (!getContextRequests) return;
-    const gen = ++generationRef.current;
-    setLoading(true);
-    setErrorKind(null);
-    try {
-      const result = await getContextRequests();
-      if (gen !== generationRef.current) return;
-      if (result.sessionId.toLowerCase() !== sessionId.toLowerCase()) return;
       setSnapshot(result);
-      syncSelections(result);
     } catch (err) {
-      if (gen !== generationRef.current) return;
-      setErrorKind(classifyUnavailableError(err));
+      const e = err as { status?: number; body?: { code?: string } };
+      if (e?.status === 403) setError('untrusted');
+      else if (
+        e?.status === 501 ||
+        (e?.status === 404 && e.body?.code !== 'session_not_found')
+      )
+        setError('unavailable');
+      else setError('error');
     } finally {
-      if (gen === generationRef.current) {
-        setLoading(false);
-      }
+      setBusy(false);
     }
-  }, [getContextRequests, sessionId, syncSelections]);
-
-  const handleToggleExpand = () => {
-    const next = !expanded;
-    setExpanded(next);
-    if (next && hasBackend && snapshot === null && !loading) {
-      void loadSnapshot();
-    }
-  };
-
-  const handleCaptureAction = async (
-    action: DaemonContextRequestsCaptureAction,
-  ) => {
-    if (!setContextRequestsCapture || mutating) return;
-    const gen = ++generationRef.current;
-    setMutating(true);
-    setErrorKind(null);
-    try {
-      const result = await setContextRequestsCapture(action);
-      if (gen !== generationRef.current) return;
-      if (result.sessionId.toLowerCase() !== sessionId.toLowerCase()) return;
-      setSnapshot(result);
-      syncSelections(result);
-    } catch (err) {
-      if (gen !== generationRef.current) return;
-      setErrorKind(classifyUnavailableError(err));
-    } finally {
-      if (gen === generationRef.current) {
-        setMutating(false);
-      }
-    }
-  };
-
-  const requests = snapshot?.requests ?? EMPTY_REQUESTS;
-  const compressions = snapshot?.compressions ?? EMPTY_COMPRESSIONS;
-
-  const selectedRequest: DaemonSafeModelRequestSnapshot | undefined =
-    useMemo(() => {
-      if (requests.length === 0) return undefined;
-      return (
-        requests.find((r) => r.seq === selectedSeq) ??
-        requests[requests.length - 1]
-      );
-    }, [requests, selectedSeq]);
-
-  const diffResult = useMemo(() => {
-    if (requests.length < 2) return null;
-    const fromReq =
-      requests.find((r) => r.seq === diffFromSeq) ??
-      requests[requests.length - 2];
-    const toReq =
-      requests.find((r) => r.seq === diffToSeq) ??
-      requests[requests.length - 1];
-    if (!fromReq || !toReq) return null;
-    return diffSafeRequests(fromReq, toReq);
-  }, [requests, diffFromSeq, diffToSeq]);
-
-  const visibleDiffItems = useMemo(
-    () =>
-      diffResult ? filterRequestDiffItems(diffResult.items, diffFilter) : [],
-    [diffResult, diffFilter],
-  );
-
-  const changedIndices = useMemo(
-    () => locateChangedItemIndices(visibleDiffItems),
-    [visibleDiffItems],
-  );
-
-  useEffect(() => {
-    setActiveChangeCursor(0);
-  }, [diffFromSeq, diffToSeq, diffFilter]);
-
-  const activeDiffKey =
-    changedIndices.length > 0
-      ? visibleDiffItems[
-          changedIndices[activeChangeCursor % changedIndices.length]!
-        ]?.key
-      : undefined;
-
-  const stepLocator = (delta: 1 | -1) => {
-    if (changedIndices.length === 0) return;
-    const nextCursor =
-      (activeChangeCursor + delta + changedIndices.length) %
-      changedIndices.length;
-    setActiveChangeCursor(nextCursor);
-    const targetItem = visibleDiffItems[changedIndices[nextCursor]!];
-    if (targetItem) {
-      const el = diffItemRefs.current.get(targetItem.key);
-      el?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
-    }
-  };
-
-  const openCompressionDiff = (record: DaemonSafeCompressionEvidenceRecord) => {
-    if (
-      record.evidenceStatus !== 'ready' ||
-      record.beforeRequestSeq === null ||
-      record.afterRequestSeq === null
-    ) {
-      return;
-    }
-    setDiffFromSeq(record.beforeRequestSeq);
-    setDiffToSeq(record.afterRequestSeq);
-    setDiffFilter('changed');
-    setActiveChangeCursor(0);
-    setTab('diff');
-  };
-
-  const statusText =
-    !hasBackend ||
-    errorKind === 'unavailable' ||
-    errorKind === 'untrusted' ||
-    snapshot?.available === false
+  }
+  const status =
+    !available || error === 'untrusted'
       ? t('contextRequests.statusUnavailable')
-      : snapshot === null
-        ? null
-        : snapshot.enabled
-          ? t('contextRequests.statusCount', { count: requests.length })
-          : t('contextRequests.statusOff');
-
+      : snapshot?.enabled
+        ? t('contextRequests.statusCount', { count: snapshot.requests.length })
+        : snapshot
+          ? t('contextRequests.statusOff')
+          : null;
   return (
     <section
       className={styles.section}
@@ -383,67 +106,49 @@ export function ContextRequestInspector({
       <button
         type="button"
         className={styles.toggleHeader}
-        aria-expanded={expanded}
-        onClick={handleToggleExpand}
+        aria-expanded={open}
         data-testid="context-request-inspector-toggle"
+        onClick={() => {
+          setOpen(!open);
+          if (!open) void update();
+        }}
       >
         <span className={styles.toggleTitle}>
-          {expanded ? (
-            <ChevronDownIcon size={14} aria-hidden="true" />
+          {open ? (
+            <ChevronDownIcon size={14} />
           ) : (
-            <ChevronRightIcon size={14} aria-hidden="true" />
+            <ChevronRightIcon size={14} />
           )}
-          <span>{t('contextRequests.sectionTitle')}</span>
+          {t('contextRequests.sectionTitle')}
         </span>
-        {statusText !== null && (
-          <span
-            className={styles.statusPill}
-            data-active={snapshot?.enabled ? 'true' : 'false'}
-          >
-            {statusText}
+        {status && (
+          <span className={styles.statusPill} data-active={snapshot?.enabled}>
+            {status}
           </span>
         )}
       </button>
-
-      {expanded && (
+      {open && (
         <div className={styles.body}>
-          {!hasBackend ||
-          errorKind === 'unavailable' ||
-          snapshot?.available === false ? (
-            <p
-              className={styles.notice}
-              data-testid="context-requests-unavailable"
-            >
+          {!available ? (
+            <p data-testid="context-requests-unavailable">
               {t('contextRequests.unavailableBody')}
             </p>
-          ) : errorKind === 'untrusted' ? (
-            <p
-              className={styles.notice}
-              data-testid="context-requests-untrusted"
-            >
+          ) : error === 'untrusted' ? (
+            <p data-testid="context-requests-untrusted">
               {t('contextRequests.untrustedBody')}
             </p>
-          ) : errorKind === 'error' ? (
-            <div className={styles.controlRow}>
-              <p className={styles.notice} role="alert">
-                {t('contextRequests.loadError')}
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void loadSnapshot()}
-                disabled={loading}
-              >
-                <RefreshCwIcon size={13} aria-hidden="true" />
+          ) : error ? (
+            <div className={styles.controlGroup}>
+              <p role="alert">{t('contextRequests.loadError')}</p>
+              <Button type="button" onClick={() => void update()}>
                 {t('contextRequests.refresh')}
               </Button>
             </div>
-          ) : snapshot === null && loading ? (
-            <p className={styles.notice} data-testid="context-requests-loading">
-              {t('contextUsage.loading')}
+          ) : busy || !snapshot ? (
+            <p role="status" data-testid="context-requests-loading">
+              {t('common.loading')}
             </p>
-          ) : !snapshot?.enabled ? (
+          ) : !snapshot.enabled ? (
             <>
               <p
                 className={styles.notice}
@@ -455,9 +160,8 @@ export function ContextRequestInspector({
                 <Button
                   type="button"
                   size="sm"
-                  onClick={() => void handleCaptureAction('enable')}
-                  disabled={mutating || loading}
                   data-testid="context-requests-enable-btn"
+                  onClick={() => void update('enable')}
                 >
                   {t('contextRequests.enableCapture')}
                 </Button>
@@ -465,499 +169,379 @@ export function ContextRequestInspector({
             </>
           ) : (
             <>
-              <div className={styles.controlRow}>
-                <span className={styles.boundaryNote}>
-                  {t('contextRequests.captureActiveSummary', {
-                    count: requests.length,
-                    max: snapshot.limits.maxRequests,
-                  })}
-                  {snapshot.truncated
-                    ? ` · ${t('contextRequests.truncatedNote')}`
-                    : ''}
-                </span>
-                <div className={styles.controlGroup}>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void loadSnapshot()}
-                    disabled={loading || mutating}
-                    data-testid="context-requests-refresh-btn"
-                  >
-                    <RefreshCwIcon size={13} aria-hidden="true" />
-                    {t('contextRequests.refresh')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void handleCaptureAction('clear')}
-                    disabled={
-                      mutating ||
-                      (requests.length === 0 && compressions.length === 0)
-                    }
-                    data-testid="context-requests-clear-btn"
-                  >
-                    {t('contextRequests.clearCaptured')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void handleCaptureAction('disable')}
-                    disabled={mutating}
-                    data-testid="context-requests-disable-btn"
-                  >
-                    {t('contextRequests.stopAndClear')}
-                  </Button>
-                </div>
+              <div className={styles.controlGroup}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="context-requests-refresh-btn"
+                  onClick={() => void update()}
+                >
+                  {t('contextRequests.refresh')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="context-requests-clear-btn"
+                  onClick={() => void update('clear')}
+                >
+                  {t('contextRequests.clearCaptured')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="context-requests-disable-btn"
+                  onClick={() => void update('disable')}
+                >
+                  {t('contextRequests.stopAndClear')}
+                </Button>
               </div>
-
               <p className={styles.boundaryNote}>
-                <ShieldAlertIcon
-                  size={12}
-                  aria-hidden="true"
-                  style={{
-                    display: 'inline',
-                    verticalAlign: '-2px',
-                    marginInlineEnd: 4,
-                  }}
-                />
-                {t('contextRequests.boundaryNote')}
+                {t('contextRequests.boundaryNote')}{' '}
+                {snapshot.truncated && t('contextRequests.truncatedNote')}
               </p>
-
-              <div className={styles.tabBar} role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  className={styles.tabBtn}
-                  aria-selected={tab === 'sequence'}
-                  onClick={() => setTab('sequence')}
-                  data-testid="context-requests-tab-sequence"
-                >
-                  {t('contextRequests.tabSequence')}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  className={styles.tabBtn}
-                  aria-selected={tab === 'diff'}
-                  onClick={() => setTab('diff')}
-                  data-testid="context-requests-tab-diff"
-                >
-                  {t('contextRequests.tabDiff')}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  className={styles.tabBtn}
-                  aria-selected={tab === 'compression'}
-                  onClick={() => setTab('compression')}
-                  data-testid="context-requests-tab-compression"
-                >
-                  {t('contextRequests.tabCompression')}
-                  {compressions.length > 0 ? ` (${compressions.length})` : ''}
-                </button>
-              </div>
-
-              {tab === 'sequence' &&
-                (requests.length === 0 || !selectedRequest ? (
-                  <p
-                    className={styles.notice}
-                    data-testid="context-requests-empty"
-                  >
-                    {t('contextRequests.emptyAfterEnable')}
-                  </p>
-                ) : (
-                  <>
-                    <div className={styles.selectorRow}>
-                      <select
-                        className={styles.select}
-                        aria-label={t('contextRequests.tabSequence')}
-                        value={selectedRequest.seq}
-                        onChange={(e) => setSelectedSeq(Number(e.target.value))}
-                        data-testid="context-requests-seq-select"
-                      >
-                        {requests.map((r) => (
-                          <option key={r.seq} value={r.seq}>
-                            {t('contextRequests.requestOption', {
-                              seq: r.seq,
-                              time: formatShortTime(r.timestamp),
-                              tokens:
-                                r.reportedUsage?.promptTokens !== undefined
-                                  ? formatTokenCount(
-                                      r.reportedUsage.promptTokens,
-                                    )
-                                  : `~${formatTokenCount(r.estimatedTotalTokens)}`,
-                            })}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className={styles.metaRow}>
-                      <span>
-                        {t('contextRequests.requestMetaModel', {
-                          model: selectedRequest.model || '—',
-                        })}
-                      </span>
-                      <span className={styles.badge}>
-                        {t(
-                          `contextRequests.outcome.${selectedRequest.outcome}`,
-                        )}
-                      </span>
-                      {selectedRequest.reportedUsage?.promptTokens !==
-                      undefined ? (
-                        <span>
-                          {t('contextRequests.requestMetaReported', {
-                            prompt: formatTokenCount(
-                              selectedRequest.reportedUsage.promptTokens,
-                            ),
-                          })}
-                        </span>
-                      ) : (
-                        <span>
-                          {t('contextRequests.requestMetaEstimated', {
-                            tokens: formatTokenCount(
-                              selectedRequest.estimatedTotalTokens,
-                            ),
-                          })}
-                        </span>
-                      )}
-                      {selectedRequest.reportedUsage?.cachedTokens !==
-                        undefined &&
-                        selectedRequest.reportedUsage.cachedTokens > 0 && (
-                          <span>
-                            {t('contextRequests.requestMetaCached', {
-                              cached: formatTokenCount(
-                                selectedRequest.reportedUsage.cachedTokens,
-                              ),
-                            })}
-                          </span>
-                        )}
-                      <span>
-                        {t('contextRequests.requestMetaOmitted', {
-                          count: selectedRequest.omittedEntryCount,
-                        })}
-                      </span>
-                      {selectedRequest.redactedEntryCount > 0 && (
-                        <span>
-                          {t('contextRequests.requestMetaRedacted', {
-                            count: selectedRequest.redactedEntryCount,
-                          })}
-                        </span>
-                      )}
-                    </div>
-
-                    {selectedRequest.entriesTruncated && (
-                      <p className={styles.boundaryNote}>
-                        {t('contextRequests.entriesTruncated', {
-                          shown: selectedRequest.entries.length,
-                          total: selectedRequest.totalEntryCount,
-                        })}
-                      </p>
-                    )}
-
-                    <ol
-                      className={styles.entryList}
-                      data-testid="context-requests-entry-list"
-                    >
-                      {selectedRequest.entries.map((entry) => (
-                        <li
-                          key={`${selectedRequest.seq}:${entry.order}`}
-                          className={styles.entryCard}
-                          data-entry-kind={entry.kind}
-                        >
-                          <div className={styles.entryHeader}>
-                            <div className={styles.entryHeaderLeft}>
-                              <span className={styles.orderTag}>
-                                #{entry.order}
-                              </span>
-                              <span className={styles.kindLabel}>
-                                {t(`contextRequests.kind.${entry.kind}`)}
-                              </span>
-                            </div>
-                            <span className={styles.orderTag}>
-                              ~{formatTokenCount(entry.estimatedTokens)}
-                            </span>
-                          </div>
-                          <EntryDetail entry={entry} t={t} />
-                        </li>
-                      ))}
-                    </ol>
-                  </>
-                ))}
-
-              {tab === 'diff' &&
-                (!diffResult ? (
-                  <p className={styles.notice}>
-                    {t('contextRequests.diffNeedTwo')}
-                  </p>
-                ) : (
-                  <>
-                    <div className={styles.selectorRow}>
-                      <label className={styles.selectorLabel}>
-                        <span>{t('contextRequests.diffFrom')}</span>
-                        <select
-                          className={styles.select}
-                          value={diffResult.baselineSeq}
-                          onChange={(e) =>
-                            setDiffFromSeq(Number(e.target.value))
-                          }
-                          data-testid="context-requests-diff-from"
-                        >
-                          {requests.map((r) => (
-                            <option key={r.seq} value={r.seq}>
-                              #{r.seq} · {formatShortTime(r.timestamp)}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className={styles.selectorLabel}>
-                        <span>{t('contextRequests.diffTo')}</span>
-                        <select
-                          className={styles.select}
-                          value={diffResult.targetSeq}
-                          onChange={(e) => setDiffToSeq(Number(e.target.value))}
-                          data-testid="context-requests-diff-to"
-                        >
-                          {requests.map((r) => (
-                            <option key={r.seq} value={r.seq}>
-                              #{r.seq} · {formatShortTime(r.timestamp)}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
-
-                    <div
-                      className={styles.metaRow}
-                      data-testid="context-requests-diff-summary"
-                    >
-                      <span className={styles.badge} data-tone="added">
-                        {t('contextRequests.diffAdded', {
-                          count: diffResult.summary.addedCount,
-                        })}
-                      </span>
-                      <span className={styles.badge} data-tone="removed">
-                        {t('contextRequests.diffRemoved', {
-                          count: diffResult.summary.removedCount,
-                        })}
-                      </span>
-                      {diffResult.summary.modifiedCount > 0 && (
-                        <span className={styles.badge} data-tone="modified">
-                          {t('contextRequests.diffModified', {
-                            count: diffResult.summary.modifiedCount,
-                          })}
-                        </span>
-                      )}
-                      <span className={styles.badge}>
-                        {t('contextRequests.diffUnchanged', {
-                          count: diffResult.summary.unchangedCount,
-                        })}
-                      </span>
-                      {diffResult.summary.promptTokensDelta !== null ? (
-                        <span>
-                          {t('contextRequests.diffPromptDelta', {
-                            delta: formatSignedDelta(
-                              diffResult.summary.promptTokensDelta,
-                            ),
-                          })}
-                        </span>
-                      ) : (
-                        <span>
-                          {t('contextRequests.diffEstimatedDelta', {
-                            delta: formatSignedDelta(
-                              diffResult.summary.estimatedTokensDelta,
-                            ),
-                          })}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className={styles.controlRow}>
-                      <div className={styles.controlGroup}>
-                        {(['all', 'changed', 'added', 'removed'] as const).map(
-                          (f) => (
-                            <button
-                              key={f}
-                              type="button"
-                              className={styles.filterBtn}
-                              aria-pressed={diffFilter === f}
-                              onClick={() => setDiffFilter(f)}
-                              data-testid={`context-requests-filter-${f}`}
-                            >
-                              {t(
-                                `contextRequests.filter${f[0]!.toUpperCase()}${f.slice(1)}`,
-                              )}
-                            </button>
-                          ),
-                        )}
-                      </div>
-
-                      <div className={styles.controlGroup}>
-                        <button
-                          type="button"
-                          className={styles.locatorBtn}
-                          onClick={() => stepLocator(-1)}
-                          disabled={changedIndices.length === 0}
-                          aria-label={t('contextRequests.locatePrev')}
-                          data-testid="context-requests-locate-prev"
-                        >
-                          <ChevronLeftIcon size={13} aria-hidden="true" />
-                        </button>
-                        <span
-                          className={styles.locatorPos}
-                          data-testid="context-requests-locate-pos"
-                        >
-                          {t('contextRequests.locatePosition', {
-                            current:
-                              changedIndices.length > 0
-                                ? (activeChangeCursor % changedIndices.length) +
-                                  1
-                                : 0,
-                            total: changedIndices.length,
-                          })}
-                        </span>
-                        <button
-                          type="button"
-                          className={styles.locatorBtn}
-                          onClick={() => stepLocator(1)}
-                          disabled={changedIndices.length === 0}
-                          aria-label={t('contextRequests.locateNext')}
-                          data-testid="context-requests-locate-next"
-                        >
-                          <ChevronRightIcon size={13} aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {visibleDiffItems.length === 0 ? (
-                      <p className={styles.notice}>
-                        {t('contextRequests.noDiffMatches')}
-                      </p>
-                    ) : (
-                      <ol
-                        className={styles.entryList}
-                        data-testid="context-requests-diff-list"
-                      >
-                        {visibleDiffItems.map((item: RequestDiffItem) => {
-                          const displayEntry =
-                            item.afterEntry ?? item.beforeEntry!;
-                          const isActive = item.key === activeDiffKey;
-                          return (
-                            <li
-                              key={item.key}
-                              ref={(el) => {
-                                if (el) diffItemRefs.current.set(item.key, el);
-                                else diffItemRefs.current.delete(item.key);
-                              }}
-                              className={styles.entryCard}
-                              data-change={item.change}
-                              data-active-diff={isActive ? 'true' : 'false'}
-                            >
-                              <div className={styles.entryHeader}>
-                                <div className={styles.entryHeaderLeft}>
-                                  <span
-                                    className={styles.badge}
-                                    data-tone={
-                                      item.change === 'unchanged'
-                                        ? undefined
-                                        : item.change
-                                    }
-                                  >
-                                    {t(
-                                      `contextRequests.changeBadge.${item.change}`,
-                                    )}
-                                  </span>
-                                  <span className={styles.orderTag}>
-                                    {item.beforeEntry && item.afterEntry
-                                      ? `#${item.beforeEntry.order}→#${item.afterEntry.order}`
-                                      : `#${displayEntry.order}`}
-                                  </span>
-                                  <span className={styles.kindLabel}>
-                                    {t(
-                                      `contextRequests.kind.${displayEntry.kind}`,
-                                    )}
-                                  </span>
-                                </div>
-                                <span className={styles.orderTag}>
-                                  ~
-                                  {formatTokenCount(
-                                    displayEntry.estimatedTokens,
-                                  )}
-                                </span>
-                              </div>
-                              <EntryDetail entry={displayEntry} t={t} />
-                            </li>
-                          );
-                        })}
-                      </ol>
-                    )}
-                  </>
-                ))}
-
-              {tab === 'compression' &&
-                (compressions.length === 0 ? (
-                  <p className={styles.notice}>
-                    {t('contextRequests.compressionEmpty')}
-                  </p>
-                ) : (
-                  <div
-                    className={styles.entryList}
-                    data-testid="context-requests-compression-list"
-                  >
-                    {[...compressions].reverse().map((record) => (
-                      <div
-                        key={record.id}
-                        className={styles.compressionCard}
-                        data-evidence-status={record.evidenceStatus}
-                      >
-                        <div className={styles.entryHeader}>
-                          <span className={styles.kindLabel}>
-                            {t('contextRequests.compressionSummary', {
-                              id: record.id,
-                              before: `${record.originalTokenCountIsEstimated ? '~' : ''}${formatTokenCount(record.originalTokenCount)}`,
-                              after: `${record.newTokenCountIsEstimated ? '~' : ''}${formatTokenCount(record.newTokenCount)}`,
-                            })}
-                          </span>
-                          {record.triggerReason && (
-                            <span className={styles.badge}>
-                              {t(
-                                `contextRequests.trigger.${record.triggerReason}`,
-                              )}
-                            </span>
-                          )}
-                        </div>
-                        <p className={styles.omittedDetail}>
-                          {t(
-                            `contextRequests.compressionStatus.${record.evidenceStatus}`,
-                            {
-                              before: record.beforeRequestSeq ?? '?',
-                              after: record.afterRequestSeq ?? '?',
-                            },
-                          )}
-                        </p>
-                        {record.evidenceStatus === 'ready' && (
-                          <div className={styles.controlGroup}>
-                            <Button
-                              type="button"
-                              size="sm"
-                              onClick={() => openCompressionDiff(record)}
-                              data-testid={`context-requests-compare-compression-${record.id}`}
-                            >
-                              {t('contextRequests.compressionCompareAction')}
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                ))}
+              <RequestViews {...snapshot} />
             </>
           )}
         </div>
       )}
     </section>
+  );
+}
+
+function Entry({ entry }: { entry: DaemonSafeRequestEntry }) {
+  const { t } = useI18n();
+  return (
+    <div className={styles.entryHeader}>
+      <span className={styles.orderTag}>#{entry.order}</span>
+      <span className={styles.kindLabel}>
+        {t(`contextRequests.kind.${entry.kind}`)}
+        {entry.toolCount !== undefined && ` (${entry.toolCount})`}
+      </span>
+      <span className={styles.orderTag}>
+        ~{formatTokenCount(entry.estimatedTokens)}
+      </span>
+    </div>
+  );
+}
+
+function RequestViews({
+  requests,
+  compressions,
+}: DaemonSessionContextRequestsStatus) {
+  const { t } = useI18n();
+  const [tab, setTab] = useState<'sequence' | 'diff' | 'compression'>(
+    'sequence',
+  );
+  const [target, setTarget] = useState(requests.at(-1)?.seq);
+  const [base, setBase] = useState(requests.at(-2)?.seq);
+  const [filter, setFilter] = useState<RequestDiffFilter>('changed');
+  const [cursor, setCursor] = useState(0);
+  const list = useRef<HTMLOListElement>(null);
+  const before = requests.find((r) => r.seq === base);
+  const after = requests.find((r) => r.seq === target);
+  const diff = useMemo(
+    () =>
+      tab === 'diff' &&
+      before &&
+      after &&
+      before !== after &&
+      !before.entriesTruncated &&
+      !after.entriesTruncated
+        ? diffSafeRequests(before, after)
+        : null,
+    [tab, before, after],
+  );
+  const items = filterRequestDiffItems(diff?.items ?? [], filter);
+  const changes = items.flatMap((item, index) =>
+    item.change === 'unchanged' ? [] : [index],
+  );
+  function step(delta: number) {
+    const index = (cursor + delta + changes.length) % changes.length;
+    setCursor(index);
+    list.current?.children[changes[index]]?.scrollIntoView?.({
+      block: 'nearest',
+    });
+  }
+  function select(which: 'seq-select' | 'diff-from' | 'diff-to') {
+    const from = which === 'diff-from';
+    const label = t(
+      which === 'seq-select'
+        ? 'contextRequests.tabSequence'
+        : from
+          ? 'contextRequests.diffFrom'
+          : 'contextRequests.diffTo',
+    );
+    return (
+      <label className={styles.selectorLabel}>
+        {label}
+        <select
+          className={styles.select}
+          data-testid={`context-requests-${which}`}
+          value={from ? base : target}
+          onChange={(e) => {
+            const next = Number(e.target.value);
+            if (from) setBase(next);
+            else {
+              setTarget(next);
+              if (next === base) setBase(target);
+            }
+            setCursor(0);
+          }}
+        >
+          {requests.map((r) => (
+            <option
+              key={r.seq}
+              value={r.seq}
+              disabled={from && r.seq === target}
+            >
+              #{r.seq} · {new Date(r.timestamp).toLocaleTimeString()}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+  const delta = diff?.summary.promptTokensDelta;
+  const truncated =
+    tab === 'diff'
+      ? [before, after].find((r) => r?.entriesTruncated)
+      : after?.entriesTruncated
+        ? after
+        : undefined;
+  return (
+    <>
+      <div className={styles.tabBar}>
+        {(['sequence', 'diff', 'compression'] as const).map((view) => (
+          <button
+            type="button"
+            key={view}
+            className={styles.filterBtn}
+            aria-pressed={tab === view}
+            data-testid={`context-requests-tab-${view}`}
+            onClick={() => setTab(view)}
+          >
+            {t(
+              view === 'sequence'
+                ? 'contextRequests.tabSequence'
+                : view === 'diff'
+                  ? 'contextRequests.tabDiff'
+                  : 'contextRequests.tabCompression',
+            )}
+          </button>
+        ))}
+      </div>
+      {tab !== 'compression' && truncated && (
+        <p role="status">
+          {t('contextRequests.entriesTruncated', {
+            shown: truncated.entries.length,
+            total: truncated.totalEntryCount,
+          })}
+        </p>
+      )}
+      {tab === 'sequence' &&
+        (after ? (
+          <>
+            <div className={styles.selectorRow}>{select('seq-select')}</div>
+            <div className={styles.metaRow}>
+              {t(`contextRequests.outcome.${after.outcome}`)} ·{' '}
+              {t('contextRequests.requestMetaReported', {
+                prompt: after.reportedUsage?.promptTokens ?? '—',
+              })}
+            </div>
+            <ol
+              className={styles.entryList}
+              data-testid="context-requests-entry-list"
+            >
+              {after.entries.map((entry) => (
+                <li
+                  className={styles.entryCard}
+                  key={entry.order}
+                  data-entry-kind={entry.kind}
+                >
+                  <Entry entry={entry} />
+                </li>
+              ))}
+            </ol>
+          </>
+        ) : (
+          <p data-testid="context-requests-empty">
+            {t('contextRequests.emptyAfterEnable')}
+          </p>
+        ))}
+      {tab === 'diff' &&
+        (requests.length < 2 ? (
+          <p>{t('contextRequests.diffNeedTwo')}</p>
+        ) : (
+          <>
+            <div className={styles.selectorRow}>
+              {select('diff-from')}
+              {select('diff-to')}
+            </div>
+            {diff && (
+              <>
+                <div
+                  className={styles.metaRow}
+                  data-testid="context-requests-diff-summary"
+                >
+                  <span>
+                    {t('contextRequests.diffAdded', {
+                      count: diff.summary.addedCount,
+                    })}
+                  </span>
+                  <span>
+                    {t('contextRequests.diffRemoved', {
+                      count: diff.summary.removedCount,
+                    })}
+                  </span>
+                  <span>
+                    {t('contextRequests.diffModified', {
+                      count: diff.summary.modifiedCount,
+                    })}
+                  </span>
+                  <span>
+                    {t('contextRequests.diffUnchanged', {
+                      count: diff.summary.unchangedCount,
+                    })}
+                  </span>
+                  {delta != null && (
+                    <span>
+                      {t('contextRequests.diffPromptDelta', {
+                        delta: delta > 0 ? `+${delta}` : delta,
+                      })}
+                    </span>
+                  )}
+                </div>
+                <div className={styles.controlGroup}>
+                  {(['all', 'changed', 'added', 'removed'] as const).map(
+                    (f) => (
+                      <button
+                        type="button"
+                        key={f}
+                        className={styles.filterBtn}
+                        aria-pressed={filter === f}
+                        data-testid={`context-requests-filter-${f}`}
+                        onClick={() => {
+                          setFilter(f);
+                          setCursor(0);
+                        }}
+                      >
+                        {t(
+                          `contextRequests.filter${f[0].toUpperCase()}${f.slice(1)}`,
+                        )}
+                      </button>
+                    ),
+                  )}
+                </div>
+                <div className={styles.controlGroup}>
+                  <button
+                    type="button"
+                    className={styles.locatorBtn}
+                    disabled={!changes.length}
+                    data-testid="context-requests-locate-prev"
+                    aria-label={t('contextRequests.locatePrev')}
+                    onClick={() => step(-1)}
+                  >
+                    <ChevronLeftIcon size={14} />
+                  </button>
+                  <span
+                    aria-live="polite"
+                    data-testid="context-requests-locate-pos"
+                  >
+                    {changes.length ? cursor + 1 : 0}/{changes.length}
+                  </span>
+                  <button
+                    type="button"
+                    className={styles.locatorBtn}
+                    disabled={!changes.length}
+                    data-testid="context-requests-locate-next"
+                    aria-label={t('contextRequests.locateNext')}
+                    onClick={() => step(1)}
+                  >
+                    <ChevronRightIcon size={14} />
+                  </button>
+                </div>
+                {!items.length && <p>{t('contextRequests.noDiffMatches')}</p>}
+                <ol
+                  ref={list}
+                  className={styles.entryList}
+                  data-testid="context-requests-diff-list"
+                >
+                  {items.map((item, index) => (
+                    <li
+                      key={item.key}
+                      className={styles.entryCard}
+                      data-change={item.change}
+                      data-active-diff={changes[cursor] === index}
+                    >
+                      <span>
+                        {t(`contextRequests.changeBadge.${item.change}`)}
+                      </span>
+                      {item.beforeEntry && <Entry entry={item.beforeEntry} />}
+                      {item.afterEntry && item.change !== 'unchanged' && (
+                        <Entry entry={item.afterEntry} />
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              </>
+            )}
+          </>
+        ))}
+      {tab === 'compression' && (
+        <div
+          className={styles.entryList}
+          data-testid="context-requests-compression-list"
+        >
+          {!compressions.length && (
+            <p>{t('contextRequests.compressionEmpty')}</p>
+          )}
+          {[...compressions].reverse().map((event) => (
+            <div
+              key={event.id}
+              className={styles.compressionCard}
+              data-evidence-status={event.evidenceStatus}
+            >
+              <strong>
+                {t('contextRequests.compressionSummary', {
+                  id: event.id,
+                  before: `${event.originalTokenCountIsEstimated ? '~' : ''}${event.originalTokenCount}`,
+                  after: `${event.newTokenCountIsEstimated ? '~' : ''}${event.newTokenCount}`,
+                })}
+              </strong>
+              <span>
+                {t(
+                  `contextRequests.compressionStatus.${event.evidenceStatus}`,
+                  {
+                    before: event.beforeRequestSeq ?? '?',
+                    after: event.afterRequestSeq ?? '?',
+                  },
+                )}
+              </span>
+              {event.evidenceStatus === 'ready' && (
+                <div className={styles.controlGroup}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid={`context-requests-compare-compression-${event.id}`}
+                    onClick={() => {
+                      setBase(event.beforeRequestSeq ?? undefined);
+                      setTarget(event.afterRequestSeq ?? undefined);
+                      setFilter('changed');
+                      setCursor(0);
+                      setTab('diff');
+                    }}
+                  >
+                    {t('contextRequests.compressionCompareAction')}
+                  </Button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </>
   );
 }

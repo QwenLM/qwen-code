@@ -64,6 +64,15 @@ export function handleContextRequestsExtMethod(
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
   const session = resolveSession(sessionId);
+  if (
+    session.requestInspector.sessionId !== sessionId ||
+    session.requestInspector.isDisposed()
+  ) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Session is no longer available',
+    );
+  }
   if (method === SERVE_STATUS_EXT_METHODS.sessionContextRequests) {
     return readSessionContextRequestsStatus(session) as unknown as Record<
       string,
