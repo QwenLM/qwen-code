@@ -270,6 +270,63 @@ describe('managed-local-fork extractor', () => {
     expect(result.stats.redactedCount).toBeGreaterThanOrEqual(1);
   });
 
+  it('redacts credential-shaped sourceSessionId values in the handoff header and title fallback', async () => {
+    const sessionId = 'sk-proj-abcdefghijklmnopqrstuvwxyz012345';
+    await writeFile(
+      path.join(chatsDir, `${sessionId}.jsonl`),
+      jsonl([
+        {
+          type: 'tool_result',
+          message: { parts: [{ text: 'No user message text here.' }] },
+        },
+      ]),
+      'utf8',
+    );
+
+    const result = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+    });
+
+    expect(result.handoffPrompt).not.toContain(sessionId);
+    expect(result.handoffPrompt).toContain('local session [REDACTED].');
+    expect(result.suggestedTitle).toBe('Fork of [REDACTED]');
+    expect(result.handoffPrompt).toContain('Source title: Fork of [REDACTED]');
+    expect(result.stats.redactedCount).toBe(1);
+  });
+
+  it('keeps serialized output within the 512-byte minimum handoff budget', async () => {
+    const sessionId = 'session-min-budget';
+    await writeFile(
+      path.join(chatsDir, `${sessionId}.jsonl`),
+      jsonl([
+        {
+          type: 'system',
+          subtype: 'custom_title',
+          systemPayload: { title: 'Min Budget' },
+        },
+        {
+          type: 'user',
+          message: { parts: [{ text: 'A'.repeat(4000) }] },
+        },
+      ]),
+      'utf8',
+    );
+
+    const result = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+      maxBytes: 512,
+    });
+
+    expect(result.stats.maxBytes).toBe(512);
+    expect(result.stats.truncated).toBe(true);
+    expect(result.stats.handoffSerializedBytes).toBeLessThanOrEqual(512);
+    expect(jsonSerializedByteLength(result.handoffPrompt)).toBeLessThanOrEqual(
+      512,
+    );
+  });
+
   it('handles oversized multi-MiB JSONL with oversized lines within strict serialized byte budgets', async () => {
     const sessionId = 'session-huge-002';
     const filePath = path.join(chatsDir, `${sessionId}.jsonl`);

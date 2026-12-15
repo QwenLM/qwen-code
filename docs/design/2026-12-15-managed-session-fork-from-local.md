@@ -139,7 +139,8 @@ The extractor never loads an entire JSONL file with `fs.readFile`.
   - Every matched secret is replaced deterministically with `[REDACTED]` and
     counted in `redactedCount`. `gitBranch` passes through the same redaction
     and sanitization before it is returned as source metadata or inserted into
-    the handoff header.
+    the handoff header; `sourceSessionId` is also redacted before any header or
+    fallback-title interpolation.
   - Redaction runs in linear time: URL schemes are length-bounded (`{0,31}`)
     and PEM private-key blocks are scanned linearly, so long unbroken token runs
     or repeated markers cannot cause superlinear endpoint stalls.

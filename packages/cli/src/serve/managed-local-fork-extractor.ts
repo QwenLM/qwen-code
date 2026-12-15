@@ -583,6 +583,13 @@ function sliceTextSafely(text: string, maxChars: number): string {
   return text.slice(0, cut);
 }
 
+function formatFallbackSessionId(sessionId: string): string {
+  if (!sessionId.includes(REDACTED_MARKER)) {
+    return sessionId.slice(0, 8);
+  }
+  return sliceTextSafely(sessionId, 24);
+}
+
 function buildSuggestedTitle(sessionId: string, acc: ParseAccumulator): string {
   const raw =
     acc.customTitle ||
@@ -592,13 +599,13 @@ function buildSuggestedTitle(sessionId: string, acc: ParseAccumulator): string {
       ?.text.split('\n')[0]
       ?.trim();
   if (!raw) {
-    return `Fork of ${sessionId.slice(0, 8)}`;
+    return `Fork of ${formatFallbackSessionId(sessionId)}`;
   }
   const singleLine = sanitizeHandoffControlChars(raw)
     .replace(/\s+/g, ' ')
     .trim();
   if (!singleLine) {
-    return `Fork of ${sessionId.slice(0, 8)}`;
+    return `Fork of ${formatFallbackSessionId(sessionId)}`;
   }
   if (singleLine.length <= 72) {
     return singleLine;
@@ -952,9 +959,13 @@ export async function extractLocalSessionForkSummary(
     });
   }
 
-  const suggestedTitle = buildSuggestedTitle(options.sessionId, acc);
+  const redactedSessionId = redactHandoffText(options.sessionId);
+  acc.redactedCount += redactedSessionId.redactedCount;
+  const safeSessionId =
+    redactedSessionId.text.replace(/\s+/g, ' ').trim() || 'unknown';
+  const suggestedTitle = buildSuggestedTitle(safeSessionId, acc);
   const built = buildBoundedHandoffPrompt({
-    sessionId: options.sessionId,
+    sessionId: safeSessionId,
     suggestedTitle,
     acc,
     sourceWindowed,
