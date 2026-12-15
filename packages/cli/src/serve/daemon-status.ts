@@ -73,6 +73,20 @@ import type {
 import { isInternalWorkspaceRuntime } from './workspace-runtime-visibility.js';
 import type { ListenerKind } from './local-control/listener-identity.js';
 import type { StreamOccupancySnapshot } from './sse-occupancy.js';
+import {
+  buildBootstrapDaemonStatusHealthResponse,
+  buildDaemonStatusHealthResponse,
+  parseDaemonStatusMetricsSince,
+  type DaemonStatusHealthResponse,
+  type ParseDaemonStatusMetricsSinceResult,
+} from './daemon-status-health.js';
+
+export {
+  buildBootstrapDaemonStatusHealthResponse,
+  parseDaemonStatusMetricsSince,
+  type DaemonStatusHealthResponse,
+  type ParseDaemonStatusMetricsSinceResult,
+};
 
 // Re-export so downstream consumers (server.ts, routes, the SDK type mirror)
 // import the bucket shape from the status module alongside the rest of the
@@ -83,7 +97,7 @@ const DEFAULT_LISTENER_MAX_CONNECTIONS = 256;
 const SECTION_TIMEOUT_MS = 1_000;
 const CAPACITY_WARNING_RATIO = 0.8;
 
-export type DaemonStatusDetail = 'summary' | 'full';
+export type DaemonStatusDetail = 'health' | 'summary' | 'full';
 export type DaemonStatusLevel = 'ok' | 'warning' | 'error';
 type SectionStatus = DaemonStatusLevel | 'unavailable';
 type IssueSeverity = 'warning' | 'error';
@@ -154,11 +168,12 @@ export type ParseDaemonStatusQueryResult =
       ok: true;
       detail: DaemonStatusDetail;
       includeMetrics: boolean;
+      metricsSince?: number;
     }
   | {
       ok: false;
       error: string;
-      code: 'invalid_detail' | 'invalid_metrics';
+      code: 'invalid_detail' | 'invalid_metrics' | 'invalid_metrics_since';
     };
 
 export interface BuildDaemonStatusOptions {
@@ -189,6 +204,8 @@ export interface BuildDaemonStatusOptions {
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
   /** When false, omit `runtime.metrics` (`series` and `slowRoutes`). Defaults to true. */
   includeMetrics?: boolean;
+  /** Optional timestamp (ms); returns only `runtime.metrics.series` buckets with `t > metricsSince`. */
+  metricsSince?: number;
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
@@ -746,7 +763,7 @@ export interface DaemonPerfSnapshot {
 
 export interface DaemonStatusResponse {
   v: 1;
-  detail: DaemonStatusDetail;
+  detail: 'summary' | 'full';
   generatedAt: string;
   status: DaemonStatusLevel;
   issues: DaemonStatusIssue[];
@@ -793,7 +810,7 @@ export function parseDaemonStatusDetail(
   raw: unknown,
 ): ParseDaemonStatusDetailResult {
   if (raw === undefined) return { ok: true, detail: 'summary' };
-  if (raw === 'summary' || raw === 'full') {
+  if (raw === 'health' || raw === 'summary' || raw === 'full') {
     return { ok: true, detail: raw };
   }
   return { ok: false };
@@ -818,7 +835,7 @@ export function parseDaemonStatusQuery(
   if (!detail.ok || !detail.detail) {
     return {
       ok: false,
-      error: 'detail must be one of: summary, full',
+      error: 'detail must be one of: health, summary, full',
       code: 'invalid_detail',
     };
   }
@@ -830,17 +847,40 @@ export function parseDaemonStatusQuery(
       code: 'invalid_metrics',
     };
   }
+  const metricsSince = parseDaemonStatusMetricsSince(query['metricsSince']);
+  if (!metricsSince.ok) {
+    return {
+      ok: false,
+      error: 'metricsSince must be a non-negative finite integer',
+      code: 'invalid_metrics_since',
+    };
+  }
   return {
     ok: true,
     detail: detail.detail,
     includeMetrics: metrics.includeMetrics,
+    ...(metricsSince.metricsSince !== undefined
+      ? { metricsSince: metricsSince.metricsSince }
+      : {}),
   };
 }
 
 export async function buildDaemonStatusResponse(
+  detail: 'health',
+  input: BuildDaemonStatusOptions,
+): Promise<DaemonStatusHealthResponse>;
+export async function buildDaemonStatusResponse(
+  detail: 'summary' | 'full',
+  input: BuildDaemonStatusOptions,
+): Promise<DaemonStatusResponse>;
+export async function buildDaemonStatusResponse(
   detail: DaemonStatusDetail,
   input: BuildDaemonStatusOptions,
-): Promise<DaemonStatusResponse> {
+): Promise<DaemonStatusResponse | DaemonStatusHealthResponse>;
+export async function buildDaemonStatusResponse(
+  detail: DaemonStatusDetail,
+  input: BuildDaemonStatusOptions,
+): Promise<DaemonStatusResponse | DaemonStatusHealthResponse> {
   const daemonLogStatus = input.daemonLog?.getStatus();
   const bridgeSnapshot = input.bridge.getDaemonStatusSnapshot();
   const lastActivity = input.bridge.lastActivityAt ?? null;
@@ -1243,6 +1283,40 @@ export async function buildDaemonStatusResponse(
     issues.push(diskSpaceIssue);
   }
 
+  const activity: DaemonStatusRuntime['activity'] = {
+    activePrompts:
+      aggregateRuntimes?.reduce(
+        (sum, runtime) => sum + (runtime.bridge.activePromptCount ?? 0),
+        0,
+      ) ??
+      input.bridge.activePromptCount ??
+      0,
+    pendingPrompts,
+    queuedPrompts,
+    lastActivityAt:
+      aggregatedLastActivity !== null
+        ? new Date(aggregatedLastActivity).toISOString()
+        : null,
+    idleSinceMs:
+      aggregatedLastActivity !== null
+        ? Date.now() - aggregatedLastActivity
+        : null,
+  };
+
+  if (detail === 'health') {
+    return buildDaemonStatusHealthResponse({
+      generatedAt,
+      status: rollupStatus(issues),
+      issues,
+      qwenCodeVersion: input.qwenCodeVersion,
+      runId: daemonLogStatus?.runId,
+      activity,
+      memoryPressure: runtimeMemory?.pressure,
+      loadAdmission: loadAdmissionSnapshot,
+      diskSpace: diskSpaceSnapshot,
+    });
+  }
+
   if (detail === 'full') {
     full = await buildFullStatus(
       input,
@@ -1443,32 +1517,21 @@ export async function buildDaemonStatusResponse(
         if (input.includeMetrics === false) return {};
         const slowRoutes = input.getSlowRoutes?.();
         if (!input.getMetricsSeries && slowRoutes === undefined) return {};
+        const rawSeries = input.getMetricsSeries
+          ? input.getMetricsSeries()
+          : [];
+        const series =
+          input.metricsSince !== undefined
+            ? rawSeries.filter((bucket) => bucket.t > input.metricsSince!)
+            : rawSeries;
         return {
           metrics: {
-            series: input.getMetricsSeries ? input.getMetricsSeries() : [],
+            series,
             ...(slowRoutes !== undefined ? { slowRoutes } : {}),
           },
         };
       })(),
-      activity: {
-        activePrompts:
-          aggregateRuntimes?.reduce(
-            (sum, runtime) => sum + (runtime.bridge.activePromptCount ?? 0),
-            0,
-          ) ??
-          input.bridge.activePromptCount ??
-          0,
-        pendingPrompts,
-        queuedPrompts,
-        lastActivityAt:
-          aggregatedLastActivity !== null
-            ? new Date(aggregatedLastActivity).toISOString()
-            : null,
-        idleSinceMs:
-          aggregatedLastActivity !== null
-            ? Date.now() - aggregatedLastActivity
-            : null,
-      },
+      activity,
       ...(runtimeMemory ? { memory: runtimeMemory } : {}),
       ...(loadAdmissionSnapshot
         ? { loadAdmission: loadAdmissionSnapshot }

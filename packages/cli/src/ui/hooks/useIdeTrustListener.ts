@@ -11,12 +11,12 @@ import {
   useSyncExternalStore,
   useRef,
 } from 'react';
+import type { IDEConnectionState } from '@qwen-code/qwen-code-core';
 import {
   IdeClient,
   IDEConnectionStatus,
-  ideContextStore,
-  type IDEConnectionState,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { useSettings } from '../contexts/SettingsContext.js';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
 

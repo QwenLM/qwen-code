@@ -161,6 +161,7 @@ import type {
   DaemonLogIssue,
   DaemonLogMode,
   DaemonStatusReport,
+  DaemonStatusHealthReport,
   DaemonStatusReportDetail,
   DaemonStatusRequestOptions,
   DaemonStatusReportIssue,
@@ -645,9 +646,24 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     // `GET /daemon/status` report surface (PR 5174 client coverage): the
     // envelope plus the sub-shapes UI dashboards need to type against.
     expectTypeOf<DaemonStatusReport>().not.toBeNever();
+    expectTypeOf<DaemonStatusHealthReport>().not.toBeNever();
+    expectTypeOf<DaemonStatusReport['detail']>().toEqualTypeOf<
+      'summary' | 'full'
+    >();
     expectTypeOf<DaemonStatusRequestOptions>().toEqualTypeOf<{
       includeMetrics?: boolean;
+      metricsSince?: number;
     }>();
+    const detailVar = 'summary' as DaemonStatusReportDetail;
+    const typedClient = {
+      daemonStatus: async () => ({}) as DaemonStatusReport,
+    } as unknown as DaemonClient;
+    expectTypeOf(typedClient.daemonStatus(detailVar)).toEqualTypeOf<
+      Promise<DaemonStatusReport>
+    >();
+    expectTypeOf(typedClient.daemonStatus('health')).toEqualTypeOf<
+      Promise<DaemonStatusHealthReport>
+    >();
     expectTypeOf<DaemonLogMode>().not.toBeNever();
     expectTypeOf<DaemonLogHealth>().not.toBeNever();
     expectTypeOf<DaemonLogIssue>().not.toBeNever();
