@@ -41,6 +41,46 @@ describe('qwen-issue-followup-bot workflow credential isolation (Batch 3)', () =
     expect(plannerText).not.toContain('issue comment');
   });
 
+  it('stages the raw model key in a step that exits before the agent runs', () => {
+    const planner = workflow.jobs['follow-up-issues'];
+    const steps = planner.steps;
+    const stagingIndex = steps.findIndex(
+      (step) => step.name === 'Stage model credential for loopback proxy',
+    );
+    const agentIndex = steps.findIndex(
+      (step) => step.name === 'Run Qwen issue follow-up',
+    );
+    expect(stagingIndex).toBeGreaterThanOrEqual(0);
+    expect(agentIndex).toBeGreaterThan(stagingIndex);
+
+    const stagingStep = steps[stagingIndex];
+    expect(stagingStep.env?.UPSTREAM_OPENAI_API_KEY).toBe(
+      '${{ secrets.OPENAI_API_KEY }}',
+    );
+    expect(stagingStep.env?.UPSTREAM_OPENAI_BASE_URL).toBe(
+      '${{ secrets.OPENAI_BASE_URL }}',
+    );
+
+    // The agent step must carry no raw credential at all: `unset` cannot
+    // retract the exec-time block that stays readable at
+    // /proc/<shell-pid>/environ, and the planner runs shell commands as that
+    // same UID, so only a separate, already-exited staging shell is safe.
+    const agentStep = steps[agentIndex];
+    expect(JSON.stringify(agentStep)).not.toContain('secrets.OPENAI_API_KEY');
+    expect(JSON.stringify(agentStep)).not.toContain('secrets.OPENAI_BASE_URL');
+    expect(agentStep.env?.UPSTREAM_OPENAI_API_KEY).toBeUndefined();
+
+    // The always() sweep must not take its `rm -rf` operand from GITHUB_ENV:
+    // the agent step can append to it, which would make the operand
+    // agent-controlled.
+    const cleanupStep = steps.find(
+      (step) => step.name === 'Discard staged model credential',
+    );
+    expect(cleanupStep?.if).toBe('always()');
+    expect(cleanupStep.run).not.toContain('PROXY_STATE_DIR');
+    expect(cleanupStep.run).toContain('RUNNER_TEMP');
+  });
+
   it('routes planner model traffic behind loopback review-openai-proxy.cjs', () => {
     const planner = workflow.jobs['follow-up-issues'];
     const runStep = planner.steps.find(
@@ -51,17 +91,9 @@ describe('qwen-issue-followup-bot workflow credential isolation (Batch 3)', () =
     expect(runStep.env?.GITHUB_TOKEN).toBe('${{ secrets.GITHUB_TOKEN }}');
     expect(runStep.env?.OPENAI_API_KEY).toBeUndefined();
     expect(runStep.env?.OPENAI_BASE_URL).toBeUndefined();
-    expect(runStep.env?.UPSTREAM_OPENAI_API_KEY).toBe(
-      '${{ secrets.OPENAI_API_KEY }}',
-    );
-    expect(runStep.env?.UPSTREAM_OPENAI_BASE_URL).toBe(
-      '${{ secrets.OPENAI_BASE_URL }}',
-    );
 
     const script = runStep.run;
     expect(script).toContain('review-openai-proxy.cjs');
-    expect(script).toContain('unset UPSTREAM_OPENAI_API_KEY');
-    expect(script).toContain('unset UPSTREAM_OPENAI_BASE_URL');
     expect(script).toContain('rm -f -- "${proxy_key}"');
     expect(script).toContain('OPENAI_API_KEY="${proxy_token}"');
     expect(script).toContain(
@@ -286,5 +318,133 @@ describe('issue-followup-publish fail-closed validation', () => {
         '<!-- qwen-issue-bot:related -->\nSee #1.',
       ],
     ]);
+  });
+
+  it('drops assigned and already-marked issues entirely, labels included', () => {
+    const calls = [];
+    const mockRunGh = (args) => {
+      calls.push(args);
+      if (args[0] === 'label' && args[1] === 'list') {
+        return JSON.stringify([{ name: 'type/bug' }, { name: 'category/cli' }]);
+      }
+      if (args[0] === 'issue' && args[1] === 'view') {
+        const num = Number(args[2]);
+        if (num === 20) {
+          return JSON.stringify({
+            state: 'OPEN',
+            assignees: [{ login: 'maintainer' }],
+            labels: [],
+            comments: [],
+          });
+        }
+        if (num === 21) {
+          // A label this issue does NOT have yet: an earlier revision
+          // suppressed only the comment here and still applied the label.
+          return JSON.stringify({
+            state: 'OPEN',
+            assignees: [],
+            labels: [],
+            comments: [{ body: '<!-- qwen-maintain:pr-intake -->\nhandled' }],
+          });
+        }
+        return JSON.stringify({
+          state: 'OPEN',
+          assignees: [],
+          labels: [],
+          comments: [],
+        });
+      }
+      return '';
+    };
+
+    const plan = {
+      actions: [
+        {
+          issueNumber: 20,
+          addLabels: ['type/bug'],
+          comment: '<!-- qwen-issue-bot:related -->\nassigned',
+        },
+        {
+          issueNumber: 21,
+          addLabels: ['category/cli'],
+          comment: '<!-- qwen-issue-bot:related -->\nmarked',
+        },
+        {
+          issueNumber: 22,
+          addLabels: ['type/bug'],
+          comment: '<!-- qwen-issue-bot:related -->\nSee #1.',
+        },
+      ],
+    };
+
+    const result = publishPlan(plan, {
+      repo: 'QwenLM/qwen-code',
+      dryRun: false,
+      runGh: mockRunGh,
+    });
+    expect(result.results[0]).toMatchObject({
+      issueNumber: 20,
+      skipped: true,
+      reason: 'issue has assignees',
+    });
+    expect(result.results[1]).toMatchObject({
+      issueNumber: 21,
+      skipped: true,
+      reason: 'already bot-marked',
+    });
+    expect(result.results[2]).toMatchObject({
+      issueNumber: 22,
+      skipped: false,
+    });
+    expect(calls.filter((c) => c[1] === 'edit' || c[1] === 'comment')).toEqual([
+      [
+        'issue',
+        'edit',
+        '22',
+        '--repo',
+        'QwenLM/qwen-code',
+        '--add-label',
+        'type/bug',
+      ],
+      [
+        'issue',
+        'comment',
+        '22',
+        '--repo',
+        'QwenLM/qwen-code',
+        '--body',
+        '<!-- qwen-issue-bot:related -->\nSee #1.',
+      ],
+    ]);
+
+    // A maintainer dispatch naming the marked issue keeps the label action but
+    // still refuses a duplicate comment.
+    calls.length = 0;
+    const dispatched = publishPlan(
+      {
+        actions: [
+          {
+            issueNumber: 21,
+            addLabels: ['category/cli'],
+            comment: '<!-- qwen-issue-bot:related -->\nmarked',
+          },
+        ],
+      },
+      {
+        repo: 'QwenLM/qwen-code',
+        dryRun: true,
+        targetIssueNumber: 21,
+        runGh: mockRunGh,
+      },
+    );
+    expect(dispatched.results[0]).toMatchObject({
+      issueNumber: 21,
+      skipped: false,
+      addedLabels: ['category/cli'],
+      commented: false,
+    });
+    expect(
+      calls.filter((c) => c[1] === 'edit' || c[1] === 'comment'),
+    ).toHaveLength(0);
   });
 });

@@ -214,7 +214,7 @@ function fetchIssueSnapshot(repo, issueNumber, runGh) {
     '--repo',
     repo,
     '--json',
-    'state,labels,comments',
+    'state,assignees,labels,comments',
   ]);
   return JSON.parse(raw);
 }
@@ -263,15 +263,38 @@ export function publishPlan(plan, options) {
       (entry) => entry.body ?? '',
     );
 
+    if ((issue.assignees ?? []).length > 0) {
+      results.push({
+        issueNumber: action.issueNumber,
+        skipped: true,
+        reason: 'issue has assignees',
+      });
+      continue;
+    }
+
+    // An existing marker means this bot or the maintainer intake bot already
+    // handled the issue, so the whole action is dropped — labels included —
+    // unless a maintainer dispatched that exact issue by number.
+    const hasExistingBotMarker = existingComments.some(
+      (body) =>
+        body.includes('<!-- qwen-issue-bot:') ||
+        body.includes('<!-- qwen-maintain:'),
+    );
+    if (hasExistingBotMarker && targetIssueNumber === null) {
+      results.push({
+        issueNumber: action.issueNumber,
+        skipped: true,
+        reason: 'already bot-marked',
+      });
+      continue;
+    }
+
     const labelsToAdd = action.addLabels.filter(
       (label) => !existingLabels.has(label),
     );
 
     let commentToPost = action.comment;
     if (commentToPost !== null) {
-      const hasExistingBotMarker = existingComments.some((body) =>
-        body.includes('<!-- qwen-issue-bot:'),
-      );
       const isNeedsInfo = commentToPost.startsWith(
         '<!-- qwen-issue-bot:needs-info -->',
       );
