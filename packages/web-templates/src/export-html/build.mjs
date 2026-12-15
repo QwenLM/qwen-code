@@ -339,7 +339,24 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // +60 from main's seven incoming commits since 575070c67b). RestartRecoveryPanel
 // code remains outside the document entry and FORBIDDEN_DOCUMENT_INPUTS passes.
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_148_081;
+// Merging main 8cd4d89b76e3 (#20332 hidden-skill opacity, #20495 daemon perf
+// trim, #20377 managed kill, #20575 effort tiers, #20572 auth enforcedType,
+// #20580 stream timer arming, #20493 hook terminalSequence) on top of
+// fa1c00a68924 with the trajectory branch measures 2,150,380 injected JS bytes
+// on this host's full build (component CSS 1,949,531), unchanged from the
+// fa1c00a68924 row and +2,878 over main's 2,147,502 row; the
+// FORBIDDEN_DOCUMENT_INPUTS guard passes and the third-party input mix is
+// unchanged. Re-track the merged measurement and retain the derived 713 /
+// 1,713 byte warning and ceiling margins.
+// Merging main 96f6b408b4e0 (#20579 export budget re-track, #20139 trajectory,
+// #20587 PR watch trim, #20591 polling/ETag trim) on top of f5f4cfb6eb57 plus
+// this PR's restart-recovery dismissal keys measures 2,149,676 injected JS
+// bytes on Node 22.23.4 x64 (component CSS 1,963,699), 704 below the 2,150,380
+// row above because that row was measured on the unmerged trajectory branch.
+// The four dismissal keys remain this PR's only delta in the inlined EN/ZH-CN
+// catalogs; RestartRecoveryPanel code remains outside the document entry and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_149_676;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

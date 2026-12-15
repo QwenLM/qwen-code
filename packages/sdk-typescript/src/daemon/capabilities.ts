@@ -41,6 +41,7 @@ export const SESSION_PR_REFRESH_CAPABILITY = 'session_pr_refresh' as const;
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
   daemon_status: { since: 'v1' },
+  daemon_status_lightweight: { since: 'v1' },
   daemon_update: { since: 'v1' },
   capabilities: { since: 'v1' },
   session_create: { since: 'v1' },

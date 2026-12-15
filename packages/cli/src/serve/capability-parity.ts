@@ -74,6 +74,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   // --- transport and daemon discovery: only the Control plane serves these ---
   health: LEGACY_ONLY('managed deploys behind its own probes, not /health'),
   daemon_status: LEGACY_ONLY('no daemon status document in Managed'),
+  daemon_status_lightweight: LEGACY_ONLY(
+    'no daemon status document in Managed',
+  ),
   daemon_update: LEGACY_ONLY('Managed upgrades are deployments'),
   capabilities: NO_MANAGED_EQUIVALENT(
     'no Managed capability document; this matrix is the closest surface',
