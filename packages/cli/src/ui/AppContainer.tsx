@@ -3841,7 +3841,8 @@ export const AppContainer = (props: AppContainerProps) => {
       //     loading text).
       //   - Queue was empty (popped === null): if the user queued more input,
       //     they've moved on — don't undo their previous prompt.
-      //   - No pending tool work, including preparation before a row appears.
+      //   - No pending foreground tool work, even before a row appears.
+      //     A tool_group counts as output even after completion or cancellation.
       //   - No pending stream item carries meaningful content.
       //   - Items committed AFTER the last user prompt are all synthetic
       //     (info/error/warning/cancel notice).

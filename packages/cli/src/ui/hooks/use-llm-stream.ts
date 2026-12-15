@@ -466,6 +466,7 @@ interface SharedToolBatchHandle {
  */
 interface SharedToolBatch {
   calls: ToolCallRequestInfo[];
+  foreground: boolean;
   batchId: string;
   modelOverride: string | undefined;
   promptId: string | undefined;
@@ -3854,6 +3855,7 @@ export const useLlmStream = (
           const done = runSharedToolBatchRef.current(
             {
               calls: toolCallRequests,
+              foreground: !!toolContinuationOwner?.foregroundAbortController,
               batchId,
               modelOverride: modelOverrideRef.current,
               promptId: toolCallRequests[0]?.prompt_id,
@@ -7473,6 +7475,9 @@ export const useLlmStream = (
       const schedulerHold = new Promise<void>((resolve) => {
         releaseScheduler = resolve;
       });
+      const retainBatchActivity = () =>
+        retainSubmissionActivity(submissionLeaseGenerationRef.current);
+      let releaseBatchActivity: (() => void) | undefined;
       const executor = createInkToolExecutor(
         scheduleToolCalls,
         batch.modelOverride,
@@ -7495,6 +7500,7 @@ export const useLlmStream = (
           // while the batch is finalized.
           setSubmissionInFlight(true);
           setIsResponding(true);
+          releaseBatchActivity ??= retainBatchActivity();
           if (calls.length === 0) return;
           // In the render that clears the scheduler's display list (#9420).
           const batchId = getToolBatchId(calls[0].request.callId);
@@ -7538,11 +7544,9 @@ export const useLlmStream = (
       const clearUnsentReplays = () => {
         for (const id of addedReplayIds) batch.responded.delete(id);
       };
-      // PreToolUse may still be running when the stream ends, before the
-      // scheduler has any visible calls to keep the turn off Idle.
-      const releaseBatchActivity = retainSubmissionActivity(
-        submissionLeaseGenerationRef.current,
-      );
+      // Hold the foreground while PreToolUse runs before the first tool row.
+      // A detached ?btw batch only needs the hold when it starts finalizing.
+      if (batch.foreground) releaseBatchActivity = retainBatchActivity();
       let committed = false;
       try {
         // The batch of the round's loop call runs on this scheduler.
@@ -7696,7 +7700,7 @@ export const useLlmStream = (
         // is sent.
         if (!nextRound) {
           releaseScheduler();
-          releaseBatchActivity();
+          releaseBatchActivity?.();
         }
         finishBatch();
       }
@@ -7712,7 +7716,7 @@ export const useLlmStream = (
           );
         } finally {
           releaseScheduler();
-          releaseBatchActivity();
+          releaseBatchActivity?.();
         }
       };
       // The turn sends the next round, unless it did not wait for the batch.

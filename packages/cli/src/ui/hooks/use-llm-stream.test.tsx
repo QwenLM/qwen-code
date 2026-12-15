@@ -16583,9 +16583,13 @@ describe('useLlmStream', () => {
       });
     });
 
-    it.each([false, true])(
-      'reports no foreground tool work on cancel (pending ?btw tool: %s)',
-      async (withSideTool) => {
+    it.each([
+      { cancel: true, withSideTool: false },
+      { cancel: true, withSideTool: true },
+      { cancel: false, withSideTool: true },
+    ])(
+      'releases the foreground turn (cancel: $cancel, pending ?btw tool: $withSideTool)',
+      async ({ cancel, withSideTool }) => {
         const onCancelSubmit = vi.fn();
         const { result, client } = renderTestHook(
           [],
@@ -16597,7 +16601,8 @@ describe('useLlmStream', () => {
         mockSendMessageStream.mockReturnValueOnce(
           (async function* () {
             await main.promise;
-            yield { type: ServerLlmEventType.UserCancelled };
+            if (cancel) yield { type: ServerLlmEventType.UserCancelled };
+            else yield { type: ServerLlmEventType.Finished, value: 'STOP' };
           })(),
         );
         let turn!: Promise<void>;
@@ -16624,21 +16629,31 @@ describe('useLlmStream', () => {
           );
         }
 
-        act(() => {
-          expect(result.current.cancelOngoingRequest()).toBe(true);
-        });
-        expect(onCancelSubmit).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ hasPendingToolWork: false }),
-        );
+        if (cancel) {
+          act(() => {
+            expect(result.current.cancelOngoingRequest()).toBe(true);
+          });
+          expect(onCancelSubmit).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ hasPendingToolWork: false }),
+          );
+        }
         await act(async () => {
           main.resolve();
           await turn;
         });
+        if (!cancel) {
+          expect(result.current.streamingState).toBe(StreamingState.Idle);
+          await act(async () => {
+            await result.current.submitQuery('Next query');
+          });
+          expect(mockSendMessageStream.mock.lastCall?.[0]).toBe('Next query');
+        }
         if (side) {
           await succeedToolBatch();
           await act(async () => {
             await side;
           });
+          expect(result.current.streamingState).toBe(StreamingState.Idle);
         }
       },
     );
@@ -16657,30 +16672,14 @@ describe('useLlmStream', () => {
       })();
       mockSendMessageStream.mockReturnValue(mockStream);
 
-      const { result } = renderHook(() =>
-        useLlmStream(
-          mockConfig.getLlmClient(),
-          [],
-          mockAddItem,
-          mockConfig,
-          true,
-          mockLoadedSettings,
-          mockOnDebugMessage,
-          mockHandleSlashCommand,
-          false,
-          () => 'vscode' as EditorType,
-          () => {},
-          () => Promise.resolve(),
-          false,
-          () => {},
-          () => {},
-          cancelSubmitSpy,
-          () => {},
-          80,
-          24,
-          undefined,
-          { logMessage: vi.fn() } as any,
-        ),
+      const { result } = renderTestHook(
+        [],
+        undefined,
+        undefined,
+        cancelSubmitSpy,
+        { logMessage: vi.fn() } as unknown as Parameters<
+          typeof useLlmStream
+        >[20],
       );
 
       await act(async () => {
