@@ -1360,6 +1360,7 @@ const EN: Messages = {
   'composer.dropChoice.moreFiles': (v) => `and ${v?.count ?? 0} more files`,
   'composerAdd.trigger': 'Add to message',
   'composerMobile.expand': 'Expand editor',
+  'composerMobile.tapOrHold': 'Type or hold to talk',
   'composerMobile.advancedMode': 'Switch to advanced mode',
   'composerMobile.simpleMode': 'Switch to simple mode',
   'composerMobile.hideKeyboard': 'Hide keyboard',

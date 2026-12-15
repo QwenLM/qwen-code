@@ -1373,6 +1373,7 @@ export const ZH: Messages = {
   'composerAdd.trigger': '添加到消息',
   'composerMobile.expand': '展开编辑',
   'composerMobile.advancedMode': '切换至高级模式',
+  'composerMobile.tapOrHold': '发消息或按住说话…',
   'composerMobile.simpleMode': '切换至简洁模式',
   'composerMobile.hideKeyboard': '收起键盘',
   'composerMobile.collapseComposer': '收起输入框',
