@@ -23,12 +23,14 @@ import { CARE_MODE_MESSAGES_AR } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_AR } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_AR } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_AR } from './components/overview/overview-messages.js';
+import { EVENT_INBOX_MESSAGES_AR } from './components/event-inbox/event-inbox-messages.js';
 import { SESSION_STACK_MESSAGES_AR } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_OPS_MESSAGES_AR } from './components/dialogs/daemon-ops-messages.js';
 import { WORKSPACE_PRS_S1_MESSAGES_AR } from './components/dialogs/workspace-prs-s1-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_AR } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_AR } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_AR } from './components/dialogs/worktree-lock-messages.js';
+import { TASK_OBSERVABILITY_MESSAGES_AR } from './components/tasks/task-observability-messages.js';
 
 export const AR: Messages = {
   ...AR_TRANSCRIPT_MESSAGES,
@@ -54,6 +56,7 @@ export const AR: Messages = {
   ...SPREADSHEET_MESSAGES_AR,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_AR,
   ...OVERVIEW_MESSAGES_AR,
+  ...EVENT_INBOX_MESSAGES_AR,
   ...SESSION_STACK_MESSAGES_AR,
   ...CARE_MODE_MESSAGES_AR,
   ...DAEMON_OPS_MESSAGES_AR,
@@ -61,4 +64,5 @@ export const AR: Messages = {
   ...MANAGED_LOCAL_OPS_MESSAGES_AR,
   ...MONITOR_MESSAGES_AR,
   ...WORKTREE_LOCK_MESSAGES_AR,
+  ...TASK_OBSERVABILITY_MESSAGES_AR,
 };

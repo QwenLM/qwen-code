@@ -207,7 +207,7 @@ describe('AutofixPrActionButton', () => {
     expect(ctx.startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/acme/widgets/pull/42',
       workspaceCwd: '/repo',
-      sessionTitle: 'Autofix PR #42',
+      sessionTitle: 'Watch PR #42',
     });
   });
 
@@ -259,7 +259,7 @@ describe('AutofixPrActionButton', () => {
     expect(ctx.startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr resume 42',
       workspaceCwd: '/repo',
-      sessionTitle: 'Autofix PR #42',
+      sessionTitle: 'Watch PR #42',
     });
   });
 
@@ -276,7 +276,7 @@ describe('AutofixPrActionButton', () => {
     expect(ctx.startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/acme/widgets/pull/42',
       workspaceCwd: '/repo',
-      sessionTitle: 'Autofix PR #42',
+      sessionTitle: 'Watch PR #42',
     });
 
     act(() => root?.unmount());
@@ -297,7 +297,7 @@ describe('AutofixPrActionButton', () => {
       prompt:
         '/autofix-pr https://github.com/acme/widgets/pull/42 --in-place --watch',
       workspaceCwd: '/repo',
-      sessionTitle: 'Autofix PR #42',
+      sessionTitle: 'Watch PR #42',
     });
   });
 
@@ -338,7 +338,7 @@ describe('AutofixPrActionButton', () => {
     expect(ctx.startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr resume 42',
       workspaceCwd: '/w/b',
-      sessionTitle: 'Autofix PR #42',
+      sessionTitle: 'Watch PR #42',
     });
   });
 
@@ -379,7 +379,7 @@ describe('AutofixPrActionButton', () => {
     expect(subCtx.startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/acme/widgets/pull/42',
       workspaceCwd: '/repo',
-      sessionTitle: 'Autofix PR #42',
+      sessionTitle: 'Watch PR #42',
     });
   });
 

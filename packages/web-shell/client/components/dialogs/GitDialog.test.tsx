@@ -1315,7 +1315,7 @@ describe('GitDialog', () => {
     expect(startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/108',
       workspaceCwd: '/repo',
-      sessionTitle: 'Autofix PR #108',
+      sessionTitle: 'Watch PR #108',
     });
   });
 
