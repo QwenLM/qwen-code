@@ -418,7 +418,7 @@ export function useAtMentionMenu({
   getTouchEditor,
   disabledRef,
   shellModeRef,
-  shellKind = 'bash',
+  shellKind,
   workspaceActionsRef,
   workspaceKey,
   workspaceClient,
@@ -440,6 +440,8 @@ export function useAtMentionMenu({
   const lastSelectedProviderIdRef = useRef<string | null>(null);
   const lastSelectedMcpServerNameRef = useRef<string | null>(null);
   const preserveProviderSelectionRef = useRef(false);
+  const shellKindRef = useRef(shellKind);
+  shellKindRef.current = shellKind;
 
   const sessionProviderEnabled =
     Boolean(workspaceActionsRef.current?.listSessionReferences) &&
@@ -997,7 +999,10 @@ export function useAtMentionMenu({
             (provider) => provider.id === FILE_PROVIDER_ID,
           )
         : providerViewsRef.current;
-      if (shellMode && activeProviderViews.length === 0) {
+      if (
+        shellMode &&
+        (shellKindRef.current === undefined || activeProviderViews.length === 0)
+      ) {
         close();
         return false;
       }
@@ -1483,6 +1488,11 @@ export function useAtMentionMenu({
         lastSelectedProviderIdRef.current = current.selectedProviderId;
       }
       if (shellModeRef.current) {
+        const activeShellKind = shellKindRef.current;
+        if (!activeShellKind) {
+          close();
+          return true;
+        }
         const shellPath = getShellItemPath(item);
         if (!shellPath) {
           close();
@@ -1516,8 +1526,8 @@ export function useAtMentionMenu({
           from: current.from,
           to: current.to,
           insert: isDirectory
-            ? shellDirectoryInsertText(shellPath, shellKind)
-            : shellPathInsertText(shellPath, shellKind),
+            ? shellDirectoryInsertText(shellPath, activeShellKind)
+            : shellPathInsertText(shellPath, activeShellKind),
           focus: true,
         });
         close({ preserveProviderSelection: true });
@@ -1684,7 +1694,6 @@ export function useAtMentionMenu({
       onUploadRequest,
       workspaceActionsRef,
       shellModeRef,
-      shellKind,
     ],
   );
 

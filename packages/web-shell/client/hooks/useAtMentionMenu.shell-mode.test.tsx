@@ -61,7 +61,7 @@ function mount(
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => root!.render(<Harness {...props} />));
+  act(() => root!.render(<Harness shellKind="bash" {...props} />));
 }
 
 async function runDebounce() {
@@ -414,6 +414,7 @@ describe('useAtMentionMenu shell mode path completion', () => {
       root!.render(
         <Harness
           shellMode
+          shellKind="bash"
           actions={actions}
           view={view}
           onUploadRequest={onUploadRequest}
@@ -440,5 +441,63 @@ describe('useAtMentionMenu shell mode path completion', () => {
     expect(latest!.state?.loading).toBe(true);
     expect(latest!.state?.items).toEqual([]);
     act(() => expect(latest!.accept()).toBe(false));
+  });
+
+  it('keeps shell-mode @ completion closed when no shell capability is advertised', () => {
+    vi.useFakeTimers();
+    const view = makeView('@');
+    const searchWorkspaceFiles = vi.fn().mockResolvedValue(['x&calc&y.txt']);
+    mount({
+      shellMode: true,
+      shellKind: undefined,
+      actions: { searchWorkspaceFiles, listDirectory },
+      view,
+    });
+    act(() => expect(latest!.refreshForView(view)).toBe(false));
+    expect(latest!.state).toBeNull();
+    expect(searchWorkspaceFiles).not.toHaveBeenCalled();
+  });
+
+  it('closes a stale shell-mode menu without inserting when the shell capability is missing', async () => {
+    vi.useFakeTimers();
+    const view = makeView('@App');
+    const actions = {
+      searchWorkspaceFiles: vi.fn().mockResolvedValue(['src/App.tsx']),
+    };
+    mount({ shellMode: true, actions, view });
+    act(() => latest!.refreshForView(view));
+    await runDebounce();
+    expect(latest!.state?.items).toHaveLength(1);
+
+    act(() =>
+      root!.render(
+        <Harness
+          shellMode
+          shellKind={undefined}
+          actions={actions}
+          view={view}
+        />,
+      ),
+    );
+    act(() => expect(latest!.accept(0)).toBe(true));
+    expect(view.dispatch).not.toHaveBeenCalled();
+    expect(latest!.state).toBeNull();
+  });
+
+  it('reads the latest shell capability from a refresh closure captured before it arrived', () => {
+    vi.useFakeTimers();
+    const view = makeView('@');
+    const actions = { listDirectory };
+    mount({ shellMode: true, shellKind: undefined, actions, view });
+    const staleRefresh = latest!.refreshForView;
+    act(() =>
+      root!.render(
+        <Harness shellMode shellKind="bash" actions={actions} view={view} />,
+      ),
+    );
+    act(() => expect(staleRefresh(view)).toBe(true));
+    expect(latest!.state?.providers.map((provider) => provider.id)).toEqual([
+      'files',
+    ]);
   });
 });

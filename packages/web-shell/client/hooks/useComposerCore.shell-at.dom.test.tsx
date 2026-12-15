@@ -14,6 +14,27 @@ import {
   unmountComposerMount,
 } from '../test/composerHarness';
 import type { UseComposerCoreReturn } from './useComposerCore';
+import type { DaemonWorkspaceContextValue } from '../daemon/workspace/types';
+import { ComposerWorkspaceProvider } from './useComposerWorkspace';
+
+function wrapWorkspace(shell?: 'bash' | 'powershell' | 'cmd') {
+  const value = {
+    baseUrl: 'http://127.0.0.1',
+    workspaceCwd: '/repo/a',
+    status: 'ready',
+    capabilities: {
+      features: [],
+      workspaces: [],
+      ...(shell ? { shell } : {}),
+    },
+    client: { workspaceByCwd: vi.fn() },
+  } as unknown as DaemonWorkspaceContextValue;
+  return (children: React.ReactNode) => (
+    <ComposerWorkspaceProvider value={value}>
+      {children}
+    </ComposerWorkspaceProvider>
+  );
+}
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -111,6 +132,7 @@ describe('useComposerCore mobile shell mode @ completion', () => {
       commands: [],
       shellModeEnabled: true,
       fileReferenceActions: { searchWorkspaceFiles },
+      wrap: wrapWorkspace('bash'),
       onComposer: (composer) => {
         latest = composer;
       },
@@ -137,5 +159,32 @@ describe('useComposerCore mobile shell mode @ completion', () => {
     expect(latest!.composerTags).toEqual([]);
     expect(latest!.atMenu).toBeNull();
     expect(textarea.value).toBe('packages/web-shell/client/App.tsx ');
+  });
+
+  it('keeps @ completion closed when the daemon does not advertise a shell', async () => {
+    const searchWorkspaceFiles = vi.fn().mockResolvedValue(['x&calc&y.txt']);
+    await mountComposerHarness({
+      coarse: true,
+      onSubmit: vi.fn(),
+      commands: [],
+      shellModeEnabled: true,
+      fileReferenceActions: { searchWorkspaceFiles },
+      wrap: wrapWorkspace(),
+      onComposer: (composer) => {
+        latest = composer;
+      },
+    });
+    act(() => latest!.setShellMode(true));
+    const textarea = document.querySelector<HTMLTextAreaElement>(
+      'textarea[data-web-shell-composer-editor]',
+    )!;
+
+    act(() => latest!.pressEditingKey('at'));
+    expect(latest!.atMenu).toBeNull();
+    typeText(textarea, '@x');
+    await waitForDebounce();
+    expect(latest!.atMenu).toBeNull();
+    expect(latest!.getText()).toBe('@x');
+    expect(searchWorkspaceFiles).not.toHaveBeenCalled();
   });
 });

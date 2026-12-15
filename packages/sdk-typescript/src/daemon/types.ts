@@ -782,7 +782,7 @@ export interface DaemonCapabilities {
   /**
    * Shell chosen by the daemon host for direct `!` command execution.
    * Clients use it for shell-specific argument quoting; older daemons omit it
-   * and clients fall back to POSIX shell quoting.
+   * and clients must not assume a shell quoting contract when it is absent.
    */
   shell?: 'bash' | 'powershell' | 'cmd';
   /**

@@ -8,8 +8,12 @@ export type ShellKind = 'bash' | 'powershell' | 'cmd';
 
 const SHELL_SAFE_PATH = /^[A-Za-z0-9_./-]+$/;
 
-export function resolveShellKind(value: string | undefined): ShellKind {
-  return value === 'powershell' || value === 'cmd' ? value : 'bash';
+export function resolveShellKind(
+  value: string | undefined,
+): ShellKind | undefined {
+  return value === 'bash' || value === 'powershell' || value === 'cmd'
+    ? value
+    : undefined;
 }
 
 function quoteShellPath(path: string, shell: ShellKind): string {

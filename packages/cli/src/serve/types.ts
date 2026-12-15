@@ -536,7 +536,8 @@ export interface CapabilitiesEnvelope {
   qwenCodeVersion?: string;
   /**
    * Shell chosen by the daemon host for direct shell-command execution.
-   * Optional additive field: older daemons omit it.
+   * Optional additive field: older daemons omit it and clients must not
+   * assume a shell quoting contract when it is absent.
    */
   shell?: 'bash' | 'powershell' | 'cmd';
   /** Process-wide live-state polling interval in milliseconds; older daemons omit it. */

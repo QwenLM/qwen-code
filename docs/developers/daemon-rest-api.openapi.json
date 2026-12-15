@@ -3770,7 +3770,7 @@
           "shell": {
             "type": "string",
             "enum": ["bash", "powershell", "cmd"],
-            "description": "Host shell the daemon executes shell commands with. Additive to v1; older daemons omit it and clients fall back to POSIX quoting."
+            "description": "Host shell the daemon executes shell commands with. Additive to v1; older daemons omit it and clients must not assume platform-specific quoting without it."
           },
           "supportedLanguages": {
             "type": "array",

@@ -44,7 +44,7 @@
 
 `useAtMentionMenu.ts` 在 ref 中保留完整 provider 列表，但每次 refresh 时计算生效的 provider 视图：当 `shellModeRef.current` 为 true 时，仅内置 `files` provider 生效。Shell 模式下会从文件结果中过滤掉上传项；所有 provider 查找、回退与分类逻辑都使用过滤后的列表，因此 sessions、extensions、MCP resources 与自定义 provider 均被隐藏。
 
-在 Shell 模式接受条目时，`useAtMentionMenu.ts` 从 `targetPath` 或条目的 `@` 插入文本中解析纯相对路径（覆盖没有 `targetPath` 的 glob 结果），仅剥离 `@` 插入文本追加的单个分隔空格以保留路径首尾空格，并直接调用 `editor.replace`，不生成 composer tag，也不调用 `prepareFileReference`。目录条目插入带尾斜杠的路径而不是进入目录；文件插入追加一个尾随空格便于继续拼命令。`packages/web-shell/client/hooks/shell-path-escape.ts` 让普通安全路径保持裸文本（`packages/web-shell/client/App.tsx`），对以 `-` 开头的路径加 `./` 前缀，并按 daemon 宿主 shell 契约给包含空格或 Shell 元字符的路径加引号：bash 使用 POSIX `'\''` 单引号转义，PowerShell 使用双写单引号，cmd.exe 使用双写双引号。daemon 通过 `GET /capabilities` 的追加字段 `shell` 公布其命令执行器解析出的 shell（`bash`、`powershell` 或 `cmd`）；旧 daemon 未提供该字段时客户端回退到 POSIX 引号。`useComposerCore.ts` 移除了 `getTouchAtEditor` 中的 Shell 模式拒绝，并把公布的 shell 类型传入菜单，使桌面与移动端最终汇入同一接受分支。
+在 Shell 模式接受条目时，`useAtMentionMenu.ts` 从 `targetPath` 或条目的 `@` 插入文本中解析纯相对路径（覆盖没有 `targetPath` 的 glob 结果），仅剥离 `@` 插入文本追加的单个分隔空格以保留路径首尾空格，并直接调用 `editor.replace`，不生成 composer tag，也不调用 `prepareFileReference`。目录条目插入带尾斜杠的路径而不是进入目录；文件插入追加一个尾随空格便于继续拼命令。`packages/web-shell/client/hooks/shell-path-escape.ts` 让普通安全路径保持裸文本（`packages/web-shell/client/App.tsx`），对以 `-` 开头的路径加 `./` 前缀，并按 daemon 宿主 shell 契约给包含空格或 Shell 元字符的路径加引号：bash 使用 POSIX `'\''` 单引号转义，PowerShell 使用双写单引号，cmd.exe 使用双写双引号。daemon 通过 `GET /capabilities` 的追加字段 `shell` 公布其命令执行器解析出的 shell（`bash`、`powershell` 或 `cmd`）；未提供该字段时（旧 daemon），Web Shell 保持 Shell 模式 `@` 路径补全关闭，沿用此前行为而不是猜测引号契约。`useComposerCore.ts` 移除了 `getTouchAtEditor` 中的 Shell 模式拒绝，并把公布的 shell 类型传入菜单，使桌面与移动端最终汇入同一接受分支。
 
 ### Shell 历史快捷条
 
@@ -64,21 +64,21 @@
 ## 约束与风险
 
 - Shell 模式路径补全只列出工作区相对路径；有意不生成绝对路径与 `~` 展开。
-- 引号规则通过追加的 `shell` capability 字段对齐 daemon 公布的 shell（`bash`、`powershell` 或 `cmd`）；旧 daemon 缺少该字段时回退到 POSIX 引号。以 `-` 开头的路径加 `./` 前缀，目录插入以 `/` 结尾，文件插入以一个分隔空格结尾。
+- 引号规则通过追加的 `shell` capability 字段对齐 daemon 公布的 shell（`bash`、`powershell` 或 `cmd`）；缺少该字段时，Web Shell 保持 Shell 模式 `@` 路径补全关闭，而不是猜测引号契约。以 `-` 开头的路径加 `./` 前缀，目录插入以 `/` 结尾，文件插入以一个分隔空格结尾。
 - 流式期间排队的 Shell 命令仍在 idle 后按 FIFO drain；可见队列会在每批命令开始执行时清空，保持既有顺序与取消语义。
 - 删除最后一条排队 Shell 命令或把它填回输入框后，队列为空时面板会隐藏；编辑回填会先把当前草稿保存到 prompt 或 shell 输入历史，再用排队命令替换输入框文本并聚焦编辑。
 - 历史快捷条仅在 Shell 模式且输入为空时显示，不会干扰正在输入或已附加附件的内容；远端同步变更通过 revision 递增使其缓存快照失效。
 
 ## 验证计划
 
-- 单元测试：`shell-path-escape.test.ts`（安全裸路径、空格、元字符、bash/PowerShell/cmd 引号、前导 `-` 守卫、首尾空格、目录斜杠、尾随空格）、`use-queued-shell-commands.test.tsx`（FIFO、单独移除、take/drop 计数、编辑回填前保存草稿、编辑器缺失时保留队列、Shell 模式内外编辑回填）、`QueuedPromptDisplay.shell-queue.test.tsx`（统一渲染、徽标、含命令的无障碍名称、本地化操作、空状态）、`useAtMentionMenu.shell-mode.test.tsx`（仅 files provider、上传项隐藏、裸路径/引号/cmd/glob 插入、边缘空格、目录斜杠插入、触控编辑器）、`ShellHistoryQuickStrip.test.tsx`（去重/顺序/上限、渲染、点击、全部语言目录）、`useComposerCore.shell-at.dom.test.tsx`（触控 Shell `@` 接受与快捷历史回填），以及输入历史同步套件（远端 shell 同步快捷项、Shell 草稿保存、daemon 公布的 shell 引号）。
+- 单元测试：`shell-path-escape.test.ts`（安全裸路径、空格、元字符、bash/PowerShell/cmd 引号、前导 `-` 守卫、首尾空格、目录斜杠、尾随空格）、`use-queued-shell-commands.test.tsx`（FIFO、单独移除、take/drop 计数、编辑回填前保存草稿、编辑器缺失时保留队列、Shell 模式内外编辑回填）、`QueuedPromptDisplay.shell-queue.test.tsx`（统一渲染、徽标、含命令的无障碍名称、本地化操作、空状态）、`useAtMentionMenu.shell-mode.test.tsx`（仅 files provider、上传项隐藏、裸路径/引号/cmd/glob 插入、边缘空格、目录斜杠插入、触控编辑器、缺少 shell capability 时关闭及过期接受关闭）、`ShellHistoryQuickStrip.test.tsx`（去重/顺序/上限、渲染、点击、全部语言目录）、`useComposerCore.shell-at.dom.test.tsx`（公布 shell 时触控 Shell `@` 接受、未公布时保持关闭与快捷历史回填），以及输入历史同步套件（远端 shell 同步快捷项、Shell 草稿保存、daemon 公布的 shell 引号）。
 - 涉及的既有测试：`useAtMentionMenu.test.tsx` 更新为 Shell 模式仅启用 files，daemon capabilities 测试钉住公布的 `shell`，App fixture/App shell 队列测试覆盖真实排队行的删除/编辑接线；`ChatEditor`、`useComposerCore`、`i18n` 及相关 DOM 套件须保持全绿。
 - 门禁：`npm run build`、`npm run typecheck`、定向 Vitest、增量 ESLint、`scripts/ts-file-size-ratchet.mjs` 以及 diff 范围的测试文件体积门禁。
 
 ## 验收标准
 
 - 排队中的 `!` 命令与普通排队 prompt 一并可见，可单独删除并可点击回填编辑；drain 顺序、取消、切会话清理与运行时停止清理保持不变。
-- Shell 模式下输入 `@` 只展示工作区文件/目录结果，上传项与非路径 provider 被隐藏；桌面与移动端选择文件或目录后都插入按宿主 shell 正确加引号的纯相对路径文本（目录带斜杠或文件带分隔空格、保留首尾空格、前导 `-` 守卫），不生成 AI chip。
+- 在已公布宿主 shell 的 Shell 模式下输入 `@`，只展示工作区文件/目录结果，上传项与非路径 provider 被隐藏；桌面与移动端选择文件或目录后都插入按宿主 shell 正确加引号的纯相对路径文本（目录带斜杠或文件带分隔空格、保留首尾空格、前导 `-` 守卫），不生成 AI chip；未公布 shell 时 Shell 模式 `@` 补全保持关闭。
 - Shell 模式且输入为空并存在本地或共享 Shell 历史时，最多五条去重后的最近命令以可点击胶囊展示，移动端触摸目标 44px；点击仅填回并聚焦输入框，不提交。
 - 所有新增用户可见文案在 EN、zh-CN、zh-TW、ru、ar 目录中齐备；两份设计文档互链且内容对齐。
 

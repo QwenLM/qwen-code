@@ -78,7 +78,7 @@ describe('shell-path-escape', () => {
     expect(resolveShellKind('cmd')).toBe('cmd');
     expect(resolveShellKind('powershell')).toBe('powershell');
     expect(resolveShellKind('bash')).toBe('bash');
-    expect(resolveShellKind(undefined)).toBe('bash');
-    expect(resolveShellKind('unknown')).toBe('bash');
+    expect(resolveShellKind(undefined)).toBeUndefined();
+    expect(resolveShellKind('unknown')).toBeUndefined();
   });
 });
