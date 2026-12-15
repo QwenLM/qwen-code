@@ -73,6 +73,11 @@ describe('Managed local service environment', () => {
     vi.stubEnv('SPRING_DATASOURCE_URL', 'jdbc:mysql://foreign/database');
     vi.stubEnv('QWEN_MANAGED_AGENT_AUTH_MODE', 'off');
     vi.stubEnv('QWEN_MANAGED_AGENT_RUNTIME_SSH_ENABLED', 'true');
+    vi.stubEnv('QWEN_MANAGED_AGENT_TELEMETRY_ENABLED', 'true');
+    vi.stubEnv(
+      'QWEN_MANAGED_AGENT_TELEMETRY_OTLP_ENDPOINT',
+      'http://127.0.0.1:4318',
+    );
     vi.stubEnv('QWEN_SERVER_TOKEN', 'foreign-token');
     const state: ManagedLocalState = {
       schemaVersion: 1,
@@ -150,6 +155,10 @@ describe('Managed local service environment', () => {
     expect(environment['QWEN_MANAGED_AGENT_RUNTIME_WORKER_ENTRY']).toBe(
       '/package/cli.js',
     );
+    expect(environment['QWEN_MANAGED_AGENT_TELEMETRY_ENABLED']).toBe('true');
+    expect(environment['QWEN_MANAGED_AGENT_TELEMETRY_OTLP_ENDPOINT']).toBe(
+      'http://127.0.0.1:4318',
+    );
   });
 });
 
@@ -182,7 +191,10 @@ describe('Managed local startup supervision', () => {
         installationId: 'installation',
         publicToken: 'public',
         harnessToken: 'harness',
+        brokerToken: 'broker',
         signingKey: 'signing',
+        writerBindingKey: 'writer',
+        runtimeCredentialKey: 'runtime-key',
         capabilityDigest: `sha256:${'a'.repeat(64)}`,
         javaPort: 5011,
         harnessPort: 5012,
@@ -273,6 +285,20 @@ describe('Managed local startup supervision', () => {
               javaUrl: 'http://127.0.0.1:5011',
               tenantId: state.installationId,
               productScope: 'local:installation',
+              dataDirectory: directory,
+              localOps: expect.objectContaining({
+                startedAt: expect.any(String),
+                javaPid: children[1]!.pid,
+                harnessPid: children[0]!.pid,
+                redactedSecrets: expect.arrayContaining([
+                  state.publicToken,
+                  state.signingKey,
+                  state.harnessToken,
+                  state.brokerToken,
+                  state.writerBindingKey,
+                  state.runtimeCredentialKey,
+                ]),
+              }),
               modelPresets: defaultModelId
                 ? modelPresets
                 : [
@@ -301,6 +327,9 @@ describe('Managed local startup supervision', () => {
         expect(
           mocks.spawn.mock.calls[0]![2].env.QWEN_MANAGED_RUNTIME_BROKER_URL,
         ).toBe('http://127.0.0.1:5011');
+        expect(mocks.spawn.mock.calls[0]![2].env.OTEL_SERVICE_NAME).toBe(
+          'qwen-hosted-harness',
+        );
         expect(
           JSON.parse(mocks.spawn.mock.calls[1]![2].env.SPRING_APPLICATION_JSON)[
             'qwen.managed-agent.model-catalog'
