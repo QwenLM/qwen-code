@@ -48,6 +48,17 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/hosted-deliverable-publisher.ts',
+    {
+      reason:
+        'Session deliverables are a deployment-owned capability: the record_artifact opt-in and the per-deliverable content byte cap are process-scoped defaults, each read only as the fallback when the Workspace supplies no explicit value, and the cap is clamped to MANAGED_DELIVERABLE_MAX_TOTAL_BYTES.',
+      accesses: {
+        'key:QWEN_MANAGED_AGENT_DELIVERABLE_MAX_CONTENT_BYTES': 1,
+        'key:QWEN_MANAGED_AGENT_RECORD_ARTIFACT_ENABLED': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/hosted-harness-contract.ts',
     {
       reason:

@@ -722,6 +722,8 @@ describe('artifact workspacePath contract (write_file ⇄ GET /file)', () => {
     const config = {
       isRecordArtifactEnabled: () => true,
       getTargetDir: () => sessionCwd,
+      // An ordinary session injects no text-file IO, so the producer realpaths.
+      getFileSystemService: () => ({ textFileIo: undefined }),
     } as unknown as Config;
     const reminder = buildRecordArtifactReminder(config, filePath);
     const match = /workspacePath "([^"]+)"/.exec(reminder ?? '');
