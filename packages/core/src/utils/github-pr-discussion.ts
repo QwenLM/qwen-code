@@ -523,7 +523,7 @@ function updateFenceState(
     // An open fence always closes on its closer: test the closer before the
     // indented-code rejection so list-nested fences with column-0 bodies end.
     const closePattern = current.char === '`' ? /^`{3,}\s*$/ : /^~{3,}\s*$/;
-    if (closePattern.test(trimmed)) {
+    if (closePattern.test(trimmed) && (indentColumns(line) <= 3 || inList)) {
       const count = trimmed.trimEnd().length;
       if (count >= current.length) {
         return { next: null, isFenceLine: true };
@@ -877,6 +877,11 @@ function isFoldTagAtStructureBoundary(
   start: number,
   end: number,
 ): boolean {
+  let backslashes = 0;
+  for (let i = start - 1; i >= 0 && line[i] === '\\'; i -= 1) {
+    backslashes += 1;
+  }
+  if (backslashes % 2 === 1) return false;
   const prefix = line.slice(0, start);
   if (line.slice(end).trim() === '') return true;
   return prefix.replace(/<details\b[^>]*>|<\/details>/gi, '').trim() === '';

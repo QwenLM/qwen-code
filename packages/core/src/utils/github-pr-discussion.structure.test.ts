@@ -485,3 +485,76 @@ describe('R6 markdown structure and fence regressions', () => {
     );
   });
 });
+
+describe('R7 fence indentation and escaped fold boundary regressions', () => {
+  const verifyHeader = [
+    '<!-- qwen-triage:verify -->',
+    '<!-- qwen-triage:verify-head=16cf5e301053 -->',
+    '<!-- qwen-triage:verify-verdict=failed:findings -->',
+    '**Sandboxed verification: ❌ not passed — findings detected**',
+    '',
+  ];
+  const reportOf = (lines: string[]) =>
+    parsePullRequestDiscussionResponse(
+      makeGraphqlPayload({
+        comments: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            {
+              id: 'IC_r7',
+              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r7',
+              createdAt: '2026-12-14T04:10:00Z',
+              author: { __typename: 'User', login: 'qwen-code-review-bot' },
+              authorAssociation: 'COLLABORATOR',
+              body: [...verifyHeader, ...lines].join('\n'),
+            },
+          ],
+        },
+      }),
+      '2026-12-14T05:00:00Z',
+    ).verificationReport;
+
+  it('keeps a four-space-indented fence line inside a top-level fence when classifying severity', () => {
+    expect(
+      parseThreadSeverity(
+        [
+          'Example:',
+          '',
+          '```',
+          '    ```',
+          '**Critical** inside a code fence',
+          '```',
+        ].join('\n'),
+      ),
+    ).toBeUndefined();
+  });
+
+  it('keeps markdown after a fenced example whose interior closer is indented four spaces', () => {
+    const report = reportOf([
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '正文开始。',
+      '',
+      '```md',
+      '    ```',
+      '</details>',
+      '```',
+      '更多内容保留。',
+      '</details>',
+    ]);
+    expect(report?.summaryMarkdown).toContain('正文开始。');
+    expect(report?.summaryMarkdown).toContain('更多内容保留。');
+  });
+
+  it('keeps markdown after a backslash-escaped closing details mention at line end', () => {
+    const report = reportOf([
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '折叠以 \\</details>',
+      '后续正文保留。',
+      '</details>',
+    ]);
+    expect(report?.summaryMarkdown).toContain('折叠以');
+    expect(report?.summaryMarkdown).toContain('后续正文保留。');
+  });
+});
