@@ -48,10 +48,13 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -60,6 +63,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
@@ -177,12 +181,41 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private String managedExtensionCacheDirectory;
     private String managedExtensionCgroupRoot;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+    private volatile Duration attestationCacheTtl = Duration.ZERO;
+    private volatile ConcurrentHashMap<String, CachedAttestation> attestationCache = new ConcurrentHashMap<>();
+    private static final int MAX_ATTESTATION_CACHE_ENTRIES = 1024;
     private java.util.function.Supplier<Map<String, Object>> privateRoot =
             () -> { throw WorkspaceExecutionProfile.confinementUnavailable(); };
+
+    private record CachedAttestation(String leaseId, RuntimeAttestation attestation, long expiresAtNanos) {
+    }
 
     public HttpRuntimeTransport withTracer(ManagedTracer value) {
         this.tracer = value == null ? ManagedTracer.NOOP : value;
         return this;
+    }
+
+    public HttpRuntimeTransport withAttestationCacheTtl(Duration ttl) {
+        if (ttl == null || ttl.isNegative()) {
+            throw new IllegalArgumentException("attestationCacheTtl must be non-negative");
+        }
+        this.attestationCacheTtl = ttl;
+        if (ttl.isZero()) {
+            this.attestationCache.clear();
+        }
+        return this;
+    }
+
+    private void shareAttestationCacheFrom(HttpRuntimeTransport source) {
+        this.attestationCacheTtl = source.attestationCacheTtl;
+        this.attestationCache = source.attestationCache;
+    }
+
+    public void invalidateAttestationCache(String leaseId) {
+        if (leaseId == null || attestationCache.isEmpty()) {
+            return;
+        }
+        attestationCache.entrySet().removeIf(entry -> leaseId.equals(entry.getValue().leaseId()));
     }
 
     public void withPrivateRoot(java.util.function.Supplier<Map<String, Object>> recipe) {
@@ -321,6 +354,18 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             Map<String, Object> body = ManagedContextProtocol.attestationRequest(boot.toWire());
             String path = ManagedContextProtocol.ATTEST_PATH;
             byte[] encoded = encodeToolRequest(body, BODY_LIMIT_BYTES);
+            Duration cacheTtl = this.attestationCacheTtl;
+            String cacheKey = cacheTtl.isPositive()
+                    ? attestationCacheKey(lease, request, seed, encoded) : null;
+            if (cacheKey != null) {
+                CachedAttestation cached = attestationCache.get(cacheKey);
+                if (cached != null) {
+                    if (System.nanoTime() < cached.expiresAtNanos()) {
+                        return CompletableFuture.completedFuture(cached.attestation());
+                    }
+                    attestationCache.remove(cacheKey, cached);
+                }
+            }
             long started = System.nanoTime();
             var cancelled = new AtomicBoolean();
             var pending = new AtomicReference<>(
@@ -344,12 +389,23 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                         var actual = ManagedContextProtocol.parse(bytes);
                         ManagedContextProtocol.verify(actual,
                                 ManagedContextProtocol.attestationResponse(boot.toWire()));
-                        return new RuntimeAttestation(seed.getProvisionalRuntimeId(),
+                        RuntimeAttestation result = new RuntimeAttestation(seed.getProvisionalRuntimeId(),
                                 seed.getGatewayIncarnation(), seed.getLeaseId(),
                                 seed.getEpoch(), request.getScope(),
                                 seed.getProvisionRequestId(), request.getStorageId());
+                        if (cacheKey != null) {
+                            if (attestationCache.size() >= MAX_ATTESTATION_CACHE_ENTRIES) {
+                                attestationCache.clear();
+                            }
+                            attestationCache.put(cacheKey, new CachedAttestation(
+                                    lease.getLeaseId(), result, System.nanoTime() + cacheTtl.toNanos()));
+                        }
+                        return result;
                     });
             attested.whenCompleteAsync((value, error) -> {
+                if (error != null && cacheKey != null) {
+                    invalidateAttestationCache(lease.getLeaseId());
+                }
                 if (cancelExchange && attested.isCancelled()) {
                     cancelled.set(true);
                     pending.get().cancel(true);
@@ -784,6 +840,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             if (managedExtensionCacheDirectory != null) {
                 pinned.withManagedExtensionCacheDirectory(managedExtensionCacheDirectory, managedExtensionCgroupRoot);
             }
+            pinned.shareAttestationCacheFrom(this);
             var attestation = pinned.attest(lease, request, seed, true)
                     .toCompletableFuture();
             active.set(attestation);
@@ -1687,6 +1744,78 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         }
         return sendExtensionPackage(request.header("Content-Type", "application/gzip").PUT(body),
                 runtime.getLease(), digest, "PUT");
+    }
+
+    @Override
+    public CompletionStage<Set<String>> probeExtensionPackages(
+            RuntimeBindingRecord runtime, Collection<String> digests, boolean prematerialize) {
+        if (runtime == null || runtime.getLease() == null) {
+            throw new IllegalArgumentException("An original Runtime is required");
+        }
+        if (digests == null || digests.isEmpty()) {
+            return CompletableFuture.completedFuture(Set.of());
+        }
+        Set<String> unique = new LinkedHashSet<>();
+        for (String digest : digests) {
+            if (digest == null || !digest.matches("[a-f0-9]{64}")) {
+                throw new IllegalArgumentException("Valid extension archive digests are required");
+            }
+            unique.add(digest);
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("protocolVersion", 1);
+        payload.put("digests", new ArrayList<>(unique));
+        if (prematerialize) {
+            payload.put("prematerialize", true);
+        }
+        byte[] body = encodeToolRequest(payload, 64 * 1024);
+        var request = extensionPackageRequest(runtime.getLease(), "probe")
+                .timeout(prematerialize ? Duration.ofMinutes(2) : requestTimeout)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body))
+                .build();
+        return adapter.sendAsync(request, 64 * 1024, WorkerHttpAdapter.PhaseObserver.NOOP)
+                .orTimeout((prematerialize ? Duration.ofMinutes(2) : requestTimeout).toMillis(), TimeUnit.MILLISECONDS)
+                .thenApply(response -> {
+                    int status = response.statusCode();
+                    if (status == 404 || status == 405) {
+                        return Set.<String>of();
+                    }
+                    if (status != 200) {
+                        throw failure(status);
+                    }
+                    if (response.body().overflow()) {
+                        throw protocol("Extension package probe response exceeded its limit.");
+                    }
+                    Map<String, Object> parsed = ManagedContextProtocol.parse(response.body().bytes());
+                    if (!Integer.valueOf(1).equals(parsed.get("protocolVersion"))
+                            || !(parsed.get("present") instanceof List<?> presentList)) {
+                        throw protocol("Invalid extension package probe response.");
+                    }
+                    Set<String> present = new LinkedHashSet<>();
+                    for (Object item : presentList) {
+                        if (item instanceof String digest && unique.contains(digest)) {
+                            present.add(digest);
+                        }
+                    }
+                    return Collections.unmodifiableSet(present);
+                });
+    }
+
+    private String attestationCacheKey(RuntimeLease lease, RuntimeProvisionRequest request,
+            RuntimeProvisionSeed seed, byte[] encoded) {
+        return endpoint(lease) + "|" + lease.getLeaseId() + "|" + lease.getEpoch() + "|"
+                + seed.getProvisionalRuntimeId() + "|" + seed.getGatewayIncarnation() + "|"
+                + seed.getProvisionRequestId() + "|" + request.getStorageId() + "|"
+                + Base64.getEncoder().encodeToString(sha256(encoded));
+    }
+
+    private static byte[] sha256(byte[] bytes) {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
     }
 
     @Override

@@ -350,4 +350,45 @@ class ManagedExtensionTransportTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void probesExtensionPackagesAndDegradesOnOlderWorkers() throws Exception {
+        String digestA = "a".repeat(64);
+        String digestB = "b".repeat(64);
+        String extraDigest = "c".repeat(64);
+        var seenBody = new AtomicReference<String>();
+        var status = new java.util.concurrent.atomic.AtomicInteger(200);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/internal/managed-runtime/v3/extensions/packages/probe", exchange -> {
+            seenBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            int code = status.get();
+            byte[] reply = code == 200
+                    ? ("{\"protocolVersion\":1,\"present\":[\"" + digestA + "\",\"" + extraDigest + "\"],\"missing\":[\"" + digestB + "\"]}")
+                            .getBytes(StandardCharsets.UTF_8)
+                    : new byte[0];
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(code, reply.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(reply);
+            }
+        });
+        server.start();
+        try {
+            var lease = new RuntimeLease("worker", URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "token", "lease", 1);
+            var binding = new RuntimeBindingRecord("binding", new RuntimeProvisionRequest(SCOPE, "harness"), 1,
+                    RuntimeBindingRecord.State.READY, lease, false, null, null, 0, 0, Instant.now(), Instant.now());
+            var transport = new HttpRuntimeTransport();
+            var present = transport.probeExtensionPackages(binding, List.of(digestA, digestB), true)
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(java.util.Set.of(digestA), present);
+            assertTrue(seenBody.get().contains("\"prematerialize\":true"));
+
+            status.set(404);
+            var fallback = transport.probeExtensionPackages(binding, List.of(digestA, digestB), false)
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(java.util.Set.of(), fallback);
+        } finally {
+            server.stop(0);
+        }
+    }
 }

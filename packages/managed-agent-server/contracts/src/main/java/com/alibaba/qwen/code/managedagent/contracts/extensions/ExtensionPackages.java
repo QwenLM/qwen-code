@@ -28,9 +28,21 @@ public interface ExtensionPackages {
     public void requireSelection(String tenant, String actor, String workspace, List<Pin> pins);
     public void requireSelection(String tenant, String actor, String workspace, List<Pin> pins, Selection selection);
     public ResolvedPackage resolvePin(String tenant, String workspace, Pin pin) throws IOException;
+    default PinMetadata resolvePinMetadata(String tenant, String workspace, Pin pin) throws IOException {
+        try (var resolved = resolvePin(tenant, workspace, pin)) {
+            return new PinMetadata(resolved.descriptor(), resolved.settings());
+        }
+    }
     default boolean supportsSignedDownload() { return false; }
     default PreparedPackage resolveExternalPin(String tenant, String workspace, Pin pin) throws IOException {
         return resolvePin(tenant, workspace, pin);
+    }
+
+    record PinMetadata(Package descriptor, Map<String, String> settings) {
+        @Override
+        public String toString() {
+            return "PinMetadata[descriptor=" + descriptor + ", settings=redacted]";
+        }
     }
 
     sealed interface PreparedPackage extends AutoCloseable permits ResolvedPackage, SignedPackage {

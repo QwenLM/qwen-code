@@ -547,4 +547,22 @@ describe('Hosted extension Session configuration', () => {
       });
     },
   );
+
+  it('reuses broker across submit/continue and skips redundant post-activate status', async () => {
+    const context = await fixture();
+    await context.manager.submit(context.command());
+    const statusCalls = context.control.mock.calls.filter(
+      ([operation]) => operation.kind === 'extension-status',
+    );
+    // 1 initial runtime check + 1 post-prepare check (reuses broker in continue and activate response)
+    expect(statusCalls).toHaveLength(2);
+    const prepareCalls = context.control.mock.calls.filter(
+      ([operation]) => operation.kind === 'extension-prepare',
+    );
+    const activateCalls = context.control.mock.calls.filter(
+      ([operation]) => operation.kind === 'extension-activate',
+    );
+    expect(prepareCalls).toHaveLength(1);
+    expect(activateCalls).toHaveLength(1);
+  });
 });
