@@ -341,13 +341,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // preview, #20481 async user questions, #20516 turn-header follow-ups) measures
 // 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
 // merged measurement with the same 713 / 1,713 margins.
-// Merging main 8bc317c6b625 into the local-fork branch measures 2,153,108
-// injected JS bytes on Node 22.23.4 x64 (component CSS 1,969,726). The growth
-// over the 2,150,486 row is main's own recent transcript-reachable changes;
-// this PR's fork UI/copy stays behind the transcript stubs and contributes 0
-// bytes (no fork identifiers reach transcript.js). Re-track to the actual
-// merged measurement with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_153_108;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_150_486;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
