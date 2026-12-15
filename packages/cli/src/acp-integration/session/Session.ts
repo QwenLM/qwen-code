@@ -9228,6 +9228,17 @@ export class Session implements SessionContext {
             stopPolicies: round.stopPolicies,
             toolCallPreparations: true,
             retractToolCallsOnRetry: true,
+            onChannelSample: (sample) => {
+              void this.client
+                .sessionUpdate({
+                  sessionId: this.sessionId,
+                  update: {
+                    sessionUpdate: 'session_info_update',
+                    _meta: { modelChannel: sample },
+                  },
+                })
+                .catch(() => undefined);
+            },
             ...round.options,
           },
         },

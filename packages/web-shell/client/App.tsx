@@ -15131,6 +15131,7 @@ export function App({
     () =>
       (connection.models ?? []).filter(isVisibleComposerModel).map((m) => ({
         id: m.id,
+        channelKey: m.channelKey,
         label: getModelDisplayName(m.label || m.id),
       })),
     [connection.models],

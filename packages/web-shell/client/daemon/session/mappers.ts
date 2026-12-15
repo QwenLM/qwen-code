@@ -6,6 +6,10 @@
 
 import type { Dispatch, SetStateAction } from 'react';
 import {
+  recordChannelSample,
+  validChannelKey,
+} from '../../utils/model-channel.js';
+import {
   getSessionUpdatePayload,
   parseDaemonBackgroundTurn,
 } from '@qwen-code/sdk/daemon';
@@ -87,6 +91,7 @@ export function mapProviderStatus(
       const reasoningPreview = mapReasoningControls(model.configOptions);
       models.push({
         id: model.modelId,
+        channelKey: validChannelKey(model.channelKey),
         baseModelId: model.baseModelId,
         label: model.name || model.modelId,
         authType: provider.authType,
@@ -160,6 +165,7 @@ export function mapSessionContextModels(
       }
       models.push({
         id: modelId,
+        channelKey: validChannelKey(meta?.['channelKey']),
         baseModelId:
           getString(meta, 'baseModelId') ??
           getString(model, 'baseModelId') ??
@@ -486,6 +492,11 @@ export function updateConnectionFromDaemonEvent(
   if (event.type === 'session_update') {
     const update = getRecord(getRecord(event.data)?.['update']);
     const meta = getRecord(update?.['_meta']);
+    if (
+      update?.['sessionUpdate'] === 'session_info_update' &&
+      meta?.['parentToolCallId'] === undefined
+    )
+      recordChannelSample(getRecord(meta?.['modelChannel']));
     const backgroundTurn = parseDaemonBackgroundTurn(meta?.['backgroundTurn']);
     if (
       backgroundTurn &&

@@ -467,6 +467,7 @@ export type AddDaemonSessionNotice = (
 ) => DaemonSessionNotice;
 
 export interface DaemonModelInfo {
+  channelKey?: string;
   id: string;
   baseModelId?: string;
   label: string;

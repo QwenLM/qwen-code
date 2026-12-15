@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import {
   loadSettings,
@@ -197,6 +198,14 @@ describe('createWorkspaceProvidersStatusProvider', () => {
       const models = status.providers
         .filter(({ authType }) => authType === 'openai')
         .flatMap((provider) => provider.models);
+      expect(new Set(models.map((model) => model.channelKey))).toEqual(
+        new Set([
+          ...[implicit, ...endpoints].map((url) =>
+            modelChannelKey('openai', 'shared', url),
+          ),
+          modelChannelKey('openai', 'another', implicit),
+        ]),
+      );
       expect(new Set(models.map((model) => model.preferenceKey))).toEqual(
         new Set(rows.map(({ key }) => key)),
       );

@@ -5,7 +5,10 @@
  */
 
 import { getTurnSkillSnapshot } from '../skills/turn-skill-snapshot.js';
-import type { LlmPreparedRequestCallback } from './llm-chat.js';
+import type {
+  LlmPreparedRequestCallback,
+  LlmChatSendOptions,
+} from './llm-chat.js';
 import {
   resolveWorkflowIntent,
   type HumanPromptInput,
@@ -313,6 +316,9 @@ function hostContinuationOptions(
   return {
     ...(options?.toolCallPreparations && { toolCallPreparations: true }),
     ...(options?.retractToolCallsOnRetry && { retractToolCallsOnRetry: true }),
+    ...(options?.onChannelSample && {
+      onChannelSample: options.onChannelSample,
+    }),
     ...(options?.interactionSpan && {
       interactionSpan: options.interactionSpan,
     }),
@@ -550,6 +556,7 @@ export interface SendMessageOptions {
    * only thinking and unexecuted tool calls can replay cleanly.
    */
   retractToolCallsOnRetry?: boolean;
+  onChannelSample?: LlmChatSendOptions['onChannelSample'];
   /**
    * Stable model-availability ledger turn key for this send, when it differs
    * from the send's `prompt_id`. A headless runtime Goal run keeps the
@@ -5294,6 +5301,7 @@ export class LlmClient {
           !this.backgroundInteractionPromptIds.has(prompt_id),
         options?.ledgerTurnKey,
         options?.retractToolCallsOnRetry,
+        options?.onChannelSample,
       );
 
       // Assemble the outgoing request. IDE context is merged into the

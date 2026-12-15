@@ -681,6 +681,7 @@ export interface ServeWorkspaceProviderCurrent {
 }
 
 export interface ServeWorkspaceProviderModel {
+  channelKey?: string;
   configurationKey?: string;
   /** Key of this route in the workspace model-preferences catalog. */
   preferenceKey?: string;

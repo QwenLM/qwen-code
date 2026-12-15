@@ -283,6 +283,7 @@ describe('Turn', () => {
       // Interior link of the ledger-key hop: Turn must forward the sender's
       // membership flag and the Goal run's fresh turn key to LlmChat, or the
       // headless runtime Goal boundary never reaches the ledger.
+      const onChannelSample = vi.fn();
       const isolated = new Turn(
         { sendMessageStream: mockSendMessageStream } as unknown as LlmChat,
         'goal-prompt',
@@ -296,6 +297,8 @@ describe('Turn', () => {
         undefined,
         true,
         'goal-prompt/goal/goal-runtime:t1',
+        undefined,
+        onChannelSample,
       );
       for await (const event of isolated.run(
         'test-model',
@@ -307,6 +310,7 @@ describe('Turn', () => {
       expect(mockSendMessageStream.mock.lastCall?.[4]).toEqual({
         isSessionTurn: true,
         ledgerTurnKey: 'goal-prompt/goal/goal-runtime:t1',
+        onChannelSample,
       });
     });
     it('should yield content events for text parts', async () => {

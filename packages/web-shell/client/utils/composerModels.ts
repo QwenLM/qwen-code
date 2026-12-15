@@ -58,6 +58,7 @@ export function isStandaloneModelPickerUnavailable(input: {
 }
 
 export interface ComposerModelOption {
+  channelKey?: string;
   id: string;
   label?: string;
   tooltip?: string;
@@ -69,7 +70,10 @@ export interface ComposerModelOption {
  * Available ids win. Empty, hidden, and duplicate injected ids are skipped.
  */
 export function appendUnavailableComposerModels(
-  available: readonly { id: string; label?: string }[],
+  available: readonly Pick<
+    ComposerModelOption,
+    'id' | 'label' | 'channelKey'
+  >[],
   unavailable?: readonly { id: string; label?: string; tooltip?: string }[],
 ): ComposerModelOption[] {
   const seen = new Set<string>();
@@ -77,7 +81,11 @@ export function appendUnavailableComposerModels(
   for (const model of available) {
     if (!model.id || seen.has(model.id)) continue;
     seen.add(model.id);
-    merged.push({ id: model.id, label: model.label });
+    merged.push({
+      id: model.id,
+      label: model.label,
+      channelKey: model.channelKey,
+    });
   }
   for (const model of unavailable ?? []) {
     const id = model.id.trim();

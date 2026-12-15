@@ -10,6 +10,11 @@ import {
   measureToolOutput,
   type ToolOutputProvenance,
 } from '../tools/tool-output-size.js';
+import {
+  type ChannelSample,
+  modelChannelKey,
+  observeModelChannel,
+} from '../telemetry/model-channel.js';
 import { usageHistory } from '../telemetry/usage-history.js';
 import { recordChatCompressionFanout } from './chat-compression-record.js';
 import { logToolResultSize } from '../telemetry/loggers.js';
@@ -715,6 +720,7 @@ export function llmPreparedProviderPin(
 }
 
 export interface LlmChatSendOptions {
+  onChannelSample?: (sample: ChannelSample) => void;
   onPreparedRequest?: LlmPreparedRequestCallback;
   onModelRequestDispatched?: () => void;
   preparedRequest?: LlmPreparedRequest;
@@ -4662,6 +4668,7 @@ export class LlmChat {
               promptTokensForClamp,
               false,
               onModelRequestDispatched,
+              options?.onChannelSample,
             );
             streamEstablished = true;
 
@@ -6291,6 +6298,7 @@ export class LlmChat {
     promptTokensForClamp = 0,
     continuationInFlight = false,
     onModelRequestDispatched?: () => void,
+    onChannelSample?: LlmChatSendOptions['onChannelSample'],
   ): Promise<AsyncGenerator<GenerateContentResponse>> {
     const generator =
       overrides?.contentGenerator ?? this.config.getContentGenerator();
@@ -6410,7 +6418,20 @@ export class LlmChat {
         }),
       };
       onModelRequestDispatched?.();
-      return generator.generateContentStream(request, prompt_id);
+      const dispatch = () =>
+        generator.generateContentStream(request, prompt_id);
+      if (!onChannelSample || !actualConfig?.authType) return dispatch();
+      return observeModelChannel(
+        this.config.getSessionId(),
+        modelChannelKey(
+          actualConfig.authType,
+          model,
+          actualConfig.baseUrl,
+          actualConfig.apiKeyEnvKey,
+        ),
+        onChannelSample,
+        dispatch,
+      );
     };
     const authType = overrides?.retryAuthType ?? actualConfig?.authType;
     const extraRetryErrorCodes =

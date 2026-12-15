@@ -12991,8 +12991,10 @@ Other open files:
           }),
         };
 
+        const onChannelSample = vi.fn();
         await run([{ text: 'acp turn' }], 'session########8', {
           type: SendMessageType.UserQuery,
+          onChannelSample,
           retractToolCallsOnRetry: true,
           stopPolicies: [stopPolicy],
         });
@@ -13000,6 +13002,8 @@ Other open files:
         expect(mockTurnConstructorFn).toHaveBeenCalledTimes(2);
         expect(mockTurnConstructorFn.mock.calls[0]?.[12]).toBe(true);
         expect(mockTurnConstructorFn.mock.calls[1]?.[12]).toBe(true);
+        expect(mockTurnConstructorFn.mock.calls[0]?.[13]).toBe(onChannelSample);
+        expect(mockTurnConstructorFn.mock.calls[1]?.[13]).toBe(onChannelSample);
       });
 
       it('excludes a concurrent side query and its unflagged continuation', async () => {

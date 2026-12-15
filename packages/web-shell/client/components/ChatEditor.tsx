@@ -116,6 +116,7 @@ import type {
   WebShellUnavailableModel,
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
+import { ModelChannel, ChannelAlias } from './ModelChannel';
 import { appendUnavailableComposerModels } from '../utils/composerModels';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
@@ -387,7 +388,7 @@ interface ChatEditorProps {
     WebShellModelPickerContext,
     'sessionId' | 'workspaceId' | 'workspaceCwd' | 'daemonBaseUrl'
   >;
-  availableModels?: Array<{ id: string; label?: string }>;
+  availableModels?: Array<{ id: string; label?: string; channelKey?: string }>;
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   onSelectMode?: (mode: string) => void;
@@ -834,6 +835,7 @@ function ModelIcon() {
 }
 
 interface DropdownItem extends ToolbarDropdownItem {
+  channelKey?: string;
   description?: string;
   icon?: ReactNode;
   disabled?: boolean;
@@ -962,7 +964,9 @@ function ToolbarDropdownRow({
       selected,
     ],
   );
-  const nativeContent = hasCheckItems ? (
+  const nativeContent = item.channelKey ? (
+    <ModelChannel channelKey={item.channelKey} label={item.label} />
+  ) : hasCheckItems ? (
     <>
       {hasRichItems && (
         <span className={styles.dropdownItemIcon}>{item.icon}</span>
@@ -1023,6 +1027,12 @@ function ToolbarDropdownRow({
       )}
     </button>
   );
+  if (item.channelKey && !mount && !item.disabled)
+    return (
+      <ChannelAlias key={item.channelKey} channelKey={item.channelKey}>
+        {button}
+      </ChannelAlias>
+    );
   return item.disabled ? (
     <UnavailableModelTooltip
       enabled={!customActive}
@@ -3189,6 +3199,7 @@ export const ChatEditor = memo(
         appendUnavailableComposerModels(availableModels, unavailableModels).map(
           (m) => ({
             id: m.id,
+            channelKey: m.channelKey,
             label: getModelDisplayName(m.label || m.id),
             searchText: `${m.label ?? ''}\n${m.id}`,
             disabled: m.disabled,

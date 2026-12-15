@@ -2177,6 +2177,7 @@ export function ChatPane({
     () =>
       (connection.models ?? []).filter(isVisibleComposerModel).map((model) => ({
         id: model.id,
+        channelKey: model.channelKey,
         label: getModelDisplayName(model.label || model.id),
       })),
     [connection.models],

@@ -1,0 +1,81 @@
+import { it, expect, vi, afterEach } from 'vitest';
+import type { DaemonEvent } from '@qwen-code/sdk/daemon';
+import {
+  updateConnectionFromDaemonEvent,
+  mapSessionContextModels,
+} from '../daemon/session/mappers';
+import { channelHealth, recordChannelSample } from './model-channel';
+
+const key = 'a'.repeat(64);
+const sample = (id: number) => ({
+  executionId: id.toString(16).padStart(36, '0'),
+  at: Date.now(),
+  success: true,
+  channelKey: key,
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+it('accepts only model session info, not tool updates, and keeps missing TTFT out of the mean', () => {
+  vi.useFakeTimers();
+  function send(data: object, sessionUpdate = 'session_info_update') {
+    updateConnectionFromDaemonEvent(
+      {
+        id: 1,
+        v: 1,
+        type: 'session_update',
+        data: { update: { sessionUpdate, _meta: { modelChannel: data } } },
+      } as DaemonEvent,
+      vi.fn(),
+    );
+  }
+  send(sample(1), 'tool_call_update');
+  send({ ...sample(2), at: Date.now() - 1800001 });
+  send({ ...sample(3), success: 'true' });
+  expect(channelHealth(key)).toEqual({ count: 0 });
+  send({ ...sample(4), ttftMs: 211 });
+  send(sample(4));
+  send(sample(5));
+  expect(channelHealth(key)).toEqual({ count: 2 });
+  send({ ...sample(6), success: false, ttftMs: 400 });
+  expect(channelHealth(key)).toEqual({ count: 3, rate: 67, ms: 211 });
+  expect(channelHealth('b'.repeat(64))).toEqual({ count: 0 });
+  vi.advanceTimersByTime(1800000);
+  expect(channelHealth(key)).toEqual({ count: 0 });
+});
+it('caps both dimensions and rejects raw channel metadata', () => {
+  const channelKey = 'c'.repeat(64);
+  for (let i = 0; i < 22; i++)
+    recordChannelSample({
+      ...sample(i),
+      channelKey,
+      at: Date.now() - 22 + i,
+      success: i >= 2,
+    });
+  expect(channelHealth(channelKey)).toMatchObject({ count: 20, rate: 100 });
+  for (let i = 0; i < 128; i++)
+    recordChannelSample({
+      ...sample(i),
+      channelKey: i.toString(16).padStart(64, '0'),
+    });
+  expect(channelHealth(channelKey).count).toBe(0);
+  const mapped = mapSessionContextModels({
+    v: 1,
+    sessionId: 's',
+    workspaceCwd: '/',
+    state: {
+      models: {
+        availableModels: [
+          {},
+          { channelKey: 'https://private' },
+          { channelKey },
+        ].map((_meta, i) => ({ modelId: String(i), name: 'same', _meta })),
+      },
+    },
+  });
+  expect(mapped?.models.map((m) => m.channelKey)).toEqual([
+    undefined,
+    undefined,
+    channelKey,
+  ]);
+});
