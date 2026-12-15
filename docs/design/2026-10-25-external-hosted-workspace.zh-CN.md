@@ -252,7 +252,7 @@ A 建立元数据/授权；step 3a 提供已登记的放置；B0 提供原 worke
 
 ### 运行已准备的 AgentDefinition
 
-宿主可以将准备回执中的原生 Agent ID 和版本传给 `createWorkspaceSession`，在已注册的外部 Workspace 上创建会话。控制面在当前租户内解析版本，检查调用者的 Workspace 权限，并使用该版本声明的工具档。在 `QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES` 中配置工具档，在 `QWEN_MANAGED_AGENT_DEFINITION_MODELS` 中配置定义指定的模型。注册的 Workspace 必须支持该工具档。内置 Agent 使用部署选择的外部工具档。见[定义准备设计](2026-11-25-managed-agent-execution-definition-spi.zh-CN.md)。
+宿主可以将准备回执中的原生 Agent ID 和版本传给 `createWorkspaceSession`，在已注册的外部 Workspace 上创建会话。控制面在当前租户内解析版本，检查调用者的 Workspace 权限，并使用该版本声明的工具档。在 `QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES` 中配置工具档，在 `QWEN_MANAGED_AGENT_DEFINITION_MODELS` 中配置定义指定的模型。注册的 Workspace 必须支持该工具档。内置 Agent 使用部署选择的外部工具档。
 
 Session 保存定义 ID、版本、摘要和初始审批模式。Hosted Harness 首次执行时按该版本读取模型和指令资源，重新加载时核对固定的版本和摘要。发布新版后，已有 Session 继续使用原版本。控制面复用定义编译器。Harness 打开 Session 时，按外部工具档检查 Hook 目录等执行选项。
 

@@ -276,7 +276,7 @@ The options stay closed: no shell, `monitor`, capture, hooks/extensions, MCP, ch
 
 ### Running a prepared AgentDefinition
 
-A host can pass the native Agent ID and revision from its preparation receipt to `createWorkspaceSession` for a registered external Workspace. The control plane resolves the revision within the tenant, checks the actor's Workspace grant, and uses the tool profile declared by that revision. Configure the profile in `QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES` and any named model in `QWEN_MANAGED_AGENT_DEFINITION_MODELS`. The registered Workspace must support the profile. The built-in Agent uses the deployment's external profile selection. See [definition preparation](2026-11-25-managed-agent-execution-definition-spi.md).
+A host can pass the native Agent ID and revision from its preparation receipt to `createWorkspaceSession` for a registered external Workspace. The control plane resolves the revision within the tenant, checks the actor's Workspace grant, and uses the tool profile declared by that revision. Configure the profile in `QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES` and any named model in `QWEN_MANAGED_AGENT_DEFINITION_MODELS`. The registered Workspace must support the profile. The built-in Agent uses the deployment's external profile selection.
 
 The Session stores the definition ID, revision, digest and initial approval mode. The Hosted Harness reads the model and instruction resource for that pin on first use and compares the pin on reload. An existing Session keeps its original revision after a new publication. The control plane reuses the definition compiler. The Harness checks execution options such as a Hook catalog against its external profile when it opens the Session.
 

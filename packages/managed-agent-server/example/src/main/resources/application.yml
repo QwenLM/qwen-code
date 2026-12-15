@@ -24,8 +24,6 @@ example:
 qwen:
   managed-agent:
     enabled: true
-    definition-input:
-      mode: 'PRE_REGISTERED'
     definition-tool-profiles: '${QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES:hosted-workspace-shell/1}'
     extensions:
       enabled: '${QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED:false}'

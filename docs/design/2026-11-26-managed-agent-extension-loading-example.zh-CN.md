@@ -16,13 +16,13 @@ Example 是 `qwen-managed-agent-spring-boot-starter` 的一个小型 Spring Boot
 2. `external-shell`：`external-workspace`（`session` 隔离）、`hosted-workspace-external-shell/1` 与本地 `ToolPublicationObjectStore` SPI Bean 支撑的 `tool-publication`，验证审批门控前台 `run_shell_command`、文件读写、stdout 发布以及两个独立外部 Worker Session 之间的顺序接管；
 3. `packaged-skill-suite`：`external-workspace` 与 `developer-process-group` 模式下的 `hosted-workspace-shell/1`（`#18114`），覆盖真实 `ManagedExtensionSource` 编译、明确包版本选择、精确原生 Package Pin 与摘要、预注册 `AgentDefinition`、在外部 Worker 容器内激活并调用直接 Skill／Suite Skill／部署 stdio MCP、幂等复用、冲突处理以及完整 v2 关闭／删除。
 
-辅助的本地场景保留 Inline Skill、固定的 MCP 版本和 `run_shell_command`。这里才是目前 Hosted 的 Shell 工具名，不是 `execute_shell_command`。Inline 或本地执行证据不能代替上述任一主线的验收。所有 profile 都使用 `PRE_REGISTERED` Definition 输入，不激活不透明的整 Agent bundle，也不启用 `ManagedAgentDefinitionSource`。
+辅助的本地场景保留 Inline Skill、固定的 MCP 版本和 `run_shell_command`。这里才是目前 Hosted 的 Shell 工具名，不是 `execute_shell_command`。Inline 或本地执行证据不能代替上述任一主线的验收。所有 profile 都使用显式预注册的 Definition 输入，不引入不透明的整 Agent bootstrap bundle。
 
 ## 部署与职责
 
 应用依赖 Starter，同时显式导入 `ManagedAgentConfiguration` 和 `ManagedAgentWebConfiguration`。它需要公共 Session API 与内部 Hosted 连接，因而有意超出 Starter 只装配服务、默认不挂 Controller 的自动配置。业务组件仅位于 Example 自己的包路径下。
 
-默认 Definition 选择 `hosted-workspace-shell/1`、`native-proof` 和一份精确的 `example-mcp`／`example-proof` 版本。输入模式是 `PRE_REGISTERED`，没有 `ManagedAgentDefinitionSource`，也不下载不透明的整 Agent bootstrap bundle。`example.extensions-enabled=false` 关闭扩展包执行，默认 Session 不传 `extensionPins`。
+默认 Definition 选择 `hosted-workspace-shell/1`、`native-proof` 和一份精确的 `example-mcp`／`example-proof` 版本，采用显式预注册 Definition 输入。`example.extensions-enabled=false` 关闭扩展包执行，默认 Session 不传 `extensionPins`。
 
 Maven 负责 Spring Boot 应用与 Local Runtime Provider。每轮 Docker Compose 都创建全新的 MySQL 8.4、Java 应用、真实 Hosted Harness／worker 和确定性模型。端口职责分开：
 

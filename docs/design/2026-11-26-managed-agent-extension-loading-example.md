@@ -16,13 +16,13 @@ The required primary coverage has three deliberately separate deployment profile
 2. `external-shell`: `external-workspace` (`session` isolation) plus `hosted-workspace-external-shell/1` and `tool-publication` backed by a local `ToolPublicationObjectStore` SPI bean, proving approval-gated foreground `run_shell_command`, file reads/writes, stdout publication, and sequential handoff across two isolated external Worker sessions;
 3. `packaged-skill-suite`: `external-workspace` plus `hosted-workspace-shell/1` in `developer-process-group` mode (`#18114`), real `ManagedExtensionSource` compilation, explicit package-version selection, exact native Package Pins and digests, pre-registered `AgentDefinition`, activated direct Skill, Suite Skill, and deployment stdio MCP running inside the external Worker container, idempotent source reuse, conflict handling, and clean v2 close/delete.
 
-The auxiliary local scenarios retain an inline Skill, a pinned MCP revision and `run_shell_command`. That is the actual Hosted Shell tool name, not `execute_shell_command`; inline or local evidence never substitutes for any primary lane. Each profile uses `PRE_REGISTERED` Definition input: none activates an opaque whole-Agent bundle or a `ManagedAgentDefinitionSource`.
+The auxiliary local scenarios retain an inline Skill, a pinned MCP revision and `run_shell_command`. That is the actual Hosted Shell tool name, not `execute_shell_command`; inline or local evidence never substitutes for any primary lane. Each profile uses explicit pre-registered Definition input without opaque whole-Agent bootstrap bundles.
 
 ## Deployment and ownership
 
 The application explicitly imports `ManagedAgentConfiguration` and `ManagedAgentWebConfiguration`, while depending on the starter module. It needs public Session and internal Hosted connections, and therefore deliberately goes beyond the starter's controller-free auto-configuration. Host application components live under the example package only.
 
-The default Definition chooses `hosted-workspace-shell/1`, `native-proof` and one `example-mcp`/`example-proof` revision. It uses `PRE_REGISTERED`; no `ManagedAgentDefinitionSource` or opaque whole-Agent bootstrap bundle exists. `example.extensions-enabled=false` disables packaged Managed extension execution, and the default Session omits `extensionPins`.
+The default Definition chooses `hosted-workspace-shell/1`, `native-proof` and one `example-mcp`/`example-proof` revision using explicit pre-registered Definition input. `example.extensions-enabled=false` disables packaged Managed extension execution, and the default Session omits `extensionPins`.
 
 Maven supplies the Spring Boot application and Local Runtime provider. Docker Compose creates a fresh MySQL 8.4 instance, the Java application, a real Hosted Harness and worker, and a deterministic model for each run. Ports have deliberately separate ownership:
 

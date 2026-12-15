@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.managedagent.starter;
 
 import com.alibaba.qwen.code.managedagent.config.EmbeddedManagedAgentBootstrap;
 import com.alibaba.qwen.code.managedagent.contracts.definitions.ManagedAgentDefinitionPreparation;
-import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedAgentBootstrapPreparation;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import org.springframework.beans.factory.FactoryBean;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -30,10 +29,5 @@ public class ManagedAgentAutoConfiguration {
     @Bean(name = "managedDefinitionPreparationService", destroyMethod = "")
     FactoryBean<ManagedAgentDefinitionPreparation> managedDefinitionPreparationService(EmbeddedManagedAgentBootstrap bootstrap) {
         return bootstrap.bridge(ManagedAgentDefinitionPreparation.class);
-    }
-
-    @Bean(name = "managedAgentBootstrapPreparationService", destroyMethod = "")
-    FactoryBean<ManagedAgentBootstrapPreparation> managedAgentBootstrapPreparationService(EmbeddedManagedAgentBootstrap bootstrap) {
-        return bootstrap.bridge(ManagedAgentBootstrapPreparation.class);
     }
 }

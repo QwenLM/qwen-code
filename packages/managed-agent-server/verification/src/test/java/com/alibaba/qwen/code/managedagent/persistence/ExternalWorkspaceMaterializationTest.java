@@ -8,14 +8,10 @@ import com.alibaba.qwen.code.managedagent.api.RequestIdFilter;
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.api.WorkspaceDiscoveryController;
 import com.alibaba.qwen.code.managedagent.catalog.ManagedAgentDefinitionService;
-import com.alibaba.qwen.code.managedagent.catalog.ManagedDefinitionInputProviders;
 import com.alibaba.qwen.code.managedagent.catalog.ManagedDefinitionPreparationService;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.definitions.ManagedAgentDefinitionPreparation.Command;
-import com.alibaba.qwen.code.managedagent.contracts.definitions.ManagedAgentDefinitionSource;
-import com.alibaba.qwen.code.managedagent.contracts.extensions.AgentBootstrapBundleSource;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
-import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedAgentBootstrapPreparation;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
@@ -645,10 +641,8 @@ class ExternalWorkspaceMaterializationTest {
             var digests = new RequestDigests();
             var revisions = new JdbcManagedAgentDefinitionStore(jdbc, digests);
             var definitions = new ManagedAgentDefinitionService(revisions, digests, json);
-            var preparation = new ManagedDefinitionPreparationService(definitions, new JdbcDefinitionPreparationStore(jdbc, json),
-                    new ManagedDefinitionInputProviders("PRE_REGISTERED", context.getBeanProvider(ManagedAgentDefinitionSource.class),
-                            context.getBeanProvider(AgentBootstrapBundleSource.class), registry),
-                    digests, json, mock(ManagedAgentBootstrapPreparation.class));
+            var preparation = new ManagedDefinitionPreparationService(definitions,
+                    new JdbcDefinitionPreparationStore(jdbc, json), registry, digests, json);
             var rules = new SdkHarnessRules();
             var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules,
                     null, new JdbcManagedSessionSkills(jdbc, json, digests, revisions), null, null, revisions, null, null);
@@ -656,7 +650,7 @@ class ExternalWorkspaceMaterializationTest {
                     context.getBean(HarnessConnector.class), registry, rules);
             var request = definition(WorkspaceToolProfiles.EXTERNAL_FILES, "original instructions", null);
             var prepared = preparation.prepare(new Command("tenant", "owner", "workspace", "workspace",
-                    "prepare", new ManagedAgentDefinitionSource.PreRegistered(request), Instant.now().plusSeconds(60))).definition();
+                    "prepare", request, Instant.now().plusSeconds(60))).definition();
             String original = openSession(service, "owner", "first", prepared);
             var transaction = new TransactionTemplate(manager);
             var updated = transaction.execute(status -> definitions.update("tenant", prepared.id(), "v2",
@@ -760,17 +754,14 @@ class ExternalWorkspaceMaterializationTest {
             var digests = new RequestDigests();
             var revisions = new JdbcManagedAgentDefinitionStore(jdbc, digests);
             var definitions = new ManagedAgentDefinitionService(revisions, digests, json);
-            var preparation = new ManagedDefinitionPreparationService(definitions, new JdbcDefinitionPreparationStore(jdbc, json),
-                    new ManagedDefinitionInputProviders("PRE_REGISTERED", context.getBeanProvider(ManagedAgentDefinitionSource.class),
-                            context.getBeanProvider(AgentBootstrapBundleSource.class), registry),
-                    digests, json, mock(ManagedAgentBootstrapPreparation.class));
+            var preparation = new ManagedDefinitionPreparationService(definitions,
+                    new JdbcDefinitionPreparationStore(jdbc, json), registry, digests, json);
             var rules = new SdkHarnessRules();
             var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties, rules,
                     null, new JdbcManagedSessionSkills(jdbc, json, digests, revisions), null, null, revisions, null, null);
             var service = new ManagedAgentService(sessions, digests, mock(HarnessCoordinator.class), harness, registry, rules);
             var prepared = preparation.prepare(new Command("tenant", "owner", "shared", "shared",
-                    "prepare-shell", new ManagedAgentDefinitionSource.PreRegistered(
-                            definition(WorkspaceToolProfiles.SHELL, "business shell instructions", null)),
+                    "prepare-shell", definition(WorkspaceToolProfiles.SHELL, "business shell instructions", null),
                     Instant.now().plusSeconds(60))).definition();
 
             var transaction = new TransactionTemplate(manager);

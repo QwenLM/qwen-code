@@ -4,7 +4,6 @@ import com.alibaba.druid.pool.DruidDataSource;
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.config.EmbeddedManagedAgentBootstrap;
 import com.alibaba.qwen.code.managedagent.contracts.definitions.ManagedAgentDefinitionPreparation;
-import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedAgentBootstrapPreparation;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -24,7 +23,6 @@ import javax.sql.DataSource;
 
 import java.sql.DriverManager;
 import java.sql.SQLException;
-import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -42,7 +40,6 @@ class StarterHostTest {
             assertThat(context.getBeansWithAnnotation(RestController.class)).isEmpty();
             assertThat(context.getBeansOfType(TenantContextFilter.class)).isEmpty();
             assertThat(context.getBean(ManagedAgentDefinitionPreparation.class)).isNotNull();
-            assertThat(context.getBean(ManagedAgentBootstrapPreparation.class)).isNotNull();
         }
     }
 
@@ -52,9 +49,6 @@ class StarterHostTest {
             var service = context.getBean(ManagedAgentService.class);
             assertUnavailable(service).hasStackTraceContaining("qwen.managed-agent.datasource.url");
             assertThatThrownBy(() -> context.getBean(ManagedAgentDefinitionPreparation.class).prepare(null))
-                    .isInstanceOf(IllegalStateException.class)
-                    .hasStackTraceContaining("qwen.managed-agent.datasource.url");
-            assertThatThrownBy(() -> context.getBean(ManagedAgentBootstrapPreparation.class).prepare(null, List.of()))
                     .isInstanceOf(IllegalStateException.class)
                     .hasStackTraceContaining("qwen.managed-agent.datasource.url");
             assertThat(context.getBean(EmbeddedManagedAgentBootstrap.class).isAvailable()).isFalse();
@@ -162,14 +156,12 @@ class StarterHostTest {
         @Bean
         HostConsumer hostConsumer(
                 @Qualifier("managedAgentService") ManagedAgentService service,
-                @Qualifier("managedDefinitionPreparationService") ManagedAgentDefinitionPreparation definitions,
-                @Qualifier("managedAgentBootstrapPreparationService") ManagedAgentBootstrapPreparation bootstraps) {
-            return new HostConsumer(service, definitions, bootstraps);
+                @Qualifier("managedDefinitionPreparationService") ManagedAgentDefinitionPreparation definitions) {
+            return new HostConsumer(service, definitions);
         }
     }
 
-    record HostConsumer(ManagedAgentService service, ManagedAgentDefinitionPreparation definitions,
-            ManagedAgentBootstrapPreparation bootstraps) {
+    record HostConsumer(ManagedAgentService service, ManagedAgentDefinitionPreparation definitions) {
     }
 
     static class TransactionalHostBean {
