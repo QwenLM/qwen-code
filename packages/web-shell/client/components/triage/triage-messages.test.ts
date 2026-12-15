@@ -82,7 +82,7 @@ describe('triage-messages i18n parity & transcript stub', () => {
     }
   });
 
-  it('exports empty objects from the transcript stub for zero export bundle growth', () => {
+  it('exports empty objects from the transcript stub so triage copy contributes no bytes to the transcript entry', () => {
     expect(STUB.TRIAGE_MESSAGES_EN).toEqual({});
     expect(STUB.TRIAGE_MESSAGES_ZH).toEqual({});
     expect(STUB.TRIAGE_MESSAGES_ZH_TW).toEqual({});

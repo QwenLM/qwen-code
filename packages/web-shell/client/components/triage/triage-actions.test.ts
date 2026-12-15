@@ -430,6 +430,105 @@ describe('triage-actions PR closeout safety & workspace isolation', () => {
     });
     expect(workspaceByCwd).not.toHaveBeenCalled();
   });
+
+  it('refuses the legacy primary archive surface for a non-primary workspace', async () => {
+    const archiveSessionsData = vi.fn(async () => ({
+      archived: ['sess-legacy-secondary'],
+      alreadyArchived: [],
+      notFound: [],
+      errors: [],
+    }));
+    const workspaceByCwd = vi.fn();
+    const client = {
+      archiveSessionsData,
+      workspaceByCwd,
+    } as unknown as DaemonClient;
+    const legacyCapabilities: DaemonCapabilities = {
+      ...FULL_CAPABILITIES,
+      features: ['session_archive'],
+    };
+    const wtPath = '/repo/second/.qwen/worktrees/legacy-secondary-wt';
+    const entry = makeMergedEntry(
+      '/repo/second',
+      'sess-legacy-secondary',
+      702,
+      wtPath,
+    );
+
+    const preview = await probePrCloseoutPreview({
+      client,
+      capabilities: legacyCapabilities,
+      workspaces: WORKSPACES,
+      entry,
+    });
+    expect(preview.scope?.kind).toBe('restricted');
+    expect(preview.scopeBlocked).toBe(false);
+    expect(preview.archive).toEqual({ state: 'unsupported' });
+    expect(preview.worktree).toEqual({ state: 'unsupported', path: wtPath });
+
+    const outcome = await executePrCloseout({
+      client,
+      capabilities: legacyCapabilities,
+      entry,
+      preview,
+    });
+    expect(outcome.archive).toEqual({
+      status: 'skipped',
+      code: 'archive_unsupported',
+    });
+    expect(outcome.worktree).toEqual({
+      status: 'skipped',
+      code: 'worktree_unsupported',
+      path: wtPath,
+    });
+    expect(archiveSessionsData).not.toHaveBeenCalled();
+    expect(workspaceByCwd).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to the primary archive client when workspace-qualified routes disappear after preview', async () => {
+    const workspaceArchive = vi.fn(async () => ({
+      archived: ['sess-downgrade'],
+      alreadyArchived: [],
+      notFound: [],
+      errors: [],
+    }));
+    const workspaceByCwd = vi.fn(() => ({
+      archiveSessionsData: workspaceArchive,
+    }));
+    const primaryArchive = vi.fn(async () => ({
+      archived: ['sess-downgrade'],
+      alreadyArchived: [],
+      notFound: [],
+      errors: [],
+    }));
+    const client = {
+      workspaceByCwd,
+      archiveSessionsData: primaryArchive,
+    } as unknown as DaemonClient;
+    const entry = makeMergedEntry('/repo/second', 'sess-downgrade', 703);
+
+    const preview = await probePrCloseoutPreview({
+      client,
+      capabilities: FULL_CAPABILITIES,
+      workspaces: WORKSPACES,
+      entry,
+    });
+    expect(preview.scope?.kind).toBe('restricted');
+    expect(preview.archive).toEqual({ state: 'ready' });
+
+    const outcome = await executePrCloseout({
+      client,
+      capabilities: { ...FULL_CAPABILITIES, features: ['session_archive'] },
+      entry,
+      preview,
+    });
+    expect(outcome.archive).toEqual({
+      status: 'skipped',
+      code: 'archive_unsupported',
+    });
+    expect(workspaceArchive).not.toHaveBeenCalled();
+    expect(primaryArchive).not.toHaveBeenCalled();
+  });
 });
 
 describe('triage-actions batch PR refresh', () => {

@@ -302,7 +302,7 @@ export async function executePrCloseout({
     };
   }
 
-  const { workspaceClient } = resolveCloseoutWorkspaceClient(
+  const { canArchive, workspaceClient } = resolveCloseoutWorkspaceClient(
     client,
     preview.scope,
     capabilities,
@@ -311,7 +311,7 @@ export async function executePrCloseout({
   let archiveOutcome: PrCloseoutStepOutcome;
   if (preview.archive.state === 'already_archived') {
     archiveOutcome = { status: 'skipped', code: 'already_archived' };
-  } else if (preview.archive.state === 'unsupported') {
+  } else if (preview.archive.state === 'unsupported' || !canArchive) {
     archiveOutcome = { status: 'skipped', code: 'archive_unsupported' };
   } else {
     try {

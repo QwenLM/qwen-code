@@ -11,6 +11,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
+  SESSION_CATALOG_RETENTION_MS,
   SessionCatalogStore,
   type SessionCatalogQuery,
 } from './session-catalog-store';
@@ -340,5 +341,60 @@ describe('SessionCatalogStore.peekAllLoadedActiveSessions', () => {
       .filter((item) => item.sessionId === 's-shared');
     expect(shared).toHaveLength(1);
     expect(shared[0]?.isWaitingForPermission).toBe(false);
+  });
+
+  it('wakes any-page subscribers when an unused cached page is released after retention', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = {
+        listWorkspaceSessionsPage: vi.fn(async () => ({
+          sessions: [session('s-evict')],
+          hasMore: false,
+          total: 1,
+        })),
+      } as unknown as DaemonClient;
+      const store = new SessionCatalogStore(client);
+      const unsubscribePage = store.subscribe(query('/ws-a'), vi.fn(), {
+        autoLoad: true,
+      });
+      for (let index = 0; index < 8; index += 1) {
+        await Promise.resolve();
+      }
+      expect(
+        store.peekAllLoadedActiveSessions().map((item) => item.sessionId),
+      ).toEqual(['s-evict']);
+
+      const listener = vi.fn();
+      const unsubscribeAny = store.subscribeAnyWorkspacePages(listener);
+      unsubscribePage();
+      await vi.advanceTimersByTimeAsync(SESSION_CATALOG_RETENTION_MS);
+      expect(listener).toHaveBeenCalled();
+      expect(store.peekAllLoadedActiveSessions()).toEqual([]);
+      unsubscribeAny();
+      store.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('wakes any-page subscribers and drops cached sessions on dispose', async () => {
+    const client = {
+      listWorkspaceSessionsPage: vi.fn(async () => ({
+        sessions: [session('s-live')],
+        hasMore: false,
+        total: 1,
+      })),
+    } as unknown as DaemonClient;
+    const store = new SessionCatalogStore(client);
+    await store.loadOnce(query('/ws-a'), { fresh: true });
+    expect(
+      store.peekAllLoadedActiveSessions().map((item) => item.sessionId),
+    ).toEqual(['s-live']);
+
+    const listener = vi.fn();
+    store.subscribeAnyWorkspacePages(listener);
+    store.dispose();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.peekAllLoadedActiveSessions()).toEqual([]);
   });
 });
