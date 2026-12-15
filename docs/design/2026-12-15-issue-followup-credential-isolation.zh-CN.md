@@ -25,13 +25,12 @@
 
 - 其余 Batch 3 工作流（`qwen-ci-flaky-rerun.yml`、`qwen-code-pr-review.yml` 的 `resolve-pr` 及 `qwen-autofix.yml`）：由 #20563 按独立小 PR 推进。
 - 用专用 GitHub App 替换 `QWEN_CODE_BOT_TOKEN` / `CI_BOT_PAT`：在 #19346 仓库级凭据层统一推进。
-- 让规划器运行在专用非特权 UID 或容器中（即 `qwen-code-pr-review.yml` 对不可信 fork PR 使用的 `runuser -u review-agent` 边界）属于计划级改动，由 #19346 / #20563 统一推进，不在单个切片内完成。
 
 ## 设计决策
 
-1. **不可信只读规划作业（`follow-up-issues`）**：从 `github.sha` 稀疏检出 `.github/scripts/ci/review-openai-proxy.cjs`。独立的凭据暂存步骤把 `OPENAI_API_KEY` 与 `OPENAI_BASE_URL` 写入 `0700` 的 `mktemp -d` 目录后随即退出；agent 步骤从该目录在 `127.0.0.1` 启动 loopback 代理，自身不接收任何明文密钥。密钥文件在拉起 `qwen` 前立即删除，并由一个 `if: always()` 步骤清扫暂存目录，避免两步之间失败时把明文密钥留在常驻 ECS 池上。暂存必须独立成步，因为在 Linux 上 `unset` 不构成边界：exec 时刻的环境块在进程整个生命周期内都可通过 `/proc/<shell-pid>/environ` 读取，而规划器在 `--approval-mode yolo` 下以同一 UID 运行 `run_shell_command`，被提示注入的 issue 正文因此可以从自己的祖先进程 shell 中取回明文密钥。agent 步骤对 `qwen` 清除 `HTTP(S)_PROXY`，而在只读 `safe_gh` 内恢复 runner 出站代理，最终产出 `followup-plan.json` 产物。
+1. **只读规划器（`follow-up-issues`）**在一次性 `ubuntu-latest` 上启动宿主机回环代理。独立步骤暂存模型凭据并退出，启动代理后删除密钥文件。固定镜像的容器使用非特权 `node` 用户、独立进程空间、只读根文件系统和临时 `/tmp`。CLI 与 `gh` 以只读方式挂载。仅 `/work` 可写回宿主机。容器接收只读 GitHub 令牌和临时代理令牌，不挂载工作区、Docker 套接字或 Actions 命令文件。只上传非空普通计划文件。
 2. **可信发布作业（`publish-followup`）**：运行在一次性 `ubuntu-latest`，仅从 `github.sha` 稀疏检出 `.github/scripts/ci/issue-followup-publish.mjs`，下载 `issue-followup-plan` 后对每条动作做 fail-closed 校验（结构、数量上限、`workflow_dispatch` 指定 `issue_number` 绑定、标签存在性、`<!-- qwen-issue-bot:* -->` 标记前缀、防密钥泄漏、issue 仍为 `OPEN` 及防重复标记评论），再通过无 shell 的 `execFileSync('gh', ...)` 执行写入。存在任何 assignee 的 issue 直接跳过；已带 `<!-- qwen-issue-bot:` 或 `<!-- qwen-maintain:` 标记的 issue 整条动作作废（含标签，而不只是评论），除非维护者以 `workflow_dispatch` 指定了该 issue 编号。
-3. **残余暴露面**：规划器与代理进程仍共享同一 UID，密钥存在于代理进程内存中。要取到它需要对非子孙进程做 ptrace 级访问（`/proc/<proxy-pid>/mem`），门槛远高于读取祖先进程的 `environ`；彻底消除需依赖范围外所列的独立 UID 方案。
+3. **发布限制与剩余风险**。仅允许已有的 `type/*`、`category/*`、`scope/*` 和 `status/need-information` 标签。评论须在标记后另起一行，禁止额外隐藏标记及用户提及。容器通过宿主网络访问回环代理和 GitHub，仍有网络访问能力。程序不能判断每条评论的事实准确性。
 
 ## 验证与验收标准
 

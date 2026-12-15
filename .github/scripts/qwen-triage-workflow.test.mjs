@@ -721,13 +721,12 @@ describe('qwen-issue-followup-bot.yml: agent settings', () => {
         `planner tools.core must not include write command ${forbidden}`,
       );
     }
-    // follow-up-issues routes to the self-hosted ECS pool by default, which
-    // ships no container runtime; sandbox: true would kill the agent at
-    // startup (exit 44) on every ECS-routed run.
+    assert.equal(followupJob['runs-on'], 'ubuntu-latest');
+    assert.match(followupStep.run, /docker run --rm --init --user node/);
     assert.equal(
       settings.tools?.sandbox,
       false,
-      'tools.sandbox must stay false — the ECS pool has no container runtime',
+      'the planner already runs in a container',
     );
   });
 });

@@ -62,9 +62,7 @@ describe('qwen-issue-followup-bot workflow credential isolation (Batch 3)', () =
     );
 
     // The agent step must carry no raw credential at all: `unset` cannot
-    // retract the exec-time block that stays readable at
-    // /proc/<shell-pid>/environ, and the planner runs shell commands as that
-    // same UID, so only a separate, already-exited staging shell is safe.
+    // retract the exec-time block. Keep staging separate from the container.
     const agentStep = steps[agentIndex];
     expect(JSON.stringify(agentStep)).not.toContain('secrets.OPENAI_API_KEY');
     expect(JSON.stringify(agentStep)).not.toContain('secrets.OPENAI_BASE_URL');
@@ -93,7 +91,16 @@ describe('qwen-issue-followup-bot workflow credential isolation (Batch 3)', () =
     expect(runStep.env?.OPENAI_BASE_URL).toBeUndefined();
 
     const script = runStep.run;
-    expect(script).toContain('cd "${RUNNER_TEMP}/issue-followup-out"');
+    expect(planner['runs-on']).toBe('ubuntu-latest');
+    expect(script).toContain(
+      'docker run --rm --init --user node --cap-drop ALL',
+    );
+    expect(script).toContain('--security-opt no-new-privileges --read-only');
+    expect(script).toContain('--workdir /work');
+    expect(script).toContain('-v "${out_dir}:/work:rw"');
+    expect(script).toContain('-L "${PLAN_FILE}"');
+    expect(script).not.toContain('--privileged');
+    expect(script).not.toContain('docker.sock');
     const upload = planner.steps.find(
       (step) => step.name === 'Upload follow-up plan',
     );
@@ -142,6 +149,22 @@ describe('issue-followup-publish fail-closed validation', () => {
     'category/cli',
     'status/need-information',
   ]);
+
+  it('rejects operational labels and comments outside the follow-up contract', () => {
+    for (const action of [
+      { addLabels: ['autofix/approved'] },
+      { comment: '<!-- qwen-issue-bot:related -->' },
+      { comment: '<!-- qwen-issue-bot:related -->\n@team' },
+      { comment: '<!-- qwen-issue-bot:related -->\n<!-- extra -->' },
+    ]) {
+      expect(() =>
+        validatePlan(
+          { actions: [{ issueNumber: 42, ...action }] },
+          { availableLabels: ['autofix/approved'] },
+        ),
+      ).toThrow(/outside follow-up scope|separate comment body/);
+    }
+  });
 
   it('accepts valid marker-prefixed comments and known labels', () => {
     for (const marker of ALLOWED_COMMENT_MARKERS) {

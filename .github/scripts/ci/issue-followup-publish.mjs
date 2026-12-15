@@ -134,6 +134,14 @@ export function validatePlan(plan, options = {}) {
             `actions[${index}] references unknown repository label "${trimmed}".`,
           );
         }
+        if (
+          trimmed !== 'status/need-information' &&
+          !/^(?:type|category|scope)\/[a-z0-9-]+$/i.test(trimmed)
+        ) {
+          throw new Error(
+            `actions[${index}] label is outside follow-up scope.`,
+          );
+        }
         if (!seenLabels.has(trimmed)) {
           seenLabels.add(trimmed);
           addLabels.push(trimmed);
@@ -160,6 +168,16 @@ export function validatePlan(plan, options = {}) {
       if (!hasAllowedMarker) {
         throw new Error(
           `actions[${index}].comment must start with an allowed qwen-issue-bot marker.`,
+        );
+      }
+      const body = trimmed.slice(trimmed.indexOf('-->') + 3);
+      if (
+        !/^\r?\n/.test(body) ||
+        !body.trim() ||
+        /<!--|@[a-z0-9]/i.test(body)
+      ) {
+        throw new Error(
+          `actions[${index}] needs a separate comment body without mentions or hidden markers.`,
         );
       }
       for (const secret of activeSecrets) {
@@ -368,16 +386,12 @@ function main() {
   const targetIssueNumber = rawIssue ? Number.parseInt(rawIssue, 10) : null;
 
   if (!planFile || !existsSync(planFile)) {
-    console.log(
-      'No follow-up plan artifact produced; skipping publisher step.',
-    );
-    return;
+    throw new Error('Missing follow-up plan artifact.');
   }
 
   const rawText = readFileSync(planFile, 'utf8').trim();
   if (!rawText) {
-    console.log('Follow-up plan artifact is empty; skipping publisher step.');
-    return;
+    throw new Error('Empty follow-up plan artifact.');
   }
 
   const plan = JSON.parse(rawText);
