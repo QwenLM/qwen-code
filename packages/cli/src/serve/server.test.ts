@@ -60,6 +60,7 @@ import { withSessionWorkflowWriteLock } from './routes/workspace-settings.js';
 import {
   invalidateWorkspaceSessionListCache,
   listLiveWorkspaceSessionsForResponse,
+  MAX_SESSION_PAGE_SIZE,
 } from './server/session-list.js';
 import type { ChannelWorkerSnapshot } from './channel-worker-supervisor.js';
 import {
@@ -1086,6 +1087,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'extension_git_credentials',
   'extension_local_path_install',
   'local_extension_atomic_update_v1',
+  'versioned_workspace_extensions',
   'workspace_persisted_transcript',
   'workspace_session_export',
   'workspace_archived_session_export',
@@ -1225,6 +1227,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'extension_git_credentials' &&
       f !== 'extension_local_path_install' &&
       f !== 'local_extension_atomic_update_v1' &&
+      f !== 'versioned_workspace_extensions' &&
       f !== 'workspace_persisted_transcript' &&
       f !== 'workspace_session_export' &&
       f !== 'workspace_archived_session_export' &&
@@ -1325,6 +1328,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'extension_git_credentials',
   'extension_local_path_install',
   'local_extension_atomic_update_v1',
+  'versioned_workspace_extensions',
   'workspace_persisted_transcript',
   'workspace_session_export',
   'workspace_archived_session_export',
@@ -23360,42 +23364,49 @@ describe('createServeApp', () => {
       },
     );
 
-    it('fails closed when an attested sidecar names another daemon workspace', async () => {
-      const bridge = fakeBridge();
-      const app = createServeApp(
-        { ...baseOpts, workspace: WS_BOUND },
-        undefined,
-        { bridge },
-      );
-      mockWt.realpath = (p) => p;
-      mockWt.readMarker = () =>
-        Promise.resolve({ state: 'valid', sessionId: 'wt-session' });
-      mockWt.readSidecar = () =>
-        Promise.resolve({
-          slug: 'my-task',
-          worktreePath: `${WS_BOUND}/.qwen/worktrees/my-task`,
-          worktreeBranch: 'worktree-my-task',
-          originalCwd: WS_BOUND,
-          workspaceCwd: '/work/other',
-          originalBranch: 'main',
-          originalHeadCommit: 'abc123',
-        });
+    it.each(['workspaceCwd', 'originalCwd'])(
+      'fails closed when a strict sidecar records a foreign %s',
+      async (field) => {
+        const bridge = fakeBridge();
+        const app = createServeApp(
+          { ...baseOpts, workspace: WS_BOUND },
+          undefined,
+          { bridge },
+        );
+        const foreignPath = `/work/foreign-${field}`;
+        mockWt.realpath = (p) => p;
+        mockWt.readMarker = () =>
+          Promise.resolve({ state: 'valid', sessionId: 'wt-session' });
+        mockWt.readSidecar = () =>
+          Promise.resolve({
+            slug: 'my-task',
+            worktreePath: `${WS_BOUND}/.qwen/worktrees/my-task`,
+            worktreeBranch: 'worktree-my-task',
+            originalCwd: field === 'originalCwd' ? foreignPath : WS_BOUND,
+            workspaceCwd: field === 'workspaceCwd' ? foreignPath : WS_BOUND,
+            originalBranch: 'main',
+            originalHeadCommit: 'abc123',
+          });
 
-      try {
-        const res = await request(app)
-          .post('/session/wt-session/load')
-          .set('Host', `127.0.0.1:${baseOpts.port}`)
-          .send({ cwd: WS_BOUND });
+        try {
+          const res = await request(app)
+            .post('/session/wt-session/load')
+            .set('Host', `127.0.0.1:${baseOpts.port}`)
+            .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
-        expect(bridge.changeSessionCwdCalls).toHaveLength(0);
-        expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
-      } finally {
-        mockWt.readSidecar = undefined;
-        mockWt.readMarker = undefined;
-        mockWt.realpath = undefined;
-      }
-    });
+          expect(res.status).toBe(409);
+          expect(res.body.code).toBe('worktree_sidecar_foreign_workspace');
+          expect(res.body.sessionId).toBe('wt-session');
+          expect(JSON.stringify(res.body)).not.toContain(foreignPath);
+          expect(bridge.changeSessionCwdCalls).toHaveLength(0);
+          expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
+        } finally {
+          mockWt.readSidecar = undefined;
+          mockWt.readMarker = undefined;
+          mockWt.realpath = undefined;
+        }
+      },
+    );
 
     it('does not attest a legacy sidecar from another workspace', async () => {
       const bridge = fakeBridge();
@@ -23470,7 +23481,7 @@ describe('createServeApp', () => {
             worktreePath,
             worktreeBranch: 'worktree-my-task',
             originalCwd: field === 'originalCwd' ? missingPath : WS_BOUND,
-            ...(field === 'workspaceCwd' ? { workspaceCwd: missingPath } : {}),
+            workspaceCwd: field === 'workspaceCwd' ? missingPath : WS_BOUND,
             originalBranch: 'main',
             originalHeadCommit: 'abc123',
           });
@@ -23481,15 +23492,9 @@ describe('createServeApp', () => {
             .set('Host', `127.0.0.1:${baseOpts.port}`)
             .send({ cwd: WS_BOUND });
 
-          expect(res.status).toBe(field === 'workspaceCwd' ? 500 : 200);
-          if (field === 'workspaceCwd') {
-            expect(res.body.error).toBe(
-              'Worktree sidecar workspace is missing or inaccessible',
-            );
-          } else {
-            expect(res.body.worktree).toBeUndefined();
-            expect(res.body.worktreeState).toBeUndefined();
-          }
+          expect(res.status).toBe(409);
+          expect(res.body.code).toBe('worktree_sidecar_missing');
+          expect(res.body.sessionId).toBe('wt-session');
           expect(JSON.stringify(res.body)).not.toContain(missingPath);
           expect(bridge.changeSessionCwdCalls).toHaveLength(0);
           expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
@@ -23589,8 +23594,9 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
-        expect(res.body.error).toBe('Worktree sidecar is missing or invalid');
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_sidecar_invalid');
+        expect(res.body.sessionId).toBe('wt-session');
         expect(bridge.killCalls).toEqual([
           {
             sessionId: 'wt-session',
@@ -23629,7 +23635,11 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_marker_invalid');
+        expect(res.body.sessionId).toBe('wt-session');
+        expect(res.body.path).toBe('.qwen/worktrees/my-task');
+        expect(JSON.stringify(res.body)).not.toContain(WS_BOUND);
         expect(bridge.changeSessionCwdCalls).toHaveLength(0);
         expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
         expect(bridge.killCalls).toEqual([
@@ -23819,11 +23829,13 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
-        expect(res.body.error).toBe(
-          'Worktree checkout is missing or inaccessible',
-        );
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_checkout_missing');
+        expect(res.body.sessionId).toBe('missing-session');
+        expect(res.body.path).toBe('.qwen/worktrees/missing-task');
+        expect(res.body.error).toContain('Archive or delete the session');
         expect(JSON.stringify(res.body)).not.toContain(worktreePath);
+        expect(JSON.stringify(res.body)).not.toContain(WS_BOUND);
       } finally {
         mockWt.readSidecar = undefined;
         mockWt.realpath = undefined;
@@ -23855,7 +23867,10 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_sidecar_path_invalid');
+        expect(res.body.sessionId).toBe('escape-session');
+        expect(JSON.stringify(res.body)).not.toContain('/etc/passwd');
         expect(res.body.worktree).toBeUndefined();
         expect(bridge.changeSessionCwdCalls).toHaveLength(0);
         expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
@@ -23872,11 +23887,23 @@ describe('createServeApp', () => {
     });
 
     it.each([
-      { label: 'Part 4A', workspaceCwd: WS_BOUND, expectedStatus: 500 },
-      { label: 'legacy', workspaceCwd: undefined, expectedStatus: 200 },
+      {
+        label: 'Part 4A',
+        workspaceCwd: WS_BOUND,
+        expectedStatus: 409,
+        expectedCode: 'worktree_sidecar_path_invalid',
+        expectedPath: '.qwen/worktrees',
+      },
+      {
+        label: 'legacy',
+        workspaceCwd: undefined,
+        expectedStatus: 200,
+        expectedCode: undefined,
+        expectedPath: undefined,
+      },
     ])(
       'rejects the managed worktree root itself for a $label sidecar',
-      async ({ workspaceCwd, expectedStatus }) => {
+      async ({ workspaceCwd, expectedStatus, expectedCode, expectedPath }) => {
         const bridge = fakeBridge();
         const app = createServeApp(
           { ...baseOpts, workspace: WS_BOUND },
@@ -23911,6 +23938,12 @@ describe('createServeApp', () => {
             .send({ cwd: WS_BOUND });
 
           expect(res.status).toBe(expectedStatus);
+          if (expectedCode !== undefined) {
+            expect(res.body.code).toBe(expectedCode);
+            expect(res.body.sessionId).toBe('root-session');
+            expect(res.body.path).toBe(expectedPath);
+            expect(JSON.stringify(res.body)).not.toContain(WS_BOUND);
+          }
           expect(res.body.worktree).toBeUndefined();
           expect(bridge.changeSessionCwdCalls).toHaveLength(0);
           expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
@@ -29862,7 +29895,8 @@ describe('createServeApp', () => {
       }
     });
 
-    it('clamps size=200 to max page size', async () => {
+    it('clamps HTTP size to MAX_SESSION_PAGE_SIZE', async () => {
+      await writeStoredSessions(MAX_SESSION_PAGE_SIZE + 1);
       const bridge = fakeBridge();
       const app = createServeApp(
         { ...baseOpts, workspace: WS_BOUND },
@@ -29870,9 +29904,11 @@ describe('createServeApp', () => {
         { bridge, boundWorkspace: WS_BOUND },
       );
       const res = await request(app)
-        .get(`/workspace/${encodeURIComponent(WS_BOUND)}/sessions?size=200`)
+        .get(`/workspace/${encodeURIComponent(WS_BOUND)}/sessions?size=900`)
         .set('Host', `127.0.0.1:${baseOpts.port}`);
       expect(res.status).toBe(200);
+      expect(res.body.sessions).toHaveLength(MAX_SESSION_PAGE_SIZE);
+      expect(res.body.nextCursor).toEqual(expect.any(String));
     });
 
     it('400 workspace_mismatch when querying a cross-workspace path (#3803 §02)', async () => {
