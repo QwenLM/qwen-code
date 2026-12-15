@@ -592,6 +592,37 @@ describe('checkHookHealth (read-only static)', () => {
     }
   });
 
+  it('flags a foreign platform path in shell or exec script arguments', () => {
+    const foreign =
+      process.platform === 'win32'
+        ? '/usr/local/bin/hook.ps1'
+        : 'C:\\hooks\\x.ps1';
+    const shellCommands =
+      process.platform === 'win32'
+        ? [`powershell -File ${foreign}`, `bash ${foreign}`]
+        : [`powershell -File ${foreign}`, `bash ${foreign}`, `sh "${foreign}"`];
+    for (const command of shellCommands) {
+      expect(checkHookHealth({ type: 'command', command }, dir)).toMatchObject({
+        status: 'broken',
+        code: 'platform_path_mismatch',
+      });
+    }
+    expect(
+      checkHookHealth(
+        { type: 'command', command: 'bash', args: [foreign] },
+        dir,
+      ),
+    ).toMatchObject({
+      status: 'broken',
+      code: 'platform_path_mismatch',
+    });
+    if (process.platform === 'win32') {
+      expect(
+        checkHookHealth({ type: 'command', command: 'cmd /c echo hi' }, dir),
+      ).toEqual({ status: 'ok' });
+    }
+  });
+
   it('stops probing at unknown or value-taking interpreter flags', () => {
     for (const command of [
       `node --require helper.js ${path.join(dir, 'gone.js')}`,

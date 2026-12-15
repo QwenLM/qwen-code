@@ -97,15 +97,18 @@ core 的 `HookRegistry`：workspace 列表只作用于 `project` hook，user/sys
 键，该键会被持久化并返回 200，但 hook 仍在运行，读面也仍报告它为已启用、
 没有 `disabledScopes`——写入返回的是「已存储并已重载」，不是「某个 hook 已
 停止」。界面按每行所属作用域寻址（`project` → workspace，其余 → user），
-因此不会产生这种空转条目。`enable` 更严格，因为它的失败方向相反：它会拒绝
-仍被其他作用域持有的键，而不是报告一个无法生效的启用。
+因此不会产生这种空转条目。`enable` 只有在请求的作用域自身无可清除条目时，
+才拒绝仍被其他作用域持有的键；若请求的作用域自己也持有该键（或它的名字），
+则清除本作用域这份，界面即可依次清掉所有可写持有者，而不会因两个作用域
+互相拒绝而死锁。
 
 `enable` 还会清除以 hook 非空 `name` 写下的禁用项——那是 core 匹配的另一种
 身份。被请求的 key 本身总是被清除——key 寻址区分不了共享同一 key 的两个
 hook。名字取自 daemon 可见的设置作用域，若该名字被别的 hook 以名字或键占用，
 则保持不动，因此写入不会重新启用调用方没有点名的 hook（与 CLI 开关同一规则）。
 活 runtime 上报的、本次设置写入看不到的 hook 身份同样视为被占用：目标 runtime
-的扩展 hook，以及 user 作用域写入时兄弟 runtime 的 project 与扩展 hook。该
+的扩展 hook（以及未受信任目标未被设置快照加载、但活 runtime 仍上报的 project
+hook），以及 user 作用域写入时兄弟 runtime 的 project 与扩展 hook。该
 查询是 best-effort——冷或失败的 child 不报告任何内容——session（skill/SDK）
 hook 不在 workspace 列表里，其条目也不在此集合内。这种共享名字的情形下列表
 不变，响应仍是普通的 200，只是无可写入；仅由这些作用域之外的 hook 拥有的
@@ -113,7 +116,8 @@ name 条目不会被 `enable` 清除。
 
 删除 hook 时会在同一批写入里清掉它留下的孤儿条目（只改该作用域的列表）：
 没有其他 hook 继续铸造的 key，以及没有其他 hook 携带、也没有被当作键占用的
-它自己的 name（沿用同一套共享归属与活 runtime 守卫）。因此重新添加完全相同
+它自己的 name（沿用同一套共享归属与活 runtime 守卫）。user 作用域的删除也会
+清掉先前禁用时为其他活 runtime 环境记录过的别名 key。因此重新添加完全相同
 的 hook 不会一出生就是禁用状态。其他作用域列表里的条目不会被触碰——
 workspace 作用域的写入不能改 user 文件。
 
@@ -143,7 +147,8 @@ serve 追加 core 没有工作区上下文就无法做的探针（core 的遗留
 
 - exec 形态：按 daemon 的 PATH/工作区展开项目目录占位符后可执行文件必须存在
   且可执行，否则 `broken / missing_executable`；
-- shell 形态：POSIX 上出现 Windows 风格路径（或 Windows 上出现 POSIX 路径）→
+- shell 或解释器调用（shell 形态，或命令是解释器的 exec 形态）：首 token 或
+  脚本参数中出现 Windows 风格路径（POSIX 上）或 POSIX 路径（Windows 上）→
   `broken / platform_path_mismatch`；按工作区 cwd 与 PATH 解析的相对或裸脚本名
   不存在 → `broken / missing_script`；
 - 遗留毫秒超时即 core 的 `legacy_ms_timeout` 警告，serve 自身探针未发现 broken
@@ -182,7 +187,8 @@ ACP 子进程列表或 idle 占位）做增强：
 - `allHooksDisabled` / `allHooksDisabledScope` 报告生效的顶层开关及其来源
   作用域（system > 已信任 workspace > user > system defaults）。`disabled`
   仍表示运行时观测值，不预测重启后的状态；
-- `disabledScopes` 指出每个禁用键的持有者。启用时分别写实际持有该键的可写
+- `disabledScopes` 指出每个禁用项（按键或按非空 `name` 寻址）的持有者。
+  启用时分别写实际持有该键的可写
   作用域，不碰无关文件。系统持有的键只读。session hook 不参与此覆盖。同源
   键冲突标记为 `ambiguous`，界面禁用其开关；DELETE 匹配多条时以 409 拒绝；
 - 健康合并保留 child 的 `broken`，不做降级；只有设置位置唯一匹配时，才以

@@ -27,8 +27,12 @@ import {
   hookSource,
   sanitizeHookHealthForWire,
 } from '@qwen-code/serve/support/runtime/hook-wire-shape.js';
-import type { LoadedSettings } from '../config/settings.js';
-import { indexHookPositions } from './workspace-hooks-management.js';
+import { SettingScope, type LoadedSettings } from '../config/settings.js';
+import {
+  indexHookPositions,
+  readDisabledEntries,
+  type DisabledEntry,
+} from './workspace-hooks-management.js';
 import { checkHookHealth } from './hooks-management-contract.js';
 
 type Scope = NonNullable<ServeWorkspaceHooksStatus['allHooksDisabledScope']>;
@@ -36,28 +40,25 @@ type Scope = NonNullable<ServeWorkspaceHooksStatus['allHooksDisabledScope']>;
 const UNVERIFIED_PAYLOAD = Symbol('legacy-payload');
 type UnverifiedHookEntry = ServeHookEntry & { [UNVERIFIED_PAYLOAD]: true };
 
-function readDisabledKeys(settings: LoadedSettings) {
-  const owners = new Map<string, Scope[]>();
-  for (const scope of [
-    'systemDefaults',
-    'system',
-    'user',
-    'workspace',
+function readDisabledScopes(settings: LoadedSettings) {
+  const scopes: Array<{ scope: Scope; entries: DisabledEntry[] }> = [];
+  for (const [scope, settingScope] of [
+    ['systemDefaults', SettingScope.SystemDefaults],
+    ['system', SettingScope.System],
+    ['user', SettingScope.User],
+    ['workspace', SettingScope.Workspace],
   ] as const) {
     if (scope === 'workspace' && !settings.isTrusted) continue;
-    const hooks = settings[scope].originalSettings.hooks as
-      | Record<string, unknown>
-      | undefined;
-    const disabled = hooks?.['disabled'];
-    if (!Array.isArray(disabled)) continue;
-    for (const key of disabled) {
-      if (typeof key !== 'string' || !key) continue;
-      const scopes = owners.get(key);
-      if (!scopes) owners.set(key, [scope]);
-      else if (!scopes.includes(scope)) scopes.push(scope);
-    }
+    const entries = readDisabledEntries(settings, settingScope);
+    if (entries.length > 0) scopes.push({ scope, entries });
   }
-  return owners;
+  return scopes;
+}
+
+function hookName(config: unknown): string | undefined {
+  if (!config || typeof config !== 'object') return undefined;
+  const name = (config as { name?: unknown }).name;
+  return typeof name === 'string' && name !== '' ? name : undefined;
 }
 
 function readAllDisabled(settings: LoadedSettings) {
@@ -268,7 +269,7 @@ export function enrichWorkspaceHooksStatus(
   environment?: Readonly<NodeJS.ProcessEnv>,
 ): ServeWorkspaceHooksStatus {
   const envPath = readEnvPath(environment);
-  const owners = readDisabledKeys(settings);
+  const disabledScopes = readDisabledScopes(settings);
   const positions = {
     user: indexHookPositions(settings.user.settings.hooks ?? {}),
     project: indexHookPositions(
@@ -332,10 +333,27 @@ export function enrichWorkspaceHooksStatus(
     if (!hookKey || entry.source === 'session') return row;
     // Match HookRegistry scope isolation: workspace hooks.disabled only
     // applies to project hooks; non-project hooks honor user/system tiers.
-    const scopes = owners
-      .get(hookKey)
-      ?.filter((scope) => entry.source === 'project' || scope !== 'workspace');
-    if (scopes && scopes.length > 0) {
+    // An entry addresses the hook by its v1 key or its non-empty name.
+    const names = new Set<string>();
+    const configName = hookName(entry.config);
+    if (configName) names.add(configName);
+    const resolvedName = hookName(position?.config);
+    if (resolvedName) names.add(resolvedName);
+    const scopes = disabledScopes
+      .filter(
+        ({ scope }) => entry.source === 'project' || scope !== 'workspace',
+      )
+      .filter(({ entries }) =>
+        entries.some(
+          ({ raw, resolved }) =>
+            raw === hookKey ||
+            resolved === hookKey ||
+            names.has(raw) ||
+            names.has(resolved),
+        ),
+      )
+      .map(({ scope }) => scope);
+    if (scopes.length > 0) {
       row.disabledScopes = scopes;
       if (row.enabled) {
         row.enabled = false;

@@ -111,14 +111,60 @@ function scriptExistsOnPath(
 /**
  * Cross-platform path smell: a Windows drive/UNC path on POSIX, or a POSIX
  * absolute path on Windows. Deliberately conservative so shell escaping
- * backslashes are not flagged.
+ * backslashes and short cmd switches (`/c`) are not flagged.
  */
-function platformPathMismatch(command: string): boolean {
-  const trimmed = command.trimStart();
-  const match = trimmed.match(/^"([^"]+)"|^'([^']+)'|^(\S+)/);
-  const candidate = match?.[1] ?? match?.[2] ?? match?.[3] ?? trimmed;
-  if (process.platform === 'win32') return candidate.startsWith('/');
+function platformPathToken(
+  candidate: string,
+  allowSingleSegment: boolean,
+): boolean {
+  if (process.platform === 'win32') {
+    return (
+      candidate.startsWith('/') &&
+      (allowSingleSegment || candidate.indexOf('/', 1) > 0)
+    );
+  }
   return /^[A-Za-z]:[\\/]/.test(candidate) || candidate.startsWith('\\\\');
+}
+
+/** Shell-like words preserving quoted paths; operators stay attached. */
+function commandWords(command: string): string[] {
+  const words: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | undefined;
+  for (const char of command) {
+    if (quote) {
+      if (char === quote) quote = undefined;
+      else current += char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (/\s/.test(char)) {
+      if (current) {
+        words.push(current);
+        current = '';
+      }
+    } else {
+      current += char;
+    }
+  }
+  if (current) words.push(current);
+  return words;
+}
+
+function invocationPlatformMismatch(tokens: readonly string[]): boolean {
+  const [head, ...rest] = tokens;
+  if (!head) return false;
+  if (platformPathToken(head, true)) return true;
+  if (!INTERPRETER_RE.test(interpreterName(head))) return false;
+  return rest.some((token) => platformPathToken(token, false));
+}
+
+function platformPathMismatch(
+  command: string,
+  args?: readonly string[],
+): boolean {
+  return invocationPlatformMismatch(
+    args ? [command, ...args] : commandWords(command),
+  );
 }
 
 const SCRIPT_EXTENSIONS = /\.(?:sh|bash|zsh|js|mjs|cjs|py|rb|ps1)$/i;
@@ -241,8 +287,16 @@ export function checkHookHealth(
   // The daemon's own cross-platform diagnosis runs first: on win32 core
   // treats `/usr/...` as a probeable absolute path and reports
   // missing_executable before any platform check, which would bury the more
-  // specific platform_path_mismatch.
-  if (platformPathMismatch(command)) {
+  // specific platform_path_mismatch. It covers an interpreter's script arg in
+  // both shell and exec form, not only the command's first token.
+  if (
+    platformPathMismatch(
+      command,
+      exec && Array.isArray(config.args)
+        ? config.args.filter((arg): arg is string => typeof arg === 'string')
+        : undefined,
+    )
+  ) {
     return {
       status: 'broken',
       code: 'platform_path_mismatch',

@@ -322,6 +322,46 @@ describe('enrichWorkspaceHooksStatus', () => {
     expect(extResult.hooks[0].enabled).toBe(true);
   });
 
+  it('attributes name-form disable entries to the scopes that hold them', () => {
+    fs.writeFileSync(
+      path.join(home, 'settings.json'),
+      JSON.stringify({ hooks: { disabled: ['hi'] } }),
+    );
+    const status = baseStatus();
+    status.hooks.push(
+      { ...status.hooks[0], source: 'user' },
+      { ...status.hooks[0], source: 'extensions' },
+    );
+    const result = enrichWorkspaceHooksStatus(status, load());
+    expect(result.hooks[0].disabledScopes).toEqual(['user']);
+    expect(result.hooks[0].enabled).toBe(false);
+    expect(result.hooks[1].disabledScopes).toBeUndefined();
+    expect(result.hooks[2].disabledScopes).toEqual(['user']);
+    expect(result.hooks[2].enabled).toBe(false);
+    expect(result.hooks[3].disabledScopes).toEqual(['user']);
+    expect(result.hooks[3].enabled).toBe(false);
+  });
+
+  it('keeps workspace name entries scoped to project hooks', () => {
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ hooks: { disabled: ['hi'] } }),
+    );
+    const status = baseStatus();
+    status.hooks.push(
+      { ...status.hooks[0], source: 'user' },
+      { ...status.hooks[0], source: 'extensions' },
+    );
+    const result = enrichWorkspaceHooksStatus(status, load());
+    expect(result.hooks[0].disabledScopes).toEqual(['workspace']);
+    expect(result.hooks[0].enabled).toBe(false);
+    expect(result.hooks[2].disabledScopes).toBeUndefined();
+    expect(result.hooks[2].enabled).toBe(true);
+    expect(result.hooks[3].disabledScopes).toBeUndefined();
+    expect(result.hooks[3].enabled).toBe(true);
+  });
+
   it('still strips leaked secrets from child-supplied health.message on exec rows', () => {
     const status = baseStatus();
     status.hooks[0] = {

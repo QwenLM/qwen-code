@@ -167,11 +167,18 @@ function makeApp(
       environment?: Readonly<NodeJS.ProcessEnv>,
     ) => {
       assertOpen?.();
+      const trusted =
+        ws === workspace
+          ? (overrides.primaryTrusted ?? true)
+          : ws === secondary
+            ? (overrides.secondaryTrusted ?? true)
+            : true;
       const fresh = environment
-        ? readSettingsSnapshot(ws, { environment, workspaceTrusted: true })
+        ? readSettingsSnapshot(ws, { environment, workspaceTrusted: trusted })
         : loadSettings(ws, {
             skipLoadEnvironment: true,
-            workspaceTrusted: true,
+            skipWorkspaceSettings: !trusted,
+            workspaceTrusted: trusted,
           });
       const resolved = typeof writes === 'function' ? writes(fresh) : writes;
       fresh.setValues(resolved, undefined, assertOpen);
@@ -254,6 +261,33 @@ describe('PATCH /workspace/hooks/state (primary)', () => {
       }),
     );
     expect(persistSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears a project hook disabled in both user and workspace owner scopes', async () => {
+    writeUserSettings({ hooks: { disabled: [targetKey] } });
+    writeSettings(workspace, {
+      hooks: {
+        PreToolUse: [{ matcher: 'Bash', hooks: [target] }],
+        disabled: [targetKey],
+      },
+    });
+    const { app } = makeApp();
+    const user = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope: 'user', enable: [targetKey] });
+    expect(user.status).toBe(200);
+    expect(
+      (readUserSettings()['hooks'] as Record<string, unknown> | undefined)?.[
+        'disabled'
+      ],
+    ).toBeUndefined();
+    const workspaceRes = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope: 'workspace', enable: [targetKey] });
+    expect(workspaceRes.status).toBe(200);
+    expect(
+      (readSettings(workspace)['hooks'] as Record<string, unknown>)['disabled'],
+    ).toBeUndefined();
   });
 
   it('batch-disables and enables hook keys in workspace scope', async () => {
@@ -447,6 +481,33 @@ describe('PATCH /workspace/hooks/state (primary)', () => {
     const res = await request(app)
       .patch('/workspace/hooks/state')
       .send({ scope: 'user', enable: [targetKey] });
+    expect(res.status).toBe(200);
+    expect(
+      (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual(['tgt']);
+  });
+
+  it('keeps a shared name entry for a project hook an untrusted runtime reports', async () => {
+    writeUserSettings({
+      hooks: {
+        disabled: ['tgt'],
+        PreToolUse: [{ matcher: 'Bash', hooks: [target] }],
+      },
+    });
+    const { app, primaryBridge } = makeApp({ primaryTrusted: false });
+    (
+      primaryBridge as unknown as {
+        queryWorkspaceStatus: ReturnType<typeof vi.fn>;
+      }
+    ).queryWorkspaceStatus = vi.fn(async () => ({
+      hooks: [
+        { source: 'project', hookKey: targetKey, config: { name: 'tgt' } },
+      ],
+    }));
+    const res = await request(app).delete('/workspace/hooks').send({
+      scope: 'user',
+      hookKey: targetKey,
+    });
     expect(res.status).toBe(200);
     expect(
       (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
@@ -1067,6 +1128,19 @@ describe('user-scope fan-out across runtimes', () => {
       expect(
         (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
       ).toBeUndefined();
+
+      // DELETE clears the alias keys a prior disable recorded for every runtime.
+      const disableAgain = await request(app)
+        .patch('/workspace/hooks/state')
+        .send({
+          scope: 'user',
+          disable: [secondaryKey],
+          environmentWorkspace: secondary,
+        });
+      expect(disableAgain.status).toBe(200);
+      expect(
+        (readUserSettings()['hooks'] as Record<string, unknown>)['disabled'],
+      ).toEqual([secondaryKey, primaryKey]);
 
       // Without environmentWorkspace (primary-only env), secondary's key 404s.
       const primaryOnlyDel = await request(app)

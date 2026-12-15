@@ -154,7 +154,10 @@ export function WorkspaceHooksDialog({
     (entry) => entry.cwd === workspaceCwd,
   );
   const useRuntimeEvents =
-    Boolean(signals) && workspaceCwd === connection.workspaceCwd;
+    Boolean(signals) &&
+    connection.status === 'connected' &&
+    connection.sessionId !== undefined &&
+    workspaceCwd === connection.workspaceCwd;
   const [status, setStatus] = useState<DaemonWorkspaceHooksStatus>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

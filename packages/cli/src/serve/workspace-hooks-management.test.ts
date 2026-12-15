@@ -149,18 +149,72 @@ describe('buildHooksStateWrites', () => {
     ).toThrow(/disabled in a different scope/);
   });
 
-  it('refuses an enable when the target holds the key and another scope the name', () => {
+  it('clears the requested scope when both scopes hold the hook so the dialog can finish', () => {
     const hook = { type: 'command', command: './lint.sh', name: 'lint-guard' };
     const key = computeHookKey('PreToolUse', 'Bash', hook);
     const hooks = { PreToolUse: [{ matcher: 'Bash', hooks: [hook] }] };
     writeUserSettings({ hooks: { ...hooks, disabled: ['lint-guard'] } });
     writeWorkspaceSettings({ hooks: { ...hooks, disabled: [key] } });
-    expect(() =>
-      buildHooksStateWrites(load(), {
+    const fresh = load();
+    // The dialog enables each writable owner in turn; clearing the workspace
+    // copy is real progress even while the user list still holds the name.
+    const workspaceWrites = buildHooksStateWrites(fresh, {
+      scope: SettingScope.Workspace,
+      enable: [key],
+    });
+    expect(workspaceWrites).toEqual([
+      {
+        scope: SettingScope.Workspace,
+        key: 'hooks.disabled',
+        value: undefined,
+      },
+    ]);
+    fresh.setValues(workspaceWrites);
+    expect(
+      buildHooksStateWrites(fresh, {
+        scope: SettingScope.User,
+        enable: [key],
+      }),
+    ).toEqual([
+      {
+        scope: SettingScope.User,
+        key: 'hooks.disabled',
+        value: undefined,
+      },
+    ]);
+  });
+
+  it('clears both key-form owners one scope at a time without refusing', () => {
+    const hook = { type: 'command', command: './lint.sh', name: 'lint-guard' };
+    const key = computeHookKey('PreToolUse', 'Bash', hook);
+    const hooks = { PreToolUse: [{ matcher: 'Bash', hooks: [hook] }] };
+    writeUserSettings({ hooks: { ...hooks, disabled: [key] } });
+    writeWorkspaceSettings({ hooks: { ...hooks, disabled: [key] } });
+    const fresh = load();
+    expect(
+      buildHooksStateWrites(fresh, {
+        scope: SettingScope.User,
+        enable: [key],
+      }),
+    ).toEqual([
+      {
+        scope: SettingScope.User,
+        key: 'hooks.disabled',
+        value: undefined,
+      },
+    ]);
+    expect(
+      buildHooksStateWrites(fresh, {
         scope: SettingScope.Workspace,
         enable: [key],
       }),
-    ).toThrow(/disabled in a different scope/);
+    ).toEqual([
+      {
+        scope: SettingScope.Workspace,
+        key: 'hooks.disabled',
+        value: undefined,
+      },
+    ]);
   });
 
   it('leaves a disable entry other hooks also claim by name', () => {

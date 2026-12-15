@@ -114,9 +114,11 @@ user-tier key persists that key and answers 200, but the hook keeps running and
 the read surface keeps reporting it enabled with no `disabledScopes` — the write
 reports what was stored and reloaded, not that a particular hook stopped. The
 dialog addresses each row by its owning scope (`project` → workspace, everything
-else → user), so it never produces that inert entry. `enable` is stricter
-because its failure mode is the opposite: it refuses a key another scope still
-holds, rather than reporting a re-enable that cannot take effect.
+else → user), so it never produces that inert entry. `enable` refuses a key
+another scope still holds only when the requested scope itself has nothing to
+clear; when the requested scope also holds the key (or its name), it clears
+that copy so the dialog can clear every writable owner in turn instead of
+deadlocking on two scopes that each refuse while the other still holds it.
 
 `enable` also clears a disable written as the hook's non-empty `name`, the
 other identity core matches. The requested key itself is always cleared — key
@@ -125,8 +127,9 @@ from the settings scopes the daemon can see, and a name any other hook claims
 (as a name or as a key) is left alone, so the write never re-enables a hook
 the caller did not name — the same rule the CLI toggle applies. Names and keys
 the live runtimes report for hooks this settings write cannot see are treated
-as claimed too: extension hooks on the target runtime, and project or
-extension hooks of a sibling runtime on a user-scope write. That lookup is
+as claimed too: extension hooks on the target runtime (plus an untrusted
+target's live project hooks, which the settings snapshot does not load), and
+project or extension hooks of a sibling runtime on a user-scope write. That lookup is
 best-effort — a cold or failing child reports nothing — and session
 (skill/SDK) hooks are not part of the workspace listing, so their entries stay
 outside this set. In that shared-name case the list is unchanged and the
@@ -136,7 +139,9 @@ hook outside these scopes owns is never pruned by an `enable`.
 Deleting a hook clears the entries it orphaned in the same write batch, in
 that scope's list only: its key when no other hook keeps minting it, and its
 own name when no other hook carries it or claims it as a key (the same
-shared-ownership and live-runtime guards apply). Re-adding an identical hook
+shared-ownership and live-runtime guards apply). A user-scope delete also
+clears the alias keys a prior disable recorded for the other live runtimes'
+environments. Re-adding an identical hook
 therefore does not leave it born disabled. Entries another scope still holds
 are untouched — a workspace-scope write cannot edit the user file.
 
@@ -168,10 +173,11 @@ the fallback verdict), and its own probes may still turn the result `broken`:
 - exec form: the executable must exist and be executable for the daemon's
   PATH/workspace resolution, expanding project-directory placeholders →
   otherwise `broken / missing_executable`;
-- shell form: a Windows-style path on POSIX (or a POSIX path on Windows) →
-  `broken / platform_path_mismatch`; a relative or bare script name resolved
-  against the workspace cwd and PATH that does not exist →
-  `broken / missing_script`;
+- shell or interpreter invocation (shell form, or an exec hook whose command
+  is an interpreter): a Windows-style path on POSIX (or a POSIX path on
+  Windows) in the head or a script argument → `broken / platform_path_mismatch`;
+  a relative or bare script name resolved against the workspace cwd and PATH
+  that does not exist → `broken / missing_script`;
 - legacy millisecond timeouts are core's `legacy_ms_timeout` warning, which
   serve keeps as the fallback verdict when its own probes find nothing broken;
 - other types: `ok` (no static check).
@@ -215,7 +221,8 @@ facade already returns (live ACP child listing, or the idle placeholder):
 - `allHooksDisabled` / `allHooksDisabledScope` report the effective top-level
   toggle and its source (system > trusted workspace > user > system defaults).
   `disabled` remains the runtime observation, not a prediction of a restart;
-- `disabledScopes` identifies the owners of each disabled key. Enable targets
+- `disabledScopes` identifies the owners of each disabled entry, whether it
+  addresses the hook by key or by non-empty `name`. Enable targets
   the writable owners separately, never an unrelated file. System-owned keys
   are read-only. Session hooks are outside this overlay. Same-source key
   collisions are marked `ambiguous`, the dialog disables their toggle, and

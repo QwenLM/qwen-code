@@ -47,7 +47,7 @@ export class WorkspaceHookConflictError extends Error {
   }
 }
 
-interface DisabledEntry {
+export interface DisabledEntry {
   raw: string;
   resolved: string;
 }
@@ -58,7 +58,7 @@ interface DisabledEntry {
  * hook's `name`; deleting by index removes the entry whichever spelling it
  * uses.
  */
-function readDisabledEntries(
+export function readDisabledEntries(
   settings: LoadedSettings,
   scope: SettingScope,
 ): DisabledEntry[] {
@@ -297,29 +297,28 @@ export function buildHooksStateWrites(
           removableIdentities(index, key, runtimeClaims),
         ]),
       );
-      // A scope's list only reaches the hooks the runtime lets it reach, so an
-      // enable another scope still holds refuses rather than reporting success.
-      for (const scope of DISABLED_SCOPES) {
-        if (scope === SettingScope.Workspace && !settings.isTrusted) continue;
-        if (scope === change.scope) continue;
-        const held = readDisabledEntries(settings, scope);
-        if (held.length === 0) continue;
-        for (const key of enable) {
-          const ids = removable.get(key)!;
-          const tier = index.byKey.get(key);
+      // Clearing one scope is real progress when that scope holds the entry:
+      // a project hook disabled in both user and workspace lists is cleared by
+      // the dialog's per-scope writes one owner at a time. Only an enable with
+      // nothing to clear here that another scope still holds refuses a no-op.
+      for (const key of enable) {
+        const ids = removable.get(key)!;
+        if (
+          currentEntries.some(
+            (entry) => ids.has(entry.raw) || ids.has(entry.resolved),
+          )
+        ) {
+          continue;
+        }
+        const tier = index.byKey.get(key);
+        for (const scope of DISABLED_SCOPES) {
+          if (scope === change.scope) continue;
+          if (scope === SettingScope.Workspace && !settings.isTrusted) continue;
+          const held = readDisabledEntries(settings, scope);
+          if (held.length === 0) continue;
           // Only a hook known to live outside the project tier is out of reach
           // of a workspace list.
           if (scope === SettingScope.Workspace && tier && !tier.project) {
-            continue;
-          }
-          // A key that matches no hook anywhere keeps the previous rule: refuse
-          // only when this scope had nothing to clear.
-          if (
-            !tier &&
-            currentEntries.some(
-              (entry) => ids.has(entry.raw) || ids.has(entry.resolved),
-            )
-          ) {
             continue;
           }
           if (
@@ -431,6 +430,7 @@ export function buildHookDeleteWrites(
   hookKey: string,
   eventName?: string,
   runtimeClaims?: RuntimeHookClaims,
+  aliasKeys?: readonly string[],
 ): WorkspaceSettingsWrite[] {
   const resolvedHooks = settings.forScope(scope).settings.hooks as
     | Record<string, unknown>
@@ -496,14 +496,21 @@ export function buildHookDeleteWrites(
   // stale name entry would reach hooks added later. Only this hook's own
   // identities are candidates — a same-key sibling may carry another name.
   const ownName = position.config.name;
+  const index = indexHookIdentities(settings);
   const orphaned = orphanedIdentities(
-    indexHookIdentities(settings),
+    index,
     hookKey,
     new Set<string>(
       typeof ownName === 'string' && ownName !== '' ? [ownName] : [],
     ),
     runtimeClaims,
   );
+  for (const alias of aliasKeys ?? []) {
+    if (alias === hookKey) continue;
+    if ((index.keyCounts.get(alias) ?? 0) > 1) continue;
+    if (runtimeClaims?.keys.has(alias)) continue;
+    orphaned.add(alias);
+  }
   const disabled = readDisabledEntries(settings, scope);
   const kept = disabled.filter(
     (entry) => !orphaned.has(entry.raw) && !orphaned.has(entry.resolved),

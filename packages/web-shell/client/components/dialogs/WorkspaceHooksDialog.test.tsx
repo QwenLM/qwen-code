@@ -41,11 +41,12 @@ let capabilities:
 
 let settingsVersion: number | undefined;
 let connectionWorkspaceCwd: string | undefined;
+let connectionSessionId: string | undefined;
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => ({
     status: 'connected',
-    sessionId: 'session-a',
+    sessionId: connectionSessionId,
     workspaceCwd: connectionWorkspaceCwd,
   }),
   useWorkspace: () => ({
@@ -70,6 +71,7 @@ beforeEach(() => {
   root = createRoot(container);
   settingsVersion = undefined;
   connectionWorkspaceCwd = '/work/a';
+  connectionSessionId = 'session-a';
 });
 
 afterEach(async () => {
@@ -1131,6 +1133,19 @@ describe('selected workspace refresh', () => {
     await renderDialog(statusWith([userHook]), { workspaceCwd: '/work/a' });
     expect(workspaceHooks).toHaveBeenCalledTimes(2);
     expect(subscribeEvents).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
+  it('polls when the connection has no active session yet', async () => {
+    vi.useFakeTimers();
+    settingsVersion = 1;
+    connectionSessionId = undefined;
+    await renderDialog(statusWith([userHook]), { workspaceCwd: '/work/a' });
+    expect(workspaceHooks).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(workspaceHooks).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
   });
 });

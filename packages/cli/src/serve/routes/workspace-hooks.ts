@@ -336,17 +336,21 @@ function expandUserScopeKeysAcrossRuntimes(
 
 /**
  * Hook identities the live runtimes report that this settings write cannot
- * see. Extension hooks exist only in the target runtime's registry, and a
- * sibling runtime's project hooks live in that workspace's settings, so a
- * name/key entry shared with one of them must stay in `hooks.disabled`.
- * User/system rows are excluded because this write's own settings scopes
- * already cover them — including that would block a hook's own entry. Session
- * hooks are not part of the workspace listing. Best-effort: a cold or failing
- * child reports nothing.
+ * see. Extension hooks exist only in the target runtime's registry, and an
+ * untrusted target's project hooks are not loaded into the settings snapshot,
+ * so a name/key entry shared with one of them must stay in `hooks.disabled`.
+ * A trusted target's project hooks are already indexed from settings, and
+ * including them here would block clearing a deleted hook's own entry.
+ * A sibling runtime's project hooks live in that workspace's settings, so
+ * they are always claims for a user-scope write. User/system rows are excluded
+ * because this write's own settings scopes already cover them — including
+ * that would block a hook's own entry. Session hooks are not part of the
+ * workspace listing. Best-effort: a cold or failing child reports nothing.
  */
 async function runtimeHookClaims(
   targetBridge: AcpSessionBridge,
   siblingBridges: readonly AcpSessionBridge[],
+  includeTargetProject = false,
 ): Promise<RuntimeHookClaims> {
   const names = new Set<string>();
   const keys = new Set<string>();
@@ -379,7 +383,9 @@ async function runtimeHookClaims(
       // keep whatever was collected from the other bridges
     }
   };
-  const targetSources = new Set(['extensions']);
+  const targetSources = new Set(
+    includeTargetProject ? ['project', 'extensions'] : ['extensions'],
+  );
   const siblingSources = new Set(['project', 'extensions']);
   await collect(targetBridge, targetSources);
   for (const bridge of siblingBridges) {
@@ -572,6 +578,7 @@ export function registerWorkspaceHooksRoutes(
           allRuntimes
             .map((runtime) => runtime.bridge)
             .filter((bridge) => bridge !== target.bridge),
+          !target.trusted,
         )
       : undefined;
     const ok = await persistOrRespond(res, target, () =>
@@ -654,31 +661,37 @@ export function registerWorkspaceHooksRoutes(
       });
       return;
     }
+    const allRuntimes =
+      scope === SettingScope.User ? workspaceRegistry.listAll() : [];
     const clientId = parseAndValidateWorkspaceClientId(
       req,
       res,
       scope === SettingScope.User
-        ? [
-            target.bridge,
-            ...workspaceRegistry.listAll().map((runtime) => runtime.bridge),
-          ]
+        ? [target.bridge, ...allRuntimes.map((runtime) => runtime.bridge)]
         : target.bridge,
     );
     if (clientId === null) return;
     const claims = await runtimeHookClaims(
       target.bridge,
-      scope === SettingScope.User
-        ? workspaceRegistry
-            .listAll()
-            .map((runtime) => runtime.bridge)
-            .filter((bridge) => bridge !== target.bridge)
-        : [],
+      allRuntimes
+        .map((runtime) => runtime.bridge)
+        .filter((bridge) => bridge !== target.bridge),
+      !target.trusted,
     );
     const ok = await persistOrRespond(res, target, () =>
       persistSettings(
         target.workspace,
         (fresh) =>
-          buildHookDeleteWrites(fresh, scope, hookKey, eventName, claims),
+          buildHookDeleteWrites(
+            fresh,
+            scope,
+            hookKey,
+            eventName,
+            claims,
+            scope === SettingScope.User
+              ? expandUserScopeKeysAcrossRuntimes(fresh, [hookKey], allRuntimes)
+              : undefined,
+          ),
         target.assertGenerationOpen,
         snapshotEnvironment,
       ),
