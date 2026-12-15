@@ -120,6 +120,7 @@ import { getStableClientId, persistStableClientId } from './clientLifecycle.js';
 import {
   extractHttpStatus,
   getRestoreInProgressRetryDelayMs,
+  getWorktreeRestoreIntegrityError,
   isAcpChildCapacityError,
   isClosingSessionLoadError,
   isRecord,
@@ -2364,6 +2365,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               setConnection((current) => ({
                 ...current,
                 status: 'connecting',
+                worktreeRestoreCode: undefined,
                 error: undefined,
                 errorStatus: resolveConnectionErrorStatus(
                   undefined,
@@ -5263,6 +5265,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           if (isRetryable413) {
             retryablePayloadTooLargeAttempts += 1;
           }
+          const worktreeRestore = getWorktreeRestoreIntegrityError(error);
           const isTerminal =
             isTerminalSessionHttpError(error) ||
             (isRetryable413 &&
@@ -5414,6 +5417,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             setConnection((current) => ({
               ...clearNonWorkspaceSessionState(current),
               status: 'disconnected',
+              worktreeRestoreCode: worktreeRestore?.code,
               sessionId: undefined,
               context: undefined,
               workflowMode: undefined,
@@ -7636,7 +7640,11 @@ function bumpSessionEventSignals(
 }
 
 function isTerminalSessionHttpError(error: unknown): boolean {
-  if (isSessionArchivedHttpError(error) || isWorkspaceChangedHttpError(error)) {
+  if (
+    isSessionArchivedHttpError(error) ||
+    isWorkspaceChangedHttpError(error) ||
+    getWorktreeRestoreIntegrityError(error)
+  ) {
     return true;
   }
   if (isRetryablePayloadTooLargeHttpError(error)) return false;

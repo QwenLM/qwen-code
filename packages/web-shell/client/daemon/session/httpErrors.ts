@@ -158,6 +158,60 @@ export function isRestoreInProgressLoadError(
   return body?.['code'] === 'restore_in_progress';
 }
 
+export type WorktreeRestoreIntegrityCode =
+  | 'worktree_checkout_missing'
+  | 'worktree_sidecar_missing'
+  | 'worktree_sidecar_foreign_workspace'
+  | 'worktree_sidecar_invalid'
+  | 'worktree_sidecar_path_invalid'
+  | 'worktree_marker_invalid';
+
+const WORKTREE_RESTORE_INTEGRITY_CODES: readonly WorktreeRestoreIntegrityCode[] =
+  [
+    'worktree_checkout_missing',
+    'worktree_sidecar_missing',
+    'worktree_sidecar_foreign_workspace',
+    'worktree_sidecar_invalid',
+    'worktree_sidecar_path_invalid',
+    'worktree_marker_invalid',
+  ];
+
+export function isWorktreeRestoreIntegrityCode(
+  code: string,
+): code is WorktreeRestoreIntegrityCode {
+  return WORKTREE_RESTORE_INTEGRITY_CODES.includes(
+    code as WorktreeRestoreIntegrityCode,
+  );
+}
+
+export interface WorktreeRestoreIntegrityErrorDetails {
+  code: WorktreeRestoreIntegrityCode;
+  sessionId?: string;
+  path?: string;
+}
+
+export function getWorktreeRestoreIntegrityError(
+  error: unknown,
+): WorktreeRestoreIntegrityErrorDetails | undefined {
+  if (!(error instanceof DaemonHttpError) || error.status !== 409) {
+    return undefined;
+  }
+  const body = isRecord(error.body) ? error.body : undefined;
+  const code = body?.['code'];
+  if (typeof code !== 'string' || !isWorktreeRestoreIntegrityCode(code)) {
+    return undefined;
+  }
+  const sessionId = body?.['sessionId'];
+  const path = body?.['path'];
+  return {
+    code,
+    ...(typeof sessionId === 'string' && sessionId.length > 0
+      ? { sessionId }
+      : {}),
+    ...(typeof path === 'string' && path.length > 0 ? { path } : {}),
+  };
+}
+
 export interface WorktreeGitLockedErrorDetails {
   stale: boolean;
   lockPath: string;
