@@ -19,6 +19,7 @@ import { COLLAB_MESSAGES_RU } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_RU } from './settings/messages.js';
 import { MANAGED_TASK_MESSAGES_RU } from './components/managed/managed-task-messages.js';
 import { BROWSER_NOTIFICATION_MESSAGES_RU } from './browser-notifications/messages.js';
+import { READ_ALOUD_MESSAGES_RU } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_RU } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_RU } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU } from './components/artifacts/workspace-artifact-library-messages.js';
@@ -61,6 +62,7 @@ export const RU: Messages = {
   ...COMPOSER_COMPRESSION_STRIP_MESSAGES_RU,
   ...MESSAGE_DELETION_MESSAGES_RU,
   ...BROWSER_NOTIFICATION_MESSAGES_RU,
+  ...READ_ALOUD_MESSAGES_RU,
   ...MCP_APP_MESSAGES_RU,
   ...VOICE_MESSAGES_RU,
   ...LIVE_MESSAGES_RU,

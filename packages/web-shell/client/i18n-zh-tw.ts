@@ -17,6 +17,7 @@ import { CARE_MODE_MESSAGES_ZH_TW } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
+import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW } from './components/composer/composer-compression-strip-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
@@ -7238,6 +7239,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...SPREADSHEET_MESSAGES_ZH_TW,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,
+  ...READ_ALOUD_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
   ...COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
