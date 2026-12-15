@@ -16,6 +16,7 @@ export default {
   'integration-github-action': 'GitHub Actions',
   'qwen-serve': 'Daemon mode (qwen serve)',
   'qwen-serve-mobile': 'Use Qwen Code on a phone or tablet',
+  'qwen-serve-remote': 'Phone access over a private VPN',
   'qwen-serve-deploy-local': 'Daemon mode — local launch templates',
   'conversations-recovery': 'Conversations writer locks and recovery',
   'Code with Qwen Code': {

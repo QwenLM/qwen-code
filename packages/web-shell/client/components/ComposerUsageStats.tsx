@@ -9,7 +9,9 @@ import { DatabaseIcon, GaugeIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
 import {
   formatCompact,
-  outputSpeed,
+  formatOutputSpeedTooltip,
+  formatSpeed,
+  resolvePrimaryOutputSpeed,
   summarizeSessionUsage,
   type SessionUsageStatsSnapshot,
 } from './artifacts/tokenUsageTotals';
@@ -34,6 +36,8 @@ interface ComposerUsageStatsProps {
   refreshSignal?: unknown;
   /** The session is working; usage is read on a slow poll meanwhile. */
   running: boolean;
+  /** Active model ID in the composer; scopes the headline tok/s reading. */
+  currentModel?: string;
   /** False while a keep-alive host hides this view; stops all refreshes/polling. */
   active?: boolean;
   /** Opens the full token usage or diagnostics statistics panel. */
@@ -58,22 +62,21 @@ export function formatCacheHitPercent(
   return '99.999';
 }
 
-/** Whole numbers from 10 tok/s up, one decimal below. */
-export function formatSpeed(speed: number): string {
-  const rounded = speed.toFixed(1);
-  return Number(rounded) >= 10 ? String(Math.round(speed)) : rounded;
-}
+export { formatSpeed };
 
 /**
- * Session-wide reading under the composer: turns and output speed, then
- * total tokens and cache hit. It reads the same stats as the token usage
- * panel, with the same definitions.
+ * Reading under the composer: turns and the active model's recent main-request
+ * output speed, then session token totals and cache hit. It reads the same
+ * stats as the token usage panel, with the same definitions, and falls back to
+ * the latest active main model or session totals when no active-model samples
+ * exist.
  */
 export function ComposerUsageStats({
   sessionId,
   loadStats,
   refreshSignal,
   running,
+  currentModel,
   active = true,
   onOpen,
 }: ComposerUsageStatsProps) {
@@ -189,7 +192,8 @@ export function ComposerUsageStats({
   const totals = summarizeSessionUsage(status);
   if (totals.total <= 0) return null;
 
-  const speed = outputSpeed(totals.generation, totals.legacySpeed);
+  const speedReading = resolvePrimaryOutputSpeed(status, totals, currentModel);
+  const speed = speedReading?.speed;
   const speedText =
     speed !== undefined
       ? t('tokenUsage.tokensPerSecond', { rate: formatSpeed(speed) })
@@ -221,12 +225,19 @@ export function ComposerUsageStats({
     (part): part is string => !!part,
   );
   const reading = [...activity, ...usage].join(' · ');
-  const detail = t('tokenUsage.bar.detailTokens', {
-    total: formatCompact(totals.total),
-    input: formatCompact(totals.prompt),
-    cached: formatCompact(totals.cached),
-    output: formatCompact(totals.output),
-  });
+  const speedTooltip = formatOutputSpeedTooltip(speedReading, formatSpeed, t);
+  const tokenDetail = cacheHitUnknown
+    ? undefined
+    : t('tokenUsage.bar.detailTokens', {
+        total: formatCompact(totals.total),
+        input: formatCompact(totals.prompt),
+        cached: formatCompact(totals.cached),
+        output: formatCompact(totals.output),
+      });
+  const titleParts = [speedTooltip, tokenDetail].filter(
+    (part): part is string => Boolean(part),
+  );
+  const title = titleParts.length > 0 ? titleParts.join('\n') : undefined;
 
   return (
     <div className={styles.bar} data-web-shell-composer-usage>
@@ -235,8 +246,12 @@ export function ComposerUsageStats({
         className={styles.reading}
         onClick={onOpen}
         disabled={!onOpen}
-        aria-label={`${reading}. ${t('tokenUsage.open')}`}
-        title={cacheHitUnknown ? undefined : detail}
+        aria-label={
+          speedTooltip
+            ? `${reading}. ${speedTooltip}. ${t('tokenUsage.open')}`
+            : `${reading}. ${t('tokenUsage.open')}`
+        }
+        title={title}
       >
         {activity.length > 0 && (
           <span className={styles.group} data-stat="activity">
