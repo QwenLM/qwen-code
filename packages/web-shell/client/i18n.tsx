@@ -31,6 +31,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markd
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_EN } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
+import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
@@ -5906,6 +5907,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...OVERVIEW_MESSAGES_EN,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_EN,
   ...DAEMON_OPS_MESSAGES_EN,
+  ...WATCH_FLEET_MESSAGES_EN,
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,

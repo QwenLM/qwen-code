@@ -465,6 +465,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-ops-messages.transcript-stub.ts',
     ],
     [
+      './client/components/autofixPr/watch-fleet-messages.ts',
+      './client/components/autofixPr/watch-fleet-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/managed/managed-local-ops-messages.ts',
       './client/components/managed/managed-local-ops-messages.transcript-stub.ts',
     ],
