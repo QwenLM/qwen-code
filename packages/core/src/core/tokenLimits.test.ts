@@ -25,6 +25,10 @@ vi.mock('../models/model-catalog.js', async (importOriginal) => {
     // custom/local baseUrls instead of short-circuiting to 1M.
     'qwen3-coder-plus': { context: 1_000_000 },
     'qwen3.7-plus': { context: 1_000_000 },
+    // Live models.dev values for commercial-only ids whose real window sits
+    // either side of the 256K family fallback.
+    'qwen3.5-omni-flash': { context: 196_608 },
+    'qwen3.7-flash': { context: 991_808 },
     // Spelling twins: `findTokenLimit` consults OUTPUT_PATTERNS against the
     // other spelling only when this one matched no row.
     'glm-4-7': { context: 200_000, output: 131_072 },
@@ -344,6 +348,14 @@ describe('tokenLimit', () => {
       ).toBe(262144);
       expect(
         tokenLimit('qwen3.7-plus', 'input', { baseUrl: customBaseUrl }),
+      ).toBe(262144);
+      // A catalogued window below the family fallback must survive gating;
+      // only one above it is capped, so the boundary is 256K and not 1M.
+      expect(
+        tokenLimit('qwen3.5-omni-flash', 'input', { baseUrl: customBaseUrl }),
+      ).toBe(196608);
+      expect(
+        tokenLimit('qwen3.7-flash', 'input', { baseUrl: customBaseUrl }),
       ).toBe(262144);
       expect(
         tokenLimit('Qwen/Qwen4-35B-A3B', 'input', { baseUrl: localBaseUrl }),

@@ -477,11 +477,16 @@ function findTokenLimit(
   }
   const allowCommercialQwen = isQwenCommercialBaseUrl(options?.baseUrl);
   const fromCatalog = type === 'output' ? catalog?.output : catalog?.context;
+  // A non-commercial endpoint may lower its window from the catalog but never
+  // raise it above the Qwen family fallback: discarding a smaller catalogued
+  // window would inflate it back to that fallback (#13415).
   const usableCatalogContext =
     type === 'input' &&
     fromCatalog !== undefined &&
     fromCatalog >= MIN_AUTO_DETECTED_CONTEXT_WINDOW &&
-    (allowCommercialQwen || !matchesCommercialOnlyRow(norm));
+    (allowCommercialQwen ||
+      !matchesCommercialOnlyRow(norm) ||
+      fromCatalog <= LIMITS['256k']);
   if (usableCatalogContext) {
     return fromCatalog;
   }
