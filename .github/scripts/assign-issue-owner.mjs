@@ -21,12 +21,13 @@ function isStringArray(value) {
 }
 
 // A changed-file prefix for assign-pr-owner.mjs: relative, no `//`, no
-// backslash, no `.`/`..` segments, and ending in `/` so startsWith cannot
-// leak into a sibling directory (packages/core matching packages/coredump/).
+// backslash, no `.`/`..` segments, and ending in `/` or an explicit filename wildcard to avoid
+// leaking into a sibling directory (packages/core matching packages/coredump/).
 function isPathPrefix(prefix) {
   if (typeof prefix !== 'string' || prefix.length === 0) return false;
   if (prefix.startsWith('/') || prefix.startsWith('./')) return false;
-  if (!prefix.endsWith('/')) return false;
+  if (!prefix.endsWith('/') && !/\/[^/*]+\*$/.test(prefix)) return false;
+  if (prefix.slice(0, -1).includes('*')) return false;
   if (prefix.includes('\\') || prefix.includes('//')) return false;
   return !prefix
     .split('/')
@@ -64,17 +65,24 @@ export function loadPolicy(raw) {
     }
     areaNames.add(area.name);
     if (
-      !isStringArray(area.labels) ||
-      area.labels.length === 0 ||
-      area.labels.some((label) => label.length === 0)
+      !(area.labels === undefined && area.paths !== undefined) &&
+      (!isStringArray(area.labels) ||
+        area.labels.length === 0 ||
+        area.labels.some((label) => label.length === 0))
     ) {
       throw new Error(`${OWNERS_FILE}: area ${area.name} needs labels`);
     }
     if (!Array.isArray(area.owners) || area.owners.length === 0) {
       throw new Error(`${OWNERS_FILE}: area ${area.name} needs owners`);
     }
+    if (area.backups !== undefined && !isStringArray(area.backups)) {
+      throw new Error(`${OWNERS_FILE}: invalid backups in ${area.name}`);
+    }
+    if (area.assignAll !== undefined && typeof area.assignAll !== 'boolean') {
+      throw new Error(`${OWNERS_FILE}: invalid assignAll in ${area.name}`);
+    }
     const seen = new Set();
-    for (const owner of area.owners) {
+    for (const owner of [...area.owners, ...(area.backups ?? [])]) {
       // Rejected here rather than at the gh call so a typo fails the config,
       // not a single assignment attempt.
       if (typeof owner !== 'string' || !LOGIN.test(owner)) {
@@ -131,7 +139,7 @@ export function matchArea(policy, issue) {
   const labels = new Set(issue.labels.map((label) => label.name));
   return (
     policy.areas.find((area) =>
-      area.labels.some((label) => labels.has(label)),
+      area.labels?.some((label) => labels.has(label)),
     ) ?? null
   );
 }
