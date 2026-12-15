@@ -1626,6 +1626,8 @@ class HarnessCoordinatorTest {
         } else {
             verify(store).markTurnRecoveryBlocked(eq("tenant"), eq("session"), eq("turn"),
                     anyString(), eq(AgentStateStore.HARNESS_RECOVERY_BLOCKED), anyString());
+            verify(store, times("park-cas-lost".equals(mode) ? 1 : 0))
+                    .releaseTurnLease(eq("tenant"), eq("session"), eq("turn"), anyString());
             verify(store, never()).recordHarnessEvents(anyString(), anyString(), anyString(),
                     anyString(), anyString(), anyList());
         }
