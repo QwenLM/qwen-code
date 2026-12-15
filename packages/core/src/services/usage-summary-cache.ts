@@ -20,6 +20,7 @@ import {
 } from '../utils/no-follow-open.js';
 import {
   buildTranscriptSummaryFromRustData,
+  computeExcludedRequestIdsKey,
   usesReadlineUnicodeSeparators,
   type RustUsageTranscriptData,
 } from './usage-scanner.js';
@@ -454,7 +455,7 @@ export interface PersistedUsageSummaryCacheEntry {
   executionIdsOmitted?: boolean;
   hasRequestExecutionIds?: boolean;
   lastAccessedAt?: number;
-  summarized: PersistedUsageSummary;
+  summarized?: PersistedUsageSummary;
   rawRustData?: RustUsageTranscriptData;
 }
 
@@ -612,6 +613,42 @@ async function writeAllBytes(
   }
 }
 
+const migratedLegacySnapshots = new WeakSet<
+  Map<string, PersistedUsageSummaryCacheEntry>
+>();
+
+/** True when `readPersistedUsageSummaryCache` normalized at least one legacy key. */
+export function hasMigratedLegacyCacheEntries(
+  entries: Map<string, PersistedUsageSummaryCacheEntry>,
+): boolean {
+  return migratedLegacySnapshots.has(entries);
+}
+
+/**
+ * Migrate legacy v2 cache entries whose `excludedRequestIdsKey` was stored as
+ * a sorted JSON array string into the compact `sha256:` digest on load so
+ * upgrading never invalidates existing multi-GB session checkpoints.
+ */
+function normalizeExcludedRequestIdsKey(
+  raw: string | undefined,
+): string | undefined {
+  if (raw === undefined || raw.startsWith('sha256:')) return raw;
+  if (raw.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (
+        Array.isArray(parsed) &&
+        parsed.every((id): id is string => typeof id === 'string')
+      ) {
+        return computeExcludedRequestIdsKey(new Set(parsed));
+      }
+    } catch {
+      // Leave non-JSON custom strings verbatim.
+    }
+  }
+  return raw;
+}
+
 /**
  * Streamed so a multi-MB snapshot never blocks the daemon event loop for the
  * whole read + hash + validate pass. Entries are committed only after the
@@ -663,6 +700,7 @@ export async function readPersistedUsageSummaryCache(
     let carry: Buffer = Buffer.alloc(0);
     let headerChecked = false;
     let headerOk = false;
+    let migratedAny = false;
     let pos = preamble.length;
     let truncated = false;
     const takeLine = (line: string): void => {
@@ -683,15 +721,37 @@ export async function readPersistedUsageSummaryCache(
       )
         return;
       if (!isDiskEntry(value)) return;
-      const entry = value;
+      const normalizedKey = normalizeExcludedRequestIdsKey(
+        value.excludedRequestIdsKey,
+      );
+      const summaryObj = value.summarized ?? null;
+      const normalizedSummaryKey = summaryObj
+        ? normalizeExcludedRequestIdsKey(summaryObj.excludedRequestIdsKey)
+        : undefined;
+      const migrated =
+        normalizedKey !== value.excludedRequestIdsKey ||
+        (summaryObj !== null &&
+          normalizedSummaryKey !== summaryObj.excludedRequestIdsKey);
+      const entry: DiskUsageSummaryCacheEntry = !migrated
+        ? value
+        : {
+            ...value,
+            excludedRequestIdsKey: normalizedKey,
+            ...(summaryObj !== null
+              ? {
+                  summarized: {
+                    ...summaryObj,
+                    excludedRequestIdsKey: normalizedSummaryKey,
+                  },
+                }
+              : {}),
+          };
       const r = entry.rawRustData;
       if (r) {
         if (
           entry.summarized !== undefined ||
           entry.projectKey !== `${r.sessionId}\0${r.cwd}` ||
-          entry.afterMs !== undefined ||
           entry.beforeMs !== undefined ||
-          entry.excludedRequestIdsKey !== undefined ||
           entry.futureOwnedRequestIdsKey !== undefined ||
           entry.executionIdsOmitted !== r.executionIdsOmitted
         )
@@ -718,11 +778,23 @@ export async function readPersistedUsageSummaryCache(
             ))
         )
           return;
-        entries.set(key, {
-          ...entry,
-          summarized: buildTranscriptSummaryFromRustData(r, entry.projectKey),
-        });
+        if (migrated) migratedAny = true;
+        if (entry.excludedRequestIdsKey !== undefined) {
+          // Excluded-ID sets are stored only as digests on disk; defer
+          // supplement filtering until replay supplies the live ID set.
+          entries.set(key, { ...entry });
+        } else {
+          entries.set(key, {
+            ...entry,
+            summarized: buildTranscriptSummaryFromRustData(
+              r,
+              entry.projectKey,
+              entry.afterMs,
+            ),
+          });
+        }
       } else if (entry.summarized !== undefined) {
+        if (migrated) migratedAny = true;
         entries.set(key, { ...entry, summarized: entry.summarized });
       }
     };
@@ -765,6 +837,9 @@ export async function readPersistedUsageSummaryCache(
     }
     if (carry.length) takeLine(carry.toString('utf8'));
     if (!headerOk) entries.clear();
+    else if (migratedAny && entries.size > 0) {
+      migratedLegacySnapshots.add(entries);
+    }
   } catch {
     entries.clear();
   } finally {
@@ -826,12 +901,13 @@ export async function writePersistedUsageSummaryCache(
       if (!entry.dev || !entry.ino || entry.ino === '0') continue;
       const { rawRustData, summarized, ...meta } = entry;
       const compact =
-        rawRustData &&
-        summarized &&
+        rawRustData !== undefined &&
+        summarized !== null &&
         meta.beforeMs === undefined &&
-        meta.afterMs === undefined &&
-        meta.excludedRequestIdsKey === undefined &&
-        meta.futureOwnedRequestIdsKey === undefined;
+        meta.futureOwnedRequestIdsKey === undefined &&
+        meta.projectKey === `${rawRustData.sessionId}\0${rawRustData.cwd}` &&
+        meta.executionIdsOmitted === rawRustData.executionIdsOmitted;
+      if (!compact && summarized === undefined) continue;
       const line = JSON.stringify([
         key,
         {
