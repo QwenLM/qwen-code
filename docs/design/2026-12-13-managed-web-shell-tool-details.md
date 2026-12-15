@@ -2,7 +2,7 @@
 
 [English](2026-12-13-managed-web-shell-tool-details.md) | [简体中文](2026-12-13-managed-web-shell-tool-details.zh-CN.md)
 
-Status: Implemented (item 6 of QwenLM/qwen-code#20258), 2026-12-13.
+Status: Implemented (item 6 of QwenLM/qwen-code#20258), 2026-12-13. Reopening a card reuses the earlier read since #20486 (2026-12-14); before it, a reopened card read again.
 
 ## Problem and current state
 
@@ -23,7 +23,7 @@ The two Managed views that provide the loader (the Sessions page and the child S
 - Show the loaded arguments and result in the generic panel, the loaded diff in edit cards, the loaded content in write cards, and the recorded error of a failed edit or write.
 - Say when arguments were too large to show, when no result was recorded, and when media in the result was left out.
 - Use one loader for both Managed views.
-- Leave every view without a details loader (the local daemon Web Shell and exported transcripts) rendering exactly as today.
+- Leave loading unchanged in every view without a details loader (the local daemon Web Shell and exported transcripts): they make no read and show no notes. Only the edit and write card fallback below changes what those views render.
 
 ### Out of scope
 
