@@ -160,6 +160,34 @@ describe.each([false, true])('channel_loop reload (pooled=%s)', (pooled) => {
     expectConnected();
   });
 
+  if (!pooled) {
+    it('drops an ordinary SDK server on safe-mode reload and skips individual rediscovery', async () => {
+      const { config, manager, registry, expectConnected } = await setup(true);
+      await manager.addRuntimeMcpServer(
+        'ordinary',
+        { type: 'sdk' },
+        'external',
+      );
+      expect(manager.getServerStatus('ordinary')).toBe(
+        MCPServerStatus.CONNECTED,
+      );
+      expect(registry.getToolsByServer('ordinary')).toHaveLength(1);
+
+      function expectOnlyChannelLoopConnected() {
+        expect(manager.getServerStatus('ordinary')).toBe(
+          MCPServerStatus.DISCONNECTED,
+        );
+        expect(registry.getToolsByServer('ordinary')).toEqual([]);
+        expectConnected();
+      }
+
+      await manager.discoverAllMcpToolsIncremental(config);
+      expectOnlyChannelLoopConnected();
+      await manager.discoverMcpToolsForServer('ordinary', config);
+      expectOnlyChannelLoopConnected();
+    });
+  }
+
   if (pooled) {
     it('keeps an ordinary SDK client connected until removal frees its workspace budget slot', async () => {
       const budget = new WorkspaceMcpBudget({

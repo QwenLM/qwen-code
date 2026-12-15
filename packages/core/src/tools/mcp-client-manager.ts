@@ -1068,6 +1068,7 @@ export class McpClientManager {
     servers = this.getEffectiveMcpServers(),
   ): MCPServerConfig | undefined {
     if (servers[name] || !cliConfig.isSafeMode?.()) return servers[name];
+    if (!cliConfig.isFirstPartyRuntimeMcpServer?.(name)) return undefined;
 
     // Safe mode omits runtime bindings from the configured server map.
     const runtime = cliConfig.getRuntimeMcpServers()[name];
