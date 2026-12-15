@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
@@ -8,12 +9,17 @@ import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcExternalWorkspaceOwnership;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -21,11 +27,15 @@ import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import static com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable;
@@ -33,9 +43,9 @@ import static com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionSt
 @Repository
 public class JdbcWorkspaceExecutionStore
         implements WorkspaceExecutionStore {
-    private com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles worktreeFiles;
-    @org.springframework.beans.factory.annotation.Autowired
-    public void configureWorktreeFiles(com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles value) { worktreeFiles = value; }
+    private WorktreeFiles worktreeFiles;
+    @Autowired
+    public void configureWorktreeFiles(WorktreeFiles value) { worktreeFiles = value; }
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
@@ -43,7 +53,7 @@ public class JdbcWorkspaceExecutionStore
     private final WorkspaceAttachmentAuthorizer authorizer;
     private volatile Consumer<String> maintenanceBusy = storageKey -> {};
 
-    com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles worktreeFiles() { return worktreeFiles; }
+    WorktreeFiles worktreeFiles() { return worktreeFiles; }
 
     @Autowired
     public JdbcWorkspaceExecutionStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
@@ -63,7 +73,7 @@ public class JdbcWorkspaceExecutionStore
         this.authorizer = new WorkspaceAttachmentAuthorizer(this, jdbc);
     }
 
-    public java.nio.file.Path createdStorageRoot(String tenantId, String storageId) {
+    public Path createdStorageRoot(String tenantId, String storageId) {
         return storageGuard == null ? null : storageGuard.createdStorageRoot(tenantId, storageId);
     }
 
@@ -71,26 +81,31 @@ public class JdbcWorkspaceExecutionStore
         return storageGuard != null && storageGuard.enabled();
     }
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Autowired(required = false)
     private JdbcManagedWorkspaceRegistry externalAdmission;
 
     public void requireExternalExecution(ContextBinding binding) {
         if (isExternal(binding) && (externalAdmission == null
-                || !externalAdmission.externalFilesAllowed(binding))) {
+                || !externalAdmission.externalExecutionAllowed(binding))) {
             throw unavailable();
         }
+    }
+
+    boolean externalSession(SessionRecord session) {
+        return (WorkspaceToolProfiles.isExternal(session.toolProfile())
+                || WorkspaceToolProfiles.isPublicShell(session.toolProfile())) && isExternal(session.workspace());
     }
 
     public void authorize(SessionRecord session) {
         requireExternalExecution(session.workspace());
         authorizePassiveAttachment(session);
         if (storageGuard != null
-                && !(WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile()) && isExternal(session.workspace()))) {
+                && !externalSession(session)) {
             storageGuard.verify(session.workspace());
         }
     }
 
-    public void authorizeLifecycle(SessionRecord session, com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority authority) {
+    public void authorizeLifecycle(SessionRecord session, RuntimeLifecycleAuthority authority) {
         try {
             JdbcWorkspaceLifecycleStore.requireClaim(jdbc, session.tenantId(), session.sessionId(), authority, false);
         } catch (ManagedAgentException error) {
@@ -98,7 +113,7 @@ public class JdbcWorkspaceExecutionStore
         }
         authorizePassiveAttachment(session, authority);
         if (storageGuard != null
-                && !(WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile()) && isExternal(session.workspace()))) {
+                && !externalSession(session)) {
             storageGuard.verify(session.workspace());
         }
     }
@@ -109,7 +124,7 @@ public class JdbcWorkspaceExecutionStore
         }
         authorizePassiveAttachment(session, null, true);
         if (storageGuard != null
-                && !(WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile()) && isExternal(session.workspace()))) {
+                && !externalSession(session)) {
             storageGuard.verify(session.workspace());
         }
     }
@@ -120,7 +135,7 @@ public class JdbcWorkspaceExecutionStore
     // classify retryable-with-cause, structural refusals keep the terminal
     // verdict, and the shared acquire path (claim/assertHeld) is untouched.
     public void verifyMountForProbe(ContextBinding binding) {
-        if (storageGuard != null) {
+        if (storageGuard != null && !isExternal(binding)) {
             storageGuard.verifyProbe(binding);
         }
     }
@@ -130,12 +145,12 @@ public class JdbcWorkspaceExecutionStore
     }
 
     private void authorizePassiveAttachment(SessionRecord session,
-            com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority authority) {
+            RuntimeLifecycleAuthority authority) {
         authorizer.authorizeAttachment(session, false, false, authority, false);
     }
 
     private void authorizePassiveAttachment(SessionRecord session,
-            com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority authority, boolean legacyClose) {
+            RuntimeLifecycleAuthority authority, boolean legacyClose) {
         authorizer.authorizeAttachment(session, false, false, authority, legacyClose);
     }
 
@@ -180,9 +195,13 @@ public class JdbcWorkspaceExecutionStore
     }
 
     public void authorizeExternal(SessionRecord session,
-            com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority authority) {
-        if (!isExternal(session.workspace()) || !"hosted-workspace-external-files/1".equals(session.toolProfile())
+            RuntimeLifecycleAuthority authority) {
+        if (!externalSession(session)
                 || !"qwen-code".equals(session.agentId()) || session.agentDefinitionDigest() != null) {
+            throw unavailable();
+        }
+        if (authority == null && WorkspaceToolProfiles.isPublicShell(session.toolProfile())
+                && (externalAdmission == null || !externalAdmission.externalExtensionsAllowed(session.workspace()))) {
             throw unavailable();
         }
         if (authority != null) {
@@ -201,89 +220,108 @@ public class JdbcWorkspaceExecutionStore
 
     public void claim(ContextBinding context, RuntimeSessionRecord session, RuntimeBindingRecord binding,
             RuntimeBindingRepository repository) {
-        if (!com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())) {
+        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())) {
             claim(context, session);
             return;
         }
-        external(context, binding, repository, session.getSession().getScope(), true, (connection, owner, current) -> {
-            JdbcExternalWorkspaceOwnership.claim(connection, owner, current, session);
-            return null;
-        });
+        external(context, binding, repository, session.getSession().getScope(),
+                session.getSession().getHarnessSessionId(), true,
+                (connection, owner, current) -> {
+                JdbcExternalWorkspaceOwnership.claim(connection, owner, current, session);
+                return null;
+            });
     }
 
     public boolean isHeld(ContextBinding context, RuntimeSessionRecord session, RuntimeBindingRecord binding,
             RuntimeBindingRepository repository) {
-        if (!com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())) {
+        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())) {
             return isHeld(context, session);
         }
-        return external(context, binding, repository, session.getSession().getScope(), false, (connection, owner, current) ->
+        return external(context, binding, repository,
+                session.getSession().getScope(),
+                session.getSession().getHarnessSessionId(), false,
+                (connection, owner, current) ->
                 JdbcExternalWorkspaceOwnership.held(connection, owner, current, session, false));
     }
 
     public void assertHeld(ContextBinding context, RuntimeSessionRecord session, RuntimeBindingRecord binding,
             RuntimeBindingRepository repository) {
-        if (!com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())) {
+        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())) {
             assertHeld(context, session);
             return;
         }
-        external(context, binding, repository, session.getSession().getScope(), true, (connection, owner, current) -> {
-            if (!JdbcExternalWorkspaceOwnership.held(connection, owner, current, session, true)) {
-                throw busy();
-            }
-            return null;
-        });
+        external(context, binding, repository, session.getSession().getScope(),
+                session.getSession().getHarnessSessionId(), true,
+                (connection, owner, current) -> {
+                if (!JdbcExternalWorkspaceOwnership.held(connection, owner, current, session, true)) {
+                    throw busy();
+                }
+                return null;
+            });
     }
 
     public void release(ContextBinding context, RuntimeSessionRecord session, RuntimeBindingRecord binding,
             RuntimeBindingRepository repository) {
-        if (!com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())) {
+        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())) {
             release(context, session);
             return;
         }
-        external(context, binding, repository, session.getSession().getScope(), false, (connection, owner, current) -> {
-            JdbcExternalWorkspaceOwnership.releaseMember(connection, owner, current, session);
-            return null;
-        });
+        external(context, binding, repository, session.getSession().getScope(),
+                session.getSession().getHarnessSessionId(), false,
+                (connection, owner, current) -> {
+                JdbcExternalWorkspaceOwnership.releaseMember(connection, owner, current, session);
+                return null;
+            });
     }
 
     public void assertOriginalExternal(ContextBinding context, RuntimeSessionRecord session, RuntimeBindingRecord binding,
             RuntimeBindingRepository repository) {
-        external(context, binding, repository, session.getSession().getScope(), false, (connection, owner, current) -> {
-            JdbcExternalWorkspaceOwnership.held(connection, owner, current, session, false);
-            if (!JdbcExternalWorkspaceOwnership.hasHolder(connection, owner, current)) {
-                throw unavailable();
-            }
-            return null;
-        });
+        external(context, binding, repository, session.getSession().getScope(),
+                session.getSession().getHarnessSessionId(), false,
+                (connection, owner, current) -> {
+                JdbcExternalWorkspaceOwnership.assertOriginalAcknowledgement(connection, owner, current, session);
+                return null;
+            });
     }
 
     public void releaseStopped(ContextBinding context, RuntimeSessionRecord session, RuntimeBindingRecord binding,
             RuntimeBindingRepository repository) {
-        external(context, binding, repository, session.getSession().getScope(), false, true, (connection, owner, current) -> {
-            JdbcExternalWorkspaceOwnership.releaseStopped(connection, owner, current, binding, session);
-            return null;
-        });
+        external(context, binding, repository, session.getSession().getScope(),
+                session.getSession().getHarnessSessionId(), false, true,
+                (connection, owner, current) -> {
+                    JdbcExternalWorkspaceOwnership.releaseStopped(connection, owner, current, binding, session);
+                    return null;
+                });
     }
 
     private <T> T external(ContextBinding context, RuntimeBindingRecord binding, RuntimeBindingRepository repository,
-            com.alibaba.qwen.code.runtimebroker.RuntimeScope scope, boolean acquiring, ExternalWork<T> work) {
-        return external(context, binding, repository, scope, acquiring, false, work);
+            RuntimeScope scope, String harnessSessionId, boolean acquiring, ExternalWork<T> work) {
+        return external(context, binding, repository, scope, harnessSessionId, acquiring, false, work);
     }
 
     private <T> T external(ContextBinding context, RuntimeBindingRecord binding, RuntimeBindingRepository repository,
-            com.alibaba.qwen.code.runtimebroker.RuntimeScope scope, boolean acquiring, boolean claimDriftRetryable,
+            RuntimeScope scope, String harnessSessionId, boolean acquiring, boolean claimDriftRetryable,
             ExternalWork<T> work) {
         if (!(repository instanceof JdbcRuntimeBindingRepository original) || !original.usesDataSource(jdbc.getDataSource())) {
             throw unavailable();
         }
         WorkspaceStorageKindGuard.requireFreshTransaction();
-        return transaction.execute(status -> jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<T>) connection -> {
+        return transaction.execute(status -> jdbc.execute((ConnectionCallback<T>) connection -> {
             var owner = JdbcExternalWorkspaceOwnership.lockOwner(connection, binding);
-            var saved = JdbcExternalWorkspaceOwnership.savedContext(connection, binding, acquiring);
-            if (context != null && !context.equals(saved)) {
+            boolean storageRetirement = harnessSessionId == null
+                    && HarnessOwnership.sharesRuntimeSessions(binding.getRequest());
+            if (!storageRetirement) {
+                var saved = JdbcExternalWorkspaceOwnership.savedContext(
+                        connection, binding, harnessSessionId, acquiring);
+                if (context != null && !context.equals(saved)) {
+                    throw unavailable();
+                }
+                JdbcExternalWorkspaceOwnership.requireExternalHarnessAdmission(
+                        connection, binding.getRequest(), scope,
+                        harnessSessionId, !acquiring);
+            } else if (context != null) {
                 throw unavailable();
             }
-            JdbcExternalWorkspaceOwnership.requireExternalHarnessAdmission(connection, binding.getRequest(), scope, !acquiring);
             if (claimDriftRetryable) {
                 JdbcExternalWorkspaceOwnership.requireUnchangedClaimOrRetry(connection, original, binding);
             }
@@ -294,8 +332,8 @@ public class JdbcWorkspaceExecutionStore
 
     @FunctionalInterface
     private interface ExternalWork<T> {
-        T apply(java.sql.Connection connection, JdbcExternalWorkspaceOwnership.Owner owner,
-                RuntimeBindingRecord current) throws java.sql.SQLException;
+        T apply(Connection connection, JdbcExternalWorkspaceOwnership.Owner owner,
+                RuntimeBindingRecord current) throws SQLException;
     }
 
     public void claim(ContextBinding binding, RuntimeSessionRecord session) {
@@ -374,15 +412,13 @@ public class JdbcWorkspaceExecutionStore
 
     /** H2 has no share-lock syntax, so its tests take the stricter point lock. */
     private String bindingShareLock() {
-        Boolean h2 = jdbc.execute((ConnectionCallback<Boolean>) connection ->
-                "H2".equals(connection.getMetaData().getDatabaseProductName()));
-        return Boolean.TRUE.equals(h2) ? "FOR UPDATE" : "FOR SHARE";
+        return JdbcLockClauses.share(jdbc).trim();
     }
 
     private boolean directoryAdmits(String key) {
         return !jdbc.queryForList("SELECT physical_id FROM ma_storage_owner WHERE physical_id = ?"
                 + " AND mount_state = 'READY' FOR UPDATE", String.class, ManagedSchemaKeys.identity(key)).isEmpty()
-                && StorageOwnerMembership.membersAllowed(jdbc, key);
+                && StorageOwnerMembership.membersAllowed(jdbc, key, LockMode.NONE);
     }
 
     public void beginRewind(ContextBinding binding, RuntimeSessionRecord session) {
@@ -459,6 +495,11 @@ public class JdbcWorkspaceExecutionStore
         release(binding, session, false);
     }
 
+    @Override
+    public void releaseConfined(ContextBinding binding, RuntimeSessionRecord session, RuntimeBindingRecord runtime) {
+        transaction.executeWithoutResult(status -> JdbcConfinedWorkspaceRelease.release(jdbc, binding, session, runtime));
+    }
+
     /** Told the storage key whenever execution members refuse physical maintenance. */
     public void onMaintenanceBusy(Consumer<String> listener) {
         maintenanceBusy = listener;
@@ -469,7 +510,7 @@ public class JdbcWorkspaceExecutionStore
             WorkspaceStorageKindGuard.requireExecutionAlias(jdbc, binding.getTenantId(), binding.getStorageId());
             String key = storageKey(binding);
             List<Boolean> live = jdbc.query("SELECT binding_id, runtime_generation, binding_state"
-                    + " FROM ma_runtime_binding WHERE binding_id = ? FOR UPDATE",
+                    + " FROM ma_runtime_binding WHERE binding_id = ?" + JdbcLockClauses.share(jdbc),
                     (row, index) -> session.getBindingId().equals(row.getString("binding_id"))
                             && session.getRuntimeGeneration() == row.getLong("runtime_generation")
                             && ("READY".equals(row.getString("binding_state"))
@@ -478,7 +519,14 @@ public class JdbcWorkspaceExecutionStore
             if (live.size() != 1 || !live.getFirst()) {
                 throw WorkspaceExecutionStore.unavailable();
             }
-            if (!stopped && !jdbc.queryForList("SELECT runtime_session_id FROM ma_runtime_session"
+            int cleared = jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = NULL, is_rewind_pending = FALSE"
+                    + " WHERE execution_storage_id = ? AND binding_id = ? AND runtime_generation = ?"
+                    + " AND runtime_session_id = ? AND harness_session_id = ?"
+                    + (stopped ? "" : " AND is_rewind_pending = FALSE"),
+                    ManagedSchemaKeys.identity(key), session.getBindingId(),
+                    session.getRuntimeGeneration(), session.getRuntimeSessionId(),
+                    session.getSession().getHarnessSessionId());
+            if (cleared == 0 && !stopped && !jdbc.queryForList("SELECT runtime_session_id FROM ma_runtime_session"
                     + " WHERE binding_id = ? AND runtime_generation = ? AND runtime_session_id = ?"
                     + " AND execution_storage_id = ? AND is_rewind_pending = TRUE FOR UPDATE",
                     String.class, session.getBindingId(), session.getRuntimeGeneration(),
@@ -486,10 +534,6 @@ public class JdbcWorkspaceExecutionStore
                 throw new RuntimeBrokerException(409, "workspace_writer_unproven",
                         "A Workspace rewind must settle before its mount can be handed back.", false);
             }
-            int cleared = jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = NULL, is_rewind_pending = FALSE"
-                    + " WHERE execution_storage_id = ? AND binding_id = ? AND runtime_generation = ?"
-                    + " AND runtime_session_id = ? AND harness_session_id = ?", ManagedSchemaKeys.identity(key), session.getBindingId(),
-                    session.getRuntimeGeneration(), session.getRuntimeSessionId(), session.getSession().getHarnessSessionId());
             releaseMembers(jdbc, key, cleared);
         });
     }
@@ -564,9 +608,9 @@ public class JdbcWorkspaceExecutionStore
     }
 
     public boolean hasHolder(RuntimeBindingRecord saved) {
-        if (com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(saved.getRequest().getProvisionerKind())) {
+        if (RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(saved.getRequest().getProvisionerKind())) {
             WorkspaceStorageKindGuard.requireFreshTransaction();
-            return transaction.execute(status -> jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Boolean>) connection ->
+            return transaction.execute(status -> jdbc.execute((ConnectionCallback<Boolean>) connection ->
                     JdbcExternalWorkspaceOwnership.hasHolder(connection,
                             JdbcExternalWorkspaceOwnership.lockOwner(connection, saved), saved)));
         }
@@ -576,16 +620,22 @@ public class JdbcWorkspaceExecutionStore
     }
 
     public boolean canStopExternalDrained(RuntimeBindingRecord saved, RuntimeBindingRepository repository) {
-        if (!com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.isExternalWorkspaceRequest(saved.getRequest())
+        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(saved.getRequest())
                 || saved.getState() != RuntimeBindingRecord.State.DRAINING && saved.getState() != RuntimeBindingRecord.State.LOST
                 || !saved.isDrainRequested()
                 || saved.getOperationOwner() == null) {
             return false;
         }
-        return external(null, saved, repository, saved.getRequest().getScope(), false, (connection, owner, current) -> {
-            JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, current);
-            return noActiveExecutions(current);
-        });
+        boolean shared = HarnessOwnership.sharesRuntimeSessions(saved.getRequest());
+        return external(null, saved, repository,
+                saved.getRequest().getScope(), shared ? null : saved.getRequest().getIsolationKey(), false,
+                (connection, owner, current) -> {
+                if (shared && !JdbcExternalWorkspaceOwnership.storageFenced(connection, current.getRequest())) {
+                    return false;
+                }
+                JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, current);
+                return noActiveExecutions(current);
+            });
     }
 
     private boolean noActiveExecutions(RuntimeBindingRecord binding) {
@@ -597,7 +647,7 @@ public class JdbcWorkspaceExecutionStore
     public boolean canStopDrained(RuntimeBindingRecord saved) {
         if ((saved.getState() != RuntimeBindingRecord.State.DRAINING && saved.getState() != RuntimeBindingRecord.State.LOST)
                 || !saved.isDrainRequested() || !saved.getRequest().isManagedContext() || saved.getOperationOwner() == null
-                || !java.util.Set.of(com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.LOCAL_PROCESS, com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.SSH_PROCESS).contains(saved.getRequest().getProvisionerKind())
+                || !Set.of(RuntimeProviderKinds.LOCAL_PROCESS, RuntimeProviderKinds.SSH_PROCESS).contains(saved.getRequest().getProvisionerKind())
                 || !(WorkspaceExecutionProfile.admitsIsolationClass(saved.getRequest().getScope().getIsolationClass())
                         || HarnessOwnership.sharesRuntimeSessions(saved.getRequest()))) {
             return false;
@@ -610,7 +660,7 @@ public class JdbcWorkspaceExecutionStore
                         && saved.getOperationOwner().equals(row.getString("operation_owner"))
                         && saved.getOperationGeneration() == row.getLong("operation_generation")
                         && ManagedSchemaTime.timestamp(row, "operation_lease_until") != null
-                        && ManagedSchemaTime.timestamp(row, "operation_lease_until").toInstant().isAfter(java.time.Instant.ofEpochMilli(
+                        && ManagedSchemaTime.timestamp(row, "operation_lease_until").toInstant().isAfter(Instant.ofEpochMilli(
                                         row.getLong("db_seconds") * 1000 + row.getLong("db_micros") / 1000))
                         && saved.getRequest().getScope().getTenantId().equals(row.getString("tenant_id"))
                         && saved.getRequest().getStorageId().equals(row.getString("storage_id")),
@@ -621,7 +671,8 @@ public class JdbcWorkspaceExecutionStore
                         Long.class, saved.getBindingId(), saved.getGeneration()) != 0) {
             return false;
         }
-        String physical = storageKey(saved.getRequest().getScope().getTenantId(), saved.getRequest().getStorageId());
+        String physical = storageKey(jdbc, saved.getRequest().getScope().getTenantId(),
+                saved.getRequest().getStorageId(), LockMode.NONE);
         var members = jdbc.query("SELECT execution_storage_id, harness_session_id, tenant_id FROM ma_runtime_session"
                 + " WHERE binding_id = ? AND runtime_generation = ? AND execution_storage_id IS NOT NULL", (row, index) ->
                         physical.equals(row.getString("execution_storage_id"))
@@ -632,11 +683,11 @@ public class JdbcWorkspaceExecutionStore
         if (members.contains(false)) {
             return false;
         }
-        return StorageOwnerMembership.membersAllowed(jdbc, physical);
+        return StorageOwnerMembership.membersAllowed(jdbc, physical, LockMode.NONE);
     }
 
     public void releaseLost(RuntimeBindingRecord saved) {
-        if (com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(saved.getRequest().getProvisionerKind())) {
+        if (RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(saved.getRequest().getProvisionerKind())) {
             // LOST cannot bypass the persisted native receipt and DRAINING lifecycle gate.
             throw unavailable();
         }
@@ -663,7 +714,7 @@ public class JdbcWorkspaceExecutionStore
                             && saved.getOperationOwner().equals(row.getString("operation_owner"))
                             && saved.getOperationGeneration() == row.getLong("operation_generation")
                             && ManagedSchemaTime.timestamp(row, "operation_lease_until") != null
-                            && ManagedSchemaTime.timestamp(row, "operation_lease_until").toInstant().isAfter(java.time.Instant.ofEpochMilli(
+                            && ManagedSchemaTime.timestamp(row, "operation_lease_until").toInstant().isAfter(Instant.ofEpochMilli(
                                             row.getLong("db_seconds") * 1000 + row.getLong("db_micros") / 1000))
                             && row.getString("loss_evidence_json") != null && row.getString("stop_evidence_json") != null,
                     saved.getBindingId());
@@ -735,18 +786,37 @@ public class JdbcWorkspaceExecutionStore
         }
     }
 
-    private String storageKey(ContextBinding binding) {
-        return storageKey(jdbc, binding);
-    }
+    private String storageKey(ContextBinding binding) { return storageKey(jdbc, binding); }
 
     private String storageKey(String tenant, String storage) {
-        String ssh = JdbcSshWorkspaceStore.physicalKey(jdbc, tenant, storage);
-        return ssh == null ? LocalStorageOwners.key(jdbc, tenant, storage) : ssh;
+        return storageKey(jdbc, tenant, storage,
+                TransactionSynchronizationManager.isActualTransactionActive() ? LockMode.UPDATE : LockMode.NONE);
     }
 
     static String storageKey(JdbcTemplate jdbc, ContextBinding binding) {
-        String ssh = JdbcSshWorkspaceStore.physicalKey(jdbc, binding.getTenantId(), binding.getStorageId());
-        return ssh == null ? LocalStorageOwners.key(jdbc, binding.getTenantId(), binding.getStorageId()) : ssh;
+        return storageKey(jdbc, binding.getTenantId(), binding.getStorageId(),
+                TransactionSynchronizationManager.isActualTransactionActive() ? LockMode.UPDATE : LockMode.NONE);
+    }
+
+    static String storageKey(JdbcTemplate jdbc, String tenant, String storage, LockMode mode) {
+        String lock = JdbcLockClauses.clause(jdbc, mode);
+        var rows = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, storage_id, storage_kind, registration_state,"
+                + " physical_id, fence_operation_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ?" + lock,
+                tenant, storage);
+        if (rows.isEmpty()) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        var row = rows.getFirst();
+        if ("SSH_LOCAL".equals(row.get("storage_kind"))) {
+            JdbcSshWorkspaceStore.requireOwner(jdbc, tenant, storage, row, lock);
+            return (String) row.get("physical_id");
+        }
+        if (!tenant.equals(row.get("tenant_id")) || !storage.equals(row.get("storage_id"))
+                || !Set.of("LOCAL", "UNREGISTERED").contains(row.get("storage_kind"))) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        LocalStorageOwners.requireOwner(jdbc, row, lock);
+        return (String) row.get("physical_id");
     }
 
     private static final String RELEASE_MEMBERS = "UPDATE ma_storage_owner SET member_count = member_count - ?"

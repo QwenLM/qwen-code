@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { Application, RequestHandler } from 'express';
 import type { HostedHarnessPlacement } from '@qwen-code/qwen-code-core/managed-runtime/hosted-harness-release.js';
@@ -69,6 +70,12 @@ export class HostedHarnessInstance {
     return this.drainOperation === undefined;
   }
 
+  beginDrain(operationId: string = randomUUID()): void {
+    if (this.drainOperation !== undefined) return;
+    this.drainOperation = operationId;
+    this.onDrain?.();
+  }
+
   get inFlightMutations(): number {
     return this.operations;
   }
@@ -93,9 +100,15 @@ export class HostedHarnessInstance {
     next();
   };
 
+  // The health reporter reads this after every poll; the counters scan every
+  // resident Session's events, and they decide nothing while accepting.
+  state(): 'ACCEPTING' | 'QUIESCING' | 'DRAINED' {
+    return this.accepting ? 'ACCEPTING' : this.snapshot().state;
+  }
+
   snapshot() {
     const counters = { ...this.counters(), inFlightMutations: this.operations };
-    const state = this.accepting
+    const state: 'ACCEPTING' | 'QUIESCING' | 'DRAINED' = this.accepting
       ? 'ACCEPTING'
       : counters.attachedSessions === 0 &&
           counters.openingSessions === 0 &&

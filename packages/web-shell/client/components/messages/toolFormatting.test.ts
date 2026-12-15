@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { ACPToolCall } from '../../adapters/types';
 import {
+  capEscapedText,
   EXPANDED_TOOL_PAYLOAD_LENGTH,
   extractRawOutputText,
   formatJsonPayload,
   formatToolDisplayName,
   getAgentCurrentToolHint,
+  getExecSource,
   getSubagentDetailsUnavailableReason,
   getToolDescription,
   getToolResultSummary,
+  isMachineToolDescription,
   getToolSummaryDescription,
   localizeToolDisplayName,
   sanitizeControlChars,
@@ -26,6 +29,104 @@ function tool(overrides: Partial<ACPToolCall>): ACPToolCall {
 }
 
 describe('toolFormatting', () => {
+  it('treats a producer-prefixed shell title as machine text', () => {
+    const shell = tool({
+      toolName: 'run_shell_command',
+      title: 'Shell: ls [in /workspace/مجلد]',
+      args: { command: 'ls', directory: '/workspace/مجلد' },
+    });
+    expect(
+      isMachineToolDescription(shell, 'Shell: ls [in /workspace/مجلد]'),
+    ).toBe(true);
+    expect(isMachineToolDescription(shell, 'ls [in /workspace/مجلد]')).toBe(
+      true,
+    );
+  });
+
+  it('treats a producer-prefixed grep title as machine text', () => {
+    const grep = tool({
+      toolName: 'grep_search',
+      title: "Grep: 'نمط' in مجلد",
+      args: { pattern: 'نمط', path: 'مجلد' },
+    });
+    expect(isMachineToolDescription(grep, "Grep: 'نمط' in مجلد")).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'grep_search',
+          title: "Grep: 'نمط' in the notes",
+          args: {
+            pattern: 'نمط',
+            description: "'نمط' in the notes",
+          },
+        }),
+        "Grep: 'نمط' in the notes",
+      ),
+    ).toBe(false);
+  });
+
+  it('matches a cwd-relative path title when the workspace is known', () => {
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'write_file',
+          title: 'WriteFile: مجلد/ملف.ts',
+          args: { file_path: '/workspace/مجلد/ملف.ts' },
+        }),
+        'WriteFile: مجلد/ملف.ts',
+        '/workspace',
+      ),
+    ).toBe(true);
+  });
+
+  it('isolates an out-of-workspace path the producer rendered in full', () => {
+    const cwd = '/workspace';
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'write_file',
+          title: 'Writing to /home/u/ملف.ts',
+          args: { file_path: '/home/u/ملف.ts' },
+        }),
+        'Writing to /home/u/ملف.ts',
+        cwd,
+      ),
+    ).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'read_file',
+          title: 'ReadFile: /home/u/ملف.ts',
+          args: { file_path: '/home/u/ملف.ts' },
+        }),
+        'ReadFile: /home/u/ملف.ts',
+        cwd,
+      ),
+    ).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'edit',
+          title: 'Edit: Create /tmp/ملف.ts',
+          args: { file_path: '/tmp/ملف.ts' },
+        }),
+        'Edit: Create /tmp/ملف.ts',
+        cwd,
+      ),
+    ).toBe(true);
+    expect(
+      isMachineToolDescription(
+        tool({
+          toolName: 'write_file',
+          title: 'Explain /home/u/ملف.ts',
+          args: { file_path: '/home/u/ملف.ts' },
+        }),
+        'Explain /home/u/ملف.ts',
+        cwd,
+      ),
+    ).toBe(false);
+  });
+
   it('matches CLI-style user shell command display names', () => {
     expect(formatToolDisplayName('shell')).toBe('Shell Command');
     expect(formatToolDisplayName('run_shell_command')).toBe('Shell');
@@ -60,6 +161,62 @@ describe('toolFormatting', () => {
       expect(sanitizeControlChars('a\u202ab')).toBe('a\\u202ab');
       expect(sanitizeControlChars('a\u2066b')).toBe('a\\u2066b');
       expect(sanitizeControlChars('a\u2069b')).toBe('a\\u2069b');
+    });
+  });
+
+  describe('getExecSource', () => {
+    it('returns the source verbatim, newlines and indentation included', () => {
+      const source = 'const a = 1;\n\n  console.log(a);';
+      expect(getExecSource(tool({ toolName: 'exec', args: { source } }))).toBe(
+        source,
+      );
+    });
+
+    it('matches the exec tool name case-insensitively', () => {
+      expect(
+        getExecSource(tool({ toolName: 'EXEC', args: { source: 'go()' } })),
+      ).toBe('go()');
+    });
+
+    it('falls back to undefined for an empty or non-string source', () => {
+      expect(
+        getExecSource(tool({ toolName: 'exec', args: { source: '' } })),
+      ).toBeUndefined();
+      expect(
+        getExecSource(tool({ toolName: 'exec', args: { source: 42 } })),
+      ).toBeUndefined();
+      expect(getExecSource(tool({ toolName: 'exec' }))).toBeUndefined();
+    });
+
+    it('ignores tool names that merely extend exec', () => {
+      expect(
+        getExecSource(
+          tool({ toolName: 'exec_command', args: { source: 'echo hi' } }),
+        ),
+      ).toBeUndefined();
+    });
+  });
+
+  describe('capEscapedText', () => {
+    it('leaves text that fits untouched, escapes included', () => {
+      expect(capEscapedText('const a = 1;\n\tx();', 40)).toBe(
+        'const a = 1;\n\tx();',
+      );
+    });
+
+    it('caps an escape-dense payload without leaving half an escape', () => {
+      const shown = capEscapedText('\x01'.repeat(10), 20);
+      expect(shown).toBe('\\u0001\\u0001\\u0001...');
+    });
+
+    it('backs off a cut that lands inside a \\uXXXX escape', () => {
+      // The escape starts one and three characters before the cap.
+      expect(capEscapedText('a'.repeat(19) + '\x01', 20)).toBe(
+        'a'.repeat(19) + '...',
+      );
+      expect(capEscapedText('a'.repeat(17) + '\x01', 20)).toBe(
+        'a'.repeat(17) + '...',
+      );
     });
   });
 

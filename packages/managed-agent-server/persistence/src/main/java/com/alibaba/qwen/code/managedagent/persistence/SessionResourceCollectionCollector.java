@@ -14,10 +14,15 @@ import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
 
 /**
@@ -32,11 +37,6 @@ public final class SessionResourceCollectionCollector {
     private static final long PROTECTED_RECHECK_MILLIS = Duration.ofHours(24).toMillis();
     private static final int PAGE_ROWS = 100;
     private static final long PAGE_BYTES = 32L * 1024 * 1024;
-    // No USE INDEX hint: the (tenant_id, session_id, resource_id) unique key
-    // uk_ma_resource_id serves the equality prefix, the resource_id range and
-    // the ORDER BY without a filesort, and MySQL chooses it naturally now that
-    // the duplicate idx_ma_resource_scope_page is gone. H2 cannot name a unique
-    // constraint's index in a hint, so a hint here would break the H2 lane.
     private static final String RESOURCE_PAGE =
             "SELECT resource_id, byte_length, CASE WHEN state IN ('PUBLISHED', 'REFERENCED') AND"
                 + " storage_kind = 'MYSQL_INLINE' AND publication_id IS NULL AND object_key IS NULL"
@@ -44,7 +44,7 @@ public final class SessionResourceCollectionCollector {
                 + " deletion_operation_ref IS NULL AND NOT EXISTS (SELECT 1 FROM ma_resource_ref f"
                 + " WHERE f.resource_id = ma_resource.resource_id AND f.tenant_id = ma_resource.tenant_id"
                 + " AND f.session_id = ma_resource.session_id) THEN 1 ELSE 0 END AS"
-                + " collectible FROM ma_resource WHERE"
+                + " collectible FROM ma_resource /*! FORCE INDEX (uk_ma_resource_id) */ WHERE"
                 + " tenant_id = ? AND session_id = ? AND resource_id > ? ORDER BY resource_id LIMIT "
                     + (PAGE_ROWS + 1);
     private final JdbcTemplate jdbc;
@@ -52,7 +52,9 @@ public final class SessionResourceCollectionCollector {
     private final ManagedProjectionResourceCollector projections;
     private final ManagedAgentSettings properties;
     private final LongSupplier clock;
+    private final boolean mysqlOnly;
     private final String owner = UUID.randomUUID().toString();
+    private final ReentrantLock runLock = new ReentrantLock();
     private long lastLedgerScanNanos;
     private long ledgerScanId;
     private long ledgerScanRoundEnd;
@@ -64,6 +66,16 @@ public final class SessionResourceCollectionCollector {
 
     SessionResourceCollectionCollector(JdbcTemplate jdbc, PlatformTransactionManager manager,
             ManagedAgentSettings properties, LongSupplier clock) {
+        this(jdbc, manager, properties, clock, false);
+    }
+
+    public static SessionResourceCollectionCollector mysqlOnly(JdbcTemplate jdbc,
+            PlatformTransactionManager manager, ManagedAgentSettings properties) {
+        return new SessionResourceCollectionCollector(jdbc, manager, properties, System::nanoTime, true);
+    }
+
+    private SessionResourceCollectionCollector(JdbcTemplate jdbc, PlatformTransactionManager manager,
+            ManagedAgentSettings properties, LongSupplier clock, boolean mysqlOnly) {
         Duration grace = properties.getToolPublication().getDeletionGrace();
         if (grace == null || grace.isNegative()) {
             throw new IllegalStateException("Tool output deletion grace must be nonnegative");
@@ -74,9 +86,10 @@ public final class SessionResourceCollectionCollector {
         // The page-time recovery re-check fences a registration through InnoDB gap locks, which
         // exist
         // only under REPEATABLE READ; pin it rather than inherit the server default.
-        this.transactions.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        this.transactions.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         this.properties = properties;
         this.clock = clock;
+        this.mysqlOnly = mysqlOnly;
     }
 
     @Scheduled(fixedDelay = 1000, scheduler = "managedToolOutputScheduler")
@@ -88,24 +101,49 @@ public final class SessionResourceCollectionCollector {
         }
     }
 
-    public synchronized boolean runOnce() {
-        if (!properties.getToolPublication().isGcEnabled()) {
-            return false;
+    public boolean runOnce() {
+        runLock.lock();
+        try {
+            if (!mysqlOnly && !properties.getToolPublication().isGcEnabled()) {
+                return false;
+            }
+            boolean projectionChanged = !mysqlOnly && projections.runOnce();
+            // Bounded reconciliation pages run at a coarse cadence; claim-time re-evaluation is authoritative.
+            // The cadence reads a monotonic clock: a wall-clock step back (NTP, VM resume) would
+            // otherwise keep the difference negative and silently stall ledger creation for the step.
+            long scanNow = clock.getAsLong();
+            if (scanNow - lastLedgerScanNanos >= LEDGER_SCAN_NANOS) {
+                lastLedgerScanNanos = scanNow;
+                ensureLedgers();
+            }
+            Claim claim = claim();
+            if (claim == null) {
+                return projectionChanged;
+            }
+            return collect(claim) || projectionChanged;
+        } finally {
+            runLock.unlock();
         }
-        boolean projectionChanged = projections.runOnce();
-        // Bounded reconciliation pages run at a coarse cadence; claim-time re-evaluation is authoritative.
-        // The cadence reads a monotonic clock: a wall-clock step back (NTP, VM resume) would
-        // otherwise keep the difference negative and silently stall ledger creation for the step.
-        long scanNow = clock.getAsLong();
-        if (scanNow - lastLedgerScanNanos >= LEDGER_SCAN_NANOS) {
-            lastLedgerScanNanos = scanNow;
-            ensureLedgers();
+    }
+
+    public void wake(String tenant, String session) {
+        runLock.lock();
+        try {
+            // An unsolicited or stale message must not create a Session or tenant guard during lock acquisition.
+            String key = operationKey(tenant, session);
+            boolean pending = !jdbc.query("SELECT operation_ref FROM ma_operation"
+                            + " WHERE operation_ref = ? AND operation_kind = 'SESSION_RESOURCE_GC'"
+                            + " AND tenant_id = ? AND session_id = ? AND state <> 'SUCCEEDED'",
+                    (row, index) -> row.getString(1), key, tenant, session).isEmpty();
+            if (pending) {
+                Claim claim = claim(tenant, session);
+                if (claim != null) {
+                    collect(claim);
+                }
+            }
+        } finally {
+            runLock.unlock();
         }
-        Claim claim = claim();
-        if (claim == null) {
-            return projectionChanged;
-        }
-        return collect(claim) || projectionChanged;
     }
 
     // Package-private so a test can interleave a recovery registration in the claim→page gap.
@@ -137,7 +175,7 @@ public final class SessionResourceCollectionCollector {
                 "SESSION", session, session, operationId(session));
     }
 
-    private static JsonNode progress(java.util.Map<String, Object> row) {
+    private static JsonNode progress(Map<String, Object> row) {
         Object value = row.get("result_json");
         return value == null ? JSON.createObjectNode() : JdbcManagedToolResultStore.parse((String) value);
     }
@@ -150,13 +188,15 @@ public final class SessionResourceCollectionCollector {
         long current = ToolPublicationRetentionStore.now(jdbc);
         long due = current - properties.getToolPublication().getDeletionGrace().toMillis();
         // Keep every source id in the page so existing ledgers and live Sessions also advance it.
+        // Pin the source index in MySQL so the limit bounds the scan as well as the result.
         var page = jdbc.query(
                 "SELECT s.*, CASE WHEN s.retired_at <= ? AND NOT EXISTS"
                     + " (SELECT 1 FROM ma_operation o WHERE o.operation_kind = 'SESSION_RESOURCE_GC'"
                     + " AND o.tenant_id = s.tenant_id AND o.session_id = s.session_id"
                     + " LIMIT 1) THEN 1 ELSE 0 END AS needs_ledger FROM"
                     + " (SELECT id, tenant_id, session_id, retired_at"
-                    + " FROM ma_session WHERE id > ? AND id <= ? ORDER BY id LIMIT " + SCAN_ROWS + ") s ORDER BY s.id",
+                    + " FROM ma_session /*! FORCE INDEX (uk_ma_session_id) */"
+                    + " WHERE id > ? AND id <= ? ORDER BY id LIMIT " + SCAN_ROWS + ") s ORDER BY s.id",
                 (row, index) -> ManagedSchemaRows.read(row), due, ledgerScanId, ledgerScanRoundEnd);
         for (var row : page) {
             if (!ToolPublicationRetentionStore.flag(row, "needs_ledger")) {
@@ -165,7 +205,7 @@ public final class SessionResourceCollectionCollector {
             transactions.executeWithoutResult(status -> {
                 String tenant = (String) row.get("tenant_id");
                 String session = (String) row.get("session_id");
-                ToolPublicationRetentionStore.lockGenericSession(jdbc, tenant, session);
+                ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(jdbc, tenant, session);
                 enqueue(jdbc, tenant, session, current);
             });
         }
@@ -195,101 +235,13 @@ public final class SessionResourceCollectionCollector {
     Claim claim() {
         long time = ToolPublicationRetentionStore.now(jdbc);
         var candidates = jdbc.query(
-                        "SELECT scope_id, tenant_id, session_id FROM ma_operation WHERE operation_kind = 'SESSION_RESOURCE_GC' AND state <> 'SUCCEEDED' AND available_at >= 0 AND available_at <= ? AND (claim_owner = ? OR claim_until IS NULL OR claim_until <= ?) ORDER BY available_at, operation_ref LIMIT 32",
+                "SELECT tenant_id, session_id FROM ma_operation WHERE operation_kind = 'SESSION_RESOURCE_GC'"
+                        + " AND state <> 'SUCCEEDED' AND available_at >= 0 AND available_at <= ?"
+                        + " AND (claim_owner = ? OR claim_until IS NULL OR claim_until <= ?)"
+                        + " ORDER BY available_at, operation_ref LIMIT 32",
                 (row, index) -> ManagedSchemaRows.read(row), time, owner, time);
         for (var candidate : candidates) {
-            Claim claim =
-                    JdbcManagedSessionStore.skipContended(
-                            transactions,
-                            status -> {
-                                String tenant = (String) candidate.get("tenant_id");
-                                String session = (String) candidate.get("session_id");
-                                String scope = (String) candidate.get("scope_id");
-                                JdbcManagedSessionStore.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(
-                                        jdbc, tenant, JdbcManagedSessionStore.GUARD_ACQUIRE_TIMEOUT_SECONDS));
-                                var head =
-                                        ToolPublicationRetentionStore.lockSessionHead(
-                                                jdbc, tenant, session);
-                                var row =
-                                        jdbc.query(
-                                                        "SELECT " + ManagedSchemaProjection.OPERATION.columns() + ", claim_until AS claim_until_epoch FROM ma_operation WHERE operation_ref = ? AND operation_kind = 'SESSION_RESOURCE_GC' FOR UPDATE",
-                                                        (result, index) ->
-                                                                ManagedSchemaRows.read(result),
-                                                        operationKey(tenant, scope))
-                                                .getFirst();
-                                long now = ToolPublicationRetentionStore.now(jdbc);
-                                if ("SUCCEEDED".equals(row.get("state"))
-                                        || ToolPublicationRetentionStore.number(row, "available_at")
-                                                > now) {
-                                    return null;
-                                }
-                                Number until = (Number) row.get("claim_until_epoch");
-                                if (row.get("claim_owner") != null
-                                        && !owner.equals(row.get("claim_owner"))
-                                        && until != null
-                                        && until.longValue() > now) {
-                                    return null;
-                                }
-                                String blocker = blocker(tenant, session, now, head);
-                                JsonNode body = progress(row);
-                                if (blocker != null) {
-                                    long next = now + CLAIM_MILLIS;
-                                    if ("recovery_protected".equals(blocker)) {
-                                        next = now + PROTECTED_RECHECK_MILLIS;
-                                    } else if ("grace_period".equals(blocker)) {
-                                        long retiredAt =
-                                                jdbc.queryForObject(
-                                                        "SELECT retired_at FROM ma_session WHERE"
-                                                            + " tenant_id = ? AND session_id = ?",
-                                                        Long.class,
-                                                        tenant,
-                                                        session);
-                                        next =
-                                                Math.addExact(
-                                                        retiredAt,
-                                                        properties
-                                                                .getToolPublication()
-                                                                .getDeletionGrace()
-                                                                .toMillis());
-                                    } else if ("reader_active".equals(blocker)) {
-                                        // A graceful close deletes the row without moving the
-                                        // scheduled instant; the claim interval bounds that path.
-                                        next = Math.min(next, ToolPublicationRetentionStore
-                                                .earliestReadLeaseExpiry(jdbc, tenant, session));
-                                    }
-                                    if (!blocker.equals(row.get("failure_code"))) {
-                                        LOG.info(
-                                                "Stream capture collection held scope={}"
-                                                        + " blocker={}",
-                                                scope,
-                                                blocker);
-                                    }
-                                    jdbc.update(
-                                            "UPDATE ma_operation SET failure_code = ?, available_at = ?, gmt_modified = ? WHERE operation_ref = ?",
-                                            blocker,
-                                            next,
-                                            now,
-                                            operationKey(tenant, scope));
-                                    return null;
-                                }
-                                long generation =
-                                        ToolPublicationRetentionStore.number(
-                                                        row, "claim_generation")
-                                                + 1;
-                                jdbc.update(
-                                        "UPDATE ma_operation SET claim_generation = ?, claim_owner = ?, claim_until = ?, failure_code = NULL, state = 'LEASED', gmt_modified = ? WHERE operation_ref = ?",
-                                        generation,
-                                        owner,
-                                        now + CLAIM_MILLIS,
-                                        now,
-                                        operationKey(tenant, scope));
-                                return new Claim(
-                                        scope,
-                                        tenant,
-                                        session,
-                                        generation,
-                                        body.path("cursor").asText(""));
-                            });
+            Claim claim = claim((String) candidate.get("tenant_id"), (String) candidate.get("session_id"));
             if (claim != null) {
                 return claim;
             }
@@ -297,7 +249,60 @@ public final class SessionResourceCollectionCollector {
         return null;
     }
 
-    private String blocker(String tenant, String session, long now, java.util.Map<String, Object> head) {
+    Claim claim(String tenant, String session) {
+        String key = operationKey(tenant, session);
+        return JdbcManagedSessionStore.skipContended(transactions, status -> {
+            var head = ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(jdbc, tenant, session);
+            var rows = jdbc.query(
+                    "SELECT " + ManagedSchemaProjection.OPERATION.columns() + ", claim_until AS claim_until_epoch"
+                            + " FROM ma_operation WHERE operation_ref = ? AND operation_kind = 'SESSION_RESOURCE_GC'"
+                            + " AND tenant_id = ? AND session_id = ? FOR UPDATE",
+                    (result, index) -> ManagedSchemaRows.read(result), key, tenant, session);
+            if (rows.isEmpty()) {
+                return null;
+            }
+            var row = rows.getFirst();
+            long now = ToolPublicationRetentionStore.now(jdbc);
+            long available = ToolPublicationRetentionStore.number(row, "available_at");
+            if ("SUCCEEDED".equals(row.get("state")) || available < 0 || available > now) {
+                return null;
+            }
+            Number until = (Number) row.get("claim_until_epoch");
+            if (row.get("claim_owner") != null && !owner.equals(row.get("claim_owner"))
+                    && until != null && until.longValue() > now) {
+                return null;
+            }
+            String blocker = blocker(tenant, session, now, head);
+            if (blocker != null) {
+                long next = nextCheck(tenant, session, now, blocker);
+                if (!blocker.equals(row.get("failure_code"))) {
+                    LOG.info("Session resource collection held tenant={} session={} blocker={}", tenant, session, blocker);
+                }
+                jdbc.update("UPDATE ma_operation SET failure_code = ?, available_at = ?, gmt_modified = ? WHERE operation_ref = ?",
+                        blocker, next, now, key);
+                return null;
+            }
+            long generation = ToolPublicationRetentionStore.number(row, "claim_generation") + 1;
+            jdbc.update("UPDATE ma_operation SET claim_generation = ?, claim_owner = ?, claim_until = ?,"
+                            + " failure_code = NULL, state = 'LEASED', gmt_modified = ? WHERE operation_ref = ?",
+                    generation, owner, now + CLAIM_MILLIS, now, key);
+            return new Claim(session, tenant, session, generation, progress(row).path("cursor").asText(""));
+        });
+    }
+
+    private long nextCheck(String tenant, String session, long now, String blocker) {
+        return switch (blocker) {
+            case "recovery_protected", "external_storage_present" -> now + PROTECTED_RECHECK_MILLIS;
+            case "grace_period" -> Math.addExact(jdbc.queryForObject(
+                    "SELECT retired_at FROM ma_session WHERE tenant_id = ? AND session_id = ?", Long.class, tenant, session),
+                    properties.getToolPublication().getDeletionGrace().toMillis());
+            case "reader_active" -> Math.min(now + CLAIM_MILLIS,
+                    ToolPublicationRetentionStore.earliestReadLeaseExpiry(jdbc, tenant, session));
+            default -> now + CLAIM_MILLIS;
+        };
+    }
+
+    private String blocker(String tenant, String session, long now, Map<String, Object> head) {
         var roots =
                 jdbc.query(
                         "SELECT retired_at, is_recovery_protected FROM ma_session WHERE tenant_id = ?"
@@ -319,6 +324,9 @@ public final class SessionResourceCollectionCollector {
         // creation.
         if (head != null && !"DELETED".equals(head.get("state"))) {
             return "session_head_live";
+        }
+        if (mysqlOnly && hasExternalStorage(tenant, session)) {
+            return "external_storage_present";
         }
         long leases =
                 jdbc.queryForObject(
@@ -353,6 +361,17 @@ public final class SessionResourceCollectionCollector {
         return recoveryInFlight(tenant, session, false) ? "recovery_active" : null;
     }
 
+    private boolean hasExternalStorage(String tenant, String session) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM ma_resource WHERE tenant_id = ? AND session_id = ?"
+                        + " AND (storage_kind <> 'MYSQL_INLINE' OR object_key IS NOT NULL"
+                        + " OR object_version_id IS NOT NULL OR encryption_key_id IS NOT NULL"
+                        + " OR capture_object_key IS NOT NULL OR publication_id IS NOT NULL))"
+                        + " OR EXISTS (SELECT 1 FROM ma_output_capture WHERE tenant_id = ? AND session_id = ?)"
+                        + " OR EXISTS (SELECT 1 FROM ma_journal_pack WHERE tenant_id = ? AND session_id = ?)",
+                Boolean.class, tenant, session, tenant, session, tenant, session));
+    }
+
     private boolean recoveryInFlight(String tenant, String session, boolean locking) {
         return !jdbc.query(
                         "SELECT w.operation_ref FROM ma_operation_work w JOIN ma_operation o ON"
@@ -365,9 +384,8 @@ public final class SessionResourceCollectionCollector {
 
     private Boolean page(Claim claim) {
         // Session locks precede the ledger row lock, matching claim()'s order.
-        JdbcManagedSessionStore.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(
-                jdbc, claim.tenant(), JdbcManagedSessionStore.GUARD_ACQUIRE_TIMEOUT_SECONDS));
-        var head = ToolPublicationRetentionStore.lockSessionHead(jdbc, claim.tenant(), claim.session());
+        var head = ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(
+                jdbc, claim.tenant(), claim.session());
         var row =
                 jdbc.query(
                                 "SELECT " + ManagedSchemaProjection.OPERATION.columns() + ", claim_until AS claim_until_epoch FROM ma_operation WHERE operation_ref = ? AND operation_kind = 'SESSION_RESOURCE_GC' FOR UPDATE",
@@ -401,7 +419,7 @@ public final class SessionResourceCollectionCollector {
         var rows = jdbc.query(RESOURCE_PAGE, (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow), claim.tenant(),
                 claim.session(), claim.cursor());
         long bytes = 0;
-        var ids = new java.util.ArrayList<String>(PAGE_ROWS);
+        var ids = new ArrayList<String>(PAGE_ROWS);
         String cursor = claim.cursor();
         boolean more = rows.size() > PAGE_ROWS;
         for (var candidate : rows.subList(0, Math.min(rows.size(), PAGE_ROWS))) {
@@ -424,11 +442,11 @@ public final class SessionResourceCollectionCollector {
         }
         long freed = 0;
         if (!ids.isEmpty()) {
-            var args = new java.util.ArrayList<Object>(ids.size() + 2);
+            var args = new ArrayList<Object>(ids.size() + 2);
             args.add(claim.tenant());
             args.add(claim.session());
             args.addAll(ids);
-            String in = String.join(", ", java.util.Collections.nCopies(ids.size(), "?"));
+            String in = String.join(", ", Collections.nCopies(ids.size(), "?"));
             // Retirement fences new references; only this operation can collect these SQL bodies.
             jdbc.update(
                     "UPDATE ma_resource SET state = 'COLLECTED', inline_bytes = NULL,"
@@ -475,7 +493,7 @@ public final class SessionResourceCollectionCollector {
     private boolean deleteArtifactBatch(String tenant, String session) {
         String scope = JdbcManagedToolResultStore.scope(tenant, session);
         var artifacts = jdbc.query("SELECT artifact_id FROM ma_artifact WHERE scope_ref = ?"
-                        + " ORDER BY creation_sequence, artifact_id LIMIT ? FOR UPDATE",
+                        + " ORDER BY creation_sequence, artifact_id LIMIT ?",
                 (row, index) -> row.getString(1), scope, PAGE_ROWS);
         for (String artifact : artifacts) {
             jdbc.update(
@@ -494,20 +512,16 @@ public final class SessionResourceCollectionCollector {
 
     private void defer(Claim claim) {
         transactions.executeWithoutResult(
-                status -> {
-                    ToolPublicationRetentionStore.lockGenericSession(
-                            jdbc, claim.tenant(), claim.session());
-                    jdbc.update(
-                            "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL,"
-                                + " available_at = ?, failure_code = 'collection_retry', state ="
-                                + " 'PENDING' WHERE operation_ref = ? AND operation_kind ="
-                                + " 'SESSION_RESOURCE_GC' AND claim_owner = ? AND claim_generation"
-                                + " = ?",
-                            ToolPublicationRetentionStore.now(jdbc) + CLAIM_MILLIS,
-                            operationKey(claim.tenant(), claim.scope()),
-                            owner,
-                            claim.generation());
-                });
+                status -> jdbc.update(
+                        "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", claim_owner = NULL, claim_until = NULL,"
+                            + " available_at = ?, failure_code = 'collection_retry', state ="
+                            + " 'PENDING' WHERE operation_ref = ? AND operation_kind ="
+                            + " 'SESSION_RESOURCE_GC' AND claim_owner = ? AND claim_generation"
+                            + " = ?",
+                        ToolPublicationRetentionStore.now(jdbc) + CLAIM_MILLIS,
+                        operationKey(claim.tenant(), claim.scope()),
+                        owner,
+                        claim.generation()));
     }
 
     record Claim(String scope, String tenant, String session, long generation, String cursor) {}

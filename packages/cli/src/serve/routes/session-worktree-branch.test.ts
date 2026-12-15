@@ -18,14 +18,16 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
 import { afterAll, describe, expect, it } from 'vitest';
+import type { ChatRecord } from '@qwen-code/qwen-code-core';
 import {
   GitWorktreeService,
-  SessionService,
   createWorktreeSessionMarkerExclusive,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
   readWorktreeSessionStrict,
   writeWorktreeSession,
-  type ChatRecord,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,
@@ -76,6 +78,13 @@ function makeFixture() {
       if (!summary) throw new SessionNotFoundError(sessionId);
       return summary;
     },
+    getSessionExecutionSnapshot: () => ({
+      workspaceCwd: workspaceDir,
+      effectiveCwd: workspaceDir,
+      worktree: undefined,
+    }),
+    setSessionResetPending: () => {},
+    clearSessionResetPending: () => {},
     setSessionWorktree: (...args: unknown[]) => {
       setSessionWorktreeCalls.push(args);
     },
@@ -88,8 +97,14 @@ function makeFixture() {
     sessionRuntimeBaseDir: runtimeBaseDir,
     primary: true,
     trusted: true,
+    routeFileSystemFactory: { sshWorkspace: false },
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
     bridge,
-  } as WorkspaceRuntime;
+  } as unknown as WorkspaceRuntime;
   const app = express();
   app.use(express.json());
   const registry = createWorkspaceRegistry([runtime]);
@@ -378,5 +393,74 @@ describe('POST /session/:id/worktree-branch', () => {
     expect(res.status).toBe(409);
     expect(res.body.code).toBe('branch_while_prompt_active');
     expect(fixture.setSessionWorktreeCalls).toHaveLength(0);
+  });
+
+  it('POST /session maps .git/index.lock to typed 409 without leaking host paths', async () => {
+    const fixture = makeFixture();
+    const lockPath = path.join(fixture.workspaceDir, '.git', 'index.lock');
+    writeFileSync(path.join(fixture.workspaceDir, 'README.md'), 'dirty\n');
+
+    writeFileSync(lockPath, '');
+    try {
+      const liveRes = await request(fixture.app)
+        .post('/session')
+        .send({ worktree: {} });
+      expect(liveRes.status).toBe(409);
+      expect(liveRes.body).toMatchObject({
+        code: 'worktree_git_locked',
+        stale: false,
+        lockPath: '.git/index.lock',
+      });
+      expect(String(liveRes.body.error)).toContain('Wait for it to finish');
+      expect(JSON.stringify(liveRes.body)).not.toContain(fixture.workspaceDir);
+    } finally {
+      rmSync(lockPath, { force: true });
+    }
+  });
+
+  it('POST /session/:id/worktree-handoff maps .git/index.lock to 409 with sessionId and redacted lockPath', async () => {
+    const fixture = makeFixture();
+    fixture.writeTranscript();
+    fixture.summaries.set(fixture.sessionId, { hasActivePrompt: false });
+    const lockPath = path.join(fixture.workspaceDir, '.git', 'index.lock');
+    writeFileSync(path.join(fixture.workspaceDir, 'README.md'), 'dirty\n');
+    writeFileSync(lockPath, '');
+    try {
+      const res = await request(fixture.app)
+        .post(`/session/${fixture.sessionId}/worktree-handoff`)
+        .send({ to: 'worktree' });
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({
+        code: 'worktree_git_locked',
+        stale: false,
+        lockPath: '.git/index.lock',
+        sessionId: fixture.sessionId,
+      });
+      expect(JSON.stringify(res.body)).not.toContain(fixture.workspaceDir);
+    } finally {
+      rmSync(lockPath, { force: true });
+    }
+  });
+
+  it('POST /session/:id/branch maps .git/index.lock to typed 409 without leaking host paths (R1-6)', async () => {
+    const fixture = makeFixture();
+    fixture.writeTranscript();
+    const lockPath = path.join(fixture.workspaceDir, '.git', 'index.lock');
+    writeFileSync(path.join(fixture.workspaceDir, 'README.md'), 'dirty\n');
+    writeFileSync(lockPath, '');
+    try {
+      const res = await request(fixture.app)
+        .post(`/session/${fixture.sessionId}/branch`)
+        .send({ worktree: {} });
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({
+        code: 'worktree_git_locked',
+        stale: false,
+        lockPath: '.git/index.lock',
+      });
+      expect(JSON.stringify(res.body)).not.toContain(fixture.workspaceDir);
+    } finally {
+      rmSync(lockPath, { force: true });
+    }
   });
 });
