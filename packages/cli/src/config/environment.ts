@@ -336,9 +336,7 @@ export function isFileSourcedEnvKey(key: string): boolean {
  * `~/.env`). `??=` ensures the first file to define a key wins, matching
  * dotenv's first-occurrence-wins semantics used elsewhere.
  */
-export function getHomeEnvFallbackVars(
-  onReadError?: (message: string) => void,
-): Record<string, string> {
+export function getHomeEnvFallbackPaths(): string[] {
   const globalQwenDir = Storage.getGlobalQwenDir();
   const candidates = [path.join(globalQwenDir, '.env')];
   // When QWEN_HOME is set, skip ~/.env to avoid surprise cross-contamination
@@ -348,9 +346,14 @@ export function getHomeEnvFallbackVars(
   if (!process.env['QWEN_HOME']) {
     candidates.push(path.join(path.dirname(globalQwenDir), '.env'));
   }
+  return candidates;
+}
 
+export function getHomeEnvFallbackVars(
+  onReadError?: (message: string) => void,
+): Record<string, string> {
   const result: Record<string, string> = {};
-  for (const candidate of candidates) {
+  for (const candidate of getHomeEnvFallbackPaths()) {
     if (!fs.existsSync(candidate)) {
       continue;
     }

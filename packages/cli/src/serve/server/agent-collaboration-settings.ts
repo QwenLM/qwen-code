@@ -5,11 +5,13 @@
  */
 
 import * as os from 'node:os';
-import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { preResolveHomeEnvOverrides } from '../../config/environment.js';
+import {
+  getHomeEnvFallbackPaths,
+  preResolveHomeEnvOverrides,
+} from '../../config/environment.js';
 import { getOperatorSettingsPaths } from '../../config/execution-sandbox-settings.js';
 import {
   getSystemDefaultsPath,
@@ -53,8 +55,7 @@ function globalSettingsFingerprint(): string | null {
         getSystemSettingsPath(),
         getSystemDefaultsPath(),
         userSettingsPath,
-        ...(process.env['QWEN_HOME'] ? [] : [path.join(homeDir, '.env')]),
-        path.join(path.dirname(userSettingsPath), '.env'),
+        ...getHomeEnvFallbackPaths(),
         ...getOperatorSettingsPaths(),
       ]),
     ];
