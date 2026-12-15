@@ -433,6 +433,63 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
     expect(chat.getHistory().length).toBe(beforeLength + 1);
   });
 
+  it('does not commit a summary that resolves after the request was cancelled', async () => {
+    chat.setHistory(buildPollingHistory());
+    const beforeLength = chat.getHistory().length;
+    const controller = new AbortController();
+    vi.spyOn(ChatCompressionService.prototype, 'compress')
+      .mockResolvedValueOnce({
+        newHistory: null,
+        info: {
+          originalTokenCount: 100,
+          newTokenCount: 100,
+          compressionStatus: CompressionStatus.NOOP,
+        },
+      })
+      // The cancellation lands while the side-query is in flight but the
+      // summary still resolves. Committing it would replace the rejected
+      // turns after the caller already gave up on them.
+      .mockImplementationOnce(async () => {
+        controller.abort(new DOMException('Aborted', 'AbortError'));
+        return {
+          newHistory: [
+            userText('<state_snapshot>Job demo is done</state_snapshot>'),
+            {
+              role: 'model',
+              parts: [{ text: 'Got it. Thanks for the additional context!' }],
+            },
+          ],
+          info: {
+            originalTokenCount: 500,
+            newTokenCount: 120,
+            compressionStatus: CompressionStatus.COMPRESSED,
+            triggerReason: 'repetitive_tool_calls',
+          },
+        };
+      });
+    streamMock().mockRejectedValueOnce(repetitiveError());
+
+    const stream = await chat.sendMessageStream(
+      'qwen3.7-plus',
+      {
+        message: 'What is the latest status?',
+        config: { abortSignal: controller.signal },
+      },
+      'cancel-after-compact-resolves',
+    );
+    const events: StreamEvent[] = [];
+    const drain = (async () => {
+      for await (const event of stream) events.push(event);
+    })();
+    await expect(drain).rejects.toThrow(/Aborted/);
+
+    expect(
+      events.filter((e) => e.type === StreamEventType.COMPRESSED),
+    ).toHaveLength(0);
+    expect(chat.getHistory().length).toBe(beforeLength + 1);
+    expect(hasRepeatedToolSequence(chat.getHistory())).toBe(true);
+  });
+
   it('prevents recursive recovery on retries or background notifications after failure until manual reset', async () => {
     chat.setHistory(buildPollingHistory());
     const noopResult = {

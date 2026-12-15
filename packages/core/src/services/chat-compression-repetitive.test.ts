@@ -258,4 +258,47 @@ describe('ChatCompressionService repetitive tool calls recovery (#20673)', () =>
     ).toBe(false);
     expect(textOf(capturedCalls[1]!)).toContain('#3 (latest): done');
   });
+
+  it('admits a summary larger than the short polling history it replaces', async () => {
+    const generateText = vi.fn().mockResolvedValue({
+      text:
+        '<state_snapshot><overall_goal>Monitor job demo until it finishes</overall_goal>' +
+        '<current_state>' +
+        'get_status({"job":"demo"}) was polled three times, in execution order. ' +
+        '#1 returned "queued": the scheduler had accepted the job but no worker had claimed it yet. ' +
+        '#2 returned "running": a worker had claimed the job and it was mid-execution, reporting no partial output. ' +
+        '#3 (latest) returned "done": the job finished successfully, so no further polling is required. ' +
+        'No other tool was called and no error was observed at any point, so the only outstanding work is to ' +
+        'report the final status of job demo to the user from the latest completed result.' +
+        '</current_state></state_snapshot>',
+      usage: {
+        promptTokenCount: 250,
+        candidatesTokenCount: 320,
+        totalTokenCount: 570,
+      },
+    });
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      generateText,
+    } as unknown as BaseLlmClient);
+
+    const result = await service.compress(makeChat(pollingHistory()), {
+      promptId: 'repetitive-inflated-summary',
+      force: true,
+      config: mockConfig,
+      consecutiveFailures: 0,
+      originalTokenCount: 120,
+      trigger: 'auto',
+      repetitiveToolCalls: true,
+    });
+
+    // A structured summary of a three-call polling loop can be larger than the
+    // terse turns it replaces. Rejecting it as inflated would leave the
+    // rejected sequence in place with no automatic way out, so this trigger
+    // admits any summary that still fits the model's window.
+    expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(result.info.triggerReason).toBe('repetitive_tool_calls');
+    expect(result.info.newTokenCount).toBeGreaterThan(
+      result.info.originalTokenCount,
+    );
+  });
 });
