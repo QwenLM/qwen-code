@@ -10,6 +10,7 @@ import {
   McpClientManager,
 } from './mcp-client-manager.js';
 import { McpClient, MCPServerStatus } from './mcp-client.js';
+import { stubLiveClient } from './mcp-client-manager-test-helpers.js';
 import { ToolRegistry } from './tool-registry.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { PromptRegistry } from '../prompts/prompt-registry.js';
@@ -45,6 +46,56 @@ describe('McpClientManager — channel_loop shadowedSettings', () => {
     );
     return { config, manager, toolRegistry };
   }
+
+  it.each([
+    { change: 'disconnect', metadata: {} },
+    { change: 'includeTools', metadata: { includeTools: [] } },
+    { change: 'excludeTools', metadata: { excludeTools: ['list'] } },
+    { change: 'trust', metadata: { trust: true } },
+  ])(
+    'replaces the SDK binding after a change to $change',
+    async ({ change, metadata }) => {
+      const { manager, config } = setupManager({});
+      const client = stubLiveClient();
+      const name = 'channel_loop';
+      await manager.addRuntimeMcpServer(name, { type: 'sdk' }, 'channel', {
+        firstParty: true,
+      });
+      if (change === 'disconnect') {
+        client.getStatus.mockReturnValue(MCPServerStatus.DISCONNECTED);
+      }
+      const replacement = stubLiveClient();
+      const updated = { type: 'sdk', ...metadata } as const;
+      await expect(
+        manager.addRuntimeMcpServer(name, updated, 'channel', {
+          firstParty: true,
+        }),
+      ).resolves.toMatchObject({ replaced: true });
+      expect(client.disconnect).toHaveBeenCalledOnce();
+      expect(replacement.connect).toHaveBeenCalledOnce();
+      expect(config.getRuntimeMcpServers()[name]).toEqual(updated);
+    },
+  );
+
+  it('rechecks exclusions, allowlists and live conflicts on an unchanged binding', async () => {
+    const { manager, config } = setupManager({});
+    const register = () =>
+      manager.addRuntimeMcpServer('channel_loop', { type: 'sdk' }, 'channel', {
+        firstParty: true,
+      });
+    await register();
+    config.setExcludedMcpServers(['channel_loop']);
+    await expect(register()).rejects.toThrow('excludedMcpServers');
+    config.setExcludedMcpServers([]);
+    config.setAllowedMcpServers(['other']);
+    await expect(register()).rejects.toThrow('allowedMcpServers');
+    config.setAllowedMcpServers(undefined);
+    config.setMcpServers({ channel_loop: { command: 'custom-cmd' } });
+    await expect(register()).resolves.toMatchObject({
+      replaced: false,
+      shadowedLiveSettings: true,
+    });
+  });
 
   describe.each([true, false])(
     'with lightweight config = %s',

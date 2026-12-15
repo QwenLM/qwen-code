@@ -128,7 +128,10 @@ describe('DaemonChannelBridge — channel_loop MCP reconciliation & notices', ()
     async (scenario) => {
       const events = new EventQueue();
       const session = createFakeSession(events);
-      const register = vi.fn().mockResolvedValue(undefined);
+      const register = vi
+        .fn<DaemonChannelLoopMcpHost['register']>()
+        .mockResolvedValue(undefined);
+      const listing = Promise.withResolvers<string>();
       const unregister = vi.fn();
       const conflict = new Error(
         'channel loop MCP server conflicts with a configured MCP server',
@@ -142,7 +145,7 @@ describe('DaemonChannelBridge — channel_loop MCP reconciliation & notices', ()
       });
       bridge.registerChannelLoopToolHandler({
         create: vi.fn(),
-        list: vi.fn(),
+        list: () => listing.promise,
         cancel: vi.fn(),
       });
       const notice = vi.fn();
@@ -179,12 +182,28 @@ describe('DaemonChannelBridge — channel_loop MCP reconciliation & notices', ()
           notice.mockClear();
         }
         stderr.mockClear();
+        const inFlight =
+          scenario === 'unrelated change'
+            ? register.mock.calls[0][1]({
+                jsonrpc: '2.0',
+                id: 1,
+                method: 'tools/call',
+                params: { name: 'channel_loop_list', arguments: {} },
+              })
+            : undefined;
         reload();
         await waitFor(() =>
           expect(register).toHaveBeenCalledTimes(
             scenario === 'new conflict' ? 3 : 2,
           ),
         );
+        if (scenario === 'unrelated change') {
+          listing.resolve('still connected');
+          await expect(inFlight).resolves.toMatchObject({
+            id: 1,
+            result: { content: [{ type: 'text', text: 'still connected' }] },
+          });
+        }
         await expect(bridge.prompt(session.sessionId, 'hello')).resolves.toBe(
           'Model text',
         );

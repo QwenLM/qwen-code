@@ -1502,6 +1502,7 @@ export class McpClientManager {
         return;
       }
       this.clients.delete(serverName);
+      this.connectedConfigKeys.delete(serverName);
       // Purge the OLD config's tools/prompts before rediscovery. `discover()`
       // only adds/overwrites by name and never purges, and `disconnect()`
       // doesn't touch the registries — so when this path reconnects a server
@@ -3399,11 +3400,10 @@ export class McpClientManager {
     const isFirstPartyWildcardExemptAdd =
       isFirstPartyBindingCandidate && !this.cliConfig.isSafeMode?.();
 
-    if (
-      (this.cliConfig.hasFirstPartyRuntimeMcpBinding?.(name) ??
-        this.cliConfig.isFirstPartyRuntimeMcpServer?.(name)) &&
-      !isFirstPartyBindingCandidate
-    ) {
+    const hasFirstPartyBinding =
+      this.cliConfig.hasFirstPartyRuntimeMcpBinding?.(name) ??
+      this.cliConfig.isFirstPartyRuntimeMcpServer?.(name);
+    if (hasFirstPartyBinding && !isFirstPartyBindingCandidate) {
       throw new InvalidMcpConfigError(
         name,
         `server '${name}' is bound as a first-party runtime server and cannot be replaced`,
@@ -3475,9 +3475,6 @@ export class McpClientManager {
         !isPendingSettings;
     }
 
-    // Check for idempotent replace: same name + same fingerprint means
-    // no pool churn needed. Compare against the existing pooled
-    // connection (if any).
     const newConnId = connectionIdOf(name, config);
     const ifAbsent =
       (config as MCPServerConfig & Record<string, unknown>)[
@@ -3504,13 +3501,22 @@ export class McpClientManager {
       }
     }
     const existingConn = this.pooledConnections.get(name);
-    if (existingConn && existingConn.transportId === newConnId) {
+    // SDK clients have no pooled session view to refresh. Reuse a binding
+    // only when discovery completed with the same filters and trust.
+    const reuseBinding =
+      !existingConn &&
+      hasFirstPartyBinding &&
+      !this.pendingTerminationRollback.has(name) &&
+      this.clients.get(name)?.getStatus() === MCPServerStatus.CONNECTED &&
+      this.connectedConfigKeys.get(name) ===
+        this.singleSessionConnectedKeyOf(name, config);
+    if (existingConn?.transportId === newConnId || reuseBinding) {
       this.pendingTerminationRollback.delete(name);
       this.bumpServerMutationEpoch(name);
       // Same fingerprint — refresh the session projection, then persist the
       // Config overlay. Refreshing first leaves the overlay untouched when
       // the refresh throws, mirroring the spawn-failure rollback below.
-      existingConn.updateConfig(config);
+      existingConn?.updateConfig(config);
       this.cliConfig.addRuntimeMcpServer(name, config, {
         firstParty: isFirstPartyBindingCandidate,
       });
