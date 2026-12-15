@@ -54,6 +54,18 @@ const RETRY_DELAY_MS = 2_000;
 // patience; re-probing at the ceiling is cheap and self-correcting.
 const MAX_RETRY_DELAY_MS = 30_000;
 
+interface PublicOAuthProvider {
+  id: string;
+  type: 'github' | 'oidc';
+  label: string;
+}
+
+interface PublicOAuthConfig {
+  enabled: boolean;
+  allowBearer: boolean;
+  providers: PublicOAuthProvider[];
+}
+
 interface AuthCopy {
   heading: string;
   connecting: string;
@@ -80,6 +92,16 @@ interface AuthCopy {
   remoteAddCancel: string;
   connectionAddCancel: string;
   pairingFailed: string;
+  oauthSignInPrompt: string;
+  oauthSignInWith: (label: string) => string;
+  oauthUseBearer: string;
+  oauthHideBearer: string;
+  oauthHint: string;
+  oauthErrorAccessDenied: string;
+  oauthErrorInvalidState: string;
+  oauthErrorNotAuthorized: string;
+  oauthErrorProviderError: string;
+  oauthErrorSessionUnavailable: string;
 }
 
 // This gate renders before the app (and therefore before its I18nProvider), so
@@ -120,6 +142,21 @@ const EN_COPY: AuthCopy = {
   connectionAddCancel: 'Cancel adding connection',
   retry: 'Retry',
   hint: 'This token grants full access to the daemon. Only enter it on a page you opened from the daemon terminal or its QR code.',
+  oauthSignInPrompt: 'Sign in with a configured OAuth provider to continue.',
+  oauthSignInWith: (label) => `Sign in with ${label}`,
+  oauthUseBearer: 'Use bearer token instead',
+  oauthHideBearer: 'Hide bearer token form',
+  oauthHint:
+    'OAuth login issues an HttpOnly browser session cookie bound to this daemon origin.',
+  oauthErrorAccessDenied: 'OAuth sign-in was cancelled or denied.',
+  oauthErrorInvalidState:
+    'OAuth sign-in expired or could not be verified. Try signing in again.',
+  oauthErrorNotAuthorized:
+    'Your account is not in this daemon’s OAuth allowlist.',
+  oauthErrorProviderError:
+    'OAuth sign-in failed while contacting the identity provider. Try again.',
+  oauthErrorSessionUnavailable:
+    'OAuth session could not be created. Try signing in again.',
 };
 
 const COPY: Record<WebShellLanguage, AuthCopy> = {
@@ -156,6 +193,17 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
     connectionAddCancel: '取消新增連線',
     retry: '重試',
     hint: '該令牌擁有守護程序的完整訪問權限。請僅在從守護程序終端或其二維碼開啟的頁面中輸入。',
+    oauthSignInPrompt: '請使用已設定的 OAuth 身分提供者登入以繼續。',
+    oauthSignInWith: (label) => `使用 ${label} 登入`,
+    oauthUseBearer: '改用 Bearer token 連線',
+    oauthHideBearer: '收起 Bearer token 表單',
+    oauthHint:
+      'OAuth 登入會簽發綁定至此守護程序來源的 HttpOnly 瀏覽器會話 Cookie。',
+    oauthErrorAccessDenied: 'OAuth 登入已取消或被拒絕。',
+    oauthErrorInvalidState: 'OAuth 登入狀態已過期或驗證失敗，請重新登入。',
+    oauthErrorNotAuthorized: '你的帳號不在此守護程序的 OAuth 允許名單中。',
+    oauthErrorProviderError: '連線至身分提供者時發生 OAuth 錯誤，請重試。',
+    oauthErrorSessionUnavailable: '無法建立 OAuth 會話，請重新登入。',
   },
   'zh-CN': {
     pairingFailed:
@@ -189,6 +237,17 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
     connectionAddCancel: '取消添加连接',
     retry: '重试',
     hint: '该令牌拥有守护进程的完整访问权限。请仅在从守护进程终端或其二维码打开的页面中输入。',
+    oauthSignInPrompt: '请使用已配置的 OAuth 身份提供商登录以继续。',
+    oauthSignInWith: (label) => `使用 ${label} 登录`,
+    oauthUseBearer: '改用 Bearer token 连接',
+    oauthHideBearer: '收起 Bearer token 表单',
+    oauthHint:
+      'OAuth 登录会签发绑定到当前守护进程来源的 HttpOnly 浏览器会话 Cookie。',
+    oauthErrorAccessDenied: 'OAuth 登录已取消或被拒绝。',
+    oauthErrorInvalidState: 'OAuth 登录状态已过期或校验失败，请重新登录。',
+    oauthErrorNotAuthorized: '你的账号不在当前守护进程的 OAuth 白名单中。',
+    oauthErrorProviderError: '联系身份提供商时发生 OAuth 错误，请重试。',
+    oauthErrorSessionUnavailable: '无法创建 OAuth 会话，请重新登录。',
   },
   ru: {
     pairingFailed:
@@ -227,8 +286,120 @@ const COPY: Record<WebShellLanguage, AuthCopy> = {
     connectionAddCancel: 'Отменить добавление подключения',
     retry: 'Повторить',
     hint: 'Этот токен даёт полный доступ к демону. Вводите его только на странице, которую вы открыли из терминала демона или по его QR-коду.',
+    oauthSignInPrompt:
+      'Войдите через настроенного провайдера OAuth, чтобы продолжить.',
+    oauthSignInWith: (label) => `Войти через ${label}`,
+    oauthUseBearer: 'Использовать bearer-токен',
+    oauthHideBearer: 'Скрыть форму bearer-токена',
+    oauthHint:
+      'Вход через OAuth выдаёт HttpOnly cookie сессии браузера, привязанный к источнику этого демона.',
+    oauthErrorAccessDenied: 'Вход через OAuth отменён или отклонён.',
+    oauthErrorInvalidState:
+      'Состояние входа OAuth истекло или не прошло проверку. Попробуйте войти снова.',
+    oauthErrorNotAuthorized:
+      'Ваша учётная запись отсутствует в списке разрешённых OAuth для этого демона.',
+    oauthErrorProviderError:
+      'Ошибка OAuth при обращении к провайдеру учётных записей. Повторите попытку.',
+    oauthErrorSessionUnavailable:
+      'Не удалось создать OAuth-сессию. Попробуйте войти снова.',
+  },
+  ar: {
+    pairingFailed:
+      'فشل الاقتران أو انتهت صلاحية رمز QR. امسح رمز QR جديداً، أو أدخل رمز الخادم الخفي.',
+    heading: 'الاتصال بـ Qwen Code',
+    connecting: 'جارٍ الاتصال…',
+    starting: 'الخادم الخفي قيد التشغيل…',
+    unreachable: 'تعذر الوصول إلى الخادم الخفي. جارٍ إعادة المحاولة…',
+    remoteUnreachable:
+      'تعذر الوصول إلى الخادم الخفي. جارٍ إعادة المحاولة… لا يستطيع المتصفح التمييز بين فشل الشبكة أو الشهادة أو المصادر المشتركة. راجع إعداد الاتصال البعيد أدناه.',
+    notReady: 'الخادم الخفي غير جاهز بعد. جارٍ إعادة المحاولة…',
+    startFailed: 'فشل بدء تشغيل الخادم الخفي.',
+    invalidToken:
+      'الرمز غير صالح أو منتهي الصلاحية. انسخ الرمز الحالي من إعدادات الاتصال البعيد للخادم أو مخرجات البدء.',
+    enterToken:
+      'أدخل bearer token من إعدادات الاتصال البعيد للخادم أو مخرجات البدء.',
+    policyBlocked:
+      'رفض الخادم أو الوكيل الطلب (HTTP 403). تحقق من قواعد الوصول وسياسة Host وأصول الصفحات المسموح بها في إعدادات الاتصال البعيد.',
+    invalidAddress: 'عنوان الخادم الخفي غير صالح. أدخل أصل HTTP أو HTTPS.',
+    mixedContent:
+      'لا يمكن لهذه الصفحة الآمنة HTTPS الاتصال بخادم خفي بعيد عبر HTTP. استخدم عنوان HTTPS للخدمة البعيدة.',
+    addressChanged:
+      'تم إيقاف الاتصال مؤقتاً. اختر اتصال لاستخدام العنوان المُدخل.',
+    confirmTarget:
+      'تشير هذه الصفحة إلى خادم خفي لم يتصل به هذا المتصفح من قبل. اتصل فقط إذا كنت تثق به.',
+    remoteHint:
+      'يُرسل الرمز إلى العنوان المعروض أعلاه. أدخل فقط رمزاً صادراً عن ذلك الخادم الخفي.',
+    switchUnavailable:
+      'تخزين المتصفح غير متاح، لذا تعذر نقل الرمز إلى ذلك الخادم الخفي.',
+    addressLabel: 'عنوان الخادم الخفي',
+    tokenLabel: 'Bearer token (اختياري)',
+    connect: 'اتصال',
+    local: 'العودة إلى مساحات العمل المحلية',
+    remoteAddCancel: 'إلغاء إضافة مساحة العمل',
+    connectionAddCancel: 'إلغاء إضافة الاتصال',
+    retry: 'إعادة المحاولة',
+    hint: 'يمنح هذا الرمز صلاحية الوصول الكاملة للخادم الخفي. أدخله فقط في صفحة فتحتها من طرفية الخادم الخفي أو رمز QR الخاص به.',
+    oauthSignInPrompt: 'سجّل الدخول عبر مزوّد OAuth مُعدّ للمتابعة.',
+    oauthSignInWith: (label) => `تسجيل الدخول عبر ${label}`,
+    oauthUseBearer: 'استخدام bearer token بدلاً من ذلك',
+    oauthHideBearer: 'إخفاء نموذج bearer token',
+    oauthHint:
+      'يصدر تسجيل الدخول عبر OAuth ملف تعريف ارتباط HttpOnly لجلسة المتصفح مرتبطاً بأصل هذا الخادم الخفي.',
+    oauthErrorAccessDenied: 'تم إلغاء تسجيل الدخول عبر OAuth أو رفضه.',
+    oauthErrorInvalidState:
+      'انتهت صلاحية حالة تسجيل الدخول عبر OAuth أو تعذر التحقق منها. حاول مجدداً.',
+    oauthErrorNotAuthorized:
+      'حسابك غير مدرج في قائمة السماح الخاصة بـ OAuth لهذا الخادم الخفي.',
+    oauthErrorProviderError:
+      'فشل تسجيل الدخول عبر OAuth أثناء الاتصال بمزوّد الهوية. حاول مجدداً.',
+    oauthErrorSessionUnavailable:
+      'تعذر إنشاء جلسة OAuth. حاول تسجيل الدخول مجدداً.',
   },
 };
+
+function consumeOAuthErrorFromUrl(): string | undefined {
+  try {
+    const url = new URL(window.location.href);
+    const code = url.searchParams.get('oauth_error');
+    if (!code) return undefined;
+    url.searchParams.delete('oauth_error');
+    window.history.replaceState(window.history.state, '', url);
+    return code;
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveOAuthErrorCopy(copy: AuthCopy, code: string): string {
+  switch (code) {
+    case 'access_denied':
+      return copy.oauthErrorAccessDenied;
+    case 'invalid_state':
+      return copy.oauthErrorInvalidState;
+    case 'not_authorized':
+      return copy.oauthErrorNotAuthorized;
+    case 'session_unavailable':
+      return copy.oauthErrorSessionUnavailable;
+    default:
+      return copy.oauthErrorProviderError;
+  }
+}
+
+function buildOAuthLoginUrl(baseUrl: string, providerId: string): string {
+  let returnTo = '/';
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('oauth_error');
+    const candidate = `${url.pathname}${url.search}`;
+    if (candidate.startsWith('/') && !candidate.startsWith('//')) {
+      returnTo = candidate;
+    }
+  } catch {
+    returnTo = '/';
+  }
+  const root = baseUrl.replace(/\/+$/, '');
+  return `${root}/auth/oauth/login/${encodeURIComponent(providerId)}?returnTo=${encodeURIComponent(returnTo)}`;
+}
 
 /** `Retry-After` in milliseconds (delta-seconds or HTTP-date), or undefined. */
 function retryAfterMs(response: Response): number | undefined {
@@ -252,6 +423,9 @@ export function StandaloneAuth({
   unconfirmedTarget = false,
   pairingFailed = false,
   onChangeTarget = navigateToDaemon,
+  onStartOAuth = (loginUrl) => {
+    window.location.assign(loginUrl);
+  },
   children,
 }: {
   baseUrl: string;
@@ -272,6 +446,7 @@ export function StandaloneAuth({
       continueFlow?: 'workspace' | 'connection';
     },
   ) => boolean | void;
+  onStartOAuth?: (loginUrl: string) => void;
   children: (token: string | undefined) => ReactNode;
 }) {
   const copy = COPY[language] ?? COPY.en;
@@ -281,6 +456,11 @@ export function StandaloneAuth({
   const [address, setAddress] = useState(initialAddress);
   const [token, setToken] = useState(initialToken ?? '');
   const [accepted, setAccepted] = useState<{ token?: string }>();
+  const [oauthErrorCode] = useState<string | undefined>(() =>
+    baseUrl === window.location.origin ? consumeOAuthErrorFromUrl() : undefined,
+  );
+  const [oauthConfig, setOauthConfig] = useState<PublicOAuthConfig>();
+  const [showBearerOverride, setShowBearerOverride] = useState(false);
   // Nothing is sent to an unconfirmed target until the user presses Connect.
   const [confirming, setConfirming] = useState(
     unconfirmedTarget && !invalidTarget,
@@ -291,23 +471,84 @@ export function StandaloneAuth({
   // it. Session storage outlives a daemon restart, so "a credential exists"
   // is not "a credential worked".
   const awaitingPairing = pairingFailed && !initialToken;
+  const awaitingOAuthRetry = Boolean(oauthErrorCode) && !initialToken;
   const [status, setStatus] = useState(
     invalidTarget
       ? copy.invalidAddress
       : confirming
         ? copy.confirmTarget
-        : awaitingPairing
-          ? copy.pairingFailed
-          : copy.connecting,
+        : awaitingOAuthRetry && oauthErrorCode
+          ? resolveOAuthErrorCopy(copy, oauthErrorCode)
+          : awaitingPairing
+            ? copy.pairingFailed
+            : copy.connecting,
   );
   const [busy, setBusy] = useState(
-    !awaitingPairing && !invalidTarget && !confirming,
+    !awaitingPairing && !awaitingOAuthRetry && !invalidTarget && !confirming,
   );
   // Focus the token field only when entering a token is the pending step: an
   // invalid or unconfirmed target asks for the address (or a trust decision)
   // first, and the token input's later autoFocus would otherwise win focus.
   const [needsToken, setNeedsToken] = useState(
     awaitingPairing && !invalidTarget && !confirming,
+  );
+  const oauthConfigRequestedRef = useRef(false);
+  const oauthConfigAbortRef = useRef<AbortController | null>(null);
+
+  const loadOAuthConfig = useCallback(
+    async (updateIdleStatus: boolean) => {
+      if (
+        oauthConfigRequestedRef.current ||
+        invalidTarget ||
+        confirming ||
+        baseUrl !== window.location.origin
+      ) {
+        return;
+      }
+      oauthConfigRequestedRef.current = true;
+      const controller = new AbortController();
+      oauthConfigAbortRef.current = controller;
+      try {
+        const res = await createDaemonRestRequest(
+          baseUrl,
+          undefined,
+          undefined,
+          true,
+        )('/auth/oauth/config', {
+          method: 'GET',
+          signal: controller.signal,
+        });
+        if (!res.ok) return;
+        const body = (await res.json()) as Partial<PublicOAuthConfig>;
+        if (body.enabled !== true || !Array.isArray(body.providers)) return;
+        const providers = body.providers.filter(
+          (p): p is PublicOAuthProvider =>
+            typeof p === 'object' &&
+            p !== null &&
+            typeof p.id === 'string' &&
+            (p.type === 'github' || p.type === 'oidc') &&
+            typeof p.label === 'string',
+        );
+        if (providers.length === 0) return;
+        setOauthConfig({
+          enabled: true,
+          allowBearer: body.allowBearer !== false,
+          providers,
+        });
+        if (updateIdleStatus) {
+          setStatus((current) =>
+            current === copyRef.current.enterToken
+              ? copyRef.current.oauthSignInPrompt
+              : current,
+          );
+        }
+      } catch {
+        // Older or non-OAuth daemons do not expose /auth/oauth/config; allow
+        // retrying on a subsequent 401 after transient startup failures.
+        oauthConfigRequestedRef.current = false;
+      }
+    },
+    [baseUrl, confirming, invalidTarget],
   );
   // Every probe — the first one, a manual retry, and each auto-retry — is one
   // bump of this counter, so exactly one effect run owns the in-flight request
@@ -395,13 +636,18 @@ export function StandaloneAuth({
         } else if (response.status === 401) {
           setBusy(false);
           setNeedsToken(true);
+          void loadOAuthConfig(!candidate && !pairingFailed);
           // A rejected stored/fragment credential must not stay pre-filled in
-          // the masked input: recovery replaces the value, not appends to it.
+          // the masked input or persisted in sessionStorage: recovery replaces
+          // the value, not appends to it, and an OAuth callback reload must not
+          // keep sending the stale bearer ahead of the new session cookie.
           // Only that credential is dropped. The field stays editable while an
           // automatic retry is outstanding, so a value typed during that window
           // is not what this 401 rejected and must survive it.
-          if (candidate && candidate === initialCandidateRef.current)
+          if (candidate && candidate === initialCandidateRef.current) {
+            persistDaemonToken('', baseUrl);
             setToken((current) => (current === candidate ? '' : current));
+          }
           // A boot credential rejected after a failed pairing exchange points
           // at the rescan recovery, not the terminal-token copy a phone user
           // cannot act on; a rejected hand-typed token keeps the token copy.
@@ -465,11 +711,24 @@ export function StandaloneAuth({
         clearTimeout(timeout);
       }
     },
-    [baseUrl, pairingFailed, remoteConnectionAddActive],
+    [baseUrl, loadOAuthConfig, pairingFailed, remoteConnectionAddActive],
   );
 
   useEffect(() => {
-    if (invalidTarget || confirming || (awaitingPairing && attempt === 0))
+    if (awaitingOAuthRetry) {
+      void loadOAuthConfig(false);
+    }
+    return () => {
+      oauthConfigAbortRef.current?.abort();
+    };
+  }, [awaitingOAuthRetry, loadOAuthConfig]);
+
+  useEffect(() => {
+    if (
+      invalidTarget ||
+      confirming ||
+      ((awaitingPairing || awaitingOAuthRetry) && attempt === 0)
+    )
       return undefined;
     void connect(candidateRef.current);
     return retireProbe;
@@ -479,6 +738,7 @@ export function StandaloneAuth({
     invalidTarget,
     confirming,
     awaitingPairing,
+    awaitingOAuthRetry,
     retireProbe,
   ]);
 
@@ -500,6 +760,8 @@ export function StandaloneAuth({
         data-web-shell-root
         data-web-shell-shadcn
         data-web-shell-gate
+        lang={language}
+        dir={language === 'ar' ? 'rtl' : 'ltr'}
         className={`flex min-h-screen items-center justify-center bg-background p-6 text-foreground ${
           theme === WebShellThemeId.Light
             ? AppStyles.themeLight
@@ -518,6 +780,15 @@ export function StandaloneAuth({
   }
   const normalizedAddress = getAllowedDaemonOrigin(address.trim());
   const changingTarget = invalidTarget || normalizedAddress !== baseUrl;
+  const oauthEnabledOnSameOrigin = Boolean(
+    oauthConfig?.enabled &&
+      oauthConfig.providers.length > 0 &&
+      !changingTarget &&
+      normalizedAddress === window.location.origin,
+  );
+  const showCredentialsForm =
+    !oauthEnabledOnSameOrigin ||
+    (oauthConfig?.allowBearer !== false && showBearerOverride);
   return (
     <div
       // The generated Tailwind utilities and shadcn tokens are scoped to the
@@ -526,6 +797,8 @@ export function StandaloneAuth({
       data-web-shell-root
       data-web-shell-shadcn
       data-web-shell-gate
+      lang={language}
+      dir={language === 'ar' ? 'rtl' : 'ltr'}
       className={`flex min-h-screen items-center justify-center bg-background p-6 text-foreground ${
         theme === WebShellThemeId.Light
           ? AppStyles.themeLight
@@ -536,7 +809,7 @@ export function StandaloneAuth({
         <CardHeader className="items-center text-center">
           <CardTitle className="text-2xl">{copy.heading}</CardTitle>
           {normalizedAddress && (
-            <CardDescription className="font-mono text-xs break-all">
+            <CardDescription className="font-mono text-xs break-all" dir="ltr">
               {normalizedAddress}
             </CardDescription>
           )}
@@ -548,102 +821,137 @@ export function StandaloneAuth({
           >
             {status}
           </p>
+          {oauthEnabledOnSameOrigin && oauthConfig && (
+            <div className="flex flex-col gap-2.5">
+              {oauthConfig.providers.map((provider) => (
+                <Button
+                  key={provider.id}
+                  type="button"
+                  size="lg"
+                  className="h-11 w-full text-base"
+                  onClick={() => {
+                    retireProbe();
+                    onStartOAuth(buildOAuthLoginUrl(baseUrl, provider.id));
+                  }}
+                >
+                  {copy.oauthSignInWith(provider.label)}
+                </Button>
+              ))}
+              {oauthConfig.allowBearer && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="w-full text-xs text-muted-foreground"
+                  onClick={() => setShowBearerOverride((open) => !open)}
+                >
+                  {showBearerOverride
+                    ? copy.oauthHideBearer
+                    : copy.oauthUseBearer}
+                </Button>
+              )}
+            </div>
+          )}
           {/* The address field is `type="url"`, so native constraint validation
               would block submit — and this handler's localized invalid-address
               copy — for the likeliest malformed input, a bare `IP:port`. The
               app-level check below is the stricter one: it also rejects
               non-http(s) schemes, credentials, paths, queries and hashes. */}
-          <form
-            className="flex flex-col gap-4"
-            noValidate
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!normalizedAddress) {
-                setBusy(false);
-                setStatus(copy.invalidAddress);
-                return;
-              }
-              if (isDaemonMixedContent(normalizedAddress)) {
-                retireProbe();
-                setBusy(false);
-                setStatus(copy.mixedContent);
-                return;
-              }
-              if (changingTarget) {
-                const candidate =
-                  token.trim() || getDaemonToken(normalizedAddress);
-                const switched = remoteWorkspaceAddActive
-                  ? onChangeTarget(normalizedAddress, candidate, {
-                      continueFlow: 'workspace',
-                    })
-                  : remoteConnectionAddActive
-                    ? onChangeTarget(normalizedAddress, candidate, {
-                        continueFlow: 'connection',
-                      })
-                    : onChangeTarget(normalizedAddress, candidate);
-                if (switched === false) {
+          {showCredentialsForm && (
+            <form
+              className="flex flex-col gap-4"
+              noValidate
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!normalizedAddress) {
                   setBusy(false);
-                  setStatus(copy.switchUnavailable);
+                  setStatus(copy.invalidAddress);
+                  return;
                 }
-                return;
-              }
-              // Confirming an unfamiliar target starts its first probe.
-              if (confirming) setConfirming(false);
-              operatorProbeRef.current = true;
-              candidateRef.current = token.trim();
-              setAttempt((n) => n + 1);
-            }}
-          >
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="daemon-address">{copy.addressLabel}</Label>
-              <Input
-                id="daemon-address"
-                type="url"
-                inputMode="url"
-                autoComplete="url"
-                autoFocus={invalidTarget}
-                placeholder="https://daemon.example.com:4170"
-                className="h-11 font-mono"
-                value={address}
-                onChange={(event) => {
+                if (isDaemonMixedContent(normalizedAddress)) {
                   retireProbe();
-                  setConfirming(true);
                   setBusy(false);
-                  setStatus(copy.addressChanged);
-                  setAddress(event.target.value);
-                  setToken('');
-                }}
-              />
-            </div>
-            {/* No placeholder: it would repeat the label above and pick up the
-                masked value's wide tracking. */}
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="daemon-bearer-token">{copy.tokenLabel}</Label>
-              <Input
-                id="daemon-bearer-token"
-                type="password"
-                autoComplete="off"
-                autoFocus={needsToken}
-                className="h-11 font-mono text-base tracking-[0.18em]"
-                value={token}
-                onChange={(event) => setToken(event.target.value)}
-              />
-            </div>
-            <Button
-              type="submit"
-              size="lg"
-              className="h-11 w-full text-base"
-              disabled={busy && !changingTarget}
+                  setStatus(copy.mixedContent);
+                  return;
+                }
+                if (changingTarget) {
+                  const candidate =
+                    token.trim() || getDaemonToken(normalizedAddress);
+                  const switched = remoteWorkspaceAddActive
+                    ? onChangeTarget(normalizedAddress, candidate, {
+                        continueFlow: 'workspace',
+                      })
+                    : remoteConnectionAddActive
+                      ? onChangeTarget(normalizedAddress, candidate, {
+                          continueFlow: 'connection',
+                        })
+                      : onChangeTarget(normalizedAddress, candidate);
+                  if (switched === false) {
+                    setBusy(false);
+                    setStatus(copy.switchUnavailable);
+                  }
+                  return;
+                }
+                // Confirming an unfamiliar target starts its first probe.
+                if (confirming) setConfirming(false);
+                operatorProbeRef.current = true;
+                candidateRef.current = token.trim();
+                setAttempt((n) => n + 1);
+              }}
             >
-              {changingTarget || confirming
-                ? copy.connect
-                : busy
-                  ? copy.connecting
-                  : needsToken
-                    ? copy.connect
-                    : copy.retry}
-            </Button>
-          </form>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="daemon-address">{copy.addressLabel}</Label>
+                <Input
+                  id="daemon-address"
+                  dir="ltr"
+                  type="url"
+                  inputMode="url"
+                  autoComplete="url"
+                  autoFocus={invalidTarget}
+                  placeholder="https://daemon.example.com:4170"
+                  className="h-11 font-mono"
+                  value={address}
+                  onChange={(event) => {
+                    retireProbe();
+                    setConfirming(true);
+                    setBusy(false);
+                    setStatus(copy.addressChanged);
+                    setAddress(event.target.value);
+                    setToken('');
+                  }}
+                />
+              </div>
+              {/* No placeholder: it would repeat the label above and pick up the
+                masked value's wide tracking. */}
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="daemon-bearer-token">{copy.tokenLabel}</Label>
+                <Input
+                  id="daemon-bearer-token"
+                  dir="ltr"
+                  type="password"
+                  autoComplete="off"
+                  autoFocus={needsToken}
+                  className="h-11 font-mono text-base tracking-[0.18em]"
+                  value={token}
+                  onChange={(event) => setToken(event.target.value)}
+                />
+              </div>
+              <Button
+                type="submit"
+                size="lg"
+                className="h-11 w-full text-base"
+                disabled={busy && !changingTarget}
+              >
+                {changingTarget || confirming
+                  ? copy.connect
+                  : busy
+                    ? copy.connecting
+                    : needsToken
+                      ? copy.connect
+                      : copy.retry}
+              </Button>
+            </form>
+          )}
           {normalizedAddress &&
             normalizedAddress !== window.location.origin && (
               <DaemonConnectionHelp
@@ -709,7 +1017,9 @@ export function StandaloneAuth({
         </CardContent>
         <CardFooter className="justify-center">
           <p className="text-center text-xs text-muted-foreground">
-            {copy.hint}
+            {oauthEnabledOnSameOrigin && !showBearerOverride
+              ? copy.oauthHint
+              : copy.hint}
             {normalizedAddress &&
               normalizedAddress !== window.location.origin &&
               ` ${copy.remoteHint}`}

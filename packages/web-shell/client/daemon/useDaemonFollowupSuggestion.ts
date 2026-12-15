@@ -4,17 +4,56 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useSyncExternalStore } from 'react';
 import {
   useDaemonConnection,
+  useDaemonPromptSettled,
   useDaemonTranscriptStore,
 } from './session/DaemonSessionProvider.js';
 import {
+  clearSidechannelFollowupGhost,
   clearSidechannelFollowupSuggestion,
   getSidechannelFollowupSuggestion,
   subscribeSidechannelFollowupSuggestion,
 } from './followupSidechannel.js';
+import {
+  parseDaemonBackgroundTurn,
+  parseQwenAgentMessageMeta,
+  QWEN_AGENT_MESSAGE_META_KEY,
+  type DaemonTranscriptBlock,
+} from '@qwen-code/sdk/daemon';
+import type { DaemonMessage } from '../adapters/messageTypes.js';
+import type { DaemonPromptSettledEvent } from './session/types.js';
+
+const MAX_FOLLOWUP_SUGGESTIONS = 3;
+const EMPTY_FOLLOWUP_SUGGESTIONS: string[] = [];
+
+export function followupKey(text: string): string {
+  return text.normalize('NFC').trim().replace(/\s+/g, ' ');
+}
+
+function normalizeFollowupSuggestions(items: readonly string[]): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of items) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = followupKey(trimmed);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push(trimmed);
+    if (result.length >= MAX_FOLLOWUP_SUGGESTIONS) break;
+  }
+  return result.length > 0 ? result : EMPTY_FOLLOWUP_SUGGESTIONS;
+}
 
 const SUGGESTION_DELAY_MS = 300;
 const ACCEPT_DEBOUNCE_MS = 100;
@@ -31,8 +70,143 @@ const INITIAL_FOLLOWUP_STATE: Readonly<FollowupState> = Object.freeze({
   shownAt: 0,
 });
 
+const NON_FOREGROUND_USER_SOURCES = new Set([
+  'background_notification',
+  'background_notification_turn_started',
+  'background_task_completed',
+  'mid_turn_message_injected',
+]);
+
+const NON_FOREGROUND_ASSISTANT_SOURCES = new Set([
+  'background_notification',
+  'background_notification_turn_started',
+  'background_task_completed',
+  'vision_bridge_notice',
+  'slash_command',
+]);
+
+const INSIGHT_MARKERS = [
+  '"insight_progress":',
+  '"insight_ready":',
+  '"insight_error":',
+];
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function isAssistantAgentMessageBlock(
+  block: DaemonTranscriptBlock,
+  meta: Record<string, unknown> | undefined,
+): boolean {
+  const live = parseQwenAgentMessageMeta(meta?.[QWEN_AGENT_MESSAGE_META_KEY]);
+  if (live) return live.kind === 'agent_message';
+  const author = asRecord((block as { author?: unknown }).author);
+  return (
+    typeof author?.['name'] === 'string' && author['name'].trim().length > 0
+  );
+}
+
+function isRegisteredBackgroundTurnPrompt(
+  blocks: readonly DaemonTranscriptBlock[],
+  beforeIndex: number,
+  promptId: string,
+): boolean {
+  for (let j = beforeIndex - 1; j >= 0; j--) {
+    const prior = blocks[j];
+    if ('parentToolCallId' in prior && prior.parentToolCallId) continue;
+    const priorMeta = asRecord((prior as { meta?: unknown }).meta);
+    if (
+      priorMeta?.['source'] === 'background_task_completed' ||
+      (prior.kind === 'status' && prior.source === 'background_task_completed')
+    ) {
+      continue;
+    }
+    const rawTurn = prior.backgroundTurn ?? priorMeta?.['backgroundTurn'];
+    if (!rawTurn) continue;
+    if (parseDaemonBackgroundTurn(rawTurn)?.turnId === promptId) return true;
+  }
+  return false;
+}
+
+/**
+ * True when the newest foreground user/assistant block is guaranteed to project
+ * to a streaming foreground assistant message, which means
+ * `hasSettledLiveTurnAnswer` cannot report a settled turn. Mirrors the
+ * projection's skip rules (background turns including promptId inheritance,
+ * sub-agent `parentToolCallId`, agent messages, slash commands, system notices)
+ * and returns `false` on any ambiguous shape so the caller falls back to full
+ * projection.
+ */
+export function hasStreamingForegroundTail(
+  blocks: readonly DaemonTranscriptBlock[],
+): boolean {
+  for (let index = blocks.length - 1; index >= 0; index--) {
+    const block = blocks[index];
+    if (block.kind !== 'user' && block.kind !== 'assistant') continue;
+    const meta = asRecord(block.meta);
+    const source =
+      typeof meta?.['source'] === 'string' ? meta['source'] : undefined;
+    if (block.kind === 'user') {
+      if (source && NON_FOREGROUND_USER_SOURCES.has(source)) continue;
+      return false;
+    }
+    if (block.parentToolCallId) continue;
+    if (source && NON_FOREGROUND_ASSISTANT_SOURCES.has(source)) continue;
+    if (isAssistantAgentMessageBlock(block, meta)) continue;
+    if (
+      parseDaemonBackgroundTurn(
+        block.backgroundTurn ?? meta?.['backgroundTurn'],
+      ) ||
+      (block.promptId &&
+        isRegisteredBackgroundTurnPrompt(blocks, index, block.promptId))
+    ) {
+      continue;
+    }
+    if (
+      meta?.['contextCompressionNotice'] !== undefined ||
+      meta?.['contextCompression'] !== undefined
+    ) {
+      return false;
+    }
+    if (block.streaming !== true) return false;
+    if (
+      block.text.trim().length === 0 ||
+      INSIGHT_MARKERS.some((marker) => block.text.includes(marker))
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+export function hasSettledLiveTurnAnswer(
+  list: readonly DaemonMessage[],
+  promptId: string,
+): boolean {
+  for (let index = list.length - 1; index >= 0; index--) {
+    const message = list[index];
+    if (message.backgroundTurn) continue;
+    if (message.role === 'user') return false;
+    if (
+      message.role !== 'assistant' ||
+      message.parentToolCallId ||
+      message.agentMessage ||
+      message.source === 'slash_command'
+    )
+      continue;
+    return message.promptId === promptId && !message.isStreaming;
+  }
+  return false;
+}
+
 export interface UseDaemonFollowupSuggestionOptions {
   enabled?: boolean;
+  messages?: readonly DaemonMessage[];
+  getMessages?: () => readonly DaemonMessage[];
   onAccept?: (suggestion: string) => void;
   onOutcome?: (params: {
     outcome: 'accepted' | 'ignored';
@@ -189,6 +363,11 @@ function createDaemonFollowupController(options: {
   return { setSuggestion, accept, dismiss, clear, cleanup };
 }
 
+type SubmitFollowup = (
+  text: string,
+  commitAccepted: () => void,
+) => boolean | void;
+
 export interface UseDaemonFollowupSuggestionReturn {
   /**
    * Current follow-up suggestion display state — pass directly to
@@ -214,6 +393,16 @@ export interface UseDaemonFollowupSuggestionReturn {
    * Same store-clear semantics as `onAcceptFollowup`.
    */
   onDismissFollowup: () => void;
+  /** Ranked candidates for the current live answer. */
+  followupSuggestions: string[];
+  /**
+   * Submit one of `followupSuggestions` through the host. `submit` runs the
+   * text-only prompt through the host's own submit route (busy and routing
+   * guards included) and keeps the user's draft and attachments. The group is
+   * consumed once the prompt is admitted; a late click after the turn moved on
+   * is ignored.
+   */
+  onFireFollowup: (text: string, submit: SubmitFollowup) => void;
   /**
    * Explicit invalidation hook. Adapters call this just before invoking
    * `actions.sendPrompt(...)` so the prior turn's ghost-text disappears
@@ -250,10 +439,28 @@ export interface UseDaemonFollowupSuggestionReturn {
 export function useDaemonFollowupSuggestion(
   opts: UseDaemonFollowupSuggestionOptions = {},
 ): UseDaemonFollowupSuggestionReturn {
-  const { enabled = true, onAccept, onOutcome } = opts;
+  const { enabled = true, messages, getMessages, onAccept, onOutcome } = opts;
   const store = useDaemonTranscriptStore();
-  const sessionId = useDaemonConnection().sessionId;
+  const { sessionId, catchingUp, loadingTranscript } = useDaemonConnection();
   const [state, setState] = useState<FollowupState>(INITIAL_FOLLOWUP_STATE);
+  const [liveTurn, setLiveTurn] = useState<DaemonPromptSettledEvent>();
+  const liveTurnRef = useRef<DaemonPromptSettledEvent | undefined>(undefined);
+  const firingRef = useRef(false);
+  const getMessagesRef = useRef(getMessages);
+  getMessagesRef.current = getMessages;
+  useDaemonPromptSettled(
+    messages || getMessages
+      ? (event) => {
+          if (event.replay || event.sessionId !== sessionId) return;
+          const turn =
+            event.outcome === 'completed' && event.stopReason === 'end_turn'
+              ? event
+              : undefined;
+          liveTurnRef.current = turn;
+          setLiveTurn(turn);
+        }
+      : undefined,
+  );
   const onAcceptRef = useRef(onAccept);
   onAcceptRef.current = onAccept;
   const onOutcomeRef = useRef(onOutcome);
@@ -265,8 +472,17 @@ export function useDaemonFollowupSuggestion(
   );
   const sidechannelFollowupSuggestion = useSyncExternalStore(
     subscribeSidechannelFollowupSuggestion,
-    getSidechannelFollowupSuggestion,
-    getSidechannelFollowupSuggestion,
+    () => getSidechannelFollowupSuggestion(sessionId),
+    () => getSidechannelFollowupSuggestion(sessionId),
+  );
+  const getRankedSuggestion = () =>
+    liveTurn && liveTurn.sessionId === sessionId
+      ? getSidechannelFollowupSuggestion(sessionId, liveTurn.promptId)
+      : undefined;
+  const rankedSuggestion = useSyncExternalStore(
+    subscribeSidechannelFollowupSuggestion,
+    getRankedSuggestion,
+    getRankedSuggestion,
   );
   const activeFollowupSuggestion =
     sidechannelFollowupSuggestion?.sessionId === sessionId
@@ -300,20 +516,14 @@ export function useDaemonFollowupSuggestion(
   // effect on the next render and re-show the suggestion.
   const lastPushedPromptIdRef = useRef<string | undefined>(undefined);
   const previousSessionIdRef = useRef<string | undefined>(sessionId);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previousSessionId = previousSessionIdRef.current;
     previousSessionIdRef.current = sessionId;
-    const sessionChanged =
-      previousSessionId !== undefined &&
-      sessionId !== undefined &&
-      previousSessionId !== sessionId;
-    if (!sessionChanged) return;
-    // Session switches should drop the old local display and global
-    // sidechannel value, but not the transcript store: the provider resets
-    // that store for the new session, and it may already contain the new
-    // session's own follow-up suggestion.
+    if (previousSessionId === sessionId) return;
     controller.clear();
-    clearSidechannelFollowupSuggestion();
+    if (previousSessionId) clearSidechannelFollowupGhost(previousSessionId);
+    liveTurnRef.current = undefined;
+    setLiveTurn(undefined);
     lastPushedPromptIdRef.current = undefined;
   }, [controller, sessionId]);
 
@@ -333,9 +543,11 @@ export function useDaemonFollowupSuggestion(
     // it. Also so that a reconnecting peer client doesn't see a stale
     // suggestion in the SDK reducer's sidechannel.
     clearStoreFollowupSuggestion(store);
-    clearSidechannelFollowupSuggestion();
+    if (sessionId) clearSidechannelFollowupSuggestion(sessionId);
+    liveTurnRef.current = undefined;
+    setLiveTurn(undefined);
     lastPushedPromptIdRef.current = undefined;
-  }, [controller, store]);
+  }, [controller, sessionId, store]);
 
   const onAcceptFollowup = useCallback(
     (
@@ -346,26 +558,126 @@ export function useDaemonFollowupSuggestion(
       // Same invalidation rationale as `clear` — once the suggestion is
       // consumed, the store should not redeliver it.
       clearStoreFollowupSuggestion(store);
-      clearSidechannelFollowupSuggestion();
+      if (sessionId) clearSidechannelFollowupGhost(sessionId);
       lastPushedPromptIdRef.current = undefined;
     },
-    [controller, store],
+    [controller, sessionId, store],
   );
 
   const onDismissFollowup = useCallback(() => {
     controller.dismiss();
     clearStoreFollowupSuggestion(store);
-    clearSidechannelFollowupSuggestion();
+    if (sessionId) clearSidechannelFollowupGhost(sessionId);
     lastPushedPromptIdRef.current = undefined;
-  }, [controller, store]);
+  }, [controller, sessionId, store]);
+
+  const canEvaluateFollowup = Boolean(
+    enabled &&
+      rankedSuggestion?.suggestions?.length &&
+      liveTurn &&
+      liveTurn.sessionId === sessionId &&
+      !catchingUp &&
+      !loadingTranscript,
+  );
+
+  // When callers pass `getMessages` instead of reactive `messages`, subscribe
+  // only to a single boolean so unrelated transcript updates return `false === false`
+  // and trigger zero re-renders.
+  const subscribeStore = useCallback(
+    (listener: () => void) =>
+      typeof store.subscribe === 'function'
+        ? store.subscribe(listener)
+        : () => {},
+    [store],
+  );
+  const lazyLiveTurnReady = useSyncExternalStore(
+    subscribeStore,
+    () => {
+      if (
+        messages ||
+        !canEvaluateFollowup ||
+        !liveTurn ||
+        !getMessagesRef.current
+      ) {
+        return false;
+      }
+      // Streaming tail short-circuit: while the newest non-background block is
+      // still streaming its answer, the projection cannot report a settled
+      // turn. Skipping the projection here keeps a streamed chunk from paying
+      // an O(transcript) re-projection on the UI thread.
+      const blocks = store.getSnapshot?.().blocks;
+      if (blocks && hasStreamingForegroundTail(blocks)) return false;
+      return hasSettledLiveTurnAnswer(
+        getMessagesRef.current(),
+        liveTurn.promptId,
+      );
+    },
+    () => false,
+  );
+
+  const followupSuggestions = useMemo(() => {
+    const rawSuggestions = rankedSuggestion?.suggestions;
+    if (!canEvaluateFollowup || !rawSuggestions?.length || !liveTurn) {
+      return EMPTY_FOLLOWUP_SUGGESTIONS;
+    }
+    const ready = messages
+      ? hasSettledLiveTurnAnswer(messages, liveTurn.promptId)
+      : lazyLiveTurnReady;
+    return ready
+      ? normalizeFollowupSuggestions(rawSuggestions)
+      : EMPTY_FOLLOWUP_SUGGESTIONS;
+  }, [
+    canEvaluateFollowup,
+    lazyLiveTurnReady,
+    liveTurn,
+    messages,
+    rankedSuggestion,
+  ]);
+
+  const onFireFollowup = useCallback(
+    (text: string, submit: SubmitFollowup) => {
+      if (
+        !liveTurn ||
+        liveTurnRef.current !== liveTurn ||
+        firingRef.current ||
+        !followupSuggestions.some(
+          (candidate) => followupKey(candidate) === followupKey(text),
+        )
+      )
+        return;
+      const commit = () => {
+        if (liveTurnRef.current === liveTurn) clear();
+      };
+      firingRef.current = true;
+      try {
+        // A refused submit (`false`) leaves the group mounted so the click can
+        // be retried once the host is ready.
+        if (submit(text, commit) !== false) commit();
+      } finally {
+        queueMicrotask(() => {
+          firingRef.current = false;
+        });
+      }
+    },
+    [clear, followupSuggestions, liveTurn],
+  );
 
   return useMemo(
     () => ({
       followupState: state,
       onAcceptFollowup,
       onDismissFollowup,
+      followupSuggestions,
+      onFireFollowup,
       clear,
     }),
-    [state, onAcceptFollowup, onDismissFollowup, clear],
+    [
+      state,
+      onAcceptFollowup,
+      onDismissFollowup,
+      followupSuggestions,
+      onFireFollowup,
+      clear,
+    ],
   );
 }

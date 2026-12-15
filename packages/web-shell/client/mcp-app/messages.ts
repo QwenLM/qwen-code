@@ -24,8 +24,17 @@ export const MCP_APP_MESSAGES_EN: Record<string, Message> = {
     'Not saved: the session could not store the view state.',
   'mcpApp.generatedUi.state.unavailable':
     'The saved view state could not be loaded, so changes are not saved.',
+  'mcpApp.generatedUi.effect.copied': 'Copied to the clipboard',
+  'mcpApp.generatedUi.effect.copy-pending':
+    'The browser blocked the copy. Use Copy to try again.',
+  'mcpApp.generatedUi.effect.downloaded': ({ name } = {}) =>
+    `Download started: ${name}`,
+  'mcpApp.generatedUi.effect.refused': 'Not copied or downloaded.',
+  'mcpApp.generatedUi.effect.copy': 'Copy',
   'mcpApp.generatedUi.unavailable':
     'Interactive views are off for this session, so only the summary is shown.',
+  'mcpApp.generatedUi.replaced': 'A newer version replaced this view.',
+  'mcpApp.generatedUi.goToNewer': 'Go to the newer version',
   'mcpApp.generatedUi.title': 'Interactive view',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) =>
     `Interactive view values: ${title}`,
@@ -74,7 +83,16 @@ export const MCP_APP_MESSAGES_ZH: Record<string, Message> = {
   'mcpApp.generatedUi.state.failed': '未保存：会话无法保存视图状态。',
   'mcpApp.generatedUi.state.unavailable':
     '无法载入已保存的视图状态，因此修改不会被保存。',
+  'mcpApp.generatedUi.effect.copied': '已复制到剪贴板',
+  'mcpApp.generatedUi.effect.copy-pending':
+    '浏览器阻止了复制。点击“复制”重试。',
+  'mcpApp.generatedUi.effect.downloaded': ({ name } = {}) =>
+    `已开始下载：${name}`,
+  'mcpApp.generatedUi.effect.refused': '未复制或下载。',
+  'mcpApp.generatedUi.effect.copy': '复制',
   'mcpApp.generatedUi.unavailable': '此会话未开启交互视图，仅显示摘要。',
+  'mcpApp.generatedUi.replaced': '此视图已被新版本取代。',
+  'mcpApp.generatedUi.goToNewer': '前往新版本',
   'mcpApp.generatedUi.title': '交互视图',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) => `交互视图参数：${title}`,
   'mcpApp.generatedUi.loading': '正在加载交互视图…',
@@ -119,8 +137,17 @@ export const MCP_APP_MESSAGES_RU: Record<string, Message> = {
     'Не сохранено: сессия не смогла сохранить состояние вида.',
   'mcpApp.generatedUi.state.unavailable':
     'Не удалось загрузить сохранённое состояние вида, поэтому изменения не сохраняются.',
+  'mcpApp.generatedUi.effect.copied': 'Скопировано в буфер обмена',
+  'mcpApp.generatedUi.effect.copy-pending':
+    'Браузер заблокировал копирование. Нажмите «Копировать», чтобы повторить.',
+  'mcpApp.generatedUi.effect.downloaded': ({ name } = {}) =>
+    `Загрузка началась: ${name}`,
+  'mcpApp.generatedUi.effect.refused': 'Не скопировано и не загружено.',
+  'mcpApp.generatedUi.effect.copy': 'Копировать',
   'mcpApp.generatedUi.unavailable':
     'Интерактивные виды для этой сессии выключены, поэтому показана только сводка.',
+  'mcpApp.generatedUi.replaced': 'Этот вид заменён более новой версией.',
+  'mcpApp.generatedUi.goToNewer': 'Перейти к новой версии',
   'mcpApp.generatedUi.title': 'Интерактивный вид',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) =>
     `Значения интерактивного вида: ${title}`,
@@ -150,4 +177,42 @@ export const MCP_APP_MESSAGES_RU: Record<string, Message> = {
   'mcpApp.message.failed': 'Сообщение не принято. Текст сохранён здесь.',
   'mcpApp.message.unknown':
     'Не удалось подтвердить приём. Перед повторной отправкой проверьте исходную сессию. Этот запрос не будет повторён автоматически.',
+};
+
+export const MCP_APP_MESSAGES_AR: Record<string, Message> = {
+  'mcpApp.generatedUi.reset': 'إعادة الفتح وإعادة الضبط',
+  'mcpApp.generatedUi.reopen': 'إعادة فتح العرض التفاعلي',
+  'mcpApp.generatedUi.openElsewhere': 'مفتوح بالفعل في مكان آخر.',
+  'mcpApp.generatedUi.reopenNotice':
+    'تبدأ إعادة الفتح من المحتوى الأصلي وتتجاهل التفاعلات السابقة. تحقق من الجلسة الأصلية أولاً: لن يتم سحب التحليلات المرسلة بالفعل أو إعادة إرسالها تلقائياً.',
+  'mcpApp.generatedUi.unavailable':
+    'طرق العرض التفاعلية معطلة لهذه الجلسة، لذا يتم عرض الملخص فقط.',
+  'mcpApp.generatedUi.title': 'عرض تفاعلي',
+  'mcpApp.generatedUi.contextTag': ({ title } = {}) =>
+    `قيم العرض التفاعلي: ${title}`,
+  'mcpApp.generatedUi.loading': 'جارٍ تحميل العرض التفاعلي…',
+  'mcpApp.loading': 'جارٍ تحميل MCP App…',
+  'toolName.mcp__generated-ui__generated_ui_show': 'عرض تفاعلي',
+  'mcpApp.message.title': 'مراجعة رسالة App',
+  'mcpApp.message.description':
+    'يأتي هذا النص من MCP App. يبدأ الإرسال طلباً عادياً في الجلسة أدناه؛ وتظل موافقات الأدوات الاعتيادية سارية.',
+  'mcpApp.message.server': 'الخادم',
+  'mcpApp.message.resource': 'المورد',
+  'mcpApp.message.session': 'الجلسة المستهدفة',
+  'mcpApp.message.receipt': 'إيصال الموجه',
+  'mcpApp.message.send': 'إرسال إلى الجلسة',
+  'mcpApp.message.stopWaiting': 'إيقاف انتظار الإيصال',
+  'mcpApp.message.busy':
+    'الجلسة مشغولة. انتظر انتهاءها ثم أرسل الرسالة مجدداً.',
+  'mcpApp.message.reviewing': 'راجع الرسالة كاملة قبل الإرسال.',
+  'mcpApp.message.preparing': 'جارٍ تحضير الرسالة. لا يزال بإمكانك الإلغاء.',
+  'mcpApp.message.dispatched': 'جارٍ الإرسال. في انتظار تأكيد الجلسة للاستلام.',
+  'mcpApp.message.accepted':
+    'قبلت الجلسة هذا الطلب. قد يكون التحليل لا يزال قيد التشغيل.',
+  'mcpApp.message.cancelled': 'تم الإلغاء قبل الإرسال.',
+  'mcpApp.message.expired':
+    'انتهت صلاحية المراجعة قبل الإرسال. اطلب مراجعة جديدة من التطبيق.',
+  'mcpApp.message.failed': 'لم يتم قبول الرسالة. النص محفوظ هنا.',
+  'mcpApp.message.unknown':
+    'تعذر تأكيد الاستلام. تحقق من الجلسة الأصلية قبل الإرسال مجدداً. لن تتم إعادة محاولة هذا الطلب تلقائياً.',
 };

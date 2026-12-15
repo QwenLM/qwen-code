@@ -322,7 +322,7 @@ const PATTERNS: Array<[RegExp, TokenCount]> = [
   // -------------------
   // MiniMax
   // -------------------
-  [/^minimax-m3/i, LIMITS['1m']], // MiniMax-M3: 1,000,000
+  [/^minimax-m[34]/i, LIMITS['1m']], // MiniMax-M3, M3.1-Flash, M4: 1,000,000
   [/^minimax-m2\.5/i, LIMITS['192k']], // MiniMax-M2.5: 196,608
   [/^minimax-/i, LIMITS['200k']], // MiniMax fallback: 200K
 
@@ -349,6 +349,7 @@ const PATTERNS: Array<[RegExp, TokenCount]> = [
  */
 const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   // Google Gemini
+  [/^gemini-4/, LIMITS['64k']], // Gemini 4.x: 64K
   [/^gemini-3/, LIMITS['64k']], // Gemini 3.x: 64K
   [/^gemini-/, LIMITS['8k']], // Gemini fallback: 8K
 
@@ -379,6 +380,7 @@ const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   [/^glm-4\.7/, LIMITS['16k']],
 
   // MiniMax
+  [/^minimax-m4/i, LIMITS['128k']], // MiniMax-M4: 131,072
   [/^minimax-m2\.5/i, LIMITS['64k']],
 
   // Kimi

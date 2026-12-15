@@ -180,6 +180,22 @@ describe('buildHooksListing', () => {
     expect(row).not.toHaveProperty('runsInBackground');
   });
 
+  it('carries the if condition of command and prompt hooks', () => {
+    const listed = rows({
+      entries: () => [
+        entry({ type: HookType.Command, command: 'a', if: 'Bash(rm *)' }),
+        entry({ type: HookType.Prompt, prompt: 'Safe?', if: 'Edit' }),
+        entry({ type: HookType.Command, command: 'b', if: '' }),
+      ],
+    });
+
+    expect(listed.map((row) => row.condition)).toEqual([
+      'Bash(rm *)',
+      'Edit',
+      undefined,
+    ]);
+  });
+
   it('reads timeout and statusMessage from every hook type', () => {
     const listed = rows({
       entries: () => [
@@ -636,6 +652,8 @@ describe('buildHooksListing', () => {
             {
               hooks: [
                 { type: 'command', command: {} },
+                { type: 'command', command: 'node', args: ['my audit.js'] },
+                { type: 'command', command: 'node', args: 'audit.js' },
                 { type: 'unknown', command: './x.sh' },
                 { type: 'function', id: 'no-callback' },
                 'not-an-object',
@@ -650,6 +668,7 @@ describe('buildHooksListing', () => {
       ).toEqual([
         ['./null-matcher.sh', undefined, '42'],
         ['./array-matcher.sh', undefined, undefined],
+        ['node "my audit.js"', undefined, undefined],
       ]);
     });
 

@@ -4,18 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Application } from 'express';
-import { getGitWorkingTreeStatus } from '@qwen-code/qwen-code-core';
+import { createHash } from 'node:crypto';
+import type { Application, Request, Response } from 'express';
+import { getGitWorkingTreeStatus } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type { SendBridgeError } from '../server/error-response.js';
-import type { WorkspaceGitState } from '../workspace-git-state.js';
+import type {
+  WorkspaceGitState,
+  WorkspaceGitStatus,
+} from '../workspace-git-state.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
-import { parseCallerSuppliedSessionId } from '../../config/session-id.js';
+import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import {
   isBranchWorktreeCreationSupported,
   resolveBranchWorktreeBaseCheckout,
 } from '../branch-worktree-preparation.js';
+import { readRuntimeWorktreeRoot } from '../server/worktree-root.js';
 import {
   resolveSessionManagedGitCwdForRoute,
   resolveTrustedRuntime,
@@ -24,7 +29,32 @@ import {
 } from '../workspace-route-runtime.js';
 import { getGitIgnoredPaths, isGitIgnorePaths } from '../server/git-ignored.js';
 import { safeBody } from '../server/request-helpers.js';
+import { matchesIfNoneMatch } from '../server/if-none-match.js';
 import { applyReadHeaders } from './workspace-file-read.js';
+import {
+  registerWorktreeGitCache,
+  WorktreeGitCache,
+} from './worktree-git-cache.js';
+
+function sendWorkspaceGitStatus(
+  req: Request,
+  res: Response,
+  status: WorkspaceGitStatus & { worktreeSupported?: boolean },
+): void {
+  const stableStatus = { ...status };
+  delete stableStatus.computedAt;
+  const etag = `W/"${createHash('sha256')
+    .update(JSON.stringify(stableStatus))
+    .digest('base64url')
+    .slice(0, 22)}"`;
+  res.setHeader('ETag', etag);
+  res.setHeader('Cache-Control', 'no-cache');
+  if (matchesIfNoneMatch(req.header('if-none-match'), etag)) {
+    res.status(304).end();
+    return;
+  }
+  res.status(200).json(status);
+}
 
 export function registerWorkspaceGitRoutes(
   app: Application,
@@ -75,6 +105,9 @@ export function registerWorkspaceQualifiedGitRoutes(
     daemonEnv: Readonly<NodeJS.ProcessEnv>;
   },
 ): void {
+  const worktreeGitCache = new WorktreeGitCache();
+  registerWorktreeGitCache(worktreeGitCache);
+
   app.post('/workspaces/:workspace/git/check-ignore', async (req, res) => {
     applyReadHeaders(res);
     const runtime = resolveTrustedRuntime(deps.workspaceRegistry, req, res);
@@ -138,6 +171,7 @@ export function registerWorkspaceQualifiedGitRoutes(
       deps.sendBridgeError,
     );
     if (gitCwd === undefined) return;
+    const wait = req.query['wait'] === '1';
     let worktreeSupported: boolean | undefined;
     const parsedSessionId = parseCallerSuppliedSessionId(
       req.query['sessionId'],
@@ -145,6 +179,7 @@ export function registerWorkspaceQualifiedGitRoutes(
     if (parsedSessionId.kind === 'valid') {
       const sessionId = parsedSessionId.sessionId;
       try {
+        const worktreeRoot = readRuntimeWorktreeRoot(runtime).normalized;
         const base = await resolveBranchWorktreeBaseCheckout({
           workspaceCwd: runtime.workspaceCwd,
           sessionId,
@@ -153,21 +188,51 @@ export function registerWorkspaceQualifiedGitRoutes(
             createWorkspaceRuntimeSessionService(
               runtime,
             ).getWorktreeSessionPath(sessionId),
+          worktreeRoot,
         });
         worktreeSupported =
-          base !== null && (await isBranchWorktreeCreationSupported(base));
+          base !== null &&
+          (await worktreeGitCache.getSupport(
+            JSON.stringify([
+              base.repoTop,
+              base.checkoutCwd,
+              base.headCommit,
+              base.branch,
+              worktreeRoot,
+            ]),
+            base.repoTop,
+            base.checkoutCwd,
+            () => isBranchWorktreeCreationSupported(base, worktreeRoot),
+            wait,
+          ));
       } catch {
         worktreeSupported = false;
       }
     }
     try {
       if (gitCwd !== runtime.workspaceCwd) {
-        // Worktree cwd: call getGitWorkingTreeStatus directly to avoid
-        // creating a watcher entry in WorkspaceGitState (which would leak
-        // one fs watcher per worktree path, never disposed).
-        const status = await getGitWorkingTreeStatus(gitCwd).catch(() => null);
+        // This cache deliberately never enters WorkspaceGitState: an fs
+        // watcher per worktree would remain alive for the daemon lifetime.
+        const { status, computedAt } = await worktreeGitCache
+          .getStatus(
+            gitCwd,
+            async () => {
+              const status = await getGitWorkingTreeStatus(gitCwd);
+              // Do not let a transient failure become a cached null branch.
+              // Per-request retry is intentional: a negative cache would delay
+              // recovery, and concurrent reads already share one in-flight probe.
+              if (status === null) {
+                throw new Error('worktree Git status unavailable');
+              }
+              return { status, computedAt: Date.now() };
+            },
+            wait,
+          )
+          .catch(() => ({ status: null, computedAt: Date.now() }));
         runtime.generationGuard?.assertOpen();
-        res.status(200).json(
+        sendWorkspaceGitStatus(
+          req,
+          res,
           status
             ? {
                 v: 2,
@@ -183,7 +248,7 @@ export function registerWorkspaceQualifiedGitRoutes(
                 behind: status.behind,
                 stashCount: status.stashCount,
                 ...(status.operation ? { operation: status.operation } : {}),
-                computedAt: Date.now(),
+                computedAt,
                 ...(worktreeSupported !== undefined
                   ? { worktreeSupported }
                   : {}),
@@ -198,12 +263,11 @@ export function registerWorkspaceQualifiedGitRoutes(
               },
         );
       } else {
-        const wait = req.query['wait'] === '1';
         const status = await deps.gitState.getStatus(gitCwd, runtime.bridge, {
           wait,
         });
         runtime.generationGuard?.assertOpen();
-        res.status(200).json({
+        sendWorkspaceGitStatus(req, res, {
           ...status,
           ...(worktreeSupported !== undefined ? { worktreeSupported } : {}),
         });
