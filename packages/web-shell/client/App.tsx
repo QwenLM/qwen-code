@@ -15261,6 +15261,8 @@ export function App({
       view: 'prs',
     });
   }, [gitDiffWorkspaceCwd, sessionWorktree?.path]);
+  const sidebarGitCwd = (cwd: string) =>
+    cwd === activeWorkspaceCwd ? sessionWorktree?.path : undefined;
   const currentGitPrsHandler =
     gitDiffWorkspaceCwd && gitHubPrsSupported ? handleOpenPrs : undefined;
   // "Create branch here": the daemon branches the detached checkout in
@@ -28137,10 +28139,7 @@ export function App({
                       ? (workspaceCwd) =>
                           setGitDialog({
                             workspaceCwd,
-                            gitCwd:
-                              workspaceCwd === activeWorkspaceCwd
-                                ? sessionWorktree?.path
-                                : undefined,
+                            gitCwd: sidebarGitCwd(workspaceCwd),
                             view: 'diff',
                           })
                       : undefined
@@ -28154,10 +28153,7 @@ export function App({
                             // not the base workspace cwd — but only for the active
                             // session's own workspace row; another workspace's row
                             // has no association with this session's worktree.
-                            gitCwd:
-                              workspaceCwd === activeWorkspaceCwd
-                                ? sessionWorktree?.path
-                                : undefined,
+                            gitCwd: sidebarGitCwd(workspaceCwd),
                             view: 'commit',
                           })
                       : undefined
@@ -28165,7 +28161,11 @@ export function App({
                   onOpenGitPrs={
                     projectFeaturesAvailable && gitHubPrsSupported
                       ? (workspaceCwd) =>
-                          setGitDialog({ workspaceCwd, view: 'prs' })
+                          setGitDialog({
+                            workspaceCwd,
+                            gitCwd: sidebarGitCwd(workspaceCwd),
+                            view: 'prs',
+                          })
                       : undefined
                   }
                   onOpenAddWorkspace={

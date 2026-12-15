@@ -1684,7 +1684,8 @@ export function BranchPickerPopover({
     t('branchPicker.action.createBranchHere').toLowerCase().includes(q) ||
     t('branchPicker.action.handoffToLocal').toLowerCase().includes(q) ||
     t('branchPicker.action.moveToWorktree').toLowerCase().includes(q) ||
-    t('branchPicker.action.history').toLowerCase().includes(q);
+    t('branchPicker.action.history').toLowerCase().includes(q) ||
+    (onOpenPrs !== undefined && t('githubPrs.title').toLowerCase().includes(q));
 
   useEffect(() => {
     if (!actionsVisible) {

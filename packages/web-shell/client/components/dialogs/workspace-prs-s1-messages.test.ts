@@ -4,10 +4,31 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { WEB_SHELL_LANGUAGES, getTranslator, loadLanguage } from '../../i18n';
 import * as messagesReal from './workspace-prs-s1-messages';
 import * as messagesStub from './workspace-prs-s1-messages.transcript-stub';
+
+const CONFIG_PATH = resolve(import.meta.dirname, '../../../vite.lib.config.ts');
+const MODULE = './client/components/dialogs/workspace-prs-s1-messages.ts';
+const STUB =
+  './client/components/dialogs/workspace-prs-s1-messages.transcript-stub.ts';
+
+function transcriptStubPairs(): string[][] {
+  const source = readFileSync(CONFIG_PATH, 'utf8').replace(/^\s*\/\/.*$/gm, '');
+  const start = source.indexOf('const TRANSCRIPT_STUBS = new Map(');
+  if (start < 0) throw new Error('TRANSCRIPT_STUBS map not found');
+  const end = source.indexOf('\n);', start);
+  if (end < 0) throw new Error('TRANSCRIPT_STUBS map is not closed');
+  const body = source.slice(start, end);
+  const pairs: string[][] = [];
+  for (const match of body.matchAll(/\[\s*'([^']+)',\s*'([^']+)',\s*\]/g)) {
+    pairs.push([match[1]!, match[2]!]);
+  }
+  return pairs;
+}
 
 describe('workspace-prs-s1-messages', () => {
   it('keeps the transcript stub exports aligned with the real module', () => {
@@ -17,6 +38,9 @@ describe('workspace-prs-s1-messages', () => {
     for (const value of Object.values(messagesStub)) {
       expect(value).toEqual({});
     }
+    expect(transcriptStubPairs().filter(([from]) => from === MODULE)).toEqual([
+      [MODULE, STUB],
+    ]);
   });
 
   it('provides complete key parity and localized translations across all 5 locales', () => {

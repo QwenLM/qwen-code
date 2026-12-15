@@ -108,16 +108,17 @@ Inside `packages/cli/src/serve/routes/workspace-github-prs.ts`:
 
 - `packages/sdk-typescript/src/daemon/types.ts`: add `fetchedAt?: number` to `DaemonGitHubPullRequestList`.
 - `packages/sdk-typescript/src/daemon/DaemonClient.ts`: update `workspaceGitHubPullRequests(options?: { refresh?: boolean; signal?: AbortSignal })` to request `/github/prs?refresh=1` when `options?.refresh` is truthy and forward `options?.signal` to `workspaceJsonRequest`.
+- Register `workspace_github_prs_refresh` in the serve capability registry (`packages/sdk-typescript/src/daemon/capabilities.ts`) alongside the CLI parity table, Web Shell chat-capability map, server unit inventories, integration capability envelope, and protocol documentation so clients can pre-flight the refresh parameter and affordance.
 
 ### 3.4 Frontend PR Toolbar, Non-Destructive Refresh, Error Diagnostics, and Mobile Layout
 
 - Extract `packages/web-shell/client/components/dialogs/GitHubPrsToolbar.tsx` containing:
-  - `GitHubPrsToolbar`: renders relative last-updated time (`timeAgo(fetchedAt / 1000, nowSec, language)`, updated every 30s and synced immediately when `fetchedAt` changes) and a `Refresh` button (`aria-busy={refreshing || undefined}`, spinning icon while refreshing), plus an optional non-blocking `role="alert"` refresh-error banner with sanitized diagnostic text and `Retry` button.
-  - `GitHubPrsErrorState`: renders initial load error (differentiating `github_cli_unavailable` guidance vs `github_prs_failed` heading), displays backend-sanitized `error.body.error` plain text when present, and offers a `Retry` button.
+  - `GitHubPrsToolbar`: renders relative last-updated time (`timeAgo(fetchedAt / 1000, nowSec, language)`, updated every 30s and synced immediately when `fetchedAt` changes) and a `Refresh` button (only when the workspace advertises `workspace_github_prs_refresh`; `aria-busy={refreshing || undefined}`, spinning icon while refreshing), plus an optional non-blocking `role="alert"` refresh-error banner with sanitized diagnostic text and `Retry` button.
+  - `GitHubPrsErrorState`: renders initial load error (differentiating `github_cli_unavailable` guidance vs `github_prs_failed` heading), displays backend-sanitized `error.body.error` plain text when present (suppressing the legacy canned `github_cli_unavailable` sentence so the guidance appears only once), and offers a `Retry` button.
 - Update `GitHubPrsContent` in `GitHubPrsDialog.tsx`:
   - Track `list`, `loading` (initial only), `refreshing`, `error` (initial only), and `refreshError` (non-blocking).
   - Use a monotonically increasing request sequence + `AbortController` per request; abort on unmount or `workspaceCwd` change so disconnects propagate to the daemon and stale responses never overwrite state.
-  - Clicking `Refresh` calls `workspaceGitHubPullRequests({ refresh: true, signal })` while keeping `list` rendered on screen.
+  - Clicking `Refresh` calls `workspaceGitHubPullRequests({ refresh: true, signal })` while keeping `list` rendered on screen; without the `workspace_github_prs_refresh` capability the refresh button is hidden and retries omit the `refresh` flag.
   - Show the toolbar whenever `list?.available === true` (including empty PR lists so users can refresh after creating a PR elsewhere).
 - Mobile CSS (`GitHubPrsDialog.module.css` & `GitDialog.module.css`):
   - Under `@media (max-width: 640px)`: stack `.prRow` vertically (`flex-direction: column; align-items: stretch`), allow `.prTitle` to wrap up to 2 lines (`-webkit-line-clamp: 2`), allow `.toolbar` and `.refreshErrorBanner` to wrap cleanly, and wrap trailing action buttons in `.prRowActions` aligned cleanly beneath the metadata without squeezing the title.
@@ -137,7 +138,7 @@ Inside `packages/cli/src/serve/routes/workspace-github-prs.ts`:
 
 - **Shared `gh` rate limits**: Normalizing cache keys to git roots and preserving single-flight coalescing across concurrent `?refresh=1` calls reduces duplicate `gh` invocations.
 - **No accidental abort of shared subscribers**: Reference counting guarantees abort fires only when `activeSubscribers` reaches `0` while `settledAt === null`.
-- **No host path leakage in UI errors**: The UI only surfaces `error.body.error`, which the daemon route already passes through `sanitizeGhError` before sending over HTTP, and renders it as plain React text.
+- **No host path leakage in UI errors**: The UI only surfaces `error.body.error`, which `GET /workspaces/:workspace/github/prs` builds inline by redacting the known `gh` binary (`redactKnownValue`), sanitizing the workspace cwd and git root with `sanitizeMessage`, sweeping remaining absolute paths via `sweepAbsolutePaths`, and truncating to `GITHUB_PR_ERROR_MESSAGE_MAX` before sending over HTTP; the UI renders it as plain React text.
 - **File size ratchets**: Production changes in `App.tsx`, `WebShellSidebar.tsx`, and `DaemonClient.ts` stay well under the hard budget; new backend tests are placed in a focused sibling test file if needed to stay under `.github/scripts/check-test-file-size.mjs` limits.
 - **Document export bundle budget**: Stubbing `workspace-prs-s1-messages.ts` in `vite.lib.config.ts` ensures zero growth in `packages/web-templates` document export renderer size.
 

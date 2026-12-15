@@ -107,15 +107,17 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
 
 - `packages/sdk-typescript/src/daemon/types.ts`：`DaemonGitHubPullRequestList` 增加可选字段 `fetchedAt?: number`。
 - `packages/sdk-typescript/src/daemon/DaemonClient.ts`：`workspaceGitHubPullRequests(options?: { refresh?: boolean; signal?: AbortSignal })` 在 `options?.refresh` 为真时请求 `/github/prs?refresh=1`，并将 `options?.signal` 透传给 `workspaceJsonRequest`。
+- 在服务端能力注册表（`packages/sdk-typescript/src/daemon/capabilities.ts`）登记 `workspace_github_prs_refresh`，并同步 CLI parity 表、Web Shell chat-capability 映射、server 单测清单、集成能力信封与协议文档，供客户端在发送刷新参数或展示刷新入口前预检。
 
 ### 3.4 前端顶部工具栏、无白屏刷新、错误诊断与移动端排版
 
 - 新建 `packages/web-shell/client/components/dialogs/GitHubPrsToolbar.tsx`：
-  - `GitHubPrsToolbar`：展示基于 `fetchedAt` 的相对更新时间（`timeAgo(fetchedAt / 1000, nowSec, language)`，每 30 秒刷新并在 `fetchedAt` 变化时立即同步）和手动「刷新」按钮（`aria-busy={refreshing || undefined}`，刷新中图标旋转），并在存在 `refreshError` 时于列表顶部展示非阻断式 `role="alert"` 错误条（含脱敏详情与「重试」按钮）。
-  - `GitHubPrsErrorState`：用于首次加载失败态，区分 `github_cli_unavailable` 引导文案与 `github_prs_failed` 标题，透传展示后端已脱敏的 `error.body.error` 纯文本，并提供「重试」按钮。
+  - `GitHubPrsToolbar`：展示基于 `fetchedAt` 的相对更新时间（`timeAgo(fetchedAt / 1000, nowSec, language)`，每 30 秒刷新并在 `fetchedAt` 变化时立即同步）和手动「刷新」按钮（仅在 workspace 声明 `workspace_github_prs_refresh` 时显示；`aria-busy={refreshing || undefined}`，刷新中图标旋转），并在存在 `refreshError` 时于列表顶部展示非阻断式 `role="alert"` 错误条（含脱敏详情与「重试」按钮）。
+  - `GitHubPrsErrorState`：用于首次加载失败态，区分 `github_cli_unavailable` 引导文案与 `github_prs_failed` 标题，透传展示后端已脱敏的 `error.body.error` 纯文本（若旧版后端附带与本地化引导重复的固定英文句则予以抑制，避免同一提示出现两次），并提供「重试」按钮。
 - 更新 `GitHubPrsDialog.tsx` 中的 `GitHubPrsContent`：
   - 区分首次 `loading` 与增量 `refreshing`、首次 `error` 与刷新 `refreshError`，保证刷新期间保留已有列表不白屏。
   - 每次请求维护递增序号与独立 `AbortController`，组件卸载或 `workspaceCwd` 切换时主动 `abort()`，将取消传播至后端并防止乱序覆盖。
+  - 点击「刷新」调用 `workspaceGitHubPullRequests({ refresh: true, signal })` 并保持 `list` 在屏幕上继续渲染；若能力列表不含 `workspace_github_prs_refresh` 则隐藏刷新按钮且重试请求不携带 `refresh` 参数。
   - 只要 `list?.available === true`（包括空列表）均展示工具栏，方便用户随时手动刷新。
 - 移动端样式（`GitHubPrsDialog.module.css` & `GitDialog.module.css`）：
   - `@media (max-width: 640px)`：`.prRow` 转为纵向布局（`flex-direction: column; align-items: stretch`），`.prTitle` 支持最多 2 行截断（`-webkit-line-clamp: 2`），工具栏与错误条允许自然折行，右侧按钮装入 `.prRowActions` 独立换行，不再挤压标题。
@@ -135,7 +137,7 @@ Web Shell 已在 `GitDialog` 中提供 Pull Requests 标签页，后端由 `GET 
 
 - **共享 `gh` 配额保护**：通过 gitRoot 共享缓存键与并发 `?refresh=1` 单飞去重避免重复拉起 `gh`。
 - **防止误杀共享订阅者**：引用计数确保仅在 `activeSubscribers === 0` 且请求未落定时触发 `abort()`。
-- **错误信息安全脱敏**：前端仅展示后端经 `sanitizeGhError` 脱敏后的 `error.body.error`，并以纯文本节点渲染。
+- **错误信息安全脱敏**：前端仅展示后端 `GET /workspaces/:workspace/github/prs` 内联构造的脱敏 `error.body.error`——依次经 `redactKnownValue`（脱敏已知 `gh` 二进制）、`sanitizeMessage`（脱敏 workspaceCwd 与 gitRoot）、`sweepAbsolutePaths`（清扫残余绝对路径）并按 `GITHUB_PR_ERROR_MESSAGE_MAX` 截断后再经 HTTP 返回，前端以纯文本节点渲染。
 - **文件体积棘轮约束**：`App.tsx`、`WebShellSidebar.tsx`、`DaemonClient.ts` 严格控制在预算内；后端新增测试按主题拆分至独立兄弟测试文件，避免触发 `.github/scripts/check-test-file-size.mjs`。
 - **文档导出体积门禁**：通过 `vite.lib.config.ts` 的 `TRANSCRIPT_STUBS` 对新文案模块进行 stub，确保 `packages/web-templates` 文档渲染器体积零增长。
 

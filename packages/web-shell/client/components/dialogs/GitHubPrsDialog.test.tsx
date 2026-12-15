@@ -26,16 +26,23 @@ if (!Element.prototype.scrollIntoView) {
 
 // A STABLE client object: the dialog's fetch effect depends on `client`, so a
 // fresh object per render would re-fire it in a loop.
-const { workspaceGitHubPullRequests, workspaceClient } = vi.hoisted(() => {
-  const workspaceGitHubPullRequests = vi.fn();
-  const workspaceClient = {
-    workspaceByCwd: () => ({ workspaceGitHubPullRequests }),
-  };
-  return { workspaceGitHubPullRequests, workspaceClient };
-});
+const { workspaceGitHubPullRequests, workspaceClient, mockCapabilities } =
+  vi.hoisted(() => {
+    const workspaceGitHubPullRequests = vi.fn();
+    const workspaceClient = {
+      workspaceByCwd: () => ({ workspaceGitHubPullRequests }),
+    };
+    const mockCapabilities: { features: string[] } = {
+      features: ['workspace_github_prs_refresh'],
+    };
+    return { workspaceGitHubPullRequests, workspaceClient, mockCapabilities };
+  });
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
-  useWorkspace: () => ({ client: workspaceClient }),
+  useWorkspace: () => ({
+    client: workspaceClient,
+    capabilities: mockCapabilities,
+  }),
 }));
 
 const { GitHubPrsContent } = await import('./GitHubPrsDialog');
@@ -86,6 +93,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   delete (window as TauriWindow).__TAURI__;
+  mockCapabilities.features = ['workspace_github_prs_refresh'];
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -622,5 +630,87 @@ describe('GitHubPrsContent', () => {
       document.body.querySelector('[data-testid="github-prs-refresh"]')
         ?.textContent,
     ).toBe('刷新');
+  });
+
+  it('shows github_cli_unavailable guidance once when a legacy canned sentence is present', async () => {
+    workspaceGitHubPullRequests.mockRejectedValueOnce({
+      body: {
+        code: 'github_cli_unavailable',
+        error:
+          'The GitHub CLI (gh) is not installed on the daemon host; install it and run `gh auth login`.',
+      },
+    });
+    mount();
+    await flush();
+
+    const state = document.body.querySelector(
+      '[data-testid="github-prs-error-state"]',
+    );
+    expect(
+      state?.textContent?.match(/The GitHub CLI \(gh\) is not installed/g),
+    ).toHaveLength(1);
+    expect(
+      state?.querySelector('[data-testid="github-prs-error-detail"]'),
+    ).toBeNull();
+  });
+
+  it('shows github_cli_unavailable guidance once in the refresh error banner', async () => {
+    workspaceGitHubPullRequests
+      .mockResolvedValueOnce(listPayload([pr()], true, Date.now() - 60_000))
+      .mockRejectedValueOnce({
+        body: {
+          code: 'github_cli_unavailable',
+          error:
+            'The GitHub CLI (gh) is not installed on the daemon host; install it and run `gh auth login`.',
+        },
+      });
+    mount();
+    await flush();
+
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="github-prs-refresh"]')!
+        .click();
+    });
+    await flush();
+
+    const banner = document.body.querySelector(
+      '[data-testid="github-prs-refresh-error"]',
+    );
+    expect(banner?.getAttribute('role')).toBe('alert');
+    expect(
+      banner?.textContent?.match(/The GitHub CLI \(gh\) is not installed/g),
+    ).toHaveLength(1);
+    expect(
+      banner?.querySelector('[data-testid="github-prs-error-detail"]'),
+    ).toBeNull();
+    expect(document.body.textContent).toContain('Fix the flaky test');
+  });
+
+  it('hides refresh and omits the refresh flag when workspace_github_prs_refresh is absent', async () => {
+    mockCapabilities.features = [];
+    workspaceGitHubPullRequests
+      .mockRejectedValueOnce({
+        body: { code: 'github_prs_failed', error: 'boom' },
+      })
+      .mockResolvedValueOnce(listPayload([pr()], true, Date.now()));
+
+    mount();
+    await flush();
+
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="github-prs-retry"]')!
+        .click();
+    });
+    await flush();
+
+    expect(workspaceGitHubPullRequests).toHaveBeenLastCalledWith({
+      signal: expect.any(AbortSignal),
+    });
+    expect(
+      document.body.querySelector('[data-testid="github-prs-refresh"]'),
+    ).toBeNull();
+    expect(document.body.textContent).toContain('Fix the flaky test');
   });
 });

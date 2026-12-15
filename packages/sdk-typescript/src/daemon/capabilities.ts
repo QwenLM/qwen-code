@@ -348,6 +348,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // auth is reported per-request through the `github_cli_unavailable` /
   // `github_prs_failed` error codes.
   workspace_github_prs: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs` accepts `?refresh=1` (or
+  // `?refresh=true`) to bypass a warm TTL cache while still coalescing
+  // concurrent requests, and includes epoch-ms `fetchedAt` on `ok` responses.
+  // Older daemons ignore the query parameter, so clients preflight this tag
+  // before sending it or offering a refresh affordance.
+  workspace_github_prs_refresh: { since: 'v1' },
   // `GET /workspaces/:workspace/github/prs/:number/files` returns one PR's
   // changed-file list and +/- scale for the delivery-unit change overview
   // (read-only). A separate tag so a client that preflighted

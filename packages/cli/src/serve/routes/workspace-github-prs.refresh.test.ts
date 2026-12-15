@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
@@ -232,6 +233,34 @@ describe('workspace GitHub PR list refresh, cache normalization, and cancellatio
     expect(r2.body.pullRequests).toEqual([PR_A, PR_B]);
     expect(r1.body.fetchedAt).toBe(r2.body.fetchedAt);
     expect(r1.body.fetchedAt).toBeGreaterThanOrEqual(initial.body.fetchedAt);
+
+    const cachedAfterRefresh = await request(app).get(
+      '/workspaces/primary/github/prs',
+    );
+    expect(cachedAfterRefresh.status).toBe(200);
+    expect(cachedAfterRefresh.body.pullRequests).toEqual([PR_A, PR_B]);
+    expect(cachedAfterRefresh.body.fetchedAt).toBe(r1.body.fetchedAt);
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('omits the canned English guidance from github_cli_unavailable 502 responses', async () => {
+    fetchGitHubPullRequestsMock.mockResolvedValue({ kind: 'cli_unavailable' });
+
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime('primary', '/work/main'),
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+
+    const res = await request(app).get('/workspaces/primary/github/prs');
+    expect(res.status).toBe(502);
+    expect(res.body).toEqual({
+      code: 'github_cli_unavailable',
+      status: 502,
+    });
   });
 
   it('invalidates the shared git-root list cache when POST /create succeeds', async () => {
@@ -268,6 +297,121 @@ describe('workspace GitHub PR list refresh, cache normalization, and cancellatio
     const after = await request(app).get('/workspaces/primary/github/prs');
     expect(after.status).toBe(200);
     expect(after.body.pullRequests).toEqual([PR_A, PR_B]);
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates the nested git-root list cache when POST /create uses a ?cwd= checkout', async () => {
+    const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-gh-prs-nested-'));
+    tempDirs.push(outer);
+    const nested = path.join(outer, 'nested');
+    fs.mkdirSync(nested, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: outer });
+    execFileSync('git', ['init', '-q'], { cwd: nested });
+
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR_A] })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR_A, PR_B] });
+    createGitHubPullRequestMock.mockResolvedValue({
+      kind: 'ok',
+      url: PR_B.url,
+      number: PR_B.number,
+    });
+
+    const app = express();
+    app.use(express.json());
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime('primary', outer),
+        makeRuntime('secondary', nested),
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+      cacheTtlMs: 60_000,
+    });
+
+    const before = await request(app).get('/workspaces/secondary/github/prs');
+    expect(before.status).toBe(200);
+    expect(before.body.pullRequests).toEqual([PR_A]);
+
+    const created = await request(app)
+      .post(
+        `/workspaces/primary/github/prs/create?cwd=${encodeURIComponent(nested)}`,
+      )
+      .send({ title: 'Nested PR' });
+    expect(created.status).toBe(201);
+
+    const after = await request(app).get('/workspaces/secondary/github/prs');
+    expect(after.status).toBe(200);
+    expect(after.body.pullRequests).toEqual([PR_A, PR_B]);
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a newer in-flight load cached when a stale pre-create GET settles not_a_repo', async () => {
+    let resolveStale!: (result: FetchGitHubPullRequestsResult) => void;
+    let resolveNew!: (result: FetchGitHubPullRequestsResult) => void;
+    fetchGitHubPullRequestsMock
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveNew = resolve;
+          }),
+      )
+      .mockResolvedValue({ kind: 'ok', pullRequests: [PR_A] });
+    createGitHubPullRequestMock.mockResolvedValue({
+      kind: 'ok',
+      url: PR_B.url,
+      number: PR_B.number,
+    });
+
+    const app = express();
+    app.use(express.json());
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime('primary', '/work/main'),
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+      cacheTtlMs: 60_000,
+    });
+
+    const staleGet = request(app)
+      .get('/workspaces/primary/github/prs')
+      .then((res) => res);
+    await vi.waitFor(() =>
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1),
+    );
+
+    const created = await request(app)
+      .post('/workspaces/primary/github/prs/create')
+      .send({ title: 'Freshly created PR' });
+    expect(created.status).toBe(201);
+
+    const newGet = request(app)
+      .get('/workspaces/primary/github/prs')
+      .then((res) => res);
+    await vi.waitFor(() =>
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2),
+    );
+
+    resolveStale({ kind: 'not_a_repo' });
+    const staleRes = await staleGet;
+    expect(staleRes.status).toBe(200);
+    expect(staleRes.body.available).toBe(false);
+
+    resolveNew({ kind: 'ok', pullRequests: [PR_A, PR_B] });
+    const newRes = await newGet;
+    expect(newRes.status).toBe(200);
+    expect(newRes.body.pullRequests).toEqual([PR_A, PR_B]);
+
+    const cached = await request(app).get('/workspaces/primary/github/prs');
+    expect(cached.status).toBe(200);
+    expect(cached.body.pullRequests).toEqual([PR_A, PR_B]);
     expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
   });
 
@@ -417,6 +561,56 @@ describe('workspace GitHub PR list refresh, cache normalization, and cancellatio
       await vi.waitFor(() => expect(signals[0]!.aborted).toBe(true));
 
       const retryRes = await request(app).get('/workspaces/primary/github/prs');
+      expect(retryRes.status).toBe(200);
+      expect(retryRes.body.pullRequests).toEqual([PR_A]);
+      expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
+    } finally {
+      await stopServer(server);
+    }
+  });
+
+  it('evicts an unsettled entry before abort even when the aborted fetch never settles', async () => {
+    const signals: AbortSignal[] = [];
+    fetchGitHubPullRequestsMock
+      .mockImplementationOnce((_cwd, _env, options) => {
+        if (options?.signal) signals.push(options.signal);
+        return new Promise(() => {});
+      })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR_A] });
+
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime('primary', '/work/main'),
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+      cacheTtlMs: 60_000,
+    });
+
+    const { server, port } = await startServer(app);
+    try {
+      const req = http.get({
+        hostname: '127.0.0.1',
+        port,
+        path: '/workspaces/primary/github/prs',
+      });
+      req.on('error', () => {});
+
+      await vi.waitFor(() => expect(signals).toHaveLength(1));
+      req.destroy();
+      await vi.waitFor(() => expect(signals[0]!.aborted).toBe(true));
+
+      const retryRes = await Promise.race([
+        request(app).get('/workspaces/primary/github/prs'),
+        new Promise<never>((_, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('hung on evicted entry')),
+            1000,
+          );
+          timer.unref?.();
+        }),
+      ]);
       expect(retryRes.status).toBe(200);
       expect(retryRes.body.pullRequests).toEqual([PR_A]);
       expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);

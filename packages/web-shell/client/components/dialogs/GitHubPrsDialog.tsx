@@ -161,7 +161,9 @@ export function GitHubPrsContent({
   onSubtitleChange?: (subtitle: string | undefined) => void;
   onActionTriggered?: () => void;
 }) {
-  const { client } = useWorkspace();
+  const { client, capabilities } = useWorkspace();
+  const supportsRefresh =
+    capabilities?.features?.includes('workspace_github_prs_refresh') === true;
   const { t } = useI18n();
   const [list, setList] = useState<DaemonGitHubPullRequestList | null>(null);
   const [loading, setLoading] = useState(true);
@@ -203,7 +205,7 @@ export function GitHubPrsContent({
       }
 
       const options =
-        mode === 'refresh'
+        mode === 'refresh' && supportsRefresh
           ? { refresh: true, signal: controller.signal }
           : { signal: controller.signal };
 
@@ -236,7 +238,7 @@ export function GitHubPrsContent({
           setRefreshing(false);
         });
     },
-    [client, workspaceCwd],
+    [client, supportsRefresh, workspaceCwd],
   );
 
   useEffect(() => {
@@ -276,6 +278,7 @@ export function GitHubPrsContent({
           fetchedAt={list.fetchedAt}
           refreshing={refreshing}
           refreshError={refreshError}
+          canRefresh={supportsRefresh}
           onRefresh={handleRefresh}
         />
         {list.pullRequests.length === 0 ? (

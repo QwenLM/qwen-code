@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -22,7 +23,11 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
-import { workspaceLabelForCwd } from '../../utils/workspace';
+import {
+  disambiguateWorkspaceLabels,
+  workspaceBasename,
+  workspaceLabel,
+} from '../../utils/workspace';
 import { Markdown } from '../messages/Markdown';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { DialogShell } from './DialogShell';
@@ -638,13 +643,23 @@ export function GitDialog({
     t,
   ]);
 
-  const workspaceLabel = workspaceCwd
-    ? workspaceLabelForCwd(workspaceCwd, capabilities?.workspaces)
+  const labeledWorkspaces = useMemo(
+    () =>
+      disambiguateWorkspaceLabels(
+        (capabilities?.workspaces ?? [])
+          .filter((ws) => ws.kind !== 'live')
+          .map((ws) => ({ ...ws, label: workspaceLabel(ws) })),
+      ),
+    [capabilities?.workspaces],
+  );
+  const workspaceLabelText = workspaceCwd
+    ? (labeledWorkspaces.find((ws) => ws.cwd === workspaceCwd)?.label ??
+      workspaceBasename(workspaceCwd))
     : undefined;
   const dialogSubtitle =
-    workspaceLabel && subtitle
-      ? `${workspaceLabel} · ${subtitle}`
-      : (workspaceLabel ?? subtitle);
+    workspaceLabelText && subtitle
+      ? `${workspaceLabelText} · ${subtitle}`
+      : (workspaceLabelText ?? subtitle);
 
   return (
     <DialogShell

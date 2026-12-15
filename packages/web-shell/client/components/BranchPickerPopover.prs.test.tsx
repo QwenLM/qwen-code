@@ -180,4 +180,44 @@ describe('BranchPickerPopover Pull requests entry', () => {
       document.body.querySelector('[data-testid="branch-picker-prs"]'),
     ).toBeNull();
   });
+
+  it('keeps Pull requests visible while the search matches its label', async () => {
+    workspaceGitBranches.mockResolvedValue(BRANCHES);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <BranchPickerPopover
+            open
+            onOpenChange={vi.fn()}
+            workspaceCwd="/repo"
+            onOpenDiff={vi.fn()}
+            onOpenPrs={vi.fn()}
+          >
+            <button type="button">main</button>
+          </BranchPickerPopover>
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    const search = document.body.querySelector(
+      'input[type="text"], input:not([type])',
+    ) as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!;
+      setter.call(search, 'pull');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    expect(
+      document.body.querySelector('[data-testid="branch-picker-prs"]'),
+    ).not.toBeNull();
+  });
 });

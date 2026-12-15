@@ -15,6 +15,11 @@ export interface PrsLoadError {
   detail?: string;
 }
 
+// Older daemons echoed this canned sentence alongside the
+// `github_cli_unavailable` code; the localized guidance already carries it.
+const LEGACY_CLI_UNAVAILABLE_GUIDANCE =
+  'The GitHub CLI (gh) is not installed on the daemon host; install it and run `gh auth login`.';
+
 export function parsePrsLoadError(err: unknown): PrsLoadError {
   const body =
     err && typeof err === 'object' && 'body' in err
@@ -27,7 +32,10 @@ export function parsePrsLoadError(err: unknown): PrsLoadError {
   const code = typeof record?.code === 'string' ? record.code : undefined;
   const rawDetail =
     typeof record?.error === 'string' ? record.error.trim() : '';
-  const detail = rawDetail.length > 0 ? rawDetail : undefined;
+  const detail =
+    rawDetail.length > 0 && rawDetail !== LEGACY_CLI_UNAVAILABLE_GUIDANCE
+      ? rawDetail
+      : undefined;
   if (code === 'github_cli_unavailable') {
     return { kind: 'cli_unavailable', detail };
   }
@@ -38,6 +46,7 @@ interface GitHubPrsToolbarProps {
   fetchedAt?: number;
   refreshing: boolean;
   refreshError: PrsLoadError | null;
+  canRefresh: boolean;
   onRefresh: () => void;
 }
 
@@ -47,6 +56,7 @@ export function GitHubPrsToolbar({
   fetchedAt,
   refreshing,
   refreshError,
+  canRefresh,
   onRefresh,
 }: GitHubPrsToolbarProps) {
   const { t, language } = useI18n();
@@ -76,23 +86,25 @@ export function GitHubPrsToolbar({
               })
             : null}
         </span>
-        <button
-          type="button"
-          className={styles.toolbarButton}
-          onClick={onRefresh}
-          disabled={refreshing}
-          aria-busy={refreshing || undefined}
-          data-testid="github-prs-refresh"
-        >
-          <RefreshCwIcon
-            size={13}
-            className={refreshing ? styles.spinIcon : undefined}
-            aria-hidden="true"
-          />
-          <span>
-            {refreshing ? t('githubPrs.refreshing') : t('githubPrs.refresh')}
-          </span>
-        </button>
+        {canRefresh && (
+          <button
+            type="button"
+            className={styles.toolbarButton}
+            onClick={onRefresh}
+            disabled={refreshing}
+            aria-busy={refreshing || undefined}
+            data-testid="github-prs-refresh"
+          >
+            <RefreshCwIcon
+              size={13}
+              className={refreshing ? styles.spinIcon : undefined}
+              aria-hidden="true"
+            />
+            <span>
+              {refreshing ? t('githubPrs.refreshing') : t('githubPrs.refresh')}
+            </span>
+          </button>
+        )}
       </div>
       {refreshError && (
         <div

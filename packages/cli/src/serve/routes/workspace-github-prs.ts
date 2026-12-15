@@ -295,8 +295,6 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           return;
         case 'cli_unavailable':
           res.status(502).json({
-            error:
-              'The GitHub CLI (gh) is not installed on the daemon host; install it and run `gh auth login`.',
             code: 'github_cli_unavailable',
             status: 502,
           });

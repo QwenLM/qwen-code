@@ -354,6 +354,39 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+async function openWorkspaceActions(
+  workspaces: React.ComponentProps<typeof WebShellSidebar>['workspaces'],
+  features: string[],
+  props: Partial<React.ComponentProps<typeof WebShellSidebar>> = {},
+): Promise<HTMLElement[]> {
+  connection.capabilities = {
+    ...fullCapabilities,
+    features,
+  } as typeof connection.capabilities;
+  workspace.capabilities = {
+    ...fullCapabilities,
+    workspaceCwd: workspaces?.[0]?.cwd ?? '/work/repo',
+    features,
+  } as typeof workspace.capabilities;
+  renderSidebar({ workspaces, ...props });
+  await flushSidebar();
+  const trigger = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Workspace actions"]',
+  );
+  expect(trigger).not.toBeNull();
+  await act(async () => {
+    trigger!.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+    trigger!.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+    trigger!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await Promise.resolve();
+  });
+  return Array.from(
+    document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  );
+}
+
 describe('WebShellSidebar touch actions (P0 + P1)', () => {
   it('collapses row actions to a single More button in touch mode and opens the bottom Action Sheet with details', async () => {
     setTouchMedia(true);
@@ -736,6 +769,96 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
       );
     });
     expect(loadSession).not.toHaveBeenCalled();
+  });
+
+  it('offers Pull requests from the workspace menu for a trusted local row and closes mobile drawer on click', async () => {
+    const onOpenGitPrs = vi.fn();
+    const onMobileClose = vi.fn();
+    const items = await openWorkspaceActions(
+      [
+        {
+          id: 'ws-1',
+          cwd: '/work/repo',
+          primary: true,
+          trusted: true,
+          removable: false,
+        },
+      ],
+      ['workspace_github_prs'],
+      { onOpenGitPrs, onMobileClose, mobileOpen: true },
+    );
+    const prsItem = items.find((item) =>
+      item.hasAttribute('data-web-shell-workspace-menu-prs'),
+    );
+    expect(prsItem?.textContent).toContain('Pull requests');
+    await act(async () => {
+      click(prsItem!, true);
+      await Promise.resolve();
+    });
+    expect(onOpenGitPrs).toHaveBeenCalledWith('/work/repo');
+    expect(onMobileClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides Pull requests from the workspace menu for SSH, untrusted, and no-capability rows', async () => {
+    const cases = [
+      {
+        workspace: {
+          id: 'ws-ssh',
+          cwd: '/work/repo',
+          primary: true,
+          trusted: true,
+          ssh: { host: 'dev', directory: '/repo' },
+        },
+        features: ['workspace_github_prs'],
+      },
+      {
+        workspace: {
+          id: 'ws-untrusted',
+          cwd: '/work/repo',
+          primary: true,
+          trusted: false,
+          removable: true,
+        },
+        features: ['workspace_github_prs', 'workspace_trust_grant'],
+      },
+      {
+        workspace: {
+          id: 'ws-no-cap',
+          cwd: '/work/repo',
+          primary: true,
+          trusted: true,
+        },
+        features: [],
+      },
+    ];
+    for (const entry of cases) {
+      const items = await openWorkspaceActions(
+        [entry.workspace],
+        entry.features,
+        {
+          onOpenGitPrs: vi.fn(),
+        },
+      );
+      expect(items.length).toBeGreaterThan(0);
+      expect(
+        items.some((item) =>
+          item.hasAttribute('data-web-shell-workspace-menu-prs'),
+        ),
+      ).toBe(false);
+      await act(async () => {
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      act(() => root?.unmount());
+      root = undefined;
+      container.remove();
+      portalRoot.remove();
+      container = document.createElement('div');
+      portalRoot = document.createElement('div');
+      document.body.append(container, portalRoot);
+      root = createRoot(container);
+    }
   });
 
   it('keeps workspace header actions unhidden and converged to WorkspaceMenu on mobileOpen', async () => {
