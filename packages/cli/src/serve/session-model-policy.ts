@@ -84,6 +84,19 @@ function catalog({ merged }: Snapshot) {
     });
 }
 
+export function createsThreadSession(
+  sessionScope: 'single' | 'thread' | undefined,
+  body: Record<string, unknown>,
+  requestedSessionId?: string,
+): boolean {
+  return (
+    sessionScope === 'thread' ||
+    requestedSessionId !== undefined ||
+    (body['branch'] !== undefined && body['branch'] !== null) ||
+    (body['worktree'] !== undefined && body['worktree'] !== null)
+  );
+}
+
 export function policyOptions(loaded: Snapshot, key: PolicyKey) {
   const options = [{ value: 'default', label: 'Agent default' }];
   if (key === 'serve.subSessionModel')
@@ -127,10 +140,17 @@ export async function resolveSessionModelPolicy(
   parent?: () => Promise<string | undefined>,
   explicitModel?: string,
 ) {
-  const loaded = readSettingsSnapshot(cwd, {
-    environment,
-    workspaceTrusted: true,
-  });
+  let loaded: Snapshot;
+  try {
+    loaded = readSettingsSnapshot(cwd, {
+      environment,
+      workspaceTrusted: true,
+      tolerateUnsupportedVersion: true,
+    });
+  } catch {
+    // Keep the previous agent-default behavior when settings cannot be read.
+    return undefined;
+  }
   const serve = loaded.workspace.settings.serve;
   let value = parent ? serve?.subSessionModel : serve?.newSessionModel;
   if (value === undefined || value === 'default') return undefined;

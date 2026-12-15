@@ -9,7 +9,7 @@ Without an explicit model, delegated work uses the agent default, even when the 
 ## Design
 
 - The settings schema and daemon workspace settings routes expose `serve.newSessionModel` and `serve.subSessionModel` as workspace-only choices in Web Shell's desktop and mobile Model panel. Both default to `default` (original agent behavior). Each may pin a chat route; only the child accepts `inherit`. The two defaults are independent.
-- Bind fixed selections to opaque channel identities, not raw endpoint URLs or credentials. Recheck the destination catalog on write and launch. A stale setting must be visible and resettable; never silently substitute another provider.
+- Bind fixed selections to opaque channel identities, not raw endpoint URLs or credentials. Recheck the destination catalog on write and launch. A stale setting must be visible and resettable; never silently substitute another provider. Settings snapshots tolerate a newer settings version; an unreadable settings layer falls back to the agent default rather than turning model policy into a new session-creation dependency.
 - For Web Shell's fresh thread requests and new `create_sub_session` calls, explicit choices win. Use strict, non-persisting ACP startup selection for policy results. Do not inject a startup choice into single-session attach, resume or follow-up. The target launcher owns the policy. Inheritance compares the caller's confirmed current channel, never a pending selection. Across workspaces compare only an opaque identity. A linked daemon cannot attest the parent and must refuse inheritance rather than receive its configuration.
 
 ## Validation and open questions

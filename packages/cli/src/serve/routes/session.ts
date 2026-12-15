@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { resolveSessionModelPolicy } from '../session-model-policy.js';
+import {
+  createsThreadSession,
+  resolveSessionModelPolicy,
+} from '../session-model-policy.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import { forwardSessionTaskRuntimeRead } from './shell-task-runtime-route.js';
 import {
@@ -3107,16 +3110,18 @@ export function registerSessionRoutes(
       // this block. Re-check the captured runtime before any branch, worktree,
       // or bridge side effect in case its generation changed during the scan.
       assertRuntimeGenerationOpen?.();
+      const modelPolicyEnv = runtime.env.effectiveEnv;
       if (
         !startupConfig &&
         modelServiceId === undefined &&
-        sessionScope === 'thread' &&
+        createsThreadSession(sessionScope, body, requestedSessionId) &&
         runtime.trusted &&
-        !runtime.routeFileSystemFactory.sshWorkspace
+        !runtime.routeFileSystemFactory.sshWorkspace &&
+        modelPolicyEnv
       ) {
         startupConfig = await resolveSessionModelPolicy(
           workspaceCwd,
-          runtime.env.effectiveEnv ?? {},
+          modelPolicyEnv,
         );
         assertRuntimeGenerationOpen?.();
       }

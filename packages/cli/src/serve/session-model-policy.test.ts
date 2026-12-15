@@ -19,6 +19,7 @@ import {
 import { createSubSessionLauncher } from './create-sub-session.js';
 import {
   confirmedModelChannel,
+  createsThreadSession,
   resolveSessionModelPolicy,
 } from './session-model-policy.js';
 
@@ -84,6 +85,18 @@ function setup(subSessionModel?: string) {
 }
 
 describe('workspace session model policy', () => {
+  it('treats forced-thread creation requests as fresh threads', () => {
+    expect(createsThreadSession('thread', {})).toBe(true);
+    expect(createsThreadSession(undefined, { branch: { name: 'b' } })).toBe(
+      true,
+    );
+    expect(createsThreadSession('single', { worktree: {} })).toBe(true);
+    expect(createsThreadSession(undefined, {}, 'session-id')).toBe(true);
+    expect(createsThreadSession(undefined, {})).toBe(false);
+    expect(
+      createsThreadSession('single', { branch: null, worktree: null }),
+    ).toBe(false);
+  });
   it('serves opaque chat choices and enforces the selected workspace on write', async () => {
     makeApp({ userSettings });
     const { app, persistSetting } = makeQualifiedApp({
@@ -161,10 +174,25 @@ describe('workspace session model policy', () => {
       expect(loadSettings).toHaveBeenCalledWith('/target', {
         environment: { TARGET: 'yes' },
         workspaceTrusted: true,
+        tolerateUnsupportedVersion: true,
       });
       launcher.stop();
     },
   );
+  it('keeps session creation on the agent default when settings cannot be read', async () => {
+    const { launcher, fake } = setup();
+    vi.mocked(loadSettings).mockImplementationOnce(() => {
+      throw new Error('unsupported settings version');
+    });
+    expect(await resolveSessionModelPolicy('/target', {})).toBeUndefined();
+    vi.mocked(loadSettings).mockImplementationOnce(() => {
+      throw new SyntaxError('malformed settings');
+    });
+    await launcher.launch(info);
+    expect(fake.spawns).toHaveLength(1);
+    expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
+    launcher.stop();
+  });
   it('keeps the agent default independent from the new thread default', async () => {
     const { launcher, fake } = setup();
     expect(await resolveSessionModelPolicy('/target', {})).toEqual({
@@ -224,11 +252,17 @@ describe('workspace session model policy', () => {
       state: {},
     } as never);
     await expect(launcher.launch(info)).rejects.toThrow(/confirm the parent/);
+    const remoteCaller = {
+      approvalMode: ApprovalMode.DEFAULT,
+      assertCurrent: vi.fn(),
+      deliverCompletion: vi.fn(),
+    };
+    await expect(
+      launcher.launchForRemoteCaller(info, remoteCaller),
+    ).rejects.toThrow(/confirm the parent/);
     await expect(
       launcher.launchForRemoteCaller(info, {
-        approvalMode: ApprovalMode.DEFAULT,
-        assertCurrent: vi.fn(),
-        deliverCompletion: vi.fn(),
+        ...remoteCaller,
         parentModelChannel: confirmedModelChannel({
           ...models,
           availableModels: [
@@ -244,6 +278,19 @@ describe('workspace session model policy', () => {
       }),
     ).rejects.toThrow(/unavailable/);
     expect(fake.spawns).toHaveLength(0);
+    vi.mocked(fake.bridge.getSessionContextStatus).mockResolvedValue({
+      state: {
+        models,
+        modes: { currentModeId: ApprovalMode.DEFAULT },
+      },
+    } as never);
+    await launcher.launchForRemoteCaller(info, {
+      ...remoteCaller,
+      parentModelChannel: pin,
+    });
+    expect(fake.spawns[0]).toMatchObject({
+      startupConfig: { modelServiceId: 'chat(openai)' },
+    });
     launcher.stop();
   });
 });
