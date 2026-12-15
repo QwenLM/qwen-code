@@ -3094,6 +3094,7 @@ export function registerSessionRoutes(
           service: createWorkspaceRuntimeSessionService(runtime),
           bridge: runtime.bridge,
           coordinator: archiveCoordinator,
+          runtimeWorkspaceCwd: workspaceCwd,
         }),
       );
 
@@ -3652,6 +3653,7 @@ export function registerSessionRoutes(
                 service: createWorkspaceRuntimeSessionService(runtime),
                 bridge: runtime.bridge,
                 coordinator: archiveCoordinator,
+                runtimeWorkspaceCwd: runtime.workspaceCwd,
               }),
             );
             if (removed) {
@@ -3829,6 +3831,7 @@ export function registerSessionRoutes(
                 service: createWorkspaceRuntimeSessionService(runtime),
                 bridge: runtime.bridge,
                 coordinator: archiveCoordinator,
+                runtimeWorkspaceCwd: runtime.workspaceCwd,
               }),
             );
           } catch {
@@ -3914,6 +3917,7 @@ export function registerSessionRoutes(
               service: createWorkspaceRuntimeSessionService(runtime),
               bridge: runtime.bridge,
               coordinator: archiveCoordinator,
+              runtimeWorkspaceCwd: runtime.workspaceCwd,
             }),
         ).catch((cleanupError: unknown) => {
           rollbackError = cleanupError;
@@ -4593,6 +4597,7 @@ export function registerSessionRoutes(
                         service: sessionService,
                         bridge: runtime.bridge,
                         coordinator: archiveCoordinator,
+                        runtimeWorkspaceCwd: runtime.workspaceCwd,
                       }),
                   ).catch(() => false);
                   if (!removed) {
@@ -4960,6 +4965,7 @@ export function registerSessionRoutes(
                         service: sessionService,
                         bridge: runtime.bridge,
                         coordinator: archiveCoordinator,
+                        runtimeWorkspaceCwd: runtime.workspaceCwd,
                       }),
                   ).catch(() => false);
                   if (!removed) {
