@@ -104,6 +104,13 @@ export function useManagedRuntimeWorker() {
     server = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      // The local context-window probe sends bodyless GET /v1/models and
+      // GET /props; this mock only serves chat completions.
+      if (req.method !== 'POST') {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end('{}');
+        return;
+      }
       const body = JSON.parse(Buffer.concat(chunks).toString()) as ModelRequest;
       // Side queries, such as the session title, declare no tools and do not
       // take the conversation's scripted turns.
