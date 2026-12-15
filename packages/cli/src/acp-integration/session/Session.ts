@@ -3027,20 +3027,6 @@ export class Session implements SessionContext {
     ) {
       return;
     }
-    // Cron fires and background results take the Goal's next turns first,
-    // as in the CLI; the turn starts here only if none of them took it.
-    if (
-      next &&
-      !handedOff &&
-      this.cronQueue.length + this.notificationQueue.length &&
-      this.#admitAutomaticTurn()?.goalTurn === next
-    ) {
-      await this.#drainCronQueueExclusive();
-      await this.#drainNotificationQueueExclusive();
-      // Let the drains already queued for a new permit recheck waiting work.
-      if (this.goalQueue[0] !== next) return;
-      return this.#drainGoalQueueExclusive(true);
-    }
     if (this.goalQueue.length === 0) return;
     try {
       await this.hibernation.ensureHydrated();
@@ -3054,6 +3040,22 @@ export class Session implements SessionContext {
         }`,
       );
       return;
+    }
+    // Cron fires and background results take the Goal's next turns first,
+    // as in the CLI; the turn starts here only if none of them took it.
+    // Checked after the wake, since one can queue while the transcript is read.
+    const head = this.goalQueue[0];
+    if (
+      head &&
+      !handedOff &&
+      this.cronQueue.length + this.notificationQueue.length &&
+      this.#admitAutomaticTurn()?.goalTurn === head
+    ) {
+      await this.#drainCronQueueExclusive();
+      await this.#drainNotificationQueueExclusive();
+      // Let the drains already queued for a new permit recheck waiting work.
+      if (this.goalQueue[0] !== head) return;
+      return this.#drainGoalQueueExclusive(true);
     }
     const turn = this.goalQueue.shift();
     if (!turn) return;

@@ -370,6 +370,44 @@ describe('Session automatic turns under a Goal', () => {
     expect(sentPermit(3)).toEqual(started[3]);
   });
 
+  it("runs a cron that fires while the session wakes as the Goal's next turn", async () => {
+    // ACP serializes automatic drains on one FIFO history lock.
+    let historyTail: Promise<unknown> = Promise.resolve();
+    const runExclusive = <T>(operation: () => Promise<T>) => {
+      const turn = historyTail.then(operation);
+      historyTail = turn.catch(() => undefined);
+      return turn;
+    };
+    const scheduler = mockCronScheduler();
+    const first = gate();
+    mockChat.sendMessageStream = vi
+      .fn()
+      .mockResolvedValueOnce(gatedStream(first.promise))
+      .mockResolvedValueOnce(createEmptyStream())
+      .mockImplementation(openStream);
+    const { started } = await startGoal(runExclusive);
+    session.startCronScheduler();
+    await vi.waitFor(() => expect(scheduler.start).toHaveBeenCalled());
+    // The next turn's drain reads the transcript to wake a hibernated session.
+    const wake = gate();
+    const ensureHydrated = vi
+      .spyOn(session.hibernation, 'ensureHydrated')
+      .mockImplementationOnce(() => wake.promise);
+    first.open();
+    await vi.waitFor(() => expect(ensureHydrated).toHaveBeenCalled());
+
+    scheduler.fire('cron during wake');
+    await settle();
+    expect(chatSends()).toHaveLength(1);
+    wake.open();
+
+    await vi.waitFor(() => expect(chatSends()).toHaveLength(3));
+    expect(sent(1)).toContain('cron during wake');
+    expect(sentPermit(1)).toEqual(started[1]);
+    expect(sent(2)).toContain(CONTINUE);
+    expect(sentPermit(2)).toEqual(started[2]);
+  });
+
   it('keeps nested tool approvals on the cron turn when it takes a Goal permit', async () => {
     const scheduler = mockCronScheduler();
     const events = new core.AgentEventEmitter();
