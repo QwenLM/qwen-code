@@ -11,11 +11,8 @@ import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CommandKind, type CommandContext } from '../ui/commands/types.js';
-import {
-  buildSkillLlmContent,
-  type Config,
-  type SkillConfig,
-} from '@qwen-code/qwen-code-core';
+import type { Config, SkillConfig } from '@qwen-code/qwen-code-core';
+import { buildSkillLlmContent } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 
 function makeSkill(overrides: Partial<SkillConfig> = {}): SkillConfig {
   return {

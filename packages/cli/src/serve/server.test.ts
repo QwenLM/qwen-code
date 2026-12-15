@@ -910,6 +910,7 @@ const WORK_A = path.resolve(path.sep, 'work', 'a');
 const EXPECTED_STAGE1_FEATURES = [
   'health',
   'daemon_status',
+  'daemon_status_lightweight',
   'daemon_update',
   'capabilities',
   'session_create',
@@ -939,6 +940,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_mid_turn_message_mutation',
   'session_mid_turn_message_query',
   'session_mid_turn_send_now',
+  'session_async_user_questions',
   'session_cancel',
   'session_events',
   'session_events_multiplex',
@@ -12400,7 +12402,7 @@ describe('createServeApp', () => {
       expect(commandsRes.status).toBe(200);
       expect(commandsRes.body).toEqual(commands);
       expect(statsRes.status).toBe(200);
-      expect(statsRes.headers['cache-control']).toBe('no-store');
+      expect(statsRes.headers['cache-control']).toBe('private, no-cache');
       expect(statsRes.body).toEqual(stats);
       expect(tasksRes.status).toBe(200);
       expect(tasksRes.body).toEqual(tasks);
@@ -58133,6 +58135,22 @@ it('auto-records prompt, mid-turn-message, and shell inputs into workspace input
         _meta: { 'qwen.channel.prompt': true },
       })
       .expect(202);
+
+    const answer =
+      '<ask_user_reply>{"toolUseId":"ask","answers":[{"questionIndex":0,"answer":"Customers"}]}</ask_user_reply>';
+    for (const route of ['mid-turn-message', 'prompt']) {
+      await request(app)
+        .post(`/session/${sessionId}/${route}`)
+        .set('Authorization', 'Bearer tkn')
+        .set('Host', '127.0.0.1:4170')
+        .set('X-Qwen-Client-Id', 'desktop-client')
+        .send(
+          route === 'prompt'
+            ? { prompt: [{ type: 'text', text: answer }] }
+            : { message: answer, messageId: 'async-reply' },
+        )
+        .expect(route === 'prompt' ? 202 : 200);
+    }
 
     // 5. Mid-turn message records into prompt history.
     await request(app)
