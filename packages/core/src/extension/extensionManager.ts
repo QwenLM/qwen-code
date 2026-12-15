@@ -2664,7 +2664,9 @@ export class ExtensionManager {
     });
     let config = loadedManifest.config;
     if (loadedManifest.format === 'qwen') {
-      config = resolveEnvVarsInObjectWithHooks(config);
+      config = resolveEnvVarsInObjectWithHooks(config, undefined, {
+        preserveQoderPluginRoot: installMetadata?.originSource === 'Qoder',
+      });
     }
     const extensionId = getExtensionId(config, installMetadata);
     if (loadedManifest.format === 'agent-plugins-v1') {
@@ -2875,9 +2877,10 @@ export class ExtensionManager {
         typeof config.hooks !== 'string'
       ) {
         // Process the hooks to substitute variables like ${CLAUDE_PLUGIN_ROOT}
-        extension.hooks = this.substituteHookVariables(
+        extension.hooks = substituteHookVariables(
           config.hooks,
           effectiveExtensionPath,
+          extension.installMetadata?.originSource,
         );
       }
 
@@ -2919,9 +2922,10 @@ export class ExtensionManager {
             }
 
             // Process the hooks to substitute variables like ${CLAUDE_PLUGIN_ROOT}
-            extension.hooks = this.substituteHookVariables(
+            extension.hooks = substituteHookVariables(
               hooksData,
               effectiveExtensionPath,
+              extension.installMetadata?.originSource,
             );
           } catch (error) {
             debugLogger.warn(
@@ -2941,16 +2945,6 @@ export class ExtensionManager {
       );
       return null;
     }
-  }
-
-  /**
-   * Substitute variables in hook configurations, particularly ${CLAUDE_PLUGIN_ROOT}
-   */
-  private substituteHookVariables(
-    hooks: { [K in HookEventName]?: HookDefinition[] } | undefined,
-    extensionPath: string,
-  ): { [K in HookEventName]?: HookDefinition[] } | undefined {
-    return substituteHookVariables(hooks, extensionPath);
   }
 
   loadInstallMetadata(
