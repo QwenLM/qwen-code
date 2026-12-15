@@ -317,12 +317,39 @@ describe('standalone workspace CI', () => {
             : [],
         };
       };
-      const expected =
-        'npm run test:ci --workspace=packages/channels/aone -- --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072';
+      const ehpaDisable = '--disable-warning=UNDICI-EHPA';
+      const expected = `npm run test:ci --workspace=packages/channels/aone -- --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072 ${ehpaDisable}`;
       try {
         const pass = run('pass');
         expect(pass.status, pass.stderr).toBe(0);
         expect(pass.calls).toEqual([expected]);
+
+        const inherited = run('inherited', {
+          NODE_OPTIONS: `--trace-deprecation ${ehpaDisable}`,
+        });
+        expect(inherited.status, inherited.stderr).toBe(0);
+        expect(inherited.calls).toEqual([
+          `npm run test:ci --workspace=packages/channels/aone -- --shard=1/2 --passWithNoTests --retry=2 heap=--trace-deprecation --max-old-space-size=3072 ${ehpaDisable}`,
+        ]);
+
+        const appended = run('appended', {
+          NODE_OPTIONS: '--trace-deprecation',
+        });
+        expect(appended.status, appended.stderr).toBe(0);
+        expect(appended.calls).toEqual([
+          `npm run test:ci --workspace=packages/channels/aone -- --shard=1/2 --passWithNoTests --retry=2 heap=--trace-deprecation --max-old-space-size=3072 ${ehpaDisable}`,
+        ]);
+
+        const filtered = run('filtered', {
+          NODE_OPTIONS:
+            '--require /nonexistent-stamp.cjs --require=/also.cjs --import=/nonexistent.mjs --max-old-space-size=8192 --trace-deprecation',
+        });
+        expect(filtered.status, filtered.stderr).toBe(0);
+        expect(filtered.calls).toEqual([
+          `npm run test:ci --workspace=packages/channels/aone -- --shard=1/2 --passWithNoTests --retry=2 heap=--trace-deprecation --max-old-space-size=3072 ${ehpaDisable}`,
+        ]);
+        expect(filtered.calls.join('\n')).not.toContain('--require');
+        expect(filtered.calls.join('\n')).not.toContain('8192');
 
         const fail = run('fail', { STUB_FAIL: '17' });
         expect(fail.status).toBe(17);
@@ -341,7 +368,7 @@ describe('standalone workspace CI', () => {
         expect(retried.status, retried.stdout + retried.stderr).toBe(0);
         expect(retried.calls).toEqual([
           expected,
-          'npm run test:ci --workspace=@qwen-code/channel-aone -- --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072',
+          `npm run test:ci --workspace=@qwen-code/channel-aone -- --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072 ${ehpaDisable}`,
         ]);
 
         const webShell = run('web-shell', {
@@ -349,10 +376,10 @@ describe('standalone workspace CI', () => {
         });
         expect(webShell.status, webShell.stderr).toBe(0);
         expect(webShell.calls).toEqual([
-          'npm run test:ci --workspace=packages/web-shell --workspace=packages/vscode-ide-companion -- --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072',
-          'npm run test:ci --workspace=packages/cli -- src/ui/utils/export/formatters/html.test.ts src/commands/review/lib/manifest-repository-context.committed.test.ts src/commands/channel/session-scope-parity.test.ts src/serve/routes/autofix-pr-watches.test.ts src/serve/routes/weixin-auth.test.ts src/serve/routes/workspace-settings-i18n.test.ts src/serve/routes/workspace-settings.test.ts --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072',
-          'npm run test:ci --workspace=packages/core -- src/managed-runtime/managed-event-envelope.test.ts --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072',
-          'npm run test:scripts:unit -- scripts/tests/export-transcript-document-template.test.js scripts/tests/transcript-css-entry-filter.test.js scripts/tests/export-html-import-meta-guard.test.js scripts/tests/usage-trend-retention-parity.test.ts scripts/tests/web-terminal-build.test.ts scripts/tests/web-shell-publish-artifacts.test.js --shard=1/2 --passWithNoTests --retry=2 heap=',
+          `npm run test:ci --workspace=packages/web-shell --workspace=packages/vscode-ide-companion -- --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072 ${ehpaDisable}`,
+          `npm run test:ci --workspace=packages/cli -- src/ui/utils/export/formatters/html.test.ts src/commands/review/lib/manifest-repository-context.committed.test.ts src/commands/channel/session-scope-parity.test.ts src/serve/routes/autofix-pr-watches.test.ts src/serve/routes/weixin-auth.test.ts src/serve/routes/workspace-settings-i18n.test.ts src/serve/routes/workspace-settings.test.ts --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072 ${ehpaDisable}`,
+          `npm run test:ci --workspace=packages/core -- src/managed-runtime/managed-event-envelope.test.ts --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072 ${ehpaDisable}`,
+          `npm run test:scripts:unit -- scripts/tests/export-transcript-document-template.test.js scripts/tests/transcript-css-entry-filter.test.js scripts/tests/export-html-import-meta-guard.test.js scripts/tests/usage-trend-retention-parity.test.ts scripts/tests/web-terminal-build.test.ts scripts/tests/web-shell-publish-artifacts.test.js --shard=1/2 --passWithNoTests --retry=2 heap=${ehpaDisable}`,
         ]);
 
         const webShellFail = run('web-shell-fail', {
