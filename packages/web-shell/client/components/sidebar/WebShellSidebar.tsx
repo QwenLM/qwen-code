@@ -97,6 +97,8 @@ import {
 } from 'lucide-react';
 import type { DaemonDiskSpaceSnapshot } from '../../daemon/index.js';
 import { hasActiveDiskAlert, SidebarHealthStrips } from './SidebarHealthStrips';
+import { useWorkspaceSessionPages } from './use-workspace-session-pages';
+import { WorkspaceLoadMoreFooter } from './WorkspaceLoadMoreFooter';
 import { type WebShellTheme } from '../../themeContext';
 import { useI18n } from '../../i18n';
 import { useWebShellNavigation } from '../../navigation';
@@ -172,6 +174,7 @@ import {
 } from './SessionTreeControls';
 import type { SessionStackInfo } from './session-stack';
 import type { ManagedWorkspaceImportSidebarActions } from '../managed/useLocalWorkspaceManagedImport';
+import { deriveSidebarStacks } from './session-stack-map';
 import { WorkspaceMenu, type WorkspaceMenuActions } from './WorkspaceMenu';
 import {
   moveWorkspace,
@@ -198,6 +201,7 @@ import {
   useHostSessionPrRefreshFactory,
   type SessionPrWorkspaceScope,
 } from './session-pr-refresh';
+import { useSessionPrActionsFactory } from './session-pr-actions';
 import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
@@ -279,7 +283,6 @@ import {
   SESSION_LIST_PAGE_SIZE,
   SESSION_LIVE_STATE_BATCH_FEATURE,
   SESSION_ORGANIZATION_FEATURE,
-  SIDEBAR_SESSION_EXPAND_STEP,
   SIDEBAR_SESSION_PREVIEW_LIMIT,
   isSplitViewSessionSource,
 } from '../../constants/sessions';
@@ -1930,12 +1933,18 @@ export function WebShellSidebar({
     workspaceSessionLiveStateEnabled &&
     secondaryWorkspaceCwds.length > 0 &&
     secondaryWorkspaceCwds.every((cwd) => liveStateWorkspaceCwdSet.has(cwd));
+  const [workspaceSessionsReloadToken, setWorkspaceSessionsReloadToken] =
+    useState(0);
+  const [primaryGroupVisibleCounts, setPrimaryGroupVisibleCounts] = useState<
+    ReadonlyMap<string, number>
+  >(() => new Map());
   const {
-    sessions,
+    sessions: primaryFirstPageSessions,
     loading,
+    stale: primaryFirstPageStale,
     error,
     data: sessionsPage,
-    nextCursor: sessionsNextCursor,
+    nextCursor: primaryFirstPageNextCursor,
     truncated: sessionsTruncated,
     reload,
     deleteSession,
@@ -1954,6 +1963,27 @@ export function WebShellSidebar({
       ? { view: 'organized' as const, group: 'all' }
       : {}),
   });
+  const primaryPagedSessions = useWorkspaceSessionPages({
+    client: workspace.client,
+    query: catalogQuery,
+    workspaceCwd: primaryWorkspaceCwd,
+    firstPageSessions: primaryFirstPageSessions,
+    firstPageNextCursor: primaryFirstPageNextCursor,
+    firstPageLoading: loading || Boolean(primaryFirstPageStale),
+    enabled: includePrimaryWorkspaceSessions,
+    scopeKey: `${primaryWorkspaceCwd ?? ''}\0${requestSort ?? ''}\0${selectedSessionSource ?? ''}\0${organizationEnabled ? 'org' : 'raw'}`,
+    reloadToken: workspaceSessionsReloadToken,
+    hidePinned: selectedSessionSource !== 'channel',
+    groupedReveal: {
+      getSections: () => channelSessionSections ?? sessionSections,
+      setVisibleCounts: setPrimaryGroupVisibleCounts,
+    },
+  });
+  const {
+    sessions,
+    nextCursor: sessionsNextCursor,
+    reset: resetPrimaryPages,
+  } = primaryPagedSessions;
   // Header counts for the primary workspace, whose sessions this component
   // lists itself (the section only renders the folder header for it).
   const primarySessionStats = useMemo(
@@ -2160,9 +2190,6 @@ export function WebShellSidebar({
     () => new Map<string, DaemonSessionSummary>(),
   );
   const [bulkWorking, setBulkWorking] = useState(false);
-  const [primaryGroupVisibleCounts, setPrimaryGroupVisibleCounts] = useState<
-    ReadonlyMap<string, number>
-  >(() => new Map());
   const setPrimaryGroupVisibleCount = useCallback(
     (sectionId: string, nextCount: number) => {
       setPrimaryGroupVisibleCounts((current) => {
@@ -2244,6 +2271,7 @@ export function WebShellSidebar({
     | 'standalone'
     | 'workspaceLabel'
     | 'childSessionCount'
+    | 'stack'
   > | null>(null);
   const [actionSheetGroupsLoading, setActionSheetGroupsLoading] =
     useState(false);
@@ -2381,8 +2409,6 @@ export function WebShellSidebar({
   const [workspaceRenameSubmitting, setWorkspaceRenameSubmitting] =
     useState(false);
   const sidebarMountedRef = useRef(false);
-  const [workspaceSessionsReloadToken, setWorkspaceSessionsReloadToken] =
-    useState(0);
   const [autoExpandWorkspace, setAutoExpandWorkspace] = useState<{
     id: string;
     key: string;
@@ -2400,7 +2426,13 @@ export function WebShellSidebar({
     setPrimaryGroupVisibleCounts((current) =>
       current.size === 0 ? current : new Map(),
     );
-  }, [projectExpanded, primaryWorkspaceExpansionId, selectedSessionSource]);
+    if (!projectExpanded) resetPrimaryPages();
+  }, [
+    projectExpanded,
+    primaryWorkspaceExpansionId,
+    selectedSessionSource,
+    resetPrimaryPages,
+  ]);
 
   const previousPrimaryExpansionRef = useRef({
     id: primaryWorkspaceExpansionId,
@@ -4937,6 +4969,13 @@ export function WebShellSidebar({
     client: workspace.client,
     refreshWorkspace: sessionCatalogController.refreshWorkspace,
   });
+  const getSessionPrActions = useSessionPrActionsFactory({
+    resolveScope: resolveSessionWorkspaceScope,
+    features:
+      connection.capabilities?.features ?? workspace.capabilities?.features,
+    client: workspace.client,
+    refreshWorkspace: sessionCatalogController.refreshWorkspace,
+  });
   const handleDeleteSession = useCallback(
     (session: DaemonSessionSummary) => {
       if (!canDeleteSession(session)) return;
@@ -6203,6 +6242,15 @@ export function WebShellSidebar({
         ),
     [applyOptimisticPin, selectedSessionSource, rows],
   );
+  const { stackSessions, stacksById } = useMemo(
+    () =>
+      deriveSidebarStacks(
+        sourceScopedSessions,
+        pinnedSessions,
+        getIdentityForSession,
+      ),
+    [getIdentityForSession, pinnedSessions, sourceScopedSessions],
+  );
   const isPinnedSectionMember = useCallback(
     (session: DaemonSessionSummary) =>
       pinnedSectionIdentities.has(getIdentityForSession(session)),
@@ -6591,7 +6639,7 @@ export function WebShellSidebar({
   });
 
   const getSessionStackDetails = useSessionStackDetails({
-    knownSessions: sessions,
+    knownSessions: stackSessions,
     untitledLabel: t('sidebar.untitledSession'),
     resolveWorkspaceScope: resolveSessionWorkspaceScope,
     lockedWorkspaceCwd,
@@ -7086,7 +7134,7 @@ export function WebShellSidebar({
               childSessionCount={tree?.childCount || undefined}
               stack={getSessionStackDetails(
                 session,
-                tree?.stack,
+                tree?.stack ?? stacksById.get(session.sessionId),
                 resolvedCwd,
                 detailsReadOnly,
               )}
@@ -7094,6 +7142,9 @@ export function WebShellSidebar({
               time={time}
               completedUnread={completedUnread}
               onRefreshPr={getSessionPrRefreshAction(session, {
+                standalone: Boolean(standalone),
+              })}
+              prActions={getSessionPrActions(session, {
                 standalone: Boolean(standalone),
               })}
               readOnly={detailsReadOnly}
@@ -7410,7 +7461,7 @@ export function WebShellSidebar({
           ambiguousId: options.ambiguousId,
           workspaceLabel: standalone ? t('sidebar.noWorkspace') : undefined,
           childSessionCount: tree?.childCount || undefined,
-          stack: tree?.stack,
+          stack: tree?.stack ?? stacksById.get(session.sessionId),
           returnFocusEl: triggerEl ?? null,
         });
       };
@@ -7778,6 +7829,11 @@ export function WebShellSidebar({
                                                 : undefined,
                                               childSessionCount:
                                                 tree?.childCount || undefined,
+                                              stack:
+                                                tree?.stack ??
+                                                stacksById.get(
+                                                  session.sessionId,
+                                                ),
                                             });
                                           },
                                         },
@@ -7812,6 +7868,7 @@ export function WebShellSidebar({
       busySessionIds,
       canDeleteSession,
       getSessionPrRefreshAction,
+      getSessionPrActions,
       isSessionSelectable,
       canRenameSession,
       onError,
@@ -7858,6 +7915,7 @@ export function WebShellSidebar({
       sessionSort,
       getParentSessionDetails,
       getSessionStackDetails,
+      stacksById,
       language,
       t,
     ],
@@ -7918,6 +7976,24 @@ export function WebShellSidebar({
         ? (session: DaemonSessionSummary) =>
             getIdentityForSession(session) === editingSessionIdentity
         : undefined;
+    const withLoadMore = (
+      children?: ReactNode,
+      flat?: {
+        previewLimited: boolean;
+        rootCount: number;
+        visibleCount: number;
+      },
+    ) => (
+      <WorkspaceLoadMoreFooter
+        pages={primaryPagedSessions}
+        {...flat}
+        onExpandVisible={flat ? setProjectSessionVisibleCount : undefined}
+        buttonClassName={styles.showAllSessions}
+        errorClassName={styles.notice}
+      >
+        {children}
+      </WorkspaceLoadMoreFooter>
+    );
     const renderFlatSessions = () => {
       const treeRows = sessionTree.buildRows(filteredSessions);
       const { rootCount, visibleCount, previewLimited, displayedRows } =
@@ -7930,36 +8006,15 @@ export function WebShellSidebar({
         });
       return {
         primaryVisibleSessions: displayedRows.map((row) => row.session),
-        body: (
-          <>
-            {displayedRows.map((row) => (
-              <Fragment key={row.session.sessionId}>
-                {renderSessionRow(row.session, {
-                  tree: sessionTree.renderOptions(row),
-                })}
-              </Fragment>
-            ))}
-            {previewLimited && (
-              <button
-                type="button"
-                className={styles.showAllSessions}
-                onClick={() =>
-                  setProjectSessionVisibleCount(
-                    (count) =>
-                      Math.max(count, visibleCount) +
-                      SIDEBAR_SESSION_EXPAND_STEP,
-                  )
-                }
-              >
-                {t('sidebar.showMoreSessions', {
-                  count: Math.min(
-                    SIDEBAR_SESSION_EXPAND_STEP,
-                    rootCount - visibleCount,
-                  ),
-                })}
-              </button>
-            )}
-          </>
+        body: withLoadMore(
+          displayedRows.map((row) => (
+            <Fragment key={row.session.sessionId}>
+              {renderSessionRow(row.session, {
+                tree: sessionTree.renderOptions(row),
+              })}
+            </Fragment>
+          )),
+          { previewLimited, rootCount, visibleCount },
         ),
       };
     };
@@ -7992,7 +8047,9 @@ export function WebShellSidebar({
     ) {
       return {
         primaryVisibleSessions: [],
-        body: pending ? null : (
+        body: pending ? null : primaryPagedSessions.hasMore ? (
+          withLoadMore()
+        ) : (
           <div className={styles.notice}>{t('sidebar.noSessions')}</div>
         ),
       };
@@ -8046,7 +8103,7 @@ export function WebShellSidebar({
           />
         );
       });
-      return { body: nodes, primaryVisibleSessions: visible };
+      return { body: withLoadMore(nodes), primaryVisibleSessions: visible };
     }
     if (selectedSessionSource === 'channel') {
       return renderFlatSessions();
@@ -8110,7 +8167,7 @@ export function WebShellSidebar({
         />
       );
     });
-    return { body: nodes, primaryVisibleSessions: visible };
+    return { body: withLoadMore(nodes), primaryVisibleSessions: visible };
   }, [
     collapsedSessionSectionIds,
     canOrganizeWorkspace,
@@ -8131,6 +8188,7 @@ export function WebShellSidebar({
     pinnedSectionHostsEditing,
     primaryActiveSessionId,
     primaryGroupVisibleCounts,
+    primaryPagedSessions,
     pending,
     rows.length,
     buildSessionTreeRows,
@@ -9224,6 +9282,9 @@ export function WebShellSidebar({
       onRefreshPr: getSessionPrRefreshAction(session, {
         standalone: Boolean(standalone),
       }),
+      prActions: getSessionPrActions(session, {
+        standalone: Boolean(standalone),
+      }),
       readOnly: sheetReadOnly,
       parentSession: getParentSessionDetails(session, sheetCwd, sheetReadOnly),
       childSessionCount: target.childSessionCount,
@@ -9293,9 +9354,21 @@ export function WebShellSidebar({
     };
   })();
 
-  const detailsDialogModel = detailsDialogTarget
-    ? resolveSessionDetailsModel(detailsDialogTarget)
-    : null;
+  const detailsDialogModel = (() => {
+    if (!detailsDialogTarget) return null;
+    const resolved = resolveSessionDetailsModel(detailsDialogTarget);
+    // The hover card and the touch sheet both carry the chain; the desktop
+    // dialog is the same details surface and must not drop it.
+    return {
+      ...resolved,
+      stack: getSessionStackDetails(
+        resolved.rawSession,
+        detailsDialogTarget.stack,
+        resolved.session.workspaceCwd,
+        resolved.readOnly,
+      ),
+    };
+  })();
 
   const statusBadge = collapsedSessionStatus ? (
     <span
@@ -9511,6 +9584,7 @@ export function WebShellSidebar({
           time={actionSheetModel?.time ?? ''}
           completedUnread={actionSheetModel?.completedUnread ?? false}
           onRefreshPr={actionSheetModel?.onRefreshPr}
+          prActions={actionSheetModel?.prActions}
           statusLabel={actionSheetModel?.statusLabel}
           workspaceLabel={actionSheetModel?.workspaceLabel}
           parentSession={actionSheetModel?.parentSession}
@@ -9539,8 +9613,10 @@ export function WebShellSidebar({
                 workspaceLabel={detailsDialogModel.workspaceLabel}
                 parentSession={detailsDialogModel.parentSession}
                 childSessionCount={detailsDialogModel.childSessionCount}
+                stack={detailsDialogModel.stack}
                 readOnly={detailsDialogModel.readOnly}
                 onRefreshPr={detailsDialogModel.onRefreshPr}
+                prActions={detailsDialogModel.prActions}
                 variant="sheet"
                 resetSignal
                 onActionTriggered={() => setDetailsDialogTarget(null)}

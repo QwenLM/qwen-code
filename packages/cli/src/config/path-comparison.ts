@@ -4,30 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { isContainedRelative } from '../utils/path-containment.js';
-
-export function isWithinRoot(childPath: string, parentPath: string): boolean {
-  return isContainedRelative(path.relative(parentPath, childPath));
-}
-
-export function getPathComparisonVariants(rawPath: string): Set<string> {
-  const variants = new Set<string>([path.normalize(path.resolve(rawPath))]);
-  try {
-    variants.add(path.normalize(fs.realpathSync(rawPath)));
-  } catch {
-    // Non-existent paths still compare by their resolved lexical form.
-  }
-  return variants;
-}
-
-export function arePathsEquivalent(left: string, right: string): boolean {
-  const rightVariants = getPathComparisonVariants(right);
-  for (const leftVariant of getPathComparisonVariants(left)) {
-    if (rightVariants.has(leftVariant)) {
-      return true;
-    }
-  }
-  return false;
-}
+// Moved to the settings package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/settings/config/path-comparison.js';
