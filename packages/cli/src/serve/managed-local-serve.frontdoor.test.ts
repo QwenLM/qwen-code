@@ -75,6 +75,8 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
 
   it('pins Java to 127.0.0.1 loopback even when ambient SERVER_ADDRESS is non-loopback and forwards auto-edit', () => {
     vi.stubEnv('SERVER_ADDRESS', '0.0.0.0');
+    vi.stubEnv('SERVER_SSL_ENABLED', 'true');
+    vi.stubEnv('SERVER_SERVLET_CONTEXT_PATH', '/operator');
     vi.stubEnv('QWEN_SERVER_TOKEN', 'custom-frontdoor-token');
     vi.stubEnv('QWEN_MANAGED_AGENT_APPROVAL_MODE', 'yolo');
     vi.stubEnv('QWEN_MANAGED_AGENT_HARNESS_APPROVAL_MODE', 'yolo');
@@ -92,6 +94,8 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
     );
 
     expect(env['SERVER_ADDRESS']).toBe('127.0.0.1');
+    expect(env['SERVER_SSL_ENABLED']).toBeUndefined();
+    expect(env['SERVER_SERVLET_CONTEXT_PATH']).toBeUndefined();
     expect(env['QWEN_MANAGED_AGENT_SERVER_ADDRESS']).toBe('127.0.0.1');
     expect(env['QWEN_MANAGED_AGENT_APPROVAL_MODE']).toBe('auto-edit');
     expect(env['QWEN_MANAGED_AGENT_HARNESS_APPROVAL_MODE']).toBe('auto-edit');

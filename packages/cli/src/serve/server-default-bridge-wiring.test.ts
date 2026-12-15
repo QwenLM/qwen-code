@@ -891,7 +891,7 @@ describe('createServeApp load admission factory injection', () => {
         requireAuth: false,
         token: undefined,
         javaUrl: 'http://127.0.0.1:1',
-        error: /requires an authenticated loopback daemon/,
+        error: /requires an authenticated daemon/,
       },
       {
         scenario: 'invalid Java URL',

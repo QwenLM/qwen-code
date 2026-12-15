@@ -218,7 +218,6 @@ const CONFLICTING_FLAG_HINTS: Readonly<Record<string, string>> = {
   '--no-require-auth':
     'the fused front door always requires bearer authentication.',
   '--no-http-bridge': '--managed requires the http-bridge front-door daemon.',
-  '--managed-web-config': 'use either --managed or --managed-web-config.',
   '--oauth-config':
     'remote OAuth login is not integrated with --managed; authenticate the fused front door with --token or QWEN_SERVER_TOKEN.',
   '--managed-runtime-broker-url':
@@ -440,7 +439,7 @@ export function validateManagedLocalFrontDoorConfig(
 
 export function buildManagedLocalServeOptionsFromArgv(
   argv: ManagedLocalCliArgv,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = {},
 ): ManagedLocalServeOptions {
   if (argv.profile !== 'default') {
     throw new Error(unsupportedFlagMessage('--profile'));
