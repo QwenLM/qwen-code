@@ -825,6 +825,10 @@ export class LlmClient {
   private eagerlyRevealedMcpToolNames = new Set<string>();
   private pendingAddedMcpTools = new Map<string, DeferredToolSummary>();
   private pendingRemovedMcpToolNames = new Set<string>();
+  // The registry's MCP tool version the chat's tools and reminders reflect.
+  // Callers that add or remove MCP tools after startup do not all refresh the
+  // chat (#17832), so each turn compares this against the registry instead.
+  private syncedMcpToolsVersion: number | undefined;
   private readonly imageReminder = new ImageGenerationReminder();
   private announcedMcpServerInstructions = new Map<string, string>();
   private pendingMcpServerInstructions = new Map<string, string>();
@@ -1655,6 +1659,9 @@ export class LlmClient {
 
     const toolRegistry = this.config.getToolRegistry();
     await toolRegistry.warmAll();
+    // Everything from here to the end is synchronous, so the tools declared
+    // below are exactly the registry at this version.
+    const mcpToolsVersion = toolRegistry.getMcpToolsVersion?.();
     const codeModeOnly = this.config.getToolMode?.() === ToolMode.CodeModeOnly;
     const deferredSummary = toolRegistry.getDeferredToolSummary();
     // Progressive MCP discovery registers tools after a resumed chat has
@@ -1675,6 +1682,7 @@ export class LlmClient {
     this.getChat().setTools(tools);
     this.config.refreshWorkflowMode();
     this.queueAddedMcpToolsReminder(deferredTools ?? []);
+    this.syncedMcpToolsVersion = mcpToolsVersion;
     this.queueMcpServerInstructionsReminder(
       toolRegistry.getMcpServerInstructions(),
     );
@@ -5237,6 +5245,27 @@ export class LlmClient {
         (messageType === SendMessageType.UserQuery ||
           messageType === SendMessageType.Cron)
       ) {
+        // MCP tools may have reached the registry since the last refresh from
+        // a path that does not refresh the chat itself (a runtime add, a pool
+        // replay, a disconnect). Catch up before the reminders are drained so
+        // this turn's request already declares and announces them. A side
+        // query runs beside an active turn, so it leaves the chat's tools to
+        // the next foreground turn. The optional calls are for partial Config
+        // and registry stubs in tests.
+        const mcpToolsVersion = this.config
+          .getToolRegistry?.()
+          ?.getMcpToolsVersion?.();
+        if (
+          !options?.isConcurrentSideQuery &&
+          mcpToolsVersion !== undefined &&
+          mcpToolsVersion !== this.syncedMcpToolsVersion
+        ) {
+          try {
+            await this.setTools();
+          } catch (error) {
+            debugLogger.warn('setTools before the turn failed', error);
+          }
+        }
         try {
           this.drainPendingMcpServerInstructionsReminder();
         } catch (error) {
