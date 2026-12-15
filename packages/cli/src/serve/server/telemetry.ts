@@ -1259,6 +1259,9 @@ function computeDaemonTelemetryRoute(
   if (method === 'POST' && /^\/autofix-pr\/fleet\/resume$/i.test(path)) {
     return { route: 'POST /autofix-pr/fleet/resume' };
   }
+  if (method === 'POST' && /^\/autofix-pr\/fleet\/audit$/i.test(path)) {
+    return { route: 'POST /autofix-pr/fleet/audit' };
+  }
   const pluralWorkspacePrefix = /^\/workspaces\/[^/]+/;
   const normalized = path.replace(pluralWorkspacePrefix, '/workspace');
   if (method === 'PATCH' && normalized === '/workspace/hooks/state') {

@@ -9,11 +9,18 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type {
+  AutofixFleetAuditEntry,
+  AutofixFleetCollisionGroupSummary,
+} from '@qwen-code/sdk/daemon';
 import { loadServeFastPathSettings } from '../fast-path-settings.js';
 import { AutofixConcurrencyGate } from '../server/autofix-concurrency-gate.js';
 import { createServeApp } from '../server.js';
-import { registerAutofixPrFleetRoutes } from './autofix-pr-fleet.js';
+import {
+  registerAutofixPrFleetRoutes,
+  type AutofixPrFleetWorkspaceResolution,
+} from './autofix-pr-fleet.js';
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -290,5 +297,413 @@ describe('registerAutofixPrFleetRoutes', () => {
       .set('Host', '127.0.0.1:4182')
       .set('Authorization', 'Bearer secret-fleet-token')
       .expect(404);
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .set('Host', '127.0.0.1:4182')
+      .set('Authorization', 'Bearer secret-fleet-token')
+      .send({
+        sessionId: 'sess-1',
+        prKey: 'github.com/acme/widgets#1',
+        workspaceId: 'ws-1',
+      })
+      .expect(404);
+  });
+
+  it('returns 501 audit_disabled on POST /autofix-pr/fleet/audit when no triggerAudit handler is injected and enforces auth in createServeApp', async () => {
+    gate = new AutofixConcurrencyGate({
+      maxConcurrentRounds: 2,
+      centralDriverEnabled: true,
+    });
+    const app = createServeApp(
+      {
+        hostname: '127.0.0.1',
+        port: 4183,
+        mode: 'http-bridge',
+        requireAuth: true,
+        token: 'secret-audit-token',
+      },
+      undefined,
+      { autofixFleet: gate },
+    );
+
+    // Without bearer token -> 401.
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .set('Host', '127.0.0.1:4183')
+      .send({
+        sessionId: 'sess-1',
+        prKey: 'github.com/acme/widgets#1',
+        workspaceId: 'ws-1',
+      })
+      .expect(401);
+
+    // With bearer token, default uninjected daemon answers 501 audit_disabled.
+    const disabledRes = await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .set('Host', '127.0.0.1:4183')
+      .set('Authorization', 'Bearer secret-audit-token')
+      .send({
+        sessionId: 'sess-1',
+        prKey: 'github.com/acme/widgets#1',
+        workspaceId: 'ws-1',
+      })
+      .expect(501);
+    expect(disabledRes.headers['cache-control']).toBe('no-store');
+    expect(disabledRes.body).toEqual({
+      code: 'audit_disabled',
+      error: expect.any(String),
+    });
+
+    // GET /autofix-pr/fleet stays backward-compatible without optional audit fields.
+    const fleetRes = await request(app)
+      .get('/autofix-pr/fleet')
+      .set('Host', '127.0.0.1:4183')
+      .set('Authorization', 'Bearer secret-audit-token')
+      .expect(200);
+    expect(fleetRes.body).not.toHaveProperty('auditing');
+    expect(fleetRes.body).not.toHaveProperty('auditStates');
+    expect(fleetRes.body).not.toHaveProperty('collisionGroups');
+  });
+
+  it('appends optional auditing, auditStates, and collisionGroups to GET /autofix-pr/fleet when provided', async () => {
+    gate = new AutofixConcurrencyGate({
+      maxConcurrentRounds: 3,
+      centralDriverEnabled: true,
+    });
+    const activeAudit: AutofixFleetAuditEntry = {
+      prKey: 'github.com/acme/widgets#42',
+      prNumber: 42,
+      prUrl: 'https://github.com/acme/widgets/pull/42',
+      sessionId: 'sess-42',
+      workspaceCwd: '/repo/a',
+      phase: 'open_ended',
+      targetHeadSha: 'a'.repeat(40),
+      openEndedCleanRounds: 1,
+      requiredCleanRounds: 2,
+      totalRounds: 2,
+      maxAuditRounds: 6,
+      adversarialPassed: false,
+      auditSessionId: 'audit-sess-42',
+      modelServiceId: 'deepseek-v4.1-flash-1217',
+      reasoningEffort: 'max',
+      updatedAt: '2026-12-15T01:00:00Z',
+    };
+    const collisionGroup: AutofixFleetCollisionGroupSummary = {
+      groupKey: 'overlap-1',
+      prKeys: ['github.com/acme/widgets#42', 'github.com/acme/widgets#43'],
+      sharedFiles: ['packages/cli/src/serve/routes/autofix-pr-fleet.ts'],
+      activePrKey: 'github.com/acme/widgets#42',
+    };
+
+    const app = express();
+    app.use(express.json());
+    registerAutofixPrFleetRoutes(app, {
+      fleet: gate,
+      getAuditSnapshot: () => ({
+        auditing: [activeAudit],
+        auditStates: { 'github.com/acme/widgets#42': activeAudit },
+        collisionGroups: [collisionGroup],
+      }),
+    });
+
+    const res = await request(app).get('/autofix-pr/fleet').expect(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body).toEqual({
+      v: 1,
+      paused: false,
+      maxConcurrentRounds: 3,
+      centralDriverEnabled: true,
+      running: [],
+      queued: [],
+      auditing: [activeAudit],
+      auditStates: { 'github.com/acme/widgets#42': activeAudit },
+      collisionGroups: [collisionGroup],
+    });
+  });
+
+  it('validates POST /autofix-pr/fleet/audit fields strictly and fails closed on workspace boundaries without primary fallback', async () => {
+    gate = new AutofixConcurrencyGate({
+      maxConcurrentRounds: 2,
+      centralDriverEnabled: true,
+    });
+    const triggerAudit = vi.fn();
+    let resolution: AutofixPrFleetWorkspaceResolution = {
+      ok: true,
+      workspace: {
+        workspaceId: 'ws-trusted',
+        workspaceCwd: '/repo/trusted',
+        trusted: true,
+      },
+    };
+    const resolveWorkspace = vi.fn(() => resolution);
+
+    const app = express();
+    app.use(express.json());
+    registerAutofixPrFleetRoutes(app, {
+      fleet: gate,
+      resolveWorkspace,
+      triggerAudit,
+    });
+
+    // Missing / invalid required fields -> 400 invalid_request.
+    for (const invalidBody of [
+      {},
+      { prKey: 'github.com/acme/widgets#1', workspaceId: 'ws-1' },
+      {
+        sessionId: '   ',
+        prKey: 'github.com/acme/widgets#1',
+        workspaceId: 'ws-1',
+      },
+      { sessionId: 'sess-1', workspaceId: 'ws-1' },
+      { sessionId: 'sess-1', prKey: 'github.com/acme/widgets#1' },
+      {
+        sessionId: 'sess-1',
+        prKey: 'github.com/acme/widgets#1',
+        workspaceId: '   ',
+      },
+      {
+        sessionId: 'sess-1',
+        prKey: 'github.com/acme/widgets#1',
+        workspaceCwd: '',
+      },
+      {
+        sessionId: 'sess-1',
+        prKey: 'github.com/acme/widgets#1',
+        workspaceId: 'ws-1',
+        force: 'yes',
+      },
+    ]) {
+      const res = await request(app)
+        .post('/autofix-pr/fleet/audit')
+        .send(invalidBody)
+        .expect(400);
+      expect(res.body.code).toBe('invalid_request');
+    }
+    expect(resolveWorkspace).not.toHaveBeenCalled();
+    expect(triggerAudit).not.toHaveBeenCalled();
+
+    const validBody = {
+      sessionId: ' sess-42 ',
+      prKey: ' github.com/acme/widgets#42 ',
+      workspaceId: ' ws-target ',
+    };
+
+    // workspace_not_found -> 404.
+    resolution = {
+      ok: false,
+      code: 'workspace_not_found',
+      error: 'Workspace not found',
+    };
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .send(validBody)
+      .expect(404, {
+        code: 'workspace_not_found',
+        error: 'Workspace not found',
+      });
+    expect(triggerAudit).not.toHaveBeenCalled();
+
+    // workspace_untrusted via resolver error -> 403.
+    resolution = {
+      ok: false,
+      code: 'workspace_untrusted',
+      error: 'Workspace is untrusted',
+    };
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .send(validBody)
+      .expect(403, {
+        code: 'workspace_untrusted',
+        error: 'Workspace is untrusted',
+      });
+    expect(triggerAudit).not.toHaveBeenCalled();
+
+    // Defense-in-depth: resolver returned trusted: false -> still 403, never dispatches.
+    resolution = {
+      ok: true,
+      workspace: {
+        workspaceId: 'ws-untrusted',
+        workspaceCwd: '/repo/untrusted',
+        trusted: false,
+      },
+    };
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .send(validBody)
+      .expect(403, {
+        code: 'workspace_untrusted',
+        error: 'Target workspace is not trusted',
+      });
+    expect(triggerAudit).not.toHaveBeenCalled();
+
+    // workspace_draining via resolver error -> 503.
+    resolution = {
+      ok: false,
+      code: 'workspace_draining',
+      error: 'Workspace is draining',
+    };
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .send(validBody)
+      .expect(503, {
+        code: 'workspace_draining',
+        error: 'Workspace is draining',
+      });
+    expect(triggerAudit).not.toHaveBeenCalled();
+
+    // workspace_draining via generation assertOpen throwing -> 503.
+    resolution = {
+      ok: true,
+      workspace: {
+        workspaceId: 'ws-closing',
+        workspaceCwd: '/repo/closing',
+        trusted: true,
+        assertOpen: () => {
+          throw new Error('generation closed');
+        },
+      },
+    };
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .send(validBody)
+      .expect(503, {
+        code: 'workspace_draining',
+        error: 'Target workspace is draining or closed',
+      });
+    expect(triggerAudit).not.toHaveBeenCalled();
+
+    // workspace_ambiguous -> 409.
+    resolution = {
+      ok: false,
+      code: 'workspace_ambiguous',
+      error: 'Multiple workspaces matched',
+    };
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .send(validBody)
+      .expect(409, {
+        code: 'workspace_ambiguous',
+        error: 'Multiple workspaces matched',
+      });
+    expect(triggerAudit).not.toHaveBeenCalled();
+
+    // Happy path: started -> 202, already_clean -> 200, audit_disabled -> 501.
+    resolution = {
+      ok: true,
+      workspace: {
+        workspaceId: 'ws-target',
+        workspaceCwd: '/repo/target',
+        trusted: true,
+        assertOpen: () => {},
+      },
+    };
+    triggerAudit.mockResolvedValueOnce({
+      ok: true,
+      response: {
+        ok: true,
+        status: 'started',
+        auditSessionId: 'audit-sess-42',
+        prKey: 'github.com/acme/widgets#42',
+      },
+    });
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .send({ ...validBody, force: true })
+      .expect(202, {
+        ok: true,
+        status: 'started',
+        auditSessionId: 'audit-sess-42',
+        prKey: 'github.com/acme/widgets#42',
+      });
+    expect(triggerAudit).toHaveBeenCalledWith({
+      sessionId: 'sess-42',
+      prKey: 'github.com/acme/widgets#42',
+      workspaceId: 'ws-target',
+      workspaceCwd: '/repo/target',
+      force: true,
+    });
+
+    triggerAudit.mockResolvedValueOnce({
+      ok: true,
+      response: {
+        ok: true,
+        status: 'already_clean',
+        prKey: 'github.com/acme/widgets#42',
+      },
+    });
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .send(validBody)
+      .expect(200, {
+        ok: true,
+        status: 'already_clean',
+        prKey: 'github.com/acme/widgets#42',
+      });
+
+    triggerAudit.mockResolvedValueOnce({
+      ok: false,
+      code: 'audit_disabled',
+      error: 'Post-fix audit is disabled in user settings',
+    });
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .send(validBody)
+      .expect(501, {
+        code: 'audit_disabled',
+        error: 'Post-fix audit is disabled in user settings',
+      });
+
+    // Thrown draining error -> 503 workspace_draining; unexpected error -> 500 without leaking raw paths.
+    triggerAudit.mockRejectedValueOnce(
+      Object.assign(new Error('Workspace /secret/repo is draining'), {
+        code: 'workspace_draining',
+      }),
+    );
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .send(validBody)
+      .expect(503, {
+        code: 'workspace_draining',
+        error: 'Target workspace is draining or closed',
+      });
+
+    triggerAudit.mockRejectedValueOnce(
+      new Error('ENOENT /private/secret/internal/path'),
+    );
+    const errRes = await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .send(validBody)
+      .expect(500);
+    expect(errRes.body).toEqual({
+      code: 'internal_error',
+      error: 'Failed to trigger post-fix audit',
+    });
+  });
+
+  it('fails closed with 501 when triggerAudit is provided without resolveWorkspace', async () => {
+    gate = new AutofixConcurrencyGate({
+      maxConcurrentRounds: 2,
+      centralDriverEnabled: true,
+    });
+    const triggerAudit = vi.fn();
+    const app = express();
+    app.use(express.json());
+    registerAutofixPrFleetRoutes(app, {
+      fleet: gate,
+      triggerAudit,
+    });
+
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .send({
+        sessionId: 'sess-1',
+        prKey: 'github.com/acme/widgets#1',
+        workspaceId: 'ws-1',
+      })
+      .expect(501, {
+        code: 'audit_disabled',
+        error: 'Workspace resolution is not configured for post-fix audit',
+      });
+    expect(triggerAudit).not.toHaveBeenCalled();
   });
 });
