@@ -1086,6 +1086,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'extension_git_credentials',
   'extension_local_path_install',
   'local_extension_atomic_update_v1',
+  'versioned_workspace_extensions',
   'workspace_persisted_transcript',
   'workspace_session_export',
   'workspace_archived_session_export',
@@ -1224,6 +1225,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'extension_git_credentials' &&
       f !== 'extension_local_path_install' &&
       f !== 'local_extension_atomic_update_v1' &&
+      f !== 'versioned_workspace_extensions' &&
       f !== 'workspace_persisted_transcript' &&
       f !== 'workspace_session_export' &&
       f !== 'workspace_archived_session_export' &&
@@ -1323,6 +1325,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'extension_git_credentials',
   'extension_local_path_install',
   'local_extension_atomic_update_v1',
+  'versioned_workspace_extensions',
   'workspace_persisted_transcript',
   'workspace_session_export',
   'workspace_archived_session_export',

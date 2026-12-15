@@ -967,6 +967,8 @@ export type {
   ExtensionInstallRequest,
   ExtensionArchiveInstallRequest,
   ExtensionManagementInstallRequest,
+  ExtensionPruneRequest,
+  PrunedExtensionSlot,
   ExtensionInitialActivation,
   ExtensionActivationState,
   ExtensionWorkspaceActivation,
