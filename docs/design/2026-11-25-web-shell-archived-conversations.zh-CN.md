@@ -177,8 +177,8 @@
   4. `unarchiveSessions`（正常恢复与保留活跃的冲突修复）：移动/清理成功后追加 `op: "clear"`，避免未来文件被外部重新移入 `archive/` 时复用旧时间。
   5. `cleanupRemovedSessionStateInternal` / `removeSessionFiles`（永久删除）：仅当 `archive-meta.jsonl` 存在且当前包含该 `sessionId` 时追加 `op: "clear"`（删除活跃会话零额外 I/O）。
 - **Best-effort 与所有权围栏：** 每次写入遵守 `assertCleanupOwned?.()` 租约围栏，采用 best-effort 策略（写失败仅 `this.warn(...)`，不回滚已提交的转录文件移动）。
-- **并发锁与惰性压缩：** 写操作复用 [session-pr-service.ts](../../packages/core/src/services/session-pr-service.ts) 的两级锁模式（进程内按路径排队 + 跨进程 `proper-lockfile`）。在写锁内当总行数 > `256` 且总行数 > `有效条目数 * 3`（或体积 > `256 KiB`）时触发压缩：剔除已 `clear` 及 `chats/archive/` 下已不存在 `.jsonl` 的孤儿条目，通过 `atomicWriteFileSync(..., { mode: 0o600 })` 原子替换。
-- **无锁读取与历史兼容：** 单次读取上限 `4 MiB`，`ENOENT` 返回空 `Map`，按行容错解析并校验 `Number.isFinite(Date.parse(archivedAt))`。升级前已归档的会话无账本记录，`archivedAt` 保持 `undefined`（严禁用 `mtime` 或 `ctime` 伪造）。
+- **并发锁与惰性压缩：** 写操作复用 [session-pr-service.ts](../../packages/core/src/services/session-pr-service.ts) 的两级锁模式（进程内按路径排队 + 跨进程 `proper-lockfile`）。在写锁内当总行数 > `256` 且总行数 > `有效条目数 * 3`（或体积 > `256 KiB`）时触发压缩：剔除已 `clear` 及 `chats/archive/` 下已不存在 `.jsonl` 的孤儿条目，通过 `atomicWriteFile(..., { mode: 0o600 })` 原子替换。追加及原子替换前均重新检查会话写入权和账本锁。
+- **无锁读取与历史兼容：** 按每块最多 `4 MiB` 读完整个快照，避免按 ID 排序压缩后漏读有效记录。`ENOENT` 返回空 `Map`，按行容错解析并校验 `Number.isFinite(Date.parse(archivedAt))`。升级前已归档的会话无账本记录，`archivedAt` 保持 `undefined`（严禁用 `mtime` 或 `ctime` 伪造）。
 
 #### 协议透传、排序、分页游标与能力协商
 

@@ -7,7 +7,8 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import lockfile from 'proper-lockfile';
 import {
   ARCHIVE_METADATA_COMPACT_MIN_LINES,
   ARCHIVE_METADATA_FILENAME,
@@ -196,6 +197,76 @@ describe('session-archive-metadata', () => {
     const map = await readArchiveMetadataMap(archiveDir);
     expect(map.get(newId)).toBe('2026-11-25T01:00:00.000Z');
     expect(map.get(keptId)).toBe('2026-11-20T01:00:00.000Z');
+  });
+
+  it('reads every live timestamp across chunk boundaries in an ID-sorted ledger', async () => {
+    const archivedAt = '2026-11-25T10:00:00.000Z';
+    const rows = Array.from({ length: 40000 }, (_, index) =>
+      JSON.stringify({
+        v: 1,
+        op: 'archive',
+        sessionId: makeUuid(String(index)),
+        archivedAt,
+      }),
+    );
+    const ledger = rows.join('\n');
+    expect(Buffer.byteLength(ledger)).toBeGreaterThan(
+      ARCHIVE_METADATA_MAX_READ_BYTES,
+    );
+    fs.writeFileSync(archiveMetadataPath(tmpDir), ledger);
+    const entries = await readArchiveMetadataMap(tmpDir);
+    expect(entries.size).toBe(rows.length);
+    expect(entries.get(makeUuid('0'))).toBe(archivedAt);
+    expect(entries.get(makeUuid('39999'))).toBe(archivedAt);
+  });
+
+  it('refuses to append after a peer replaces the lock before the next heartbeat', async () => {
+    const ledger = archiveMetadataPath(tmpDir);
+    const lock = ledger + '.lock';
+    const oldLock = lock + '.old';
+    let checks = 0;
+    await expect(
+      recordSessionArchived(tmpDir, makeUuid('1'), {
+        assertCanCommit() {
+          if (++checks !== 2) return;
+          fs.renameSync(lock, oldLock);
+          fs.mkdirSync(lock);
+        },
+      }),
+    ).rejects.toThrow('Archive ledger lock lost');
+    expect(fs.existsSync(ledger)).toBe(false);
+    expect(fs.existsSync(lock)).toBe(true);
+  });
+
+  it('does not replace a peer write when the ledger lock is lost during compaction', async () => {
+    const id = makeUuid('1');
+    const ledger = archiveMetadataPath(tmpDir);
+    fs.writeFileSync(
+      ledger,
+      'bad\n'.repeat(ARCHIVE_METADATA_COMPACT_MIN_LINES),
+    );
+    const lock = vi.spyOn(lockfile, 'lock');
+    const peer = JSON.stringify({
+      v: 1,
+      op: 'archive',
+      sessionId: makeUuid('2'),
+      archivedAt: '2026-11-25T10:00:00.000Z',
+    });
+    try {
+      let checks = 0;
+      await expect(
+        recordSessionArchived(tmpDir, id, {
+          assertCanCommit() {
+            if (++checks !== 3) return;
+            fs.writeFileSync(ledger, peer);
+            lock.mock.calls[0][1]?.onCompromised?.(new Error('lock lost'));
+          },
+        }),
+      ).rejects.toThrow('lock lost');
+      expect(fs.readFileSync(ledger, 'utf8')).toBe(peer);
+    } finally {
+      lock.mockRestore();
+    }
   });
 
   it('keeps live records older than the read window when compacting an oversized ledger', async () => {
