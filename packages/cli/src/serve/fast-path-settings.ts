@@ -7,7 +7,7 @@
 import {
   readOperatorSandboxSettings,
   stripUtf8Bom,
-} from '../config/execution-sandbox-settings.js';
+} from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -63,6 +63,7 @@ export type ServeFastPathSettings = Pick<
     maxSessions?: unknown;
     sessionPrWatch?: unknown;
     oauth?: unknown;
+    autofixPr?: unknown;
   };
   /**
    * Report-only: keys a workspace settings file set that only
@@ -515,6 +516,9 @@ function readSettingsSummary(
     if (serveSection['oauth'] !== undefined) {
       ignoredKeys.push('serve.oauth');
     }
+    if (serveSection['autofixPr'] !== undefined) {
+      ignoredKeys.push('serve.autofixPr');
+    }
   }
   return pickFastPathSettings(parsed, includeServe, includeOperatorServe);
 }
@@ -756,12 +760,14 @@ function pickFastPathSettings(
       ? serve['sessionPrWatch']
       : undefined;
     const oauth = includeOperatorServe ? serve['oauth'] : undefined;
+    const autofixPr = includeOperatorServe ? serve['autofixPr'] : undefined;
     if (
       channels !== undefined ||
       tokenQr !== undefined ||
       maxSessions !== undefined ||
       sessionPrWatch !== undefined ||
-      oauth !== undefined
+      oauth !== undefined ||
+      autofixPr !== undefined
     ) {
       out.serve = {
         ...(channels !== undefined ? { channels } : {}),
@@ -769,6 +775,7 @@ function pickFastPathSettings(
         ...(maxSessions !== undefined ? { maxSessions } : {}),
         ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
         ...(oauth !== undefined ? { oauth } : {}),
+        ...(autofixPr !== undefined ? { autofixPr } : {}),
       };
     }
   }
@@ -832,12 +839,14 @@ function mergeFastPathSettings(
       merged.policy = { ...(merged.policy ?? {}), ...source.policy };
     }
     if (source.serve) {
-      const { tokenQr, maxSessions, sessionPrWatch, oauth } = source.serve;
+      const { tokenQr, maxSessions, sessionPrWatch, oauth, autofixPr } =
+        source.serve;
       if (
         tokenQr !== undefined ||
         maxSessions !== undefined ||
         sessionPrWatch !== undefined ||
-        oauth !== undefined
+        oauth !== undefined ||
+        autofixPr !== undefined
       ) {
         merged.serve = {
           ...(merged.serve ?? {}),
@@ -845,6 +854,7 @@ function mergeFastPathSettings(
           ...(maxSessions !== undefined ? { maxSessions } : {}),
           ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
           ...(oauth !== undefined ? { oauth } : {}),
+          ...(autofixPr !== undefined ? { autofixPr } : {}),
         };
       }
     }
