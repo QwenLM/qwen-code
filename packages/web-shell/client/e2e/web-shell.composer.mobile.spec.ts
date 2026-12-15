@@ -235,6 +235,12 @@ test('simple mobile composer grows and submits Chinese multiline input @smoke', 
   ).toHaveCount(0);
   const restingHeight = (await content.boundingBox())!.height;
   expect(restingHeight).toBeLessThanOrEqual(72);
+  await textarea.tap();
+  await expect(textarea).toBeFocused();
+  const editorBox = (await textarea.boundingBox())!;
+  const sendBox = (await send.boundingBox())!;
+  expect(editorBox.y + editorBox.height).toBeLessThanOrEqual(sendBox.y);
+  expect(editorBox.x + editorBox.width).toBeGreaterThan(sendBox.x);
   await textarea.fill('第一行');
   await textarea.press('Enter');
   await page.keyboard.insertText('第二行');
@@ -611,12 +617,23 @@ test('simple mobile composer switches directly to advanced mode without losing i
   const modeBox = (await modeButton.boundingBox())!;
   const micBox = (await microphone.boundingBox())!;
   expect(modeBox.x + modeBox.width).toBeLessThanOrEqual(micBox.x);
+  await expect(textarea).toHaveAttribute('placeholder', 'Type or hold to talk');
+  await textarea.tap();
+  await expect(textarea).toBeFocused();
+  await expect(composer.locator('[data-web-shell-hold-to-talk]')).toHaveCount(
+    0,
+  );
+  await textarea.blur();
+  await expect(textarea).toHaveAttribute('placeholder', 'Type or hold to talk');
   await expect(
     modeButton.locator('..').locator('button:visible').last(),
   ).toHaveAccessibleName('Start voice dictation');
 
   await modeButton.tap();
   await expect(modeButton).toHaveAccessibleName('Switch to simple mode');
+  await expect(composer.locator('[data-web-shell-hold-to-talk]')).toHaveCount(
+    0,
+  );
   await expect(composer).toHaveAttribute(
     'data-web-shell-composer-variant',
     'default',
