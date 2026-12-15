@@ -16,7 +16,7 @@ import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { gzipJsonResponses } from '../gzip-response.js';
 import { resetHomeEnvBootstrapForTesting } from '../../config/environment.js';
 import { loadSettings, SETTINGS_VERSION } from '../../config/settings.js';
-import * as operatorSettings from '../../config/execution-sandbox-settings.js';
+import * as operatorSettings from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { createAgentCollaborationSettingsReader } from '../server/agent-collaboration-settings.js';
 import * as statCacheUtils from '../stat-cache-utils.js';
 import {

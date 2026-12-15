@@ -940,6 +940,7 @@ interface SessionEntry {
    * normal prompt FIFO if it remains undrained at idle.
    */
   midTurnMessageQueue: MidTurnQueueEntry[];
+  wakeUserInputWait?: () => void;
   /** Drains that took messages and have not answered the child yet. */
   midTurnDrainsAnswering?: number;
   /** A send-now request held until those drains have answered. */
@@ -3665,6 +3666,7 @@ export function createSessionControlPlane(
    */
   function settleActivePromptState(entry: SessionEntry, promptId: string) {
     if (entry.activePromptId !== promptId) return;
+    entry.wakeUserInputWait?.();
     entry.events.setEventDetailMode('full');
     delete entry.activePromptId;
     delete entry.activePromptOriginatorClientId;
@@ -5336,6 +5338,7 @@ export function createSessionControlPlane(
         /* bus already closed */
       }
       if (sessEntry.promptActive) {
+        sessEntry.wakeUserInputWait?.();
         sessEntry.promptActive = false;
         activePromptCounter--;
         touchActivity(sessEntry);
@@ -10138,6 +10141,7 @@ export function createSessionControlPlane(
     // Agent-owned state, including the writer lease, is gone before bridge
     // visibility is removed. A failed strict close remains retryable.
     if (entry.promptActive) {
+      entry.wakeUserInputWait?.();
       entry.promptActive = false;
       activePromptCounter--;
       touchActivity(entry);
@@ -12156,6 +12160,9 @@ export function createSessionControlPlane(
                   delete meta[CHANNEL_OUTPUT_MODE_META_KEY];
                   delete meta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
                   delete meta['qwen.goalProposalApproval'];
+                  const asyncQuestions =
+                    meta['qwen.asyncUserQuestions'] === true;
+                  delete meta['qwen.asyncUserQuestions'];
                   if (
                     originatorClientId !== undefined &&
                     entry.clientIds.has(originatorClientId) &&
@@ -12164,6 +12171,7 @@ export function createSessionControlPlane(
                     !isRestoreAskUserQuestion
                   ) {
                     meta['qwen.goalProposalApproval'] = true;
+                    if (asyncQuestions) meta['qwen.asyncUserQuestions'] = true;
                   }
                   if (isRetry) {
                     meta[DAEMON_RETRY_META_KEY] = true;
@@ -16447,6 +16455,7 @@ export function createSessionControlPlane(
           : {}),
       };
       entry.midTurnMessageQueue.push(queuedMessage);
+      if (!queuedMessage.queueOnly) entry.wakeUserInputWait?.();
       // UI enqueues only: an anonymous enqueue (live steering) is an internal
       // delegation prompt — publishing it would surface its raw text in every
       // attached client's queue view and reconciliation snapshot.
@@ -18082,6 +18091,7 @@ export function createSessionControlPlane(
         throw error;
       }
       if (entry.promptActive) {
+        entry.wakeUserInputWait?.();
         entry.promptActive = false;
         activePromptCounter--;
         touchActivity(entry);

@@ -37,15 +37,21 @@ vi.mock(
   },
 );
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/utils/errors.js', () => ({
   isNodeError: (err: unknown): err is NodeJS.ErrnoException =>
     typeof err === 'object' && err !== null && 'code' in err,
+}));
+
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
   createDebugLogger: () => ({
     debug: vi.fn(),
     info: vi.fn(),
     warn: vi.fn(),
     error: testDoubles.error,
   }),
+}));
+
+vi.mock('@qwen-code/qwen-code-core/config/storage.js', () => ({
   Storage: class {},
 }));
 

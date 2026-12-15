@@ -12,7 +12,7 @@ import {
   getHomeEnvFallbackPaths,
   preResolveHomeEnvOverrides,
 } from '../../config/environment.js';
-import { getOperatorSettingsPaths } from '../../config/execution-sandbox-settings.js';
+import { getOperatorSettingsPaths } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import {
   getSystemDefaultsPath,
   getSystemSettingsPath,

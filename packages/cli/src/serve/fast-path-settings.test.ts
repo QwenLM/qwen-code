@@ -32,7 +32,7 @@ import * as path from 'node:path';
 import {
   getOperatorSettingsPaths,
   readOperatorSandboxSettings,
-} from '../config/execution-sandbox-settings.js';
+} from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import {
   createServeFastPathGlobalScopesSnapshotReader,
   loadServeFastPathSettings,
