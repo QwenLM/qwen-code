@@ -19,6 +19,7 @@ import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack
 import { COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW } from './components/composer/composer-compression-strip-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
+import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
 
 type MessageValue =
   | string
@@ -7231,4 +7232,5 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
+  ...WORKTREE_LOCK_MESSAGES_ZH_TW,
 };
