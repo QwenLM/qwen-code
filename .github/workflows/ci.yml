@@ -102,8 +102,8 @@ env:
   # step re-runs every suite after `npm ci`, and a push to main always
   # classifies `full` (classify_pr computes a profile only for pull_request),
   # so what the fast lane skips is still re-checked post-merge.
-  HELPER_TESTS_DEP_FREE: '.github/scripts/approval-gate.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs .github/scripts/renew-desktop-rpm-root.test.mjs'
-  HELPER_TESTS: '.github/scripts/approval-gate.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/classify-release-notes.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/resolve-sandbox-image.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-publish.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/qwen-triage-workflow.test.mjs .github/scripts/assign-issue-owner.test.mjs .github/scripts/auto-minimize-spam.test.mjs .github/scripts/ci-runner-routing.test.mjs .github/scripts/ci-runner-routing.harness-pnpm-smoke.test.mjs .github/scripts/ci-runner-routing.web-shell-visuals.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/assign-pr-owner.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/check-lint-gate-freshness.test.mjs .github/scripts/ci-disk-pressure.test.mjs .github/scripts/e2e-build.test.mjs integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/ecs-runner/review-scratch-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs .github/scripts/renew-desktop-rpm-root.test.mjs'
+  HELPER_TESTS_DEP_FREE: '.github/scripts/approval-gate.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/merge-base-tip.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs .github/scripts/renew-desktop-rpm-root.test.mjs'
+  HELPER_TESTS: '.github/scripts/approval-gate.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/merge-base-tip.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/classify-release-notes.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/resolve-sandbox-image.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-publish.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/qwen-triage-workflow.test.mjs .github/scripts/assign-issue-owner.test.mjs .github/scripts/auto-minimize-spam.test.mjs .github/scripts/ci-runner-routing.test.mjs .github/scripts/ci-runner-routing.harness-pnpm-smoke.test.mjs .github/scripts/ci-runner-routing.web-shell-visuals.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/assign-pr-owner.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/check-lint-gate-freshness.test.mjs .github/scripts/ci-disk-pressure.test.mjs .github/scripts/e2e-build.test.mjs integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/ecs-runner/review-scratch-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs .github/scripts/renew-desktop-rpm-root.test.mjs'
   # The growth ratchet and its vitest mirror compare each workflow against
   # the PR's base commit to tell "this PR grew the file" apart from "the
   # baseline went stale on main" (#9904). Wired once here so every lane
@@ -160,6 +160,8 @@ jobs:
       ci_profile: '${{ steps.ci_profile.outputs.ci_profile }}'
       web_shell_smoke: '${{ steps.ci_profile.outputs.web_shell_smoke }}'
       isolated_workspace: '${{ steps.ci_profile.outputs.isolated_workspace }}'
+      merge_base_tip_sha: '${{ steps.ci_profile.outputs.merge_base_tip_sha }}'
+      merge_base_sha: '${{ steps.ci_profile.outputs.merge_base_sha }}'
     steps:
       - name: 'Detect release version-sync PR'
         id: 'release_sync'
@@ -403,6 +405,7 @@ jobs:
         id: 'ci_profile'
         env:
           GH_TOKEN: '${{ github.token }}'
+          BASE_REF: "${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref || '' }}"
           SCOPE_BASE: '${{ github.event.pull_request.base.sha }}'
           SCOPE_HEAD: '${{ github.event.pull_request.head.sha }}'
           PR_NUMBER: "${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}"
@@ -462,6 +465,32 @@ jobs:
           echo "isolated_workspace=$workspace" >> "$GITHUB_OUTPUT"
           echo "web_shell_smoke=${web_shell_smoke}" >> "${GITHUB_OUTPUT}"
           echo "Selected trusted web_shell_smoke: ${web_shell_smoke}"
+          merge_base_tip_sha=''
+          merge_base_sha=''
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" && -n "${BASE_REF}" && -n "${SCOPE_HEAD}" ]]; then
+            encoded_base_ref="$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' -- "${BASE_REF}" 2>/dev/null || true)"
+            if [[ -n "${encoded_base_ref}" ]]; then
+              candidate_tip="$(gh api "repos/${GITHUB_REPOSITORY}/branches/${encoded_base_ref}" --jq '.commit.sha' 2>/dev/null || true)"
+              if [[ "${candidate_tip}" =~ ^[0-9a-f]{40}$ ]]; then
+                candidate_merge_base="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${candidate_tip}...${SCOPE_HEAD}?per_page=1" --jq '.merge_base_commit.sha' 2>/dev/null || true)"
+                if [[ "${candidate_merge_base}" =~ ^[0-9a-f]{40}$ ]]; then
+                  if [[ "${candidate_merge_base}" == "${candidate_tip}" ]]; then
+                    echo "PR head already contains latest ${BASE_REF} (${candidate_tip}); trial merge not needed."
+                  else
+                    merge_base_tip_sha="${candidate_tip}"
+                    merge_base_sha="${candidate_merge_base}"
+                    echo "Pinned trial merge target: ${BASE_REF}@${merge_base_tip_sha} (merge-base ${merge_base_sha})"
+                  fi
+                else
+                  echo "::warning::Could not resolve merge-base between ${BASE_REF}@${candidate_tip} and ${SCOPE_HEAD}; testing PR head without trial merge."
+                fi
+              else
+                echo "::warning::Could not resolve latest ${BASE_REF} tip SHA; testing PR head without trial merge."
+              fi
+            fi
+          fi
+          echo "merge_base_tip_sha=${merge_base_tip_sha}" >> "${GITHUB_OUTPUT}"
+          echo "merge_base_sha=${merge_base_sha}" >> "${GITHUB_OUTPUT}"
 
   #
   # Test: Node
@@ -669,6 +698,15 @@ jobs:
         with:
           expected_sha: "${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.pull_request.head.sha }}"
 
+      - name: 'Merge latest base branch into checkout'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && needs.classify_pr.outputs.merge_base_tip_sha != '' && needs.classify_pr.outputs.merge_base_sha != '' }}"
+        uses: './.github/actions/merge-base-tip'
+        with:
+          head_sha: '${{ github.event.pull_request.head.sha }}'
+          base_tip_sha: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
+          merge_base_sha: '${{ needs.classify_pr.outputs.merge_base_sha }}'
+          base_ref: '${{ github.event.pull_request.base.ref }}'
+
       - name: 'Use trusted CI profile'
         id: 'ci_profile'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' }}"
@@ -781,7 +819,7 @@ jobs:
         id: 'build_key'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         env:
-          BASE_SHA: '${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}'
+          BASE_SHA: '${{ needs.classify_pr.outputs.merge_base_tip_sha || github.event.pull_request.base.sha || github.event.merge_group.base_sha }}'
         run: |-
           if [ -f .github/scripts/ci/build-cache-key.sh ]; then
             bash .github/scripts/ci/build-cache-key.sh
@@ -1141,6 +1179,15 @@ jobs:
         uses: './.github/actions/verify-checkout-head'
         with:
           expected_sha: "${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.pull_request.head.sha }}"
+
+      - name: 'Merge latest base branch into checkout'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && needs.classify_pr.outputs.merge_base_tip_sha != '' && needs.classify_pr.outputs.merge_base_sha != '' }}"
+        uses: './.github/actions/merge-base-tip'
+        with:
+          head_sha: '${{ github.event.pull_request.head.sha }}'
+          base_tip_sha: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
+          merge_base_sha: '${{ needs.classify_pr.outputs.merge_base_sha }}'
+          base_ref: '${{ github.event.pull_request.base.ref }}'
 
       - name: 'Use trusted CI profile'
         id: 'ci_profile'
@@ -1727,7 +1774,7 @@ jobs:
     # pool the job actually lands on.
     timeout-minutes: '${{ fromJSON(contains(needs.classify_pr.outputs.lint_runner || ''["ubuntu-latest"]'', ''self-hosted'') && ''90'' || ''45'') }}'
     env:
-      LINT_BASE_SHA: "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}"
+      LINT_BASE_SHA: "${{ github.event_name == 'pull_request' && (needs.classify_pr.outputs.merge_base_tip_sha || github.event.pull_request.base.sha) || '' }}"
     permissions:
       contents: 'read'
       pull-requests: 'read'
@@ -1938,6 +1985,15 @@ jobs:
         uses: './.github/actions/verify-checkout-head'
         with:
           expected_sha: "${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.pull_request.head.sha }}"
+
+      - name: 'Merge latest base branch into checkout'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && needs.classify_pr.outputs.merge_base_tip_sha != '' && needs.classify_pr.outputs.merge_base_sha != '' }}"
+        uses: './.github/actions/merge-base-tip'
+        with:
+          head_sha: '${{ github.event.pull_request.head.sha }}'
+          base_tip_sha: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
+          merge_base_sha: '${{ needs.classify_pr.outputs.merge_base_sha }}'
+          base_ref: '${{ github.event.pull_request.base.ref }}'
 
       - name: 'Use trusted CI profile'
         id: 'ci_profile'
@@ -2640,6 +2696,15 @@ jobs:
         uses: './.github/actions/verify-checkout-head'
         with:
           expected_sha: '${{ github.event.pull_request.head.sha }}'
+
+      - name: 'Merge latest base branch into checkout'
+        if: "${{ github.event_name == 'pull_request' && needs.classify_pr.outputs.merge_base_tip_sha != '' && needs.classify_pr.outputs.merge_base_sha != '' }}"
+        uses: './.github/actions/merge-base-tip'
+        with:
+          head_sha: '${{ github.event.pull_request.head.sha }}'
+          base_tip_sha: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
+          merge_base_sha: '${{ needs.classify_pr.outputs.merge_base_sha }}'
+          base_ref: '${{ github.event.pull_request.base.ref }}'
 
       # Self-hosted can't reach nodejs.org reliably; reuse the machine's Node.
       - name: 'Set up Node.js 22.x (hosted)'
@@ -3467,6 +3532,15 @@ jobs:
         uses: './.github/actions/verify-checkout-head'
         with:
           expected_sha: "${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.pull_request.head.sha }}"
+
+      - name: 'Merge latest base branch into checkout'
+        if: "${{ github.event_name == 'pull_request' && needs.classify_pr.outputs.merge_base_tip_sha != '' && needs.classify_pr.outputs.merge_base_sha != '' }}"
+        uses: './.github/actions/merge-base-tip'
+        with:
+          head_sha: '${{ github.event.pull_request.head.sha }}'
+          base_tip_sha: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
+          merge_base_sha: '${{ needs.classify_pr.outputs.merge_base_sha }}'
+          base_ref: '${{ github.event.pull_request.base.ref }}'
 
       # KEEP IN SYNC with the `test` job's profile step so a docs-only,
       # java_only or github-ci-only PR skips this gate exactly when it skips
