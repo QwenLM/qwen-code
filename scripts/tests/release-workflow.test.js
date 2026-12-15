@@ -6209,6 +6209,9 @@ describe('release artifact handoff', () => {
     expect(releaseStepScript).toContain(
       'build_release:${BUILD_RELEASE_RESULT}',
     );
+    expect(releaseStepScript).toContain(
+      'publish_renderer:${PUBLISH_RENDERER_RESULT}',
+    );
   });
 });
 

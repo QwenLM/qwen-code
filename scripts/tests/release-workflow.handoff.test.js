@@ -12,6 +12,24 @@ const releaseYaml = parse(
   readFileSync('.github/workflows/release.yml', 'utf8'),
 );
 
+// These conditions use only boolean operators and string comparisons,
+// whose semantics match JavaScript for the explicit contexts below.
+const gateEnabled = (job, needs, github, vars) =>
+  new Function(
+    'needs',
+    'github',
+    'vars',
+    'always',
+    'cancelled',
+    `return (${releaseYaml.jobs[job].if.slice(3, -2)});`,
+  )(
+    needs,
+    github,
+    vars,
+    () => true,
+    () => false,
+  );
+
 describe('release artifact handoff', () => {
   it.each([
     {
@@ -160,17 +178,49 @@ describe('release artifact handoff', () => {
     const vars = {
       ECS_RELEASE_HOST_RUNNER_ENABLED: scenario.enabled ?? 'true',
     };
-    // These conditions use only boolean operators and string comparisons,
-    // whose semantics match JavaScript for the explicit context above.
-    const enabled = (job) =>
-      new Function(
-        'needs',
-        'github',
-        'vars',
-        'always',
-        `return (${releaseYaml.jobs[job].if.slice(3, -2)});`,
-      )(needs, github, vars, () => true);
+    const enabled = (job) => gateEnabled(job, needs, github, vars);
     expect(enabled('build_release')).toBe(scenario.expectedBuild);
     expect(enabled('publish')).toBe(scenario.expectedPublish);
+  });
+});
+
+describe('export renderer handoff gate', () => {
+  it.each([
+    { name: 'eligible handoff', expected: true },
+    { name: 'switch off', enabled: '', expected: false },
+    { name: 'dry run', dryRun: 'true', expected: false },
+    { name: 'legacy ref without a renderer', rendererId: '', expected: false },
+    { name: 'skipped build', build: 'skipped', expected: false },
+    { name: 'failed tests', quality: 'failure', expected: false },
+    {
+      name: 'failed tests with force_skip_tests',
+      quality: 'failure',
+      skip: 'true',
+      expected: true,
+    },
+  ])('$name decides whether the ECS publisher runs', (scenario) => {
+    const needs = {
+      prepare: {
+        result: 'success',
+        outputs: { is_dry_run: scenario.dryRun ?? 'false' },
+      },
+      build_release: {
+        result: scenario.build ?? 'success',
+        outputs: { renderer_id: scenario.rendererId ?? '456' },
+      },
+      quality: { result: scenario.quality ?? 'success' },
+      integration_none: { result: 'success' },
+      integration_docker: { result: 'success' },
+    };
+    const github = {
+      repository: 'QwenLM/qwen-code',
+      event: { inputs: { force_skip_tests: scenario.skip ?? 'false' } },
+    };
+    const vars = {
+      ECS_RELEASE_HOST_RUNNER_ENABLED: scenario.enabled ?? 'true',
+    };
+    expect(gateEnabled('publish_renderer', needs, github, vars)).toBe(
+      scenario.expected,
+    );
   });
 });

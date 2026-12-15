@@ -18,6 +18,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
 import {
   IMMUTABLE_CACHE_CONTROL,
+  UPLOAD_ATTEMPT_TIMEOUT_MS,
   parseArgs,
   probeRemoteAsset,
   publishOrVerifyExportRenderer,
@@ -449,5 +450,63 @@ process.exit(n < 2 ? 1 : 0);
       /if \[\[ -f scripts\/publish-export-renderer-oss\.js \]\]; then\s+exec node scripts\/publish-export-renderer-oss\.js --verify-only\s+fi/,
     );
     expect(verifyStep.run).toContain('https://unpkg.com/');
+  });
+
+  it('gates each renderer step per job and pins the widened budgets', () => {
+    const releaseYml = parse(
+      readFileSync('.github/workflows/release.yml', 'utf8'),
+    );
+    // The attempt timeout and the STS session are the whole point of the
+    // budget widening: a silent revert reintroduces the v0.30.2 failure.
+    expect(UPLOAD_ATTEMPT_TIMEOUT_MS).toBe(180_000);
+    const authStep = releaseYml.jobs.publish.steps.find(
+      (step) =>
+        step.name === 'Authenticate to Aliyun via OIDC for export renderer',
+    );
+    expect(authStep.with['role-session-expiration']).toBe('1800');
+    expect(releaseYml.jobs.build_release.outputs.renderer_id).toBe(
+      '${{ steps.renderer.outputs.artifact-id }}',
+    );
+
+    const stageStep = releaseYml.jobs.build_release.steps.find(
+      (step) => step.name === 'Stage export renderer',
+    );
+    const uploadStep = releaseYml.jobs.publish_renderer.steps.find(
+      (step) => step.name === 'Publish export renderer to Aliyun OSS',
+    );
+    const reverifyStep = releaseYml.jobs.publish.steps.find(
+      (step) => step.name === 'Verify export renderer before npm',
+    );
+    const enabled = (step, { job, build = 'success', dryRun = 'false' }) =>
+      new Function(
+        'needs',
+        'github',
+        'hashFiles',
+        `return (${step.if.slice(3, -2)});`,
+      )(
+        {
+          prepare: { outputs: { is_dry_run: dryRun } },
+          build_release: { result: build },
+        },
+        { job },
+        () => 'present',
+      );
+
+    // One anchored condition serves both jobs: the ECS job always uploads,
+    // while the hosted job uploads only when the switch left build_release
+    // skipped and stays out of the way after a handoff.
+    expect(enabled(uploadStep, { job: 'publish_renderer' })).toBe(true);
+    expect(enabled(uploadStep, { job: 'publish' })).toBe(false);
+    expect(enabled(uploadStep, { job: 'publish', build: 'skipped' })).toBe(
+      true,
+    );
+    expect(enabled(reverifyStep, { job: 'publish' })).toBe(true);
+    expect(enabled(reverifyStep, { job: 'publish', build: 'skipped' })).toBe(
+      false,
+    );
+    expect(enabled(stageStep, { job: 'build_release' })).toBe(true);
+    expect(enabled(stageStep, { job: 'build_release', dryRun: 'true' })).toBe(
+      false,
+    );
   });
 });
