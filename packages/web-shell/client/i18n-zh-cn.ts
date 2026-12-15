@@ -39,6 +39,7 @@ import { WORKSPACE_PRS_S2_MESSAGES_ZH } from './components/dialogs/workspace-prs
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
+import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -1374,32 +1375,38 @@ export const ZH: Messages = {
   'composer.dropChoice.reference': '添加为附件',
   'composer.dropChoice.moreFiles': (v) => `另有 ${v?.count ?? 0} 个文件`,
   'composerAdd.trigger': '添加到消息',
-  'composerMobile.expand': '展开编辑',
-  'composerMobile.advancedMode': '切换至高级模式',
-  'composerMobile.simpleMode': '切换至简洁模式',
-  'composerMobile.hideKeyboard': '收起键盘',
-  'composerMobile.collapseComposer': '收起输入框',
-  'composerMobile.expandComposer': '展开输入框',
-  'composerMobile.expandComposerWithDraft': '展开输入框（有未发送草稿）',
-  'composerMobile.expandComposerRunning': '展开输入框（正在生成回复）',
-  'composerMobile.expandComposerRunningWithDraft':
-    '展开输入框（正在生成回复，有未发送草稿）',
-  'composerMobile.done': '完成',
-  'composerMobile.photos': '照片',
-  'composerMobile.camera': '拍照',
-  'composerMobile.files': '添加文件附件',
-  'composerMobile.commands': '全部命令',
-  'composerMobile.searchCommands': '搜索命令',
-  'composerMobile.history': '输入历史',
-  'composerMobile.acceptFollowup': '接受建议',
-  'composerMobile.dismissFollowup': '忽略建议',
-  'composerMobile.caretUp': '光标上移',
-  'composerMobile.caretDown': '光标下移',
-  'composerMobile.caretRight': '光标右移',
-  'composerMobile.insertSlash': '插入斜杠',
-  'composerMobile.insertAt': '插入 @',
-  'composerMobile.stop': '停止',
-  'composerMobile.attachments': (v) => `已添加附件/图片：${v?.count ?? 0}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'composerMobile.expand': '展开编辑',
+        'composerMobile.advancedMode': '切换至高级模式',
+        'composerMobile.tapOrHold': '发消息或按住说话…',
+        'composerMobile.simpleMode': '切换至简洁模式',
+        'composerMobile.hideKeyboard': '收起键盘',
+        'composerMobile.collapseComposer': '收起输入框',
+        'composerMobile.expandComposer': '展开输入框',
+        'composerMobile.expandComposerWithDraft': '展开输入框（有未发送草稿）',
+        'composerMobile.expandComposerRunning': '展开输入框（正在生成回复）',
+        'composerMobile.expandComposerRunningWithDraft':
+          '展开输入框（正在生成回复，有未发送草稿）',
+        'composerMobile.done': '完成',
+        'composerMobile.photos': '照片',
+        'composerMobile.camera': '拍照',
+        'composerMobile.files': '添加文件附件',
+        'composerMobile.commands': '全部命令',
+        'composerMobile.searchCommands': '搜索命令',
+        'composerMobile.history': '输入历史',
+        'composerMobile.acceptFollowup': '接受建议',
+        'composerMobile.dismissFollowup': '忽略建议',
+        'composerMobile.caretUp': '光标上移',
+        'composerMobile.caretDown': '光标下移',
+        'composerMobile.caretRight': '光标右移',
+        'composerMobile.insertSlash': '插入斜杠',
+        'composerMobile.insertAt': '插入 @',
+        'composerMobile.stop': '停止',
+        'composerMobile.attachments': (v) =>
+          `已添加附件/图片：${v?.count ?? 0}`,
+      } satisfies Messages)),
   'composerAdd.emptyState': '此处没有可用的添加操作',
   'composerAdd.noResults': '没有结果',
   'composerAdd.loadError': '加载失败',
@@ -2448,7 +2455,7 @@ export const ZH: Messages = {
   'autofixPr.action.needsHuman': (v) => `待决定 (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `打开 PR #${v?.number ?? ''} 的 /autofix-pr 监视`,
-  'autofixPr.sessionTitle': (v) => `自动修复 PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `监视 PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': '添加 PR 监视',
   'autofixPr.dialog.workspace': '工作区',
   'autofixPr.dialog.prLabel': '拉取请求',
@@ -2467,7 +2474,7 @@ export const ZH: Messages = {
   'autofixPr.dialog.instructions': '附加指令（可选）',
   'autofixPr.dialog.instructionsPlaceholder': '例如：不要修改公共 API',
   'autofixPr.dialog.cancel': '取消',
-  'autofixPr.dialog.submit': '启动自动修复',
+  'autofixPr.dialog.submit': '开始监视',
   'autofixPr.dialog.openWatch': '查看监视',
   'autofixPr.dialog.alreadyWatched': '该拉取请求已有正在运行的监视。',
   'autofixPr.error.workspaceUnavailable': '所选工作区不可用或未受信任。',
@@ -5584,4 +5591,5 @@ export const ZH: Messages = {
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
   ...WORKTREE_LOCK_MESSAGES_ZH,
+  ...TASK_OBSERVABILITY_MESSAGES_ZH,
 };
