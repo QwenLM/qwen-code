@@ -178,6 +178,20 @@ import type { TokenStorageType } from '../mcp/token-storage/types.js';
 
 const debugLogger = createDebugLogger('EXTENSIONS');
 
+function filterExtensionMcpServers(
+  mcpServers: Record<string, MCPServerConfig> | undefined,
+): Record<string, MCPServerConfig> | undefined {
+  if (!mcpServers) {
+    return undefined;
+  }
+  return Object.fromEntries(
+    Object.entries(mcpServers).map(([key, value]) => [
+      key,
+      filterMcpConfig(value),
+    ]),
+  );
+}
+
 export type ExtensionPackageFormat = 'qwen' | 'agent-plugins-v1';
 
 interface LoadedExtensionManifest {
@@ -2392,7 +2406,7 @@ export class ExtensionManager {
   ): Record<string, MCPServerConfig> | undefined {
     return (
       this.runtimeExtensionMcpServers.get(extension) ??
-      extension.config.mcpServers
+      filterExtensionMcpServers(extension.config.mcpServers)
     );
   }
 
@@ -2693,12 +2707,7 @@ export class ExtensionManager {
     };
 
     if (config.mcpServers) {
-      extension.mcpServers = Object.fromEntries(
-        Object.entries(config.mcpServers).map(([key, value]) => [
-          key,
-          filterMcpConfig(value),
-        ]),
-      );
+      extension.mcpServers = filterExtensionMcpServers(config.mcpServers);
     }
 
     if (loadedManifest.format === 'qwen' && config.channels) {
@@ -2788,12 +2797,12 @@ export class ExtensionManager {
                   const hydrated = resolveEnvVarsInObject(server, values);
                   return [
                     name,
-                    {
+                    filterMcpConfig({
                       ...hydrated,
                       ...(server.command
                         ? { env: { ...values, ...hydrated.env } }
                         : {}),
-                    },
+                    }),
                   ];
                 },
               ),
