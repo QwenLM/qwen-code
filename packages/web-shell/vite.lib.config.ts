@@ -469,6 +469,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-ops-messages.transcript-stub.ts',
     ],
     [
+      './client/components/dialogs/workspace-prs-s2-messages.ts',
+      './client/components/dialogs/workspace-prs-s2-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/autofixPr/watch-fleet-messages.ts',
       './client/components/autofixPr/watch-fleet-messages.transcript-stub.ts',
     ],
@@ -487,6 +491,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/tasks/task-observability-messages.ts',
       './client/components/tasks/task-observability-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/triage/triage-messages.ts',
+      './client/components/triage/triage-messages.transcript-stub.ts',
     ],
     [
       './client/components/tasks/ShellTaskDetail.tsx',
