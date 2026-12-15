@@ -94,12 +94,8 @@ import {
   type BindSessionPrPayload,
 } from './dialogs/BindSessionPrDialog';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
-import {
-  SESSION_PR_REFRESH_FEATURE,
-  createSessionPrRefreshAction,
-  resolveSessionPrWorkspaceScope,
-} from './sidebar/session-pr-refresh';
 import { resolveParentNavigationWorkspaceFacts } from './sidebar/SessionTreeControls';
+import { createSessionPrWorkspaceBindings } from './sidebar/session-pr-actions';
 import { isAbsolutePath } from './sidebar/WorkspaceSection';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
@@ -287,10 +283,8 @@ function SessionOverviewPanelInner({
     false;
   const sessionArchiveEnabled =
     connection.capabilities?.features?.includes('session_archive') ?? false;
-  const sessionPrRefreshEnabled =
-    (
-      connection.capabilities?.features ?? workspace.capabilities?.features
-    )?.includes(SESSION_PR_REFRESH_FEATURE) ?? false;
+  const sessionPrCapabilityFeatures =
+    connection.capabilities?.features ?? workspace.capabilities?.features;
   const workspaceQualifiedRestCoreEnabled =
     connection.capabilities?.features?.includes(
       'workspace_qualified_rest_core',
@@ -818,6 +812,21 @@ function SessionOverviewPanelInner({
     (card: SessionCard, click = false) => {
       const identity = getSessionIdentity(card);
       const isStandaloneCard = Boolean(openSessionContext(card));
+      const prBindings = createSessionPrWorkspaceBindings({
+        sessionId: card.sessionId,
+        sessionWorkspaceCwd: card.workspaceCwd,
+        workspaces: registeredWorkspaces,
+        primaryWorkspaceCwd: primaryCwd,
+        features: sessionPrCapabilityFeatures,
+        standalone: isStandaloneCard,
+        client: workspace.client,
+        refreshWorkspace: async (cwd) => {
+          sessionCatalogController.refreshWorkspace(cwd);
+          const targetReload =
+            cwd === (workspaceCwd || primaryCwd) ? reload : reloadOther;
+          await Promise.resolve(targetReload()).catch(() => undefined);
+        },
+      });
       return {
         openOnClick: click,
         ownerToken: sessionDetailsOwner,
@@ -853,25 +862,8 @@ function SessionOverviewPanelInner({
               (entry) => entry.cwd === card.workspaceCwd && !entry.trusted,
             ),
           ),
-        onRefreshPr: createSessionPrRefreshAction(
-          {
-            scope: resolveSessionPrWorkspaceScope({
-              sessionWorkspaceCwd: card.workspaceCwd,
-              workspaces: registeredWorkspaces,
-              primaryWorkspaceCwd: primaryCwd,
-            }),
-            client: workspace.client,
-            sessionPrRefreshEnabled,
-            standalone: isStandaloneCard,
-            refreshWorkspace: async (cwd) => {
-              sessionCatalogController.refreshWorkspace(cwd);
-              const targetReload =
-                cwd === (workspaceCwd || primaryCwd) ? reload : reloadOther;
-              await Promise.resolve(targetReload()).catch(() => undefined);
-            },
-          },
-          card.sessionId,
-        ),
+        onRefreshPr: prBindings.onRefreshPr,
+        prActions: prBindings.prActions,
         label: card.label,
         time: card.updatedAt ? formatRelativeTime(card.updatedAt, t) : '',
         completedUnread: false,
@@ -885,7 +877,7 @@ function SessionOverviewPanelInner({
       sessionByIdentity,
       sessionCatalogController,
       sessionDetailsOwner,
-      sessionPrRefreshEnabled,
+      sessionPrCapabilityFeatures,
       t,
       workspace.client,
       workspaceCwd,
