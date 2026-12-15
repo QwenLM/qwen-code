@@ -472,6 +472,17 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       }),
     },
   },
+  // GET /session/:id/context-composition → _qwen/session/context_composition
+  {
+    httpMethod: 'GET',
+    pattern: /^\/session\/([^/]+)\/context-composition$/,
+    mapping: {
+      method: '_qwen/session/context_composition',
+      extractParams: (segs) => ({
+        sessionId: segs[0],
+      }),
+    },
+  },
   // GET /session/:id/supported-commands → _qwen/session/supported_commands
   {
     httpMethod: 'GET',

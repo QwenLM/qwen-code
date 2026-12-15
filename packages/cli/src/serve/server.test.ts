@@ -3113,6 +3113,14 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
       sessionContextUsageCalls.push(sessionId);
       return sessionContextUsageImpl(sessionId, opts);
     },
+    async getSessionContextComposition(sessionId) {
+      return {
+        v: 1,
+        sessionId,
+        collectedAt: '2026-12-15T00:00:00.000Z',
+        composition: {} as never,
+      };
+    },
     async getSessionSupportedCommandsStatus(sessionId) {
       sessionSupportedCommandsCalls.push(sessionId);
       return sessionSupportedCommandsImpl(sessionId);

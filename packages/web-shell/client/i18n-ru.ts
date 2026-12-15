@@ -34,6 +34,7 @@ import { OVERVIEW_MESSAGES_RU } from './components/overview/overview-messages.js
 import { DAEMON_OPS_MESSAGES_RU } from './components/dialogs/daemon-ops-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_RU } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_RU } from './components/monitor/monitor-messages.js';
+import { CONTEXT_COMPOSITION_MESSAGES_RU } from './components/artifacts/context-composition-messages.js';
 import { WORKTREE_LOCK_MESSAGES_RU } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_RU } from './components/tasks/task-observability-messages.js';
 import { MANAGED_MCP_MESSAGES_RU } from './components/managed/managed-mcp-messages.js';
@@ -90,4 +91,5 @@ export const RU: Messages = {
   ...MONITOR_MESSAGES_RU,
   ...WORKTREE_LOCK_MESSAGES_RU,
   ...TASK_OBSERVABILITY_MESSAGES_RU,
+  ...CONTEXT_COMPOSITION_MESSAGES_RU,
 };

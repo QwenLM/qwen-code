@@ -84,6 +84,7 @@ import type {
   ServeWorkspaceMcpResourcesStatus,
   ServeWorkspaceToolsStatus,
   ServeSessionContextUsageStatus,
+  ServeSessionContextCompositionStatus,
   ServeSessionStatsStatus,
   SessionModelUsage,
 } from './status.js';
@@ -3015,6 +3016,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     opts?: { detail?: boolean },
   ): Promise<ServeSessionContextUsageStatus>;
+
+  /** Read structured context-window composition for a live session (on-demand, read-only). */
+  getSessionContextComposition(
+    sessionId: string,
+  ): Promise<ServeSessionContextCompositionStatus>;
 
   /** Read slash-command/skill command availability for a live session. */
   getSessionSupportedCommandsStatus(

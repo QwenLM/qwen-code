@@ -14987,6 +14987,13 @@ export function createSessionControlPlane(
       );
     },
 
+    async getSessionContextComposition(sessionId) {
+      return requestSessionStatus(
+        sessionId,
+        SERVE_STATUS_EXT_METHODS.sessionContextComposition,
+      );
+    },
+
     async getSessionSupportedCommandsStatus(sessionId) {
       return requestSessionStatus(
         sessionId,

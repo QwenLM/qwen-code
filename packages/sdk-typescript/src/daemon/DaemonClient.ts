@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonSessionContextCompositionStatus } from './context-composition-types.js';
 import type {
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
@@ -4580,6 +4581,25 @@ export class DaemonClient {
           throw await this.failOnError(res, 'GET /session/:id/context-usage');
         }
         return (await res.json()) as DaemonSessionContextUsageStatus;
+      },
+    );
+  }
+
+  async sessionContextComposition(
+    sessionId: string,
+    clientId?: string,
+  ): Promise<DaemonSessionContextCompositionStatus> {
+    return await this.fetchWithTimeout(
+      `${this.baseUrl}/session/${urlEncode(sessionId)}/context-composition`,
+      { headers: this.headers({}, clientId) },
+      async (res) => {
+        if (!res.ok) {
+          throw await this.failOnError(
+            res,
+            'GET /session/:id/context-composition',
+          );
+        }
+        return (await res.json()) as DaemonSessionContextCompositionStatus;
       },
     );
   }

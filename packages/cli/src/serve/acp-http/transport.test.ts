@@ -623,6 +623,13 @@ class FakeBridge {
   async getSessionContextUsageStatus(sessionId: string) {
     return { sessionId, used: 100, total: 1000 };
   }
+  async getSessionContextComposition(sessionId: string) {
+    return {
+      v: 1 as const,
+      sessionId,
+      collectedAt: '2026-12-15T00:00:00.000Z',
+    };
+  }
   lastSessionTasksOptions:
     | { includeWorkflows?: boolean; includeMonitorEvents?: boolean }
     | undefined;
