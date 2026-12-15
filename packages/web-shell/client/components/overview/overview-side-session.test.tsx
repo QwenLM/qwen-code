@@ -698,11 +698,14 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     act(() => composer().focus());
     expect(document.activeElement).toBe(sidePane());
 
-    // A user pointerdown on the composer allows its focus.
+    // Any user interaction inside the pane (for example clicking a suggestion
+    // that focuses the composer programmatically) releases the handoff.
     act(() => {
-      composer().dispatchEvent(
-        new PointerEvent('pointerdown', { bubbles: true, composed: true }),
-      );
+      container!
+        .querySelector('[data-testid="mock-side-chat-pane"]')!
+        .dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true, composed: true }),
+        );
       composer().focus();
     });
     expect(document.activeElement).toBe(composer());

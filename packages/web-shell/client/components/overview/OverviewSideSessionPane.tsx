@@ -332,15 +332,8 @@ export function OverviewSideSessionPane({
         handOffComposerFocus();
       }
     };
-    const onUserIntent = (event: Event) => {
-      const target = event.composedPath()[0] ?? event.target;
-      if (event.type === 'pointerdown') {
-        composerInteractionRef.current = isComposerTarget(target);
-        return;
-      }
-      if ((event as KeyboardEvent).key === 'Tab' || isComposerTarget(target)) {
-        composerInteractionRef.current = true;
-      }
+    const onUserIntent = () => {
+      composerInteractionRef.current = true;
     };
     pane.addEventListener('focusin', onFocusIn);
     pane.addEventListener('pointerdown', onUserIntent, true);
