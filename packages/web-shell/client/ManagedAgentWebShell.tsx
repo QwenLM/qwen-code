@@ -24,7 +24,10 @@ import {
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { WindowToastHost } from './components/ToastHost';
-import { WebShellCustomizationProvider } from './customization';
+import {
+  WebShellCustomizationProvider,
+  type MarkdownTableMode,
+} from './customization';
 import {
   I18nProvider,
   languageDirection,
@@ -106,6 +109,8 @@ export interface ManagedAgentWebShellProps
   hostSessionOnly?: boolean;
   /** Turn off Up/Down prompt recall for this shell, regardless of the browser preference. */
   disableArrowKeyHistory?: boolean;
+  /** Render Markdown tables with interactive controls (`'advanced'`, default) or plain HTML (`'basic'`). */
+  markdownTableMode?: MarkdownTableMode;
   sessionId?: string;
   onSessionChange?: (sessionId: string | undefined) => void;
   language?: WebShellLanguage | 'zh' | 'zh-cn' | 'ru-ru' | 'ar-sa';
@@ -185,6 +190,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     onArchivedSessionsStatusChange,
     navigationActive,
     navigationSearch,
+    markdownTableMode = 'advanced',
   } = props;
   const resolvedLanguage = normalizeLanguage(language);
   // Function props may be inline closures: route them through a ref so the
@@ -384,6 +390,10 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     props.tokenSyncKey,
   ]);
   const emptyMap = useMemo(() => new Map(), []);
+  const customization = useMemo(
+    () => ({ markdownTableMode }),
+    [markdownTableMode],
+  );
   if (acpConversationCwd !== undefined && baseUrl == null) {
     throw new Error(
       'Managed ACP conversation requires a Java Managed Agent baseUrl.',
@@ -409,7 +419,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
         <BrandProvider value={brand}>
           <I18nProvider language={resolvedLanguage}>
             <WebShellPortalRootContext.Provider value={portalRoot}>
-              <WebShellCustomizationProvider value={{}}>
+              <WebShellCustomizationProvider value={customization}>
                 <TodoContextsProvider timeline={emptyMap} details={emptyMap}>
                   <CompactModeContext.Provider value={false}>
                     <div

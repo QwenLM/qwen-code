@@ -14,7 +14,7 @@ import {
   openNoFollow,
 } from '@qwen-code/qwen-code-core/noFollowOpen';
 import { MAX_WORKSPACE_PATH_LENGTH } from '@qwen-code/acp-bridge/workspacePaths';
-import { getGlobalQwenDirLite } from '../config/storage-paths-lite.js';
+import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 import {
   MAX_REGISTERED_WORKSPACES,
   MAX_CONFIGURED_REGISTERED_WORKSPACES,
