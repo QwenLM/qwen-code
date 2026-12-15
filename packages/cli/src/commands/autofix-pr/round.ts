@@ -29,7 +29,6 @@ import {
   assertPositiveInteger,
   assertWatching,
   autofixPrPaths,
-  MAX_PUSHES,
   requireState,
   resolveWatchRoot,
   statePaths,
@@ -38,6 +37,17 @@ import {
   type AutofixPrState,
 } from './state.js';
 import { runSync, type SyncOutcome } from './sync.js';
+import {
+  buildAutoCompressSignal,
+  classifyKnownCiNoise,
+  isProactiveAuditDue,
+  loadWatchProfile,
+  resolveAuditOnStart,
+  resolveEffectiveMaxPushes,
+  type AutoCompressSignal,
+  type AutofixPrWatchProfile,
+  type CiNoiseHint,
+} from './watch-profile.js';
 
 const EXCERPT_MAX_CHARS = 200;
 const MAX_SUMMARY_EVENTS = 100;
@@ -99,6 +109,8 @@ export interface RoundWatchSummary {
   preparedAt: string | null;
   pushes: number;
   maxPushes: number;
+  /** Whether proactive first-round self-audit is enabled for this watch. */
+  auditOnStart?: boolean;
   /** What the watch was started with: the round passes `--no-reply` /
    * `--no-resolve` from here, since it does not call `status` separately. */
   reply: boolean;
@@ -183,6 +195,8 @@ export interface RoundBeginArgs {
   task?: string;
   discard?: boolean;
   lines?: number;
+  /** Optional observed context usage ratio (0..1) from runtime/caller. */
+  contextRatio?: number;
 }
 
 export interface RoundBeginOutcome {
@@ -205,6 +219,13 @@ export interface RoundBeginOutcome {
   eventsOmitted?: number;
   ciLogs: Record<string, RoundCiLogEntry>;
   truncated?: string[];
+  /** True when `auditOnStart` is enabled on a fresh first round with no
+   * external CI failures or review comments yet. */
+  proactiveAuditDue?: true;
+  /** Lightweight classification hints for known external CI noise. */
+  ciNoiseHints?: CiNoiseHint[];
+  /** Context-compression threshold and recommendation for runtime & UI. */
+  autoCompressRecommended?: AutoCompressSignal;
   synced: boolean;
   moved: boolean;
   unpushed?: number;
@@ -305,8 +326,10 @@ export function summarizeEvent(event: SnapshotEvent): RoundEventSummary {
 function watchSummaryOf(
   root: string,
   state: AutofixPrState,
+  profile: AutofixPrWatchProfile = loadWatchProfile(),
 ): RoundWatchSummary {
   const paths = statePaths(root, state);
+  const auditOnStart = resolveAuditOnStart(state, profile);
   return {
     worktreePath: paths.worktreePath,
     remote: state.remote,
@@ -316,7 +339,8 @@ function watchSummaryOf(
     inPlace: state.inPlace === true,
     preparedAt: state.preparedAt ?? null,
     pushes: state.pushCount ?? 0,
-    maxPushes: MAX_PUSHES,
+    maxPushes: resolveEffectiveMaxPushes(state, profile),
+    ...(auditOnStart ? { auditOnStart: true } : {}),
     reply: state.watch?.reply !== false,
     resolve: state.watch?.resolve !== false,
   };
@@ -620,6 +644,17 @@ export async function runRoundBegin(
   const allEvents = taken.snapshot.events;
   const summarized = allEvents.slice(0, MAX_SUMMARY_EVENTS).map(summarizeEvent);
   const eventsOmitted = Math.max(0, allEvents.length - summarized.length);
+  const profile = loadWatchProfile();
+  const proactiveAuditDue = isProactiveAuditDue(
+    latestState,
+    taken.snapshot,
+    profile,
+  );
+  const ciNoiseHints = classifyKnownCiNoise(allEvents, ciLogs);
+  const autoCompressRecommended = buildAutoCompressSignal(
+    profile,
+    args.contextRatio,
+  );
 
   return {
     action: taken.snapshot.action,
@@ -648,6 +683,9 @@ export async function runRoundBegin(
     ...(taken.snapshot.truncated.length > 0
       ? { truncated: taken.snapshot.truncated }
       : {}),
+    ...(proactiveAuditDue ? { proactiveAuditDue: true as const } : {}),
+    ...(ciNoiseHints.length > 0 ? { ciNoiseHints } : {}),
+    autoCompressRecommended,
     synced: sync.synced,
     moved,
     ...(sync.unpushed !== undefined ? { unpushed: sync.unpushed } : {}),
@@ -655,7 +693,7 @@ export async function runRoundBegin(
     ...(autoDiscarded ? { autoDiscarded: true as const } : {}),
     ...(abandonedFix ? { abandonedFix } : {}),
     ...(resyncAttempts > 1 ? { resyncAttempts } : {}),
-    watch: watchSummaryOf(root, latestState),
+    watch: watchSummaryOf(root, latestState, profile),
   };
 }
 
@@ -997,8 +1035,18 @@ export const roundBeginCommand: CommandModule = {
         type: 'number',
         default: DEFAULT_CI_LOG_LINES,
         describe: 'Lines to keep from the end of each failed CI job log',
+      })
+      .option('context-ratio', {
+        type: 'number',
+        requiresArg: true,
+        describe:
+          'Current session context usage ratio (0..1) for auto-compress threshold evaluation',
       }),
   handler: async (argv) => {
+    const contextRatio =
+      argv['context-ratio'] === undefined
+        ? undefined
+        : Number(argv['context-ratio']);
     const outcome = await runRoundBegin({
       pr: Number(argv['pr']),
       task: taskArg(argv),
@@ -1007,6 +1055,7 @@ export const roundBeginCommand: CommandModule = {
         argv['lines'] === undefined
           ? DEFAULT_CI_LOG_LINES
           : Number(argv['lines']),
+      ...(contextRatio !== undefined ? { contextRatio } : {}),
     });
     writeStdoutLine(JSON.stringify(outcome));
   },
