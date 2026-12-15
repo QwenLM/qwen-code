@@ -8,6 +8,8 @@ import {
   createModelRefreshHarness,
   reasoningConfigOptions,
 } from '../../test/daemon-session-actions';
+import { recordModelStateOrder } from './mappers.js';
+import { applyModelRefreshToConnection } from './session-model-sync.js';
 
 describe('model catalog refresh races', () => {
   it('forwards a session-only return and reconciles the recorded history', async () => {
@@ -112,6 +114,13 @@ describe('model catalog refresh races', () => {
       expect(state.currentModel).toBe('new-model');
       expect(state.reasoning?.effort).toBe('medium');
     }
+    expect(
+      (
+        h.getConnection().context?.state.models as
+          | { currentModelId?: string }
+          | undefined
+      )?.currentModelId,
+    ).toBe('new-model');
   });
 
   it('ignores an older context selection after refreshing the catalog', async () => {
@@ -254,5 +263,47 @@ describe('model catalog refresh races', () => {
     ]);
     expect(h.getConnection().currentModel).toBe('new-model');
     expect(h.getConnection().context?.state.models).toEqual(newModels);
+  });
+
+  it('keeps the selected context when a refresh read ties the current order', () => {
+    const h = createModelRefreshHarness();
+    const selectedModels = {
+      currentModelId: 'new-model',
+      availableModels: [{ modelId: 'new-model' }],
+    };
+    h.replaceConnection({
+      ...h.getConnection(),
+      currentModel: 'new-model',
+      context: {
+        ...h.context,
+        state: { ...h.context.state, models: selectedModels },
+      },
+    });
+    recordModelStateOrder(selectedModels, 5);
+    const result = applyModelRefreshToConnection(h.getConnection(), {
+      isCurrent: () => true,
+      sessionId: 'session-a',
+      readOnly: false,
+      status: {
+        ...h.context,
+        state: {
+          ...h.context.state,
+          models: { currentModelId: 'old-model', availableModels: [] },
+        },
+      },
+      providers: {
+        v: 1,
+        workspaceCwd: '/workspace',
+        initialized: true,
+        providers: [],
+      } as unknown as DaemonWorkspaceProvidersStatus,
+      refreshed: { models: [], currentModel: 'old-model' },
+      models: { models: [] },
+      currentModel: 'old-model',
+      priorModelMutation: 0,
+      modelMutationGeneration: 0,
+      modelReadOrder: 5,
+    });
+    expect(result.context?.state.models).toBe(selectedModels);
   });
 });
