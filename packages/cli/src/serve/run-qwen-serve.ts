@@ -15,6 +15,7 @@ import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import * as fs from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { stopSubSessionLaunchers } from './runtime-app-shutdown.js';
 import type { ManagedLocalWebOptions } from './managed-local-web.js';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
@@ -4987,18 +4988,8 @@ async function runQwenServeImpl(
     stopSafely('daemon housekeeping', locals.stopDaemonHousekeeping);
     stopTrustPolicyMonitor(app);
     stopExtensionReconciler(app);
-    await Promise.all(
-      (locals.subSessionStoppers ?? []).map(async (stop) => {
-        try {
-          await stop();
-        } catch (err) {
-          daemonLog.warn(
-            `sub-session launcher dispose error: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-        }
-      }),
+    await stopSubSessionLaunchers(locals.subSessionStoppers, (message) =>
+      daemonLog.warn(message),
     );
   };
   const disposeRuntimeAppResources = (
