@@ -2219,6 +2219,16 @@ describe('extension tests', () => {
       ).resolves.toBeDefined();
     });
 
+    it('uninstalls by name when the recorded artifact directory is already gone', async () => {
+      const { manager, extension } = await readyInstalled();
+      fs.rmSync(extension.path, { recursive: true, force: true });
+
+      const snapshot = await manager.uninstallExtension('My-Extension', false);
+
+      expect(snapshot.extensions[extension.id]).toBeUndefined();
+      expect(fs.existsSync(extension.path)).toBe(false);
+    });
+
     it('uninstalls a committed extension by id when it cannot be loaded', async () => {
       const identity = { id: 'a9'.repeat(32), name: 'broken-extension' };
       const extensionStore = storeAt(userExtensionsDir);
