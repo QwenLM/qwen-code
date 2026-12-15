@@ -5,6 +5,11 @@
  */
 
 import type { DaemonSessionContextCompositionStatus } from './context-composition-types.js';
+import {
+  buildContextRequestsCall,
+  parseContextRequestsRes,
+} from './context-request-client.js';
+import type { DaemonContextRequestsCaptureAction } from './context-request-types.js';
 import type {
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
@@ -4627,6 +4632,22 @@ export class DaemonClient {
         }
         return (await res.json()) as DaemonSessionContextCompositionStatus;
       },
+    );
+  }
+
+  sessionContextRequests(
+    sessionId: string,
+    clientId?: string,
+    action?: DaemonContextRequestsCaptureAction,
+  ) {
+    const c = buildContextRequestsCall(
+      this.baseUrl,
+      sessionId,
+      (e) => this.headers(e, clientId),
+      action,
+    );
+    return this.fetchWithTimeout(c.url, c.init, (res) =>
+      parseContextRequestsRes(res, (r, l) => this.failOnError(r, l), c.label),
     );
   }
 

@@ -12,7 +12,9 @@ import type {
 import { withoutCompactionTranscriptHint } from '../services/compaction-transcript-hint.js';
 import { getApiHistoryPromptId } from '../services/session-api-history.js';
 import { usageHistory } from '../telemetry/usage-history.js';
+import { CompressionStatus } from './turn.js';
 import { getStartupContextLength } from './environmentContext.js';
+import { requestInspector } from './request-inspector.js';
 
 /**
  * Fan one compaction record out to the restore observer, the transcript
@@ -44,4 +46,13 @@ export async function recordChatCompressionFanout(
   }
   recorder?.recordChatCompression(payload);
   usageHistory(config)?.mark('compression');
+  if (payload.info.compressionStatus === CompressionStatus.COMPRESSED) {
+    requestInspector(config)?.recordCompression({
+      triggerReason: payload.info.triggerReason,
+      originalTokenCount: payload.info.originalTokenCount,
+      newTokenCount: payload.info.newTokenCount,
+      originalTokenCountIsEstimated: payload.info.originalTokenCountIsEstimated,
+      newTokenCountIsEstimated: payload.info.newTokenCountIsEstimated,
+    });
+  }
 }

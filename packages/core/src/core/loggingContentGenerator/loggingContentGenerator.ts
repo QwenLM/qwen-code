@@ -93,6 +93,11 @@ import {
   type GenAiExchangeController,
 } from '../../telemetry/gen-ai-request.js';
 import { DEFAULT_TOKEN_LIMIT } from '../tokenLimits.js';
+import {
+  consumeMainRequest,
+  requestInspector,
+  type CapturedRequestHandle,
+} from '../request-inspector.js';
 
 /**
  * Phase 4b — read the active retry context once, default attempt to 1 when
@@ -465,6 +470,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       retryAttempt: retrySnapshot.attempt,
     });
     const session = this.startCaptureSession();
+    let inspectorHandle: CapturedRequestHandle | undefined;
     const lifecycle = startRequestLifecycle(
       this.config,
       executionId,
@@ -497,14 +503,23 @@ export class LoggingContentGenerator implements ContentGenerator {
         }
         // A nested call must not report dispatch to the enclosing stream.
         const result = await session.wrap(() =>
-          observeRequestDispatch(undefined, () =>
-            this.wrapped.generateContent(req, userPromptId),
-          ),
+          observeRequestDispatch(undefined, () => {
+            inspectorHandle = this.beginRequestInspection(
+              req,
+              userPromptId,
+              ownerSessionId,
+            );
+            return this.wrapped.generateContent(req, userPromptId);
+          }),
         );
         responseCompleted = true;
         observation?.update(result.usageMetadata, result.modelVersion);
         observation?.finish(
           abortedBeforeResponseCompletion ? 'cancelled' : 'success',
+        );
+        inspectorHandle?.finish(
+          abortedBeforeResponseCompletion ? 'cancelled' : 'success',
+          result.usageMetadata,
         );
         lifecycle.finish(
           abortedBeforeResponseCompletion ? 'cancelled' : 'success',
@@ -564,6 +579,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       // a real upstream failure that merely races an abort remains an error.
       const cancelled =
         (req.config?.abortSignal?.aborted ?? false) && isAbortError(error);
+      inspectorHandle?.finish(cancelled ? 'cancelled' : 'error');
       lifecycle.finish(cancelled ? 'cancelled' : 'error');
       observation?.finish(cancelled ? 'cancelled' : 'error', error);
       endLLMRequestSpan(llmSpan, {
@@ -672,6 +688,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       retryAttempt: retrySnapshot.attempt,
     });
     const session = this.startCaptureSession();
+    let inspectorHandle: CapturedRequestHandle | undefined;
     const lifecycle = startRequestLifecycle(
       this.config,
       executionId,
@@ -708,7 +725,14 @@ export class LoggingContentGenerator implements ContentGenerator {
               dispatchedAt = Date.now();
               requestIssuedAtMs = performance.now();
             },
-            () => this.wrapped.generateContentStream(req, userPromptId),
+            () => {
+              inspectorHandle = this.beginRequestInspection(
+                req,
+                userPromptId,
+                ownerSessionId,
+              );
+              return this.wrapped.generateContentStream(req, userPromptId);
+            },
           );
           return {
             stream,
@@ -735,6 +759,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       );
       const cancelled =
         (req.config?.abortSignal?.aborted ?? false) && isAbortError(error);
+      inspectorHandle?.finish(cancelled ? 'cancelled' : 'error');
       lifecycle.finish(cancelled ? 'cancelled' : 'error');
       observation?.finish(cancelled ? 'cancelled' : 'error', error);
       endLLMRequestSpan(llmSpan, {
@@ -795,6 +820,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         retrySnapshot,
         exchange.controller,
         observation,
+        inspectorHandle,
       ),
       spanContext,
     );
@@ -810,10 +836,12 @@ export class LoggingContentGenerator implements ContentGenerator {
             await withStreamContext(spanContext, () => stream.return(value));
           return await wrapped.return(value);
         } catch (error) {
+          inspectorHandle?.finish('error');
           lifecycle.finish('error');
           observation?.finish('error', error);
           throw error;
         } finally {
+          inspectorHandle?.finish('cancelled');
           lifecycle.finish(
             req.config?.abortSignal?.aborted ? 'cancelled' : 'interrupted',
           );
@@ -831,6 +859,11 @@ export class LoggingContentGenerator implements ContentGenerator {
           }
           return await wrapped.throw(error);
         } catch (actualError) {
+          inspectorHandle?.finish(
+            req.config?.abortSignal?.aborted && isAbortError(actualError)
+              ? 'cancelled'
+              : 'error',
+          );
           observation?.finish(
             req.config?.abortSignal?.aborted && isAbortError(actualError)
               ? 'cancelled'
@@ -844,6 +877,11 @@ export class LoggingContentGenerator implements ContentGenerator {
           );
           throw actualError;
         } finally {
+          inspectorHandle?.finish(
+            req.config?.abortSignal?.aborted && isAbortError(error)
+              ? 'cancelled'
+              : 'error',
+          );
           observation?.finish(
             req.config?.abortSignal?.aborted && isAbortError(error)
               ? 'cancelled'
@@ -862,6 +900,28 @@ export class LoggingContentGenerator implements ContentGenerator {
       },
     };
     return result;
+  }
+
+  private beginRequestInspection(
+    req: GenerateContentParameters,
+    promptId: string,
+    ownerSessionId: string,
+  ): CapturedRequestHandle | undefined {
+    try {
+      const inspector = consumeMainRequest(req);
+      if (
+        !inspector ||
+        inspector !== requestInspector(this.config, ownerSessionId)
+      )
+        return undefined;
+      return inspector.beginRequest({
+        request: req,
+        promptId,
+        authType: this.generatorAuthType,
+      });
+    } catch {
+      return undefined;
+    }
   }
 
   private startCaptureSession(): {
@@ -909,6 +969,7 @@ export class LoggingContentGenerator implements ContentGenerator {
     retrySnapshot?: ReturnType<typeof snapshotRetryMetadata>,
     exchangeController?: GenAiExchangeController,
     observation?: ReturnType<typeof startModelInvocationObservation>,
+    inspectorHandle?: CapturedRequestHandle,
   ): AsyncGenerator<GenerateContentResponse> {
     const isInternal = isInternalPromptId(userPromptId);
     // Skip collecting full responses for internal prompts to avoid memory
@@ -1033,6 +1094,10 @@ export class LoggingContentGenerator implements ContentGenerator {
               ...retrySnapshot,
               config: this.config,
             });
+            inspectorHandle?.finish(
+              cancelled ? 'cancelled' : 'error',
+              lastUsageMetadata,
+            );
             if (!cancelled && !isInternal) {
               usageHistory(this.config, sessionId)?.request(
                 startTime,
@@ -1247,6 +1312,16 @@ export class LoggingContentGenerator implements ContentGenerator {
         clearTimeout(spanEndTimeout);
       }
       refreshLateUsageMetadata();
+      inspectorHandle?.finish(
+        cancelled
+          ? 'cancelled'
+          : errorOccurred
+            ? 'error'
+            : streamCompleted
+              ? 'success'
+              : 'cancelled',
+        lastUsageMetadata,
+      );
       observation?.update(lastUsageMetadata, firstModelVersion, {
         ttftMs,
         generationMs,

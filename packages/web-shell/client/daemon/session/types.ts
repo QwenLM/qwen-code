@@ -34,6 +34,8 @@ import type {
   DaemonSessionContextPreviewStatus,
   DaemonSessionContextUsageStatus,
   DaemonSessionContextCompositionStatus,
+  DaemonSessionContextRequestsStatus,
+  DaemonContextRequestsCaptureAction,
   DaemonSessionRecapResult,
   DaemonRewindResult,
   DaemonRewindSnapshotInfo,
@@ -823,6 +825,11 @@ export interface DaemonSessionActions {
   getContextComposition?(opts?: {
     silent?: boolean;
   }): Promise<DaemonSessionContextCompositionStatus>;
+  getContextRequests?(id: string): Promise<DaemonSessionContextRequestsStatus>;
+  setContextRequestsCapture?(
+    action: DaemonContextRequestsCaptureAction,
+    id: string,
+  ): Promise<DaemonSessionContextRequestsStatus>;
   renameSession(displayName: string): Promise<SessionMetadataResult>;
   /** Manually bind a GitHub PR to the current session (supplementary registration). */
   bindSessionPr(

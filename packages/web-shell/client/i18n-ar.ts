@@ -34,6 +34,7 @@ import { WORKTREE_LOCK_MESSAGES_AR } from './components/dialogs/worktree-lock-me
 import { TASK_OBSERVABILITY_MESSAGES_AR } from './components/tasks/task-observability-messages.js';
 import { CONTEXT_INSPECTOR_MESSAGES_AR } from './components/artifacts/context-inspector-messages.js';
 import { CONTEXT_COMPOSITION_MESSAGES_AR } from './components/artifacts/context-composition-messages.js';
+import { CONTEXT_REQUEST_MESSAGES_AR } from './components/artifacts/context-request-messages.js';
 
 export const AR: Messages = {
   ...AR_TRANSCRIPT_MESSAGES,
@@ -71,4 +72,5 @@ export const AR: Messages = {
   ...TASK_OBSERVABILITY_MESSAGES_AR,
   ...CONTEXT_INSPECTOR_MESSAGES_AR,
   ...CONTEXT_COMPOSITION_MESSAGES_AR,
+  ...CONTEXT_REQUEST_MESSAGES_AR,
 };

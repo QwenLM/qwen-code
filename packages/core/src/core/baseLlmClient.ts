@@ -34,6 +34,7 @@ import { reportError } from '../utils/errorReporting.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { retryWithBackoff, isUnattendedMode } from '../utils/retry.js';
 import { subagentNameContext } from '../utils/subagentNameContext.js';
+import { runWithRequestInspectorSuppressed } from './request-inspector.js';
 import { ApiRetryEvent } from '../telemetry/types.js';
 import { logApiRetry } from '../telemetry/loggers.js';
 import { getFunctionCalls } from '../utils/generateContentResponseUtilities.js';
@@ -592,25 +593,29 @@ export class BaseLlmClient {
 
     try {
       const apiCall = () =>
-        contentGenerator.generateContent(
-          {
-            model: requestModel,
-            config: {
-              ...budgetedConfig,
-              tools,
-              // Force the model to call the respond_in_schema tool rather
-              // than free-texting. Without this, Anthropic-native and
-              // some OpenAI-compat providers default to tool_choice=auto
-              // and may skip the tool call entirely — especially
-              // adaptive-thinking models that consume the tiny output
-              // budget on thinking before producing any tool_use.
-              toolConfig: {
-                functionCallingConfig: { mode: FunctionCallingConfigMode.ANY },
+        runWithRequestInspectorSuppressed(() =>
+          contentGenerator.generateContent(
+            {
+              model: requestModel,
+              config: {
+                ...budgetedConfig,
+                tools,
+                // Force the model to call the respond_in_schema tool rather
+                // than free-texting. Without this, Anthropic-native and
+                // some OpenAI-compat providers default to tool_choice=auto
+                // and may skip the tool call entirely — especially
+                // adaptive-thinking models that consume the tiny output
+                // budget on thinking before producing any tool_use.
+                toolConfig: {
+                  functionCallingConfig: {
+                    mode: FunctionCallingConfigMode.ANY,
+                  },
+                },
               },
+              contents: requestContents,
             },
-            contents: requestContents,
-          },
-          promptId ?? '',
+            promptId ?? '',
+          ),
         );
 
       const result = await retryWithBackoff(apiCall, {
@@ -757,37 +762,40 @@ export class BaseLlmClient {
       // connection alive so a slow inference can't be killed by a gateway's
       // `proxy_read_timeout`; non-streaming is the unchanged default.
       const apiCall: () => Promise<GenerateTextResult> = stream
-        ? async () => {
-            const responseStream = await contentGenerator.generateContentStream(
-              request,
-              promptId ?? '',
-            );
-            // Chunks are deltas, not cumulative snapshots, so concatenate.
-            // getResponseText already drops thought parts; usageMetadata rides
-            // the final chunk (last one wins), matching the non-streaming read.
-            let text = '';
-            let usage: GenerateContentResponseUsageMetadata | undefined;
-            let hadToolCall = false;
-            for await (const chunk of responseStream) {
-              text += getResponseText(chunk) ?? '';
-              hadToolCall ||= (getFunctionCalls(chunk)?.length ?? 0) > 0;
-              if (chunk.usageMetadata) {
-                usage = chunk.usageMetadata;
+        ? () =>
+            runWithRequestInspectorSuppressed(async () => {
+              const responseStream =
+                await contentGenerator.generateContentStream(
+                  request,
+                  promptId ?? '',
+                );
+              // Chunks are deltas, not cumulative snapshots, so concatenate.
+              // getResponseText already drops thought parts; usageMetadata rides
+              // the final chunk (last one wins), matching the non-streaming read.
+              let text = '';
+              let usage: GenerateContentResponseUsageMetadata | undefined;
+              let hadToolCall = false;
+              for await (const chunk of responseStream) {
+                text += getResponseText(chunk) ?? '';
+                hadToolCall ||= (getFunctionCalls(chunk)?.length ?? 0) > 0;
+                if (chunk.usageMetadata) {
+                  usage = chunk.usageMetadata;
+                }
               }
-            }
-            return { text, usage, hadToolCall };
-          }
-        : async () => {
-            const result = await contentGenerator.generateContent(
-              request,
-              promptId ?? '',
-            );
-            return {
-              text: getResponseText(result) ?? '',
-              usage: result.usageMetadata,
-              hadToolCall: (getFunctionCalls(result)?.length ?? 0) > 0,
-            };
-          };
+              return { text, usage, hadToolCall };
+            })
+        : () =>
+            runWithRequestInspectorSuppressed(async () => {
+              const result = await contentGenerator.generateContent(
+                request,
+                promptId ?? '',
+              );
+              return {
+                text: getResponseText(result) ?? '',
+                usage: result.usageMetadata,
+                hadToolCall: (getFunctionCalls(result)?.length ?? 0) > 0,
+              };
+            });
 
       const result = await retryWithBackoff(apiCall, {
         maxAttempts: maxAttempts ?? DEFAULT_MAX_ATTEMPTS,

@@ -498,6 +498,27 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       }),
     },
   },
+  // GET /session/:id/context-requests → _qwen/session/context_requests
+  {
+    httpMethod: 'GET',
+    pattern: /^\/session\/([^/]+)\/context-requests$/,
+    mapping: {
+      method: '_qwen/session/context_requests',
+      extractParams: (segs) => ({ sessionId: segs[0] }),
+    },
+  },
+  // POST /session/:id/context-requests/capture → _qwen/session/context_requests_capture
+  {
+    httpMethod: 'POST',
+    pattern: /^\/session\/([^/]+)\/context-requests\/capture$/,
+    mapping: {
+      method: '_qwen/session/context_requests_capture',
+      extractParams: (segs, body) => ({
+        sessionId: segs[0],
+        action: isRecord(body) ? body['action'] : undefined,
+      }),
+    },
+  },
   // GET /session/:id/supported-commands → _qwen/session/supported_commands
   {
     httpMethod: 'GET',

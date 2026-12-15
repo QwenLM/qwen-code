@@ -13,6 +13,8 @@
  * signals breaking wire changes (per the design doc).
  */
 
+export type * from './context-request-types.js';
+
 import {
   PERMISSION_MODES,
   type PermissionMode,

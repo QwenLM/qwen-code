@@ -563,6 +563,7 @@ import {
   type ServeWorkspaceExtensionsStatus,
   IDLE_HOOK_EVENTS,
 } from '@qwen-code/acp-bridge/status';
+import { handleContextRequestsExtMethod } from './context-request-status.js';
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
@@ -11177,6 +11178,11 @@ class QwenAgent implements Agent {
           session.getConfig(),
         )) as unknown as Record<string, unknown>;
       }
+      case SERVE_STATUS_EXT_METHODS.sessionContextRequests:
+      case SERVE_CONTROL_EXT_METHODS.sessionContextRequestsCapture:
+        return handleContextRequestsExtMethod(method, params, (id) =>
+          this.sessionOrThrow(id),
+        );
       case SERVE_STATUS_EXT_METHODS.sessionSupportedCommands: {
         const sessionId = params['sessionId'];
         if (typeof sessionId !== 'string' || sessionId.length === 0) {

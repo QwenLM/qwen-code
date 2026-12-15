@@ -5,6 +5,7 @@
  */
 
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
+import { SessionRequestInspector } from '@qwen-code/qwen-code-core/core/request-inspector.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -2580,6 +2581,7 @@ export class Session implements SessionContext {
 
   // Implement SessionContext interface
   usageHistory: UsageHistory;
+  requestInspector: SessionRequestInspector;
   readonly sessionId: string;
   private mods?: AcpModSession;
   private modsInstalled = false;
@@ -2635,6 +2637,7 @@ export class Session implements SessionContext {
     ) => Promise<void>,
   ) {
     this.usageHistory = new UsageHistory(config, id);
+    this.requestInspector = new SessionRequestInspector(config, id);
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
     // Config releases the restore projection after this Session is created.
@@ -2867,6 +2870,8 @@ export class Session implements SessionContext {
     const sessionId = this.config.getSessionId();
     this.requestLifecycleSessionId = sessionId;
     this.usageHistory = new UsageHistory(this.config, sessionId);
+    this.requestInspector.dispose();
+    this.requestInspector = new SessionRequestInspector(this.config, sessionId);
     this.goalRuntimeUnsubscribe?.();
     this.goalRuntimeUnsubscribe = undefined;
     this.goalHostUnbind?.();
@@ -5347,6 +5352,7 @@ export class Session implements SessionContext {
 
   dispose(): void {
     this.disposed = true;
+    this.requestInspector.dispose();
     this.closing = true;
     this.messageEmitter.dispose();
     this.modsClosed ??= this.mods?.close();

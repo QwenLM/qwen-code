@@ -56,6 +56,8 @@ import type {
   DaemonRemovePendingPromptResult,
   DaemonSessionContextStatus,
   DaemonContinueSessionResult,
+  DaemonContextRequestsCaptureAction,
+  DaemonSessionContextRequestsStatus,
   DaemonSessionContextUsageStatus,
   DaemonSessionConfigOptionResult,
   ReasoningSelection,
@@ -1564,6 +1566,20 @@ export class DaemonSessionClient {
 
   contextComposition(): Promise<DaemonSessionContextCompositionStatus> {
     return this.client.sessionContextComposition(this.sessionId, this.clientId);
+  }
+
+  contextRequests(): Promise<DaemonSessionContextRequestsStatus> {
+    return this.client.sessionContextRequests(this.sessionId, this.clientId);
+  }
+
+  setContextRequestsCapture(
+    action: DaemonContextRequestsCaptureAction,
+  ): Promise<DaemonSessionContextRequestsStatus> {
+    return this.client.sessionContextRequests(
+      this.sessionId,
+      this.clientId,
+      action,
+    );
   }
 
   supportedCommands(): Promise<DaemonSessionSupportedCommandsStatus> {

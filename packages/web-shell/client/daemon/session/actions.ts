@@ -5,6 +5,10 @@
  */
 
 import type { Dispatch, SetStateAction } from 'react';
+import {
+  mutateSessionContextRequestsCaptureAction,
+  readSessionContextRequestsAction,
+} from './context-requests-action.js';
 import type { McpAppGeneratedUiInvalidation } from '../../mcpAppHostContext.js';
 import type {
   DaemonClient,
@@ -3618,6 +3622,21 @@ export function createDaemonSessionActions({
           'load_context',
         );
       }
+    },
+
+    getContextRequests(id) {
+      return readSessionContextRequestsAction(
+        sessionRef.current?.sessionId === id ? sessionRef.current : null,
+        withActionTimeout,
+      );
+    },
+
+    setContextRequestsCapture(action, id) {
+      return mutateSessionContextRequestsCaptureAction(
+        sessionRef.current?.sessionId === id ? sessionRef.current : null,
+        action,
+        withActionTimeout,
+      );
     },
 
     async getContextUsage(opts) {

@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  ServeContextRequestsCaptureAction,
+  ServeSessionContextRequestsStatus,
+} from './context-request-types.js';
 import type { BundledGeneratedUiStatus } from '@qwen-code/qwen-code-core/config/generated-ui.js';
 import type { ChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import type {
@@ -3030,6 +3034,17 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   getSessionContextComposition(
     sessionId: string,
   ): Promise<ServeSessionContextCompositionStatus>;
+
+  /** Read safe, whitelist-projected actual model requests for a live session. */
+  getSessionContextRequestsStatus(
+    sessionId: string,
+  ): Promise<ServeSessionContextRequestsStatus>;
+
+  /** Enable, disable (and clear), or clear in-memory request capture for a live session. */
+  setSessionContextRequestsCapture(
+    sessionId: string,
+    action: ServeContextRequestsCaptureAction,
+  ): Promise<ServeSessionContextRequestsStatus>;
 
   /** Read slash-command/skill command availability for a live session. */
   getSessionSupportedCommandsStatus(

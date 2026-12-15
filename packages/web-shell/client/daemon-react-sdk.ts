@@ -277,6 +277,11 @@ export type {
   DaemonContextCompositionTurnItem,
   DaemonSessionContextComposition,
   DaemonSessionContextCompositionStatus,
+  DaemonSessionContextRequestsStatus,
+  DaemonContextRequestsCaptureAction,
+  DaemonSafeModelRequestSnapshot,
+  DaemonSafeRequestEntry,
+  DaemonSafeCompressionEvidenceRecord,
   DaemonSessionOwnerGuard,
   DaemonSessionOwnerSnapshot,
   /** Per-model API and token metrics within a stats response. */

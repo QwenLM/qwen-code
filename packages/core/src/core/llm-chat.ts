@@ -54,6 +54,7 @@ import {
 import { abortableProviderStream } from './abortable-provider-stream.js';
 import { syncFunctionCallsField } from './function-calls-field.js';
 import { movePromptContextAheadOfUserText } from './prompt-context-order.js';
+import { markMainRequest, requestInspector } from './request-inspector.js';
 import {
   appendPermissionContext,
   findLatestPermissionContext,
@@ -3351,6 +3352,15 @@ export class LlmChat {
     );
     this.setHistory(newHistory, this.completedToolCallIds);
     usageHistory(this.config)?.mark('compression');
+    if (!this.isForkedChat) {
+      requestInspector(this.config)?.recordCompression({
+        triggerReason: info.triggerReason,
+        originalTokenCount: info.originalTokenCount,
+        newTokenCount: info.newTokenCount,
+        originalTokenCountIsEstimated: info.originalTokenCountIsEstimated,
+        newTokenCountIsEstimated: info.newTokenCountIsEstimated,
+      });
+    }
     this.lastPromptTokenCount = adjustedTokenCount;
     this.lastPromptTokenCountIsEstimated = true;
     this.lastCachedContentTokenCount = 0;
@@ -6410,6 +6420,7 @@ export class LlmChat {
         }),
       };
       onModelRequestDispatched?.();
+      if (!this.isForkedChat) markMainRequest(this.config, request);
       return generator.generateContentStream(request, prompt_id);
     };
     const authType = overrides?.retryAuthType ?? actualConfig?.authType;

@@ -497,6 +497,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/messages/ContextUsageInspectorDetails.transcript-stub.tsx',
     ],
     [
+      './client/components/artifacts/context-request-messages.ts',
+      './client/components/artifacts/context-request-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/tasks/ShellTaskDetail.tsx',
       './client/components/tasks/ShellTaskDetail.transcript-stub.tsx',
     ],
