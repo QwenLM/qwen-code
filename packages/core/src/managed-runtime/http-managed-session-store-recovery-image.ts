@@ -277,6 +277,7 @@ export class RecoveryImageTracker {
         MANAGED_SESSION_DEFAULT_MAX_ORDINARY_TRANSACTIONS,
       );
       if (bytes.byteLength > MANAGED_RECOVERY_IMAGE_MAX_BYTES) {
+        this.coverage = revision;
         debugLogger.debug(
           `recovery_image_skipped: session=${this.sessionKey.sessionId} bytes=${bytes.byteLength}`,
         );
