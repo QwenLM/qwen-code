@@ -2,7 +2,7 @@
 
 [English](2026-12-13-web-shell-session-pr-actions.md) | [简体中文](2026-12-13-web-shell-session-pr-actions.zh-CN.md)
 
-Status: Implemented (2026-12-13).
+Status: Implemented — landed in #20346 (2026-12-15).
 
 ## Problem and Current State
 
@@ -62,7 +62,7 @@ Create `packages/cli/src/serve/routes/session-pr-actions-route.ts` and register 
 1. `POST /workspaces/:workspace/session/:id/prs/:number/update-branch`
    - Ownership: **selected-runtime**; guarded by `mutate({ strict: true })` and `requireTrustedRuntimeForWorkspaceRoute`.
    - Body: `{}` or `{ expectedHeadSha?: string }`; rejects unknown fields or invalid types with `400`.
-   - Resolves the PR strictly from the session's persisted PR sidecar in the selected runtime (exactly one binding matching `:number`, GitHub URL, `isAllowedPrSelectorHost(..., { allowWorkspaceRemote: false })`, non-terminal state, open generation guard).
+   - Resolves the PR strictly from the session's persisted PR sidecar in the selected runtime (exactly one binding matching `:number`, valid GitHub URL whose parsed PR number equals `:number`, `isAllowedPrSelectorHost(..., { allowWorkspaceRemote: false })`, non-terminal state, open generation guard).
    - Executes `updateGitHubPullRequestBranch` with `runtime.env.effectiveEnv`, then best-effort calls `sessionPrRefreshBound(runtime, sessionId, prNumber)` to return `{ updated: true, message, pr?: refreshedPr }`.
 2. `GET /workspaces/:workspace/session/:id/prs/:number/blocking-reviews`
    - Ownership: **selected-runtime**; guarded by `requireTrustedRuntimeForWorkspaceRoute` and `applyReadHeaders`.
@@ -103,7 +103,7 @@ Extend `packages/sdk-typescript/src/daemon/`:
    - Requires a non-empty dismissal message with quick-fill chips (`Addressed in latest commit`, `Review is outdated`, `No longer blocking`).
    - Submits selected reviews sequentially, updating `SessionDetailsContent` on any success and keeping only failed items + per-item errors visible on partial failure.
 4. **Hover Popover keep-alive**:
-   - `SessionDetailsTooltip` suppresses hover auto-close while any PR overflow menu, Update Branch confirmation dialog, Dismiss Review dialog, or in-flight Update Branch request is active (`data-web-shell-session-pr-action-open="true"`), and observes attribute/subtree clearance via `MutationObserver` so the hover card re-arms its normal close delay automatically once the overlay closes if the pointer did not re-enter.
+   - `SessionDetailsTooltip` suppresses hover auto-close while any PR overflow menu, Update Branch confirmation dialog, Dismiss Review dialog, in-flight Update Branch request, or bounded 4-second feedback keep-alive (`FEEDBACK_KEEPALIVE_MS = 4_000`) is active (`data-web-shell-session-pr-action-open="true"`), and observes attribute/subtree clearance via `MutationObserver` so the hover card re-arms its normal close delay automatically once the overlay or feedback keep-alive clears if the pointer did not re-enter.
 5. **Localization**:
    - Add all strings to `packages/web-shell/client/components/sidebar/pr-attention-messages.ts` (EN / ZH / RU), `packages/web-shell/client/i18n-zh-tw.ts`, and `packages/web-shell/client/i18n/ar-interactive.ts` so `pr-attention-messages.transcript-stub.ts` keeps document export bundle size unchanged (`0 B` delta).
 
