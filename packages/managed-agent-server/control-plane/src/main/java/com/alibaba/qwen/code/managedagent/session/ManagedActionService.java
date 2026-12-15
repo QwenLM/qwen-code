@@ -99,7 +99,8 @@ public class ManagedActionService {
         var grants = new HashMap<String, Optional<PackageChildGrant>>();
         return new PublicActionList(page.stream().map(row -> {
             JsonNode result = view(tenant, row.sessionId(), row.action(), false);
-            if (!session.equals(row.sessionId()) && "permission".equals(result.path("kind").asText())) {
+            if (actor != null && !actor.isBlank()
+                    && !session.equals(row.sessionId()) && "permission".equals(result.path("kind").asText())) {
                 grants.computeIfAbsent(row.sessionId(), child -> actions.packageChildGrant(tenant, actor, session, child))
                         .filter(grant -> grant.childPromptId().equals(row.action().options().path("turnId").textValue()))
                         .ifPresent(grant -> ((ObjectNode) result).putObject("package_child")
@@ -118,8 +119,19 @@ public class ManagedActionService {
         var rows = childPage(tenant, actor, session, cursor, limit);
         boolean more = rows.size() > limit;
         var page = rows.subList(0, Math.min(limit, rows.size()));
-        return new WebShellPage<>(page.stream().map(row -> view(tenant, row.sessionId(), row.action(), true)).toList(),
-                more ? childCursor(tenant, session, page.getLast()) : null, more);
+        var grants = new HashMap<String, Optional<PackageChildGrant>>();
+        return new WebShellPage<>(page.stream().map(row -> {
+            JsonNode result = view(tenant, row.sessionId(), row.action(), true);
+            if (actor != null && !actor.isBlank()
+                    && !session.equals(row.sessionId()) && "permission".equals(result.path("kind").asText())) {
+                grants.computeIfAbsent(row.sessionId(), child -> actions.packageChildGrant(tenant, actor, session, child))
+                        .filter(grant -> grant.childPromptId().equals(row.action().options().path("turnId").textValue()))
+                        .ifPresent(grant -> ((ObjectNode) result).putObject("packageChild")
+                                .put("parentSessionId", session).put("parentTurnId", grant.parentTurnId())
+                                .put("parentChildRunId", grant.parentChildRunId()));
+            }
+            return result;
+        }).toList(), more ? childCursor(tenant, session, page.getLast()) : null, more);
     }
 
     private String childCursorScope(String tenant, String session) {

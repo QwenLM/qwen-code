@@ -13,14 +13,18 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.core.env.ConfigurableEnvironment;
 
+import java.util.concurrent.ConcurrentHashMap;
+
 public final class EmbeddedManagedAgentBootstrap implements AutoCloseable, SmartInitializingSingleton {
     private static final Logger LOG = LoggerFactory.getLogger(EmbeddedManagedAgentBootstrap.class);
 
     private final ApplicationContext host;
     private final ConfigurableEnvironment environment;
-    private AnnotationConfigApplicationContext context;
-    private RuntimeException initializationFailure;
+    private final ConcurrentHashMap<Class<?>, Object> resolvedBeans = new ConcurrentHashMap<>();
+    private volatile AnnotationConfigApplicationContext context;
+    private volatile RuntimeException initializationFailure;
     private volatile boolean initialized;
+    private volatile boolean active;
 
     public EmbeddedManagedAgentBootstrap(ApplicationContext host, ConfigurableEnvironment environment) {
         this.host = host;
@@ -45,7 +49,7 @@ public final class EmbeddedManagedAgentBootstrap implements AutoCloseable, Smart
     }
 
     public boolean isAvailable() {
-        return initialized && initializationFailure == null && context.isActive();
+        return active && context != null && context.isActive();
     }
 
     @Override
@@ -63,6 +67,7 @@ public final class EmbeddedManagedAgentBootstrap implements AutoCloseable, Smart
         context.register(ManagedAgentConfiguration.class);
         try {
             context.refresh();
+            active = true;
         } catch (RuntimeException failure) {
             initializationFailure = failure;
             context.close();
@@ -72,15 +77,18 @@ public final class EmbeddedManagedAgentBootstrap implements AutoCloseable, Smart
         }
     }
 
-    private synchronized Object resolve(Class<?> service) {
-        if (!initialized || initializationFailure != null || context == null || !context.isActive()) {
+    private Object resolve(Class<?> service) {
+        AnnotationConfigApplicationContext current = context;
+        if (!active || current == null || !current.isActive()) {
             throw new IllegalStateException("Embedded Managed Agent is unavailable", initializationFailure);
         }
-        return context.getBean(service);
+        return resolvedBeans.computeIfAbsent(service, current::getBean);
     }
 
     @Override
     public synchronized void close() {
+        active = false;
+        resolvedBeans.clear();
         if (context != null && context.isActive()) {
             context.close();
         }

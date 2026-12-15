@@ -990,33 +990,22 @@ final class AgentLifecycleOperations {
             case CLOSE -> AgentSessionPolicies.requireSessionStatus(status, "ACTIVE");
             case ARCHIVE -> AgentSessionPolicies.requireSessionStatus(status, "CLOSED");
             case DELETE -> {
-                if (!List.of("ACTIVE", "CLOSED", "ARCHIVED")
-                        .contains(status)) {
+                if (!List.of("ACTIVE", "CLOSED", "ARCHIVED").contains(status)) {
                     throw AgentSessionPolicies.sessionStateConflict(status);
                 }
             }
         }
-        if ("ACTIVE".equals(status)
-                && (hasLiveTurn(session.tenantId(), session.sessionId())
-                        || session.workspace() != null && sessionPolicies.hasDecidableAction(session))) {
-            throw new ManagedAgentException(409, "turn_active",
-                    "The Session has an active Turn.");
+        if ("ACTIVE".equals(status) && (hasLiveTurn(session.tenantId(), session.sessionId())
+                || session.workspace() != null && sessionPolicies.hasDecidableAction(session))) {
+            throw new ManagedAgentException(409, "turn_active", "The Session has an active Turn.");
         }
     }
 
-    /**
-     * Only a permanently refused workflow leaves this lifecycle gate.
-     * Runtime and Harness parks still await authoritative settlement;
-     * closing them could discard a later result. Cancellation also waits.
-     */
+    /** Only permanently refused workflows leave this gate; parks and cancellations still wait. */
     boolean hasLiveTurn(String tenantId, String sessionId) {
-        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM"
-                        + " ma_turn WHERE tenant_id = ? AND"
-                        + " session_id = ? AND status IN"
-                        + " ('ACCEPTED', 'RUNNING', 'CANCELLING')"
-                        + " AND (status = 'CANCELLING' OR error_code IS NULL"
-                        + " OR error_code <> '"
-                        + AgentStateStore.WORKFLOW_RECOVERY_BLOCKED + "')",
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
+                        + " AND status IN ('ACCEPTED', 'RUNNING', 'CANCELLING') AND (status = 'CANCELLING'"
+                        + " OR error_code IS NULL OR error_code <> '" + AgentStateStore.WORKFLOW_RECOVERY_BLOCKED + "')",
                 Integer.class, tenantId, sessionId);
         return count != null && count > 0;
     }

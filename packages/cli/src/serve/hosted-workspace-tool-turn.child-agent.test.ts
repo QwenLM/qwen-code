@@ -547,6 +547,87 @@ it('launches only a named, model-bound package agent on an admitted external wor
   expect(resolver).not.toHaveBeenCalled();
 });
 
+it('declares ordinary public child tools without waiting for runtime warmup, while external package children await warmup', async () => {
+  broker.warm.mockReturnValueOnce(new Promise(() => {}));
+  const ordinaryPublic = createTurn(
+    0,
+    undefined,
+    'prompt',
+    false,
+    false,
+    true,
+    undefined,
+    'hosted-workspace-shell/1',
+    false,
+    true,
+    () => true,
+  );
+  const ordinaryNames = (
+    await ordinaryPublic.declarations(new AbortController().signal)
+  ).map((tool) => tool.name);
+  expect(ordinaryNames).toContain('agent');
+
+  let resolveWarmGate!: () => void;
+  const warmGate = {
+    promise: new Promise<void>((resolve) => {
+      resolveWarmGate = resolve;
+    }),
+    resolve: () => resolveWarmGate(),
+  };
+  broker.warm.mockReturnValueOnce(warmGate.promise);
+  const externalPublic = createTurn(
+    0,
+    undefined,
+    'prompt-ext',
+    false,
+    false,
+    true,
+    undefined,
+    'hosted-workspace-shell/1',
+    false,
+    true,
+    () => true,
+    {
+      extensionAgents: [
+        {
+          name: 'review:auditor',
+          descriptor: {
+            configRevision: 1,
+            bundleRef: await session.resources.publish(
+              'managed-extension-config-bundle',
+              Buffer.from('{}'),
+            ),
+            pin: {
+              extensionId: 'review',
+              packageRevision: 1,
+              packageDigest: 'a'.repeat(64),
+            },
+            contributionsRef: await session.resources.publish(
+              'managed-extension-contributions',
+              Buffer.from('{}'),
+            ),
+            agentName: 'review:auditor',
+            toolNames: [],
+          },
+        },
+      ],
+    },
+    true,
+  );
+  let settled = false;
+  const pending = externalPublic
+    .declarations(new AbortController().signal)
+    .then((tools) => {
+      settled = true;
+      return tools;
+    });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  broker.capabilityDigest = MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+  warmGate.resolve();
+  expect((await pending).map((tool) => tool.name)).toContain('agent');
+});
+
 it('advertises child agents only on a shell lane that public admission has not suppressed', () => {
   expect(hostedShellLaneAttachesChildAgents(true, false)).toBe(true);
   expect(hostedShellLaneAttachesChildAgents(true, true)).toBe(false);

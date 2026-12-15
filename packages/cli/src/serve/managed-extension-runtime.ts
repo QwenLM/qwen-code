@@ -123,6 +123,7 @@ export interface ManagedExtensionRuntimeDependencies {
     publishedManifest?: unknown,
     childMcpServers?: readonly string[],
   ) => Promise<ManagedPackageContributions>;
+  readonly warmCompile?: (directory: string, digest: string) => Promise<void>;
   readonly stage?: (
     sessionId: string,
     command: ManagedExtensionApplyCommand,
@@ -199,6 +200,21 @@ export class ManagedExtensionRuntime {
 
   async closeSkillSnapshots(): Promise<void> {
     await this.skillSources?.close();
+  }
+
+  async warmCompiledPackages(digests: readonly string[]): Promise<void> {
+    const warmCompile = this.dependencies.warmCompile;
+    if (!warmCompile || digests.length === 0) return;
+    await Promise.all(
+      digests.map(async (digest) => {
+        try {
+          const templateDir = await this.cache.prematerialize(digest);
+          await warmCompile(templateDir, digest);
+        } catch {
+          // Best-effort warmup; real prepare() still compiles and validates on demand.
+        }
+      }),
+    );
   }
 
   async status(sessionId: string): Promise<ManagedExtensionRuntimeState> {
@@ -997,6 +1013,9 @@ export function registerManagedExtensionRuntimeRoutes(
         const result = await runtime.cache.probe(digests, {
           prematerialize: body['prematerialize'] === true,
         });
+        if (body['prematerialize'] === true && result.present.length > 0) {
+          await runtime.warmCompiledPackages(result.present);
+        }
         res.json({
           protocolVersion: 1,
           present: result.present,

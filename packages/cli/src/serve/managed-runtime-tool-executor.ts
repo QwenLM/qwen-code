@@ -811,16 +811,18 @@ export class ManagedToolExecutor {
         'Deliverable file access is unavailable.',
       );
     }
-    const tools = await this.toolsFor({
-      sessionId,
-      promptId: sessionId,
-      callId: 'deliverable-file-chunk',
-      argsDigest: '',
-    });
+    const sessionDir = this.options.directoryForSession
+      ? await this.options.directoryForSession(sessionId)
+      : await this.toolsFor({
+          sessionId,
+          promptId: sessionId,
+          callId: 'deliverable-file-chunk',
+          argsDigest: '',
+        });
     if (
       !this.isAdmissionOpen ||
-      !tools?.directory ||
-      tools.isActive?.() === false
+      !sessionDir?.directory ||
+      sessionDir.isActive?.() === false
     ) {
       throw new ManagedToolUnavailableError(
         'Deliverable file access is unavailable.',
@@ -828,7 +830,7 @@ export class ManagedToolExecutor {
     }
     let boundary: string;
     try {
-      boundary = await fs.realpath(tools.directory);
+      boundary = await fs.realpath(sessionDir.directory);
     } catch {
       throw new ManagedToolUnavailableError(
         'Deliverable file access is unavailable.',
@@ -891,11 +893,7 @@ export class ManagedToolExecutor {
       if (
         !samePath ||
         escapesSession(path.relative(boundary, resolvedDir)) ||
-        (await this.ownsAnotherSessionDir?.(
-          tools.sessionId,
-          resolvedDir,
-          boundary,
-        ))
+        (await this.ownsAnotherSessionDir?.(sessionId, resolvedDir, boundary))
       ) {
         return { status: 'outside_workspace' };
       }
@@ -1050,6 +1048,13 @@ export class ManagedToolExecutor {
         command: string,
         signal: AbortSignal,
       ) => Promise<ManagedToolResultPayload | undefined>;
+      readonly directoryForSession?: (
+        sessionId: string,
+      ) => Promise<
+        | { readonly directory: string; readonly isActive?: () => boolean }
+        | null
+        | undefined
+      >;
     } = {},
   ) {
     this.backgroundRegistry =
@@ -3104,6 +3109,7 @@ export class ManagedToolExecutor {
           entry.toolName === EditTool.Name) &&
         !result.error &&
         !ManagedToolExecutor.isCancelRequested(entry) &&
+        !tools.retainedFileHistory &&
         directory &&
         typeof params['file_path'] === 'string' &&
         (!result.artifacts || result.artifacts.length === 0)

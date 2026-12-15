@@ -3,17 +3,16 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest;
 import com.alibaba.qwen.code.managedagent.contracts.session.EventProjectionStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.persistence.DeliverableRowMappers.OptimisticConflictException;
+import com.alibaba.qwen.code.managedagent.persistence.DeliverableRowMappers.RawDeliverable;
+import com.alibaba.qwen.code.managedagent.persistence.DeliverableRowMappers.TurnAttributionRow;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.dao.DeadlockLoserDataAccessException;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -21,9 +20,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.io.IOException;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -33,15 +29,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.function.Supplier;
+
+import static com.alibaba.qwen.code.managedagent.persistence.DeliverableRowMappers.eventPayload;
+import static com.alibaba.qwen.code.managedagent.persistence.DeliverableRowMappers.executeWithRetry;
+import static com.alibaba.qwen.code.managedagent.persistence.DeliverableRowMappers.notFound;
 
 @Repository
 public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
-    private static final int MAX_WRITE_ATTEMPTS = 5;
-    private static final long RETRY_BACKOFF_MS = 15L;
     private static final int MAX_TURN_ATTRIBUTIONS = 100;
-    private static final TypeReference<Map<String, Object>> METADATA_TYPE =
-            new TypeReference<>() { };
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate writeTx;
@@ -82,8 +77,8 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                 TransactionDefinition.PROPAGATION_REQUIRED);
         this.writeTx.setIsolationLevel(
                 TransactionDefinition.ISOLATION_READ_COMMITTED);
-        this.deliverableMapper = this::mapDeliverable;
-        this.attributionMapper = this::mapAttribution;
+        this.deliverableMapper = (rs, rowNum) -> DeliverableRowMappers.mapDeliverable(rs, objectMapper);
+        this.attributionMapper = DeliverableRowMappers::mapAttribution;
     }
 
     @Override
@@ -122,7 +117,6 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             // Authorize the writer lease in the same transaction as the write so
             // a displaced or expired writer cannot commit deliverables or events.
             authorizeInternalWriter(tenantId, sessionId, writerAuth);
-            lockLiveSession(tenantId, sessionId);
             String resolvedTurnId = resolveInternalTurnIdInTx(tenantId,
                     sessionId, promptId, explicitTurnId);
             if (ordered.isEmpty()) {
@@ -275,10 +269,11 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                 // Re-authorize the writer lease in the commit transaction after
                 // spooling and object upload, keeping root-before-head lock order.
                 authorizeInternalWriter(tenantId, sessionId, writerAuth);
+            } else {
+                lockLiveSession(tenantId, sessionId);
             }
-            lockLiveSession(tenantId, sessionId);
             RawDeliverable existing = findById(tenantId, sessionId, deliverableId)
-                    .orElseThrow(JdbcManagedDeliverableStore::notFound);
+                    .orElseThrow(DeliverableRowMappers::notFound);
             if ("removed".equals(existing.status())) {
                 throw notFound();
             }
@@ -710,7 +705,7 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
     private DeliverableRecord loadSingle(String tenantId, String sessionId,
             String deliverableId) {
         RawDeliverable row = findById(tenantId, sessionId, deliverableId)
-                .orElseThrow(JdbcManagedDeliverableStore::notFound);
+                .orElseThrow(DeliverableRowMappers::notFound);
         Map<String, List<TurnAttributionRecord>> attributions = loadAttributions(
                 tenantId, sessionId, List.of(deliverableId));
         return row.withAttributions(
@@ -747,204 +742,7 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
         return grouped;
     }
 
-    private RawDeliverable mapDeliverable(ResultSet rs, int rowNum)
-            throws SQLException {
-        return new RawDeliverable(
-                rs.getString("tenant_id"),
-                rs.getString("session_id"),
-                rs.getString("deliverable_id"),
-                rs.getString("dedupe_key"),
-                rs.getString("kind"),
-                rs.getString("storage"),
-                rs.getString("source"),
-                rs.getString("status"),
-                rs.getString("content_status"),
-                rs.getString("title"),
-                rs.getString("description"),
-                rs.getString("workspace_path"),
-                rs.getString("managed_id"),
-                rs.getString("url"),
-                rs.getString("mime_type"),
-                nullableLong(rs, "size_bytes"),
-                rs.getString("sha256"),
-                rs.getString("object_key"),
-                readMetadata(rs.getString("metadata_json")),
-                rs.getLong("revision"),
-                rs.getString("latest_turn_id"),
-                rs.getString("tool_name"),
-                rs.getString("tool_call_id"),
-                rs.getString("hook_event_name"),
-                rs.getLong("gmt_create"),
-                rs.getLong("gmt_modified"),
-                rs.getLong("version"));
-    }
-
-    private TurnAttributionRow mapAttribution(ResultSet rs, int rowNum)
-            throws SQLException {
-        return new TurnAttributionRow(
-                rs.getString("deliverable_id"),
-                new TurnAttributionRecord(
-                        rs.getString("turn_id"),
-                        rs.getString("action"),
-                        rs.getLong("revision"),
-                        rs.getLong("occurred_at"),
-                        rs.getString("source"),
-                        rs.getString("tool_name"),
-                        rs.getString("tool_call_id"),
-                        rs.getString("hook_event_name")));
-    }
-
-    private static Long nullableLong(ResultSet rs, String column)
-            throws SQLException {
-        long value = rs.getLong(column);
-        return rs.wasNull() ? null : value;
-    }
-
     private String writeMetadata(Map<String, Object> metadata) {
-        if (metadata == null || metadata.isEmpty()) {
-            return null;
-        }
-        try {
-            return objectMapper.writeValueAsString(metadata);
-        } catch (IOException error) {
-            throw new IllegalStateException("Failed to serialize deliverable metadata",
-                    error);
-        }
-    }
-
-    private Map<String, Object> readMetadata(String json) {
-        if (StringUtils.isBlank(json)) {
-            return null;
-        }
-        try {
-            return objectMapper.readValue(json, METADATA_TYPE);
-        } catch (IOException error) {
-            throw new IllegalStateException("Failed to parse deliverable metadata",
-                    error);
-        }
-    }
-
-    private static Map<String, Object> eventPayload(String action,
-            DeliverableRecord record) {
-        Map<String, Object> deliverable = new LinkedHashMap<>();
-        deliverable.put("id", record.deliverableId());
-        deliverable.put("object", "agent.deliverable");
-        deliverable.put("session_id", record.sessionId());
-        deliverable.put("kind", record.kind());
-        deliverable.put("storage", record.storage());
-        deliverable.put("source", record.source());
-        deliverable.put("status", record.status());
-        deliverable.put("content_status", record.contentStatus());
-        deliverable.put("title", record.title());
-        putIfNonNull(deliverable, "description", record.description());
-        putIfNonNull(deliverable, "workspace_path", record.workspacePath());
-        putIfNonNull(deliverable, "managed_id", record.managedId());
-        putIfNonNull(deliverable, "url", record.url());
-        putIfNonNull(deliverable, "mime_type", record.mimeType());
-        putIfNonNull(deliverable, "size_bytes", record.sizeBytes());
-        putIfNonNull(deliverable, "sha256", record.sha256());
-        deliverable.put("revision", record.revision());
-        putIfNonNull(deliverable, "turn_id", record.latestTurnId());
-        putIfNonNull(deliverable, "tool_name", record.toolName());
-        putIfNonNull(deliverable, "tool_call_id", record.toolCallId());
-        putIfNonNull(deliverable, "hook_event_name", record.hookEventName());
-        deliverable.put("can_read_content",
-                "available".equals(record.status())
-                        && "available".equals(record.contentStatus())
-                        && record.objectKey() != null);
-        deliverable.put("created_at", record.createdAt());
-        deliverable.put("updated_at", record.updatedAt());
-
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("action", action);
-        data.put("deliverable_id", record.deliverableId());
-        data.put("revision", record.revision());
-        putIfNonNull(data, "turn_id", record.latestTurnId());
-        data.put("deliverable", deliverable);
-        return data;
-    }
-
-    private static void putIfNonNull(Map<String, Object> target, String key,
-            Object value) {
-        if (value != null) {
-            target.put(key, value);
-        }
-    }
-
-    private static <T> T executeWithRetry(Supplier<T> action) {
-        for (int attempt = 1; ; attempt++) {
-            try {
-                return action.get();
-            } catch (DuplicateKeyException | DeadlockLoserDataAccessException
-                    | OptimisticConflictException error) {
-                if (attempt >= MAX_WRITE_ATTEMPTS) {
-                    if (error instanceof OptimisticConflictException) {
-                        throw new ManagedAgentException(409,
-                                "deliverable_write_conflict",
-                                "Concurrent deliverable modification conflicted; retry the request.");
-                    }
-                    throw error;
-                }
-                try {
-                    Thread.sleep(RETRY_BACKOFF_MS * attempt);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new IllegalStateException("Interrupted during deliverable retry",
-                            interrupted);
-                }
-            }
-        }
-    }
-
-    private static ManagedAgentException notFound() {
-        return new ManagedAgentException(404, "deliverable_not_found",
-                "The deliverable was not found.");
-    }
-
-    private static final class OptimisticConflictException extends RuntimeException {
-        private static final long serialVersionUID = 1L;
-    }
-
-    private record TurnAttributionRow(
-            String deliverableId,
-            TurnAttributionRecord record) {
-    }
-
-    private record RawDeliverable(
-            String tenantId,
-            String sessionId,
-            String deliverableId,
-            String dedupeKey,
-            String kind,
-            String storage,
-            String source,
-            String status,
-            String contentStatus,
-            String title,
-            String description,
-            String workspacePath,
-            String managedId,
-            String url,
-            String mimeType,
-            Long sizeBytes,
-            String sha256,
-            String objectKey,
-            Map<String, Object> metadata,
-            long revision,
-            String latestTurnId,
-            String toolName,
-            String toolCallId,
-            String hookEventName,
-            long createdAt,
-            long updatedAt,
-            long version) {
-        DeliverableRecord withAttributions(List<TurnAttributionRecord> list) {
-            return new DeliverableRecord(tenantId, sessionId, deliverableId,
-                    dedupeKey, kind, storage, source, status, contentStatus,
-                    title, description, workspacePath, managedId, url, mimeType,
-                    sizeBytes, sha256, objectKey, metadata, revision,
-                    latestTurnId, toolName, toolCallId, hookEventName,
-                    createdAt, updatedAt, version, list);
-        }
+        return DeliverableRowMappers.writeMetadata(objectMapper, metadata);
     }
 }

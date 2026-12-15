@@ -303,6 +303,7 @@ export interface ManagedDeliverableStoreClient {
     readonly promptId?: string;
     readonly turnId?: string;
     readonly deliverables: readonly ManagedDeliverableRecordItem[];
+    readonly signal?: AbortSignal;
   }): Promise<{
     readonly turnId?: string;
     readonly deliverables: readonly ManagedDeliverableRecord[];
@@ -3530,6 +3531,7 @@ class ManagedSessionStoreHttpClient {
     readonly promptId?: string;
     readonly turnId?: string;
     readonly deliverables: readonly ManagedDeliverableRecordItem[];
+    readonly signal?: AbortSignal;
   }): Promise<{
     readonly turnId?: string;
     readonly deliverables: readonly ManagedDeliverableRecord[];
@@ -3537,17 +3539,24 @@ class ManagedSessionStoreHttpClient {
     if (request.deliverables.length === 0) {
       return { deliverables: [] };
     }
+    request.signal?.throwIfAborted();
     await this.ensureWriter();
     const grant = this.requireGrant();
     const payload = asRecord(
-      await this.json('/deliverables:record', 'POST', {
-        workspaceId: this.sessionKey.workspaceId,
-        writerId: this.writerId,
-        writerGeneration: grant.writerGeneration,
-        ...(request.promptId ? { promptId: request.promptId } : {}),
-        ...(request.turnId ? { turnId: request.turnId } : {}),
-        deliverables: request.deliverables,
-      }),
+      await this.json(
+        '/deliverables:record',
+        'POST',
+        {
+          workspaceId: this.sessionKey.workspaceId,
+          writerId: this.writerId,
+          writerGeneration: grant.writerGeneration,
+          ...(request.promptId ? { promptId: request.promptId } : {}),
+          ...(request.turnId ? { turnId: request.turnId } : {}),
+          deliverables: request.deliverables,
+        },
+        undefined,
+        request.signal,
+      ),
       'deliverable record response',
     );
     const items = asArray(payload['deliverables'], 'deliverables');
@@ -3637,6 +3646,8 @@ class ManagedSessionStoreHttpClient {
     }
     if (!response.ok) {
       const error = await readHttpError(response);
+      if (error.code === 'managed_session_writer_boot_lapsed')
+        this.expireGrant();
       throw new ManagedSessionStoreHttpError(
         response.status,
         error.code,
@@ -4280,13 +4291,22 @@ class ManagedSessionStoreHttpClient {
     method: 'GET' | 'POST',
     body?: Readonly<Record<string, unknown>>,
     contentionDeadline?: number,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     return this.withRetry(
       method === 'GET' || path === '/writers:renew',
       method,
       path,
       async (timeoutMs) => {
-        const response = await this.request(path, method, body, timeoutMs);
+        const response = await this.request(
+          path,
+          method,
+          body,
+          timeoutMs,
+          undefined,
+          undefined,
+          signal,
+        );
         try {
           return (await response.json()) as unknown;
         } catch (error) {
@@ -4305,6 +4325,7 @@ class ManagedSessionStoreHttpClient {
         }
       },
       contentionDeadline,
+      signal,
     );
   }
 
@@ -4329,6 +4350,7 @@ class ManagedSessionStoreHttpClient {
     path: string,
     run: (timeoutMs: number) => Promise<T>,
     contentionDeadline?: number,
+    signal?: AbortSignal,
   ): Promise<T> {
     const deadline = Date.now() + this.requestTimeoutMs;
     // A caller that retries this helper itself passes one contention
@@ -4356,7 +4378,7 @@ class ManagedSessionStoreHttpClient {
         const attemptDeadline = guardRetries > 0 ? guardDeadline : deadline;
         return await run(Math.max(1, attemptDeadline - Date.now()));
       } catch (error) {
-        // A bounded tenant-guard wait is a definite non-commit: the store
+        if (signal?.aborted) throw error;
         // rolled the transaction back before writing anything. Keep retrying
         // it — on any route — for the rest of this request budget instead of
         // spending the three-attempt cap in ~15 s and latching the Session's
@@ -4445,6 +4467,7 @@ class ManagedSessionStoreHttpClient {
     timeoutMs = this.requestTimeoutMs,
     accept = 'application/json',
     extraHeaders?: Readonly<Record<string, string>>,
+    signal?: AbortSignal,
   ): Promise<Response> {
     if (this.ownershipRelease && path !== '/writers:release-ownership')
       throw corrupt('ownership release has fenced this writer.');
@@ -4478,7 +4501,9 @@ class ManagedSessionStoreHttpClient {
           ...(extraHeaders ?? {}),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: signal
+          ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal])
+          : AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
       throw new ManagedSessionStoreTransportError(

@@ -173,7 +173,7 @@ class ManagedStoreDecompositionTest {
                 publishAgentSkills/4::REQUIRED:READ_COMMITTED:false publishInheritedExtensionResource/4::REQUIRED:READ_COMMITTED:false publishToolResult/4::REQUIRED:READ_COMMITTED:false
                 publishToolResult/5::REQUIRED:READ_COMMITTED:false toolResultLimit/1:-
                 hasLiveWriter/2::REQUIRED:DEFAULT:false authenticateEventIngest/7:-
-                commandKeyHash/2:- journalCorrupt/0:- journalPacks/0:-
+                commandKeyHash/2:- journalCorrupt/0:- journalPacks/0:- requireCredential/4:- lockRecoveryImageWriter/6:-
                 """);
     }
 
@@ -208,7 +208,8 @@ class ManagedStoreDecompositionTest {
             assertThat(Modifier.isFinal(field.getModifiers())).as(field.toString()).isTrue();
             assertThat(field.getType()).isIn(AgentSessionCommands.class,
                     AgentSessionQueries.class, AgentEventJournal.class, AgentMessageProjection.class,
-                    AgentTurnExecution.class, AgentTurnHandOff.class, AgentStoreRows.class);
+                    AgentTurnExecution.class, AgentTurnHandOff.class, AgentStoreRows.class,
+                    AgentSessionPolicies.class, AgentLifecycleOperations.class, AgentExecutionOperations.class);
         }
         assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
                 "replayCommand/4:-", "findCommand/3:-", "hasExternalPackageChildAdmission/2:-", "findSession/2:-", "findSessionById/1:-",
@@ -226,7 +227,14 @@ class ManagedStoreDecompositionTest {
                 "findReplayWindow/2:-", "findReplayFloorTargets/1:-", "findMaterializationTargets/1:-",
                 "findDispatchable/1:-", "findRuntimeRecoveryParked/1:-", "findPullHeldCancels/1:-", "databaseNow/0:-",
                 "isHarnessSettledPrompt/3:-",
-                "findLeasedTurn/3:-", "actionParkingMetrics/0:-"));
+                "findLeasedTurn/3:-", "actionParkingMetrics/0:-",
+                "supportsPlanMode/1:-", "hasMcpServers/1:-", "canApplyExtensions/1:-",
+                "workspaceFilesEnabled/0:-", "workspaceShellEnabled/0:-",
+                "contextCompressionState/2:-", "contextCompressionStates/2:-",
+                "contextCompressionRequest/3:-", "findContextCompressions/1:-",
+                "requireContextCompressionCommit/3:-", "findDeliverableTaskCancels/1:-",
+                "findParkedOperations/1:-", "turnInputAcceptance/3:-",
+                "findOperation/3:-", "findDeliverableOperations/1:-"));
     }
 
     private static List<String> entryPopulation(Class<?> type) {

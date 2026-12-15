@@ -41,6 +41,7 @@ import {
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
 import { Input } from '../ui/input';
+import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import { createManagedMessageProjector } from './managed-session-messages';
 import {
   getManagedClientId,
@@ -115,11 +116,13 @@ import {
   useManagedTerminalRegistry,
 } from './use-managed-right-panel-layout';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
+import { RIGHT_PANEL_DRAWER_WIDTH_CLASSES } from '../right-panel/RightPanelShell';
 import { ManagedArtifactLibraryPage } from './ManagedArtifactLibraryPage';
 import { ManagedDeliverablePanel } from './ManagedDeliverablePanel';
 import { useManagedDeliverables } from './use-managed-deliverables';
 import { getArtifactsByTurn } from '../artifacts/turnOutputSelectors';
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
+import type { WebShellSessionArtifact } from '../artifacts/session-artifact-contract';
 import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
 import { ManagedUpgrade } from './ManagedUpgrade';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
@@ -157,6 +160,48 @@ import {
   hasReconciledManagedOptimisticMessage,
   type OptimisticManagedMessage,
 } from './optimistic-managed-messages';
+
+const EMPTY_TURN_ARTIFACTS: ReadonlyMap<
+  string,
+  readonly WebShellSessionArtifact[]
+> = new Map();
+
+function sameArtifactList(
+  left: readonly WebShellSessionArtifact[] | undefined,
+  right: readonly WebShellSessionArtifact[],
+): boolean {
+  if (!left || left.length !== right.length) return false;
+  for (let i = 0; i < right.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function stabilizeTurnArtifacts(
+  previous: ReadonlyMap<string, readonly WebShellSessionArtifact[]>,
+  next: ReadonlyMap<string, readonly WebShellSessionArtifact[]>,
+): ReadonlyMap<string, readonly WebShellSessionArtifact[]> {
+  if (next.size === 0) return EMPTY_TURN_ARTIFACTS;
+  if (previous.size === next.size) {
+    let unchanged = true;
+    for (const [turnId, items] of next) {
+      if (!sameArtifactList(previous.get(turnId), items)) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) return previous;
+  }
+  const stabilized = new Map<string, readonly WebShellSessionArtifact[]>();
+  for (const [turnId, items] of next) {
+    const prevItems = previous.get(turnId);
+    stabilized.set(
+      turnId,
+      sameArtifactList(prevItems, items) ? prevItems! : items,
+    );
+  }
+  return stabilized;
+}
 
 interface PendingPrompt {
   idempotencyKey: string;
@@ -520,6 +565,7 @@ function ManagedSessionsContent({
     deliverables: provider.deliverables,
     artifactsProvider,
     version: detail.deliverablesVersion,
+    interactive,
   });
   const [deliverablePanelState, setDeliverablePanelState] = useState<
     { sessionId: string; selectedArtifactId?: string } | undefined
@@ -529,7 +575,10 @@ function ManagedSessionsContent({
   const toggleDeliverablePanel = useCallback(
     (targetSessionId: string | undefined) => {
       if (!targetSessionId) return;
-      if (!deliverablePanelOpen) setTaskPanelSession(undefined);
+      if (!deliverablePanelOpen) {
+        setTaskPanelSession(undefined);
+        setOutputTarget(undefined);
+      }
       setDeliverablePanelState(
         deliverablePanelOpen ? undefined : { sessionId: targetSessionId },
       );
@@ -543,6 +592,7 @@ function ManagedSessionsContent({
       }
       if (request.kind === 'artifact' && sessionId) {
         setTaskPanelSession(undefined);
+        setOutputTarget(undefined);
         setDeliverablePanelState({
           sessionId,
           selectedArtifactId: request.artifactId,
@@ -860,6 +910,7 @@ function ManagedSessionsContent({
     kind?: string;
   }) => {
     captureOutputTrigger();
+    setDeliverablePanelState(undefined);
     setOutputTarget({ ...target, requestId: ++outputRequestSeq.current });
   };
   const hasAnyRightPanelSurface = hasAnyManagedRightPanelSurface(provider);
@@ -891,6 +942,9 @@ function ManagedSessionsContent({
     const persisted = readPersistedManagedPanelSession(
       `${provider.storageKey}:${sessionId}`,
     );
+    if (persisted?.open) {
+      setDeliverablePanelState(undefined);
+    }
     setOutputTarget(
       persisted?.open
         ? { sessionId, requestId: ++outputRequestSeq.current }
@@ -946,6 +1000,7 @@ function ManagedSessionsContent({
   // than squeezing the chat column, mirroring the daemon split-view choice.
   const rightPanelFloating = taskPanelOpen && wideTasks;
   const rightPanelDocked = outputPanelVisible && canDockRightPanel;
+  const deliverablePanelDocked = deliverablePanelOpen && canDockRightPanel;
   const rightPanelLayout = useManagedRightPanelLayout({
     containerRef: contentGridRef,
     interactive,
@@ -973,6 +1028,7 @@ function ManagedSessionsContent({
     (itemId: string) => {
       if (!sessionId) return;
       captureOutputTrigger();
+      setDeliverablePanelState(undefined);
       setOutputTarget({
         sessionId,
         itemId,
@@ -1301,10 +1357,22 @@ function ManagedSessionsContent({
     busy,
     t,
   ]);
-  const deliverablesByTurn = useMemo(
-    () => getArtifactsByTurn(messages, deliverablesState.artifacts),
-    [messages, deliverablesState.artifacts],
-  );
+  const deliverablesByTurnRef =
+    useRef<ReadonlyMap<string, readonly WebShellSessionArtifact[]>>(
+      EMPTY_TURN_ARTIFACTS,
+    );
+  const deliverablesByTurn = useMemo(() => {
+    if (deliverablesState.artifacts.length === 0) {
+      deliverablesByTurnRef.current = EMPTY_TURN_ARTIFACTS;
+      return EMPTY_TURN_ARTIFACTS;
+    }
+    const next = stabilizeTurnArtifacts(
+      deliverablesByTurnRef.current,
+      getArtifactsByTurn(messages, deliverablesState.artifacts),
+    );
+    deliverablesByTurnRef.current = next;
+    return next;
+  }, [messages, deliverablesState.artifacts]);
   const latestSuccessfulTodos = useMemo(
     () => getLatestSuccessfulTodos(messages),
     [messages],
@@ -2815,6 +2883,25 @@ function ManagedSessionsContent({
         </div>
       </div>
     ) : null;
+  const deliverablePanel =
+    deliverablePanelOpen && sessionId ? (
+      <ManagedDeliverablePanel
+        artifacts={deliverablesState.artifacts}
+        selectedArtifactId={deliverablePanelState?.selectedArtifactId}
+        loading={deliverablesState.loading}
+        error={deliverablesState.error}
+        truncated={deliverablesState.truncated}
+        onSelectArtifact={(artifactId) =>
+          setDeliverablePanelState({
+            sessionId,
+            selectedArtifactId: artifactId,
+          })
+        }
+        onDownload={deliverablesState.downloadArtifact}
+        onReadContent={deliverablesState.readArtifactContent}
+        onClose={() => setDeliverablePanelState(undefined)}
+      />
+    ) : null;
   const page = (
     <div
       ref={pageRef}
@@ -2947,7 +3034,7 @@ function ManagedSessionsContent({
         ref={contentGridRef}
         className={`grid min-h-0 flex-1 gap-4 ${home || gateway ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
         style={
-          rightPanelFloating || deliverablePanelOpen
+          rightPanelFloating || deliverablePanelDocked
             ? {
                 gridTemplateColumns:
                   home || gateway
@@ -4129,24 +4216,36 @@ function ManagedSessionsContent({
               />
             )}
         </section>
-        {deliverablePanelOpen && sessionId && (
-          <ManagedDeliverablePanel
-            artifacts={deliverablesState.artifacts}
-            selectedArtifactId={deliverablePanelState?.selectedArtifactId}
-            loading={deliverablesState.loading}
-            error={deliverablesState.error}
-            truncated={deliverablesState.truncated}
-            onSelectArtifact={(artifactId) =>
-              setDeliverablePanelState({
-                sessionId,
-                selectedArtifactId: artifactId,
-              })
-            }
-            onDownload={deliverablesState.downloadArtifact}
-            onReadContent={deliverablesState.readArtifactContent}
-            onClose={() => setDeliverablePanelState(undefined)}
-          />
-        )}
+        {deliverablePanel &&
+          (deliverablePanelDocked ? (
+            deliverablePanel
+          ) : (
+            <Drawer
+              open={interactive}
+              direction={
+                languageDirection(language) === 'rtl' ? 'left' : 'right'
+              }
+              shouldScaleBackground={false}
+              onOpenChange={(open) => {
+                if (!open) setDeliverablePanelState(undefined);
+              }}
+            >
+              <DrawerContent
+                overlayProps={{ className: 'bg-black/35 backdrop-blur-[1px]' }}
+                className={RIGHT_PANEL_DRAWER_WIDTH_CLASSES}
+                onEscapeKeyDown={(event) => {
+                  if (event.isComposing || event.keyCode === 229) {
+                    event.preventDefault();
+                  }
+                }}
+              >
+                <DrawerTitle className="sr-only">
+                  {t('environment.artifacts')}
+                </DrawerTitle>
+                <div className="flex min-h-0 flex-1">{deliverablePanel}</div>
+              </DrawerContent>
+            </Drawer>
+          ))}
         {interactive && taskPanelOpen && sessionId && provider.tasks && (
           <ManagedTaskPanel
             key={`${provider.storageKey}:${sessionId}`}

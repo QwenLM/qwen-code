@@ -10,6 +10,7 @@ import { createManagedDeliverablesArtifactsProvider } from './managed-deliverabl
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
 
 const EMPTY_DELIVERABLES: WebShellSessionArtifact[] = [];
+const DELIVERABLES_REFRESH_DEBOUNCE_MS = 150;
 
 function isUnsupportedEndpointError(error: unknown): boolean {
   return (
@@ -26,11 +27,12 @@ export interface UseManagedDeliverablesOptions {
   artifactsProvider?: WebShellArtifactsProvider;
   /** Monotonic version incremented on `artifact.*` SSE events or resyncs. */
   version: number;
+  /** When false (background-mounted keep-alive), pause refreshes and subscriptions. */
+  interactive?: boolean;
 }
 
 export interface ManagedDeliverablesState {
   artifacts: readonly WebShellSessionArtifact[];
-  artifactById: ReadonlyMap<string, WebShellSessionArtifact>;
   loading: boolean;
   error: string | null;
   truncated: boolean;
@@ -67,6 +69,7 @@ export function useManagedDeliverables({
   deliverables,
   artifactsProvider,
   version,
+  interactive = true,
 }: UseManagedDeliverablesOptions): ManagedDeliverablesState {
   const activeProvider = useMemo(
     () =>
@@ -80,6 +83,27 @@ export function useManagedDeliverables({
   const [loading, setLoading] = useState(false);
   const requestIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const versionRef = useRef(version);
+  versionRef.current = version;
+  const activeScopeRef = useRef<{
+    sessionId?: string;
+    provider?: WebShellArtifactsProvider;
+    interactive: boolean;
+    version: number;
+  } | null>(null);
+  const completedVersionRef = useRef<{
+    sessionId?: string;
+    provider?: WebShellArtifactsProvider;
+    version: number;
+  } | null>(null);
+
+  const clearDebounceTimer = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }, []);
 
   const recordMatchesScope =
     record.sessionId === sessionId && record.provider === activeProvider;
@@ -88,10 +112,17 @@ export function useManagedDeliverables({
   const truncated = recordMatchesScope ? record.truncated : false;
 
   const refresh = useCallback(async () => {
+    clearDebounceTimer();
     const requestId = ++requestIdRef.current;
+    const requestedVersion = versionRef.current;
     abortRef.current?.abort();
     abortRef.current = null;
     if (!sessionId || !activeProvider) {
+      completedVersionRef.current = {
+        sessionId,
+        provider: activeProvider,
+        version: requestedVersion,
+      };
       setRecord({
         sessionId,
         provider: activeProvider,
@@ -113,6 +144,11 @@ export function useManagedDeliverables({
       if (controller.signal.aborted || requestIdRef.current !== requestId) {
         return;
       }
+      completedVersionRef.current = {
+        sessionId,
+        provider: activeProvider,
+        version: requestedVersion,
+      };
       setRecord({
         sessionId,
         provider: activeProvider,
@@ -124,6 +160,11 @@ export function useManagedDeliverables({
       if (controller.signal.aborted || requestIdRef.current !== requestId) {
         return;
       }
+      completedVersionRef.current = {
+        sessionId,
+        provider: activeProvider,
+        version: requestedVersion,
+      };
       if (isUnsupportedEndpointError(caught)) {
         setRecord({
           sessionId,
@@ -153,22 +194,92 @@ export function useManagedDeliverables({
         setLoading(false);
       }
     }
-  }, [activeProvider, sessionId]);
+  }, [activeProvider, clearDebounceTimer, sessionId]);
+
+  const scheduleRefresh = useCallback(() => {
+    clearDebounceTimer();
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      void refresh();
+    }, DELIVERABLES_REFRESH_DEBOUNCE_MS);
+  }, [clearDebounceTimer, refresh]);
 
   useEffect(() => {
-    void refresh();
+    if (!interactive) {
+      activeScopeRef.current = {
+        sessionId,
+        provider: activeProvider,
+        interactive: false,
+        version,
+      };
+      setLoading(false);
+      return () => {
+        clearDebounceTimer();
+        abortRef.current?.abort();
+        abortRef.current = null;
+      };
+    }
+    if (!sessionId || !activeProvider) {
+      activeScopeRef.current = {
+        sessionId,
+        provider: activeProvider,
+        interactive: true,
+        version,
+      };
+      void refresh();
+      return () => {
+        clearDebounceTimer();
+        abortRef.current?.abort();
+        abortRef.current = null;
+      };
+    }
+    const prev = activeScopeRef.current;
+    const isVersionBumpOnly =
+      prev !== null &&
+      prev.interactive &&
+      prev.sessionId === sessionId &&
+      prev.provider === activeProvider &&
+      prev.version !== version;
+    activeScopeRef.current = {
+      sessionId,
+      provider: activeProvider,
+      interactive: true,
+      version,
+    };
+    if (isVersionBumpOnly) {
+      scheduleRefresh();
+    } else {
+      const alreadyUpToDate =
+        completedVersionRef.current !== null &&
+        completedVersionRef.current.sessionId === sessionId &&
+        completedVersionRef.current.provider === activeProvider &&
+        completedVersionRef.current.version === version &&
+        !activeProvider.subscribe;
+      if (!alreadyUpToDate) {
+        void refresh();
+      }
+    }
     return () => {
+      clearDebounceTimer();
       abortRef.current?.abort();
       abortRef.current = null;
     };
-  }, [refresh, version]);
+  }, [
+    activeProvider,
+    clearDebounceTimer,
+    interactive,
+    refresh,
+    scheduleRefresh,
+    sessionId,
+    version,
+  ]);
 
   useEffect(() => {
-    if (!activeProvider?.subscribe || !sessionId) return;
+    if (!interactive || !activeProvider?.subscribe || !sessionId) return;
     return activeProvider.subscribe(sessionId, () => {
-      void refresh();
+      scheduleRefresh();
     });
-  }, [activeProvider, refresh, sessionId]);
+  }, [activeProvider, interactive, scheduleRefresh, sessionId]);
 
   const readArtifactContent = useMemo(() => {
     const reader = activeProvider?.readArtifactContent;
@@ -193,14 +304,8 @@ export function useManagedDeliverables({
     [activeProvider, sessionId],
   );
 
-  const artifactById = useMemo(
-    () => new Map(artifacts.map((artifact) => [artifact.id, artifact])),
-    [artifacts],
-  );
-
   return {
     artifacts,
-    artifactById,
     loading,
     error,
     truncated,

@@ -777,20 +777,6 @@ public class JdbcWorkspaceExecutionStore
         });
     }
 
-    // Same structural refusal, with the discarded cause kept for the log:
-    // without it a failed mount verification reports nothing but the verdict.
-
-    // A probe's momentary I/O failure is not the structural verdict the
-    // terminal refusal promises: it retries through the delivery machine,
-    // keeping the cause for the log. Structural refusals keep
-    // WorkspaceExecutionStore.unavailable().
-
-    // A creation grant or the registry state changes under operator
-    // control: refusing a committed decision over it is not the
-    // structural verdict of WorkspaceExecutionStore.unavailable(), and the delivery machine must
-    // retry so a restored grant still reaches the Harness. Structural
-    // refusals keep WorkspaceExecutionStore.unavailable().
-
     static RuntimeBrokerException busy() {
         return new RuntimeBrokerException(409, "workspace_busy",
                 "Workspace is not available for this operation.", true);
@@ -825,29 +811,11 @@ public class JdbcWorkspaceExecutionStore
     }
 
     static String storageKey(JdbcTemplate jdbc, ContextBinding binding) {
-        return storageKey(jdbc, binding.getTenantId(), binding.getStorageId(),
-                TransactionSynchronizationManager.isActualTransactionActive() ? LockMode.UPDATE : LockMode.NONE);
+        return WorkspaceStorageKeys.storageKey(jdbc, binding);
     }
 
     static String storageKey(JdbcTemplate jdbc, String tenant, String storage, LockMode mode) {
-        String lock = JdbcLockClauses.clause(jdbc, mode);
-        var rows = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, storage_id, storage_kind, registration_state,"
-                + " physical_id, fence_operation_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ?" + lock,
-                tenant, storage);
-        if (rows.isEmpty()) {
-            throw WorkspaceExecutionStore.unavailable();
-        }
-        var row = rows.getFirst();
-        if ("SSH_LOCAL".equals(row.get("storage_kind"))) {
-            JdbcSshWorkspaceStore.requireOwner(jdbc, tenant, storage, row, lock);
-            return (String) row.get("physical_id");
-        }
-        if (!tenant.equals(row.get("tenant_id")) || !storage.equals(row.get("storage_id"))
-                || !Set.of("LOCAL", "UNREGISTERED").contains(row.get("storage_kind"))) {
-            throw WorkspaceExecutionStore.unavailable();
-        }
-        LocalStorageOwners.requireOwner(jdbc, row, lock);
-        return (String) row.get("physical_id");
+        return WorkspaceStorageKeys.storageKey(jdbc, tenant, storage, mode);
     }
 
     private static final String RELEASE_MEMBERS = "UPDATE ma_storage_owner SET member_count = member_count - ?"

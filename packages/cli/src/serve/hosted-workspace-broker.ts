@@ -103,6 +103,7 @@ function waitContentionRetry(ms: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
+    timer.unref();
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
@@ -369,6 +370,7 @@ export class HostedWorkspaceBroker {
   /** Reads one bounded chunk of a Workspace deliverable file outside the execution ledger. */
   async readDeliverableFileChunk(
     input: Omit<DeliverableFileChunkOperation, 'kind'>,
+    signal?: AbortSignal,
   ): Promise<DeliverableFileChunkResult> {
     const operation: DeliverableFileChunkOperation = {
       kind: 'deliverable-file-chunk',
@@ -377,6 +379,10 @@ export class HostedWorkspaceBroker {
     const response = await this.request(
       `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}/control`,
       { operation },
+      false,
+      undefined,
+      signal,
+      signal,
     );
     return parseManagedRuntimeProviderResult(operation, response['result'], {
       ...this.identity,
@@ -1512,8 +1518,16 @@ export class HostedWorkspaceBroker {
   private harnessRequest(
     path: string,
     body: Record<string, unknown>,
+    requestSignal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
-    return this.request(path, body, true);
+    return this.request(
+      path,
+      body,
+      true,
+      undefined,
+      requestSignal,
+      requestSignal,
+    );
   }
 
   private async pollExecution(path: string): Promise<Record<string, unknown>> {
@@ -1532,9 +1546,11 @@ export class HostedWorkspaceBroker {
     harnessScoped = false,
     maximumResponseBytes = 2 * 1024 * 1024,
     retrySignal?: AbortSignal,
+    requestSignal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const deadline = Date.now() + BROKER_REQUEST_TIMEOUT_MS;
     for (;;) {
+      requestSignal?.throwIfAborted();
       const url = new URL(`/internal/runtime-broker/v1${path}`, this.baseUrl);
       const fields = {
         protocolVersion: 1,
@@ -1565,7 +1581,12 @@ export class HostedWorkspaceBroker {
         },
         ...(body ? { body: JSON.stringify(fields) } : {}),
         redirect: 'error',
-        signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+        signal: requestSignal
+          ? AbortSignal.any([
+              AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+              requestSignal,
+            ])
+          : AbortSignal.timeout(Math.max(1, deadline - Date.now())),
       });
       if (!response.body) throw new Error('Runtime Broker returned no body.');
       const reader = response.body.getReader();
@@ -1603,6 +1624,7 @@ export class HostedWorkspaceBroker {
         if (
           contended &&
           !retrySignal?.aborted &&
+          !requestSignal?.aborted &&
           deadline - Date.now() > CONTENTION_ATTEMPT_MARGIN_MS
         ) {
           await waitContentionRetry(CONTENTION_RETRY_DELAY_MS, retrySignal);
@@ -1612,6 +1634,7 @@ export class HostedWorkspaceBroker {
           // an uncertain start.
           if (
             !retrySignal?.aborted &&
+            !requestSignal?.aborted &&
             deadline - Date.now() > CONTENTION_ATTEMPT_MARGIN_MS
           ) {
             continue;

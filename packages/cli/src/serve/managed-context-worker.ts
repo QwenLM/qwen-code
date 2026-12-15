@@ -12,6 +12,8 @@ import { managedExtensionEnvironment } from './managed-extension-environment.js'
 import { isCsiFilesCapability } from './managed-csi-file-profile.js';
 import {
   compileManagedExtensionPackage,
+  hydrateManagedPackageContributions,
+  type CompiledManagedPackage,
   type ManagedPackageContributions,
 } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import {
@@ -620,21 +622,29 @@ export function registerManagedContextRoutes(
   // One monitor registry shared by executor and maintenance routes: a
   // private second instance could only ever answer unknown.
   const monitorRegistry = new ManagedMonitorRegistry();
+  const resolveSessionDirectory = async (sessionId: string) => {
+    const isActive = () =>
+      extensionRuntime?.isChanging(sessionId) !== true &&
+      admissionOpen() &&
+      mount.isAvailable &&
+      (!requiresActivation || activations.isActive(sessionId));
+    if (!isActive()) {
+      return undefined;
+    }
+    const binding = installations.installed(sessionId);
+    const directory = binding && (await mount.resolve(binding.cwdRelative));
+    if (directory === undefined) {
+      return undefined;
+    }
+    return { directory, isActive };
+  };
   executor = new ManagedToolExecutor(
     async (reference, invocation) => {
-      const isActive = () =>
-        extensionRuntime?.isChanging(reference.sessionId) !== true &&
-        admissionOpen() &&
-        mount.isAvailable &&
-        (!requiresActivation || activations.isActive(reference.sessionId));
-      if (!isActive()) {
+      const resolved = await resolveSessionDirectory(reference.sessionId);
+      if (!resolved) {
         return undefined;
       }
-      const binding = installations.installed(reference.sessionId);
-      const directory = binding && (await mount.resolve(binding.cwdRelative));
-      if (directory === undefined) {
-        return undefined;
-      }
+      const { directory, isActive } = resolved;
       // Built for each call, so the tools see the directory just verified. Built
       // in the Session's context, so core does not hold the configuration as
       // the process's debug log session.
@@ -729,7 +739,11 @@ export function registerManagedContextRoutes(
     backgroundSupervisor,
     backgroundRegistry,
     monitorRegistry,
-    { ledger, sshForegroundOnly: shellForegroundOnly },
+    {
+      ledger,
+      sshForegroundOnly: shellForegroundOnly,
+      directoryForSession: resolveSessionDirectory,
+    },
   );
   if (!shellForegroundOnly) {
     registerManagedShellRoutes(
@@ -825,6 +839,49 @@ export function registerManagedContextRoutes(
       string,
       ReturnType<typeof stageManagedExtensionManifests>
     >();
+    const MAX_COMPILED_RAW_PACKAGES = 64;
+    const compiledRawPackages = new Map<string, CompiledManagedPackage>();
+    const resolveExtensionTarget = () => {
+      if (
+        !['linux', 'darwin'].includes(process.platform) ||
+        !['x64', 'arm64'].includes(process.arch)
+      ) {
+        return undefined;
+      }
+      return {
+        platform: process.platform as 'linux' | 'darwin',
+        arch: process.arch as 'x64' | 'arm64',
+      };
+    };
+    const getOrCompileRawPackage = async (
+      directory: string,
+      digest: string,
+      target: { platform: 'linux' | 'darwin'; arch: 'x64' | 'arm64' },
+    ): Promise<CompiledManagedPackage> => {
+      const cacheKey = `${digest}:${target.platform}:${target.arch}`;
+      const cached = compiledRawPackages.get(cacheKey);
+      if (cached) {
+        // Refresh LRU recency.
+        compiledRawPackages.delete(cacheKey);
+        compiledRawPackages.set(cacheKey, cached);
+        return cached;
+      }
+      const raw = await compileManagedExtensionPackage(directory, {
+        target,
+        resolveRecipes: false,
+      });
+      if (
+        Buffer.byteLength(JSON.stringify(raw.contributions)) >
+        2 * 1024 * 1024
+      )
+        throw new Error('Extension contributions exceed their size limit.');
+      compiledRawPackages.set(cacheKey, raw);
+      if (compiledRawPackages.size > MAX_COMPILED_RAW_PACKAGES) {
+        const oldest = compiledRawPackages.keys().next().value;
+        if (oldest !== undefined) compiledRawPackages.delete(oldest);
+      }
+      return raw;
+    };
     extensionRuntime = new ManagedExtensionRuntime({
       agentsEnabled:
         transport === 'external' &&
@@ -891,9 +948,14 @@ export function registerManagedContextRoutes(
             ),
         };
       },
+      warmCompile: async (directory, digest) => {
+        const target = resolveExtensionTarget();
+        if (!target) return;
+        await getOrCompileRawPackage(directory, digest, target);
+      },
       compile: async (
         directory,
-        _pin,
+        pin,
         environment,
         sessionId,
         publishedManifest,
@@ -902,36 +964,27 @@ export function registerManagedContextRoutes(
         const binding = contexts.get(sessionId);
         const workspaceDirectory =
           binding && (await mount.resolve(binding.cwdRelative));
-        if (
-          !workspaceDirectory ||
-          !['linux', 'darwin'].includes(process.platform) ||
-          !['x64', 'arm64'].includes(process.arch)
-        )
+        const target = resolveExtensionTarget();
+        if (!workspaceDirectory || !target)
           throw new Error('Extension target is unavailable.');
-        const target = {
-          platform: process.platform as 'linux' | 'darwin',
-          arch: process.arch as 'x64' | 'arm64',
-        };
-        const raw = await compileManagedExtensionPackage(directory, {
+        const raw = await getOrCompileRawPackage(
+          directory,
+          pin.packageDigest,
           target,
-          workspaceDirectory,
-          resolveRecipes: false,
-        });
-        if (
-          Buffer.byteLength(JSON.stringify(raw.contributions)) >
-          2 * 1024 * 1024
-        )
-          throw new Error('Extension contributions exceed their size limit.');
+        );
         if (
           publishedManifest === undefined ||
           !isDeepStrictEqual(raw.manifest, publishedManifest)
         )
           throw new Error('Extension published manifest conflicts.');
-        const resolved = await compileManagedExtensionPackage(directory, {
-          target,
-          workspaceDirectory,
-          environment,
-        });
+        const resolvedContributions = hydrateManagedPackageContributions(
+          raw.contributions,
+          {
+            extensionPath: directory,
+            workspaceDirectory,
+            environment,
+          },
+        );
         const project = (contributions: ManagedPackageContributions) => {
           if (!childMcpServers) return contributions;
           const mcpServers = Object.fromEntries(
@@ -953,7 +1006,7 @@ export function registerManagedContextRoutes(
             mcpServers,
           };
         };
-        const hydratedContributions = project(resolved.contributions);
+        const hydratedContributions = project(resolvedContributions);
         await preflightManagedExtensionPackage(
           hydratedContributions,
           directory,

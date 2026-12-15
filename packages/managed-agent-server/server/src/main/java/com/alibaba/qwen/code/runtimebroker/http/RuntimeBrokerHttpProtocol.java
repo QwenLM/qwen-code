@@ -1167,7 +1167,8 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 || "/tool-sessions:active-holds".equals(relative)
                 || "/runtimes:warm".equals(relative)
                 || "/runtimes:capabilities".equals(relative)
-                || "/runtimes:authorize-lifecycle".equals(relative)) {
+                || "/runtimes:authorize-lifecycle".equals(relative)
+                || "/runtimes:confirm-child-dispatch".equals(relative)) {
             return ROUTE_PREFIX + relative;
         }
         if (relative.startsWith("/executions/")) {
@@ -1208,6 +1209,9 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
         if (relative.startsWith("/harness-sessions/")) {
             if (relative.endsWith("/extensions/control")) {
                 return ROUTE_PREFIX + "/harness-sessions/{id}/extensions/control";
+            }
+            if (relative.endsWith("/host-actions/execute")) {
+                return ROUTE_PREFIX + "/harness-sessions/{id}/host-actions/execute";
             }
             if (relative.endsWith("/staged-deliveries/list")) {
                 return ROUTE_PREFIX + "/harness-sessions/{id}/staged-deliveries/list";

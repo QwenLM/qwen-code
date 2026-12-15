@@ -558,4 +558,98 @@ describe('HostedWorkspaceToolTurn deliverables & record_artifact gating', () => 
     expect(uploadedBytes).toHaveLength(1);
     expect(uploadedBytes[0]!.bytes.equals(csvBytes)).toBe(true);
   });
+
+  it('skips updateOnly probes for untracked source edits when record_artifact is disabled, but updates previously recorded deliverables', async () => {
+    const reportBytes = Buffer.from('# v1\n');
+    const reportV2Bytes = Buffer.from('# v2\n');
+    broker.execute
+      .mockResolvedValueOnce({
+        executionStatus: 'success',
+        responseParts: [{ type: 'text', text: 'edited app.ts' }],
+        artifacts: [
+          {
+            title: 'app.ts',
+            kind: 'file',
+            storage: 'workspace',
+            workspacePath: 'src/app.ts',
+            updateOnly: true,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        executionStatus: 'success',
+        responseParts: [{ type: 'text', text: 'wrote report.md' }],
+        artifacts: [
+          {
+            title: 'report.md',
+            kind: 'file',
+            storage: 'workspace',
+            workspacePath: 'reports/report.md',
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        executionStatus: 'success',
+        responseParts: [{ type: 'text', text: 'updated report.md' }],
+        artifacts: [
+          {
+            title: 'report.md',
+            kind: 'file',
+            storage: 'workspace',
+            workspacePath: 'reports/report.md',
+            updateOnly: true,
+          },
+        ],
+      });
+    broker.readDeliverableFileChunk
+      .mockResolvedValueOnce({
+        status: 'ok',
+        workspacePath: 'reports/report.md',
+        sizeBytes: reportBytes.byteLength,
+        offset: 0,
+        bytesBase64: reportBytes.toString('base64'),
+        eof: true,
+        fingerprint: 'fp-v1',
+        mimeType: 'text/markdown',
+      } satisfies DeliverableFileChunkResult)
+      .mockResolvedValueOnce({
+        status: 'ok',
+        workspacePath: 'reports/report.md',
+        sizeBytes: reportV2Bytes.byteLength,
+        offset: 0,
+        bytesBase64: reportV2Bytes.toString('base64'),
+        eof: true,
+        fingerprint: 'fp-v2',
+        mimeType: 'text/markdown',
+      } satisfies DeliverableFileChunkResult);
+
+    const turn = createTurn({ profile: 'hosted-workspace-files/1' });
+    const signal = new AbortController().signal;
+    await turn.declarations(signal);
+    const calls = [
+      toolCall('edit', 'call-edit-ts', { file_path: 'src/app.ts' }),
+      toolCall('write_file', 'call-write-md', {
+        file_path: 'reports/report.md',
+      }),
+      toolCall('write_file', 'call-update-md', {
+        file_path: 'reports/report.md',
+      }),
+    ];
+    await turn.execute(
+      calls,
+      calls.map((c) => ({
+        functionCall: { id: c.callId, name: c.name, args: c.args },
+      })),
+      'test-model',
+      signal,
+    );
+
+    // Ordinary src/app.ts edit skipped recordDeliverables completely;
+    // reports/report.md was recorded once and then updated via updateOnly probe.
+    expect(recordedItems.map((entry) => entry.items[0]?.workspacePath)).toEqual(
+      ['reports/report.md', 'reports/report.md'],
+    );
+    expect(recordedItems[1]?.items[0]?.updateOnly).toBe(true);
+    expect(uploadedBytes).toHaveLength(2);
+  });
 });

@@ -24,7 +24,7 @@ final class PackageChildGrantAdmission {
     }
 
     Optional<PackageChildGrant> packageChildGrant(String tenantId, String actorId, String parent, String child) {
-        if (tenantId == null || actorId == null) {
+        if (tenantId == null || actorId == null || actorId.isBlank()) {
             return Optional.empty();
         }
         var lineage = sessions.findChildLineage(tenantId, child);
@@ -47,7 +47,7 @@ final class PackageChildGrantAdmission {
     }
 
     PackageChildGrant packageChildGrantLocked(String tenantId, String sessionId, String actorId, SessionLineage lineage) {
-        var grant = actorId == null || lineage.depth() != 1
+        var grant = actorId == null || actorId.isBlank() || lineage.depth() != 1
                 || !lineage.parentSessionId().equals(lineage.rootSessionId()) ? Optional.<PackageChildGrant>empty()
                 : packageChildGrant(tenantId, actorId, lineage.parentSessionId(), sessionId, lineage.parentChildRunId(), true);
         return grant.orElseThrow(() -> new ManagedAgentException(409, "child_action_unavailable",
