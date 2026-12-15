@@ -337,7 +337,10 @@ describe('sedEditParser', () => {
   });
 
   // GNU sed 4.9 anchors $ before a raw ) or | only when that marker is not
-  // the last character of the pattern. A final ) or | leaves $ literal.
+  // the last character of the pattern. A final ) or | leaves $ literal. A
+  // marker, or an enclosing group, that can repeat zero times is declined:
+  // GNU sed then keeps $ literal or matches nothing while the simulation
+  // would anchor it.
   it('anchors $ before a raw ) or |', () => {
     expect(applySed("sed -i 's/\\(^foo$|bar\\)/Z/' f.txt", 'foo$|bar\n')).toBe(
       'foo$|bar\n',
@@ -351,6 +354,40 @@ describe('sedEditParser', () => {
     expect(applySed("sed -i 's/x$|/Z/g' f.txt", 'ax$|b\n')).toBe('aZb\n');
     expect(applySed("sed -i 's/(x$)/Z/g' f.txt", 'a(x$)b\n')).toBe('aZb\n');
     expect(applySed("sed -i 's/x$)/Z/g' f.txt", 'x$)\nx$)\n')).toBe('Z\nZ\n');
+
+    // The marker, or the group around it, can repeat zero times.
+    expect(parseSedEditCommand("sed -i 's/x$)*/Z/' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -i 's/x$|*/X/g' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -i 's/x$)\\?/Z/' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -i 's/x$)\\{0,1\\}/Z/' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -i 's/x$)\\{0,2\\}/Z/' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -i 's/$)*/X/' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -i 's/$|*/X/g' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -i 's/\\(x$)\\)*/Z/' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -i 's/\\(x$)\\)\\?/Z/' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -i 's/\\(a$)\\)*/X/' f.txt")).toBeNull();
+    expect(
+      parseSedEditCommand("sed -i 's/\\(x$)\\)\\{0,1\\}/Z/' f.txt"),
+    ).toBeNull();
+    expect(
+      parseSedEditCommand("sed -i 's/\\(x$)\\)\\{0,\\}/Z/' f.txt"),
+    ).toBeNull();
+
+    // Requiring at least one repetition keeps the marker live.
+    expect(parseSedEditCommand("sed -i 's/x$)\\+/Z/' f.txt")).not.toBeNull();
+    expect(
+      parseSedEditCommand("sed -i 's/x$)\\{1,\\}/Z/' f.txt"),
+    ).not.toBeNull();
+    expect(
+      parseSedEditCommand("sed -i 's/x$)\\{2\\}/Z/' f.txt"),
+    ).not.toBeNull();
+    expect(
+      parseSedEditCommand("sed -i 's/x$)\\{1,2\\}/Z/' f.txt"),
+    ).not.toBeNull();
+    expect(parseSedEditCommand("sed -i 's/x$|\\+/Z/' f.txt")).not.toBeNull();
+    expect(
+      parseSedEditCommand("sed -i 's/x$|\\{1,\\}/Z/' f.txt"),
+    ).not.toBeNull();
   });
 
   // $ followed by \ and a char other than ) or | stays literal. GNU sed 4.9

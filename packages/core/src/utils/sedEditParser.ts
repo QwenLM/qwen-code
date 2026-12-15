@@ -198,7 +198,8 @@ function canCompileSedPattern(sedInfo: SedEditInfo): boolean {
     return !(
       hasUnsafeQuantifiedGroup(jsPattern) ||
       hasLiveAnchorInAlternation(jsPattern) ||
-      hasAmbiguousAlternation(jsPattern)
+      hasAmbiguousAlternation(jsPattern) ||
+      hasLiveDollarBeforeZeroCapableMarker(jsPattern)
     );
   } catch {
     return false;
@@ -396,6 +397,57 @@ function hasLiveAnchorInAlternation(pattern: string): boolean {
   }
 
   return levels.some((level) => level.hasAnchor && level.hasAlternation);
+}
+
+// A live `$` before a raw `)` or `|` (translated to `\)` / `\|`, unlike an
+// escaped sed `\)` / `\|`, which becomes a bare paren or alternation) is only
+// an anchor while that marker is actually consumed. When the marker, or a
+// group holding it, can repeat zero times, GNU sed keeps the `$` literal or
+// matches nothing while JavaScript anchors it, so decline and let real sed
+// decide.
+function hasLiveDollarBeforeZeroCapableMarker(pattern: string): boolean {
+  const groups: boolean[] = [];
+
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i]!;
+    if (char === '\\') {
+      i++;
+      continue;
+    }
+    if (char === '[') {
+      i = skipCharacterClass(pattern, i);
+      continue;
+    }
+    if (char === '(') {
+      groups.push(false);
+      continue;
+    }
+    if (char === ')') {
+      const hasDollarMarker = groups.pop() ?? false;
+      if (hasDollarMarker && quantifierAllowsZero(pattern, i + 1)) {
+        return true;
+      }
+      if (hasDollarMarker && groups.length > 0) {
+        groups[groups.length - 1] = true;
+      }
+      continue;
+    }
+    if (char !== '$' || pattern[i + 1] !== '\\') {
+      continue;
+    }
+    const marker = pattern[i + 2];
+    if (marker !== ')' && marker !== '|') {
+      continue;
+    }
+    if (quantifierAllowsZero(pattern, i + 3)) {
+      return true;
+    }
+    if (groups.length > 0) {
+      groups[groups.length - 1] = true;
+    }
+  }
+
+  return false;
 }
 
 // True when some `|` can match different text in JavaScript (leftmost-first)
