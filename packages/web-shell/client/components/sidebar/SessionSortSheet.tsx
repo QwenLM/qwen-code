@@ -18,16 +18,16 @@ import { useI18n } from '../../i18n';
 import { workspaceLabel } from '../../utils/workspace';
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
-import {
-  toManagedWorkspaceFilterValue,
-  type ManagedSidebarWorkspaceOption,
-} from '../managed/managed-sidebar-bridge';
 import { restoreSessionDisplayDefaults } from './session-display-options';
 import type {
   SessionGroupBy,
   SessionSort,
   WorkspaceFilter,
 } from './session-display-options';
+import {
+  MANAGED_WORKSPACE_FILTER_PREFIX,
+  type ManagedSidebarWorkspaceOption,
+} from '../managed/managed-sidebar-bridge';
 
 const SHEET_Z_CLASS =
   'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+2)] data-[state=closed]:z-[calc(var(--web-shell-dialog-backdrop-z-index,50)-1)] data-[state=closed]:pointer-events-none';
@@ -452,7 +452,7 @@ export function SessionSortSheet({
                     />
                   )}
                 </button>
-                {workspaces.length > 0 && (
+                {(workspaces.length > 0 || managedWorkspaces.length > 0) && (
                   <div className="my-1 border-t border-border/60" />
                 )}
                 {workspaces.map((workspace) => {
@@ -486,18 +486,12 @@ export function SessionSortSheet({
                     </button>
                   );
                 })}
-                {managedWorkspaces.length > 0 && (
-                  <div className="my-1 border-t border-border/60" />
-                )}
                 {managedWorkspaces.map((workspace) => {
-                  const filterValue = toManagedWorkspaceFilterValue(
-                    workspace.workspaceId,
-                  ) as WorkspaceFilter;
+                  const filterValue: WorkspaceFilter = `${MANAGED_WORKSPACE_FILTER_PREFIX}${workspace.workspaceId}`;
                   const checked = workspaceValue === filterValue;
-                  const label = workspace.label;
                   return (
                     <button
-                      key={`managed:${workspace.workspaceId}`}
+                      key={filterValue}
                       type="button"
                       role="menuitemradio"
                       aria-checked={checked}
@@ -507,8 +501,11 @@ export function SessionSortSheet({
                         handleOpenChange(false);
                       }}
                     >
-                      <span className="min-w-0 flex-1 truncate" title={label}>
-                        {label}
+                      <span
+                        className="min-w-0 flex-1 truncate"
+                        title={workspace.label}
+                      >
+                        {workspace.label}
                       </span>
                       {checked && (
                         <CheckIcon

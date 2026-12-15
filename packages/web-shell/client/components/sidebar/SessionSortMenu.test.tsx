@@ -796,4 +796,35 @@ describe('SessionSortMenu touchFriendly Bottom Sheet', () => {
     await act(async () => click(detailedRadio!, true));
     expect(onDetailedChange).toHaveBeenCalledWith(true);
   });
+
+  it('lists managed workspaces in the touch sheet workspace picker', async () => {
+    const onWorkspaceChange = vi.fn();
+    await renderMenu({
+      touchFriendly: true,
+      managedWorkspaces: [
+        { workspaceId: 'ws-managed-1', label: 'Managed Fleet' },
+      ],
+      onWorkspaceChange,
+    });
+    await openMenu();
+    const sheet = document.body.querySelector<HTMLElement>(
+      '[data-web-shell-session-sort-sheet]',
+    )!;
+    const workspaceTrigger = sheet.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-sort-workspace-trigger]',
+    )!;
+    await act(async () => {
+      workspaceTrigger.click();
+      await Promise.resolve();
+    });
+    const managedChoice = radioItems().find((item) =>
+      item.textContent?.includes('Managed Fleet'),
+    );
+    expect(managedChoice).toBeDefined();
+    await act(async () => {
+      managedChoice!.click();
+      await Promise.resolve();
+    });
+    expect(onWorkspaceChange).toHaveBeenCalledWith('managed:ws-managed-1');
+  });
 });
