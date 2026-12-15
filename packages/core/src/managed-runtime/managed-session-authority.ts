@@ -96,6 +96,10 @@ import {
   type ManagedSessionSubject,
 } from './managed-session-records.js';
 import { readManagedBranchCheckpoint } from './managed-session-resources.js';
+import {
+  MANAGED_SESSION_DEFAULT_MAX_ORDINARY_TRANSACTIONS,
+  evictManagedSessionJournal,
+} from './managed-session-journal-eviction.js';
 import { ManagedCheckpointHistory } from './managed-checkpoint-history.js';
 import { readManagedMessageBody } from './managed-message-chunks.js';
 import {
@@ -479,7 +483,6 @@ const UNSETTLED_RESUME_BUDGET_MS = 30_000;
 
 const DEFAULT_RECENT_DELTA_CACHE_BYTES = 32 * 1024 * 1024;
 const RECENT_DELTA_ENTRY_OVERHEAD_BYTES = 256;
-const DEFAULT_MAX_ORDINARY_TRANSACTIONS = 64;
 
 interface AuthorityRecentDeltas {
   readonly entries: Map<
@@ -616,7 +619,7 @@ export class LocalManagedSessionAuthority {
     private activation: ManagedSessionActivationState | undefined,
     private readonly resources: ManagedSessionResourceStore | undefined,
     recentDeltaCache: ManagedRecentDeltaCache = sharedRecentDeltas,
-    maxOrdinaryTransactions: number = DEFAULT_MAX_ORDINARY_TRANSACTIONS,
+    maxOrdinaryTransactions: number = MANAGED_SESSION_DEFAULT_MAX_ORDINARY_TRANSACTIONS,
   ) {
     this.checkpointHistory =
       resources && new ManagedCheckpointHistory(resources);
@@ -903,121 +906,23 @@ export class LocalManagedSessionAuthority {
       journal.lookupTransaction !== undefined;
     const maxOrdinaryTransactions = Math.max(
       0,
-      options.maxOrdinaryTransactions ?? DEFAULT_MAX_ORDINARY_TRANSACTIONS,
+      options.maxOrdinaryTransactions ??
+        MANAGED_SESSION_DEFAULT_MAX_ORDINARY_TRANSACTIONS,
     );
-    let initialEvents = scan.events;
-    const evictedDeltaSequences = new Set<number>();
-    const unsettledDeltaEvents: ManagedSessionEvent[] = [];
-    const evictedDeltaLatest: ManagedSessionEvent[] = [];
-    const streamedDeltaFirstSequence = new Map<string, number>();
-
-    if (canEvictDeltas) {
-      const settledTurns = new Set<string>();
-      for (const event of scan.events) {
-        if (event.kind === 'turn.settled') {
-          const turnId = event.payload['turnId'];
-          if (typeof turnId === 'string') settledTurns.add(turnId);
-        }
-      }
-      const retainedEvents: ManagedSessionEvent[] = [];
-      for (const event of scan.events) {
-        if (event.kind === 'message.delta') {
-          const messageId = event.payload['messageId'];
-          if (
-            typeof messageId === 'string' &&
-            !streamedDeltaFirstSequence.has(messageId)
-          ) {
-            streamedDeltaFirstSequence.set(messageId, event.sequence);
-          }
-          const turnId = event.payload['turnId'];
-          if (typeof turnId === 'string' && settledTurns.has(turnId)) {
-            evictedDeltaSequences.add(event.sequence);
-            evictedDeltaLatest[0] = event;
-            continue;
-          }
-          unsettledDeltaEvents.push(event);
-        }
-        retainedEvents.push(event);
-      }
-      initialEvents = retainedEvents;
-    }
-
-    const domainOrExtensionEventSequences = new Set<number>();
-    const stageHOrReplayedEventSequences = new Set<number>();
-    for (const event of initialEvents) {
-      if (event.kind === 'operation.replayed') {
-        domainOrExtensionEventSequences.add(event.sequence);
-        stageHOrReplayedEventSequences.add(event.sequence);
-      } else if (event.kind === 'domain.committed') {
-        domainOrExtensionEventSequences.add(event.sequence);
-        if (
-          MANAGED_EXTENSION_RECORD_BODIES[
-            event.payload['domain'] as ManagedSessionDomain
-          ] !== undefined
-        ) {
-          stageHOrReplayedEventSequences.add(event.sequence);
-        }
-      }
-    }
-    const extensionTransactions = new Map<
-      string,
-      ManagedSessionCommittedTransaction
-    >();
-    const extensionCommandIdToOperation = new Map<string, string>();
-    const installedActivations = new Set<string>();
+    const evicted = evictManagedSessionJournal(scan, {
+      evictDeltas: canEvictDeltas,
+      evictOrdinaryTransactions: canEvictOrdinaryTransactions,
+      maxOrdinaryTransactions,
+    });
+    const initialEvents = evicted.events;
     const ordinaryTransactions = new Map<
       string,
       ManagedSessionCommittedTransaction
     >();
-    let evictedAnyTransaction = false;
-
-    for (const [key, tx] of scan.transactions) {
-      if (
-        tx.receipt.operation === 'installActivation' &&
-        tx.receipt.commandId.endsWith(':active')
-      ) {
-        installedActivations.add(
-          tx.receipt.commandId.slice(0, -':active'.length),
-        );
-      }
-      if (
-        canEvictDeltas &&
-        tx.receipt.firstSequence === tx.receipt.lastSequence &&
-        evictedDeltaSequences.has(tx.receipt.firstSequence)
-      ) {
-        evictedAnyTransaction = true;
-        continue;
-      }
-      let isExtensionTx = false;
-      let isStageHOrReplayedTx = false;
-      for (
-        let seq = tx.receipt.firstSequence;
-        seq <= tx.receipt.lastSequence;
-        seq++
-      ) {
-        if (domainOrExtensionEventSequences.has(seq)) {
-          isExtensionTx = true;
-        }
-        if (stageHOrReplayedEventSequences.has(seq)) {
-          isStageHOrReplayedTx = true;
-        }
-      }
-      if (isExtensionTx) {
-        extensionTransactions.set(key, tx);
-        if (
-          isStageHOrReplayedTx &&
-          !extensionCommandIdToOperation.has(tx.receipt.commandId)
-        ) {
-          extensionCommandIdToOperation.set(
-            tx.receipt.commandId,
-            tx.receipt.operation,
-          );
-        }
-      } else {
-        ordinaryTransactions.set(key, tx);
-      }
+    for (const [key, tx] of evicted.transactions) {
+      if (!evicted.extensionKeys.has(key)) ordinaryTransactions.set(key, tx);
     }
-
+    let evictedAnyTransaction = evicted.facts.evictedTransactions;
     if (
       canEvictOrdinaryTransactions &&
       ordinaryTransactions.size > maxOrdinaryTransactions
@@ -1048,24 +953,30 @@ export class LocalManagedSessionAuthority {
       options.recentDeltaCache,
       maxOrdinaryTransactions,
     );
-    for (const [key, tx] of extensionTransactions) {
-      authority.extensionTransactions.set(key, tx);
+    for (const key of evicted.extensionKeys) {
+      authority.extensionTransactions.set(key, evicted.transactions.get(key)!);
     }
-    for (const [cmdId, op] of extensionCommandIdToOperation) {
+    for (const [cmdId, op] of evicted.extensionCommandIdToOperation) {
       authority.extensionCommandIdToOperation.set(cmdId, op);
     }
-    for (const activationId of installedActivations) {
+    for (const activationId of evicted.facts.installedActivations) {
       authority.installedActivations.add(activationId);
     }
     authority.hasEvictedTransactions = evictedAnyTransaction;
     if (canEvictDeltas) {
-      authority.hasEvictedDeltas = evictedDeltaSequences.size > 0;
-      for (const [messageId, seq] of streamedDeltaFirstSequence) {
+      authority.hasEvictedDeltas = evicted.facts.evictedDeltas;
+      for (const [messageId, seq] of evicted.facts.streamedDeltaFirstSequence) {
         authority.streamedDeltaFirstSequence.set(messageId, seq);
       }
-      if (evictedDeltaLatest[0] !== undefined) {
-        authority.latestByKind.set('message.delta', evictedDeltaLatest[0]);
+      if (evicted.facts.latestEvictedDelta !== undefined) {
+        authority.latestByKind.set(
+          'message.delta',
+          evicted.facts.latestEvictedDelta,
+        );
       }
+      const unsettledDeltaEvents = initialEvents.filter(
+        (event) => event.kind === 'message.delta',
+      );
       if (unsettledDeltaEvents.length > 0) {
         const singleEventKeyBySeq = new Map<number, string>();
         for (const [key, tx] of ordinaryTransactions) {

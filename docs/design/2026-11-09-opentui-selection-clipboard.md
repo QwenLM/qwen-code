@@ -178,8 +178,9 @@ defines the OpenTUI behavior rather than copying Ink's menu model.
 
 ### Settings
 
-Define the option in `config/settings-schema-opentui.ts`, which is spread into
-`ui` in `settingsSchema.ts` at the position the scrollbar settings already
+Define the option in `settings-schema-opentui.ts` in the settings package
+(`packages/settings/src/config/`), which is spread into `ui` in
+`settingsSchema.ts` at the position the scrollbar settings already
 occupied (keeping `settingsSchema.ts` under its size ratchet and the generated
 schema order stable). The existing `ui.showScrollbar` moves into the same file
 and its description notes that the OpenTUI renderer does not read it:
@@ -227,7 +228,7 @@ The new user-facing strings are:
 - `packages/cli/src/ui/opentui/input-submission.ts`
 - `packages/cli/src/ui/opentui/input-prompt.tsx`
 - `packages/cli/src/ui/opentui/opentui-app-shell.tsx`
-- `packages/cli/src/config/settingsSchema.ts` and
+- `packages/settings/src/config/settingsSchema.ts` and
   `settings-schema-opentui.ts` (new)
 - `packages/cli/src/config/shared-env-keys.ts` (exclude `QWEN_NODE_BINARY` /
   `NVM_BIN` from project env)

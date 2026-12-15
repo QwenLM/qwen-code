@@ -145,8 +145,8 @@ Ink 已有自己的选取与右键菜单；本变更定义 OpenTUI 的行为，�
 
 ### 设置
 
-在 `config/settings-schema-opentui.ts` 中定义该选项，并在 `settingsSchema.ts` 的
-`ui` 里、滚动条设置原本所在的位置展开（让 `settingsSchema.ts` 保持在体积上限之下，
+在 settings 包的 `settings-schema-opentui.ts`（`packages/settings/src/config/`）中
+定义该选项，并在 `settingsSchema.ts` 的 `ui` 里、滚动条设置原本所在的位置展开（让 `settingsSchema.ts` 保持在体积上限之下，
 生成的 schema 顺序也保持不变）。既有的 `ui.showScrollbar` 一并移到该文件，其描述注明
 OpenTUI renderer 不读取它：
 
@@ -192,7 +192,7 @@ OpenTUI renderer 不读取它：
 - `packages/cli/src/ui/opentui/input-submission.ts`
 - `packages/cli/src/ui/opentui/input-prompt.tsx`
 - `packages/cli/src/ui/opentui/opentui-app-shell.tsx`
-- `packages/cli/src/config/settingsSchema.ts` 与 `settings-schema-opentui.ts`（新增）
+- `packages/settings/src/config/settingsSchema.ts` 与 `settings-schema-opentui.ts`（新增）
 - `packages/cli/src/config/shared-env-keys.ts`（禁止项目 env 设置
   `QWEN_NODE_BINARY` / `NVM_BIN`）
 - `packages/cli/src/serve/routes/workspace-settings.ts`（`TUI_ONLY_SETTINGS`）
