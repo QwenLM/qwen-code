@@ -122,6 +122,29 @@ vi.mock('./session-goal-sidecar.js', async (importOriginal) => ({
   moveSessionGoalSidecar: vi.fn(() => Promise.resolve()),
   deleteSessionGoalSidecar: vi.fn(() => Promise.resolve()),
 }));
+// Same rationale: the archivedAt ledger locks, appends and compacts through
+// real fs/promises, which this suite's fake absolute project root cannot host
+// (unwritable in CI, host-polluting as root). Its semantics are pinned in
+// session-archive-metadata.test.ts. The fence hand-off is kept so the
+// per-cleanup-step fence counts below still account for the ledger step.
+vi.mock('./session-archive-metadata.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./session-archive-metadata.js')>()),
+  createSessionArchiveMetaHelper: () => {
+    const fenced = async (
+      _sessionId: string,
+      assertCanCommit?: () => void,
+    ): Promise<void> => {
+      assertCanCommit?.();
+    };
+    return {
+      one: async <T>(item: T): Promise<T> => item,
+      all: async (): Promise<void> => undefined,
+      set: fenced,
+      keep: fenced,
+      del: fenced,
+    };
+  },
+}));
 vi.mock('./session-prompt-time-sidecar.js', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('./session-prompt-time-sidecar.js')>();
@@ -2016,8 +2039,9 @@ describe('SessionService', () => {
 
       expect(assertCanMutate).toHaveBeenCalledOnce();
       // One fence check per cleanup step: main's goal + artifact-summary +
-      // branch sidecars (11) plus prompt-time (1) and attribution (1) → 13.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(13);
+      // branch sidecars (11) plus prompt-time (1) and attribution (1), plus
+      // the archivedAt ledger hand-off (1) → 14.
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(14);
       expect(removeOrganizationSpy).toHaveBeenCalledWith(sessionIdA, {
         assertCanCommit: assertCleanupOwned,
       });
@@ -2582,8 +2606,9 @@ describe('SessionService', () => {
       });
       expect(assertCanMutate).toHaveBeenCalledOnce();
       // The goal sidecar move added one fence check to the conflict path (5);
-      // this PR's separate branch-sidecar reconcile try adds one more → 6.
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(6);
+      // this PR's separate branch-sidecar reconcile try adds one more (6), and
+      // the archivedAt ledger hand-off adds one more → 7.
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(7);
       // Conflict reconcile also drops the discarded lineage's prompt-time sidecar.
       const droppedPromptTime =
         kind === 'archive'
