@@ -100,6 +100,11 @@ export function useRestorableToolCallCheckpoints({
         return;
       }
 
+      // Snapshot before any await: `historyRef.current` can advance while
+      // mkdir is in flight (an approval completing, a session switch), and a
+      // checkpoint must pair this call with the history it was raised against.
+      const checkpointHistory = prepareHistoryForCheckpoint(historyRef.current);
+
       try {
         await fs.mkdir(checkpointDir, { recursive: true });
       } catch (error) {
@@ -113,8 +118,6 @@ export function useRestorableToolCallCheckpoints({
           return;
         }
       }
-
-      const checkpointHistory = prepareHistoryForCheckpoint(historyRef.current);
 
       for (const { toolCall, filePath } of pendingCheckpoints) {
         const callId = toolCall.request.callId;

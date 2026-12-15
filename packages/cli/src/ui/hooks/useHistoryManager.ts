@@ -84,6 +84,23 @@ function capSessionUserMessages(
     : messages;
 }
 
+/**
+ * The recall entries whose history items `boundHistoryWindow` already evicted.
+ * Eviction only drops the oldest items, so those entries form a prefix of the
+ * maintained list and must be re-attached whenever recall is rebuilt from
+ * resident history alone.
+ */
+function evictedPromptPrefix(
+  sessionUserMessages: readonly string[],
+  residentHistory: readonly HistoryItem[],
+): readonly string[] {
+  const residentPrompts = realUserPromptTexts(residentHistory).length;
+  return sessionUserMessages.slice(
+    0,
+    Math.max(0, sessionUserMessages.length - residentPrompts),
+  );
+}
+
 export interface CompactHistoryResult {
   items: HistoryItem[];
   thoughtRemoved: number;
@@ -317,8 +334,11 @@ export function useHistory(initialSessionId?: string): UseHistoryManagerReturn {
   const loadHistory = useCallback(
     (newHistory: HistoryItem[], sessionId?: string) => {
       const bounded = boundHistoryWindow(newHistory);
+      // Read the unbounded transcript, not `bounded`: a resumed session may
+      // hold more turns than the resident window, and ↑-recall should still
+      // offer them.
       const nextUserMessages = capSessionUserMessages(
-        realUserPromptTexts(bounded),
+        realUserPromptTexts(newHistory),
       );
       setTranscript((previous) => ({
         history: bounded,
@@ -457,7 +477,13 @@ export function useHistory(initialSessionId?: string): UseHistoryManagerReturn {
           ...previous,
           history: nextHistory,
           sessionUserMessages: userPromptChanged
-            ? capSessionUserMessages(realUserPromptTexts(nextHistory))
+            ? capSessionUserMessages([
+                ...evictedPromptPrefix(
+                  previous.sessionUserMessages,
+                  prevHistory,
+                ),
+                ...realUserPromptTexts(nextHistory),
+              ])
             : previous.sessionUserMessages,
         };
       });
@@ -490,9 +516,13 @@ export function useHistory(initialSessionId?: string): UseHistoryManagerReturn {
       return {
         ...previous,
         history: truncated,
-        sessionUserMessages: capSessionUserMessages(
-          realUserPromptTexts(truncated),
-        ),
+        sessionUserMessages: capSessionUserMessages([
+          ...evictedPromptPrefix(
+            previous.sessionUserMessages,
+            previous.history,
+          ),
+          ...realUserPromptTexts(truncated),
+        ]),
       };
     });
   }, []);

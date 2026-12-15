@@ -1519,6 +1519,68 @@ describe('useHistoryManager', () => {
       expect(result.current.sessionUserMessages?.[0]).toBe('msg-10');
     });
 
+    it('keeps evicted prompts recallable across truncation and prompt edits', () => {
+      const { result } = renderHook(() => useHistory());
+      const ts = 1_700_000_000_000;
+      const totalTurns = MAX_HISTORY_TURNS + 5;
+
+      act(() => {
+        for (let turn = 0; turn < totalTurns; turn++) {
+          result.current.addItem(
+            { type: 'user', text: `prompt-${turn}` },
+            ts + turn * 10,
+          );
+        }
+      });
+
+      // The 5 oldest turns left the resident window but stay recallable.
+      expect(result.current.history).toHaveLength(MAX_HISTORY_TURNS);
+      expect(result.current.sessionUserMessages).toHaveLength(totalTurns);
+      expect(result.current.sessionUserMessages?.[0]).toBe('prompt-0');
+
+      // Cancelling the newest prompt must drop only that prompt, not the
+      // evicted prefix that has nothing to do with the truncation.
+      act(() => {
+        result.current.truncateToItem(result.current.history.at(-1)!.id);
+      });
+      expect(result.current.sessionUserMessages).toHaveLength(totalTurns - 1);
+      expect(result.current.sessionUserMessages?.[0]).toBe('prompt-0');
+      expect(result.current.sessionUserMessages?.at(-1)).toBe(
+        `prompt-${totalTurns - 2}`,
+      );
+
+      // Editing a resident prompt rebuilds recall without losing the prefix.
+      act(() => {
+        result.current.updateItem(result.current.history.at(-1)!.id, {
+          text: 'edited prompt',
+        });
+      });
+      expect(result.current.sessionUserMessages).toHaveLength(totalTurns - 1);
+      expect(result.current.sessionUserMessages?.[0]).toBe('prompt-0');
+      expect(result.current.sessionUserMessages?.at(-1)).toBe('edited prompt');
+    });
+
+    it('keeps prompts beyond the resident window recallable when resuming', () => {
+      const { result } = renderHook(() => useHistory());
+      const totalTurns = MAX_HISTORY_TURNS + 30;
+      const resumed: HistoryItem[] = Array.from(
+        { length: totalTurns },
+        (_, i) => ({
+          id: i + 1,
+          type: 'user' as const,
+          text: `resumed-${i}`,
+        }),
+      );
+
+      act(() => {
+        result.current.loadHistory(resumed);
+      });
+
+      expect(result.current.history).toHaveLength(MAX_HISTORY_TURNS);
+      expect(result.current.sessionUserMessages).toHaveLength(totalTurns);
+      expect(result.current.sessionUserMessages?.[0]).toBe('resumed-0');
+    });
+
     it('prepareHistoryForCheckpoint bounds and compacts older heavy tool payloads', () => {
       const history: HistoryItem[] = Array.from({ length: 25 }, (_, i) => ({
         id: i + 1,

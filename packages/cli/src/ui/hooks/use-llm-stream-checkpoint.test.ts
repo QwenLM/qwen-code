@@ -184,4 +184,60 @@ describe('useRestorableToolCallCheckpoints', () => {
       expect(files).toHaveLength(1);
     });
   });
+
+  it('saves the history snapshot taken before directory creation resolves', async () => {
+    const filePath = path.join(directory, 'edited.txt');
+    const historyAtRequest: HistoryItem[] = [
+      { id: 1, type: 'user', text: 'the edit request' },
+    ];
+    const historyRef = { current: historyAtRequest };
+    const call = makeWaitingEditCall('call-late-mkdir', filePath);
+
+    let releaseMkdir: (() => void) | undefined;
+    const mkdirSpy = vi.spyOn(fs, 'mkdir').mockImplementationOnce(
+      (() =>
+        new Promise<void>((resolve) => {
+          releaseMkdir = resolve;
+        })) as unknown as typeof fs.mkdir,
+    );
+
+    renderHook(() =>
+      useRestorableToolCallCheckpoints({
+        toolCalls: [call] as TrackedToolCall[],
+        config,
+        storage,
+        llmClient,
+        historyRef,
+        editToolNames: EDIT_TOOL_NAMES,
+        onDebugMessage,
+      }),
+    );
+    expect(mkdirSpy).toHaveBeenCalledTimes(1);
+
+    // History advances while mkdir is still in flight (an approval completing
+    // or a session switch); the checkpoint must not absorb it.
+    historyRef.current = [
+      ...historyAtRequest,
+      { id: 2, type: 'gemini', text: 'a later turn' },
+    ];
+    releaseMkdir!();
+
+    await vi.waitFor(async () => {
+      const files = (await fs.readdir(directory)).filter((name) =>
+        name.endsWith('.json'),
+      );
+      expect(files).toHaveLength(1);
+    });
+
+    const files = (await fs.readdir(directory)).filter((name) =>
+      name.endsWith('.json'),
+    );
+    const saved = JSON.parse(
+      await fs.readFile(path.join(directory, files[0]!), 'utf8'),
+    );
+    expect(saved.toolCall.callId).toBe('call-late-mkdir');
+    expect(saved.history).toHaveLength(1);
+    expect(saved.history[0].text).toBe('the edit request');
+    mkdirSpy.mockRestore();
+  });
 });
