@@ -1940,7 +1940,9 @@ public final class JdbcRuntimeBindingRepository
     private static String leaseTokenContext(String bindingId) { return "runtime-lease-token:" + JdbcRepositorySupport.valueKey(bindingId); }
     private static void requireRequest(RuntimeProvisionRequest request) { RuntimeBindingValidation.requireRequest(request); }
     static void requireSlotIdentity(Slot slot, RuntimeProvisionRequest request) {
-        if (!slot.request.equals(request)) { throw new IllegalStateException("Runtime binding request hash collision"); }
+        if (!slot.request.equals(request)) {
+            throw new IllegalStateException("Runtime binding request hash collision");
+        }
     }
     private static void requireReplacement(RuntimeBindingRecord expected, RuntimeBindingRecord replacement) {
         RuntimeBindingValidation.requireReplacement(expected, replacement);
