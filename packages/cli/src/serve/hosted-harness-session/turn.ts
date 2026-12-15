@@ -1144,10 +1144,18 @@ export async function executeHostedTurn(
                       }
                     : {}),
                   ...(deltas ? { textDeltas: deltas } : {}),
+                  completeFinalOutput: async (attempt, usage, parts, model) => {
+                    const message = messageRecord('assistant', parts, model);
+                    const streamed = await deltas.takeMessageId();
+                    if (streamed !== undefined) message.uuid = streamed;
+                    await attempt(true, usage, message);
+                    parentUuid = message.uuid;
+                  },
                 });
           if (
             crashBeforeCommitSession === sessionId &&
-            !crashBeforeCommitFired
+            !crashBeforeCommitFired &&
+            !result.outputCommitted
           ) {
             // The stream's Finished marker is already durable (the model layer's
             // finally committed a usage-only output_committed); the assistant
@@ -1168,11 +1176,12 @@ export async function executeHostedTurn(
                 abort.signal.addEventListener('abort', release, { once: true });
             });
           }
-          await commit(
-            'assistant',
-            result.parts ?? [{ text: result.text }],
-            result.model,
-          );
+          if (!result.outputCommitted)
+            await commit(
+              'assistant',
+              result.parts ?? [{ text: result.text }],
+              result.model,
+            );
         } catch (cause) {
           if (monitorWakeNeedsRecovery(cause)) throw cause;
           const outcome = settledTurnOutcome(abort);

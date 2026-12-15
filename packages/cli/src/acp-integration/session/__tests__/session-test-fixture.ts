@@ -613,6 +613,16 @@ function textParts(parts: Part[]): string[] {
   );
 }
 
+function stopHookNotices() {
+  return vi
+    .mocked(mockClient.sessionUpdate)
+    .mock.calls.flatMap(([{ update }]) =>
+      update._meta?.['source'] === 'stop_hook_notice'
+        ? [update._meta['stopReason']]
+        : [],
+    );
+}
+
 function agentMessageChunks(): string[] {
   return vi
     .mocked(mockClient.sessionUpdate)
@@ -807,6 +817,7 @@ export {
   firstSentMessage,
   textParts,
   agentMessageChunks,
+  stopHookNotices,
   makeWorkflowApproval,
   channelWorkflowOrigin,
   runExitPlanModeApprovalPrompt,

@@ -1684,15 +1684,25 @@ below.
 
 Managed Server and Runtime Broker share the single V1 baseline in
 [`persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql`](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql).
-Until the first formal Managed Agent release, schema changes update this V1 baseline
-in place. Do not add V2+ migrations or increment the database schema version before
-that release. Recreate development catalogs when the baseline changes; pre-release
-database upgrades are not maintained.
-The Server loads it through Flyway; Broker initialization reads the same resource.
-Both refuse a legacy, partial, foreign, or history-only catalog before schema writes.
-An already initialized complete baseline is structurally validated; a Broker-created
-baseline may be registered by Flyway only after that validation. Schema initialization
-does not repair or backfill old data.
+Do not edit `V1__managed_schema.sql` in place: it is frozen at its SHA-256 digest
+(`ManagedSchema.FROZEN_V1_SHA256`, checked at migration discovery before fresh
+initialization or Flyway baseline) so existing local H2 dogfooding catalogs keep
+matching Flyway checksums. Schema changes add ordered incremental Flyway migrations
+(`V2__<description>.sql`, ...) under `db/managed-schema/`; the shared schema loader
+folds `V1 + V2+` DDL into the canonical structural model so Flyway and structural
+validation keep one source of truth. The Server loads it through Flyway; Broker
+initialization reads the same resource. Both refuse a legacy, partial, foreign,
+history-only, tampered-V1, or unsupported newer-version catalog before schema writes.
+An already initialized complete catalog is structurally validated before pending
+migrations, every executed migration validates against the applied version prefix
+first, and migration ends with full-target structural validation. Schema
+initialization does not repair or backfill old data. Local `qwen serve --managed`
+dogfooding snapshots the local H2 database under `<dataDir>/backups/` before an
+upgrade and reports controlled recovery guidance on schema mismatch; see the
+[local H2 migration design](../../docs/design/2026-12-15-managed-local-h2-migration.md).
+The historical pre-release comment at the top of `V1__managed_schema.sql` is
+intentionally left untouched because Flyway checksums cover the entire file,
+including comments; this section and `AGENTS.md` are the current policy.
 
 Use a new MySQL 8.4/InnoDB database for the new environment. Quiesce old admissions
 and settle in-flight work before cutover; retain the old environment/database for
