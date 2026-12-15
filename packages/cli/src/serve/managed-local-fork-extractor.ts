@@ -70,11 +70,11 @@ const HANDOFF_SECRET_PATTERNS: ReadonlyArray<{
 }> = [
   {
     pattern:
-      /\b((?:proxy-)?authorization\s*[:=]\s*(?:bearer|basic|token)\s+)([^\s'",;]+)/gi,
+      /\b((?:proxy-)?authorization[ \t]*[:=][ \t]*(?:bearer|basic|token)[ \t]+)([^\s'",;]+)/gi,
     replace: (_m, prefix) => `${prefix}${REDACTED_MARKER}`,
   },
   {
-    pattern: /\b(bearer\s+)([A-Za-z0-9._~+/=-]{8,})/gi,
+    pattern: /\b(bearer[ \t]+)([A-Za-z0-9._~+/=-]{8,})/gi,
     replace: (_m, prefix) => `${prefix}${REDACTED_MARKER}`,
   },
   {
@@ -88,7 +88,7 @@ const HANDOFF_SECRET_PATTERNS: ReadonlyArray<{
   },
   {
     pattern:
-      /(\b[A-Z0-9_]*(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD|COOKIE|SESSION_TOKEN)\b\s*[:=]\s*["']?)([^\s"',;\n]{6,})(["']?)/gi,
+      /(\b[A-Z0-9_]*(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD|COOKIE|SESSION_TOKEN)\b[ \t]*[:=][ \t]*["']?)([^\s"',;\n]{6,})(["']?)/gi,
     replace: (_m, prefix, value, suffix) =>
       value === REDACTED_MARKER
         ? `${prefix}${value}${suffix}`
@@ -211,14 +211,19 @@ export function redactHandoffText(raw: string): {
     });
   }
 
-  const afterLogRedact = redactLogCredentials(text);
-  if (afterLogRedact !== text) {
-    const normalized = afterLogRedact.replace(/<redacted>/g, () => {
-      redactedCount += 1;
-      return REDACTED_MARKER;
-    });
-    text = normalized;
-  }
+  const markerCount = (value: string): number =>
+    value.match(/\[REDACTED\]/g)?.length ?? 0;
+  text = text
+    .split('\n')
+    .map((line) => {
+      const afterLogRedact = redactLogCredentials(line);
+      if (afterLogRedact === line) return line;
+      const normalized = afterLogRedact.replace(/<redacted>/g, REDACTED_MARKER);
+      if (normalized === line) return line;
+      redactedCount += Math.max(0, markerCount(normalized) - markerCount(line));
+      return normalized;
+    })
+    .join('\n');
 
   return { text, redactedCount };
 }

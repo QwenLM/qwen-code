@@ -143,6 +143,9 @@ The extractor never loads an entire JSONL file with `fs.readFile`.
   - Redaction runs in linear time: URL schemes are length-bounded (`{0,31}`)
     and PEM private-key blocks are scanned linearly, so long unbroken token runs
     or repeated markers cannot cause superlinear endpoint stalls.
+  - Log-pattern redaction runs per line and only counts newly introduced
+    markers, so re-redacting an edited multi-line prompt preserves turn
+    headings, line structure, and is idempotent.
   - Strips ANSI CSI/OSC escape sequences, C0/C1 control characters (preserving
     `\n` and `\t`), and Unicode Bidi override characters.
 

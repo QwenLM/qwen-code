@@ -225,6 +225,20 @@ describe('managed-local-fork extractor', () => {
     expect(performance.now() - started).toBeLessThan(1500);
   });
 
+  it('keeps multi-line prompt structure and counts intact when re-redacting handoff text', () => {
+    const raw =
+      '### User\nInvestigate with Authorization: Bearer topsecret123456\n\n### Assistant\nChecked stripe-webhook.ts';
+    const once = redactHandoffText(raw);
+    expect(once.redactedCount).toBe(1);
+    expect(once.text).toBe(
+      '### User\nInvestigate with Authorization: [REDACTED]\n\n### Assistant\nChecked stripe-webhook.ts',
+    );
+
+    const twice = redactHandoffText(once.text);
+    expect(twice.text).toBe(once.text);
+    expect(twice.redactedCount).toBe(0);
+  });
+
   it('redacts credentials embedded in gitBranch across prompt header and extracted metadata', async () => {
     const sessionId = 'session-branch-secret';
     const secretBranch = 'fix/sk-proj-abcdefghijklmnopqrstuvwxyz012345';
