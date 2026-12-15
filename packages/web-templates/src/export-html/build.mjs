@@ -339,6 +339,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // +60 from main's seven incoming commits since 575070c67b). RestartRecoveryPanel
 // code remains outside the document entry and FORBIDDEN_DOCUMENT_INPUTS passes.
 // Re-track with the same 713 / 1,713 margins.
+// Merging main 24aab3c1e4 (#20575 and the web-shell/table-controls drift since
+// d6c3fd66f0) plus this contrast/typography slice measures 2,147,506 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,954,642, separate; +15,699 CSS
+// over the d6c3fd row above from the slice's scaled-typography CSS and main's
+// merged table controls). The +2,283 JS over that row is main's drift: this
+// slice changes no production JS/TS and the stylesheet is lifted out before
+// the JS budget check, so its CSS contributes zero renderer-JS bytes.
+// Third-party inputs are unchanged (first-party 2,133,695, lucide-react
+// 1,574,512, katex 601,340, react-dom 545,403) and FORBIDDEN_DOCUMENT_INPUTS
+// passes. Re-track with the same 713 / 1,713 margins.
 // Merging main 8cd4d89b76e3 (#20332 hidden-skill opacity, #20495 daemon perf
 // trim, #20377 managed kill, #20575 effort tiers, #20572 auth enforcedType,
 // #20580 stream timer arming, #20493 hook terminalSequence) on top of
@@ -373,7 +383,18 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // keys in the inlined EN/ZH-CN catalogs; RestartRecoveryPanel code remains
 // outside the document entry). FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 /
 // 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_151_539;
+// Merging main 41a636d24b95 (76 commits including #20459 tool_result envelope,
+// #20500 ACP caching, #20601 autofix scheduler, #20631 paging ceiling,
+// #20695 lazy pages, #20704 grouped settings and the release bumps) on top of
+// the 3e4c2df18843 row plus this PR's dismissal keys measures 2,149,997
+// injected JS bytes on a Node 22.23.4 / 26.12.1 full workspace build (component
+// CSS 1,976,360), 1,542 below the 2,151,539 row because main's lazy loading of
+// Managed and secondary pages reduced the transcript inputs. The PR merge-commit
+// CI run measured 2,153,297 against its older base; this row is the current
+// merged-tree measurement. The four dismissal keys remain this PR's only delta
+// in the inlined EN/ZH-CN catalogs; RestartRecoveryPanel code stays outside the
+// document entry and FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_149_997;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

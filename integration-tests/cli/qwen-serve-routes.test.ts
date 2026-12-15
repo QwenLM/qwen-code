@@ -589,6 +589,7 @@ describe('qwen serve — capabilities envelope', () => {
       'extension_git_credentials',
       'extension_local_path_install',
       'local_extension_atomic_update_v1',
+      'versioned_workspace_extensions',
       'workspace_persisted_transcript',
       'workspace_session_export',
       'workspace_archived_session_export',

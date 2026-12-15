@@ -18,11 +18,15 @@ import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-m
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
 import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
+import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
+import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
+import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
 
 type MessageValue =
   | string
@@ -1261,6 +1265,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'composerAdd.trigger': '新增到訊息',
   'composerMobile.expand': '展開編輯',
   'composerMobile.advancedMode': '切換至高階模式',
+  'composerMobile.tapOrHold': '傳訊息或按住說話…',
   'composerMobile.simpleMode': '切換至簡潔模式',
   'composerMobile.hideKeyboard': '收起鍵盤',
   'composerMobile.collapseComposer': '收起輸入框',
@@ -1973,6 +1978,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'editor.historyUnpin': '取消置頂',
   'editor.historySend': '立即傳送',
   'editor.historyDelete': '從歷史中移除',
+  'editor.historyMore': '更多操作',
+  'editor.historyCancel': '取消',
+  'editor.historyDeletePrompt': '移除此條歷史？',
+  'editor.historyDeleteConfirm': '移除',
   'editor.newSessionSuggestionTitle': '這條訊息看起來像新話題',
   'editor.newSessionSuggestionStart': '在新會話傳送',
   'editor.btwSuggestionTitle': '這條訊息看起來像順帶一問',
@@ -2323,7 +2332,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPr.action.needsHuman': (v) => `待決定 (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `開啟 PR #${v?.number ?? ''} 的 /autofix-pr 監視`,
-  'autofixPr.sessionTitle': (v) => `自動修復 PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `監視 PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': '新增 PR 監視',
   'autofixPr.dialog.workspace': '工作區',
   'autofixPr.dialog.prLabel': '拉取請求',
@@ -2342,7 +2351,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPr.dialog.instructions': '附加指令（可選）',
   'autofixPr.dialog.instructionsPlaceholder': '例如：不要修改公共 API',
   'autofixPr.dialog.cancel': '取消',
-  'autofixPr.dialog.submit': '啟動自動修復',
+  'autofixPr.dialog.submit': '開始監視',
   'autofixPr.dialog.openWatch': '檢視監視',
   'autofixPr.dialog.alreadyWatched': '該拉取請求已有正在執行的監視。',
   'autofixPr.error.workspaceUnavailable': '所選工作區不可用或未受信任。',
@@ -3367,6 +3376,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.approvalMode': '切換審批模式',
   'local.auth': '連線模型供應商',
   'auth.title': '連線供應商',
+  'auth.connectModel': '連線模型',
+  'auth.required': '請先連線模型，再傳送訊息。',
+  'auth.saved': '已儲存模型設定。',
   'auth.step.group': '型別',
   'auth.step.authorization': '授權',
   'auth.step.provider': '供應商',
@@ -3448,6 +3460,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.goal': '設定目標並持續工作直到完成',
   'local.recap': '生成會話摘要',
   'recap.label': '回顧',
+  'recap.title': '上輪回顧',
   'recap.dismiss': '關閉回顧',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
@@ -6489,6 +6502,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.localControl.openConnections': '遠端訪問與連線',
   'settings.localControl.openInSettings': '在設定中開啟本地控制',
   'settings.models.title': '模型',
+  'settings.models.auxiliary': '輔助模型',
+  'settings.models.advanced': '進階設定',
   'settings.models.count': (v) => `${v?.count ?? 0} 個模型`,
   'settings.models.currentSummary': (v) => `當前：${v?.model ?? ''}`,
   'settings.models.filter': '篩選模型',
@@ -6922,6 +6937,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.tasks.state.cancelled': '已取消',
   'managed.tasks.state.degraded': '降級執行中',
   'managed.tasks.state.recovery_blocked': '結局需要恢復確認',
+  'managed.tasks.state.paused': '已暫停',
+  'managed.tasks.state.pausing': '暫停中',
+  'managed.tasks.state.unknown': '未知狀態',
   'managed.tasks.runtime.unbound': '尚未繫結',
   'managed.tasks.runtime.provisioning': '準備中',
   'managed.tasks.runtime.ready': '就緒',
@@ -7244,10 +7262,14 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,
   ...READ_ALOUD_MESSAGES_ZH_TW,
+  ...EVENT_INBOX_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
+  ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
+  ...WATCH_FLEET_MESSAGES_ZH_TW,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
+  ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
 };

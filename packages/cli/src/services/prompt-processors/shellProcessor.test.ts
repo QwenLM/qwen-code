@@ -59,10 +59,18 @@ vi.mock('@qwen-code/qwen-code-core/sandbox/runtime-shell.js', () => ({
   executeRuntimeShell: runtimeShellMock,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original = await importOriginal<object>();
+vi.mock('@qwen-code/qwen-code-core', async () => {
+  const { checkArgumentSafety, escapeShellArg, getShellConfiguration } =
+    await import('@qwen-code/qwen-code-core/utils/shell-utils.js');
   return {
-    ...original,
+    ...(await import('@qwen-code/qwen-code-core/config/approval-mode.js')),
+    checkArgumentSafety,
+    escapeShellArg,
+    getShellConfiguration,
+    ...(await import('@qwen-code/qwen-code-core/utils/partUtils.js')),
+    ...(await import(
+      '@qwen-code/qwen-code-core/services/shellExecutionService.js'
+    )),
     checkCommandPermissions: mockCheckCommandPermissions,
     ShellExecutionService: {
       execute: mockShellExecute,
