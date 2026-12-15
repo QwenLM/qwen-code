@@ -22,6 +22,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   extractLocalSessionForkSummary,
+  isValidForkSessionId,
   jsonSerializedByteLength,
   ManagedLocalForkError,
   matchManagedTargetWorkspace,
@@ -272,6 +273,15 @@ describe('managed-local-fork extractor', () => {
 
   it('redacts split-value credentials while preserving benign cross-line prose', () => {
     const secret = 'abcdef1234567890';
+    const benign = [
+      'The token:\nexpired yesterday but was renewed',
+      'The password:\nMinimum length is eight characters',
+      'The secret:\nExample values are masked',
+      'Here is the cookie:\nchocolate chip recipe',
+      'Set the Authorization:\nrequired headers for this request',
+      'Set the Authorization: [REDACTED] for this request',
+      'The scheme is Bearer\nand that is all',
+    ];
     const result = redactHandoffText(
       [
         `PASSWORD:\n${secret}\nnext line`,
@@ -279,7 +289,12 @@ describe('managed-local-fork extractor', () => {
         `password:\n  ${secret}`,
         `Authorization: Bearer\n  ${secret}`,
         `PASSWORD:\n\n${secret}`,
-        'The scheme is Bearer\nand that is all',
+        `Authorization:\nBearer\n${secret}`,
+        `Authorization:\nBasic\n${secret}`,
+        `Authorization:\nBearer \n${secret}`,
+        `Proxy-Authorization: Bearer\n${secret}`,
+        `X-API-Key:\n${secret}`,
+        ...benign,
       ].join('\n'),
     );
 
@@ -289,8 +304,32 @@ describe('managed-local-fork extractor', () => {
     expect(result.text).toContain('password:\n  [REDACTED]');
     expect(result.text).toContain('Authorization: [REDACTED]');
     expect(result.text).toContain('PASSWORD:\n\n[REDACTED]');
-    expect(result.text).toContain('The scheme is Bearer\nand that is all');
-    expect(result.redactedCount).toBe(5);
+    expect(result.text).toContain('Proxy-Authorization: [REDACTED]');
+    expect(result.text).toContain('X-API-Key:\n[REDACTED]');
+    for (const prose of benign) {
+      expect(result.text).toContain(prose);
+    }
+    expect(result.redactedCount).toBe(10);
+
+    const secondPass = redactHandoffText(result.text);
+    expect(secondPass.text).toBe(result.text);
+    expect(secondPass.redactedCount).toBe(0);
+  });
+
+  it('bounds split-value redaction on hostile whitespace-gap inputs', () => {
+    const started = performance.now();
+    const newlineGap = `PASSWORD:${'\n '.repeat(40)}x`;
+    const authGap = `Authorization:${'\n '.repeat(40)}x`;
+    const spaceGap = `PASSWORD:${' '.repeat(20000)}x`;
+    const spacedValue = `PASSWORD:${' '.repeat(20000)}\nsecret123456`;
+
+    expect(redactHandoffText(newlineGap).redactedCount).toBe(0);
+    expect(redactHandoffText(authGap).redactedCount).toBe(0);
+    expect(redactHandoffText(spaceGap).redactedCount).toBe(0);
+    const spaced = redactHandoffText(spacedValue);
+    expect(spaced.text).toContain('[REDACTED]');
+    expect(spaced.redactedCount).toBe(1);
+    expect(performance.now() - started).toBeLessThan(1500);
   });
 
   it('redacts credential-shaped sourceSessionId values in the handoff header and title fallback', async () => {
@@ -318,6 +357,29 @@ describe('managed-local-fork extractor', () => {
     expect(result.stats.redactedCount).toBe(1);
   });
 
+  it('keeps the redacted marker intact in fallback titles for long credential session ids', async () => {
+    const sessionId =
+      'aaaaaaaaaaaaaaaaaaaa.sk-proj-abcdefghijklmnopqrstuvwxyz012345';
+    await writeFile(
+      path.join(chatsDir, `${sessionId}.jsonl`),
+      jsonl([
+        {
+          type: 'tool_result',
+          message: { parts: [{ text: 'No user message text here.' }] },
+        },
+      ]),
+      'utf8',
+    );
+
+    const result = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+    });
+
+    expect(result.suggestedTitle).toBe('Fork of aaaaaaaaaaaaaa[REDACTED]');
+    expect(result.handoffPrompt).not.toContain('aaaaaaaaaaaaaaaaaaaa.sk-proj');
+  });
+
   it('keeps serialized output within the 512-byte minimum handoff budget', async () => {
     const sessionId = 'session-min-budget';
     await writeFile(
@@ -343,6 +405,33 @@ describe('managed-local-fork extractor', () => {
     });
 
     expect(result.stats.maxBytes).toBe(512);
+    expect(result.stats.truncated).toBe(true);
+    expect(result.stats.handoffSerializedBytes).toBeLessThanOrEqual(512);
+    expect(jsonSerializedByteLength(result.handoffPrompt)).toBeLessThanOrEqual(
+      512,
+    );
+  });
+
+  it('clamps an oversized handoff header to the 512-byte serialized budget', async () => {
+    const sessionId = 'session-long-header';
+    await writeFile(
+      path.join(chatsDir, `${sessionId}.jsonl`),
+      jsonl([
+        {
+          type: 'user',
+          gitBranch: 'b'.repeat(2000),
+          message: { parts: [{ text: 'short' }] },
+        },
+      ]),
+      'utf8',
+    );
+
+    const result = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+      maxBytes: 512,
+    });
+
     expect(result.stats.truncated).toBe(true);
     expect(result.stats.handoffSerializedBytes).toBeLessThanOrEqual(512);
     expect(jsonSerializedByteLength(result.handoffPrompt)).toBeLessThanOrEqual(
@@ -640,6 +729,7 @@ describe('managed-local-fork extractor', () => {
   );
 
   it('rejects traversal session IDs before touching the filesystem', async () => {
+    expect(isValidForkSessionId('a..b')).toBe(false);
     for (const badId of ['../escape', 'a/b', 'a\\b', '', 'bad\u0000id']) {
       await expect(
         extractLocalSessionForkSummary({ chatsDir, sessionId: badId }),

@@ -94,21 +94,127 @@ const HANDOFF_SECRET_PATTERNS: ReadonlyArray<{
         ? `${prefix}${value}${suffix}`
         : `${prefix}${REDACTED_MARKER}${suffix}`,
   },
-  {
-    pattern:
-      /(\b(?:[A-Z0-9_]*?(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|SESSION_TOKEN|PASSWORD|PASSWD)|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|session[_-]?token|password|passwd|pwd|secret|token|cookie)\b["']?[ \t]*[:=][ \t]*)((?:[ \t]*\n[ \t]*)+)(["']?)([^\s"',;\n]{6,})(["']?)/gi,
-    replace: (fullMatch, prefix, whitespace, openQuote, value, closeQuote) =>
-      value === REDACTED_MARKER
-        ? fullMatch
-        : `${prefix}${whitespace}${openQuote}${REDACTED_MARKER}${closeQuote}`,
-  },
-  {
-    pattern:
-      /\b((?:proxy-)?authorization[ \t]*[:=][ \t]*)(?:(?:bearer|basic|token)[ \t]*)?(?:[ \t]*\n[ \t]*)+(?:(?:bearer|basic|token)[ \t]+)?["']?([^\s"',;\n]{6,})/gi,
-    replace: (fullMatch, prefix, value) =>
-      value === REDACTED_MARKER ? fullMatch : `${prefix}${REDACTED_MARKER}`,
-  },
 ];
+
+const SPLIT_VALUE_MIN_CHARS = 6;
+const SPLIT_KEY_SUFFIX_RE =
+  /(?:api[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|secret[_-]?key|client[_-]?secret|private[_-]?key|session[_-]?token|password|passwd|pwd|secret|token|cookie)$/i;
+const AUTH_KEY_RE = /^(?:proxy-)?authorization$/i;
+const AUTH_SCHEME_ONLY_RE = /^(?:bearer|basic|token)$/i;
+const VALUE_LINE_RE = /^([ \t]*)(["']?)([^\s"',;]{6,})(["']?)([ \t]*,?[ \t]*)$/;
+const AUTH_VALUE_LINE_RE =
+  /^([ \t]*)(?:(?:bearer|basic|token)[ \t]+)?(["']?)([^\s"',;]{6,})(["']?)([ \t]*,?[ \t]*)$/i;
+const AUTH_MASK_TOKEN_RE = /\uE000(\d+)\uE001/g;
+
+interface SplitValueKeyLine {
+  auth: boolean;
+  rest: string;
+  prefix: string;
+}
+
+function parseSplitValueKeyLine(line: string): SplitValueKeyLine | null {
+  if (!line.includes(':') && !line.includes('=')) return null;
+  const leadLen = line.match(/^[ \t]*/)?.[0].length ?? 0;
+  let cursor = leadLen;
+  if (line[cursor] === '"' || line[cursor] === "'") cursor += 1;
+  const sepRel = line.slice(cursor).search(/[:=]/);
+  if (sepRel <= 0) return null;
+  const sepAbs = cursor + sepRel;
+  let keyPart = line.slice(cursor, sepAbs).trimEnd();
+  if (!keyPart) return null;
+  if (keyPart.endsWith('"') || keyPart.endsWith("'")) {
+    keyPart = keyPart.slice(0, -1);
+  }
+  if (!/^[A-Za-z0-9_-]+$/.test(keyPart)) return null;
+  const auth = AUTH_KEY_RE.test(keyPart);
+  if (!auth && !SPLIT_KEY_SUFFIX_RE.test(keyPart)) return null;
+  const rest = line.slice(sepAbs + 1).trim();
+  if (auth) {
+    if (rest !== '' && !AUTH_SCHEME_ONLY_RE.test(rest)) return null;
+  } else if (rest !== '') {
+    return null;
+  }
+  return { auth, rest, prefix: `${line.slice(0, sepAbs + 1)} ` };
+}
+
+function nextNonBlankLineIndex(lines: string[], start: number): number {
+  for (let i = start; i < lines.length; i += 1) {
+    if ((lines[i] ?? '').trim() !== '') return i;
+  }
+  return -1;
+}
+
+function redactSplitValueCredentials(text: string): {
+  text: string;
+  count: number;
+} {
+  const lines = text.split('\n');
+  let count = 0;
+  let changed = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const keyLine = parseSplitValueKeyLine(lines[i] ?? '');
+    if (!keyLine) continue;
+
+    if (keyLine.auth) {
+      let valueIndex = nextNonBlankLineIndex(lines, i + 1);
+      if (valueIndex < 0) continue;
+      if (AUTH_SCHEME_ONLY_RE.test((lines[valueIndex] ?? '').trim())) {
+        valueIndex = nextNonBlankLineIndex(lines, valueIndex + 1);
+        if (valueIndex < 0) continue;
+      }
+      const valueMatch = (lines[valueIndex] ?? '').match(AUTH_VALUE_LINE_RE);
+      if (!valueMatch) continue;
+      const value = valueMatch[3] ?? '';
+      lines.splice(
+        i,
+        valueIndex - i + 1,
+        `${keyLine.prefix}${REDACTED_MARKER}`,
+      );
+      if (value !== REDACTED_MARKER) count += 1;
+      changed = true;
+      continue;
+    }
+
+    const valueIndex = nextNonBlankLineIndex(lines, i + 1);
+    if (valueIndex < 0) continue;
+    const valueMatch = (lines[valueIndex] ?? '').match(VALUE_LINE_RE);
+    if (!valueMatch) continue;
+    const value = valueMatch[3] ?? '';
+    if (value.length < SPLIT_VALUE_MIN_CHARS || value === REDACTED_MARKER) {
+      continue;
+    }
+    const [, indent = '', openQuote = '', , closeQuote = '', trailing = ''] =
+      valueMatch;
+    lines[valueIndex] =
+      `${indent}${openQuote}${REDACTED_MARKER}${closeQuote}${trailing}`;
+    count += 1;
+    changed = true;
+    i = valueIndex;
+  }
+
+  return changed ? { text: lines.join('\n'), count } : { text, count: 0 };
+}
+
+function redactLogLinePreservingMarkers(line: string): string {
+  const masked: string[] = [];
+  const maskedLine = line.replace(
+    /((?:proxy-)?authorization)(?=[ \t]*[:=][ \t]*\[REDACTED\])/gi,
+    (match) => {
+      const token = `\uE000${masked.length}\uE001`;
+      masked.push(match);
+      return token;
+    },
+  );
+  let redacted = redactLogCredentials(maskedLine);
+  if (masked.length > 0) {
+    redacted = redacted.replace(
+      AUTH_MASK_TOKEN_RE,
+      (match, index: string) => masked[Number(index)] ?? match,
+    );
+  }
+  return redacted;
+}
 
 export type ManagedForkDeliveryMode = 'draft' | 'submit';
 
@@ -211,6 +317,11 @@ export function redactHandoffText(raw: string): {
     redactedCount += pem.count;
     text = pem.text;
   }
+  const split = redactSplitValueCredentials(text);
+  if (split.count > 0) {
+    redactedCount += split.count;
+    text = split.text;
+  }
 
   for (const { pattern, replace } of HANDOFF_SECRET_PATTERNS) {
     pattern.lastIndex = 0;
@@ -230,7 +341,7 @@ export function redactHandoffText(raw: string): {
   text = text
     .split('\n')
     .map((line) => {
-      const afterLogRedact = redactLogCredentials(line);
+      const afterLogRedact = redactLogLinePreservingMarkers(line);
       if (afterLogRedact === line) return line;
       const normalized = afterLogRedact.replace(/<redacted>/g, REDACTED_MARKER);
       if (normalized === line) return line;
@@ -598,10 +709,15 @@ function sliceTextSafely(text: string, maxChars: number): string {
 }
 
 function formatFallbackSessionId(sessionId: string): string {
-  if (!sessionId.includes(REDACTED_MARKER)) {
+  const markerIndex = sessionId.indexOf(REDACTED_MARKER);
+  if (markerIndex === -1) {
     return sessionId.slice(0, 8);
   }
-  return sliceTextSafely(sessionId, 24);
+  const head = sliceTextSafely(
+    sessionId.slice(0, markerIndex),
+    24 - REDACTED_MARKER.length,
+  );
+  return `${head}${REDACTED_MARKER}`;
 }
 
 function buildSuggestedTitle(sessionId: string, acc: ParseAccumulator): string {

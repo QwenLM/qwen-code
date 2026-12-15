@@ -146,10 +146,11 @@ The extractor never loads an entire JSONL file with `fs.readFile`.
     or repeated markers cannot cause superlinear endpoint stalls.
   - Log-pattern redaction runs per line and only counts newly introduced
     markers, so re-redacting an edited multi-line prompt preserves turn
-    headings, line structure, and is idempotent. Key/value credentials whose
-    value wraps onto a later line (env, YAML, JSON, and `Authorization:` forms)
-    are redacted across the line break without matching benign cross-line
-    prose.
+    headings, line structure, and is idempotent. Split key/value credentials
+    (env, YAML, JSON, `Authorization:` forms) are matched by a line-aware
+    scanner that requires a line-start/quoted key and a single-token value line
+    (optionally after blank lines or a standalone auth-scheme line), leaving
+    ordinary cross-line prose untouched and keeping the pass linear.
   - Strips ANSI CSI/OSC escape sequences, C0/C1 control characters (preserving
     `\n` and `\t`), and Unicode Bidi override characters.
 
