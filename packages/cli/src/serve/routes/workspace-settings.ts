@@ -24,7 +24,7 @@ import {
   type SettingEnumOption,
   type SettingsType,
   type SettingsValue,
-} from '../../config/settingsSchema.js';
+} from '@qwen-code/settings/config/settingsSchema.js';
 import {
   getDialogSettingKeys,
   getNestedProperty,
@@ -35,7 +35,7 @@ import {
   WORKSPACE_TIGHTEN_ONLY_SETTINGS,
 } from '../../config/settingsUtils.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
-import { SUPPORTED_LANGUAGES } from '../../i18n/languages.js';
+import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import {
   SessionNotFoundError,

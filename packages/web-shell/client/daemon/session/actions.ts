@@ -65,6 +65,7 @@ import {
   isSessionLimitExceededError,
   isSystemOverloadedError,
 } from './httpErrors.js';
+import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
 import {
   applyConfigOptions,
@@ -591,6 +592,13 @@ export function createDaemonSessionActions({
     signal?: AbortSignal,
     beforeDispatch?: (clientId: string | undefined) => void | Promise<void>,
   ): Promise<PromptAdmission> {
+    if (
+      session === sessionRef.current &&
+      getCapabilities()?.features.includes('session_async_user_questions')
+    ) {
+      const meta = { ...request._meta, 'qwen.asyncUserQuestions': true };
+      request = { ...request, _meta: meta };
+    }
     const adapter = adapterFor(session);
     if (adapter) {
       signal?.throwIfAborted();
@@ -609,7 +617,8 @@ export function createDaemonSessionActions({
       sessionRecoveryGeneration,
       session,
     );
-    const configCurrent = getConnection().context
+    const { context: previousContext, models } = getConnection();
+    const configCurrent = previousContext
       ? undefined
       : beginSessionConfigRead(sessionConfigGeneration, session);
     const isOwner = captureConfigOwner(session);
@@ -631,7 +640,7 @@ export function createDaemonSessionActions({
           return current;
         const next =
           configCurrent?.() && isOwner(current)
-            ? applySessionConfigContext(current, context)
+            ? applySessionConfigContext(current, context, models)
             : current;
         return {
           ...next,
@@ -691,6 +700,7 @@ export function createDaemonSessionActions({
   ): Promise<void> {
     if (!isOwner()) return;
     const isCurrent = beginSessionConfigRead(sessionConfigGeneration, session);
+    const { models } = getConnection();
     try {
       const context = await withActionTimeout(
         session.context(),
@@ -699,7 +709,7 @@ export function createDaemonSessionActions({
       setConnection((current) =>
         isOwner(current) && isCurrent()
           ? context.sessionId === session.sessionId
-            ? applySessionConfigContext(current, context)
+            ? applySessionConfigContext(current, context, models)
             : { ...current, workflowModeStatus: 'unknown' }
           : current,
       );
@@ -2548,12 +2558,10 @@ export function createDaemonSessionActions({
           clientId: session?.clientId,
           refreshModels: true,
         });
+        // A config write would publish a second context read before the
+        // provider catalog has been validated and block concurrent selection.
         const result = await (session
-          ? trackSessionConfigMutation(
-              session,
-              reload,
-              'Reload models timed out',
-            )
+          ? withActionTimeout(reload, 'Reload models timed out')
           : reload);
         if (!isCurrent()) return;
         modelCatalogWarning = result.modelCatalogWarning;
@@ -3552,6 +3560,7 @@ export function createDaemonSessionActions({
         session,
       );
       const isOwner = captureConfigOwner(session);
+      const { models } = getConnection();
       try {
         const context = await withActionTimeout(
           session.context(),
@@ -3578,7 +3587,9 @@ export function createDaemonSessionActions({
                 ? getPlanExecutionMode(context)
                 : current.planExecutionMode,
             currentModel:
-              getModelFromSessionContext(context) ?? current.currentModel,
+              current.models === models
+                ? (getModelFromSessionContext(context) ?? current.currentModel)
+                : current.currentModel,
             reasoning: mapSessionContextReasoning(context),
           };
         });
@@ -4184,16 +4195,15 @@ export function createDaemonSessionActions({
       if (!session) throw new Error('Daemon session is not connected');
       try {
         return await withActionTimeout(
-          session.tasks(
-            opts?.includeSubSessions
-              ? {
-                  includeSubSessions: true,
-                  ...(opts.includeRemoteSubSessions
-                    ? { includeRemoteSubSessions: true }
-                    : {}),
-                }
-              : {},
-          ),
+          session.tasks({
+            ...(opts?.includeSubSessions ? { includeSubSessions: true } : {}),
+            ...(opts?.includeSubSessions && opts.includeRemoteSubSessions
+              ? { includeRemoteSubSessions: true }
+              : {}),
+            ...(opts?.includeMonitorEvents
+              ? { includeMonitorEvents: true }
+              : {}),
+          }),
           'Get tasks timed out',
         );
       } catch (error) {
@@ -4221,13 +4231,15 @@ export function createDaemonSessionActions({
       }
     },
 
-    async getTaskRuntime(taskId) {
+    async getTaskRuntime(taskId, options) {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
       // Polled by an open detail panel; a transient failure is rendered
       // inline there, so this must not raise a notice on every tick.
       return await withActionTimeout(
-        session.taskRuntime(taskId),
+        options
+          ? session.taskRuntime(taskId, options)
+          : session.taskRuntime(taskId),
         'Get task runtime timed out',
       );
     },
@@ -4899,21 +4911,23 @@ function dispatchActionError(
   const message = error instanceof Error ? error.message : String(error);
   const overloaded =
     isSystemOverloadedError(error) || opts?.code === 'system_overloaded';
+  const lockOverride = buildWorktreeGitLockedNoticeOverride(error);
   const noticeKey = opts?.noticeOnceKey;
   const dispatchedNoticeKeys = opts?.dispatchedNoticeKeys;
   if (!noticeKey || !dispatchedNoticeKeys?.has(noticeKey)) {
     addNotice({
-      severity: overloaded ? 'warning' : 'error',
+      severity: overloaded ? 'warning' : (lockOverride?.severity ?? 'error'),
       category: 'user_action',
       operation,
       code: isAcpChildCapacityError(error)
         ? 'acp_child_capacity_exhausted'
         : overloaded
           ? 'system_overloaded'
-          : (opts?.code ?? `daemon.${operation}.failed`),
+          : (lockOverride?.code ?? opts?.code ?? `daemon.${operation}.failed`),
       message: `${action}: ${message}`,
       debugMessage: message,
       recoverable: true,
+      ...(lockOverride ? { gitLock: lockOverride.gitLock } : {}),
     });
     if (noticeKey) {
       dispatchedNoticeKeys?.add(noticeKey);

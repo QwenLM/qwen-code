@@ -148,6 +148,7 @@ it('places every SessionActionSheetItemId union member into its group once', () 
     'group',
     'pin',
     'rename',
+    'branch',
     'split',
     'copyLink',
   ];
@@ -155,7 +156,7 @@ it('places every SessionActionSheetItemId union member into its group once', () 
     allIds.map((id) => ({ id, label: id, onSelect })),
   );
   expect(groups.map((group) => group.map((item) => item.id))).toEqual([
-    ['copyLink', 'split'],
+    ['copyLink', 'split', 'branch'],
     ['rename', 'pin', 'group', 'move'],
     ['bindPr', 'pullRequests', 'autofixStart', 'autofixResume', 'autofixOpen'],
     ['details', 'export'],
