@@ -267,6 +267,8 @@ export default {
   'toolDisplayName.ListFiles': '列出檔案',
   'toolDisplayName.Lsp': 'LSP',
   'toolDisplayName.AskUserQuestion': '詢問使用者',
+  'toolDisplayName.AskUserQuestionAsync': '非同步詢問使用者',
+  'toolDisplayName.WaitForUserInput': '等待使用者回覆',
   'toolDisplayName.CronCreate': '建立定時任務',
   'toolDisplayName.CronList': '定時任務清單',
   'toolDisplayName.CronDelete': '刪除定時任務',

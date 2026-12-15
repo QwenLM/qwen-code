@@ -416,30 +416,18 @@ describe('DeleteSessionDialog selection', () => {
   });
 
   it('keeps a detached-running row unselectable', () => {
-    // The sidecar-derived signal (#17819) is exactly the row shape whose
-    // delete looks like harmless cleanup while a process is still running.
-    sessions = [
-      { ...initialSessions[0], detachedBackgroundWork: 'running' as const },
-      initialSessions[1],
-      initialSessions[2],
-    ];
+    sessions[0] = { ...sessions[0], detachedBackgroundWork: 'running' };
     mount();
     clickRow(0);
     expect(isChecked(rows()[0]!)).toBe(false);
     expect(dangerButton().disabled).toBe(true);
-    // The detached hint names what is protected: deletion would not stop the
-    // detached shell, so the copy differs from the live-running refusal.
     expect(hint()).toBe(
       'Detached background work is still running for this session. Wait for it to exit.',
     );
   });
 
   it('keeps the advisory while a detached-unknown row is selected', () => {
-    sessions = [
-      { ...initialSessions[0], detachedBackgroundWork: 'unknown' as const },
-      initialSessions[1],
-      initialSessions[2],
-    ];
+    sessions[0] = { ...sessions[0], detachedBackgroundWork: 'unknown' };
     mount();
     clickRow(0);
     expect(isChecked(rows()[0]!)).toBe(true);
@@ -463,9 +451,8 @@ describe('DeleteSessionDialog selection', () => {
     expect(hint()).toContain('2');
 
     sessions = [
-      { ...initialSessions[0], detachedBackgroundWork: 'unknown' as const },
-      initialSessions[1],
-      initialSessions[2],
+      { ...sessions[0], detachedBackgroundWork: 'unknown' },
+      ...sessions.slice(1),
     ];
     rerender();
     expect(hint()).toContain('status unknown');
@@ -478,18 +465,10 @@ describe('DeleteSessionDialog selection', () => {
   });
 
   it('keeps errors and delete progress ahead of the detached-unknown advisory', async () => {
-    let settle: (result: unknown) => void = () => {};
-    deleteSessionsMock.mockReturnValue(
-      new Promise((resolve) => {
-        settle = resolve;
-      }),
-    );
+    const deletion = Promise.withResolvers<unknown>();
+    deleteSessionsMock.mockReturnValue(deletion.promise);
     scopedSessionsError = new Error('load boom');
-    sessions = [
-      { ...initialSessions[0], detachedBackgroundWork: 'unknown' as const },
-      initialSessions[1],
-      initialSessions[2],
-    ];
+    sessions[0] = { ...sessions[0], detachedBackgroundWork: 'unknown' };
     mount();
     clickRow(0);
     expect(hint()).toBe('load boom');
@@ -504,7 +483,7 @@ describe('DeleteSessionDialog selection', () => {
     expect(hint()).toBe('Deleting...');
 
     await act(async () => {
-      settle({
+      deletion.resolve({
         removed: [],
         notFound: [],
         errors: [{ sessionId: 's0', error: 'locked' }],

@@ -274,13 +274,8 @@ async function probeSession(
         unknown = true;
         continue;
       }
-      // Charge the probe budget only where the probe happens. Records
-      // classified above as settled — completed, failed without a procStart,
-      // or started in the current live session — never reach a probe, so the
-      // sidecars a long-lived session accumulates cannot exhaust it; only
-      // the read cap (charged earlier, per sidecar opened) bounds them.
-      // Cancelled records and failed records carrying a procStart still
-      // probe: they can predate exit.
+      // Cancelled records and failed records carrying a procStart can
+      // predate exit, so they still consume a probe.
       if (++probes > MAX_PROCESS_PROBES) {
         return 'unknown';
       }

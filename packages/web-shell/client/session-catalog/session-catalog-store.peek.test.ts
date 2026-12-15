@@ -4,12 +4,78 @@ import {
   SessionCatalogStore,
   type SessionCatalogQuery,
 } from './session-catalog-store';
+import { sessionBlocksDelete } from './session-live-work';
 
 function query(workspaceCwd: string): SessionCatalogQuery {
   return { routeKind: 'legacy', workspaceCwd, options: { pageSize: 200 } };
 }
 
 describe('SessionCatalogStore.peekSessionSummary', () => {
+  it('keeps a restored session blocked after its new background work ends', async () => {
+    const listWorkspaceSessionsPage = vi.fn().mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'restored',
+          workspaceCwd: '/work',
+          updatedAt: '2026-08-17T00:00:01.000Z',
+          detachedBackgroundWork: 'running' as const,
+        },
+        {
+          sessionId: 'unverifiable',
+          workspaceCwd: '/work',
+          updatedAt: '2026-08-17T00:00:01.000Z',
+          detachedBackgroundWork: 'unknown' as const,
+        },
+        {
+          sessionId: 'unheld',
+          workspaceCwd: '/work',
+          updatedAt: '2026-08-17T00:00:01.000Z',
+          detachedBackgroundWork: 'running' as const,
+        },
+      ],
+    });
+    const client = { listWorkspaceSessionsPage } as unknown as DaemonClient;
+    const store = new SessionCatalogStore(client);
+    await store.loadOnce(query('/work'), { fresh: true });
+
+    const restored = {
+      sessionId: 'restored',
+      clientCount: 1,
+      hasActivePrompt: false,
+      isWaitingForPermission: false,
+      isWaitingForUserQuestion: false,
+      hasRunningBackgroundTasks: false,
+    };
+    const unverifiable = { ...restored, sessionId: 'unverifiable' };
+    const row = () => store.peekSessionSummary('restored', '/work')!;
+
+    store.applyLiveState('/work', [restored, unverifiable]);
+    expect(row().detachedBackgroundWork).toBe('running');
+    expect(sessionBlocksDelete(row(), false)).toBe(true);
+
+    store.applyLiveState('/work', [
+      { ...restored, hasRunningBackgroundTasks: true },
+      unverifiable,
+    ]);
+    expect(row().hasRunningBackgroundTasks).toBe(true);
+    expect(sessionBlocksDelete(row(), false)).toBe(true);
+
+    // A live-state sample reports the new work ended. The old process is
+    // still running and there has been no new catalog probe (#17819).
+    store.applyLiveState('/work', [restored, unverifiable]);
+    expect(row().hasRunningBackgroundTasks).toBe(false);
+    expect(row().detachedBackgroundWork).toBe('running');
+    expect(sessionBlocksDelete(row(), false)).toBe(true);
+    expect(
+      store.peekSessionSummary('unverifiable', '/work')?.detachedBackgroundWork,
+    ).toBe('unknown');
+    expect(
+      store.peekSessionSummary('unheld', '/work')?.detachedBackgroundWork,
+    ).toBe('running');
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(1);
+    store.dispose();
+  });
+
   it('peeks a cached session summary from the preferred workspace and falls back across workspaces', async () => {
     const parentInA: DaemonSessionSummary = {
       sessionId: 'parent-a',

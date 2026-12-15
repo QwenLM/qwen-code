@@ -443,10 +443,7 @@ describe('resolveDetachedBackgroundWork', () => {
   });
 
   it('does not let accumulated completed sidecars exhaust the probe budget', async () => {
-    // Terminal records never reach the process probe, so a session that
-    // has run hundreds of shells cannot push its live claims past the
-    // probe budget (R1-2). Settled history is still charged against the
-    // read cap — 201 reads stay within 256 — and is never deleted.
+    // Completed sidecars consume only the read budget. All 201 reads fit.
     const settled = path.join(tempRoot, 'background-shells', 'settled');
     fs.mkdirSync(settled, { recursive: true });
     for (let i = 0; i < 200; i += 1) {
@@ -469,11 +466,7 @@ describe('resolveDetachedBackgroundWork', () => {
     );
   });
 
-  it('keeps a live shell discoverable under settled history', async () => {
-    // The probe budget counts only records that reach the process probe, so
-    // settled history within the read cap can never hide a running shell
-    // behind a spurious `unknown` (R1-2); no deletion pass is needed to
-    // make that true.
+  it('keeps a live shell discoverable alongside completed history within the read cap', async () => {
     const buried = path.join(tempRoot, 'background-shells', 'buried');
     fs.mkdirSync(buried, { recursive: true });
     for (let i = 0; i < 250; i += 1) {

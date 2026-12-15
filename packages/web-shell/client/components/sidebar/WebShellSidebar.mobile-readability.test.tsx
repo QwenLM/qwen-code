@@ -515,6 +515,41 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
     expect(unreadDot()).toBeNull();
   });
 
+  it.each([
+    [
+      { activeWorkState: 'active', detachedBackgroundWork: 'unknown' },
+      'background-unknown',
+    ],
+    [{ activeWorkState: 'active' }, 'active-work'],
+    [
+      { activeWorkState: 'active', detachedBackgroundWork: 'running' },
+      'background-running="detached"',
+    ],
+    [{ hasRunningBackgroundTasks: true }, 'background-running="true"'],
+  ] as const)(
+    'gives the session row one status dot for %s',
+    async (work, marker) => {
+      setTouchMedia(true);
+      active.sessions = [
+        makeSession('work-status', { displayName: 'Work status', ...work }),
+      ];
+      active.data = active.sessions;
+      renderSidebar({ mobileOpen: true, layout: 'rail', containerWidth: 390 });
+      await flushSidebar();
+
+      const row = sessionRow('Work status');
+      expect(row).toBeDefined();
+      expect(
+        row!.querySelectorAll(
+          '[data-web-shell-session-background-unknown], [data-web-shell-session-background-running], [data-web-shell-session-active-work]',
+        ),
+      ).toHaveLength(1);
+      expect(
+        row!.querySelector('[data-web-shell-session-' + marker + ']'),
+      ).not.toBeNull();
+    },
+  );
+
   it('keeps the right spinner when an unread row resumes active work, because the unread dot owns the left slot', async () => {
     setTouchMedia(true);
     const session = {

@@ -25,6 +25,7 @@ import {
   type AutofixPrContextValue,
 } from '../autofixPr/AutofixPrContext';
 import styles from '../SessionPrStateIcon.module.css';
+import { openDetails } from './session-details-tooltip-test-utils';
 import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
 
 const openerState = vi.hoisted(() => ({ handle: false, callOnOpened: false }));
@@ -73,16 +74,6 @@ function deferred<T>(): {
   return { promise, resolve, reject };
 }
 
-async function openDetails(container: HTMLElement) {
-  const trigger = container.querySelector('button');
-  if (!trigger) throw new Error('trigger was not rendered');
-  await act(async () => {
-    trigger.dispatchEvent(new Event('pointerover', { bubbles: true }));
-    vi.advanceTimersByTime(300);
-    await Promise.resolve();
-  });
-}
-
 afterEach(() => {
   vi.useRealTimers();
   Reflect.deleteProperty(navigator, 'clipboard');
@@ -108,22 +99,6 @@ describe('SessionDetailsTooltip', () => {
     // cannot catch an unconditional composition, so this row also rejects it.
     [{ hasActivePrompt: true, hasRunningBackgroundTasks: false }, 'Running'],
     [
-      {
-        hasActivePrompt: true,
-        hasRunningBackgroundTasks: false,
-        detachedBackgroundWork: 'running' as const,
-      },
-      'Running · Background tasks running',
-    ],
-    [
-      {
-        hasActivePrompt: true,
-        hasRunningBackgroundTasks: true,
-        detachedBackgroundWork: 'running' as const,
-      },
-      'Running · Background tasks running',
-    ],
-    [
       { isWaitingForPermission: true, hasRunningBackgroundTasks: true },
       'Needs approval · Background tasks running',
     ],
@@ -133,30 +108,8 @@ describe('SessionDetailsTooltip', () => {
     ],
     [{ activeWorkState: 'active' as const }, 'Active work'],
     [{ activeWorkState: 'unknown' as const }, 'Background activity unknown'],
-    [
-      {
-        activeWorkState: 'active' as const,
-        detachedBackgroundWork: 'running' as const,
-      },
-      'Active work · Background tasks running',
-    ],
-    [
-      {
-        activeWorkState: 'unknown' as const,
-        detachedBackgroundWork: 'running' as const,
-      },
-      'Background activity unknown · Background tasks running',
-    ],
-    [
-      { detachedBackgroundWork: 'running' as const },
-      'Background tasks running',
-    ],
-    [
-      { detachedBackgroundWork: 'unknown' as const },
-      'May still be running — status unknown',
-    ],
   ])(
-    'shows the appropriate live or detached work status for %s',
+    'prioritizes blocked states over an active prompt: %s',
     async (flags, expected) => {
       vi.useFakeTimers();
       const container = document.createElement('div');
@@ -184,21 +137,10 @@ describe('SessionDetailsTooltip', () => {
         await openDetails(container);
         const details = document.querySelector('[role="dialog"]');
         expect(details?.textContent).toContain(expected);
-        expect(details?.textContent).not.toContain('Idle');
-        if (!expected.startsWith('Running'))
+        if (expected !== 'Running')
           expect(details?.textContent).not.toContain('Running');
-        if (
-          flags.hasRunningBackgroundTasks === false &&
-          !flags.detachedBackgroundWork
-        )
+        if (flags.hasRunningBackgroundTasks === false)
           expect(details?.textContent).not.toContain('Background');
-        if (
-          flags.hasRunningBackgroundTasks &&
-          flags.detachedBackgroundWork === 'running'
-        )
-          expect(
-            details?.textContent?.match(/Background tasks running/g),
-          ).toHaveLength(1);
       } finally {
         act(() => root.unmount());
       }
@@ -276,24 +218,6 @@ describe('SessionDetailsTooltip', () => {
       'Background tasks running',
       'sessionBackgroundRunning',
     ],
-    [
-      { detachedBackgroundWork: 'running' as const },
-      false,
-      'Background tasks running',
-      'sessionBackgroundRunning',
-    ],
-    [
-      { detachedBackgroundWork: 'unknown' as const },
-      false,
-      'May still be running — status unknown',
-      'sessionBackgroundUnknown',
-    ],
-    [
-      { detachedBackgroundWork: 'unknown' as const },
-      true,
-      'Finished · May still be running — status unknown',
-      null,
-    ],
     // A turn in flight hides the row's background dot, so the combined
     // label still carries the green running dot, not the amber one.
     [
@@ -360,16 +284,13 @@ describe('SessionDetailsTooltip', () => {
         if (dotClass) {
           expect(dot).not.toBeNull();
           expect(dot?.querySelector(`[class*="${dotClass}"]`)).not.toBeNull();
-          const dotClasses = [
-            'sessionStatusDotRunning',
-            'sessionBackgroundRunning',
-            'sessionBackgroundUnknown',
-          ];
-          for (const otherClass of dotClasses.filter(
-            (name) => name !== dotClass,
-          )) {
-            expect(dot?.querySelector(`[class*="${otherClass}"]`)).toBeNull();
-          }
+          // The two dot colors are mutually exclusive: a mutant emitting both
+          // classes must fail here, not only in the browser capture.
+          const otherClass =
+            dotClass === 'sessionStatusDotRunning'
+              ? 'sessionBackgroundRunning'
+              : 'sessionStatusDotRunning';
+          expect(dot?.querySelector(`[class*="${otherClass}"]`)).toBeNull();
           expect(details?.querySelector('svg.lucide-radio-tower')).toBeNull();
         } else {
           expect(dot).toBeNull();

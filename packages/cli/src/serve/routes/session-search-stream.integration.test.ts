@@ -20,11 +20,13 @@ import {
 import { resetSessionSearchTextCacheForTesting } from '@qwen-code/qwen-code-core/services/session-search-text-cache.js';
 import { resetSessionTranscriptIndexCacheForTest } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { getProjectHash } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,
 } from '../acp-session-bridge.js';
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
+import { resetDetachedWorkProbeCache } from '../server/detached-work-liveness.js';
 import { clearPersistedSessionListCacheForTest } from '../server/session-list.js';
 import {
   createWorkspaceRegistry,
@@ -33,9 +35,27 @@ import {
 import { registerSessionRoutes } from './session.js';
 import { registerSessionSearchStreamRoutes } from './session-search-stream.js';
 
+vi.mock('../server/detached-work-liveness.js', async (importOriginal) => {
+  const mod =
+    await importOriginal<
+      typeof import('../server/detached-work-liveness.js')
+    >();
+  return {
+    ...mod,
+    resolveDetachedBackgroundWork: (
+      options: Parameters<typeof mod.resolveDetachedBackgroundWork>[0],
+    ) =>
+      mod.resolveDetachedBackgroundWork({
+        ...options,
+        inspector: () => 'alive-verified',
+      }),
+  };
+});
+
 function makeBridge(): AcpSessionBridge {
   return {
     listSessions: vi.fn(() => []),
+    listWorkspaceSessions: vi.fn(() => []),
     getSessionSummary: vi.fn((sessionId: string) => {
       throw new SessionNotFoundError(sessionId);
     }),
@@ -100,6 +120,7 @@ describe('session search routes integration', () => {
     vi.unstubAllEnvs();
     Storage.setRuntimeBaseDir(null);
     clearPersistedSessionListCacheForTest();
+    resetDetachedWorkProbeCache();
     resetSessionTranscriptIndexCacheForTest();
     resetSessionScannerCacheForTesting();
     resetSessionSearchScannerForTesting();
@@ -111,10 +132,11 @@ describe('session search routes integration', () => {
   async function writeSession(
     index: number,
     opts: { title: string; sourceType?: string; mtimeMs: number },
+    workspace = { cwd: workspaceCwd, baseDir: runtimeDir },
   ): Promise<string> {
     const sessionId = `770e8400-e29b-41d4-a716-${String(index).padStart(12, '0')}`;
     const chatsDir = path.join(
-      new Storage(workspaceCwd, runtimeDir).getProjectDir(),
+      new Storage(workspace.cwd, workspace.baseDir).getProjectDir(),
       'chats',
     );
     await fs.mkdir(chatsDir, { recursive: true });
@@ -125,7 +147,7 @@ describe('session search routes integration', () => {
       sessionId,
       timestamp: new Date(opts.mtimeMs).toISOString(),
       type: 'user',
-      cwd: workspaceCwd,
+      cwd: workspace.cwd,
       ...(opts.sourceType
         ? {
             systemPayload: undefined,
@@ -143,7 +165,7 @@ describe('session search routes integration', () => {
           timestamp: new Date(opts.mtimeMs).toISOString(),
           type: 'system',
           subtype: 'session_source',
-          cwd: workspaceCwd,
+          cwd: workspace.cwd,
           systemPayload: { sourceType: opts.sourceType },
         }),
       );
@@ -154,7 +176,7 @@ describe('session search routes integration', () => {
     return sessionId;
   }
 
-  function makeApp() {
+  function makeApp(secondary?: WorkspaceRuntime) {
     const app = express();
     app.use(express.json());
     const registry = createWorkspaceRegistry([
@@ -163,6 +185,7 @@ describe('session search routes integration', () => {
         workspaceCwd,
         runtimeBaseDir: runtimeDir,
       }),
+      ...(secondary ? [secondary] : []),
     ]);
     registerSessionSearchStreamRoutes(app, { workspaceRegistry: registry });
     registerSessionRoutes(app, {
@@ -183,6 +206,84 @@ describe('session search routes integration', () => {
     });
     return app;
   }
+
+  it.each([
+    {
+      lifetime: 'current',
+      startTime: '2026-07-08T00:06:00Z',
+      verdict: undefined,
+    },
+    {
+      lifetime: 'previous',
+      startTime: '2026-07-08T00:04:00Z',
+      verdict: 'running',
+    },
+  ])(
+    'grades a secondary workspace search hit with a $lifetime-lifetime shell',
+    async ({ startTime, verdict }) => {
+      const cwd = path.join(tmpRoot, 'secondary-workspace');
+      const baseDir = path.join(tmpRoot, 'secondary-runtime');
+      await fs.mkdir(cwd);
+      const sessionId = await writeSession(
+        1,
+        {
+          title: 'qdrant indexing pipeline',
+          mtimeMs: Date.parse('2026-07-08T00:00:00Z'),
+        },
+        { cwd, baseDir },
+      );
+      const shellsDir = path.join(
+        baseDir,
+        'tmp',
+        getProjectHash(cwd),
+        'background-shells',
+        sessionId,
+      );
+      await fs.mkdir(shellsDir, { recursive: true });
+      await fs.writeFile(
+        path.join(shellsDir, 'shell-bg_route.status'),
+        JSON.stringify({
+          id: 'bg_route',
+          status: 'running',
+          command: 'npm run dev',
+          cwd,
+          startTime,
+          updatedAt: startTime,
+          pid: 4321,
+        }),
+      );
+      const secondary = {
+        ...makeRuntime({
+          workspaceId: 'secondary-id',
+          workspaceCwd: cwd,
+          runtimeBaseDir: baseDir,
+        }),
+        primary: false,
+      };
+      vi.mocked(secondary.bridge.listWorkspaceSessions).mockReturnValue([
+        {
+          sessionId,
+          workspaceCwd: cwd,
+          createdAt: '2026-07-08T00:05:00Z',
+          clientCount: 1,
+          hasActivePrompt: false,
+          hasRunningBackgroundTasks: true,
+        },
+      ]);
+
+      const res = await request(makeApp(secondary)).get(
+        '/workspace/secondary-id/sessions/search?q=qdrant',
+      );
+
+      expect(res.status).toBe(200);
+      const hit = res.body.results.find(
+        (result: { session: { sessionId: string } }) =>
+          result.session.sessionId === sessionId,
+      );
+      expect(hit).toBeDefined();
+      expect(hit?.session.detachedBackgroundWork).toBe(verdict);
+    },
+  );
 
   it('spends the Phase A metadata quota only on matching sourceType rows', async () => {
     const base = Date.parse('2026-12-10T00:00:00Z');

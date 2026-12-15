@@ -438,8 +438,16 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
       const archiveButton = button('Archive');
       expect(deleteButton?.disabled).toBe(true);
       expect(deleteButton?.title).toBe(deleteReason);
+      expect(
+        deleteButton?.querySelector('[data-web-shell-action-disabled-reason]')
+          ?.textContent,
+      ).toBe(deleteReason);
       expect(archiveButton?.disabled).toBe(true);
       expect(archiveButton?.title).toBe(archiveReason);
+      expect(
+        archiveButton?.querySelector('[data-web-shell-action-disabled-reason]')
+          ?.textContent,
+      ).toBe(archiveReason);
     },
   );
 

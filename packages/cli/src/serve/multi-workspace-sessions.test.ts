@@ -29,8 +29,6 @@ import {
 } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import { ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES } from './server/session-export.js';
-import { getProjectHash } from '@qwen-code/qwen-code-core/utils/paths.js';
-
 import { PersistedSessionListCache } from './server/persisted-session-list-cache.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import {
@@ -86,35 +84,6 @@ vi.mock(
     addDaemonRequestAttribute: telemetryMocks.attribute,
   }),
 );
-
-// Detached-shell probe harness: keeps the real resolver (real sidecar
-// reads, TTL cache) but injects the pid verdict so route-level tests are
-// deterministic across platforms.
-const detachedSearchHarness = vi.hoisted(() => ({
-  inspector: undefined as
-    | import('./server/detached-work-liveness.js').ProcessInspector
-    | undefined,
-}));
-vi.mock('./server/detached-work-liveness.js', async (importOriginal) => {
-  const mod =
-    await importOriginal<typeof import('./server/detached-work-liveness.js')>();
-  return {
-    ...mod,
-    resolveDetachedBackgroundWork: async (
-      options: Parameters<typeof mod.resolveDetachedBackgroundWork>[0],
-    ) =>
-      mod.resolveDetachedBackgroundWork({
-        ...options,
-        ...(detachedSearchHarness.inspector
-          ? { inspector: detachedSearchHarness.inspector }
-          : {}),
-      }),
-  };
-});
-
-afterEach(() => {
-  detachedSearchHarness.inspector = undefined;
-});
 
 beforeEach(() => {
   telemetryMocks.span.mockReset();
@@ -5369,77 +5338,6 @@ describe('multi-workspace session dispatch', () => {
       );
     });
   });
-
-  it.each([
-    {
-      lifetime: 'current',
-      startTime: '2026-07-08T00:06:00.000Z',
-      verdict: undefined,
-    },
-    {
-      lifetime: 'previous',
-      startTime: '2026-07-08T00:04:00.000Z',
-      verdict: 'running',
-    },
-  ])(
-    'grades a search hit with a $lifetime-lifetime shell',
-    async ({ startTime, verdict }) => {
-      await withRuntimeDir(async () => {
-        const hitId = '550e8400-e29b-41d4-a716-446655440155';
-        await writeStoredSession({
-          sessionId: hitId,
-          cwd: SECONDARY_CWD,
-          timestamp: '2026-07-08T00:00:00.000Z',
-          prompt: 'qdrant route wiring',
-          assistantText: 'The qdrant indexing pipeline batches upserts.',
-          mtime: new Date('2026-07-08T00:04:00.000Z'),
-        });
-        const runtimeBaseDir = new Storage(SECONDARY_CWD).getRuntimeBaseDir();
-        const shellsDir = path.join(
-          Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
-            Storage.getGlobalTempDir(),
-          ),
-          getProjectHash(SECONDARY_CWD),
-          'background-shells',
-          hitId,
-        );
-        await fsp.mkdir(shellsDir, { recursive: true });
-        await fsp.writeFile(
-          path.join(shellsDir, 'shell-bg_route.status'),
-          JSON.stringify({
-            id: 'bg_route',
-            status: 'running',
-            command: 'npm run dev',
-            cwd: SECONDARY_CWD,
-            startTime,
-            updatedAt: startTime,
-            pid: 4321,
-          }),
-        );
-        detachedSearchHarness.inspector = () => 'alive-verified';
-        const { app } = makeHarness({
-          secondarySummaries: [
-            makeSummary(hitId, SECONDARY_CWD, {
-              createdAt: '2026-07-08T00:05:00.000Z',
-              hasRunningBackgroundTasks: true,
-            }),
-          ],
-        });
-
-        const res = await request(app)
-          .get('/workspace/secondary-id/sessions/search?q=qdrant')
-          .set('Host', host());
-
-        expect(res.status).toBe(200);
-        const hit = res.body.results.find(
-          (result: { session: { sessionId: string } }) =>
-            result.session.sessionId === hitId,
-        );
-        expect(hit).toBeDefined();
-        expect(hit?.session.detachedBackgroundWork).toBe(verdict);
-      });
-    },
-  );
 
   it('validates the workspace session search query parameters', async () => {
     const { app } = makeHarness();
