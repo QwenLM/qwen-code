@@ -277,10 +277,10 @@ export function formatThreadPrefillPrompt(
         count: thread.commentCount,
       }),
     );
-  } else if (thread.commentCount > 1) {
+  } else if (thread.commentCount > 1 && !thread.latestComment) {
     lines.push(
       t('prDiscussion.prefill.omittedLaterNote', {
-        count: thread.commentCount - 1,
+        count: thread.commentCount - (thread.latestComment ? 2 : 1),
       }),
     );
   }

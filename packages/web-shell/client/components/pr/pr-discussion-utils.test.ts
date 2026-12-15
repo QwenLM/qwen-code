@@ -125,6 +125,27 @@ describe('formatThreadPrefillPrompt omission disclosure', () => {
     );
     expect(prompt).not.toContain('only the first and latest are included');
   });
+
+  it('does not claim omission when a two-comment thread includes its latest reply', () => {
+    const prompt = formatThreadPrefillPrompt(
+      makeDiscussion(),
+      makeThread({
+        commentCount: 2,
+        latestComment: {
+          id: 'PRRC_2',
+          author: 'reviewer',
+          createdAt: '2026-12-13T04:30:00Z',
+          url: 'https://github.com/QwenLM/qwen-code/pull/42#discussion_r2',
+          body: 'Latest published reply.',
+          truncated: false,
+        },
+      }),
+      t,
+    );
+    expect(prompt).not.toContain('only the first is included');
+    expect(prompt).not.toContain('only the first and latest are included');
+    expect(prompt).toContain('Latest published reply.');
+  });
 });
 
 describe('parseInspectableGitHubPr hardening', () => {

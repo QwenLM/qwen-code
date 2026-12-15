@@ -368,3 +368,103 @@ describe('R5 structural and error-mapping regressions', () => {
     }
   });
 });
+
+describe('R6 markdown structure and fence regressions', () => {
+  const verifyHeader = [
+    '<!-- qwen-triage:verify -->',
+    '<!-- qwen-triage:verify-head=16cf5e301053 -->',
+    '<!-- qwen-triage:verify-verdict=failed:findings -->',
+    '**Sandboxed verification: ❌ not passed — findings detected**',
+    '',
+  ];
+  const reportOf = (lines: string[]) =>
+    parsePullRequestDiscussionResponse(
+      makeGraphqlPayload({
+        comments: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            {
+              id: 'IC_r6',
+              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r6',
+              createdAt: '2026-12-13T04:10:00Z',
+              author: { __typename: 'User', login: 'qwen-code-review-bot' },
+              authorAssociation: 'COLLABORATOR',
+              body: [...verifyHeader, ...lines].join('\n'),
+            },
+          ],
+        },
+      }),
+      '2026-12-13T05:00:00Z',
+    ).verificationReport;
+
+  it('extracts findings under a setext Findings heading and keeps them out of the summary', () => {
+    const report = reportOf([
+      'Verification passed.',
+      '',
+      'Findings',
+      '--------',
+      '- F1: real finding.',
+    ]);
+    expect(report?.findingsMarkdown).toContain('- F1: real finding.');
+    expect(report?.summaryMarkdown).toContain('Verification passed.');
+    expect(report?.summaryMarkdown).not.toContain('F1: real finding.');
+  });
+
+  it('recognizes inline-code and post-stray-backtick Findings headings', () => {
+    const inline = reportOf([
+      'Intro paragraph.',
+      '',
+      '## `Findings`',
+      '- F1: inline code heading finding.',
+    ]);
+    expect(inline?.findingsMarkdown).toContain(
+      'F1: inline code heading finding.',
+    );
+    expect(inline?.summaryMarkdown).not.toContain(
+      'F1: inline code heading finding.',
+    );
+
+    const stray = reportOf([
+      'Intro `stray',
+      '## Findings',
+      '- F2: finding after a stray backtick line.',
+    ]);
+    expect(stray?.findingsMarkdown).toContain(
+      'F2: finding after a stray backtick line.',
+    );
+    expect(stray?.summaryMarkdown).not.toContain(
+      'F2: finding after a stray backtick line.',
+    );
+  });
+
+  it('keeps a fold body that mentions a closing details tag in prose', () => {
+    const report = reportOf([
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '本次改动保证折叠以 </details> 结束。',
+      '后续正文保留。',
+      '</details>',
+    ]);
+    expect(report?.summaryMarkdown).toContain(
+      '本次改动保证折叠以 </details> 结束。',
+    );
+    expect(report?.summaryMarkdown).toContain('后续正文保留。');
+  });
+
+  it('closes a list-nested fence with a column-0 body before the trailing severity marker', () => {
+    expect(
+      parseThreadSeverity(
+        [
+          'Example:',
+          '',
+          '- item',
+          '    ~~~',
+          'body at column zero',
+          '    ~~~',
+          '',
+          '<!-- qwen-review critical -->',
+        ].join('\n'),
+      ),
+    ).toBe('critical');
+  });
+});

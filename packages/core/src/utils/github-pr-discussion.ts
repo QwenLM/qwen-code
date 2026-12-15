@@ -5,6 +5,7 @@
  */
 
 import { existsSync } from 'node:fs';
+import { Lexer, type Token, type Tokens } from 'marked';
 import { findGitRoot } from './gitUtils.js';
 import {
   canonicalGhRepoArg,
@@ -517,31 +518,33 @@ function updateFenceState(
   current: FenceState | null,
   inList: boolean,
 ): { next: FenceState | null; isFenceLine: boolean } {
-  if (indentColumns(line) >= 4 && !inList) {
+  const trimmed = line.trimStart();
+  if (current) {
+    // An open fence always closes on its closer: test the closer before the
+    // indented-code rejection so list-nested fences with column-0 bodies end.
+    const closePattern = current.char === '`' ? /^`{3,}\s*$/ : /^~{3,}\s*$/;
+    if (closePattern.test(trimmed)) {
+      const count = trimmed.trimEnd().length;
+      if (count >= current.length) {
+        return { next: null, isFenceLine: true };
+      }
+    }
     return { next: current, isFenceLine: false };
   }
-  const trimmed = line.trimStart();
-  if (!current) {
-    const openMatch = /^(`{3,}|~{3,})/.exec(trimmed);
-    if (openMatch) {
-      const token = openMatch[1]!;
-      const char = token[0] as '`' | '~';
-      // Backtick info strings cannot contain backticks in CommonMark.
-      if (char === '`' && trimmed.slice(token.length).includes('`')) {
-        return { next: null, isFenceLine: false };
-      }
-      return { next: { char, length: token.length }, isFenceLine: true };
-    }
+  if (indentColumns(line) >= 4 && !inList) {
     return { next: null, isFenceLine: false };
   }
-  const closePattern = current.char === '`' ? /^`{3,}\s*$/ : /^~{3,}\s*$/;
-  if (closePattern.test(trimmed)) {
-    const count = trimmed.trimEnd().length;
-    if (count >= current.length) {
-      return { next: null, isFenceLine: true };
+  const openMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+  if (openMatch) {
+    const token = openMatch[1]!;
+    const char = token[0] as '`' | '~';
+    // Backtick info strings cannot contain backticks in CommonMark.
+    if (char === '`' && trimmed.slice(token.length).includes('`')) {
+      return { next: null, isFenceLine: false };
     }
+    return { next: { char, length: token.length }, isFenceLine: true };
   }
-  return { next: current, isFenceLine: false };
+  return { next: null, isFenceLine: false };
 }
 
 function collectNonCodeLines(markdown: string): string[] {
@@ -584,6 +587,32 @@ function parseLegacyVerificationVerdict(
 
   if (headline) {
     const lower = headline.toLowerCase();
+    const labelMatch =
+      /\*\*sandboxed verification(?:\s*[:—-]\s*|\s+)([\s\S]*?)(?:\*\*|$)/i.exec(
+        headline,
+      );
+    const label = (labelMatch?.[1] ?? '')
+      .replace(/^[^\p{L}\p{N}/]+/u, '')
+      .trim()
+      .toLowerCase();
+    // Ordered prefix probes for the legacy headlines the early verify lane
+    // published behind qwen-triage:verify without a verdict marker. Unknown
+    // forms stay inconclusive below; prose "is running" stays unmatched here.
+    if (/^(?:fail|failed|build failed)\b/.test(label)) {
+      return { status: 'failed', reason: 'build_failed' };
+    }
+    if (/^findings\b/.test(label)) {
+      return { status: 'failed', reason: 'findings' };
+    }
+    if (/^(?:cancelled|canceled)\b/.test(label)) {
+      return { status: 'incomplete', reason: 'cancelled' };
+    }
+    if (/^(?:n\/a|not applicable)\b/.test(label)) {
+      return { status: 'incomplete', reason: 'skipped' };
+    }
+    if (/^infrastructure failure\b/.test(label)) {
+      return { status: 'incomplete', reason: 'infra_error' };
+    }
     if (lower.includes('not passed')) {
       if (
         isFlakyMarker ||
@@ -703,7 +732,11 @@ interface DetailsBlock {
  * original text. With `keepComments`, HTML comments survive the mask so
  * trailing machine markers can still be located outside code regions.
  */
-function maskForStructure(raw: string, keepComments = false): string {
+function maskForStructure(
+  raw: string,
+  keepComments = false,
+  maskInlineCode = true,
+): string {
   const lines = raw.split('\n');
   const out: string[] = [];
   let fence: FenceState | null = null;
@@ -715,8 +748,10 @@ function maskForStructure(raw: string, keepComments = false): string {
     // sit on an indented / quoted / fence-looking line; only the char loop may
     // decide where it ends, so whole-line masks must not preempt it.
     if (!inComment && !openTicks) {
-      if (/^\s*(?:[-*+]|\d+[.)])\s/.test(line)) inList = true;
-      else if (line.trim() && indentColumns(line) < 4) inList = false;
+      if (!fence) {
+        if (/^\s*(?:[-*+]|\d+[.)])\s/.test(line)) inList = true;
+        else if (line.trim() && indentColumns(line) < 4) inList = false;
+      }
       const { next, isFenceLine } = updateFenceState(line, fence, inList);
       if (isFenceLine) {
         fence = next;
@@ -740,7 +775,9 @@ function maskForStructure(raw: string, keepComments = false): string {
     let pos = 0;
     // CommonMark code spans cannot cross a blank line; an unmatched opener
     // must not mask the rest of the comment (headings included).
-    if (openTicks && line.trim() === '') openTicks = null;
+    if (maskInlineCode && openTicks && line.trim() === '') {
+      openTicks = null;
+    }
     while (pos < line.length) {
       if (inComment) {
         const close = line.indexOf('-->', pos);
@@ -756,7 +793,7 @@ function maskForStructure(raw: string, keepComments = false): string {
         }
         continue;
       }
-      if (openTicks) {
+      if (maskInlineCode && openTicks) {
         const idx = line.indexOf(openTicks, pos);
         if (idx === -1) {
           masked += ' '.repeat(line.length - pos);
@@ -776,7 +813,7 @@ function maskForStructure(raw: string, keepComments = false): string {
         openTicks = null;
         continue;
       }
-      if (line[pos] === '`') {
+      if (maskInlineCode && line[pos] === '`') {
         let end = pos;
         while (end < line.length && line[end] === '`') end += 1;
         const ticks = line.slice(pos, end);
@@ -835,12 +872,34 @@ interface FoldRange {
  * folds uniformly, because structure is read from tag tokens rather than
  * inferred from line shapes.
  */
+function isFoldTagAtStructureBoundary(
+  line: string,
+  start: number,
+  end: number,
+): boolean {
+  const prefix = line.slice(0, start);
+  if (line.slice(end).trim() === '') return true;
+  return prefix.replace(/<details\b[^>]*>|<\/details>/gi, '').trim() === '';
+}
+
 function findFoldRanges(masked: string): FoldRange[] {
   const ranges: FoldRange[] = [];
   const stack: Array<{ openStart: number; openEnd: number }> = [];
   const re = /<details\b[^>]*>|<\/details>/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(masked))) {
+    const lineStart = masked.lastIndexOf('\n', m.index - 1) + 1;
+    let lineEnd = masked.indexOf('\n', m.index);
+    if (lineEnd === -1) lineEnd = masked.length;
+    if (
+      !isFoldTagAtStructureBoundary(
+        masked.slice(lineStart, lineEnd),
+        m.index - lineStart,
+        m.index - lineStart + m[0].length,
+      )
+    ) {
+      continue;
+    }
     if (m[0][1] === '/') {
       const open = stack.pop();
       if (open) {
@@ -933,8 +992,71 @@ function extractPreferredChineseSummary(markdown: string): string | undefined {
   return undefined;
 }
 
+interface MarkdownHeading {
+  line: number;
+  endLine: number;
+  level: number;
+  title: string;
+}
+
+function inlineTokenText(tok: Token): string {
+  if (tok.type === 'html') return '';
+  const children = (tok as { tokens?: Token[] }).tokens;
+  if (Array.isArray(children) && children.length > 0) {
+    return children.map(inlineTokenText).join('');
+  }
+  const text = (tok as { text?: unknown }).text;
+  return typeof text === 'string' ? text : '';
+}
+
 /**
- * Extracts a Markdown section body using the masked projection for heading
+ * Heading structure comes from marked tokens (ATX, setext and inline-code
+ * headings alike) mapped back to line numbers, with fence/comment lines
+ * excluded through the code-only projection.
+ */
+function collectMarkdownHeadings(raw: string): Map<number, MarkdownHeading> {
+  const headings = new Map<number, MarkdownHeading>();
+  const codeMaskedLines = maskForStructure(raw, false, false).split('\n');
+  const lineStarts: number[] = [0];
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw[i] === '\n') lineStarts.push(i + 1);
+  }
+  const lineOf = (offset: number): number => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid]! <= offset) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  let offset = 0;
+  for (const tok of Lexer.lex(raw) as Token[]) {
+    const rawTok = tok.raw ?? '';
+    if (tok.type === 'heading' && rawTok) {
+      const heading = tok as Tokens.Heading;
+      const line = lineOf(offset);
+      if (codeMaskedLines[line]?.trim()) {
+        const content = rawTok.replace(/\n+$/, '');
+        const endLine = lineOf(offset + Math.max(0, content.length - 1));
+        const title = (
+          Array.isArray(heading.tokens) && heading.tokens.length > 0
+            ? heading.tokens.map(inlineTokenText).join('')
+            : (heading.text ?? '')
+        )
+          .replace(/^`+|`+$/g, '')
+          .trim();
+        headings.set(line, { line, endLine, level: heading.depth, title });
+      }
+    }
+    offset += rawTok.length;
+  }
+  return headings;
+}
+
+/**
+ * Extracts a Markdown section body using marked headings for heading
  * detection and the fold tokenizer for enclosure, so headings inside folds or
  * code never terminate capture and sibling headings outside folds do.
  */
@@ -945,7 +1067,6 @@ function extractMarkdownSection(
   const raw = normalizeNewlines(markdown);
   const masked = maskForStructure(raw);
   const rawLines = raw.split('\n');
-  const maskedLines = masked.split('\n');
   const lineStarts: number[] = [];
   let off = 0;
   for (const l of rawLines) {
@@ -966,6 +1087,7 @@ function extractMarkdownSection(
     openLine: lineOf(f.openStart),
     closeLine: lineOf(f.closeStart),
   }));
+  const headings = collectMarkdownHeadings(raw);
   let capturingLevel: number | null = null;
   let capturingStartLine = -1;
   let enclosingEndLine: number | null = null;
@@ -973,10 +1095,8 @@ function extractMarkdownSection(
 
   for (let i = 0; i < rawLines.length; i += 1) {
     if (capturingLevel !== null && enclosingEndLine === i) break;
-    const headingMatch = /^(#{1,6})\s+(.+?)\s*#*$/.exec(maskedLines[i]!.trim());
-    if (headingMatch) {
-      const level = headingMatch[1]!.length;
-      const title = headingMatch[2]!.trim();
+    const heading = headings.get(i);
+    if (heading) {
       if (capturingLevel !== null) {
         const insideFold = folds.some(
           (f) =>
@@ -984,12 +1104,15 @@ function extractMarkdownSection(
             i > f.openLine &&
             i < f.closeLine,
         );
-        if (!insideFold && level <= capturingLevel) break;
-        captured.push(rawLines[i]!);
+        if (!insideFold && heading.level <= capturingLevel) break;
+        for (let j = i; j <= heading.endLine; j += 1) {
+          captured.push(rawLines[j]!);
+        }
+        i = heading.endLine;
         continue;
       }
-      if (headingPattern.test(title)) {
-        capturingLevel = level;
+      if (headingPattern.test(heading.title)) {
+        capturingLevel = heading.level;
         capturingStartLine = i;
         let innerEnd: number | null = null;
         for (const f of folds) {
@@ -999,6 +1122,7 @@ function extractMarkdownSection(
           }
         }
         enclosingEndLine = innerEnd;
+        i = heading.endLine;
         continue;
       }
     }
@@ -1062,7 +1186,6 @@ function stripLeadingMetricLines(
 }
 
 const FINDINGS_HEADING_RE = /^(?:findings\b|发现)/i;
-const FINDINGS_LINE_RE = /^#{1,6}\s+(?:findings\b|发现)/i;
 
 function extractEnglishSummaryFallback(bodyAfterHeader: string): string {
   const withoutDetails = stripDetailsBlocks(bodyAfterHeader);
@@ -1074,11 +1197,13 @@ function extractEnglishSummaryFallback(bodyAfterHeader: string): string {
     return stripLeadingMetricLines(explicitSummary);
   }
 
-  const rawLines = normalizeNewlines(withoutDetails).split('\n');
-  const maskedLines = maskForStructure(rawLines.join('\n')).split('\n');
+  const normalized = normalizeNewlines(withoutDetails);
+  const rawLines = normalized.split('\n');
+  const headings = collectMarkdownHeadings(normalized);
   const out: string[] = [];
   for (let i = 0; i < rawLines.length; i += 1) {
-    if (FINDINGS_LINE_RE.test(maskedLines[i]!.trim())) break;
+    const heading = headings.get(i);
+    if (heading && FINDINGS_HEADING_RE.test(heading.title)) break;
     out.push(rawLines[i]!);
   }
   const stripped = stripLeadingMetricLines(out.join('\n').trim());

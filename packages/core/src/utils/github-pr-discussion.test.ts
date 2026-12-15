@@ -477,6 +477,31 @@ describe('verification report extraction & author trust gate', () => {
         'incomplete',
         'infra_error',
       ],
+      [
+        '<!-- qwen-triage:verify -->\n**Sandboxed verification: fail**',
+        'failed',
+        'build_failed',
+      ],
+      [
+        '<!-- qwen-triage:verify -->\n**Sandboxed verification: cancelled**',
+        'incomplete',
+        'cancelled',
+      ],
+      [
+        '<!-- qwen-triage:verify -->\n**Sandboxed verification: n/a**',
+        'incomplete',
+        'skipped',
+      ],
+      [
+        '<!-- qwen-triage:verify -->\n**Sandboxed verification: infrastructure failure**',
+        'incomplete',
+        'infra_error',
+      ],
+      [
+        '<!-- qwen-triage:verify -->\n**Sandboxed verification: findings reported (agent verdict)**',
+        'failed',
+        'findings',
+      ],
     ];
 
     for (const [body, expectedStatus, expectedReason] of cases) {
