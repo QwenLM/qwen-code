@@ -235,6 +235,14 @@ describe('workspace session model policy', () => {
       userSettings,
       isWorkspaceTrusted: () => false,
     });
+    const untrustedGet = await request(untrusted.app)
+      .get('/workspace/settings')
+      .expect(200);
+    const untrustedKeys = untrustedGet.body.settings.map(
+      (row: { key: string }) => row.key,
+    );
+    expect(untrustedKeys).not.toContain(primary);
+    expect(untrustedKeys).not.toContain(child);
     await request(untrusted.app)
       .post('/workspace/settings')
       .send({ key: child, scope: 'workspace', value: pin })
@@ -263,6 +271,17 @@ describe('workspace session model policy', () => {
         'bad\nmodel',
       ),
     ).rejects.toThrow(/unavailable/);
+    launcher.stop();
+  });
+  it('honors explicit selection under inherit when the parent cannot be confirmed', async () => {
+    const { launcher, fake } = setup('inherit');
+    vi.mocked(fake.bridge.getSessionContextStatus).mockResolvedValue({
+      state: {},
+    } as never);
+    await launcher.launch({ ...info, model: 'other(openai)' });
+    expect(fake.spawns[0]).toMatchObject({
+      startupConfig: { modelServiceId: 'other(openai)' },
+    });
     launcher.stop();
   });
   it('validates policy writes with a version-tolerant snapshot', () => {
