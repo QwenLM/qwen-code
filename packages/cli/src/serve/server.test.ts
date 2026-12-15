@@ -1095,6 +1095,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_session_live_state_batch',
   'restart_recovery',
   'workspace_session_metadata',
+  'session_pr_actions',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',
@@ -1105,6 +1106,7 @@ const EXPECTED_STAGE1_FEATURES = [
   // endpoint exists; the WS errors if no voice model is configured.
   'voice_transcribe',
   'session_search_stream',
+  'session_automatic_memory_opt_out',
 ] as const;
 
 // Issue #4175 PR 15. `require_auth` is registered but conditionally
@@ -1208,6 +1210,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'non_blocking_prompt' &&
       f !== 'session_language' &&
       f !== 'session_message_deletion' &&
+      f !== 'session_pr_actions' &&
       f !== 'session_rewind' &&
       f !== 'workspace_hooks' &&
       f !== 'session_hooks' &&
@@ -1243,7 +1246,8 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'voice_transcribe' &&
       f !== 'realtime_voice' &&
       f !== 'realtime_voice_web' &&
-      f !== 'session_search_stream',
+      f !== 'session_search_stream' &&
+      f !== 'session_automatic_memory_opt_out',
   ),
   'workspace_settings',
   'workspace_model_preferences',
@@ -1335,6 +1339,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'restart_recovery',
   'workspace_session_metadata',
   'session_pr_refresh',
+  'session_pr_actions',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',
@@ -1350,6 +1355,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'realtime_voice_web',
   'web_terminal',
   'session_search_stream',
+  'session_automatic_memory_opt_out',
 ] as const;
 
 interface FakeBridgeOpts {
@@ -4048,7 +4054,10 @@ describe('createServeApp', () => {
       // predicate must be false, otherwise the tag would fail the
       // "default-off" property baseline tags get for free.
       for (const [feature, predicate] of CONDITIONAL_SERVE_FEATURES) {
-        if (feature === 'session_message_deletion') {
+        if (
+          feature === 'session_message_deletion' ||
+          feature === 'session_pr_actions'
+        ) {
           expect(predicate({ hostedHarness: true })).toBe(false);
           expect(predicate({})).toBe(true);
           expect(

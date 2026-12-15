@@ -6,6 +6,7 @@
 
 import type { DaemonStatusResponse } from '../serve/daemon-status.js';
 import { commandMetadata } from './command-metadata.js';
+import { createDaemonCleanupCommand } from './daemon-cleanup.js';
 import { daemonLinkCommand } from './daemon-link.js';
 import { daemonWorkspaceCommand } from './daemon-workspace.js';
 // Identity helpers live in serve/ so daemon-workspace can share them without a
@@ -1995,6 +1996,9 @@ export const daemonCommand: CommandModule = {
       .command(stopCommand)
       .command(restartCommand)
       .command(tokenCommand)
+      .command(
+        createDaemonCleanupCommand(listenerIdentityVerified, probeHealth),
+      )
       .command(daemonLinkCommand)
       .command(daemonWorkspaceCommand)
       .demandCommand(1, 'You need at least one command before continuing.')
