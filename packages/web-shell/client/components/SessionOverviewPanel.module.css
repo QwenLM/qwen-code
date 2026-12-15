@@ -2,7 +2,11 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   color: var(--foreground);
 }
 
@@ -18,7 +22,11 @@
 .notice {
   padding: 8px 12px;
   border-radius: 8px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
   color: var(--warning-color);
   background: color-mix(in srgb, var(--warning-color) 12%, transparent);
 }
@@ -34,7 +42,11 @@
   padding: 24px 12px;
   text-align: center;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 /* The "Current" tag on the active session — green so it stands out from the
@@ -62,7 +74,10 @@
   gap: 3px;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 500;
   line-height: 1.35;
   white-space: nowrap;

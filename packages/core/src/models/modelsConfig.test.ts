@@ -1137,6 +1137,7 @@ describe('ModelsConfig', () => {
     expect(gc.model).toBe('coder-model');
     expect(gc.apiKey).toBe('QWEN_OAUTH_DYNAMIC_TOKEN');
     expect(gc.baseUrl).toBe('DYNAMIC_QWEN_OAUTH_BASE_URL');
+    expect(gc.contextWindowSize).toBe(1_000_000);
     expect(gc.apiKeyEnvKey).toBeUndefined();
   });
 

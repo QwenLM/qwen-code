@@ -2,6 +2,11 @@
   min-width: 0;
   max-width: 720px;
   margin-inline: auto;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
 }
 
 .toolbar {
@@ -32,7 +37,10 @@
   flex-wrap: wrap;
   margin-bottom: 8px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
 }
 
