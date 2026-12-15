@@ -97,6 +97,7 @@ import {
   parseHostedHarnessPlacement,
 } from '../hosted-harness-instance.js';
 import { createHostedLoopFireClassifier } from '../hosted-harness-model.js';
+import { hostedRecoveryImages } from '../hosted-harness-profile.js';
 import {
   hostedConfigScopedOwnerId,
   HostedHookSession,
@@ -1865,6 +1866,7 @@ export function registerHostedSessionOpenRoutes({
       sessionId,
     };
     let stores: ReturnType<typeof createHttpManagedSessionStores>;
+    const recoveryImages = hostedRecoveryImages();
     try {
       stores = createHttpManagedSessionStores({
         baseUrl: store.baseUrl,
@@ -1878,6 +1880,7 @@ export function registerHostedSessionOpenRoutes({
           ? {}
           : { allowInsecureHttp: store.allowInsecureHttp }),
         ...(isServeDebugMode() ? { fetchFn: hostedTurnStoreFetch } : {}),
+        ...(recoveryImages === undefined ? {} : { recoveryImages }),
       });
     } catch (cause) {
       debugLogger.warn('managed session store descriptor refused:', cause);

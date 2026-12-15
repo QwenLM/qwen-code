@@ -51,7 +51,6 @@ import {
   type ManagedSessionCommitMarker,
   type ManagedSessionDurableRef,
   type ManagedSessionEvent,
-  type ManagedSessionEventInterner,
   type ManagedSessionHeader,
   type ManagedSessionKey,
 } from './managed-session-records.js';
@@ -95,10 +94,15 @@ import {
   HOSTED_TOOL_RESULT_RESOURCE_LIMITS,
   type DurableToolResultResourceStore,
 } from './resource-tool-result-store.js';
+import type { ManagedRecoveryImage } from './managed-recovery-image.js';
+import {
+  restoreWithRecoveryImage,
+  type RecoveryImageDescriptor,
+  type RecoveryImageTracker,
+} from './http-managed-session-store-recovery-image.js';
 import {
   ManagedSessionCommitRejectedError,
   ManagedSessionIdempotencyConflictError,
-  decodeManagedSessionJournalLine,
   scanManagedSessionJournal,
   scanManagedSessionJournalLines,
   type ManagedSessionActivationLease,
@@ -113,16 +117,21 @@ import {
   type ManagedSessionWakeStamp,
 } from './managed-session-storage.js';
 import {
+  ManagedSessionStoreHttpError,
+  ManagedSessionStoreTransportError,
   asArray,
   asRecord,
   boolean,
   corrupt,
   decodeBase64,
+  decodeLines,
+  decodeRecords,
   digest,
   nullableDigest,
   nullableString,
   parseRestoreHead,
   parseWriterGrant,
+  readBoundedBody,
   readBoundedStoreJson,
   readHttpError,
   safeCounter,
@@ -195,6 +204,8 @@ export interface HttpManagedSessionStoreOptions {
    * without this flag.
    */
   readonly allowInsecureHttp?: boolean;
+  /** How recovery images are used: publish, shadow or read. Off if absent. */
+  readonly recoveryImages?: 'publish' | 'shadow' | 'read';
 }
 
 export interface ManagedSessionLifecycleAuthority {
@@ -414,28 +425,7 @@ export interface HttpToolPublicationOwner {
   rememberAdmission(publicationId: string, ref: ManagedSessionDurableRef): void;
 }
 
-export class ManagedSessionStoreHttpError extends ManagedSessionRecordError {
-  constructor(
-    readonly status: number,
-    readonly remoteCode: string,
-    message: string,
-    readonly contentionExhausted?: boolean,
-    // The envelope's other scalar fields, such as the limit a refusal names.
-    readonly details?: Readonly<Record<string, string | number | boolean>>,
-    // The refusing store route ("POST /writers:renew", "GET /restore", …).
-    // The public message is shared across server predicates (review
-    // #14522), so the route travels in its own field.
-    readonly route?: string,
-  ) {
-    super(message);
-    this.name = 'ManagedSessionStoreHttpError';
-  }
-  // Sanitized writer-vs-store-head pairing captured at the moment of the
-  // refusal (review #14522), when the refusal carried that context.
-  writerRefusalContext?: string;
-}
-
-export class ManagedSessionStoreTransportError extends ManagedSessionRecordError {}
+export { ManagedSessionStoreHttpError, ManagedSessionStoreTransportError };
 
 /**
  * The fixed-interval /loop definition the internal `automations:create`
@@ -994,10 +984,11 @@ class HttpManagedSessionJournalHandle implements ManagedSessionJournalHandle {
     return this.client.blockRecovery(request);
   }
 
-  seal(
+  async seal(
     _commit?: ManagedSessionCommitProof,
     wake?: ManagedSessionWakeStamp,
   ): Promise<void> {
+    await this.client.publishRecoveryImage();
     return this.client.seal(wake);
   }
 
@@ -1338,7 +1329,7 @@ class ManagedSessionStoreHttpClient {
 
   readonly sessionKey: ManagedSessionKey;
   private readonly baseUrl: string;
-  private readonly writerId: string;
+  readonly writerId: string;
   private readonly writerToken: string;
   private readonly leaseDurationMs: number;
   private readonly requestTimeoutMs: number;
@@ -1769,6 +1760,8 @@ class ManagedSessionStoreHttpClient {
     });
   }
   private readonly publicationAdmissions = new Map<string, string>();
+  private readonly recoveryImages: HttpManagedSessionStoreOptions['recoveryImages'];
+  private images: RecoveryImageTracker | undefined;
   private readonly revisionAnchors: Array<{
     readonly firstSequence: number;
     readonly journalRevision: number;
@@ -1865,6 +1858,7 @@ class ManagedSessionStoreHttpClient {
     }
     this.baseUrl = parsed.toString().replace(/\/$/, '');
     this.fetchFn = options.fetchFn ?? managedSessionStoreFetch;
+    this.recoveryImages = options.recoveryImages;
   }
 
   async acquireWriter(): Promise<void> {
@@ -1899,15 +1893,15 @@ class ManagedSessionStoreHttpClient {
 
   async readJournal(maxBytes?: number): Promise<ManagedSessionJournalScan> {
     await this.ensureWriter();
+    const mode = maxBytes === undefined ? this.recoveryImages : undefined;
     const response = asRecord(
       await this.json(
-        `/restore?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}&includeNativeSnapshot=true`,
+        `/restore?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}&includeNativeSnapshot=true${mode ? '&includeRecoveryImage=true' : ''}`,
         'GET',
       ),
       'restore head',
     );
     const head = parseRestoreHead(response);
-    const usesSnapshot = response['nativeSnapshot'] != null;
     this.requireHeadMatchesGrant(head);
     // Sanitized grant/head pair (review #14522): a restored head that
     // matches the acquired writer generation proves the previous boot's
@@ -1916,14 +1910,30 @@ class ManagedSessionStoreHttpClient {
     debugLogger.debug(
       `Managed Session Store restore head matches grant: session=${this.sessionKey.sessionId} writerId=${this.writerId} acquiredWriterGeneration=${this.requireGrant().writerGeneration} headGeneration=${head.writerGeneration} journalRevision=${head.journalRevision} committedSequence=${head.committedSequence} state=${head.state}`,
     );
+    this.images = undefined;
+    if (mode === undefined) return this.replayJournal(head, response, maxBytes);
+    const restored = await restoreWithRecoveryImage(this, mode, head, response);
+    this.images = restored.tracker;
+    return restored.scan;
+  }
+
+  async replayJournal(
+    head: RestoreHead,
+    response: Record<string, unknown>,
+    maxBytes: number | undefined,
+    image?: ManagedRecoveryImage,
+  ): Promise<ManagedSessionJournalScan> {
+    const usesSnapshot = response['nativeSnapshot'] != null;
+    const chained = usesSnapshot || image !== undefined;
     const chunks: Buffer[] = [];
     const lines: ManagedSessionJournalLine[] = [];
-    this.revisionAnchors.length = 0;
-    let afterRevision = 0;
-    let activationEpoch = 0;
-    let committedSequence = 0;
-    let lastCommitDigest: string | null = null;
-    let latestCheckpointResourceId: string | null = null;
+    this.revisionAnchors.splice(0, Infinity, ...(image?.anchors ?? []));
+    const start = image?.binding;
+    let afterRevision = start?.coveredJournalRevision ?? 0;
+    let activationEpoch = start?.activationEpoch ?? 0;
+    let committedSequence = start?.committedSequence ?? 0;
+    let lastCommitDigest = start?.lastCommitDigest ?? null;
+    let latestCheckpointResourceId = start?.latestCheckpointResourceId ?? null;
     const intern = createManagedSessionEventInterner(this.sessionKey);
     const append = (value: unknown): TransactionDescriptor => {
       const transaction = parseStoredTransaction(value);
@@ -1952,7 +1962,7 @@ class ManagedSessionStoreHttpClient {
       );
       requireStoredTransactionMatches(transaction, descriptor);
       if (
-        usesSnapshot &&
+        chained &&
         (transaction.previousCommitDigest !== lastCommitDigest ||
           (afterRevision === 0
             ? transaction.operation !== 'session.create' ||
@@ -1960,7 +1970,9 @@ class ManagedSessionStoreHttpClient {
             : transaction.operation === 'session.create' ||
               transaction.firstSequence !== committedSequence + 1))
       ) {
-        throw corrupt('snapshot transaction chain is discontinuous.');
+        throw corrupt(
+          `${image ? 'recovery image' : 'snapshot'} transaction chain is discontinuous.`,
+        );
       }
       activationEpoch = descriptor.activationEpoch;
       committedSequence = transaction.lastSequence;
@@ -2022,7 +2034,7 @@ class ManagedSessionStoreHttpClient {
     }
     const scan =
       usesSnapshot || maxBytes === undefined
-        ? scanManagedSessionJournalLines(lines, this.sessionKey)
+        ? scanManagedSessionJournalLines(lines, this.sessionKey, image?.scan)
         : scanManagedSessionJournal(
             Buffer.concat(chunks),
             this.sessionKey,
@@ -2033,7 +2045,7 @@ class ManagedSessionStoreHttpClient {
       (scan.committed !== head.committedSequence ||
         scan.lastMarkerDigest !== head.lastCommitDigest ||
         (scan.activation?.epoch ?? 0) !== head.activationEpoch ||
-        (usesSnapshot &&
+        (chained &&
           latestCheckpointResourceId !== head.latestCheckpointResourceId))
     ) {
       throw corrupt('journal bytes do not match the durable head.');
@@ -2781,9 +2793,42 @@ class ManagedSessionStoreHttpClient {
       activationEpoch: descriptor.activationEpoch,
     };
     this.recordRevisionAnchor(descriptor.firstSequence, revision);
+    this.images?.append(records, recordBytes, descriptor, revision, parsed);
     this.resources.releaseCommitted(commitResources);
     for (const ref of descriptor.refs)
       this.publicationAdmissions.delete(ref.resourceId);
+  }
+
+  /** Publishes a recovery image of the head just before the writer seals. */
+  async publishRecoveryImage(): Promise<void> {
+    if (
+      !this.sealed &&
+      !this.locallyStopped &&
+      !this.ownershipRelease &&
+      !this.retirementJoin &&
+      this.pendingAppend === undefined
+    )
+      await this.images?.publish(this, this.grant, this.revisionAnchors);
+  }
+
+  async readRecoveryImage(
+    descriptor: RecoveryImageDescriptor,
+  ): Promise<Buffer> {
+    await this.ensureWriter();
+    const path = `/recovery-images/${encodeURIComponent(descriptor.imageId)}?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}`;
+    return this.withRetry(true, 'GET', path, async (timeoutMs) =>
+      readBoundedBody(
+        await this.request(
+          path,
+          'GET',
+          undefined,
+          timeoutMs,
+          'application/octet-stream, application/json',
+        ),
+        descriptor.byteLength,
+        'recovery image',
+      ),
+    );
   }
 
   /**
@@ -2849,6 +2894,7 @@ class ManagedSessionStoreHttpClient {
           pending.descriptor.firstSequence,
           head.journalRevision,
         );
+        this.images = undefined;
         this.pendingAppend = undefined;
         this.adoptHead(head);
         return 'landed';
@@ -3321,35 +3367,7 @@ class ManagedSessionStoreHttpClient {
         timeoutMs,
         'application/octet-stream, application/json',
       );
-      if (!response.body) throw corrupt('resource response has no body.');
-      const reader = response.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let length = 0;
-      try {
-        while (true) {
-          let chunk: ReadableStreamReadResult<Uint8Array>;
-          try {
-            chunk = await reader.read();
-          } catch (error) {
-            if (error instanceof TypeError || error instanceof DOMException) {
-              throw new ManagedSessionStoreTransportError(
-                `Managed Session Store response failed: ${error.message}.`,
-              );
-            }
-            throw error;
-          }
-          if (chunk.done) break;
-          length += chunk.value.byteLength;
-          if (length > ref.byteLength) {
-            await reader.cancel();
-            throw corrupt('resource response exceeds its declared length.');
-          }
-          chunks.push(chunk.value);
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      const bytes = Buffer.concat(chunks);
+      const bytes = await readBoundedBody(response, ref.byteLength, 'resource');
       if (
         response.headers.get('X-Qwen-Resource-Kind') !== ref.kind ||
         response.headers.get('X-Qwen-Resource-Schema-Version') !==
@@ -4102,6 +4120,7 @@ class ManagedSessionStoreHttpClient {
         wakeActionParking: renewed.wakeActionParking,
         suspensionPlacementRelease: renewed.suspensionPlacementRelease,
         ephemeralTextDeltas: renewed.ephemeralTextDeltas,
+        recoveryImages: renewed.recoveryImages,
         bootLease: renewed.bootLease,
         actionParkIdleMs: renewed.actionParkIdleMs,
       };
@@ -4230,7 +4249,7 @@ class ManagedSessionStoreHttpClient {
     return this.grant;
   }
 
-  private async json(
+  async json(
     path: string,
     method: 'GET' | 'POST',
     body?: Readonly<Record<string, unknown>>,
@@ -4768,27 +4787,6 @@ function encodeRecords(records: readonly unknown[]): Buffer {
     );
   }
   return bytes;
-}
-
-function decodeRecords(bytes: Buffer): unknown[] {
-  return transactionLines(bytes).map((line) =>
-    parseManagedSessionRecordJson(line, MANAGED_SESSION_LIMITS.maxEventBytes),
-  );
-}
-
-function decodeLines(
-  bytes: Buffer,
-  intern: ManagedSessionEventInterner,
-): ManagedSessionJournalLine[] {
-  return transactionLines(bytes).map((line) =>
-    decodeManagedSessionJournalLine(line, intern),
-  );
-}
-
-function transactionLines(bytes: Buffer): string[] {
-  const text = bytes.toString('utf8');
-  if (!text.endsWith('\n')) throw corrupt('transaction is not complete JSONL.');
-  return text.slice(0, -1).split('\n');
 }
 
 function envelope(value: unknown, label: string): Record<string, unknown> {

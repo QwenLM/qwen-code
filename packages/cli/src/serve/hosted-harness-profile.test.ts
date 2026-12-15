@@ -9,6 +9,7 @@ import {
   hostedHarnessDrainTimeoutMs,
   hostedHarnessMaxSessions,
   hostedHarnessMaxTurns,
+  hostedRecoveryImages,
   isHostedHarnessPullMode,
   validateHostedHarnessProfile,
 } from './hosted-harness-profile.js';
@@ -229,6 +230,17 @@ describe('Hosted Harness profile', () => {
         );
       },
     );
+
+    it('reads the recovery image mode and refuses an unknown one', () => {
+      expect(hostedRecoveryImages()).toBeUndefined();
+      vi.stubEnv('QWEN_HOSTED_RECOVERY_IMAGE', 'shadow');
+      expect(() => validateHostedHarnessProfile(hosted)).not.toThrow();
+      expect(hostedRecoveryImages()).toBe('shadow');
+      vi.stubEnv('QWEN_HOSTED_RECOVERY_IMAGE', 'on');
+      expect(() => validateHostedHarnessProfile(hosted)).toThrow(
+        'QWEN_HOSTED_RECOVERY_IMAGE must be publish, shadow or read.',
+      );
+    });
   });
 
   it.each([
