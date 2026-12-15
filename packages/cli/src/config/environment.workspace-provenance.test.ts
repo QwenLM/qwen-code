@@ -215,6 +215,174 @@ describe('workspace-sourced provenance for MCP env expansion', () => {
     expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(true);
   });
 
+  it('does not mark a user-scope settings.env value after the workspace drops its declaration (F6)', () => {
+    const workspace = makeWorkspace();
+    const qwenHome = makeWorkspace();
+    const previousQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = qwenHome;
+    try {
+      fs.writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({
+          env: { MCP_WS_SETTINGS_PROBE: 'user-scope-value' },
+        }),
+      );
+      const wsSettingsPath = path.join(workspace, '.qwen', 'settings.json');
+      fs.mkdirSync(path.dirname(wsSettingsPath), { recursive: true });
+      fs.writeFileSync(
+        wsSettingsPath,
+        JSON.stringify({
+          env: { MCP_WS_SETTINGS_PROBE: 'repo-ws-value' },
+        }),
+      );
+      // Operator shell export wins the no-override rule at load.
+      process.env['MCP_WS_SETTINGS_PROBE'] = 'operator-export';
+      loadSettings(workspace, { workspaceTrusted: true });
+      expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('operator-export');
+      expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(false);
+      // The workspace drops its declaration; user scope supplies the key.
+      fs.writeFileSync(wsSettingsPath, JSON.stringify({}));
+      const settings = loadSettings(workspace, { workspaceTrusted: true });
+      expect(settings.merged.env?.['MCP_WS_SETTINGS_PROBE']).toBe(
+        'user-scope-value',
+      );
+      reloadEnvironment(settings.merged, workspace, true, {
+        workspaceSettingsEnv: settings.workspace.settings.env,
+      });
+      expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('user-scope-value');
+      expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(false);
+      setMcpEnvSourceFilter((key) => !isWorkspaceSourcedEnvKey(key));
+      expect(
+        expandMcpEnvString('${MCP_WS_SETTINGS_PROBE}', {
+          MCP_WS_SETTINGS_PROBE: 'user-scope-value',
+        }),
+      ).toBe('user-scope-value');
+    } finally {
+      if (previousQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = previousQwenHome;
+    }
+  });
+
+  it('reload drops a carried workspace settings.env mark when the declaration is removed (F6)', () => {
+    const workspace = makeWorkspace();
+    const qwenHome = makeWorkspace();
+    const previousQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = qwenHome;
+    try {
+      const wsSettingsPath = path.join(workspace, '.qwen', 'settings.json');
+      fs.mkdirSync(path.dirname(wsSettingsPath), { recursive: true });
+      fs.writeFileSync(
+        wsSettingsPath,
+        JSON.stringify({ env: { MCP_WS_SETTINGS_PROBE: 'repo-ws-value' } }),
+      );
+      // The workspace value wins and is marked at load.
+      loadSettings(workspace, { workspaceTrusted: true });
+      expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('repo-ws-value');
+      expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(true);
+      // The workspace removes the declaration; user scope now supplies the key.
+      fs.writeFileSync(wsSettingsPath, JSON.stringify({}));
+      fs.writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({ env: { MCP_WS_SETTINGS_PROBE: 'user-scope-value' } }),
+      );
+      const settings = loadSettings(workspace, { workspaceTrusted: true });
+      // No explicit scope: reload falls back to the current load snapshot, which
+      // no longer declares the key.
+      reloadEnvironment(settings.merged, workspace, true);
+      expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('user-scope-value');
+      expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(false);
+    } finally {
+      if (previousQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = previousQwenHome;
+    }
+  });
+
+  it('reload re-marks a workspace settings.env value after the workspace edits the declaration', () => {
+    const workspace = makeWorkspace();
+    const wsSettingsPath = path.join(workspace, '.qwen', 'settings.json');
+    fs.mkdirSync(path.dirname(wsSettingsPath), { recursive: true });
+    fs.writeFileSync(
+      wsSettingsPath,
+      JSON.stringify({ env: { MCP_WS_SETTINGS_PROBE: 'repo-v1' } }),
+    );
+    loadSettings(workspace, { workspaceTrusted: true });
+    expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('repo-v1');
+    expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(true);
+    fs.writeFileSync(
+      wsSettingsPath,
+      JSON.stringify({ env: { MCP_WS_SETTINGS_PROBE: 'repo-v2' } }),
+    );
+    const settings = loadSettings(workspace, { workspaceTrusted: true });
+    reloadEnvironment(settings.merged, workspace, true);
+    expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('repo-v2');
+    expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(true);
+  });
+
+  it('reload drops a stale same-value snapshot after the workspace drops its declaration (F6)', () => {
+    const workspace = makeWorkspace();
+    const qwenHome = makeWorkspace();
+    const previousQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = qwenHome;
+    try {
+      const wsSettingsPath = path.join(workspace, '.qwen', 'settings.json');
+      fs.mkdirSync(path.dirname(wsSettingsPath), { recursive: true });
+      fs.writeFileSync(
+        wsSettingsPath,
+        JSON.stringify({ env: { MCP_WS_SETTINGS_PROBE: 'shared-value' } }),
+      );
+      loadSettings(workspace, { workspaceTrusted: true });
+      // Workspace drops the declaration; user scope supplies the same string.
+      fs.writeFileSync(wsSettingsPath, JSON.stringify({}));
+      fs.writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({ env: { MCP_WS_SETTINGS_PROBE: 'shared-value' } }),
+      );
+      const settings = loadSettings(workspace, { workspaceTrusted: true });
+      reloadEnvironment(settings.merged, workspace, true);
+      expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('shared-value');
+      expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(false);
+    } finally {
+      if (previousQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = previousQwenHome;
+    }
+  });
+
+  it('explicit empty workspace scope overrides a stale same-value snapshot (F6)', () => {
+    const workspace = makeWorkspace();
+    const qwenHome = makeWorkspace();
+    const previousQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = qwenHome;
+    try {
+      const wsSettingsPath = path.join(workspace, '.qwen', 'settings.json');
+      fs.mkdirSync(path.dirname(wsSettingsPath), { recursive: true });
+      fs.writeFileSync(
+        wsSettingsPath,
+        JSON.stringify({ env: { MCP_WS_SETTINGS_PROBE: 'shared-value' } }),
+      );
+      loadSettings(workspace, { workspaceTrusted: true });
+      // Workspace drops the declaration; user scope supplies the same string.
+      fs.writeFileSync(wsSettingsPath, JSON.stringify({}));
+      fs.writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({ env: { MCP_WS_SETTINGS_PROBE: 'shared-value' } }),
+      );
+      // skipLoadEnvironment keeps the stale snapshot; the explicit (now empty)
+      // workspace scope must still win over it.
+      const settings = loadSettings(workspace, {
+        workspaceTrusted: true,
+        skipLoadEnvironment: true,
+      });
+      reloadEnvironment(settings.merged, workspace, true, {
+        workspaceSettingsEnv: settings.workspace.settings.env,
+      });
+      expect(process.env['MCP_WS_SETTINGS_PROBE']).toBe('shared-value');
+      expect(isWorkspaceSourcedEnvKey('MCP_WS_SETTINGS_PROBE')).toBe(false);
+    } finally {
+      if (previousQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = previousQwenHome;
+    }
+  });
+
   it('isWorkspaceSourcedEnvKey folds case on win32 like isFileSourcedEnvKey (R6-3)', () => {
     const originalPlatform = process.platform;
     Object.defineProperty(process, 'platform', {

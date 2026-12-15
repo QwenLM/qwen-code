@@ -16459,7 +16459,12 @@ class QwenAgent implements Agent {
           .map((model) => model.id);
         // `cwd` is request-supplied, so enforce the boundary here rather than
         // trusting every reload route to pass a daemon-own cwd.
-        reloadWorkspaceEnvironment(this.config.getTargetDir(), cwd, merged);
+        reloadWorkspaceEnvironment(
+          this.config.getTargetDir(),
+          cwd,
+          merged,
+          this.settings.workspace.settings.env,
+        );
         const providerProtocol = merged.providerProtocol ?? {};
         let configsRefreshed = 0;
         let configsFailed = 0;
@@ -16576,6 +16581,7 @@ class QwenAgent implements Agent {
           this.config.getTargetDir(),
           cwd,
           newMerged,
+          this.settings.workspace.settings.env,
         );
 
         const changed = diffSettingsKeys(oldMerged, newMerged);
@@ -18700,6 +18706,7 @@ class QwenAgent implements Agent {
               this.config.getTargetDir(),
               config.getTargetDir(),
               settings.merged,
+              settings.workspace.settings.env,
             );
           } else {
             debugLogger.warn(
@@ -18779,6 +18786,7 @@ class QwenAgent implements Agent {
             this.config.getTargetDir(),
             config.getTargetDir(),
             settings.merged,
+            settings.workspace.settings.env,
           );
           const providerSettingsChanged =
             !isDeepStrictEqual(

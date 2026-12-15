@@ -153,7 +153,15 @@ describe('workspace-settings boundary', () => {
     const result = { updatedKeys: ['SENTINEL'], removedKeys: [] };
     reloadEnvironment.mockReturnValueOnce(result);
     expect(reloadWorkspaceEnvironment(root, sub, merged)).toBe(result);
-    expect(reloadEnvironment).toHaveBeenCalledWith(merged, sub);
+    expect(reloadEnvironment).toHaveBeenCalledWith(merged, sub, undefined, {
+      workspaceSettingsEnv: undefined,
+    });
+    const scope = { SENTINEL: '2' };
+    reloadEnvironment.mockReturnValueOnce(result);
+    expect(reloadWorkspaceEnvironment(root, sub, merged, scope)).toBe(result);
+    expect(reloadEnvironment).toHaveBeenLastCalledWith(merged, sub, undefined, {
+      workspaceSettingsEnv: scope,
+    });
 
     reloadEnvironment.mockClear();
     expect(reloadWorkspaceEnvironment(root, worktree, {})).toEqual({

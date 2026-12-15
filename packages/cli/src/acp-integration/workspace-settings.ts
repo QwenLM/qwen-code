@@ -192,12 +192,15 @@ export function reloadWorkspaceEnvironment(
   daemonRoot: string,
   targetDir: string,
   merged: Parameters<typeof reloadEnvironment>[0],
+  workspaceSettingsEnv?: Record<string, unknown>,
 ): { updatedKeys: string[]; removedKeys: string[] } {
   if (!isDaemonOwnWorkspace(daemonRoot, targetDir)) {
     logSkippedEnv('reload', daemonRoot, targetDir);
     return { updatedKeys: [], removedKeys: [] };
   }
-  return reloadEnvironment(merged, targetDir);
+  return reloadEnvironment(merged, targetDir, undefined, {
+    workspaceSettingsEnv,
+  });
 }
 
 /**

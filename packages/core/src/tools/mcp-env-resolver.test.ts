@@ -230,6 +230,12 @@ describe('expandMcpEnvString', () => {
       '${A:-["}"]}',
     );
     expect(expandMcpEnvString('${A:-"{""}} tail', {})).toBe('${A:-"{""}} tail');
+    // A quoted `}` ends the scan early; the truncated slice stays verbatim and
+    // scanning resumes after its `}`, so a later independent placeholder in the
+    // tail still expands.
+    expect(
+      expandMcpEnvString('${A:-"a}b"}${B}', { A: 'real-a', B: 'real-b' }),
+    ).toBe('${A:-"a}b"}real-b');
     // Plain URL/word defaults still expand (no braces/quotes/brackets/$).
     expect(expandMcpEnvString('${HOST:-http://localhost:8080}/mcp', {})).toBe(
       'http://localhost:8080/mcp',

@@ -87,10 +87,11 @@ const settingsEnvSourcedKeys = new Set<string>();
 // approval MCP env expansion can refuse repo values without breaking the
 // documented user-home credential workflow.
 const workspaceSourcedKeys = new Set<string>();
-// Workspace-scope `settings.env` keys as declared. A key an operator export
-// shadowed at load is not marked yet; reload force-writes `settings.env` over
-// that export, so reload re-marks any declared key still in `settings.env`.
-const declaredWorkspaceSettingsEnvKeys = new Set<string>();
+// Snapshot of the workspace-scope `settings.env` block from the last settings
+// load that applied env. Replaced (not merged) on each record so a declaration
+// the workspace removed stops counting; reload uses it to re-derive workspace
+// ownership when the caller does not pass the current scope explicitly.
+let workspaceSettingsEnvSnapshot: Record<string, string> = {};
 // Inherited provenance marks trust, not ownership of this process's reload scope.
 const inheritedDotEnvKeys = new Set<string>();
 const inheritedSettingsEnvKeys = new Set<string>();
@@ -267,11 +268,13 @@ export function recordWorkspaceSourcedEnvKeys(keys: Iterable<string>): void {
  * force-writes `settings.env` over that export — can re-mark it.
  */
 export function recordWorkspaceSettingsEnv(env: Record<string, unknown>): void {
+  const snapshot: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
     if (typeof value !== 'string') continue;
-    declaredWorkspaceSettingsEnvKeys.add(key);
+    snapshot[key] = value;
     if (process.env[key] === value) workspaceSourcedKeys.add(key);
   }
+  workspaceSettingsEnvSnapshot = snapshot;
 }
 
 const lastReloadSnapshot = new Map<string, string>();
@@ -374,7 +377,7 @@ export function resetEnvironmentTrackingForTesting(): void {
   dotEnvSourcedKeys.clear();
   settingsEnvSourcedKeys.clear();
   workspaceSourcedKeys.clear();
-  declaredWorkspaceSettingsEnvKeys.clear();
+  workspaceSettingsEnvSnapshot = {};
   inheritedDotEnvKeys.clear();
   inheritedSettingsEnvKeys.clear();
   inheritedWorkspaceKeys.clear();
@@ -1061,6 +1064,13 @@ export interface EnvReloadResult {
 
 export interface EnvReloadOptions {
   failClosedOnEnvFileReadError?: boolean;
+  /**
+   * The current workspace-scope `settings.env` block for this reload. Workspace
+   * ownership is re-derived from it by matching the reloaded merged value, so a
+   * declaration the workspace removed stops being refused. Defaults to the last
+   * load's snapshot when omitted.
+   */
+  workspaceSettingsEnv?: Record<string, unknown>;
 }
 
 /**
@@ -1141,20 +1151,20 @@ export function reloadEnvironment(
     reportRejectedSettingsEnv(settings.env, workspaceCwd);
   }
 
-  // settings.env-sourced workspace marks cannot be re-derived from the merged
-  // block here, so carry the surviving ones across the rebuild. Compute AFTER
-  // newSettingsEnvKeys is populated: a key whose winning source moves from the
-  // workspace .env to the workspace settings.env was never in
-  // settingsEnvSourcedKeys (the .env won at load), so filtering by that set
-  // would drop its mark and let the expansion admit a repo-controlled value.
-  const workspaceSettingsKeys = new Set(
-    [...workspaceSourcedKeys].filter((key) => newSettingsEnvKeys.has(key)),
-  );
-  // A workspace settings.env key an operator export shadowed at load was never
-  // marked; reload force-writes settings.env over that export, so re-mark any
-  // declared key still present in the reloaded settings.env.
-  for (const key of declaredWorkspaceSettingsEnvKeys) {
-    if (newSettingsEnvKeys.has(key)) {
+  // Re-derive workspace ownership of settings.env from the current
+  // workspace-scope block (caller-supplied, else the last load snapshot) by
+  // matching the reloaded merged value. Compute AFTER newSettingsEnvKeys is
+  // populated: a carried mark must not survive the rebuild — a declaration the
+  // workspace removed (user scope now supplying the key) has to stop being
+  // refused, and a key whose winning source moves from the workspace .env to
+  // the workspace settings.env is re-marked here by the value match.
+  const workspaceEnv =
+    'workspaceSettingsEnv' in options
+      ? (options.workspaceSettingsEnv ?? {})
+      : workspaceSettingsEnvSnapshot;
+  const workspaceSettingsKeys = new Set<string>();
+  for (const [key, value] of Object.entries(workspaceEnv)) {
+    if (typeof value === 'string' && newSettingsEnvKeys.get(key) === value) {
       workspaceSettingsKeys.add(key);
     }
   }

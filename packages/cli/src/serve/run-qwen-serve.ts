@@ -6598,7 +6598,10 @@ async function runQwenServeImpl(
           fresh.merged,
           workspace,
           trustedWorkspace,
-          { failClosedOnEnvFileReadError: true },
+          {
+            failClosedOnEnvFileReadError: true,
+            workspaceSettingsEnv: fresh.workspace.settings.env,
+          },
         );
         if (result.envFileReadFailed) {
           return {
@@ -7275,7 +7278,10 @@ async function runQwenServeImpl(
               fresh.merged,
               workspace,
               secondaryTrusted,
-              { failClosedOnEnvFileReadError: true },
+              {
+                failClosedOnEnvFileReadError: true,
+                workspaceSettingsEnv: fresh.workspace.settings.env,
+              },
             );
             if (result.envFileReadFailed) {
               return {
@@ -8045,7 +8051,10 @@ async function runQwenServeImpl(
                 fresh.merged,
                 workspace,
                 trusted,
-                { failClosedOnEnvFileReadError: true },
+                {
+                  failClosedOnEnvFileReadError: true,
+                  workspaceSettingsEnv: fresh.workspace.settings.env,
+                },
               );
               if (result.envFileReadFailed) {
                 return {

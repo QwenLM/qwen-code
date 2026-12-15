@@ -108,8 +108,9 @@ function expandOnePlaceholder(
  *   `NAME:-default` whose default contains no brace, bracket, or quote. Any other
  *   shape (nested `${...}`, brace-bearing JSON, quoted text) is preserved whole.
  *   A quoted `}` may end the scan early, but the truncated content then fails the
- *   grammar (it carries a quote/bracket) and the whole slice plus tail is kept
- *   verbatim, so no stray brace leaks and no tail placeholder is expanded apart.
+ *   grammar (it carries a quote/bracket) and that slice is kept verbatim; the
+ *   scan resumes after its `}`, so a later independent `${...}` in the tail still
+ *   expands while the truncated slice is never partially rewritten.
  */
 export function expandMcpEnvString(
   value: string,
