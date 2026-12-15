@@ -21,8 +21,12 @@ export function applyWorkspaceMcpProvenance(
 ): void {
   const workspaceMarks = new Set<string>(workspaceOverlayKeys);
   if (trusted && workspaceSettingsEnv) {
-    for (const key of Object.keys(workspaceSettingsEnv)) {
-      workspaceMarks.add(key);
+    for (const [key, value] of Object.entries(workspaceSettingsEnv)) {
+      // Only a declared value that actually won is workspace-owned; an
+      // operator shell export the no-override rule kept stays expandable.
+      if (effectiveEnv[key] === value) {
+        workspaceMarks.add(key);
+      }
     }
   }
   Object.assign(effectiveEnv, buildWorkspaceRelaunchProvenance(workspaceMarks));
