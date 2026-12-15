@@ -35,6 +35,7 @@ import {
   managedRuntimeNoStore,
 } from './managed-runtime-attestation-contract.js';
 import type { ManagedContextBoot } from './managed-context-envelope.js';
+import { extractWorkerTraceHeaders } from './worker-trace-headers.js';
 
 export const PUBLICATION_INSTALL_ROUTE = Object.freeze({
   key: 'publication-install',
@@ -144,7 +145,10 @@ class PublicationClient {
   private readonly key: Record<string, unknown>;
   private tail: Promise<void> = Promise.resolve();
 
-  constructor(private readonly installed: InstalledPublication) {
+  constructor(
+    private readonly installed: InstalledPublication,
+    private readonly traceHeaders: Record<string, string> = {},
+  ) {
     this.base = endpoint(installed.serviceBaseUrl);
     this.key = record(installed.binding['sessionKey']);
   }
@@ -173,6 +177,7 @@ class PublicationClient {
         'X-Qwen-Tool-Publication-Token': this.installed.publicationToken,
         'X-Qwen-Tool-Publication-Operation': operationId,
         'Cache-Control': 'no-store',
+        ...this.traceHeaders,
         ...headers,
       },
       ...(body ? { body: body as BodyInit } : {}),
@@ -350,7 +355,11 @@ export class RemoteShellResultPublisher {
     return this.grants.has(executionCallId);
   }
 
-  install(value: unknown, boot: ManagedContextBoot): void {
+  install(
+    value: unknown,
+    boot: ManagedContextBoot,
+    traceHeaders: Record<string, string> = {},
+  ): void {
     const body = record(value);
     if (
       !same(Object.keys(body).sort(), [
@@ -396,7 +405,7 @@ export class RemoteShellResultPublisher {
     if (!prior)
       this.clients.set(
         binding['executionCallId'],
-        new PublicationClient(grant),
+        new PublicationClient(grant, extractWorkerTraceHeaders(traceHeaders)),
       );
   }
 
@@ -660,7 +669,7 @@ export class RemoteShellResultPublisher {
         try {
           if (!admissionOpen())
             throw new Error('Publication admission is sealed.');
-          this.install(req.body, boot);
+          this.install(req.body, boot, extractWorkerTraceHeaders(req.headers));
           res.json({
             protocolVersion: 3,
             publication: 'managed-tool-publication/1',

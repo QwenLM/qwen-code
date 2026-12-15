@@ -44,6 +44,7 @@ import { discardSubmittedPastedImages } from './pasted-image-uploads';
 import type { EditorHandle } from './useComposerCore';
 import { removeInjectedFromQueue } from '../midTurnDedup';
 import { isCommandPrompt } from '../utils/localCommandQueue';
+import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { getTranslator } from '../i18n';
 import type { QueuedPrompt } from '../components/QueuedPromptDisplay';
 import { readWorkspaceFileAsBlob } from '../components/artifacts/artifactUtils';
@@ -1741,6 +1742,8 @@ export function useQueuedPrompts({
       const restorable = prompts.filter(
         (prompt) =>
           prompt.payloadCompleteness !== 'summary-only' &&
+          // Removing a queued answer reopens its card. Leave the draft alone.
+          !parseAsyncUserReply(prompt.text) &&
           !restoredPromptIdsRef.current.has(prompt.id),
       );
       if (restorable.length === 0) return false;
@@ -4454,7 +4457,10 @@ export function useQueuedPrompts({
       ) {
         return;
       }
-      if (target.payloadCompleteness === 'summary-only') {
+      if (
+        target.payloadCompleteness === 'summary-only' ||
+        parseAsyncUserReply(target.text)
+      ) {
         return;
       }
       if (target.isEditing || target.isRemoving || target.isInserting) return;
@@ -4504,7 +4510,8 @@ export function useQueuedPrompts({
       target.isEditing ||
       target.isRemoving ||
       target.isInserting ||
-      target.payloadCompleteness === 'summary-only'
+      target.payloadCompleteness === 'summary-only' ||
+      parseAsyncUserReply(target.text)
     ) {
       return true;
     }

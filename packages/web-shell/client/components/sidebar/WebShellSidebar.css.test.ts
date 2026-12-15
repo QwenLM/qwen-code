@@ -737,6 +737,21 @@ describe('detailed row branch badge truncation', () => {
     expect(badge.get('max-width')).toBe('none');
   });
 
+  it('gives the filled stack pill the same ink breathing room as the badge', () => {
+    // Without a PR the next item is the branch badge, which has no padding, so
+    // the line's 3px gap plus this 3px is what reaches 6px of ink. Pin both
+    // terms: moving the gap alone would drift the ink gap silently.
+    expect(declsOf('.detailedRow .sessionSecondaryMeta').get('gap')).toBe(
+      '3px',
+    );
+    expect(
+      declsOf('.detailedRow .sessionStackBadge').get('margin-inline-end'),
+    ).toBe('3px');
+    expect(declsOf('.sessionStackBadge').get('margin-inline-end')).toBe(
+      undefined,
+    );
+  });
+
   it('centers the touch status slot on the raised title and guards PR hover tint', () => {
     expect(
       declsOf(

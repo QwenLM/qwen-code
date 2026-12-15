@@ -6156,7 +6156,7 @@ exec /usr/bin/find "$@"
     );
     expect((exact?.length ?? 0) + (jobLocal?.length ?? 0)).toBe(
       {
-        test: 6,
+        test: 7,
         'mysql-integration': 2,
         'event-transport-broker': 2,
         'event-transport-multi-node': 2,
