@@ -64,6 +64,8 @@ export interface StaleAgentWorktreeCleanupOptions {
   measureBytes?: boolean;
   /** Registered live workspace cwd; exact root or a descendant cwd is excluded. */
   protectedWorkspaceCwds?: readonly string[];
+  /** Receives warning lines in contexts without an active session log sink. */
+  onWarning?: (message: string) => void;
 }
 
 export interface StaleAgentWorktreeCleanupResult {
@@ -151,14 +153,21 @@ export async function cleanupStaleAgentWorktreesWithStats(
   const cutoffMs = options.cutoffMs ?? STALE_WORKTREE_CUTOFF_MS;
   const cutoffDate = Date.now() - cutoffMs;
   const measureBytes = options.measureBytes === true;
+  const warn = (message: string, error?: unknown) => {
+    debugLogger.warn(message, error);
+    if (!options.onWarning) return;
+    const detail =
+      error === undefined
+        ? ''
+        : ` ${error instanceof Error ? error.message : String(error)}`;
+    options.onWarning(`${message}${detail}`);
+  };
 
   let parsedRoot;
   try {
     parsedRoot = parseWorktreeRoot(options.worktreeRoot);
   } catch (error) {
-    debugLogger.warn(
-      `Stale worktree sweep skipped due to invalid worktree.root: ${error}`,
-    );
+    warn(`Stale worktree sweep skipped due to invalid worktree.root: ${error}`);
     return { removed: 0, reclaimedBytes: 0, completed: false };
   }
 
@@ -174,7 +183,7 @@ export async function cleanupStaleAgentWorktreesWithStats(
       path.join(projectRoot, '.git'),
     );
   } catch (error) {
-    debugLogger.warn(
+    warn(
       `Stale worktree sweep skipped due to unsafe worktree.root containment: ${error}`,
     );
     return { removed: 0, reclaimedBytes: 0, completed: false };
@@ -190,7 +199,7 @@ export async function cleanupStaleAgentWorktreesWithStats(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return { removed: 0, reclaimedBytes: 0 };
     }
-    debugLogger.warn(`Failed to access ${worktreesDir}: ${error}`);
+    warn(`Failed to access ${worktreesDir}: ${error}`);
     return { removed: 0, reclaimedBytes: 0, completed: false };
   }
 
@@ -201,7 +210,7 @@ export async function cleanupStaleAgentWorktreesWithStats(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return { removed: 0, reclaimedBytes: 0 };
     }
-    debugLogger.warn(`Failed to read ${worktreesDir}: ${error}`);
+    warn(`Failed to read ${worktreesDir}: ${error}`);
     return { removed: 0, reclaimedBytes: 0, completed: false };
   }
 
@@ -243,7 +252,7 @@ export async function cleanupStaleAgentWorktreesWithStats(
       // truly silent case (the entry vanished between readdir and
       // stat) and is also benign.
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        debugLogger.warn(
+        warn(
           `cleanupStaleAgentWorktrees: cannot stat ${worktreePath} — skipping: ${error}`,
         );
         // This entry was never examined. Reporting a clean sweep would let
@@ -284,7 +293,7 @@ export async function cleanupStaleAgentWorktreesWithStats(
         hasGitLink = false;
       }
       if (!hasGitLink) {
-        debugLogger.warn(
+        warn(
           `cleanupStaleAgentWorktrees: ${worktreePath} has no .git link and cannot be reaped; remove it manually`,
         );
         completed = false;
@@ -322,7 +331,7 @@ export async function cleanupStaleAgentWorktreesWithStats(
       branchOwned: true,
     });
     if (!result.success) {
-      debugLogger.warn(
+      warn(
         `Failed to remove stale agent worktree ${worktreePath}: ${result.error}`,
       );
       // The entry is still on disk. A clean-looking result here would let the
@@ -335,7 +344,7 @@ export async function cleanupStaleAgentWorktreesWithStats(
       // git branch -d, or the checkout's own branch survives. The
       // directory is gone but a branch remains so the work can still be
       // recovered. Surface it so an operator grepping logs can spot it.
-      debugLogger.warn(
+      warn(
         `Removed stale agent worktree ${worktreePath} but kept branch ` +
           `${result.keptBranch ?? worktreeBranchForSlug(entry.name)}`,
       );

@@ -410,6 +410,9 @@ export function createDaemonCleanupController(
                     dryRun,
                     measureBytes: true,
                     protectedWorkspaceCwds: [...ctx.workspaceCwds],
+                    // The sweeper's debug logger is silent without an active
+                    // session; forward its warnings to the daemon log.
+                    onWarning: (message) => options.daemonLog?.warn(message),
                   },
                 );
                 removed += res.removed;

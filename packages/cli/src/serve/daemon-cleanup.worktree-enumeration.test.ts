@@ -57,7 +57,13 @@ describe('daemon cleanup agent-worktrees enumeration failures', () => {
     fs.rmSync(rootDir, { recursive: true, force: true });
   });
 
-  function makeController(runtimeOverrides: Record<string, unknown> = {}) {
+  function makeController(
+    runtimeOverrides: Record<string, unknown> = {},
+    daemonLog?: {
+      info: (message: string) => void;
+      warn: (message: string) => void;
+    },
+  ) {
     const runtime = {
       workspaceCwd: workspace,
       primary: true,
@@ -73,6 +79,7 @@ describe('daemon cleanup agent-worktrees enumeration failures', () => {
         listAll: () => [runtime],
       } as unknown as WorkspaceRegistry,
       isPrimaryWorkspaceTrusted: () => true,
+      daemonLog: daemonLog as never,
       readSettings: () => ({
         enabled: true,
         intervalMs: 6 * 60 * 60 * 1000,
@@ -172,7 +179,11 @@ describe('daemon cleanup agent-worktrees enumeration failures', () => {
       fs.utimesSync(worktreePath, aged, aged);
 
       fs.chmodSync(worktreesDir, 0o500);
-      const controller = makeController();
+      const warnings: string[] = [];
+      const controller = makeController(
+        {},
+        { info: () => {}, warn: (message) => warnings.push(message) },
+      );
       let report;
       try {
         report = await controller.runCleanup({ reason: 'scheduled' });
@@ -189,6 +200,9 @@ describe('daemon cleanup agent-worktrees enumeration failures', () => {
       });
       expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
       expect(fs.existsSync(worktreePath)).toBe(true);
+      expect(warnings.join('\n')).toContain(
+        'Failed to remove stale agent worktree',
+      );
 
       // The failed removal left a `.git`-less orphan whose mtime is now; once
       // it is stale again the next pass must still withhold the marker rather
@@ -206,6 +220,9 @@ describe('daemon cleanup agent-worktrees enumeration failures', () => {
       });
       expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
       expect(fs.existsSync(worktreePath)).toBe(true);
+      // The unverifiable orphan must name itself in the daemon log; the
+      // sweeper's own debug logger is silent without an active session.
+      expect(warnings.join('\n')).toContain('has no .git link');
       await controller.stop();
     },
   );
