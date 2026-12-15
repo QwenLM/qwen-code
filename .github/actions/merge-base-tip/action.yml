@@ -1,0 +1,29 @@
+name: 'Merge Latest Base Branch Into Checkout'
+description: 'Trial-merges the pinned base-branch tip into a shallow PR checkout using git merge-tree so every CI lane validates the combined tree.'
+
+inputs:
+  head_sha:
+    description: 'Expected PR head commit SHA currently checked out at HEAD.'
+    required: true
+  base_tip_sha:
+    description: 'Pinned base-branch tip commit SHA resolved once by classify_pr.'
+    required: true
+  merge_base_sha:
+    description: 'Merge-base commit SHA between base_tip_sha and head_sha.'
+    required: true
+  base_ref:
+    description: 'Base branch name for diagnostics.'
+    required: false
+    default: 'base'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: 'Trial-merge pinned base branch tip'
+      shell: 'bash'
+      env:
+        HEAD_SHA: '${{ inputs.head_sha }}'
+        BASE_TIP_SHA: '${{ inputs.base_tip_sha }}'
+        MERGE_BASE_SHA: '${{ inputs.merge_base_sha }}'
+        BASE_REF: '${{ inputs.base_ref }}'
+      run: 'bash "${GITHUB_ACTION_PATH}/../../scripts/ci/merge-base-tip.sh"'
