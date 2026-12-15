@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { SetSessionModelRequest } from '@agentclientprotocol/sdk';
 import { SessionBusyError } from './bridgeErrors.js';
 import {
+  MODEL_SWITCH_GUARD_META_KEY,
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
   SESSION_MODEL_SWITCH_ROUTE_META_KEY,
 } from './bridgeTypes.js';
@@ -23,6 +24,7 @@ interface Owner {
 }
 
 const identities = new WeakMap<Owner, string>();
+const preApplyRefusals = new WeakSet<object>();
 
 export function guardedContext(
   entry: Owner,
@@ -148,13 +150,19 @@ function getModelSwitchGuardMeta(
   req: SetSessionModelRequest,
 ): Record<string, unknown> | undefined {
   const meta = req._meta;
-  return meta && typeof meta === 'object' && 'qwenModelSwitchGuard' in meta
+  return meta && typeof meta === 'object' && MODEL_SWITCH_GUARD_META_KEY in meta
     ? meta
     : undefined;
 }
 
 export function hasModelSwitchGuard(req: SetSessionModelRequest): boolean {
   return !!getModelSwitchGuardMeta(req);
+}
+
+export function isModelSwitchGuardRefusal(error: unknown): boolean {
+  return (
+    typeof error === 'object' && error !== null && preApplyRefusals.has(error)
+  );
 }
 
 export function modelSwitchTimeoutLabel(req: SetSessionModelRequest): string {
@@ -181,11 +189,12 @@ export function queueModelChange<E extends Entry, T>(
     entry.modelChangeQueue = work.then(settled, settled);
     return work;
   }
-  const token = meta['qwenModelSwitchGuard'];
+  const token = meta[MODEL_SWITCH_GUARD_META_KEY];
   const refused = new SessionBusyError(
     entry.sessionId,
     'Session or model catalog unavailable, busy or changed',
   );
+  preApplyRefusals.add(refused);
   const assertReady = (ownHolds: number) => {
     deps.assertOwner();
     if (

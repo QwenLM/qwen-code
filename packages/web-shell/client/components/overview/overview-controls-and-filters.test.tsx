@@ -392,6 +392,86 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
     expect(preview.textContent).not.toContain('different');
   });
 
+  it('refreshes model context on demand and keeps the model column populated', async () => {
+    connectionState.capabilities!.features.push(
+      'session_context',
+      'session_set_model',
+    );
+    sessionsState.sessions = [makeSession('s1', { clientCount: 1 })];
+    let current = 'alpha';
+    const sessionContext = vi.fn(async (sessionId: string) => ({
+      sessionId,
+      workspaceCwd: '/ws-primary',
+      modelSwitchGuard: {
+        workspaceCwd: '/ws-primary',
+        token: `guard-${current}`,
+      },
+      state: {
+        models: {
+          currentModelId: current,
+          availableModels: [
+            {
+              modelId: 'alpha',
+              _meta: { authType: 'openai', baseModelId: 'alpha' },
+            },
+            {
+              modelId: 'beta',
+              _meta: { authType: 'openai', baseModelId: 'beta' },
+            },
+          ],
+        },
+      },
+    }));
+    Object.assign(workspaceClient, {
+      sessionContext,
+      setSessionModel: vi.fn(),
+    });
+    renderPanel();
+    await flushAsync();
+    expect(sessionContext).toHaveBeenCalledTimes(1);
+    expect(rows()[0]?.textContent).toContain('alpha');
+    current = 'beta';
+    const refresh = Array.from(container!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Refresh models',
+    )!;
+    act(() => click(refresh));
+    for (let i = 0; i < 6; i++) await flushAsync();
+    expect(sessionContext).toHaveBeenCalledTimes(2);
+    expect(rows()[0]?.textContent).toContain('beta');
+  });
+
+  it('disables switching when session_set_model is not advertised', async () => {
+    connectionState.capabilities!.features.push('session_context');
+    sessionsState.sessions = [makeSession('s1', { clientCount: 1 })];
+    Object.assign(workspaceClient, {
+      sessionContext: vi.fn(async (sessionId: string) => ({
+        sessionId,
+        workspaceCwd: '/ws-primary',
+        modelSwitchGuard: { workspaceCwd: '/ws-primary', token: 'guard' },
+        state: {
+          models: {
+            currentModelId: 'alpha',
+            availableModels: [
+              {
+                modelId: 'alpha',
+                _meta: { authType: 'openai', baseModelId: 'alpha' },
+              },
+            ],
+          },
+        },
+      })),
+      setSessionModel: vi.fn(),
+    });
+    renderPanel();
+    await flushAsync();
+    const checkbox = container!.querySelector('thead [data-slot="checkbox"]')!;
+    act(() => click(checkbox));
+    const action = Array.from(container!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Switch model',
+    )!;
+    expect(action.disabled).toBe(true);
+  });
+
   it('renders error status, inline progress pills, mobile inline summary, and filters by error/background/PR states', async () => {
     sessionsState.sessions = [
       makeSession('s-err', {

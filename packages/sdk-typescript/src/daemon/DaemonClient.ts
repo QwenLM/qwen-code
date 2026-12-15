@@ -17,7 +17,10 @@ import {
   MCP_RESTART_CLIENT_HEADROOM_MS,
 } from '@qwen-code/acp-bridge/mcpTimeouts';
 import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channelControlTimeouts';
-import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  MODEL_SWITCH_GUARD_META_KEY,
+  SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
+} from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
 import { DaemonEtagCache } from './etag-cache.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
@@ -7402,7 +7405,7 @@ export class DaemonClient {
             ? {
                 _meta: {
                   [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
-                  qwenModelSwitchGuard: options.modelSwitchGuard,
+                  [MODEL_SWITCH_GUARD_META_KEY]: options.modelSwitchGuard,
                 },
               }
             : {}),

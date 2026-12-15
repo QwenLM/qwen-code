@@ -185,4 +185,54 @@ describe('OverviewModelControls', () => {
     expect(dialog.textContent).not.toContain('Retry failed');
     expect(props.onResult).toHaveBeenCalledTimes(4);
   });
+
+  it('resets results and target selection after closing and reopening', async () => {
+    setSessionModel
+      .mockRejectedValueOnce({ status: 500 })
+      .mockResolvedValue(undefined);
+    render();
+    act(() => button('Switch model').click());
+    let dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    let select = dialog.querySelector<HTMLSelectElement>('select')!;
+    change(select, select.options[2].value);
+    await act(async () => button('Apply').click());
+    expect(dialog.textContent).toContain('Failed');
+    act(() => button('Close').click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    act(() => button('Switch model').click());
+    dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    select = dialog.querySelector<HTMLSelectElement>('select')!;
+    expect(select.disabled).toBe(false);
+    expect(dialog.textContent).toContain('Ready');
+    expect(dialog.textContent).not.toContain('Failed');
+  });
+
+  it('ignores dismiss while a switch is in flight', async () => {
+    props.rows = props.selected = [row('one')];
+    let release!: () => void;
+    setSessionModel.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    render();
+    act(() => button('Switch model').click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const select = dialog.querySelector<HTMLSelectElement>('select')!;
+    change(select, select.options[2].value);
+    await act(async () => {
+      button('Apply').click();
+      await Promise.resolve();
+    });
+    expect(dialog.textContent).toContain('Switching');
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await act(async () => {
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(dialog.textContent).toContain('Applied');
+  });
 });

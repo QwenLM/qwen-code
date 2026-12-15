@@ -234,16 +234,24 @@ export async function runSwitch(
       return;
     }
     const updated = await inspectModel(row.card, client);
-    const applied =
+    if (
       updated.guard &&
       updated.current?.id === target.id &&
-      updated.current.key === targetKey;
-    const readbackStatus: ModelStatus =
-      updated.status === 'offline' ||
-      updated.status === 'changed' ||
-      updated.status === 'unsupported'
-        ? updated.status
-        : 'pending';
-    onResult({ ...updated, status: applied ? 'applied' : readbackStatus });
+      updated.current.key === targetKey
+    ) {
+      onResult({ ...updated, status: 'applied' });
+      return;
+    }
+    if (
+      !updated.guard &&
+      (updated.status === 'offline' ||
+        updated.status === 'changed' ||
+        updated.status === 'unsupported' ||
+        updated.status === 'unavailable')
+    ) {
+      onResult({ ...row, guard: undefined, status: updated.status });
+      return;
+    }
+    onResult({ ...updated, status: 'pending' });
   });
 }

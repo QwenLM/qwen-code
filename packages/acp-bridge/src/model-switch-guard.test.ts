@@ -7,15 +7,18 @@
 import type { SetSessionModelRequest } from '@agentclientprotocol/sdk';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { SessionBusyError, SessionNotFoundError } from './bridgeErrors.js';
-import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from './bridgeTypes.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
-import { guardedContext } from './model-switch-guard.js';
+import { guardedContext, queueModelChange } from './model-switch-guard.js';
 import {
   BridgeTimeoutError,
   SERVE_STATUS_EXT_METHODS,
   type ServeSessionContextStatus,
 } from './status.js';
-import { SESSION_MODEL_SWITCH_ROUTE_META_KEY } from './bridgeTypes.js';
+import {
+  MODEL_SWITCH_GUARD_META_KEY,
+  SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
+  SESSION_MODEL_SWITCH_ROUTE_META_KEY,
+} from './bridgeTypes.js';
 
 function gate() {
   let release!: () => void;
@@ -90,7 +93,7 @@ async function setup(initializeTimeoutMs = 10_000) {
         sessionId,
         modelId,
         _meta: {
-          qwenModelSwitchGuard: token,
+          [MODEL_SWITCH_GUARD_META_KEY]: token,
           [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: persistDefault,
         },
       },
@@ -147,11 +150,111 @@ describe('overview model switch guard', () => {
     for (const owner of [
       { sourceType: 'qwen-live' },
       { sourceId: 'realtime_voice:s' },
+      { sourceType: 'standalone' },
     ])
       expect(
         guardedContext({ sessionId: 's', workspaceCwd: WS_A, ...owner }, status)
           .modelSwitchGuard,
       ).toBeUndefined();
+    const malformed = {
+      ...status,
+      state: { models: { currentModelId: 'a', availableModels: null } },
+      modelSwitchGuard: { workspaceCwd: WS_A, token: 'injected' },
+    } as unknown as ServeSessionContextStatus;
+    const clean = guardedContext(
+      { sessionId: 's', workspaceCwd: WS_A },
+      malformed,
+    );
+    expect(clean.modelSwitchGuard).toBeUndefined();
+    const mismatched = guardedContext(
+      { sessionId: 's', workspaceCwd: WS_A },
+      { ...status, sessionId: 'other' },
+    );
+    expect(mismatched.modelSwitchGuard).toBeUndefined();
+    expect(
+      guardedContext({ sessionId: 's', workspaceCwd: WS_A }, status)
+        .modelSwitchGuard?.token,
+    ).not.toBe('injected');
+  });
+
+  it('refuses guarded switches when notification, background, side work or busy is active', async () => {
+    const base = {
+      sessionId: 's',
+      workspaceCwd: WS_A,
+      modelChangeQueue: Promise.resolve(),
+      promptQueue: Promise.resolve(),
+      pendingPromptCount: 0,
+      pendingAgentNotificationCount: 0,
+      sideRequestCount: 0,
+    };
+    const req: SetSessionModelRequest = {
+      sessionId: 's',
+      modelId: 'route:b',
+      _meta: {
+        [MODEL_SWITCH_GUARD_META_KEY]: 'token',
+        [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+      },
+    };
+    const deps = {
+      beginSideRequest: () => () => {},
+      transportClosed: new Promise<never>(() => {}),
+      readContext: async () => {
+        throw new Error('unexpected context read');
+      },
+      assertOwner: () => {},
+      busy: () => false,
+    };
+    const cases = [
+      [{ ...base, pendingAgentNotificationCount: 1 }, false],
+      [{ ...base, backgroundTurn: {} }, false],
+      [{ ...base, sideRequestCount: 1 }, false],
+      [base, true],
+    ] as const;
+    for (const [entry, busy] of cases) {
+      const apply = vi.fn(async () => undefined);
+      await expect(
+        queueModelChange(entry, { ...req }, apply, {
+          ...deps,
+          busy: () => busy,
+        }),
+      ).rejects.toBeInstanceOf(SessionBusyError);
+      expect(apply).not.toHaveBeenCalled();
+    }
+    const apply = vi.fn(async () => undefined);
+    await expect(
+      queueModelChange(base, { ...req }, apply, {
+        ...deps,
+        assertOwner: () => {
+          throw new Error('owner changed');
+        },
+      }),
+    ).rejects.toBeInstanceOf(SessionBusyError);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('does not publish model_switch_failed for pre-apply guard refusals', async () => {
+    const { guard, change, bridge, sessionId } = await setup();
+    const token = await guard();
+    await expect(change(`${token}stale`)).rejects.toBeInstanceOf(
+      SessionBusyError,
+    );
+    const abort = new AbortController();
+    const events: unknown[] = [];
+    const consumer = (async () => {
+      for await (const event of bridge.subscribeEvents(sessionId, {
+        signal: abort.signal,
+        lastEventId: 0,
+      }))
+        events.push(event);
+    })().catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    abort.abort();
+    await consumer;
+    expect(
+      events.some(
+        (event) => (event as { type?: string }).type === 'model_switch_failed',
+      ),
+    ).toBe(false);
   });
 
   it('omits guards for runtime, missing, invalid or duplicate current routes', () => {
@@ -226,6 +329,13 @@ describe('overview model switch guard', () => {
       ),
     ).resolves.toEqual({});
     expect(write).toHaveBeenCalledOnce();
+    await expect(
+      bridge.setSessionModel('missing', {
+        sessionId: 'missing',
+        modelId: 'x',
+        _meta: 'oops' as never,
+      }),
+    ).rejects.toBeInstanceOf(SessionNotFoundError);
   });
 
   it('binds the live instance even across identical sessions and catalogs', async () => {
@@ -405,5 +515,7 @@ describe('overview model switch guard', () => {
     block.release();
     await turn;
     expect(agent.promptCalls).toHaveLength(1);
+    await change(await guard());
+    expect(write).toHaveBeenCalledTimes(2);
   });
 });

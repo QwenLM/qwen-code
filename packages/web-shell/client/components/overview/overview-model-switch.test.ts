@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { deriveSessionCards } from './overview-model';
 import {
+  grade,
   inspectModel,
   previewStatus,
   runSwitch,
@@ -290,6 +291,118 @@ describe('overview model switch', () => {
     );
     expect(result[0]?.status).toBe('offline');
     expect(result[0]?.guard).toBeUndefined();
+    expect(result[0]?.routes).toHaveLength(2);
+    expect(result[0]?.current?.id).toBe('a');
+  });
+
+  it('fails closed for mismatched sessions, duplicate routes and rejection mappings', async () => {
+    const [card] = deriveSessionCards(
+      [{ sessionId: 's', workspaceCwd: '/repo', clientCount: 1 }],
+      undefined,
+    );
+    const value = context('s');
+    const baseClient = {
+      sessionContext: vi.fn(async () => value),
+      setSessionModel: vi.fn(),
+    };
+    const mismatch = await inspectModel(card!, {
+      ...baseClient,
+      sessionContext: vi.fn(async () => ({ ...value, sessionId: 'other' })),
+    });
+    expect(mismatch.status).toBe('changed');
+    const duplicate = context('s');
+    duplicate.state.models.availableModels.push(option('a', 'source'));
+    expect(
+      (
+        await inspectModel(card!, {
+          ...baseClient,
+          sessionContext: vi.fn(async () => duplicate),
+        })
+      ).status,
+    ).toBe('unsupported');
+    expect(
+      (
+        await inspectModel(card!, {
+          ...baseClient,
+          sessionContext: vi.fn(async () => {
+            throw { status: 404 };
+          }),
+        })
+      ).status,
+    ).toBe('offline');
+    expect(
+      (
+        await inspectModel(card!, {
+          ...baseClient,
+          sessionContext: vi.fn(async () => {
+            throw { status: 500 };
+          }),
+        })
+      ).status,
+    ).toBe('unavailable');
+    expect(grade({ ...card!, status: 'active' })).toBe('busy');
+  });
+
+  it('drops unsafe advertised routes from selectable targets', async () => {
+    const [card] = deriveSessionCards(
+      [{ sessionId: 's', workspaceCwd: '/repo', clientCount: 1 }],
+      undefined,
+    );
+    const value = context('s');
+    const raw = (id: string, meta: Record<string, unknown>) => ({
+      modelId: id,
+      _meta: { authType: 'openai', baseModelId: id, ...meta },
+    });
+    value.state.models.availableModels.push(
+      raw('proto', { baseUrl: 'javascript:alert(1)' }) as never,
+      raw('creds', { baseUrl: 'https://u:p@x.example/v1' }) as never,
+      raw('hash', { baseUrl: 'https://x.example/v1#x' }) as never,
+      raw('bad-env', {
+        baseUrl: 'https://x.example/v1',
+        envKey: 'bad-key',
+      }) as never,
+      { ...option('trim ', 'source') } as never,
+    );
+    const row = await inspectModel(card!, {
+      sessionContext: vi.fn(async () => value),
+      setSessionModel: vi.fn(),
+    });
+    expect(row.routes.map((route) => route.id)).toEqual(['a', 'route-s']);
+  });
+
+  it('distinguishes retryable failures from pending and offline outcomes', async () => {
+    const [card] = deriveSessionCards(
+      [{ sessionId: 's', workspaceCwd: '/repo', clientCount: 1 }],
+      undefined,
+    );
+    const value = context('s');
+    const row = await inspectModel(card!, {
+      sessionContext: vi.fn(async () => value),
+      setSessionModel: vi.fn(),
+    });
+    const key = row.routes[1]!.key;
+    const cases = [
+      [{ status: 500 }, 'failed', true],
+      [{ status: 408 }, 'pending', false],
+      [{}, 'pending', false],
+      [{ status: 404 }, 'offline', false],
+    ] as const;
+    for (const [error, expected, keepsGuard] of cases) {
+      const result: ModelRow[] = [];
+      await runSwitch(
+        [row],
+        key,
+        {
+          sessionContext: vi.fn(async () => value),
+          setSessionModel: vi.fn(async () => {
+            throw error;
+          }),
+        },
+        (item) => result.push(item),
+      );
+      expect(result[0]?.status).toBe(expected);
+      expect(!!result[0]?.guard).toBe(keepsGuard);
+    }
   });
 
   it('keeps a completed result over a concurrent full reload', () => {
