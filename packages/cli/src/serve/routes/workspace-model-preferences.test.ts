@@ -14,7 +14,7 @@ import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { readSettingsSnapshot } from '../../config/settings.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
-import { parseJsoncObject } from '../../utils/jsonc-editor.js';
+import { parseJsoncObject } from '@qwen-code/settings/utils/jsonc-editor.js';
 import * as stdio from '../../utils/stdioHelpers.js';
 import {
   createWorkspaceGenerationGuard,

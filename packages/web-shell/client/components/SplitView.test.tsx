@@ -33,9 +33,14 @@ let scopedSessionOptionLog: any[];
 let otherWorkspaceOptionLog: Array<{
   enabled: boolean;
   pollIntervalMs?: number;
+  sourceType?: string | null;
   sortBy?: string;
 }>;
 let waitingSessions: Set<string>;
+// Live pane status the mocked ChatPane reports through onStatusChange. Lets a
+// test drive states the catalog summary cannot express (connection error, or a
+// streaming pane whose summary still says hasActivePrompt: false).
+let reportedPaneStatus: Map<string, string>;
 // Session ids whose pane provider is parked on the terminal session_archived
 // answer (409) — drives the mocked `useSession` per pane.
 let terminalArchived: Set<string>;
@@ -116,11 +121,19 @@ let primaryPageMeta: {
 } = {};
 
 vi.mock('../hooks/useScopedSessions', () => ({
-  useScopedSessions: (workspaceCwd: string | undefined, options?: any) => {
+  useScopedSessions: (
+    workspaceCwd: string | undefined,
+    options?: { sourceType?: string | null } & Record<string, unknown>,
+  ) => {
     scopedSessionOptionLog.push(options);
+    // SplitView mounts this twice: the default catalog and a separate
+    // scheduled_task page. The task page stays empty here so it can't mask a
+    // removal the primary page reports; the source scopes themselves are pinned
+    // in SplitView.catalog-scope.test.tsx.
+    const isTaskQuery = options?.sourceType === 'scheduled_task';
     const [settled, setSettled] = React.useState(false);
     const [sessions, setSessions] = React.useState<any[]>(() =>
-      workspaceCwd ? [] : sessionsState,
+      isTaskQuery || workspaceCwd ? [] : sessionsState,
     );
     React.useEffect(() => {
       // Mirror the catalog store: the page (and thus `data`) exists only once
@@ -129,11 +142,11 @@ vi.mock('../hooks/useScopedSessions', () => ({
       let cancelled = false;
       void Promise.resolve().then(() => {
         if (cancelled) return;
-        if (workspaceCwd) {
+        if (workspaceCwd && !isTaskQuery) {
           setSessions([...(otherWorkspaceSessions[workspaceCwd] ?? [])]);
         }
         setSettled(true);
-        if (!workspaceCwd) {
+        if (!workspaceCwd && !isTaskQuery) {
           pushSettledPrimarySessions = (next: any[]) => {
             sessionsState = next;
             setSessions([...next]);
@@ -143,15 +156,17 @@ vi.mock('../hooks/useScopedSessions', () => ({
       return () => {
         cancelled = true;
       };
-    }, [workspaceCwd]);
+    }, [workspaceCwd, isTaskQuery]);
     const reload = React.useCallback(async () => {
       reloadMock();
-      const next = workspaceCwd
-        ? (otherWorkspaceSessions[workspaceCwd] ?? [])
-        : sessionsState;
+      const next = isTaskQuery
+        ? []
+        : workspaceCwd
+          ? (otherWorkspaceSessions[workspaceCwd] ?? [])
+          : sessionsState;
       setSessions([...next]);
       return next;
-    }, [workspaceCwd]);
+    }, [workspaceCwd, isTaskQuery]);
     return {
       sessions,
       reload,
@@ -189,22 +204,35 @@ vi.mock('../hooks/useOtherWorkspaceSessions', () => ({
   useOtherWorkspaceSessions: (
     enabled = true,
     pollIntervalMs?: number,
+    _shouldPollWorkspace?: (workspaceCwd: string) => boolean,
+    sourceType?: string | null,
     sortBy?: string,
   ) => {
-    otherWorkspaceOptionLog.push({ enabled, pollIntervalMs, sortBy });
+    otherWorkspaceOptionLog.push({
+      enabled,
+      pollIntervalMs,
+      sourceType,
+      sortBy,
+    });
+    // Mounted twice: the default fan-out and a scheduled_task one. Only the
+    // default instance drives `setOtherWorkspace` and reports sessions here.
+    const isTaskFanOut = sourceType === 'scheduled_task';
     const [, force] = React.useReducer((n: number) => n + 1, 0);
-    forceOtherWorkspace = force;
+    if (!isTaskFanOut) forceOtherWorkspace = force;
     const reload = React.useCallback(async () => {
       reloadOtherMock();
     }, []);
     // Stable while the test leaves `sessions` alone, like the real hook's
     // memoized list; replacing it (setOtherWorkspace) yields a new identity.
     const sessions = React.useMemo(
-      () => (enabled ? Object.values(otherWorkspaceState.sessions).flat() : []),
+      () =>
+        enabled && !isTaskFanOut
+          ? Object.values(otherWorkspaceState.sessions).flat()
+          : [],
       // eslint-disable-next-line react-hooks/exhaustive-deps -- module test state: replacing `sessions` is the change signal
-      [enabled, otherWorkspaceState.sessions],
+      [enabled, otherWorkspaceState.sessions, isTaskFanOut],
     );
-    if (!enabled) {
+    if (!enabled || isTaskFanOut) {
       // A disabled fan-out certifies nothing about the other workspaces.
       return {
         sessions,
@@ -233,12 +261,23 @@ vi.mock('./ChatPane', () => ({
   ChatPane: (props: any) => {
     const sessionId = React.useContext(PaneSessionContext);
     const pending = !!sessionId && waitingSessions.has(sessionId);
-    const { onApprovalChange } = props;
+    const { onApprovalChange, onStatusChange } = props;
     React.useEffect(() => {
       if (!sessionId) return;
       onApprovalChange?.(sessionId, pending);
       return () => onApprovalChange?.(sessionId, false);
     }, [sessionId, pending, onApprovalChange]);
+    // Mirror the real pane when a test supplies a live status: report it and
+    // clear on unmount so SplitView's live-status precedence and prune paths
+    // are both exercised (leaving unconfigured panes to test summary fallback).
+    const liveStatus = sessionId
+      ? reportedPaneStatus.get(sessionId)
+      : undefined;
+    React.useEffect(() => {
+      if (!sessionId || liveStatus === undefined) return;
+      onStatusChange?.(sessionId, liveStatus);
+      return () => onStatusChange?.(sessionId, 'idle');
+    }, [sessionId, liveStatus, onStatusChange]);
     // Let a test force a render crash to exercise the per-pane ErrorBoundary.
     if (props.title === 'BOOM') throw new Error('pane exploded');
     return (
@@ -293,6 +332,11 @@ vi.mock('./ChatPane', () => ({
             goals
           </button>
         )}
+        {props.onOpenInChat && (
+          <button data-testid="pane-open-in-chat" onClick={props.onOpenInChat}>
+            chat
+          </button>
+        )}
         {props.onToggleMaximize && (
           <button data-testid="pane-maximize" onClick={props.onToggleMaximize}>
             max
@@ -315,6 +359,7 @@ let container: HTMLDivElement | null = null;
 
 beforeEach(() => {
   waitingSessions = new Set();
+  reportedPaneStatus = new Map();
   confirmApproval.mockClear();
   scrollPaneIntoView.mockClear();
   Element.prototype.scrollIntoView = scrollPaneIntoView;
@@ -423,8 +468,13 @@ function sessionDetails(): string[] {
   ).map((el) => el.getAttribute('data-session-details') ?? '(none)');
 }
 function pickerOptions(): string[] {
-  return Array.from(container!.querySelectorAll('[role="option"] button')).map(
-    (el) => (el.textContent ?? '').trim(),
+  return Array.from(container!.querySelectorAll('[role="option"]')).map((el) =>
+    (el.textContent ?? '').trim(),
+  );
+}
+function pickerOptionTitles(): string[] {
+  return Array.from(container!.querySelectorAll('[role="option"]')).map(
+    (el) => el.getAttribute('aria-label') ?? '',
   );
 }
 function openPicker(): void {
@@ -434,6 +484,18 @@ function openPicker(): void {
   act(() =>
     addButton.dispatchEvent(new MouseEvent('click', { bubbles: true })),
   );
+}
+function defaultScopedSessionOptions(): any {
+  return scopedSessionOptionLog
+    .filter((options) => options?.sourceType !== 'scheduled_task')
+    .at(-1);
+}
+function defaultOtherWorkspaceOptions():
+  | (typeof otherWorkspaceOptionLog)[number]
+  | undefined {
+  return otherWorkspaceOptionLog
+    .filter((options) => options.sourceType !== 'scheduled_task')
+    .at(-1);
 }
 
 describe('SplitView', () => {
@@ -483,8 +545,8 @@ describe('SplitView', () => {
     );
     openPicker();
     const third = Array.from(
-      container!.querySelectorAll<HTMLButtonElement>('[role="option"] button'),
-    ).find((button) => button.textContent === 'Three')!;
+      container!.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((option) => option.textContent === 'Three')!;
     act(() => third.click());
     expect(titles()).toEqual(['One', 'Two', 'Three']);
     expect(panes()[2].hasAttribute('data-pane-active')).toBe(true);
@@ -848,7 +910,7 @@ describe('SplitView', () => {
     render({ sessionIds: ['s1'], onPanesChange });
 
     openPicker();
-    const options = container!.querySelectorAll('[role="option"] button');
+    const options = container!.querySelectorAll('[role="option"]');
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -884,7 +946,7 @@ describe('SplitView', () => {
       addButton.dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
     // Picker lists sessions not already shown (s1, s2, s4).
-    const options = container!.querySelectorAll('[role="option"] button');
+    const options = container!.querySelectorAll('[role="option"]');
     expect(options).toHaveLength(3);
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
@@ -950,7 +1012,7 @@ describe('SplitView', () => {
   it('removes a pane via its close button', () => {
     render();
     openPicker();
-    const options = container!.querySelectorAll('[role="option"] button');
+    const options = container!.querySelectorAll('[role="option"]');
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -1043,7 +1105,7 @@ describe('SplitView', () => {
     expect(maximizeButtons()).toHaveLength(0);
     // Adding a second pane makes the toggle available on both.
     openPicker();
-    const options = container!.querySelectorAll('[role="option"] button');
+    const options = container!.querySelectorAll('[role="option"]');
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -1211,7 +1273,7 @@ describe('SplitView', () => {
     // split only reports removals up via onPanesChange).
     render();
     openPicker();
-    const options = container!.querySelectorAll('[role="option"] button');
+    const options = container!.querySelectorAll('[role="option"]');
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -1285,7 +1347,7 @@ describe('SplitView', () => {
     // Uncontrolled so the picker mounts the new pane locally.
     render();
     openPicker();
-    let options = container!.querySelectorAll('[role="option"] button');
+    let options = container!.querySelectorAll('[role="option"]');
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -1299,7 +1361,7 @@ describe('SplitView', () => {
     // Adding another session drops the maximize so the new pane isn't hidden
     // behind a still-maximized one.
     openPicker();
-    options = container!.querySelectorAll('[role="option"] button');
+    options = container!.querySelectorAll('[role="option"]');
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -1414,10 +1476,10 @@ describe('SplitView', () => {
       render({ sessionIds: ['s1'] });
       await flushAsync();
       openPicker();
-      expect(scopedSessionOptionLog.at(-1)?.sortBy).toBe('lastUserPromptAt');
-      expect(otherWorkspaceOptionLog.at(-1)?.sortBy).toBe('lastUserPromptAt');
+      expect(defaultScopedSessionOptions()?.sortBy).toBe('lastUserPromptAt');
+      expect(defaultOtherWorkspaceOptions()?.sortBy).toBe('lastUserPromptAt');
       // Last question wins over the daemon's update-time order.
-      expect(pickerOptions()).toEqual(['Three', 'Four', 'Two']);
+      expect(pickerOptionTitles()).toEqual(['Three', 'Four', 'Two']);
 
       // The mode can change while the picker is closed; the next open
       // re-reads it instead of serving the entry snapshot.
@@ -1430,11 +1492,12 @@ describe('SplitView', () => {
       localStorage.setItem(sortKey, 'updatedAt');
       openPicker();
       await flushAsync();
-      expect(scopedSessionOptionLog.at(-1)?.sortBy).toBe('updatedAt');
-      expect(otherWorkspaceOptionLog.at(-1)?.sortBy).toBe('updatedAt');
-      expect(pickerOptions()).toEqual(['Two', 'Four', 'Three']);
-      // Resolving the mode before opening avoids a second fetch round.
-      expect(reloadMock).toHaveBeenCalledTimes(1);
+      expect(defaultScopedSessionOptions()?.sortBy).toBe('updatedAt');
+      expect(defaultOtherWorkspaceOptions()?.sortBy).toBe('updatedAt');
+      expect(pickerOptionTitles()).toEqual(['Two', 'Four', 'Three']);
+      // Resolving the mode before opening avoids a second fetch round; each
+      // of the two source-scoped pages reloads once.
+      expect(reloadMock).toHaveBeenCalledTimes(2);
     } finally {
       localStorage.removeItem(sortKey);
     }
@@ -1468,9 +1531,9 @@ describe('SplitView', () => {
       render({ sessionIds: ['s0'] });
       await flushAsync();
       openPicker();
-      expect(scopedSessionOptionLog.at(-1)).not.toHaveProperty('sortBy');
-      expect(otherWorkspaceOptionLog.at(-1)?.sortBy).toBeUndefined();
-      expect(pickerOptions()).toEqual(['One', 'Two']);
+      expect(defaultScopedSessionOptions()).not.toHaveProperty('sortBy');
+      expect(defaultOtherWorkspaceOptions()?.sortBy).toBeUndefined();
+      expect(pickerOptionTitles()).toEqual(['One', 'Two']);
     } finally {
       localStorage.removeItem(sortKey);
     }
@@ -1509,8 +1572,8 @@ describe('SplitView', () => {
       render({ sessionIds: ['s0'] });
       await flushAsync();
       openPicker();
-      expect(scopedSessionOptionLog.at(-1)?.sortBy).toBe('lastUserPromptAt');
-      expect(pickerOptions()).toEqual(['Two', 'One']);
+      expect(defaultScopedSessionOptions()?.sortBy).toBe('lastUserPromptAt');
+      expect(pickerOptionTitles()).toEqual(['Two', 'One']);
     } finally {
       localStorage.removeItem(sortKey);
     }
@@ -1548,7 +1611,7 @@ describe('SplitView', () => {
       render({ sessionIds: ['s0'] });
       await flushAsync();
       openPicker();
-      expect(pickerOptions()).toEqual(['Pinned', 'Recent']);
+      expect(pickerOptionTitles()).toEqual(['Pinned', 'Recent']);
     } finally {
       localStorage.removeItem(sortKey);
     }
@@ -1589,7 +1652,7 @@ describe('SplitView', () => {
       render({ sessionIds: ['dated'] });
       await flushAsync();
       openPicker();
-      expect(pickerOptions()).toEqual(['Beta', 'Missing']);
+      expect(pickerOptionTitles()).toEqual(['Beta', 'Missing']);
     } finally {
       localStorage.removeItem(sortKey);
       otherWorkspaceState.sessions = {};
@@ -1606,7 +1669,8 @@ describe('SplitView', () => {
     act(() =>
       addButton.dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
-    expect(reloadMock).toHaveBeenCalledTimes(1);
+    // Once per source-scoped page: the default catalog and the task catalog.
+    expect(reloadMock).toHaveBeenCalledTimes(2);
   });
 
   it('renders the refreshed session list on reopen — not the entry snapshot', () => {
@@ -1647,7 +1711,7 @@ describe('SplitView', () => {
     act(() =>
       addButton.dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
-    const options = container!.querySelectorAll('[role="option"] button');
+    const options = container!.querySelectorAll('[role="option"]');
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -1718,7 +1782,7 @@ describe('SplitView', () => {
     openPicker();
     await flushAsync(); // opening the picker re-fires reload()/reloadOther()
     const betaButton = Array.from(
-      container!.querySelectorAll('[role="option"] button'),
+      container!.querySelectorAll('[role="option"]'),
     ).find((el) =>
       (el.textContent ?? '').includes('Beta'),
     ) as HTMLButtonElement;
@@ -1833,8 +1897,9 @@ describe('SplitView', () => {
     openPicker();
     await flushAsync();
     // Opening the picker reloads the other-workspace list so it never offers a
-    // stale set (mirrors the primary `reload()` on picker open).
-    expect(reloadOtherMock).toHaveBeenCalledTimes(1);
+    // stale set (mirrors the primary `reload()` on picker open) — once per
+    // source-scoped fan-out page.
+    expect(reloadOtherMock).toHaveBeenCalledTimes(2);
   });
 
   it.each([undefined, false, true])(
@@ -1908,9 +1973,7 @@ describe('SplitView', () => {
       await flushAsync();
       openPicker();
       const option = Array.from(
-        container!.querySelectorAll<HTMLButtonElement>(
-          '[role="option"] button',
-        ),
+        container!.querySelectorAll<HTMLButtonElement>('[role="option"]'),
       ).find((button) => button.textContent === 'One')!;
       act(() => option.click());
       expect(titles()).toEqual(['Three', 'One']);
@@ -1939,9 +2002,7 @@ describe('SplitView', () => {
       await flushAsync();
       openPicker();
       const option = Array.from(
-        container!.querySelectorAll<HTMLButtonElement>(
-          '[role="option"] button',
-        ),
+        container!.querySelectorAll<HTMLButtonElement>('[role="option"]'),
       ).find((button) => button.textContent === 'One')!;
       act(() => option.click());
       // Close the seed (current) pane: one pane remains, so no exit yet.
@@ -2331,9 +2392,7 @@ describe('SplitView', () => {
       await flushAsync();
       openPicker();
       const option = Array.from(
-        container!.querySelectorAll<HTMLButtonElement>(
-          '[role="option"] button',
-        ),
+        container!.querySelectorAll<HTMLButtonElement>('[role="option"]'),
       ).find((button) => button.textContent === 'One')!;
       act(() => option.click());
       expect(titles()).toEqual(['Three', 'One']);

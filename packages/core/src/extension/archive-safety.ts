@@ -6,7 +6,6 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import * as tar from 'tar';
 import { isSubpath } from '../utils/paths.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
@@ -236,12 +235,17 @@ export async function assertTarArchiveLinksAreSafe(
   // signal must not leave a live ReadStream behind (an unhandled ENOENT
   // 'error' event for a missing file, or a leaked fd otherwise).
   const stream = fs.createReadStream(file);
+  const onAbort = () => stream.destroy();
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
-    await pipeline(stream, tar.t({ onReadEntry }), { signal });
+    await tar.t({ input: stream, onEntry: onReadEntry });
   } catch (error) {
     signal?.throwIfAborted();
     if (validationError) throw validationError;
     throw error;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    stream.destroy();
   }
   signal?.throwIfAborted();
   if (validationError) throw validationError;

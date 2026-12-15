@@ -311,6 +311,81 @@ describe('Managed raw package compiler', () => {
     ).rejects.toThrow('approvalMode: invalid');
   });
 
+  it('accepts and projects valid subagent maxTurns values', async () => {
+    await file(
+      'agents/bounded-review.md',
+      [
+        '---',
+        'name: bounded-review',
+        'description: Review a workspace using read-only tools.',
+        'maxTurns: 2',
+        '---',
+        'Inspect the requested file and summarize it.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/string-bounded.md',
+      [
+        '---',
+        'name: string-bounded',
+        'description: Review with string maxTurns.',
+        'maxTurns: "64"',
+        '---',
+        'Inspect and summarize.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/unbounded.md',
+      [
+        '---',
+        'name: unbounded',
+        'description: Review without maxTurns.',
+        'maxTurns: ""',
+        '---',
+        'Inspect and summarize.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/null-bounded.md',
+      [
+        '---',
+        'name: null-bounded',
+        'description: Review with a bare maxTurns key.',
+        'maxTurns:',
+        '---',
+        'Inspect and summarize.',
+      ].join('\n'),
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    const byName = new Map(
+      compiled.contributions.agents.map((agent) => [agent.name, agent]),
+    );
+    expect(byName.get('fixture:bounded-review')?.maxTurns).toBe(2);
+    expect(byName.get('fixture:string-bounded')?.maxTurns).toBe(64);
+    expect(byName.get('fixture:unbounded')).not.toHaveProperty('maxTurns');
+    expect(byName.get('fixture:null-bounded')).not.toHaveProperty('maxTurns');
+  });
+
+  it.each(['0', '-1', '1.5', 'abc', '"   "', 'true', '9007199254740992'])(
+    'rejects invalid subagent maxTurns value %s at compile time',
+    async (rawValue) => {
+      await file(
+        'agents/bad-turns.md',
+        [
+          '---',
+          'name: bad-turns',
+          'description: Invalid maxTurns',
+          `maxTurns: ${rawValue}`,
+          '---',
+          'Body',
+        ].join('\n'),
+      );
+      await expect(
+        compileManagedExtensionPackage(root, { target }),
+      ).rejects.toThrow('agents/bad-turns.md.maxTurns: invalid');
+    },
+  );
+
   it('checks unsupported fields in source format before a converter can discard them', async () => {
     await fs.rm(path.join(root, 'qwen-extension.json'));
     await file(
@@ -447,5 +522,297 @@ describe('Managed raw package compiler', () => {
     await expect(
       compileManagedExtensionPackage(root, { target }),
     ).rejects.toThrow('component catalog limit exceeded');
+  });
+
+  it('discovers only direct child SKILL.md manifests and ignores nested SKILL.md assets', async () => {
+    await file(
+      'skills/service-toolkit/SKILL.md',
+      '---\nname: service-toolkit\ndescription: Top-level skill\n---\nRun toolkit.',
+    );
+    await file(
+      'skills/service-toolkit/modules/service-doctor/SKILL.md',
+      '---\nname: service-doctor\ndescription: Nested helper\n---\nNested body.',
+    );
+    await file(
+      'skills/service-toolkit/templates/dynamic/SKILL.md',
+      '---\nname: dynamic\ndescription: Template\nhooks: {PreToolUse: []}\n---\nTemplate body.',
+    );
+    await file(
+      'skills/other/SKILL.md',
+      '---\nname: other\ndescription: Sibling skill\n---\nOther body.',
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    expect(compiled.contributions.skills.map((skill) => skill.name)).toEqual([
+      'fixture:other',
+      'fixture:service-toolkit',
+    ]);
+    expect(
+      compiled.contributions.skills.find(
+        (skill) => skill.name === 'fixture:service-toolkit',
+      )?.assetDirectory,
+    ).toBe('skills/service-toolkit');
+  });
+
+  it('treats nested SKILL.md as passive assets when a skills root points directly to a skill directory', async () => {
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({
+        name: 'fixture',
+        version: '1.0.0',
+        skills: ['./skills/direct'],
+      }),
+    );
+    await file(
+      'skills/direct/SKILL.md',
+      '---\nname: direct\ndescription: Direct root skill\n---\nDirect body.',
+    );
+    await file(
+      'skills/direct/nested/SKILL.md',
+      '---\nname: nested\ndescription: Nested asset\nhooks: {PreToolUse: []}\n---\nNested body.',
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    expect(compiled.contributions.skills).toEqual([
+      {
+        name: 'fixture:direct',
+        description: 'Direct root skill',
+        body: 'Direct body.',
+        assetDirectory: 'skills/direct',
+        model_invocable: true,
+        user_invocable: true,
+      },
+    ]);
+  });
+
+  it('registers a skills root manifest instead of its direct child manifests', async () => {
+    await file(
+      'skills/SKILL.md',
+      '---\nname: root-skill\ndescription: Root skill\n---\nRoot body.',
+    );
+    await file(
+      'skills/child-skill/SKILL.md',
+      '---\nname: child-skill\ndescription: Child skill\n---\nChild body.',
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    expect(compiled.contributions.skills).toEqual([
+      {
+        name: 'fixture:root-skill',
+        description: 'Root skill',
+        body: 'Root body.',
+        assetDirectory: 'skills',
+        model_invocable: true,
+        user_invocable: true,
+      },
+    ]);
+  });
+
+  it('honors qwen-extension.json skillStates defaults including normalization, colon names, prototype keys, and prepare round-trip', async () => {
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({
+        name: 'fixture',
+        version: '1.0.0',
+        skillStates: Object.fromEntries([
+          ['available', true],
+          [' Opt-In ', false],
+          ['ns:hidden', false],
+          ['__proto__', false],
+          ['constructor', true],
+          ['unmatched-entry', false],
+        ]),
+      }),
+    );
+    await file(
+      'skills/available/SKILL.md',
+      '---\nname: available\ndescription: Default on\n---\nAvailable body.',
+    );
+    await file(
+      'skills/opt-in/SKILL.md',
+      '---\nname: opt-in\ndescription: Default off\n---\nOpt-in body.',
+    );
+    await file(
+      'skills/implicit/SKILL.md',
+      '---\nname: implicit\ndescription: Omitted from skillStates\n---\nImplicit body.',
+    );
+    await file(
+      'skills/colon/SKILL.md',
+      '---\nname: ns:hidden\ndescription: Colon authored name\n---\nHidden body.',
+    );
+    await file(
+      'skills/proto/SKILL.md',
+      '---\nname: __proto__\ndescription: Prototype key skill\n---\nProto body.',
+    );
+    await file(
+      'skills/ctor/SKILL.md',
+      '---\nname: constructor\ndescription: Constructor key skill\n---\nCtor body.',
+    );
+    await file(
+      'skills/to-string/SKILL.md',
+      '---\nname: toString\ndescription: Unlisted prototype-named skill\n---\nToString body.',
+    );
+
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    expect(compiled.manifest.components).toContain('skills');
+    expect(compiled.contributions.skills.map((skill) => skill.name)).toEqual([
+      'fixture:available',
+      'fixture:constructor',
+      'fixture:implicit',
+      'fixture:toString',
+    ]);
+
+    const prepared = await prepareManagedExtensionPackage(
+      { source: root, type: 'local' },
+      { target, destination: path.join(temporary, 'prepared') },
+    );
+    expect(prepared.manifest.components).toContain('skills');
+    const extracted = path.join(temporary, 'extracted');
+    await fs.mkdir(extracted);
+    await tar.x({ file: prepared.archivePath, cwd: extracted });
+    const recompiled = await compileManagedExtensionPackage(extracted, {
+      target,
+    });
+    expect(recompiled.manifest).toEqual(prepared.manifest);
+    expect(recompiled.contributions.skills.map((skill) => skill.name)).toEqual([
+      'fixture:available',
+      'fixture:constructor',
+      'fixture:implicit',
+      'fixture:toString',
+    ]);
+  });
+
+  it('defaults all skills to enabled when skillStates is omitted or empty', async () => {
+    await file(
+      'skills/one/SKILL.md',
+      '---\nname: one\ndescription: One\n---\nBody one.',
+    );
+    await file(
+      'skills/two/SKILL.md',
+      '---\nname: two\ndescription: Two\n---\nBody two.',
+    );
+
+    const omitted = await compileManagedExtensionPackage(root, { target });
+    expect(omitted.contributions.skills.map((skill) => skill.name)).toEqual([
+      'fixture:one',
+      'fixture:two',
+    ]);
+
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({ name: 'fixture', version: '1.0.0', skillStates: {} }),
+    );
+    const empty = await compileManagedExtensionPackage(root, { target });
+    expect(empty.contributions.skills).toEqual(omitted.contributions.skills);
+  });
+
+  it('retains skills in manifest.components when every bundled skill defaults to false', async () => {
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({
+        name: 'fixture',
+        version: '1.0.0',
+        skillStates: { 'opt-in': false },
+      }),
+    );
+    await file(
+      'skills/opt-in/SKILL.md',
+      '---\nname: opt-in\ndescription: Default off\n---\nOpt-in body.',
+    );
+
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    expect(compiled.contributions.skills).toEqual([]);
+    expect(compiled.manifest.components).toEqual(['skills']);
+  });
+
+  it.each([
+    null,
+    [],
+    'false',
+    { 'opt-in': 'false' },
+    { 'bad name': false },
+    { '': true },
+  ])('rejects invalid skillStates manifest field: %j', async (skillStates) => {
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({ name: 'fixture', version: '1.0.0', skillStates }),
+    );
+    await expect(
+      compileManagedExtensionPackage(root, { target }),
+    ).rejects.toThrow('skillStates:');
+  });
+
+  it('still validates duplicate identities, unsupported frontmatter, and catalog limits on default-off skills', async () => {
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({
+        name: 'fixture',
+        version: '1.0.0',
+        skillStates: { 'opt-in': false, unsafe: false },
+      }),
+    );
+    await file(
+      'skills/first/SKILL.md',
+      '---\nname: opt-in\ndescription: First\n---\nFirst body.',
+    );
+    await file(
+      'skills/second/SKILL.md',
+      '---\nname: opt-in\ndescription: Duplicate\n---\nSecond body.',
+    );
+    await expect(
+      compileManagedExtensionPackage(root, { target }),
+    ).rejects.toThrow('duplicate component identity');
+
+    await fs.rm(path.join(root, 'skills', 'second'), {
+      recursive: true,
+      force: true,
+    });
+    await file(
+      'skills/unsafe/SKILL.md',
+      '---\nname: unsafe\ndescription: Unsupported\nhooks: {PreToolUse: []}\n---\nBody.',
+    );
+    await expect(
+      compileManagedExtensionPackage(root, { target }),
+    ).rejects.toThrow('unsupported');
+
+    await fs.rm(path.join(root, 'skills'), { recursive: true, force: true });
+    const disabledAll: Record<string, boolean> = {};
+    for (let i = 0; i < 257; i++) {
+      disabledAll[`skill-${i}`] = false;
+      await file(
+        `skills/skill-${i}/SKILL.md`,
+        `---\nname: skill-${i}\ndescription: Skill ${i}\n---\nBody ${i}.`,
+      );
+    }
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({
+        name: 'fixture',
+        version: '1.0.0',
+        skillStates: disabledAll,
+      }),
+    );
+    await expect(
+      compileManagedExtensionPackage(root, { target }),
+    ).rejects.toThrow('component catalog limit exceeded');
+  });
+
+  it('ignores skillStates on non-native manifests', async () => {
+    await fs.rm(path.join(root, 'qwen-extension.json'));
+    await file(
+      'plugin.json',
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+        name: 'fixture',
+        version: '1.0.0',
+        skillStates: { 'opt-in': false },
+      }),
+    );
+    await file(
+      'skills/opt-in/SKILL.md',
+      '---\nname: opt-in\ndescription: Opt-in\n---\nBody.',
+    );
+
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    expect(compiled.contributions.skills.map((skill) => skill.name)).toEqual([
+      'fixture:opt-in',
+    ]);
   });
 });

@@ -8,6 +8,8 @@ import {
   DEFAULT_HOSTED_HARNESS_DRAIN_TIMEOUT_MS,
   hostedHarnessDrainTimeoutMs,
   hostedHarnessMaxSessions,
+  hostedHarnessMaxTurns,
+  hostedRecoveryImages,
   isHostedHarnessPullMode,
   validateHostedHarnessProfile,
 } from './hosted-harness-profile.js';
@@ -185,6 +187,34 @@ describe('Hosted Harness profile', () => {
         );
       },
     );
+
+    it('reads an optional positive Turn limit', () => {
+      expect(hostedHarnessMaxTurns()).toBeUndefined();
+      vi.stubEnv('QWEN_HOSTED_HARNESS_MAX_TURNS', '450');
+      expect(() => validateHostedHarnessProfile(hosted)).not.toThrow();
+      expect(hostedHarnessMaxTurns()).toBe(450);
+    });
+
+    it.each(['', '0', '-1', '1.5', 'ten'])(
+      'rejects the Turn limit %j',
+      (value) => {
+        vi.stubEnv('QWEN_HOSTED_HARNESS_MAX_TURNS', value);
+        expect(() => validateHostedHarnessProfile(hosted)).toThrow(
+          'QWEN_HOSTED_HARNESS_MAX_TURNS must be a positive integer',
+        );
+      },
+    );
+
+    it('reads the recovery image mode and refuses an unknown one', () => {
+      expect(hostedRecoveryImages()).toBeUndefined();
+      vi.stubEnv('QWEN_HOSTED_RECOVERY_IMAGE', 'shadow');
+      expect(() => validateHostedHarnessProfile(hosted)).not.toThrow();
+      expect(hostedRecoveryImages()).toBe('shadow');
+      vi.stubEnv('QWEN_HOSTED_RECOVERY_IMAGE', 'on');
+      expect(() => validateHostedHarnessProfile(hosted)).toThrow(
+        'QWEN_HOSTED_RECOVERY_IMAGE must be publish, shadow or read.',
+      );
+    });
   });
 
   it('rejects broker options outside hosted mode', () => {

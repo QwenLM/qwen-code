@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -62,7 +62,7 @@ async function historyScenario(
     'session_transcript_pagination',
   );
   const daemon = await installMockDaemon(page, scenario, { baseURL });
-  const requests: Array<{ start: number; end: number; anchored: boolean }> = [];
+  const requests: Array<{ limit: number; anchored: boolean }> = [];
   let hold = false;
   let release: (() => void) | undefined;
   await page.route(`${baseURL}/**`, async (route) => {
@@ -123,7 +123,10 @@ async function historyScenario(
       const end = backward
         ? boundary
         : Math.min(count + 40, start + pageRecords);
-      requests.push({ start, end, anchored: !!at });
+      requests.push({
+        limit: Number(url.searchParams.get('limit')),
+        anchored: !!at,
+      });
       if (hold && !at)
         await new Promise<void>((resolve) => {
           release = resolve;
@@ -166,11 +169,45 @@ async function historyScenario(
   };
 }
 
-test('continuous history preserves the original upward loader with global navigation enabled @smoke', async ({
+test('transcript keeps native arrow scrolling and text selection when the host focuses its root @smoke', async ({
   page,
   baseURL,
 }) => {
-  const { requests } = await historyScenario(page, baseURL, 16);
+  const { count } = await historyScenario(page, baseURL, 16);
+  const list = page.locator('[data-web-shell-message-list]');
+  const text = list.getByText(`LIVE ${count + 37}`, { exact: true });
+  await text.evaluate(() => {
+    // Mirror the VS Code companion's selection-preserving copy workaround.
+    const root = document.getElementById('root')!;
+    root.tabIndex = -1;
+    document.addEventListener(
+      'pointerdown',
+      () => root.focus({ preventScroll: true }),
+      true,
+    );
+  });
+  await text.click();
+  await expect(list).toBeFocused();
+  const scrollTop = () => list.evaluate((el) => el.scrollTop);
+  const start = await scrollTop();
+  await page.keyboard.press('ArrowUp');
+  await expect.poll(scrollTop).toBeLessThan(start);
+  const above = await scrollTop();
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(scrollTop).toBeGreaterThan(above);
+
+  await text.dblclick({ position: { x: 5, y: 5 } });
+  await expect(list).toBeFocused();
+  expect(
+    await page.evaluate(() => window.getSelection()?.toString()),
+  ).toContain('LIVE');
+});
+
+test('continuous history prefetches one page at a time without displaying it @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  const { count, requests } = await historyScenario(page, baseURL, 16);
   const scroll = page.locator('[data-web-shell-message-list]');
   await expect(page.locator('[data-global-turn-navigation]')).toBeVisible();
   await expect(
@@ -178,11 +215,13 @@ test('continuous history preserves the original upward loader with global naviga
       /Historical snapshot|历史快照|Open earlier history|打开更早历史/,
     ),
   ).toHaveCount(0);
+  await expect.poll(() => requests).toEqual([{ anchored: false, limit: 40 }]);
+  await expect(scroll).not.toContainText('HISTORY');
   await scroll.hover();
   await page.mouse.wheel(0, -100000);
-  await expect
-    .poll(() => requests.filter((request) => !request.anchored).length)
-    .toBeGreaterThan(0);
+  await expect(scroll).toContainText(`HISTORY ${count - 1}`);
+  await expect(scroll).not.toContainText(`HISTORY ${count - 17}`);
+  await expect.poll(() => requests).toHaveLength(2);
   await expect(page.locator('[data-history-viewport="live"]')).toBeVisible();
 });
 
@@ -224,8 +263,8 @@ for (const pageRecords of [16, 200]) {
     const viewport = page.locator('[data-history-viewport="historical"]');
     await expect(viewport).toBeVisible();
     await expect
-      .poll(() => fixture.requests.filter((request) => request.anchored).length)
-      .toBe(1);
+      .poll(() => fixture.requests.filter((request) => request.anchored))
+      .toEqual([{ anchored: true, limit: 200 }]);
     const scroll = viewport.locator('[data-web-shell-message-list]');
     await expect(scroll).toContainText(`HISTORY ${ordinal * 2}`);
     for (const direction of [

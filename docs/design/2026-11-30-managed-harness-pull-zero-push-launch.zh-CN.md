@@ -105,7 +105,7 @@ P5.1、P5.2、P5.3 和 P5.5 现在即可实现。
 - **Runtime 准备与认领截止时间。** 准入前的 Runtime 准备（`prepareRuntime`）保留独立的就绪超时窗口（`preparationTimeout`，超时报 `runtime_preparation_timeout`），并继续在 `attach` 之前执行，确保已取消或准备失败的 Turn 不占用认领槽位。纯 Pull 模式下，尚未提交的 Turn 在等待 warm 完成（或处于可重试 warm 退避）期间，每轮先复查 Turn 所有权（dispatch lease、属主与取消状态），再查询 `unclaimedDemandAgeMillis`——仅当 `harness_claim_requested_at` 已记录且当前没有活跃 pull holder 时返回其数据库时长。若存在未认领 demand 且按同一锚点 `max(TurnRecord.createdAt, demandSince) + claimDeadline` 计算的截止时间已到，Turn 立即以 `hosted_harness_capacity_unavailable` 失败且不取消共享 warm future，不再被 `preparationTimeout` 拖住。若尚未记录 demand、已有活跃 pull holder，或 `preparationTimeout` 到期时未认领 demand 仍在自己的窗口内，则仍报 `runtime_preparation_timeout`——绝不把 Runtime 准备超时当作没有 Harness 认领的证据。
 - 等待 churn 上限仍作为外层上限。
 - 其他调用方保持现有处理。wake recovery、决定、消息 / 子结果 / channel relay 和 automation 扫描器把该错误码当作没有终态的等待，因为它们的工作是持久的，有认领后就会继续。生命周期操作把它当作可自行消除的等待（§6）。Side query 以现有的中断结束（§7）。
-- Turn 失败时 demand 保留。之后认领该 Session 的 poller 会加载它，发现没有工作，并在空闲 suspension 时释放。
+- Turn 在提交之前失败或被取消时，在结束它的同一个事务里清除该 Session 的 demand。候选按 demand 从旧到新处理，留下的 demand 会让 poller 去打开 Turn 已经结束的 Session，而较新的 Turn 则等到超时（#19580）。一个 Session 同时只有一个活动 Turn，等待同一 Session 的其他工作会在重试时重新记录 demand。已提交的 Turn 失败时保留 demand，因为它可能留下只有再次打开才能结清的状态。
 - 截止时间必须长于部署补充容量所需的时间，在负载门槛中调整。
 - 公共 OpenAPI 合约没有枚举 Turn 错误码，所以新错误码不需要修改合约。README 与配置项一起说明它。
 
@@ -265,7 +265,7 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 没有 poller 到达某个 Java 实例                          | 该实例保持 unready，其他实例继续服务                                                                                                                                                     |
 | 某个 poller 的合约与活跃合约不同                        | 若满足活跃合约（向前兼容超集），按 `servesClaim` 认领并在租约过期后晋升共享合约；若更弱或不兼容，按 fail-closed 不给认领；Java 对每个 boot 记录一次差异                                  |
-| 某个 Turn 没有可用 poller                               | Turn 等待；到截止时间以 `hosted_harness_capacity_unavailable` 失败；demand 保留                                                                                                          |
+| 某个 Turn 没有可用 poller                               | Turn 等待；到截止时间以 `hosted_harness_capacity_unavailable` 失败；其 demand 被清除                                                                                                     |
 | 截止前有 poller 空出槽位                                | 它认领；等待中的调用方经其 claim wait 或下一次尝试，通过 channel 到达它                                                                                                                  |
 | 生命周期操作的 claim 在读取候选与认领之间过期           | 认领以 `workspace_lifecycle_claim_fenced` 被拒绝并跳过                                                                                                                                   |
 | 生命周期认领的预留在生命周期 load 之前过期              | 其他 poller 以新 epoch 认领；迟到的 load 在获取 writer 时被 fence                                                                                                                        |
@@ -352,7 +352,7 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 - **真实进程。** 两个 Java 实例、两个 Harness 进程、零成员、MySQL 8.4、关闭 RocketMQ，走正常的配置路径。
   - 新 Session 和已持有的 Session：首个 Turn、下一个 Turn、取消、审批和排队消息。Java 到 Harness 的直接 Session 调用为零，Harness 私有事件流为零，公共 SSE 从同一游标续传，每次恰好一个终态事件。
   - 启动后立即读取 Session 选项，并创建带初始模型选择的 Session。
-  - 没有 poller：停掉两个 poller；Turn 在接近截止时以 `hosted_harness_capacity_unavailable` 失败；重启其中一个；demand 被认领；下一个 Turn 完成。
+  - 没有 poller：停掉两个 poller；Turn 在接近截止时以 `hosted_harness_capacity_unavailable` 失败，且不留下 demand；重启其中一个；下一个 Turn 的 demand 被认领，该 Turn 完成。
   - 对一个已释放的、绑定 Workspace 的 Session 执行 close、archive 和 delete，包括丢失认领回复和操作 claim 过期的情况。
   - 在已持有和已释放的 Session 上发起 side query，以及在 query 执行期间 holder 释放 Session。
   - 在已持有和已释放的 Session 上做 client-files 注册，并确认存储的请求体中没有 token。

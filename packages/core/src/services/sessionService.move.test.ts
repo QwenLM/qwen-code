@@ -35,6 +35,11 @@ import {
   writeSessionTitleSidecar,
 } from './session-title-sidecar.js';
 import {
+  readSessionCwdSidecar,
+  sessionCwdSidecarPath,
+  writeSessionCwdSidecar,
+} from './session-cwd-sidecar.js';
+import {
   getSessionWriterLockPath,
   SessionTranscriptIdentityUnavailableError,
   SessionWriterConflictError,
@@ -148,6 +153,27 @@ describe('SessionService.moveSessionToProject', () => {
       ),
     ).toBe(true);
     expect(existsSync(subagentDir)).toBe(false);
+  });
+
+  it('rewrites the cwd sidecar to the target project root on a cross-project move', async () => {
+    const sourcePath = writeTranscript();
+    const sourceMarker = sessionCwdSidecarPath(
+      path.dirname(sourcePath),
+      SESSION_ID,
+    );
+    writeSessionCwdSidecar(sourceMarker, sourceRoot);
+
+    await source.moveSessionToProject(SESSION_ID, target);
+
+    const targetMarker = sessionCwdSidecarPath(
+      path.dirname(target.getSessionTranscriptPath(SESSION_ID)),
+      SESSION_ID,
+    );
+    expect(existsSync(sourceMarker)).toBe(false);
+    expect(readSessionCwdSidecar(targetMarker)).toEqual({
+      version: 1,
+      cwd: targetRoot,
+    });
   });
 
   it('rewrites the first recoverable object and preserves every surrounding byte', async () => {

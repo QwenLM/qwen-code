@@ -58,6 +58,7 @@ import type {
 } from '../goals/goal-protocol.js';
 import { getProviderToolCallId } from './toolCallIdUtils.js';
 import { toolCallArgumentsWereIncomplete } from './incomplete-tool-call-args.js';
+import { isFunctionCallStreamingReady } from './streaming-tool-call-boundary.js';
 import {
   getToolCallPreparations,
   type ToolCallPreparation,
@@ -246,6 +247,13 @@ export interface ToolCallRequestInfo {
    * distinction. See `incomplete-tool-call-args.ts`.
    */
   hadIncompleteArguments?: boolean;
+  /**
+   * True when this tool call arrived from an authoritative per-call stream
+   * completion boundary (e.g. OpenAI Responses `response.output_item.done`)
+   * with cleanly parsed arguments and is therefore eligible for speculative
+   * streaming dispatch.
+   */
+  streamingReady?: boolean;
   goalContext?: GoalTurnPermit;
   /**
    * Provenance of this request. Only set by in-process callers; absent on
@@ -574,14 +582,15 @@ export function isCompressionFailureStatus(
 /**
  * Why an auto-compaction fired. Drives the user-facing notice so a
  * screenshot-overflow trigger isn't mislabeled as "approached the token
- * limit" and a 413-driven compaction isn't mislabeled as a token overflow
- * (#10380). Undefined on NOOP / failure paths and for callers that don't
- * set it.
+ * limit", a 413-driven compaction isn't mislabeled as a token overflow
+ * (#10380), and a repetitive-tool-calls recovery reports why it ran (#20673).
+ * Undefined on NOOP / failure paths and for callers that don't set it.
  */
 export type CompactionTriggerReason =
   | 'token_limit'
   | 'image_overflow'
   | 'payload_overflow'
+  | 'repetitive_tool_calls'
   | 'manual';
 
 export interface ChatCompressionInfo {
@@ -1155,7 +1164,9 @@ export class Turn {
       response_id: this.currentResponseId,
       ...(toolCallArgumentsWereIncomplete(fnCall)
         ? { hadIncompleteArguments: true }
-        : {}),
+        : isFunctionCallStreamingReady(fnCall)
+          ? { streamingReady: true }
+          : {}),
       ...(this.goalContext ? { goalContext: { ...this.goalContext } } : {}),
     };
 

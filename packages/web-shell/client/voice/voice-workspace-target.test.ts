@@ -15,6 +15,8 @@ import {
   setVoiceModelSetting,
   supportsVoiceCapture,
   supportsVoiceModelSettings,
+  unsetTargetedModelSetting,
+  unsetVoiceModelSetting,
 } from './voice-workspace-target';
 
 function capabilities(
@@ -346,5 +348,268 @@ describe('Voice target route adapters', () => {
     await expect(loadVoiceStatus(client as never, target)).rejects.toThrow(
       'does not match',
     );
+  });
+
+  it('coalesces concurrent in-flight reads for the same workspace and revision without cross-workspace reuse', async () => {
+    let resolvePrimary!: (value: unknown) => void;
+    let resolveSecondary!: (value: unknown) => void;
+    const primaryVoice = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolvePrimary = resolve;
+        }),
+    );
+    const secondaryVoice = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveSecondary = resolve;
+        }),
+    );
+    const client = {
+      workspaceVoice: primaryVoice,
+      workspaceById: vi.fn(() => ({ workspaceVoice: secondaryVoice })),
+    };
+    const primaryTarget = resolveVoiceWorkspaceTarget({
+      capabilities: capabilities({ workspaces: [primary, secondary] }),
+      intendedCwd: primary.cwd,
+    })!;
+    const secondaryTarget = resolveVoiceWorkspaceTarget({
+      capabilities: capabilities({ workspaces: [primary, secondary] }),
+      intendedCwd: secondary.cwd,
+    })!;
+
+    const p1 = loadVoiceStatus(client as never, primaryTarget, {
+      includeModels: false,
+      coalesceKey: 'rev-1',
+    });
+    const p2 = loadVoiceStatus(client as never, primaryTarget, {
+      includeModels: false,
+      coalesceKey: 'rev-1',
+    });
+    const s1 = loadVoiceStatus(client as never, secondaryTarget, {
+      includeModels: false,
+      coalesceKey: 'rev-1',
+    });
+    const s2 = loadVoiceStatus(client as never, secondaryTarget, {
+      includeModels: false,
+      coalesceKey: 'rev-1',
+    });
+
+    expect(primaryVoice).toHaveBeenCalledTimes(1);
+    expect(primaryVoice).toHaveBeenCalledWith(undefined, {
+      includeModels: false,
+    });
+    expect(secondaryVoice).toHaveBeenCalledTimes(1);
+    expect(secondaryVoice).toHaveBeenCalledWith(undefined, {
+      includeModels: false,
+    });
+
+    resolvePrimary({
+      v: 1,
+      workspaceCwd: primary.cwd,
+      enabled: true,
+      mode: 'tap',
+      language: 'en',
+      voiceModel: null,
+      availableVoiceModels: [],
+    });
+    resolveSecondary({
+      v: 1,
+      workspaceCwd: secondary.cwd,
+      enabled: false,
+      mode: 'hold',
+      language: '',
+      voiceModel: null,
+      availableVoiceModels: [],
+    });
+
+    await expect(Promise.all([p1, p2])).resolves.toMatchObject([
+      { workspaceCwd: primary.cwd, enabled: true, mode: 'tap' },
+      { workspaceCwd: primary.cwd, enabled: true, mode: 'tap' },
+    ]);
+    await expect(Promise.all([s1, s2])).resolves.toMatchObject([
+      { workspaceCwd: secondary.cwd, enabled: false, mode: 'hold' },
+      { workspaceCwd: secondary.cwd, enabled: false, mode: 'hold' },
+    ]);
+
+    // After settlement, a subsequent read issues a fresh call.
+    primaryVoice.mockResolvedValueOnce({
+      v: 1,
+      workspaceCwd: primary.cwd,
+      enabled: false,
+      mode: 'hold',
+      language: '',
+      voiceModel: null,
+      availableVoiceModels: [],
+    });
+    await expect(
+      loadVoiceStatus(client as never, primaryTarget, {
+        includeModels: false,
+        coalesceKey: 'rev-1',
+      }),
+    ).resolves.toMatchObject({ enabled: false });
+    expect(primaryVoice).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not coalesce concurrent reads with different revision keys', async () => {
+    const resolvers: Array<(value: unknown) => void> = [];
+    const primaryVoice = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const client = { workspaceVoice: primaryVoice };
+    const primaryTarget = resolveVoiceWorkspaceTarget({
+      capabilities: capabilities({ workspaces: [primary] }),
+      intendedCwd: primary.cwd,
+    })!;
+
+    const rev1 = loadVoiceStatus(client as never, primaryTarget, {
+      includeModels: false,
+      coalesceKey: 'rev-1',
+    });
+    const rev2 = loadVoiceStatus(client as never, primaryTarget, {
+      includeModels: false,
+      coalesceKey: 'rev-2',
+    });
+
+    expect(primaryVoice).toHaveBeenCalledTimes(2);
+
+    resolvers[0]?.({
+      v: 1,
+      workspaceCwd: primary.cwd,
+      enabled: true,
+      mode: 'tap',
+      language: 'en',
+      voiceModel: null,
+      availableVoiceModels: [],
+    });
+    resolvers[1]?.({
+      v: 1,
+      workspaceCwd: primary.cwd,
+      enabled: false,
+      mode: 'hold',
+      language: '',
+      voiceModel: null,
+      availableVoiceModels: [],
+    });
+
+    await expect(rev1).resolves.toMatchObject({ enabled: true, mode: 'tap' });
+    await expect(rev2).resolves.toMatchObject({ enabled: false, mode: 'hold' });
+  });
+
+  it('evicts a rejected coalesced read so a retry on the same key reaches the network', async () => {
+    const primaryVoice = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('transient network failure'))
+      .mockResolvedValueOnce({
+        v: 1,
+        workspaceCwd: primary.cwd,
+        enabled: true,
+        mode: 'tap',
+        language: 'en',
+        voiceModel: null,
+        availableVoiceModels: [],
+      });
+    const client = { workspaceVoice: primaryVoice };
+    const primaryTarget = resolveVoiceWorkspaceTarget({
+      capabilities: capabilities({ workspaces: [primary] }),
+      intendedCwd: primary.cwd,
+    })!;
+
+    await expect(
+      loadVoiceStatus(client as never, primaryTarget, {
+        includeModels: false,
+        coalesceKey: 'rev-1',
+      }),
+    ).rejects.toThrow('transient network failure');
+
+    await expect(
+      loadVoiceStatus(client as never, primaryTarget, {
+        includeModels: false,
+        coalesceKey: 'rev-1',
+      }),
+    ).resolves.toMatchObject({ enabled: true, mode: 'tap' });
+    expect(primaryVoice).toHaveBeenCalledTimes(2);
+  });
+
+  it('routes unsetVoiceModelSetting and unsetTargetedModelSetting to the qualified workspace client for secondary workspace scope', async () => {
+    const qualifiedUnset = vi.fn().mockResolvedValue({
+      key: 'voiceModel',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: false,
+    });
+    const rootUnset = vi.fn().mockResolvedValue({
+      key: 'voiceModel',
+      scope: 'user',
+      unset: true,
+      requiresRestart: false,
+    });
+    const client = {
+      unsetWorkspaceSetting: rootUnset,
+      workspaceById: vi.fn(() => ({
+        unsetWorkspaceSetting: qualifiedUnset,
+      })),
+    };
+    const target = resolveVoiceWorkspaceTarget({
+      capabilities: capabilities({ workspaces: [primary, secondary] }),
+      intendedCwd: secondary.cwd,
+    });
+    if (!target) throw new Error('expected qualified target');
+
+    await unsetVoiceModelSetting(client as never, target, 'workspace');
+    expect(qualifiedUnset).toHaveBeenCalledWith('workspace', 'voiceModel');
+    expect(rootUnset).not.toHaveBeenCalled();
+
+    qualifiedUnset.mockClear();
+    const bumpVoiceRevision = vi.fn();
+    const unsetWorkspaceSetting = vi.fn().mockResolvedValue({
+      key: 'voiceModel',
+      scope: 'user',
+      unset: true,
+      requiresRestart: false,
+    });
+
+    await unsetTargetedModelSetting({
+      client: client as never,
+      target,
+      features: [
+        'workspace_qualified_voice',
+        'workspace_qualified_rest_core',
+        'workspace_settings',
+      ],
+      sessionIsStandalone: false,
+      scope: 'workspace',
+      key: 'voiceModel',
+      unsetWorkspaceSetting,
+      bumpVoiceRevision,
+      unavailableMessage: 'unavailable',
+    });
+    expect(qualifiedUnset).toHaveBeenCalledWith('workspace', 'voiceModel');
+    expect(unsetWorkspaceSetting).not.toHaveBeenCalled();
+    expect(bumpVoiceRevision).toHaveBeenCalledWith(target, 'workspace');
+
+    qualifiedUnset.mockClear();
+    bumpVoiceRevision.mockClear();
+    await unsetTargetedModelSetting({
+      client: client as never,
+      target,
+      features: [
+        'workspace_qualified_voice',
+        'workspace_qualified_rest_core',
+        'workspace_settings',
+      ],
+      sessionIsStandalone: false,
+      scope: 'user',
+      key: 'voiceModel',
+      unsetWorkspaceSetting,
+      bumpVoiceRevision,
+      unavailableMessage: 'unavailable',
+    });
+    expect(unsetWorkspaceSetting).toHaveBeenCalledWith('user', 'voiceModel');
+    expect(qualifiedUnset).not.toHaveBeenCalled();
+    expect(bumpVoiceRevision).toHaveBeenCalledWith(target, 'user');
   });
 });

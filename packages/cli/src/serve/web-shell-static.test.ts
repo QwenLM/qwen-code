@@ -35,7 +35,9 @@ describe('Web Shell sandbox framing', () => {
       "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' data:;",
     );
     expect(csp).toContain("style-src 'self' 'unsafe-inline' data:;");
-    expect(csp).toContain("connect-src 'self' https://unpkg.com/@qwen-code/");
+    expect(csp).toContain(
+      "connect-src 'self' https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/ https://unpkg.com/@qwen-code/",
+    );
     expect(csp).not.toContain('frame-src *');
   });
 
@@ -342,8 +344,8 @@ describe('public PWA HTTP routes', () => {
           ),
         ).toBe(
           enabled
-            ? "connect-src 'self' http://127.0.0.1:47821 https://unpkg.com/@qwen-code/"
-            : "connect-src 'self' https://unpkg.com/@qwen-code/",
+            ? "connect-src 'self' http://127.0.0.1:47821 https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/ https://unpkg.com/@qwen-code/"
+            : "connect-src 'self' https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/ https://unpkg.com/@qwen-code/",
         );
       }
     },

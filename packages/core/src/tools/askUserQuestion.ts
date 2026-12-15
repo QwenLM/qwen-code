@@ -29,6 +29,7 @@ const debugLogger = createDebugLogger('ASK_USER_QUESTION');
 export interface QuestionOption {
   label: string;
   description: string;
+  recommended?: boolean;
 }
 
 export interface Question {
@@ -45,21 +46,18 @@ export interface AskUserQuestionParams {
   };
 }
 
-const askUserQuestionToolDescription = `Use this tool when you need to ask the user questions during execution. This allows you to:
-1. Gather user preferences or requirements
-2. Clarify ambiguous instructions
-3. Get decisions on implementation choices as you work
-4. Offer choices to the user about what direction to take.
+const askUserQuestionToolDescription = `Ask the user questions during execution to gather requirements, clarify ambiguity, confirm implementation choices, or offer direction.
 
 Usage notes:
-- Users will always be able to select "Other" to provide custom text input
-- Use multiSelect: true to allow multiple answers to be selected for a question
-- If you recommend a specific option, make that the first option in the list and add "(Recommended)" at the end of the label
+- Users can always select "Other" for custom text input
+- Use multiSelect: true when choices are not mutually exclusive
+- If recommending an option, place it first with recommended: true (do not append "(Recommended)" to label; the UI localizes it)
+- Write questions, headers, option labels, and descriptions in the user's language
 
-Plan mode note: In plan mode, use this tool to clarify requirements or choose between approaches BEFORE finalizing your plan. Do NOT use this tool to ask "Is this plan ready?" or "Should I proceed?" - use ExitPlanMode for plan approval.
+Plan mode note: Use this tool to clarify requirements or approaches BEFORE finalizing your plan. Do NOT ask "Is this plan ready?" or "Should I proceed?" — use ExitPlanMode for plan approval.
 `;
 
-const askUserQuestionToolSchemaData: FunctionDeclaration = {
+export const askUserQuestionToolSchemaData: FunctionDeclaration = {
   name: 'ask_user_question',
   description: askUserQuestionToolDescription,
   parametersJsonSchema: {
@@ -102,6 +100,11 @@ const askUserQuestionToolSchemaData: FunctionDeclaration = {
                     description:
                       'Explanation of what this option means or what will happen if chosen. Useful for providing context about trade-offs or implications.',
                     type: 'string',
+                  },
+                  recommended: {
+                    description:
+                      'True for the recommended option; the UI renders a localized badge.',
+                    type: 'boolean',
                   },
                 },
                 required: ['label', 'description'],
@@ -341,6 +344,17 @@ export class AskUserQuestionTool extends BaseDeclarativeTool<
     );
   }
 
+  override get schema(): FunctionDeclaration {
+    const schema = super.schema;
+    if (
+      this.config.getAsyncUserQuestionWaiter?.() &&
+      this.config.getToolRegistry()?.getTool(ToolNames.ASK_USER_QUESTION_ASYNC)
+    ) {
+      schema.description = `This blocks the turn. Prefer ${ToolNames.ASK_USER_QUESTION_ASYNC} when independent work can continue.\n${this.description}`;
+    }
+    return schema;
+  }
+
   override validateToolParams(params: AskUserQuestionParams): string | null {
     // Validate questions array
     if (!Array.isArray(params.questions)) {
@@ -404,6 +418,13 @@ export class AskUserQuestionTool extends BaseDeclarativeTool<
           option.description.trim() === ''
         ) {
           return `Question ${i + 1}, Option ${j + 1}: "description" must be a non-empty string.`;
+        }
+
+        if (
+          option.recommended !== undefined &&
+          typeof option.recommended !== 'boolean'
+        ) {
+          return `Question ${i + 1}, Option ${j + 1}: "recommended" must be a boolean.`;
         }
       }
 

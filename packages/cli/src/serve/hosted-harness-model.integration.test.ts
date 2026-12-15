@@ -15,6 +15,10 @@ import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/ma
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { HostedContextCompression } from './hosted-context-compression.js';
 import { runHostedHarnessTextTurn } from './hosted-harness-model.js';
+import {
+  hostedTurnStoreFetch,
+  runHostedTurnTiming,
+} from './hosted-turn-timing.js';
 
 let root: string;
 let server: Server;
@@ -177,6 +181,60 @@ it('completes a real hosted no-tool text turn', async () => {
   expect(requests[0]?.tools ?? []).toEqual([]);
 });
 
+it.each(['1', '0'])(
+  'times a real hosted text turn up to its first model event with QWEN_SERVE_DEBUG=%s',
+  async (debug) => {
+    vi.stubEnv('QWEN_SERVE_DEBUG', debug);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const storeUrl = `${process.env['OPENAI_BASE_URL']}/sessions/s/transactions`;
+    const receivedAt = Date.now() - 500;
+    await runHostedTurnTiming('s', 'p', String(receivedAt), () =>
+      runHostedHarnessTextTurn({
+        sessionId: randomUUID(),
+        cwd: root,
+        history: [],
+        prompt: 'CURRENT_PROMPT',
+        promptId: randomUUID(),
+        signal: AbortSignal.timeout(15_000),
+        prepareModel: async () => {
+          const response = await hostedTurnStoreFetch(storeUrl, {
+            method: 'POST',
+            body: '{}',
+          });
+          await response.arrayBuffer();
+          return undefined;
+        },
+      }),
+    );
+    const prefix = 'qwen serve debug: Hosted Turn timing ';
+    const lines = stderr.mock.calls
+      .map(([line]) => String(line))
+      .filter((line) => line.startsWith(prefix));
+    expect(lines).toHaveLength(debug === '1' ? 1 : 0);
+    if (debug === '0') return;
+    const timing = JSON.parse(lines[0]!.slice(prefix.length));
+    expect(timing).toMatchObject({
+      sessionId: 's',
+      promptId: 'p',
+      receivedAt,
+      store: [{ call: 'POST /transactions', ms: expect.any(Number) }],
+    });
+    expect(Object.keys(timing.marks)).toEqual([
+      'route',
+      'modelSetup',
+      'configLoaded',
+      'configInitialized',
+      'authReady',
+      'requestPrepared',
+      'modelStarted',
+      'firstEvent',
+    ]);
+    const times = Object.values<number>(timing.marks);
+    expect(times[0]).toBeGreaterThanOrEqual(500);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+  },
+);
+
 it('uses the real compression engine and restores its journal snapshot in the next provider request after reopening', async () => {
   const sessionKey = {
     tenantId: 'tenant',
@@ -274,6 +332,41 @@ it('uses the real compression engine and restores its journal snapshot in the ne
   }
 }, 30_000);
 
+it('never sends the Harness directory, even after compacting within a Turn', async () => {
+  await writeFile(path.join(root, 'HARNESS_HOST_FILE'), '');
+  reply =
+    '<state_snapshot><overall_goal>COMPACTED</overall_goal></state_snapshot>';
+  const guidance = [
+    { id: randomUUID(), text: 'GUIDANCE', parts: [{ text: 'GUIDANCE' }] },
+  ];
+  let answered = false;
+  await runHostedHarnessTextTurn({
+    sessionId: randomUUID(),
+    cwd: root,
+    history: [
+      record('user', 'RAW_BEFORE_COMPRESSION '.repeat(12_000)),
+      record('assistant', 'OLD_RESPONSE'),
+    ],
+    prompt: 'CURRENT_PROMPT',
+    promptId: randomUUID(),
+    signal: AbortSignal.timeout(15_000),
+    userMessages: {
+      claim: async () => (answered ? guidance.splice(0) : []),
+      commit: async () => {},
+      commitAssistant: async () => {},
+    },
+    prepareModel: async () => {
+      answered = true;
+      return undefined;
+    },
+  });
+  const last = JSON.stringify(requests.at(-1));
+  expect(last).toContain('COMPACTED');
+  expect(last).toContain('GUIDANCE');
+  expect(last).not.toContain('RAW_BEFORE_COMPRESSION');
+  expect(JSON.stringify(requests)).not.toContain('HARNESS_HOST_FILE');
+}, 30_000);
+
 it('persists normalized provider prompt usage with the resolved configured capacity', async () => {
   const complete = vi.fn().mockResolvedValue(undefined);
   await runHostedHarnessTextTurn({
@@ -365,6 +458,35 @@ it('retains real provider reasoning Parts for the next no-tool request', async (
     content: 'HOSTED_TEXT_OK',
     reasoning_content: 'HOSTED_REASONING_OK',
   });
+});
+
+it('streams real provider reasoning chunks before answer text via textDeltas', async () => {
+  const events: Array<{ kind: 'thought' | 'text'; value: string }> = [];
+  const textDeltas = {
+    thought: vi.fn(async (value: string) => {
+      events.push({ kind: 'thought', value });
+    }),
+    delta: vi.fn(async (value: string) => {
+      events.push({ kind: 'text', value });
+    }),
+    flush: vi.fn(async () => undefined),
+    retract: vi.fn(async () => undefined),
+  };
+  await expect(
+    runHostedHarnessTextTurn({
+      sessionId: randomUUID(),
+      cwd: root,
+      history: [],
+      prompt: 'CURRENT_PROMPT',
+      promptId: randomUUID(),
+      signal: AbortSignal.timeout(15_000),
+      textDeltas,
+    }),
+  ).resolves.toMatchObject({ text: 'HOSTED_TEXT_OK' });
+  expect(events).toEqual([
+    { kind: 'thought', value: 'HOSTED_REASONING_OK' },
+    { kind: 'text', value: 'HOSTED_TEXT_OK' },
+  ]);
 });
 
 it.each([

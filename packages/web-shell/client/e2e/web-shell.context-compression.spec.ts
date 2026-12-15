@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { DaemonSessionContextUsageStatus } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -213,7 +213,7 @@ for (const theme of ['light', 'dark']) {
     ).toHaveCount(1);
     const panel = page.locator('[class*="panel"][aria-busy]');
     const feedbackColor =
-      theme === 'dark' ? 'rgb(160, 160, 160)' : 'rgb(95, 98, 89)';
+      theme === 'dark' ? 'rgb(188, 192, 202)' : 'rgb(76, 79, 71)';
     const errorColor =
       theme === 'dark' ? 'rgb(252, 129, 129)' : 'rgb(192, 54, 44)';
     const compress = panel.getByRole('button', {
@@ -512,8 +512,8 @@ test('@smoke a compression outcome replaces the daemon sentence and refreshes th
     meta: Record<string, unknown>,
   ) => ({
     id,
-    v: 1,
-    type: 'session_update',
+    v: 1 as const,
+    type: 'session_update' as const,
     data: {
       update: {
         sessionUpdate: 'agent_message_chunk',

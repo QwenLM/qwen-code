@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtension
 import com.alibaba.qwen.code.managedagent.contracts.session.AcceptanceEvidence;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.TaskCancelOutcome;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.AcceptanceVerdict;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
@@ -165,6 +166,13 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
         return attemptDeadline;
     }
 
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
     public void dispatch(String tenantId, String sessionId,
             String operationId) {
         runner.dispatchOnce(
@@ -266,12 +274,12 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
                         operationId, owner, claimed.claimGeneration(),
                         dispatch.getLeaseDuration()),
                 ignored -> {});
-        try (renewal) {
-            deliverClaimed(claimed);
+        try (renewal; var span = OperationTracing.startOperationExecute(tracer, claimed)) {
+            deliverClaimed(claimed, span);
         }
     }
 
-    private void deliverClaimed(OperationRecord claimed) {
+    private void deliverClaimed(OperationRecord claimed, ManagedTracer.SpanScope span) {
         String tenantId = claimed.tenantId();
         String sessionId = claimed.sessionId();
         String operationId = claimed.operationId();
@@ -282,6 +290,9 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
                     && claimed.claimGeneration() > ATTEMPT_BUDGET) {
                 // Only claims that outlived their lease get here: never
                 // send past the budget, park on the evidence at hand.
+                span.setAttribute("managed_agent.outcome", "budget_parked");
+                span.setAttribute("managed_agent.error_code", "task_cancel_budget_exhausted");
+                span.setError("task_cancel_budget_exhausted", null);
                 retryOrPark(claimed, "the claim budget is spent");
                 return;
             }
@@ -298,6 +309,8 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
                 verdict = new Verdict(null, null);
             }
             if (verdict.live()) {
+                span.setAttribute("managed_agent.outcome", "failed");
+                span.recordSafeError(error);
                 String failure = error.getClass().getSimpleName() + ": "
                         + error.getMessage();
                 if (runtimeNotHere(error)) {
@@ -314,14 +327,20 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
             }
         }
         if (verdict.live()) {
+            span.setAttribute("managed_agent.outcome", "still_live_retry");
             retryOrPark(claimed, "the stop request is not committed yet");
             return;
         }
         if (!store.settleTaskCancel(tenantId, sessionId, operationId, runner.owner(),
                 claimed.claimGeneration(), verdict.outcome(), 0)) {
+            span.setAttribute("managed_agent.outcome", "cas_lost");
+            span.setAttribute("managed_agent.error_code", "operation_cas_lost");
+            span.setError("operation_cas_lost", null);
             LOG.warn("Task cancel was claimed by another worker tenant={}"
                     + " session={} operation={}", tenantId, sessionId,
                     operationId);
+        } else {
+            span.setAttribute("managed_agent.outcome", "completed");
         }
     }
 

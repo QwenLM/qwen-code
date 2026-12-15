@@ -130,6 +130,10 @@ A successful update fans `session_metadata_updated` to every subscriber.
 
 ### Termination
 
+During workspace draining or replacement, session-owner routing returns `503 workspace_runtime_unavailable` until the old runtime has finished shutting down. An early bridge removal event or a best-effort kill signal does not clear that ownership. A close request that already resolved its runtime also returns `503 workspace_draining` if bridge shutdown has begun, even when the bridge has cleared its session map. A failed shutdown keeps the owner unavailable; cancelling a drain before it commits restores normal routing.
+
+`DELETE /session/:id` returns `204` when close succeeds. `404 session_not_found` only describes absence from the current daemon; it does not prove a child from a previous daemon process has exited. `404 session_closing` means another close is still in progress.
+
 | Terminal frame   | Trigger                                                                                                                                                                                                                                                                          |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `session_closed` | `DELETE /session/:id` (client_close), programmatic close, or confirmed workspace runtime stop (`cause: workspace_runtime_stop`). A stop-associated fatal exit also carries `persistenceUnconfirmed: true`.                                                                       |
@@ -256,8 +260,29 @@ REST authentication.
 ### Session Detach
 
 `POST /session/:id/detach` explicitly detaches a client from a session by
-decrementing `attachCount`; it does not close the session by itself. If no other
-attach or subscriber remains, the session is reaped. The endpoint returns 204.
+decrementing its attach registration reference count; it does not force-close
+the session while other attaches, subscribers, or active/background work
+remain. Once the detaching `X-Qwen-Client-Id` reaches zero remaining attaches
+on the session, the daemon also closes any SSE event streams subscribed with
+that same `X-Qwen-Client-Id` (leaving anonymous subscribers, remaining echoed
+attaches, and distinct sibling clients untouched). Once no registered client, live SSE subscriber, or active/background work
+remains — either immediately on detach or as soon as a trailing subscriber
+disconnects — the idle session becomes eligible for auto-close and its
+workspace ACP child becomes eligible for idle reclamation under the configured
+`channelIdleTimeoutMs` policy. In `qwen serve`, an otherwise-idle detached
+session (including after a trailing subscriber disconnects with no remaining
+registered client) is instead retained for up to
+`sessionPromptSettledCloseGraceMs` (90 seconds by default), with at most four
+such retained entries per workspace runtime. Reattaching clears the
+detached-retention mark so the next detach starts a fresh window. A full
+four-entry retention set, a condemned owning channel, or an at-capacity
+`maxSessions` count preserves immediate close; new spawns, loads, or branches
+at `maxSessions` may also evict the oldest eligible detached-retained entry
+before returning `session_limit_exceeded`. Active or child-reported background
+work blocks retention; hard/critical memory pressure in `observe` mode releases
+only detached-retained entries via the conditional-close guard. Explicit
+close/delete/archive, reset, kill and runtime shutdown keep their immediate
+teardown semantics. The endpoint returns 204.
 
 ### Batch Session Delete
 
@@ -398,7 +423,7 @@ resets that window, including when the channel was already live.
 
 ## Configuration
 
-- `BridgeOptions.maxSessions` (default 32) — cap.
+- `BridgeOptions.maxSessions` (default 128) — cap.
 - `BridgeOptions.sessionScope` (default `'single'`; optional `'thread'`).
 - `BridgeOptions.initializeTimeoutMs` (default 10s) — ACP child startup
   deadline (Channel factory + `initialize` handshake) and default request

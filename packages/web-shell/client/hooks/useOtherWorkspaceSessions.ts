@@ -56,6 +56,8 @@ const EMPTY: DaemonSessionSummary[] = [];
 export function useOtherWorkspaceSessions(
   enabled = true,
   pollIntervalMs?: number,
+  shouldPollWorkspace?: (workspaceCwd: string) => boolean,
+  sourceType: string = WEB_SHELL_SESSION_SOURCE_TYPE,
   sortBy?: 'updatedAt' | 'lastUserPromptAt',
 ): OtherWorkspaceSessionsResult {
   const workspace = useWorkspace();
@@ -75,16 +77,21 @@ export function useOtherWorkspaceSessions(
         options: {
           pageSize: SESSION_LIST_PAGE_SIZE,
           archiveState: 'active',
-          sourceType: WEB_SHELL_SESSION_SOURCE_TYPE,
+          sourceType,
           ...(sortBy !== undefined ? { sortBy } : {}),
         },
       })),
-    [targetsKey, sortBy],
+    [sortBy, sourceType, targetsKey],
   );
   const snapshots = useSessionCatalogQueries(client, queries, {
     autoLoad: true,
     enabled,
     ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}),
+    ...(shouldPollWorkspace
+      ? {
+          pollQueries: (query) => shouldPollWorkspace(query.workspaceCwd),
+        }
+      : {}),
   });
   const reportedErrors = useRef(new Map<string, Error>());
 

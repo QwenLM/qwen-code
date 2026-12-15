@@ -27,7 +27,7 @@ import {
 } from 'react';
 import { useRenderer } from '@opentui/react';
 import type { Renderable, ScrollBoxRenderable } from '@opentui/core';
-import { AgentStatus } from '@qwen-code/qwen-code-core';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { C, SYNTAX, SYNTAX_DIM, type Palette } from './theme.js';
 import {
@@ -38,6 +38,7 @@ import {
   capToolCardDescription,
   hiddenLinesLabel,
   hiddenTailLinesLabel,
+  isExpandableConfirmationType,
   maxHistoryItemRows,
   pendingCardMaxRows,
   selectionProps,
@@ -1172,16 +1173,22 @@ function ToolCard({
   // confirmation body shows only the server and tool names, so the card is
   // the only surface carrying the arguments (R5-9) — the settled 5-row cap
   // would hide the tail of exactly the payload being approved. The pending
-  // budget stays viewport- and payload-aware (pendingCardMaxRows): the
-  // confirmation renders in flow below the transcript, and a hook-forced
-  // confirmation renders this same payload in its body, so the card must
-  // yield rows for it or ctrl-s expansion pushes the options off screen.
+  // budget stays viewport-aware (pendingCardMaxRows), and only yields extra
+  // rows for ctrl-s expansion when the confirmation kind renders an expandable
+  // TextBody (info / plan — e.g. a hook-forced confirmation that duplicates
+  // the payload). Non-expandable kinds (mcp / exec / edit / ask_user_question)
+  // keep the full collapsed budget.
   const cap = capToolCardDescription(
     text,
     name,
     width,
     item.confirm === 'pending' && !item.done
-      ? pendingCardMaxRows(terminalHeight, getCachedStringWidth(text), width)
+      ? pendingCardMaxRows(
+          terminalHeight,
+          getCachedStringWidth(text),
+          width,
+          isExpandableConfirmationType(item.confirmType),
+        )
       : TOOL_CARD_DESCRIPTION_ROWS,
   );
   const suffix = toolCardSummarySuffix(item.done, item.summary);
