@@ -173,19 +173,26 @@ describe('firstShellLine', () => {
     );
   });
 
-  it('collapses whitespace only outside quoted spans', () => {
-    expect(firstShellLine('npm   run\tbuild')).toBe('npm run build');
+  it('preserves every whitespace character verbatim', () => {
+    expect(firstShellLine('npm   run\tbuild')).toBe('npm   run\tbuild');
     expect(firstShellLine('grep -rn "foo  bar"   .')).toBe(
-      'grep -rn "foo  bar" .',
+      'grep -rn "foo  bar"   .',
     );
     expect(firstShellLine("printf '%s  %s'   a   b")).toBe(
-      "printf '%s  %s' a b",
+      "printf '%s  %s'   a   b",
     );
-    expect(firstShellLine("echo $'a  b'   c")).toBe("echo $'a  b' c");
+    expect(firstShellLine("echo $'a  b'   c")).toBe("echo $'a  b'   c");
+    expect(firstShellLine('echo hello\u00a0world')).toBe(
+      'echo hello\u00a0world',
+    );
+    expect(
+      firstShellLine('& "C:\\Program Files\\My  App\\tool.exe" --flag'),
+    ).toBe('& "C:\\Program Files\\My  App\\tool.exe" --flag');
   });
 
-  it('falls back to the first line when the command is comment-only', () => {
+  it('falls back to the first non-empty line when the command is comment-only', () => {
     expect(firstShellLine('# only a comment')).toBe('# only a comment');
+    expect(firstShellLine('\n# only a comment')).toBe('# only a comment');
   });
 
   it('never collapses a bare continuation character into an empty label', () => {
@@ -209,13 +216,14 @@ describe('formatTaskDisplayLabel & formatTaskTooltip', () => {
 
   it('keeps the first shell line verbatim when description is missing or identical to command', () => {
     const cmd =
-      'export PATH="/opt/node/bin:$PATH" && npx vitest run src/index.test.ts';
+      'export PATH="/opt/node/bin:$PATH" && \\\n  npx vitest run src/index.test.ts';
+    const firstLine = 'export PATH="/opt/node/bin:$PATH" && \\';
     expect(
       formatTaskDisplayLabel(shellTask({ description: '', command: cmd })),
-    ).toBe(cmd);
+    ).toBe(firstLine);
     expect(
       formatTaskDisplayLabel(shellTask({ description: cmd, command: cmd })),
-    ).toBe(cmd);
+    ).toBe(firstLine);
   });
 
   it('does not duplicate a label derived from a multiline command in the tooltip', () => {
@@ -250,11 +258,11 @@ describe('partitionAndSortPanelTasks', () => {
       shellTask({ id: 'done-old', status: 'completed', startTime: 100 }),
       shellTask({ id: 'fail-1', status: 'failed', startTime: 200 }),
       shellTask({ id: 'done-new', status: 'completed', startTime: 300 }),
-      shellTask({ id: 'paused-1', status: 'paused', startTime: 250 }),
+      workflowTask({ id: 'paused-1', status: 'paused', startTime: 250 }),
       shellTask({ id: 'run-old', status: 'running', startTime: 150 }),
       shellTask({ id: 'cancel-1', status: 'cancelled', startTime: 400 }),
       shellTask({ id: 'run-new', status: 'running', startTime: 500 }),
-      shellTask({ id: 'pausing-1', status: 'pausing', startTime: 450 }),
+      workflowTask({ id: 'pausing-1', status: 'pausing', startTime: 450 }),
     ];
 
     const result = partitionAndSortPanelTasks(items);

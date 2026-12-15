@@ -920,7 +920,9 @@ export function sessionPrSourceAuthority(
  * survive an accumulation of reviewed numbers; offered-or-not plays no role,
  * because the strongest bindings are never re-offered by most writers.
  */
-function capSessionPrListByAuthority(list: SessionPr[]): SessionPr[] {
+export function capSessionPrListByAuthority<
+  T extends { source?: SessionPrSource },
+>(list: T[]): T[] {
   const overflow = list.length - SESSION_PR_LIST_LIMIT;
   if (overflow <= 0) return list;
   const evictPositions = new Set(

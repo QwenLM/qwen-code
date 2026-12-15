@@ -2947,6 +2947,10 @@ vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => {
     await importOriginal<
       typeof import('../session-catalog/session-catalog-hooks')
     >();
+  const React = await import('react');
+  const { getSessionCatalogStore } = await import(
+    '../session-catalog/session-catalog-store'
+  );
   return {
     useWorkspaceLiveStateCoverage: actual.useWorkspaceLiveStateCoverage,
     useSessionCatalogController: () => sessionCatalogController,
@@ -2954,7 +2958,31 @@ vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => {
       hasActivePrompt: testState.sessionHasActivePrompt,
       authoritative: true,
     }),
-    useDaemonSessionActivityBridge: mockUseDaemonSessionActivityBridge,
+    useDaemonSessionActivityBridge: (
+      client: Parameters<typeof actual.useDaemonSessionActivityBridge>[0],
+      workspaceCwd: Parameters<typeof actual.useDaemonSessionActivityBridge>[1],
+      sessionId: Parameters<typeof actual.useDaemonSessionActivityBridge>[2],
+    ) => {
+      const store = getSessionCatalogStore(client);
+      const subscribe = React.useCallback(
+        (listener: () => void) =>
+          workspaceCwd
+            ? store.subscribeLiveSessionObservations(workspaceCwd, listener)
+            : () => undefined,
+        [store, workspaceCwd],
+      );
+      const getSnapshot = React.useCallback(
+        () =>
+          workspaceCwd ? store.getLiveSessionRevision(workspaceCwd) : undefined,
+        [store, workspaceCwd],
+      );
+      React.useSyncExternalStore(subscribe, getSnapshot, () => undefined);
+      return mockUseDaemonSessionActivityBridge(
+        client,
+        workspaceCwd,
+        sessionId,
+      );
+    },
     useDaemonActivePromptBridge: mockUseDaemonActivePromptBridge,
     // The Workspaces overview panel's per-row session counts; inert here.
     useSessionCatalogQuery: () => ({

@@ -55,6 +55,38 @@ describe('App background task cold-start signal', () => {
     });
   });
 
+  it('wakes when the live flag arrives after mount through the store revision subscription', async () => {
+    const store = getSessionCatalogStore(mockWorkspace.client);
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/tmp/project',
+      hasRunningBackgroundTasks: false,
+    });
+
+    renderApp();
+    await flush();
+    expect(testState.latestHasRunningBackgroundTasks).toBe(false);
+
+    await act(async () => {
+      store.applyLiveState('/tmp/project', [liveSession(true)]);
+    });
+    await flush();
+    await vi.waitFor(() => {
+      expect(testState.latestHasRunningBackgroundTasks).toBe(true);
+    });
+
+    await act(async () => {
+      store.applyLiveState('/tmp/project', [liveSession(false)]);
+    });
+    await flush();
+    await vi.waitFor(() => {
+      expect(testState.latestHasRunningBackgroundTasks).toBe(false);
+    });
+
+    act(() => {
+      store.applyLiveState('/tmp/project', []);
+    });
+  });
+
   it('lets a live false flag override a stale summary true flag', async () => {
     const store = getSessionCatalogStore(mockWorkspace.client);
     mockWorkspace.client.sessionStatus.mockResolvedValue({

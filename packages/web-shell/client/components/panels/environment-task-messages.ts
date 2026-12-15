@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { arPlural } from '../../utils/plural.js';
+
 type MessageEntry =
   | string
   | ((vars?: Record<string, string | number>) => string);
@@ -60,7 +62,40 @@ export const ENVIRONMENT_TASK_MESSAGES_AR: Record<string, MessageEntry> = {
   'environment.tasksCountTotalAria': (v) => `الإجمالي ${v?.['total'] ?? 0}`,
   'environment.tasksSettledGroup': (v) => `المكتملة (${v?.['count'] ?? 0})`,
   'environment.taskMeta.exitCode': (v) => `رمز الخروج ${v?.['code'] ?? 0}`,
-  'environment.taskMeta.events': (v) => `${v?.['count'] ?? 0} أحداث`,
-  'environment.taskMeta.dropped': (v) => `تم تجاهل ${v?.['count'] ?? 0}`,
-  'environment.taskMeta.tools': (v) => `${v?.['count'] ?? 0} أدوات`,
+  'environment.taskMeta.events': (v) => {
+    const count = v?.['count'] ?? 0;
+    return arPlural(
+      count,
+      '0 أحداث',
+      'حدث واحد',
+      'حدثان',
+      `${count} أحداث`,
+      `${count} حدثًا`,
+      `${count} حدث`,
+    );
+  },
+  'environment.taskMeta.dropped': (v) => {
+    const count = v?.['count'] ?? 0;
+    return arPlural(
+      count,
+      'تم تجاهل 0 سطر',
+      'تم تجاهل سطر واحد',
+      'تم تجاهل سطرين',
+      `تم تجاهل ${count} أسطر`,
+      `تم تجاهل ${count} سطرًا`,
+      `تم تجاهل ${count} سطر`,
+    );
+  },
+  'environment.taskMeta.tools': (v) => {
+    const count = v?.['count'] ?? 0;
+    return arPlural(
+      count,
+      '0 أدوات',
+      'أداة واحدة',
+      'أداتان',
+      `${count} أدوات`,
+      `${count} أداة`,
+      `${count} أداة`,
+    );
+  },
 };

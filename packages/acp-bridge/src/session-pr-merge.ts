@@ -5,7 +5,7 @@
  */
 
 import {
-  SESSION_PR_LIST_LIMIT,
+  capSessionPrListByAuthority,
   canonicalSessionPrUrl,
   sessionPrSourceAuthority,
   toSessionPrInfo,
@@ -28,22 +28,6 @@ function parseTimestampMs(value: string | undefined): number {
 
 function prIdentityKey(pr: SessionPrInfo): string {
   return `${pr.number}\0${canonicalSessionPrUrl(pr.url)}`;
-}
-
-function capSessionPrsByAuthority(prs: SessionPrInfo[]): SessionPrInfo[] {
-  const overflow = prs.length - SESSION_PR_LIST_LIMIT;
-  if (overflow <= 0) return prs;
-  const evicted = new Set(
-    prs
-      .map((_, index) => index)
-      .sort(
-        (a, b) =>
-          sessionPrSourceAuthority(prs[a]!.source) -
-            sessionPrSourceAuthority(prs[b]!.source) || a - b,
-      )
-      .slice(0, overflow),
-  );
-  return prs.filter((_, index) => !evicted.has(index));
 }
 
 function mergePrActivity(
@@ -241,11 +225,11 @@ export function mergeSessionPrsFromSidecar(
 ): SessionPrInfo[] {
   const preserveLiveOnly = options?.preserveLiveOnly === true;
   if (!livePrs || livePrs.length === 0) {
-    return capSessionPrsByAuthority(sidecarPrs.map(toSessionPrInfo));
+    return capSessionPrListByAuthority(sidecarPrs.map(toSessionPrInfo));
   }
   if (sidecarPrs.length === 0) {
     return preserveLiveOnly
-      ? capSessionPrsByAuthority(livePrs.map(toSessionPrInfo))
+      ? capSessionPrListByAuthority(livePrs.map(toSessionPrInfo))
       : [];
   }
 
@@ -303,7 +287,7 @@ export function mergeSessionPrsFromSidecar(
     }
   }
 
-  return capSessionPrsByAuthority(merged);
+  return capSessionPrListByAuthority(merged);
 }
 
 export function reconcileSessionPrList(

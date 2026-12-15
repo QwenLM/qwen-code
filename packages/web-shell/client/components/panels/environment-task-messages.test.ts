@@ -63,6 +63,19 @@ describe('environment task catalog parity', () => {
     );
     expect(transcriptStubPairs()).toContainEqual([MODULE, STUB]);
 
+    expect(
+      getTranslator('ar')('environment.taskMeta.events', { count: 1 }),
+    ).toBe('حدث واحد');
+    expect(
+      getTranslator('ar')('environment.taskMeta.dropped', { count: 1 }),
+    ).toBe('تم تجاهل سطر واحد');
+    expect(
+      getTranslator('ar')('environment.taskMeta.tools', { count: 1 }),
+    ).toBe('أداة واحدة');
+    expect(
+      getTranslator('ar')('environment.taskMeta.events', { count: 2 }),
+    ).toBe('حدثان');
+
     const varsA = { running: 2, total: 7, count: 4, code: 13 };
     const varsB = { running: 3, total: 9, count: 6, code: 27 };
 

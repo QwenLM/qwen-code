@@ -164,11 +164,7 @@ function taskStatusKey(status: DaemonSessionTaskWithWorkflowStatus['status']) {
  * Statuses this panel renders with a spinner. The header's activity dot keys
  * off the same set, so the dot cannot promise a row the panel shows settled.
  */
-export function isTaskInProgress(
-  status: DaemonSessionTaskWithWorkflowStatus['status'],
-): boolean {
-  return status === 'running' || status === 'pausing';
-}
+export const isTaskInProgress = isRunningTaskStatus;
 
 function taskStatusIcon(status: DaemonSessionTaskWithWorkflowStatus['status']) {
   if (status === 'completed') return <CircleCheckIcon />;
@@ -625,7 +621,7 @@ export function EnvironmentPanel({
                   type="button"
                   className={styles.task}
                   data-running={
-                    isRunningTaskStatus(task.status) ? 'true' : undefined
+                    isTaskInProgress(task.status) ? 'true' : undefined
                   }
                   disabled={!onOpenAgent}
                   onClick={() => onOpenAgent?.(task)}
@@ -857,7 +853,7 @@ export function EnvironmentPanel({
                   type="button"
                   className={styles.task}
                   data-running={
-                    isRunningTaskStatus(task.status) ? 'true' : undefined
+                    isTaskInProgress(task.status) ? 'true' : undefined
                   }
                   onClick={() => onOpenTask(task)}
                 >

@@ -99,9 +99,10 @@ Shell and the daemon status endpoint:
 - Add `packages/web-shell/client/utils/taskDisplay.ts`:
   - `formatTaskDisplayLabel(task)`: For `shell`, prefer `description.trim()`
     when non-empty and distinct from `command.trim()`; otherwise return the
-    first physical command line of the command (skipping leading blank or
-    comment lines) with whitespace runs collapsed only outside quoted spans.
-    No shell lexing is attempted and continuation lines are never joined:
+    first physical command line of the command verbatim (skipping leading blank
+    or comment lines; comment-only commands fall back to the trimmed command).
+    No shell lexing, whitespace rewriting, or continuation joining is
+    attempted across bash/PowerShell/cmd: spaces, tabs, Unicode whitespace,
     quotes, backslashes, trailing continuation backslashes, `$(...)`
     substitutions, subshells, and `;`/`&&` chains stay verbatim, so a label
     can never expose a rewritten or fragmentary command; the full raw command
@@ -163,8 +164,7 @@ Shell and the daemon status endpoint:
    immediately polls `/session/:id/tasks` and renders running tasks; transitioning
    `hasRunningBackgroundTasks` from `false` to `true` wakes polling immediately.
 4. `EnvironmentPanel` renders clear shell titles (preferring `description`, or
-   the first physical command line verbatim otherwise with whitespace
-   collapsed only outside quotes), pins running/failed tasks above completed
-   history, shows section count badges and compact secondary metrics, and
-   provides accessible collapse/expand controls for completed items in all
-   five locales.
+   the first physical command line verbatim otherwise), pins running/failed
+   tasks above completed history, shows section count badges and compact
+   secondary metrics, and provides accessible collapse/expand controls for
+   completed items in all five locales.

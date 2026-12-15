@@ -14,79 +14,25 @@ export type TaskTranslator = (
 
 export const DEFAULT_VISIBLE_SETTLED_LIMIT = 3;
 
-function collapseWhitespaceOutsideQuotes(value: string): string {
-  let result = '';
-  let quote: "'" | '"' | 'ansi' | null = null;
-  let pendingSpace = false;
-  for (let i = 0; i < value.length; i += 1) {
-    const ch = value[i]!;
-    if (quote === "'") {
-      result += ch;
-      if (ch === "'") quote = null;
-      continue;
-    }
-    if (quote === '"' || quote === 'ansi') {
-      if (ch === '\\' && i + 1 < value.length) {
-        result += ch + value[i + 1];
-        i += 1;
-        continue;
-      }
-      result += ch;
-      if (ch === (quote === 'ansi' ? "'" : '"')) quote = null;
-      continue;
-    }
-    if (ch === '$' && value[i + 1] === "'") {
-      if (pendingSpace) result += ' ';
-      pendingSpace = false;
-      quote = 'ansi';
-      result += "$'";
-      i += 1;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      if (pendingSpace) result += ' ';
-      pendingSpace = false;
-      quote = ch;
-      result += ch;
-      continue;
-    }
-    if (ch === '\\' && i + 1 < value.length) {
-      if (pendingSpace) result += ' ';
-      pendingSpace = false;
-      result += ch + value[i + 1];
-      i += 1;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      pendingSpace = result.length > 0;
-      continue;
-    }
-    if (pendingSpace) result += ' ';
-    pendingSpace = false;
-    result += ch;
-  }
-  return result;
-}
-
 /**
- * Returns the first physical command line of a shell command (skipping
- * leading blank and comment lines), collapsing whitespace runs only outside
- * quoted spans.
+ * Returns the first physical command line of a shell command verbatim,
+ * skipping leading blank and comment lines.
  *
- * It deliberately performs no shell lexing: continuation lines are never
- * joined, and quotes, backslashes, trailing continuation backslashes,
- * `$(...)` substitutions, subshells, and `;`/`&&` chains stay verbatim, so a
- * label can never reveal a rewritten command. The full raw command is always
- * available in the row tooltip.
+ * No shell lexing or whitespace rewriting is attempted: continuation lines
+ * are never joined, and quotes, backslashes, Unicode whitespace, trailing
+ * continuation backslashes, `$(...)` substitutions, subshells, and `;`/`&&`
+ * chains stay verbatim, so a label can never reveal a rewritten command across
+ * bash, PowerShell, or cmd. The full raw command is always available in the
+ * row tooltip.
  */
 export function firstShellLine(command: string): string {
   const lines = command.split(/\r?\n/);
   for (const raw of lines) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
-    return collapseWhitespaceOutsideQuotes(line);
+    return raw;
   }
-  return collapseWhitespaceOutsideQuotes((lines[0] ?? command).trim());
+  return command.trim();
 }
 
 export function formatTaskDisplayLabel(

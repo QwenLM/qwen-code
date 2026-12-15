@@ -77,8 +77,9 @@
 
 - 新增共享工具模块 `packages/web-shell/client/utils/taskDisplay.ts`：
   - `formatTaskDisplayLabel(task)`：对 `shell` 优先使用非空且不同于 `command.trim()`
-    的 `description.trim()`；否则返回命令的首个物理命令行（跳过前置空行与注释行），
-    且仅在引号外折叠连续空白。**不做任何 shell 词法解析，也不拼接续行**：引号、
+    的 `description.trim()`；否则原样返回命令的首个物理命令行（跳过前置空行与注释行；
+    纯注释命令回退到 `command.trim()`）。**不做 shell 词法解析、不改写空白、也不拼接
+    续行**，在 bash/PowerShell/cmd 下均不冒险：空格、制表符、Unicode 空白、引号、
     反斜杠、行尾续行反斜杠、`$(...)` 替换、子壳以及 `;`/`&&` 链一律原样保留，
     确保标题绝不会显示被改写或解析失败产生的命令片段；完整原始命令仍保留在行
     tooltip 中。对 `monitor`、`workflow`、`agent` 保留既有语义。
@@ -127,6 +128,5 @@ completed/cancelled` 排序（同组内按 `startTime` 降序并按输入索引�
    渲染运行中任务；`hasRunningBackgroundTasks` 从 `false` 跳变为 `true` 时立即唤醒
    拉取。
 4. `EnvironmentPanel` 在全部 5 套语言下均展示清晰的 Shell 标题（优先 `description`，
-   否则原样展示首个物理命令行，仅在引号外折叠空白），将运行中/失败任务置顶于已完成
-   历史之前，展示区块计数徽标与紧凑副指标，并为已完成条目提供可键盘操作的折叠/展开
-   开关。
+   否则原样展示首个物理命令行），将运行中/失败任务置顶于已完成历史之前，展示区块
+   计数徽标与紧凑副指标，并为已完成条目提供可键盘操作的折叠/展开开关。
