@@ -59,6 +59,9 @@ export const HYDRATING_ACP_EXT_METHODS: ReadonlySet<string> = new Set([
   // Appends a user entry straight onto the live chat history; without waking
   // first, the next prompt's rehydration replaces the chat and drops it.
   SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
+  // Persists an agent record and queues its live pending-context half; wake
+  // first so the transcript replay cannot duplicate it on the next prompt.
+  SERVE_CONTROL_EXT_METHODS.sessionExternalRecord,
 ]);
 
 export interface SessionHibernationHost {

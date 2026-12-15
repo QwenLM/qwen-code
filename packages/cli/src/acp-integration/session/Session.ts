@@ -14418,6 +14418,10 @@ export class Session implements SessionContext {
       this.#deferExternalRecord(request);
       return { recordId: '', created: true, deferred: true };
     }
+    // Wake before persisting: a hibernated session must not stay frozen while
+    // this record both enters the transcript and registers its live pending
+    // context, or the next wake would replay the transcript half on top of it.
+    await this.hibernation.ensureHydrated();
     const written = await this.#persistExternalRecord(request);
     if (!written.created) {
       return { recordId: written.uuid, created: false };

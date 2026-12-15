@@ -395,6 +395,45 @@ describe('ACP idle session memory hibernation', () => {
     expect(h.controller.isHibernated).toBe(true);
   });
 
+  it('fails closed when the chain loses its anchor while hibernated', async () => {
+    const h = await createHibernationHarness();
+    tempDirs.push(h.dir);
+    h.advanceTime(60_000);
+
+    const chain = await h.recorder.readActiveTranscriptChain();
+    const anchor = h.recorder.getIdleHibernationInfo().lastRecordUuid;
+    expect(anchor).not.toBeNull();
+    expect(chain.some((record) => record.uuid === anchor)).toBe(true);
+
+    const res = await h.controller.tryHibernate(60_000);
+    expect(res.hibernated).toBe(true);
+
+    vi.spyOn(h.recorder, 'readActiveTranscriptChain').mockResolvedValueOnce(
+      chain.map((record) =>
+        record.uuid === anchor ? { ...record, uuid: 'rewritten-uuid' } : record,
+      ) as never,
+    );
+    await expect(h.controller.ensureHydrated()).rejects.toThrow(
+      /no longer contains the hibernation anchor/,
+    );
+    expect(h.controller.isHibernated).toBe(true);
+  });
+
+  it('fails closed when the chain is empty while hibernated', async () => {
+    const h = await createHibernationHarness();
+    tempDirs.push(h.dir);
+    h.advanceTime(60_000);
+
+    const res = await h.controller.tryHibernate(60_000);
+    expect(res.hibernated).toBe(true);
+
+    vi.spyOn(h.recorder, 'readActiveTranscriptChain').mockResolvedValueOnce([]);
+    await expect(h.controller.ensureHydrated()).rejects.toThrow(
+      /persisted transcript chain is empty/,
+    );
+    expect(h.controller.isHibernated).toBe(true);
+  });
+
   it('tracks pending permissions accurately in SessionPermissionQueue.hasPending()', async () => {
     const queue = new SessionPermissionQueue();
     expect(queue.hasPending()).toBe(false);
@@ -456,6 +495,11 @@ describe('ACP idle session memory hibernation', () => {
     expect(
       HYDRATING_ACP_EXT_METHODS.has(
         SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
+      ),
+    ).toBe(true);
+    expect(
+      HYDRATING_ACP_EXT_METHODS.has(
+        SERVE_CONTROL_EXT_METHODS.sessionExternalRecord,
       ),
     ).toBe(true);
 
