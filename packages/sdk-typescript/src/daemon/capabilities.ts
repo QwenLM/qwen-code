@@ -635,6 +635,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   extension_git_credentials: { since: 'v1' },
   extension_local_path_install: { since: 'v1' },
   local_extension_atomic_update_v1: { since: 'v1' },
+  // Versioned workspace extension HTTP contract: versioned installs with
+  // workspace-scoped turn-reader isolation, versionKey/versionSlot/sourceDigest
+  // on workspace extension projections, workspace-scoped batch activation,
+  // suppressGlobalFallback on unbind, and POST /extensions/prune.
+  versioned_workspace_extensions: { since: 'v1' },
   // Workspace-qualified, daemon-local persisted transcript paging. The tag is
   // unconditional because the route also serves a trusted single-workspace
   // primary; authorization is evaluated for the selected runtime per request.

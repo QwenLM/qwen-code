@@ -700,12 +700,20 @@ jobs:
 
       - name: 'Merge latest base branch into checkout'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && needs.classify_pr.outputs.merge_base_tip_sha != '' && needs.classify_pr.outputs.merge_base_sha != '' }}"
-        uses: './.github/actions/merge-base-tip'
-        with:
-          head_sha: '${{ github.event.pull_request.head.sha }}'
-          base_tip_sha: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
-          merge_base_sha: '${{ needs.classify_pr.outputs.merge_base_sha }}'
-          base_ref: '${{ github.event.pull_request.base.ref }}'
+        shell: 'bash'
+        env:
+          HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
+          BASE_TIP_SHA: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
+          MERGE_BASE_SHA: '${{ needs.classify_pr.outputs.merge_base_sha }}'
+          BASE_REF: '${{ github.event.pull_request.base.ref }}'
+        run: |-
+          if [ -f .github/scripts/ci/merge-base-tip.sh ]; then
+            bash .github/scripts/ci/merge-base-tip.sh
+          else
+            [[ "${BASE_TIP_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge-base-tip: invalid BASE_TIP_SHA '${BASE_TIP_SHA}'."; exit 1; }
+            git cat-file -e "${BASE_TIP_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "${BASE_TIP_SHA}" || { sleep 3; git fetch --no-tags --depth=1 origin "${BASE_TIP_SHA}"; }
+            git show "${BASE_TIP_SHA}:.github/scripts/ci/merge-base-tip.sh" | bash
+          fi
 
       - name: 'Use trusted CI profile'
         id: 'ci_profile'
@@ -1178,12 +1186,20 @@ jobs:
 
       - name: 'Merge latest base branch into checkout'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && needs.classify_pr.outputs.merge_base_tip_sha != '' && needs.classify_pr.outputs.merge_base_sha != '' }}"
-        uses: './.github/actions/merge-base-tip'
-        with:
-          head_sha: '${{ github.event.pull_request.head.sha }}'
-          base_tip_sha: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
-          merge_base_sha: '${{ needs.classify_pr.outputs.merge_base_sha }}'
-          base_ref: '${{ github.event.pull_request.base.ref }}'
+        shell: 'bash'
+        env:
+          HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
+          BASE_TIP_SHA: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
+          MERGE_BASE_SHA: '${{ needs.classify_pr.outputs.merge_base_sha }}'
+          BASE_REF: '${{ github.event.pull_request.base.ref }}'
+        run: |-
+          if [ -f .github/scripts/ci/merge-base-tip.sh ]; then
+            bash .github/scripts/ci/merge-base-tip.sh
+          else
+            [[ "${BASE_TIP_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge-base-tip: invalid BASE_TIP_SHA '${BASE_TIP_SHA}'."; exit 1; }
+            git cat-file -e "${BASE_TIP_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "${BASE_TIP_SHA}" || { sleep 3; git fetch --no-tags --depth=1 origin "${BASE_TIP_SHA}"; }
+            git show "${BASE_TIP_SHA}:.github/scripts/ci/merge-base-tip.sh" | bash
+          fi
 
       - name: 'Use trusted CI profile'
         id: 'ci_profile'
@@ -1978,12 +1994,20 @@ jobs:
 
       - name: 'Merge latest base branch into checkout'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && needs.classify_pr.outputs.merge_base_tip_sha != '' && needs.classify_pr.outputs.merge_base_sha != '' }}"
-        uses: './.github/actions/merge-base-tip'
-        with:
-          head_sha: '${{ github.event.pull_request.head.sha }}'
-          base_tip_sha: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
-          merge_base_sha: '${{ needs.classify_pr.outputs.merge_base_sha }}'
-          base_ref: '${{ github.event.pull_request.base.ref }}'
+        shell: 'bash'
+        env:
+          HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
+          BASE_TIP_SHA: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
+          MERGE_BASE_SHA: '${{ needs.classify_pr.outputs.merge_base_sha }}'
+          BASE_REF: '${{ github.event.pull_request.base.ref }}'
+        run: |-
+          if [ -f .github/scripts/ci/merge-base-tip.sh ]; then
+            bash .github/scripts/ci/merge-base-tip.sh
+          else
+            [[ "${BASE_TIP_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge-base-tip: invalid BASE_TIP_SHA '${BASE_TIP_SHA}'."; exit 1; }
+            git cat-file -e "${BASE_TIP_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "${BASE_TIP_SHA}" || { sleep 3; git fetch --no-tags --depth=1 origin "${BASE_TIP_SHA}"; }
+            git show "${BASE_TIP_SHA}:.github/scripts/ci/merge-base-tip.sh" | bash
+          fi
 
       - name: 'Use trusted CI profile'
         id: 'ci_profile'
@@ -2685,12 +2709,20 @@ jobs:
 
       - name: 'Merge latest base branch into checkout'
         if: "${{ github.event_name == 'pull_request' && needs.classify_pr.outputs.merge_base_tip_sha != '' && needs.classify_pr.outputs.merge_base_sha != '' }}"
-        uses: './.github/actions/merge-base-tip'
-        with:
-          head_sha: '${{ github.event.pull_request.head.sha }}'
-          base_tip_sha: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
-          merge_base_sha: '${{ needs.classify_pr.outputs.merge_base_sha }}'
-          base_ref: '${{ github.event.pull_request.base.ref }}'
+        shell: 'bash'
+        env:
+          HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
+          BASE_TIP_SHA: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
+          MERGE_BASE_SHA: '${{ needs.classify_pr.outputs.merge_base_sha }}'
+          BASE_REF: '${{ github.event.pull_request.base.ref }}'
+        run: |-
+          if [ -f .github/scripts/ci/merge-base-tip.sh ]; then
+            bash .github/scripts/ci/merge-base-tip.sh
+          else
+            [[ "${BASE_TIP_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge-base-tip: invalid BASE_TIP_SHA '${BASE_TIP_SHA}'."; exit 1; }
+            git cat-file -e "${BASE_TIP_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "${BASE_TIP_SHA}" || { sleep 3; git fetch --no-tags --depth=1 origin "${BASE_TIP_SHA}"; }
+            git show "${BASE_TIP_SHA}:.github/scripts/ci/merge-base-tip.sh" | bash
+          fi
 
       # Self-hosted can't reach nodejs.org reliably; reuse the machine's Node.
       - name: 'Set up Node.js 22.x (hosted)'
@@ -3119,17 +3151,11 @@ jobs:
           if [ "$RC" -ne 0 ]; then df -hT 2>/dev/null || df -h 2>/dev/null || true; df -i 2>/dev/null || true; grep -E 'MemTotal|MemAvailable|SwapTotal|SwapFree' /proc/meminfo 2>/dev/null || true; fi
           exit "$RC"
 
-  # Windows counterpart of test_macos (see that job's note). Upstream ECS is the default
-  # with a windows-2022 kill-switch fallback; the check name stays unchanged so
-  # it matches the required-status-check context. The `!= 'pull_request'` arm
-  # of `runs-on` is inert while the pull-request trigger is off, and stays for
-  # when it returns: a pull_request run executes the workflow YAML from the
-  # PR's own merge commit, so any PR this lane admits could rewrite `runs-on`
-  # in the same diff that reaches it. A gate the gated tree controls is no
-  # gate; the pool is reached only by triggers an unreviewed PR cannot open —
-  # the post-approval merge queue, schedule and dispatch. ECS-only tuning is
-  # gated on runner.environment; the hosted fallback is the pre-ECS job plus
-  # the checkout guard and a job-level timeout-minutes.
+  # Windows counterpart of test_macos (see that job's note). Runs on hosted
+  # windows-2022 while no self-hosted ecs-win runner is provisioned; the check
+  # name stays unchanged so it matches the required-status-check context.
+  # ECS-only tuning remains gated on runner.environment so re-enabling a
+  # self-hosted Windows runner later stays a one-line runs-on change.
   test_windows:
     name: 'Test (windows-latest, Node 22.x)'
     needs: 'classify_pr'
@@ -3141,7 +3167,7 @@ jobs:
           github.event_name == 'workflow_dispatch'
         )
       }}
-    runs-on: '${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && github.repository == ''QwenLM/qwen-code'' && github.event_name != ''pull_request'' && fromJSON(''["self-hosted", "Windows", "X64", "ecs-win"]'') || fromJSON(''["windows-2022"]'') }}'
+    runs-on: 'windows-2022'
     timeout-minutes: 60
     permissions:
       contents: 'read'
@@ -3521,12 +3547,20 @@ jobs:
 
       - name: 'Merge latest base branch into checkout'
         if: "${{ github.event_name == 'pull_request' && needs.classify_pr.outputs.merge_base_tip_sha != '' && needs.classify_pr.outputs.merge_base_sha != '' }}"
-        uses: './.github/actions/merge-base-tip'
-        with:
-          head_sha: '${{ github.event.pull_request.head.sha }}'
-          base_tip_sha: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
-          merge_base_sha: '${{ needs.classify_pr.outputs.merge_base_sha }}'
-          base_ref: '${{ github.event.pull_request.base.ref }}'
+        shell: 'bash'
+        env:
+          HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
+          BASE_TIP_SHA: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
+          MERGE_BASE_SHA: '${{ needs.classify_pr.outputs.merge_base_sha }}'
+          BASE_REF: '${{ github.event.pull_request.base.ref }}'
+        run: |-
+          if [ -f .github/scripts/ci/merge-base-tip.sh ]; then
+            bash .github/scripts/ci/merge-base-tip.sh
+          else
+            [[ "${BASE_TIP_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge-base-tip: invalid BASE_TIP_SHA '${BASE_TIP_SHA}'."; exit 1; }
+            git cat-file -e "${BASE_TIP_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "${BASE_TIP_SHA}" || { sleep 3; git fetch --no-tags --depth=1 origin "${BASE_TIP_SHA}"; }
+            git show "${BASE_TIP_SHA}:.github/scripts/ci/merge-base-tip.sh" | bash
+          fi
 
       # KEEP IN SYNC with the `test` job's profile step so a docs-only,
       # java_only or github-ci-only PR skips this gate exactly when it skips
