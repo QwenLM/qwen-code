@@ -4908,8 +4908,7 @@ async function runQwenServeImpl(
       () => runtimeStartupError,
     );
   const shutdownBridges = new WeakSet<AcpSessionBridge>();
-  const disposedRuntimeApps = new WeakSet<Application>();
-  const stoppedRuntimeAppProducers = new WeakSet<Application>();
+  const disposedRuntimeApps = new WeakMap<Application, Promise<void>>();
   const stoppedExtensionReconcilers = new WeakSet<Application>();
   const stoppedTrustPolicyMonitors = new WeakSet<Application>();
   const stopTrustPolicyMonitor = (app: Application | undefined): void => {
@@ -4947,8 +4946,7 @@ async function runQwenServeImpl(
   const stopRuntimeAppProducers = async (
     app: Application | undefined,
   ): Promise<void> => {
-    if (!app || stoppedRuntimeAppProducers.has(app)) return;
-    stoppedRuntimeAppProducers.add(app);
+    if (!app) return;
     const locals = app.locals as {
       stopMcpAppSandbox?: () => void;
       stopScheduledTaskKeepalive?: () => void;
@@ -5003,11 +5001,19 @@ async function runQwenServeImpl(
       }),
     );
   };
-  const disposeRuntimeAppResources = async (
+  const disposeRuntimeAppResources = (
     app: Application | undefined,
   ): Promise<void> => {
-    if (!app || disposedRuntimeApps.has(app)) return;
-    disposedRuntimeApps.add(app);
+    if (!app) return Promise.resolve();
+    const existing = disposedRuntimeApps.get(app);
+    if (existing) return existing;
+    const pending = disposeRuntimeAppResourcesImpl(app);
+    disposedRuntimeApps.set(app, pending);
+    return pending;
+  };
+  const disposeRuntimeAppResourcesImpl = async (
+    app: Application,
+  ): Promise<void> => {
     await stopRuntimeAppProducers(app);
 
     // Cancel IdP polling before disposing transports that may share its HTTP
