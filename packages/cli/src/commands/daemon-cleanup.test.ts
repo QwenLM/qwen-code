@@ -7,12 +7,16 @@
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import * as loadUndiciModule from '@qwen-code/serve/support/utils/load-undici.js';
 import { describe, expect, it, vi } from 'vitest';
+import yargs from 'yargs';
 import type { DaemonDiscoveryEntry } from '../serve/daemon-discovery.js';
 import {
   CLEANUP_DISPATCHER_TIMEOUT_MS,
   CLEANUP_REQUEST_TIMEOUT_MS,
+  createDaemonCleanupCommand,
   formatCleanupReportLines,
   runDaemonCleanupCommand,
   selectCleanupTarget,
@@ -925,5 +929,96 @@ describe('daemon cleanup command', () => {
     expect(code).toBe(1);
     expect(err.join('\n')).toContain('failed: terminated');
     expect(err.join('\n')).not.toContain('unexpected response payload');
+  });
+
+  it('maps CLI options and sets process.exitCode through the yargs layer', async () => {
+    const runtimeDir = fs.mkdtempSync(
+      path.join(fs.realpathSync(os.tmpdir()), 'qwen-cleanup-cmd-'),
+    );
+    const previousRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
+    const previousExitCode = process.exitCode;
+    process.env['QWEN_RUNTIME_DIR'] = runtimeDir;
+    process.exitCode = 0;
+
+    const payload = makePayload(true);
+    payload.cleanup.totalErrors = 2;
+    payload.cleanup.categories[0]!.errors = 2;
+
+    let requestBody: unknown;
+    const server = http.createServer((req, res) => {
+      let raw = '';
+      req.setEncoding('utf8');
+      req.on('data', (chunk: string) => {
+        raw += chunk;
+      });
+      req.on('end', () => {
+        requestBody = JSON.parse(raw);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(payload));
+      });
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const { port } = server.address() as AddressInfo;
+    const discoveryDir = path.join(runtimeDir, 'daemon');
+    fs.mkdirSync(discoveryDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(discoveryDir, `daemon-${port}.json`),
+      JSON.stringify({
+        ...makeEntry(port).record,
+        port,
+        url: `http://127.0.0.1:${port}`,
+      }),
+    );
+    const out: string[] = [];
+    const writeSpy = vi.spyOn(process.stdout, 'write').mockImplementation(((
+      chunk: unknown,
+      callback?: () => void,
+    ) => {
+      out.push(String(chunk));
+      callback?.();
+      return true;
+    }) as never);
+    try {
+      await yargs([
+        'cleanup',
+        '--dry-run',
+        '--json',
+        '--category',
+        'updates,agent-worktrees',
+        '--port',
+        String(port),
+      ])
+        .scriptName('qwen')
+        .command(
+          createDaemonCleanupCommand(
+            () => false,
+            async () => 'running',
+          ),
+        )
+        .strict()
+        .fail((message, error) => {
+          throw error ?? new Error(message);
+        })
+        .parseAsync();
+
+      expect(requestBody).toEqual({
+        dryRun: true,
+        categories: ['updates', 'agent-worktrees'],
+      });
+      expect(out.join('')).toContain('"totalErrors": 2');
+      expect(process.exitCode).toBe(1);
+    } finally {
+      writeSpy.mockRestore();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (previousRuntimeDir === undefined) {
+        delete process.env['QWEN_RUNTIME_DIR'];
+      } else {
+        process.env['QWEN_RUNTIME_DIR'] = previousRuntimeDir;
+      }
+      process.exitCode = previousExitCode;
+      fs.rmSync(runtimeDir, { recursive: true, force: true });
+    }
   });
 });

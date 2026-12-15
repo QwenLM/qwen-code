@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 import { cleanupOldToolResults } from './toolResultCleanup.js';
 
 const MS_PER_HOUR = 60 * 60 * 1000;
@@ -337,7 +338,6 @@ describe('cleanupOldToolResults', () => {
 });
 
 describe('cleanupOldToolResults subtree enumeration failures', () => {
-  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
   let tempDir: string;
 
   beforeEach(() => {
@@ -360,7 +360,7 @@ describe('cleanupOldToolResults subtree enumeration failures', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it.skipIf(isRoot)(
+  it.skipIf(!arePermissionBitsEnforced())(
     'reports an unreadable tool-results subtree instead of certifying zero',
     async () => {
       const project = path.join(tempDir, sha256('unreadable-results'));
@@ -378,7 +378,7 @@ describe('cleanupOldToolResults subtree enumeration failures', () => {
     },
   );
 
-  it.skipIf(isRoot)(
+  it.skipIf(!arePermissionBitsEnforced())(
     'reports an unreadable project directory (legacy-output door) as an error',
     async () => {
       const project = path.join(tempDir, sha256('unreadable-project'));

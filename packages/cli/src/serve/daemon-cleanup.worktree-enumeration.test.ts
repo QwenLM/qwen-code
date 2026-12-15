@@ -189,6 +189,23 @@ describe('daemon cleanup agent-worktrees enumeration failures', () => {
       });
       expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
       expect(fs.existsSync(worktreePath)).toBe(true);
+
+      // The failed removal left a `.git`-less orphan whose mtime is now; once
+      // it is stale again the next pass must still withhold the marker rather
+      // than certify a clean zero while the orphan can never be reaped.
+      expect(fs.existsSync(path.join(worktreePath, '.git'))).toBe(false);
+      fs.utimesSync(worktreePath, aged, aged);
+      const retry = await controller.runCleanup({ reason: 'scheduled' });
+      expect(
+        retry.categories.find((entry) => entry.category === 'agent-worktrees'),
+      ).toMatchObject({
+        removed: 0,
+        errors: 1,
+        skipped: true,
+        skipReason: 'enumeration_incomplete',
+      });
+      expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
+      expect(fs.existsSync(worktreePath)).toBe(true);
       await controller.stop();
     },
   );

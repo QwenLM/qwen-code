@@ -92,6 +92,32 @@ describe('cleanupStaleAgentWorktreesWithStats per-entry failures', () => {
     },
   );
 
+  it.skipIf(!arePermissionBitsEnforced())(
+    'does not certify a re-aged leftover from a failed removal',
+    async () => {
+      // The failed removal above unlinked `.git` and the contents before the
+      // parent refused to drop the directory, and refreshed its mtime. Once
+      // stale again, `worktreeHasWork` fails closed on the missing link, so
+      // the next sweep must still report incomplete instead of a clean zero.
+      await fs.chmod(worktreesDir, 0o500);
+      try {
+        const first = await cleanupStaleAgentWorktreesWithStats(repoRoot);
+        expect(first.removed).toBe(0);
+        expect(first.completed).toBe(false);
+      } finally {
+        await fs.chmod(worktreesDir, 0o700);
+      }
+      await expect(
+        fs.stat(path.join(worktreePath, '.git')),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+      await fs.utimes(worktreePath, AGED, AGED);
+      const retry = await cleanupStaleAgentWorktreesWithStats(repoRoot);
+      expect(retry.removed).toBe(0);
+      expect(retry.completed).toBe(false);
+      await expect(fs.stat(worktreePath)).resolves.toBeDefined();
+    },
+  );
+
   it('marks a non-ENOENT per-entry stat failure incomplete', async () => {
     // A permission-denied parent is refused by the containment check before
     // the loop, so the reachable shape is an I/O error on an entry whose

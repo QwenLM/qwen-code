@@ -16,6 +16,7 @@ import {
   readProcStartToken,
 } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 import {
   acquireManagedNpmVersionLease,
   DEFAULT_MANAGED_NPM_MIN_AGE_MS,
@@ -725,44 +726,47 @@ describe('pruneManagedNpmUpdateVersions', () => {
     }
   });
 
-  it('does not memoize a failed or released process lease (R3-2)', async () => {
-    vi.resetModules();
-    const { ensureProcessManagedNpmVersionLease } = await import(
-      './managed-npm-update.js'
-    );
-    const root = mkTempRoot();
-    const bootstrap = path.join(root, 'bootstrap.js');
-    fs.writeFileSync(bootstrap, '');
-    vi.stubEnv(
-      'QWEN_CODE_MANAGED_NPM_PIN',
-      JSON.stringify({ bootstrap, version: '0.29.1', updateRoot: root }),
-    );
-    const launcherId = createHash('sha256')
-      .update(fs.realpathSync(bootstrap))
-      .digest('hex')
-      .slice(0, 16);
-    const leasesDir = path.join(root, launcherId, 'leases');
-    fs.mkdirSync(leasesDir, { recursive: true });
+  it.skipIf(!arePermissionBitsEnforced())(
+    'does not memoize a failed or released process lease (R3-2)',
+    async () => {
+      vi.resetModules();
+      const { ensureProcessManagedNpmVersionLease } = await import(
+        './managed-npm-update.js'
+      );
+      const root = mkTempRoot();
+      const bootstrap = path.join(root, 'bootstrap.js');
+      fs.writeFileSync(bootstrap, '');
+      vi.stubEnv(
+        'QWEN_CODE_MANAGED_NPM_PIN',
+        JSON.stringify({ bootstrap, version: '0.29.1', updateRoot: root }),
+      );
+      const launcherId = createHash('sha256')
+        .update(fs.realpathSync(bootstrap))
+        .digest('hex')
+        .slice(0, 16);
+      const leasesDir = path.join(root, launcherId, 'leases');
+      fs.mkdirSync(leasesDir, { recursive: true });
 
-    // A transient failure must not be cached forever: the next call may succeed.
-    fs.chmodSync(leasesDir, 0o555);
-    const first = await ensureProcessManagedNpmVersionLease();
-    expect(first).toBeNull();
+      // A transient failure must not be cached forever: the next call may succeed.
+      fs.chmodSync(leasesDir, 0o555);
+      const first = await ensureProcessManagedNpmVersionLease();
+      expect(first).toBeNull();
 
-    fs.chmodSync(leasesDir, 0o755);
-    const second = await ensureProcessManagedNpmVersionLease();
-    expect(second).not.toBeNull();
-    expect(fs.existsSync(second!.leasePath)).toBe(true);
+      fs.chmodSync(leasesDir, 0o755);
+      const second = await ensureProcessManagedNpmVersionLease();
+      expect(second).not.toBeNull();
+      expect(fs.existsSync(second!.leasePath)).toBe(true);
 
-    // Releasing clears the memo, so the next acquire is a fresh lease file,
-    // not the stale released object.
-    await second!.release();
-    expect(fs.existsSync(second!.leasePath)).toBe(false);
-    const third = await ensureProcessManagedNpmVersionLease();
-    expect(third).not.toBeNull();
-    expect(fs.existsSync(third!.leasePath)).toBe(true);
-    await third!.release();
-  });
+      // Releasing clears the memo, so the next acquire is a fresh lease file,
+      // not the stale released object.
+      await second!.release();
+      expect(fs.existsSync(second!.leasePath)).toBe(false);
+      const third = await ensureProcessManagedNpmVersionLease();
+      expect(third).not.toBeNull();
+      expect(fs.existsSync(third!.leasePath)).toBe(true);
+      await third!.release();
+    },
+  );
 
   it.skipIf(process.platform !== 'linux')(
     'reclaims foreign-boot staging directories after the age bound while preserving fresh ones (R5-2)',
@@ -941,15 +945,20 @@ describe('pruneManagedNpmUpdateVersions', () => {
     // 1. Lock contention (ELOCKED)
     const release = await lockfile.lock(activeFile, { realpath: false });
     try {
+      const warnings: string[] = [];
       const busy = await pruneManagedNpmUpdateVersions({
         updateRoot: root,
         keepVersions: 1,
         minAgeMs: 0,
         pinned: null,
+        onWarning: (message) => warnings.push(message),
       });
       expect(busy.incomplete).toBe(true);
       expect(busy.incompleteReason).toBe('managed_updates_busy');
       expect(busy.removed).toBe(0);
+      // The injected sink is the only operator-visible signal in daemon
+      // context; a silent lock contention would hide the reason.
+      expect(warnings.join('\n')).toContain('managed_updates_busy');
     } finally {
       await release();
     }
@@ -976,5 +985,49 @@ describe('pruneManagedNpmUpdateVersions', () => {
     });
     expect(badLease.incomplete).toBe(true);
     expect(badLease.incompleteReason).toBe('managed_updates_unreadable');
+  });
+
+  it('marks the pass incomplete when the prune lock is compromised after the version loop', async () => {
+    const root = mkTempRoot();
+    const launcherRoot = path.join(root, LAUNCHER_ID);
+    const versionsDir = path.join(launcherRoot, 'versions');
+    fs.mkdirSync(versionsDir, { recursive: true });
+    const oldDate = new Date(Date.now() - 10 * DAY_MS);
+    writeVersion(versionsDir, '0.29.2', oldDate);
+    writeVersion(versionsDir, '0.29.1', oldDate);
+    fs.writeFileSync(
+      path.join(launcherRoot, 'active.json'),
+      JSON.stringify({ version: '0.29.2' }),
+    );
+
+    const originalLock = lockfile.lock.bind(lockfile);
+    const lockSpy = vi
+      .spyOn(lockfile, 'lock')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof lockfile.lock>) => {
+          const release = await originalLock(...args);
+          // A lock can also be lost while it is being released, after the last
+          // per-version check. The pass must still not report a clean complete.
+          return async () => {
+            args[1]?.onCompromised?.(
+              Object.assign(new Error('lock lost'), { code: 'ECOMPROMISED' }),
+            );
+            await release();
+          };
+        },
+      );
+    try {
+      const res = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 1,
+        minAgeMs: 0,
+        pinned: null,
+      });
+      expect(res.removed).toBe(1);
+      expect(res.incomplete).toBe(true);
+      expect(res.incompleteReason).toBe('managed_updates_busy');
+    } finally {
+      lockSpy.mockRestore();
+    }
   });
 });

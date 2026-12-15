@@ -72,10 +72,11 @@ export interface StaleAgentWorktreeCleanupResult {
   /**
    * False when the sweep could not enumerate the worktrees directory (invalid
    * root, unsafe containment, or an unreadable directory) **or** when an
-   * individual entry could not be examined (non-ENOENT stat/realpath failure)
-   * or could not be removed. Absent on a completed sweep, including the common
-   * "never used worktrees" case, so a caller can tell a silent failure from a
-   * genuinely empty workspace.
+   * individual entry could not be examined (non-ENOENT stat/realpath failure),
+   * could not be removed, or survived without its `.git` link (an unverifiable
+   * orphan that can never be reaped). Absent on a completed sweep, including
+   * the common "never used worktrees" case, so a caller can tell a silent
+   * failure from a genuinely empty workspace.
    */
   completed?: boolean;
 }
@@ -272,6 +273,22 @@ export async function cleanupStaleAgentWorktreesWithStats(
       service.hasUnmergedWorktreeCommits(entry.name),
     ]);
     if (dirty || unmerged) {
+      // A failed `git worktree remove --force` can unlink `.git` and leave the
+      // directory behind (refreshing its mtime). `worktreeHasWork` then fails
+      // closed on the missing link, so the entry is kept forever and can never
+      // be reaped; certifying this pass would report a clean sweep indefinitely.
+      let hasGitLink = true;
+      try {
+        await fs.lstat(path.join(worktreePath, '.git'));
+      } catch {
+        hasGitLink = false;
+      }
+      if (!hasGitLink) {
+        debugLogger.warn(
+          `cleanupStaleAgentWorktrees: ${worktreePath} has no .git link and cannot be reaped; remove it manually`,
+        );
+        completed = false;
+      }
       // A deliberately preserved entry needs its own breadcrumb. The caller
       // logs "nothing to remove" at debug when the sweep returns 0, so
       // without this line an operator chasing growth under

@@ -1511,8 +1511,17 @@ export async function pruneManagedNpmUpdateVersions(
     removedVersions: [],
   };
   const markIncomplete = (reason: string) => {
+    const first = result.incompleteReason === undefined;
     result.incomplete = true;
     result.incompleteReason ??= reason;
+    // The daemon's injected log is the only operator-visible sink in this
+    // context (the module's debug logger is a no-op without a live session),
+    // so every reason must reach it, not only the two call sites that warn.
+    if (first) {
+      const message = `Managed npm update prune incomplete: ${reason}`;
+      debugLogger.warn(message);
+      options.onWarning?.(message);
+    }
   };
   const warn = (message: string) => {
     debugLogger.warn(message);
@@ -1663,6 +1672,7 @@ export async function pruneManagedNpmUpdateVersions(
           retries: { retries: 3, minTimeout: 20, maxTimeout: 100 },
           onCompromised: (err) => {
             lockCompromised = true;
+            markIncomplete('managed_updates_busy');
             debugLogger.warn('managed npm update prune lock compromised:', err);
           },
         });
@@ -1914,6 +1924,7 @@ export async function pruneManagedNpmUpdateVersions(
                   retries: { retries: 3, minTimeout: 20, maxTimeout: 100 },
                   onCompromised: (error) => {
                     lockCompromised = true;
+                    markIncomplete('managed_updates_busy');
                     debugLogger.warn(
                       `Managed npm prune lock for ${version} compromised:`,
                       error,

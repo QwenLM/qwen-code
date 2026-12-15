@@ -222,7 +222,10 @@ describe('createDaemonCleanupController', () => {
   });
 
   it('throttles a second scheduled pass and stamps the marker only for a full clean pass', async () => {
-    const controller = makeController();
+    const finished: DaemonCleanupReport[] = [];
+    const controller = makeController({
+      onCleanupFinished: (report) => finished.push(report),
+    });
     const first = await controller.runCleanup({ reason: 'scheduled' });
     expect(first.categories.every((entry) => !entry.skipped)).toBe(true);
     const marker = daemonCleanupMarkerPath(workspace);
@@ -230,6 +233,10 @@ describe('createDaemonCleanupController', () => {
     const second = await controller.runCleanup({ reason: 'scheduled' });
     expect(second.categories.every((entry) => entry.skipped)).toBe(true);
     expect(second.categories[0]?.skipReason).toBe('throttled_fresh');
+    // A throttled pass did no work: it must not overwrite lastRun or notify
+    // completion as if a sweep had run.
+    expect(finished).toHaveLength(1);
+    expect(controller.getStatus().lastRun?.finishedAt).toBe(first.finishedAt);
     await controller.stop();
   });
 
