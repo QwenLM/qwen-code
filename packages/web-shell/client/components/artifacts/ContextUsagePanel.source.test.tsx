@@ -81,9 +81,33 @@ describe('ContextUsagePanel neutral source', () => {
     expect(read.mock.calls[0][0].signal).toBeInstanceOf(AbortSignal);
     expect(container.textContent).toContain('neutral-model');
     expect(container.textContent).toContain('60.0%');
+    expect(container.querySelector('[class*="remaining"]')?.textContent).toBe(
+      'Remaining 40',
+    );
     // Absent breakdown facts stay hidden.
+    expect(container.textContent).not.toContain('Until auto-compression');
     expect(container.textContent).not.toContain('Autocompact buffer');
     expect(container.textContent).not.toContain('Free');
+  });
+
+  it('caps the trend at the last 12 readings', async () => {
+    let current = reading('s-1', { totalTokens: 1 });
+    const source: ContextUsageSource = { read: async () => current };
+    const { container } = renderPanel({ sessionId: 's-1', source });
+    await flush();
+    for (let total = 2; total <= 14; total += 1) {
+      current = reading('s-1', { totalTokens: total });
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!
+          .click();
+      });
+      await flush();
+    }
+    expect(container.textContent).toContain('Last 12 readings');
+    expect(
+      container.querySelector('svg[role="img"]')?.getAttribute('aria-label'),
+    ).toBe('3 → 4 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12 → 13 → 14');
   });
 
   it.each(['session', 'source', 'model', 'window', 'unknown window', 'zero'])(
@@ -199,7 +223,10 @@ describe('ContextUsagePanel neutral source', () => {
     const deferred = new Promise<ContextUsageReading>((resolve) => {
       resolveRead = resolve;
     });
-    const read = vi.fn(() => deferred);
+    const read = vi
+      .fn()
+      .mockReturnValueOnce(deferred)
+      .mockResolvedValueOnce(reading('s-1', { totalTokens: 30 }));
     const source: ContextUsageSource = { read };
     const controls = (result?: { kind: 'compressed' }) => ({
       sessionId: 's-1',
@@ -208,7 +235,7 @@ describe('ContextUsagePanel neutral source', () => {
       result,
       compress: vi.fn(async () => {}),
     });
-    const { rerender } = renderPanel({
+    const { container, rerender } = renderPanel({
       sessionId: 's-1',
       source,
       controls: controls(),
@@ -223,10 +250,14 @@ describe('ContextUsagePanel neutral source', () => {
     });
     await flush();
     expect(read).toHaveBeenCalledTimes(1);
-    resolveRead(reading());
+    resolveRead(reading('s-1', { totalTokens: 60 }));
     await flush();
-    // The queued refresh runs once the in-flight read settles.
+    // The queued refresh runs once the in-flight read settles, and the stale
+    // total never reaches the displayed reading or the trend.
     expect(read).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('30.0%');
+    expect(container.querySelector('svg[role="img"]')).toBeNull();
+    expect(container.textContent).not.toContain('Last 2 readings');
   });
 
   it('surfaces a source failure as a retryable hard error', async () => {

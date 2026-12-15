@@ -246,6 +246,7 @@ function McpDetails({
 }) {
   const groups = new Map<string, ContextUsageToolDetail[]>();
   const other: ContextUsageToolDetail[] = [];
+  // Only unambiguous `server__name` IDs are grouped; other names stay flat.
   for (const tool of tools) {
     const [server, name, extra] = tool.name.split('__');
     if (
@@ -394,7 +395,13 @@ export function ContextUsageMessage({
   const hasDetails = usage.showDetails;
   const reserve = breakdown.autocompactBuffer ?? 0;
   const hasThreshold = compact && reserve > 0 && reserve < contextWindowSize;
-  const categories = [
+  const categories: {
+    label: string;
+    tokens?: number;
+    items?: readonly (ContextUsageToolDetail | ContextUsageMemoryDetail)[];
+    skills?: readonly ContextUsageSkillDetail[];
+    kind?: 'mcp';
+  }[] = [
     { label: t('contextUsage.systemPrompt'), tokens: breakdown.systemPrompt },
     {
       label: t('contextUsage.builtinTools'),
@@ -405,6 +412,7 @@ export function ContextUsageMessage({
       label: t('contextUsage.mcpTools'),
       tokens: breakdown.mcpTools || undefined,
       items: usage.mcpTools,
+      kind: 'mcp',
     },
     {
       label: t('contextUsage.instructionFiles'),
@@ -607,7 +615,7 @@ export function ContextUsageMessage({
         </summary>
         <div className={styles.categories}>
           {categories.map(
-            ({ label, tokens, items, skills }) =>
+            ({ label, tokens, items, skills, kind }) =>
               tokens !== undefined && (
                 <CategoryRow
                   key={label}
@@ -618,9 +626,7 @@ export function ContextUsageMessage({
                   hideRatio={compact ? !estimatesFit : windowUnknown}
                 >
                   {hasDetails && items?.length ? (
-                    compact &&
-                    items === usage.mcpTools &&
-                    status.workspaceCwd !== undefined ? (
+                    compact && kind === 'mcp' ? (
                       <McpDetails
                         tools={usage.mcpTools}
                         tokenLabel={t('contextUsage.tokens')}
