@@ -26288,7 +26288,7 @@ export function App({
       onCommitFollowup: clearFollowup,
     });
   const transcriptTail = useAsyncUserQuestionTail({
-    blocks,
+    blocks: getLatestBlocks(),
     sessionId: connection.sessionId,
     queuedPrompts,
     enqueuePrompt: rawEnqueuePrompt,
