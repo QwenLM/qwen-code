@@ -292,8 +292,11 @@ export function loadManagedLocalModels(): {
   for (const model of eligible) {
     const collidesGlobally = (rawIdCounts.get(model.id) ?? 0) > 1;
     const exceedsMaxLength = model.id.length > MAX_MANAGED_MODEL_ID_LENGTH;
+    const usesReservedPrefix = model.id.startsWith(
+      MANAGED_LOCAL_MODEL_ROUTE_PREFIX,
+    );
     const modelId =
-      collidesGlobally || exceedsMaxLength
+      collidesGlobally || exceedsMaxLength || usesReservedPrefix
         ? encodeManagedLocalModelId(model)
         : model.id;
     if (seenModelIds.has(modelId)) continue;

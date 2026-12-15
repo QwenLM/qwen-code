@@ -27,7 +27,7 @@ When developers move from daily `qwen serve` (Local Daemon) workflows to `qwen s
 2. **Complete, Harness-verified local model catalog (`managed-local-models.ts`)**:
    - Expose `AuthType.QWEN_OAUTH` models when valid cached OAuth credentials exist on disk (no network/interactive login), and hide them when absent.
    - Gate `AuthType.QWEN_SUBSCRIPTION` models on cached sign-in status (`QwenSubscriptionSession.isSignedIn()`) and exclude non-chat entries (`subscriptionChatModel === false`, `realtimeOnly`).
-   - Preserve duplicate-ID multi-provider models and >128-char IDs by encoding a deterministic, compact disambiguated route ID (`qwen-route:m1:<16-hex-fp>:<safe-id-suffix>`, strictly `<= 128` chars, zero ISO control characters) while keeping unique `<= 128`-char IDs unchanged for full backwards compatibility.
+   - Preserve duplicate-ID multi-provider models, >128-char IDs, and raw IDs that already start with the reserved `qwen-route:m1:` prefix by encoding a deterministic, compact disambiguated route ID (`qwen-route:m1:<16-hex-fp>:<safe-id-suffix>`, strictly `<= 128` chars, zero ISO control characters) while keeping other unique `<= 128`-char IDs unchanged for full backwards compatibility.
    - Teach Hosted Harness model resolution (`applyHostedModelPin`, `applyHostedPublicChildModelPin`, child route matching, and `hosted-context-compression`) to resolve both plain and `qwen-route:m1:` IDs unambiguously.
 3. **Controlled, explicit, idempotent user-level asset bridge (`managed-local-assets-bridge.ts`)**:
    - Provide authenticated, primary-listener-only inspection (`GET /managed/local-assets`) and explicit synchronization (`POST /managed/local-assets/sync`) routes for user-level skills, MCP servers, and hooks from the host `~/.qwen/`.
@@ -55,7 +55,8 @@ When developers move from daily `qwen serve` (Local Daemon) workflows to `qwen s
    - Skill destination roots are validated with `lstat`/`realpath` containment before copying; symlinked destination parents such as a workspace `.qwen` symlink or `worker-home` symlink are rejected with `400 asset_symlink_rejected`, so workspace-scoped sync cannot escape into host `~/.qwen/`.
 2. **Host Read Safety (No Symlink Traversal / No Secret Leakage)**:
    - Skill discovery and copying reject symbolic links (`O_NOFOLLOW`, `lstat` verification on every path segment), enforce file/byte/entry bounds, and skip private names (`.git`, `.env`, `.env.*`, `.qwen-extension-*.json`, `.qwen-managed-skill-origin.json`).
-   - MCP server and hook inspection redacts sensitive `env` values and `headers` (via `redactMcpServersSetting` and header redaction) and strips URL userinfo, query strings, fragments, and opaque schemes from returned MCP configs — including nested OAuth `authorizationUrl` / `tokenUrl` / `registrationUrl` / `redirectUri` — so API inspection responses never echo plaintext secrets.
+   - MCP server and hook inspection redacts sensitive `env` values and `headers` (via `redactMcpServersSetting` and header redaction), replaces stdio `args` values with `__redacted__` in `redactedConfig` (summarizing as `<command> (+N args)`), and strips URL userinfo, query strings, fragments, and opaque schemes from returned MCP configs — including nested OAuth `authorizationUrl` / `tokenUrl` / `registrationUrl` / `redirectUri` — so API inspection responses never echo plaintext secrets. Full args remain server-side only for the private `0600` runtime manifest.
+   - Host MCP/hook settings that Managed Runtime cannot represent are marked `compatible: false` with an explanatory error instead of being silently dropped or re-enabled: host-disabled hooks (`enabled: false` or matching `hooks.disabled` entries), hook semantics missing from the manifest schema (command `args`/`if`/`onFailure`, prompt `if`/`onFailure`, HTTP `onFailure`), and host MCP fields such as `excludeTools`, `cwd`, `oauth`, `tcp`, `headersHelper`, `authProviderType`, `targetAudience`, `targetServiceAccount`, or invalid `includeTools`/timeout/description values. Representable HTTP hook `if` conditions are preserved in the manifest.
 3. **Explicit Approval & Anti-TOCTOU Digest Pinning**:
    - Sync requests must name every item explicitly together with the exact SHA-256 `digest` observed during inspection. If the host file changes between preview and sync, the bridge rejects with `409 asset_digest_mismatch`.
    - Syncing any MCP server or hook requires `confirmExecutable: true`; omitting it returns `400 executable_confirmation_required`.
@@ -113,7 +114,7 @@ When developers move from daily `qwen serve` (Local Daemon) workflows to `qwen s
   - Filter out `fastOnly`, `voiceOnly`, `visionOnly`, `imageOnly`, `realtimeOnly`, and `subscriptionChatModel === false`.
 - **Deterministic disambiguation (`qwen-route:m1:`)**:
   - Count raw `id` occurrences across **all** non-runtime models in `ModelsConfig.getAllConfiguredModels()` (matching the exact universe Hosted Harness sees).
-  - If an exposed model's raw `id` appears once and satisfies `length <= 128` with no control characters, emit `modelId = model.id` unchanged.
+  - If an exposed model's raw `id` appears once, satisfies `length <= 128` with no control characters, and does not start with `qwen-route:m1:`, emit `modelId = model.id` unchanged.
   - Otherwise emit `encodeManagedLocalModelId(model)`:
     `qwen-route:m1:<sha256(JSON.stringify([authType, registryBaseUrl ?? '', id])).slice(0, 16)>:<sanitized-id-truncated-to-fit-128>`.
   - Disambiguated labels append a concise provider hint (e.g. `Claude Sonnet (anthropic)` or `qwen3-coder (openai · api.example.com)`), stripped of control characters and bounded to `<= 512` chars.
@@ -131,6 +132,13 @@ When developers move from daily `qwen serve` (Local Daemon) workflows to `qwen s
 | User Skills      | `Storage.getUserSkillsDirs()` (`~/.qwen/skills`, `~/.agents/skills`) | `instruction` (non-executable)                    | `<managedDataDir>/worker-home/skills/<name>` or trusted `<workspaceCwd>/.qwen/skills/<name>`                | Immediate for subsequent reads / runtime skill scan                              |
 | User MCP Servers | `<globalQwenDir>/settings.json` `mcpServers`                         | `executable` (requires `confirmExecutable: true`) | `<managedDataDir>/local-assets/managed-mcp-manifest.json` (`0600`, validated by `loadManagedMcpManifest`)   | Effective for newly started Managed Runtime Workers (`QWEN_MANAGED_MCP_CONFIG`)  |
 | User Hooks       | `<globalQwenDir>/settings.json` `hooks`                              | `executable` (requires `confirmExecutable: true`) | `<managedDataDir>/local-assets/managed-hook-manifest.json` (`0600`, validated by `loadManagedHookManifest`) | Effective for newly started Managed Runtime Workers (`QWEN_MANAGED_HOOK_CONFIG`) |
+
+#### Host Semantics Fidelity (Fail Closed)
+
+- Hook discovery mirrors the host disable switches: a hook with `enabled: false` or addressed by `hooks.disabled` (by name or stable hook key) is reported as `compatible: false` and cannot be synced as enabled.
+- Hook fields honored by the host but absent from `ManagedHookDefinition` are rejected as incompatible instead of dropped: command `args` (exec form), command/prompt `if`, and `onFailure` on command/prompt/HTTP hooks. HTTP `if` is representable and preserved.
+- MCP discovery rejects configurations carrying manifest-unrepresentable host fields (`excludeTools`, `cwd`, `oauth`, `tcp`, `headersHelper`, `authProviderType`, `targetAudience`, `targetServiceAccount`, `trust`, etc.), as well as invalid `includeTools`, `timeout`, `discoveryTimeoutMs`, `description`, or transport `type` values.
+- Inspection never echoes stdio `args` values: `summary` is `<command> (+N args)` and `redactedConfig.args` entries are replaced with `__redacted__`; the runtime manifest still stores the exact args needed for execution.
 
 #### HTTP Contract (Authenticated, Primary Listener Only)
 

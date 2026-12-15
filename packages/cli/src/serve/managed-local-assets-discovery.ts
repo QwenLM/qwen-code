@@ -12,9 +12,14 @@ import {
   MANAGED_MCP_MIN_DISCOVERY_TIMEOUT_MS,
 } from '@qwen-code/qwen-code-core/extension/managed-mcp-recipe.js';
 import {
+  collectDisabledHookEntries,
+  isHookDisabledByList,
+} from '@qwen-code/qwen-code-core/hooks/hook-key.js';
+import {
   HookEventName,
   HooksConfigSource,
   HookType,
+  type HookConfig,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { redactMcpServersSetting } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
 import type {
@@ -31,6 +36,31 @@ export const LOCAL_USER_HOOK_CATALOG_ID = 'local-user-hooks';
 const IDENTIFIER_RE = /^[A-Za-z0-9._:-]{1,128}$/u;
 const MAX_REQUEST_TIMEOUT_MS = 600_000;
 const VALID_HOOK_EVENTS = new Set<string>(Object.values(HookEventName));
+const MCP_STDIO_SUPPORTED_FIELDS = new Set([
+  'command',
+  'args',
+  'env',
+  'type',
+  'timeout',
+  'discoveryTimeoutMs',
+  'description',
+  'includeTools',
+]);
+const MCP_HTTP_SUPPORTED_FIELDS = new Set([
+  'url',
+  'httpUrl',
+  'headers',
+  'type',
+  'timeout',
+  'discoveryTimeoutMs',
+  'description',
+  'includeTools',
+]);
+const MCP_SUPPORTED_TYPES = new Set(['stdio', 'sse', 'http']);
+const MCP_ALL_SUPPORTED_FIELDS = new Set([
+  ...MCP_STDIO_SUPPORTED_FIELDS,
+  ...MCP_HTTP_SUPPORTED_FIELDS,
+]);
 
 export type ManagedLocalAssetSyncStatus =
   | 'not_synced'
@@ -137,6 +167,9 @@ function sanitizeMcpConfigForInspection(
   config: Record<string, unknown>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...config };
+  if (Array.isArray(out['args'])) {
+    out['args'] = out['args'].map(() => '__redacted__');
+  }
   for (const key of ['url', 'httpUrl']) {
     const value = out[key];
     if (typeof value === 'string') out[key] = sanitizeInspectionUrl(value);
@@ -158,6 +191,100 @@ function sanitizeMcpConfigForInspection(
     out['oauth'] = nextOauth;
   }
   return out;
+}
+
+function unsupportedMcpFieldError(
+  raw: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  transport: 'stdio' | 'streamable-http' | 'sse',
+): string | undefined {
+  const unsupported = Object.keys(raw)
+    .filter((key) => raw[key] !== undefined && !allowed.has(key))
+    .sort();
+  if (unsupported.length > 0) {
+    return `MCP server uses host settings not supported by Managed Runtime: ${unsupported.join(', ')}.`;
+  }
+  const rawType = raw['type'];
+  if (rawType !== undefined) {
+    if (typeof rawType !== 'string' || !MCP_SUPPORTED_TYPES.has(rawType)) {
+      return 'MCP server transport type is not supported by Managed Runtime.';
+    }
+    if (
+      (transport === 'stdio' && rawType !== 'stdio') ||
+      (transport !== 'stdio' && rawType === 'stdio')
+    ) {
+      return 'MCP server transport type does not match its endpoint configuration.';
+    }
+  }
+  return undefined;
+}
+
+function extractMcpExtras(raw: Record<string, unknown>):
+  | {
+      extras: {
+        timeoutMs?: number;
+        discoveryTimeoutMs?: number;
+        description?: string;
+        includeTools?: readonly string[];
+      };
+    }
+  | { error: string } {
+  const extras: {
+    timeoutMs?: number;
+    discoveryTimeoutMs?: number;
+    description?: string;
+    includeTools?: readonly string[];
+  } = {};
+  if (raw['timeout'] !== undefined) {
+    const timeoutMs = Number(raw['timeout']);
+    if (
+      !Number.isSafeInteger(timeoutMs) ||
+      timeoutMs <= 0 ||
+      timeoutMs > MAX_REQUEST_TIMEOUT_MS
+    ) {
+      return {
+        error:
+          'MCP timeout must be a positive integer within Managed Runtime limits.',
+      };
+    }
+    extras.timeoutMs = timeoutMs;
+  }
+  if (raw['discoveryTimeoutMs'] !== undefined) {
+    const discoveryTimeoutMs = Number(raw['discoveryTimeoutMs']);
+    if (
+      !Number.isSafeInteger(discoveryTimeoutMs) ||
+      discoveryTimeoutMs < MANAGED_MCP_MIN_DISCOVERY_TIMEOUT_MS ||
+      discoveryTimeoutMs > MANAGED_MCP_MAX_DISCOVERY_TIMEOUT_MS
+    ) {
+      return {
+        error:
+          'MCP discoveryTimeoutMs must be an integer within Managed Runtime limits.',
+      };
+    }
+    extras.discoveryTimeoutMs = discoveryTimeoutMs;
+  }
+  if (raw['description'] !== undefined) {
+    const description = raw['description'];
+    if (
+      typeof description !== 'string' ||
+      description.includes('\0') ||
+      Buffer.byteLength(description, 'utf8') > MANAGED_MCP_MAX_DESCRIPTION_BYTES
+    ) {
+      return {
+        error: 'MCP description must be a bounded string without NUL bytes.',
+      };
+    }
+    if (description.trim()) extras.description = description;
+  }
+  if (raw['includeTools'] !== undefined) {
+    if (!isManagedMcpToolList(raw['includeTools'])) {
+      return {
+        error: 'MCP includeTools must be an array of non-empty strings.',
+      };
+    }
+    extras.includeTools = raw['includeTools'];
+  }
+  return { extras };
 }
 
 export function discoverUserMcpServers(
@@ -216,7 +343,14 @@ export function discoverUserMcpServers(
       )
       .sort((a, b) => b.serverRevision - a.serverRevision)[0];
 
-    let error: string | undefined;
+    const unsupportedFields = Object.keys(raw)
+      .filter(
+        (key) => raw[key] !== undefined && !MCP_ALL_SUPPORTED_FIELDS.has(key),
+      )
+      .sort();
+    let error: string | undefined = unsupportedFields.length
+      ? `MCP server uses host settings not supported by Managed Runtime: ${unsupportedFields.join(', ')}.`
+      : undefined;
     let transport: 'stdio' | 'streamable-http' | 'sse' | 'unknown' = 'unknown';
     let summary = '';
     let definitionInput:
@@ -227,8 +361,13 @@ export function discoverUserMcpServers(
       | undefined;
 
     if (!IDENTIFIER_RE.test(serverId)) {
-      error = 'Server name contains characters unsupported by Managed MCP IDs.';
-    } else if (typeof raw['command'] === 'string' && raw['command'].trim()) {
+      error ??=
+        'Server name contains characters unsupported by Managed MCP IDs.';
+    } else if (
+      !error &&
+      typeof raw['command'] === 'string' &&
+      raw['command'].trim()
+    ) {
       transport = 'stdio';
       const command = raw['command'];
       const args = raw['args'];
@@ -246,20 +385,34 @@ export function discoverUserMcpServers(
         error = 'env must be a string map without NUL bytes.';
       } else {
         const argList = args as string[] | undefined;
-        summary = argList?.length ? `${command} ${argList.join(' ')}` : command;
-        const baseFields = {
-          serverId,
-          transport: 'stdio' as const,
-          command,
-          ...(argList ? { args: argList } : {}),
-          ...(envRecord ? { env: envRecord } : {}),
-        };
-        definitionInput = {
-          ...baseFields,
-          definitionDigest: sha256Json(baseFields),
-        };
+        summary = argList?.length
+          ? `${command} (+${argList.length} args)`
+          : command;
+        const fieldsError = unsupportedMcpFieldError(
+          raw,
+          MCP_STDIO_SUPPORTED_FIELDS,
+          'stdio',
+        );
+        const extrasResult = extractMcpExtras(raw);
+        if (fieldsError || 'error' in extrasResult) {
+          error = fieldsError ?? extrasResult.error;
+        } else {
+          const baseFields = {
+            serverId,
+            transport: 'stdio' as const,
+            command,
+            ...(argList ? { args: argList } : {}),
+            ...(envRecord ? { env: envRecord } : {}),
+            ...extrasResult.extras,
+          };
+          definitionInput = {
+            ...baseFields,
+            definitionDigest: sha256Json(baseFields),
+          };
+        }
       }
     } else if (
+      !error &&
       typeof (raw['httpUrl'] ?? raw['url']) === 'string' &&
       String(raw['httpUrl'] ?? raw['url']).trim()
     ) {
@@ -278,72 +431,33 @@ export function discoverUserMcpServers(
           error = 'headers must be a string map without NUL bytes.';
         } else {
           summary = safeUrlHostSummary(rawUrl);
-          const baseFields = {
-            serverId,
+          const fieldsError = unsupportedMcpFieldError(
+            raw,
+            MCP_HTTP_SUPPORTED_FIELDS,
             transport,
-            url: rawUrl,
-            ...(headersRecord ? { headers: headersRecord } : {}),
-          };
-          definitionInput = {
-            ...baseFields,
-            definitionDigest: sha256Json(baseFields),
-          };
+          );
+          const extrasResult = extractMcpExtras(raw);
+          if (fieldsError || 'error' in extrasResult) {
+            error = fieldsError ?? extrasResult.error;
+          } else {
+            const baseFields = {
+              serverId,
+              transport,
+              url: rawUrl,
+              ...(headersRecord ? { headers: headersRecord } : {}),
+              ...extrasResult.extras,
+            };
+            definitionInput = {
+              ...baseFields,
+              definitionDigest: sha256Json(baseFields),
+            };
+          }
         }
       } catch {
         error = 'Invalid MCP server URL.';
       }
-    } else {
+    } else if (!error) {
       error = 'MCP server must define either command (stdio) or url/httpUrl.';
-    }
-
-    if (definitionInput && !error) {
-      const extras: {
-        timeoutMs?: number;
-        discoveryTimeoutMs?: number;
-        description?: string;
-        includeTools?: readonly string[];
-      } = {};
-      if (raw['timeout'] !== undefined) {
-        const timeoutMs = Number(raw['timeout']);
-        if (
-          Number.isSafeInteger(timeoutMs) &&
-          timeoutMs > 0 &&
-          timeoutMs <= MAX_REQUEST_TIMEOUT_MS
-        ) {
-          extras.timeoutMs = timeoutMs;
-        }
-      }
-      if (raw['discoveryTimeoutMs'] !== undefined) {
-        const discoveryTimeoutMs = Number(raw['discoveryTimeoutMs']);
-        if (
-          Number.isSafeInteger(discoveryTimeoutMs) &&
-          discoveryTimeoutMs >= MANAGED_MCP_MIN_DISCOVERY_TIMEOUT_MS &&
-          discoveryTimeoutMs <= MANAGED_MCP_MAX_DISCOVERY_TIMEOUT_MS
-        ) {
-          extras.discoveryTimeoutMs = discoveryTimeoutMs;
-        }
-      }
-      if (
-        typeof raw['description'] === 'string' &&
-        raw['description'].trim() &&
-        !raw['description'].includes('\0') &&
-        Buffer.byteLength(raw['description'], 'utf8') <=
-          MANAGED_MCP_MAX_DESCRIPTION_BYTES
-      ) {
-        extras.description = raw['description'];
-      }
-      if (
-        raw['includeTools'] !== undefined &&
-        isManagedMcpToolList(raw['includeTools'])
-      ) {
-        extras.includeTools = raw['includeTools'];
-      }
-      const combined = { ...definitionInput, ...extras };
-      const { definitionDigest: _ignored, ...canonical } = combined;
-      definitionInput = {
-        ...canonical,
-        definitionDigest: sha256Json(canonical),
-      };
     }
 
     const digest =
@@ -390,6 +504,7 @@ export function discoverUserHooks(
   existingManifest: ManagedHookManifest,
 ): InternalHookCandidate[] {
   const rawHooks = isPlainObject(settings['hooks']) ? settings['hooks'] : {};
+  const disabledHookEntries = collectDisabledHookEntries([rawHooks]);
   const latestCatalog = existingManifest.catalogs
     .filter(
       (entry) =>
@@ -477,6 +592,34 @@ export function discoverUserHooks(
         let summary = '';
         let config: ManagedHookDefinition['config'] | undefined;
 
+        const disabledByHost =
+          rawHook['enabled'] === false ||
+          isHookDisabledByList(
+            rawHook as unknown as HookConfig,
+            eventName,
+            matcher,
+            disabledHookEntries,
+          );
+        if (disabledByHost) {
+          error =
+            'Hook is disabled on the host and cannot be synced as enabled.';
+        } else {
+          const unsupportedByType =
+            hookType === 'command'
+              ? ['args', 'if', 'onFailure']
+              : hookType === 'prompt'
+                ? ['if', 'onFailure']
+                : hookType === 'http'
+                  ? ['onFailure']
+                  : [];
+          const unsupportedFields = unsupportedByType.filter(
+            (field) => rawHook[field] !== undefined,
+          );
+          if (unsupportedFields.length > 0) {
+            error = `Hook uses host settings not supported by Managed Runtime: ${unsupportedFields.join(', ')}.`;
+          }
+        }
+
         if (hookType === 'command') {
           const command = rawHook['command'];
           const shell = rawHook['shell'];
@@ -515,6 +658,23 @@ export function discoverUserHooks(
             error = 'HTTP hook requires a valid http/https URL.';
           } else if (headersRecord === null) {
             error = 'HTTP hook headers must be a string map without NUL bytes.';
+          } else if (
+            rawHook['allowedEnvVars'] !== undefined &&
+            (!Array.isArray(rawHook['allowedEnvVars']) ||
+              !rawHook['allowedEnvVars'].every(
+                (item) =>
+                  typeof item === 'string' &&
+                  item.length > 0 &&
+                  !item.includes('\0'),
+              ))
+          ) {
+            error =
+              'HTTP hook allowedEnvVars must be an array of non-empty strings without NUL bytes.';
+          } else if (
+            rawHook['if'] !== undefined &&
+            typeof rawHook['if'] !== 'string'
+          ) {
+            error = 'HTTP hook if must be a string.';
           } else {
             try {
               const parsed = new URL(rawUrl);
@@ -526,11 +686,9 @@ export function discoverUserHooks(
                 error =
                   'HTTP hook URL must use http/https without embedded credentials.';
               } else {
-                const allowedEnvVars = Array.isArray(rawHook['allowedEnvVars'])
-                  ? rawHook['allowedEnvVars'].filter(
-                      (item): item is string => typeof item === 'string',
-                    )
-                  : undefined;
+                const allowedEnvVars = rawHook['allowedEnvVars'] as
+                  | string[]
+                  | undefined;
                 const condition =
                   typeof rawHook['if'] === 'string' ? rawHook['if'] : undefined;
                 summary = safeUrlHostSummary(rawUrl);

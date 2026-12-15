@@ -727,15 +727,245 @@ describe('managed-local-assets-bridge', () => {
       redactedConfig: { url: 'https://mcp.example.com/v2' },
     });
     expect(oauthUrl).toMatchObject({
-      compatible: true,
-      redactedConfig: {
-        url: 'https://mcp.example.com/v3',
-        oauth: {
-          clientSecret: '__redacted__',
-          authorizationUrl: 'https://auth.example.com/authorize',
-          tokenUrl: 'https://auth.example.com/token',
-        },
+      compatible: false,
+      error: expect.stringContaining('oauth'),
+    });
+    expect(oauthUrl?.redactedConfig).toMatchObject({
+      url: 'https://mcp.example.com/v3',
+      oauth: {
+        clientSecret: '__redacted__',
+        authorizationUrl: 'https://auth.example.com/authorize',
+        tokenUrl: 'https://auth.example.com/token',
       },
+    });
+  });
+
+  it('fails closed on host-disabled or unrepresentable hook fields while preserving HTTP conditions', async () => {
+    await writeFile(
+      path.join(userQwenDir, 'settings.json'),
+      JSON.stringify({
+        hooks: {
+          disabled: ['disabled-by-list'],
+          PreToolUse: [
+            {
+              matcher: 'Write',
+              hooks: [
+                {
+                  type: 'command',
+                  name: 'disabled-by-config',
+                  command: 'echo disabled',
+                  enabled: false,
+                },
+                {
+                  type: 'command',
+                  name: 'disabled-by-list',
+                  command: 'echo listed',
+                },
+                {
+                  type: 'command',
+                  name: 'command-args',
+                  command: 'node',
+                  args: ['guard.js', '--strict'],
+                },
+                {
+                  type: 'command',
+                  name: 'command-if',
+                  command: 'echo if',
+                  if: 'Bash(git *)',
+                },
+                {
+                  type: 'prompt',
+                  name: 'prompt-if',
+                  prompt: 'check conditions',
+                  if: 'Bash(git *)',
+                },
+                {
+                  type: 'http',
+                  name: 'http-if',
+                  url: 'https://hooks.example.com/if',
+                  if: 'Bash(git *)',
+                },
+                {
+                  type: 'command',
+                  name: 'command-onfailure',
+                  command: 'echo block',
+                  onFailure: 'block',
+                },
+                {
+                  type: 'prompt',
+                  name: 'prompt-onfailure',
+                  prompt: 'block on failure',
+                  onFailure: 'block',
+                },
+                {
+                  type: 'http',
+                  name: 'http-onfailure',
+                  url: 'https://hooks.example.com/block',
+                  onFailure: 'block',
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    const bridgeOpts = {
+      dataDirectory: dataDir,
+      tenantId: 'local-tenant',
+      userQwenDir,
+      userSkillsDirs: [userSkillsDir],
+    };
+    const snapshot = await inspectManagedLocalAssets(bridgeOpts, {
+      workspaceId: 'ws-hooks',
+    });
+    const byName = (name: string) =>
+      snapshot.hooks.find((hook) => hook.name === name)!;
+    for (const name of [
+      'disabled-by-config',
+      'disabled-by-list',
+      'command-args',
+      'command-if',
+      'prompt-if',
+      'command-onfailure',
+      'prompt-onfailure',
+      'http-onfailure',
+    ]) {
+      expect(byName(name).compatible).toBe(false);
+    }
+    expect(byName('disabled-by-config').error).toContain('disabled');
+    expect(byName('disabled-by-list').error).toContain('disabled');
+    expect(byName('command-args').error).toContain('args');
+    expect(byName('command-if').error).toContain('if');
+    expect(byName('prompt-if').error).toContain('if');
+    expect(byName('command-onfailure').error).toContain('onFailure');
+    expect(byName('prompt-onfailure').error).toContain('onFailure');
+    expect(byName('http-onfailure').error).toContain('onFailure');
+
+    const httpIf = byName('http-if');
+    expect(httpIf.compatible).toBe(true);
+    const synced = await syncManagedLocalAssets(bridgeOpts, {
+      workspaceId: 'ws-hooks',
+      confirmExecutable: true,
+      hooks: [{ hookId: httpIf.hookId, digest: httpIf.digest }],
+    });
+    expect(synced.hooks.synced).toEqual([httpIf.hookId]);
+    const manifest = loadManagedHookManifest(synced.hooks.manifestPath!);
+    expect(manifest.catalogs[0]?.hooks[0]?.config).toMatchObject({
+      type: 'http',
+      if: 'Bash(git *)',
+    });
+    await expect(
+      syncManagedLocalAssets(bridgeOpts, {
+        workspaceId: 'ws-hooks',
+        confirmExecutable: true,
+        hooks: [
+          {
+            hookId: byName('disabled-by-config').hookId,
+            digest: byName('disabled-by-config').digest,
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ status: 400, code: 'asset_incompatible' });
+  });
+
+  it('fails closed on unsupported MCP fields and redacts stdio args in inspection only', async () => {
+    await writeFile(
+      path.join(userQwenDir, 'settings.json'),
+      JSON.stringify({
+        mcpServers: {
+          excluded: {
+            command: 'node',
+            args: ['server.js'],
+            excludeTools: ['dangerous'],
+          },
+          cwdServer: {
+            command: 'node',
+            args: ['server.js'],
+            cwd: '/tmp/host-cwd',
+          },
+          oauthServer: {
+            url: 'https://mcp.example.com/oauth?token=oauth-query-secret',
+            oauth: {
+              clientId: 'client-id',
+              clientSecret: 'client-secret',
+            },
+          },
+          tcpServer: {
+            command: 'node',
+            tcp: 'ws://example.com/mcp',
+          },
+          invalidInclude: {
+            command: 'node',
+            includeTools: [42],
+          },
+          clean: {
+            command: 'node',
+            args: ['server.js', '--api-key', 'stdio-arg-secret'],
+            env: { TOKEN: 'env-secret' },
+            includeTools: ['safe_tool'],
+            timeout: 12345,
+            description: 'Clean server',
+          },
+        },
+      }),
+    );
+    const bridgeOpts = {
+      dataDirectory: dataDir,
+      tenantId: 'local-tenant',
+      userQwenDir,
+      userSkillsDirs: [userSkillsDir],
+    };
+    const snapshot = await inspectManagedLocalAssets(bridgeOpts, {
+      workspaceId: 'ws-mcp',
+    });
+    const byName = (name: string) =>
+      snapshot.mcpServers.find((server) => server.name === name)!;
+    for (const name of [
+      'excluded',
+      'cwdServer',
+      'oauthServer',
+      'tcpServer',
+      'invalidInclude',
+    ]) {
+      expect(byName(name).compatible).toBe(false);
+    }
+    expect(byName('excluded').error).toContain('excludeTools');
+    expect(byName('cwdServer').error).toContain('cwd');
+    expect(byName('oauthServer').error).toContain('oauth');
+    expect(byName('tcpServer').error).toContain('tcp');
+    expect(byName('invalidInclude').error).toContain('includeTools');
+
+    const serialized = JSON.stringify(snapshot);
+    expect(serialized).not.toContain('stdio-arg-secret');
+    expect(serialized).not.toContain('env-secret');
+    expect(serialized).not.toContain('client-secret');
+    expect(serialized).not.toContain('oauth-query-secret');
+    const clean = byName('clean');
+    expect(clean).toMatchObject({
+      compatible: true,
+      summary: 'node (+3 args)',
+      envKeys: ['TOKEN'],
+      redactedConfig: {
+        args: ['__redacted__', '__redacted__', '__redacted__'],
+      },
+    });
+    const synced = await syncManagedLocalAssets(bridgeOpts, {
+      workspaceId: 'ws-mcp',
+      confirmExecutable: true,
+      mcpServers: [{ name: clean.name, digest: clean.digest }],
+    });
+    expect(synced.mcpServers.synced).toEqual([
+      { name: 'clean', serverId: 'clean', revision: 1 },
+    ]);
+    const manifest = loadManagedMcpManifest(synced.mcpServers.manifestPath!);
+    expect(manifest.servers[0]).toMatchObject({
+      serverId: 'clean',
+      command: 'node',
+      args: ['server.js', '--api-key', 'stdio-arg-secret'],
+      env: { TOKEN: 'env-secret' },
+      includeTools: ['safe_tool'],
+      timeoutMs: 12345,
+      description: 'Clean server',
     });
   });
 });

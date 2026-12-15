@@ -27,7 +27,7 @@
 2. **完善本地模型目录暴露与 Hosted Harness 解析对齐（`managed-local-models.ts`）**：
    - 仅在宿主存在有效缓存凭据时暴露 `AuthType.QWEN_OAUTH` 模型（无网络请求、不触发交互登录），无凭据时准确过滤。
    - 对 `AuthType.QWEN_SUBSCRIPTION` 按缓存登录态（`QwenSubscriptionSession.isSignedIn()`）门控，并过滤非对话模型（`subscriptionChatModel === false`、`realtimeOnly`）。
-   - 对同名多 provider 模型及超过 128 字符的模型 ID，采用确定性紧凑消歧标识（`qwen-route:m1:<16-hex-fp>:<safe-id-suffix>`，严格 `<= 128` 字符、无 ISO 控制字符），唯一且 `<= 128` 字符的模型仍保持原 `model.id` 向下兼容。
+   - 对同名多 provider 模型、超过 128 字符的模型 ID 以及原生即以保留前缀 `qwen-route:m1:` 开头的模型 ID，采用确定性紧凑消歧标识（`qwen-route:m1:<16-hex-fp>:<safe-id-suffix>`，严格 `<= 128` 字符、无 ISO 控制字符），其余唯一且 `<= 128` 字符的模型仍保持原 `model.id` 向下兼容。
    - 让 Hosted Harness 的模型解析点（`applyHostedModelPin`、`applyHostedPublicChildModelPin`、子会话路由校验、`hosted-context-compression`）统一支持裸 ID 与 `qwen-route:m1:` 消歧 ID，避免运行时 400 / `model_unavailable`。
 3. **用户级本地资产（skills / MCP / hooks）的受控、显式、幂等桥接（`managed-local-assets-bridge.ts`）**：
    - 提供受认证、仅限主监听器的只读发现接口（`GET /managed/local-assets`）与显式同步接口（`POST /managed/local-assets/sync`）。
@@ -55,7 +55,8 @@
    - Skill 目标根路径在复制前通过 `lstat`/`realpath` 包含校验；工作区 `.qwen` 软链或 `worker-home` 软链等目标父路径软链一律以 `400 asset_symlink_rejected` 拒绝，确保 workspace 级同步无法逃逸写入宿主 `~/.qwen/`。
 2. **宿主只读安全（禁止软链穿越 / 敏感信息脱敏）**：
    - Skills 扫描与复制全程禁止符号链接（`O_NOFOLLOW` + 逐段 `lstat` 校验），限制文件数与总字节预算，跳过私密文件（`.git`、`.env`、`.env.*`、`.qwen-extension-*.json`、`.qwen-managed-skill-origin.json`）。
-   - MCP servers 与 hooks 发现接口对 `env` 值与 `headers` 执行脱敏（复用 `redactMcpServersSetting` 及 header 脱敏逻辑），并剥离返回配置中的 URL userinfo、query、fragment 与非 http/https 的不透明协议（含嵌套 OAuth 的 `authorizationUrl` / `tokenUrl` / `registrationUrl` / `redirectUri`），API 响应绝不回显明文凭据。
+   - MCP servers 与 hooks 发现接口对 `env` 值与 `headers` 执行脱敏（复用 `redactMcpServersSetting` 及 header 脱敏逻辑），将 `redactedConfig.args` 的 stdio 参数值统一替换为 `__redacted__`（摘要显示为 `<command> (+N args)`），并剥离返回配置中的 URL userinfo、query、fragment 与非 http/https 的不透明协议（含嵌套 OAuth 的 `authorizationUrl` / `tokenUrl` / `registrationUrl` / `redirectUri`）；完整参数仅保留在服务端私有 `0600` 运行清单中，API 响应绝不回显明文凭据。
+   - 宿主 MCP/hook 中 Managed Runtime 清单无法表达的设置一律标记 `compatible: false` 并给出错误说明，避免静默丢弃或改变语义：包括宿主已禁用 hook（`enabled: false` 或命中 `hooks.disabled`）、清单不可表达的 hook 字段（command 的 `args`/`if`/`onFailure`、prompt 的 `if`/`onFailure`、HTTP 的 `onFailure`），以及宿主 MCP 字段（`excludeTools`、`cwd`、`oauth`、`tcp`、`headersHelper`、`authProviderType`、`targetAudience`、`targetServiceAccount` 等）或无效的 `includeTools`/timeout/description/type 值；可表达的 HTTP hook `if` 条件会原样保留。
 3. **显式二次确认与防 TOCTOU 摘要绑定**：
    - 同步请求必须逐项指定条目标识与预览时读取到的精确 SHA-256 `digest`；若宿主文件在预览与提交之间发生变动，接口返回 `409 asset_digest_mismatch` 拒绝同步。
    - 请求中只要包含任意 MCP server 或 hook，就必须显式携带 `confirmExecutable: true`，否则返回 `400 executable_confirmation_required`。
@@ -112,7 +113,7 @@
   - 过滤 `fastOnly`、`voiceOnly`、`visionOnly`、`imageOnly`、`realtimeOnly` 及 `subscriptionChatModel === false`。
 - **确定性消歧编码（`qwen-route:m1:`）**：
   - 在 `ModelsConfig.getAllConfiguredModels()` 的**全部非 runtime 模型集合**中统计裸 `id` 频次（与 Hosted Harness 运行期看到的集合完全一致）。
-  - 若某暴露模型的裸 `id` 仅出现 1 次且长度 `<= 128`、无控制字符，则保持原 `model.id` 不变。
+  - 若某暴露模型的裸 `id` 仅出现 1 次、长度 `<= 128`、无控制字符且不以 `qwen-route:m1:` 开头，则保持原 `model.id` 不变。
   - 否则编码为 `encodeManagedLocalModelId(model)`：
     `qwen-route:m1:<sha256(JSON.stringify([authType, registryBaseUrl ?? '', id])).slice(0, 16)>:<截断至总长128的安全后缀>`。
   - 为重名模型的 `label` 追加清晰的 provider 区分提示（例如 `Claude Sonnet (anthropic)` 或 `qwen3-coder (openai · api.example.com)`），剥离控制字符并截断至 `<= 512` 字符；最终结果按 `modelId` 去重。
@@ -128,6 +129,13 @@
 | 用户级 Skills      | `Storage.getUserSkillsDirs()`（`~/.qwen/skills`、`~/.agents/skills`） | `instruction`（纯指令）                      | `<managedDataDir>/worker-home/skills/<name>` 或受信任的 `<workspaceCwd>/.qwen/skills/<name>`            | 后续读取 / 运行时技能扫描即时可见                                    |
 | 用户级 MCP Servers | `<globalQwenDir>/settings.json` `mcpServers`                          | `executable`（需 `confirmExecutable: true`） | `<managedDataDir>/local-assets/managed-mcp-manifest.json`（`0600`，经 `loadManagedMcpManifest` 校验）   | 对新启动的 Managed Runtime Worker 生效（`QWEN_MANAGED_MCP_CONFIG`）  |
 | 用户级 Hooks       | `<globalQwenDir>/settings.json` `hooks`                               | `executable`（需 `confirmExecutable: true`） | `<managedDataDir>/local-assets/managed-hook-manifest.json`（`0600`，经 `loadManagedHookManifest` 校验） | 对新启动的 Managed Runtime Worker 生效（`QWEN_MANAGED_HOOK_CONFIG`） |
+
+#### 宿主语义忠实度（Fail Closed）
+
+- 发现 hook 时完整遵循宿主禁用开关：`enabled: false` 或被 `hooks.disabled`（按名称或稳定 hook key）命中的 hook 标记为 `compatible: false`，绝不以启用状态同步。
+- 宿主支持但 `ManagedHookDefinition` 无法表达的 hook 字段一律判为不兼容而非丢弃：command 的 exec-form `args`、command/prompt 的 `if`、command/prompt/HTTP 的 `onFailure`；HTTP 的 `if` 可表达并原样保留。
+- 发现 MCP 时拒绝携带清单不可表达宿主字段的配置（`excludeTools`、`cwd`、`oauth`、`tcp`、`headersHelper`、`authProviderType`、`targetAudience`、`targetServiceAccount`、`trust` 等），并拒绝无效的 `includeTools`、`timeout`、`discoveryTimeoutMs`、`description` 或传输 `type`。
+- 发现响应绝不回显 stdio `args`：摘要为 `<command> (+N args)`，`redactedConfig.args` 每项替换为 `__redacted__`；私有运行清单仍保存执行所需的精确参数。
 
 #### HTTP 契约（受鉴权、仅限主监听器）
 

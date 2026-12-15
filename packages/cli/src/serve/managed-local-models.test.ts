@@ -292,6 +292,37 @@ describe('local Managed model catalog', () => {
     ).toHaveLength(1);
   });
 
+  it('encodes raw model IDs that use the reserved route prefix and resolves them back', () => {
+    const reservedRaw = `${MANAGED_LOCAL_MODEL_ROUTE_PREFIX}0123456789abcdef:legacy`;
+    const merged = {
+      modelProviders: {
+        openai: [{ id: reservedRaw, name: 'Reserved Prefix' }],
+      },
+    };
+    vi.mocked(loadSettings).mockReturnValue({ merged } as unknown as ReturnType<
+      typeof loadSettings
+    >);
+    const result = loadManagedLocalModels();
+    expect(result.models).toHaveLength(1);
+    const [entry] = result.models;
+    expect(entry!.modelId).not.toBe(reservedRaw);
+    expect(entry!.modelId.startsWith(MANAGED_LOCAL_MODEL_ROUTE_PREFIX)).toBe(
+      true,
+    );
+    expect(entry!.modelId.length).toBeLessThanOrEqual(128);
+    const harnessModels = new ModelsConfig({
+      modelProvidersConfig: merged.modelProviders,
+    }).getAllConfiguredModels();
+    expect(
+      harnessModels.some((candidate) => candidate.id === reservedRaw),
+    ).toBe(true);
+    expect(
+      harnessModels.filter((candidate) =>
+        matchesHostedConfiguredModel(candidate, entry!.modelId),
+      ),
+    ).toHaveLength(1);
+  });
+
   it.each(['qwen-oauth', 'openai'])(
     'keeps an unmatched %s default instead of silently selecting another provider',
     (authType) => {
