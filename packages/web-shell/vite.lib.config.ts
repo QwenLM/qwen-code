@@ -461,6 +461,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-ops-messages.transcript-stub.ts',
     ],
     [
+      './client/components/autofixPr/watch-fleet-messages.ts',
+      './client/components/autofixPr/watch-fleet-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/managed/managed-local-ops-messages.ts',
       './client/components/managed/managed-local-ops-messages.transcript-stub.ts',
     ],
@@ -483,6 +487,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/tasks/MonitorTaskDetail.tsx',
       './client/components/tasks/MonitorTaskDetail.transcript-stub.tsx',
+    ],
+    [
+      './client/components/event-inbox/event-inbox-messages.ts',
+      './client/components/event-inbox/event-inbox-messages.transcript-stub.ts',
     ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],
