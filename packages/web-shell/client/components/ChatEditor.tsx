@@ -208,6 +208,7 @@ import {
   type ToolbarDropdownItem,
 } from './toolbarDropdown';
 import { ToolbarPopoverTooltip } from './ToolbarPopoverTooltip';
+import { ModePendingBadge, ModePendingHint } from './ModePending';
 import styles from './ChatEditor.module.css';
 import popoverStyles from './GitModePopover.module.css';
 
@@ -4173,12 +4174,7 @@ export const ChatEditor = memo(
               tooltip={modeTooltip}
               header={
                 modePendingNextPrompt ? (
-                  <div
-                    className={styles.modePendingHeader}
-                    data-web-shell-mode-pending-hint
-                  >
-                    {modePendingHintLabel}
-                  </div>
+                  <ModePendingHint label={modePendingHintLabel} />
                 ) : undefined
               }
               trigger={
@@ -4207,12 +4203,7 @@ export const ChatEditor = memo(
                     <span className={styles.toolBtnText}>{modeLabel}</span>
                   )}
                   {mobileControls.showModeLabel && modePendingNextPrompt && (
-                    <span
-                      className={styles.modePendingBadge}
-                      data-web-shell-mode-pending-badge
-                    >
-                      {modePendingShortLabel}
-                    </span>
+                    <ModePendingBadge label={modePendingShortLabel} />
                   )}
                   <span className={styles.toolBtnArrow}>
                     <ChevronDownIcon />
@@ -5748,9 +5739,7 @@ export const ChatEditor = memo(
                 </span>
                 <span className={styles.toolBtnText}>{modeLabel}</span>
                 {modePendingNextPrompt && (
-                  <span className={styles.modePendingBadge}>
-                    {modePendingShortLabel}
-                  </span>
+                  <ModePendingBadge label={modePendingShortLabel} />
                 )}
                 <span className={styles.toolBtnArrow}>
                   <ChevronDownIcon />

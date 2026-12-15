@@ -5,6 +5,7 @@
  */
 
 import type { Dispatch, SetStateAction } from 'react';
+import { createPromptApprovalHandler } from './prompt-approval';
 import type { McpAppGeneratedUiInvalidation } from '../../mcpAppHostContext.js';
 import type {
   DaemonClient,
@@ -144,7 +145,6 @@ import type {
   DaemonPromptSettledEvent,
   DaemonPromptStatus,
   DaemonSessionActions,
-  SendPromptOptions,
   SettledPrompt,
   PendingSessionLoad,
   SessionCreationNavigation,
@@ -1384,60 +1384,14 @@ export function createDaemonSessionActions({
     return applied;
   }
 
-  /**
-   * Apply the staged approval mode right before prompt dispatch so config writes
-   * do not collide with active turns; abort dispatch on failure so the turn does
-   * not run under unintended permissions.
-   */
-  async function applyPromptApprovalMode(
-    session: DaemonSessionClient,
-    options:
-      | Pick<
-          SendPromptOptions,
-          'approvalMode' | 'planMode' | 'onApprovalModeApplied'
-        >
-      | undefined,
-    signal: AbortSignal | undefined,
-    ownsSubmission: () => boolean,
-  ): Promise<void> {
-    if (!options?.approvalMode) return;
-    const isOwner = captureConfigOwner(session);
-    const result = await trackSessionConfigMutation(
-      session,
-      session.client.setSessionApprovalMode(
-        session.sessionId,
-        options.approvalMode,
-        {
-          clientId: session.clientId,
-          ...(options.planMode !== undefined
-            ? { planMode: options.planMode }
-            : {}),
-        },
-      ),
-      'Set approval mode timed out',
-    );
-    signal?.throwIfAborted();
-    if (!ownsSubmission()) {
-      throw new Error('Session changed before prompt submission');
-    }
-    const confirmedMode =
-      result.mode || (options.planMode ? 'plan' : options.approvalMode);
-    if (isOwner()) {
-      setConnection((current) =>
-        isOwner(current)
-          ? {
-              ...current,
-              currentMode: confirmedMode,
-              planExecutionMode:
-                confirmedMode === 'plan'
-                  ? (result.planExecutionMode ?? options.approvalMode)
-                  : undefined,
-            }
-          : current,
-      );
-    }
-    options.onApprovalModeApplied?.(result);
-  }
+  const applyPromptApprovalMode = createPromptApprovalHandler({
+    captureConfigOwner,
+    trackSessionConfigMutation,
+    setConnection,
+    isAbortError,
+    noticeForSession,
+    dispatchActionError,
+  });
 
   return {
     setDaemonActivePrompt(
@@ -1666,23 +1620,15 @@ export function createDaemonSessionActions({
           }
         }
         if (options?.approvalMode) {
-          try {
-            await applyPromptApprovalMode(
-              session,
-              options,
-              ctrl.signal,
-              ownsSubmission,
-            );
-          } catch (error) {
-            if (isAbortError(error) || !ownsSubmission()) throw error;
-            beforeDispatchFailed = true;
-            throw dispatchActionError(
-              noticeForSession(session),
-              'Set approval mode failed',
-              error,
-              'set_approval_mode',
-            );
-          }
+          await applyPromptApprovalMode(
+            session,
+            options,
+            ctrl.signal,
+            ownsSubmission,
+            () => {
+              beforeDispatchFailed = true;
+            },
+          );
         }
         const displayedImages = discardAttachments
           ? []
@@ -2216,24 +2162,12 @@ export function createDaemonSessionActions({
         }
       }
       if (options?.approvalMode) {
-        try {
-          await applyPromptApprovalMode(
-            session,
-            options,
-            options.signal,
-            () => sessionRef.current === session,
-          );
-        } catch (error) {
-          if (isAbortError(error) || sessionRef.current !== session) {
-            throw error;
-          }
-          throw dispatchActionError(
-            noticeForSession(session),
-            'Set approval mode failed',
-            error,
-            'set_approval_mode',
-          );
-        }
+        await applyPromptApprovalMode(
+          session,
+          options,
+          options.signal,
+          () => sessionRef.current === session,
+        );
       }
       const displayedImages = discardAttachments
         ? []

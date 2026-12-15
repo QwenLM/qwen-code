@@ -674,12 +674,14 @@ import {
   isAbortError,
 } from './utils/errorDetail';
 import {
-  clearConfirmedStagedApprovalMode,
+  useStagedApprovalMode,
+  useQueuedApprovalMode,
+  promptApprovalOptions,
+} from './hooks/useStagedApprovalMode';
+import {
   getApprovalModeStorageKey,
   getApprovalModeToApply,
   getConfirmedApprovalMode,
-  resolveApprovalModeView,
-  updateStagedApprovalModeMap,
   type StagedApprovalMode,
 } from './utils/deferredApprovalMode';
 import {
@@ -13569,42 +13571,15 @@ export function App({
         : undefined,
     );
   }, [connection.currentModel, currentModelAuthType, onModelChange]);
-  const approvalModeStorageKey = getApprovalModeStorageKey(
-    connection.sessionId,
-    connection.workspaceCwd,
-  );
-  const confirmedApprovalMode = useMemo(
-    () =>
-      getConfirmedApprovalMode(
-        connection.currentMode,
-        connection.planExecutionMode,
-      ),
-    [connection.currentMode, connection.planExecutionMode],
-  );
-  const [stagedApprovalModes, setStagedApprovalModes] = useState<
-    Map<string, StagedApprovalMode>
-  >(() => new Map());
-  const stagedApprovalModesRef = useRef(stagedApprovalModes);
-  stagedApprovalModesRef.current = stagedApprovalModes;
-  const clearStagedApprovalMode = useCallback(
-    (key: string, applied: StagedApprovalMode) => {
-      const next = clearConfirmedStagedApprovalMode(
-        stagedApprovalModesRef.current,
-        key,
-        applied,
-      );
-      if (next === stagedApprovalModesRef.current) return;
-      stagedApprovalModesRef.current = next;
-      setStagedApprovalModes(next);
-    },
-    [],
-  );
-  const stagedApprovalMode = stagedApprovalModes.get(approvalModeStorageKey);
-  const effectiveApprovalMode = stagedApprovalMode ?? confirmedApprovalMode;
-  const currentMode = effectiveApprovalMode.planMode
-    ? 'plan'
-    : effectiveApprovalMode.mode;
-  const executionMode = effectiveApprovalMode.mode;
+  const {
+    approvalModeStorageKey,
+    confirmedApprovalMode,
+    stagedApprovalMode,
+    clearStagedApprovalMode,
+    stageApprovalMode,
+    currentMode,
+    executionMode,
+  } = useStagedApprovalMode(connection);
   const executionModeRef = useRef(executionMode);
   executionModeRef.current = executionMode;
   const currentModeRef = useRef(currentMode);
@@ -15007,15 +14982,6 @@ export function App({
             }
           }
         : undefined;
-      const approvalModeToApply = !allocatedSessionId
-        ? getApprovalModeToApply(
-            capturedApprovalMode,
-            getConfirmedApprovalMode(
-              connectionRef.current.currentMode,
-              connectionRef.current.planExecutionMode,
-            ),
-          )
-        : undefined;
       const promptOptions: SendPromptOptions = {
         ...(opts?.submittedPrompt !== undefined
           ? { submittedPrompt: opts.submittedPrompt }
@@ -15038,28 +15004,13 @@ export function App({
         ...(wrappedBeforeDispatch
           ? { beforeDispatch: wrappedBeforeDispatch }
           : {}),
-        ...(approvalModeToApply
-          ? {
-              approvalMode: approvalModeToApply.mode,
-              planMode: approvalModeToApply.planMode,
-              onApprovalModeApplied: (result) => {
-                const applied = getConfirmedApprovalMode(
-                  result.mode ||
-                    (approvalModeToApply.planMode
-                      ? 'plan'
-                      : approvalModeToApply.mode),
-                  result.planExecutionMode ?? approvalModeToApply.mode,
-                );
-                clearStagedApprovalMode(
-                  getApprovalModeStorageKey(
-                    sessionIdAfterEnsure,
-                    connectionRef.current.workspaceCwd,
-                  ),
-                  applied,
-                );
-              },
-            }
-          : {}),
+        ...(!allocatedSessionId &&
+          promptApprovalOptions(
+            capturedApprovalMode,
+            connectionRef.current,
+            sessionIdAfterEnsure,
+            clearStagedApprovalMode,
+          )),
         onAdmissionStarted: () => {
           opts?.onAdmissionStarted?.(
             sessionIdAfterEnsure ?? connectionRef.current.sessionId,
@@ -15750,28 +15701,14 @@ export function App({
     reportError,
     t,
   });
-  const hasPendingQueuedModeDiff = useMemo(
-    () =>
-      queuedPrompts.some(
-        (prompt) =>
-          prompt.approvalMode !== undefined &&
-          getApprovalModeToApply(
-            { mode: prompt.approvalMode, planMode: prompt.planMode === true },
-            confirmedApprovalMode,
-          ) !== undefined,
-      ),
-    [queuedPrompts, confirmedApprovalMode],
-  );
-  const hasPendingQueuedPromptsRef = useRef(queuedPrompts.length > 0);
-  hasPendingQueuedPromptsRef.current = queuedPrompts.length > 0;
-  const { isPendingNextPrompt: modePendingNextPrompt } = useMemo(
-    () =>
-      resolveApprovalModeView({
-        confirmed: confirmedApprovalMode,
-        staged: stagedApprovalMode,
-        hasPendingQueuedModeDiff,
-      }),
-    [confirmedApprovalMode, stagedApprovalMode, hasPendingQueuedModeDiff],
+  const {
+    hasPendingQueuedModeDiff,
+    modePendingNextPrompt,
+    hasPendingQueuedPromptsRef,
+  } = useQueuedApprovalMode(
+    queuedPrompts,
+    confirmedApprovalMode,
+    stagedApprovalMode,
   );
 
   const mcpAppQueueBusyRef = useRef(queuedPrompts.length > 0);
@@ -17520,32 +17457,23 @@ export function App({
         );
         return false;
       }
-      // Stage mode switches per session or new-session draft instead of calling
-      // the config-write RPC immediately; active turns and pending approvals
-      // stay untouched until the next prompt or session creation.
-      const storageKey = getApprovalModeStorageKey(
-        connectionRef.current.sessionId,
-        connectionRef.current.workspaceCwd,
-      );
-      const confirmed = getConfirmedApprovalMode(
-        connectionRef.current.currentMode,
-        connectionRef.current.planExecutionMode,
-      );
-      const selection: StagedApprovalMode = { mode: modeId, planMode };
-      const next = updateStagedApprovalModeMap(
-        stagedApprovalModesRef.current,
-        storageKey,
-        selection,
-        confirmed,
+      stageApprovalMode(
+        connectionRef.current,
+        { mode: modeId, planMode },
         hasPendingQueuedPromptsRef.current,
       );
-      stagedApprovalModesRef.current = next;
       executionModeRef.current = modeId;
       currentModeRef.current = planMode ? 'plan' : modeId;
-      setStagedApprovalModes(next);
       return true;
     },
-    [sessionWriteBlocked, supportsApproval, supportsPlan, reportError, t],
+    [
+      sessionWriteBlocked,
+      supportsApproval,
+      supportsPlan,
+      reportError,
+      t,
+      stageApprovalMode,
+    ],
   );
   const handleSetMode = useCallback(
     (modeId: string) => {
