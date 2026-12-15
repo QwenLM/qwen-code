@@ -467,4 +467,21 @@ describe('R6 markdown structure and fence regressions', () => {
       ),
     ).toBe('critical');
   });
+
+  it('opens a list-nested fence whose body is at column 0 so a decoy heading cannot end capture', () => {
+    const report = reportOf([
+      '## Findings',
+      '- F1: first finding.',
+      '',
+      '- item',
+      '    ~~~',
+      '## Findings',
+      '- F2: after the nested fence body.',
+      '    ~~~',
+    ]);
+    expect(report?.findingsMarkdown).toContain('F1: first finding.');
+    expect(report?.findingsMarkdown).toContain(
+      'F2: after the nested fence body.',
+    );
+  });
 });
