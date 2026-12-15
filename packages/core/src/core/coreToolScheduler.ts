@@ -183,6 +183,7 @@ import {
   persistPermissionOutcome,
 } from './permission-helpers.js';
 import {
+  canUsePortableApproval,
   evaluatePermissionFlow,
   getEffectivePermissionForConfirmation,
   getToolApprovalMode,
@@ -3761,6 +3762,10 @@ export class CoreToolScheduler {
         }
       };
       const finalizedInPreToolUse = new Set<string>();
+      const portableApprovals = new WeakMap<
+        AnyToolInvocation,
+        Record<string, unknown>
+      >();
       const finishToolCall = (
         { request: reqInfo, tool: toolInstance }: PreparedCall,
         hook: Awaited<ReturnType<CoreToolScheduler['requestPreToolUse']>>,
@@ -3896,6 +3901,12 @@ export class CoreToolScheduler {
         }
         // Reset all validation retry counters for this tool since it passed validation
         this.clearRetryCountsForTool(reqInfo.name);
+        if (hook?.result.portableApproval) {
+          portableApprovals.set(
+            invocationOrError,
+            hook.result.portableApproval,
+          );
+        }
 
         return {
           status: 'validating',
@@ -4152,6 +4163,7 @@ export class CoreToolScheduler {
                   decision.reason?.trim() ||
                   `Tool "${reqInfo.name}" is denied by a Mod.`;
               } else if (decision.decision === 'ask') {
+                portableApprovals.delete(invocation);
                 if (flowResult.finalPermission === 'allow')
                   flowResult.finalPermission = 'ask';
                 if (decision.plugin !== undefined && !preToolUseAsk) {
@@ -4818,7 +4830,16 @@ export class CoreToolScheduler {
               (this.config.getInputFormat() !== InputFormat.STREAM_JSON ||
                 autoModeFallbackRequiresHuman);
 
-            if (isNonInteractiveDeny) {
+            const portableAllow =
+              !preToolUseAsk &&
+              canUsePortableApproval(
+                this.config,
+                canonicalName,
+                flowResult,
+                portableApprovals.get(invocation),
+                toolParams,
+              );
+            if (isNonInteractiveDeny && !portableAllow) {
               const errorMessage =
                 planShellDecision.classification === 'unknown'
                   ? planShellDecision.noApprovalMessage
@@ -4894,6 +4915,10 @@ export class CoreToolScheduler {
                 continue;
               }
 
+              if (portableAllow && !hookResult.hasDecision) {
+                hookResult.hasDecision = true;
+                hookResult.shouldAllow = true;
+              }
               // A deny always applies. An allow never replaces a confirmation
               // the user must give (an interactive tool, a PreToolUse 'ask', or
               // an escalation from the deterministic destructive guard); under
