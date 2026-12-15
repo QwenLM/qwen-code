@@ -324,11 +324,13 @@ jobs:
                 {
                   "issueNumber": 12345,
                   "addLabels": ["type/bug"],
-                  "comment": "<!-- qwen-issue-bot:needs-info -->\n\n..."
+                  "comment": "<!-- qwen-issue-bot:needs-info -->"
                 }
               ]
             }
             ```
+
+            Each `comment` string holds the marker, then `\n\n`, then the body text; body text glued onto the marker's line renders as raw source in the posted comment.
 
             If no issue needs follow-up, write `{"actions":[]}`.
         run: |-
