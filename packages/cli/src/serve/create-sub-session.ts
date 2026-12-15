@@ -37,7 +37,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import type { DaemonSubSessionSendResult } from '@qwen-code/sdk/daemon';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
@@ -2138,7 +2138,17 @@ export function createSubSessionLauncher(
               recordedCwd,
               worktreeRoot,
               boundWorkspace,
-            ) !== null;
+            ) !== null ||
+            extractWorktreeFromPath(recordedCwd, worktreeRoot) !== null;
+          if (!recordedInWorktree) {
+            try {
+              recordedInWorktree = lstatSync(
+                join(recordedCwd, '.git'),
+              ).isFile();
+            } catch {
+              // A missing checkout cannot expose its linked-worktree marker.
+            }
+          }
         } catch {
           recordedInWorktree = recordedCwd !== boundWorkspace;
         }
