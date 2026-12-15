@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createUserContent, type Content, type Part } from '@google/genai';
+import type { Content, Part } from '@google/genai';
+import { createUserContent } from './genai-compat.js';
 import {
   createUserPromptSubmitContextPart,
   hasUserPromptSubmitContext,
