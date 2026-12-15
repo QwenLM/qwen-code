@@ -376,11 +376,11 @@ The LLM must return JSON with the following structure:
 }
 ```
 
-| Field               | Description                                                                                                                            |
-| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------- |
-| `ok`                | `true` to allow/continue, `false` to block/stop. On `Stop` and `SubagentStop`, `true` lets the agent stop and `false` keeps it working |
-| `reason`            | Required when `ok` is `false`. Shown to the model to explain the block                                                                 |
-| `additionalContext` | Optional. Additional context to inject into the conversation when allowing. Ignored on `Stop` and `SubagentStop` when `ok` is `true`   |
+| Field               | Description                                                                                                                                                                                                                                                                       |
+| :------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`                | `true` to allow/continue, `false` to block/stop. On `Stop` and `SubagentStop`, `true` lets the agent stop and `false` keeps it working                                                                                                                                            |
+| `reason`            | Optional (only `ok` is required), but always include it when `ok` is `false`: it explains the block to the user and the model. Omitting it is not a schema violation and does not fail open; the operation still blocks, with the reason defaulting to `"Blocked by prompt hook"` |
+| `additionalContext` | Optional. Additional context to inject into the conversation when allowing. Ignored on `Stop` and `SubagentStop` when `ok` is `true`                                                                                                                                              |
 
 **Failure and Error Handling:**
 
