@@ -306,9 +306,10 @@ function TokenUsageBody({
   const { generation } = totals;
   const speedReading = resolvePrimaryOutputSpeed(status, totals, currentModel);
   const speed = speedReading?.speed;
-  const formatRate = speedReading?.isRecent
-    ? formatSpeed
-    : (rate: number) => rate.toFixed(1);
+  const formatRate =
+    speedReading?.isRecent || speedReading?.modelLabel
+      ? formatSpeed
+      : (rate: number) => rate.toFixed(1);
   const speedTitle = formatOutputSpeedTooltip(speedReading, formatRate, t);
   const firstTokenMs =
     speedReading?.firstTokenMs ??
@@ -394,6 +395,7 @@ function TokenUsageBody({
               data-wide={wide}
               title={title}
               role={title ? 'group' : undefined}
+              tabIndex={title ? 0 : undefined}
               aria-label={title ? `${label}: ${value}. ${title}` : undefined}
             >
               <dt>{label}</dt>

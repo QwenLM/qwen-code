@@ -178,6 +178,7 @@ describe('TokenUsagePanel active-model output speed alignment', () => {
     expect(speedCard!.getAttribute('aria-label')).toContain(
       'deepseek-flash · 最近 2 次主对话有效速度',
     );
+    expect(speedCard!.tabIndex).toBe(0);
     const firstTokenCard = Array.from(hero.children).find((node) =>
       node.textContent?.startsWith('首 token'),
     ) as HTMLElement | undefined;
@@ -246,11 +247,40 @@ describe('TokenUsagePanel active-model output speed alignment', () => {
     const speedCard = Array.from(hero.children).find((node) =>
       node.textContent?.startsWith('Output speed'),
     ) as HTMLElement | undefined;
-    expect(speedCard?.textContent).toBe('Output speed142.9 tok/s');
+    expect(speedCard?.textContent).toBe('Output speed143 tok/s');
     expect(speedCard?.getAttribute('title')).toContain(
-      'slow-model · Model cumulative (incl. TTFT): 142.9 tok/s',
+      'slow-model · Model cumulative (incl. TTFT): 143 tok/s',
     );
     expect(speedCard?.getAttribute('aria-label')).toContain('slow-model');
+    expect(speedCard?.tabIndex).toBe(0);
+
+    const composerContainer = document.createElement('div');
+    document.body.appendChild(composerContainer);
+    const composerRoot = createRoot(composerContainer);
+    mounted.push({ root: composerRoot, container: composerContainer });
+    act(() => {
+      composerRoot.render(
+        <I18nProvider language="en">
+          <ComposerUsageStats
+            sessionId="s-align"
+            loadStats={vi.fn().mockResolvedValue(stats)}
+            running={false}
+            currentModel="slow-model"
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const composerButton = composerContainer.querySelector(
+      '[data-web-shell-composer-usage] button',
+    );
+    expect(composerButton?.textContent).toContain('143 tok/s');
+    expect(composerButton?.getAttribute('title')).toContain(
+      'slow-model · Model cumulative (incl. TTFT): 143 tok/s',
+    );
   });
 
   it('renders one matching speed string across ComposerUsageStats and TokenUsagePanel', async () => {

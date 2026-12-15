@@ -36,7 +36,7 @@
   3. 未传 `currentModel`，或刚切换到尚无请求的模型 → 选取最近一次有主对话 `timingSamples` 的模型，取其最近 10 条主对话样本（`isRecent: true`，标出模型名并抑制内部 `totals` 标签）。
   4. 全部模型均无主对话 `timingSamples` → 回退至会话级 `outputSpeed(totals.generation, totals.legacySpeed)`（`isRecent: false`）。
 - **速度公式**：非 legacy 路径沿用含首 token 的有效速度 `Σ outputTokens / (Σ (ttftMs + generationMs) / 1000)`；legacy 路径保持纯生成窗口口径（导出常量 `LEGACY_MIN_GENERATION_WINDOW_MS = 100`，`TokenUsageTrend` 复用同一常量）。Managed 桶在具备近期样本或成对的 TTFT/生成耗时汇总时同样计算完整请求有效速度，否则回退到生成窗口口径。
-- **透明拆解**：同时返回同窗口纯生成速度 `generationSpeed`（窗口内 `generationMs >= 100` 样本）、整场会话累计均值 `sessionAverageSpeed`、同口径首 token 均值 `firstTokenMs`、`modelLabel` 与 `sampleCount`；按模型限定的非 recent 累计读数同样生成口径提示，`totals` 回退桶不暴露内部标签。输入框下方与右侧面板均通过多语言 tooltip 与可访问名称（`aria-label`）暴露明细，recent 读数共用 `formatSpeed` 格式化（无样本 legacy 面板读数保留原一位小数输出）。`managedDiagnosticStatsToUsageSnapshot` 与面板一致输出带标签的按模型桶与 overflow 桶，仅在明细缺失时回退完整 `totals` 聚合桶。
+- **透明拆解**：同时返回同窗口纯生成速度 `generationSpeed`（窗口内 `generationMs >= 100` 样本）、整场会话累计均值 `sessionAverageSpeed`、同口径首 token 均值 `firstTokenMs`、`modelLabel` 与 `sampleCount`；按模型限定的非 recent 累计读数同样生成口径提示，`totals` 回退桶不暴露内部标签。输入框下方与右侧面板均通过多语言 tooltip 与可访问名称（`aria-label`）暴露明细，recent 与按模型限定的读数共用 `formatSpeed` 格式化（legacy 及未限定模型的累计面板读数保留原一位小数输出）。`managedDiagnosticStatsToUsageSnapshot` 与面板一致输出带标签的按模型桶与 overflow 桶，仅在明细缺失时回退完整 `totals` 聚合桶。
 
 ### D2 — 不改变 prompt id 与生命周期记录的辅助计时打标
 
@@ -56,7 +56,7 @@
 ### D4 — 右侧「用量与耗时」面板主卡片对齐
 
 - 为 `TokenUsagePanel` 增加可选 `currentModel` 属性（Daemon 经 `App.tsx` → `ArtifactPanel.tsx` 传入并校验 tab 的 `sessionId` 与当前会话一致；Managed 经 `ManagedSessionsPage.tsx` → `ManagedRightPanel.tsx` → `ManagedUsageTab.tsx` 传入）。
-- `TokenUsageBody` 使用 `resolvePrimaryOutputSpeed(status, totals, currentModel)` 计算顶部主速度指标，并将相邻「首 token」卡片限定到 `reading.firstTokenMs`（与速度相同的模型/近期窗口口径；Managed 按模型桶以自己的 `ttftCount` 为分母）。recent 读数在输入框与面板间共用 `formatSpeed` 输出同一字符串，无样本 legacy 读数保留既有面板一位小数输出；按模型限定的非 recent 累计读数同样生成 tooltip，并通过 `aria-label` / `role="group"` 暴露而非仅 hover。
+- `TokenUsageBody` 使用 `resolvePrimaryOutputSpeed(status, totals, currentModel)` 计算顶部主速度指标，并将相邻「首 token」卡片限定到 `reading.firstTokenMs`（与速度相同的模型/近期窗口口径；Managed 按模型桶以自己的 `ttftCount` 为分母）。recent 与按模型限定的读数在输入框与面板间共用 `formatSpeed` 输出同一字符串，legacy 及未限定模型的累计面板读数保留既有面板一位小数输出；按模型限定的非 recent 累计读数同样生成 tooltip，并通过 `aria-label` / `role="group"` / `tabIndex={0}` 暴露而非仅 hover。
 - `managedDiagnosticStatsToUsageSnapshot` 与面板一致输出带标签的按模型桶与 overflow 桶，使 Managed 输入框读数响应 `currentModel`；明细缺失时保留完整总量的 `totals` 聚合桶作为回退。
 
 ### D5 — 修复 `StreamingStatus` 实时 `t/s`

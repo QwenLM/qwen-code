@@ -241,8 +241,8 @@ for (const { width, language, theme } of [
       // Include measured external agent and exec time; identify partial coverage.
       await expect(hero).toHaveText(
         zh
-          ? '总 Token19.99M缓存命中88.4%已归类耗时1h 17m 32s输出速度1100.0 tok/s首 token1.2s'
-          : 'Total tokens19.99MCache hit88.4%Attributed time1h 17m 32sOutput speed1100.0 tok/sFirst token1.2s',
+          ? '总 Token19.99M缓存命中88.4%已归类耗时1h 17m 32s输出速度1100 tok/s首 token1.2s'
+          : 'Total tokens19.99MCache hit88.4%Attributed time1h 17m 32sOutput speed1100 tok/sFirst token1.2s',
       );
       await expect(hero.locator('[data-level]')).toHaveCount(0);
       const checkHeroOverflow = async () => {
