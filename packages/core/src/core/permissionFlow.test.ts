@@ -13,6 +13,7 @@ import type { ToolCallConfirmationDetails } from '../tools/tools.js';
 import {
   evaluatePermissionFlow,
   getEffectivePermissionForConfirmation,
+  getToolApprovalMode,
   needsConfirmation,
   isPlanModeBlocked,
   isAutoEditApproved,
@@ -44,6 +45,47 @@ const mockConfig = (overrides: Partial<Config> = {}): Config =>
     getApprovalMode: vi.fn().mockReturnValue(ApprovalMode.DEFAULT),
     ...overrides,
   }) as unknown as Config;
+
+describe('getToolApprovalMode', () => {
+  it.each([
+    ApprovalMode.YOLO,
+    ApprovalMode.AUTO,
+    ApprovalMode.DEFAULT,
+    ApprovalMode.AUTO_EDIT,
+  ])('keeps %s for Shell and Monitor while Plan remains active', (selected) => {
+    const config = mockConfig({
+      getApprovalMode: () => ApprovalMode.PLAN,
+      getPrePlanMode: () => selected,
+      getPlanExecutionMode: () => undefined,
+    });
+    expect(getToolApprovalMode(config, ToolNames.SHELL)).toBe(selected);
+    expect(getToolApprovalMode(config, ToolNames.MONITOR)).toBe(selected);
+    for (const name of [
+      ToolNames.EDIT,
+      ToolNames.EXIT_PLAN_MODE,
+      ToolNames.ASK_USER_QUESTION,
+    ]) {
+      expect(getToolApprovalMode(config, name)).toBe(ApprovalMode.PLAN);
+    }
+    expect(config.getApprovalMode()).toBe(ApprovalMode.PLAN);
+  });
+
+  it('uses the execution policy changed while Plan stays active', () => {
+    let selected = ApprovalMode.YOLO;
+    const config = mockConfig({
+      getApprovalMode: () => ApprovalMode.PLAN,
+      getPrePlanMode: () => ApprovalMode.DEFAULT,
+      getPlanExecutionMode: () => selected,
+    });
+    expect(getToolApprovalMode(config, ToolNames.SHELL)).toBe(
+      ApprovalMode.YOLO,
+    );
+    selected = ApprovalMode.AUTO;
+    expect(getToolApprovalMode(config, ToolNames.SHELL)).toBe(
+      ApprovalMode.AUTO,
+    );
+  });
+});
 
 const mockInvocation = (
   overrides: Partial<AnyToolInvocation> = {},

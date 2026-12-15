@@ -77,6 +77,8 @@ interface Prepared {
 }
 
 export interface ManagedExtensionRuntimeDependencies {
+  /** External execution can serve Skills/MCP/hooks before public child Sessions. */
+  readonly agentsEnabled?: boolean;
   readonly ownerJournalId?: string;
   readonly executionMode: 'linux-cgroup' | 'developer-process-group';
   readonly directory: string;
@@ -291,7 +293,10 @@ export class ManagedExtensionRuntime {
             sessionId,
             base.packageManifests?.[pkg.pin.extensionId],
           );
-          validateExtensionToolProfile(contributions, base.toolProfile);
+          validateExtensionToolProfile(
+            this.admissionContributions(contributions),
+            base.toolProfile,
+          );
           if (
             JSON.stringify(contributions) !== JSON.stringify(pkg.contributions)
           )
@@ -354,7 +359,10 @@ export class ManagedExtensionRuntime {
             sessionId,
             base.packageManifests?.[pin.extensionId],
           );
-          validateExtensionToolProfile(contributions, base.toolProfile);
+          validateExtensionToolProfile(
+            this.admissionContributions(contributions),
+            base.toolProfile,
+          );
           packages[packages.length - 1] = { pin, assetRoot, contributions };
         }
       } catch (error) {
@@ -372,15 +380,6 @@ export class ManagedExtensionRuntime {
       const catalogs = this.dependencies.stage
         ? await this.dependencies.stage(sessionId, command, packages, base)
         : { mcpServers: [], hookCatalog: null };
-      if (
-        !this.dependencies.stage &&
-        packages.some(
-          (entry) =>
-            Object.keys(entry.contributions.mcpServers).length ||
-            Object.keys(entry.contributions.hooks).length,
-        )
-      )
-        throw new Error('Extension process components are unsupported.');
       const prepared: Prepared = {
         ownerJournalId: this.dependencies.ownerJournalId ?? 'in-memory',
         command,
@@ -705,6 +704,20 @@ export class ManagedExtensionRuntime {
     return filename;
   }
 
+  // Content-only runtimes never activate MCP or hooks, so the profile gate
+  // must judge the content that will actually be served, not the inert
+  // process components (#17714). Staged runtimes keep the full gate.
+  private admissionContributions(
+    contributions: ManagedPackageContributions,
+  ): ManagedPackageContributions {
+    const admitted =
+      this.dependencies.agentsEnabled === false
+        ? { ...contributions, agents: [] }
+        : contributions;
+    if (this.dependencies.stage) return admitted;
+    return { ...admitted, mcpServers: {}, hooks: {} };
+  }
+
   private preparedView(value: Prepared): ManagedExtensionPrepareResult {
     const result: ManagedExtensionPrepareResult = {
       operationId: value.command.operationId,
@@ -712,7 +725,33 @@ export class ManagedExtensionRuntime {
       expectedRevision: value.command.expectedRevision,
       revision: value.command.expectedRevision + 1,
       executionMode: this.dependencies.executionMode,
-      packages: value.packages,
+      packages: value.packages.map((pkg) => {
+        const degradedComponents: Array<'agents' | 'mcp' | 'hooks'> = [];
+        const agentsUnavailable =
+          this.dependencies.agentsEnabled === false &&
+          pkg.contributions.agents.length > 0;
+        if (agentsUnavailable) degradedComponents.push('agents');
+        if (!this.dependencies.stage)
+          degradedComponents.push(
+            ...(['mcp', 'hooks'] as const).filter(
+              (component) =>
+                Object.keys(
+                  component === 'mcp'
+                    ? pkg.contributions.mcpServers
+                    : pkg.contributions.hooks,
+                ).length > 0,
+            ),
+          );
+        return degradedComponents.length
+          ? {
+              ...pkg,
+              ...(agentsUnavailable
+                ? { contributions: { ...pkg.contributions, agents: [] } }
+                : {}),
+              degradedComponents,
+            }
+          : pkg;
+      }),
       mcpServers: value.mcpServers,
       hookCatalog: value.hookCatalog,
     };

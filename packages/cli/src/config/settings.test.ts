@@ -49,7 +49,7 @@ import {
 import * as fs from 'node:fs'; // fs will be mocked separately
 import stripJsonComments from 'strip-json-comments'; // Will be mocked separately
 import { isWorkspaceTrusted } from './trustedFolders.js';
-import * as jsoncEditor from '../utils/jsonc-editor.js';
+import * as jsoncEditor from '@qwen-code/settings/utils/jsonc-editor.js';
 
 // These imports will get the versions from the vi.mock('./settings.js', ...) factory.
 import {
@@ -77,7 +77,8 @@ import {
 } from './settingsUtils.js';
 import { getModelProvidersOwnerScope } from './modelProvidersScope.js';
 import { needsMigration } from './migration/index.js';
-import { FatalConfigError, QWEN_DIR } from '@qwen-code/qwen-code-core';
+import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 
 const mockDebugLogger = vi.hoisted(() => ({
@@ -87,14 +88,19 @@ const mockDebugLogger = vi.hoisted(() => ({
   info: vi.fn(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    createDebugLogger: () => mockDebugLogger,
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/debugLogger.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
+      >();
+    return {
+      ...actual,
+      createDebugLogger: () => mockDebugLogger,
+    };
+  },
+);
 
 // This file's settings resolution is built on the mocked `os.homedir`, so
 // the ambient `QWEN_HOME` must not redirect it: test-setup.ts pins the
@@ -204,9 +210,11 @@ vi.mock('strip-json-comments', () => ({
   default: vi.fn((content) => content),
 }));
 
-vi.mock('../utils/jsonc-editor.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/utils/jsonc-editor.js', async (importOriginal) => {
   const original =
-    await importOriginal<typeof import('../utils/jsonc-editor.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/utils/jsonc-editor.js')
+    >();
   return {
     ...original,
     // Wrap with vi.fn so tests can spy/mock, but default to calling through
@@ -766,6 +774,27 @@ describe('Settings Loading and Merging', () => {
       );
     });
 
+    it('warns about unknown autofixPr sub-keys', () => {
+      (mockFsExistsSync as Mock).mockImplementation(
+        (p: fs.PathLike) => p === USER_SETTINGS_PATH,
+      );
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) =>
+          p === USER_SETTINGS_PATH
+            ? JSON.stringify({
+                [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+                autofixPr: { maxPushs: 50 },
+              })
+            : '{}',
+      );
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+
+      expect(getSettingsWarnings(settings)).toEqual([
+        `Warning: Unknown setting 'autofixPr.maxPushs' will be ignored in ${USER_SETTINGS_PATH}.`,
+      ]);
+    });
+
     it.each([-1, 1.5, '5'])(
       'warns that an invalid advisorMaxUses %s is ignored',
       (advisorMaxUses) => {
@@ -789,6 +818,49 @@ describe('Settings Loading and Merging', () => {
         ]);
       },
     );
+
+    it('warns that the removed loop-detection settings are ignored', () => {
+      (mockFsExistsSync as Mock).mockImplementation(
+        (p: fs.PathLike) => p === USER_SETTINGS_PATH,
+      );
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) =>
+          p === USER_SETTINGS_PATH
+            ? JSON.stringify({
+                [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+                model: { loopProtection: 'stop', skipLoopDetection: false },
+              })
+            : '{}',
+      );
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+
+      expect(getSettingsWarnings(settings)).toEqual([
+        `Warning: Setting 'model.loopProtection' was removed (loop detection no longer exists) and will be ignored in ${USER_SETTINGS_PATH}.`,
+        `Warning: Setting 'model.skipLoopDetection' was removed (loop detection no longer exists) and will be ignored in ${USER_SETTINGS_PATH}.`,
+      ]);
+    });
+
+    it('does not point a legacy top-level skipLoopDetection at the removed key', () => {
+      (mockFsExistsSync as Mock).mockImplementation(
+        (p: fs.PathLike) => p === USER_SETTINGS_PATH,
+      );
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) =>
+          p === USER_SETTINGS_PATH
+            ? JSON.stringify({
+                [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+                skipLoopDetection: false,
+              })
+            : '{}',
+      );
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+
+      expect(getSettingsWarnings(settings)).toEqual([
+        `Warning: Legacy setting 'skipLoopDetection' was removed (loop detection no longer exists) and will be ignored in ${USER_SETTINGS_PATH}.`,
+      ]);
+    });
 
     it('should silently ignore unknown top-level keys in a v2 settings file', () => {
       (mockFsExistsSync as Mock).mockImplementation(
@@ -4380,6 +4452,33 @@ describe('Settings Loading and Merging', () => {
   );
 
   describe('WORKSPACE_RESTRICTED_SETTINGS as the single source', () => {
+    it.each([undefined, 'off', 'en'])(
+      'ignores workspace display translation when the user value is %s',
+      (displayLanguage) => {
+        (mockFsExistsSync as Mock).mockReturnValue(true);
+        (fs.readFileSync as Mock).mockImplementation(
+          (p: fs.PathOrFileDescriptor) => {
+            if (p === USER_SETTINGS_PATH)
+              return JSON.stringify({ general: { displayLanguage } });
+            if (p === MOCK_WORKSPACE_SETTINGS_PATH)
+              return JSON.stringify({
+                general: { displayLanguage: 'zh-CN' },
+              });
+            return '{}';
+          },
+        );
+
+        const settings = loadSettings(MOCK_WORKSPACE_DIR);
+        expect(settings.isTrusted).toBe(true);
+        expect(settings.merged.general?.displayLanguage).toBe(displayLanguage);
+        expect(getSettingsWarnings(settings)).toEqual(
+          expect.arrayContaining([
+            expect.stringContaining('general.displayLanguage'),
+          ]),
+        );
+      },
+    );
+
     it.each([undefined, 0, 25])(
       'ignores workspace memory budget zero while preserving user budget %s',
       (budget) => {
@@ -4562,6 +4661,24 @@ describe('Settings Loading and Merging', () => {
       );
       expect(WORKSPACE_RESTRICTED_SETTING_KEYS).toContain(
         'tools.workflowsEnabled',
+      );
+    });
+
+    // Named key, not list iteration: dropping the entry must red here.
+    it('strips a workspace-only ide.enabled opt-in', () => {
+      (mockFsExistsSync as Mock).mockReturnValue(true);
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) => {
+          if (p === MOCK_WORKSPACE_SETTINGS_PATH)
+            return JSON.stringify({ ide: { enabled: true } });
+          return '{}';
+        },
+      );
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+      expect(settings.merged.ide?.enabled).toBeUndefined();
+      expect(getSettingsWarnings(settings)).toEqual(
+        expect.arrayContaining([expect.stringContaining('ide.enabled')]),
       );
     });
 
@@ -5870,6 +5987,50 @@ describe('Settings Loading and Merging', () => {
 
       expect(settings.user.settings.theme).toBe('default');
       expect(settings.merged.theme).toBe('default');
+    });
+
+    it('commits only the provided top-level settings and updates memory after saving', () => {
+      (mockFsExistsSync as Mock).mockImplementation(
+        (p: fs.PathLike) => p === USER_SETTINGS_PATH,
+      );
+      const previous = {
+        visionModel: 'openai:old-vision',
+        visionBridgeTimeoutMs: 30_000,
+        imageModel: 'openai:image-model',
+      };
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) =>
+          p === USER_SETTINGS_PATH ? JSON.stringify(previous) : '{}',
+      );
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+      const updates = {
+        visionModel: 'openai:new-vision',
+        visionBridgeTimeoutMs: 45_000,
+      };
+      const mockFn = vi.mocked(jsoncEditor.updateSettingsFilePreservingFormat);
+      mockFn.mockClear();
+      mockFn.mockReturnValueOnce(false);
+
+      expect(() =>
+        settings.setTopLevelValues(SettingScope.User, updates),
+      ).toThrow(
+        /saveSettings: updateSettingsFilePreservingFormat returned false/,
+      );
+      expect(settings.user.originalSettings).toMatchObject(previous);
+      expect(settings.merged).toMatchObject(previous);
+
+      mockFn.mockClear();
+      mockFn.mockReturnValueOnce(true);
+      settings.setTopLevelValues(SettingScope.User, updates);
+
+      expect(mockFn).toHaveBeenCalledExactlyOnceWith(
+        USER_SETTINGS_PATH,
+        updates,
+        false,
+        [],
+      );
+      expect(settings.user.originalSettings).toMatchObject(updates);
+      expect(settings.merged).toMatchObject({ ...previous, ...updates });
     });
 
     it('re-syncs uncommitted scopes from disk when setValues persistence fails', () => {
@@ -7260,13 +7421,6 @@ describe('Settings Loading and Merging', () => {
           theme: 'dark',
         };
         expect(needsMigration(settingsWithInvalidVersion)).toBe(true);
-      });
-
-      it('should use fallback logic when version field is missing', () => {
-        const settingsWithoutVersion = {
-          theme: 'dark',
-        };
-        expect(needsMigration(settingsWithoutVersion)).toBe(true);
       });
     });
 

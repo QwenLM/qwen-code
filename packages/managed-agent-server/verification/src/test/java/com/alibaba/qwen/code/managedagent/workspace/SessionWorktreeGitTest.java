@@ -13,7 +13,6 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStor
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.ResolvedBinding;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
-import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -45,6 +44,69 @@ class SessionWorktreeGitTest {
     Path root;
     private Path repository;
     private SessionWorktreeGit git;
+
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.MAC)
+    @Test
+    void explicitOfflineUpgradeKeepsAllLegacyAnchorsAndDirtyWork() throws Exception {
+        Plan initial = plan("project", null);
+        String stable = git.prepare(initial);
+        var mapper = new ObjectMapper();
+        Path checkout = target(initial);
+        Path gitdir = Path.of(mapper.readTree(stable).path("gitdir").asText());
+        var legacyPlan = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.valueToTree(initial);
+        legacyPlan.put("rootIdentity", legacyIdentity(root)).put("commonIdentity", legacyIdentity(Path.of(initial.commonDirectory())));
+        Plan saved = mapper.treeToValue(legacyPlan, Plan.class);
+        var identity = mapper.createObjectNode().put("target", legacyIdentity(checkout))
+                .put("gitfile", legacyIdentity(checkout.resolve(".git"))).put("gitdir", gitdir.toString())
+                .put("gitdirIdentity", legacyIdentity(gitdir));
+        Path container = root.resolve(SessionWorktreeGit.CONTAINER);
+        Files.writeString(container.resolve(saved.worktreeId() + ".json"), mapper.writeValueAsString(saved));
+        Files.writeString(container.resolve(saved.worktreeId() + ".ready"), identity.toString());
+        assertThat(mapper.readTree(SessionWorktreeGit.verify(saved, null))).isEqualTo(identity);
+        Files.writeString(checkout.resolve("file.txt"), "valuable after reboot\n");
+        String volume = com.alibaba.qwen.code.runtimebroker.host.MacOsHostIdentity.volumeUuid(root);
+        assertThatThrownBy(() -> SessionWorktreeGit.reattest(saved, identity.toString(), "a".repeat(32)))
+                .isInstanceOf(ManagedAgentException.class);
+        var upgraded = SessionWorktreeGit.reattest(saved, identity.toString(), volume);
+        Plan next = mapper.readValue(upgraded.get("plan"), Plan.class);
+        assertThat(next.storageIdentity()).isEqualTo(saved.storageIdentity());
+        assertThat(next.rootIdentity()).startsWith("macos-volume/1:" + volume);
+        Files.writeString(container.resolve(saved.worktreeId() + ".json"), upgraded.get("plan"));
+        Files.writeString(container.resolve(saved.worktreeId() + ".ready"), upgraded.get("identity"));
+        assertThat(mapper.readTree(SessionWorktreeGit.verify(next, upgraded.get("identity"))))
+                .isEqualTo(mapper.readTree(upgraded.get("identity")));
+        assertThat(Files.readString(checkout.resolve("file.txt"))).isEqualTo("valuable after reboot\n");
+        assertThat(git.cleanupBlocker(next, upgraded.get("identity"))).isEqualTo("worktree_dirty");
+    }
+
+    @org.junit.jupiter.api.condition.EnabledOnOs(org.junit.jupiter.api.condition.OS.MAC)
+    @Test
+    void reattestUpgradesALegacyPlanOverAnAlreadyStableCompletion() throws Exception {
+        Plan initial = plan("project", null);
+        String stable = git.prepare(initial);
+        String volume = com.alibaba.qwen.code.runtimebroker.host.MacOsHostIdentity.volumeUuid(root);
+        var mapper = new ObjectMapper();
+        var legacyPlan = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.valueToTree(initial);
+        legacyPlan.put("rootIdentity", legacyIdentity(root)).put("commonIdentity", legacyIdentity(Path.of(initial.commonDirectory())));
+        Plan mixed = mapper.treeToValue(legacyPlan, Plan.class);
+        Path container = root.resolve(SessionWorktreeGit.CONTAINER);
+        Files.writeString(container.resolve(mixed.worktreeId() + ".json"), mapper.writeValueAsString(mixed));
+        assertThatThrownBy(() -> SessionWorktreeGit.reattest(mixed, stable, "a".repeat(32)))
+                .isInstanceOf(ManagedAgentException.class);
+        var upgraded = SessionWorktreeGit.reattest(mixed, stable, volume);
+        assertThat(upgraded.get("identity")).isEqualTo(stable);
+        Plan next = mapper.readValue(upgraded.get("plan"), Plan.class);
+        assertThat(next.rootIdentity()).startsWith("macos-volume/1:" + volume);
+        assertThat(next.commonIdentity()).startsWith("macos-volume/1:" + volume);
+        assertThat(next.storageIdentity()).isEqualTo(mixed.storageIdentity());
+        Files.writeString(container.resolve(mixed.worktreeId() + ".json"), upgraded.get("plan"));
+        assertThat(SessionWorktreeGit.verify(next, upgraded.get("identity"))).isEqualTo(stable);
+    }
+
+    private static String legacyIdentity(Path path) throws Exception {
+        var attributes = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes.class);
+        return attributes.fileKey() + ":" + attributes.creationTime();
+    }
 
     @BeforeEach
     void setup() throws Exception {
@@ -127,7 +189,7 @@ class SessionWorktreeGitTest {
         broker.setProvisioner("local-process");
         broker.setBoundSessionIsolationClass("session");
         var service = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new SessionWorktreeService(store, mock(JdbcWorkspaceExecutionStore.class), properties,
-                mock(ManagedAgentStore.class), mock(HarnessCoordinator.class)));
+                mock(ManagedAgentStore.class)));
         try {
             for (String ref : List.of("topic", "start", commit, "missing", "../invalid")) {
                 var options = service.options("tenant", "actor", selection, ref);
@@ -171,19 +233,18 @@ class SessionWorktreeGitTest {
         Files.writeString(target(plan).resolve("file.txt"), "preserved after interruption\n");
         var store = mock(JdbcSessionWorktreeStore.class);
         var execution = mock(JdbcWorkspaceExecutionStore.class);
-        var coordinator = mock(HarnessCoordinator.class);
         var row = new JdbcSessionWorktreeStore.Row("tenant", "session", "workspace",
                 plan.worktreeId(), "PREPARING", plan, null, "operation", null, 1, null, "PREPARING", 0, 1, null, "actor");
         when(store.claim(eq(row), anyString(),
                 anyLong())).thenReturn(row);
         var service = com.alibaba.qwen.code.managedagent.VerificationFixtures.configure(new SessionWorktreeService(store, execution,
                 new ManagedAgentProperties(),
-                mock(ManagedAgentStore.class), coordinator));
+                mock(ManagedAgentStore.class)));
         try {
             service.drive(row);
             verify(store).complete(eq(row), anyString(),
                     eq("READY"), eq(identity), isNull());
-            verifyNoInteractions(execution, coordinator);
+            verifyNoInteractions(execution);
             assertThat(Files.readString(target(plan).resolve("file.txt"))).isEqualTo("preserved after interruption\n");
         } finally {
             service.stop();

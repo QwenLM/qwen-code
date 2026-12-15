@@ -11,18 +11,22 @@ import {
   isSystemReminderContent,
   SYSTEM_REMINDER_OPEN,
   SYSTEM_REMINDER_CLOSE,
+  TASK_NOTIFICATION_CLOSE,
+  TASK_NOTIFICATION_OPEN,
 } from '../core/environmentContext.js';
 import { isClearedMediaPlaceholder } from './microcompaction/microcompact.js';
 
-// Envelope the background registries wrap a notification's `modelText` in
-// (agents, monitors, shells, workflows, the dropped-notification tally).
-// Same shape `turn-interruption.ts` keys on; see that file for the envelope's
-// trust model (role-gated, emitter escaping not uniform).
-const TASK_NOTIFICATION_OPEN = '<task-notification>';
-const TASK_NOTIFICATION_CLOSE = '</task-notification>';
-
 function isWrappedText(text: string, open: string, close: string): boolean {
   return text.startsWith(open) && text.trimEnd().endsWith(close);
+}
+
+/**
+ * Whether `text` is a whole delivered `<task-notification>` envelope. A
+ * mid-turn drain merges such a part into a genuine user message, so callers
+ * that must keep the entry still need to recognize the envelope part itself.
+ */
+export function isTaskNotificationEnvelope(text: string): boolean {
+  return isWrappedText(text, TASK_NOTIFICATION_OPEN, TASK_NOTIFICATION_CLOSE);
 }
 
 /**
@@ -40,14 +44,12 @@ function isWrappedText(text: string, open: string, close: string): boolean {
  * notification drain merges envelope parts into a GENUINE user message, and
  * that mixed entry must keep its rewind ordinal.
  */
-function isDeliveredNotificationTurn(content: Content): boolean {
+export function isDeliveredNotificationTurn(content: Content): boolean {
   let sawEnvelope = false;
   for (const part of content.parts ?? []) {
     if (part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true) continue;
     if (!('text' in part) || typeof part.text !== 'string') return false;
-    if (
-      isWrappedText(part.text, TASK_NOTIFICATION_OPEN, TASK_NOTIFICATION_CLOSE)
-    ) {
+    if (isTaskNotificationEnvelope(part.text)) {
       sawEnvelope = true;
     } else if (
       !isWrappedText(part.text, SYSTEM_REMINDER_OPEN, SYSTEM_REMINDER_CLOSE)

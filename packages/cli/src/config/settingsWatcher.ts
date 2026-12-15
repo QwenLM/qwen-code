@@ -8,7 +8,7 @@ import { closeFileWatcher } from '@qwen-code/qwen-code-core/utils/file-watcher-c
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { watch as watchFs, type FSWatcher } from 'chokidar';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { type LoadedSettings, SettingScope } from './settings.js';
 import { getFlattenedSchema } from './settingsUtils.js';
 
@@ -151,6 +151,8 @@ export class SettingsWatcher {
   private watchTargetDir(scope: SettingScope, settingsPath: string): void {
     const dir = path.dirname(settingsPath);
     const targetBasename = path.basename(settingsPath);
+    const resolvedDir = path.resolve(dir);
+    const resolvedSettingsPath = path.resolve(settingsPath);
     const gen = this.bumpGeneration(scope);
 
     try {
@@ -159,7 +161,11 @@ export class SettingsWatcher {
         depth: 0,
         ignored: (filePath: string, stats?: fs.Stats) => {
           if (stats && !stats.isFile() && !stats.isDirectory()) return true;
-          return false;
+          const resolvedPath = path.resolve(filePath);
+          return (
+            resolvedPath !== resolvedDir &&
+            resolvedPath !== resolvedSettingsPath
+          );
         },
       })
         .on('all', (event: string, changedPath: string) => {

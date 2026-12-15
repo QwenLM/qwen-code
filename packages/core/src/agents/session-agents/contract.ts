@@ -158,6 +158,18 @@ export interface AgentMentionRecordPayload {
   author?: SessionAgentAuthor;
   /** Why some addressed squads were not started (leader unavailable). */
   error?: string;
+  /**
+   * Set when the person sent this message to another session (`/send`)
+   * rather than to agents here: where it went.
+   */
+  sentTo?: SessionMessageTarget;
+}
+
+/** Another session a message in this one was sent to. */
+export interface SessionMessageTarget {
+  sessionId: string;
+  workspaceCwd: string;
+  title?: string;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -220,6 +232,8 @@ export interface QwenAgentMessageMeta {
   totalTokens?: number;
   mentionedAgentIds?: string[];
   mentionedSquadIds?: string[];
+  /** On an `agent_mention`: the other session the message was sent to. */
+  sentTo?: SessionMessageTarget;
   /** `no_action`: a squad leader's empty reply (a muted one-line row). */
   squadOutcome?: SessionSquadOutcome;
 }
@@ -237,6 +251,13 @@ export interface SessionAgentRunFrame {
   sessionId: string;
   runId: string;
   author: SessionAgentAuthor;
+  /** Available for managed-host runs even before a Host claims the run. */
+  executionMode?: 'managed-host';
+  remoteSession?: {
+    workspaceId: string;
+    workspaceGeneration: string;
+    nativeSessionId: string;
+  };
   status: SessionAgentRunStatus;
   /** 1-based position among this agent's queued runs, when queued. */
   queuePosition?: number;
@@ -474,7 +495,11 @@ export interface SessionSquadView extends SessionSquad {
 /* ------------------------------------------------------------------------ */
 
 export type AgentAdapterEvent =
-  | { type: 'native_session'; nativeSessionId: string }
+  | {
+      type: 'native_session';
+      nativeSessionId: string;
+      hostWorkspace?: { workspaceId: string; workspaceGeneration: string };
+    }
   | { type: 'text_delta'; text: string }
   | { type: 'thought_delta'; text: string }
   | { type: 'step'; step: SessionAgentStep }

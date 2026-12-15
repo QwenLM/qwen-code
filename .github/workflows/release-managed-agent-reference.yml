@@ -6,17 +6,20 @@ on:
   pull_request:
     paths:
       - '.github/workflows/release-managed-agent-reference.yml'
+      - '.github/scripts/maven-cache-seed.sh'
       - 'scripts/package-managed-agent-reference.mjs'
       - 'scripts/generate-managed-agent-configuration-reference.mjs'
       - 'scripts/contract-version-utils.js'
       - 'scripts/flyway-migration-utils.js'
       - 'scripts/tests/package-managed-agent-reference.test.mjs'
       - 'scripts/tests/managed-agent-upgrade.test.mjs'
+      - 'scripts/tests/managed-web-upgrade.test.mjs'
+      - 'packages/web-shell/client/components/managed/ManagedUpgrade.tsx'
       - 'scripts/tests/generate-managed-agent-configuration-reference.test.mjs'
       - 'packages/sdk-java/qwencode/**'
       - 'packages/managed-agent-server/**'
       - 'packages/core/src/managed-runtime/contracts/**'
-      - 'packages/cli/src/serve/capabilities.ts'
+      - 'packages/sdk-typescript/src/daemon/capabilities.ts'
       - 'packages/cli/src/serve/broker-managed-runtime-provider.ts'
       - 'packages/cli/src/serve/hosted-harness-contract.ts'
       - 'docs/users/managed-agent-reference-deployment.md'
@@ -43,7 +46,7 @@ permissions:
 
 concurrency:
   group: 'managed-agent-reference-${{ github.event.pull_request.number || github.run_id }}'
-  cancel-in-progress: false
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 jobs:
   build:
@@ -319,7 +322,13 @@ jobs:
             --execute="GRANT SELECT ON performance_schema.user_variables_by_thread TO 'qwen'@'%';"
 
       - name: 'Test the packager and the upgrade command'
-        run: 'node --test scripts/tests/package-managed-agent-reference.test.mjs scripts/tests/managed-agent-upgrade.test.mjs scripts/tests/generate-managed-agent-configuration-reference.test.mjs'
+        run: >-
+          node --test
+          scripts/tests/package-managed-agent-reference.test.mjs
+          scripts/tests/managed-agent-upgrade.test.mjs
+          scripts/tests/managed-web-upgrade.test.mjs
+          packages/managed-agent-server/distribution/bin/managed-upgrade-runner.test.mjs
+          scripts/tests/generate-managed-agent-configuration-reference.test.mjs
 
       - name: 'Build Java components'
         run: |-
@@ -330,12 +339,10 @@ jobs:
             # resolver rewrites its bookkeeping through hardlinked seeds, so
             # this build must never reach the host-shared ~/.m2.
             repo="${RUNNER_TEMP}/m2-repo"
-            mkdir -p "${repo}"
-            cp -aln "${HOME}/.m2/repository/." "${repo}/" 2>/dev/null || true
-            find "${repo}" -depth -type d \
-              \( -path '*/com/alibaba/qwencode-sdk' -o -path '*/com/alibaba/qwen-managed-agent-*' \) \
-              -exec rm -rf {} + 2>/dev/null || true
-            find "${repo}" \( -name '_remote.repositories' -o -name 'maven-metadata-local.xml' -o -name 'resolver-status.properties' -o -name '*.lastUpdated' -o -name '*.tmp' \) -delete 2>/dev/null || true
+            # Unlike sdk-java.yml's immutable older-ref callers, this
+            # workflow always builds its own workflow revision.
+            seed_helper="${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"
+            source "${seed_helper}"
             MAVEN_ARGS="${MAVEN_ARGS} -Dmaven.repo.local=${repo}"
           fi
           mvn --batch-mode --no-transfer-progress -f packages/sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true clean install

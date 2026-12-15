@@ -13,6 +13,8 @@ import { ToolRegistry } from '../../tools/tool-registry.js';
 import { ExecTool } from '../../tools/exec.js';
 import { MockTool } from '../../test-utils/mock-tool.js';
 import { ToolSearchTool } from '../../tools/tool-search.js';
+import type { LlmChat } from '../../core/llm-chat.js';
+import { streamOf } from '../../test-utils/model-fixtures.js';
 
 // The skill-announcement gate asks whether the model can INVOKE a skill, and
 // that is two conditions, not one.
@@ -70,7 +72,7 @@ describe('AgentCore skill-gate inputs', () => {
     );
   }
 
-  /** The gate's second half, as `processFunctionCalls` reaches it. */
+  /** The gate's second half, as the agent's tool step reaches it. */
   function executable(core: AgentCore, tool: string): boolean {
     return (
       core as unknown as { isToolExecutionAllowed: (t: string) => boolean }
@@ -296,12 +298,28 @@ describe('AgentCore skill-gate inputs', () => {
         executionAllowedTools: [ToolNames.READ_FILE],
       });
       const prepare = vi.spyOn(core, 'prepareTools');
-      await core.processFunctionCalls(
-        [],
-        new AbortController(),
-        'fork-prompt',
-        1,
+      // A round whose model answers with text: the run's tool step still
+      // prepares the policy the inherited declarations skipped.
+      const chat = {
+        sendMessageStream: async () =>
+          streamOf({
+            type: 'chunk',
+            value: {
+              candidates: [
+                {
+                  content: { parts: [{ text: 'Done.' }] },
+                  finishReason: 'STOP',
+                },
+              ],
+            },
+          }),
+        getHistoryToolCallFingerprints: () => [],
+      } as unknown as LlmChat;
+      await core.runReasoningLoop(
+        chat,
+        [{ role: 'user', parts: [{ text: 'Go.' }] }],
         [{ name: ToolNames.EXEC }],
+        new AbortController(),
       );
       expect(prepare).toHaveBeenCalledOnce();
       expect(codeModeAllowed(core)).toEqual([ToolNames.READ_FILE]);
@@ -351,14 +369,11 @@ describe('AgentCore skill-gate inputs', () => {
           toolConfig,
         );
         const declarations = await core.prepareTools();
-        expect(declarations.map((d) => d.name)).toEqual([
-          'exec',
-          'tool_search',
-        ]);
+        expect(declarations.map((d) => d.name)).toEqual(['exec']);
         expect(declarations[0].description).not.toContain(
           'tools.read_file(args:',
         );
-        expect(executable(core, 'tool_search')).toBe(true);
+        expect(executable(core, 'tool_search')).toBe(false);
         expect(
           (core as unknown as { codeModeAllowedToolNames: string[] })
             .codeModeAllowedToolNames,
@@ -366,7 +381,7 @@ describe('AgentCore skill-gate inputs', () => {
       },
     );
 
-    it('falls back to scoped signatures when the agent disallows search', async () => {
+    it('keeps scoped discovery available when the agent disallows search', async () => {
       const config = makeFakeConfig({ codeModeOnly: true });
       const registry = new ToolRegistry(config);
       vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
@@ -388,7 +403,10 @@ describe('AgentCore skill-gate inputs', () => {
       );
       const declarations = await core.prepareTools();
       expect(declarations.map((d) => d.name)).toEqual(['exec']);
-      expect(declarations[0].description).toContain('tools.read_file(args:');
+      expect(declarations[0].description).toContain('ALL_TOOLS.filter');
+      expect(declarations[0].description).not.toContain(
+        'tools.read_file(args:',
+      );
       expect(declarations[0].description).not.toContain(
         'tools.write_file(args:',
       );

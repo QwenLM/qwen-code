@@ -4,29 +4,34 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { lstat, readdir, readFile } from 'node:fs/promises';
 import * as path from 'node:path';
+import { ciFailureKey } from '@qwen-code/channel-github/pr-ci-failure';
 import {
-  DEFAULT_BOUND_ROLE_GUIDANCE,
+  DEFAULT_BOUND_ROLE_GUIDANCE_BY_LANGUAGE,
   resolveBoundActionTemplate,
   renderBoundActionTemplate,
   buildBoundEventPrompt,
   type BoundActionValues,
-} from '@qwen-code/channel-base';
+  type BoundPromptLanguage,
+} from '@qwen-code/channel-base/bound-session-prompt';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
-import { prWatchIdentityFromUrl } from './pr-watch-observation.js';
+import {
+  prWatchIdentityFromUrl,
+  targetEndpointHost,
+} from './pr-watch-observation.js';
 import { DaemonDrainingError } from './session-archive.js';
 import {
-  claimPrWatchOwnershipSync,
-  deletePrWatchStateSync,
+  claimPrWatchOwnership,
+  deletePrWatchState,
   parsePrWatchState,
   PR_WATCH_DELIVERED_CAP,
   prWatchFilePath,
-  readPrWatchStateSync,
-  releaseOwnedPrWatchSync,
-  writePrWatchStateSync,
+  readPrWatchState,
+  releaseOwnedPrWatch,
+  writePrWatchState,
   type PrWatchIdentity,
   type PrWatchPendingEntry,
   type PrWatchRoleGroup,
@@ -38,6 +43,12 @@ import {
 export const PR_WATCH_PENDING_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** The deletion horizon matches the pending age limit (master §2). */
 export const PR_WATCH_UNBOUND_AGE_MS = PR_WATCH_PENDING_AGE_MS;
+/**
+ * Minimum elapsed time before a no-op drain refreshes `lastBoundAt`. Far below
+ * the 7-day `PR_WATCH_UNBOUND_AGE_MS` horizon so bound files stay safe during
+ * partial scans without rewriting every watch file on every tick.
+ */
+export const PR_WATCH_LAST_BOUND_REFRESH_MS = 6 * 60 * 60 * 1000;
 /** Retained rows kept across partial scans, oldest dropped first (master §4). */
 export const PR_WATCH_MAX_PARTIAL_RETAINED = 1024;
 /** Dormant restores started without waiting, at most this many at once. */
@@ -63,6 +74,15 @@ export interface PrWatchRecipient {
   role?: 'review' | 'verify' | 'fix';
   url: string;
 }
+
+/**
+ * The provenance line, per language. The summary is not here: it was rendered
+ * in the detection language by the observation and is passed through.
+ */
+const DRAIN_PROVENANCE: Readonly<Record<BoundPromptLanguage, string>> = {
+  en: 'Detected by the daemon PR-state watch.',
+  zh: '由 daemon PR 状态监视检测。',
+};
 
 export interface PrWatchDrainDeps {
   watchDir: string;
@@ -95,6 +115,12 @@ export interface PrWatchDrainDeps {
     host: string,
   ) => ReadonlyMap<string, string> | undefined;
   wakeDormant?: boolean;
+  /**
+   * The language of the envelope, role guidance and provenance this drain
+   * composes. Absent means English. The transition summary is unaffected: it
+   * was persisted in the detection language by the observation.
+   */
+  language?: BoundPromptLanguage;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -126,6 +152,8 @@ export interface PrWatchDrainState {
    * its shutdown deadline.
    */
   idle: () => Promise<void>;
+  /** Whether a drain tick or off-tick restore is currently in flight. */
+  isBusy?: () => boolean;
 }
 
 interface PrWatchDrainLiveness {
@@ -167,6 +195,10 @@ export function createPrWatchDrainState(): PrWatchDrainState {
         }
         liveness.waiters.add(resolve);
       }),
+    isBusy: () => {
+      const liveness = livenessOf(state);
+      return liveness.activeTicks > 0 || state.restoring.size > 0;
+    },
   };
   livenessOf(state);
   return state;
@@ -190,7 +222,7 @@ export const PR_WATCH_SHUTDOWN_WAIT_MS = 5_000;
 
 export interface PrWatchShutdownOptions {
   state: PrWatchDrainState;
-  watchDir: string;
+  watchDir: string | (() => string | undefined);
   /** Stops the refresh timer so no new tick can start. */
   stopTimer: () => void;
   /**
@@ -250,7 +282,12 @@ export async function stopPrWatch(
     );
     return;
   }
-  const outcome = releaseOwnedPrWatchSync(options.watchDir);
+  const watchDir =
+    typeof options.watchDir === 'function'
+      ? options.watchDir()
+      : options.watchDir;
+  if (watchDir === undefined) return;
+  const outcome = await releaseOwnedPrWatch(watchDir);
   if (outcome === 'released') {
     log('PR watch: released the owner record on shutdown');
   } else if (outcome !== 'absent') {
@@ -263,6 +300,19 @@ export async function stopPrWatch(
 
 function roleGroupOf(role: PrWatchRecipient['role']): PrWatchRoleGroup {
   return role ?? 'untyped';
+}
+
+function admissionKey(
+  entry: PrWatchPendingEntry,
+  recipient: PrWatchRecipient,
+  fallback: string,
+): string {
+  if (entry.type !== 'ci_failure' || !entry.ciFailure) return fallback;
+  const pr = prWatchIdentityFromUrl(recipient.url);
+  const host = targetEndpointHost(recipient.url);
+  return pr && host && host === entry.ciFailure.endpoint
+    ? ciFailureKey({ ...pr, host }, entry.ciFailure, recipient.role)
+    : fallback;
 }
 
 function groupKey(key: string, group: PrWatchRoleGroup | null): string {
@@ -425,7 +475,9 @@ export function buildDrainPrompt(
   entry: PrWatchPendingEntry,
   recipient: PrWatchRecipient,
   actions: ReadonlyMap<string, string> | undefined,
+  language?: BoundPromptLanguage,
 ): string {
+  const lang = language ?? 'en';
   const identity = state.pr;
   const repo = displayRepo(recipient.url, identity);
   const url = displayUrl(recipient.url, identity, repo);
@@ -452,7 +504,8 @@ export function buildDrainPrompt(
   ];
   return buildBoundEventPrompt({
     platform: 'GitHub',
-    provenance: 'Detected by the daemon PR-state watch.',
+    language: lang,
+    provenance: DRAIN_PROVENANCE[lang],
     ...(template !== undefined
       ? {
           instruction: {
@@ -468,7 +521,8 @@ export function buildDrainPrompt(
     ...(recipient.role !== undefined
       ? {
           role: recipient.role,
-          roleGuidance: DEFAULT_BOUND_ROLE_GUIDANCE[recipient.role],
+          roleGuidance:
+            DEFAULT_BOUND_ROLE_GUIDANCE_BY_LANGUAGE[lang][recipient.role],
         }
       : {}),
     body: entry.summary,
@@ -480,13 +534,13 @@ interface WatchedFile {
 }
 
 /** Enumerate watch files, recovering each identity from its validated content. */
-function listWatchedFiles(
+async function listWatchedFiles(
   watchDir: string,
   log: (message: string) => void,
-): WatchedFile[] {
+): Promise<WatchedFile[]> {
   let names: string[];
   try {
-    names = readdirSync(watchDir);
+    names = await readdir(watchDir);
   } catch {
     return [];
   }
@@ -495,13 +549,13 @@ function listWatchedFiles(
     if (!name.endsWith('.json') || name.startsWith('.')) continue;
     const filePath = path.join(watchDir, name);
     try {
-      const stats = lstatSync(filePath);
+      const stats = await lstat(filePath);
       if (!stats.isFile()) {
         log(`PR watch drain: ${filePath} is not a regular file; skipping`);
         continue;
       }
       const parsed = parsePrWatchState(
-        JSON.parse(readFileSync(filePath, 'utf-8')),
+        JSON.parse(await readFile(filePath, 'utf-8')),
       );
       if (!parsed) {
         log(`PR watch drain: invalid watch file ${filePath}; skipping`);
@@ -529,11 +583,12 @@ export async function runPrWatchDrainTick(
   deps: PrWatchDrainDeps,
   state: PrWatchDrainState,
   coveragePartial = false,
+  onClaimed?: () => void,
 ): Promise<PrWatchDrainResult> {
   const liveness = livenessOf(state);
   liveness.activeTicks += 1;
   try {
-    return await drainTick(workspaces, deps, state, coveragePartial);
+    return await drainTick(workspaces, deps, state, coveragePartial, onClaimed);
   } finally {
     liveness.activeTicks -= 1;
     settleIfIdle(state);
@@ -545,13 +600,15 @@ async function drainTick(
   deps: PrWatchDrainDeps,
   state: PrWatchDrainState,
   coveragePartial: boolean,
+  onClaimed?: () => void,
 ): Promise<PrWatchDrainResult> {
   const log = deps.log ?? (() => {});
   const now = deps.now ?? Date.now;
-  const claim = claimPrWatchOwnershipSync(deps.watchDir, log);
+  const claim = await claimPrWatchOwnership(deps.watchDir, log);
   if (claim.kind === 'blocked') {
     return { claimed: false, delivered: 0, dropped: 0, deleted: 0 };
   }
+  onClaimed?.();
 
   // Drop Gone exclusions past the rejoin horizon so the map stays bounded and
   // a recipient that comes back is eligible again (master §4).
@@ -581,7 +638,7 @@ async function drainTick(
   let delivered = 0;
   let dropped = 0;
   let deleted = 0;
-  for (const file of listWatchedFiles(deps.watchDir, log)) {
+  for (const file of await listWatchedFiles(deps.watchDir, log)) {
     try {
       const outcome = await drainOnePr(
         file.identity,
@@ -608,6 +665,29 @@ async function drainTick(
   return { claimed: true, delivered, dropped, deleted };
 }
 
+function shouldRefreshLastBoundAt(
+  lastBoundAt: string | undefined,
+  nowMs: number,
+): boolean {
+  if (lastBoundAt === undefined) return true;
+  const parsed = Date.parse(lastBoundAt);
+  if (!Number.isFinite(parsed)) return true;
+  return Math.abs(nowMs - parsed) >= PR_WATCH_LAST_BOUND_REFRESH_MS;
+}
+
+function sameServedGroups(
+  before: readonly PrWatchRoleGroup[] | undefined,
+  after: readonly PrWatchRoleGroup[] | undefined,
+): boolean {
+  const a = before ?? [];
+  const b = after ?? [];
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 async function drainOnePr(
   identity: PrWatchIdentity,
   rows: ReadonlyMap<string, SessionPrBindingSummary>,
@@ -622,42 +702,58 @@ async function drainOnePr(
   let dropped = 0;
   let deleted = false;
   await deps.locks.runExclusive(filePath, async () => {
-    const read = readPrWatchStateSync(deps.watchDir, identity);
+    const read = await readPrWatchState(deps.watchDir, identity);
     if (read.kind === 'error') {
       log(`PR watch drain: read error for ${filePath}; skipping this tick`);
       return;
     }
     if (read.kind !== 'state') return;
-    let current = read.state;
+    const initialDelivered = read.state.delivered;
+    let current: PrWatchState = { ...read.state };
+    const nowMs = now();
 
     const hasBinder = bindersOf(rows, identity).length > 0;
-    if (hasBinder) {
-      current = { ...current, lastBoundAt: new Date(now()).toISOString() };
-    } else if (!partial) {
-      deletePrWatchStateSync(deps.watchDir, identity);
-      log(
-        `PR watch drain: deleted unbound watch file for ${identity.repo}#${identity.number}`,
-      );
-      deleted = true;
-      return;
-    } else if (
-      current.lastBoundAt !== undefined &&
-      now() - Date.parse(current.lastBoundAt) > PR_WATCH_UNBOUND_AGE_MS
-    ) {
-      deletePrWatchStateSync(deps.watchDir, identity);
-      log(
-        `PR watch drain: deleted stale watch file for ${identity.repo}#${identity.number}`,
-      );
-      deleted = true;
-      return;
+    if (!hasBinder) {
+      if (!partial) {
+        if (
+          await deletePrWatchState(deps.watchDir, identity, {
+            expectedDigest: read.rawDigest,
+          })
+        ) {
+          log(
+            `PR watch drain: deleted unbound watch file for ${identity.repo}#${identity.number}`,
+          );
+          deleted = true;
+        }
+        return;
+      }
+      if (
+        current.lastBoundAt !== undefined &&
+        nowMs - Date.parse(current.lastBoundAt) > PR_WATCH_UNBOUND_AGE_MS
+      ) {
+        if (
+          await deletePrWatchState(deps.watchDir, identity, {
+            expectedDigest: read.rawDigest,
+          })
+        ) {
+          log(
+            `PR watch drain: deleted stale watch file for ${identity.repo}#${identity.number}`,
+          );
+          deleted = true;
+        }
+        return;
+      }
     }
 
     const pending = current.pending ?? [];
     const remaining: PrWatchPendingEntry[] = [];
+    let pendingChanged =
+      read.state.pending !== undefined && read.state.pending.length === 0;
     for (const entry of pending) {
       if (now() - Date.parse(entry.detectedAt) > PR_WATCH_PENDING_AGE_MS) {
         log(`PR watch drain: dropping aged pending ${entry.key}`);
         dropped += 1;
+        pendingChanged = true;
         continue;
       }
       const outcome = await drainEntry(
@@ -671,13 +767,30 @@ async function drainOnePr(
         log,
       );
       delivered += outcome.delivered;
-      if (!outcome.done) remaining.push(outcome.entry);
+      if (outcome.done) {
+        pendingChanged = true;
+      } else {
+        if (!sameServedGroups(entry.served, outcome.entry.served)) {
+          pendingChanged = true;
+        }
+        remaining.push(outcome.entry);
+      }
     }
-    current = { ...current };
+    const deliveredChanged = current.delivered !== initialDelivered;
+    const refreshLastBound =
+      hasBinder && shouldRefreshLastBoundAt(current.lastBoundAt, nowMs);
+    if (!pendingChanged && !deliveredChanged && !refreshLastBound) {
+      for (const key of current.delivered ?? []) state.inFlight.delete(key);
+      return;
+    }
+    current = {
+      ...current,
+      ...(hasBinder ? { lastBoundAt: new Date(nowMs).toISOString() } : {}),
+    };
     if (remaining.length > 0) current.pending = remaining;
     else delete current.pending;
     try {
-      writePrWatchStateSync(deps.watchDir, identity, current);
+      await writePrWatchState(deps.watchDir, identity, current);
       // The write landed: every key now in `delivered` is persisted, so its
       // in-flight mark is no longer needed (master §5 clears the mark after
       // the recording write). A failed write below keeps the marks instead.
@@ -838,14 +951,25 @@ async function drainEntry(
         });
         break;
       }
-      const promptText = buildDrainPrompt(current, entry, recipient, actions);
+      const promptText = buildDrainPrompt(
+        current,
+        entry,
+        recipient,
+        actions,
+        deps.language,
+      );
       state.inFlight.set(key, {
         sessionId: recipient.sessionId,
         admitted: false,
         group,
       });
       try {
-        await deps.admitPrompt(runtime, recipient.sessionId, promptText, key);
+        await deps.admitPrompt(
+          runtime,
+          recipient.sessionId,
+          promptText,
+          admissionKey(entry, recipient, key),
+        );
       } catch (error) {
         state.inFlight.delete(key);
         log(
@@ -934,7 +1058,7 @@ async function restoreAndAdmit(
       }
       const filePath = prWatchFilePath(deps.watchDir, identity);
       await deps.locks.runExclusive(filePath, async () => {
-        const read = readPrWatchStateSync(deps.watchDir, identity);
+        const read = await readPrWatchState(deps.watchDir, identity);
         if (read.kind !== 'state') {
           state.inFlight.delete(key);
           return;
@@ -957,9 +1081,15 @@ async function restoreAndAdmit(
           liveEntry ?? entry,
           recipient,
           actions,
+          deps.language,
         );
         try {
-          await deps.admitPrompt(runtime, recipient.sessionId, promptText, key);
+          await deps.admitPrompt(
+            runtime,
+            recipient.sessionId,
+            promptText,
+            admissionKey(liveEntry ?? entry, recipient, key),
+          );
         } catch (error) {
           state.inFlight.delete(key);
           log(
@@ -1003,7 +1133,7 @@ async function restoreAndAdmit(
           ];
         }
         try {
-          writePrWatchStateSync(deps.watchDir, identity, next);
+          await writePrWatchState(deps.watchDir, identity, next);
           state.inFlight.delete(key);
         } catch (error) {
           log(

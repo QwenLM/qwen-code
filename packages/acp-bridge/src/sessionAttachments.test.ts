@@ -8,7 +8,10 @@ import { promises as fs, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import type { ContentBlock } from '@agentclientprotocol/sdk';
-import { DAEMON_ATTACHMENT_CONTEXT_META_KEY } from './bridgeTypes.js';
+import {
+  DAEMON_ATTACHMENT_CONTEXT_META_KEY,
+  DAEMON_ATTACHMENT_PATH_META_KEY,
+} from './bridgeTypes.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   SESSION_ATTACHMENT_UNAVAILABLE_TEXT,
@@ -29,10 +32,10 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-const attachmentMeta = {
+const attachmentMeta = expect.objectContaining({
   [DAEMON_ATTACHMENT_CONTEXT_META_KEY]:
     expect.stringContaining('"absolutePath":'),
-};
+});
 
 describe('SessionAttachmentStore', () => {
   it.each([
@@ -70,6 +73,9 @@ describe('SessionAttachmentStore', () => {
           expect(path.isAbsolute(absolutePath)).toBe(true);
           expect(await fs.readFile(absolutePath)).toEqual(data);
           expect(content?.type).toBe(reference.type);
+          expect(content?._meta?.[DAEMON_ATTACHMENT_PATH_META_KEY]).toBe(
+            mimeType === 'text/plain' ? absolutePath : undefined,
+          );
         }
         const otherSession = new SessionAttachmentStore(root, 'other');
         await expect(otherSession.resolveContent([first])).rejects.toThrow(
@@ -116,6 +122,9 @@ describe('SessionAttachmentStore', () => {
           path.join(fallback, 'session-test', reference.attachmentId),
         );
         expect(await fs.readFile(absolutePath, 'utf8')).toBe('legacy');
+        expect(content?._meta?.[DAEMON_ATTACHMENT_PATH_META_KEY]).toBe(
+          absolutePath,
+        );
       } finally {
         readFile.mockRestore();
         await oldStore.close();

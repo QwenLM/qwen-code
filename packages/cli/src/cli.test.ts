@@ -19,13 +19,15 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { FatalError } from '@qwen-code/qwen-code-core';
+import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { AlreadyReportedError } from './utils/errors.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
+import { UPDATE_COMPLETE_EXIT_CODE } from './utils/processUtils.js';
 import { TOP_LEVEL_HELP_OPTIONS } from './config/top-level-options.js';
 import { commandMetadata } from './commands/command-metadata.js';
 import {
@@ -42,6 +44,7 @@ import {
 const mocks = vi.hoisted(() => ({
   main: vi.fn(),
   tryRunServeFastPath: vi.fn(),
+  installBundledChunkResolver: vi.fn(),
   initStartupProfiler: vi.fn(),
   initializeAcpStartupProfiler: vi.fn(),
   markAcpStartup: vi.fn(),
@@ -81,11 +84,15 @@ vi.mock('./llm.js', () => ({
   main: mocks.main,
 }));
 
+vi.mock('./utils/bundled-chunk-resolver.js', () => ({
+  installBundledChunkResolver: mocks.installBundledChunkResolver,
+}));
+
 vi.mock('./serve/fast-path.js', () => ({
   tryRunServeFastPath: mocks.tryRunServeFastPath,
 }));
 
-vi.mock('./utils/startupProfiler.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/startupProfiler.js', () => ({
   initStartupProfiler: mocks.initStartupProfiler,
 }));
 
@@ -302,9 +309,9 @@ describe('resolveBootstrapRoute', () => {
   });
 
   it('keeps hidden boolean flags on the help fast path', () => {
-    // The hidden boolean options registered inline in config.ts are part of
-    // the known-safe grammar, so they must not demote a plain help argv to
-    // the slow path (base served these on the fast path).
+    // The hidden boolean options registered inline in parse-arguments.ts are
+    // part of the known-safe grammar, so they must not demote a plain help argv
+    // to the slow path (base served these on the fast path).
     expect(resolveBootstrapRoute(['--experimental-acp', '--help'])).toBe(
       'help',
     );
@@ -973,7 +980,10 @@ describe('runCliEntry', () => {
     expect(helpText).toContain('Launch Qwen Code CLI');
     expect(helpText).toContain('[default]');
     expect(helpText).toContain('Positional prompt.');
-    expect(helpText).toContain('Manage Qwen Code hooks');
+    expect(helpText).toContain('hooks <command>');
+    expect(helpText).toContain(
+      'List, diagnose, disable, enable and remove hooks.',
+    );
     expect(helpText).toContain('Manage MCP servers');
     expect(helpText).toContain('Run Qwen Code as a local HTTP daemon');
     expect(helpText).toContain('--model');
@@ -988,9 +998,10 @@ describe('runCliEntry', () => {
     expect(helpText).toContain(
       '"openai", "openai-responses", "anthropic", "qwen-oauth", "qwen-subscription", "gemini", "vertex-ai"',
     );
-    // The fast path mirrors config.ts and wraps help at the terminal width;
-    // in a non-TTY (columns unset) that disables wrapping, so a description
-    // longer than yargs' 80-column fallback renders on one unbroken line.
+    // The fast path mirrors parse-arguments.ts and wraps help at the terminal
+    // width; in a non-TTY (columns unset) that disables wrapping, so a
+    // description longer than yargs' 80-column fallback renders on one unbroken
+    // line.
     expect(helpText).toContain(
       'Maximum cumulative tool calls executed during the run (success or ' +
         'failure; `structured_output` under --json-schema is exempt).',
@@ -1303,6 +1314,148 @@ describe('runCliEntry', () => {
     expect(mocks.main).not.toHaveBeenCalled();
   });
 
+  // module.enableCompileCache only exists from Node 22.1.0 while the declared
+  // engine floor is >=22.0.0, so spying on it unconditionally would red a
+  // supported runtime.
+  it.skipIf(!nodeModule.enableCompileCache)(
+    'enables the compile cache once for serve and default launches and publishes it for children',
+    async () => {
+      const savedCache = process.env['NODE_COMPILE_CACHE'];
+      const savedPending = process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
+      const restore = (name: string, value: string | undefined) => {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      };
+      delete process.env['NODE_COMPILE_CACHE'];
+      delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
+      const enabledResult = {
+        status: nodeModule.constants.compileCacheStatus.ENABLED,
+        message: 'enabled',
+        directory: '/tmp/test-compile-cache',
+      };
+      const enableSpy = vi
+        .spyOn(nodeModule, 'enableCompileCache')
+        .mockReturnValue(enabledResult);
+
+      try {
+        mocks.tryRunServeFastPath.mockImplementationOnce(async () => {
+          expect(enableSpy).toHaveBeenCalledTimes(1);
+          return true;
+        });
+
+        await runCliEntry(['serve']);
+
+        expect(enableSpy).toHaveBeenCalledTimes(1);
+        expect(mocks.main).not.toHaveBeenCalled();
+        expect(process.env['QWEN_CODE_PENDING_COMPILE_CACHE']).toBe(
+          '/tmp/test-compile-cache',
+        );
+
+        enableSpy.mockClear();
+        delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
+        mocks.tryRunServeFastPath.mockImplementationOnce(async () => {
+          expect(enableSpy).toHaveBeenCalledTimes(1);
+          return false;
+        });
+        mocks.main.mockImplementationOnce(async () => {
+          expect(enableSpy).toHaveBeenCalledTimes(1);
+        });
+
+        await runCliEntry(['serve', '--help-like-fallback']);
+
+        expect(enableSpy).toHaveBeenCalledTimes(1);
+        expect(mocks.main).toHaveBeenCalledTimes(1);
+
+        // A bare `qwen` launch takes the 'default' route and must be cached too.
+        enableSpy.mockClear();
+        delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
+        mocks.main.mockImplementationOnce(async () => {
+          expect(enableSpy).toHaveBeenCalledTimes(1);
+        });
+
+        await runCliEntry([]);
+
+        expect(enableSpy).toHaveBeenCalledTimes(1);
+        expect(process.env['QWEN_CODE_PENDING_COMPILE_CACHE']).toBe(
+          '/tmp/test-compile-cache',
+        );
+
+        // An explicit cache directory always wins over the generated one.
+        enableSpy.mockClear();
+        process.env['NODE_COMPILE_CACHE'] = '/tmp/explicit-cache';
+        delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
+        mocks.tryRunServeFastPath.mockResolvedValueOnce(true);
+
+        await runCliEntry(['serve']);
+
+        expect(process.env['QWEN_CODE_PENDING_COMPILE_CACHE']).toBeUndefined();
+
+        // A cache Node refused to enable must not be handed to children.
+        delete process.env['NODE_COMPILE_CACHE'];
+        enableSpy.mockReturnValue({
+          ...enabledResult,
+          status: nodeModule.constants.compileCacheStatus.FAILED,
+        });
+        mocks.tryRunServeFastPath.mockResolvedValueOnce(true);
+
+        await runCliEntry(['serve']);
+
+        expect(process.env['QWEN_CODE_PENDING_COMPILE_CACHE']).toBeUndefined();
+
+        enableSpy.mockClear();
+        await runCliEntry(['--version']);
+        await runCliEntry(['--help']);
+        expect(enableSpy).not.toHaveBeenCalled();
+      } finally {
+        restore('NODE_COMPILE_CACHE', savedCache);
+        restore('QWEN_CODE_PENDING_COMPILE_CACHE', savedPending);
+      }
+    },
+  );
+
+  it('installs the chunk resolver once before the serve fast path runs', async () => {
+    mocks.tryRunServeFastPath.mockImplementationOnce(async () => {
+      expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+      return true;
+    });
+
+    await runCliEntry(['serve']);
+
+    expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+    expect(mocks.main).not.toHaveBeenCalled();
+  });
+
+  it('does not install the chunk resolver twice when serve with ACP falls through', async () => {
+    await runCliEntry(['serve', '--acp']);
+
+    expect(mocks.tryRunServeFastPath).toHaveBeenCalledTimes(1);
+    expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+    expect(mocks.main).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['--acp', '--experimental-acp'])(
+    'installs the chunk resolver once before the full %s startup',
+    async (flag) => {
+      mocks.main.mockImplementationOnce(async () => {
+        expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+      });
+
+      await runCliEntry([flag]);
+
+      expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+      expect(mocks.main).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([[], ['--help'], ['--version'], ['--acp=false']])(
+    'does not install the chunk resolver for %j',
+    async (...argv) => {
+      await runCliEntry(argv);
+
+      expect(mocks.installBundledChunkResolver).not.toHaveBeenCalled();
+    },
+  );
+
   it('initializes profilers once when the serve fast path falls back', async () => {
     mocks.tryRunServeFastPath.mockResolvedValue(false);
 
@@ -1474,6 +1627,19 @@ describe('stampCliEntryEnv', () => {
 });
 
 describe('bootstrap import boundaries', () => {
+  it('installs the chunk resolver before importing the serve fast path', () => {
+    // Runtime mocks observe the call, not module evaluation; pin the import
+    // boundary too so moving installation after the import cannot pass.
+    const source = readFileSync('src/cli.ts', 'utf8');
+    const install = source.indexOf(
+      'installBundledChunkResolver(import.meta.url)',
+    );
+    const fastPathImport = source.indexOf("import('./serve/fast-path.js')");
+
+    expect(install).toBeGreaterThan(-1);
+    expect(fastPathImport).toBeGreaterThan(install);
+  });
+
   it('keeps fast-path-only dependencies out of static imports', () => {
     const source = readFileSync('src/cli.ts', 'utf8');
 
@@ -1484,15 +1650,18 @@ describe('bootstrap import boundaries', () => {
     expect(source).not.toContain("from './utils/acp-startup-profiler.js'");
   });
 
-  it('keeps the shared option definitions free of runtime imports', () => {
+  it('keeps the shared option definitions off the core package barrel', () => {
     // cli.ts evaluates top-level-options.js in-process on every fast path,
-    // so any runtime import it emits joins the bootstrap entry's static
-    // closure. A value import from @qwen-code/qwen-code-core there was
-    // measured at +10 MB and ~6x slower `qwen --help`/`qwen mcp`; only
-    // erased `import type` statements are allowed in this module.
+    // so only erased `import type` statements and pure leaf core subpaths
+    // are allowed here. The full static bundle closure is also guarded
+    // structurally by checkEntryBootstrapBoundary in
+    // scripts/check-serve-fast-path-bundle.js.
     const source = readFileSync('src/config/top-level-options.ts', 'utf8');
-    for (const line of source.match(/^import .*$/gm) ?? []) {
-      expect(line).toMatch(/^import type /);
+    for (const statement of source.match(/^import[\s\S]*?;/gm) ?? []) {
+      if (statement.startsWith('import type ')) continue;
+      expect(statement).toMatch(
+        /from '@qwen-code\/qwen-code-core\/(config\/approval-mode|utils\/auth-type)\.js';$/,
+      );
     }
   });
 
@@ -1531,7 +1700,9 @@ describe('bootstrap import boundaries', () => {
     expect(source).toContain("first === 'memory'");
     expect(source).toContain("hasFlag('--help', '-h')");
     expect(source).toContain("hasFlag('--version', '-v')");
-    expect(source).toContain('UPDATE_COMPLETE_EXIT_CODE = 44');
+    expect(source).toContain(
+      `UPDATE_COMPLETE_EXIT_CODE = ${UPDATE_COMPLETE_EXIT_CODE}`,
+    );
   });
 
   it('publishes the daemon compile cache without overriding user policy', () => {
@@ -1642,7 +1813,7 @@ describe('bootstrap import boundaries', () => {
         );
         writeFileSync(
           path.join(oldDir, 'cli.js'),
-          `import { chmodSync, rmSync, writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(binPath)}, ${JSON.stringify(`#!/bin/sh\nexec "${process.execPath}" "${path.join(newDir, 'entry.mjs')}" "$@"\n`)});\nchmodSync(${JSON.stringify(binPath)}, 0o755);\nrmSync(${JSON.stringify(oldDir)}, { recursive: true, force: true });\nprocess.exit(44);\n`,
+          `import { chmodSync, rmSync, writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(binPath)}, ${JSON.stringify(`#!/bin/sh\nexec "${process.execPath}" "${path.join(newDir, 'entry.mjs')}" "$@"\n`)});\nchmodSync(${JSON.stringify(binPath)}, 0o755);\nrmSync(${JSON.stringify(oldDir)}, { recursive: true, force: true });\nprocess.exit(${UPDATE_COMPLETE_EXIT_CODE});\n`,
         );
         writeFileSync(
           path.join(newDir, 'cli.js'),
@@ -1680,6 +1851,30 @@ describe('bootstrap import boundaries', () => {
       }
     },
   );
+
+  it('preserves FatalSandboxError exit code 44 without treating it as an update relaunch', () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), 'qwen-cli-sandbox-exit-'));
+    const entryPath = path.join(tempDir, 'cli-entry.mjs');
+    try {
+      copyFileSync('../../scripts/cli-entry.js', entryPath);
+      writeFileSync(
+        path.join(tempDir, 'cli.js'),
+        "process.stderr.write('Invalid sandbox command\\n');\nprocess.exit(44);\n",
+      );
+      const childEnv = { ...process.env };
+      delete childEnv['QWEN_CODE_LAUNCHER_PATH'];
+      const result = spawnSync(
+        process.execPath,
+        [entryPath, '--sandbox', 'bogus', '-p', 'hi'],
+        { encoding: 'utf8', env: childEnv },
+      );
+      expect(result.status).toBe(44);
+      expect(result.stderr).toContain('Invalid sandbox command');
+      expect(result.stderr).not.toContain('Update successful!');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 
   it('does not pass the standalone launcher hint to child processes', () => {
     const tempDir = mkdtempSync(path.join(tmpdir(), 'qwen-cli-launcher-env-'));
@@ -2042,7 +2237,7 @@ describe('bootstrap import boundaries', () => {
   });
 
   it('keeps bootstrap top-level help commands aligned with config registrations', () => {
-    const configSource = readFileSync('src/config/config.ts', 'utf8');
+    const configSource = readFileSync('src/config/parse-arguments.ts', 'utf8');
     const commandNameByIdentifier = new Map([
       ['autofixPrCommand', 'autofix-pr'],
       ['reviewCommand', 'review'],

@@ -1,7 +1,11 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ManagedArtifactPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPermissionPolicy;
+import com.alibaba.qwen.code.managedagent.event.MaterializePassTrigger;
 import com.alibaba.qwen.code.managedagent.event.MessageMaterializer;
+import com.alibaba.qwen.code.managedagent.extensions.DefaultManagedExtensionPermissionPolicy;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -12,10 +16,13 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
-import java.util.concurrent.ScheduledFuture;
-
 @Configuration
 public class ManagedArtifactConfiguration {
+    private static ThreadPoolTaskScheduler singleThreadScheduler(
+            ThreadPoolTaskSchedulerBuilder builder, String threadNamePrefix) {
+        return builder.poolSize(1).threadNamePrefix(threadNamePrefix).build();
+    }
+
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler managedAgentScheduler(ThreadPoolTaskSchedulerBuilder builder) {
         return builder.threadNamePrefix("managed-agent-").build();
@@ -23,7 +30,7 @@ public class ManagedArtifactConfiguration {
 
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler managedArtifactScheduler(ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.poolSize(1).threadNamePrefix("managed-artifact-").build();
+        return singleThreadScheduler(builder, "managed-artifact-");
     }
 
     /**
@@ -34,7 +41,7 @@ public class ManagedArtifactConfiguration {
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler managedAutomationScheduler(ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.poolSize(1).threadNamePrefix("managed-automation-").build();
+        return singleThreadScheduler(builder, "managed-automation-");
     }
 
     /**
@@ -75,7 +82,7 @@ public class ManagedArtifactConfiguration {
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler replayFloorScheduler(ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.poolSize(1).threadNamePrefix("replay-floor-").build();
+        return singleThreadScheduler(builder, "replay-floor-");
     }
 
     /**
@@ -87,7 +94,7 @@ public class ManagedArtifactConfiguration {
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler childRelayScheduler(ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.poolSize(1).threadNamePrefix("child-relay-").build();
+        return singleThreadScheduler(builder, "child-relay-");
     }
 
     /**
@@ -97,7 +104,7 @@ public class ManagedArtifactConfiguration {
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler messageRelayScheduler(ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.poolSize(1).threadNamePrefix("message-relay-").build();
+        return singleThreadScheduler(builder, "message-relay-");
     }
 
     /**
@@ -110,12 +117,12 @@ public class ManagedArtifactConfiguration {
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler journalCompactionScheduler(ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.poolSize(1).threadNamePrefix("journal-compaction-").build();
+        return singleThreadScheduler(builder, "journal-compaction-");
     }
 
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler wakeRecoveryScheduler(ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.poolSize(1).threadNamePrefix("wake-recovery-").build();
+        return singleThreadScheduler(builder, "wake-recovery-");
     }
 
     /**
@@ -125,37 +132,43 @@ public class ManagedArtifactConfiguration {
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler childWorkspaceScheduler(ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.poolSize(1).threadNamePrefix("child-workspace-").build();
+        return singleThreadScheduler(builder, "child-workspace-");
     }
 
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler sessionWorktreeScheduler(ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.poolSize(1).threadNamePrefix("session-worktree-").build();
+        return singleThreadScheduler(builder, "session-worktree-");
     }
 
     /**
-     * The 100 ms materialize pass runs sequential JDBC transactions; sharing
-     * the one-thread default scheduler would delay turn recovery by a whole
-     * pass whenever a materialization stalls.
+     * The materialize pass runs sequential JDBC transactions; sharing the
+     * one-thread default scheduler would delay turn recovery by a whole pass
+     * whenever a materialization stalls.
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskScheduler messageMaterializerScheduler(ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.poolSize(1).threadNamePrefix("message-materialize-").build();
+        return singleThreadScheduler(builder, "message-materialize-");
     }
 
-    // The cadence is the typed Events.materializeInterval field, bound from
+    // The spacing is the typed Events.materializeInterval field, bound from
     // qwen.managed-agent.events.materialize-interval (application.yml ships
     // '100ms') with a 100 ms field default for property-less boots — one
     // driving source, no annotation placeholder to drift from.
-    @Bean(destroyMethod = "cancel")
-    public ScheduledFuture<?> messageMaterializerTask(
+    @Bean
+    public MaterializePassTrigger messageMaterializerTrigger(
             @Qualifier("messageMaterializerScheduler")
                     ThreadPoolTaskScheduler messageMaterializerScheduler,
-            MessageMaterializer materializer,
             ManagedAgentProperties properties) {
-        return messageMaterializerScheduler.scheduleWithFixedDelay(
-                materializer::materialize,
-                properties.getEvents().getMaterializeInterval());
+        return new MaterializePassTrigger(messageMaterializerScheduler,
+                properties.getEvents().getMaterializeInterval(),
+                properties.getEvents().getDeltaMaterializeDelay());
+    }
+
+    @Bean(destroyMethod = "close")
+    public AutoCloseable messageMaterializerTask(
+            MaterializePassTrigger messageMaterializerTrigger,
+            MessageMaterializer materializer) {
+        return messageMaterializerTrigger.start(materializer::materialize);
     }
 
     /**
@@ -168,7 +181,7 @@ public class ManagedArtifactConfiguration {
     @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
             name = "enabled", havingValue = "true")
     public ThreadPoolTaskScheduler runtimeRecoveryScheduler(ThreadPoolTaskSchedulerBuilder builder) {
-        return builder.poolSize(1).threadNamePrefix("runtime-recovery-").build();
+        return singleThreadScheduler(builder, "runtime-recovery-");
     }
 
     @Bean
@@ -198,5 +211,13 @@ public class ManagedArtifactConfiguration {
                         && publishOriginal(tenantId, workspaceId, sessionId);
             }
         };
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ManagedExtensionPermissionPolicy.class)
+    public ManagedExtensionPermissionPolicy managedExtensionPermissionPolicy(
+            ManagedAgentProperties properties,
+            HarnessRules harnessRules) {
+        return new DefaultManagedExtensionPermissionPolicy(properties, harnessRules);
     }
 }
