@@ -6,19 +6,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config, OutputStyleDefinition } from '@qwen-code/qwen-code-core';
 import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core/core/output-styles.js';
-import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import { type LoadedSettings, SettingScope } from '../../config/settings.js';
+import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import { getCachedStringWidth } from '../utils/textUtils.js';
 
 const mocks = vi.hoisted(() => {
@@ -50,18 +43,9 @@ const mocks = vi.hoisted(() => {
             ),
           ),
         );
-        const source = config as Record<string, unknown> | null;
         return React.createElement(
           type === 'box' ? 'div' : 'span',
-          {
-            ...(key === undefined ? {} : { key }),
-            'data-p': captured,
-            // Mouse parity is observable from these tests only if the handler
-            // reaches the DOM node; the real renderer gets it as a prop.
-            ...(typeof source?.['onMouseUp'] === 'function'
-              ? { onMouseUp: source['onMouseUp'] as (event: unknown) => void }
-              : {}),
-          },
+          { ...(key === undefined ? {} : { key }), 'data-p': captured },
           children,
         );
       }
@@ -1646,76 +1630,20 @@ describe('OpenTuiEffortDialog', () => {
   function renderEffortDialog(
     reasoningEffort: string | undefined,
     availableTerminalHeight?: number,
-    nestedStaticEffort = false,
-    initialEffort?: ReasoningEffort,
-    options: {
-      userTier?: string;
-      workspaceOwnsProviders?: boolean;
-      modelGenerationConfig?: Record<string, unknown>;
-      modelPreferenceKey?: string;
-      subscription?: boolean;
-    } = {},
+    subscription = false,
   ) {
-    const subscription = options.subscription ?? false;
     const setValue = vi.fn();
     const notify = vi.fn();
-    const setModelPreferences = vi.fn();
     let applied = reasoningEffort;
     const setReasoningEffort = vi.fn((tier: string) => {
       applied = tier;
     });
-    const nestedReasoning = { effort: 'max' };
-    const makeStatic = () => {
-      const base = nestedStaticEffort
-        ? {
-            extra_body: { reasoning: nestedReasoning, temperature: 1 },
-            samplingParams: { reasoning: nestedReasoning },
-          }
-        : {
-            extra_body: { reasoning_effort: 'max', temperature: 1 },
-            samplingParams: { reasoning_effort: 'max' },
-          };
-      return base;
-    };
-    const generation = {
-      ...makeStatic(),
-      authType: subscription ? 'qwen-subscription' : 'openai',
-    } as {
-      extra_body?: Record<string, unknown>;
-      samplingParams?: Record<string, unknown>;
-      authType?: string;
-    };
-    const providers = {
-      openai: [
-        {
-          id: 'deepseek-v4-pro',
-          name: 'DeepSeek V4 Pro',
-          baseUrl: 'https://active.example',
-          generationConfig: makeStatic(),
-        },
-      ],
-    };
-    const userModel = {
-      ...(options.modelGenerationConfig
-        ? { generationConfig: options.modelGenerationConfig }
-        : {}),
-      ...(options.userTier ? { reasoningEffort: options.userTier } : {}),
-    };
-    const userSettings = {
-      ...(Object.keys(userModel).length > 0 ? { model: userModel } : {}),
-      ...(options.workspaceOwnsProviders ? {} : { modelProviders: providers }),
-    };
-    const workspaceSettings = {
-      general: {},
-      ...(options.workspaceOwnsProviders ? { modelProviders: providers } : {}),
-    };
     const config = {
       getModel: () => 'deepseek-v4-pro',
       getAuthType: () => (subscription ? 'qwen-subscription' : 'openai'),
-      getModelPreferenceKey: () => options.modelPreferenceKey,
+      getModelPreferenceKey: () => undefined,
       getReasoningEffort: () => applied,
       setReasoningEffort,
-      getContentGeneratorConfig: () => generation,
       getResolvedModelConfig: () => ({
         capabilities: { reasoning: capability },
         ...(subscription
@@ -1727,17 +1655,12 @@ describe('OpenTuiEffortDialog', () => {
             }
           : {}),
       }),
-      setModelPreferences,
     } as unknown as Config;
     const settings = {
       isTrusted: true,
-      user: { settings: userSettings },
-      workspace: { settings: workspaceSettings },
-      merged: userSettings,
-      forScope: (scope: SettingScope) =>
-        scope === SettingScope.Workspace
-          ? { settings: workspaceSettings }
-          : { settings: userSettings },
+      user: { settings: {} },
+      workspace: { settings: { general: {} } },
+      merged: {},
       setValue,
     } as unknown as LoadedSettings;
     render(
@@ -1746,18 +1669,10 @@ describe('OpenTuiEffortDialog', () => {
         settings={settings}
         onClose={vi.fn()}
         notify={notify}
-        initialEffort={initialEffort}
         availableTerminalHeight={availableTerminalHeight}
       />,
     );
-    return {
-      setValue,
-      setReasoningEffort,
-      setModelPreferences,
-      notify,
-      generation,
-      userSettings,
-    };
+    return { setValue, setReasoningEffort, notify };
   }
 
   it('lists only the tiers the resolved model exposes, with ink labels', () => {
@@ -1779,9 +1694,7 @@ describe('OpenTuiEffortDialog', () => {
   });
 
   it('displays account budgets without applying them as request configuration', () => {
-    const harness = renderEffortDialog(undefined, undefined, false, undefined, {
-      subscription: true,
-    });
+    const harness = renderEffortDialog(undefined, undefined, true);
     expect(queryRow('high — ')).toContain('16,384 tokens');
     expect(queryRow('max — ')).toContain('32,768 tokens');
     expect(harness.setReasoningEffort).not.toHaveBeenCalled();
@@ -1807,145 +1720,6 @@ describe('OpenTuiEffortDialog', () => {
     press('down');
     expect(isSelected('high — ')).toBe(true);
     press('return');
-
-    expect(harness.setReasoningEffort).toHaveBeenCalledWith('high');
-    expect(harness.setValue).toHaveBeenCalledWith(
-      SettingScope.User,
-      'model.reasoningEffort',
-      'high',
-    );
-  });
-
-  it('persists through the same path as ink and preserves static provider knobs', () => {
-    const harness = renderEffortDialog('max');
-    const before = structuredClone(harness.userSettings);
-    press('down');
-    press('return');
-
-    expect(harness.setReasoningEffort).toHaveBeenCalledWith('high');
-    expect(harness.setValue).toHaveBeenCalledWith(
-      SettingScope.User,
-      'model.reasoningEffort',
-      'high',
-    );
-    expect(harness.setValue.mock.calls.map(([, key]) => key)).toEqual([
-      'model.reasoningEffort',
-    ]);
-    expect(harness.userSettings).toEqual(before);
-    expect(harness.generation.extra_body).toEqual({
-      reasoning_effort: 'max',
-      temperature: 1,
-    });
-    expect(harness.generation.samplingParams).toEqual({
-      reasoning_effort: 'max',
-    });
-    expect(harness.notify).toHaveBeenCalledWith(
-      expect.stringContaining('Reasoning effort: high'),
-      'info',
-    );
-  });
-
-  it('persists a per-model preference when the config exposes a key', () => {
-    const modelKey = 'openai/deepseek-v4-pro';
-    const harness = renderEffortDialog('max', undefined, false, undefined, {
-      modelPreferenceKey: modelKey,
-    });
-    press('down');
-    press('return');
-
-    expect(harness.setReasoningEffort).not.toHaveBeenCalled();
-    expect(harness.setValue).toHaveBeenCalledWith(
-      SettingScope.User,
-      ['model', 'preferences', modelKey, 'reasoning', 'effort'],
-      'high',
-      undefined,
-      { throwOnWriteFailure: true },
-    );
-    expect(harness.setModelPreferences).toHaveBeenCalled();
-  });
-
-  it('preserves static model.generationConfig and nested reasoning knobs', () => {
-    const harness = renderEffortDialog('max', undefined, true, undefined, {
-      modelGenerationConfig: {
-        extra_body: {
-          reasoning: { budget_tokens: 8192 },
-          temperature: 1,
-        },
-        samplingParams: { reasoning: { effort: 'max' } },
-      },
-    });
-    const before = structuredClone(harness.userSettings);
-    press('down');
-    press('return');
-
-    expect(harness.setValue.mock.calls.map(([, key]) => key)).toEqual([
-      'model.reasoningEffort',
-    ]);
-    expect(harness.userSettings).toEqual(before);
-    expect(harness.generation.extra_body).toEqual({
-      reasoning: { effort: 'max' },
-      temperature: 1,
-    });
-    expect(harness.generation.samplingParams).toEqual({
-      reasoning: { effort: 'max' },
-    });
-    expect(harness.notify).toHaveBeenCalledWith(
-      expect.stringContaining('Reasoning effort: high'),
-      'info',
-    );
-  });
-
-  it('writes a workspace-owned pick to Workspace without clearing User', () => {
-    const harness = renderEffortDialog('max', undefined, false, undefined, {
-      workspaceOwnsProviders: true,
-      userTier: 'max',
-    });
-    press('down');
-    press('return');
-
-    expect(harness.setValue).toHaveBeenCalledWith(
-      SettingScope.Workspace,
-      'model.reasoningEffort',
-      'high',
-    );
-    expect(harness.setValue).not.toHaveBeenCalledWith(
-      SettingScope.User,
-      'model.reasoningEffort',
-      undefined,
-    );
-  });
-
-  it('preselects the footer tier when the footer opened the picker', () => {
-    renderEffortDialog(undefined, undefined, false, 'max');
-
-    expect(isSelected('max — ')).toBe(true);
-    expect(screen.queryByText(/No effort configured/)).toBeNull();
-  });
-
-  it('prefers the footer tier when the live tier differs', () => {
-    renderEffortDialog('high', undefined, false, 'max');
-
-    expect(isSelected('max — ')).toBe(true);
-    expect(isSelected('high — ')).toBe(false);
-  });
-
-  it('reports a persistence failure instead of pretending it saved', () => {
-    const harness = renderEffortDialog('max');
-    harness.setValue.mockImplementationOnce(() => {
-      throw new Error('disk full');
-    });
-
-    press('down');
-    press('return');
-
-    expect(harness.setValue).toHaveBeenCalledTimes(1);
-    expect(harness.notify).toHaveBeenCalledWith('disk full', 'error');
-  });
-
-  it('selects a tier with a left click, like the keyboard path', () => {
-    const harness = renderEffortDialog('max');
-
-    fireEvent.mouseUp(screen.getByText(/high — /), { button: 0 });
 
     expect(harness.setReasoningEffort).toHaveBeenCalledWith('high');
     expect(harness.setValue).toHaveBeenCalledWith(

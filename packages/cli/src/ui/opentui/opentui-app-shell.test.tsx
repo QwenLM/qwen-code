@@ -1225,23 +1225,11 @@ describe('OpenTuiApp shell wiring', () => {
     expect(mocks.state.loadingProps?.['streaming']).toBe(true);
   });
 
-  it('does not offer the footer effort picker while streaming', async () => {
-    renderApp({ streaming: true });
-    await settle();
-    expect(mocks.state.footerProps?.['onOpenEffort']).toBeUndefined();
-  });
-
-  it('offers the footer effort picker when idle', async () => {
-    renderApp({ streaming: false });
-    await settle();
-    expect(mocks.state.footerProps?.['onOpenEffort']).toBeTypeOf('function');
-  });
-
-  it('does not offer the footer effort picker over the statusline dialog', async () => {
-    renderApp({
-      streaming: false,
-      initialDialog: { dialog: 'statusline' },
-    });
+  it.each<Partial<AppProps>>([
+    { streaming: true },
+    { streaming: false, initialDialog: { dialog: 'statusline' } },
+  ])('does not offer the footer effort picker for %o', async (props) => {
+    renderApp(props);
     await settle();
     expect(mocks.state.footerProps?.['onOpenEffort']).toBeUndefined();
   });
@@ -1249,10 +1237,11 @@ describe('OpenTuiApp shell wiring', () => {
   it('opens the effort picker with the footer source when idle', async () => {
     renderApp({ streaming: false });
     await settle();
-    const open = mocks.state.footerProps?.['onOpenEffort'] as () => void;
+    const open = mocks.state.footerProps?.['onOpenEffort'];
+    expect(open).toBeTypeOf('function');
 
     await act(async () => {
-      open();
+      (open as () => void)();
     });
     await settle();
 
