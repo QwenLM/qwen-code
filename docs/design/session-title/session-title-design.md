@@ -209,8 +209,9 @@ the user's request. User-authored text that merely mentions such a heading
 is kept, because only the marker is consulted.
 
 The post-compaction summary prefix is skipped **only for the opening
-anchor** (`getStartupContextLength` with `includeCompressed`, which
-`filterToDialog` defaults to false). On the tail path the summary can be
+anchor**: `filterToDialog` takes `skipCompressedPrefix` (default false) and
+forwards it as `getStartupContextLength`'s `includeCompressed` option, which
+widens the skip count. On the tail path the summary can be
 the sole remaining topic — an explicit rename right after compaction,
 before any new user turn — so dropping it there would leave an empty
 dialog and fail with `empty_history`. The tail path therefore keeps its

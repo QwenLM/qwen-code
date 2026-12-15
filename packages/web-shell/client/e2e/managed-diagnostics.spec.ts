@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { JavaAgentSession } from '../components/managed/java-managed-agent-client';
 import {
   diagnosticContext,
@@ -204,7 +204,13 @@ for (const width of [1280, 390]) {
       createdAt: 1,
       updatedAt: 1,
       lastSequence: 20,
-      capabilities: { diagnostics: true, workspaceTurns: false },
+      capabilities: {
+        actions: false,
+        tasks: false,
+        artifacts: false,
+        diagnostics: true,
+        workspaceTurns: false,
+      },
     };
     const skill: Schemas['ManagedActivitySkill'] = {
       resourceKind: 'skill',

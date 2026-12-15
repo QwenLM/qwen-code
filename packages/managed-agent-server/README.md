@@ -1,6 +1,6 @@
 # Qwen Managed Agent Server
 
-The application lives in `packages/managed-agent-server`, alongside the Java SDK. It builds as one Maven reactor with thirteen production modules and a verification module. The executable remains one Spring Boot service. Install the Java SDK before building the reactor; see [Runtime Broker internals](docs/runtime-broker.md).
+The application lives in `packages/managed-agent-server`, alongside the Java SDK. It builds as one Maven reactor with twelve production modules and a verification module. The executable remains one Spring Boot service. Install the Java SDK before building the reactor; see [Runtime Broker internals](docs/runtime-broker.md).
 
 Every configuration property, with its environment variable and default, is listed in the [configuration reference](../../docs/users/managed-agent-configuration-reference.md). It is generated from this module's configuration metadata and the descriptions in `configuration-descriptions.json`; a new property needs a description there, and a settings class declared outside `ManagedAgentProperties` needs `@NestedConfigurationProperty` on its field, or the metadata leaves it out.
 
@@ -17,6 +17,13 @@ authentication and writer credentials" below.
 
 设计说明：[English](../../docs/design/2026-09-19-managed-agent-spring-server.md) |
 [简体中文](../../docs/design/2026-09-19-managed-agent-spring-server.zh-CN.md)
+
+## Section map
+
+- **Setup & architecture**: [Local embedded profile](#local-embedded-profile) · [Maven modules and Java packages](#maven-modules-and-java-packages) · [Integration status](#integration-status) · [API contract](#api-contract) · [Experimental reference distribution](#experimental-reference-distribution) · [Prerequisites](#prerequisites)
+- **Sessions, storage & development**: [Personal memory](#personal-memory-opt-in) · [Workspace and user instructions](#workspace-and-user-instructions) · [Public Session lifecycle](#public-session-lifecycle) · [Private Managed Session store](#private-managed-session-store) · [Managed automation (H6)](#managed-automation-h6) · [Full WebShell dual-path development entry](#full-webshell-dual-path-development-entry)
+- **Runtime Broker & extensions**: [Embedded Runtime Broker](#embedded-runtime-broker) · [Managed tool results (O3)](#managed-tool-results-o3) · [Managed extension packages](#managed-extension-packages) · [Managed-only Skill and MCP installation](#managed-only-skill-and-mcp-installation)
+- **Verification & operations**: [Managed Session Store verification](#managed-session-store-verification) · [Disposable MySQL safety](#disposable-mysql-safety) · [Real-model end-to-end check](#real-model-end-to-end-check)
 
 ## Local embedded profile
 
@@ -137,14 +144,19 @@ See the complete Maven boundary design: [English](../../docs/design/2026-10-29-m
 
 ## Integration status
 
-The Hosted path supports durable no-tool Sessions and private Workspace tool
-profiles. G0 adds opt-in public creation with an initial Workspace Turn (file tools, or mandatory-approval foreground Shell under the Shell opt-in) through
-the production Broker. This is not complete Workspace lifecycle, in-flight
-recovery or distributed provisioning support. See the G0 section below for its
-exact deployment and admission boundary, and the historical
+The control plane supports pull-only Hosted Harness scheduling with work-poll
+boot-lease writer bounds, multi-replica coordination over SQL and
+`EventTransport`, durable Session/Turn/trajectory stores, Workspace lifecycle
+and worktrees, and Runtime Broker tool execution across `local-process`,
+`ssh-process`, `external-scratch`, `external-workspace`, and `static` backends.
+Public, WebShell, and ACP surfaces cover stored AgentDefinitions, child agents
+and teams, Managed extension packages (Skills, MCP, Hooks), Channels, and
+Managed automation. Kubernetes Runtime and Resident Workspace CSI Java sources
+are archived outside the reactor under
+`packages/sdk-java/managed-kubernetes-archive/`; see the sections below for each
+feature's exact admission and deployment boundary, and the historical
 [review corrections](../../docs/design/2026-09-25-managed-agent-review-corrections.md)
-for the original split's merge gates; earlier preview timing and recovery
-results below do not establish completion of later slices.
+for the original split's merge gates.
 
 ## API contract
 
@@ -207,9 +219,9 @@ AgentDefinition revisions: [English](../../docs/design/2026-10-01-managed-agent-
 
 ## On-demand tool details
 
-Managed ReadFile and Shell cards read saved arguments, output and errors only
-when expanded, through `/api/agent/web-shell/v1/tool-details/get`, without a
-feature switch. Each request requires a trusted actor and current
+Managed Web Shell tool cards read saved arguments, output and errors only when
+expanded, through `/api/agent/web-shell/v1/tool-details/get`, without a feature
+switch. Each request requires a trusted actor and current
 Session/Workspace read access, rechecked before returning. It does not require
 Artifact publication or download permissions and never executes a tool or starts
 a Harness.
@@ -219,6 +231,18 @@ read without backfilling public events. Allowlisted input is limited to 4 KiB;
 text is limited to 8 KiB and 200 lines, with truncation reported. Closed cards do
 not fetch details. Reads stay inside the saved Session/Workspace and have a
 bounded history budget.
+The route also answers for every other recorded tool call, including Hosted MCP
+calls: their recorded argument object (up to 4 KiB), output and a separate error
+preview. `inputStatus` and `resultStatus` say when input is too large, a result
+was not recorded or its output was omitted for size; `mediaOmitted` marks media
+parts the route never returns. A call without a recorded result is answered
+without scanning older history. See
+[English](../../docs/design/2026-12-12-managed-tool-details-coverage.md) |
+[简体中文](../../docs/design/2026-12-12-managed-tool-details-coverage.zh-CN.md).
+Web Shell loads these details for every expanded card that lacks them and notes
+too-large input, a missing result and omitted media; see
+[English](../../docs/design/2026-12-13-managed-web-shell-tool-details.md) |
+[简体中文](../../docs/design/2026-12-13-managed-web-shell-tool-details.zh-CN.md).
 Saved version-1 Shell display records also supply structured execution details to
 the shared daemon card. Their text fields share a separate 8 KiB/200-line budget,
 and directory/output-file paths share an 8 KiB budget. Unsupported or malformed
@@ -431,6 +455,37 @@ development databases must be recreated after this V1 schema baseline change.
 See the [personal memory design](../../docs/design/2026-11-07-managed-user-memory.md)
 for isolation and recovery requirements.
 
+## Workspace and user instructions
+
+Hosted Sessions read their instructions from the Managed store, never from the
+Runtime. Each Session pins two layers when the Harness first creates it, and
+both reach the model on the first request: the owner's user instructions, then
+the Workspace instructions (the project's `QWEN.md` and `AGENTS.md`). Later
+changes affect only Sessions created afterwards. The Harness must advertise
+`managed-instructions/1`, and Session Store must be enabled.
+
+- **Workspace layer.** Read with `GET /v1/agents/workspaces/{workspaceId}/instructions`
+  (read grant). Replace it with `POST` (operator grant) and
+  `{ "expectedRevision": n, "text": "..." }`, or re-read the repository files
+  with `{ "expectedRevision": n, "importFromWorkspace": true }`. A record that
+  was never set is imported once from the Workspace root on the first Session.
+  `LOCAL` and `SSH_LOCAL` storage only: other storage starts empty.
+- **`EXTERNAL` Workspaces.** The operator passes `instructionFiles` to
+  `workspace:materialize-external` and syncs later changes through
+  `POST /internal/managed-workspaces/v1/workspaces/{workspaceId}/instructions`.
+- **User layer.** Each actor reads and writes their own text through
+  `/v1/agents/me/instructions`. It applies to every Session the actor owns,
+  Workspace Sessions included, so anyone who can read such a Session can see
+  its effect: keep preferences there, not secrets. Without a record, the
+  tenant default applies; the operator sets it through
+  `/internal/managed-workspaces/v1/default-user-instructions`.
+
+Each layer is capped at 64 KiB, and writes use `expectedRevision`. Editing a
+repository `QWEN.md` no longer changes running or new Sessions until it is
+re-imported or synced. Existing development databases must be recreated after
+this V1 schema baseline change. See the
+[design](../../docs/design/2026-12-10-hosted-managed-instructions.md).
+
 ## Public Session lifecycle
 
 Close, archive and delete are durable `ma_operation` execution units. Each answers
@@ -490,14 +545,31 @@ until no Harness holds its journal writer under an unexpired lease (the
 holding Harness seals it when closing), drains the Runtime binding (fenced by
 the persisted Session status the Broker checks on the warm admission resolve
 for an unbound Session, so the fence survives restarts; an in-process flag is
-kept only for a Session row that has vanished) and completes the operation; a
-failed
-attempt is retried with the dispatch backoff until it succeeds, so a `202`
-never means that tools stopped (a Harness whose capability digest no longer
-matches retries the same way, logged with the permanent reason — nothing
-may complete honestly before an operator realigns the versions, because a
-confirmation requires the Harness's own acknowledgement). When the Hosted
-Harness restarts, a live
+kept only for a Session row that has vanished) and completes the operation.
+A `202` confirms admission. Poll the operation to learn whether cleanup
+finished. The server backs off between attempts and can exhaust its retry
+budget. A Harness capability mismatch may require an operator to realign
+versions before the Harness can acknowledge the close.
+
+**Recovering a timed-out DELETE.** If an external Worker is still starting,
+the operation can reach `status: failed` with
+`failure_code: runtime_broker_provision_timeout` while the Session stays
+`DELETING`. Check the operation ID returned by DELETE before retrying.
+
+- While the operation is `pending`, `running` or `recovery_blocked`, keep
+  polling it. If the response was lost, repeat the request with the same
+  `Idempotency-Key` to retrieve its outcome.
+- Once the operation has failed, restore the original Worker's ability to
+  start and attest. Repeat DELETE for the same Session as the same caller
+  with a **new** key (for example, `delete-2`) and poll the new operation ID.
+  Reusing `delete-1` replays the failed operation.
+
+For a session-isolated external binding with an unfinished provision, the
+Broker resumes the original request and verifies the Worker's identity and
+stop receipt before releasing the binding. A timeout alone cannot prove
+that the Worker stopped.
+
+When the Hosted Harness restarts, a live
 control plane adopts the new process generation: the connector renegotiates
 once instead of failing every bound Session, pending Turns re-attach through
 the takeover load as their retries come due, and the Session's bound boot ID
@@ -615,9 +687,10 @@ secrets are rejected. Restore,
 transaction-page, and resource reads require the same current, unexpired
 writer secret.
 
-Restore transaction pages are bounded to 8 MiB of unencoded record bytes even
-when the requested item limit is larger. Unknown head states, unsafe counters,
-or missing transaction revisions fail closed as storage corruption.
+Restore transaction pages hold at most 1,000 transactions and are bounded to
+8 MiB of unencoded record bytes even when the requested item limit is larger.
+Unknown head states, unsafe counters, or missing transaction revisions fail
+closed as storage corruption.
 
 The routes follow `qwen.managed-agent.harness.enabled` by default, because
 the Hosted Harness requires them; `QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED`
@@ -799,6 +872,28 @@ endpoint that is not public. See the
 [English design](../../docs/design/2026-12-02-managed-harness-pull-remove-push.md)
 and [Chinese design](../../docs/design/2026-12-02-managed-harness-pull-remove-push.zh-CN.md).
 
+Under the same Micrometer configuration, Action parking lifecycle events and
+acknowledged suspension deltas reported over `/internal/managed-harness-work/v1/poll`
+are exported as counters and timers: `managed.action_park.parks`,
+`managed.action_park.cas_refusals` (tagged by `reason`: `delayed_delivery`,
+`race`), `managed.action_park.unparks` and `managed.action_park.duration`
+(tagged by `reason`: `decision`, `approval_change`, `background_stage`,
+`cancel`, `expiry`), the three-way reopen latency split
+`managed.action_park.reopen.dispatch_sweep` (tagged by `reason`),
+`managed.action_park.reopen.cold_open_store` (plus `cold_open_total`), and
+`managed.action_park.reopen.recovery_driver_start`, as well as Harness
+suspension counters (`managed.harness.suspension.*`,
+`managed.harness.cold_opens`, and `managed.harness.action_park.refusals` tagged
+by `reason`). Each Java instance records only the events and acknowledged poll
+deltas it handles, so aggregate them across instances with `sum`. Because
+`dispatch_sweep` and `expiry` unparks/durations rely on bounded per-instance
+tracking maps, turns claimed on a different replica (or after a restart) skip
+those samples rather than misattributing them, while DB-driven
+`unparks`/`duration` (`decision`, `approval_change`, `background_stage`,
+`cancel`) and Harness reopen samples remain complete. In listener-less pull mode,
+the Harness also writes its cumulative `suspension` snapshot to
+`hosted-harness-health.json`.
+
 ## Managed automation (H6)
 
 The control plane runs the H6 automation runtime for `persistent`
@@ -929,6 +1024,22 @@ New macOS storage registrations combine `IOPlatformUUID` with the persistent nat
 Legacy registrations contain only the numeric device. Ordinary startup preserves their full comparison and never infers a historical volume UUID. If the device changed after reboot, stop every service sharing the catalog/root, preserve a clean database/state/files backup, and use the private `WorkspaceIdentityReattestationMain` entry through `PropertiesLauncher`. Set `W1_JDBC_URL`, `W1_JDBC_USER`, `W1_JDBC_PASSWORD`, `W1_STATE_DIRECTORY`, and, for retirement, `W1_RUNTIME_CREDENTIAL_KEY_ID`/`W1_RUNTIME_CREDENTIAL_KEY`; `W1_WORKSPACE_CREATION_ROOT` must match the service when configured. Start with a request containing `type: same-path-identity-reattest/1`, a new `operationId`, the original `tenantId`, `storageId`, `physicalKey`, storage `hostId`, expected 32-character `volumeUuid`, and original/current native `previousBootId`/`currentBootId`. `plan <request.json>` prints an exact inventory; save and inspect that output privately. Execute `begin`, `retire`, then `complete` with that saved inventory and `--offline-confirmed`. These commands fence all aliases, retire original bindings through Broker proof, and upgrade the original markers/registration without changing Session ID, branch, dirty files or journal. A blocked attempt preserves its fences and resumes only with the identical request. A different/overlapping owner, changed inode/birth/Git registration, active control-plane work or unproven writer remains blocked. This explicitly establishes a new volume baseline; it does not prove an unrecorded old UUID. See the [design](../../docs/design/2026-11-16-local-macos-reboot-identity.md) ([简体中文](../../docs/design/2026-11-16-local-macos-reboot-identity.zh-CN.md)).
 
 ## Embedded Runtime Broker
+
+### Retrying the first warm-up of an external Workspace
+
+If the provider reports `GONE` before the first lease, the Broker can retain a
+`RECOVERY_BLOCKED` binding with its original provision seed and resource handle.
+A status lookup only reads that row. Once the provider can verify the original
+Worker again, the authorized host can retry `warm(harnessSessionId)` for the
+same live Session. The Broker observes that placement and checks the Worker's
+identity before marking it `READY`. A conflicting identity keeps it blocked.
+
+Versioned snapshot recovery requires a lease with a previously verified
+endpoint. Without that first lease, the Broker gateway returns
+`runtime_broker_recovery_blocked` even with the latest binding version.
+Preserve the binding and check the provider's evidence for the original
+Worker before retrying. A missing binding or a retired Worker requires a
+separate diagnosis.
 
 ### Public foreground Shell admission
 
@@ -1092,9 +1203,18 @@ For new Workspace-bound WebShell Sessions, the shared composer queries `POST /ap
 
 The WebShell create request may include `approvalMode` only with a Workspace binding. Omission preserves the existing default and request digest; explicit selection is persisted in the Session and joins its idempotency digest. Retrying the same key reads the original pin even if deployment defaults, the AgentDefinition, or a later Session selection changed. Workspace-bound and definition-pinned Session summaries expose the current `approvalMode`, immutable `initialApprovalMode`, and `approvalRevision`. Legacy unbound built-in Sessions omit this metadata because their execution policy is supplied by the deployment. The public REST create contract is unchanged.
 
+Unsupported creation or change selections are rejected explicitly with `400 unsupported_approval_mode`; the error envelope includes `error.availableApprovalModes` listing the modes supported by the selected Agent and execution profile (empty when creation omits a bound Workspace), and the error message summarizes the same list so ACP callers also observe it. Both creation admission/readback (`session-options/query` and `selectApprovalMode`) and existing-Session readback/mutation (`session-approval/query`, ACP `configOptions`, and `session-approval/change`) derive `availableApprovalModes` from the same `WorkspaceToolProfiles` policy functions. Existing-Session readback keeps the Session's stored effective mode in that list even after the Harness withdraws the capability behind it, because the WebShell approval contract requires the current mode to be one of the available modes; `session-approval/change` still refuses the withdrawn mode and reports the mutation-eligible list in `error.availableApprovalModes`.
+
+| Execution lane                                                                                                                                          | Creation `availableApprovalModes`                                                                                                                                                                                                    | Existing-Session `session-approval/query` & `change`                                                                                                                                                                                                                                                                                                                      | Notes                                                                                                                                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Built-in `qwen-code` on local `hosted-workspace-files/*`                                                                                                | `default`, `auto-edit`, `yolo`                                                                                                                                                                                                       | `default`, `auto-edit`, `yolo` (+ `auto` when Harness advertises auto approval)                                                                                                                                                                                                                                                                                           | Requires `approval-selection/1` for changes.                                                                                                                                                                                                          |
+| Built-in `qwen-code` on local `hosted-workspace-shell/*`                                                                                                | `default`, `auto-edit` (+ `yolo` when Harness advertises `approval-selection/1`)                                                                                                                                                     | `default`, `auto-edit`, `yolo` (+ `auto` when Harness advertises auto approval)                                                                                                                                                                                                                                                                                           | Shell deployment opt-in and private-root confinement (`hosted-workspace-confined-shell/1`, asking modes only) remain enforced.                                                                                                                        |
+| Pinned `AgentDefinition` (including definitions with Skills, extensions, or MCP tools)                                                                  | `[compiled permission_policy.approval_mode]` only                                                                                                                                                                                    | Eligible `hosted-workspace-files/1`, `hosted-workspace-files/3`, `hosted-workspace-files/4`, and `hosted-workspace-shell/*` sessions support `default`, `auto-edit`, `yolo` (+ `auto` with Harness auto support) when `agent-definition-approval-selection/1` is active; `hosted-workspace-mcp/1` and other profiles stay read-only (`supported: false`, `[currentMode]`) | Shell definitions still require an asking `permission_policy.approval_mode` at compilation. Ordinary MCP tool calls follow the effective Session approval mode; explicit Hook ask/deny decisions and execution authorization remain intact.           |
+| External Workspace (`hosted-workspace-external-files/1`, `hosted-workspace-external-shell/1`, or external extension-enabled `hosted-workspace-shell/*`) | `hosted-workspace-external-files/1`: `default`, `auto-edit`, `yolo`; `hosted-workspace-external-shell/1`: `default`, `auto-edit`; external `hosted-workspace-shell/*`: `default`, `auto-edit` (+ `yolo` with `approval-selection/1`) | `hosted-workspace-external-files/1` and external `hosted-workspace-shell/*`: `default`, `auto-edit`, `yolo` (+ `auto` with Harness auto support); `hosted-workspace-external-shell/1`: `default`, `auto-edit` only                                                                                                                                                        | External foreground Shell never admits `yolo` or `auto` at creation or on change; external-files retains an already-selected `auto` mode across turns. Built-in `qwen-code` without a definition digest is required for external execution on `main`. |
+
 The ordinary file profile `hosted-workspace-files/1` includes native `glob`. The only ordinary Shell profile is `hosted-workspace-shell/1`, including `glob` and durable Session `todo_write` alongside Read/Write/Edit, Shell and Monitor. Plan mode excludes todo writes. Normal Hosted `read_file` exposes PDF `pages`. Creation and load use the current tool declarations, with no fallback for outdated saved tool schemas. Deploy matching control-plane, Harness and Runtime artifacts together; an older Runtime capability identity does not prove support for the tools now included in these profiles. See the [basic tool alignment design](../../docs/design/2026-11-06-managed-basic-tools.md) ([简体中文](../../docs/design/2026-11-06-managed-basic-tools.zh-CN.md)). The unshipped `/2` Shell profile was removed; development Sessions using it must be recreated. See the [consolidation design](../../docs/design/2026-10-23-managed-shell-profile.md) ([简体中文](../../docs/design/2026-10-23-managed-shell-profile.zh-CN.md)).
 
-Eligible Workspace Sessions can change their execution approval policy. With the Harness feature `live-approval-selection/1`, a selection affects subsequent permission checks in the current Turn, and ordinary pending tools are durably allowed when the selected mode permits them. Already dispatched tools and explicit Hook or Plan-exit approvals retain their existing decisions. Built-in `qwen-code` Sessions require the Harness feature `approval-selection/1`. Stored AgentDefinition Sessions using exactly `hosted-workspace-files/1`, `hosted-workspace-files/3` or `hosted-workspace-shell/1` additionally require `agent-definition-approval-selection/1`; both features must remain available for execution after any override, including a return to the initial mode. `POST /api/agent/web-shell/v1/session-approval/query` returns the current mode, revision, available modes, and support. `POST /api/agent/web-shell/v1/session-approval/change` accepts `sessionId`, `approvalMode`, `expectedRevision`, `idempotencyKey`, and `requestId`. Only the recorded Session owner with current Workspace OPERATOR or OWNER access may change it or replay a receipt. Without live support, the Session must be idle, with no pending approval or retained Runtime. Context/lifecycle and recovery barriers always apply; Plan changes remain idle-only. The options response advertises live behavior with `liveSupported`. Upgrade the control plane and Harness together in a maintenance window, fencing old Java writers before reopening execution; new Harness tool Turns refuse a missing live-policy endpoint. See the [live approval design](../../docs/design/2026-10-20-managed-live-approval.md) ([简体中文](../../docs/design/2026-10-20-managed-live-approval.zh-CN.md)). Identical retries return the original result without another revision; different content under the same key and stale revisions conflict. The definition pin and initial creation policy remain immutable; later user Turns freeze the selected mode and revision. Creation options still expose only the compiled initial policy. Files/2, MCP, read-only child, team-lead, unknown profiles, and unbound text Sessions do not gain policy selection; `hosted-workspace-files/3` does. There is no public REST mutation endpoint. See the [stored-definition approval design](../../docs/design/2026-10-17-managed-definition-approval-selection.md) ([简体中文](../../docs/design/2026-10-17-managed-definition-approval-selection.zh-CN.md)).
+Eligible Workspace Sessions can change their execution approval policy. With the Harness feature `live-approval-selection/1`, a selection affects subsequent permission checks in the current Turn, and ordinary pending tools are durably allowed when the selected mode permits them. Already dispatched tools and explicit Hook or Plan-exit approvals retain their existing decisions. Built-in `qwen-code` Sessions require the Harness feature `approval-selection/1`. Stored AgentDefinition Sessions using exactly `hosted-workspace-files/1`, `hosted-workspace-files/3`, `hosted-workspace-files/4`, `hosted-workspace-shell/1`, `hosted-workspace-shell/3` or `hosted-workspace-shell/4` additionally require `agent-definition-approval-selection/1`; both features must remain available for execution after any override, including a return to the initial mode. `POST /api/agent/web-shell/v1/session-approval/query` returns the current mode, revision, available modes, and support. `POST /api/agent/web-shell/v1/session-approval/change` accepts `sessionId`, `approvalMode`, `expectedRevision`, `idempotencyKey`, and `requestId`. Only the recorded Session owner with current Workspace OPERATOR or OWNER access may change it or replay a receipt. Without live support, the Session must be idle, with no pending approval or retained Runtime. Context/lifecycle and recovery barriers always apply; Plan changes remain idle-only. The options response advertises live behavior with `liveSupported`. Upgrade the control plane and Harness together in a maintenance window, fencing old Java writers before reopening execution; new Harness tool Turns refuse a missing live-policy endpoint. See the [live approval design](../../docs/design/2026-10-20-managed-live-approval.md) ([简体中文](../../docs/design/2026-10-20-managed-live-approval.zh-CN.md)). Identical retries return the original result without another revision; different content under the same key and stale revisions conflict. The definition pin and initial creation policy remain immutable; later user Turns freeze the selected mode and revision. Creation options still expose only the compiled initial policy. Files/2, MCP, read-only child, team-lead, unknown profiles, and unbound text Sessions do not gain policy selection; `hosted-workspace-files/3` does. There is no public REST mutation endpoint. See the [stored-definition approval design](../../docs/design/2026-10-17-managed-definition-approval-selection.md) ([简体中文](../../docs/design/2026-10-17-managed-definition-approval-selection.zh-CN.md)).
 
 The stored-definition extension needs no schema migration, but old Java readers and writers ignore custom overrides. For live approval, use the coordinated control-plane/Harness upgrade described above and stop or fence every old Java/Broker process sharing the catalog before permitting changes. After a custom override, rollback must use a compatible build or keep affected Sessions blocked while applying a forward fix. Do not mix old Java binaries, clear revisions, or rewrite definition/history to roll back. Custom initial-yolo definitions retain the existing ten-minute approval timeout fallback after an override; custom initial-default/auto-edit definitions retain their stored timeout.
 
@@ -1495,7 +1615,7 @@ This standalone reference keeps the one configured directory for legacy unbound
 Sessions. Persisted bound Sessions use the private Workspace execution path
 below.
 
-Managed Server and Runtime Broker share the single 38-table baseline in
+Managed Server and Runtime Broker share the single V1 baseline in
 [`persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql`](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql).
 Until the first formal Managed Agent release, schema changes update this V1 baseline
 in place. Do not add V2+ migrations or increment the database schema version before
@@ -1646,7 +1766,7 @@ for record capacity and rewind semantics.
 
 ### Verified original-mount recovery (W1a)
 
-The current fresh 38-table baseline requires this physical mount guard for LOCAL tool and child Git execution in a trusted, single-host OpenJDK 21 `local-process` deployment on Linux or macOS with a persistent, unambiguous root birth time. Enable `QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED=true` and complete offline registration before admitting that work. Text-only Turns can run without registration; LOCAL tool acquisition fails with `409 workspace_unavailable` when the physical mapping is absent. Taking the next tool Turn after a Broker restart also requires `durable-local-process=true`. macOS supports same-boot adoption and, with trusted reboot recovery, whole-host reboot recovery on the same hardware; when a reboot changes the numeric device of a legacy registration, upgrade it with the offline `workspace-identity-reattest` maintenance flow described in the macOS storage identity section above. Linux whole-host restart succeeds only while the registered physical identity still matches. The shared V1 baseline stores registration, independent `mount_birth_time` and mount fence in `ma_storage` and `ma_storage_owner`. An unregistered mount is never registered from the directory found at startup.
+The current fresh V1 baseline requires this physical mount guard for LOCAL tool and child Git execution in a trusted, single-host OpenJDK 21 `local-process` deployment on Linux or macOS with a persistent, unambiguous root birth time. Enable `QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED=true` and complete offline registration before admitting that work. Text-only Turns can run without registration; LOCAL tool acquisition fails with `409 workspace_unavailable` when the physical mapping is absent. Taking the next tool Turn after a Broker restart also requires `durable-local-process=true`. macOS supports same-boot adoption and, with trusted reboot recovery, whole-host reboot recovery on the same hardware; when a reboot changes the numeric device of a legacy registration, upgrade it with the offline `workspace-identity-reattest` maintenance flow described in the macOS storage identity section above. Linux whole-host restart succeeds only while the registered physical identity still matches. The shared V1 baseline stores registration, independent `mount_birth_time` and mount fence in `ma_storage` and `ma_storage_owner`. An unregistered mount is never registered from the directory found at startup.
 
 Marker v2 stores birth time as a canonical `Instant` string. Linux reads creation time, mtime, device and inode in one JDK `unix` attribute snapshot and rejects creation time at/before epoch or equal to mtime, which OpenJDK 21 may return when birth time is unsupported. A real Linux birth time equal to mtime is also conservatively refused; prepare the project layout or update the root's mtime offline before retrying. macOS reads native nanosecond birth time with `stat` and cross-checks its device/inode against the JDK canonical-directory snapshot, because JDK 21 truncates macOS birth time to seconds. A positive native macOS birth time is independent even when it equals mtime; fresh empty roots keep their original birth time. Mtime is not an identity field, and ordinary mtime changes do not invalidate an unchanged birth time. The marker contains an application-specific HMAC-SHA256 host ID with `Qwen-Code/verified-workspace/v2` as input. Its key is the trimmed machine-id UTF-8 bytes on Linux or the original `IOPlatformUUID` UTF-8 bytes on macOS; neither raw identity is stored in the marker.
 

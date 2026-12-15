@@ -16,13 +16,32 @@ import {
   boundActionTemplateEntries,
   resolveBoundActionTemplate,
   validateBoundActionEntries,
-  PR_BINDING_ROLES,
   type BoundActionKeyVocabulary,
-} from '@qwen-code/channel-base';
+} from '@qwen-code/channel-base/bound-session-prompt';
+import { PR_BINDING_ROLES } from '@qwen-code/channel-base/types';
 import {
-  PR_TRANSITION_TYPES,
-  type PrTransitionType,
-} from './pr-watch-store.js';
+  AUTOFIX_PR_DEFAULT_MAX_CONCURRENT_ROUNDS,
+  AUTOFIX_PR_MAX_CONCURRENT_ROUNDS,
+  AUTOFIX_PR_MIN_CONCURRENT_ROUNDS,
+} from './autofix-concurrency-gate.js';
+
+export type PrTransitionType =
+  | 'ci_failure'
+  | 'merge_conflict'
+  | 'head_change'
+  | 'state_change';
+
+/**
+ * The closed transition vocabulary. Exported so the operator setting's
+ * validation and the persisted-entry check cannot drift apart.
+ */
+export const PR_TRANSITION_TYPES: ReadonlySet<PrTransitionType> =
+  new Set<PrTransitionType>([
+    'ci_failure',
+    'merge_conflict',
+    'head_change',
+    'state_change',
+  ]);
 
 export const SESSION_PR_WATCH_EVENTS_ENV = 'QWEN_SESSION_PR_WATCH_EVENTS';
 export const SESSION_PR_WATCH_WAKE_DORMANT_ENV =
@@ -511,4 +530,146 @@ export function prWatchChannelsSignature(
     )
     .sort()
     .join('\u0001');
+}
+
+export type AutofixPrOnMergedMode = 'notify_only' | 'safe_closeout';
+
+export interface AutofixPrConfig {
+  /** Global concurrency cap across active autofix repair rounds (1..16). */
+  maxConcurrentRounds: number;
+  /**
+   * When true, the daemon central PR watch driver schedules bounded autofix
+   * rounds from observation/drain events without pinning resident crons.
+   */
+  centralDriver: boolean;
+  /** Post-merge closeout behavior when an observed PR transitions to merged. */
+  onMerged: AutofixPrOnMergedMode;
+  /**
+   * When true in `safe_closeout` mode, deletes the local merged branch using
+   * its pinned OID after detaching a clean dedicated linked worktree, and the
+   * `origin` branch when it still points at that same OID.
+   */
+  deleteMergedBranch: boolean;
+  /**
+   * True only when the operator explicitly supplied a `serve.autofixPr` object.
+   * Default-resolved configs (no setting) leave `configured: false` so the
+   * driver stays inert and existing daemon installations see zero new closeout
+   * traffic. Direct programmatic configs omit it (treated as configured).
+   */
+  configured?: boolean;
+}
+
+const KNOWN_AUTOFIX_PR_KEYS = new Set<string>([
+  'maxConcurrentRounds',
+  'centralDriver',
+  'onMerged',
+  'deleteMergedBranch',
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Resolves the operator-only `serve.autofixPr` settings section. Invalid
+ * fields warn and fall back to conservative defaults rather than rejecting
+ * daemon startup.
+ */
+export function resolveAutofixPrConfig(
+  rawSetting: unknown,
+  onWarning: (message: string) => void = () => {},
+): AutofixPrConfig {
+  const defaults: AutofixPrConfig = {
+    maxConcurrentRounds: AUTOFIX_PR_DEFAULT_MAX_CONCURRENT_ROUNDS,
+    centralDriver: false,
+    onMerged: 'notify_only',
+    deleteMergedBranch: false,
+    configured: false,
+  };
+  if (rawSetting === undefined || rawSetting === null) {
+    return defaults;
+  }
+  if (!isPlainRecord(rawSetting)) {
+    onWarning(
+      'serve.autofixPr must be an object; using conservative defaults.',
+    );
+    return defaults;
+  }
+
+  for (const key of Object.keys(rawSetting)) {
+    if (!KNOWN_AUTOFIX_PR_KEYS.has(key)) {
+      onWarning(`serve.autofixPr: ignoring unknown key "${key}".`);
+    }
+  }
+
+  let maxConcurrentRounds = defaults.maxConcurrentRounds;
+  if (
+    'maxConcurrentRounds' in rawSetting &&
+    rawSetting['maxConcurrentRounds'] !== undefined
+  ) {
+    const raw = rawSetting['maxConcurrentRounds'];
+    if (
+      typeof raw === 'number' &&
+      Number.isInteger(raw) &&
+      raw >= AUTOFIX_PR_MIN_CONCURRENT_ROUNDS &&
+      raw <= AUTOFIX_PR_MAX_CONCURRENT_ROUNDS
+    ) {
+      maxConcurrentRounds = raw;
+    } else {
+      onWarning(
+        `serve.autofixPr.maxConcurrentRounds must be an integer between ${AUTOFIX_PR_MIN_CONCURRENT_ROUNDS} and ${AUTOFIX_PR_MAX_CONCURRENT_ROUNDS} (got ${String(raw)}); falling back to ${defaults.maxConcurrentRounds}.`,
+      );
+    }
+  }
+
+  let centralDriver = defaults.centralDriver;
+  if (
+    'centralDriver' in rawSetting &&
+    rawSetting['centralDriver'] !== undefined
+  ) {
+    const raw = rawSetting['centralDriver'];
+    if (typeof raw === 'boolean') {
+      centralDriver = raw;
+    } else {
+      onWarning(
+        `serve.autofixPr.centralDriver must be a boolean; falling back to ${String(defaults.centralDriver)}.`,
+      );
+    }
+  }
+
+  let onMerged: AutofixPrOnMergedMode = defaults.onMerged;
+  if ('onMerged' in rawSetting && rawSetting['onMerged'] !== undefined) {
+    const raw = rawSetting['onMerged'];
+    const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    if (normalized === 'notify_only' || normalized === 'safe_closeout') {
+      onMerged = normalized;
+    } else {
+      onWarning(
+        `serve.autofixPr.onMerged must be "notify_only" or "safe_closeout" (got ${String(raw)}); falling back to "${defaults.onMerged}".`,
+      );
+    }
+  }
+
+  let deleteMergedBranch = defaults.deleteMergedBranch;
+  if (
+    'deleteMergedBranch' in rawSetting &&
+    rawSetting['deleteMergedBranch'] !== undefined
+  ) {
+    const raw = rawSetting['deleteMergedBranch'];
+    if (typeof raw === 'boolean') {
+      deleteMergedBranch = raw;
+    } else {
+      onWarning(
+        `serve.autofixPr.deleteMergedBranch must be a boolean; falling back to ${String(defaults.deleteMergedBranch)}.`,
+      );
+    }
+  }
+
+  return {
+    maxConcurrentRounds,
+    centralDriver,
+    onMerged,
+    deleteMergedBranch,
+    configured: true,
+  };
 }

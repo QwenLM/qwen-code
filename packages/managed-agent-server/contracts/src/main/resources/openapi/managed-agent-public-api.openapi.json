@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.137.0",
+    "version": "1.147.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -37,7 +37,7 @@
       "post": {
         "tags": ["Public Sessions"],
         "operationId": "postAcpMessage",
-        "description": "Receives one ACP v1 JSON-RPC message (up to 10 MiB encoded body; batch arrays return 501). Initialize (with optional protocolVersion, defaulting to 1) creates an actor-bound connection and advertises supported ACP capabilities. Subsequent messages require Acp-Connection-Id; replies and events buffer durably in SQL even before the matching SSE stream attaches. Control-stream methods include authenticate, session/new, session/load, session/resume, session/list, session/close and session/permission (exempt from the single-pending control gate). Session-stream methods (session/prompt, session/cancel, session/set_config_option, session/set_mode, session/set_model) require params.sessionId (matching Acp-Session-Id when supplied); session/permission and permission/question replies resolve the target Session from params.sessionId, Acp-Session-Id, or the active pending Action. Synchronous refusals return JSON-RPC 2.0 error envelopes with data.code and data.httpStatus. Session new, load, and resume accept omitted or empty mcpServers and use an authorized virtual cwd of /workspaces/{workspaceId} optionally followed by a relative directory; session/list accepts optional cwd or workspaceCwd filters using the same virtual path format.",
+        "description": "Receives one ACP v1 JSON-RPC message (up to 10 MiB encoded body; batch arrays return 501). Initialize (with optional protocolVersion, defaulting to 1) creates an actor-bound connection and advertises supported ACP capabilities, including agentCapabilities._meta.qwen.methods for implemented _qwen/* extensions and agentCapabilities._meta.qwen.clientMcpOverWs when session-scoped local-files Client-MCP over WebSocket is enabled. Subsequent messages require Acp-Connection-Id; replies and events buffer durably in SQL even before the matching SSE stream attaches. Control-stream methods include authenticate, session/new, session/load, session/resume, session/list, session/close, session/permission (exempt from the single-pending control gate), synchronous _qwen/* session, health, and read-only workspace file extensions (_qwen/health, _qwen/file/list, _qwen/file/read, _qwen/session/heartbeat, _qwen/session/detach, _qwen/session/update_metadata, _qwen/sessions/archive, _qwen/sessions/unarchive, _qwen/sessions/delete, _qwen/session/context, _qwen/session/context_usage, _qwen/session/artifacts, _qwen/session/tasks, _qwen/session/tasks/cancel), and non-blocking async _qwen/* session extensions (_qwen/session/btw, _qwen/session/recap, and conditionally advertised _qwen/session/shell when Runtime Broker user shell is enabled) that complete out of order with strictly monotonic control SSE IDs. Session-stream methods (session/prompt, session/cancel, session/set_config_option, session/set_mode, session/set_model) require params.sessionId (matching Acp-Session-Id when supplied); session/permission and permission/question replies resolve the target Session from params.sessionId, Acp-Session-Id, or the active pending Action. Synchronous refusals return JSON-RPC 2.0 error envelopes with data.code and data.httpStatus. Session new, load, and resume accept omitted or empty mcpServers and use an authorized virtual cwd of /workspaces/{workspaceId} optionally followed by a relative directory; session/list and _qwen/file/{list,read} use the same virtual path format.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [
           {
@@ -99,7 +99,7 @@
       "get": {
         "tags": ["Public Sessions"],
         "operationId": "streamAcpMessages",
-        "description": "Streams ACP JSON-RPC messages for an actor-bound connection over SSE, or upgrades to a multiplexed ACP v1 WebSocket when Upgrade: websocket is requested with authenticated tenant and actor headers. Over SSE, Acp-Session-Id selects a bound Session stream delivering prompt replies, session-stream RPC replies, turn/tool/plan/session/usage updates, and permission/question requests. Opening GET /acp supersedes any prior SSE reader on the same connection or Session stream via monotonic generation fencing; Last-Event-ID resumes from a specific event ID within the replay window. Session load replays history and then replies on the connection stream; session resume binds without history replay; opening the Session stream afterward adopts any active Turn and pending permission or question Actions.",
+        "description": "Streams ACP JSON-RPC messages for an actor-bound connection over SSE, or upgrades to a multiplexed ACP v1 WebSocket when Upgrade: websocket is requested with authenticated tenant and actor headers or a single-use browser upgrade ticket offered via Sec-WebSocket-Protocol (qwen-ws, qwen-bearer.<ticket>). Over WebSocket, when client-files relay is enabled, initialized connections also multiplex session-scoped local-files Client-MCP frames (mcp_register, mcp_unregister, mcp_message, mcp_registered, mcp_unregistered, mcp_error). Over SSE and WebSocket, session streams deliver prompt replies, session-stream RPC replies, turn/tool/plan/session/usage updates, permission/question requests, and session-scoped _qwen/notify notifications (permission_resolved, session_closed, state_resync_required, stream_error). Opening GET /acp supersedes any prior SSE reader on the same connection or Session stream via monotonic generation fencing; Last-Event-ID resumes from a specific event ID within the replay window. Session load replays history and then replies on the connection stream; session resume binds without history replay; opening the Session stream afterward adopts any active Turn and pending permission or question Actions.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [
           {
@@ -1277,6 +1277,75 @@
         }
       }
     },
+    "/api/agent/web-shell/v1/sessions/shell": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellExecute",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Run one foreground command from the WebShell composer on an eligible idle Session. Uses the same deployment opt-in, Workspace role and bound Runtime eligibility as the user terminal. Does not start a model Turn. Persists a bounded output preview in the WebShell transcript. Do not automatically retry a timed-out or ambiguous request.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellUserShellRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The recorded result, including nonzero exit and command timeout.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserShellCommandResult"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/acp/ticket": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellAcpTicket",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Mint a short-lived, single-use ticket that a browser offers on the GET /acp WebSocket upgrade via Sec-WebSocket-Protocol (qwen-ws, qwen-bearer.<ticket>). The request travels the normal authenticated WebShell surface and binds the ticket to the authenticated tenant and actor; the upgrade itself consumes the ticket once and never echoes the bearer subprotocol.",
+        "responses": {
+          "200": {
+            "description": "Single-use ACP WebSocket upgrade ticket and its lifetime in seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellAcpTicket"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/api/agent/web-shell/v1/sessions/terminal-ticket": {
       "post": {
         "tags": ["WebShell"],
@@ -1699,6 +1768,181 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/agents/workspaces/{workspaceId}/instructions": {
+      "parameters": [
+        {
+          "name": "workspaceId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "tags": ["Public Resources"],
+        "operationId": "getWorkspaceInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Requires an authenticated actor with a read grant on the root Workspace. Returns the instructions new Sessions bound to the Workspace pin at admission; all fields are null until the record is first set or imported.",
+        "responses": {
+          "200": {
+            "description": "Workspace instructions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedWorkspaceInstructions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      },
+      "post": {
+        "tags": ["Public Resources"],
+        "operationId": "setWorkspaceInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Requires an authenticated actor with an operator grant on the root Workspace. Replaces the Workspace instructions with optimistic concurrency on expectedRevision (null for a record never set), either with the given text or, with importFromWorkspace, with the QWEN.md and AGENTS.md files read from the Workspace root now. Only Sessions admitted afterwards use the new text; the repository files are not changed.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedWorkspaceInstructionsCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored Workspace instructions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedWorkspaceInstructions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/agents/me/instructions": {
+      "get": {
+        "tags": ["Public Resources"],
+        "operationId": "getUserInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Returns the authenticated actor's own user instructions; both fields are null when the actor has never set them.",
+        "responses": {
+          "200": {
+            "description": "The actor's user instructions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedUserInstructions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      },
+      "post": {
+        "tags": ["Public Resources"],
+        "operationId": "setUserInstructions",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Replaces the authenticated actor's own user instructions with optimistic concurrency on expectedRevision (null for a record never set). Sessions the actor owns that start afterwards pin the text, before the Workspace instructions; an empty text also turns off the tenant default for them. Anyone who can read such a Session can see the effect of the text, so it should hold preferences, not secrets.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedInstructionsCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stored user instructions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedUserInstructions"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
           }
         }
       }
@@ -4800,7 +5044,7 @@
         "x-qwen-implementation-status": "implemented",
         "responses": {
           "200": {
-            "description": "Bounded saved ReadFile/Shell input and text output, read on demand; requires a trusted actor and current Session/Workspace read access. Available to authorized readers without a feature switch.",
+            "description": "Bounded saved input, output and error text of any recorded tool call, read on demand; requires a trusted actor and current Session/Workspace read access. Available to authorized readers without a feature switch.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8018,11 +8262,11 @@
         }
       ],
       "get": {
-        "description": "Durable model statistics owned by this Session, including Hook and compression calls. Child Session totals are separate. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access.",
+        "description": "Durable model statistics owned by this Session, including Hook and compression calls. Set include_children=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access.",
         "x-qwen-implementation-status": "implemented",
         "responses": {
           "200": {
-            "description": "Durable model statistics owned by this Session, including Hook and compression calls. Child Session totals are separate. Coverage gaps are retained.",
+            "description": "Durable model statistics owned by this Session, including Hook and compression calls. Set include_children=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -8056,16 +8300,24 @@
           }
         },
         "tags": ["Public Sessions"],
-        "operationId": "getSessionDiagnosticModelStatistics"
+        "operationId": "getSessionDiagnosticModelStatistics",
+        "parameters": [
+          {
+            "name": "include_children",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "boolean", "default": false }
+          }
+        ]
       }
     },
     "/api/agent/web-shell/v1/session-stats/query": {
       "post": {
-        "description": "Durable model statistics owned by this Session, including Hook and compression calls. Child Session totals are separate. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access.",
+        "description": "Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access.",
         "x-qwen-implementation-status": "implemented",
         "responses": {
           "200": {
-            "description": "Durable model statistics owned by this Session, including Hook and compression calls. Child Session totals are separate. Coverage gaps are retained.",
+            "description": "Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -8105,7 +8357,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/WebShellSessionRequest"
+                "$ref": "#/components/schemas/WebShellDiagnosticStatsRequest"
               }
             }
           }
@@ -8341,7 +8593,7 @@
         }
       ],
       "get": {
-        "description": "Persisted execution diagnostics since the recorded collection start. Self scope; no Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access.",
+        "description": "Persisted execution diagnostics since the recorded collection start. Set include_children=true for a separate bounded rollup of readable descendants and this Session. No Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access.",
         "x-qwen-implementation-status": "implemented",
         "responses": {
           "200": {
@@ -8379,12 +8631,20 @@
           }
         },
         "tags": ["Public Sessions"],
-        "operationId": "getSessionActivityStatistics"
+        "operationId": "getSessionActivityStatistics",
+        "parameters": [
+          {
+            "name": "include_children",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "boolean", "default": false }
+          }
+        ]
       }
     },
     "/api/agent/web-shell/v1/session-activity-stats/query": {
       "post": {
-        "description": "Persisted execution diagnostics since the recorded collection start. Self scope; no Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access.",
+        "description": "Persisted execution diagnostics since the recorded collection start. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. No Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access.",
         "x-qwen-implementation-status": "implemented",
         "responses": {
           "200": {
@@ -8428,7 +8688,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/WebShellSessionRequest"
+                "$ref": "#/components/schemas/WebShellDiagnosticStatsRequest"
               }
             }
           }
@@ -12159,6 +12419,42 @@
           }
         }
       },
+      "WebShellUserShellRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "command"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
+          "command": { "type": "string", "minLength": 1, "maxLength": 8192 }
+        }
+      },
+      "UserShellCommandResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sessionId",
+          "executionId",
+          "command",
+          "output",
+          "exitCode",
+          "truncated",
+          "timedOut",
+          "aborted"
+        ],
+        "properties": {
+          "sessionId": { "type": "string" },
+          "executionId": { "type": "string" },
+          "command": { "type": "string" },
+          "output": { "type": "string", "maxLength": 8192 },
+          "exitCode": { "type": "integer", "format": "int32" },
+          "truncated": { "type": "boolean" },
+          "timedOut": { "type": "boolean" },
+          "aborted": { "type": "boolean" }
+        }
+      },
       "WebShellTerminalTicketRequest": {
         "type": "object",
         "additionalProperties": false,
@@ -12175,6 +12471,20 @@
         }
       },
       "WebShellTerminalTicket": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ticket", "expiresInSeconds"],
+        "properties": {
+          "ticket": {
+            "type": "string"
+          },
+          "expiresInSeconds": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "WebShellAcpTicket": {
         "type": "object",
         "additionalProperties": false,
         "required": ["ticket", "expiresInSeconds"],
@@ -12737,6 +13047,11 @@
             "description": "UI hint that this Session may open a Managed Web Terminal: the terminal deployment opt-in is enabled, the caller may submit (OPERATOR on the bound Workspace), and the Session is a Shell Session. The relay re-runs the full admission on the WebSocket attach; this field does not gate it.",
             "x-qwen-implementation-status": "implemented"
           },
+          "userShell": {
+            "type": ["boolean", "null"],
+            "description": "This Session supports the one-shot WebShell composer command. The server separately checks binding readiness and idle admission on every request.",
+            "x-qwen-implementation-status": "implemented"
+          },
           "clientFiles": {
             "type": "boolean",
             "default": false,
@@ -13013,6 +13328,11 @@
                 "type": "string",
                 "maxLength": 128
               },
+              "trace_id": {
+                "type": "string",
+                "maxLength": 32,
+                "description": "Optional W3C OpenTelemetry trace identifier when tracing or inbound traceparent correlation is active."
+              },
               "retryable": {
                 "type": "boolean",
                 "description": "Present on Runtime Broker refusals; true permits retry, false is a definite refusal. Other errors may omit this field."
@@ -13028,6 +13348,14 @@
               "field": {
                 "type": "string",
                 "description": "Names the definition field that cannot take effect on 409 agent_definition_unsupported; other errors may omit this field."
+              },
+              "availableApprovalModes": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": ["default", "auto", "auto-edit", "yolo"]
+                },
+                "description": "Supported approval modes for the selected Agent/profile on 400 unsupported_approval_mode refusals; empty when selection requires a bound Workspace, and omitted on other errors."
               }
             }
           }
@@ -13583,6 +13911,9 @@
           "description": {
             "type": "string",
             "maxLength": 1024
+          },
+          "recommended": {
+            "type": "boolean"
           }
         }
       },
@@ -14965,6 +15296,9 @@
           "description": {
             "type": "string",
             "maxLength": 1024
+          },
+          "recommended": {
+            "type": "boolean"
           }
         }
       },
@@ -18372,19 +18706,46 @@
       "WebShellToolDetails": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["input", "output", "truncated"],
+        "required": [
+          "input",
+          "inputStatus",
+          "output",
+          "error",
+          "truncated",
+          "resultStatus",
+          "mediaOmitted"
+        ],
         "properties": {
           "input": {
             "type": ["object", "null"],
             "additionalProperties": true,
-            "description": "Allowlisted display arguments, or null when unavailable or larger than 4 KiB."
+            "description": "Recorded arguments: allowlisted display fields for ReadFile and Shell, the recorded argument object for other tools. Null when unavailable or larger than 4 KiB; inputStatus says which."
+          },
+          "inputStatus": {
+            "type": "string",
+            "enum": ["available", "too_large", "unavailable"],
+            "description": "available: input holds the recorded arguments. too_large: the call was found but its display arguments exceed 4 KiB. unavailable: no matching call with object arguments in the bounded history."
           },
           "output": {
             "type": ["string", "null"],
-            "description": "Recorded text or error, bounded to 8 KiB and 200 lines; null means unavailable, an empty string means recorded empty output."
+            "description": "Recorded text or error, bounded to 8 KiB and 200 lines; null means no text was recorded, an empty string means recorded empty output."
+          },
+          "error": {
+            "type": ["string", "null"],
+            "description": "Recorded error text alone, bounded to 8 KiB and 200 lines; null when the result recorded no error text. Older clients read the same text in output."
           },
           "truncated": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "output or error was shortened here, or the recorded result reports upstream shortening."
+          },
+          "resultStatus": {
+            "type": "string",
+            "enum": ["available", "omitted", "unavailable"],
+            "description": "available: a matching result was recorded. omitted: the result was recorded with its output omitted for size; output and error hold only what was recorded, such as the omission notice. unavailable: no matching result in the bounded history."
+          },
+          "mediaOmitted": {
+            "type": "boolean",
+            "description": "The recorded result carried media or file parts, which this route never returns."
           },
           "shellResult": {
             "$ref": "#/components/schemas/WebShellShellResult",
@@ -19679,6 +20040,84 @@
         },
         "required": ["settingsRevision", "configuredKeys"]
       },
+      "ManagedWorkspaceInstructionsCommand": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          },
+          "text": {
+            "type": "string",
+            "description": "Complete instruction text, at most 64 KiB of UTF-8, injected as-is. An empty text means no instructions."
+          },
+          "importFromWorkspace": {
+            "const": true,
+            "description": "Read QWEN.md and AGENTS.md from the Workspace root now and store them with source IMPORTED. Storage this server cannot read is refused with 409 workspace_files_unsupported."
+          }
+        },
+        "oneOf": [
+          {
+            "required": ["text"]
+          },
+          {
+            "required": ["importFromWorkspace"]
+          }
+        ]
+      },
+      "ManagedInstructionsCommand": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text"],
+        "properties": {
+          "expectedRevision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          },
+          "text": {
+            "type": "string",
+            "description": "Complete instruction text, at most 64 KiB of UTF-8, injected as-is. An empty text means no instructions."
+          }
+        }
+      },
+      "ManagedWorkspaceInstructions": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["revision", "source", "text"],
+        "properties": {
+          "revision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          },
+          "source": {
+            "type": ["string", "null"],
+            "enum": ["API", "IMPORTED", null],
+            "description": "API when set through the API, IMPORTED when read from the Workspace files."
+          },
+          "text": {
+            "type": ["string", "null"]
+          }
+        }
+      },
+      "ManagedUserInstructions": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["revision", "text"],
+        "properties": {
+          "revision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          },
+          "text": {
+            "type": ["string", "null"]
+          }
+        }
+      },
       "ManagedExtensionPackageSettingsCommand": {
         "type": "object",
         "additionalProperties": false,
@@ -20800,7 +21239,8 @@
             "maxItems": 20
           },
           "modelBreakdownOmitted": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "True when the model-name breakdown is incomplete. In a persisted self snapshot this means every model name was folded into overflow (models is empty). In a subtree rollup it also covers names dropped by the 16-key merge limit or by a descendant's own omission, even when named models survive; see the model_breakdown_truncated coverage reason. Totals remain exact either way."
           },
           "samplesTruncated": {
             "type": "boolean"
@@ -21080,6 +21520,118 @@
           }
         }
       },
+      "ManagedDiagnosticTokenCounters": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["prompt", "candidates", "total", "cached", "thoughts"],
+        "properties": {
+          "prompt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "candidates": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cached": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "thoughts": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "ManagedDiagnosticAgentSource": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "taskId",
+          "sessionId",
+          "name",
+          "type",
+          "depth",
+          "availability",
+          "tokens",
+          "usageKnown",
+          "latencyMs"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "taskId": { "type": "string" },
+          "sessionId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "name": { "type": "string" },
+          "type": { "type": "string", "enum": ["child_agent", "workflow"] },
+          "depth": { "type": "integer", "minimum": 1 },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "partial", "not_recorded", "unsupported"]
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/ManagedDiagnosticTokenCounters"
+          },
+          "usageKnown": {
+            "$ref": "#/components/schemas/ManagedDiagnosticTokenCounters"
+          },
+          "latencyMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "ManagedDiagnosticStatsRollup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scope",
+          "availability",
+          "coverageReasons",
+          "statistics",
+          "sources",
+          "childSessionsIncluded",
+          "childSessionsOmitted",
+          "truncated"
+        ],
+        "properties": {
+          "scope": { "type": "string", "const": "subtree" },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "partial", "not_recorded", "unsupported"]
+          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
+          "statistics": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ManagedModelStatisticsSnapshot" },
+              { "type": "null" }
+            ]
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedDiagnosticAgentSource"
+            }
+          },
+          "childSessionsIncluded": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "childSessionsOmitted": { "type": "integer", "minimum": 0 },
+          "truncated": { "type": "boolean" }
+        }
+      },
       "ManagedDiagnosticStats": {
         "type": "object",
         "additionalProperties": false,
@@ -21129,6 +21681,9 @@
                 "type": "null"
               }
             ]
+          },
+          "rollup": {
+            "$ref": "#/components/schemas/ManagedDiagnosticStatsRollup"
           },
           "statistics": {
             "anyOf": [
@@ -21723,6 +22278,19 @@
           }
         }
       },
+      "WebShellDiagnosticStatsRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": { "type": "string", "format": "uuid" },
+          "includeChildren": {
+            "type": ["boolean", "null"],
+            "default": false,
+            "description": "Only true requests a subtree rollup. Null and omission select self only."
+          }
+        }
+      },
       "WebShellDiagnosticTraceRequest": {
         "type": "object",
         "additionalProperties": false,
@@ -21755,6 +22323,34 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "ManagedDiagnosticDecimalCounter": {
+        "type": "string",
+        "pattern": "^(0|[1-9][0-9]*)$"
+      },
+      "ManagedActivityTimingTotals": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "executionDurationMs",
+          "executionDurationSamples",
+          "attributedMs",
+          "overlapMs"
+        ],
+        "properties": {
+          "executionDurationMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "executionDurationSamples": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "attributedMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "overlapMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
           }
         }
       },
@@ -21863,6 +22459,9 @@
           },
           "measurements": {
             "$ref": "#/components/schemas/ManagedActivityMeasurementTotals"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/ManagedActivityTimingTotals"
           }
         }
       },
@@ -22209,6 +22808,110 @@
           }
         }
       },
+      "ManagedDiagnosticToolRollup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "name",
+          "count",
+          "success",
+          "fail",
+          "durationMs",
+          "measuredCount",
+          "attributedMs",
+          "overlapMs",
+          "timingComplete"
+        ],
+        "properties": {
+          "key": { "type": "string" },
+          "name": { "type": "string" },
+          "count": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "success": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "fail": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "durationMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "measuredCount": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "attributedMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "overlapMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "timingComplete": { "type": "boolean" }
+        }
+      },
+      "ManagedDiagnosticActivityRollup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scope",
+          "availability",
+          "coverageReasons",
+          "tools",
+          "totalCalls",
+          "totalSuccess",
+          "totalFail",
+          "totalDurationMs",
+          "totalAttributedMs",
+          "totalOverlapMs",
+          "childSessionsIncluded",
+          "childSessionsOmitted",
+          "truncated"
+        ],
+        "properties": {
+          "scope": { "type": "string", "const": "subtree" },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "partial", "not_recorded", "unsupported"]
+          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
+          "tools": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/ManagedDiagnosticToolRollup"
+            }
+          },
+          "otherTools": {
+            "$ref": "#/components/schemas/ManagedDiagnosticToolRollup"
+          },
+          "totalCalls": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "totalSuccess": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "totalFail": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "totalDurationMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "totalAttributedMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "totalOverlapMs": {
+            "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
+          },
+          "childSessionsIncluded": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "childSessionsOmitted": { "type": "integer", "minimum": 0 },
+          "truncated": { "type": "boolean" }
+        }
+      },
       "ManagedDiagnosticActivityStats": {
         "type": "object",
         "additionalProperties": false,
@@ -22286,6 +22989,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "rollup": {
+            "$ref": "#/components/schemas/ManagedDiagnosticActivityRollup"
           },
           "statistics": {
             "anyOf": [

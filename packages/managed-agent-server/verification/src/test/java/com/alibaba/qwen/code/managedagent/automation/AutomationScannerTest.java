@@ -5,8 +5,10 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.qwen.code.managedagent.AutomationHarnessFake;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.automation.AutomationSessionModels;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessFailure;
@@ -28,6 +30,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.TextNode;
+import io.opentelemetry.api.trace.StatusCode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -773,6 +776,51 @@ class AutomationScannerTest {
         assertThat(fake.firedOccurrences())
                 .containsExactly("schedule:2026-06-01T10:01:00Z",
                         "schedule:2026-06-01T10:01:00Z");
+    }
+
+    @Test
+    void everyRetriedFireLinksToTheSpanThatRecordedItsOccurrence() {
+        SpanRecorder recorder = new SpanRecorder();
+        ledger.configureTracer(recorder.tracer);
+        scanner.configureTracer(recorder.tracer);
+        try {
+            PublicAutomation automation = define("* * * * *", "allow", "none",
+                    null, true);
+            fake.failNextFire = new IllegalStateException("answer lost");
+            clock.set(T0 + MINUTE + 1_000);
+            scanner.tick(clock.get());
+            clock.set(T0 + MINUTE + 11_000);
+            assertThat(scanner.tick(clock.get())).isEqualTo(1);
+            var fires = recorder.spans("managed_agent.automation.fire");
+            assertThat(fires).hasSize(2);
+            assertThat(SpanRecorder.links(fires.get(0))).isEmpty();
+            assertThat(fires.get(0).getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+            assertThat(fires.get(0).getStatus().getDescription()).isEmpty();
+            assertThat(fires.get(0).getEvents()).isEmpty();
+            assertThat(SpanRecorder.links(fires.get(1)))
+                    .containsExactly(fires.get(0).getSpanId());
+            assertThat(fires.get(1).getTraceId())
+                    .isNotEqualTo(fires.get(0).getTraceId());
+
+            fake.failNextFire = new HarnessFailure("connection lost");
+            String request = recorder.tracer.spanBuilder("request").call(span -> {
+                assertThatThrownBy(() -> service.run(tenant, ACTOR,
+                        automation.id(), "manual-key"))
+                        .isInstanceOf(ManagedAgentException.class);
+                return span.traceContext().orElseThrow().spanId();
+            });
+            recorder.tracer.spanBuilder("retry").call(span -> service.run(
+                    tenant, ACTOR, automation.id(), "manual-key"));
+            fires = recorder.spans("managed_agent.automation.fire");
+            assertThat(fires).hasSize(4);
+            assertThat(fires.get(2).getParentSpanId()).isEqualTo(request);
+            assertThat(SpanRecorder.links(fires.get(2))).isEmpty();
+            assertThat(SpanRecorder.links(fires.get(3))).containsExactly(request);
+            assertThat(fires.get(3).getAttributes().asMap().values().toString())
+                    .doesNotContain("manual-key");
+        } finally {
+            ledger.configureTracer(ManagedTracer.NOOP);
+        }
     }
 
     @Test

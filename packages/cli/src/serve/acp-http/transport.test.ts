@@ -42,20 +42,26 @@ import {
   SystemOverloadedError,
   TotalSessionLimitExceededError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import {
-  SessionOrganizationService,
-  SessionIdCaseConflictError,
-  SessionService,
-  Storage,
   readSessionPrs,
   upsertSessionPr,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  SessionIdCaseConflictError,
+  SessionService,
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   resetHomeEnvBootstrapForTesting,
   SettingScope,
   SETTINGS_DIRECTORY_NAME,
 } from '../../config/settings.js';
 import { WorkspaceVoiceError } from '../../services/voice-service.js';
+import {
+  clearPersistedSessionListCacheForTest,
+  listWorkspaceSessionsForResponse,
+} from '../server/session-list.js';
 import {
   SetupGithubError,
   type SetupGithubResult,
@@ -105,7 +111,7 @@ import {
 import { AcpDispatcher } from './dispatch.js';
 import { ConnectionRegistry } from './connection-registry.js';
 import type { TransportStream } from './transport-stream.js';
-import { expectWithinLatencyBudget } from '../../test-utils/latency-budget.js';
+import { expectWithinLatencyBudget } from '@qwen-code/serve/support/test-utils/latency-budget.js';
 
 const stdioMocks = vi.hoisted(() => ({
   writeStderrLine: vi.fn(),
@@ -617,10 +623,12 @@ class FakeBridge {
   async getSessionContextUsageStatus(sessionId: string) {
     return { sessionId, used: 100, total: 1000 };
   }
-  lastSessionTasksOptions: { includeWorkflows?: boolean } | undefined;
+  lastSessionTasksOptions:
+    | { includeWorkflows?: boolean; includeMonitorEvents?: boolean }
+    | undefined;
   async getSessionTasksStatus(
     sessionId: string,
-    opts?: { includeWorkflows?: boolean },
+    opts?: { includeWorkflows?: boolean; includeMonitorEvents?: boolean },
   ) {
     this.lastSessionTasksOptions = opts;
     return { sessionId, tasks: [] };
@@ -741,6 +749,9 @@ class FakeBridge {
   lastArtifactListContext:
     | Parameters<HttpAcpBridge['getSessionArtifacts']>[1]
     | undefined;
+  lastArtifactListFilter:
+    | Parameters<HttpAcpBridge['getSessionArtifacts']>[2]
+    | undefined;
   lastRemovedArtifact:
     | {
         sessionId: string;
@@ -751,9 +762,11 @@ class FakeBridge {
   async getSessionArtifacts(
     sessionId: string,
     context: Parameters<HttpAcpBridge['getSessionArtifacts']>[1],
+    filter?: Parameters<HttpAcpBridge['getSessionArtifacts']>[2],
   ) {
     this.lastArtifactListSessionId = sessionId;
     this.lastArtifactListContext = context;
+    this.lastArtifactListFilter = filter;
     return {
       v: 1,
       sessionId,
@@ -6876,6 +6889,184 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     }
   });
 
+  it('reconciles the active persisted session catalog without full rescan on ACP update_metadata and session/close (R1-12)', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440199';
+    const runtimeBaseDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-acp-reconcile-'),
+    );
+    const chatsDir = path.join(
+      new Storage(TEST_WORKSPACE, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(chatsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(chatsDir, `${sessionId}.jsonl`),
+      `${JSON.stringify({
+        uuid: 'u-1',
+        parentUuid: null,
+        sessionId,
+        timestamp: '2026-08-10T00:00:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'initial acp session' }] },
+        cwd: TEST_WORKSPACE,
+      })}\n`,
+      'utf8',
+    );
+
+    const archiveCoordinator = new SessionArchiveCoordinator();
+    const registry = new ConnectionRegistry();
+    const rememberLane = new WorkspaceRememberTaskLane(
+      bridge as unknown as HttpAcpBridge,
+    );
+    const dispatcher = new AcpDispatcher(
+      bridge as unknown as HttpAcpBridge,
+      TEST_WORKSPACE,
+      () => process.env,
+      fakeWorkspace,
+      rememberLane,
+      createRequestedSessionIdAdmission({
+        archiveCoordinator,
+        getBridges: () => [bridge as unknown as HttpAcpBridge],
+        getPersistenceTargets: () => [
+          { workspaceCwd: TEST_WORKSPACE, runtimeBaseDir },
+        ],
+      }),
+      undefined,
+      undefined,
+      false,
+      registry,
+      archiveCoordinator,
+      () => true,
+      () => undefined,
+      undefined,
+      runtimeBaseDir,
+    );
+    const conn = registry.create(true)!;
+    conn.ownSession(sessionId);
+    conn.getOrCreateSession(sessionId).clientId = 'client-acp-reconcile';
+    const frames: unknown[] = [];
+    conn.attachConnStream({
+      kind: 'sse',
+      isClosed: false,
+      async send(message: unknown): Promise<void> {
+        frames.push(message);
+      },
+      async sendSerialized(payload: Buffer) {
+        frames.push(JSON.parse(payload.toString('utf8')));
+        return 'delivered' as const;
+      },
+      close(): void {},
+    } satisfies TransportStream);
+
+    clearPersistedSessionListCacheForTest();
+    const listSessionsSpy = vi.spyOn(SessionService.prototype, 'listSessions');
+    const reconcileSpy = vi.spyOn(
+      PersistedSessionListCache.prototype,
+      'reconcile',
+    );
+    const invalidateSpy = vi.spyOn(
+      PersistedSessionListCache.prototype,
+      'invalidate',
+    );
+    const listBridge = {
+      listWorkspaceSessions: () => [],
+      getSessionCatalogVersion: () => ({ generation: 1, revision: 0 }),
+    } as unknown as Parameters<typeof listWorkspaceSessionsForResponse>[0];
+
+    try {
+      const warm = await listWorkspaceSessionsForResponse(
+        listBridge,
+        TEST_WORKSPACE,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir, mergeLive: false },
+      );
+      expect(warm.sessions.map((s) => s.sessionId)).toEqual([sessionId]);
+      expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+
+      // 1. ACP _qwen/session/update_metadata reconciles active scope for sessionId.
+      await dispatcher.handle(conn, {
+        jsonrpc: '2.0',
+        id: 501,
+        method: '_qwen/session/update_metadata',
+        params: {
+          sessionId,
+          metadata: { displayName: 'Renamed over ACP' },
+        },
+      });
+      await waitUntil(() =>
+        frames.some(
+          (f) =>
+            typeof f === 'object' &&
+            f !== null &&
+            'id' in f &&
+            (f as { id: unknown }).id === 501,
+        ),
+      );
+      expect(reconcileSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceCwd: TEST_WORKSPACE,
+          archiveState: 'active',
+        }),
+        { sessionIds: [sessionId] },
+      );
+      expect(invalidateSpy).not.toHaveBeenCalled();
+
+      await listWorkspaceSessionsForResponse(
+        listBridge,
+        TEST_WORKSPACE,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir, mergeLive: false },
+      );
+      if (process.platform !== 'darwin') {
+        expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+      }
+
+      // 2. ACP session/close reconciles active scope for sessionId without full wipe.
+      reconcileSpy.mockClear();
+      await dispatcher.handle(conn, {
+        jsonrpc: '2.0',
+        id: 502,
+        method: 'session/close',
+        params: { sessionId },
+      });
+      await waitUntil(() =>
+        frames.some(
+          (f) =>
+            typeof f === 'object' &&
+            f !== null &&
+            'id' in f &&
+            (f as { id: unknown }).id === 502,
+        ),
+      );
+      expect(reconcileSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspaceCwd: TEST_WORKSPACE,
+          archiveState: 'active',
+        }),
+        { sessionIds: [sessionId] },
+      );
+      expect(invalidateSpy).not.toHaveBeenCalled();
+
+      await listWorkspaceSessionsForResponse(
+        listBridge,
+        TEST_WORKSPACE,
+        { view: 'organized', size: 20 },
+        { runtimeBaseDir, mergeLive: false },
+      );
+      if (process.platform !== 'darwin') {
+        expect(listSessionsSpy).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      listSessionsSpy.mockRestore();
+      reconcileSpy.mockRestore();
+      invalidateSpy.mockRestore();
+      clearPersistedSessionListCacheForTest();
+      registry.dispose();
+      rememberLane.dispose();
+      await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+    }
+  });
+
   it('replies the persisted sidecar list, not the bridge echo, when they disagree over ACP', async () => {
     // The in-memory list can diverge from the sidecar when an earlier
     // upsert failed after the bridge already recorded the binding. The
@@ -9146,17 +9337,28 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
   });
 
   it('dispatches _qwen/workspace/voice', async () => {
+    const getSpy = vi.spyOn(fakeWorkspace, 'getWorkspaceVoiceStatus');
     const connId = await initialize();
     const connStream = await openStream(connId);
-    const got = takeFrames(connStream, 1);
+    const got = takeFrames(connStream, 2);
     await new Promise((r) => setTimeout(r, 50));
     await post(connId, {
       jsonrpc: '2.0',
       id: 219,
       method: '_qwen/workspace/voice',
-      params: {},
+      params: { includeModels: false },
     });
-    const frames = (await got) as Array<{ id: number; result?: unknown }>;
+    await post(connId, {
+      jsonrpc: '2.0',
+      id: 220,
+      method: '_qwen/workspace/voice',
+      params: { includeModels: 'no' },
+    });
+    const frames = (await got) as Array<{
+      id: number;
+      result?: unknown;
+      error?: { code: number; message: string };
+    }>;
     expect(frames[0]).toMatchObject({
       id: 219,
       result: {
@@ -9165,6 +9367,14 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         enabled: false,
       },
     });
+    expect(getSpy).toHaveBeenCalledWith(expect.anything(), {
+      includeModels: false,
+    });
+    expect(frames[1]).toMatchObject({
+      id: 220,
+      error: { code: -32602 },
+    });
+    getSpy.mockRestore();
   });
 
   it('dispatches _qwen/workspace/voice/set', async () => {
@@ -9740,12 +9950,15 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     // cancel (otherwise the bridge mediator is stuck forever). Retention is
     // observable as a SECOND cancel attempt during teardown.
     const calls: unknown[] = [];
+    const contexts: unknown[] = [];
     bridge.respondToSessionPermission = ((
       _s: string,
       _r: string,
       resp: unknown,
+      context: unknown,
     ) => {
       calls.push(resp);
+      contexts.push(context);
       throw new Error('mediator unavailable'); // vote AND every cancel fail
     }) as never;
     bridge.promptBehavior = async (_s, q) => {
@@ -9805,6 +10018,10 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       // would be exactly ONE cancel — so ≥2 is the retention invariant.
       expect(cancels.length).toBeGreaterThanOrEqual(2);
       expect(calls.length).toBeGreaterThanOrEqual(3);
+      expect(contexts[0]).not.toHaveProperty('abandonedPermission');
+      for (const context of contexts.slice(1)) {
+        expect(context).toMatchObject({ abandonedPermission: true });
+      }
     } finally {
       reader.close();
     }
@@ -9812,12 +10029,15 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
 
   it('client error response to a permission request → cancellation', async () => {
     let resolvedWith: unknown;
+    let resolvedContext: unknown;
     bridge.respondToSessionPermission = ((
       _s: string,
       _r: string,
       resp: unknown,
+      context: unknown,
     ) => {
       resolvedWith = resp;
+      resolvedContext = context;
       return true;
     }) as never;
     bridge.promptBehavior = async (_s, q) => {
@@ -9853,6 +10073,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     });
     await new Promise((r) => setTimeout(r, 50));
     expect(resolvedWith).toEqual({ outcome: { outcome: 'cancelled' } });
+    expect(resolvedContext).toMatchObject({ abandonedPermission: true });
   });
 
   it('DELETE without a connection id → 400', async () => {
@@ -10304,7 +10525,11 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         jsonrpc: '2.0',
         id: 57,
         method: '_qwen/session/tasks',
-        params: { sessionId: 'sess-1', includeWorkflows: true },
+        params: {
+          sessionId: 'sess-1',
+          includeWorkflows: true,
+          includeMonitorEvents: true,
+        },
       });
       const frames = await takeFrames(await streamRes, 2);
       expect(frames[1]).toMatchObject({
@@ -10312,22 +10537,22 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       });
       expect(bridge.lastSessionTasksOptions).toEqual({
         includeWorkflows: true,
+        includeMonitorEvents: true,
       });
     });
 
-    it.each([
-      { sessionId: 'sess-1', taskId: 'bg_1', owned: true, valid: true },
-      { sessionId: 'sess-1', taskId: '', owned: true, valid: false },
-      { sessionId: 'sess-1', taskId: 123, owned: true, valid: false },
-      {
-        sessionId: 'other-session',
-        taskId: 'bg_1',
-        owned: false,
-        valid: false,
-      },
+    it.each<[string, unknown, unknown, boolean, boolean]>([
+      ['sess-1', 'bg_1', undefined, true, true],
+      ['sess-1', 'bg_1', 32768, true, true],
+      ['sess-1', 'bg_1', 0, true, false],
+      ['sess-1', 'bg_1', 1.5, true, false],
+      ['sess-1', 'bg_1', '8k', true, false],
+      ['sess-1', '', undefined, true, false],
+      ['sess-1', 123, undefined, true, false],
+      ['other-session', 'bg_1', undefined, false, false],
     ])(
-      '_qwen/session/task_runtime validates ownership and task id: $sessionId / $taskId',
-      async ({ sessionId, taskId, owned, valid }) => {
+      '_qwen/session/task_runtime validates ownership, task id, and tailBytes: %s / %s / %s',
+      async (sessionId, taskId, tailBytes, owned, valid) => {
         const read = vi.spyOn(bridge, 'getSessionTaskRuntime');
         const connId = await initialize();
         const streamRes = openStream(connId);
@@ -10343,19 +10568,33 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
           jsonrpc: '2.0',
           id: 58,
           method: '_qwen/session/task_runtime',
-          params: { sessionId, taskId },
+          params: {
+            sessionId,
+            taskId,
+            ...(tailBytes !== undefined ? { tailBytes } : {}),
+          },
         });
         const frames = await takeFrames(await streamRes, 2);
         if (valid) {
           expect(frames[1]).toMatchObject({
             result: { sessionId, taskId, runtime: { outputTail: 'ready' } },
           });
-          expect(read).toHaveBeenCalledWith(sessionId, taskId);
+          expect(read).toHaveBeenCalledWith(
+            sessionId,
+            taskId,
+            ...(tailBytes !== undefined ? [{ tailBytes }] : []),
+          );
         } else {
           expect(frames[1]).toMatchObject({
             error: {
               code: -32602,
-              message: expect.stringContaining(owned ? 'taskId' : 'not owned'),
+              message: expect.stringContaining(
+                !owned
+                  ? 'not owned'
+                  : tailBytes !== undefined
+                    ? 'tailBytes'
+                    : 'taskId',
+              ),
             },
           });
           expect(read).not.toHaveBeenCalled();
@@ -10908,7 +11147,11 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         jsonrpc: '2.0',
         id: 58,
         method: '_qwen/session/artifacts',
-        params: { sessionId: 'sess-1' },
+        params: {
+          sessionId: 'sess-1',
+          turnId: 'turn-1',
+          turnIds: ['turn,2', 'turn-3'],
+        },
       });
       const frames = await takeFrames(await streamRes, 2);
       expect(frames[1]).toMatchObject({
@@ -10923,6 +11166,10 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       expect(bridge.lastArtifactListContext).toEqual({
         clientId: 'client-1',
         fromLoopback: true,
+      });
+      expect(bridge.lastArtifactListFilter).toEqual({
+        turnId: 'turn-1',
+        turnIds: ['turn,2', 'turn-3'],
       });
     });
 
@@ -10950,6 +11197,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
           metadata: { table: 'fact_orders' },
           retention: 'ephemeral',
           clientRetained: false,
+          turnId: 'turn-rpc-1',
           source: 'tool',
           trustedPublisher: true,
           clientId: 'forged-client',
@@ -10970,6 +11218,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         metadata: { table: 'fact_orders' },
         retention: 'ephemeral',
         clientRetained: false,
+        turnId: 'turn-rpc-1',
       });
       const artifact = bridge.lastAddedArtifact?.artifact as
         | Record<string, unknown>

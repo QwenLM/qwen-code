@@ -32,8 +32,18 @@ import {
   sanitizeTitle,
   modPromptTitleKey,
   tryGenerateSessionTitle,
+  tryGenerateSessionTitleFromHistory,
 } from './sessionTitle.js';
 import { content, modelText, userText } from '../test-utils/model-fixtures.js';
+
+const titleLogMocks = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../utils/debugLogger.js', () => ({
+  createDebugLogger: () => ({
+    debug: vi.fn(),
+    warn: titleLogMocks.warn,
+    error: vi.fn(),
+  }),
+}));
 
 interface MockOptions {
   fastModel?: string | undefined;
@@ -1299,6 +1309,52 @@ describe('tryGenerateSessionTitle', () => {
     expect(transcript.length).toBeLessThanOrEqual(1000);
   });
 
+  it('reserves the sample when the budget cut lands inside the latest user message', async () => {
+    // Straddle case: the latest user turn starts before the 1000-unit cut and
+    // ends after it. Dropping the `+ latestUser.text.length` term from
+    // latestSurvivesHead would treat it as fully retained and omit the sample,
+    // which is the wrong-language defect class this path exists to prevent.
+    const history: Content[] = [
+      userText(`Fix this trace: ${'Error: boom. '.repeat(45)}`),
+      modelText('Checking the stack.'),
+      userText(`请修复这个错误并补充回归测试。${'中文工作语言。'.repeat(60)}`),
+      modelText('好的，我来修复。'),
+    ];
+
+    let captured = '';
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history,
+      generateJsonResult: async (opts: unknown) => {
+        captured =
+          (opts as { contents: Content[] }).contents[0]?.parts?.[0]?.text ?? '';
+        return { title: '修复报错并补充回归测试' };
+      },
+    });
+
+    await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+      [],
+      new Set(),
+      { preferOpening: true },
+    );
+
+    const transcript =
+      captured.match(
+        /^Conversation so far:\n([\s\S]*)\n\nGenerate the session title now\./,
+      )?.[1] ?? '';
+    expect(transcript).toContain('User (language sample): 请修复这个错误');
+    // Pin the straddle itself, not just the sample: the retained excerpt must
+    // reach the latest turn's own `User: ` role prefix, and the budget must be
+    // fully consumed so that turn is cut off mid-message. Asserting only the
+    // sample would let a longer opening push the turn entirely past the cut,
+    // where the bare-offset mutant also emits a sample and the case silently
+    // stops discriminating. These two fail loudly on that fixture drift.
+    expect(transcript).toContain('User: 请修复这个错误');
+    expect(transcript.length).toBe(1000);
+  });
+
   it('omits the language sample when the opening already carries the latest user message', async () => {
     let captured = '';
     const { config } = makeConfig({
@@ -1580,5 +1636,178 @@ describe('normalizeForEchoCompare', () => {
     expect(normalizeForEchoCompare('Fix login button styling')).not.toBe(
       normalizeForEchoCompare('Fix login button on mobile'),
     );
+  });
+});
+
+describe('tryGenerateSessionTitleFromHistory', () => {
+  it('returns a structured no_client outcome when the base LLM client throws uninitialized', async () => {
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      generateJsonResult: { title: 'Should not generate' },
+    });
+    (config.getBaseLlmClient as ReturnType<typeof vi.fn>).mockImplementation(
+      () => {
+        throw new Error(
+          'BaseLlmClient not initialized. Ensure authentication has occurred and ContentGenerator is ready.',
+        );
+      },
+    );
+
+    titleLogMocks.warn.mockClear();
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      DIALOG_HISTORY,
+      new AbortController().signal,
+      { allowMainModelFallback: true },
+    );
+
+    expect(outcome).toEqual({ ok: false, reason: 'no_client' });
+    // The swallowed throw must leave a trace for oncall, not vanish silently.
+    expect(titleLogMocks.warn).toHaveBeenCalledWith(
+      expect.stringContaining('BaseLlmClient not initialized'),
+    );
+  });
+
+  it('keeps empty_history precedence over no_client for thin history', async () => {
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      generateJsonResult: { title: 'Should not generate' },
+    });
+    (config.getBaseLlmClient as ReturnType<typeof vi.fn>).mockImplementation(
+      () => {
+        throw new Error('BaseLlmClient not initialized.');
+      },
+    );
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      [{ role: 'user', parts: [{ text: 'only one entry' }] }],
+      new AbortController().signal,
+      { allowMainModelFallback: true },
+    );
+
+    expect(outcome).toEqual({ ok: false, reason: 'empty_history' });
+  });
+
+  it('prefers the fast model when configured even with allowMainModelFallback', async () => {
+    const { config, generateJson } = makeConfig({
+      fastModel: 'qwen-turbo',
+      generateJsonResult: { title: 'Debug sidebar rename flow' },
+    });
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      DIALOG_HISTORY,
+      new AbortController().signal,
+      { allowMainModelFallback: true },
+    );
+
+    expect(outcome).toEqual({
+      ok: true,
+      title: 'Debug sidebar rename flow',
+      modelUsed: 'qwen-turbo',
+    });
+    expect(generateJson).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'qwen-turbo' }),
+    );
+  });
+
+  it('falls back to the main model when fast model is unset and allowMainModelFallback is true', async () => {
+    const { config, generateJson } = makeConfig({
+      fastModel: undefined,
+      generateJsonResult: { title: 'Fix mobile login button' },
+    });
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      DIALOG_HISTORY,
+      new AbortController().signal,
+      { allowMainModelFallback: true },
+    );
+
+    expect(outcome).toEqual({
+      ok: true,
+      title: 'Fix mobile login button',
+      modelUsed: 'qwen-plus',
+    });
+    expect(generateJson).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'qwen-plus' }),
+    );
+  });
+
+  it('does not require LlmClient when reading caller-supplied history', async () => {
+    const { config } = makeConfig({
+      fastModel: undefined,
+      generateJsonResult: { title: 'Inspect cold session transcript' },
+    });
+    (config.getLlmClient as ReturnType<typeof vi.fn>).mockReturnValue(
+      undefined,
+    );
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      DIALOG_HISTORY,
+      new AbortController().signal,
+      { allowMainModelFallback: true },
+    );
+
+    expect(outcome).toEqual({
+      ok: true,
+      title: 'Inspect cold session transcript',
+      modelUsed: 'qwen-plus',
+    });
+  });
+
+  it('returns no_fast_model when allowMainModelFallback is false and fast model is unset', async () => {
+    const { config, generateJson } = makeConfig({
+      fastModel: undefined,
+      generateJsonResult: { title: 'Should not run' },
+    });
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      DIALOG_HISTORY,
+      new AbortController().signal,
+    );
+
+    expect(outcome).toEqual({ ok: false, reason: 'no_fast_model' });
+    expect(generateJson).not.toHaveBeenCalled();
+  });
+
+  it('returns no_model when allowMainModelFallback is true and neither fast nor main model is configured', async () => {
+    const { config, generateJson } = makeConfig({
+      fastModel: undefined,
+      generateJsonResult: { title: 'Should not run' },
+    });
+    (config.getModel as ReturnType<typeof vi.fn>).mockReturnValue('');
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      DIALOG_HISTORY,
+      new AbortController().signal,
+      { allowMainModelFallback: true },
+    );
+
+    expect(outcome).toEqual({ ok: false, reason: 'no_model' });
+    expect(generateJson).not.toHaveBeenCalled();
+  });
+
+  it('returns no_client when BaseLlmClient is unavailable', async () => {
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      generateJsonResult: { title: 'Should not run' },
+    });
+    (config.getBaseLlmClient as ReturnType<typeof vi.fn>).mockReturnValue(
+      undefined,
+    );
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      DIALOG_HISTORY,
+      new AbortController().signal,
+      { allowMainModelFallback: true },
+    );
+
+    expect(outcome).toEqual({ ok: false, reason: 'no_client' });
   });
 });

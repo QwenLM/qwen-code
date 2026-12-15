@@ -16,12 +16,12 @@ import {
   assertWorktreeRootContainment,
   parseWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
-import { isWithinRoot } from '../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   canonicalizeWorkspace,
   canonicalizeWorkspaceAsync,
 } from './acp-session-bridge.js';
-import { parseCallerSuppliedSessionId } from '../config/session-id.js';
+import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import type { SendBridgeError } from './server/error-response.js';
 import { tryReadRuntimeWorktreeRoot } from './server/worktree-root.js';
 import { createWorkspaceRuntimeSessionService } from './workspace-runtime-storage.js';
@@ -105,15 +105,28 @@ export function resolveWorkspaceEntryBySelector(
 
   const exact = registry.getEntryByWorkspaceCwd(selector);
   if (exact) return exact;
+  const entries = registry.listEntries();
   if (path.isAbsolute(selector) && !isUncPath(selector)) {
     try {
       const canonicalSelector = canonicalizeWorkspace(selector);
       const canonicalMatch = registry.getEntryByWorkspaceCwd(canonicalSelector);
       if (canonicalMatch) return canonicalMatch;
-      for (const candidate of registry.listEntries()) {
-        if (
-          canonicalizeWorkspace(candidate.workspaceCwd) === canonicalSelector
-        ) {
+      const normalizedCanonical =
+        normalizePortableAbsolutePath(canonicalSelector);
+      const normalizedCanonicalMatch = entries.find(
+        (candidate) =>
+          normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+          normalizedCanonical,
+      );
+      if (normalizedCanonicalMatch) return normalizedCanonicalMatch;
+      for (const candidate of entries) {
+        let canonical: string;
+        try {
+          canonical = canonicalizeWorkspace(candidate.workspaceCwd);
+        } catch {
+          continue;
+        }
+        if (canonical === canonicalSelector) {
           return candidate;
         }
       }
@@ -122,13 +135,11 @@ export function resolveWorkspaceEntryBySelector(
     }
   }
   const normalizedSelector = normalizePortableAbsolutePath(selector);
-  return registry
-    .listEntries()
-    .find(
-      (candidate) =>
-        normalizePortableAbsolutePath(candidate.workspaceCwd) ===
-        normalizedSelector,
-    );
+  return entries.find(
+    (candidate) =>
+      normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+      normalizedSelector,
+  );
 }
 
 export function isPortableAbsolutePath(value: string): boolean {
@@ -230,31 +241,43 @@ export async function resolveWorkspaceEntryBySelectorAsync(
 
   const exact = registry.getEntryByWorkspaceCwd(selector);
   if (exact) return exact;
+  const entries = registry.listEntries();
   if (path.isAbsolute(selector) && !isUncPath(selector)) {
     try {
       const canonicalSelector = await canonicalizeWorkspaceAsync(selector);
       const canonicalMatch = registry.getEntryByWorkspaceCwd(canonicalSelector);
       if (canonicalMatch) return canonicalMatch;
-      for (const candidate of registry.listEntries()) {
-        if (
-          (await canonicalizeWorkspaceAsync(candidate.workspaceCwd)) ===
-          canonicalSelector
-        ) {
-          return candidate;
-        }
-      }
+      const normalizedCanonical =
+        normalizePortableAbsolutePath(canonicalSelector);
+      const normalizedCanonicalMatch = entries.find(
+        (candidate) =>
+          normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+          normalizedCanonical,
+      );
+      if (normalizedCanonicalMatch) return normalizedCanonicalMatch;
+      // Fallback only for registries holding uncanonicalized candidate paths;
+      // canonicalize in parallel to avoid N serial realpath round-trips,
+      // isolating per-candidate errors so one unreadable entry cannot hide a
+      // healthy match.
+      const canonicals = await Promise.all(
+        entries.map((candidate) =>
+          canonicalizeWorkspaceAsync(candidate.workspaceCwd).catch(
+            () => undefined,
+          ),
+        ),
+      );
+      const matchIndex = canonicals.indexOf(canonicalSelector);
+      if (matchIndex !== -1) return entries[matchIndex];
     } catch {
       // Fall through to lexical matching for unavailable paths.
     }
   }
   const normalizedSelector = normalizePortableAbsolutePath(selector);
-  return registry
-    .listEntries()
-    .find(
-      (candidate) =>
-        normalizePortableAbsolutePath(candidate.workspaceCwd) ===
-        normalizedSelector,
-    );
+  return entries.find(
+    (candidate) =>
+      normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+      normalizedSelector,
+  );
 }
 
 export async function resolveWorkspaceEntryFromParamAsync(
@@ -403,9 +426,19 @@ export function sendWorkspaceRuntimeUnavailable(
   });
 }
 
-// Shared bounds of the plural batch routes (`POST /sessions/catalog`,
-// `POST /sessions/live-state`).
+// Shared bounds of the disk-scanning plural batch routes, with a higher bound
+// for `POST /sessions/catalog`.
 export const MAX_BATCH_WORKSPACES = 20;
+export const MAX_CATALOG_BATCH_WORKSPACES = 64;
+
+/**
+ * Maximum workspace selectors accepted by `POST /sessions/live-state`.
+ * Unlike disk-scanning batch routes (`POST /sessions/catalog`,
+ * `POST /sessions/restart-recovery`), `POST /sessions/live-state` reads only
+ * in-memory bridge state, so matching `MAX_AUTOFIX_PR_WATCHES_BATCH_WORKSPACES`
+ * eliminates split-chunk duplicate POSTs on multi-workspace (>20) daemons.
+ */
+export const MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES = 100;
 export const MAX_SELECTOR_CHARS = 4096;
 export const MAX_MEMBER_BYTES = 512 * 1024;
 
@@ -983,6 +1016,35 @@ export function realpathAsync(target: string): Promise<string> {
       else resolve(resolved);
     });
   });
+}
+
+export async function canonicalizeIfPresentAsync(
+  candidate: string,
+): Promise<string> {
+  const resolved = path.resolve(candidate);
+  try {
+    return await fs.promises.realpath(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+export async function canonicalizeExistingAncestorAsync(
+  candidate: string,
+): Promise<string> {
+  let ancestor = path.resolve(candidate);
+  const missingTail: string[] = [];
+  while (true) {
+    try {
+      return path.join(await fs.promises.realpath(ancestor), ...missingTail);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) throw error;
+      missingTail.unshift(path.basename(ancestor));
+      ancestor = parent;
+    }
+  }
 }
 
 export function createDaemonTelemetryWorkspaceResolver(

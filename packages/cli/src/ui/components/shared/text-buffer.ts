@@ -5,12 +5,12 @@
  */
 
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import type { EditorType } from '@qwen-code/qwen-code-core/utils/editor.js';
 import {
-  createDebugLogger,
-  unescapePath,
   escapePath,
-  type EditorType,
-} from '@qwen-code/qwen-code-core';
+  unescapePath,
+} from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
   toCodePoints,
   cpLen,

@@ -2,12 +2,12 @@
 
 [English](2026-12-08-oss-export-transcript-renderer.md) | [简体中文](2026-12-08-oss-export-transcript-renderer.zh-CN.md)
 
-**Status:** Proposed
+**Status:** Implemented ([#19469](https://github.com/QwenLM/qwen-code/pull/19469), npm removal in [#19568](https://github.com/QwenLM/qwen-code/pull/19568))
 **Date:** 2026-12-08
 
 ## Problem Statement
 
-Exported HTML chat transcripts load their runtime bundle (`export-transcript-document.js`, ~2.19 MB) and scoped stylesheet (`export-transcript-document.css`, ~1.93 MB) externally with `sha384` Subresource Integrity (SRI) and `crossorigin="anonymous"`. Today those assets are bundled into the `@qwen-code/qwen-code` npm tarball and loaded from `unpkg.com`:
+Exported HTML chat transcripts load their runtime bundle (`export-transcript-document.js`, ~2.19 MB) and scoped stylesheet (`export-transcript-document.css`, ~1.93 MB) externally with `sha384` Subresource Integrity (SRI) and `crossorigin="anonymous"`. Before the OSS migration, those assets were bundled into the `@qwen-code/qwen-code` npm tarball and loaded from `unpkg.com`:
 
 ```text
 https://unpkg.com/@qwen-code/qwen-code@<version>/export-transcript-document.{js,css}
@@ -42,7 +42,7 @@ Inlining the renderer back into exported HTML files is not viable: at ~4.1 MB co
 2. **Decouple export renderer hosting from npm and unpkg** by publishing `export-transcript-document.{js,css}` directly to Aliyun OSS during `release.yml` before the GitHub Release is created.
 3. **Use content-addressed, immutable URLs** derived directly from each asset's `sha384` digest so URL and SRI integrity are mathematically bound and unchanged assets (especially CSS) deduplicate automatically across releases.
 4. **Preserve zero-regression security and compatibility:** keep strict CSP, `sha384` SRI, `crossorigin="anonymous"`, `file://` local opening (`Origin: null` CORS), delegated builds, and legacy exported HTML files intact.
-5. **Keep the npm tarball unchanged during transition** so existing consumers and scripts that read `export-transcript-document.{js,css}` from the npm package or unpkg do not break.
+5. **Keep the npm tarball unchanged during transition** so existing consumers and scripts that read `export-transcript-document.{js,css}` from the npm package or unpkg do not break. _(Landed: `v0.29.7` was the last npm version carrying both assets; PR #19568 removed them afterward.)_
 
 ## Scope Boundaries
 
@@ -53,11 +53,11 @@ Inlining the renderer back into exported HTML files is not viable: at ~4.1 MB co
 - Adding OSS publication and verification to `.github/workflows/release.yml` before publishing npm packages or creating the GitHub Release.
 - Updating `.github/workflows/release-vscode-companion.yml` (`Verify published export renderer`) to verify the OSS URLs (including CORS header and byte-for-byte `cmp`) with a short bounded retry (~60s instead of 40m).
 - Updating unit, contract, and workflow meta-tests affected by the URL format and workflow definitions.
+- Removing `export-transcript-document.{js,css}` from the `@qwen-code/qwen-code` npm tarball (~4.1 MB reduction). _(Landed in PR #19568 after `v0.29.7`; delegated builds must pin a version that publishes both assets — 0.23.3 through `v0.29.7`.)_
 
 ### Out of Scope (Follow-Up Work)
 
 - Provisioning a custom global CDN domain in front of `qwen-code-assets`. A change of host must update URL generation, the publisher, preview validation, and Web Shell CSP together.
-- Removing `export-transcript-document.{js,css}` from the `@qwen-code/qwen-code` npm tarball (~4.1 MB reduction; deferred until after a clean transition window — track with a dedicated follow-up GitHub issue once this change lands).
 - Changing the `EXPORT_TRANSCRIPT_RENDERER_VERSION` format (`<semver>+<16-hex-build-id>`) or the V1/V2 transcript envelope schema.
 - Modifying `integration-tests/chat-transcript-document.test.ts`'s pinned `0.28.3` legacy compatibility test (which intentionally verifies a historical pre-V2 renderer from unpkg/npm).
 
@@ -151,14 +151,14 @@ Use fast OSS verification for releases from migrated refs:
 
 ## Design Decisions and Rationale
 
-| Decision                             | Choice                                                                  | Rationale                                                                                                                                                                                                               |
-| :----------------------------------- | :---------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| URL key                              | `sha384-<hex32>` derived from SRI                                       | Mathematically binds the OSS URL to SRI for locally-built published assets; delegated builds keep the version-keyed unpkg URL; deduplicates unchanged CSS across releases; safe for `immutable` 1-year browser caching. |
-| Release host                         | `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer` | One fixed host across the build, publisher, preview, and CSP.                                                                                                                                                           |
-| Upload placement                     | `release.yml` `publish` job, before npm publication                     | Keeps both npm and GitHub users from receiving a release before the renderer is available.                                                                                                                              |
-| Verification placement               | Keep in `release-vscode-companion.yml` `prepare`                        | With 0s propagation delay, verification finishes in ~2s; keeping it in `prepare` fails fast before launching 5 build runners.                                                                                           |
-| npm tarball contents                 | Keep `export-transcript-document.{js,css}` during transition            | Avoids breaking any existing script, mirror, or test that still reads those files from the npm package. Can be cleanly removed in a follow-up PR.                                                                       |
-| `EXPORT_TRANSCRIPT_RENDERER_VERSION` | Keep `<semver>+<16-hex-build-id>`                                       | Preserves envelope schema, `document-main.tsx` version guard, and `export-artifact-contract.test.ts` without churn.                                                                                                     |
+| Decision                             | Choice                                                                             | Rationale                                                                                                                                                                                                               |
+| :----------------------------------- | :--------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| URL key                              | `sha384-<hex32>` derived from SRI                                                  | Mathematically binds the OSS URL to SRI for locally-built published assets; delegated builds keep the version-keyed unpkg URL; deduplicates unchanged CSS across releases; safe for `immutable` 1-year browser caching. |
+| Release host                         | `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer`            | One fixed host across the build, publisher, preview, and CSP.                                                                                                                                                           |
+| Upload placement                     | `release.yml` `publish` job, before npm publication                                | Keeps both npm and GitHub users from receiving a release before the renderer is available.                                                                                                                              |
+| Verification placement               | Keep in `release-vscode-companion.yml` `prepare`                                   | With 0s propagation delay, verification finishes in ~2s; keeping it in `prepare` fails fast before launching 5 build runners.                                                                                           |
+| npm tarball contents                 | Keep `export-transcript-document.{js,css}` during transition; removed in PR #19568 | Avoided breaking existing scripts, mirrors, or tests during the transition; `v0.29.7` was the last npm version carrying both assets.                                                                                    |
+| `EXPORT_TRANSCRIPT_RENDERER_VERSION` | Keep `<semver>+<16-hex-build-id>`                                                  | Preserves envelope schema, `document-main.tsx` version guard, and `export-artifact-contract.test.ts` without churn.                                                                                                     |
 
 ## Constraints and Risks
 
@@ -193,7 +193,7 @@ Use fast OSS verification for releases from migrated refs:
 - [ ] `build.mjs` writes `export-transcript-renderer-manifest.json` alongside the built `.js` and `.css` assets.
 - [ ] `release.yml` uploads and verifies (HTTP 200 + `Access-Control-Allow-Origin: *` + `sha384`) the renderer assets before npm publication.
 - [ ] `release-vscode-companion.yml` verifies migrated releases within a shared 60-second retry budget; only pre-migration refs use unpkg.
-- [ ] `export-transcript-document.{js,css}` remain present in the `@qwen-code/qwen-code` npm package during the transition period, and a follow-up GitHub issue is filed to track removing them from the npm tarball after the transition window.
+- [x] `export-transcript-document.{js,css}` remained present in the `@qwen-code/qwen-code` npm package during the transition period (through `v0.29.7`); PR #19568 removed them from the npm tarball after the transition window.
 - [ ] Exported HTML files open cleanly from `file://` in Chromium with zero CSP or CORS errors.
 - [ ] All affected unit, contract, and workflow meta-tests pass.
 

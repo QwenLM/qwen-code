@@ -329,11 +329,17 @@ it sends the launch, then maps B's stream:
   turn past the tool's wait since PR #18974.
 - **No resend.** A never resends a launch. A request that fails after it was
   sent is reported as possibly started on B, as a dispatch that times out
-  mid-write is reported today. So v1 needs no idempotency key.
+  mid-write is reported today. A request that never connected (refused,
+  name not found, connect timeout) is reported as not started. So v1 needs
+  no idempotency key.
 - **Liveness.** B writes a keepalive every 15 seconds. A treats 60 seconds
   without a byte, a closed connection or a failed request as lost contact.
   The tool still waits at most five minutes for a first-turn result, as it
-  does for a local launch.
+  does for a local launch. A keeps its own timer for this, started when B
+  accepts the launch plus a few seconds for B's answer to arrive, so a
+  target that only sends keepalives cannot hold the caller's turn.
+  When the timer fires, the tool returns the same timeout result as a
+  local launch.
 - **Lost contact.**
   - A `first-turn` call that is still waiting returns an error saying the
     child may still be running on B, with its session id if known. If the
@@ -350,7 +356,12 @@ it sends the launch, then maps B's stream:
   launch.
 - **A's caps.** A bounds its open remote launches as if they ran locally:
   `serve.maxConcurrentSubSessionsPerCaller` per caller and
-  `serve.maxConcurrentSubSessionsTotal` in all.
+  `serve.maxConcurrentSubSessionsTotal` in all. As locally, a `first-turn`
+  launch stops counting once the tool call has its answer, while its record
+  keeps following B under the record cap.
+- **Delivery checks the caller.** A checks that the caller's workspace is
+  still trusted and active just before it delivers a remote completion, as
+  it does for a completion from another local workspace.
 
 ### Web Shell
 
@@ -364,8 +375,8 @@ generation identifies the registered runtime that accepted the launch.
 PR② returns remote rows only to clients that request support for them,
 with `includeRemoteSubSessions=true` on the session's task list. A row whose
 final status is unknown after lost contact carries `lostContact`. Its chip
-shows the link name and status. Tool results and completion text
-display the link name and session id as plain text. A later step can emit
+shows the link name and status. Until PR④, tool results and completion
+text display the link name and session id as plain text. PR④ links them with
 `qwen-remote-session://` links carrying the same binding. Older clients
 recognize only `qwen-session://` and cannot open a remote link locally.
 
@@ -376,12 +387,16 @@ recognize only `qwen-session://` and cannot open a remote link locally.
   of the runtime's generation guard, which is new whenever the workspace is
   registered again. The sub-session index uses the same id, so a remote
   record and B's listing agree.
-- Selecting a remote chip sends one `capabilities()` request to each saved
-  connection that the page may reach and holds a token for. A connection
-  matches when it lists a workspace with the record's id and generation.
-  Cached workspace lists are not used and no generation is stored, so a
-  re-registered workspace never matches a stale entry. This also works when A
-  and the browser reach B at different URLs, for example through a tunnel.
+- Selecting a remote chip sends a `capabilities()` request to the page's
+  daemon and each saved connection the page may reach, using each connection's
+  own token. A connection matches when it lists a workspace with the
+  record's id and generation.
+  Since PR④ the first match opens the panel, and only a miss waits for every
+  connection, up to its 5-second timeout. The panel's workspace path is the
+  one the match lists, so a link need not carry B's path.
+  Each lookup fetches the workspace list again, so re-registering a workspace
+  invalidates the old binding. This also works when A and the browser reach B
+  at different URLs, for example through a tunnel.
 - The match opens the session panel inside its own workspace connection to
   that origin, with the browser's token for it. Every load and reconnect of
   the child sends the expected `workspaceGeneration`. B checks it on the
@@ -392,16 +407,44 @@ recognize only `qwen-session://` and cannot open a remote link locally.
   access.
 - The panel is a view of B. Its file previews and turn outputs stay inside
   it and are not handed to the page's right panel, which belongs to A. The
-  tab is keyed by link name and session id, since A and B can hold the same
-  session id for the same workspace path.
+  tab is keyed by the resolved connection, workspace path, generation and
+  session id. Clicking a chip resolves its target before reusing a tab.
 - With no match, a notice names the linked daemon and
   asks the person to connect this browser to it. A catalog match on the
   session UUID alone is insufficient, even if only one connected daemon
   returns it.
 - The chip lists running rows only, so a remote child opens while it runs
-  or waits for an answer. Later steps add a remote session link that opens
-  it afterwards, and guidance for `local-only` approvals over a non-loopback
-  connection, where B refuses the vote with `remote_not_allowed`.
+  or waits for an answer. PR④ adds a remote session link that opens it
+  afterwards.
+- Under B's `local-only` policy, B refuses an approval from this browser
+  with `remote_not_allowed` unless the browser reaches B over loopback.
+  The approval card says why. Before a choice, it shows a quiet line when
+  the policy is `local-only` and the page reaches the daemon by a
+  non-loopback address (a hint only: a proxy on B's machine still counts as
+  local). After a refusal, which still raises the usual error notice, it
+  asks the person to approve on B's machine. The
+  allow options are then disabled and Reject sends a cancel, which
+  `local-only` accepts from any client. This applies to any Web Shell
+  connection to a `local-only` daemon, not only to remote panels.
+
+#### Remote session links
+
+- PR④ links a remote child the way a local one is linked: in the tool
+  result, which Web Shell shows as the model reads it, and in the
+  completion's display text. The link is
+  `qwen-remote-session://<link>/<session>?workspace=<id>&generation=<generation>`.
+  The completion's model text keeps the plain link name and session id.
+- Clicking it runs the same lookup as the chip, by workspace id and
+  generation. With no match, the notice uses the link name.
+- A remote panel's own content names sessions on B. Its `qwen-session://`
+  links open in another remote panel on the same connection, never on A.
+  A link into the panel's workspace keeps the panel's generation; a link to
+  another workspace on B opens without one, since its generation is
+  unknown. A `qwen-remote-session://` link inside the panel names a daemon
+  that B links to, and goes through the lookup like any other.
+- A remote panel's turns still raise browser notifications, but a click
+  only focuses the page, where the panel already is. The page's own
+  navigation would open the session id on A.
 
 ## Steps
 
@@ -418,14 +461,17 @@ recognize only `qwen-session://` and cannot open a remote link locally.
    - The proxy launcher, liveness and lost contact.
    - The approved binding on remote chip records and the legacy-client guard.
    - An end-to-end test with two daemons.
-3. **PR③ Web Shell.** Expose and verify the workspace generation on B's
-   browser API, then open the child from its chip.
+3. **PR③ Web Shell:** PR #19407 (merged). Expose and verify the workspace
+   generation on B's browser API, then open the child from its chip.
+4. **PR④ remote session links.** Link a remote child in its tool result and
+   completion, keep links and notifications inside a remote panel on B, and
+   open on the first matching connection.
+5. **`local-only` approval guidance.** The approval card explains a
+   `remote_not_allowed` refusal and lets the person reject from there.
 
 Later, each when needed:
 
 - the relay for a browser that cannot reach B, with #18776;
-- a remote session link that opens a finished child, and guidance for
-  `local-only` approvals over a non-loopback connection;
 - a caller-side cancel;
 - follow-ups and `/send` to a session on B;
 - a second transport for a target that only dials out;

@@ -624,6 +624,8 @@ class RuntimeBrokerServiceTest {
     void acquireClaimsAHandedBackMountAgain() {
         try (Fixture fixture = new Fixture(WORKSPACE_SCOPE)) {
             join(fixture.service.acquire("holder", "holder", "bootstrap", null, MOUNT_CLAIM));
+            assertEquals(0, fixture.transport.reclaimMountCalls.get(),
+                    "A fresh acquire already holds the mount and skips redundant reclaim");
             assertTrue(join(fixture.service.releaseMount("holder", "holder", MOUNT_CLAIM, null)));
             int before = fixture.transport.reclaimMountCalls.get();
             join(fixture.service.acquire("holder", "holder", "bootstrap", null, "re-drive"));

@@ -15,12 +15,13 @@ import {
 import type { getAdvertisedServeFeatures } from '../capabilities.js';
 import { MAX_UPLOAD_BYTES } from '../fs/index.js';
 import { acceptsGzip, GZIP_MIN_RESPONSE_BYTES } from '../gzip-response.js';
+import { matchesIfNoneMatch } from '../server/if-none-match.js';
 import {
   MAX_SKILL_ARCHIVE_BYTES,
   MAX_SKILL_ARCHIVE_EXPANDED_BYTES,
   MAX_SKILL_ARCHIVE_ENTRIES,
   MAX_SKILL_ARCHIVE_MANIFEST_BYTES,
-} from '../workspace-skill-management.js';
+} from '../skill-archive-limits.js';
 import {
   advertisedMaxPendingPromptsPerSession,
   advertisedMaxSessions,
@@ -31,6 +32,7 @@ import {
   type HostedHarnessCapabilities,
   type ServeOptions,
 } from '../types.js';
+import { MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES } from '../workspace-route-runtime.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -81,55 +83,6 @@ interface CachedCapabilitiesResponse {
   etag: string;
   jsonBuffer: Buffer;
   gzipBuffer: Buffer | undefined;
-}
-
-function stripWeakPrefix(tag: string): string {
-  return tag.startsWith('W/') ? tag.slice(2) : tag;
-}
-
-function matchesIfNoneMatch(
-  headerValue: string | undefined,
-  etag: string,
-): boolean {
-  if (!headerValue) return false;
-  const trimmed = headerValue.trim();
-  if (trimmed === '*') return true;
-  const target = stripWeakPrefix(etag);
-  // Quote-aware scan over comma-separated entity-tags (RFC 9110 §8.8.3) so a
-  // quoted tag containing `,*,` cannot be split into a wildcard match.
-  let pos = 0;
-  while (pos < trimmed.length) {
-    while (
-      pos < trimmed.length &&
-      (trimmed[pos] === ',' || trimmed[pos] === ' ' || trimmed[pos] === '\t')
-    ) {
-      pos += 1;
-    }
-    if (pos >= trimmed.length) break;
-    const start = pos;
-    if (trimmed.startsWith('W/', pos)) {
-      pos += 2;
-    }
-    if (trimmed[pos] === '"') {
-      const close = trimmed.indexOf('"', pos + 1);
-      if (close === -1) break;
-      const candidate = trimmed.slice(start, close + 1);
-      pos = close + 1;
-      while (
-        pos < trimmed.length &&
-        (trimmed[pos] === ' ' || trimmed[pos] === '\t')
-      ) {
-        pos += 1;
-      }
-      if (pos === trimmed.length || trimmed[pos] === ',') {
-        if (stripWeakPrefix(candidate) === target) return true;
-      }
-    }
-    while (pos < trimmed.length && trimmed[pos] !== ',') {
-      pos += 1;
-    }
-  }
-  return false;
 }
 
 export function registerCapabilitiesRoutes(
@@ -242,6 +195,12 @@ export function registerCapabilitiesRoutes(
             deps.maxPendingPromptsPerSession,
           ),
           sessionRestoreTimeoutMs: deps.sessionRestoreTimeoutMs,
+          ...(features.includes('workspace_session_live_state_batch')
+            ? {
+                maxSessionLiveStateBatchWorkspaces:
+                  MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
+              }
+            : {}),
           ...(features.includes('workspace_file_upload')
             ? { maxWorkspaceFileUploadBytes: MAX_UPLOAD_BYTES }
             : {}),

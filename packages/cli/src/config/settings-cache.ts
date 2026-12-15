@@ -153,17 +153,27 @@ function isEntryFresh(key: string, entry: CacheEntry): boolean {
 
 /**
  * Drop-in replacement for `loadSettings(workspaceDir)` on hot paths that use
- * its default options. Callers needing `LoadSettingsOptions` must keep using
- * `loadSettings()` directly.
+ * its default options (or only opt out of `loadEnvironment` for foreign
+ * workspace / worktree reads). Callers needing other `LoadSettingsOptions`
+ * must keep using `loadSettings()` directly.
  */
-export function loadSettingsCached(workspaceDir: string): LoadedSettings {
+export function loadSettingsCached(
+  workspaceDir: string,
+  options?: { skipLoadEnvironment?: boolean },
+): LoadedSettings {
   // Idempotent process-level latch (loadSettings runs it internally too);
   // running it up front makes the QWEN_HOME-derived paths below stable from
   // the very first call instead of only after the first miss.
   preResolveHomeEnvOverrides();
   const key = path.resolve(workspaceDir);
+  const skipLoadEnvironment = options?.skipLoadEnvironment === true;
+  // The two entries deliberately diverge in their SIDE EFFECTS, not just their
+  // contents: a skip-env read must never publish a worktree's `.env` into the
+  // shared process, so it can neither share an entry with nor be served from a
+  // read that did.
+  const cacheKey = skipLoadEnvironment ? `${key}\0skipEnv` : key;
 
-  const entry = cache.get(key);
+  const entry = cache.get(cacheKey);
   if (entry) {
     let isFresh = false;
     try {
@@ -178,12 +188,12 @@ export function loadSettingsCached(workspaceDir: string): LoadedSettings {
     }
     if (isFresh) {
       // Refresh LRU position (Map preserves insertion order).
-      cache.delete(key);
-      cache.set(key, entry);
+      cache.delete(cacheKey);
+      cache.set(cacheKey, entry);
       debugLogger.debug(`hit ${key}`);
       return entry.settings;
     }
-    cache.delete(key);
+    cache.delete(cacheKey);
   }
   debugLogger.debug(`miss ${key}`);
 
@@ -201,11 +211,16 @@ export function loadSettingsCached(workspaceDir: string): LoadedSettings {
 
   // Load errors (FatalConfigError etc.) propagate unchanged and uncached;
   // the stale entry was already dropped above.
-  const settings = loadSettings(key);
+  const settings = skipLoadEnvironment
+    ? loadSettings(key, {
+        consumeCorruptionEnvVars: true,
+        skipLoadEnvironment: true,
+      })
+    : loadSettings(key);
 
   if (preLoadSigs) {
     try {
-      cache.set(key, {
+      cache.set(cacheKey, {
         settings,
         fingerprint: {
           settingsFiles: preLoadSigs,
@@ -226,7 +241,7 @@ export function loadSettingsCached(workspaceDir: string): LoadedSettings {
       }
     } catch (error) {
       // Fail open: serve the freshly loaded settings uncached.
-      cache.delete(key);
+      cache.delete(cacheKey);
       debugLogger.warn(`caching failed for ${key}; serving uncached:`, error);
     }
   }

@@ -11,7 +11,7 @@ import {
   type ServeFeature,
   type ServeProtocolVersion,
   type ServeProtocolVersions,
-} from '@qwen-code/sdk/daemon';
+} from '@qwen-code/sdk/daemon/capabilities';
 
 export {
   SERVE_CAPABILITY_REGISTRY,
@@ -21,7 +21,7 @@ export {
   type ServeFeature,
   type ServeProtocolVersion,
   type ServeProtocolVersions,
-} from '@qwen-code/sdk/daemon';
+} from '@qwen-code/sdk/daemon/capabilities';
 
 /**
  * Per-deployment feature toggles surfaced through `/capabilities`.
@@ -106,6 +106,14 @@ export interface AdvertiseFeatureToggles {
   realtimeVoiceWebEnabled?: boolean;
   workspaceTrustHotReloadAvailable?: boolean;
   standaloneSessionsAvailable?: boolean;
+  sessionPrRefreshAvailable?: boolean;
+}
+
+export function isSessionPrRefreshEnabledByEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const raw = env['QWEN_SESSION_PR_REFRESH_MINUTES'];
+  return !(raw !== undefined && raw.trim() !== '' && Number(raw) === 0);
 }
 
 /**
@@ -180,6 +188,11 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     'standalone_session_options_v1',
     (toggles) => toggles.standaloneSessionsAvailable === true,
   ],
+  [
+    'session_pr_refresh',
+    (toggles) => toggles.sessionPrRefreshAvailable === true,
+  ],
+  ['session_pr_actions', (toggles) => toggles.hostedHarness !== true],
   ['mcp_workspace_pool', (toggles) => toggles.mcpPoolActive === true],
   ['mcp_pool_restart', (toggles) => toggles.mcpPoolActive === true],
   [

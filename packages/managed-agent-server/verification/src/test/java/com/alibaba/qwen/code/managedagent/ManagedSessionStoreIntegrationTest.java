@@ -1294,7 +1294,7 @@ class ManagedSessionStoreIntegrationTest {
                         .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
                                 token)
                         .param("workspaceId", WORKSPACE)
-                        .param("limit", "10"))
+                        .param("limit", "1000"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.transactions.length()").value(9))
                 .andExpect(jsonPath("$.transactions[0].journalRevision")
@@ -1316,6 +1316,13 @@ class ManagedSessionStoreIntegrationTest {
                 .andExpect(jsonPath("$.transactions[2].journalRevision")
                         .value(12))
                 .andExpect(jsonPath("$.hasMore").value(false));
+        mvc.perform(get(base + "/transactions")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                token)
+                        .param("workspaceId", WORKSPACE)
+                        .param("limit", "1001"))
+                .andExpect(status().isBadRequest());
     }
 
     private ObjectNode writerRequest(String writerId) {

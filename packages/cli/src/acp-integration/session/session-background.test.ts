@@ -25,6 +25,7 @@ import {
   textParts,
   channelWorkflowOrigin,
   setTestSession,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 
@@ -54,6 +55,7 @@ describe('Session', () => {
 
   describe('managed auto-memory', () => {
     it('recalls before the initial send and schedules background work after a successful turn', async () => {
+      pinLegacyLoop();
       const memoryPrompt = '<system-reminder>remember this</system-reminder>';
       const finalHistory: Content[] = [
         { role: 'user', parts: [{ text: 'hello' }] },
@@ -124,6 +126,7 @@ describe('Session', () => {
     });
 
     it("schedules no extraction or Dream after a channel's turn", async () => {
+      pinLegacyLoop();
       vi.mocked(mockChat.getHistoryShallow).mockReturnValue([
         { role: 'user', parts: [{ text: 'a comment' }] },
         { role: 'model', parts: [{ text: 'response' }] },
@@ -154,6 +157,7 @@ describe('Session', () => {
     });
 
     it('drives the prepared recall-mode transition before the per-turn reset on a fresh user turn', async () => {
+      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValue(createEmptyStream());
@@ -179,6 +183,7 @@ describe('Session', () => {
     });
 
     it('delivers refined recall after tool responses and records the completed tool', async () => {
+      pinLegacyLoop();
       const memoryPrompt = '<system-reminder>refined memory</system-reminder>';
       mockLlmClient.consumeManagedAutoMemoryRecall
         .mockResolvedValueOnce(null)
@@ -246,6 +251,7 @@ describe('Session', () => {
     });
 
     it('does not run managed memory for retries or failed turns', async () => {
+      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(createEmptyStream());
@@ -290,6 +296,7 @@ describe('Session', () => {
     });
 
     it('commits delivery after the final response attempt completes', async () => {
+      pinLegacyLoop();
       const delivery = {
         prompt: '<system-reminder>tree</system-reminder>',
         selectedDocs: [],
@@ -332,6 +339,7 @@ describe('Session', () => {
     });
 
     it('commits delivery when the user cancels after a response chunk', async () => {
+      pinLegacyLoop();
       const delivery = {
         prompt: '<system-reminder>tree</system-reminder>',
         selectedDocs: [],
@@ -384,6 +392,7 @@ describe('Session', () => {
     });
 
     it('resets managed-memory delivery state after stream compression', async () => {
+      pinLegacyLoop();
       const delivery = {
         prompt: '<system-reminder>tree</system-reminder>',
         selectedDocs: [],
@@ -424,6 +433,7 @@ describe('Session', () => {
     });
 
     it('discards delivery when the provider send fails', async () => {
+      pinLegacyLoop();
       const delivery = {
         prompt: '<system-reminder>tree</system-reminder>',
         selectedDocs: [],
@@ -453,6 +463,7 @@ describe('Session', () => {
     });
 
     it('discards delivery when the provider stream ends without a chunk', async () => {
+      pinLegacyLoop();
       const delivery = {
         prompt: '<system-reminder>tree</system-reminder>',
         selectedDocs: [],
@@ -482,6 +493,7 @@ describe('Session', () => {
     });
 
     it('discards chunks from an attempt superseded by a retry', async () => {
+      pinLegacyLoop();
       const delivery = {
         prompt: '<system-reminder>tree</system-reminder>',
         selectedDocs: [],
@@ -690,6 +702,7 @@ describe('Session', () => {
   ] as const)(
     'accounts for delegated work when a %s tool result returns (%s)',
     async (agentToolName, outcome) => {
+      pinLegacyLoop();
       const notStarted =
         outcome === 'validation_error' || outcome === 'pre_execution_cancelled';
       const reminder =

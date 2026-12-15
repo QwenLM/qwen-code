@@ -88,7 +88,10 @@ sleep 30
 
       const pending = execTrackedGhSubprocess(script, [], {
         cwd: dir,
-        timeout: 400,
+        // Keep the Node timeout above worst-case spawn-to-marker latency
+        // (~355–370 ms measured on macOS) so SIGTERM never kills the shell
+        // before it installs `trap '' TERM` and writes the marker.
+        timeout: 1_000,
         env: process.env,
         killGraceMs: 150,
       });
@@ -209,15 +212,17 @@ sleep 30
       const controller = new AbortController();
       const pending = execTrackedGhSubprocess(script, [], {
         cwd: dir,
-        timeout: 300,
+        // Keep the Node timeout above worst-case spawn-to-marker latency
+        // (~355–370 ms measured on macOS) so the marker is written before
+        // SIGTERM arrives; wait 1.5 s after the marker so the abort lands
+        // after the 1.0 s SIGTERM and before the 2.5 s SIGKILL escalation.
+        timeout: 1_000,
         env: process.env,
         signal: controller.signal,
         killGraceMs: 1_500,
       });
       const pid = Number(await waitForFile(marker));
-      // Wait just past the 300ms Node timeout (which sends SIGTERM to the
-      // trap-ignoring script) and abort well before the 1800ms SIGKILL escalation.
-      await new Promise((r) => setTimeout(r, 380));
+      await new Promise((r) => setTimeout(r, 1_500));
       controller.abort();
       const result = await pending;
 

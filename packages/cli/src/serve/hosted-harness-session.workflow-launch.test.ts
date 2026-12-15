@@ -20,6 +20,7 @@ import path from 'node:path';
 import supertest from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkflowStartCancelledError } from '@qwen-code/qwen-code-core/agents/runtime/workflow-runner.js';
+import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 
 describe('Hosted Harness Runtime turn takeover', () => {
@@ -57,6 +58,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
       childShaped = true,
       withBroker = false,
       toolProfile?: string,
+      createFields: Record<string, unknown> = {},
     ) {
       const server = await app(withBroker);
       const created = await headers(supertest(server).post('/session')).send({
@@ -65,6 +67,7 @@ describe('Hosted Harness Runtime turn takeover', () => {
         managedSessionStore: store(),
         ...(childShaped ? { lineage: CHILD_LINEAGE } : {}),
         ...(toolProfile === undefined ? {} : { toolProfile }),
+        ...createFields,
       });
       expect(created.status).toBe(200);
       const authorize = (request: supertest.Test) =>
@@ -143,6 +146,52 @@ describe('Hosted Harness Runtime turn takeover', () => {
       expect(replayed.status).toBe(202);
       expect(replayed.body.lastEventId).toBe(admitted.body.lastEventId);
       expect(state.workflow).toHaveBeenCalledTimes(1);
+      await authorize(supertest(server).delete(`/session/${SESSION_ID}`));
+    });
+
+    it("hands the Session's pinned instruction layers to the workflow turn", async () => {
+      const resources = LocalManagedSessionResourceStore.create({
+        runtimeBaseDir: state.root,
+        sessionKey: {
+          tenantId: 'tenant',
+          workspaceId: 'workspace',
+          sessionId: SESSION_ID,
+        },
+      });
+      const { server, authorize, send } = await workflowApp(
+        true,
+        false,
+        undefined,
+        {
+          workspaceInstructionsRef: await resources.publish(
+            'managed-workspace-instructions',
+            Buffer.from('PROJECT_RULES'),
+          ),
+          userInstructionsRef: await resources.publish(
+            'managed-user-instructions',
+            Buffer.from('BE_BRIEF'),
+          ),
+        },
+      );
+      expect((await send(workflowPrompt(), PROMPT_ID)).status).toBe(202);
+      await vi.waitFor(() => expect(state.workflow).toHaveBeenCalledTimes(1), {
+        timeout: settleTimeoutMs(),
+      });
+      expect(state.workflow).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userInstructions: 'BE_BRIEF',
+          workspaceInstructions: 'PROJECT_RULES',
+        }),
+      );
+      await vi.waitFor(
+        async () => {
+          const status = await authorize(
+            supertest(server).get(`/session/${SESSION_ID}/status`),
+          );
+          expect(status.body.hasActivePrompt).toBe(false);
+        },
+        { timeout: settleTimeoutMs() },
+      );
       await authorize(supertest(server).delete(`/session/${SESSION_ID}`));
     });
 

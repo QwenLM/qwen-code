@@ -14,10 +14,14 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   SessionTranscriptReader,
   clearSessionTranscriptIndexCacheEntriesForTest,
+  getSessionTranscriptIndexCacheStatsForTest,
   getSessionTranscriptPersistedIndexCacheDirForTest,
   getSessionTranscriptPersistedIndexCachePathForTest,
+  getSessionTranscriptTurnProjectionCachePathForTest,
   resetSessionTranscriptIndexCacheForTest,
   setSessionTranscriptPersistedIndexCacheMinBytesForTest,
+  setSessionTranscriptTurnProjectionModeHookForTest,
+  type TurnProjectionModeEvent,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
   SessionNotFoundError,
@@ -139,6 +143,101 @@ describe('daemon-local transcript routes persisted index cache trust boundary (R
     resetSessionTranscriptIndexCacheForTest();
     Storage.setRuntimeBaseDir(prevRuntimeDir);
     await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('titles an exact closed chapter only in its live owner and tolerates an unknown zone on reads', async () => {
+    const sessionId = '22222222-2222-4222-8222-222222222223';
+    const primaryCwd = path.join(tmpDir, 'title-primary');
+    const ownerCwd = path.join(tmpDir, 'title-owner');
+    await fs.mkdir(primaryCwd, { recursive: true });
+    await fs.mkdir(ownerCwd, { recursive: true });
+    const filePath = await writeSessionTranscript(ownerCwd, sessionId);
+    await fs.appendFile(
+      filePath,
+      [
+        { uuid: 'u2', parentUuid: 'a1', timestamp: '2026-12-07T01:00:00.000Z' },
+        { uuid: 'u3', parentUuid: 'u2', timestamp: '2026-12-08T00:00:00.000Z' },
+      ]
+        .map(
+          (turn) =>
+            JSON.stringify({
+              ...turn,
+              sessionId,
+              type: 'user',
+              message: { role: 'user', parts: [{ text: turn.uuid }] },
+            }) + '\n',
+        )
+        .join(''),
+    );
+    const primary = makeRuntime({
+      workspaceId: 'primary',
+      workspaceCwd: primaryCwd,
+      primary: true,
+      trusted: true,
+      runtimeBaseDir: runtimeDir,
+    });
+    const owner = makeRuntime({
+      workspaceId: 'owner',
+      workspaceCwd: ownerCwd,
+      primary: false,
+      trusted: true,
+      runtimeBaseDir: runtimeDir,
+    });
+    vi.mocked(owner.bridge.getSessionSummary).mockReturnValue({
+      sessionId,
+      workspaceCwd: ownerCwd,
+      createdAt: '2026-12-07T00:00:00.000Z',
+      clientCount: 1,
+      hasActivePrompt: false,
+    });
+    const generateTitle = vi.fn(async () => 'Earlier work');
+    owner.bridge.generateSessionChapterTitle = generateTitle;
+    const app = makeApp([primary, owner]);
+    for (const prefix of ['', '/workspaces/owner']) {
+      const index = await request(app)
+        .get(`${prefix}/session/${sessionId}/turn-index`)
+        .query({ chapterTimeZone: 'Unknown/Zone' })
+        .expect(200);
+      expect(index.body).toMatchObject({ totalTurns: 3 });
+      expect(index.body).not.toHaveProperty('chapters');
+    }
+
+    const titlePath = `/session/${sessionId}/turn-chapter-title`;
+    await request(app)
+      .post(titlePath)
+      .send({
+        firstTurnId: 'u1',
+        lastTurnId: 'u2',
+        chapterTimeZone: 'Unknown/Zone',
+      })
+      .expect(400);
+    for (const [firstTurnId, lastTurnId] of [
+      ['u1', 'u1'],
+      ['u2', 'u2'],
+      ['u3', 'u3'],
+    ]) {
+      await request(app)
+        .post(titlePath)
+        .send({ firstTurnId, lastTurnId, chapterTimeZone: 'UTC' })
+        .expect(200, { title: null });
+    }
+    expect(generateTitle).not.toHaveBeenCalled();
+    await request(app)
+      .post(titlePath)
+      .set('X-Qwen-Client-Id', 'client-1')
+      .send({ firstTurnId: 'u1', lastTurnId: 'u2', chapterTimeZone: 'UTC' })
+      .expect(200, { title: 'Earlier work' });
+    expect(generateTitle).toHaveBeenCalledExactlyOnceWith(
+      sessionId,
+      {
+        cacheKey: expect.stringMatching(/^[a-f0-9]{64}$/),
+        dialogue: JSON.stringify([
+          { user: 'hello', reply: 'reply' },
+          { user: 'u2' },
+        ]),
+      },
+      { clientId: 'client-1' },
+    );
   });
 
   it('never creates or populates the persisted index cache on untrusted secondary workspace routes', async () => {
@@ -338,5 +437,142 @@ describe('daemon-local transcript routes persisted index cache trust boundary (R
         )
       ).isFile(),
     ).toBe(true);
+  });
+
+  it('serves trusted HTTP turn-index and turn-hooks via compact projection disk_hit and incremental append without hydrating full indexCache', async () => {
+    const primaryCwd = path.join(tmpDir, 'compact-primary');
+    await fs.mkdir(primaryCwd, { recursive: true });
+    const sid = '55555555-5555-4555-8555-555555555551';
+    const filePath = await writeSessionTranscript(primaryCwd, sid);
+
+    const app = makeApp([
+      makeRuntime({
+        workspaceId: 'primary',
+        workspaceCwd: primaryCwd,
+        primary: true,
+        trusted: true,
+        runtimeBaseDir: runtimeDir,
+      }),
+    ]);
+
+    // Cold HTTP turn-index populates both .v4.json and .v4.proj.json.
+    const coldRes = await request(app).get(`/session/${sid}/turn-index`);
+    expect(coldRes.status).toBe(200);
+    expect(coldRes.body.totalTurns).toBe(1);
+    expect(
+      (
+        await fs.stat(
+          getSessionTranscriptTurnProjectionCachePathForTest(
+            runtimeDir,
+            filePath,
+          ),
+        )
+      ).isFile(),
+    ).toBe(true);
+
+    // Cold memory -> HTTP turn-index hits .v4.proj.json with 0 indexCache entries.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const modes: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) => modes.push(e));
+
+    const diskRes = await request(app).get(`/session/${sid}/turn-index`);
+    expect(diskRes.status).toBe(200);
+    expect(diskRes.body.totalTurns).toBe(1);
+    expect(modes.map((e) => e.mode)).toEqual(['disk_hit']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+
+    // Append a second turn + hook_lifecycle event, clear memory, and query HTTP
+    // turn-index + turn-hooks -> incremental compact append with 0 indexCache entries!
+    const prompt2Id = `${sid}########2`;
+    const appendedLines = [
+      JSON.stringify({
+        uuid: 'u2',
+        parentUuid: 'a1',
+        sessionId: sid,
+        timestamp: '2026-12-09T10:01:00.000Z',
+        type: 'user',
+        promptId: prompt2Id,
+        daemonPromptId: 'dp-http-2',
+        message: { role: 'user', parts: [{ text: 'second http turn' }] },
+      }),
+      JSON.stringify({
+        uuid: 'hk2',
+        parentUuid: 'u2',
+        sessionId: sid,
+        timestamp: '2026-12-09T10:01:01.000Z',
+        type: 'system',
+        subtype: 'ui_telemetry',
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'hook_lifecycle',
+            v: 1,
+            kind: 'hook',
+            sessionId: sid,
+            promptId: prompt2Id,
+            runtimeId: 'runtime',
+            agentId: null,
+            executionId: 'exec-http-2',
+            eventName: 'MessageDisplay',
+            hookType: 'command',
+            name: 'post-hook',
+            source: 'project',
+            startedAt: 2000,
+            phase: 'ended',
+            endedAt: 2010,
+            durationMs: 10,
+            outcome: 'success',
+          },
+        },
+      }),
+    ];
+    await fs.appendFile(filePath, `${appendedLines.join('\n')}\n`, 'utf8');
+
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    modes.length = 0;
+
+    const incTurnRes = await request(app).get(
+      `/workspaces/primary/session/${sid}/turn-index`,
+    );
+    expect(incTurnRes.status).toBe(200);
+    expect(incTurnRes.body.totalTurns).toBe(2);
+    expect(incTurnRes.body.turns[1].label).toBe('second http turn');
+    expect(modes.map((e) => e.mode)).toEqual(['incremental']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+
+    modes.length = 0;
+    const incHooksRes = await request(app).get(
+      `/workspaces/primary/session/${sid}/turns/${encodeURIComponent(prompt2Id)}/hooks`,
+    );
+    expect(incHooksRes.status).toBe(200);
+    expect(incHooksRes.body.totalExecutions).toBe(1);
+    expect(incHooksRes.body.coverage).toBe('recorded');
+    expect(modes.map((e) => e.mode)).toEqual(['memory_hit']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+
+    // The incremental branch discards writePersistedTurnHookProjection's boolean,
+    // so only a cold re-read proves the appended projection reached disk.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    modes.length = 0;
+    const coldTurnRes = await request(app).get(
+      `/workspaces/primary/session/${sid}/turn-index`,
+    );
+    expect(coldTurnRes.status).toBe(200);
+    expect(coldTurnRes.body.totalTurns).toBe(2);
+    expect(modes.map((e) => e.mode)).toEqual(['disk_hit']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+
+    // The hooks route builds its own reader per request; querying it first after
+    // a cache clear pins its projection wiring instead of reusing the memory
+    // entry the turn-index request above put there.
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    modes.length = 0;
+    const coldHooksRes = await request(app).get(
+      `/workspaces/primary/session/${sid}/turns/${encodeURIComponent(prompt2Id)}/hooks`,
+    );
+    expect(coldHooksRes.status).toBe(200);
+    expect(coldHooksRes.body.totalExecutions).toBe(1);
+    expect(coldHooksRes.body.coverage).toBe('recorded');
+    expect(modes.map((e) => e.mode)).toEqual(['disk_hit']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
   });
 });

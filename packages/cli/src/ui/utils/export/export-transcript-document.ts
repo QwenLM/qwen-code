@@ -18,6 +18,7 @@ import {
 import { SchemaValidator } from '@qwen-code/qwen-code-core/utils/schemaValidator.js';
 import { isInternalCodeModeToolResult } from '@qwen-code/qwen-code-core/transcriptRecords';
 import {
+  createStreamingChatRecordProjector,
   projectChatRecordsToDaemonTranscript,
   projectChatRecordsToDaemonTranscriptAsync,
 } from '@qwen-code/sdk/daemon/transcript';
@@ -118,6 +119,7 @@ type ExportPermissionOptionV1 = Pick<
 interface ExportTranscriptQuestionOptionV1 {
   label: string;
   description?: string;
+  recommended?: boolean;
   raw: null;
 }
 
@@ -383,6 +385,68 @@ export async function createExportTranscriptDocumentForHtmlAsync(
     ),
   );
   return holder.result!;
+}
+
+export interface StreamingExportTranscriptDocumentBuilder {
+  addRecord(record: unknown): void;
+  addExcludedInternalSystemCount(count: number): void;
+  finish(
+    sessionData: Pick<ExportSessionData, 'startTime' | 'metadata'>,
+    options: CreateExportTranscriptDocumentOptions,
+  ): Promise<ValidatedExportTranscriptDocumentForHtml>;
+}
+
+export function createStreamingExportTranscriptDocumentForHtml(
+  schemaVersion: 1 | 2,
+): StreamingExportTranscriptDocumentBuilder {
+  const diagnostics = new DiagnosticCounter();
+  const visibleRecordIds = new Set<string>();
+  let policyComplete = true;
+  const projector = createStreamingChatRecordProjector({
+    maxBlocks: EXPORT_TRANSCRIPT_LIMITS_V1.maxBlocks,
+  });
+
+  return {
+    addRecord(record: unknown): void {
+      const decision = applySingleRecordExportPolicy(
+        record,
+        diagnostics,
+        visibleRecordIds,
+      );
+      if (!decision.complete) {
+        policyComplete = false;
+      }
+      if (decision.project) {
+        projector.addRecord(record);
+      }
+    },
+    addExcludedInternalSystemCount(count: number): void {
+      if (count > 0) {
+        diagnostics.add('record_internal_excluded', 'info', count);
+      }
+    },
+    async finish(
+      sessionData: Pick<ExportSessionData, 'startTime' | 'metadata'>,
+      options: CreateExportTranscriptDocumentOptions,
+    ): Promise<ValidatedExportTranscriptDocumentForHtml> {
+      assertExportOptions(options);
+      await yieldExportEventLoop();
+      const projection = projector.finalize();
+      const holder: { result?: ValidatedExportTranscriptDocumentForHtml } = {};
+      await drainExportStepsAsync(
+        exportPipelineSteps(
+          sessionData,
+          options,
+          schemaVersion,
+          { records: [], visibleRecordIds, complete: policyComplete },
+          projection,
+          diagnostics,
+          holder,
+        ),
+      );
+      return holder.result!;
+    },
+  };
 }
 
 // Single source of the export wiring shared by the sync and async builders: the
@@ -746,6 +810,43 @@ function* validationPrefixSteps(
   yield () => assertNoForbiddenFields(record!);
 }
 
+function applySingleRecordExportPolicy(
+  record: unknown,
+  diagnostics: DiagnosticCounter,
+  visibleRecordIds: Set<string>,
+): { project: boolean; complete: boolean } {
+  if (!isRecord(record)) {
+    diagnostics.add('record_invalid', 'error');
+    return { project: false, complete: false };
+  }
+  const type = record['type'];
+  const subtype = record['subtype'];
+  const acceptedSystemSubtype =
+    type === 'system' &&
+    typeof subtype === 'string' &&
+    VISIBLE_SYSTEM_RECORD_SUBTYPES.has(subtype);
+  const internalCodeModeToolResult = isInternalCodeModeToolResult(record);
+  const visible =
+    type === 'user' ||
+    type === 'assistant' ||
+    (type === 'tool_result' && !internalCodeModeToolResult) ||
+    acceptedSystemSubtype;
+  if (visible || type === 'system' || internalCodeModeToolResult) {
+    const uuid = record['uuid'];
+    // The internal result projects no block of its own, but the replay
+    // machine stamps its uuid on the history-gap notice, which must survive.
+    if ((visible || internalCodeModeToolResult) && typeof uuid === 'string') {
+      visibleRecordIds.add(uuid);
+    }
+    if (type === 'system' && !acceptedSystemSubtype) {
+      diagnostics.add('record_internal_excluded', 'info');
+    }
+    return { project: true, complete: true };
+  }
+  diagnostics.add('record_unknown_excluded', 'error');
+  return { project: false, complete: false };
+}
+
 function applyRecordExportPolicy(
   records: readonly unknown[],
   diagnostics: DiagnosticCounter,
@@ -758,38 +859,17 @@ function applyRecordExportPolicy(
   const visibleRecordIds = new Set<string>();
   let complete = true;
   for (const record of records) {
-    if (!isRecord(record)) {
-      diagnostics.add('record_invalid', 'error');
+    const decision = applySingleRecordExportPolicy(
+      record,
+      diagnostics,
+      visibleRecordIds,
+    );
+    if (!decision.complete) {
       complete = false;
-      continue;
     }
-    const type = record['type'];
-    const subtype = record['subtype'];
-    const acceptedSystemSubtype =
-      type === 'system' &&
-      typeof subtype === 'string' &&
-      VISIBLE_SYSTEM_RECORD_SUBTYPES.has(subtype);
-    const internalCodeModeToolResult = isInternalCodeModeToolResult(record);
-    const visible =
-      type === 'user' ||
-      type === 'assistant' ||
-      (type === 'tool_result' && !internalCodeModeToolResult) ||
-      acceptedSystemSubtype;
-    if (visible || type === 'system' || internalCodeModeToolResult) {
+    if (decision.project) {
       projectionRecords.push(record);
-      const uuid = record['uuid'];
-      // The internal result projects no block of its own, but the replay
-      // machine stamps its uuid on the history-gap notice, which must survive.
-      if ((visible || internalCodeModeToolResult) && typeof uuid === 'string') {
-        visibleRecordIds.add(uuid);
-      }
-      if (type === 'system' && !acceptedSystemSubtype) {
-        diagnostics.add('record_internal_excluded', 'info');
-      }
-      continue;
     }
-    diagnostics.add('record_unknown_excluded', 'error');
-    complete = false;
   }
   return { records: projectionRecords, visibleRecordIds, complete };
 }
@@ -1036,6 +1116,7 @@ function sanitizeToolPreview(
               ...(option.description
                 ? { description: budget.plainText(option.description) }
                 : {}),
+              ...(option.recommended === true ? { recommended: true } : {}),
               raw: null,
             })),
             raw: null,

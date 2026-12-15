@@ -226,7 +226,8 @@ function isSystemNotificationContent(content: Content): boolean {
  * identically instead of re-deriving the rule. Without that, a trailing
  * notification hides the model entry from the caller's guard while the trim
  * hides the notification from detection, and both miss at once — see
- * `tailHoldsAnyFunctionCall` in `packages/cli/src/serve/prompt-terminal-ledger.ts`.
+ * `tailHoldsAnyFunctionCall` in `classifySessionPromptReconciliation`
+ * (`packages/core/src/services/session-prompt-reconciliation.ts`).
  *
  * @param history - Chat history in Gemini `Content[]` form, oldest first.
  * @param trailingSystemNotifications - Optional authoritative count of trailing

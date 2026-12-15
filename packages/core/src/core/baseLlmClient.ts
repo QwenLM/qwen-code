@@ -249,7 +249,10 @@ function budgetOutputTokensForWindow(
     contentGeneratorConfig?.contextWindowSize,
   ].find((v): v is number => typeof v === 'number' && v > 0);
   const room =
-    (declaredWindow ?? tokenLimit(model, 'input')) -
+    (declaredWindow ??
+      tokenLimit(model, 'input', {
+        baseUrl: contentGeneratorConfig?.baseUrl,
+      })) -
     // The operator's resolved estimate, not `DEFAULT_IMAGE_TOKEN_ESTIMATE`:
     // every other estimator on the send path uses it, and pricing a kept image
     // low here over-states the room, which is the 400 this budget exists to
@@ -465,6 +468,8 @@ function matchesSchemaFallbackArgs(
       Object.prototype.hasOwnProperty.call(properties, key),
     );
   }
+  // A schema that declares no properties has no key to match on, so strict
+  // validation above is the whole guard: any valid object is accepted.
   return true;
 }
 
@@ -955,17 +960,33 @@ export class BaseLlmClient {
     // the generator that sends the request, even when the target differs.
     const fellBackToSessionGenerator =
       contentGeneratorConfig === mainGeneratorConfig;
+    const isForeignRouteFallback =
+      fellBackToSessionGenerator &&
+      ((resolvedModel !== undefined &&
+        (resolvedModel.authType !== mainAuthType ||
+          (resolvedModel.baseUrl || undefined) !==
+            (mainBaseUrl || undefined))) ||
+        (selector?.authType !== undefined &&
+          mainAuthType !== undefined &&
+          selector.authType !== mainAuthType) ||
+        (requested.baseUrl !== undefined && requested.baseUrl !== mainBaseUrl));
+    const effectiveModel =
+      isForeignRouteFallback && this.config.getModel()
+        ? mainModel
+        : targetModel;
 
     return {
       contentGenerator,
       contentGeneratorConfig,
       retryAuthType,
       retryErrorCodes,
-      model: targetModel,
+      model: effectiveModel,
       contextWindowSize: fellBackToSessionGenerator
         ? undefined
         : (contentGeneratorConfig?.contextWindowSize ??
-          knownTokenLimit(targetModel, 'input')),
+          knownTokenLimit(effectiveModel, 'input', {
+            baseUrl: contentGeneratorConfig?.baseUrl,
+          })),
     };
   }
 

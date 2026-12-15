@@ -130,6 +130,7 @@ export const ASK_USER_QUESTION_PARAM_MULTI_SELECT = 'multiSelect';
 export const ASK_USER_OPTION_PARAM_LABEL = 'label';
 export const ASK_USER_OPTION_PARAM_DESCRIPTION = 'description';
 export const ASK_USER_OPTION_PARAM_PREVIEW = 'preview';
+export const ASK_USER_OPTION_PARAM_RECOMMENDED = 'recommended';
 
 // -- AskUserQuestionAsync --
 export const ASK_USER_ASYNC_TOOL_NAME = 'AskUserQuestionAsync';

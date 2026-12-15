@@ -12,6 +12,22 @@
 // The transcript build stubs this module. Exported HTML therefore falls back
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
+import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { CARE_MODE_MESSAGES_ZH_TW } from './care-mode/care-mode-messages.js';
+import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-messages.js';
+import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
+import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages.js';
+import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
+import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
+import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
+import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
+import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
+import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
+import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
+import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
+import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
+
 type MessageValue =
   | string
   | ((vars?: Record<string, string | number>) => string);
@@ -134,6 +150,20 @@ export const ZH_TW: Record<string, MessageValue> = {
   'remoteAccess.copied': '已複製。',
   'remoteAccess.copyFailed': '複製失敗，請顯示並選中內容後手動複製。',
 
+  'oauthSession.title': 'OAuth 登入會話',
+  'oauthSession.description': '透過第三方 OAuth 簽發的瀏覽器登入會話。',
+  'oauthSession.signedInAs': '目前登入身分',
+  'oauthSession.viaBearer':
+    '目前分頁透過 Bearer Token 認證，下方列出活躍的 OAuth 瀏覽器會話。',
+  'oauthSession.currentDevice': '目前會話',
+  'oauthSession.signOut': '登出',
+  'oauthSession.signOutOthers': '登出其他會話',
+  'oauthSession.revoke': '撤銷',
+  'oauthSession.noSessions': '目前沒有活躍的 OAuth 瀏覽器會話。',
+  'oauthSession.actionFailed': '無法更新 OAuth 會話。',
+  'oauthSession.provider': '身分提供者',
+  'oauthSession.expiresAt': '過期時間',
+
   'capacityChoice.persistenceUnconfirmed':
     '無法確認最後一輪被中斷內容是否已儲存。',
   'capacityChoice.title': '選擇要停止的工作區',
@@ -223,6 +253,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.refresh': '重新整理',
   'managed.empty': '暫無託管任務。',
   'managed.loading': '載入中…',
+  'managed.toolDetails.inputTooLarge': '參數過大，無法顯示。',
+  'managed.toolDetails.mediaOmitted': '結果中的圖片和檔案未顯示。',
   'managed.listLoadFailed': '託管會話載入失敗。',
   'managed.listRetry': '重新載入會話',
   'managed.errorDetails': (v) =>
@@ -246,6 +278,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.queue.claimed': '正在準備投遞',
   'managed.queue.blocked': '投遞需要恢復',
   'managed.queue.imagesIdleOnly': '請等待當前 Turn 結束後再傳送圖片。',
+  'managed.acp.attachments.imageUnsupported': '目前工作階段不支援圖片附件。',
+  'managed.acp.attachments.fileUnsupported': '目前工作階段不支援檔案附件。',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `檔案附件「${v?.name ?? ''}」無法作為 UTF-8 文字傳送。`,
   'managed.queue.placeholder': '向進行中的 Turn 補充訊息',
   'managed.runtime': '執行環境',
   'managed.unavailable': '當前 daemon 未啟用託管 Agent。',
@@ -268,6 +304,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.discarded': '已丟棄本次請求。草稿已放回輸入框。',
   'managed.newRequired': '請新建任務後傳送訊息。',
   'managed.truncated': '[詳情已截斷]',
+  'managed.userShell.timedOut': '已逾時',
+  'managed.userShell.exitCode': (v) => `退出碼：${v?.code}`,
   'managed.actions.title': '待處理請求',
   'managed.actions.root': '當前會話',
   'managed.actions.child': (v) => `子會話 · ${v?.session}`,
@@ -318,6 +356,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.result.unavailable': '儲存的位元組當前不可用。',
   'managed.result.downloadUnsupported':
     '此瀏覽器需要宿主接入，才能儲存流式下載。',
+  'managed.result.downloadTooLarge': (v) =>
+    `超過 ${v?.limit ?? ''} 的輸出需要支援流式下載的瀏覽器或宿主環境。`,
   'managed.result.previous': '上一頁',
   'managed.result.next': '下一頁',
   'managed.result.expired': '此輸出版本已過期。',
@@ -679,7 +719,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'githubPrs.reviewRequired': '需要審查',
   'githubPrs.checksPassing': '檢查通過',
   'githubPrs.checksFailing': '檢查失敗',
-  'githubPrs.checksPending': '檢查進行中',
+  'githubPrs.checksPending': '檢查待完成',
   'githubPrs.open': (v) => `在 GitHub 上開啟拉取請求 #${v?.number ?? ''}`,
   'sessionsOverview.bindPr': '繫結 PR',
   'sessionsOverview.bindPrPlaceholder': 'PR 編號或 URL',
@@ -723,6 +763,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.list_directory': '列出檔案',
   'toolName.lsp': 'LSP',
   'toolName.ask_user_question': '詢問使用者',
+  'toolName.ask_user_question_async': '非同步詢問使用者',
+  'toolName.wait_for_user_input': '等待使用者回覆',
   'toolName.cron_create': '建立定時任務',
   'toolName.cron_list': '定時任務列表',
   'toolName.cron_delete': '刪除定時任務',
@@ -747,6 +789,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.team_plan_approval': '團隊計劃審批',
   'toolName.loop_wakeup': '迴圈喚醒',
   'toolName.create_sub_session': '建立子會話',
+  'toolName.list_sub_sessions': '列出子會話',
+  'toolName.wait_sub_sessions': '等待子會話',
   'toolName.read_mcp_resource': '讀取 MCP 資源',
   'toolName.artifact': '產物',
   'toolName.record_artifact': '記錄產物',
@@ -769,6 +813,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.omni_transcribe_audio': '轉寫音訊',
   'toolName.omni_recall_media_memory': '召回媒體記憶',
   'toolName.display_image': '顯示圖片',
+  'toolName.prune_tool_result': '精簡工具結果',
   // web-shell-only wire aliases (see TOOL_DISPLAY_NAMES in toolFormatting.ts)
   'toolName.bash': '執行命令',
   'toolName.shell': 'Shell 命令',
@@ -1003,7 +1048,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'timeline.parallelAgentsDetail': (v) => `${v?.count ?? 0} 個並行智慧體`,
   'timeline.noActivity': '無活動',
   'timeline.sessionTimeline': '會話時間線',
+  'timeline.outline': '會話目錄',
+  'turn.failedCalls': (v) => `失敗 ${v?.count ?? 0} 次`,
   'timeline.turnPrefix': (v) => `第 ${v?.index ?? 0} 輪`,
+  'timeline.chapter': '會話章節',
+  'timeline.chapterTurns': (v) => `${v?.count ?? 0} 輪`,
   'timeline.currentTurn': '當前輪次',
   'timeline.kind.thought': '思考',
   'timeline.kind.commentary': '助手更新',
@@ -1050,6 +1099,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'artifact.field.updated': '更新時間',
   'artifact.field.tool': '工具',
   'artifact.field.toolCall': '工具呼叫',
+  'artifact.field.turn': '輪次',
+  'artifact.field.revision': '版本',
+  'artifact.field.content': '內容',
   'artifact.descriptionSection': '描述',
   'artifact.detailsSection': '詳情',
   'artifact.locationSection': '位置',
@@ -1213,6 +1265,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'composerAdd.trigger': '新增到訊息',
   'composerMobile.expand': '展開編輯',
   'composerMobile.advancedMode': '切換至高階模式',
+  'composerMobile.tapOrHold': '傳訊息或按住說話…',
   'composerMobile.simpleMode': '切換至簡潔模式',
   'composerMobile.hideKeyboard': '收起鍵盤',
   'composerMobile.collapseComposer': '收起輸入框',
@@ -1234,6 +1287,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'composerMobile.caretDown': '游標下移',
   'composerMobile.caretRight': '游標右移',
   'composerMobile.insertSlash': '插入斜線',
+  'composerMobile.insertAt': '插入 @',
   'composerMobile.stop': '停止',
   'composerMobile.attachments': (v) => `已新增附件/圖片：${v?.count ?? 0}`,
   'composerAdd.emptyState': '此處沒有可用的新增操作',
@@ -1386,6 +1440,7 @@ export const ZH_TW: Record<string, MessageValue> = {
 
 請把解釋寫成自包含單檔案 HTML（內聯 CSS，不引用外部資源）。語言要求：整頁必須用繁體中文寫作——每個標題、正文句子、列表項和標籤都用中文，不要混用其他語言。借鑑 ASD-STE100 受控句式：一句一個意思、主動語態、每句不超過 20 字（程式碼與識別符號按 1 詞計）、同一概念只用一個詞、條件寫在動作之前、三項以上用列表、不用比喻和感嘆號。程式碼、命令、路徑、配置鍵名原樣保留。內容覆蓋：每個問題的背景；每個選項的含義、差異、影響與風險；給出建議並說明理由。不要替我作答，也不要改動主會話。檔案儲存到 .qwen/tmp/ 下（例如 .qwen/tmp/ask-details.html），完成後回覆檔案路徑和一句話摘要。`,
   'askUser.multiHint': '可多選',
+  'askUser.recommended': '推薦',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} 個問題`,
   'askUser.selectAnswer': '選擇一個答案',
   'askUser.typePlaceholder': '輸入內容...',
@@ -1630,6 +1685,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'daemon.details.loading': '正在載入診斷資訊...',
   'daemon.details.failed': '診斷資訊載入失敗。',
   'daemon.refresh': '重新整理',
+  'daemon.pauseRefresh': '暫停重新整理',
+  'daemon.resumeRefresh': '恢復重新整理',
+  'daemon.autoRefreshPaused': '已暫停自動重新整理',
+  'daemon.copyDiagnostics': '複製診斷',
+  'daemon.diagnosticsCopied': '已複製',
   'daemon.loading': '正在載入 Daemon 狀態...',
   'daemon.loadFailed': '載入 Daemon 狀態失敗',
   'daemon.updatedAt': (v) => `更新於 ${v?.time ?? ''}`,
@@ -1657,7 +1717,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'daemon.runtime.channelDown': '離線',
   'daemon.runtime.startingUp': '執行時啟動中...',
   'daemon.runtime.startFailed': '執行時啟動失敗',
-  'daemon.runtime.channelWorker': '通道 Worker',
+  'daemon.runtime.channelWorker': '訊息通道 Worker',
   'daemon.runtime.channelWorkerRestarts': 'Worker 重啟次數',
   'daemon.runtime.memory': '記憶體 (RSS / 堆)',
   'daemon.transport.title': '傳輸',
@@ -1737,6 +1797,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'daemon.charts.tokensIn': '輸入',
   'daemon.charts.tokensOut': '輸出',
   'daemon.charts.peak': '峰值',
+  'daemon.charts.syncBarLabel': '聯動時間線',
+  'daemon.charts.syncLive': '即時',
+  'daemon.charts.syncComparing': '對比時刻',
+  'daemon.charts.syncPinned': '已鎖定',
+  'daemon.charts.syncHint': '懸停或輕點任意圖表以對齊全部時間線',
+  'daemon.charts.syncClear': '清除',
   'daemon.charts.concurrency.help':
     '每次取樣的實時負載:正在執行的 prompt、排隊中(已接受未派發)、活躍會話數。排隊數超過執行數即出現背壓。',
   'daemon.charts.requests.help':
@@ -1897,9 +1963,20 @@ export const ZH_TW: Record<string, MessageValue> = {
   'editor.connectionDisconnected': '連線已中斷，請在恢復後重試。',
   'editor.sessionLoading': '會話正在載入，請稍後再傳送。',
   'editor.processing': '處理中。新訊息會進入佇列。',
-  'editor.searchHint': 'ctrl+r 下一條 · tab 採納 · enter 傳送 · esc 取消',
+  'editor.searchHint': '↑/↓ 選擇 · tab 填入 · enter 傳送 · esc 取消',
   'editor.searchLabel': '歷史搜尋：',
   'editor.searchPlaceholder': '輸入以搜尋…',
+  'editor.historySection.pinned': '置頂',
+  'editor.historySection.frequent': '常用',
+  'editor.historySection.recent': '最近',
+  'editor.historyPin': '置頂',
+  'editor.historyUnpin': '取消置頂',
+  'editor.historySend': '立即傳送',
+  'editor.historyDelete': '從歷史中移除',
+  'editor.historyMore': '更多操作',
+  'editor.historyCancel': '取消',
+  'editor.historyDeletePrompt': '移除此條歷史？',
+  'editor.historyDeleteConfirm': '移除',
   'editor.newSessionSuggestionTitle': '這條訊息看起來像新話題',
   'editor.newSessionSuggestionStart': '在新會話傳送',
   'editor.btwSuggestionTitle': '這條訊息看起來像順帶一問',
@@ -2145,9 +2222,50 @@ export const ZH_TW: Record<string, MessageValue> = {
   'scheduledTasks.gate.hint':
     '每次定時觸發前在模型之外、從專案目錄執行。退出碼 0 且有輸出時喚醒會話，並把輸出作為資料附上；退出碼 0 且 stdout 為空則跳過本次觸發、不產生回合；非零退出只報告其 stderr，且只在閘門開始失敗時報告。只有在會話本身不經詢問就會執行這條命令時(已儲存的 Monitor(…) 或 Bash(…) 規則、只讀命令，或 auto/yolo 模式)才會無人值守執行，否則每次觸發都會被阻止。',
   'scheduledTasks.gate.cardPrefix': '閘門：',
+  'watchManagement.all': '全部',
+  'watchManagement.attention': '需關注',
+  'watchManagement.fixing': '修復中',
+  'watchManagement.normal': '正常監視',
+  'watchManagement.ended': '已結束',
+  'watchManagement.search': '搜尋編號、儲存庫或工作階段標題',
+  'watchManagement.noResults': '找不到符合的監視',
+  'prLinks.bound': '已綁定',
+  'prLinks.verify': 'Verify 監視',
+  'prLinks.unknown': '未知',
+  'prLinks.partial': '部分 PR 關聯或 Channel 歷史不可用。',
+  'prLinks.threads': '未解決審查討論串',
+  'prLinks.conflicts': '合併狀態',
+  'prLinks.history': '近期 Channel',
+  'prLinks.mergeable.mergeable': '可合併',
+  'prLinks.mergeable.conflicting': '有衝突',
+  'prLinks.lifecycle.link': '關聯任務（PR 關閉或合併時停用）',
+  'prLinks.lifecycle.pause': '暫停任務',
+  'prLinks.lifecycle.resume': '恢復任務',
+  'prLinks.lifecycle.stop': '停用並解除關聯',
+  'prLinks.lifecycle.stale': '任務狀態已變更，請重新整理後重試。',
+  'prLinks.lifecycle.unlinked': '未關聯',
+  'prLinks.role.fix': '自動修復',
+  'prLinks.role.review': '評審',
+  'prLinks.role.verify': '驗證',
+  'prLinks.state.active': '執行中',
+  'prLinks.state.paused': '已暫停',
+  'prLinks.state.closed': '已關閉',
+  'prLinks.state.merged': '已合併',
+  'autofixPrWatches.rowKind': '自動修復',
+  'watchManagement.here': '本工作階段',
+  'watchManagement.other': '其他工作階段',
+  'watchManagement.interval': (v) => `每 ${v?.minutes} 分鐘`,
+  'watchManagement.inPlace': '原地修復',
+  'watchManagement.worktree': '獨立工作樹',
+  'watchManagement.reply': '回覆留言',
+  'watchManagement.resolve': '解決審查討論串',
+  'watchManagement.on': '開',
+  'watchManagement.off': '關',
+  'watchManagement.passing': 'CI 通過',
+  'watchManagement.none': '無檢查',
   'autofixPrWatches.title': 'PR 監視',
   'autofixPrWatches.description':
-    '各工作區的 /autofix-pr 監視：每一輪做了什麼，哪些事在等你決定。',
+    '查看綁定會話、Verify 與 Autofix 監視及近期 GitHub Channel 事件。監視不等於正在執行。',
   'autofixPrWatches.empty':
     '還沒有 /autofix-pr 監視。在會話裡執行 /autofix-pr <PR> 即可開始。',
   'autofixPrWatches.loadFailed': '載入 PR 監視失敗',
@@ -2195,11 +2313,11 @@ export const ZH_TW: Record<string, MessageValue> = {
     `在新會話中執行 /autofix-pr stop ${v?.pr ?? ''} 以停止此監視`,
   'autofixPrWatches.resumeFailed': '恢復監視失敗',
   'autofixPrWatches.startFailed': '啟動 /autofix-pr 失敗',
-  'autofixPr.action.start': '自動修復',
+  'autofixPr.action.start': '監視並修復',
   'autofixPr.action.startHint': (v) =>
-    `在新會話中對 PR #${v?.number ?? ''} 啟動 /autofix-pr`,
+    `在新會話中持續監視 PR #${v?.number ?? ''}，自動修復 CI 失敗、處理審查意見並解決合併衝突`,
   'autofixPr.action.startInSessionHint': (v) =>
-    `在本會話中對 PR #${v?.number ?? ''} 啟動 /autofix-pr`,
+    `在本會話中持續監視 PR #${v?.number ?? ''}，自動修復 CI 失敗、處理審查意見並解決合併衝突`,
   'autofixPr.action.resume': '恢復監視',
   'autofixPr.action.resumeHint': (v) =>
     `恢復對 PR #${v?.number ?? ''} 的 /autofix-pr 監視`,
@@ -2209,7 +2327,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPr.action.needsHuman': (v) => `待決定 (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `開啟 PR #${v?.number ?? ''} 的 /autofix-pr 監視`,
-  'autofixPr.sessionTitle': (v) => `自動修復 PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `監視 PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': '新增 PR 監視',
   'autofixPr.dialog.workspace': '工作區',
   'autofixPr.dialog.prLabel': '拉取請求',
@@ -2228,11 +2346,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPr.dialog.instructions': '附加指令（可選）',
   'autofixPr.dialog.instructionsPlaceholder': '例如：不要修改公共 API',
   'autofixPr.dialog.cancel': '取消',
-  'autofixPr.dialog.submit': '啟動自動修復',
+  'autofixPr.dialog.submit': '開始監視',
   'autofixPr.dialog.openWatch': '檢視監視',
   'autofixPr.dialog.alreadyWatched': '該拉取請求已有正在執行的監視。',
   'autofixPr.error.workspaceUnavailable': '所選工作區不可用或未受信任。',
-  'autofixPr.menu.start': (v) => `在本會話中自動修復 PR #${v?.number ?? ''}`,
+  'autofixPr.menu.start': (v) => `在本會話中監視並修復 PR #${v?.number ?? ''}`,
   'autofixPr.menu.resume': (v) => `恢復監視 PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `檢視 PR #${v?.number ?? ''} 監視（${v?.status ?? ''}）`,
@@ -2355,6 +2473,10 @@ export const ZH_TW: Record<string, MessageValue> = {
     '跨源 iframe 中本地檔案訪問被禁用。請在獨立的瀏覽器標籤頁中開啟 Web Shell 再連線目錄。',
   'localFiles.blocker.unsupportedBrowser':
     '當前瀏覽器沒有 File System Access API。請使用 Chrome 或 Edge 連線本地目錄。',
+  'localFiles.blocker.mobileUnsupported':
+    '當前行動瀏覽器無法掛載本地目錄。請在桌面電腦上使用 Chrome 或 Edge 開啟 Web Shell。',
+  'localFiles.blocker.mobileInsecureContext':
+    '當前頁面不是安全上下文，瀏覽器不會授予本地檔案訪問權。請在 Android 上使用 Chrome 132+ 透過 https 開啟 Web Shell，或在桌面電腦上使用 Chrome 或 Edge（iOS 瀏覽器不支援目錄訪問）。',
   'localFiles.blocker.workspaceIneligible':
     '該會話的工作區不能託管本地目錄（不受信任或 live 工作區）。請改用受信任的普通工作區中的會話。',
   'localFiles.blocker.workspaceResolving': '尚不能確定該會話所屬的工作區。',
@@ -2473,6 +2595,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'turnOutputs.closeFileTree': '關閉檔案樹',
   'turnOutputs.artifactMissing': '工作區中未找到該檔案',
   'turnOutputs.artifactChanged': '登記後已被修改',
+  'turnOutputs.artifactReference': '參考',
+  'turnOutputs.artifactOversized': '檔案過大',
+  'turnOutputs.artifactContentUnavailable': '內容不可用',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path ? `工作區中未找到該檔案 · ${v.path}` : '工作區中未找到該檔案',
   'sidebar.label': '工作區側邊欄',
@@ -2512,6 +2637,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.pinnedSessions': '置頂',
   'sidebar.sessionSort': '會話排序',
   'sidebar.sessionDisplay': '顯示選項',
+  'sidebar.rowLayout': '會話佈局',
+  'sidebar.compactRows': '緊湊',
+  'sidebar.detailedRows': '詳細（雙行）',
   'sidebar.sortBy': '排序方式',
   'sidebar.sortActivity': '最近活動',
   'sidebar.sortUpdated': '更新時間',
@@ -2531,6 +2659,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.copySessionId': '複製會話 ID',
   'sidebar.copySessionIdFailed': '複製會話 ID 失敗',
   'sidebar.sessionIdCopied': '會話 ID 已複製',
+  'sidebar.copySessionLink': '複製會話連結',
+  'sidebar.sessionLinkCopied': '會話連結已複製',
+  'sidebar.sessionLinkCopyFailed': '複製會話連結失敗',
+  'sidebar.actionBusy': '操作進行中',
+  'sidebar.pullRequests': '拉取請求',
+  'sidebar.sessionDetails': '會話詳情',
   'sidebar.workspaceUntrusted': '未信任',
   'sidebar.manageWorkspaces': '管理工作區…',
   'sidebar.collapseAllWorkspaces': '收起所有工作區',
@@ -2722,6 +2856,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'update.failed': '未能完成更新，請檢查服務連線後重試。',
 
   'sidebar.daemonStatus': 'Daemon 狀態',
+  'sidebar.daemonStatusSummary': (v) =>
+    `Daemon 狀態 — ${v?.['status'] ?? ''}（${v?.['count'] ?? 0} 個問題）`,
+  'sidebar.daemonStatusLevelOnly': (v) =>
+    `Daemon 狀態 — ${v?.['status'] ?? ''}`,
   'sidebar.scheduledTasks': '定時任務',
   'sidebar.workflows': '工作流',
   'sidebar.goals': '目標',
@@ -2733,6 +2871,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.showAllSessions': '展開顯示',
   'sidebar.showMoreSessions': (v) => `再顯示 ${v?.['count'] ?? 0} 個`,
   'sidebar.subSessions': (v) => `${v?.['count'] ?? 0} 個子會話`,
+  'sidebar.parentSession': '父會話',
+  'sidebar.parentSessionNamed': (v) => `父會話：${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': '發生錯誤',
   'sidebar.collapseProject': '收起工作區',
   'sidebar.expandProject': '展開工作區',
   'sidebar.search': '搜尋會話',
@@ -2743,9 +2884,22 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.searchEmptyHint': '試試其他標題或會話中的文字。',
   'sidebar.searchRecentEmpty': '最近的會話會顯示在這裡。',
   'sidebar.searchPartialFailure': '部分會話暫時無法搜尋。',
+  'sidebar.searchStageMetadata': '正在比對標題、分支與 PR',
+  'sidebar.searchStageContent': '正在搜尋會話內容',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} 個工作區`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} 個檔案`,
+  'sidebar.searchStop': '停止',
+  'sidebar.searchStopped': '搜尋已停止。',
+  'sidebar.searchTimedOut': '部分工作區搜尋逾時，結果不完整。',
+  'sidebar.searchTruncated': '每個工作區僅搜尋最近 200 個會話。',
+  'sidebar.searchScopeAll': '全部工作區',
+  'sidebar.searchScopeCurrent': '目前工作區',
   'sidebar.searchNavigate': '選擇',
   'sidebar.searchOpen': '開啟',
   'sidebar.rename': '重新命名',
+  'sidebar.branch': '建立聊天分支',
   'sidebar.export': '匯出對話記錄',
   'sidebar.exportFailed': '匯出會話失敗',
   'sidebar.delete': '刪除',
@@ -2775,6 +2929,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.unarchiveFailed': '恢復會話失敗',
   'sidebar.loadFailed': '會話載入失敗，點選重試。',
   'sidebar.renameFailed': '重新命名會話失敗',
+  'sidebar.renameAiSuggest': 'AI 產生標題',
+  'sidebar.renameAiSuggesting': '正在產生標題…',
+  'sidebar.renameAiSuggestEmpty': '對話內容不足，無法產生標題',
+  'sidebar.renameAiSuggestTooLarge': '對話內容過大，無法產生標題',
+  'sidebar.renameAiSuggestFailed': '產生標題失敗',
   'sidebar.deleteFailed': '刪除會話失敗',
   'sidebar.newSessionFailed': '建立新會話失敗',
   'sidebar.switchFailed': '切換會話失敗',
@@ -2789,16 +2948,95 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.activityUnknown': '後臺活動狀態未知',
   'sidebar.waitingForApproval': '等待批准',
   'sidebar.waitingForApprovalShort': '待批准',
+  'sessionWatch.short.watching': '監視',
+  'sessionWatch.short.fixing': '修復',
+  'sessionWatch.short.retrying': '重試',
+  'sessionWatch.short.overdue': '逾期',
+  'sessionWatch.short.pending': '待查',
+  'sessionWatch.short.unknown': '未知',
+  'sessionWatch.watching': '監視中',
+  'sessionWatch.fixing': '修復中',
+  'sessionWatch.retrying': '待重試',
+  'sessionWatch.needsHuman': (v) => `人工 ${v?.count ?? 0}`,
+  'sessionWatch.overdue': '逾期未查',
+  'sessionWatch.pending': '待首查',
+  'sessionWatch.unknown': '監視未知',
+  'sessionWatch.unavailable': '監視狀態重新整理失敗，資料可能已過期',
   'sidebar.sessionPr': (v) => `拉取請求 #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `拉取請求 #${v?.number ?? ''}（共 ${v?.count ?? 0} 個）`,
+  'sidebar.sessionPrStateDraft': '草稿',
   'sidebar.sessionPrStateMerged': '已合入',
   'sidebar.sessionPrStateClosed': '已關閉',
   'sidebar.sessionPrConflict': '存在衝突',
   'sidebar.sessionPrCiFailed': 'CI 失敗',
   'sidebar.sessionPrCiFailedCount': (v) => `CI 失敗（${v?.count ?? 0}）`,
   'sidebar.sessionPrCiFailedMore': (v) => `另有 ${v?.count ?? 0} 項`,
+  'sidebar.sessionPrCiPending': '檢查待完成',
+  'sidebar.sessionPrRefresh': '重新整理',
+  'sidebar.sessionPrRefreshing': '正在重新整理…',
+  'sidebar.sessionPrRefreshFor': (v) => `重新整理 PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshingFor': (v) =>
+    `正在重新整理 PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshFailed': '重新整理失敗，仍顯示上一份快照。',
+  'sidebar.sessionPrActionsMenu': 'PR 操作',
+  'sidebar.sessionPrActionsMenuFor': (v) => `PR #${v?.['number'] ?? ''} 操作`,
+  'sidebar.sessionPrUpdateBranch': '更新分支',
+  'sidebar.sessionPrUpdatingBranch': '正在更新…',
+  'sidebar.sessionPrUpdateBranchFor': (v) =>
+    `更新 PR #${v?.['number'] ?? ''} 分支`,
+  'sidebar.sessionPrUpdateBranchConflictHint': '存在合併衝突，請先在本地解決',
+  'sidebar.sessionPrUpdateBranchSucceeded': '分支已更新。',
+  'sidebar.sessionPrUpdateBranchFailed': '更新分支失敗。',
+  'sidebar.sessionPrUpdateBranchConfirmTitle': (v) =>
+    `確認更新 PR #${v?.['number'] ?? ''} 分支？`,
+  'sidebar.sessionPrUpdateBranchConfirmDesc':
+    '在 GitHub 上合併目標分支會觸發新一輪 CI，並可能依儲存庫規則使現有核准失效。',
+  'sidebar.sessionPrUpdateBranchConfirmAction': '確認更新',
+  'sidebar.sessionPrDismissReview': '解除修改要求…',
+  'sidebar.sessionPrDismissReviewMenu': '解除修改要求…',
+  'sidebar.sessionPrDismissReviewTitle': (v) =>
+    `解除 PR #${v?.['number'] ?? ''} 的修改要求`,
+  'sidebar.sessionPrDismissReviewDesc':
+    '勾選要解除的阻擋審核，並填寫將記錄於 GitHub 上的原因。',
+  'sidebar.sessionPrDismissReviewLoading': '正在載入阻擋審核…',
+  'sidebar.sessionPrDismissReviewLoadFailed': '無法載入阻擋審核。',
+  'sidebar.sessionPrDismissReviewRetry': '重試',
+  'sidebar.sessionPrDismissReviewEmpty':
+    '目前已無處於「需要修改」狀態的阻擋審核。',
+  'sidebar.sessionPrDismissReviewTerminal': '此 PR 已不再處於開啟狀態。',
+  'sidebar.sessionPrDismissReviewTruncated': '僅顯示最近 50 筆意見審核。',
+  'sidebar.sessionPrDismissReviewStaleCommit': (v) =>
+    `基於舊提交 ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewCurrentCommit': (v) =>
+    `基於目前提交 ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewActor': (v) =>
+    `將以 @${v?.['login'] ?? ''} 身分在 GitHub 上執行`,
+  'sidebar.sessionPrDismissReviewReasonLabel': '解除原因',
+  'sidebar.sessionPrDismissReviewReasonPlaceholder': '說明為何解除該修改要求…',
+  'sidebar.sessionPrDismissReviewPresetAddressed': '已在最新提交中修復',
+  'sidebar.sessionPrDismissReviewPresetOutdated': '審核意見已過時',
+  'sidebar.sessionPrDismissReviewPresetNonBlocking': '不再阻擋合併',
+  'sidebar.sessionPrDismissReviewSubmit': (v) =>
+    `解除 ${v?.['count'] ?? 0} 筆審核`,
+  'sidebar.sessionPrDismissReviewSubmitting': '正在解除…',
+  'sidebar.sessionPrDismissReviewSucceeded': (v) =>
+    `已解除 ${v?.['count'] ?? 0} 筆修改要求。`,
+  'sidebar.sessionPrDismissReviewPartialFailed': (v) =>
+    `已解除 ${v?.['dismissed'] ?? 0} 筆，另有 ${v?.['failed'] ?? 0} 筆失敗。`,
+  'sidebar.sessionPrDismissReviewFailed': '解除審核失敗。',
+  'sidebar.sessionPrActionCancel': '取消',
+  'sidebar.sessionPrCiPendingCount': (v) => `檢查待完成（${v?.count ?? 0}）`,
+  'sidebar.sessionPrUnresolvedThreads': (v) =>
+    `${v?.count ?? 0} 則未解決行內留言`,
+  'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
+    `${v?.count ?? 0}+ 則未解決行內留言`,
+  'sidebar.sessionPrReadyToMerge': '可合併',
+  'sidebar.sessionPrBehindBase': '分支落後於目標分支',
+  'sidebar.sessionPrMergeBlocked': '受合併規則阻擋',
   'sidebar.sessionPrApproved': '已核准',
+  'sidebar.sessionPrApprovedCount': (v) => `已核准（${v?.count ?? 0}）`,
+  'sidebar.sessionPrApprovedMore': (v) => `另有 ${v?.count ?? 0} 人`,
   'sidebar.sessionPrChangesRequested': '需要修改',
   'sidebar.sessionPrReviewRequired': '待審核',
   'sidebar.sessionPrNewComment': '有新留言',
@@ -2811,6 +3049,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrRemoteUpdate': '遠端有新提交',
   'sidebar.sessionPrRemoteUpdateSha': (v) => `遠端提交 ${v?.sha ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `同步於 ${v?.time ?? ''}`,
+  'sidebar.sessionPrOtherHeading': '其他 PR',
+  'sidebar.sessionPrCompletedCount': (v) =>
+    `已合入 / 已關閉 PR（${v?.count ?? 0}）`,
   'sidebar.sessionIssue': (v) => `議題 #${v?.number ?? ''}`,
   'sidebar.sessionIssueStateCompleted': '已完成',
   'sidebar.sessionIssueStateNotPlanned': '未計劃',
@@ -2900,6 +3141,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'queue.insertTip': '插入當前回合',
   'queue.insertCommandDisabled': '命令不能插入當前回合',
   'queue.sendNow': '立即傳送',
+  'queue.sendAll': '全部傳送',
+  'queue.thisTurn': '本輪',
+  'queue.midTurnCount': (v) => `本輪有 ${v?.count} 則訊息排隊中`,
   'queue.sendNowTip':
     '立即傳送排隊的訊息。可能中斷目前的回覆或工具呼叫。可轉到背景的 shell 命令會繼續執行。',
   'queue.sendNowFailed': '立即傳送排隊訊息失敗',
@@ -2944,6 +3188,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'background.peer': '跨會話訊息',
   'background.details': '檢視詳情',
   'background.processing': (v) => `正在處理 ${v?.label ?? ''} 結果`,
+  'background.peerFrom': (v) => `來自另一個會話（${v?.who ?? ''}）`,
+  'background.peerController': (v) => `控制器（${v?.who ?? ''}）`,
+  'background.peerProcess': (v) => `進程（${v?.who ?? ''}）`,
   'background.source': '來源',
   'background.pending': '等待處理',
   'background.rounds.shell': (v) => `${v?.count ?? 0} 輪後臺 Shell 任務`,
@@ -2981,6 +3228,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'notification.agent.cancelled': (v) =>
     `後臺智慧體已取消：${v?.description ?? ''}`,
   'branch.failed': '分支會話失敗。',
+  'branch.openFailed': '分支已建立，請從會話列表開啟。',
   'branch.stale': '這條回覆已不在當前活躍歷史路徑中，會話記錄已重新整理。',
   'branch.staleRefreshFailed':
     '這條回覆已不在當前活躍歷史路徑中，且會話記錄重新整理失敗，請重試。',
@@ -3020,6 +3268,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'error.loopDetected.providerDuplicateId':
     '模型服務發來了一個已經執行過的工具呼叫，為避免重複執行，系統停止了本輪操作。會話並未結束，你可以傳送新訊息繼續。',
   'shell.command': 'Shell 命令',
+  'managed.shell.unavailable': '此會話不支援直接執行 Shell 命令。',
+  'managed.shell.idle': '請等目前會話閒置後再執行 Shell 命令。',
+  'managed.shell.textOnly': '請輸入命令，不要附帶附件。',
   'shell.result.timedOut': '執行超時',
   'shell.result.notices': '提示',
   'shell.result.truncated': '輸出預覽已截斷',
@@ -3167,6 +3418,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.approvalMode': '切換審批模式',
   'local.auth': '連線模型供應商',
   'auth.title': '連線供應商',
+  'auth.connectModel': '連線模型',
+  'auth.required': '請先連線模型，再傳送訊息。',
+  'auth.saved': '已儲存模型設定。',
   'auth.step.group': '型別',
   'auth.step.authorization': '授權',
   'auth.step.provider': '供應商',
@@ -3248,6 +3502,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.goal': '設定目標並持續工作直到完成',
   'local.recap': '生成會話摘要',
   'recap.label': '回顧',
+  'recap.title': '上輪回顧',
+  'recap.dismiss': '關閉回顧',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
   'recap.failed': '生成摘要失敗',
@@ -3762,6 +4018,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.none': '沒有可用模型',
   'model.select': '選擇模型',
   'model.section': '模型',
+  'model.search': '搜尋模型',
   'reasoning.options': '選項',
   'reasoning.thinking': '思考',
   'reasoning.thinkingOff': '思考已關閉',
@@ -3773,6 +4030,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'reasoning.effort.max': '最高',
   'reasoning.updateFailed': '更新思考選項失敗',
   'model.setFast': '設定 Fast Model',
+  'model.setCompaction': '設定壓縮模型',
   'model.setVoice': '設定語音模型',
   'auth.purpose.label': '模型用途',
   'auth.purpose.chat': '對話',
@@ -3998,7 +4256,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.compress': '手動壓縮',
   'contextUsage.compressing': '正在壓縮…',
   'contextUsage.compressed': '壓縮完成，已重新整理上下文用量。',
-  'contextUsage.compressedUnknown': '壓縮完成，下一輪會重新觀測上下文用量。',
+  'contextUsage.compressedUnknown': '壓縮完成，已重新整理上下文用量。',
   'managed.compression.unconfirmed':
     '尚未確認壓縮結果，請先查詢狀態再繼續操作。',
   'managed.compression.recoveryBlocked': '壓縮正在等待恢復。',
@@ -4047,6 +4305,42 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.retry': '重試',
   'tokenUsage.agents': '按agent',
   'tokenUsage.mainAgent': '主Agent',
+  'timeline.title': '執行時間軸',
+  'timeline.start': '開始',
+  'timeline.end': '結束',
+  'timeline.pin': '固定為比較區間',
+  'timeline.zoom': '放大選取範圍',
+  'timeline.reset': '重設',
+  'timeline.selection': '選取範圍',
+  'timeline.reference': '比較區間',
+  'timeline.elapsed': '經過時間',
+  'timeline.work': '累計工作時間',
+  'timeline.wait': '等待',
+  'timeline.model': '模型',
+  'timeline.tool': '工具',
+  'timeline.agent': 'Agent',
+  'timeline.gap': '無活動記錄',
+  'timeline.summary': (v) => `${v?.spans ?? 0} 個區間 · ${v?.duration ?? ''}`,
+  'timeline.backgroundMemory': (v) =>
+    `背景記憶整理 · ${v?.runs ?? 0} 個任務 · ${v?.spans ?? 0} 個區間`,
+  'timeline.truncated': '時間軸僅顯示近期的執行區間。',
+  'timeline.note':
+    '工作時間累加模型與工具耗時，包括並行呼叫，可能含審批。明確記錄的等待不重複計算，可與工作重疊。空檔狀態未知。',
+  'tokenUsage.history.title': '即時歷史 · 分鐘',
+  'tokenUsage.history.minutesSection': '按分鐘',
+  'tokenUsage.history.cache': '快取命中',
+  'tokenUsage.history.context': '末次輸入',
+  'tokenUsage.history.avg': '平均',
+  'tokenUsage.history.requests': '請求',
+  'tokenUsage.history.errors': '失敗',
+  'tokenUsage.history.tools': '工具',
+  'tokenUsage.history.turns': '使用者輪次',
+  'tokenUsage.history.slow': '最慢',
+  'tokenUsage.history.truncated': '較早資料已截斷',
+  'tokenUsage.history.retry': '重試',
+  'tokenUsage.history.compression': '壓縮',
+  'tokenUsage.history.modelChange': '模型切換',
+  'tokenUsage.history.jump': '跳轉到輪次',
   'tokenUsage.thoughts': '思考',
   'tokenUsage.title': '用量與耗時',
   'tokenUsage.updatedAt': (v) => `更新於 ${v?.time ?? ''}`,
@@ -4065,6 +4359,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.tokenComposition': (v) =>
     `輸入 ${v?.input ?? 0}（快取率 ${v?.percent ?? '0.0'}%） · 輸出 ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) => `未命中輸入：${v?.count ?? 0}`,
+  'tokenUsage.unknownCacheInput': (v) => `輸入（快取未知）：${v?.count ?? 0}`,
   'tokenUsage.outputDetail': (v) =>
     `輸出：${v?.count ?? 0}（思考 ${v?.thoughts ?? 0}）`,
   'tokenUsage.rowCacheRate': (v) => `快取 ${v?.percent ?? '0.0'}%`,
@@ -4098,22 +4393,42 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.tools': '工具',
   'tokenUsage.toolAverage': (v) => `平均 ${v?.duration ?? ''}`,
   'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} 次計時請求`,
+  'tokenUsage.trendWindow': (v) => `僅顯示最近 ${v?.count ?? 0} 次觀測`,
   'tokenUsage.trendTitle': '速度趨勢',
+  'tokenUsage.trendMode': '速度指標',
   'tokenUsage.trendSeconds': '秒',
-  'tokenUsage.trendFailed': '失敗',
-  'tokenUsage.trendNote':
-    '每個點是一次請求，線是相鄰 5 次的中位數。× 表示失敗的請求。',
-  'tokenUsage.trendSummary': (v) =>
-    `每次請求的${v?.metric ?? ''}隨時間變化。中位數：${v?.models ?? ''}`,
+  'tokenUsage.trendRange': '截至最新事件的時間範圍',
+  'tokenUsage.trendAll': '全部',
+  'tokenUsage.effective': '有效速度',
+  'tokenUsage.generationSpeed': '生成速度',
+  'tokenUsage.previous': '較上一時段',
+  'tokenUsage.legacyTrend': '舊版僅計算生成速度（≥100 ms）。',
+  'tokenUsage.timingLimit': (v) =>
+    `計時可能不完整（每模型 ${v?.count ?? 0} 筆），不顯示環比。`,
+  'tokenUsage.failureLimit': (v) =>
+    `失敗記錄可能不完整（每模型 ${v?.count ?? 0} 筆）。`,
+  'tokenUsage.trendNote': (v) =>
+    `${v?.count ?? 0} 段截至最新 · 樣本視窗口徑 · × 失敗 · — 暫無樣本`,
+  'tokenUsage.trendTooltipHint': '懸停或拖曳時間軸檢視單段明細。',
+  'tokenUsage.trendNoSamplesInBin': '該時段暫無樣本。',
   'tokenUsage.trendFailure': (v) => `失敗 · ${v?.kind ?? ''}`,
-  'tokenUsage.trendSpeed': (v) =>
-    `${v?.rate ?? ''} tok/s · 首 token ${v?.ttft ?? ''}`,
   'tokenUsage.trendTtftOnly': (v) => `首 token ${v?.ttft ?? ''}`,
   'tokenUsage.trendOutput': (v) =>
     `輸出 ${v?.count ?? 0} token，耗時 ${v?.duration ?? ''}`,
   'tokenUsage.speedSpread': (v) =>
     `p50 ${v?.p50 ?? ''} · p10–p90 ${v?.p10 ?? ''}–${v?.p90 ?? ''} tok/s`,
   'tokenUsage.failuresByKind': (v) => `失敗：${v?.kinds ?? ''}`,
+  'tokenUsage.unknown': '不可用',
+  'tokenUsage.apiTimeOnly': 'API 耗時',
+  'tokenUsage.toolTimeUnavailable': '此後端不提供工具耗時。',
+  'tokenUsage.allModels': '全部模型',
+  'tokenUsage.otherModels': '其他模型',
+  'tokenUsage.cachedDetailMeasured': (v) =>
+    `快取：${v?.count ?? 0}（已統計 ${v?.measured ?? 0} 的 ${v?.percent ?? '0.0'}%）`,
+  'tokenUsage.tokenCompositionPartialCache': (v) =>
+    `輸入 ${v?.input ?? 0}（已統計 ${v?.measured ?? 0} 中快取 ${v?.cached ?? 0}，${v?.percent ?? '0.0'}%；${v?.unknown ?? 0} 快取未知） · 輸出 ${v?.output ?? 0}`,
+  'tokenUsage.tokenCompositionNoCache': (v) =>
+    `輸入 ${v?.input ?? 0} · 輸出 ${v?.output ?? 0}`,
   'tokenUsage.unavailable': '當前會話無法讀取用量。',
   'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} 輪`,
   'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} tok`,
@@ -4177,6 +4492,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.turnPartial': (v) => `第 ${v?.index ?? 0} 輪（接上文）`,
   'trajectory.turnSummary': (v) =>
     `${v?.requests ?? 0} 次請求 · ${v?.tools ?? 0} 次工具 · 主模型累計 ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${v?.tools ?? 0} 次工具 · 主模型累計 ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryCompact': (v) =>
+    `${v?.requests ?? 0} 請求 · ${v?.tools ?? 0} 工具 · ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequestsCompact': (v) =>
+    `— · ${v?.tools ?? 0} 工具 · ${v?.duration ?? ''}`,
   'trajectory.request': '模型請求',
   'trajectory.requestFailed': '請求失敗',
   'trajectory.toolFailed': '工具失敗',
@@ -4326,7 +4647,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'waitingGame.cleared': (v) => `消除 ${v?.count ?? 0} 列 · +${v?.score ?? 0}`,
   'waitingGame.mute': '關閉遊戲音效',
   'waitingGame.unmute': '開啟遊戲音效',
-  'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'theme.current': (v) => `當前：${v?.theme ?? ''}`,
   'theme.auto': '自動',
   'theme.dark': '暗色',
@@ -4431,6 +4752,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'status.mode': '審批模式',
   'chat.scrollToBottom': '回到底部',
   'chatHeader.toggleEnvironment': '切換環境資訊',
+  'chatHeader.backToParentSession': (v) => `返回父會話：${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': '切換右側擴充區',
   'chatHeader.openScheduledTasks': (v) => `定時任務（${v?.count ?? 0}）`,
   'chatHeader.scheduledTasksPaused': (v) =>
@@ -4463,6 +4785,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'environment.history': '提交歷史',
   'environment.agents': '子智慧體',
   'environment.unnamedAgent': (v) => `智慧體（${v?.index ?? 0}）`,
+  'environment.subSessions': '子會話',
   'workflow.open': '開啟智慧體工作流',
   'workflow.mainAgent': '主智慧體',
   'workflow.empty': '此工作流中暫無子智慧體',
@@ -4715,18 +5038,35 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tool.status.failed': '執行失敗',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
   'toolGroup.summary': (v) => `呼叫了 ${v?.count ?? 0} 個工具`,
-  'toolGroup.summary.ranAgents': (v) => `已執行 ${v?.count ?? 0} 個智慧體`,
-  'toolGroup.summary.editedFiles': (v) => `已編輯檔案 ${v?.count ?? 0} 次`,
-  'toolGroup.summary.ranCommands': (v) => `已執行 ${v?.count ?? 0} 條命令`,
-  'toolGroup.summary.readFiles': (v) => `已讀取檔案 ${v?.count ?? 0} 次`,
-  'toolGroup.summary.searched': (v) => `已搜尋 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.ranAgents': (v) =>
+    v?.compact
+      ? `智慧體 ${v.count ?? 0} 個`
+      : `已執行 ${v?.count ?? 0} 個智慧體`,
+  'toolGroup.summary.editedFiles': (v) =>
+    `${v?.compact ? '' : '已'}編輯檔案 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.ranCommands': (v) =>
+    v?.compact
+      ? `執行命令 ${v.count ?? 0} 次`
+      : `已執行 ${v?.count ?? 0} 條命令`,
+  'toolGroup.summary.readFiles': (v) =>
+    `${v?.compact ? '' : '已'}讀取檔案 ${v?.count ?? 0} 次`,
+  'toolGroup.summary.searched': (v) =>
+    `${v?.compact ? '' : '已'}搜尋 ${v?.count ?? 0} 次`,
   'toolGroup.summary.updatedTodos': (v) =>
-    Number(v?.count ?? 0) > 1
-      ? `已更新任務清單 ${v?.count ?? 0} 次`
-      : '已更新任務清單',
+    v?.compact
+      ? `更新任務清單 ${v.count ?? 0} 次`
+      : Number(v?.count ?? 0) > 1
+        ? `已更新任務清單 ${v?.count ?? 0} 次`
+        : '已更新任務清單',
   'toolGroup.summary.provideInformation': '補充資訊',
-  'toolGroup.summary.askedQuestions': (v) => `已詢問 ${v?.count ?? 0} 個問題`,
-  'toolGroup.summary.otherTools': (v) => `呼叫了 ${v?.count ?? 0} 個工具`,
+  'toolGroup.summary.askedQuestions': (v) =>
+    v?.compact
+      ? `詢問 ${v.count ?? 0} 個問題`
+      : `已詢問 ${v?.count ?? 0} 個問題`,
+  'toolGroup.summary.otherTools': (v) =>
+    v?.compact
+      ? `其他工具 ${v.count ?? 0} 次`
+      : `呼叫了 ${v?.count ?? 0} 個工具`,
   'toolGroup.running': (v) =>
     Number(v?.count ?? 0) > 1
       ? `正在執行 ${v?.count ?? 0} 個工具：${v?.name ?? '工具'}`
@@ -4860,6 +5200,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'splitView.noOtherSessions': '沒有其他會話',
   'splitView.empty': '分屏中還沒有會話，新增一個開始。',
   'splitView.composerPlaceholder': '給這個會話發訊息…',
+  'splitView.openInChat': '在單會話中開啟',
+  'splitView.paneReconnect': '重新連線',
+  'splitView.paneReconnecting': '正在重連…',
+  'splitView.paneStatusRunning': '執行中',
+  'splitView.paneStatusApproval': '等待輸入',
+  'splitView.paneStatusError': '連線異常',
+  'splitView.paneTabs': '分屏窗格分頁',
+  'splitView.pickerSearchPlaceholder': '搜尋會話…',
+  'splitView.pickerSearchLabel': '篩選要新增的會話',
+  'splitView.pickerNoMatches': '沒有符合的會話',
   'channels.title': '頻道',
   'channels.description': '讓 Qwen Code 在團隊日常使用的平臺中收發訊息。',
   'channels.summary': (v) =>
@@ -5147,6 +5497,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.editor.field.github.prCommentWatch': 'PR 評論監視',
   'channels.editor.field.github.prCommentWatch.description':
     '輪詢已繫結 PR 上同帳號的對話與行內評審評論，並把每條新評論投遞給每個未釋出它的繫結會話。預設開啟；關閉即可停用。需開啟「投遞到 PR 繫結會話」。',
+  'channels.editor.field.github.trustedCiBotLogin': '受信任 CI 機器人登入名',
+  'channels.editor.field.github.trustedCiBotLogin.description':
+    '選填：受信任 CI 失敗巡邏機器人的 GitHub 登入名。與「投遞到 PR 繫結會話」同時啟用時，經核驗的 CI 失敗公告會與背景程式 PR 監視共用私有去重回執。',
   'channels.editor.field.github.prWatchEvents': 'PR 狀態監視事件',
   'channels.editor.field.github.prWatchEvents.description':
     '已棄用。PR 狀態躍遷現由 daemon 檢測：請在 daemon 設定裡配置 serve.sessionPrWatch。為相容保留一個 minor 版本：當該設定未配置且已開啟"投遞到 PR 繫結會話"時，本鍵按 host 作為別名，用於本頻道 web host 上的 PR。',
@@ -5592,6 +5945,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localControl.openSettings': '開啟設定',
   'welcome.exitShellForSuggestion': '退出 Shell 模式後即可使用任務建議。',
   'welcome.modeHint': 'Shift+Tab 或 /approval-mode',
+  'welcome.placeholder': '描述任務，或用 @ 引用檔案',
   'welcome.prompt': '你想構建什麼？',
   'welcome.taskSuggestions': '任務建議',
   'welcome.titlePrefix': '歡迎使用',
@@ -6081,40 +6435,34 @@ export const ZH_TW: Record<string, MessageValue> = {
     '在 Web Shell 等受支援的本地會話中，用內建 Generated UI 展示互動檢視。預設開啟。關閉後立即作用於執行中的會話；在關閉狀態下啟動的會話，需要重新建立才能開啟。',
 
   'settings.models.editWindow': '供應商視窗上限',
-  'settings.modelPreferences.title': '模型預設設定',
-  'settings.modelPreferences.name': '模型名稱',
   'settings.modelPreferences.contextWindow': '上下文視窗',
   'settings.modelPreferences.tokens': 'tokens',
-  'settings.modelPreferences.limit': (v) => `上限 ${v?.tokens ?? ''}`,
   'settings.modelPreferences.invalidWindow': (v) =>
     `請輸入 1 至 ${v?.tokens ?? ''} 之間的整數。`,
   'settings.modelPreferences.alwaysOn': '一律開啟',
   'settings.modelPreferences.providerDefault': '模型預設',
-  'settings.modelPreferences.providerSettings': '供應商設定',
   'settings.modelPreferences.inherit': '恢復繼承',
-  'settings.modelPreferences.source.model': '模型預設',
   'settings.modelPreferences.source.system': '管理政策',
   'settings.modelPreferences.source.user': '使用者設定',
   'settings.modelPreferences.source.workspace': '工作區設定',
   'settings.modelPreferences.appliesNextTurn':
     '這些設定從下一輪起對所有跟隨預設值的任務生效，包括既有任務。',
-  'settings.modelPreferences.save': '儲存設定',
   'settings.modelPreferences.saveFailed': '無法儲存模型偏好',
   'settings.modelPreferences.retry': '重試',
   'settings.modelPreferences.catalogChanged':
     '模型清單已變更，請重新載入模型並檢查你的修改。',
   'settings.modelPreferences.reload': '重新載入模型',
-  'settings.modelPreferences.unavailableModel': (v) =>
-    `${v?.model ?? ''} 已無法使用。請放棄對該模型的修改後繼續。`,
-  'settings.modelPreferences.discardEdits': '放棄修改',
   'settings.models.windowHint':
     '留空根據模型 ID 自動推斷。已有會話需重啟後使用新視窗大小。',
   'settings.models.windowSaved': '已儲存，重啟已有會話後生效。',
   'settings.models.saved': '已儲存',
   'settings.label.advisorModel': '顧問模型',
+  'settings.label.compactionModel': '壓縮模型',
   'settings.label.imageModel': '生圖模型',
   'settings.label.voiceModel': '語音轉寫模型',
   'settings.description.advisorModel': '用於複查近期對話進展，預設使用主模型。',
+  'settings.description.compactionModel':
+    '用於壓縮對話上下文，留空則使用主模型（推薦，優先共用提示詞快取）。',
   'settings.description.imageModel':
     '用於生成圖片。新增自定義模型時選擇“生圖”用途，再在這裡選擇。',
   'settings.description.voiceModel':
@@ -6129,16 +6477,51 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.footer.theme': '↑↓ 導航  Enter 選擇  ESC 返回',
   'settings.scope.user': '使用者',
   'settings.scope.workspace': '工作區',
+  'settings.scope.browser': '僅本瀏覽器',
+  'settings.scope.daemon': '守護程序',
+  'settings.scope.desktop': '桌面應用',
+  'settings.scope.workspaceFileHint':
+    '修改將寫入當前工作區的 .qwen/settings.json。',
+  'settings.scope.userFileHint':
+    '修改將寫入全域設定 ~/.qwen/settings.json，對所有工作區生效。',
+  'settings.scope.noWorkspaceSettingsInCategory':
+    '此分類中的設定僅可在「使用者」作用域中配置。',
+  'settings.scope.noSettingsInCategory': '此分類下暫無可配置項。',
+  'settings.scope.switchToUser': '切換到使用者設定',
+  'settings.search.placeholder': '搜尋設定…',
+  'settings.search.ariaLabel': '搜尋設定',
+  'settings.search.clear': '清除搜尋',
+  'settings.search.clearFilters': '清除篩選',
+  'settings.search.resultsCount': (v) => `共找到 ${v?.count ?? 0} 項設定`,
+  'settings.search.noResults': '沒有符合當前搜尋或篩選條件的設定項。',
+  'settings.filter.modifiedOnly': '僅看已修改',
+  'settings.filter.noModified': (v) =>
+    `當前${v?.scope ?? ''}作用域下暫無已覆蓋的設定項。`,
   'settings.value.on': '開',
   'settings.value.off': '關',
   'settings.value.unset': '未設定',
   'settings.action.edit': '編輯',
   'settings.action.select': '選擇',
   'settings.action.save': '儲存',
+  'settings.action.reset': '重設',
+  'settings.reset.ariaLabel': (v) => `清除 ${v?.label ?? ''} 覆蓋`,
+  'settings.reset.unsupported': '清除覆蓋需要更新版本的守護程序。',
+  'settings.source.default': '預設',
+  'settings.source.inherited': (v) => `繼承自${v?.scope ?? ''}`,
+  'settings.source.overriddenIn': (v) => `由${v?.scope ?? ''}覆蓋`,
+  'settings.defaultValue': (v) => `預設：${v?.value ?? ''}`,
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同時在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '無效數字',
+  'settings.invalidInteger': '請輸入整數。',
+  'settings.numberOutOfRange': (v) =>
+    `請輸入 ${v?.min ?? ''} 至 ${v?.max ?? ''} 之間的數值。`,
+  'settings.numberTooSmall': (v) => `數值不能小於 ${v?.min ?? ''}。`,
+  'settings.numberTooLarge': (v) => `數值不能大於 ${v?.max ?? ''}。`,
+  'settings.tightenOnlyHint': '工作區僅可收緊使用者級設定，不能放寬。',
   'settings.requiresRestart': '此更改需要重啟後才能生效。',
+  'settings.requiresRestartHint': '需重啟',
+  'settings.requiresRestartItems': (v) => `待生效項：${v?.items ?? ''}`,
   'settings.localControl.title': '本地控制',
   'settings.localControl.description':
     '透過同一受信任網路中的手機繼續當前 Qwen Code 會話。',
@@ -6157,8 +6540,29 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.localControl.maySleep': '這臺 Mac 可能進入睡眠',
   'settings.localControl.urlRedacted':
     '由於該守護程序未配置 bearer token，配對 URL 不在此顯示。它已列印到執行守護程序的終端，請到該終端獲取配對 URL 完成配對。',
+  'settings.localControl.openDaemonStatus': '守護程序狀態',
+  'settings.localControl.openConnections': '遠端訪問與連線',
+  'settings.localControl.openInSettings': '在設定中開啟本地控制',
   'settings.models.title': '模型',
-  'settings.models.context': (v) => `上下文：${v?.tokens ?? ''} Token`,
+  'settings.models.auxiliary': '輔助模型',
+  'settings.models.advanced': '進階設定',
+  'settings.models.count': (v) => `${v?.count ?? 0} 個模型`,
+  'settings.models.currentSummary': (v) => `當前：${v?.model ?? ''}`,
+  'settings.models.filter': '篩選模型',
+  'settings.models.noMatches': '沒有符合的模型。',
+  'settings.models.actions': '模型操作',
+  'settings.models.deleteTitle': (v) => `刪除 ${v?.model ?? ''}？`,
+  'settings.models.deleteDescription': '該模型會從設定中移除，之後無法再選用。',
+  'settings.models.on': '開',
+  'settings.models.off': '關',
+  'settings.models.contextShort': (v) => `上下文 ${v?.tokens ?? ''}`,
+  'settings.models.endpoint': '端點',
+  'settings.models.edit': '修改',
+  'settings.models.save': '儲存',
+  'settings.modelPreferences.inheritedWindow': (v) =>
+    `${v?.tokens ?? ''}（繼承）`,
+  'settings.modelPreferences.windowHint': (v) =>
+    `留空則使用繼承值。上限 ${v?.tokens ?? ''}。`,
   'settings.models.credentialEnv': '金鑰環境變數',
   'settings.models.add': '+ 增加模型',
   'settings.models.addDisabled': '宿主已禁用新增模型。',
@@ -6169,7 +6573,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.ambiguousWindow':
     '多個配置共用此模型端點，無法在此修改視窗大小。',
   'settings.models.delete': '刪除',
-  'settings.models.confirmDelete': '確認刪除',
   'settings.models.cancel': '取消',
   'settings.models.empty': '暫無配置的模型。',
   'settings.models.loading': '正在載入模型…',
@@ -6197,6 +6600,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.option.ui.chatWidth.1000': '常規',
   'settings.option.ui.chatWidth.wide': '超寬',
   'settings.category.General': '通用',
+  'settings.category.Review': '程式碼評審',
   'settings.category.UI': '介面',
   'settings.category.Privacy': '隱私',
   'settings.category.Model': '模型',
@@ -6207,6 +6611,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.category.Archived': '歸檔會話',
   'settings.category.Experimental': '實驗性',
   'settings.category.Advanced': '高階',
+  'settings.category.Desktop': '桌面',
   'settings.label.general.enableAutoUpdate': '啟用自動更新',
   'settings.description.general.enableAutoUpdate': '啟動時自動檢查並安裝更新。',
   'settings.label.general.showSessionRecap': '顯示會話回顧',
@@ -6441,10 +6846,13 @@ export const ZH_TW: Record<string, MessageValue> = {
     '啟用持久化的工作區 Agent 在共享任務執行緒上協作（實驗性）。與 Agent Team 相互獨立：兩個開關互不隱含。啟用只表示允許協作；把 Agent 開放給外部呼叫方、信任某個連線、註冊 host 仍各自需要顯式配置。也可透過 QWEN_CODE_ENABLE_AGENT_COLLABORATION=1 環境變數啟用。',
   'settings.label.experimental.unifiedAgentLoop': '統一 Agent Loop',
   'settings.description.experimental.unifiedAgentLoop':
-    '讓會話執行在共享的 agent loop 上。未設定時，每個入口使用自己的預設值：headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理執行在共享 loop 上，Hosted Harness 仍使用自己的 loop（在該入口上屬實驗性）。設為 `true` 時它們都執行在共享 loop 上（Hosted Harness 的模型輪執行在它上面，同時保留其 journal 化工具派發），設為 `false` 時 ACP 會話和兩個 TUI 都用各自的 loop。headless 會話和子代理總是執行在共享 loop 上，不受此設定和環境變數影響，因此留在自己 loop 上的會話啟動的子代理仍執行在共享 loop 上。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 環境變數按入口覆蓋此設定：`1` 開啟所有入口，`0` 關閉所有入口，逗號分隔的列表（如 `headless,acp=0`）強制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作為整值識別，不在列表內生效；列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
+    '讓會話執行在共享的 agent loop 上。未設定時，所有入口都執行在共享 loop 上：headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI、子代理、speculation（Ink TUI 對下一條輸入的預測）和 Hosted Harness（它的模型輪執行在共享 loop 上，同時保留其 journal 化工具派發）。設為 `true` 時相同，設為 `false` 時 speculation 和 Hosted Harness 用各自的 loop。headless 會話、ACP 會話、Ink TUI、OpenTUI 和子代理總是執行在共享 loop 上，不受此設定和環境變數影響，因此留在自己 loop 上的會話啟動的子代理仍執行在共享 loop 上。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 環境變數按入口覆蓋此設定：`1` 開啟所有入口，`0` 關閉所有入口，逗號分隔的列表（如 `speculation,hosted=0`）強制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作為整值識別，不在列表內生效；列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
   'settings.label.experimental.eventBusAgentLoop': '事件匯流排 Agent Loop',
   'settings.description.experimental.eventBusAgentLoop':
-    '讓共享 agent loop 執行在事件匯流排架構上。對執行在共享 agent loop 上的入口生效：預設是 headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留現有的 loop 內部實現。未設定時，headless 會話、ACP 會話、Ink TUI 和子代理執行在核心上，其他執行共享 loop 的入口使用過程式路徑。設為 `true` 時使用核心，設為 `false` 時使用過程式路徑，這四個入口也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 環境變數覆蓋此設定：`1` 開啟，`0` 關閉，逗號分隔的列表（如 `headless=0`）強制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 為保留名）。今天只有這些已接線的入口生效；裸 `1`/`0` 只作為整值識別，不在列表內生效，列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
+    '讓共享 agent loop 執行在事件匯流排架構上。對執行在共享 agent loop 上的入口生效：預設是 headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留現有的 loop 內部實現。未設定時，headless 會話、ACP 會話、Ink TUI、OpenTUI 和子代理執行在核心上。設為 `true` 時使用核心，設為 `false` 時使用過程式路徑，這五個入口也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 環境變數覆蓋此設定：`1` 開啟，`0` 關閉，逗號分隔的列表（如 `headless=0`）強制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 為保留名）。今天只有這些已接線的入口生效；裸 `1`/`0` 只作為整值識別，不在列表內生效，列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
+  'settings.label.experimental.streamingToolDispatch': '串流工具提前排程',
+  'settings.description.experimental.streamingToolDispatch':
+    '在事件匯流排核心上，當 OpenAI Responses 標記單一工具呼叫完成（response.output_item.done）時，立即提前啟動符合條件的本地唯讀工具（read_file、grep_search、glob、list_directory），無需等待完整模型串流結束。存在工具生命週期 Hook、Mod 工具 Hook、託管遠端執行或有限 headless 工具預算時自動回退標準批次路徑。可透過 QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 或 =0 覆蓋；專案級 `.env` 或 `settings.env` 無法設定該變數。',
   'settings.label.experimental.modelAvailabilityTracking': '模型可用性台賬',
   'settings.description.experimental.modelAvailabilityTracking':
     '在會話內跨請求記住模型健康狀態（實驗性）。當某個 fallback 模型在容量錯誤（429/503/529）上耗盡重試後，模型 fallback 鏈在本輪剩餘請求中跳過它，並在下一輪重新探測一次；顯式重試也會重新探測被跳過的模型。primary 模型仍每個請求都會被嘗試。永久配額耗盡仍快速失敗，不視為瞬時容量跳過。關閉時 fallback 鏈行為與之前完全一致。',
@@ -6571,6 +6979,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.tasks.state.cancelled': '已取消',
   'managed.tasks.state.degraded': '降級執行中',
   'managed.tasks.state.recovery_blocked': '結局需要恢復確認',
+  'managed.tasks.state.paused': '已暫停',
+  'managed.tasks.state.pausing': '暫停中',
+  'managed.tasks.state.unknown': '未知狀態',
   'managed.tasks.runtime.unbound': '尚未繫結',
   'managed.tasks.runtime.provisioning': '準備中',
   'managed.tasks.runtime.ready': '就緒',
@@ -6888,4 +7299,19 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.identifiers': '識別符號',
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
+  ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  ...SPREADSHEET_MESSAGES_ZH_TW,
+  ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
+  ...OVERVIEW_MESSAGES_ZH_TW,
+  ...READ_ALOUD_MESSAGES_ZH_TW,
+  ...EVENT_INBOX_MESSAGES_ZH_TW,
+  ...SESSION_STACK_MESSAGES_ZH_TW,
+  ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
+  ...CARE_MODE_MESSAGES_ZH_TW,
+  ...DAEMON_OPS_MESSAGES_ZH_TW,
+  ...WATCH_FLEET_MESSAGES_ZH_TW,
+  ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
+  ...MONITOR_MESSAGES_ZH_TW,
+  ...WORKTREE_LOCK_MESSAGES_ZH_TW,
+  ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
 };

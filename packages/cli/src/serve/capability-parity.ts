@@ -74,6 +74,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   // --- transport and daemon discovery: only the Control plane serves these ---
   health: LEGACY_ONLY('managed deploys behind its own probes, not /health'),
   daemon_status: LEGACY_ONLY('no daemon status document in Managed'),
+  daemon_status_lightweight: LEGACY_ONLY(
+    'no daemon status document in Managed',
+  ),
   daemon_update: LEGACY_ONLY('Managed upgrades are deployments'),
   capabilities: NO_MANAGED_EQUIVALENT(
     'no Managed capability document; this matrix is the closest surface',
@@ -106,6 +109,8 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_last_user_prompt_sort: LEGACY_ONLY(
     'no question-time sorting in Managed',
   ),
+  session_recency_sort: LEGACY_ONLY('no turn-recency sorting in Managed'),
+  session_created_at_sort: LEGACY_ONLY('no creation-time sorting in Managed'),
   session_catalog_batch: LEGACY_ONLY('no batched catalog route in Managed'),
   session_info: LEGACY_ONLY('aggregate counts are a legacy disk scan'),
   session_source_metadata: NO_MANAGED_EQUIVALENT(
@@ -114,6 +119,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_side_task: NO_MANAGED_EQUIVALENT('no Managed side-task surface'),
   session_sub_session_send: NO_MANAGED_EQUIVALENT(
     'no Managed sub-session send surface',
+  ),
+  session_sub_session_send_daemon: NO_MANAGED_EQUIVALENT(
+    'no Managed sends to linked daemons',
   ),
   session_prompt: { standing: 'managed', evidence: 'surface:TURN_SUBMIT' },
   session_references: LEGACY_ONLY('references local persisted sessions'),
@@ -155,8 +163,14 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_mid_turn_send_now: NO_MANAGED_EQUIVALENT(
     'Managed consumes queued guidance automatically at safe model boundaries',
   ),
+  session_async_user_questions: NO_MANAGED_EQUIVALENT(
+    'The interactive daemon supports question cards with mid-turn replies',
+  ),
   session_cancel: { standing: 'managed', evidence: 'surface:TURN_CANCEL' },
   session_events: { standing: 'managed', evidence: 'surface:TAIL_EVENTS' },
+  session_events_multiplex: LEGACY_ONLY(
+    'multiplexed REST SSE stream for local daemon HTTP/1.1 clients',
+  ),
   session_artifacts: { standing: 'managed', evidence: 'surface:ARTIFACT_LIST' },
   session_artifacts_persistence: {
     standing: 'managed',
@@ -453,6 +467,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_input_history: NO_MANAGED_EQUIVALENT(
     'no Managed input history route',
   ),
+  workspace_input_history_metadata: NO_MANAGED_EQUIVALENT(
+    'no Managed input history route',
+  ),
   workspace_mcp_restart: {
     standing: 'managed',
     evidence: 'surface:MCP_MANAGEMENT',
@@ -461,6 +478,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SIDE_QUERY_CREATE',
   },
+  session_title_suggestion: NO_MANAGED_EQUIVALENT(
+    'no Managed session title suggestion route',
+  ),
   session_mod_rows: NO_MANAGED_EQUIVALENT('no Managed Mod row route'),
   session_generation: NO_MANAGED_EQUIVALENT(
     'no Managed stateless generation route',
@@ -481,7 +501,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   },
   session_shell_command: {
     standing: 'managed',
-    evidence: 'tool:run_shell_command',
+    evidence: 'surface:SESSION_USER_SHELL',
   },
   mcp_workspace_pool: NO_MANAGED_EQUIVALENT('no Managed MCP pool'),
   mcp_pool_restart: NO_MANAGED_EQUIVALENT('no Managed MCP pool'),
@@ -606,7 +626,13 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   extension_git_credentials: NO_MANAGED_EQUIVALENT(
     'Managed packages use a separate Session-pinned lifecycle contract',
   ),
+  local_extension_atomic_update_v1: NO_MANAGED_EQUIVALENT(
+    'Managed packages use a separate Session-pinned lifecycle contract',
+  ),
   extension_local_path_install: NO_MANAGED_EQUIVALENT(
+    'Managed packages use a separate Session-pinned lifecycle contract',
+  ),
+  versioned_workspace_extensions: NO_MANAGED_EQUIVALENT(
     'Managed packages use a separate Session-pinned lifecycle contract',
   ),
   workspace_persisted_transcript: {
@@ -632,6 +658,12 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_session_metadata: NO_MANAGED_EQUIVALENT(
     'Managed renames a Session and has no metadata bag',
+  ),
+  session_pr_refresh: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request refresh',
+  ),
+  session_pr_actions: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request write actions',
   ),
   session_worktree_persistence_v1: NO_MANAGED_EQUIVALENT(
     'Managed persists Session-owned worktrees, but its descriptor has no per-response persisted-v1 attestation',
@@ -668,6 +700,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     evidence:
       'surface:SESSION_TERMINAL_TICKET,docs:docs/design/2026-11-10-managed-web-terminal.md',
   },
+  session_search_stream: LEGACY_ONLY(
+    'scans the legacy daemon local chats dir; Managed has no local transcript store to search',
+  ),
 };
 
 export interface CapabilityParityMatrix {
@@ -717,9 +752,14 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'AUTOMATION_UPDATE',
   'CHANNEL_DELIVERY_LIST',
   'RUNTIME_NODE_LIST',
-  // Loopback operator registration has no client capability.
+  // Loopback operator registration and instruction maintenance have no client
+  // capability.
   'EXTERNAL_STORAGE_REGISTER',
   'EXTERNAL_WORKSPACE_MATERIALIZE',
+  'DEFAULT_USER_INSTRUCTIONS_GET',
+  'DEFAULT_USER_INSTRUCTIONS_SET',
+  'OPERATOR_WORKSPACE_INSTRUCTIONS_GET',
+  'WORKSPACE_INSTRUCTIONS_SYNC',
   // Internal relay MCP leg the Hosted Harness connects back to, behind the
   // relay credential, never a client capability.
   'INTERNAL_CLIENT_FILES_MCP',
@@ -754,6 +794,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'STORE_EXECUTION_AUTHORIZE',
   'STORE_LIFECYCLE_AUTHORIZE',
   'STORE_RECOVERY_BLOCK',
+  'STORE_RECOVERY_IMAGE_GET',
+  'STORE_RECOVERY_IMAGE_PUBLISH',
   'STORE_RESOURCE_GET',
   'STORE_RESOURCE_ALLOCATE',
   'STORE_RESOURCE_UPLOAD',
@@ -798,6 +840,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
  * `SESSION_RECOVERY_QUERY` reads a Session's recovery state and
  * `SESSION_RECOVERY_RECHECK` re-runs its recovery checks.
  * Personal MemoryStore create/list differs from Workspace memory-file CRUD.
+ * Workspace and user instructions are stored records pinned per Session, not
+ * the daemon's QWEN.md files.
  */
 export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'CLIENT_FILES_REGISTER',
@@ -829,6 +873,10 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SIDE_QUERY_CONTEXT',
   'SIDE_QUERY_GET',
   'SIDE_QUERY_LIST',
+  'USER_INSTRUCTIONS_GET',
+  'USER_INSTRUCTIONS_SET',
+  'WORKSPACE_INSTRUCTIONS_GET',
+  'WORKSPACE_INSTRUCTIONS_SET',
 ];
 
 /**

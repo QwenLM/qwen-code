@@ -27,6 +27,11 @@ import {
 } from './variables.js';
 import { AGENT_PLUGIN_MANIFEST } from './agent-plugins-v1/manifest.js';
 import { mockCompromisedLock } from '../test-utils/mock-compromised-lock.js';
+import {
+  EXTENSION_GIT_CREDENTIAL_SELECTOR_FILENAME,
+  prepareStoredGitCredential,
+  resolveStoredGitCredential,
+} from './extension-git-credentials.js';
 
 /**
  * Seam for tests that need `fs.rename` to fail the way a Windows directory
@@ -405,15 +410,18 @@ describe('ExtensionStore', () => {
       version,
       destinationDirectory = path.join(extensionsDir, identity.name),
       initialActivation = { scope: 'user' },
+      versionSlot,
     }: {
       version?: string;
       destinationDirectory?: string;
       initialActivation?: InitialExtensionActivation;
+      versionSlot?: string;
     } = {},
   ) =>
     store.commitArtifact({
       operation: 'install',
       identity,
+      ...(versionSlot === undefined ? {} : { versionSlot }),
       stagingDirectory: await stage(store, version),
       destinationDirectory,
       initialActivation,
@@ -545,6 +553,38 @@ describe('ExtensionStore', () => {
     expect(
       store.getActivation(initial, identity.id, 'demo', '/work/enabled'),
     ).toMatchObject({ effective: 'enabled', source: 'legacy_path_rule' });
+  });
+
+  it('never adopts a discovered version slot as globally active', async () => {
+    const identity = {
+      id: 'e5'.repeat(32),
+      name: 'demo',
+      versionSlot: '1.0.0',
+    };
+    const empty = {
+      version: 2,
+      generation: 1,
+      legacyProjectionHash: '0'.repeat(64),
+      extensions: {},
+    } as const;
+    await fsp.mkdir(storeDir, { recursive: true });
+    await fsp.writeFile(statePath, JSON.stringify(empty));
+    await fsp.writeFile(
+      path.join(storeDir, 'state.previous.json'),
+      JSON.stringify(empty),
+    );
+    const store = makeStore();
+    await fsp.writeFile(enablementPath, '{}');
+    await shiftProjectionMtime(10_000);
+
+    const snapshot = await store.ensureInitialized([identity]);
+
+    expect(snapshot.extensions[identity.id]).toMatchObject({
+      versionSlot: identity.versionSlot,
+      defaultActivation: 'disabled',
+      workspaceOverrides: {},
+    });
+    expect(snapshot.extensions[identity.id]?.legacyPathRules).toBeUndefined();
   });
 
   it('rejects loaded extension names that differ only by case', async () => {
@@ -986,22 +1026,323 @@ describe('ExtensionStore', () => {
     expect(await readProjection()).toEqual(legacy);
   });
 
-  it('re-keys a policy to a new id for the same name after an id-formula change', async () => {
-    const { store, identity } = await initStore('a'.repeat(64), 'dotnet');
-    const newId = 'b'.repeat(64);
-    await store.setDefaultActivation(identity, 'disabled');
-    await store.setWorkspaceActivation(identity, workspacePath('a'), 'enabled');
+  it.each([false, true])(
+    're-keys a primary policy after an id-formula change (versioned sibling: %s)',
+    async (withSibling) => {
+      const { store, identity } = await initStore('a'.repeat(64), 'dotnet');
+      const newId = 'b'.repeat(64);
+      const siblings = withSibling
+        ? [{ id: 'c'.repeat(64), name: 'dotnet', versionSlot: '2.0.0' }]
+        : [];
+      await store.setDefaultActivation(identity, 'disabled');
+      await store.setWorkspaceActivation(
+        identity,
+        workspacePath('a'),
+        'enabled',
+      );
+      await store.ensureInitialized([identity, ...siblings]);
 
-    const snapshot = await store.ensureInitialized([
-      { id: newId, name: 'dotnet' },
-    ]);
+      const snapshot = await store.ensureInitialized([
+        { id: newId, name: 'dotnet' },
+        ...siblings,
+      ]);
 
-    expect(snapshot.extensions[identity.id]).toBeUndefined();
-    expect(snapshot.extensions[newId]).toMatchObject({
-      name: 'dotnet',
-      defaultActivation: 'disabled',
-      workspaceOverrides: { [workspacePath('a')]: 'enabled' },
+      expect(snapshot.extensions[identity.id]).toBeUndefined();
+      expect(snapshot.extensions[newId]).toMatchObject({
+        name: 'dotnet',
+        defaultActivation: 'disabled',
+        workspaceOverrides: { [workspacePath('a')]: 'enabled' },
+      });
+    },
+  );
+
+  it('preserves explicit workspace versions when enabling the primary for the user', async () => {
+    const primary = { id: 'a'.repeat(64), name: 'DotNet' };
+    const sibling = {
+      id: 'b'.repeat(64),
+      name: 'DotNet',
+      versionSlot: '2.0.0',
+    };
+    const store = makeStore();
+    await store.ensureInitialized([primary, sibling]);
+    await store.setDefaultActivation(primary, 'disabled');
+    const home = workspacePath('home');
+    const unselected = workspacePath('home', 'unselected');
+    const selected = [
+      workspacePath('home', 'selected'),
+      workspacePath('outside'),
+    ];
+    for (const workspace of selected) {
+      await store.setWorkspaceActivation(sibling, workspace, 'enabled');
+    }
+
+    const snapshot = await store.setLegacyPathActivation(
+      primary,
+      home,
+      'enabled',
+    );
+    for (const workspace of selected) {
+      expect(
+        store.getActivation(snapshot, sibling.id, sibling.name, workspace)
+          .effective,
+      ).toBe('enabled');
+      expect(
+        store.getWorkspaceExtensionId(snapshot, primary.name, workspace),
+      ).toBe(sibling.id);
+      expect(
+        store.getActivation(snapshot, primary.id, primary.name, workspace)
+          .effective,
+      ).toBe('disabled');
+    }
+    expect(
+      store.getWorkspaceExtensionId(snapshot, primary.name, unselected),
+    ).toBe(primary.id);
+    await store.setWorkspaceActivation(primary, unselected, 'enabled');
+    const disabled = await store.setLegacyPathActivation(
+      primary,
+      home,
+      'disabled',
+    );
+    expect(
+      store.getActivation(disabled, primary.id, primary.name, unselected)
+        .effective,
+    ).toBe('disabled');
+  });
+
+  it('keeps only the selected slot when switching versions', async () => {
+    const first = { id: 'a'.repeat(64), name: 'demo', versionSlot: '1.0.0' };
+    const second = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
+    const parked = { id: 'c'.repeat(64), name: 'demo', versionSlot: '3.0.0' };
+    const store = makeStore();
+    const workspace = workspacePath('a');
+    await store.ensureInitialized([first, second, parked]);
+    await store.setWorkspaceActivation(first, workspace, 'enabled');
+    await store.setWorkspaceActivation(second, workspace, 'enabled');
+    const snapshot = await store.setWorkspaceActivation(
+      first,
+      workspace,
+      'disabled',
+    );
+
+    expect(snapshot.extensions[first.id]?.workspaceOverrides).toEqual({});
+    expect(snapshot.extensions[second.id]?.workspaceOverrides).toEqual({
+      [workspace]: 'enabled',
     });
+    expect(store.getWorkspaceExtensionId(snapshot, 'demo', workspace)).toBe(
+      second.id,
+    );
+  });
+
+  it('rejects a workspace slot default enable and keeps batch workspace enables exclusive', async () => {
+    const primary = { id: 'a'.repeat(64), name: 'Demo' };
+    const versioned = {
+      id: 'b'.repeat(64),
+      name: 'Demo',
+      versionSlot: '2.0.0',
+    };
+    const store = makeStore();
+    const ws = workspacePath('a');
+    await fsp.mkdir(store.resolveVersionedDirectory('Demo', '2.0.0'), {
+      recursive: true,
+    });
+    await store.ensureInitialized([primary, versioned]);
+
+    await expect(
+      store.setDefaultActivations([versioned], 'enabled'),
+    ).rejects.toThrow('Use --scope workspace');
+    await store.setWorkspaceActivation(versioned, ws, 'enabled');
+
+    const workspace = await store.setWorkspaceActivations(
+      [primary],
+      ws,
+      'enabled',
+    );
+    expect(workspace.extensions[versioned.id]?.workspaceOverrides).toEqual({});
+    expect(store.getWorkspaceExtensionId(workspace, 'Demo', ws)).toBe(
+      primary.id,
+    );
+  });
+
+  it('holds a plain copy and a versioned sibling whichever arrives first', async () => {
+    const versioned = {
+      id: 'b'.repeat(64),
+      name: 'demo',
+      versionSlot: '2.0.0',
+    };
+    const plain = { id: 'a'.repeat(64), name: 'demo' };
+    const store = makeStore();
+    await store.ensureInitialized([versioned]);
+    const workspace = workspacePath('a');
+    await store.setWorkspaceActivation(versioned, workspace, 'enabled');
+
+    // A user-scoped install after a workspace-scoped one is the shape the
+    // coexistence contract promises; it used to be rejected as a name conflict.
+    await install(store, plain, { version: '1.0.0' });
+    // Updating the plain copy while the sibling is installed must work too.
+    await expect(update(store, plain, '1.1.0')).resolves.toBeDefined();
+    const snapshot = await store.readSnapshot();
+    expect(store.getWorkspaceExtensionId(snapshot, 'demo', workspace)).toBe(
+      versioned.id,
+    );
+    expect(
+      store.getActivation(snapshot, plain.id, plain.name, workspace).effective,
+    ).toBe('disabled');
+  });
+
+  it('persists version slots outside the legacy extension map without losing workspace selection', async () => {
+    const primary = { id: 'a'.repeat(64), name: 'demo' };
+    const slot = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
+    const workspace = workspacePath('a');
+    const store = makeStore();
+    const initial = await store.ensureInitialized([primary, slot]);
+    const snapshot = await store.setWorkspaceActivation(
+      slot,
+      workspace,
+      'enabled',
+    );
+
+    const persisted = JSON.parse(await fsp.readFile(statePath, 'utf8'));
+    expect(persisted.extensions).toEqual({
+      [primary.id]: snapshot.extensions[primary.id],
+    });
+    expect(persisted.versionedExtensions).toEqual({
+      [slot.id]: snapshot.extensions[slot.id],
+    });
+    const previous = JSON.parse(
+      await fsp.readFile(path.join(storeDir, 'state.previous.json'), 'utf8'),
+    );
+    expect(previous.extensions).toEqual({
+      [primary.id]: initial.extensions[primary.id],
+    });
+    expect(previous.versionedExtensions).toEqual({
+      [slot.id]: initial.extensions[slot.id],
+    });
+    const reopened = await makeStore().readSnapshot();
+    expect(reopened.extensions).toEqual(snapshot.extensions);
+    expect(
+      store.getWorkspaceExtensionId(reopened, primary.name, workspace),
+    ).toBe(slot.id);
+  });
+
+  it('preserves other workspaces bindings when setActivationScope binds a shared slot and restores primary on clear', async () => {
+    const store = makeStore();
+    const primary = { id: 'a'.repeat(64), name: 'demo' };
+    const slot = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
+    const a = workspacePath('a');
+    const b = workspacePath('b');
+    await store.ensureInitialized([primary, slot]);
+    await store.setLegacyPathActivation(primary, '/', 'enabled');
+    await store.setWorkspaceActivation(slot, a, 'enabled');
+
+    const bound = await store.setActivationScope(slot, {
+      scope: 'workspace',
+      workspacePath: b,
+    });
+    expect(bound.extensions[slot.id]?.workspaceOverrides[a]).toBe('enabled');
+    expect(bound.extensions[slot.id]?.workspaceOverrides[b]).toBe('enabled');
+    expect(
+      store.getActivation(bound, primary.id, primary.name, a).effective,
+    ).toBe('disabled');
+
+    const clearedA = await store.clearWorkspaceActivation(slot, a);
+    expect(
+      store.getActivation(clearedA, primary.id, primary.name, a).effective,
+    ).toBe('enabled');
+
+    const clearedPrimary = await store.clearWorkspaceActivation(primary, b);
+    expect(clearedPrimary.extensions[primary.id]?.workspaceOverrides[b]).toBe(
+      'inherit',
+    );
+    expect(
+      store.getActivation(clearedPrimary, primary.id, primary.name, b)
+        .effective,
+    ).toBe('disabled');
+    expect(store.getWorkspaceExtensionId(clearedPrimary, primary.name, b)).toBe(
+      slot.id,
+    );
+
+    const { snapshot } = await store.clearWorkspaceActivations([slot], b);
+    expect(
+      store.getActivation(snapshot, primary.id, primary.name, b).effective,
+    ).toBe('enabled');
+  });
+
+  it('deletes a stored Git credential only after reclaiming its slot', async () => {
+    const store = makeStore();
+    const slot = { id: 'a'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
+    const directory = store.resolveVersionedDirectory(
+      slot.name,
+      slot.versionSlot,
+    );
+    await fsp.mkdir(directory, { recursive: true });
+    await store.ensureInitialized([slot]);
+    vi.stubEnv('QWEN_HOME', path.join(root, 'qwen-home'));
+    vi.stubEnv('QWEN_CODE_FORCE_FILE_STORAGE', 'true');
+    try {
+      const credential = await prepareStoredGitCredential(directory, {
+        username: 'test-user',
+        password: 'test-token',
+      });
+      credential.commit();
+      const witnessDir = path.join(root, 'selector-witness');
+      await fsp.mkdir(witnessDir);
+      await fsp.copyFile(
+        path.join(directory, EXTENSION_GIT_CREDENTIAL_SELECTOR_FILENAME),
+        path.join(witnessDir, EXTENSION_GIT_CREDENTIAL_SELECTOR_FILENAME),
+      );
+      await store.pruneUnusedVersions({ dryRun: true });
+      await expect(
+        resolveStoredGitCredential(witnessDir),
+      ).resolves.toBeDefined();
+      const result = await store.pruneUnusedVersions();
+      expect(result.pruned.map((item) => item.id)).toEqual([slot.id]);
+      await expect(
+        resolveStoredGitCredential(witnessDir),
+      ).rejects.toMatchObject({
+        code: 'extension_credential_unavailable',
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('rejects a second primary even when a versioned slot precedes the first primary', async () => {
+    const slot = { id: 'a'.repeat(64), name: 'demo' };
+    const primary = { id: 'b'.repeat(64), name: 'demo' };
+    const secondPrimary = { id: 'c'.repeat(64), name: 'demo' };
+    const store = makeStore();
+    const workspace = workspacePath('a');
+
+    await install(store, slot, {
+      versionSlot: '1.0.0',
+      destinationDirectory: store.resolveVersionedDirectory('demo', '1.0.0'),
+      initialActivation: { scope: 'workspace', workspacePath: workspace },
+    });
+    await install(store, primary, { version: '2.0.0' });
+
+    // The persisted format splits versioned slots into `versionedExtensions`,
+    // which re-orders primaries first on read. Re-order the persisted map so a
+    // versioned slot precedes the primary, proving the commit path enforces
+    // the single-primary invariant without depending on that read order.
+    const persisted = JSON.parse(await fsp.readFile(statePath, 'utf8'));
+    const { versionedExtensions, ...rest } = persisted;
+    await fsp.writeFile(
+      statePath,
+      JSON.stringify({
+        ...rest,
+        extensions: {
+          [slot.id]: versionedExtensions[slot.id],
+          [primary.id]: rest.extensions[primary.id],
+        },
+      }),
+    );
+
+    await expect(
+      install(store, secondPrimary, {
+        version: '3.0.0',
+        destinationDirectory: path.join(extensionsDir, 'demo-c'),
+      }),
+    ).rejects.toThrow('conflicts with an installed extension');
   });
 
   it('re-keys across a case mismatch and normalizes the stored name', async () => {
@@ -2181,6 +2522,37 @@ describe('ExtensionStore', () => {
     await store.readSnapshot();
     expect(fs.existsSync(backup)).toBe(false);
     expect(fs.existsSync(journal)).toBe(false);
+  });
+
+  it('replays a versioned install journal instead of quarantining it', async () => {
+    const versionsDir = path.join(root, 'extension-versions');
+    const { store, identity } = await initStore('e8'.repeat(32));
+    const transactionId = 'versioned-install';
+    const destination = path.join(versionsDir, identity.name, '2.0.0');
+    const staging = path.join(storeDir, 'staging', transactionId);
+    const backup = path.join(storeDir, 'rollback', transactionId);
+    await mkdirWithVersion(staging, 'staged');
+    const initial = await store.readSnapshot();
+    await writeJournal(transactionId, {
+      operation: 'install',
+      phase: 'artifact_swapped',
+      destinationDirectory: destination,
+      stagingDirectory: staging,
+      backupDirectory: backup,
+      targetSnapshot: { ...initial, generation: 1 },
+    });
+
+    // Recovery must undo the swap, not quarantine the journal as corrupt.
+    const recovered = await store.readSnapshot();
+
+    expect(recovered.generation).toBe(0);
+    expect(fs.existsSync(destination)).toBe(false);
+    expect(fs.existsSync(staging)).toBe(false);
+    expect(fs.existsSync(journalPath(transactionId))).toBe(false);
+    const transactions = await fsp.readdir(path.dirname(journalPath('x')));
+    expect(transactions.filter((name) => name.includes('.corrupt-'))).toEqual(
+      [],
+    );
   });
 
   it('quarantines a corrupt transaction journal and continues', async () => {
