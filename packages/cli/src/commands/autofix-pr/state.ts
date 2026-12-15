@@ -82,6 +82,9 @@ export interface AutofixPrState {
   /** `prepare --in-place --watch`: records that the start consented to
    * scheduled in-place rounds so `schedule` refuses one-shot in-place states. */
   inPlaceWatch?: true;
+  /** `prepare --autonomous`: records that autonomous execution was authorized
+   * at start (only allowed when `authorCanPush === true`). */
+  autonomous?: true;
   viewer: string;
   prAuthor: string;
   lastKnownHeadSha: string;
@@ -149,6 +152,14 @@ export interface AutofixPrState {
   /** Checks a round saw failing and has not seen pass since, written by
    * `snapshot`: the budget of fix pushes per failing check (Section 10). */
   failingChecks?: FailingCheck[];
+  /** Revision watermarks (`commentId -> updatedAt:bodyHash`) for trusted bot
+   * reports edited in place, so new edits wake once without looping. */
+  commentRevisions?: Record<string, string>;
+  /** Whether a fresh first round with no external red checks or comments
+   * should run a proactive self-audit. */
+  auditOnStart?: boolean;
+  /** Optional per-watch push cap overriding the static `MAX_PUSHES` default. */
+  maxPushes?: number;
 }
 
 export interface FailingCheck {
@@ -248,6 +259,8 @@ export interface AutofixPrHistory {
   pendingPosts?: PendingPost[];
   deferredRuns?: number[];
   heldChecks?: string[];
+  /** Trusted bot report revision watermarks carried across watches. */
+  commentRevisions?: Record<string, string>;
 }
 
 /** The re-run floors of a watch, spent and held alike: a later run of a
@@ -377,6 +390,9 @@ export interface AutofixPrGateCursor {
   /** Set when the host rejected newer GraphQL probe fields (older GHES), so
    * subsequent gate ticks skip Stage 1 and query the legacy schema directly. */
   legacySchema?: boolean;
+  /** Revision watermarks (`commentId -> updatedAt:bodyHash`) for trusted bot
+   * report comments already reported by the gate. */
+  commentRevisions?: Record<string, string>;
 }
 
 export interface AutofixPrPaths {
@@ -935,13 +951,16 @@ export async function isRegularFileAsync(path: string): Promise<boolean> {
  * FIFO put in its place after a check would otherwise hang the reader — the
  * daemon's included, which lists the watches on its own thread.
  */
-export function readRegularFile(path: string): string | null {
+export function readRegularFile(
+  path: string,
+  options?: { followSymlinks?: boolean },
+): string | null {
   let fd: number;
   try {
     fd = openSync(
       path,
       constants.O_RDONLY |
-        (constants.O_NOFOLLOW ?? 0) |
+        (options?.followSymlinks ? 0 : (constants.O_NOFOLLOW ?? 0)) |
         (constants.O_NONBLOCK ?? 0),
     );
   } catch (err) {
@@ -1266,6 +1285,32 @@ export function stateDefect(state: AutofixPrState): string | null {
   if (state.inPlaceWatch !== undefined && state.inPlaceWatch !== true) {
     return 'inPlaceWatch';
   }
+  if (
+    state.commentRevisions !== undefined &&
+    !(
+      typeof state.commentRevisions === 'object' &&
+      state.commentRevisions !== null &&
+      !Array.isArray(state.commentRevisions) &&
+      Object.values(state.commentRevisions).every((v) => typeof v === 'string')
+    )
+  ) {
+    return 'commentRevisions';
+  }
+  if (
+    state.auditOnStart !== undefined &&
+    typeof state.auditOnStart !== 'boolean'
+  ) {
+    return 'auditOnStart';
+  }
+  if (
+    state.maxPushes !== undefined &&
+    !(Number.isInteger(state.maxPushes) && state.maxPushes >= 1)
+  ) {
+    return 'maxPushes';
+  }
+  if (state.autonomous !== undefined && state.autonomous !== true) {
+    return 'autonomous';
+  }
   return null;
 }
 
@@ -1563,8 +1608,10 @@ export function readHistory(path: string): AutofixPrHistory | null {
   }
   // A field that is not what it should be is dropped, not the history: the
   // rest still keeps a later watch from answering or re-running twice.
+  const revisions = revisionRecord(parsed.commentRevisions);
+  const { commentRevisions: _rawRevisions, ...rest } = parsed;
   return {
-    ...parsed,
+    ...rest,
     handledCommentIds: stringList(parsed.handledCommentIds),
     postedCommentIds: stringList(parsed.postedCommentIds),
     handledChecks: stringList(parsed.handledChecks),
@@ -1581,7 +1628,19 @@ export function readHistory(path: string): AutofixPrHistory | null {
       ? parsed.deferredRuns.filter((run) => Number.isInteger(run))
       : [],
     heldChecks: stringList(parsed.heldChecks),
+    ...(revisions ? { commentRevisions: revisions } : {}),
   };
+}
+
+function revisionRecord(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const out: Record<string, string> = {};
+  for (const [id, rev] of Object.entries(value)) {
+    if (typeof rev === 'string') out[id] = rev;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /** Adds what a watch's state posted and handled to its PR's history. */
@@ -1600,6 +1659,10 @@ export function keepHistory(
   const union = (a: unknown, b: unknown) => [
     ...new Set([...stringList(a), ...stringList(b)]),
   ];
+  const revisions = {
+    ...(earlier?.commentRevisions ?? {}),
+    ...(revisionRecord(state.commentRevisions) ?? {}),
+  };
   const history: AutofixPrHistory = {
     version: 1,
     host: state.host,
@@ -1621,6 +1684,9 @@ export function keepHistory(
     pendingPosts: state.pendingPosts ?? earlier?.pendingPosts ?? [],
     deferredRuns: state.deferredRuns ?? earlier?.deferredRuns ?? [],
     heldChecks: state.heldChecks ?? earlier?.heldChecks ?? [],
+    ...(Object.keys(revisions).length > 0
+      ? { commentRevisions: revisions }
+      : {}),
   };
   // A directory planted under the name would refuse the write forever.
   const entry = lstatSync(path, { throwIfNoEntry: false });

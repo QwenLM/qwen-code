@@ -35,6 +35,14 @@ export interface ManagedLocalServeOptions {
   dataDirectory?: string;
 }
 
+// Java TenantContextFilter, BrokerValues.requireTenantId, and ma_*.tenant_id
+// all enforce a 36-character tenant budget; bare UUID v4 installationId fits.
+export function resolveManagedLocalTenantId(
+  state: Pick<ManagedLocalState, 'installationId'>,
+): string {
+  return state.installationId;
+}
+
 export function managedLocalJavaEnvironment(
   state: ManagedLocalState,
   directory: string,
@@ -291,7 +299,8 @@ export async function runManagedLocalServe(
       },
       true,
     );
-    start(
+    const startedAt = new Date().toISOString();
+    const serverChild = start(
       'server',
       runtime.java,
       ['-jar', runtime.serverJar],
@@ -323,7 +332,7 @@ export async function runManagedLocalServe(
           body.pollStatus === 'ok',
       );
     });
-    const tenantId = `local-${state.installationId}`;
+    const tenantId = resolveManagedLocalTenantId(state);
     const actorId = 'local-user';
     const modelPresets: Array<{
       agentId: string;
@@ -394,6 +403,20 @@ export async function runManagedLocalServe(
           productScope: `local:${state.installationId}`,
           agentId: 'qwen-code',
           modelPresets,
+          dataDirectory: directory,
+          localOps: {
+            startedAt,
+            javaPid: serverChild.pid,
+            harnessPid: harnessChild.pid,
+            redactedSecrets: [
+              state.publicToken,
+              state.signingKey,
+              state.harnessToken,
+              state.brokerToken,
+              state.writerBindingKey,
+              state.runtimeCredentialKey,
+            ],
+          },
         },
       },
     );

@@ -320,6 +320,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/message-deletion-messages.transcript-stub.ts',
     ],
     [
+      './client/trajectory/TrajectoryLink.tsx',
+      './client/trajectory/TrajectoryLink.transcript-stub.tsx',
+    ],
+    [
       './client/trajectory/execution-messages.ts',
       './client/trajectory/execution-messages.transcript-stub.ts',
     ],
@@ -425,6 +429,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
     ],
     [
+      './client/components/artifacts/spreadsheet-messages.ts',
+      './client/components/artifacts/spreadsheet-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/markdown-table-controls-messages.ts',
       './client/components/messages/markdown-table-controls-messages.transcript-stub.ts',
     ],
@@ -437,8 +445,16 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-ops-messages.transcript-stub.ts',
     ],
     [
+      './client/components/managed/managed-local-ops-messages.ts',
+      './client/components/managed/managed-local-ops-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/monitor/monitor-messages.ts',
       './client/components/monitor/monitor-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/worktree-lock-messages.ts',
+      './client/components/dialogs/worktree-lock-messages.transcript-stub.ts',
     ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],
