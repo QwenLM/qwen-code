@@ -4,45 +4,47 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ArrowUpRightIcon } from 'lucide-react';
+import { ChevronDownIcon, PencilIcon, SendIcon, XIcon } from 'lucide-react';
 import {
   memo,
   useCallback,
-  useEffect,
   useMemo,
   useRef,
+  useState,
   type ReactNode,
   type RefObject,
 } from 'react';
 import { useI18n } from '../i18n';
 import { followupKey } from '../daemon/useDaemonFollowupSuggestion';
 import type { EditorHandle } from '../hooks/useComposerCore';
+import { followupListMessages } from './followup-list-messages';
 import { Button } from './ui/button';
 
 export interface FollowupSuggestionsProps {
   readonly suggestions: readonly string[];
   readonly disabled?: boolean;
-  readonly onSelect: (text: string) => void;
+  readonly editorRef: RefObject<EditorHandle | null>;
+  readonly onCommitFollowup: () => void;
+  readonly onSelect: (text: string) => boolean | void;
 }
 
-/**
- * Clickable follow-up prompt list rendered directly beneath the latest
- * completed assistant turn (inside the transcript tail). Clicking an option
- * submits it immediately while leaving any unsent composer draft intact; the
- * list clears as soon as a follow-up is clicked or a new turn begins.
- */
+const control =
+  'h-auto min-h-[44px] min-w-[44px] max-w-full shrink cursor-pointer whitespace-normal break-words text-sm leading-normal';
+
 export const FollowupSuggestions = memo(function FollowupSuggestions({
   suggestions,
   disabled = false,
+  editorRef,
+  onCommitFollowup,
   onSelect,
 }: FollowupSuggestionsProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const labels = followupListMessages[language];
+  const [open, setOpen] = useState(true);
+  const [full, setFull] = useState(false);
+  const [notice, setNotice] = useState<'kept' | 'shell'>();
   const firingRef = useRef(false);
-
-  useEffect(() => {
-    firingRef.current = false;
-  }, [suggestions]);
-
+  const lastSend = useRef(-Infinity);
   const items = useMemo(() => {
     const seen = new Set<string>();
     const out: Array<{ key: string; text: string }> = [];
@@ -57,48 +59,134 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
 
   if (items.length === 0) return null;
 
+  function fill(text: string) {
+    const editor = editorRef.current;
+    if (!editor || firingRef.current) return;
+    if (editor.isShellMode()) return setNotice('shell');
+    if (editor.getText()) return setNotice('kept');
+    editor.insertText(text);
+    if (editor.getText() === text) {
+      firingRef.current = true;
+      onCommitFollowup();
+    }
+  }
+
+  function send(text: string, focused: boolean) {
+    const now = performance.now();
+    if (firingRef.current || now - lastSend.current < 500) return;
+    firingRef.current = true;
+    try {
+      if (onSelect(text) === true) {
+        lastSend.current = now;
+        if (focused) editorRef.current?.focus();
+      }
+    } finally {
+      queueMicrotask(() => {
+        firingRef.current = false;
+      });
+    }
+  }
+
   return (
     <div
-      className="mt-3 w-full min-w-0"
+      className="mt-3 w-full min-w-0 text-foreground"
       data-web-shell-followup-chips
       role="group"
       aria-label={t('chat.followupSuggestions')}
+      onClick={(event) => event.stopPropagation()}
     >
-      <ul role="list" className="m-0 flex list-none flex-col gap-0.5 p-0">
-        {items.map(({ key, text }) => (
-          <li key={key} className="flex min-w-0">
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={disabled}
-              title={text}
-              data-web-shell-followup-chip
-              className="h-auto max-w-full cursor-pointer gap-1.5 rounded-[20px] border-0 px-3 py-1 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:bg-[#f3f4f6] hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:bg-accent dark:hover:text-foreground"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                event.stopPropagation();
-                if (disabled || firingRef.current) return;
-                firingRef.current = true;
-                try {
-                  onSelect(text);
-                } finally {
-                  queueMicrotask(() => {
-                    firingRef.current = false;
-                  });
-                }
-              }}
-            >
-              <span className="line-clamp-2 min-w-0 break-words">{text}</span>
-              <ArrowUpRightIcon
-                size={16}
-                strokeWidth={1.8}
-                aria-hidden="true"
-                className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-(--agent-gray-500) rtl:-scale-x-100 dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
-              />
-            </Button>
-          </li>
-        ))}
-      </ul>
+      <div className="flex flex-wrap items-center gap-1">
+        <Button
+          type="button"
+          variant="ghost"
+          className={control}
+          disabled={disabled}
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          <ChevronDownIcon
+            aria-hidden="true"
+            className={open ? '' : '-rotate-90 rtl:rotate-90'}
+          />
+          {t('chat.followupSuggestions')}
+        </Button>
+        {open && (
+          <Button
+            type="button"
+            variant="ghost"
+            className={control}
+            disabled={disabled}
+            aria-pressed={full}
+            onClick={() => setFull(!full)}
+          >
+            {full ? labels.brief : labels.full}
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          className="ms-auto size-[44px] cursor-pointer"
+          disabled={disabled}
+          title={labels.dismiss}
+          aria-label={labels.dismiss}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            const focused = event.currentTarget.matches(':focus');
+            onCommitFollowup();
+            if (focused) editorRef.current?.focus();
+          }}
+        >
+          <XIcon aria-hidden="true" />
+        </Button>
+      </div>
+      {open && (
+        <>
+          {notice && (
+            <p role="status" className="px-2 text-sm">
+              {labels[notice]}
+            </p>
+          )}
+          <ul role="list" className="m-0 flex list-none flex-col gap-1 p-0">
+            {items.map(({ key, text }) => (
+              <li key={key} className="flex min-w-0 items-start gap-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={disabled}
+                  title={labels.fill}
+                  aria-label={`${labels.fill}: ${text}`}
+                  data-web-shell-followup-fill
+                  className={`${control} flex-1 justify-start text-start font-normal`}
+                  onClick={() => fill(text)}
+                >
+                  <PencilIcon aria-hidden="true" />
+                  <span
+                    className={`min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] ${full ? '' : 'line-clamp-2'}`}
+                  >
+                    {text}
+                  </span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={disabled}
+                  title={labels.send}
+                  aria-label={`${labels.send}: ${text}`}
+                  data-web-shell-followup-chip
+                  className="size-[44px] cursor-pointer"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) =>
+                    send(text, event.currentTarget.matches(':focus'))
+                  }
+                >
+                  <span className="sr-only">{text}</span>
+                  <SendIcon aria-hidden="true" className="rtl:-scale-x-100" />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </div>
   );
 });
@@ -133,17 +221,8 @@ export function useFollowupTranscriptTail({
 } {
   const hasFollowups = !hidden && (suggestions?.length ?? 0) > 0;
   const onSelect = useCallback(
-    (text: string) => {
-      const fromKeyboardFocus = Boolean(
-        typeof document !== 'undefined' &&
-          document.activeElement?.closest?.('[data-web-shell-followup-chip]'),
-      );
-      const submitted = editorRef.current?.selectFollowupChip(
-        text,
-        onCommitFollowup,
-      );
-      if (fromKeyboardFocus && submitted !== false) editorRef.current?.focus();
-    },
+    (text: string) =>
+      editorRef.current?.selectFollowupChip(text, onCommitFollowup),
     [editorRef, onCommitFollowup],
   );
   const effectiveDisabled = hasFollowups && disabled;
@@ -153,12 +232,23 @@ export function useFollowupTranscriptTail({
       <>
         {leadingTail}
         <FollowupSuggestions
+          key={JSON.stringify(suggestions)}
           suggestions={suggestions ?? []}
+          editorRef={editorRef}
+          onCommitFollowup={onCommitFollowup}
           disabled={effectiveDisabled}
           onSelect={onSelect}
         />
       </>
     );
-  }, [leadingTail, hasFollowups, suggestions, effectiveDisabled, onSelect]);
+  }, [
+    leadingTail,
+    hasFollowups,
+    suggestions,
+    effectiveDisabled,
+    onSelect,
+    editorRef,
+    onCommitFollowup,
+  ]);
   return { tailContent, tailKey: leadingTailKey };
 }

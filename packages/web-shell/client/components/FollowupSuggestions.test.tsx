@@ -9,7 +9,8 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
+import { followupListMessages } from './followup-list-messages';
 import type { ReactNode } from 'react';
 import {
   FollowupSuggestions,
@@ -26,6 +27,7 @@ let container: HTMLDivElement | null = null;
 function renderSuggestions(props: {
   suggestions: readonly string[];
   disabled?: boolean;
+  language?: WebShellLanguage;
   onSelect?: (text: string) => void;
 }) {
   container = document.createElement('div');
@@ -33,11 +35,13 @@ function renderSuggestions(props: {
   root = createRoot(container);
   act(() => {
     root!.render(
-      <I18nProvider language="en">
+      <I18nProvider language={props.language ?? 'en'}>
         <FollowupSuggestions
           suggestions={props.suggestions}
           disabled={props.disabled}
           onSelect={props.onSelect ?? vi.fn()}
+          editorRef={{ current: null }}
+          onCommitFollowup={vi.fn()}
         />
       </I18nProvider>,
     );
@@ -55,6 +59,26 @@ afterEach(() => {
 });
 
 describe('FollowupSuggestions', () => {
+  it.each([
+    ['en', 'Send now'],
+    ['zh-CN', '立即发送'],
+    ['zh-TW', '立即傳送'],
+    ['ru', 'Отправить сейчас'],
+    ['ar', 'إرسال الآن'],
+  ] as const)('uses localized list actions in %s', (language, label) => {
+    const el = renderSuggestions({ suggestions: ['A'], language });
+    expect(
+      el
+        .querySelector('[data-web-shell-followup-chip]')
+        ?.getAttribute('aria-label'),
+    ).toBe(`${label}: A`);
+    for (const message of Object.values(followupListMessages[language])) {
+      expect(message.trim()).not.toBe('');
+      if (language !== 'en')
+        expect(Object.values(followupListMessages.en)).not.toContain(message);
+    }
+  });
+
   it('renders nothing when the list is empty', () => {
     const el = renderSuggestions({ suggestions: [] });
     expect(el.querySelector('[data-web-shell-followup-chips]')).toBeNull();
@@ -100,6 +124,8 @@ describe('FollowupSuggestions', () => {
             <FollowupSuggestions
               suggestions={['Show totals']}
               onSelect={onSelect}
+              editorRef={{ current: null }}
+              onCommitFollowup={vi.fn()}
             />
           </div>
         </I18nProvider>,
@@ -156,9 +182,18 @@ describe('FollowupSuggestions', () => {
     expect(onSelect).toHaveBeenCalledTimes(2);
   });
 
-  it('shows only the suggestion and a trailing arrow that mirrors in RTL', () => {
+  it('distinguishes the edit action from the mirrored send arrow', () => {
     const el = renderSuggestions({ suggestions: ['Show totals'] });
-    expect(el.textContent).toBe('Show totals');
+    expect(
+      el
+        .querySelector('[data-web-shell-followup-fill]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Edit in composer: Show totals');
+    expect(
+      el
+        .querySelector('[data-web-shell-followup-chip]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Send now: Show totals');
     const chip = el.querySelector('[data-web-shell-followup-chip]')!;
     expect(chip.querySelectorAll('svg')).toHaveLength(1);
     const arrow = chip.querySelector('svg');
@@ -172,6 +207,9 @@ describe('useFollowupTranscriptTail', () => {
   type TailResult = ReturnType<typeof useFollowupTranscriptTail>;
   let result: TailResult;
   const editor = {
+    getText: vi.fn(() => ''),
+    isShellMode: vi.fn(() => false),
+    insertText: vi.fn(),
     selectFollowupChip: vi.fn(() => true),
     focus: vi.fn(),
   };
@@ -198,6 +236,7 @@ describe('useFollowupTranscriptTail', () => {
   }
 
   function mount(props: Parameters<typeof Harness>[0]) {
+    editor.insertText.mockClear();
     editor.selectFollowupChip.mockClear();
     editor.focus.mockClear();
     commit.mockClear();
@@ -245,14 +284,88 @@ describe('useFollowupTranscriptTail', () => {
     expect(result.tailContent).toBe(first);
   });
 
+  const button = (selector: string) =>
+    container!.querySelector<HTMLButtonElement>(selector)!;
+
+  it('fills once without sending and consumes only a successful insertion', () => {
+    mount({ suggestions: ['A', 'B'] });
+    const fill = button('[data-web-shell-followup-fill]');
+    act(() => fill.click());
+    expect(commit).not.toHaveBeenCalled();
+    editor.getText.mockReturnValueOnce('').mockReturnValueOnce('A');
+    editor.insertText.mockClear();
+    act(() => {
+      fill.click();
+      fill.click();
+    });
+    expect(editor.insertText).toHaveBeenCalledExactlyOnceWith('A');
+    expect(editor.selectFollowupChip).not.toHaveBeenCalled();
+    expect(commit).toHaveBeenCalledOnce();
+  });
+
+  it('keeps whitespace and shell input intact and leaves explicit send available', () => {
+    mount({ suggestions: ['A', 'B'] });
+    editor.getText.mockReturnValueOnce(' ');
+    act(() => button('[data-web-shell-followup-fill]').click());
+    expect(button('[role=status]').textContent).toContain('Draft kept');
+    editor.isShellMode.mockReturnValueOnce(true);
+    act(() => button('[data-web-shell-followup-fill]').click());
+    expect(button('[role=status]').textContent).toContain('shell mode');
+    expect(editor.insertText).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+    act(() => button('[data-web-shell-followup-chip]').click());
+    expect(editor.selectFollowupChip).toHaveBeenCalledWith('A', commit);
+  });
+
+  it('resets disclosure on new content and returns keyboard focus on dismiss', () => {
+    const rerender = mount({ suggestions: ['A', 'B'] });
+    act(() => button('[aria-expanded]').click());
+    expect(chipText()).toBeUndefined();
+    rerender({ suggestions: ['C', 'D'] });
+    expect(chipText()).toBe('C');
+    const dismiss = button('[aria-label="Dismiss all"]');
+    dismiss.focus();
+    act(() => dismiss.click());
+    expect(commit).toHaveBeenCalledOnce();
+    expect(editor.focus).toHaveBeenCalledOnce();
+    expect(editor.selectFollowupChip).not.toHaveBeenCalled();
+  });
+
   it('forwards disabled to rendered follow-up buttons', () => {
     mount({ suggestions: ['A'], disabled: true });
     const chip = container!.querySelector<HTMLButtonElement>(
       '[data-web-shell-followup-chip]',
     )!;
     expect(chip.disabled).toBe(true);
-    act(() => chip.click());
+    const controls = Array.from(container!.querySelectorAll('button'));
+    expect(controls).toHaveLength(5);
+    expect(controls.every((control) => control.disabled)).toBe(true);
+    act(() => controls.forEach((control) => control.click()));
+    expect(editor.insertText).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
     expect(editor.selectFollowupChip).not.toHaveBeenCalled();
+  });
+
+  it('guards rapid sends across rows but permits a later retry', async () => {
+    mount({ suggestions: ['A', 'B'] });
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    try {
+      const send = button('[data-web-shell-followup-chip]');
+      await act(async () => send.click());
+      clock.mockReturnValue(1200);
+      await act(async () =>
+        button('li:last-child [data-web-shell-followup-chip]').click(),
+      );
+      expect(editor.selectFollowupChip).toHaveBeenCalledExactlyOnceWith(
+        'A',
+        commit,
+      );
+      clock.mockReturnValue(1600);
+      await act(async () => send.click());
+      expect(editor.selectFollowupChip).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('does not refocus the composer on an unfocused pointer click', () => {
