@@ -1018,6 +1018,12 @@ export const RU_PART6: Record<
   'welcome.placeholder': 'Опишите задачу или укажите файл через @',
   'welcome.prompt': 'Что вы хотите сделать?',
   'welcome.taskSuggestions': 'Предлагаемые задачи',
+  'welcome.explore': 'О проекте',
+  'welcome.explorePrompt':
+    'Объясни назначение проекта и его основных файлов. Не меняй файлы.',
+  'welcome.run': 'Как запустить',
+  'welcome.runPrompt':
+    'Изучи документацию и настройки проекта. Объясни, как запустить его локально. Не выполняй команды и не меняй файлы.',
   'welcome.titlePrefix': 'Добро пожаловать в',
   'welcome.tipLabel': 'Подсказки:',
 };

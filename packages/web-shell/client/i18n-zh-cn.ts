@@ -5574,6 +5574,12 @@ export const ZH: Messages = {
   'welcome.placeholder': '描述任务，或用 @ 引用文件',
   'welcome.prompt': '你想构建什么？',
   'welcome.taskSuggestions': '任务建议',
+  'welcome.explore': '了解项目',
+  'welcome.explorePrompt':
+    '请介绍这个项目的用途，指出主要文件并说明它们的作用。不要修改文件。',
+  'welcome.run': '如何运行',
+  'welcome.runPrompt':
+    '请查看项目文档和配置，告诉我如何在本地启动项目。不要执行命令或修改文件。',
   'welcome.titlePrefix': '欢迎使用',
   'welcome.tipLabel': '提示：',
   ...BROWSER_NOTIFICATION_MESSAGES_ZH,
