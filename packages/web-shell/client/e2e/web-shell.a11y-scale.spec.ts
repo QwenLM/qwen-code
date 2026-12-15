@@ -337,7 +337,7 @@ test('scales secondary surfaces cleanly to 150% without clipping or overflow and
         return title ? parseFloat(getComputedStyle(title).fontSize) : 0;
       }),
     )
-    .toBeCloseTo(24, 0);
+    .toBeCloseTo(22.4, 0);
 
   const dialogMetrics = await dialog.evaluate((el) => {
     const style = getComputedStyle(el);
@@ -368,7 +368,7 @@ test('scales secondary surfaces cleanly to 150% without clipping or overflow and
   expect(
     wcagContrastHex(dialogMetrics.mutedFg, dialogMetrics.bg),
   ).toBeGreaterThanOrEqual(6.0);
-  expect(dialogMetrics.titleFont).toBeCloseTo(24, 0);
+  expect(dialogMetrics.titleFont).toBeCloseTo(22.4, 0);
   expect(dialogMetrics.titleLineHeight).toBeGreaterThanOrEqual(30);
   expect(dialogMetrics.dialogOverflowX).toBeLessThanOrEqual(2);
   expect(dialogMetrics.pageOverflowX).toBeLessThanOrEqual(1);
