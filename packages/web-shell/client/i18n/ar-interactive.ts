@@ -4122,10 +4122,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'tool.collapse': '▲ طي',
   'toolGroup.moreKinds': (v) => ` +${v?.['count'] ?? 0}`,
   'sessionsOverview.current': 'الحالية',
-  'sessionsOverview.empty': 'لا توجد جلسات بعد',
+  'sessionsOverview.empty': 'أرسل رسالة لبدء جلسة وتابع حالتها هنا.',
+  'changeOverview.emptyUncommitted':
+    'بعد تعديل ملف في مساحة العمل، حدّث القائمة لرؤية التغييرات غير الملتزم بها.',
   'sessionsOverview.loadFailed': 'فشل تحميل الجلسات',
   'sessionsOverview.loading': 'جارٍ تحميل الجلسات…',
-  'sessionsOverview.noData': 'لا توجد بيانات',
+  'sessionsOverview.noData': 'لا توجد جلسات مطابقة',
   'sessionsOverview.openInSplit': 'فتح في العرض المقسم',
   'sessionsOverview.openInSplitHint':
     'عرض الجلسات المحددة جنبًا إلى جنب في هذه النافذة',

@@ -4863,10 +4863,12 @@ export const ZH: Messages = {
   'welcome.changeModel': '(/model 切换)',
   'welcome.defaultModel': '未知模型',
   'sessionsOverview.current': '当前',
-  'sessionsOverview.empty': '暂无会话',
+  'sessionsOverview.empty': '发送消息开始会话，在这里查看会话状态。',
+  'changeOverview.emptyUncommitted':
+    '修改工作区文件后，刷新即可查看未提交的变更。',
   'sessionsOverview.loadFailed': '加载会话失败',
   'sessionsOverview.loading': '正在加载会话…',
-  'sessionsOverview.noData': '暂无数据',
+  'sessionsOverview.noData': '没有匹配的会话',
   'sessionsOverview.openInSplit': '分屏打开',
   'sessionsOverview.openInSplitHint': '在本窗口内并排显示选中的会话',
   'sessionsOverview.splitLimit': (v) =>

@@ -5139,10 +5139,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'thinking.inputTokens': (v) => `Input tokens: ${v?.count ?? '--'}`,
   'thinking.outputTokens': (v) => `Output tokens: ${v?.count ?? '--'}`,
   'sessionsOverview.current': 'Current',
-  'sessionsOverview.empty': 'No sessions yet',
+  'sessionsOverview.empty':
+    'Send a message to start a session and track its status here.',
+  'changeOverview.emptyUncommitted':
+    'After editing a workspace file, refresh to see uncommitted changes.',
   'sessionsOverview.loadFailed': 'Failed to load sessions',
   'sessionsOverview.loading': 'Loading sessions…',
-  'sessionsOverview.noData': 'No data',
+  'sessionsOverview.noData': 'No matching sessions',
   'sessionsOverview.openInSplit': 'Open in split',
   'sessionsOverview.openInSplitHint':
     'Show the selected sessions side by side in this window',

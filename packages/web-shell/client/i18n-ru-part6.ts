@@ -247,10 +247,13 @@ export const RU_PART6: Record<
   'thinking.inputTokens': (v) => `Входные токены: ${v?.count ?? '--'}`,
   'thinking.outputTokens': (v) => `Выходные токены: ${v?.count ?? '--'}`,
   'sessionsOverview.current': 'Текущая',
-  'sessionsOverview.empty': 'Сессий пока нет',
+  'sessionsOverview.empty':
+    'Отправьте сообщение, чтобы начать сессию. Здесь можно следить за её статусом.',
+  'changeOverview.emptyUncommitted':
+    'Измените файл в рабочей области и обновите список, чтобы увидеть изменения вне коммитов.',
   'sessionsOverview.loadFailed': 'Не удалось загрузить сессии',
   'sessionsOverview.loading': 'Загрузка сессий…',
-  'sessionsOverview.noData': 'Нет данных',
+  'sessionsOverview.noData': 'Нет подходящих сессий',
   'sessionsOverview.openInSplit': 'Открыть в разделении',
   'sessionsOverview.openInSplitHint':
     'Показать выбранные сессии рядом в этом окне',

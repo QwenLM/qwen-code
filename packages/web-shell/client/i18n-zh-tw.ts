@@ -5098,10 +5098,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'welcome.changeModel': '(/model 切換)',
   'welcome.defaultModel': '未知模型',
   'sessionsOverview.current': '當前',
-  'sessionsOverview.empty': '暫無會話',
+  'sessionsOverview.empty': '傳送訊息開始對話，在這裡查看對話狀態。',
+  'changeOverview.emptyUncommitted':
+    '修改工作區檔案後，重新整理即可查看尚未提交的變更。',
   'sessionsOverview.loadFailed': '載入會話失敗',
   'sessionsOverview.loading': '正在載入會話…',
-  'sessionsOverview.noData': '暫無資料',
+  'sessionsOverview.noData': '沒有符合條件的對話',
   'sessionsOverview.openInSplit': '分屏開啟',
   'sessionsOverview.openInSplitHint': '在本視窗內並排顯示選中的會話',
   'sessionsOverview.splitLimit': (v) =>
