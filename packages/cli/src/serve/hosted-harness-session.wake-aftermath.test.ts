@@ -481,6 +481,91 @@ describe('Hosted Harness no-tool session', () => {
     }
   });
 
+  it('journals a settled wake park result instead of a synthetic cancellation (R1-3)', async () => {
+    // R1-3: the wake settle forwards the stop's settledResults. The fixture
+    // settles with a real payload, so dropping that forwarding line would
+    // journal a synthetic "cancelled with its owner" record and this case
+    // must go red.
+    const inputId = await prewriteAutomationParkedWakeSession();
+    const key = {
+      tenantId: 'tenant',
+      workspaceId: 'workspace',
+      sessionId: SESSION_ID,
+    };
+    const managed = await openManagedSession({
+      runtimeBaseDir: state.root,
+      transcriptPath: '',
+      sessionId: SESSION_ID,
+      sessionKey: key,
+      cwd: state.root,
+      version: 'hosted-harness/1',
+      workerId: BOOT_ID,
+      activationLeaseDurationMs: 60_000,
+      journalStore: new LocalJsonlManagedSessionJournalStore({
+        runtimeBaseDir: state.root,
+        sessionId: SESSION_ID,
+        transcriptPath: path.join(state.root, `${SESSION_ID}.jsonl`),
+      }),
+      resourceStore: LocalManagedSessionResourceStore.create({
+        runtimeBaseDir: state.root,
+        sessionKey: key,
+      }),
+    });
+    try {
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'acquire').mockImplementation(
+        async function (this: HostedWorkspaceBroker) {
+          this.runtime = {
+            bindingId: 'binding',
+            generation: '1',
+            workspaceGeneration: '1',
+          };
+        },
+      );
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'status')
+        .mockResolvedValueOnce({ state: 'executing' })
+        .mockResolvedValue({
+          state: 'settled',
+          settled: {
+            executionStatus: 'success',
+            responseParts: [{ text: 'recovered file contents' }],
+          },
+        });
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'cancel').mockResolvedValue();
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockResolvedValue();
+      const session = {
+        managed,
+        automations: new HostedAutomationSession(
+          {
+            authority: managed.authority,
+            resources: managed.resources,
+            sink: managed.sink,
+          },
+          key,
+        ),
+      } as never;
+      const aftermath = await settleCrashedWakeTurnAftermath({
+        session,
+        sessionId: SESSION_ID,
+        cwd: state.root,
+        brokerOptions: { token: 'test', baseUrl: 'http://127.0.0.1:1' },
+        turnId: inputId,
+      });
+      expect(aftermath).toBe('settled');
+      const toolResults = (await managed.sink.project()).filter(
+        (entry) =>
+          entry.daemonPromptId === inputId && entry.type === 'tool_result',
+      );
+      expect(toolResults).toHaveLength(1);
+      const response = toolResults[0]?.message?.parts?.[0]?.functionResponse
+        ?.response as Record<string, unknown> | undefined;
+      expect(response?.['executionStatus']).toBe('success');
+      expect(response?.['error']).toBeUndefined();
+      expect(String(response?.['output'])).toContain('recovered file contents');
+    } finally {
+      await managed.close().catch(() => undefined);
+    }
+  });
+
   it('keeps a crashed wake turn unsettled while its settle cannot verify the park', async () => {
     // R11-1: the stop proves cleanly, but the settle's own authorization
     // re-read faults transiently — a retry-inviting refusal the aftermath

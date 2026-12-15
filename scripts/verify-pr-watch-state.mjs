@@ -20,14 +20,22 @@
  *   node verify-pr-watch-state.mjs <pr> --start --head <oid> --round <n> \
  *     [--artifact-dir <dir>] [--repo <owner>/<repo>] [--state-root <dir>]
  *   node verify-pr-watch-state.mjs <pr> --complete --head <oid> --round <n> \
- *     --verdict <word> [--comment-id <id>] [--artifact-dir <dir>] \
+ *     --registration-nonce <nonce> --verdict <word> [--comment-id <id>] [--artifact-dir <dir>] \
  *     [--repo <owner>/<repo>] [--state-root <dir>]
  *   node verify-pr-watch-state.mjs <pr> --release --head <oid> \
- *     [--round <n>] [--repo <owner>/<repo>] [--state-root <dir>]
+ *     [--round <n>] [--registration-nonce <nonce>] [--repo <owner>/<repo>] [--state-root <dir>]
+ *   node verify-pr-watch-state.mjs <pr> --restart --head <oid> \
+ *     [--from-round <n>] --round <n> [--registration-nonce <nonce>] [--artifact-dir <dir>] \
+ *     [--repo <owner>/<repo>] [--state-root <dir>]
  *
  * Every verb exits 3 when the state belongs to another repository (a PR
  * number is only unique within its repo); an omitted --repo does not
  * disarm the guard once a repo is recorded.
+ *
+ * `--start` (and `--restart`) allocates a fresh registration nonce; an
+ * in-flight retry keeps it, while completion, release, restart, or a fresh
+ * start consumes it. A comment approval must name that current registration,
+ * not just its head and round.
  *
  * `--start` exits 3 when the head is already verified, or while any round
  * is in flight for the PR. Verified heads are remembered as a list, so a
@@ -45,7 +53,8 @@
  * that entry's `seq` (legacy seq-less entries stay seq-less); the list is kept
  * in seq order and the supersede filter keys on it, never on the write clock.
  * `--complete` removes only its own round's in-flight entry (matched by
- * head and round) and upserts its verified entry, except for
+ * head, round and, when present, its exact registration nonce). A recorded
+ * verified entry keeps that nonce to reject replacement replays, except for
  * `inconclusive`, which releases the marker without filing the head as
  * verified and re-defers the head at its original seq so the next command
  * names it again (a head that already keeps an earlier verdict is not
@@ -55,12 +64,18 @@
  * head must be started before it can be completed, and a replayed
  * inconclusive completion is refused rather than counting a second retry.
  * The top-level `verifiedHead`/`previousHead` view reflects the
- * most recent completion. `--release --head <oid>` is the recovery path
- * for a round that died after `--start`: it removes only the named head's
- * in-flight entry and refuses a head with no entry, including when no
- * markers exist at all — a release aimed at the wrong state root must not
- * read as success. A supplied `--round` must match the marker's round, so
- * a retried recovery cannot delete a newer round's live marker.
+ * most recent completion. `--restart --head <oid> [--from-round <n>] --round <n>`
+ * and `--release --head <oid>` are the recovery paths for a round that died
+ * after `--start`: `--restart` atomically replaces the named head's in-flight
+ * entry with a strictly higher round and a fresh `registrationNonce` in one
+ * lock acquisition (no unregistered gap), while `--release` removes only the
+ * named head's in-flight entry and refuses a head with no entry, including
+ * when no markers exist at all — a recovery aimed at the wrong state root must
+ * not read as success. A supplied `--round` (on `--release`) or `--from-round`
+ * (on `--restart`) must match the marker's round, so a retried recovery cannot
+ * disturb a newer round's live marker. Likewise, nonce-bearing entries require
+ * their exact registration nonce, and a delayed old registration cannot
+ * release, restart, or complete over its replacement.
  *
  * Every read-modify-write holds an exclusive lock file beside the state
  * file, so two concurrent invocations cannot each build state from the same
@@ -234,6 +249,16 @@ export function sameCommit(a, b) {
     b !== '' &&
     (a.startsWith(b) || b.startsWith(a))
   );
+}
+
+/** Returns the one normalized in-flight registration used by approvals. */
+export function inFlightRegistration(state, head, round) {
+  const flights = inFlightEntries(state);
+  return flights.length === 1 &&
+    sameCommit(flights[0]?.head, head) &&
+    (flights[0]?.round === null || flights[0]?.round === round)
+    ? flights[0]
+    : null;
 }
 
 /** A list entry is usable only with a non-empty string head. */
@@ -505,6 +530,47 @@ const bySeq = (a, b) => (a.seq ?? -1) - (b.seq ?? -1);
 /** A deferred head is terminal after a second inconclusive completion. */
 const isNotCovered = (entry) => (entry.retries ?? 0) >= 2;
 
+/**
+ * Upserts `head` into `deferredHeads`, keeping its original push-order seq
+ * and retry count across redeliveries and recovered releases.
+ */
+function upsertDeferredList(
+  existing,
+  { head, round = null, artifactDir = null, preserveExistingMeta = false },
+  now,
+) {
+  const prior = deferredEntries(existing);
+  const at = prior.findIndex((e) => sameCommit(e.head, head));
+  // A released head redelivered while another round is in flight is a
+  // first deferral (at < 0); it keeps its released position and count
+  // just like a retired head does (R10-1, R11-2).
+  const preserved = preservedEntry(existing, head);
+  const entry = {
+    head: at >= 0 && preserveExistingMeta ? prior[at].head : head,
+    round: at >= 0 && preserveExistingMeta ? (prior[at].round ?? round) : round,
+    artifactDir:
+      at >= 0 && preserveExistingMeta
+        ? (prior[at].artifactDir ?? artifactDir)
+        : artifactDir,
+    deferredAt:
+      at >= 0 ? (prior[at].deferredAt ?? now.toISOString()) : now.toISOString(),
+    // A hint with an unknown (null) seq is still a hint: propagate the
+    // null so a seq-less legacy head stays seq-less, rather than
+    // minting a maximum that retires a newer deferral (R12 R10-1).
+    seq:
+      at >= 0
+        ? prior[at].seq
+        : preserved
+          ? (preserved.seq ?? null)
+          : nextSeq(existing),
+    retries: at >= 0 ? (prior[at].retries ?? 0) : (preserved?.retries ?? 0),
+  };
+  const deferred = (
+    at >= 0 ? prior.map((e, i) => (i === at ? entry : e)) : [...prior, entry]
+  ).sort(bySeq);
+  return { entry, deferred };
+}
+
 export function startRound(
   stateRoot,
   { pr, head, round, artifactDir, repo },
@@ -538,37 +604,11 @@ export function startRound(
         // the highest seq would present an older head as the newest push.
         // The list is kept in seq order so the tail is the newest push,
         // not the newest write.
-        const prior = deferredEntries(existing);
-        const at = prior.findIndex((e) => sameCommit(e.head, head));
-        // A released head redelivered while another round is in flight is a
-        // first deferral (at < 0); it keeps its released position and count
-        // just like a retired head does (R10-1, R11-2).
-        const preserved = preservedEntry(existing, head);
-        const entry = {
-          head,
-          round,
-          artifactDir,
-          deferredAt:
-            at >= 0
-              ? (prior[at].deferredAt ?? now.toISOString())
-              : now.toISOString(),
-          // A hint with an unknown (null) seq is still a hint: propagate the
-          // null so a seq-less legacy head stays seq-less, rather than
-          // minting a maximum that retires a newer deferral (R12 R10-1).
-          seq:
-            at >= 0
-              ? prior[at].seq
-              : preserved
-                ? (preserved.seq ?? null)
-                : nextSeq(existing),
-          retries:
-            at >= 0 ? (prior[at].retries ?? 0) : (preserved?.retries ?? 0),
-        };
-        const deferred = (
-          at >= 0
-            ? prior.map((e, i) => (i === at ? entry : e))
-            : [...prior, entry]
-        ).sort(bySeq);
+        const { entry, deferred } = upsertDeferredList(
+          existing,
+          { head, round, artifactDir },
+          now,
+        );
         const state = deriveView({
           ...(existing ?? {}),
           pr,
@@ -646,6 +686,7 @@ export function startRound(
         {
           head,
           round,
+          registrationNonce: randomUUID(),
           artifactDir,
           startedAt,
           seq,
@@ -669,7 +710,7 @@ export function startRound(
 
 export function completeRound(
   stateRoot,
-  { pr, head, round, verdict, commentId, artifactDir, repo },
+  { pr, head, round, verdict, commentId, artifactDir, repo, registrationNonce },
   now = new Date(),
 ) {
   return withStateLock(stateRoot, pr, () => {
@@ -719,6 +760,16 @@ export function completeRound(
         };
       }
     }
+    const registration = ownFlight ?? prior;
+    if (
+      registration?.registrationNonce !== undefined &&
+      registration.registrationNonce !== registrationNonce
+    ) {
+      return {
+        registrationMismatch: true,
+        path: statePath(stateRoot, pr),
+      };
+    }
     // A verdict needs a head some round actually ran: an in-flight marker
     // or an earlier verdict. A deferred entry is NOT a registration — a
     // deferred head was refused because another round was in flight, so
@@ -750,6 +801,7 @@ export function completeRound(
               verdict,
               commentId: commentId ?? prior?.commentId ?? null,
               artifactDir: dir,
+              registrationNonce: registration.registrationNonce,
               completedAt,
             },
           ];
@@ -830,7 +882,10 @@ export function completeRound(
  * match the marker's round: a retried recovery of a dead round must not
  * delete the live marker of a newer round that restarted the same head.
  */
-export function releaseRound(stateRoot, { pr, head, round, repo }) {
+export function releaseRound(
+  stateRoot,
+  { pr, head, round, repo, registrationNonce },
+) {
   return withStateLock(stateRoot, pr, () => {
     const existing = readState(stateRoot, pr);
     if (existing?.repo && !sameRepo(repo, existing.repo)) {
@@ -856,6 +911,12 @@ export function releaseRound(stateRoot, { pr, head, round, repo }) {
         recordedRound: entry.round,
         path: statePath(stateRoot, pr),
       };
+    }
+    if (
+      entry.registrationNonce !== undefined &&
+      entry.registrationNonce !== registrationNonce
+    ) {
+      return { registrationMismatch: true, path: statePath(stateRoot, pr) };
     }
     const deferred = deferredEntries(existing).filter(
       (candidate) => !sameCommit(candidate.head, head),
@@ -893,10 +954,215 @@ export function releaseRound(stateRoot, { pr, head, round, repo }) {
   });
 }
 
+/**
+ * Records a gate-delivered `resync` head in `deferredHeads` before the gate
+ * emits output to wake the model, narrowing the silent-drop window between
+ * cursor advance and `--start` down to the probe-cursor-write -> pre-record
+ * hop (full closure requires writing the marker before the cursor advances).
+ * No-ops for already-verified, in-flight, or terminal (`not-covered`) heads.
+ */
+export function recordDelivery(
+  stateRoot,
+  { pr, head, repo = null },
+  now = new Date(),
+) {
+  if (!Number.isInteger(pr) || pr <= 0 || !OID.test(head ?? '')) {
+    return { recorded: false, invalid: true };
+  }
+  let normRepo = null;
+  if (repo !== null && repo !== undefined) {
+    const trimmed = typeof repo === 'string' ? repo.trim() : '';
+    if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(trimmed)) {
+      return { recorded: false, invalidRepo: true };
+    }
+    normRepo = trimmed;
+  }
+  return withStateLock(stateRoot, pr, () => {
+    const existing = readState(stateRoot, pr);
+    if (existing?.repo && (!normRepo || !sameRepo(normRepo, existing.repo))) {
+      return {
+        recorded: false,
+        repoMismatch: true,
+        recordedRepo: existing.repo,
+        path: statePath(stateRoot, pr),
+      };
+    }
+    if (
+      verifiedEntries(existing).some((entry) => sameCommit(entry.head, head))
+    ) {
+      return {
+        recorded: false,
+        duplicate: 'verified',
+        path: statePath(stateRoot, pr),
+      };
+    }
+    if (
+      inFlightEntries(existing).some((entry) => sameCommit(entry.head, head))
+    ) {
+      return {
+        recorded: false,
+        duplicate: 'in-flight',
+        path: statePath(stateRoot, pr),
+      };
+    }
+    const preserved = preservedEntry(existing, head);
+    const isTerminal =
+      deferredEntries(existing).some(
+        (entry) => sameCommit(entry.head, head) && isNotCovered(entry),
+      ) ||
+      (preserved !== null && preserved.retries >= 2);
+    if (isTerminal) {
+      return {
+        recorded: false,
+        duplicate: 'not-covered',
+        path: statePath(stateRoot, pr),
+      };
+    }
+    const { entry, deferred } = upsertDeferredList(
+      existing,
+      { head, preserveExistingMeta: true },
+      now,
+    );
+    const retiredSeqs = {};
+    for (const [h, value] of Object.entries(existing?.retiredSeqs ?? {})) {
+      if (!sameCommit(h, head)) retiredSeqs[h] = value;
+    }
+    const releasedHeads = releasedEntries(existing).filter(
+      (candidate) => !sameCommit(candidate.head, head),
+    );
+    const state = deriveView({
+      ...(existing ?? {}),
+      pr,
+      repo: normRepo ?? existing?.repo ?? null,
+      verifiedHeads: verifiedEntries(existing),
+      inFlightHeads: inFlightEntries(existing),
+      deferredHeads: deferred,
+      releasedHeads,
+      retiredSeqs,
+      seqCounter: Math.max(existing?.seqCounter ?? 0, entry.seq ?? 0),
+    });
+    return {
+      recorded: true,
+      path: writeState(stateRoot, pr, state),
+      state,
+    };
+  });
+}
+
+/**
+ * Atomically replaces a dead round's in-flight marker with a new round in one
+ * lock acquisition, closing the unregistered window between `--release` and
+ * `--start`.
+ */
+export function restartRound(
+  stateRoot,
+  {
+    pr,
+    head,
+    fromRound = null,
+    round,
+    artifactDir = null,
+    repo = null,
+    registrationNonce = null,
+  },
+  now = new Date(),
+) {
+  return withStateLock(stateRoot, pr, () => {
+    const existing = readState(stateRoot, pr);
+    if (existing?.repo && !sameRepo(repo, existing.repo)) {
+      return {
+        repoMismatch: true,
+        recorded: existing.repo,
+        path: statePath(stateRoot, pr),
+      };
+    }
+    const flights = inFlightEntries(existing);
+    const entry = flights.find((candidate) => sameCommit(candidate.head, head));
+    if (!entry) {
+      return flights.length > 0
+        ? { mismatch: true, recorded: flights.map((f) => f.head).join(', ') }
+        : { restarted: false, noMarker: true };
+    }
+    if (fromRound != null && entry.round != null && entry.round !== fromRound) {
+      return {
+        roundMismatch: true,
+        recordedRound: entry.round,
+        path: statePath(stateRoot, pr),
+      };
+    }
+    if (
+      entry.registrationNonce !== undefined &&
+      entry.registrationNonce !== registrationNonce
+    ) {
+      return {
+        registrationMismatch: true,
+        path: statePath(stateRoot, pr),
+      };
+    }
+    if (entry.round != null && round <= entry.round) {
+      return {
+        sameRound: round === entry.round,
+        staleRound: round < entry.round,
+        recordedRound: entry.round,
+        path: statePath(stateRoot, pr),
+      };
+    }
+    const startedAt = now.toISOString();
+    const nextNonce = randomUUID();
+    const updatedEntry = {
+      head: entry.head,
+      round,
+      registrationNonce: nextNonce,
+      artifactDir: artifactDir ?? null,
+      startedAt,
+      seq: entry.seq ?? null,
+      retries: entry.retries ?? 0,
+    };
+    const inFlightHeads = flights.map((candidate) =>
+      candidate === entry ? updatedEntry : candidate,
+    );
+    const deferred = deferredEntries(existing).filter(
+      (candidate) => !sameCommit(candidate.head, head),
+    );
+    const releasedHeads = releasedEntries(existing).filter(
+      (candidate) => !sameCommit(candidate.head, head),
+    );
+    const retiredSeqs = {};
+    for (const [h, value] of Object.entries(existing?.retiredSeqs ?? {})) {
+      if (!sameCommit(h, head)) retiredSeqs[h] = value;
+    }
+    const state = deriveView({
+      ...(existing ?? {}),
+      pr,
+      repo: repo ?? existing?.repo ?? null,
+      verifiedHeads: verifiedEntries(existing),
+      inFlightHeads,
+      deferredHeads: deferred,
+      releasedHeads,
+      retiredSeqs,
+      round,
+      artifactDir: artifactDir ?? null,
+      startedAt,
+      seqCounter: Math.max(existing?.seqCounter ?? 0, entry.seq ?? 0),
+    });
+    return {
+      restarted: true,
+      head: entry.head,
+      fromRound: entry.round ?? null,
+      round,
+      registrationNonce: nextNonce,
+      deferred,
+      path: writeState(stateRoot, pr, state),
+      state,
+    };
+  });
+}
+
 const HELP = `Usage:
   node verify-pr-watch-state.mjs <pr> --start --head <oid> --round <n> [--artifact-dir <dir>] [--repo <owner>/<repo>] [--state-root <dir>]
-  node verify-pr-watch-state.mjs <pr> --complete --head <oid> --round <n> --verdict <word> [--comment-id <id>] [--artifact-dir <dir>] [--repo <owner>/<repo>] [--state-root <dir>]
-  node verify-pr-watch-state.mjs <pr> --release --head <oid> [--round <n>] [--repo <owner>/<repo>] [--state-root <dir>]
+  node verify-pr-watch-state.mjs <pr> --complete --head <oid> --round <n> --verdict <word> [--registration-nonce <nonce>] [--comment-id <id>] [--artifact-dir <dir>] [--repo <owner>/<repo>] [--state-root <dir>]
+  node verify-pr-watch-state.mjs <pr> --release --head <oid> [--round <n>] [--registration-nonce <nonce>] [--repo <owner>/<repo>] [--state-root <dir>]
+  node verify-pr-watch-state.mjs <pr> --restart --head <oid> [--from-round <n>] --round <n> [--registration-nonce <nonce>] [--artifact-dir <dir>] [--repo <owner>/<repo>] [--state-root <dir>]
 
 Owns .qwen/tmp/verify-pr-watch-<pr>.json so rounds never hand-write it.
 Register with --start AHEAD of prepare (R17-2): --artifact-dir is optional on
@@ -906,7 +1172,24 @@ dropped head. Record the directory prepare printed at --complete
 (--artifact-dir <dir>). A completion that omits it inherits the in-flight
 marker's directory when the start carried one, else an earlier verdict's
 directory for the same head, else none — a non-inconclusive verdict that
-resolves to none warns that it has no evidence directory.
+resolves to none warns that it has no evidence directory. Each actual start
+(and atomic --restart) allocates and prints registrationNonce; a comment
+approval must match the current registration's value. The flag is REQUIRED for
+nonce-bearing registrations: it is shown in brackets only for the explicit
+legacy no-nonce migration path. Repeat that exact value with
+--registration-nonce on --complete, --release, and --restart so a delayed call
+cannot consume or replace a replacement registration or replay over its
+verdict. No nonce is inferred from current state for the owner of the call. A
+persisted watch that predates the flag must recover by passing, explicitly,
+the nonce printed by that exact --start; if its output is lost, read the
+matching inFlightHeads entry (or the verifiedHeads entry after completion) in
+its own trusted state file, then place that identity on
+--complete/--release/--restart. That recovery never grants missing/stale
+identities permission to consume or replace a replacement registration. Only
+legacy entries without a stored nonce may use the explicit no-nonce migration
+path. Completion, release, or restart consumes the live marker, so a later
+start or restart needs a fresh marked approval rather than replaying the old
+comment.
 --start exits 3 when the head is already verified or any round is in flight
 for the PR (one round per PR). Every verb exits 3 when the state belongs to
 another repo (a PR number is only unique within its repository); an omitted
@@ -924,11 +1207,13 @@ the head terminal — it is named as not covered, not as awaiting a round.
 --release removes only the named head's in-flight entry; a head with no
 entry is refused (exit 3), including when no markers exist at all, and a
 supplied --round must match the marker's round so a retried recovery cannot
-delete a newer round's live marker. A corrupt state file is refused (exit 1), never
-silently rewritten. --state-root must be an absolute path; the default is
-the main worktree of the clone the script lives in, and a default root that
-git does not recognise as a repository is refused (exit 2) — pass
---state-root explicitly.
+delete a newer round's live marker. --restart atomically replaces a dead
+round's in-flight marker with a strictly higher --round (optionally guarded by
+--from-round) and a fresh registrationNonce in one lock acquisition. A corrupt
+state file is refused (exit 1), never silently rewritten. --state-root must be
+an absolute path; the default is the main worktree of the clone the script
+lives in, and a default root that git does not recognise as a repository is
+refused (exit 2) — pass --state-root explicitly.
 
 Exit codes: 0 written, 1 I/O error, 2 usage, 3 duplicate / in flight / lock.
 `;
@@ -939,35 +1224,44 @@ function parseArgs(argv) {
     start: false,
     complete: false,
     release: false,
+    restart: false,
     head: null,
     round: null,
+    fromRound: null,
     verdict: null,
     commentId: null,
     artifactDir: null,
     repo: null,
     stateRoot: null,
+    registrationNonce: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--start') out.start = true;
     else if (arg === '--complete') out.complete = true;
     else if (arg === '--release') out.release = true;
+    else if (arg === '--restart') out.restart = true;
     else if (arg === '--head') out.head = argv[++i];
     else if (arg === '--round') out.round = Number(argv[++i]);
+    else if (arg === '--from-round') out.fromRound = Number(argv[++i]);
     else if (arg === '--verdict') out.verdict = argv[++i];
     else if (arg === '--comment-id') out.commentId = argv[++i];
     else if (arg === '--artifact-dir') out.artifactDir = argv[++i];
     else if (arg === '--repo') out.repo = argv[++i];
     else if (arg === '--state-root') out.stateRoot = argv[++i];
+    else if (arg === '--registration-nonce') out.registrationNonce = argv[++i];
     else if (!arg.startsWith('-') && out.pr === null) out.pr = Number(arg);
     else throw new Error(`unknown argument ${arg}\n\n${HELP}`);
   }
   if (!Number.isInteger(out.pr) || out.pr <= 0) {
     throw new Error(`a positive PR number is required\n\n${HELP}`);
   }
-  if ([out.start, out.complete, out.release].filter(Boolean).length !== 1) {
+  if (
+    [out.start, out.complete, out.release, out.restart].filter(Boolean)
+      .length !== 1
+  ) {
     throw new Error(
-      `exactly one of --start / --complete / --release is required\n\n${HELP}`,
+      `exactly one of --start / --complete / --release / --restart is required\n\n${HELP}`,
     );
   }
   if (!OID.test(out.head ?? '')) {
@@ -975,7 +1269,7 @@ function parseArgs(argv) {
       `--head is required and must be a 7-40 character hex OID\n\n${HELP}`,
     );
   }
-  // --start and --complete require a round; --release may omit it
+  // --start, --complete and --restart require a round; --release may omit it
   // (head-only release). A supplied value must be a positive integer on
   // every verb, so a malformed release --round surfaces as a usage error,
   // not a stale-round state conflict.
@@ -984,6 +1278,18 @@ function parseArgs(argv) {
   }
   if (out.round !== null && (!Number.isInteger(out.round) || out.round <= 0)) {
     throw new Error(`--round must be a positive integer\n\n${HELP}`);
+  }
+  if (out.fromRound !== null && !out.restart) {
+    throw new Error(`--from-round only applies with --restart\n\n${HELP}`);
+  }
+  if (
+    out.fromRound !== null &&
+    (!Number.isInteger(out.fromRound) || out.fromRound <= 0)
+  ) {
+    throw new Error(`--from-round must be a positive integer\n\n${HELP}`);
+  }
+  if (out.restart && out.fromRound !== null && out.round <= out.fromRound) {
+    throw new Error(`--round must be greater than --from-round\n\n${HELP}`);
   }
   // --artifact-dir is optional on --start: registration runs ahead of prepare
   // (R17-2), before the directory exists. The directory is recorded at
@@ -1014,6 +1320,16 @@ function parseArgs(argv) {
   }
   if (out.stateRoot !== null && !isAbsolute(out.stateRoot)) {
     throw new Error(`--state-root must be an absolute path\n\n${HELP}`);
+  }
+  if (
+    out.registrationNonce !== null &&
+    (out.start ||
+      typeof out.registrationNonce !== 'string' ||
+      out.registrationNonce.trim() === '')
+  ) {
+    throw new Error(
+      `--registration-nonce must be a non-empty value on --complete, --release, or --restart\n\n${HELP}`,
+    );
   }
   // --repo is persisted as the PR's permanent identity and compared by exact
   // string equality on every later verb, so it must be the canonical
@@ -1118,12 +1434,19 @@ function main(argv) {
         return 3;
       }
       process.stdout.write(
-        `verify-pr watch-state: PR ${args.pr} round ${args.round} in flight at ${result.path}\n`,
+        `verify-pr watch-state: PR ${args.pr} round ${args.round} in flight at ${result.path}\n` +
+          `verify-pr watch-state: registrationNonce ${result.state.inFlightHeads[0].registrationNonce} (a comment approval must carry it)\n`,
       );
     } else if (args.complete) {
       const result = completeRound(root, args);
       if (result.locked) return lockHeld(args.pr);
       if (result.repoMismatch) return repoMismatch(args.pr, result, args.repo);
+      if (result.registrationMismatch) {
+        process.stderr.write(
+          `verify-pr watch-state: PR ${args.pr} head ${args.head} does not match the supplied registration nonce; pass --registration-nonce printed by the exact --start. For an older snapshot, read that registration's matching live or verified nonce in its trusted state file and pass it explicitly; missing or stale identity cannot consume or replay a replacement registration\n`,
+        );
+        return 3;
+      }
       if (result.staleCompletion) {
         process.stderr.write(
           `verify-pr watch-state: PR ${args.pr} head ${args.head} was already answered by round ${result.recordedRound}; refusing a stale completion from round ${args.round}\n`,
@@ -1165,6 +1488,45 @@ function main(argv) {
         );
       }
       printDeferred(args.pr, result.deferred);
+    } else if (args.restart) {
+      const result = restartRound(root, args);
+      if (result.locked) return lockHeld(args.pr);
+      if (result.repoMismatch) return repoMismatch(args.pr, result, args.repo);
+      if (result.mismatch) {
+        process.stderr.write(
+          `verify-pr watch-state: PR ${args.pr} head ${args.head} has no in-flight marker (recorded: ${result.recorded}); refusing to restart another round's marker\n`,
+        );
+        return 3;
+      }
+      if (result.noMarker) {
+        process.stderr.write(
+          `verify-pr watch-state: PR ${args.pr} has no in-flight marker for ${args.head} at ${root}; nothing to restart (check --state-root)\n`,
+        );
+        return 3;
+      }
+      if (result.roundMismatch) {
+        process.stderr.write(
+          `verify-pr watch-state: PR ${args.pr} head ${args.head} is in flight as round ${result.recordedRound}, not round ${args.fromRound}; refusing a stale restart of a newer round's marker\n`,
+        );
+        return 3;
+      }
+      if (result.registrationMismatch) {
+        process.stderr.write(
+          `verify-pr watch-state: PR ${args.pr} head ${args.head} does not match the supplied registration nonce; recover its own nonce from the exact start output or matching live state entry and pass --registration-nonce explicitly. Refusing to replace a replacement registration with stale or missing identity\n`,
+        );
+        return 3;
+      }
+      if (result.sameRound || result.staleRound) {
+        process.stderr.write(
+          `verify-pr watch-state: PR ${args.pr} head ${args.head} is already in flight as round ${result.recordedRound}; pass a --round greater than ${result.recordedRound}\n`,
+        );
+        return 3;
+      }
+      process.stdout.write(
+        `verify-pr watch-state: PR ${args.pr} restarted ${result.head} as round ${args.round}${result.fromRound != null ? ` (from round ${result.fromRound})` : ''} at ${result.path}\n` +
+          `verify-pr watch-state: registrationNonce ${result.registrationNonce} (a comment approval must carry it)\n`,
+      );
+      printDeferred(args.pr, result.deferred);
     } else {
       const result = releaseRound(root, args);
       if (result.locked) return lockHeld(args.pr);
@@ -1178,6 +1540,12 @@ function main(argv) {
       if (result.noMarker) {
         process.stderr.write(
           `verify-pr watch-state: PR ${args.pr} has no in-flight marker for ${args.head} at ${root}; nothing to release (check --state-root)\n`,
+        );
+        return 3;
+      }
+      if (result.registrationMismatch) {
+        process.stderr.write(
+          `verify-pr watch-state: PR ${args.pr} head ${args.head} does not match the supplied registration nonce; recover its own nonce from the exact start output or matching live state entry and pass --registration-nonce explicitly. Refusing to consume a replacement registration with stale or missing identity\n`,
         );
         return 3;
       }

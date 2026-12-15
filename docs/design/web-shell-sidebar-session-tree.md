@@ -69,9 +69,13 @@ children known in the current page. Clicking it toggles that parent only; the
 state is stored per workspace and parent session id, so it survives re-renders
 and reloads.
 
-Truncation and counting follow the tree, not the raw page: the preview limit and
-each group header's count apply to rendered rows, so a collapsed parent counts as
-one row and its hidden children count as zero.
+Truncation and counting follow top-level roots (`depth === 0`), not raw page
+rows or flattened rendered rows: the preview limit, "Show more" remainder, and
+each group header's count all count roots, while every child under an expanded
+visible root renders alongside it without consuming root budget or changing the
+group header count. When the active session (or its auto-expanded parent) sits
+beyond the stored preview bound, the effective slice limit widens to include
+that root without overwriting the user's stored count.
 
 One case falls back to the flat row: when the parent is not in the list at all —
 archived away from the active page, lifted into the Pinned section, filtered into
@@ -170,3 +174,137 @@ rows. The E2E plan and results live under `.qwen/e2e-tests/`.
 
 None blocking. A later change could replace the page-scoped children count with
 an exact count if the daemon ever exposes a child total per summary.
+
+## Follow-up: visual hierarchy, root-based preview, collapsed status rollup, and parent navigation
+
+### Gaps observed after initial landing
+
+1. **Flat-looking expanded rows.** Both parent and child rows shared a single
+   `.sessionTreeRow` rule (`padding-inline-start: 40px`) with no depth-1 CSS
+   indentation, guide rail, or status-slot shift. Expanded children aligned
+   flush with their parent and with any adjacent parent below them.
+2. **Preview clipping swallowed expanded children.** Flat lists and
+   `SessionGroupSection` sliced rendered rows against
+   `SIDEBAR_SESSION_PREVIEW_LIMIT` (5). Expanding a parent in the 5th slot
+   flipped its chevron while clipping every revealed child out of view; group
+   header counts also jumped when toggling a parent.
+3. **Hidden collapsed counts and child attention states.** The child count lived
+   only in `title`/`aria-label` (invisible on touch), collapsed parents hid
+   child approval/input/error/running/unread states, and the Activity bell
+   excluded all unpinned child sessions even when blocked on approval, input,
+   or a turn error.
+4. **Lost orientation when viewing a child session.** Opening a child session
+   via link, composer chip, or URL did not auto-expand its parent in the
+   sidebar, and neither `ChatContextHeader` nor `SessionDetailsTooltip` /
+   `SessionActionSheet` surfaced a back-to-parent link.
+5. **Undersized touch target for the chevron.** `.sessionTreeToggle` stayed at
+   `14px × 14px` under coarse pointers / mobile drawers while neighboring row
+   actions were enlarged to `36px × 36px`.
+
+### Follow-up design
+
+- **Aligned top-level edges and distinct depth-1 presentation.** Fold the
+  expand/collapse chevron into the inline count pill right after the title
+  (`[N ▸]` / `[● N ▸]` / `[N ▾]`) instead of placing a separate leading chevron
+  before the title. Every top-level session (with or without derived children)
+  and its sibling `Show more` / notice rows share the exact `30px` leading text
+  axis established by workspace folder headers (`8px` padding + `16px` folder
+  icon + `6px` gap) on both desktop and mobile, with `.sessionStatusSlot`
+  centered inside the `8..24px` icon column. Parent rows join
+  `reserveActionsWidth` so desktop hover actions never slide the toggle under
+  the pointer, and touch/mobile rows clear `.sessionMetaSlot` trailing padding
+  so the `More` button column aligns across plain, parent, child, and
+  marker-bearing rows. Only depth-1 child rows indent further (`44px`), with a
+  subtle vertical guide rail painted via `::after` aligned to the parent title's
+  leading edge (`31px`, so `.currentSession::before` keeps ownership of the 2px
+  primary active-session bar on selected child rows) and trimmed on the last
+  child via `data-session-tree-last-child='true'`, a shifted
+  `.sessionStatusSlot`, and a slightly softer resting text tone that restores on
+  `:hover`, `:focus-visible`, and `.currentSession`. All spacing uses CSS
+  logical properties for RTL parity.
+- **Root-based preview slicing and group counts.** Add pure helpers in
+  `sessionTree.ts` (`countSessionTreeRoots`, `sliceSessionTreeRows`,
+  `findSessionTreeRootIndex`, `resolveSessionTreeVisibleRootCount`,
+  `resolveSessionTreePreview`) so `SIDEBAR_SESSION_PREVIEW_LIMIT`, "Show more",
+  editing-row reveal bounds, active-session reveal bounds, selection-all visible
+  sets, and group header counts all count top-level roots (`depth === 0`) while
+  keeping every child attached to an expanded visible root intact.
+- **Visible child count badge and collapsed state rollup.** Summarize each
+  parent's direct children in `sessionTree.ts` in priority order
+  (`approval > input > error > running > unread > null`). Render a compact count
+  badge on the parent row; when collapsed and a child carries an
+  actionable/active/unread state, highlight the badge with a status dot and
+  append the status to the toggle's accessible label and tooltip. In
+  `activity-model.ts`, let unpinned child sessions that require intervention
+  (`isWaitingForPermission`, `isWaitingForUserQuestion`, or `hasTurnError`) pass
+  `isActivityEligible` while keeping idle/running/unread children filtered as
+  before.
+- **Auto-expand active child's parent without polluting storage.** Accept
+  `activeSessionId` in `useSessionTree`: when the active session is a child
+  whose parent is present in the list, temporarily expand that parent without
+  writing to `localStorage`; if the user explicitly collapses it while staying
+  on the same child, honor the collapse until `activeSessionId` changes.
+- **Touch-friendly toggle target.** Under `@media (pointer: coarse)` and
+  `.sidebar.mobileOpen`, size the inline `.sessionTreeToggle` pill to a
+  comfortable thumb target (`min-height: 28px; min-width: 38px`) while keeping
+  every row's trailing `More` button flush on the same right column.
+- **In-chat back-to-parent breadcrumb and details lineage.** Add an optional
+  `parentSession` breadcrumb button to `ChatContextHeader` (resolved from
+  `currentSessionSummary.parentSessionId` and `peekSessionCatalogSummary`,
+  supporting cross-workspace cached lookups) and surface parent/child lineage
+  in `SessionDetailsContent` (shared by desktop `SessionDetailsTooltip` and
+  mobile `SessionActionSheet`).
+
+### Additional acceptance criteria
+
+- Depth-1 child rows visibly indent beyond their parent with a guide rail and
+  shifted status slot in both LTR and RTL.
+- Expanding a parent at the 5th preview slot reveals all of its children
+  immediately, and group header counts remain stable on toggle.
+- A collapsed parent displays a visible child count badge; when a child needs
+  approval, input, hits an error, runs, or has unread completion, the collapsed
+  parent badge and accessible label reflect the highest-priority child state.
+- Unpinned child sessions waiting for approval/input or hitting a turn error
+  appear in Activity attention, while idle/active/unread unpinned children stay
+  excluded.
+- Viewing a child session auto-expands its parent in the sidebar without
+  persisting the auto-expansion, and manual collapse still works.
+- Viewing a child session shows a clickable parent breadcrumb in
+  `ChatContextHeader` (and lineage info in session details/action sheet) that
+  navigates back to the parent session.
+- Touch drawers give `.sessionTreeToggle` an enlarged hit target without
+  overlapping the status slot or session title.
+
+## Follow-up: one parent-navigation workspace boundary for both surfaces
+
+The first landing resolved parent openability differently per surface. The chat
+header hid the breadcrumb when the sidebar was locked to another workspace, but
+the details popover and mobile action sheet only rejected an `untrusted` scope,
+so a parent in a `restricted` or `unknown` workspace still rendered a clickable
+link while the sidebar was locked elsewhere. The header also accepted a parent
+whose cwd was absent from the advertised workspace catalog, because its guard
+only fired when a matching catalog entry existed.
+
+Both surfaces now share one predicate:
+
+- A missing target cwd is never navigable.
+- While the sidebar is locked to a workspace, only that workspace is navigable.
+- An `unknown` scope (cwd absent from the advertised catalog) is navigable only
+  when it is the workspace the child session already runs in — this preserves
+  the catalog-less primary workspace case instead of hiding a reachable parent.
+- Otherwise the scope must be `primary`, `locked`, or `restricted`; `untrusted`
+  stays refused.
+
+The header applies the same rule through the advertised workspace list: a known
+entry must be trusted, and an unadvertised cwd must equal the connected
+workspace. A refused parent still shows its label (or the localized generic
+"Parent session" fallback) so lineage stays readable without offering navigation.
+
+### Additional acceptance criteria
+
+- With the sidebar locked to workspace A, neither the header breadcrumb nor the
+  details/action-sheet parent row offers navigation to a parent in workspace B,
+  while a parent inside A stays navigable on both surfaces.
+- An untrusted parent workspace is refused on both surfaces.
+- A parent in an unadvertised workspace is refused unless it is the connected
+  workspace; a catalog-less primary workspace keeps its parent navigation.

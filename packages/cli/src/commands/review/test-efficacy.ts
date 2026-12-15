@@ -48,6 +48,7 @@
 // `killed`.
 
 import type { CommandModule } from 'yargs';
+import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
   mkdirSync,
@@ -69,12 +70,17 @@ import { inertPath, probeWorktreePath } from './lib/paths.js';
 import { shellQuotePath } from './lib/shell-quote.js';
 import {
   boxedRunLeftContainer,
+  bwrapCommand,
+  closeGuestSessionSync,
   containerCommand,
   containerName,
   containerPathFor,
   describeExecutionBoundary,
+  executeViaGuestBridgeSync,
+  guestCommandEnv,
   mountRootFor,
   reapContainer,
+  reapVmWorker,
   refuseUnsandboxedPhase,
   reviewSandboxImage,
   runtimeIsRootless,
@@ -85,6 +91,7 @@ import {
   type ReviewTeardownStatus,
   type ReviewTrustInput,
 } from './lib/sandboxed-exec.js';
+import { lockfileInstaller } from './lib/npm-toolchain.js';
 import {
   checkoutFilterCommands,
   describeFilterScreen,
@@ -1575,25 +1582,48 @@ export function probeCleanupFailureDetail(
  * `auto`, or a tree that is not under a review temp dir (a `/review` of a
  * local checkout, where there is no `.qwen/tmp` layout to mount).
  */
+type ProbeBoxedSpec =
+  | {
+      kind: 'container';
+      file: string;
+      args: string[];
+      env: NodeJS.ProcessEnv;
+      name: string;
+      runtime: ContainerRuntime;
+    }
+  | {
+      kind: 'bwrap';
+      file: string;
+      args: string[];
+      env: NodeJS.ProcessEnv;
+    };
+
 function probeContainer(
   command: string,
   probeTree: string,
   trustContext?: ReviewTrustInput,
-): {
-  file: string;
-  args: string[];
-  name: string;
-  runtime: ContainerRuntime;
-} | null {
+): ProbeBoxedSpec | null {
   const verdict = sandboxVerdict(undefined, undefined, undefined, trustContext);
-  if (verdict.kind !== 'container') return null;
+  if (verdict.kind !== 'container' && verdict.kind !== 'bwrap') return null;
   const tmpDir = mountRootFor(probeTree);
   if (tmpDir === null) return null;
   // Canonical, matching the mount — see the twin in `build-test.ts`.
   const workdir = containerPathFor(probeTree);
   if (workdir === null) return null;
+  if (verdict.kind === 'bwrap') {
+    return {
+      kind: 'bwrap',
+      ...bwrapCommand(command, {
+        cwd: workdir,
+        tmpDir,
+        kind: 'test',
+        bwrapPath: verdict.bwrapPath,
+      }),
+    };
+  }
   const name = containerName();
   return {
+    kind: 'container',
     ...containerCommand(command, {
       cwd: workdir,
       tmpDir,
@@ -1603,6 +1633,7 @@ function probeContainer(
       rootless: runtimeIsRootless(verdict.runtime),
       image: reviewSandboxImage(),
     }),
+    env: runtimeClientEnv(),
     name,
     runtime: verdict.runtime,
   };
@@ -1773,7 +1804,17 @@ function restoreProbeTreeTracked(probeTree: string): string | null {
  * runs share a window that reserves the revert probe's full slot, and the
  * revert probe gets the remainder of the whole budget.
  */
-function runProbeSuite(
+interface MicrovmProbeSession {
+  sessionId: string;
+  socketPath: string;
+  /** The guest session exists/needs an explicit close, even after an install failure. */
+  sessionAllocated: boolean;
+  /** One install attempt per phase, never repeated after a failed install. */
+  installAttempted: boolean;
+  installError?: string;
+}
+
+export function runProbeSuite(
   probeTree: string,
   probes: string[],
   deadlineAt?: number,
@@ -1781,6 +1822,7 @@ function runProbeSuite(
   dependencyRoot: string = probeTree,
   trustContext?: ReviewTrustInput,
   onTeardown?: (status: ReviewTeardownStatus) => void,
+  vmSession?: MicrovmProbeSession,
 ): {
   perFile: ProbeResult[];
   ms: number;
@@ -1804,16 +1846,147 @@ function runProbeSuite(
   // file was red or collected nothing": a wiring failure published as a
   // statement about the PR's own suite. Canonicalise what crosses the
   // boundary, and only there — the direct path keeps the caller's spelling.
+  const probeVerdict = sandboxVerdict(
+    undefined,
+    undefined,
+    undefined,
+    trustContext,
+  );
   let farmRoot = dependencyRoot;
-  if (
-    sandboxVerdict(undefined, undefined, undefined, trustContext).kind ===
-    'container'
-  ) {
+  if (probeVerdict.kind === 'container' || probeVerdict.kind === 'bwrap') {
     try {
       farmRoot = realpathSync(dependencyRoot);
     } catch {
       // Unresolvable: the farm below reports what it could not link.
     }
+  }
+  if (probeVerdict.kind === 'microvm') {
+    const handleBridgeFault = (
+      res: {
+        timedOut: boolean;
+        protocolError?: string;
+        signal: NodeJS.Signals | null;
+      },
+      phaseLabel: string,
+    ): void => {
+      if (res.timedOut || res.protocolError) {
+        if (probeVerdict.workerPidFile) {
+          const reap = reapVmWorker({
+            pidFile: probeVerdict.workerPidFile,
+            expectedExeTokens: [probeVerdict.backend],
+          });
+          onTeardown?.(reap.status);
+        } else {
+          onTeardown?.('partial');
+        }
+      }
+      if (res.timedOut) {
+        throw new ProbeRunFailure(
+          `microVM ${phaseLabel} timed out after ${Math.round(timeout / 1000)}s`,
+          'runner-died',
+        );
+      }
+      if (res.protocolError) {
+        throw new ProbeRunFailure(
+          `microVM bridge (${probeVerdict.backend}) ${phaseLabel} error: ${res.protocolError}`,
+          'not-run',
+        );
+      }
+      if (res.signal) {
+        throw new ProbeRunFailure(
+          `microVM ${phaseLabel} killed by ${res.signal}`,
+          'runner-died',
+        );
+      }
+    };
+
+    // Content-only sync into the microVM — never expose host node_modules
+    // symlinks across a host mount boundary. Allocate dependencies once per
+    // session, and never mistake a failed install for a usable one on a later probe.
+    if (vmSession?.installError) {
+      throw new ProbeRunFailure(vmSession.installError, 'not-run');
+    }
+    if (vmSession && !vmSession.installAttempted) {
+      const installer = lockfileInstaller(probeTree);
+      if (installer) {
+        vmSession.installAttempted = true;
+        const installCmd =
+          installer === 'pnpm'
+            ? 'corepack pnpm install --frozen-lockfile --reporter=append-only'
+            : 'npm ci --no-audit --no-fund';
+        const installRes = executeViaGuestBridgeSync(probeVerdict.socketPath, {
+          command: installCmd,
+          kind: 'install',
+          timeoutMs: timeout,
+          env: guestCommandEnv('install'),
+          workspaceDir: probeTree,
+          workspaceSessionId: vmSession.sessionId,
+          workspaceMode: 'replace',
+        });
+        vmSession.sessionAllocated = true;
+        if (installRes.timedOut || installRes.protocolError) {
+          vmSession.installError = `microVM dependency install failed: ${installRes.protocolError ?? 'timed out'}`;
+        } else if (installRes.exitCode !== 0) {
+          vmSession.installError = `microVM dependency install exited ${String(installRes.exitCode)}`;
+        }
+        handleBridgeFault(installRes, 'dependency install');
+        // A zero exit is not proof of a usable tree: `build-test` and
+        // `test-delta` both probe the installer's completeness marker inside
+        // the guest, and an efficacy probe must not spend N runs discovering
+        // the same empty install as `no-output`.
+        if (installRes.exitCode === 0) {
+          const marker =
+            installer === 'pnpm' ? '.modules.yaml' : '.package-lock.json';
+          const markerCheck = executeViaGuestBridgeSync(
+            probeVerdict.socketPath,
+            {
+              command: `test -f node_modules/${marker}`,
+              kind: 'test',
+              timeoutMs: Math.min(5_000, timeout),
+              env: guestCommandEnv('test'),
+              workspaceSessionId: vmSession.sessionId,
+              workspaceMode: 'reuse',
+            },
+          );
+          if (!markerCheck.ok || markerCheck.exitCode !== 0) {
+            vmSession.installError =
+              'microVM dependency install exited 0 without the lockfile completeness marker';
+          }
+        }
+        if (vmSession.installError) {
+          throw new ProbeRunFailure(vmSession.installError, 'not-run');
+        }
+      }
+    }
+
+    const guestSuite = `npx --no-install vitest run --reporter=json ${probes.map(shellQuotePath).join(' ')}`;
+    const bridgeResult = executeViaGuestBridgeSync(probeVerdict.socketPath, {
+      command: guestSuite,
+      kind: 'test',
+      timeoutMs: timeout,
+      env: guestCommandEnv('test'),
+      workspaceDir: probeTree,
+      ...(vmSession
+        ? {
+            workspaceSessionId: vmSession.sessionId,
+            // `sync` removes stale non-node_modules files (e.g. PR-added files
+            // deleted during the revert probe) while keeping guest node_modules.
+            workspaceMode: vmSession.sessionAllocated ? 'sync' : 'replace',
+          }
+        : {}),
+    });
+    handleBridgeFault(bridgeResult, 'probe');
+    if (vmSession) vmSession.sessionAllocated = true;
+    return {
+      perFile: classifyProbeRun(
+        bridgeResult.exitCode ?? 1,
+        bridgeResult.stdout,
+        probes,
+        bridgeResult.stderr,
+      ),
+      ms: now() - started,
+      exposed: { linked: 0, failed: 0 },
+    };
   }
   const exposed = exposeDependencies(probeTree, farmRoot, {
     rebuild: true,
@@ -1831,7 +2004,7 @@ function runProbeSuite(
   // to inconclusive, blaming the runner's output for a wiring error. The vitest
   // bin path DOES resolve, because it lives under the mounted temp dir.
   const suite = `node ${shellQuotePath(
-    findVitestBin(dependencyRoot),
+    findVitestBin(farmRoot),
   )} run --reporter=json ${probes.map(shellQuotePath).join(' ')}`;
   const boxed = probeContainer(suite, probeTree, trustContext);
   const r = boxed
@@ -1850,10 +2023,9 @@ function runProbeSuite(
         // the deadline had to be enforced all along.
         killSignal: 'SIGKILL',
         maxBuffer: 64 * 1024 * 1024,
-        // The RUNTIME CLIENT's environment, minus the daemon-selecting
-        // variables a repository could have shipped in its own `.env` — the
-        // container's own environment is the allowlist in `containerEnv`.
-        env: runtimeClientEnv(),
+        // For containers this is the RUNTIME CLIENT's env; for `bwrap`,
+        // `boxed.env` IS the allowlist directly.
+        env: boxed.env,
       })
     : spawnSync(
         process.execPath,
@@ -1880,10 +2052,16 @@ function runProbeSuite(
   // tag is derived from the whole result either way, so it does not depend on
   // which message wins.
   if (boxed && boxedRunLeftContainer(r.status)) {
-    // The deadline killed the CLIENT; the container outlives it — `--rm` fires
-    // only on a self-exit. Reach the daemon and verify teardown before reporting.
-    const reap = reapContainer(boxed.runtime, boxed.name);
-    onTeardown?.(reap.status);
+    if (boxed.kind === 'container') {
+      // The deadline killed the CLIENT; the container outlives it — `--rm` fires
+      // only on a self-exit. Reach the daemon and verify teardown before reporting.
+      const reap = reapContainer(boxed.runtime, boxed.name);
+      onTeardown?.(reap.status);
+    } else if (r.signal !== null) {
+      // `bwrap` runs with `--unshare-pid --die-with-parent`, so SIGKILLing it
+      // causes the kernel to reap every descendant in its PID namespace.
+      onTeardown?.('clean');
+    }
   }
   if (r.error)
     throw new ProbeRunFailure(r.error.message, runnerFailureReason(r));
@@ -2157,6 +2335,7 @@ export function runOneHunkProbe(
   dependencyRoot: string = probeTree,
   trustContext?: ReviewTrustInput,
   onTeardown?: (status: ReviewTeardownStatus) => void,
+  vmSession?: MicrovmProbeSession,
 ): HunkResult {
   const { patch: _patch, ...meta } = hunk;
   const abs = join(probeTree, hunk.file);
@@ -2245,6 +2424,7 @@ export function runOneHunkProbe(
         dependencyRoot,
         trustContext,
         onTeardown,
+        vmSession,
       );
       const verdict = classifyMutantRun(perFile);
       const detail =
@@ -2315,6 +2495,7 @@ export function runControlMutant(
   dependencyRoot: string = probeTree,
   trustContext?: ReviewTrustInput,
   onTeardown?: (status: ReviewTeardownStatus) => void,
+  vmSession?: MicrovmProbeSession,
 ): boolean | null {
   const abs = join(probeTree, probeFile);
   // A probe file reached through a symlink — at the leaf or an ancestor —
@@ -2352,6 +2533,7 @@ export function runControlMutant(
         dependencyRoot,
         trustContext,
         onTeardown,
+        vmSession,
       );
       // `gated` is the runner's "went red" verdict; anything else — still
       // green, collected nothing, crashed — means the control did NOT
@@ -2386,6 +2568,7 @@ export function runOneMutant(
   dependencyRoot: string = probeTree,
   trustContext?: ReviewTrustInput,
   onTeardown?: (status: ReviewTeardownStatus) => void,
+  vmSession?: MicrovmProbeSession,
 ): MutantResult {
   const abs = join(probeTree, mutant.file);
   if (probeTargetEscapes(probeTree, mutant.file)) {
@@ -2457,6 +2640,7 @@ export function runOneMutant(
         dependencyRoot,
         trustContext,
         onTeardown,
+        vmSession,
       );
       const verdict = classifyMutantRun(perFile);
       const detail =
@@ -2641,6 +2825,7 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
   // has to answer before anything is created, and `probeWorktreePath` is a
   // pure path function.
   const trustContext = trustInputFromPlan(report);
+  let closeReason: string | undefined;
   const teardownState: { status: ReviewTeardownStatus } = {
     status: 'not-applicable',
   };
@@ -2656,9 +2841,24 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
       teardownState.status = 'clean';
     }
   };
+  const initialVerdict = sandboxVerdict(
+    undefined,
+    undefined,
+    undefined,
+    trustContext,
+  );
+  const vmSession: MicrovmProbeSession | undefined =
+    initialVerdict.kind === 'microvm'
+      ? {
+          sessionId: `eff-${randomBytes(6).toString('hex')}`,
+          socketPath: initialVerdict.socketPath,
+          sessionAllocated: false,
+          installAttempted: false,
+        }
+      : undefined;
   const sandboxRefusal = refuseUnsandboxedPhase(
     probeWorktreePath(worktree),
-    undefined,
+    initialVerdict,
     undefined,
     undefined,
     trustContext,
@@ -2928,6 +3128,7 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
           worktree,
           trustContext,
           recordTeardown,
+          vmSession,
         );
         noteDependencyFarm(baseline.exposed);
         // A mutant is only evidence against a probe file that is green WITHOUT
@@ -2984,6 +3185,7 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
               worktree,
               trustContext,
               recordTeardown,
+              vmSession,
             );
             if (harnessValidated === null) {
               // THREE causes share this `null` and the note must not name one:
@@ -3061,6 +3263,7 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
                 worktree,
                 trustContext,
                 recordTeardown,
+                vmSession,
               ),
             );
           }
@@ -3114,6 +3317,7 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
                 worktree,
                 trustContext,
                 recordTeardown,
+                vmSession,
               ),
             );
           }
@@ -3268,6 +3472,7 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
           worktree,
           trustContext,
           recordTeardown,
+          vmSession,
         );
         noteDependencyFarm(revertRun.exposed);
         results.push(...revertRun.perFile);
@@ -3288,6 +3493,14 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
           })),
         );
       } finally {
+        if (vmSession?.sessionAllocated) {
+          const closed = closeGuestSessionSync(
+            vmSession.socketPath,
+            vmSession.sessionId,
+          );
+          recordTeardown(closed.ok ? 'clean' : 'partial');
+          if (closed.reason) closeReason = closed.reason;
+        }
         // Discard the whole probe tree. There is no in-place restore to fail —
         // the shared worktree was never mutated — and a path that survives the
         // discard corrupts nothing: the next run's pre-sweep and cleanup.ts both
@@ -3444,16 +3657,25 @@ async function runTestEfficacy(args: TestEfficacyArgs): Promise<void> {
       const effectiveBackend =
         verdict.kind === 'refused'
           ? 'refused'
-          : verdict.kind === 'container' && mountable
-            ? 'container'
-            : 'direct';
+          : verdict.kind === 'microvm'
+            ? verdict.backend
+            : (verdict.kind === 'container' || verdict.kind === 'bwrap') &&
+                mountable
+              ? verdict.kind
+              : 'direct';
       const boundaryNote =
         teardownState.status === 'failed'
-          ? 'container teardown verification failed — a timed-out probe container may still be running'
-          : verdict.kind === 'container' && !mountable
-            ? 'probe tree is not under a review temp dir, so probes ran directly rather than in a container'
-            : undefined;
+          ? verdict.kind === 'microvm'
+            ? `microVM (${verdict.backend}) teardown verification failed — worker may still be running`
+            : 'container teardown verification failed — a timed-out probe container may still be running'
+          : teardownState.status === 'partial' && verdict.kind === 'microvm'
+            ? `microVM (${verdict.backend}) teardown or guest session cleanup could not be fully verified${closeReason ? `: ${closeReason}` : ''}`
+            : (verdict.kind === 'container' || verdict.kind === 'bwrap') &&
+                !mountable
+              ? `probe tree is not under a review temp dir, so probes ran directly rather than in ${verdict.kind === 'bwrap' ? 'bwrap' : 'a container'}`
+              : undefined;
       return describeExecutionBoundary({
+        verdict,
         backend: effectiveBackend,
         trustContext,
         teardownStatus: teardownState.status,

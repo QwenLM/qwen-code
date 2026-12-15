@@ -60,6 +60,7 @@ const setCommand: CommandModule<object, SetArgs> = {
       setting,
       promptForSetting,
       scope as ExtensionSettingScope,
+      extensionManager.getExtensionSettingsPathOptions(extension),
     );
   },
 };
@@ -96,27 +97,39 @@ const listCommand: CommandModule<object, ListArgs> = {
       return;
     }
 
+    const settingsPathOptions =
+      extensionManager.getExtensionSettingsPathOptions(extension);
     const userSettings = await getScopedEnvContents(
       extension.config,
       extension.id,
       ExtensionSettingScope.USER,
+      settingsPathOptions,
     );
     const workspaceSettings = await getScopedEnvContents(
       extension.config,
       extension.id,
       ExtensionSettingScope.WORKSPACE,
+      settingsPathOptions,
     );
-    const mergedSettings = { ...userSettings, ...workspaceSettings };
+    const projectDefaults = settingsPathOptions.projectDefaults ?? {};
 
     writeStdoutLine(t('Settings for "{{name}}":', { name }));
     for (const setting of extension.settings) {
-      const value = mergedSettings[setting.envVar];
+      const workspaceValue = workspaceSettings[setting.envVar];
+      const declaredValue =
+        !setting.sensitive && Object.hasOwn(projectDefaults, setting.envVar)
+          ? projectDefaults[setting.envVar]
+          : undefined;
+      const userValue = userSettings[setting.envVar];
+      const value = workspaceValue ?? declaredValue ?? userValue;
       let displayValue: string;
       let scopeInfo = '';
 
-      if (workspaceSettings[setting.envVar] !== undefined) {
+      if (workspaceValue !== undefined) {
         scopeInfo = ' ' + t('(workspace)');
-      } else if (userSettings[setting.envVar] !== undefined) {
+      } else if (declaredValue !== undefined) {
+        scopeInfo = ' ' + t('(workspace default)');
+      } else if (userValue !== undefined) {
         scopeInfo = ' ' + t('(user)');
       }
 

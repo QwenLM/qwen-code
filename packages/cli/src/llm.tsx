@@ -11,6 +11,7 @@ import {
 import { prepareFileWatchersForProcessExit } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
 import { MODEL_CATALOG_REFRESH_ENV } from '@qwen-code/qwen-code-core/models/model-catalog-refresh.js';
 import { validateExecutionSandboxSelection } from './config/execution-sandbox-settings.js';
+import { getMemoryBaseDir } from '@qwen-code/qwen-code-core/memory/paths.js';
 import {
   AuthType,
   type ChatRecord,
@@ -26,12 +27,10 @@ import {
   SessionService,
   setStartupEventSink,
   createDebugLogger,
-  persistSessionUsage,
   PRIVATE_ACP_CAPABILITY_ENV,
   PRIVATE_CONVERSATIONS_RUNTIME_ENABLE,
   PRIVATE_CONVERSATIONS_RUNTIME_ENV,
   resolveUsageStatisticsEnabled,
-  uiTelemetryService,
 } from '@qwen-code/qwen-code-core';
 import {
   EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
@@ -56,8 +55,8 @@ import {
   buildDisabledSkillNamesProvider,
   buildEnabledSkillNamesProvider,
   loadCliConfig,
-  parseArguments,
 } from './config/config.js';
+import { parseArguments } from './config/parse-arguments.js';
 import type { DnsResolutionOrder } from './config/settings.js';
 import {
   ENV_CORRUPTED_PATH,
@@ -70,6 +69,7 @@ import {
 } from './config/settings.js';
 import { SettingsWatcher } from './config/settingsWatcher.js';
 import {
+  registerDisableAllHooksHotReload,
   registerMcpHotReload,
   registerModelProvidersHotReload,
 } from './config/hot-reload.js';
@@ -90,6 +90,7 @@ import {
   registerCleanup,
   runExitCleanup,
 } from './utils/cleanup.js';
+import { persistRunUsageOnExit } from './utils/usage-persistence.js';
 import { AppEvent, appEvents } from './utils/events.js';
 import { readStdin } from './utils/readStdin.js';
 import {
@@ -104,6 +105,7 @@ import {
   markAcpStartup,
   recordAcpConfigStartupEvent,
 } from './utils/acp-startup-profiler.js';
+import { maybeAwaitAcpStandbyBind } from './acp-integration/acp-standby-handoff.js';
 import {
   exitWhenSupervisorExits,
   relaunchAppInChildProcess,
@@ -128,7 +130,7 @@ import { initializeLlmOutputLanguage } from './i18n/languageUtils.js';
 import {
   CUSTOM_SANDBOX_IMAGE_ENV_VAR,
   HOST_UPDATE_RELAUNCH_ENV_VAR,
-  UPDATE_COMPLETE_EXIT_CODE,
+  resolveUpdateCompleteExitCode,
   superviseInProcess,
 } from './utils/processUtils.js';
 import { getInstallationInfo } from './utils/installationInfo.js';
@@ -437,6 +439,8 @@ function installInteractiveSignalHandlers(wasRaw: boolean): () => void {
   };
 }
 
+export { persistRunUsageOnExit };
+
 export async function main() {
   profileCheckpoint('main_entry');
   // First thing, before any child can be spawned: an inherited messaging
@@ -465,28 +469,37 @@ export async function main() {
   setupUnhandledRejectionHandler();
   initializeWarningHandler();
 
-  const privateAcpParentCapability = process.env[PRIVATE_ACP_CAPABILITY_ENV];
+  let privateAcpParentCapability = process.env[PRIVATE_ACP_CAPABILITY_ENV];
   delete process.env[PRIVATE_ACP_CAPABILITY_ENV];
   // Captured beside the private parent capability so a Conversations
   // provenance marker can never be introduced or withdrawn later by settings
   // or environment files; acceptance below additionally requires ACP mode and
   // the capability.
-  const conversationsRuntimeMarkerSeen =
+  let conversationsRuntimeMarkerSeen =
     process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV] ===
     PRIVATE_CONVERSATIONS_RUNTIME_ENABLE;
   delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
-  const privateExternalToolGuard =
+  let privateExternalToolGuard =
     process.env[PRIVATE_EXTERNAL_TOOL_GUARD_ENV] ===
     EXTERNAL_TOOL_GUARD_REQUIRED_VALUE
       ? EXTERNAL_TOOL_GUARD_REQUIRED_VALUE
       : undefined;
   delete process.env[PRIVATE_EXTERNAL_TOOL_GUARD_ENV];
-  const privateExternalToolGuardProvider =
+  let privateExternalToolGuardProvider =
     process.env[PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV] ===
     EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE
       ? EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE
       : undefined;
   delete process.env[PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV];
+  const updateCompleteExitCode = resolveUpdateCompleteExitCode();
+
+  const standbyBind = await maybeAwaitAcpStandbyBind();
+  if (standbyBind) {
+    privateAcpParentCapability = standbyBind.privateParentCapability;
+    conversationsRuntimeMarkerSeen = standbyBind.conversationsRuntime;
+    privateExternalToolGuard = standbyBind.externalToolGuard;
+    privateExternalToolGuardProvider = standbyBind.externalToolGuardProvider;
+  }
 
   if (process.argv.includes('--bare')) {
     process.env[QWEN_CODE_SIMPLE_ENV_VAR] = '1';
@@ -506,6 +519,14 @@ export async function main() {
   markAcpStartup('argsParseEnd');
   profileCheckpoint('after_parse_arguments');
   const isAcpMode = argv.acp || argv.experimentalAcp;
+  // The daemon checked this launch environment for collisions before spawning.
+  // Child settings and provider reloads can independently reload workspace .env.
+  const daemonProjectMemoryBase =
+    isAcpMode &&
+    privateAcpParentCapability !== undefined &&
+    process.env[QWEN_CODE_SERVE_ENV] === '1'
+      ? getMemoryBaseDir()
+      : undefined;
   const conversationsRuntimeProvenance =
     isAcpMode &&
     privateAcpParentCapability !== undefined &&
@@ -694,7 +715,7 @@ export async function main() {
         updateProjectRoot,
         relaunchOnFailure,
       );
-      return shouldRelaunch ? UPDATE_COMPLETE_EXIT_CODE : 0;
+      return shouldRelaunch ? updateCompleteExitCode : 0;
     };
     const sandboxConfig = await loadSandboxConfig(settings.merged, argv);
     const npmBunHandoff = selectNpmBunHandoff({
@@ -1005,6 +1026,17 @@ export async function main() {
   // cwd, and the startup-level chdir would not propagate. Reject the
   // combination with a clear error rather than silently dropping --worktree.
   let startupWorktreeContext: StartupWorktreeContext | null = null;
+  const startupWorktreeMemoryOwner =
+    argv.worktree === undefined
+      ? undefined
+      : {
+          cwd: process.cwd(),
+          memoryBaseDir: Storage.runWithRuntimeBaseDir(
+            settings.merged.advanced?.runtimeOutputDir,
+            process.cwd(),
+            () => getMemoryBaseDir(),
+          ),
+        };
   if (argv.worktree !== undefined && (argv.acp || argv.experimentalAcp)) {
     writeStderrLine(
       '--worktree cannot be combined with --acp / --experimental-acp. ' +
@@ -1016,6 +1048,7 @@ export async function main() {
   {
     const startupRes = await setupStartupWorktree(argv.worktree, {
       symlinkDirectories: settings.merged.worktree?.symlinkDirectories,
+      worktreeRoot: settings.merged.worktree?.root,
     });
     if (startupRes !== null) {
       if (!startupRes.ok) {
@@ -1043,10 +1076,16 @@ export async function main() {
       const { showResumeSessionPicker } = await import(
         './ui/components/StandaloneSessionPicker.js'
       );
-      resolvedSessionId = await showResumeSessionPicker();
+      resolvedSessionId = await showResumeSessionPicker(
+        process.cwd(),
+        undefined,
+        settings.merged.worktree?.root,
+      );
     } else if (!cliConfig.isValidSessionId(argv.resume)) {
       // Non-UUID argument — treat as custom title search
-      const sessionService = new SessionService(process.cwd());
+      const sessionService = new SessionService(process.cwd(), {
+        worktreeRoot: settings.merged.worktree?.root,
+      });
       const matches = await sessionService.findSessionsByTitle(argv.resume);
       if (matches.length === 1) {
         resolvedSessionId = matches[0].sessionId;
@@ -1061,6 +1100,7 @@ export async function main() {
         resolvedSessionId = await showResumeSessionPicker(
           process.cwd(),
           matches,
+          settings.merged.worktree?.root,
         );
       }
       // matches.length === 0 → resolvedSessionId stays undefined, handled below
@@ -1113,6 +1153,9 @@ export async function main() {
       undefined,
       privateAcpParentCapability === undefined
         ? {
+            ...(!isAcpMode && !isBareMode(argv.bare)
+              ? { modelPreferences: settings.merged.model?.preferences ?? {} }
+              : {}),
             workflowAncestorTrustProvider:
               createLocalWorkflowAncestorTrustProvider(
                 getOperatorTrustSettings(settings),
@@ -1120,12 +1163,19 @@ export async function main() {
           }
         : undefined,
       buildEnabledSkillNamesProvider(settings),
-      // Close over the live LoadedSettings: the YOLO-exit re-gate must see
-      // blocks a `/hooks` reload replaced, not the startup snapshot.
-      () => getProjectHooksForApproval(settings),
+      settings.user.path,
     );
     markAcpStartup('configConstructionEnd');
     profileCheckpoint('after_load_cli_config');
+    if (daemonProjectMemoryBase !== undefined) {
+      config.bindProjectMemoryToWorkspace(daemonProjectMemoryBase);
+    }
+    if (startupWorktreeContext && startupWorktreeMemoryOwner) {
+      config.bindProjectMemoryToWorktree(
+        process.cwd(),
+        startupWorktreeMemoryOwner,
+      );
+    }
 
     // The interactive UI segments text through Intl.Segmenter; on an ICU-less
     // Node the first segmentation segfaults the process (#11747). Probe here,
@@ -1174,6 +1224,16 @@ export async function main() {
         config,
       );
       registerCleanup(disposeModelProvidersHotReload);
+
+      // Same plumbing for disableAllHooks edits: toggle hooks live without a
+      // session restart (fail-closed in bare/safe/policy-locked sessions).
+      // In ACP mode, runAcpAgent attaches the listener to this shared watcher
+      // so live sessions reconcile before the bootstrap config flips.
+      if (!config.getExperimentalZedIntegration()) {
+        const disposeDisableAllHooksHotReload =
+          registerDisableAllHooksHotReload(settingsWatcher, settings, config);
+        registerCleanup(disposeDisableAllHooksHotReload);
+      }
     }
 
     registerLspHotReload(config, registerCleanup);
@@ -1250,27 +1310,13 @@ export async function main() {
     }
 
     // Persist session usage for cross-session reports (must run before
-    // config.shutdown() which clears telemetry state).
-    // sessionStartTime is read from uiTelemetryService so it stays correct
-    // after /clear resets the session (reset() updates the internal timestamp).
-    registerCleanup(() => {
-      try {
-        const metrics = uiTelemetryService.getMetrics();
-        const hasActivity = Object.values(metrics.models).some(
-          (m) => m.api.totalRequests > 0,
-        );
-        if (!hasActivity) return;
-        persistSessionUsage({
-          sessionId: config.getSessionId(),
-          startTime: uiTelemetryService.getSessionStartTime(),
-          endTime: new Date(),
-          project: config.getProjectRoot(),
-          metrics,
-        });
-      } catch {
-        // Best-effort — don't block shutdown
-      }
-    });
+    // config.shutdown() which clears telemetry state). In ACP mode each hosted
+    // session persists its own live delta on teardown in QwenAgent; running
+    // the process-wide exit writer here would append a duplicate record under
+    // the bootstrap config's session id.
+    if (!isAcpMode) {
+      registerCleanup(() => persistRunUsageOnExit(config));
+    }
 
     registerCleanup(() => config.shutdownExecutionEnvironments(), {
       first: true,
@@ -1397,6 +1443,7 @@ export async function main() {
             privateAcpParentCapability !== undefined &&
             privateExternalToolGuardProvider ===
               EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
+          settingsWatcher,
         });
       } finally {
         // Clean up child processes even when ACP setup or shutdown fails.

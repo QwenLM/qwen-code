@@ -14,6 +14,7 @@ import type {
   ToolBatchResult,
 } from '../core/agent-loop.js';
 import type { ToolCallRequestInfo, Turn } from '../core/turn.js';
+import type { StreamingToolDispatchController } from './streaming-tool-dispatch.js';
 
 /**
  * Per-run state for the event-driven agent loop.
@@ -37,6 +38,8 @@ export interface LoopRunState extends RunState {
   readonly input: AgentLoopOptions;
   readonly duplicates: AgentLoopDuplicateState;
   readonly executor: AgentLoopToolExecutor;
+  /** Present when experimental.streamingToolDispatch is active for this run. */
+  readonly streamingDispatch?: StreamingToolDispatchController;
   /** Conversation-owned: the round to send next, and the final result. */
   current: AgentLoopRound;
   finished?: AgentLoopResult;
@@ -50,9 +53,11 @@ export interface LoopRunState extends RunState {
     turn?: Turn;
     calls: ToolCallRequestInfo[];
     stop?: AgentLoopStopReason;
+    /** Attempt index that produced `calls`, used to scope streaming results. */
+    attempt?: number;
   };
-  /** Tool-owned: the settled tool batch. */
-  batch?: ToolBatchResult;
+  /** Tool-owned: the active or settled tool batch. */
+  batch?: 'running' | ToolBatchResult;
 }
 
 export interface RunStateStore<T extends RunState = RunState> {

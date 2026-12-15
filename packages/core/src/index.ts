@@ -121,6 +121,7 @@ export * from './tools/tools.js';
 
 // Individual tools — MCP/SDK infrastructure only (tool classes are lazy-loaded)
 export * from './tools/mcp-client.js';
+export * from './tools/mcp-stderr-buffer.js';
 export * from './tools/mcp-client-manager.js';
 // Shared MCP resource content formatter (used by the `@` injection path and
 // the read_mcp_resource tool).
@@ -261,6 +262,21 @@ export {
   toCanonicalWorkspaceArtifactPath,
 } from './utils/workspace-artifact-path.js';
 export {
+  DEFAULT_WORKTREE_ROOT,
+  DEFAULT_WORKTREE_ROOT_SEGMENTS,
+  WORKTREE_ROOT_MAX_LENGTH,
+  InvalidWorktreeRootError,
+  assertWorktreeRootContainment,
+  assertWorktreeRootContainmentSync,
+  extractWorktreeFromPath,
+  getWorktreeRootPrefixes,
+  isPathInsideWorktreeRoot,
+  parseWorktreeRoot,
+  resolveWorktreeRootPath,
+  validateWorktreeRoot,
+  type ParsedWorktreeRoot,
+} from './utils/worktree-root.js';
+export {
   MAX_DIRECTORY_ARTIFACT_DEPTH,
   MAX_DIRECTORY_ARTIFACT_FILES,
   OFFICE_DOCUMENT_EXTENSIONS,
@@ -307,6 +323,10 @@ export type {
   ReportFindingsLevel,
 } from './tools/report-findings.js';
 export { CreateSubSessionTool } from './tools/create-sub-session.js';
+export {
+  ListSubSessionsTool,
+  WaitSubSessionsTool,
+} from './tools/sub-session-query.js';
 export type {
   ArtifactPublisher,
   PublishArtifactInput,
@@ -369,6 +389,8 @@ export * from './services/branch-points.js';
 export * from './services/cronScheduler.js';
 export type {
   CronTaskDelivery,
+  CronTaskDeletionHistory,
+  CronTaskDeletionObservation,
   DurableCronTask,
   CronTaskRun,
   CronRunSessionOutcome,
@@ -380,6 +402,8 @@ export {
   readCronTasks,
   withTaskGate,
   cronTaskSessionDeletionId,
+  cronTaskLegacyDeletionId,
+  isCronTaskDeletionObservationIntact,
   updateCronTasks,
   removeCronTasks,
   getCronFilePath,
@@ -390,6 +414,10 @@ export {
   MAX_TASK_RUNS,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
   isValidCronTaskRoutingId,
+  cronTaskDeliveryFields,
+  getCronTaskDeliveries,
+  isValidCronTaskDeliveries,
+  MAX_SCHEDULED_TASK_DELIVERIES,
   MAX_CHANNEL_DELIVERY_NAME_LENGTH,
   MAX_CHANNEL_DELIVERY_TARGET_ID_LENGTH,
 } from './services/cronTasksFile.js';
@@ -411,13 +439,6 @@ export {
 export type { ReadTextRangeResult } from './utils/read-text-range.js';
 export { isUtf8CompatibleEncoding } from './utils/encoding.js';
 export * from './services/gitWorktreeService.js';
-export {
-  DEFAULT_MAX_TOOL_CALLS_PER_TURN,
-  GLOBAL_DUPLICATE_THRESHOLD,
-  getToolCallRepeatKey,
-  getTurnToolCallCapHalt,
-} from './services/loopDetectionService.js';
-export type { TurnToolCallCapHalt } from './services/loopDetectionService.js';
 export * from './services/visionBridge/vision-bridge-service.js';
 export * from './services/visionBridge/tool-result-vision-bridge.js';
 export * from './services/visionBridge/image-part-utils.js';
@@ -486,10 +507,21 @@ export type {
   SessionTranscriptSnapshotState,
   SessionTranscriptTurnIndexPage,
 } from './services/session-transcript-reader.js';
+export {
+  classifySessionPromptReconciliation,
+  isSessionPromptReconciliationResult,
+  isSessionPromptReconciliationTarget,
+  SESSION_PROMPT_RECONCILIATION_META_KEY,
+} from './services/session-prompt-reconciliation.js';
+export type {
+  SessionPromptReconciliationResult,
+  SessionPromptReconciliationTarget,
+} from './services/session-prompt-reconciliation.js';
 export * from './utils/conversation-chain.js';
 export * from './utils/transcript-records.js';
 export * from './utils/conversation-branches.js';
 export * from './services/sessionTitle.js';
+export * from './services/session-title-inputs.js';
 export * from './services/sleepInhibitor.js';
 // Named exports keep @internal test helpers out of the barrel.
 export {
@@ -498,11 +530,15 @@ export {
   formatTokenUsageSummaryAsCsv,
   formatTokenUsageSummaryAsJson,
   getTokenUsageFilePath,
+  loadTokenUsageDailyByModel,
   queryTokenUsage,
   recordTokenUsageFromApiResponse,
   recordTokenUsageFromApiResponseBestEffort,
 } from './services/tokenUsageService.js';
 export type {
+  TokenUsageCompletedMonthCache,
+  TokenUsageDailyByModel,
+  TokenUsageDayModelTotals,
   TokenUsageExportFormat,
   TokenUsageExportOptions,
   TokenUsageGroupSummary,
@@ -671,7 +707,6 @@ export {
   logExtensionEnable,
   logIdeConnection,
   logLoopDetected,
-  logRepeatedToolFailureGuard,
   logModelSlashCommand,
   logPromptSuggestion,
   logSpeculation,
@@ -690,7 +725,6 @@ export {
   LoopDetectedEvent,
   LoopReason,
   LoopType,
-  RepeatedToolFailureGuardEvent,
   ModelSlashCommandEvent,
   PromptSuggestionEvent,
   SpeculationEvent,
@@ -880,6 +914,23 @@ export type {
   HooksListingOrigin,
   HooksListingRow,
 } from './hooks/hooks-listing.js';
+export {
+  collectDisabledHookEntries,
+  computeHookKey,
+  isHookDisabledByList,
+  matchesHookIdentifier,
+} from './hooks/hook-key.js';
+export { inspectHookHealth } from './hooks/hook-health.js';
+export type { HookHealthStatus } from './hooks/hook-health.js';
+export {
+  HookCircuitBreaker,
+  DEFAULT_HOOK_FAILURE_THRESHOLD,
+  getCircuitBreakerKey,
+} from './hooks/hook-circuit-breaker.js';
+export type {
+  HookMuteReason,
+  HookMuteState,
+} from './hooks/hook-circuit-breaker.js';
 export {
   DEFAULT_STOP_HOOK_BLOCK_CAP,
   STOP_HOOK_BLOCK_CAP_ENV,

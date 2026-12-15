@@ -146,6 +146,7 @@ describe('SkillTool', () => {
     config = {
       getProjectRoot: vi.fn().mockReturnValue('/test/project'),
       enableReviewWorkflow: vi.fn().mockResolvedValue(undefined),
+      enableAutofixPrTool: vi.fn().mockResolvedValue(undefined),
       getAutoSkillEnabled: vi.fn().mockReturnValue(true),
       getSessionId: vi.fn().mockReturnValue('test-session-id'),
       isExplicitlyTrustedFolder: vi.fn().mockReturnValue(true),
@@ -453,20 +454,28 @@ describe('SkillTool', () => {
 
   describe('schema generation', () => {
     const expectStaticSchema = (tool: SkillTool) => {
-      const { properties } = tool.schema.parametersJsonSchema as {
+      const schemaObj = tool.schema.parametersJsonSchema as {
         properties: {
           skill: { type: string; description: string; enum?: string[] };
           args: { type: string; description: string };
+          query: { type: string; description: string };
         };
+        required: string[];
+        additionalProperties: boolean;
       };
+      const { properties } = schemaObj;
+      expect(schemaObj.required).toEqual([]);
+      expect(schemaObj.additionalProperties).toBe(false);
       expect(properties.skill.type).toBe('string');
       expect(properties.skill.description).toBe(
-        'The skill or command name. E.g., "pdf" or "xlsx"',
+        'The skill or command name. E.g., "pdf" or "xlsx". Omit with `query`.',
       );
       expect(properties.args.type).toBe('string');
       expect(properties.args.description).toBe(
         'Optional arguments for model-invocable slash commands.',
       );
+      expect(properties.query.type).toBe('string');
+      expect(properties.query.description).toContain('select:<name1,name2>');
       expect(properties.skill.enum).toBeUndefined();
     };
 
@@ -648,6 +657,42 @@ describe('SkillTool', () => {
     expect(result).toContain('hook registration failed');
     expect(result).not.toContain('already loaded');
     expect(config.enableReviewWorkflow).toHaveBeenCalledOnce();
+  });
+
+  const bundledAutofixPr: SkillConfig = {
+    name: 'autofix-pr',
+    description: 'Autofix PR',
+    level: 'bundled',
+    filePath: '/bundled/autofix-pr/SKILL.md',
+    body: 'Autofix PR body.',
+  };
+
+  it('activates the autofix_pr tool when loading bundled autofix-pr and retries on initial failure', async () => {
+    loads(bundledAutofixPr);
+    vi.mocked(config.enableAutofixPrTool).mockRejectedValueOnce(
+      new Error('autofix tool refresh failed'),
+    );
+    expect(await execText('autofix-pr')).toContain(
+      'autofix tool refresh failed',
+    );
+    const retry = await execText('autofix-pr');
+    expect(retry).toContain('Autofix PR body.');
+    expect(retry).not.toContain('already loaded');
+    expect(config.enableAutofixPrTool).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a resident autofix-pr loaded and warns when tool activation fails', async () => {
+    loads(bundledAutofixPr);
+    await exec('autofix-pr');
+    vi.mocked(config.enableAutofixPrTool).mockRejectedValueOnce(
+      new Error('autofix tool refresh failed'),
+    );
+    const result = await execText('autofix-pr');
+    expect(result).toContain('already loaded');
+    expect(result).toContain('Warning:');
+    expect(result).toContain('autofix tool refresh failed');
+    expect(result).not.toContain('Failed to load skill');
+    expect(result).not.toContain('Autofix PR body.');
   });
 
   describe('project skill side effects require a trusted folder', () => {
@@ -1600,6 +1645,33 @@ describe('SkillTool', () => {
           await expect(
             restore(resumedHistory(reviewSkill)),
           ).resolves.toBeUndefined();
+          expect(mockAddSessionAllowRule).toHaveBeenCalledWith('Edit', {
+            trustGated: false,
+          });
+        });
+      });
+
+      describe('bundled autofix-pr activation on resume', () => {
+        const autofixPrSkill: SkillConfig = {
+          ...gatedSkill,
+          name: 'autofix-pr',
+          level: 'bundled',
+          filePath: '/bundled/autofix-pr/SKILL.md',
+        };
+
+        beforeEach(() => {
+          caches([autofixPrSkill]);
+        });
+
+        it('re-activates the autofix_pr tool and does not fail resume on activation error', async () => {
+          vi.mocked(config.enableAutofixPrTool).mockRejectedValueOnce(
+            new Error('autofix registry unavailable'),
+          );
+
+          await expect(
+            restore(resumedHistory(autofixPrSkill)),
+          ).resolves.toBeUndefined();
+          expect(config.enableAutofixPrTool).toHaveBeenCalledTimes(1);
           expect(mockAddSessionAllowRule).toHaveBeenCalledWith('Edit', {
             trustGated: false,
           });

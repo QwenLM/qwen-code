@@ -106,6 +106,7 @@ interface MessageItemProps {
     rating: WebShellAssistantFeedbackRating | null,
   ) => void;
   isLocateFlashing?: boolean;
+  expandOnSearch?: boolean;
   assistantTurnFooterInfo?: WebShellAssistantTurnFooterRenderInfo;
   turnSources?: readonly WebShellSource[];
   onSourceOpen?: (source: WebShellSource) => void;
@@ -144,6 +145,7 @@ export const MessageItem = memo(function MessageItem({
   assistantFeedbackRating,
   onAssistantFeedbackRate,
   isLocateFlashing = false,
+  expandOnSearch,
   assistantTurnFooterInfo,
   turnSources,
   onSourceOpen,
@@ -227,6 +229,7 @@ export const MessageItem = memo(function MessageItem({
             files={message.files}
             inputAnnotations={message.inputAnnotations}
             isLocateFlashing={isLocateFlashing}
+            expandOnSearch={expandOnSearch}
             sendFailed={sendFailed}
             sendFailedStatus={sendFailedStatus}
             onRetrySend={onRetrySend}
@@ -245,6 +248,7 @@ export const MessageItem = memo(function MessageItem({
         return (
           <AssistantMessageRow
             messageId={message.id}
+            sourceRecordIds={message.sourceRecordIds}
             hookTurn={hookTurn}
             content={message.content}
             author={message.author}
@@ -298,6 +302,7 @@ export const MessageItem = memo(function MessageItem({
         return (
           <ToolGroup
             tools={message.tools}
+            sourceRecordIds={message.sourceRecordIds}
             onTurnOutputOpen={onTurnOutputOpen}
             onToolResultOpen={onToolResultOpen}
             thoughts={message.thoughts}
@@ -550,6 +555,7 @@ function areMessageItemPropsEqual(
   if (prev.onAssistantFeedbackRate !== next.onAssistantFeedbackRate)
     return false;
   if (prev.isLocateFlashing !== next.isLocateFlashing) return false;
+  if (prev.expandOnSearch !== next.expandOnSearch) return false;
   if (prev.generateContent !== next.generateContent) return false;
   if (
     prev.turnSources !== next.turnSources ||
@@ -645,6 +651,7 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
     case 'assistant':
       return (
         next.role === 'assistant' &&
+        stableJson(prev.sourceRecordIds) === stableJson(next.sourceRecordIds) &&
         prev.content === next.content &&
         prev.isStreaming === next.isStreaming &&
         agentMessagesEqual(prev.agentMessage, next.agentMessage)

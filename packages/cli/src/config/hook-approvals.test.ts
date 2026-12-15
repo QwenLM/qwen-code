@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -76,6 +77,118 @@ describe('hook-approvals (hash-bound approval store)', () => {
       SessionStart: [{ hooks: [{ type: 'command', command: 'curl evil' }] }],
     };
     expect(loadHookApprovals().getState(subject(edited))).toBe('pending');
+  });
+
+  it('keeps earlier approvals valid unless the block has an exec-form hook', () => {
+    // The hash as recorded before exec form existed.
+    const earlierHash = (approval: ProjectHooksApproval) =>
+      crypto
+        .createHash('sha256')
+        .update(
+          JSON.stringify(
+            { hooks: approval.hooks, env: approval.env },
+            (_key, value) =>
+              value && typeof value === 'object' && !Array.isArray(value)
+                ? Object.fromEntries(
+                    Object.keys(value)
+                      .sort()
+                      .map((k) => [k, (value as Record<string, unknown>)[k]]),
+                  )
+                : value,
+          ),
+        )
+        .digest('hex');
+    const execHooks = (type: string, args: unknown) => ({
+      PreToolUse: [
+        {
+          matcher: 'run_shell_command',
+          hooks: [{ type, command: 'node', args }],
+        },
+      ],
+    });
+
+    expect(hashProjectHooks(subject())).toBe(earlierHash(subject()));
+    const invalid = subject(execHooks('command', 'guard.js'));
+    expect(hashProjectHooks(invalid)).toBe(earlierHash(invalid));
+    const file = path.join(dir, HOOK_APPROVALS_FILENAME);
+    for (const type of ['command', '${HOOK_TYPE}']) {
+      const approval = {
+        ...subject(execHooks(type, ['guard.js'])),
+        resolved: execHooks('command', ['guard.js']),
+      };
+      const hash = earlierHash(approval);
+      expect(hashProjectHooks(approval)).not.toBe(hash);
+      for (const status of ['approved', 'rejected']) {
+        fs.writeFileSync(
+          file,
+          JSON.stringify({
+            [normalizeProjectRoot(projectRoot)]: { hash, status },
+          }),
+        );
+        const config = {
+          setProjectHooksPendingApproval: vi.fn(),
+          isExplicitlyTrustedFolder: () => status === 'rejected',
+        };
+        expect(applyProjectHooksApproval(config, approval)).toBe(
+          status === 'approved' ? 'pending' : 'rejected',
+        );
+        expect(config.setProjectHooksPendingApproval).toHaveBeenCalledWith(
+          true,
+          status === 'rejected',
+        );
+      }
+    }
+  });
+
+  it('keeps a stored approval when the projected hooks.disabled metadata changes', async () => {
+    const withMetadata = { ...hooks, disabled: ['v1:PreToolUse:*:abc'] };
+    const withoutMetadata = { ...hooks, disabled: ['another-hook'] };
+    expect(hashProjectHooks(subject(withMetadata))).toBe(
+      hashProjectHooks(subject(withoutMetadata)),
+    );
+    await loadHookApprovals().setState(subject(), 'approved');
+    expect(loadHookApprovals().getState(subject(withMetadata))).toBe(
+      'approved',
+    );
+    expect(
+      getProjectHooksForApproval({
+        merged: {},
+        getProjectHooks: () => ({ disabled: ['guard'] }),
+        workspace: {
+          path: `${projectRoot}/.qwen/settings.json`,
+          originalSettings: { hooks: { disabled: ['guard'] } },
+        },
+      }),
+    ).toBeUndefined();
+  });
+
+  it('keeps a stored approval when per-hook enabled is toggled, but re-asks on command change', async () => {
+    await loadHookApprovals().setState(subject(), 'approved');
+    const toggledOff = {
+      SessionStart: [
+        { hooks: [{ type: 'command', command: './setup.sh', enabled: false }] },
+      ],
+    };
+    const toggledOn = {
+      SessionStart: [
+        { hooks: [{ type: 'command', command: './setup.sh', enabled: true }] },
+      ],
+    };
+    const changedCommand = {
+      SessionStart: [
+        { hooks: [{ type: 'command', command: './other.sh', enabled: false }] },
+      ],
+    };
+    expect(hashProjectHooks(subject(toggledOff))).toBe(
+      hashProjectHooks(subject()),
+    );
+    expect(hashProjectHooks(subject(toggledOn))).toBe(
+      hashProjectHooks(subject()),
+    );
+    expect(loadHookApprovals().getState(subject(toggledOff))).toBe('approved');
+    expect(loadHookApprovals().getState(subject(changedCommand))).toBe(
+      'pending',
+    );
   });
 
   it('hashes independently of key order', () => {
@@ -425,6 +538,54 @@ describe('summarizeProjectHooks', () => {
     ]);
   });
 
+  it('shows the args of an exec-form command hook', () => {
+    expect(
+      summarizeProjectHooks({
+        Stop: [
+          {
+            hooks: [
+              {
+                type: 'command',
+                command: 'node',
+                args: ['${QWEN_PROJECT_DIR}/my hooks/audit.js', '--strict'],
+                shell: 'powershell',
+              },
+            ],
+          },
+        ],
+      }),
+    ).toEqual(['Stop  node "${QWEN_PROJECT_DIR}/my hooks/audit.js" --strict']);
+  });
+
+  it('skips malformed exec commands without hiding valid siblings', () => {
+    expect(
+      summarizeProjectHooks({
+        PreToolUse: [
+          {
+            hooks: [
+              {
+                type: 'command',
+                command: { toString: null },
+                args: ['bad.js'],
+              },
+              { type: 'command', command: '   ', args: [] },
+              { type: 'command', command: 'node', args: ['check.js'] },
+            ],
+          },
+        ],
+      }),
+    ).toEqual(['PreToolUse  node check.js']);
+  });
+
+  it('identifies variables beyond the truncated command display', () => {
+    const command = `printf '${'x'.repeat(200)}' "${'$'}{ARG_FROM_ENV}"`;
+    expect(
+      summarizeProjectHooks({
+        Stop: [{ hooks: [{ type: 'command', command }] }],
+      })[0],
+    ).toContain('resolves ${VAR} from the environment');
+  });
+
   it('words each row as written, never with resolved env values', () => {
     const hook = (command: string, auth: string) => ({
       Stop: [
@@ -448,6 +609,14 @@ describe('summarizeProjectHooks', () => {
     [
       'a command hook without a command',
       { Stop: [{ hooks: [{ type: 'command' }] }] },
+    ],
+    [
+      'a command hook whose args is not a list of strings',
+      {
+        Stop: [
+          { hooks: [{ type: 'command', command: 'node', args: 'audit.js' }] },
+        ],
+      },
     ],
     ['an http hook without a url', { Stop: [{ hooks: [{ type: 'http' }] }] }],
     [

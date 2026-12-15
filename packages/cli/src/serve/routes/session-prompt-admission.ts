@@ -12,13 +12,14 @@ import {
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_SUBMITTED_PROMPT_META_KEY,
+  DAEMON_USER_PROMPT_META_KEY,
   SUBMITTED_PROMPT_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
   parseChannelWorkflowOrigin,
   type ChannelWorkflowOrigin,
-} from '@qwen-code/channel-base';
-import type { parseChannelDelivery } from '../../runtime/channel-delivery.js';
+} from '@qwen-code/channel-base/channel-agent-bridge';
+import type { parseChannelDelivery } from '@qwen-code/serve/support/runtime/channel-delivery.js';
 import {
   InvalidClientIdError,
   PromptQueueFullError,
@@ -70,6 +71,24 @@ const promptIdempotencyBySession = new Map<
   string,
   Map<string, PromptReceipt>
 >();
+
+// A plain client can copy a worker key, but cannot claim its private receipt.
+export function promptReceiptScope({
+  runtime,
+  sessionId,
+  classification,
+  delivery,
+  idempotencyKey,
+}: Pick<
+  SessionPromptAdmissionInput,
+  'runtime' | 'sessionId' | 'classification' | 'delivery' | 'idempotencyKey'
+>): string {
+  return classification.channelPrompt &&
+    !delivery &&
+    /^pr-ci:[a-f0-9]{64}$/.test(idempotencyKey ?? '')
+    ? JSON.stringify([runtime.workspaceCwd, sessionId])
+    : sessionId;
+}
 
 export function findPromptReceipt(
   sessionId: string,
@@ -175,6 +194,7 @@ export function classifyPromptRequest(
   delete forwardedBody['deadlineMs'];
   delete forwardedBody['delivery'];
   delete forwardedBody['idempotencyKey'];
+  delete forwardedBody['suppressInputHistory'];
   const forwardedMeta =
     typeof forwardedBody['_meta'] === 'object' &&
     forwardedBody['_meta'] !== null &&
@@ -194,6 +214,7 @@ export function classifyPromptRequest(
     delete forwardedMeta[DAEMON_PROMPT_DISPLAY_TEXT_META_KEY];
     delete forwardedMeta[SUBMITTED_PROMPT_META_KEY];
     delete forwardedMeta[DAEMON_SUBMITTED_PROMPT_META_KEY];
+    delete forwardedMeta[DAEMON_USER_PROMPT_META_KEY];
     delete forwardedMeta[CHANNEL_PROMPT_META_KEY];
     delete forwardedMeta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
     delete forwardedMeta[CHANNEL_BOUND_RELAY_META_KEY];
@@ -331,6 +352,7 @@ export function admitSessionPrompt(
   input: SessionPromptAdmissionInput,
 ): SessionPromptAdmission {
   const { runtime, sessionId, idempotencyKey, clientId, delivery } = input;
+  const receiptScope = promptReceiptScope(input);
   const { daemonLog } = deps;
   const ownerBridge = runtime.bridge;
   if (
@@ -344,7 +366,7 @@ export function admitSessionPrompt(
   }
   const promptId = crypto.randomUUID();
   if (idempotencyKey !== undefined) {
-    const receipt = findPromptReceipt(sessionId, idempotencyKey);
+    const receipt = findPromptReceipt(receiptScope, idempotencyKey);
     if (receipt !== undefined) {
       // A retry of an already-admitted event (lost acceptance mark or
       // lost 202 on the caller side): return the original admission
@@ -415,6 +437,7 @@ export function admitSessionPrompt(
       {
         ...(clientId !== undefined ? { clientId } : {}),
         promptId,
+        userPrompt: true,
         ...(input.turnSkillLease
           ? { turnSkillLease: input.turnSkillLease }
           : {}),
@@ -475,7 +498,7 @@ export function admitSessionPrompt(
     // slip past the check above (the whole check-admit-remember
     // sequence is synchronous). A deferred pre-admission rejection
     // forgets it again in the failure handler below.
-    rememberPromptIdempotencyKey(sessionId, idempotencyKey, {
+    rememberPromptIdempotencyKey(receiptScope, idempotencyKey, {
       promptId,
       skillDigest: input.skillDigest,
       sessionSkillEffectsChecked: input.sessionSkillEffectsChecked,
@@ -571,7 +594,7 @@ export function admitSessionPrompt(
         // already consumed by the caller and only subsequent retries
         // can be protected.
         if (idempotencyKey !== undefined && !promptAdmitted) {
-          forgetPromptIdempotencyKey(sessionId, idempotencyKey, promptId);
+          forgetPromptIdempotencyKey(receiptScope, idempotencyKey, promptId);
         }
         if (daemonLog) {
           daemonLog.warn(

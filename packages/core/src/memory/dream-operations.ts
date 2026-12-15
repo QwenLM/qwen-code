@@ -8,6 +8,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { validateStructuredAutoMemoryDocument } from './scan.js';
 import {
+  AUTO_MEMORY_ARCHIVE_DIRNAME,
   AUTO_MEMORY_INDEX_FILENAME,
   AUTO_MEMORY_PINNED_DIRNAME,
 } from './paths.js';
@@ -98,11 +99,13 @@ function normalizeRelativeMarkdownPath(value: string): string {
   const normalized = value.replaceAll('\\', '/');
   const canonical = path.posix.normalize(normalized);
   const protectedPath = canonical.toLowerCase();
+  const topLevelDir = protectedPath.split('/')[0];
   if (
     normalized.length === 0 ||
     path.posix.isAbsolute(normalized) ||
     normalized.split('/').includes('..') ||
-    protectedPath.split('/')[0] === AUTO_MEMORY_PINNED_DIRNAME.toLowerCase() ||
+    topLevelDir === AUTO_MEMORY_PINNED_DIRNAME.toLowerCase() ||
+    topLevelDir === AUTO_MEMORY_ARCHIVE_DIRNAME.toLowerCase() ||
     path.posix.basename(protectedPath) ===
       AUTO_MEMORY_INDEX_FILENAME.toLowerCase() ||
     !normalized.endsWith('.md')
@@ -161,6 +164,7 @@ export async function applyDreamOperations(
   memoryRoot: string,
   beforeSnapshot: ReadonlyMap<string, { readonly content: string }>,
   abortSignal?: AbortSignal,
+  beforeDelete?: () => Promise<void>,
 ): Promise<AppliedDreamOperations> {
   const manifestPath = path.join(memoryRoot, DREAM_OPERATIONS_FILENAME);
   let raw: string;
@@ -260,6 +264,7 @@ export async function applyDreamOperations(
       }
     }
 
+    if (resolvedDeletes.length > 0) await beforeDelete?.();
     for (const { filePath } of resolvedDeletes) {
       abortSignal?.throwIfAborted();
       await fs.unlink(filePath);

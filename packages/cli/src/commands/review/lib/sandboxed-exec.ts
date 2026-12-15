@@ -78,10 +78,34 @@ import {
   type ReviewTrustInput,
 } from './sandbox-trust.js';
 import {
+  probeHostReviewBackends,
   requestedSandboxBackend,
   selectReviewSandboxBackend,
   type ReviewBackendProbe,
 } from './sandbox-backends.js';
+import { validateBridgeSocketEndpoint } from './guest-exec-bridge.js';
+
+import {
+  CONTAINER_COREPACK_HOME,
+  CONTAINER_PNPM_CACHE,
+  CONTAINER_PNPM_STAGE,
+  EPHEMERAL_COREPACK_HOME,
+} from './bwrap-sandbox.js';
+
+export {
+  BWRAP_RO_PATHS_ENV,
+  CONTAINER_COREPACK_HOME,
+  CONTAINER_PNPM_CACHE,
+  CONTAINER_PNPM_STAGE,
+  CONTAINER_PNPM_STORE,
+  EPHEMERAL_COREPACK_HOME,
+  bwrapCommand,
+  findBwrapBinary,
+  probeBwrapRuntime,
+  resolveBwrapToolchainMounts,
+  type BwrapCommandOptions,
+  type ToolchainMountResolution,
+} from './bwrap-sandbox.js';
 
 export type {
   ReviewBoundaryExecutionClass,
@@ -104,6 +128,16 @@ export {
   requestedSandboxBackend,
   selectReviewSandboxBackend,
 } from './sandbox-backends.js';
+export {
+  closeGuestSessionSync,
+  executeViaGuestBridge,
+  executeViaGuestBridgeSync,
+  reapVmWorker,
+  validateBridgeSocketEndpoint,
+  type GuestExecRequest,
+  type GuestExecResult,
+  type GuestWorkspaceMode,
+} from './guest-exec-bridge.js';
 
 // Re-exported from its old home: `mountRootFor` moved into `worktree.ts` so
 // the gates there — `untrustedGitfile`, `untrustedRepositoryFrom` and the
@@ -323,6 +357,13 @@ const infoDocuments = new Map<ContainerRuntime, string>();
 export type SandboxVerdict =
   | { kind: 'direct'; disclose?: string }
   | { kind: 'container'; runtime: ContainerRuntime }
+  | { kind: 'bwrap'; bwrapPath: string }
+  | {
+      kind: 'microvm';
+      backend: 'firecracker' | 'vfkit';
+      socketPath: string;
+      workerPidFile?: string;
+    }
   | { kind: 'refused'; reason: string };
 
 /**
@@ -347,21 +388,44 @@ export function sandboxVerdict(
 ): SandboxVerdict {
   const forceHardware = forceHardwareRequested(env, fileSourced);
   const requestedBackend = requestedSandboxBackend(env, fileSourced);
+  const resolveHostProbe = (): ReviewBackendProbe =>
+    hostProbe ?? probeHostReviewBackends(env, fileSourced);
 
   if (policy === 'tiered' || forceHardware) {
     const trust = classifyReviewTrust(trustContext, env, fileSourced);
     const selection = selectReviewSandboxBackend({
       executionClass: trust.executionClass,
       requestedBackend,
-      containerRuntime: probe(),
+      containerRuntime:
+        trust.executionClass === 'trusted-shared-kernel' &&
+        requestedBackend !== 'bwrap'
+          ? probe()
+          : null,
       hostProbe,
+      probeHost: resolveHostProbe,
+      prTrust: trust.prTrust,
+      downgradeReasons: trust.downgradeReasons,
     });
     if (selection.kind === 'container') {
       return { kind: 'container', runtime: selection.runtime };
     }
+    if (selection.kind === 'bwrap') {
+      return { kind: 'bwrap', bwrapPath: selection.bwrapPath };
+    }
+    if (selection.kind === 'hardware-bridge') {
+      return {
+        kind: 'microvm',
+        backend: selection.backend,
+        socketPath: selection.socketPath,
+        ...(selection.workerPidFile
+          ? { workerPidFile: selection.workerPidFile }
+          : {}),
+      };
+    }
     const reasons =
-      trust.escalationReasons.length > 0
-        ? ` [${trust.escalationReasons.join(', ')}]`
+      trust.escalationReasons.length > 0 ||
+      (trust.downgradeReasons?.length ?? 0) > 0
+        ? ` [${[...trust.escalationReasons, ...(trust.downgradeReasons ?? [])].join(', ')}]`
         : '';
     return {
       kind: 'refused',
@@ -395,26 +459,60 @@ export function sandboxVerdict(
     const selection = selectReviewSandboxBackend({
       executionClass: 'hardware-isolated',
       requestedBackend,
-      containerRuntime: probe(),
+      containerRuntime: null,
       hostProbe,
+      probeHost: resolveHostProbe,
     });
+    if (selection.kind === 'hardware-bridge') {
+      return {
+        kind: 'microvm',
+        backend: selection.backend,
+        socketPath: selection.socketPath,
+        ...(selection.workerPidFile
+          ? { workerPidFile: selection.workerPidFile }
+          : {}),
+      };
+    }
     return {
       kind: 'refused',
       reason:
-        selection.kind === 'container'
-          ? `requested hardware backend "${requestedBackend}" cannot fall back to a shared-kernel container`
+        selection.kind === 'container' || selection.kind === 'bwrap'
+          ? `requested hardware backend "${requestedBackend}" cannot fall back to a shared-kernel backend`
           : selection.reason,
+    };
+  }
+
+  if (requestedBackend === 'bwrap') {
+    const bwrapPath = resolveHostProbe().bwrapPath;
+    if (bwrapPath) return { kind: 'bwrap', bwrapPath };
+    if (policy === 'required') {
+      return {
+        kind: 'refused',
+        reason:
+          'review.sandbox is "required" and QWEN_REVIEW_SANDBOX_BACKEND=bwrap was requested, but Linux bubblewrap (bwrap with user/pid/net namespaces) is unavailable',
+      };
+    }
+    return {
+      kind: 'direct',
+      disclose:
+        'QWEN_REVIEW_SANDBOX_BACKEND=bwrap was requested, but Linux bubblewrap is unavailable, so the PR’s commands ran directly',
     };
   }
 
   const runtime = probe();
   if (runtime) return { kind: 'container', runtime };
+
+  if (requestedBackend === 'auto') {
+    const bwrapPath = resolveHostProbe().bwrapPath;
+    if (bwrapPath) return { kind: 'bwrap', bwrapPath };
+  }
+
   if (policy === 'required') {
     return {
       kind: 'refused',
       reason:
         'review.sandbox is "required" and no container runtime answered ' +
-        `(tried ${RUNTIMES.join(', ')})` +
+        `(tried ${RUNTIMES.join(', ')}${requestedBackend === 'auto' ? ', bwrap' : ''})` +
         (env['SANDBOX']
           ? ' — this session is itself sandboxed, which constrains the ' +
             'filesystem but still hands the PR’s commands this process’s ' +
@@ -464,6 +562,15 @@ export function refuseUnsandboxedPhase(
     sandboxVerdict(policy, process.env, containerRuntime, trustContext);
   if (resolvedVerdict.kind === 'refused') return resolvedVerdict.reason;
   if (resolvedVerdict.kind === 'direct') return null;
+  if (resolvedVerdict.kind === 'microvm') {
+    // MicroVM bridge packs workspace files by content over UDS/vsock instead of
+    // RW-mounting a host temp dir, so `.qwen/tmp` mountability is not required;
+    // the bridge socket itself must remain a non-symlinked Unix socket.
+    const check = validateBridgeSocketEndpoint(resolvedVerdict.socketPath);
+    return check.ok
+      ? null
+      : `microVM bridge (${resolvedVerdict.backend}) unavailable: ${check.reason}`;
+  }
   // Only `required` and `tiered` turn an unmountable tree into a refusal. Under
   // `auto` the contract is "contain it when that is possible" — a `/review` of
   // a local checkout has no layout to mount, and refusing there would take the
@@ -480,10 +587,12 @@ export function refuseUnsandboxedPhase(
   // asks is whether THIS phase can be contained, and the mount is the half
   // that can fail while the runtime is healthy.
   if (mountRoot(root) === null) {
+    const boundaryLabel =
+      resolvedVerdict.kind === 'bwrap' ? 'bwrap' : 'container';
     return (
       `review.sandbox is "${policy}" and this tree cannot be mounted: it is ` +
       `not under a review temp dir (${root}), which is the layout the ` +
-      'container boundary is built on — a review of a local checkout has no ' +
+      `${boundaryLabel} boundary is built on — a review of a local checkout has no ` +
       'such layout, so its commands cannot be contained'
     );
   }
@@ -520,8 +629,9 @@ export function refuseHostExecutionPhase(
   if (opts.trustContext !== undefined) {
     const trust = classifyReviewTrust(opts.trustContext, env, fileSourced);
     const reasons =
-      trust.escalationReasons.length > 0
-        ? ` [${trust.escalationReasons.join(', ')}]`
+      trust.escalationReasons.length > 0 ||
+      (trust.downgradeReasons?.length ?? 0) > 0
+        ? ` [${[...trust.escalationReasons, ...(trust.downgradeReasons ?? [])].join(', ')}]`
         : '';
     trustSuffix = ` (${trust.prTrust} -> ${trust.executionClass}${reasons})`;
   }
@@ -563,19 +673,33 @@ export function describeExecutionBoundary(opts: {
     opts.backend ??
     (opts.verdict?.kind === 'container'
       ? 'container'
-      : opts.verdict?.kind === 'refused'
-        ? 'refused'
-        : 'direct');
+      : opts.verdict?.kind === 'bwrap'
+        ? 'bwrap'
+        : opts.verdict?.kind === 'microvm'
+          ? opts.verdict.backend
+          : opts.verdict?.kind === 'refused'
+            ? 'refused'
+            : 'direct');
+  const effectiveNote =
+    opts.note ??
+    (policy !== 'off' &&
+    opts.verdict?.kind === 'direct' &&
+    opts.verdict.disclose
+      ? opts.verdict.disclose
+      : undefined);
   return {
     policy,
     prTrust: trust?.prTrust ?? 'unknown',
     executionClass,
     backend,
     escalationReasons: trust?.escalationReasons ?? [],
+    ...(trust?.downgradeReasons?.length
+      ? { downgradeReasons: trust.downgradeReasons }
+      : {}),
     ...(opts.teardownStatus !== undefined
       ? { teardownStatus: opts.teardownStatus }
       : {}),
-    ...(opts.note !== undefined ? { note: opts.note } : {}),
+    ...(effectiveNote !== undefined ? { note: effectiveNote } : {}),
   };
 }
 
@@ -664,6 +788,18 @@ export interface ContainerCommandOptions {
   npmNodeOptions?: string;
   runtime: ContainerRuntime;
   image: string;
+  /**
+   * Optional host-owned, per-run corepack cache directory (outside `tmpDir`).
+   * Mounted RW ONLY on `kind: 'install'` and RO on `build`/`test`.
+   */
+  corepackDir?: string;
+  /**
+   * Optional host-owned, per-run pnpm staging directory (outside `tmpDir`).
+   * Mounted at `/qwen-review-pnpm` so Phase 1 (`pnpm fetch --ignore-scripts
+   * --ignore-pnpmfile`) and Phase 2 (`pnpm install --frozen-lockfile --offline`)
+   * share a throwaway store and metadata cache without cross-run persistence.
+   */
+  pnpmStageDir?: string;
   /**
    * Whether `runtime` maps uids through a user namespace — see
    * `runtimeIsRootless`. Passed IN rather than probed here so the argv this
@@ -884,6 +1020,15 @@ export function containerCommand(
   // root-owned by default, and `--user` would then be unable to write its own
   // HOME — the very failure this HOME exists to prevent.
   args.push('--tmpfs', `${CONTAINER_HOME}:rw,mode=1777`);
+  if (opts.corepackDir) {
+    args.push(
+      '--volume',
+      `${opts.corepackDir}:${CONTAINER_COREPACK_HOME}:${opts.kind === 'install' ? 'rw' : 'ro'}`,
+    );
+  }
+  if (opts.pnpmStageDir) {
+    args.push('--volume', `${opts.pnpmStageDir}:${CONTAINER_PNPM_STAGE}:rw`);
+  }
   // Before the image, or the runtime hands them to `sh -lc` as arguments.
   for (const entry of containerCommandEnv(opts)) args.push('--env', entry);
   // npm's own `node-options` — the mounted tree's `.npmrc` can set it, and npm
@@ -910,13 +1055,43 @@ export function containerCommand(
  * (`npmNodeOptions`).
  */
 export function containerCommandEnv(
-  opts: Pick<ContainerCommandOptions, 'tmpDir' | 'kind' | 'heapMb'>,
+  opts: Pick<ContainerCommandOptions, 'tmpDir' | 'kind' | 'heapMb'> &
+    Partial<Pick<ContainerCommandOptions, 'corepackDir' | 'pnpmStageDir'>>,
 ): string[] {
-  const entries = containerEnv(join(opts.tmpDir, '.npm-cache'));
+  const entries = [
+    ...containerEnv(join(opts.tmpDir, '.npm-cache')),
+    `COREPACK_HOME=${opts.corepackDir ? CONTAINER_COREPACK_HOME : EPHEMERAL_COREPACK_HOME}`,
+  ];
+  if (opts.pnpmStageDir) {
+    entries.push(`XDG_CACHE_HOME=${CONTAINER_PNPM_CACHE}`);
+  }
   if (opts.kind !== 'test' && opts.heapMb !== undefined) {
     entries.push(`NODE_OPTIONS=--max-old-space-size=${opts.heapMb}`);
   }
   return entries;
+}
+
+/**
+ * Allowlisted environment map for microVM guest execution (same credential-free
+ * allowlist as `containerCommandEnv`, with a guest-local cache path so no host
+ * path leaks across the VM boundary).
+ */
+export function guestCommandEnv(
+  kind: CommandKind,
+  heapMb?: number,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const entry of containerCommandEnv({
+    tmpDir: '/tmp/qwen-review-guest',
+    kind,
+    heapMb,
+  })) {
+    const eq = entry.indexOf('=');
+    if (eq > 0) {
+      out[entry.slice(0, eq)] = entry.slice(eq + 1);
+    }
+  }
+  return out;
 }
 
 /**

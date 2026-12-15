@@ -9,34 +9,43 @@ import {
   isSessionStartupConfigError,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import {
-  APPROVAL_MODES,
-  type ApprovalMode,
-  BTW_MAX_INPUT_LENGTH,
-  createDebugLogger,
-  GROUP_COLOR_OPTIONS,
-  Storage,
-  SessionService,
-  SessionOrganizationError,
-  SessionIdCaseConflictError,
-  SESSION_WRITER_RPC_CODES,
-  type SessionGroupColor,
-  type SessionGroupPresetColor,
-  BuiltinAgentRegistry,
-  SubagentError,
+  isValidCronTaskRoutingId,
+  MAX_CRON_TASK_ROUTING_ID_LENGTH,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
   WorkspaceMemoryFileTooLargeError,
   WorkspaceMemoryWriteTimeoutError,
   writeWorkspaceContextFile,
+} from '@qwen-code/qwen-code-core/memory/writeContextFile.js';
+import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
+import {
+  GROUP_COLOR_OPTIONS,
+  SessionOrganizationError,
+} from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import {
   readSessionPrs,
   toSessionPrInfo,
   upsertSessionPr,
   isSessionPrRole,
-  type SessionArchiveState,
-  type SubagentLevel,
-  IMAGE_CAPABILITY,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SESSION_WRITER_RPC_CODES } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { IMAGE_CAPABILITY } from '@qwen-code/qwen-code-core/services/visionBridge/image-capability.js';
+import { BuiltinAgentRegistry } from '@qwen-code/qwen-code-core/subagents/builtin-agents.js';
+import { SubagentError } from '@qwen-code/qwen-code-core/subagents/types.js';
+import { BTW_MAX_INPUT_LENGTH } from '@qwen-code/qwen-code-core/utils/btwUtils.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import type {
+  ApprovalMode,
+  SessionGroupColor,
+  SessionGroupPresetColor,
+  SessionArchiveState,
+  SubagentLevel,
 } from '@qwen-code/qwen-code-core';
-// Import the permission error classes from the same module REST's
-// `sendPermissionVoteError` uses, so `instanceof` matches the class the bridge
-// actually throws (the core re-export is a distinct identity at runtime).
+// Share REST's `sendPermissionVoteError` classes for `instanceof` matching.
+// The core re-exports are distinct runtime identities from the bridge's throws.
 import {
   CancelSentinelCollisionError,
   InvalidPermissionOptionError,
@@ -44,12 +53,8 @@ import {
   PermissionPolicyNotImplementedError,
   SessionArchivingError,
 } from '../acp-session-bridge.js';
-import type {
-  BridgeChannelQuarantinedError,
-  BridgeTimeoutError,
-  RestoreInProgressError,
-  SessionRestoreTimeoutError,
-} from '../acp-session-bridge.js';
+import type * as BridgeErrors from '../acp-session-bridge.js';
+import { runWithAsyncTranscriptTailUuid } from '../prompt-terminal-ledger.js';
 import { FsError } from '../fs/errors.js';
 import { workflowRequestErrorStatus } from '../workflow-errors.js';
 import { WorkspaceRuntimeInitializationError } from '../workspace-runtime-coordinator.js';
@@ -69,11 +74,12 @@ import {
   type HttpAcpBridge,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY } from '../channel-worker-prompt-authorization.js';
+import { resolveWorkspaceWorktreeRootSetting } from '../server/worktree-root.js';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
-} from '../../runtime/agent-session-source.js';
+} from '@qwen-code/serve/support/runtime/agent-session-source.js';
 
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
 import { restoreRetryAfterSeconds } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
@@ -82,7 +88,7 @@ import {
   isReservedStandaloneSessionSource,
   readLoadableConversationSession,
   readLoadableLiveConversationMetadata,
-} from '../../runtime/live-session-source.js';
+} from '@qwen-code/serve/support/runtime/live-session-source.js';
 import {
   translateAndCheckAbsoluteWorkspacePath,
   canonicalizeWorkspace,
@@ -100,11 +106,17 @@ import {
 import { SessionExecutionEngineError } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { SessionTranscriptSnapshotUnavailableError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
+  normalizeSessionArtifactListFilter,
   SessionArtifactAuthorizationError,
   SessionArtifactValidationError,
 } from '@qwen-code/acp-bridge/sessionArtifacts';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { MAX_WORKSPACE_PATH_LENGTH } from '../fs/paths.js';
+import {
+  parseOptionalPositiveInteger,
+  parseOptionalSafeIntegerInRange,
+} from './parse-optional-integer.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
   MAX_READ_BYTES,
   MAX_TEXT_CURSOR_CHARS,
@@ -121,17 +133,8 @@ import {
   isValidSessionId,
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
-} from '../../config/session-id.js';
+} from '@qwen-code/serve/support/config/session-id.js';
 import { WorkspaceVoiceError } from '../../services/voice-service.js';
-import { SetupGithubError, setupGithub } from '../../services/setup-github.js';
-import {
-  createSetupGithubFileOps,
-  resolveSetupGithubProxy,
-  sanitizeSetupGithubMessage,
-  sanitizeSetupGithubResult,
-  setupGithubEventData,
-} from '../routes/workspace-setup-github.js';
-import { parseWorkspaceVoiceUpdateParams } from '../routes/workspace-voice.js';
 import {
   redactWorkflowModeFromConfigOptions,
   redactWorkflowModeFromSessionState,
@@ -144,12 +147,12 @@ import {
   publicErrorStatus,
   type WorkspaceRememberTaskLane,
 } from '../workspace-remember.js';
-import { extractRememberErrorCode } from '../../runtime/workspace-remember-errors.js';
+import { extractRememberErrorCode } from '@qwen-code/serve/support/runtime/workspace-remember-errors.js';
 import {
   RequestedSessionIdAdmissionError,
   type RequestedSessionIdAdmission,
 } from '../session-id-admission.js';
-import { MAX_REMEMBER_CONTENT_BYTES } from '../../runtime/workspace-memory-remember-constants.js';
+import { MAX_REMEMBER_CONTENT_BYTES } from '@qwen-code/serve/support/runtime/workspace-memory-remember-constants.js';
 import type { DeviceFlowRegistry } from '../auth/device-flow.js';
 import {
   StandaloneSessionServiceError,
@@ -157,16 +160,12 @@ import {
 } from '../conversations/standalone-session-service.js';
 import { collectWorkspaceMemoryStatus } from '../workspace-memory.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
-import {
-  createDaemonSubagentManager,
-  toSummary as agentToSummary,
-  toDetail as agentToDetail,
-} from '../workspace-agents.js';
+import { createWorkspaceAgentsLoader } from '../workspace-agents-lazy.js';
 import {
   InvalidCursorError,
-  invalidateWorkspaceSessionListCache,
   listWorkspaceSessionsForResponse,
 } from '../server.js';
+import { createRuntimeSessionListCacheControls } from '../routes/session-catalog.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
 import {
   archiveDaemonSessions,
@@ -179,11 +178,9 @@ import {
   SessionArchiveCoordinator,
   unarchiveDaemonSessions,
 } from '../server/session-archive.js';
-import type {
-  DaemonWorkspaceService,
-  WorkspaceRequestContext,
-} from '../workspace-service/types.js';
 import {
+  type DaemonWorkspaceService,
+  type WorkspaceRequestContext,
   WorkspacePermissionRulesSessionRequiredError,
   WorkspaceSettingsPartialPersistError,
 } from '../workspace-service/types.js';
@@ -592,40 +589,6 @@ class RequestedSessionIdNotHonoredError extends Error {
   }
 }
 
-function parseOptionalPositiveInteger(
-  value: unknown,
-  fallback: number,
-  max: number,
-): number | null {
-  if (value === undefined) return fallback;
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    value < 1 ||
-    value > max
-  ) {
-    return null;
-  }
-  return value;
-}
-
-function parseOptionalSafeIntegerInRange(
-  value: unknown,
-  min: number,
-  max: number,
-): number | null | undefined {
-  if (value === undefined) return undefined;
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    value < min ||
-    value > max
-  ) {
-    return null;
-  }
-  return value;
-}
-
 /**
  * Validate an optional `cwd` param the same way the REST `POST /session`
  * route does: when present it must be a string, ≤ PATH_MAX, and absolute.
@@ -748,6 +711,7 @@ function pickSessionArtifactInput(
     metadata,
     retention,
     clientRetained,
+    turnId,
   } = params;
 
   return {
@@ -763,6 +727,7 @@ function pickSessionArtifactInput(
     metadata,
     retention,
     clientRetained,
+    turnId,
   } as AddSessionArtifactInput;
 }
 
@@ -949,6 +914,23 @@ export function toRpcError(err: unknown): {
   }
   const writerError = sessionWriterRpcError(err);
   if (writerError) return writerError;
+  if (
+    isObject(err) &&
+    err['code'] === RPC.INTERNAL_ERROR &&
+    isObject(err['data']) &&
+    err['data']['errorKind'] === 'repetitive_tool_calls' &&
+    typeof err['message'] === 'string' &&
+    err['data']['details'] === err['message']
+  ) {
+    return {
+      code: RPC.INTERNAL_ERROR,
+      message: err['message'],
+      data: {
+        errorKind: err['data']['errorKind'],
+        details: err['message'],
+      },
+    };
+  }
   const workflowStatus =
     isObject(err) && isObject(err['data'])
       ? workflowRequestErrorStatus(err['data']['errorKind'])
@@ -1082,7 +1064,7 @@ export function toRpcError(err: unknown): {
   const name = err instanceof Error ? err.name : '';
   switch (name) {
     case 'SessionRestoreTimeoutError': {
-      const restoreError = err as SessionRestoreTimeoutError;
+      const restoreError = err as BridgeErrors.SessionRestoreTimeoutError;
       return {
         code: RPC.INTERNAL_ERROR,
         message: restoreError.message,
@@ -1099,7 +1081,7 @@ export function toRpcError(err: unknown): {
       };
     }
     case 'BridgeTimeoutError': {
-      const timeoutError = err as BridgeTimeoutError;
+      const timeoutError = err as BridgeErrors.BridgeTimeoutError;
       if (timeoutError.label !== 'newSession') {
         return {
           code: RPC.INTERNAL_ERROR,
@@ -1127,7 +1109,7 @@ export function toRpcError(err: unknown): {
       // clients land exactly here: they cannot distinguish a retryable fence
       // from a genuine internal error, and cannot honor the longer backoff
       // the protocol reference tells them to.
-      const fenceError = err as RestoreInProgressError;
+      const fenceError = err as BridgeErrors.RestoreInProgressError;
       return {
         code: RPC.INTERNAL_ERROR,
         message: fenceError.message,
@@ -1154,17 +1136,17 @@ export function toRpcError(err: unknown): {
         data: { errorKind: 'trust_grant_ineffective', httpStatus: 409 },
       };
     case 'BridgeChannelQuarantinedError': {
-      const unavailableError = err as BridgeChannelQuarantinedError;
+      const blockedError = err as BridgeErrors.BridgeChannelQuarantinedError;
       return {
         code: RPC.INTERNAL_ERROR,
-        message: unavailableError.message,
+        message: blockedError.message,
         data: {
           code: 'acp_channel_unavailable',
           errorKind: 'acp_channel_unavailable',
           httpStatus: 503,
           retryable: true,
-          reason: unavailableError.reason,
-          retryAfterSeconds: unavailableError.retryAfterSeconds,
+          reason: blockedError.reason,
+          retryAfterSeconds: blockedError.retryAfterSeconds,
         },
       };
     }
@@ -1322,6 +1304,19 @@ interface AcpSessionRuntimeContext {
   readonly workspaceId?: string;
 }
 
+function parseRequestedApprovalMode(
+  value: unknown,
+): ApprovalMode | null | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== 'string' ||
+    !APPROVAL_MODES.includes(value as ApprovalMode)
+  ) {
+    return null;
+  }
+  return value as ApprovalMode;
+}
+
 /**
  * Routes JSON-RPC messages between the HTTP transport and the
  * `HttpAcpBridge`. Inbound client messages map to bridge calls; the
@@ -1329,7 +1324,7 @@ interface AcpSessionRuntimeContext {
  * session stream (see the design doc §4 translation table).
  */
 export class AcpDispatcher {
-  private readonly agentManager;
+  private readonly loadWorkspaceAgents;
 
   constructor(
     private readonly bridge: HttpAcpBridge,
@@ -1354,41 +1349,34 @@ export class AcpDispatcher {
       sessionRuntimeBaseDir,
     }),
     private readonly standaloneSessionService?: LegacyStandaloneSessionRestorer,
+    private readonly isClaimWorkspaceActive: (
+      workspaceCwd: string,
+    ) => boolean = () => false,
+    private readonly workspaceRegistry?: WorkspaceRegistry,
   ) {
-    this.agentManager = createDaemonSubagentManager(boundWorkspace);
+    this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
   }
 
-  private invalidateSessionLists(
-    archiveStates: readonly SessionArchiveState[],
-  ): void {
-    invalidateWorkspaceSessionListCache({
-      runtimeBaseDir: this.sessionRuntimeBaseDir,
+  private sessionListCache() {
+    return createRuntimeSessionListCacheControls({
+      bridge: this.bridge,
+      sessionRuntimeBaseDir: this.sessionRuntimeBaseDir,
       workspaceCwd: this.boundWorkspace,
-      archiveStates,
     });
   }
 
-  // Combined invalidate-and-mark for catalog mutations whose conservative
-  // finally-semantics match (delete/archive/unarchive). The revision advance
-  // always follows the cache invalidation so a newly exposed version never
-  // precedes it. Exact no-op paths (e.g. metadata rename) gate the mark on
-  // an actual change via the bridge instead of using this helper.
-  private invalidateSessionListsAndMarkCatalog(
-    archiveStates: readonly SessionArchiveState[],
-  ): void {
-    this.invalidateSessionLists(archiveStates);
-    this.bridge.markSessionCatalogChanged();
-  }
-
-  private async runWithSessionListInvalidation<T>(
+  private runWithSessionListInvalidation<T>(
     archiveStates: readonly SessionArchiveState[],
     mutation: () => Promise<T>,
   ): Promise<T> {
-    try {
-      return await mutation();
-    } finally {
-      this.invalidateSessionListsAndMarkCatalog(archiveStates);
-    }
+    return this.sessionListCache().runWithInvalidation(archiveStates, mutation);
+  }
+
+  private getWorktreeRootSetting(workspaceCwd = this.boundWorkspace): string {
+    return resolveWorkspaceWorktreeRootSetting(workspaceCwd, {
+      environment: this.getEnv(),
+      workspaceTrusted: this.isWorkspaceTrusted(),
+    });
   }
 
   private removeOrphanSession(
@@ -1401,6 +1389,7 @@ export class AcpDispatcher {
           sessionId,
           service: new SessionService(this.boundWorkspace, {
             runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+            worktreeRoot: this.getWorktreeRootSetting(),
           }),
           bridge: runtime.bridge,
           coordinator: this.archiveCoordinator,
@@ -1584,6 +1573,15 @@ export class AcpDispatcher {
     return value;
   }
 
+  private parseIncludeModels(params: Record<string, unknown>): boolean {
+    const value = params['includeModels'];
+    if (value === undefined) return true;
+    if (typeof value !== 'boolean') {
+      throw new AcpParamError('`includeModels` must be a boolean');
+    }
+    return value;
+  }
+
   private rejectActiveLiveSessionMutation(
     conn: AcpConnection,
     id: JsonRpcId | undefined,
@@ -1762,7 +1760,7 @@ export class AcpDispatcher {
         { outcome: { outcome: 'cancelled' } } as unknown as Parameters<
           HttpAcpBridge['respondToSessionPermission']
         >[2],
-        clientId !== undefined ? { clientId } : undefined,
+        { clientId, abandonedPermission: true },
       );
       return true;
     } catch (err) {
@@ -2052,6 +2050,34 @@ export class AcpDispatcher {
             params['startupConfig'],
             params,
           );
+          const approvalMode = parseRequestedApprovalMode(
+            params['approvalMode'],
+          );
+          if (approvalMode === null) {
+            conn.sendConn(
+              error(
+                id,
+                RPC.INVALID_PARAMS,
+                `invalid approvalMode ${JSON.stringify(params['approvalMode'])} (expected one of: ${APPROVAL_MODES.join(', ')})`,
+              ),
+            );
+            return;
+          }
+          const modelServiceId = params['modelServiceId'];
+          if (
+            modelServiceId !== undefined &&
+            (!isValidCronTaskRoutingId(modelServiceId) ||
+              !modelServiceId.trim())
+          ) {
+            conn.sendConn(
+              error(
+                id,
+                RPC.INVALID_PARAMS,
+                `invalid modelServiceId (expected a non-empty string of 1-${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters)`,
+              ),
+            );
+            return;
+          }
           const meta = isObject(params['_meta']) ? params['_meta'] : undefined;
           const parsedSessionId = parseCallerSuppliedSessionId(
             meta?.[REQUESTED_SESSION_ID_META_KEY],
@@ -2157,6 +2183,8 @@ export class AcpDispatcher {
                 clientId: conn.clientId,
                 sessionScope: 'thread',
                 ...(startupConfig ? { startupConfig } : {}),
+                ...(modelServiceId !== undefined ? { modelServiceId } : {}),
+                ...(approvalMode !== undefined ? { approvalMode } : {}),
                 ...source,
                 ...(requestedSessionId
                   ? { sessionId: requestedSessionId }
@@ -2239,6 +2267,14 @@ export class AcpDispatcher {
                 id,
                 {
                   sessionId: session.sessionId,
+                  workspaceCwd: session.workspaceCwd,
+                  attached: session.attached,
+                  ...(session.clientId !== undefined
+                    ? { clientId: session.clientId }
+                    : {}),
+                  ...(session.modelApplied !== undefined
+                    ? { modelApplied: session.modelApplied }
+                    : {}),
                   ...withGeneratedUiReceipt(session.generatedUi),
                   ...(session.startupConfigApplied
                     ? {
@@ -2275,6 +2311,19 @@ export class AcpDispatcher {
         case 'session/resume': {
           if (id === undefined) {
             writeStderrLine(`qwen serve: /acp ${method} notification rejected`);
+            return;
+          }
+          const approvalMode = parseRequestedApprovalMode(
+            params['approvalMode'],
+          );
+          if (approvalMode === null) {
+            conn.sendConn(
+              error(
+                id,
+                RPC.INVALID_PARAMS,
+                `invalid approvalMode ${JSON.stringify(params['approvalMode'])} (expected one of: ${APPROVAL_MODES.join(', ')})`,
+              ),
+            );
             return;
           }
           const sessionId = normalizeSessionIdForLookup(
@@ -2320,6 +2369,7 @@ export class AcpDispatcher {
             ) {
               const sessionService = new SessionService(cwd, {
                 runtimeBaseDir: sessionRuntime.sessionRuntimeBaseDir,
+                worktreeRoot: this.getWorktreeRootSetting(cwd),
               });
               let storageSessionId: string | undefined;
               try {
@@ -2352,6 +2402,7 @@ export class AcpDispatcher {
                       sessionId,
                       {
                         ...(conn.clientId ? { clientId: conn.clientId } : {}),
+                        ...(approvalMode !== undefined ? { approvalMode } : {}),
                       },
                     );
                 } catch (error) {
@@ -2382,8 +2433,10 @@ export class AcpDispatcher {
             const restoreInRuntime = () =>
               this.archiveCoordinator.runSharedMany([sessionId], async () => {
                 assertGenerationOpen?.();
+                const worktreeRoot = this.getWorktreeRootSetting(cwd);
                 const sessionService = new SessionService(cwd, {
                   runtimeBaseDir: sessionRuntime.sessionRuntimeBaseDir,
+                  worktreeRoot,
                 });
                 let storageSessionId = sessionId;
                 const persistedSessionId = await resolveSessionIdForRestore(
@@ -2400,6 +2453,7 @@ export class AcpDispatcher {
                   storageSessionId,
                   sessionId,
                   sessionRuntime.sessionRuntimeBaseDir,
+                  worktreeRoot,
                 );
                 // Re-seed the persisted parent lineage so a restored sub-session
                 // still reports its parent over the ACP transport (parity with the
@@ -2453,12 +2507,14 @@ export class AcpDispatcher {
                         workspaceCwd: cwd,
                         clientId: conn.clientId,
                         historyReplay: 'response',
+                        ...(approvalMode !== undefined ? { approvalMode } : {}),
                         ...restoreMetadata,
                       })
                     : await sessionRuntime.bridge.resumeSession({
                         sessionId,
                         workspaceCwd: cwd,
                         clientId: conn.clientId,
+                        ...(approvalMode !== undefined ? { approvalMode } : {}),
                         ...restoreMetadata,
                       });
                 // Live creation and cold restore reserve this relocation before
@@ -2608,6 +2664,26 @@ export class AcpDispatcher {
                         }
                       : {}),
                   }),
+                  sessionId: restored.sessionId,
+                  workspaceCwd: restored.workspaceCwd,
+                  attached: restored.attached,
+                  ...(restored.clientId !== undefined
+                    ? { clientId: restored.clientId }
+                    : {}),
+                  ...(restored.sourceType !== undefined
+                    ? { sourceType: restored.sourceType }
+                    : {}),
+                  ...(restored.sourceId !== undefined
+                    ? { sourceId: restored.sourceId }
+                    : {}),
+                  ...(restored.sourcePersisted !== undefined
+                    ? { sourcePersisted: restored.sourcePersisted }
+                    : {}),
+                  ...(restored.parentSessionPersisted !== undefined
+                    ? {
+                        parentSessionPersisted: restored.parentSessionPersisted,
+                      }
+                    : {}),
                   ...(loadConfigOptions
                     ? { configOptions: loadConfigOptions }
                     : {}),
@@ -2711,6 +2787,10 @@ export class AcpDispatcher {
               },
               {
                 runtimeBaseDir: this.sessionRuntimeBaseDir,
+                worktreeRoot: this.getWorktreeRootSetting(workspaceCwd),
+                ...(!this.isWorkspaceTrusted()
+                  ? { allowSidecarWrite: false }
+                  : {}),
                 signal: conn.abortSignal,
               },
             );
@@ -2826,7 +2906,7 @@ export class AcpDispatcher {
             throw err;
           } finally {
             conn.closingSessions.delete(sessionId);
-            this.invalidateSessionLists(['active']);
+            this.sessionListCache().reconcileActiveSession(sessionId);
           }
           closeLocalSessionStream();
           this.replyConn(conn, id, {});
@@ -3504,6 +3584,7 @@ export class AcpDispatcher {
               : {};
             const service = new SessionService(this.boundWorkspace, {
               runtimeBaseDir: this.sessionRuntimeBaseDir,
+              worktreeRoot: this.getWorktreeRootSetting(),
             });
             // Bridge entries are re-created without prs on daemon restart,
             // close/reload, and archive/restore, and the bridge itself is
@@ -3582,7 +3663,7 @@ export class AcpDispatcher {
                 result = { ...result, prs: persistedPrs };
               }
             } finally {
-              this.invalidateSessionLists(['active']);
+              this.sessionListCache().reconcileActiveSession(sessionId);
             }
             this.replyConn(conn, id, result as unknown);
           });
@@ -3619,7 +3700,10 @@ export class AcpDispatcher {
             );
           }
           await this.archiveCoordinator.runSharedMany([sessionId], async () => {
-            const sessionService = new SessionService(this.boundWorkspace);
+            const sessionService = new SessionService(this.boundWorkspace, {
+              runtimeBaseDir: this.sessionRuntimeBaseDir,
+              worktreeRoot: this.getWorktreeRootSetting(),
+            });
             let exists =
               await sessionService.sessionExistsInAnyState(sessionId);
             if (!exists) {
@@ -3646,7 +3730,7 @@ export class AcpDispatcher {
                 ? { color: params['color'] as SessionGroupPresetColor | null }
                 : {}),
             });
-            this.invalidateSessionListsAndMarkCatalog(['active', 'archived']);
+            this.sessionListCache().reconcileOrgLists();
             this.replyConn(conn, id, { sessionId, ...organization });
           });
           return;
@@ -3668,7 +3752,7 @@ export class AcpDispatcher {
             name: params['name'] as string,
             color: params['color'] as SessionGroupColor,
           });
-          this.invalidateSessionListsAndMarkCatalog(['active', 'archived']);
+          this.sessionListCache().reconcileOrgLists();
           assertGenerationOpen?.();
           this.replyConn(conn, id, { group });
           return;
@@ -3689,7 +3773,7 @@ export class AcpDispatcher {
               : {}),
             ...('order' in params ? { order: params['order'] as number } : {}),
           });
-          this.invalidateSessionListsAndMarkCatalog(['active', 'archived']);
+          this.sessionListCache().reconcileOrgLists();
           assertGenerationOpen?.();
           this.replyConn(conn, id, { group });
           return;
@@ -3708,7 +3792,7 @@ export class AcpDispatcher {
           // A delete that reports `deleted: false` changed nothing and must
           // not advance the catalog version.
           if (deleted) {
-            this.invalidateSessionListsAndMarkCatalog(['active', 'archived']);
+            this.sessionListCache().reconcileOrgLists();
           }
           assertGenerationOpen?.();
           this.replyConn(conn, id, { deleted });
@@ -3962,8 +4046,10 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/voice`: {
+          const includeModels = this.parseIncludeModels(params);
           const result = await this.workspace.getWorkspaceVoiceStatus(
             this.wsCtx(conn, method),
+            includeModels ? undefined : { includeModels: false },
           );
           assertGenerationOpen?.();
           this.replyConn(conn, id, result as unknown);
@@ -3971,7 +4057,8 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/voice/set`: {
-          const update = parseWorkspaceVoiceUpdateParams(params);
+          const voiceRoute = await import('../routes/workspace-voice.js');
+          const update = voiceRoute.parseWorkspaceVoiceUpdateParams(params);
           if ('error' in update) {
             if (id !== undefined) {
               conn.sendConn(error(id, RPC.INVALID_PARAMS, update.error));
@@ -4009,18 +4096,22 @@ export class AcpDispatcher {
             }
             return;
           }
+          const [githubSvc, githubRoute] = await Promise.all([
+            import('../../services/setup-github.js'),
+            import('../routes/workspace-setup-github.js'),
+          ]);
           try {
-            const fileOps = createSetupGithubFileOps(
+            const fileOps = githubRoute.createSetupGithubFileOps(
               this.fsFactory,
               `ACP ${method}`,
               conn.clientId,
               assertGenerationOpen,
             );
             fileOps.assertCanWrite();
-            const result = await setupGithub({
+            const result = await githubSvc.setupGithub({
               cwd: this.boundWorkspace,
               workspaceRoot: this.boundWorkspace,
-              proxy: resolveSetupGithubProxy(
+              proxy: githubRoute.resolveSetupGithubProxy(
                 this.boundWorkspace,
                 this.getEnv(),
                 true,
@@ -4031,24 +4122,27 @@ export class AcpDispatcher {
             assertGenerationOpen?.();
             this.bridge.publishWorkspaceEvent({
               type: 'github_setup_completed',
-              data: setupGithubEventData(result),
+              data: githubRoute.setupGithubEventData(result),
               ...(conn.clientId ? { originatorClientId: conn.clientId } : {}),
             } as BridgeEvent);
             this.replyConn(conn, id, result as unknown);
           } catch (err) {
-            if (err instanceof SetupGithubError && id !== undefined) {
+            if (err instanceof githubSvc.SetupGithubError && id !== undefined) {
               conn.sendConn(
                 error(
                   id,
                   err.status >= 500 ? RPC.INTERNAL_ERROR : RPC.INVALID_PARAMS,
-                  sanitizeSetupGithubMessage(err.message, this.boundWorkspace),
+                  githubRoute.sanitizeSetupGithubMessage(
+                    err.message,
+                    this.boundWorkspace,
+                  ),
                   {
                     errorKind: err.code,
                     ...(err.partial
                       ? {
                           partial: true,
                           result: err.partialResult
-                            ? sanitizeSetupGithubResult(
+                            ? githubRoute.sanitizeSetupGithubResult(
                                 err.partialResult,
                                 this.boundWorkspace,
                               )
@@ -4335,19 +4429,49 @@ export class AcpDispatcher {
               }
               return;
             }
-            const kind = params['kind'];
+            const source = params['source'];
             if (
-              kind !== 'agent' &&
-              kind !== 'shell' &&
-              kind !== 'monitor' &&
-              kind !== 'workflow'
+              source !== undefined &&
+              source !== 'cron' &&
+              source !== 'wakeup'
             ) {
               if (id !== undefined) {
                 conn.sendConn(
                   error(
                     id,
                     RPC.INVALID_PARAMS,
-                    '`kind` must be "agent", "shell", "monitor", or "workflow"',
+                    '`source` must be "cron" or "wakeup"',
+                  ),
+                );
+              }
+              return;
+            }
+            const kind = params['kind'];
+            if (
+              kind !== 'agent' &&
+              kind !== 'shell' &&
+              kind !== 'monitor' &&
+              kind !== 'workflow' &&
+              kind !== 'cron'
+            ) {
+              if (id !== undefined) {
+                conn.sendConn(
+                  error(
+                    id,
+                    RPC.INVALID_PARAMS,
+                    '`kind` must be "agent", "shell", "monitor", "workflow", or "cron"',
+                  ),
+                );
+              }
+              return;
+            }
+            if (kind !== 'cron' && source !== undefined) {
+              if (id !== undefined) {
+                conn.sendConn(
+                  error(
+                    id,
+                    RPC.INVALID_PARAMS,
+                    '`source` is valid only for kind "cron"',
                   ),
                 );
               }
@@ -4365,6 +4489,7 @@ export class AcpDispatcher {
               taskId,
               kind,
               this.sessionCtx(conn, sessionId, loopback),
+              source,
             );
             this.replyConn(conn, id, result as unknown);
           });
@@ -4452,9 +4577,14 @@ export class AcpDispatcher {
         case `${QWEN_METHOD_NS}session/artifacts`: {
           const sessionId = String(params['sessionId'] ?? '');
           if (!this.requireOwned(conn, sessionId, id)) return;
+          const filter = normalizeSessionArtifactListFilter({
+            turnId: params['turnId'],
+            turnIds: params['turnIds'],
+          });
           const result = await this.bridge.getSessionArtifacts(
             sessionId,
             this.sessionCtx(conn, sessionId, loopback),
+            filter,
           );
           this.replyConn(conn, id, result as unknown);
           return;
@@ -5483,8 +5613,12 @@ export class AcpDispatcher {
 
         case `${QWEN_METHOD_NS}sessions/delete`: {
           const ids = this.parseSessionIds(params);
+          const requireIdle = this.parseRequireIdle(params);
           if (this.rejectActiveLiveSessionMutation(conn, id, ids)) return;
-          const svc = new SessionService(this.boundWorkspace);
+          const svc = new SessionService(this.boundWorkspace, {
+            onWarning: logSessionArchiveWarning,
+            worktreeRoot: this.getWorktreeRootSetting(),
+          });
           const result = await this.runWithSessionListInvalidation(
             ['active', 'archived'],
             () =>
@@ -5493,8 +5627,11 @@ export class AcpDispatcher {
                 service: svc,
                 bridge: this.bridge,
                 coordinator: this.archiveCoordinator,
+                requireIdle,
                 assertCanMutate: assertGenerationOpen,
                 runtimeWorkspaceCwd: this.boundWorkspace,
+                isClaimWorkspaceActive: this.isClaimWorkspaceActive,
+                workspaceRegistry: this.workspaceRegistry,
                 onError: ({ phase, sessionId, error }) => {
                   const safeSessionId = logSafe(sessionId.slice(0, 8));
                   const safeMessage = logSafe(error);
@@ -5516,6 +5653,7 @@ export class AcpDispatcher {
           if (this.rejectActiveLiveSessionMutation(conn, id, ids)) return;
           const svc = new SessionService(this.boundWorkspace, {
             onWarning: logSessionArchiveWarning,
+            worktreeRoot: this.getWorktreeRootSetting(),
           });
           const result = await this.runWithSessionListInvalidation(
             ['active', 'archived'],
@@ -5546,6 +5684,7 @@ export class AcpDispatcher {
           const resolveConflicts = this.parseResolveConflicts(params);
           const svc = new SessionService(this.boundWorkspace, {
             onWarning: logSessionArchiveWarning,
+            worktreeRoot: this.getWorktreeRootSetting(),
           });
           const result = await this.runWithSessionListInvalidation(
             ['active', 'archived'],
@@ -5570,12 +5709,13 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/agents/list`: {
-          const agents = await this.agentManager.listSubagents({ force: true });
+          const { manager, toSummary } = await this.loadWorkspaceAgents();
+          const agents = await manager.listSubagents({ force: true });
           assertGenerationOpen?.();
           this.replyConn(conn, id, {
             v: 1,
             workspaceCwd: this.boundWorkspace,
-            agents: agents.map(agentToSummary),
+            agents: agents.map(toSummary),
           });
           return;
         }
@@ -5589,7 +5729,8 @@ export class AcpDispatcher {
               );
             return;
           }
-          const config = await this.agentManager.loadSubagent(agentType);
+          const { manager, toDetail } = await this.loadWorkspaceAgents();
+          const config = await manager.loadSubagent(agentType);
           assertGenerationOpen?.();
           if (!config) {
             if (id !== undefined)
@@ -5598,7 +5739,7 @@ export class AcpDispatcher {
               );
             return;
           }
-          this.replyConn(conn, id, agentToDetail(config) as unknown);
+          this.replyConn(conn, id, toDetail(config) as unknown);
           return;
         }
 
@@ -5639,7 +5780,8 @@ export class AcpDispatcher {
               );
             return;
           }
-          const collision = await this.agentManager.loadSubagent(name, level);
+          const { manager, toDetail } = await this.loadWorkspaceAgents();
+          const collision = await manager.loadSubagent(name, level);
           if (collision) {
             if (id !== undefined)
               conn.sendConn(
@@ -5648,7 +5790,7 @@ export class AcpDispatcher {
             return;
           }
           assertGenerationOpen?.();
-          await this.agentManager.createSubagent(
+          await manager.createSubagent(
             {
               name,
               level,
@@ -5671,11 +5813,11 @@ export class AcpDispatcher {
             { level, assertCanCommit: assertGenerationOpen },
           );
           assertGenerationOpen?.();
-          const created = await this.agentManager.loadSubagent(name, level);
+          const created = await manager.loadSubagent(name, level);
           assertGenerationOpen?.();
           this.replyConn(conn, id, {
             ok: true,
-            agent: created ? agentToDetail(created) : null,
+            agent: created ? toDetail(created) : null,
           } as unknown);
           try {
             this.bridge.publishWorkspaceEvent({
@@ -5703,7 +5845,8 @@ export class AcpDispatcher {
               );
             return;
           }
-          const existing = await this.agentManager.loadSubagent(agentType);
+          const { manager, toDetail } = await this.loadWorkspaceAgents();
+          const existing = await manager.loadSubagent(agentType);
           if (!existing) {
             if (id !== undefined)
               conn.sendConn(
@@ -5790,21 +5933,15 @@ export class AcpDispatcher {
             return;
           }
           assertGenerationOpen?.();
-          await this.agentManager.updateSubagent(
-            agentType,
-            updates,
-            existing.level,
-            { assertCanCommit: assertGenerationOpen },
-          );
+          await manager.updateSubagent(agentType, updates, existing.level, {
+            assertCanCommit: assertGenerationOpen,
+          });
           assertGenerationOpen?.();
-          const updated = await this.agentManager.loadSubagent(
-            agentType,
-            existing.level,
-          );
+          const updated = await manager.loadSubagent(agentType, existing.level);
           assertGenerationOpen?.();
           this.replyConn(conn, id, {
             ok: true,
-            agent: updated ? agentToDetail(updated) : null,
+            agent: updated ? toDetail(updated) : null,
           } as unknown);
           try {
             this.bridge.publishWorkspaceEvent({
@@ -5839,10 +5976,8 @@ export class AcpDispatcher {
               : scope === 'global'
                 ? 'user'
                 : undefined;
-          const existing = await this.agentManager.loadSubagent(
-            agentType,
-            level,
-          );
+          const { manager } = await this.loadWorkspaceAgents();
+          const existing = await manager.loadSubagent(agentType, level);
           if (!existing) {
             if (id !== undefined)
               conn.sendConn(
@@ -5851,12 +5986,9 @@ export class AcpDispatcher {
             return;
           }
           assertGenerationOpen?.();
-          await this.agentManager.deleteSubagent(
-            agentType,
-            existing.level,
-            undefined,
-            { assertCanCommit: assertGenerationOpen },
-          );
+          await manager.deleteSubagent(agentType, existing.level, undefined, {
+            assertCanCommit: assertGenerationOpen,
+          });
           assertGenerationOpen?.();
           this.replyConn(conn, id, { ok: true });
           try {
@@ -6384,7 +6516,10 @@ export class AcpDispatcher {
         vote as unknown as Parameters<
           HttpAcpBridge['respondToSessionPermission']
         >[2],
-        this.sessionCtx(conn, pending.sessionId, fromLoopback),
+        {
+          ...this.sessionCtx(conn, pending.sessionId, fromLoopback),
+          ...('error' in msg ? { abandonedPermission: true as const } : {}),
+        },
       );
       if (pending.backgroundWorkflowApproval) {
         this.dropOwnPendingPermission(conn, pending.bridgeRequestId);
@@ -6435,27 +6570,34 @@ export class AcpDispatcher {
     const metadata = params['_meta'] as Record<string, unknown> | undefined;
     const submittedPrompt = metadata?.[SUBMITTED_PROMPT_META_KEY];
     try {
-      const result = await this.bridge.sendPrompt(
+      const result = await runWithAsyncTranscriptTailUuid(
+        this.bridge,
         sessionId,
-        // SECURITY NOTE: `params.sessionId` already equals the routing
-        // `sessionId` (both from the same params), so there's no routing
-        // divergence today. eventDetailMode is an intentional daemon extension:
-        // like REST prompt, it controls this turn's shared retention/delivery.
-        // If the bridge ever trusts an additional privileged
-        // `sendPrompt` field by name (e.g. a priority/temperature override),
-        // force-stamp it here like the REST surface does (`{ ...body,
-        // sessionId, prompt }`) so it can't become client-controlled.
-        params as unknown as Parameters<HttpAcpBridge['sendPrompt']>[1],
-        abort.signal,
-        {
-          ...this.sessionCtx(conn, sessionId, fromLoopback),
-          ...(typeof submittedPrompt === 'string' &&
-          metadata?.[CHANNEL_PROMPT_META_KEY] === undefined &&
-          metadata?.[DAEMON_PROMPT_DISPLAY_TEXT_META_KEY] === undefined &&
-          metadata?.[CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY] === undefined
-            ? { submittedPrompt }
-            : {}),
-        },
+        () =>
+          this.bridge.sendPrompt(
+            sessionId,
+            // SECURITY NOTE: `params.sessionId` already equals the routing
+            // `sessionId` (both from the same params), so there's no routing
+            // divergence today. eventDetailMode is an intentional daemon extension:
+            // like REST prompt, it controls this turn's shared retention/delivery.
+            // If the bridge ever trusts an additional privileged
+            // `sendPrompt` field by name (e.g. a priority/temperature override),
+            // force-stamp it here like the REST surface does (`{ ...body,
+            // sessionId, prompt }`) so it can't become client-controlled.
+            params as unknown as Parameters<HttpAcpBridge['sendPrompt']>[1],
+            abort.signal,
+            {
+              ...this.sessionCtx(conn, sessionId, fromLoopback),
+              userPrompt: true,
+              ...(typeof submittedPrompt === 'string' &&
+              metadata?.[CHANNEL_PROMPT_META_KEY] === undefined &&
+              metadata?.[DAEMON_PROMPT_DISPLAY_TEXT_META_KEY] === undefined &&
+              metadata?.[CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY] ===
+                undefined
+                ? { submittedPrompt }
+                : {}),
+            },
+          ),
       );
       if (id !== undefined) this.replySession(conn, sessionId, id, result);
     } catch (err) {
