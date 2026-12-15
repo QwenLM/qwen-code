@@ -1750,22 +1750,22 @@ export const useLlmStream = (
     }
     // Take the snapshot before abort handlers or history writes can change it.
     const pendingItemAtCancel = pendingHistoryItemRef.current;
-    const foregroundAbortController = abortControllerRef.current;
-    const hasPendingToolWork =
-      foregroundAbortController !== null &&
-      [...continuationOwnersByToolCallIdRef.current.values()].some(
-        (owner) =>
-          owner.foregroundAbortController === foregroundAbortController,
-      );
+    // A steer can replace and clear the current controller while tools prepare.
+    const foregroundControllers = new Set<AbortController>();
+    for (const owner of continuationOwnersByToolCallIdRef.current.values()) {
+      const controller = owner.foregroundAbortController;
+      if (controller && !controller.signal.aborted)
+        foregroundControllers.add(controller);
+    }
+    const hasPendingToolWork = foregroundControllers.size > 0;
+    const current = abortControllerRef.current;
+    if (current && !current.signal.aborted) foregroundControllers.add(current);
     turnCancelledRef.current = true;
     void closeSessionReferences();
     submissionLeaseGenerationRef.current += 1;
     setSubmissionInFlight(false);
-    if (
-      foregroundAbortController &&
-      !foregroundAbortController.signal.aborted
-    ) {
-      foregroundAbortController.abort();
+    if (foregroundControllers.size > 0) {
+      for (const controller of foregroundControllers) controller.abort();
     } else {
       for (const controller of detachedToolContinuationAbortControllersRef.current) {
         controller.abort();
@@ -4625,37 +4625,54 @@ export const useLlmStream = (
             ? metadata?.humanInput
             : { text: promptRewrite.text };
 
-        if (scheduledClientTool && foregroundAbortController) {
-          if (scheduledClientTool.restoreResponseBinding) {
-            scheduledClientTool.restoreResponseBinding.executionCallId =
-              scheduledClientTool.request.callId;
-          }
-          keepToolContinuationAbortController = true;
-          continuationOwnersByToolCallIdRef.current.set(
-            scheduledClientTool.request.callId,
-            {
-              ...(scheduledClientTool.restoreResponseBinding
-                ? {
-                    restoreResponseBinding:
-                      scheduledClientTool.restoreResponseBinding,
-                  }
-                : {}),
+        if (scheduledClientTool) {
+          const { request, restoreResponseBinding } = scheduledClientTool;
+          const { callId } = request;
+          const batchId = registerToolBatch(request);
+          let release: (() => void) | undefined;
+          if (foregroundAbortController) {
+            // Client tools have no model stream to cover PreToolUse.
+            if (!abortSignal.aborted) setIsResponding(true);
+            release = retainSubmissionActivity(submissionGeneration);
+            if (restoreResponseBinding)
+              restoreResponseBinding.executionCallId = callId;
+            keepToolContinuationAbortController = true;
+            continuationOwnersByToolCallIdRef.current.set(callId, {
+              restoreResponseBinding,
               promptId: prompt_id!,
               signal: abortSignal,
               survivesGenerationChange: false,
               foregroundAbortController,
+            });
+          }
+
+          scheduleToolCalls(
+            [request],
+            abortSignal,
+            undefined,
+            async (calls) => {
+              try {
+                if (calls.length) {
+                  await commitCompletedToolBatchRef.current(calls);
+                } else if (getToolBatchId(callId) === batchId) {
+                  toolBatchIdByCallIdRef.current.delete(callId);
+                  continuationOwnersByToolCallIdRef.current.delete(callId);
+                  if (
+                    abortControllerRef.current === foregroundAbortController
+                  ) {
+                    abortControllerRef.current = null;
+                  }
+                }
+              } finally {
+                release?.();
+              }
             },
           );
         }
 
-        if (scheduledClientTool) {
-          registerToolBatch(scheduledClientTool.request);
-          scheduleToolCalls([scheduledClientTool.request], abortSignal);
-        }
-
         if (!shouldProceed || queryToSend === null) {
           await releaseUndeliveredGoalTurn(metadata?.userAdmission?.turnKey);
-          releaseSubmissionLease();
+          if (!scheduledClientTool) releaseSubmissionLease();
           metadata?.onDeliveryFailed?.();
           return;
         }
@@ -5408,6 +5425,7 @@ export const useLlmStream = (
       setModelSwitchedFromQuotaError,
       prepareQueryForLlm,
       registerToolBatch,
+      getToolBatchId,
       scheduleToolCalls,
       processLlmStreamEvents,
       pendingHistoryItemRef,
