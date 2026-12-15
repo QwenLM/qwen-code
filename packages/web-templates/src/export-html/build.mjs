@@ -315,14 +315,25 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,144,143 and the merged build FAILED with exit 1 ("expected <= 2144143");
 // re-tracking to the measurement clears it. Both sides' ledger rows are kept.
 // FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-// Merging main 24aab3c1e4a1 into the table readability slice measures
-// 2,148,181 injected JS bytes on Node 22.23.4 (component CSS 1,949,009): main
-// alone in its CI build job measures 2,147,502 against the 2,146,936 hard
-// ceiling, and this slice's table-value-format module plus the five-locale
-// cellDialogTitle key add the remaining 679 bytes. Re-track the pin to the
-// merged-tree measurement so the hard ceiling clears with the usual 713/1,713
-// margins; FORBIDDEN_DOCUMENT_INPUTS passes.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_148_181;
+// Merging main 575070c67bb6 on top of d6c3fd66f0 measures 2,147,502 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,948,296): +2,279 JS over the
+// 2,145,223 row above, all main's own. This branch touches no
+// web-templates/transcript file and none of its changed web-shell identifiers
+// reach the unminified transcript entry, so it contributes 0 bytes. Main alone
+// was not re-measured. This re-track is required, not fidelity: main's own
+// 2,145,223 pin put the hard ceiling at 2,146,936 and the merged build FAILED
+// with exit 1 ("expected <= 2146936"); re-tracking to the measurement clears
+// it. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
+// Merging main 8cd4d89b76e3 (#20332 hidden-skill opacity, #20495 daemon perf
+// trim, #20377 managed kill, #20575 effort tiers, #20572 auth enforcedType,
+// #20580 stream timer arming, #20493 hook terminalSequence) on top of
+// fa1c00a68924 with the trajectory branch measures 2,150,380 injected JS bytes
+// on this host's full build (component CSS 1,949,531), unchanged from the
+// fa1c00a68924 row and +2,878 over main's 2,147,502 row; the
+// FORBIDDEN_DOCUMENT_INPUTS guard passes and the third-party input mix is
+// unchanged. Re-track the merged measurement and retain the derived 713 /
+// 1,713 byte warning and ceiling margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_150_380;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

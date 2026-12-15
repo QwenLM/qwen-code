@@ -64,7 +64,7 @@
   - `bytes-base`（`B`）、`bytes-dec`（`KB`、`kB`、`MB`、`GB`、`TB`，1000 进制）与 `bytes-bin`（`KiB`、`MiB`、`GiB`、`TiB`，1024 进制），换算至字节。
   - `multiplier`：`x`、`X`、`×`，全选 `×` 时保留 `×` 符号。
 - **严格防误伤守卫：** 所有解析正则均整串锚定且区分大小写。非数值或歧义文本（`v2.0`、`#123`、`2026-12-14`、`10a`、`foo12ms`、单独 `s`/`B`、`10b`、`10kb`、`10Mb`、`10S`、`10m`、`10h`、`1.2.3`、`1,2`、`12 34`、`$$10`、`-$-10`、`1e5` 等）统一返回 `null`。
-- **scalar 可加性与 percent 过滤：** scalar 族内仅当选区全为同一种（全纯数、全 percent、或同一货币符号）才发布总和/均值；`$10` 混 `€20`、`50%` 混 `42` 只报计数不给聚合。percent 单元格上的纯数字过滤同时接受界面显示的百分比量级（`50` 匹配 `75%`、`1` 视为 1%）与 legacy 归一化分数刻度（`0.75` 匹配 `75%`，`between` 上下界同样适用）；仅当过滤量纲能与列中至少一个可解析选项量纲比较时才生效（混合纯量/单位列可应用单位过滤，全单位列忽略纯数字过滤，全部选项均不可解析时按不生效失败关闭），而非把表滤空。
+- **scalar 可加性与 percent 过滤：** scalar 族内仅当选区全为同一种（全纯数、全 percent、或同一货币符号）才发布总和/均值；`$10` 混 `€20`、`50%` 混 `42` 只报计数不给聚合。percent 单元格上的纯数字过滤统一按百分比点单刻度单调解释（`50` 视为 50%、`0.5` 视为 0.5%，`75%` 满足 `gte 75` 不满足 `gt 75`），`between` 上下界同刻度，跨 1 边界不会发生刻度切换；仅当过滤量纲能与列中至少一个可解析选项量纲比较时才生效（混合纯量/单位列可应用单位过滤，全单位列忽略纯数字过滤，全部选项均不可解析时按不生效失败关闭），而非把表滤空。
 - **排序、筛选与统计的量纲隔离：**
   - `compareCellText` 为字典式全序：数值单元格排在文本单元格之前，数值单元格按量纲族秩（`scalar`、`duration`、`bytes`、`multiplier`）再按换算后量值排序，locale 仅作同值 tie-break。若跨族逐对混用数值与 locale 比较会使比较器非传递（如 `900 ms < 1.2 s < 2 KB < 900 ms`），导致 `Array.sort` 顺序依赖引擎；全序保证混族列排序确定。`matchesNumberFilter` 仅在同比较族内按换算后基准值比较。
   - `getSelectionStatistics` 输出 `canAggregate`：同族选区自动聚合与自适应单位格式化（如 `900 ms + 1.2 s` → `2.1 s`、`120 KB + 1.5 MB` → `1.62 MB`、`512 KiB + 1.5 MiB` → `2 MiB`，`B` 可自然融入纯十进制或纯二进制字节选区）；不同量纲混选（如耗时 + 字节、十进制字节 + 二进制字节、耗时 + 纯数字）保留 `Selected`、`Non-empty`、`Numeric` 计数，同时置 `canAggregate = false` 安全隐藏 `Sum`/`Average`/`Min`/`Max`，避免跨量纲乱加总。负值聚合直接以带符号数值交给 `Intl.NumberFormat` 格式化（货币符号环绕 locale 符号段放置），使 RTL 语言保留双向隔离符而非手工拼接 ASCII 连字符。
@@ -75,5 +75,5 @@
 ## 4. 验证与验收标准
 
 - **单元测试：** `table-value-format.test.ts`（解析、防误伤矩阵、量纲排序/筛选、同族与混选统计）与 `EnhancedMarkdownTable.readability-numeric.test.tsx`（CSS 契约、55 字符与 65 字符无断崖、DOM 溢出按钮、弹窗排版与 5 语言列名标题、竖屏内联与非旋转全屏双轻点及全部取消点/防重复触发、自动右对齐与显式对齐优先级），以及全部既有 `EnhancedMarkdownTable*.test.*`、`dialog-keyboard-centering.test.ts` 与 `i18n.test.ts`。
-- **真实浏览器 Playwright E2E：** `packages/web-shell/client/e2e/web-shell.table-readability.spec.ts`，使用本 worktree 独立端口 dev server 覆盖桌面与移动竖屏真实渲染。
+- **真实浏览器 Playwright E2E：** `packages/web-shell/client/e2e/web-shell.table-readability.spec.ts`，使用本 worktree 独立端口 dev server 覆盖桌面与移动竖屏真实渲染；`packages/web-shell/client/e2e/web-shell.table-readability.real-daemon.spec.ts` 启动真实 `qwen serve` 二进制（隔离 HOME 与本地 OpenAI 兼容 wire stub），在真实浏览器中验证 transcript 回放与单元格交互。
 - **仓库门禁：** `npm run build`、`npm run typecheck`、定向 ESLint/Prettier、`node scripts/ts-file-size-ratchet.mjs`、`node .github/scripts/check-test-file-size.mjs` 及 `web-templates` 导出文档运行时体积门。

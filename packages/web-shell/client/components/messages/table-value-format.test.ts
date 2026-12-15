@@ -106,30 +106,24 @@ describe('parseNumericValue', () => {
     ).toBe(false);
   });
 
-  it('filters percent cells on both the fraction and percentage-magnitude scales', () => {
-    expect(matchesNumberFilter('75%', { operator: 'gte', value: '0.75' })).toBe(
+  it('filters percent cells monotonically on the percentage-point scale', () => {
+    expect(matchesNumberFilter('75%', { operator: 'gte', value: '75' })).toBe(
       true,
     );
-    expect(matchesNumberFilter('75%', { operator: 'gt', value: '0.75' })).toBe(
+    expect(matchesNumberFilter('75%', { operator: 'gt', value: '75' })).toBe(
       false,
     );
     expect(
       matchesNumberFilter('75%', {
         operator: 'between',
-        value: '0.5',
-        valueTo: '0.8',
+        value: '50',
+        valueTo: '80',
       }),
     ).toBe(true);
-    expect(matchesNumberFilter('40%', { operator: 'gte', value: '0.5' })).toBe(
-      false,
-    );
-    expect(matchesNumberFilter('75%', { operator: 'gt', value: '50' })).toBe(
-      true,
-    );
     expect(matchesNumberFilter('40%', { operator: 'gte', value: '50' })).toBe(
       false,
     );
-    expect(matchesNumberFilter('5%', { operator: 'gt', value: '1' })).toBe(
+    expect(matchesNumberFilter('75%', { operator: 'gt', value: '50' })).toBe(
       true,
     );
     expect(
@@ -146,6 +140,31 @@ describe('parseNumericValue', () => {
         valueTo: '80',
       }),
     ).toBe(false);
+    expect(
+      matchesNumberFilter('5%', {
+        operator: 'between',
+        value: '0.9',
+        valueTo: '1',
+      }),
+    ).toBe(false);
+    expect(matchesNumberFilter('5%', { operator: 'gt', value: '0.99' })).toBe(
+      true,
+    );
+    expect(matchesNumberFilter('5%', { operator: 'gt', value: '1' })).toBe(
+      true,
+    );
+    expect(matchesNumberFilter('5%', { operator: 'gt', value: '6' })).toBe(
+      false,
+    );
+    expect(matchesNumberFilter('0.1%', { operator: 'gt', value: '0.2' })).toBe(
+      false,
+    );
+    expect(matchesNumberFilter('0.5%', { operator: 'gt', value: '0.2' })).toBe(
+      true,
+    );
+    expect(matchesNumberFilter('0.9%', { operator: 'gt', value: '0.2' })).toBe(
+      true,
+    );
   });
 
   it('normalizes signed zero to positive zero at parse time', () => {

@@ -265,11 +265,10 @@ function scalePercentFilterValue(
   if (cell.dimension !== 'percent' || filter.dimension !== 'number') {
     return filter.value;
   }
-  // Bare numbers on a percent column accept both the displayed percentage
-  // magnitude (`50` = 50%) and the legacy normalized-fraction scale (`0.75` =
-  // 75%); values at or above 1 are percentage points, smaller magnitudes stay
-  // fractions.
-  return Math.abs(filter.value) >= 1 ? filter.value / 100 : filter.value;
+  // A bare number on a percent column is always a percentage point value
+  // (`50` = 50%, `0.5` = 0.5%), keeping the mapping across `gt`/`between`
+  // monotonic instead of inferring a scale from each bound's magnitude.
+  return filter.value / 100;
 }
 
 export function matchesNumberFilter(
