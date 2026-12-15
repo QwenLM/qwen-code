@@ -31,10 +31,12 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markd
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
 import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
 import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_EN } from './components/managed/local-workspace-managed-import-messages.js';
+import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
+import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -5905,10 +5907,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...OVERVIEW_MESSAGES_EN,
   ...DAEMON_OPS_MESSAGES_EN,
   ...LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_EN,
+  ...WATCH_FLEET_MESSAGES_EN,
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
+  ...EVENT_INBOX_MESSAGES_EN,
 };
 
 /**

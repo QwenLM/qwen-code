@@ -976,15 +976,22 @@ async function runPreparedHostedHarnessTextTurn(
       );
       if (memoryContext) effectivePrompt += `\n${memoryContext}`;
     }
-    const textDeltas = input.hooks
-      ?.getCatalog()
-      ?.hooks.some(
-        (hook) =>
-          hook.eventName === HookEventName.Stop ||
-          hook.eventName === HookEventName.MessageDisplay,
-      )
-      ? undefined
-      : input.textDeltas;
+    // Buffer model text only when an eligible MessageDisplay Hook can suppress
+    // the reply before publication (FG13f). Stop Hooks stream optimistically
+    // and retract a blocked draft before continuing.
+    const hasMessageDisplayHook =
+      input.hooks
+        ?.getCatalog()
+        ?.hooks.some(
+          (hook) =>
+            hook.eventName === HookEventName.MessageDisplay &&
+            hook.enabled !== false &&
+            hook.sourceTrusted !== false &&
+            (!hook.owner || hook.owner.sessionId === input.sessionId) &&
+            (!hook.agentScope ||
+              (hook.owner !== undefined && hook.owner.agentId === null)),
+        ) ?? false;
+    const textDeltas = hasMessageDisplayHook ? undefined : input.textDeltas;
     const client = config.getLlmClient();
     const registry = config.getToolRegistry();
     await registry.warmAll();
@@ -1760,6 +1767,7 @@ async function runPreparedHostedHarnessTextTurn(
         if (continuation !== undefined) {
           stopContinuations.add(stopOccurrence);
           if (stopContinuations.size < stopHookBlockingCap) {
+            await textDeltas?.retract();
             request = [{ text: continuation }];
             continue;
           }
@@ -1777,7 +1785,10 @@ async function runPreparedHostedHarnessTextTurn(
           },
         );
         suppressDisplay = display?.suppressOutput ?? false;
-        if (suppressDisplay) text = '';
+        if (suppressDisplay) {
+          await textDeltas?.retract();
+          text = '';
+        }
       }
       const output = client.getHistory().at(-1);
       if (output?.role !== 'model' || !output.parts)

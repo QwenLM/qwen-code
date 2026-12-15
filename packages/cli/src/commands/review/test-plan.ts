@@ -52,6 +52,7 @@ import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
 import { gh, setGhHost } from './lib/gh.js';
 import { getPlatformReader } from './lib/platform/registry.js';
 import { isGitIgnored } from '@qwen-code/qwen-code-core/utils/git-ignore.js';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import { GIT_TIMEOUT_MS } from './lib/git.js';
 import { diffHashOf } from './script-lint.js';
 import {
@@ -543,7 +544,7 @@ function rulePath(
   // contradiction would be a finding about the reviewer's filesystem. (Absolute
   // paths never reach here: `PATH_RE` does not admit a leading `/`, precisely
   // because `/tmp/x.json` is never a claim about the repository.)
-  if (path.startsWith('..')) {
+  if (!isContainedRelative(path)) {
     return {
       kind: 'path',
       text,
