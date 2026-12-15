@@ -1633,7 +1633,7 @@ describe('WorkspaceSection Git summary', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(workspaceGit).toHaveBeenCalledOnce();
+    expect(workspaceGit.mock.calls).toEqual([[], [{ wait: true }]]);
     expect(dialog.textContent).toContain('6 modified · 11 stashed');
     expect(
       dialog.querySelector('[title="6 modified · 11 stashed"]'),
@@ -1648,7 +1648,7 @@ describe('WorkspaceSection Git summary', () => {
       window.dispatchEvent(new Event('focus'));
       await vi.advanceTimersByTimeAsync(60_000);
     });
-    expect(workspaceGit).toHaveBeenCalledTimes(3);
+    expect(workspaceGit).toHaveBeenCalledTimes(4);
     await act(async () => {
       dialog.dispatchEvent(new Event('pointerout', { bubbles: true }));
       await vi.advanceTimersByTimeAsync(100);
@@ -1663,12 +1663,8 @@ describe('WorkspaceSection Git summary', () => {
   });
 
   it('keeps a Git read that settles after the hover details close', async () => {
-    let resolveRead!: (status: { branch: string }) => void;
-    workspaceGit.mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveRead = resolve;
-      }),
-    );
+    const read = Promise.withResolvers<{ branch: string }>();
+    workspaceGit.mockResolvedValueOnce({}).mockReturnValueOnce(read.promise);
     renderSection({ client: makeOverviewClient(), overviewEnabled: true });
     const dialog = await openDetailsDialog(true);
     // Close before the blocking read settles.
@@ -1677,11 +1673,11 @@ describe('WorkspaceSection Git summary', () => {
       await vi.advanceTimersByTimeAsync(100);
     });
     await act(async () => {
-      resolveRead({ branch: 'late-branch' });
+      read.resolve({ branch: 'late-branch' });
     });
     // The next open repaints the retained snapshot while its own read is
     // still in flight.
-    workspaceGit.mockReturnValueOnce(new Promise(() => {}));
+    workspaceGit.mockReturnValue(new Promise(() => {}));
     const headerRow = container.querySelector<HTMLElement>(
       '[class*="headerRow"]',
     );
@@ -1697,19 +1693,16 @@ describe('WorkspaceSection Git summary', () => {
   });
 
   it('keeps the newer Git snapshot when hover and focus reads overlap', async () => {
-    let resolveOlder!: (status: { branch: string }) => void;
+    const older = Promise.withResolvers<{ branch: string }>();
     workspaceGit
-      .mockReturnValueOnce(
-        new Promise((resolve) => {
-          resolveOlder = resolve;
-        }),
-      )
+      .mockResolvedValueOnce({})
+      .mockReturnValueOnce(older.promise)
       .mockResolvedValueOnce({ branch: 'newer-branch' });
     renderSection({ client: makeOverviewClient(), overviewEnabled: true });
     const dialog = await openDetailsDialog(true);
     await act(async () => window.dispatchEvent(new Event('focus')));
-    expect(workspaceGit).toHaveBeenCalledTimes(2);
-    await act(async () => resolveOlder({ branch: 'older-branch' }));
+    expect(workspaceGit).toHaveBeenCalledTimes(3);
+    await act(async () => older.resolve({ branch: 'older-branch' }));
     expect(dialog.textContent).toContain('newer-branch');
     expect(dialog.textContent).not.toContain('older-branch');
   });
@@ -1753,9 +1746,9 @@ describe('WorkspaceSection Git picker entry', () => {
     'handles a branch-only %s refresh on %s',
     async (source, branch, expected) => {
       const status = { v: 2, workspaceCwd: '/tmp/project', branch: 'main' };
-      workspaceGit
-        .mockResolvedValueOnce({ ...status, unstaged: 2, computedAt: 1 })
-        .mockResolvedValueOnce({ ...status, branch });
+      workspaceGit.mockImplementation(async (options?: { wait?: boolean }) =>
+        options?.wait ? status : { ...status, unstaged: 2, computedAt: 1 },
+      );
       renderSection({
         client: makeOverviewClient(),
         overviewEnabled: true,
@@ -1764,12 +1757,13 @@ describe('WorkspaceSection Git picker entry', () => {
       await showBranchRow();
       const label = () => gitRow()?.getAttribute('aria-label');
       expect(label()).toContain('2 modified');
+      workspaceGit.mockResolvedValue({ ...status, branch });
 
       await act(async () => {
         if (source === 'picker') gitRow()!.click();
         else window.dispatchEvent(new Event('focus'));
       });
-      expect(workspaceGit).toHaveBeenCalledTimes(2);
+      expect(workspaceGit).toHaveBeenCalledTimes(3);
       expect(label()).toBe(`Current Git branch: ${expected}`);
     },
   );

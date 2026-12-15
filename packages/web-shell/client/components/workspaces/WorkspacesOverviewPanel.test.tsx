@@ -277,11 +277,12 @@ describe('WorkspacesOverviewPanel', () => {
 
   it('keeps the last Git count when a refresh returns only the branch', async () => {
     const branchOnly = { v: 2, workspaceCwd: '/other', branch: 'main' };
-    workspaceGit.mockResolvedValue({
-      ...branchOnly,
-      unstaged: 2,
-      computedAt: 1,
-    });
+    workspaceGit.mockImplementation(
+      async (cwd: string, options?: { wait?: boolean }) =>
+        options?.wait
+          ? { ...branchOnly, workspaceCwd: cwd }
+          : { ...branchOnly, workspaceCwd: cwd, unstaged: 2, computedAt: 1 },
+    );
     await render();
     expect(rowByLabel('API').textContent).toContain('2 changed');
 
@@ -299,7 +300,28 @@ describe('WorkspacesOverviewPanel', () => {
     await act(async () => {
       window.dispatchEvent(new Event('focus'));
     });
-    expect(rowByLabel('API').textContent).not.toContain('2 changed');
+    expect(
+      rowByLabel('API').querySelectorAll('td')[4]?.textContent?.trim(),
+    ).toBe('main');
+  });
+
+  it('ignores a late cached count after a fresh clean result', async () => {
+    const cached = Promise.withResolvers<void>();
+    workspaceGit.mockImplementation(
+      async (cwd: string, options?: { wait?: boolean }) => {
+        const status = { v: 2, workspaceCwd: cwd, branch: 'main' };
+        if (options?.wait) return { ...status, unstaged: 0, computedAt: 2 };
+        await cached.promise;
+        return { ...status, unstaged: 2, computedAt: 1 };
+      },
+    );
+    await render();
+    const cell = rowByLabel('API').querySelectorAll('td')[4];
+    expect(cell?.textContent?.trim()).toBe('main');
+    await act(async () => cached.resolve());
+    expect(
+      rowByLabel('API').querySelectorAll('td')[4]?.textContent?.trim(),
+    ).toBe('main');
   });
 
   it('shows an unknown Git count until the first summary is computed', async () => {

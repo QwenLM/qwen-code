@@ -182,7 +182,7 @@ For a workspace's main checkout, `GET /workspace/git` and `GET /workspaces/:work
 
 When a refresh of the main checkout returns only the branch, Web Shell keeps showing the last known counts in the composer, sidebar, and workspace overview. It reuses counts only if both the workspace path and branch match. These counts may be stale until the next successful refresh.
 
-When `GET /workspaces/:workspace/git` reads a session worktree, it uses a two-second cache and waits for Git when the cache expires. A failed `?wait=1` refresh discards that worktree's cached snapshot and returns `branch: null`.
+For a session worktree, `GET /workspaces/:workspace/git` caches the status for up to 10 seconds. Changes to Git metadata such as the index or `HEAD` can invalidate it sooner. `?wait=1` bypasses the cached snapshot and waits for a Git read, sharing any read already in progress. If that read fails, the daemon discards the snapshot and returns `branch: null`.
 
 The daemon leaves the Git index untouched. If repeated checks are slow in a trusted checkout, running `git status` once in that checkout can refresh the index for subsequent reads.
 

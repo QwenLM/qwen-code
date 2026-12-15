@@ -47,6 +47,7 @@ import {
 import {
   hasComputedTreeSummary,
   retainComputedTreeSummary,
+  seedWorkspaceGitStatus,
 } from '../GitBranchIndicator';
 import { useWorkspaceOverview } from '../sidebar/useWorkspaceOverview';
 import { summarizeSessions } from '../sidebar/workspaceOverviewModel';
@@ -134,7 +135,12 @@ function useWorkspaceGitStatus(
       setStatus(undefined);
       return;
     }
-    if (!available) return;
+    if (
+      !available ||
+      (availability && availability.getSnapshot() !== 'available')
+    )
+      return;
+    const cancelSeed = seedWorkspaceGitStatus(client, cwd, setStatus);
     void load();
     const onFocus = () => void load();
     window.addEventListener('focus', onFocus);
@@ -142,10 +148,11 @@ function useWorkspaceGitStatus(
       if (document.visibilityState === 'visible') void load();
     }, GIT_POLL_MS);
     return () => {
+      cancelSeed();
       window.removeEventListener('focus', onFocus);
       window.clearInterval(timer);
     };
-  }, [available, enabled, load]);
+  }, [availability, available, client, cwd, enabled, load]);
   return status;
 }
 
