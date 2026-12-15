@@ -66,13 +66,20 @@ export function ShellOutputViewer({
 
   const rawTail = runtime?.outputTail;
   const displayTail = useMemo(
-    () => (rawTail !== undefined ? sanitizeControlChars(rawTail) : undefined),
+    () =>
+      rawTail !== undefined
+        ? sanitizeControlChars(rawTail.replace(/\r\n/g, '\n'))
+        : undefined,
     [rawTail],
   );
-  const lines = useMemo(
-    () => (displayTail !== undefined ? displayTail.split(/\r?\n/) : []),
-    [displayTail],
-  );
+  const lines = useMemo(() => {
+    if (displayTail === undefined) return [];
+    const split = displayTail.split(/\r?\n/);
+    if (split.length > 1 && split[split.length - 1] === '') {
+      split.pop();
+    }
+    return split;
+  }, [displayTail]);
   const normalizedQuery = filterQuery.trim().toLowerCase();
   const filteredLines = useMemo(() => {
     if (!normalizedQuery) return lines;

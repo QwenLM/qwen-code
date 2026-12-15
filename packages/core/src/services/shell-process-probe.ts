@@ -25,6 +25,8 @@ export {
 
 const LINUX_USER_HZ = 100;
 export const PROC_READ_CONCURRENCY = 64;
+export const PROC_FULL_SCAN_PID_LIMIT = 2_000;
+export const PROC_SAMPLE_TIMEOUT_MS = 2_000;
 
 export const MAX_CHILD_PROCESS_SUMMARIES = 5;
 export const MAX_REDIRECTION_TARGET_CHARS = 200;
@@ -204,9 +206,166 @@ export function summarizeProcessTreeHealth(
   };
 }
 
+async function readLinuxProcNodeDetails(
+  pid: number,
+  preParsedStat?: {
+    pid: number;
+    ppid: number;
+    comm: string;
+    state?: string;
+    cpuTimeMs?: number;
+  },
+): Promise<ProcessNodeSample | null> {
+  let stat = preParsedStat;
+  if (!stat) {
+    try {
+      const statText = await fs.readFile(`/proc/${pid}/stat`, 'utf8');
+      stat = parseLinuxProcStat(statText) ?? undefined;
+    } catch {
+      return null;
+    }
+  }
+  if (!stat) return null;
+  let memoryBytes: number | undefined;
+  let command = stat.comm;
+  try {
+    const statusText = await fs.readFile(`/proc/${pid}/status`, 'utf8');
+    memoryBytes = parseLinuxVmRssBytes(statusText);
+  } catch {
+    // Best effort.
+  }
+  try {
+    const cmdlineBuf = await fs.readFile(`/proc/${pid}/cmdline`);
+    if (cmdlineBuf.length > 0) {
+      const joined = cmdlineBuf
+        .toString('utf8')
+        .split('\0')
+        .filter(Boolean)
+        .join(' ');
+      if (joined.trim()) command = joined;
+    }
+  } catch {
+    // Fall back to stat.comm.
+  }
+  return {
+    pid: stat.pid,
+    ppid: stat.ppid,
+    ...(memoryBytes !== undefined ? { memoryBytes } : {}),
+    ...(stat.state !== undefined ? { state: stat.state } : {}),
+    ...(stat.cpuTimeMs !== undefined ? { cpuTimeMs: stat.cpuTimeMs } : {}),
+    command,
+  };
+}
+
+/**
+ * Walks only the process subtree rooted at `rootPid` using Linux
+ * `/proc/<pid>/task/<tid>/children` when enabled by the kernel
+ * (`CONFIG_PROC_CHILDREN`). Returns:
+ * - `Set<number>` of subtree PIDs when the children files are available,
+ * - `'exited'` when `/proc/<rootPid>/task` is ENOENT (process already exited),
+ * - `null` when the kernel does not expose `children` files (caller should
+ *   fall back to scanning `/proc` or POSIX `ps`).
+ */
+async function collectLinuxProcSubtreePids(
+  rootPid: number,
+  deadlineMs: number,
+): Promise<Set<number> | 'exited' | null> {
+  let rootTids: string[];
+  try {
+    rootTids = await fs.readdir(`/proc/${rootPid}/task`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return 'exited';
+    }
+    throw error;
+  }
+
+  const visited = new Set<number>([rootPid]);
+  const queue: Array<{ pid: number; tids?: string[] }> = [
+    { pid: rootPid, tids: rootTids },
+  ];
+  let sawReadableChildrenFile = false;
+
+  while (queue.length > 0) {
+    if (Date.now() >= deadlineMs) {
+      throw new Error('/proc subtree walk timed out');
+    }
+    const current = queue.shift()!;
+    let tids = current.tids;
+    if (!tids) {
+      try {
+        tids = await fs.readdir(`/proc/${current.pid}/task`);
+      } catch {
+        continue;
+      }
+    }
+    const numericTids = tids.filter((tid) => /^\d+$/.test(tid));
+    for (let i = 0; i < numericTids.length; i += PROC_READ_CONCURRENCY) {
+      if (Date.now() >= deadlineMs) {
+        throw new Error('/proc subtree walk timed out');
+      }
+      const tidBatch = numericTids.slice(i, i + PROC_READ_CONCURRENCY);
+      const childLists = await Promise.all(
+        tidBatch.map(async (tid) => {
+          try {
+            const text = await fs.readFile(
+              `/proc/${current.pid}/task/${tid}/children`,
+              'utf8',
+            );
+            sawReadableChildrenFile = true;
+            return text
+              .trim()
+              .split(/\s+/)
+              .filter((tok) => /^\d+$/.test(tok))
+              .map(Number);
+          } catch {
+            return null;
+          }
+        }),
+      );
+      for (const children of childLists) {
+        if (!children) continue;
+        for (const childPid of children) {
+          if (!visited.has(childPid)) {
+            visited.add(childPid);
+            queue.push({ pid: childPid });
+          }
+        }
+      }
+    }
+    if (current.pid === rootPid && !sawReadableChildrenFile) {
+      return null;
+    }
+  }
+
+  return visited;
+}
+
 async function sampleLinuxProcTree(
   rootPid: number,
 ): Promise<ShellProcessHealthSnapshot | undefined> {
+  const deadlineMs = Date.now() + PROC_SAMPLE_TIMEOUT_MS;
+  const subtree = await collectLinuxProcSubtreePids(rootPid, deadlineMs);
+  if (subtree === 'exited') return undefined;
+
+  if (subtree !== null) {
+    const treePidList = Array.from(subtree);
+    const samples: ProcessNodeSample[] = [];
+    for (let i = 0; i < treePidList.length; i += PROC_READ_CONCURRENCY) {
+      if (Date.now() >= deadlineMs) {
+        throw new Error('/proc subtree detail read timed out');
+      }
+      const batch = treePidList.slice(i, i + PROC_READ_CONCURRENCY);
+      const batchSamples = await Promise.all(
+        batch.map((pid) => readLinuxProcNodeDetails(pid)),
+      );
+      for (const sample of batchSamples) {
+        if (sample) samples.push(sample);
+      }
+    }
+    return summarizeProcessTreeHealth(samples, rootPid);
+  }
+
   const entries = await fs.readdir('/proc');
   const pids: number[] = [];
   for (const name of entries) {
@@ -215,6 +374,12 @@ async function sampleLinuxProcTree(
     }
   }
   if (!pids.includes(rootPid)) return undefined;
+  if (pids.length > PROC_FULL_SCAN_PID_LIMIT) {
+    // Large shared hosts without CONFIG_PROC_CHILDREN would spend seconds
+    // reading tens of thousands of /proc/<pid>/stat files; let the caller
+    // fall back to a single bounded POSIX `ps` pass.
+    throw new Error('/proc table exceeds full-scan threshold');
+  }
 
   const statNodes = new Map<
     number,
@@ -229,6 +394,9 @@ async function sampleLinuxProcTree(
   const childrenByPid = new Map<number, number[]>();
 
   for (let i = 0; i < pids.length; i += PROC_READ_CONCURRENCY) {
+    if (Date.now() >= deadlineMs) {
+      throw new Error('/proc scan timed out');
+    }
     const batch = pids.slice(i, i + PROC_READ_CONCURRENCY);
     await Promise.all(
       batch.map(async (pid) => {
@@ -266,44 +434,16 @@ async function sampleLinuxProcTree(
   const treePidList = Array.from(treePids);
   const samples: ProcessNodeSample[] = [];
   for (let i = 0; i < treePidList.length; i += PROC_READ_CONCURRENCY) {
+    if (Date.now() >= deadlineMs) {
+      throw new Error('/proc detail read timed out');
+    }
     const batch = treePidList.slice(i, i + PROC_READ_CONCURRENCY);
-    await Promise.all(
-      batch.map(async (pid) => {
-        const stat = statNodes.get(pid);
-        if (!stat) return;
-        let memoryBytes: number | undefined;
-        let command = stat.comm;
-        try {
-          const statusText = await fs.readFile(`/proc/${pid}/status`, 'utf8');
-          memoryBytes = parseLinuxVmRssBytes(statusText);
-        } catch {
-          // Best effort.
-        }
-        try {
-          const cmdlineBuf = await fs.readFile(`/proc/${pid}/cmdline`);
-          if (cmdlineBuf.length > 0) {
-            const joined = cmdlineBuf
-              .toString('utf8')
-              .split('\0')
-              .filter(Boolean)
-              .join(' ');
-            if (joined.trim()) command = joined;
-          }
-        } catch {
-          // Fall back to stat.comm.
-        }
-        samples.push({
-          pid: stat.pid,
-          ppid: stat.ppid,
-          ...(memoryBytes !== undefined ? { memoryBytes } : {}),
-          ...(stat.state !== undefined ? { state: stat.state } : {}),
-          ...(stat.cpuTimeMs !== undefined
-            ? { cpuTimeMs: stat.cpuTimeMs }
-            : {}),
-          command,
-        });
-      }),
+    const batchSamples = await Promise.all(
+      batch.map((pid) => readLinuxProcNodeDetails(pid, statNodes.get(pid))),
     );
+    for (const sample of batchSamples) {
+      if (sample) samples.push(sample);
+    }
   }
 
   return summarizeProcessTreeHealth(samples, rootPid);
@@ -371,6 +511,31 @@ function tokenizeShell(input: string): ShellToken[] {
       i++;
       continue;
     }
+    // Skip `(( ... ))` arithmetic expressions so `>` comparisons inside are
+    // never mistaken for stdout redirections.
+    if (ch === '(' && input[i + 1] === '(') {
+      i += 2;
+      let depth = 1;
+      while (i < n && depth > 0) {
+        if (input[i] === '(' && input[i + 1] === '(') {
+          depth++;
+          i += 2;
+          continue;
+        }
+        if (input[i] === ')' && input[i + 1] === ')') {
+          depth--;
+          i += 2;
+          continue;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '(' || ch === ')') {
+      tokens.push({ kind: 'op', raw: ch, value: ch });
+      i++;
+      continue;
+    }
     if (ch === '&' && input[i + 1] === '&') {
       tokens.push({ kind: 'op', raw: '&&', value: '&&' });
       i += 2;
@@ -408,13 +573,73 @@ function tokenizeShell(input: string): ShellToken[] {
       continue;
     }
 
-    // Parse word (supporting single/double quotes and backslash escapes)
+    // Parse word (supporting single/double quotes, backslash escapes, and
+    // opaque `$(...)` / `` `...` `` command substitutions whose inner
+    // redirections do not redirect the outer command's stdout).
     const start = i;
     let value = '';
     while (i < n) {
       const c = input[i]!;
-      if (isSpace(c) || c === '\n' || c === ';' || c === '|') break;
+      if (
+        isSpace(c) ||
+        c === '\n' ||
+        c === ';' ||
+        c === '|' ||
+        c === '(' ||
+        c === ')'
+      ) {
+        break;
+      }
       if (c === '&') break;
+      if (c === '$' && input[i + 1] === '(') {
+        const subStart = i;
+        i += 2;
+        let depth = 1;
+        while (i < n && depth > 0) {
+          const sc = input[i]!;
+          if (sc === '\\' && i + 1 < n) {
+            i += 2;
+            continue;
+          }
+          if (sc === "'") {
+            i++;
+            while (i < n && input[i] !== "'") i++;
+            if (i < n) i++;
+            continue;
+          }
+          if (sc === '"') {
+            i++;
+            while (i < n && input[i] !== '"') {
+              if (input[i] === '\\' && i + 1 < n) {
+                i += 2;
+                continue;
+              }
+              i++;
+            }
+            if (i < n) i++;
+            continue;
+          }
+          if (sc === '(') depth++;
+          else if (sc === ')') depth--;
+          i++;
+        }
+        value += input.slice(subStart, i);
+        continue;
+      }
+      if (c === '`') {
+        const subStart = i;
+        i++;
+        while (i < n && input[i] !== '`') {
+          if (input[i] === '\\' && i + 1 < n) {
+            i += 2;
+            continue;
+          }
+          i++;
+        }
+        if (i < n && input[i] === '`') i++;
+        value += input.slice(subStart, i);
+        continue;
+      }
       if (c === '>') {
         // Standalone numeric fd prefix like `1>` or `2>&` splits before `>`.
         if (/^\d+$/.test(input.slice(start, i))) {
@@ -501,8 +726,32 @@ const STDOUT_REDIR_OPS = new Set([
 
 function stripHeredocBodies(command: string): string {
   const lines = command.split(/\r?\n/);
-  const index = lines.findIndex((line) => /(?<!<)<<(?!<)/.test(line));
-  return index >= 0 ? lines.slice(0, index + 1).join('\n') : command;
+  const kept: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    kept.push(line);
+    const heredocs: Array<{ delimiter: string; stripTabs: boolean }> = [];
+    const re = /(?<!<)<<(-?)\s*(?:'([^']+)'|"([^"]+)"|\\?([^\s;|&<>()]+))/g;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(line)) !== null) {
+      const delimiter = match[2] ?? match[3] ?? match[4];
+      if (delimiter) {
+        heredocs.push({ delimiter, stripTabs: match[1] === '-' });
+      }
+    }
+    i++;
+    for (const hd of heredocs) {
+      while (i < lines.length) {
+        const candidate = hd.stripTabs
+          ? lines[i]!.replace(/^\t+/, '')
+          : lines[i]!;
+        i++;
+        if (candidate === hd.delimiter) break;
+      }
+    }
+  }
+  return kept.join('\n');
 }
 
 function stripTestExpressions(tokens: readonly ShellToken[]): ShellToken[] {

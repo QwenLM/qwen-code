@@ -20522,8 +20522,16 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     const get = vi.fn((id: string) =>
       id === 'bg_test' ? { status: 'completed', outputFile } : undefined,
     );
+    const evs = [{ at: 1, line: 'ev1' }];
+    const mon = {
+      ...{ id: 'm1', kind: 'monitor', command: 'c', description: 'm' },
+      ...{ status: 'completed', startTime: 1, endTime: 2, eventCount: 1 },
+      ...{ lastEventTime: 1, droppedLines: 0, recentEvents: evs },
+    };
     Object.assign(innerConfig, {
-      getBackgroundShellRegistry: vi.fn().mockReturnValue({ get }),
+      getBackgroundShellRegistry: () => ({ get, getAll: () => [] }),
+      getBackgroundTaskRegistry: () => ({ getAll: () => [] }),
+      getMonitorRegistry: () => ({ getAll: () => [mon] }),
     });
     const agentPromise = runAcpAgent(
       mockConfig,
@@ -20554,25 +20562,18 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         },
       });
       expect(detail['runtime']).not.toHaveProperty('memoryBytes');
-      const small = await agent.extMethod(
-        SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
-        { sessionId, taskId: 'bg_test', tailBytes: 64 },
-      );
-      const smallRuntime = small['runtime'] as {
-        outputTail?: string;
-        outputTailTruncated?: boolean;
-      };
-      expect(smallRuntime.outputTailTruncated).toBe(true);
-      expect(
-        Buffer.byteLength(String(smallRuntime.outputTail ?? ''), 'utf8'),
-      ).toBe(64);
-      await expect(
+      const rt = (tailBytes: number) =>
         agent.extMethod(SERVE_STATUS_EXT_METHODS.sessionTaskRuntime, {
           sessionId,
           taskId: 'bg_test',
-          tailBytes: 0,
-        }),
-      ).rejects.toThrow('tailBytes');
+          tailBytes,
+        }) as Promise<{
+          runtime: { outputTail?: string; outputTailTruncated?: boolean };
+        }>;
+      const small = (await rt(64)).runtime;
+      expect(small.outputTailTruncated).toBe(true);
+      expect(Buffer.byteLength(small.outputTail ?? '', 'utf8')).toBe(64);
+      await expect(rt(0)).rejects.toThrow('tailBytes');
       await expect(
         agent.extMethod(SERVE_STATUS_EXT_METHODS.sessionTaskRuntime, {
           sessionId,
@@ -20587,6 +20588,13 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       ).rejects.toThrow('Invalid or missing sessionId/taskId');
       expect(get).toHaveBeenCalledWith('bg_test');
       expect(get).toHaveBeenCalledWith('other');
+      const mTasks = (inc?: boolean) =>
+        agent.extMethod(SERVE_STATUS_EXT_METHODS.sessionTasks, {
+          sessionId,
+          ...(inc ? { includeMonitorEvents: true } : {}),
+        }) as Promise<{ tasks: Array<{ recentEvents?: unknown[] }> }>;
+      expect((await mTasks()).tasks[0]?.recentEvents).toBeUndefined();
+      expect((await mTasks(true)).tasks[0]?.recentEvents).toEqual(evs);
     } finally {
       mockConnectionState.resolve();
       await agentPromise;

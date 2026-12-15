@@ -506,10 +506,144 @@ describe('MonitorTaskDetail enhancements', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3_000);
     });
-    expect(actions.getTasks).toHaveBeenCalledWith({
+    // Second poll proves the interval re-armed after the task switch.
+    expect(actions.getTasks).toHaveBeenCalledTimes(2);
+    expect(actions.getTasks).toHaveBeenLastCalledWith({
       silent: true,
       includeMonitorEvents: true,
     });
+  });
+
+  it('never resurrects a terminal monitor when an in-flight poll resolves with stale running status', async () => {
+    vi.useFakeTimers();
+    const t0 = 1_700_000_000_000;
+    vi.setSystemTime(t0);
+    const inFlightPoll = deferred<{
+      v: 1;
+      sessionId: string;
+      now: number;
+      tasks: DaemonSessionMonitorTaskStatus[];
+    }>();
+    actions.getTasks.mockImplementationOnce(() => inFlightPoll.promise);
+    const runningTask = makeMonitorTask({
+      id: 'mon-term',
+      status: 'running',
+      description: 'Monitor settling mid-poll',
+    });
+    const { container, render } = mount(runningTask);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(actions.getTasks).toHaveBeenCalledTimes(1);
+
+    // Task settles while the poll is still in flight.
+    render(
+      makeMonitorTask({
+        id: 'mon-term',
+        status: 'completed',
+        endTime: t0 + 3_500,
+        description: 'Monitor settling mid-poll',
+      }),
+    );
+    expect(findButton(container, 'Stop')).toBeUndefined();
+
+    // Stale running response arrives late; terminal state must win.
+    inFlightPoll.resolve({
+      v: 1,
+      sessionId: 'session-1',
+      now: t0 + 3_000,
+      tasks: [runningTask],
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(findButton(container, 'Stop')).toBeUndefined();
+    expect(container.textContent).toContain('Completed');
+  });
+
+  it('preserves loaded settled events when parent list snapshots omit recentEvents', async () => {
+    const t0 = 1_700_000_000_000;
+    const settledFromList = makeMonitorTask({
+      id: 'mon-preserve',
+      status: 'completed',
+      endTime: t0,
+      eventCount: 1,
+      recentEvents: undefined,
+    });
+    const settledWithEvents: DaemonSessionMonitorTaskStatus = {
+      ...settledFromList,
+      recentEvents: [{ at: t0 - 1_000, line: 'kept-event-line' }],
+    };
+    actions.getTasks.mockResolvedValueOnce({
+      v: 1,
+      sessionId: 'session-1',
+      now: t0,
+      tasks: [settledWithEvents],
+    });
+
+    const { container, render } = mount(settledFromList);
+    await flush();
+    expect(container.textContent).toContain('kept-event-line');
+    expect(actions.getTasks).toHaveBeenCalledTimes(1);
+
+    // Parent background list poll re-renders with a fresh object omitting recentEvents.
+    render({ ...settledFromList, runtimeMs: settledFromList.runtimeMs + 100 });
+    await flush();
+    expect(container.textContent).toContain('kept-event-line');
+    expect(container.textContent).not.toContain(
+      'This daemon version does not expose the event buffer',
+    );
+    expect(actions.getTasks).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a retry affordance when loading settled monitor events fails transiently', async () => {
+    const t0 = 1_700_000_000_000;
+    const settled = makeMonitorTask({
+      id: 'mon-retry',
+      status: 'completed',
+      endTime: t0,
+      eventCount: 2,
+      recentEvents: undefined,
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      actions.getTasks
+        .mockRejectedValueOnce(new Error('502 gateway timeout'))
+        .mockResolvedValueOnce({
+          v: 1,
+          sessionId: 'session-1',
+          now: t0,
+          tasks: [
+            {
+              ...settled,
+              recentEvents: [{ at: t0 - 500, line: 'recovered-event-line' }],
+            },
+          ],
+        });
+
+      const { container } = mount(settled);
+      await flush();
+      expect(container.textContent).toContain(
+        'Could not load recent monitor events.',
+      );
+      expect(container.textContent).not.toContain(
+        'This daemon version does not expose the event buffer',
+      );
+
+      const retryBtn = findButton(container, 'Try again');
+      expect(retryBtn).toBeDefined();
+      await act(async () => {
+        retryBtn!.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain('recovered-event-line');
+      expect(actions.getTasks).toHaveBeenCalledTimes(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('does not duplicate the command when description equals command', () => {

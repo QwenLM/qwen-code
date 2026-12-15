@@ -32,6 +32,7 @@ interface CachedHealthSample {
 }
 
 const healthSampleCache = new Map<string, CachedHealthSample>();
+const inFlightHealthSamples = new Map<string, Promise<CachedHealthSample>>();
 
 function readCachedHealthSample(
   cacheKey: string,
@@ -64,8 +65,34 @@ function storeCachedHealthSample(
   healthSampleCache.set(cacheKey, { sampledAt: now, snapshot });
 }
 
+function getOrSampleHealth(
+  cacheKey: string,
+  pid: number,
+): Promise<CachedHealthSample> {
+  const cached = readCachedHealthSample(cacheKey, Date.now());
+  if (cached) return Promise.resolve(cached);
+
+  const pending = inFlightHealthSamples.get(cacheKey);
+  if (pending) return pending;
+
+  const probePromise = sampleShellProcessHealth(pid)
+    .then((snapshot): CachedHealthSample => {
+      const sampledAt = Date.now();
+      storeCachedHealthSample(cacheKey, sampledAt, snapshot);
+      return { sampledAt, snapshot };
+    })
+    .finally(() => {
+      if (inFlightHealthSamples.get(cacheKey) === probePromise) {
+        inFlightHealthSamples.delete(cacheKey);
+      }
+    });
+  inFlightHealthSamples.set(cacheKey, probePromise);
+  return probePromise;
+}
+
 export function resetShellTaskRuntimeHealthCacheForTests(): void {
   healthSampleCache.clear();
+  inFlightHealthSamples.clear();
 }
 
 export async function buildShellTaskRuntimeStatus(
@@ -102,16 +129,11 @@ export async function buildShellTaskRuntimeStatus(
     liveEntry.status === 'running' &&
     liveEntry.pid !== undefined
   ) {
-    const nowMs = Date.now();
     const cacheKey = `${persistedSessionId}\0${taskId}\0${liveEntry.pid}`;
-    const cached = readCachedHealthSample(cacheKey, nowMs);
-    const health = cached
-      ? cached.snapshot
-      : await sampleShellProcessHealth(liveEntry.pid);
-    if (!cached) {
-      storeCachedHealthSample(cacheKey, nowMs, health);
-    }
+    const sample = await getOrSampleHealth(cacheKey, liveEntry.pid);
+    const health = sample.snapshot;
     if (health) {
+      runtime.processSampledAt = sample.sampledAt;
       if (health.memoryBytes !== undefined) {
         runtime.memoryBytes = health.memoryBytes;
       }

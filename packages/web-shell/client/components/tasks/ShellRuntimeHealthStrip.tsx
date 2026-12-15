@@ -34,22 +34,15 @@ export function ShellRuntimeHealthStrip({
   const redirectedTarget = runtime.outputRedirectedTarget
     ? sanitizeControlChars(runtime.outputRedirectedTarget)
     : undefined;
-  const isEmptyCapturedOutput =
-    !runtime.outputTail &&
-    (runtime.outputBytes === undefined || runtime.outputBytes === 0);
-  const suppressQuietForRedirectedStream =
-    Boolean(redirectedTarget) && !isEmptyCapturedOutput;
   const stateKey = running ? processStateI18nKey(runtime.processState) : null;
   const hasCpu = running && runtime.cpuTimeMs !== undefined;
   const children = running ? (runtime.childProcesses ?? []) : [];
   const childCount = running
     ? (runtime.childProcessCount ?? children.length)
     : 0;
-  const showQuietBadge =
-    running &&
-    quietMs !== undefined &&
-    quietMs >= 1000 &&
-    !suppressQuietForRedirectedStream;
+  // Redirection detection is a static hint only and must never suppress
+  // independent quiet/silence liveness signals.
+  const showQuietBadge = running && quietMs !== undefined && quietMs >= 1000;
   const showQuietWarning =
     showQuietBadge && quietMs >= SHELL_SILENCE_WARNING_THRESHOLD_MS;
 

@@ -1314,6 +1314,11 @@ export interface ServeSessionShellTaskRuntime {
   childProcesses?: ServeSessionShellChildProcess[];
   /** Total descendant process count (may exceed `childProcesses.length`). */
   childProcessCount?: number;
+  /**
+   * Epoch ms when the process health sample was collected; reused on 2s cache
+   * hits so clients can distinguish fresh CPU readings from cached ones.
+   */
+  processSampledAt?: number;
   /** Statically detected stdout redirection target hint from the command string. */
   outputRedirectedTarget?: string;
   /** Size of the captured stdout/stderr file, in bytes. */

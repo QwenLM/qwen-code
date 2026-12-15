@@ -94,7 +94,7 @@ export function buildStableEventKeys(
 ): string[] {
   const seen = new Map<string, number>();
   return events.map((ev) => {
-    const base = `${ev.at}:${ev.line}`;
+    const base = `${ev.at}:${ev.line.length}:${ev.line}`;
     const occurrence = seen.get(base) ?? 0;
     seen.set(base, occurrence + 1);
     return occurrence === 0 ? base : `${base}#${occurrence}`;

@@ -30,12 +30,15 @@ describe('tasks detail filter focus indicator', () => {
       });
     });
     expect(declarations.length).toBeGreaterThan(0);
+    expect(declarations.map((decl) => `${decl.prop}: ${decl.value}`)).toContain(
+      'border-color: var(--agent-blue-500)',
+    );
     expect(
       declarations.some(
         (decl) =>
-          decl.prop === 'box-shadow' ||
-          decl.prop === 'border-color' ||
-          decl.prop === 'outline',
+          decl.prop === 'box-shadow' &&
+          decl.value !== 'none' &&
+          decl.value.includes('var(--agent-blue-500)'),
       ),
     ).toBe(true);
   });

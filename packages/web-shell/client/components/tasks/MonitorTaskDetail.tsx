@@ -63,6 +63,9 @@ export function MonitorTaskDetail({
   const [currentTask, setCurrentTask] = useState(task);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [settledEventsFailed, setSettledEventsFailed] = useState(false);
+  const [settledEventsLoading, setSettledEventsLoading] = useState(false);
+  const [settledEventsRefreshKey, setSettledEventsRefreshKey] = useState(0);
 
   const mountedRef = useRef(true);
   const activeTaskIdRef = useRef(currentTask.id);
@@ -78,18 +81,36 @@ export function MonitorTaskDetail({
   }, []);
 
   useEffect(() => {
-    setCurrentTask((current) =>
-      current.id === task.id &&
-      current.status !== 'running' &&
-      task.status === 'running'
-        ? current
-        : task,
-    );
+    setCurrentTask((current) => {
+      if (
+        current.id === task.id &&
+        current.status !== 'running' &&
+        task.status === 'running'
+      ) {
+        return current;
+      }
+      // Preserve an already-loaded event ring when a background `/tasks` list
+      // poll (without `includeMonitorEvents=true`) sends an event-less settled
+      // snapshot for the same monitor.
+      if (
+        current.id === task.id &&
+        task.recentEvents === undefined &&
+        current.recentEvents !== undefined
+      ) {
+        return { ...task, recentEvents: current.recentEvents };
+      }
+      return task;
+    });
   }, [task]);
 
   useEffect(() => {
     setActionError(null);
   }, [task.id, task.status]);
+
+  useEffect(() => {
+    setSettledEventsFailed(false);
+    setSettledEventsLoading(false);
+  }, [task.id]);
 
   const isRunning = currentTask.status === 'running';
   const { liveRuntimeMs } = useLiveRuntimeMs(
@@ -193,11 +214,14 @@ export function MonitorTaskDetail({
     let cancelled = false;
     const targetTaskId = currentTask.id;
     settledEventsRequestedForRef.current = targetTaskId;
+    setSettledEventsLoading(true);
+    setSettledEventsFailed(false);
     Promise.resolve(
       actions.getTasks({ silent: true, includeMonitorEvents: true }),
     )
       .then((snapshot) => {
         if (cancelled || activeTaskIdRef.current !== targetTaskId) return;
+        setSettledEventsFailed(false);
         const updated = snapshot?.tasks?.find(
           (candidate): candidate is DaemonSessionMonitorTaskStatus =>
             candidate.kind === 'monitor' && candidate.id === targetTaskId,
@@ -221,13 +245,34 @@ export function MonitorTaskDetail({
           }
           return;
         }
-        if (cancelled) return;
+        if (cancelled || activeTaskIdRef.current !== targetTaskId) return;
+        setSettledEventsFailed(true);
         console.warn('[web-shell] failed to load monitor events:', error);
+      })
+      .finally(() => {
+        if (!cancelled && activeTaskIdRef.current === targetTaskId) {
+          setSettledEventsLoading(false);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [actions, available, currentTask.id, missingSettledEvents]);
+  }, [
+    actions,
+    available,
+    currentTask.id,
+    missingSettledEvents,
+    settledEventsRefreshKey,
+  ]);
+
+  const handleRetrySettledEvents = useCallback(() => {
+    if (settledEventsLoading) return;
+    if (settledEventsRequestedForRef.current === currentTask.id) {
+      settledEventsRequestedForRef.current = null;
+    }
+    setSettledEventsFailed(false);
+    setSettledEventsRefreshKey((key) => key + 1);
+  }, [currentTask.id, settledEventsLoading]);
 
   const handleCancel = useCallback(async () => {
     if (busy || currentTask.status !== 'running') return;
@@ -452,7 +497,13 @@ export function MonitorTaskDetail({
         </div>
       )}
 
-      <MonitorEventsViewer task={currentTask} liveRuntimeMs={liveRuntimeMs} />
+      <MonitorEventsViewer
+        task={currentTask}
+        liveRuntimeMs={liveRuntimeMs}
+        eventsLoadFailed={settledEventsFailed}
+        eventsRetrying={settledEventsLoading}
+        onRetryEvents={handleRetrySettledEvents}
+      />
 
       {currentTask.error && (
         <div className={styles.errorBox}>

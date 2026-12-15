@@ -10,6 +10,17 @@ import type { AcpSessionBridge } from '@qwen-code/acp-bridge';
 import { createServeApp } from '../server.js';
 
 function makeBridge() {
+  const getSessionTasksStatus = vi.fn(
+    async (
+      sessionId: string,
+      _opts?: { includeWorkflows?: boolean; includeMonitorEvents?: boolean },
+    ) => ({
+      v: 1 as const,
+      sessionId,
+      now: 1_700_000_000_000,
+      tasks: [],
+    }),
+  );
   const getSessionTaskRuntime = vi.fn(
     async (
       sessionId: string,
@@ -31,10 +42,11 @@ function makeBridge() {
     getSession: vi.fn((id: string) =>
       id === 'sess-1' ? { sessionId: 'sess-1', workspaceCwd: '/tmp' } : null,
     ),
+    getSessionTasksStatus,
     getSessionTaskRuntime,
     isChannelLive: () => true,
   } as unknown as AcpSessionBridge;
-  return { bridge, getSessionTaskRuntime };
+  return { bridge, getSessionTasksStatus, getSessionTaskRuntime };
 }
 
 describe('GET /session/:id/tasks/:taskId/runtime tailBytes validation', () => {
@@ -95,4 +107,38 @@ describe('GET /session/:id/tasks/:taskId/runtime tailBytes validation', () => {
       expect(getSessionTaskRuntime).not.toHaveBeenCalled();
     },
   );
+});
+
+describe('GET /session/:id/tasks includeMonitorEvents query forwarding', () => {
+  it('omits includeMonitorEvents by default and forwards true when requested', async () => {
+    const { bridge, getSessionTasksStatus } = makeBridge();
+    const app = createServeApp(
+      {
+        hostname: '127.0.0.1',
+        port: 4182,
+        workspace: '/tmp',
+        requireAuth: false,
+        mode: 'http-bridge',
+      },
+      undefined,
+      { bridge },
+    );
+
+    const resDefault = await request(app)
+      .get('/session/sess-1/tasks')
+      .set('Host', '127.0.0.1:4182');
+    expect(resDefault.status).toBe(200);
+    expect(getSessionTasksStatus).toHaveBeenNthCalledWith(1, 'sess-1', {
+      includeWorkflows: false,
+    });
+
+    const resWithEvents = await request(app)
+      .get('/session/sess-1/tasks?includeMonitorEvents=true')
+      .set('Host', '127.0.0.1:4182');
+    expect(resWithEvents.status).toBe(200);
+    expect(getSessionTasksStatus).toHaveBeenNthCalledWith(2, 'sess-1', {
+      includeWorkflows: false,
+      includeMonitorEvents: true,
+    });
+  });
 });

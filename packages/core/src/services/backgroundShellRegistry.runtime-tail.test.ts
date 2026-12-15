@@ -89,18 +89,6 @@ describe('readBackgroundShellOutputTail bounded maxBytes', () => {
 
   it('refuses symlinks, directories, and a planted writer-fed FIFO with custom maxBytes', async () => {
     const dir = makeTempDir();
-    const target = join(dir, 'secret.log');
-    writeFileSync(target, 'SECRET_CONTENT');
-    const link = join(dir, 'link.output');
-    symlinkSync(target, link);
-
-    const linkResult = readBackgroundShellOutputTail(link, {
-      maxBytes: 32 * 1024,
-    });
-    expect(linkResult).toBeDefined();
-    expect('error' in linkResult!).toBe(true);
-    expect(JSON.stringify(linkResult)).not.toContain('SECRET_CONTENT');
-
     const directory = join(dir, 'dir.output');
     mkdirSync(directory);
     // A directory reports a non-zero size; only the isFile() guard rejects it.
@@ -108,7 +96,22 @@ describe('readBackgroundShellOutputTail bounded maxBytes', () => {
       readBackgroundShellOutputTail(directory, { maxBytes: 32 * 1024 }),
     ).toBeUndefined();
 
+    // Symlink creation on Windows requires SeCreateSymbolicLinkPrivilege /
+    // developer mode; guard symlink and mkfifo controls to POSIX, matching
+    // backgroundShellRegistry.test.ts and no-follow-open.test.ts.
     if (process.platform !== 'win32') {
+      const target = join(dir, 'secret.log');
+      writeFileSync(target, 'SECRET_CONTENT');
+      const link = join(dir, 'link.output');
+      symlinkSync(target, link);
+
+      const linkResult = readBackgroundShellOutputTail(link, {
+        maxBytes: 32 * 1024,
+      });
+      expect(linkResult).toBeDefined();
+      expect('error' in linkResult!).toBe(true);
+      expect(JSON.stringify(linkResult)).not.toContain('SECRET_CONTENT');
+
       const fifo = join(dir, 'pipe.output');
       execFileSync('mkfifo', [fifo]);
       // Open read+write on the FIFO so a real writer exists and O_NONBLOCK

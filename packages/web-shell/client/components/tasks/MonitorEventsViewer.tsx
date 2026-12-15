@@ -19,6 +19,7 @@ import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
 import { formatRuntime } from '../../utils/formatRuntime';
 import { sanitizeControlChars } from '../messages/toolFormatting';
+import { Button } from '../ui/button';
 import {
   buildStableEventKeys,
   formatClockTime,
@@ -32,9 +33,15 @@ const AUTO_FOLLOW_BOTTOM_SLOP_PX = 24;
 export function MonitorEventsViewer({
   task,
   liveRuntimeMs,
+  eventsLoadFailed = false,
+  eventsRetrying = false,
+  onRetryEvents,
 }: {
   task: DaemonSessionMonitorTaskStatus;
   liveRuntimeMs: number;
+  eventsLoadFailed?: boolean;
+  eventsRetrying?: boolean;
+  onRetryEvents?: () => void;
 }) {
   const { t, language } = useI18n();
   const [filterQuery, setFilterQuery] = useState('');
@@ -292,7 +299,23 @@ export function MonitorEventsViewer({
           </div>
         )}
 
-        {events === undefined ? (
+        {events === undefined && eventsLoadFailed ? (
+          <div className={styles.retryRow} role="status">
+            <span className={styles.fieldValue}>
+              {t('tasks.obs.monitorEventsLoadFailed')}
+            </span>
+            {onRetryEvents && (
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={eventsRetrying}
+                onClick={onRetryEvents}
+              >
+                {t(eventsRetrying ? 'common.loading' : 'common.retry')}
+              </Button>
+            )}
+          </div>
+        ) : events === undefined ? (
           <div className={styles.fieldValue}>
             {t(
               task.eventCount > 0

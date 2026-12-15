@@ -61,16 +61,16 @@ export interface ShellProcessHealthSnapshot {
 }
 ```
 
-- **Linux 快速路径（`/proc`）**：以有界并发异步读取 `/proc`，不派生任何外部子进程。使用 `lastIndexOf(')')` 解析 `/proc/<pid>/stat` 以兼容包含空格或右括号的进程名，提取 `ppid`、规范单字母状态（`R`/`S`/`D`/`Z`/`T`）以及 `utime + stime` 时钟滴答（按 Linux `USER_HZ = 100` 换算为毫秒）。从 `rootPid` 带环保护遍历整个后代进程树；仅对属于该树的少量 PID 读取 `/proc/<pid>/status`（取 `VmRSS:` KiB 值，兼容 4 KiB / 16 KiB / 64 KiB 页大小）和 `/proc/<pid>/cmdline`（NUL 转空格，经 `stripDisplayControlChars` 清洗并截断至 160 字符）。当 `/proc` 不可读时自动回退至 POSIX `ps`。
-- **macOS / 其他 POSIX 回退路径**：单次执行有界 `ps -axo pid=,ppid=,rss=,state=,cputime=,args=`（2 秒超时、4 MiB 缓冲），一次解析整棵树的 RSS、状态、累计 CPU 时间（`[[dd-]hh:]mm:ss[.ff]`）与子进程命令。
-- **Windows 回退路径**：复用现有仅采样 RSS 的 PowerShell `Win32_Process` 采样器（`sampleProcessTreeRssBytes`），只返回有界 RSS；`processState`、`cpuTimeMs`、`childProcesses` 等字段被安全省略且绝不抛错。共享的 POSIX `ps` 解析与采样位于 `packages/core/src/utils/process-resources.ts`，同时供 RSS 采样器与更丰富的健康探针使用。
+- **Linux 快速路径（`/proc`）**：内核开启 `CONFIG_PROC_CHILDREN` 时优先从 `rootPid` 经 `/proc/<pid>/task/<tid>/children` 做 O(子树大小) 遍历，完全避免全主机 `/proc` 扫描；无 `children` 文件时回退到有界并发 `/proc` 扫描（上限 `PROC_FULL_SCAN_PID_LIMIT = 2000` 个 PID 且受 2 秒超时约束），进程更多的共享主机或 `/proc` 不可读时直接回退 POSIX `ps`。使用 `lastIndexOf(')')` 解析 `/proc/<pid>/stat` 以兼容包含空格或右括号的进程名，提取 `ppid`、规范单字母状态（`R`/`S`/`D`/`Z`/`T`）以及 `utime + stime` 时钟滴答（按 Linux `USER_HZ = 100` 换算为毫秒）；仅对属于该树的少量 PID 读取 `/proc/<pid>/status`（取 `VmRSS:` KiB 值，兼容 4 KiB / 16 KiB / 64 KiB 页大小）和 `/proc/<pid>/cmdline`（NUL 转空格，经 `stripDisplayControlChars` 清洗并截断至 160 字符）。
+- **macOS / 其他 POSIX 回退路径**：单次执行有界 `ps -axo pid=,ppid=,rss=,state=,cputime=,args=`（2 秒超时、32 MiB 缓冲以兼容大主机 `args=` 输出），一次解析整棵树的 RSS、状态、累计 CPU 时间（`[[dd-]hh:]mm:ss[.ff]`）与子进程命令；仅采样 RSS 的 `sampleProcessTreeRssBytes` 保持紧凑 3 列 `pid=,ppid=,rss=` 查询与 4 MiB 缓冲。
+- **Windows 回退路径**：复用现有仅采样 RSS 的 PowerShell `Win32_Process` 采样器（`sampleProcessTreeRssBytes`），只返回有界 RSS；`processState`、`cpuTimeMs`、`childProcesses` 等字段被安全省略且绝不抛错。共享的 POSIX `ps` 解析与采样位于 `packages/core/src/utils/process-resources.ts`。
 - **活跃进程状态选取**：按活跃度优先级 `R > D > S > T > Z` 优先取子进程/叶进程状态，再回退到根壳进程，避免外层休眠的 `bash` 掩盖内部活跃工作的 `node` 子进程。
 - **有界子进程摘要**：最多返回 `MAX_CHILD_PROCESS_SUMMARIES = 5` 个非根后代进程，按活跃度及深度/PID 排序，命令经控制字符清洗与长度截断；`childProcessCount` 提供后代进程总数以支持 `N of M` 展示。
-- **纯静态 stdout 重定向提示（`detectShellOutputRedirectionTarget`）**：对 `command` 做纯静态词法扫描（支持剥离 `sh -c "..."` / `bash -c "..."` 包裹），绝不执行命令也不访问文件系统。识别顶层 stdout 重定向符（`>`、`>>`、`1>`、`1>>`、`&>`、`&>>`、`>|` 及文件目标形式的 `>&`），忽略仅 stderr 重定向（`2>`）和 fd 复制（`>&2`、`1>&2`），跳过测试/算术表达式（`[[ ... ]]`、`[ ... ]`、`(( ... ))`）与 heredoc 正文但仍检查 heredoc 命令行，清洗控制字符但保留目标路径内部空白不折叠，并截断至 200 字符。它只是提示：检测到目标时重定向提示始终展示；捕获流仍为空时静默警告独立保留；而重定向流一旦已有捕获字节（例如 stderr），则抑制重复的静默徽标/警告，避免一个 stderr 字节重新触发虚假的卡死警告。
+- **纯静态 stdout 重定向提示（`detectShellOutputRedirectionTarget`）**：对 `command` 做纯静态词法扫描（支持剥离 `sh -c "..."` / `bash -c "..."` 包裹），绝不执行命令也不访问文件系统。识别顶层 stdout 重定向符（`>`、`>>`、`1>`、`1>>`、`&>`、`&>>`、`>|` 及文件目标形式的 `>&`）及子 shell 括号 `(cmd > file)`，忽略仅 stderr 重定向（`2>`）、fd 复制（`>&2`、`1>&2`）与不透明命令替换（`$(...)`、反引号），跳过测试/算术表达式（`[[ ... ]]`、`[ ... ]`、`(( ... ))`）与按界定符闭合的 heredoc 正文并保留闭合行之后的命令，清洗控制字符但保留目标路径内部空白不折叠，并截断至 200 字符。它严格仅作为信息提示：重定向提示条与独立的静默/停滞存活信号并行展示，绝不抑制静默徽标或告警。
 
 ### 2. 有界日志尾部读取（`packages/core/src/services/backgroundShellRegistry.ts` 与 `packages/cli/src/acp-integration/session/shell-task-runtime.ts`）
 
-- `readBackgroundShellOutputTail(outputFile, options?: { maxBytes?: number })` 保留 `MAX_NOTIFICATION_OUTPUT_TAIL_BYTES = 8192` 作为模型通知与常规轮询默认值，并支持按需请求最高 `MAX_RUNTIME_OUTPUT_TAIL_BYTES = 65536`（64 KiB）。进程树健康采样按 task/pid 缓存一个较短的最小探测间隔（`2s`），避免详情轮询与下载点击重复派生 OS 探针；运行时同时上报基于 daemon 时钟计算的 `outputAgeMs`。
+- `readBackgroundShellOutputTail(outputFile, options?: { maxBytes?: number })` 保留 `MAX_NOTIFICATION_OUTPUT_TAIL_BYTES = 8192` 作为模型通知与常规轮询默认值，并支持按需请求最高 `MAX_RUNTIME_OUTPUT_TAIL_BYTES = 65536`（64 KiB）。进程树健康采样按 task/pid 缓存一个较短的最小探测间隔（`2s`），配合并发单飞去重（single-flight）与采样完成时间戳（`processSampledAt`），既避免详情轮询与下载点击重复派生 OS 探针，又防止前端把缓存命中的相同 CPU 读数误判为进程空闲；运行时同时上报基于 daemon 时钟计算的 `outputAgeMs`。
 - 底层始终走 `openSyncNoFollow(outputFile, { nonBlocking: true })` + `fs.fstatSync(fd)` + `stat.isFile()`，确保软链被拒、FIFO 永不阻塞事件循环。
 - 路由归属：`GET /session/:id/tasks/:taskId/runtime` 维持 **live-session-owner** 归属（`withOwnerReadSession` → `runtime.bridge.getSessionTaskRuntime(sessionId, taskId, options)` → ACP `qwen/status/session/task_runtime` → `buildShellTaskRuntimeStatus`）。
 - 可选 query `?tailBytes=<正整数>`：在 HTTP 路由、ACP-HTTP 分发和 ACP Agent 边界做参数校验（非法值返回 `400` / `INVALID_PARAMS`）；超过 `65536` 在读侧严格钳位到 `65536`；未传时保持原有线格式与两参数调用签名完全不变。
@@ -79,21 +79,21 @@ export interface ShellProcessHealthSnapshot {
 
 - `MonitorTask` 新增可选字段 `cwd?: string` 与 `recentEvents?: MonitorRecentEvent[]`（`{ at: number; line: string }`）。
 - `MonitorRegistry.register()` 初始化 `entry.recentEvents ??= []`。
-- `MonitorRegistry.emitEvent()` 记录 `const now = Date.now()`，对 `line` 应用 `stripDisplayControlChars` 并截断至 `MAX_RECENT_MONITOR_EVENT_LINE_CHARS = 500`，推入环形缓冲并在超过 `MAX_RECENT_MONITOR_EVENTS = 50` 时丢弃最旧条目。
+- `MonitorRegistry.emitEvent()` 记录 `const now = Date.now()`，对 `line` 应用 `stripDisplayControlChars` 并截断至 `MAX_RECENT_MONITOR_EVENT_LINE_CHARS = 500`，推入环形缓冲并在超过 `MAX_RECENT_MONITOR_EVENTS = 50` 或聚合 UTF-8 字节上限 `MAX_RECENT_MONITOR_EVENTS_BYTES = 8192` 时从头部淘汰最旧条目（始终保留最新一条）。
 - `MonitorToolInvocation.execute()` 在注册 `MonitorTaskRegistration` 时写入 `cwd`。
-- `packages/cli/src/acp-integration/session/tasksSnapshot.ts` 的 `serializeMonitorTask` 透传可选的 `maxEvents`、`idleTimeoutMs`、`cwd` 与 `recentEvents`（为空或缺失时省略）。运行中 Monitor 在默认快照中携带 `recentEvents`；已落定 Monitor 默认省略，只有显式 `includeMonitorEvents=true` 才返回（贯通 CLI 路由、ACP-HTTP 分发、ACP Agent、Bridge、SDK 与 Web Shell action）。全程不修改 `Session.ts`。
+- `packages/cli/src/acp-integration/session/tasksSnapshot.ts` 的 `serializeMonitorTask` 透传可选的 `maxEvents`、`idleTimeoutMs`、`cwd` 与 `recentEvents`（为空或缺失时省略）。运行中 Monitor 在环形缓冲非空时默认携带 `recentEvents`；已落定 Monitor 默认省略，只有显式 `includeMonitorEvents=true` 才返回（贯通 CLI 路由、ACP-HTTP 分发、ACP Agent、Bridge、SDK 与 Web Shell action）。全程不修改 `Session.ts`。
 
 ### 4. Web Shell 详情视图升级（`packages/web-shell/client/components/tasks/`）
 
 - **基于锚点的平滑计时（`useLiveRuntimeMs`）**：使用 `useSharedNow(status === 'running')` 结合快照同步锚点 `(baseRuntimeMs, syncedAt)` 按秒递增，运行中 1 秒走秒、终态即刻锁定，不受客户端/服务端时钟偏差或测试合成时间戳影响。
 - **`ShellTaskDetail`（`ShellTaskDetail.tsx`、`ShellRuntimeHealthStrip.tsx`、`ShellOutputViewer.tsx`）**：
-  - 顶部平滑 1 秒计时 + 健康状态条：进程状态徽标、CPU 累计耗时与采样增量（`+X ms`）、子进程树摘要（超过上限时显示 `N of M`）、基于 daemon `outputAgeMs` 的距上次输出静默时长（捕获输出仍为空时即使有重定向提示也保留 60 秒警告；重定向流已有捕获字节时抑制重复静默提示）。
+  - 顶部平滑 1 秒计时 + 健康状态条：进程状态徽标、CPU 累计耗时与采样增量（`+X ms`，凭 `processSampledAt` 跳过缓存复用读数）、子进程树摘要（超过上限时显示 `N of M`）、基于 daemon `outputAgeMs` 的独立静默时长与 60 秒告警（绝不被重定向提示抑制）。
   - 存在 `outputRedirectedTarget` 时展示提示条，说明命令包含指向该提示目标路径的 stdout 重定向。
-  - 输出区工具条：自动滚底/暂停跟随切换（用户上滚自动暂停，支持一键恢复跟随）、日志关键字实时过滤与高亮计数、截断时按需拉取更大尾部（`64 KiB`）、一键下载 `.log` / `.partial.log` 日志（截断时优先尝试拉取 `64 KiB` 尾部，失败则优雅回退下载当前已加载日志，仍截断时文件标记为 partial）。
+  - 输出区工具条：自动滚底/暂停跟随切换（用户上滚自动暂停，支持一键恢复跟随）、在展示清洗前归一化 CRLF 换行、日志关键字实时过滤与高亮计数、截断时按需拉取更大尾部（`64 KiB`）、一键下载 `.log` / `.partial.log` 日志（截断时优先尝试拉取 `64 KiB` 尾部，失败则优雅回退下载当前已加载日志，仍截断时文件标记为 partial）。
   - Stop 按钮在等待终态期间展示明确「正在停止…」过渡态，失败时清晰回退并报错。
   - 尊重 `useDaemonAvailability()` / `useDaemonAvailabilityController()`。
 - **`MonitorTaskDetail`（`MonitorTaskDetail.tsx`、`MonitorEventsViewer.tsx`）**：
-  - 独立 3 秒轮询（`actions.getTasks({ silent: true, includeMonitorEvents: true })`），尊重 `daemonAvailability`，防重叠请求，随会话/任务切换取消，进入终态自动停止轮询。
+  - 独立 3 秒轮询（`actions.getTasks({ silent: true, includeMonitorEvents: true })`），尊重 `daemonAvailability`，防重叠请求，随会话/任务切换取消，父级列表轮询下发缺省事件快照时保留已加载的 `recentEvents`，已结束事件按需拉取瞬时失败时提供重试按钮，进入终态自动停止轮询。
   - 补齐与 `ShellTaskDetail` 对等的元信息：`startedAt`、`endedAt`、平滑耗时、带复制按钮的 `command`、可选 `cwd`（带复制按钮）、`pid`、`exitCode`、`droppedLines`。
   - 展示 `eventCount / maxEvents` 配额进度条（`>= 80%` 警告高亮）、距上次事件静默时长与 1 秒刷新的 `idleTimeoutMs` 空闲超时倒计时。
   - 实时事件流面板：展示带时间戳的 `recentEvents`，支持自动跟随切换、关键字过滤高亮与一键复制；连接旧 daemon 无 `recentEvents` 时优雅降级提示。

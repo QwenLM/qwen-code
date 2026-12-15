@@ -37,6 +37,7 @@ export const MAX_CONCURRENT_MONITORS = 16;
 export const MAX_RETAINED_TERMINAL_MONITORS = 128;
 export const MAX_RECENT_MONITOR_EVENTS = 50;
 export const MAX_RECENT_MONITOR_EVENT_LINE_CHARS = 500;
+export const MAX_RECENT_MONITOR_EVENTS_BYTES = 8 * 1024;
 
 export interface MonitorRecentEvent {
   at: number;
@@ -254,8 +255,21 @@ export class MonitorRegistry {
         : safeRecentLine;
     entry.recentEvents ??= [];
     entry.recentEvents.push({ at: now, line: boundedRecentLine });
-    if (entry.recentEvents.length > MAX_RECENT_MONITOR_EVENTS) {
+    while (entry.recentEvents.length > MAX_RECENT_MONITOR_EVENTS) {
       entry.recentEvents.shift();
+    }
+    // Enforce aggregate UTF-8 byte budget alongside the event-count cap while
+    // always keeping at least the newest event.
+    let totalBytes = 0;
+    for (const ev of entry.recentEvents) {
+      totalBytes += Buffer.byteLength(ev.line, 'utf8');
+    }
+    while (
+      entry.recentEvents.length > 1 &&
+      totalBytes > MAX_RECENT_MONITOR_EVENTS_BYTES
+    ) {
+      const removed = entry.recentEvents.shift()!;
+      totalBytes -= Buffer.byteLength(removed.line, 'utf8');
     }
 
     this.emitNotification(entry, truncatedLine);

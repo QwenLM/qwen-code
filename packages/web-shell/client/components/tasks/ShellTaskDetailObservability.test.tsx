@@ -313,7 +313,7 @@ describe('ShellTaskDetail observability enhancements', () => {
     ).not.toBeNull();
   });
 
-  it('keeps the redirect notice but hides the duplicate quiet badge when a redirected stream has captured bytes', async () => {
+  it('keeps independent quiet badge and warning visible alongside the redirect notice', async () => {
     vi.useFakeTimers();
     const now = 1_700_000_600_000;
     vi.setSystemTime(now);
@@ -338,8 +338,39 @@ describe('ShellTaskDetail observability enhancements', () => {
       container.querySelector('[data-shell-redirected-notice="true"]')
         ?.textContent,
     ).toContain('/tmp/build.log');
-    expect(container.querySelector('[data-quiet-duration="true"]')).toBeNull();
-    expect(container.querySelector('[data-quiet-warning="true"]')).toBeNull();
+    expect(
+      container.querySelector('[data-quiet-duration="true"]')?.textContent,
+    ).toContain('1m 30s');
+    expect(
+      container.querySelector('[data-quiet-warning="true"]'),
+    ).not.toBeNull();
+  });
+
+  it('normalizes CRLF line endings before sanitizing so lines render without stray \\r escapes', async () => {
+    actions.getTaskRuntime.mockResolvedValue(
+      runtimeResponse({
+        outputBytes: 6,
+        outputTail: 'a\r\nb\r\n',
+      }),
+    );
+    const { container } = mount(makeShellTask({ status: 'completed' }));
+    await flush();
+    const pre = container.querySelector('pre[role="region"]');
+    expect(pre).not.toBeNull();
+    expect(pre!.textContent).not.toContain('\\r');
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Filter output…"]',
+    );
+    expect(input).not.toBeNull();
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      setter?.call(input, 'b');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(container.textContent).toContain('1/2 lines');
   });
 
   it('filters and highlights output, keeps the region accessible, loads 64 KB once, and downloads the log', async () => {
@@ -690,14 +721,16 @@ describe('ShellTaskDetail observability enhancements', () => {
     ).toContain('/tmp/\\u001b[31mwatch\\u0007.log');
   });
 
-  it('does not falsely report CPU idle on sub-2s cached tail loads and clears stale delta when tree CPU resets', async () => {
+  it('does not falsely report CPU idle on cached samples and clears stale delta when tree CPU resets', async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(1_700_000_000_000);
+    const t0 = 1_700_000_000_000;
+    vi.setSystemTime(t0);
     actions.getTaskRuntime
       .mockResolvedValueOnce(
         runtimeResponse({
           processState: 'R',
           cpuTimeMs: 4_000,
+          processSampledAt: t0,
           outputBytes: 30_000,
           outputTail: 'initial',
           outputTailTruncated: true,
@@ -707,6 +740,7 @@ describe('ShellTaskDetail observability enhancements', () => {
         runtimeResponse({
           processState: 'R',
           cpuTimeMs: 4_000,
+          processSampledAt: t0,
           outputBytes: 30_000,
           outputTail: 'initial + expanded',
           outputTailTruncated: false,
@@ -716,6 +750,7 @@ describe('ShellTaskDetail observability enhancements', () => {
         runtimeResponse({
           processState: 'R',
           cpuTimeMs: 4_500,
+          processSampledAt: t0 + 3_000,
           outputBytes: 30_000,
           outputTail: 'initial + expanded',
         }),
@@ -724,6 +759,7 @@ describe('ShellTaskDetail observability enhancements', () => {
         runtimeResponse({
           processState: 'S',
           cpuTimeMs: 300,
+          processSampledAt: t0 + 6_000,
           outputBytes: 30_000,
           outputTail: 'initial + expanded',
         }),

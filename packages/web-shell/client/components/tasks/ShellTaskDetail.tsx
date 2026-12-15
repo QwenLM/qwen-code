@@ -90,6 +90,7 @@ export function ShellTaskDetail({
     taskId: string;
     cpuTimeMs: number;
     sampledAt: number;
+    serverSampledAt?: number;
   } | null>(null);
   const mountedRef = useRef(true);
   const activeTaskIdRef = useRef(currentTask.id);
@@ -138,19 +139,53 @@ export function ShellTaskDetail({
       setRuntimeLoaded(true);
       runtimeSampledAtRef.current = sampledAt;
       const nextCpu = nextRuntime?.cpuTimeMs;
+      const serverSampledAt = nextRuntime?.processSampledAt;
       if (nextCpu !== undefined) {
         const prev = prevCpuRef.current;
         if (!prev || prev.taskId !== taskId) {
-          prevCpuRef.current = { taskId, cpuTimeMs: nextCpu, sampledAt };
+          prevCpuRef.current = {
+            taskId,
+            cpuTimeMs: nextCpu,
+            sampledAt,
+            serverSampledAt,
+          };
+        } else if (
+          serverSampledAt !== undefined &&
+          prev.serverSampledAt !== undefined &&
+          serverSampledAt === prev.serverSampledAt
+        ) {
+          // Exact server-side 2s cache hit: same underlying OS probe sample,
+          // so do not assert CPU activity or idleness from a zero-length delta.
+          return;
         } else if (nextCpu > prev.cpuTimeMs) {
           setCpuDeltaMs(nextCpu - prev.cpuTimeMs);
-          prevCpuRef.current = { taskId, cpuTimeMs: nextCpu, sampledAt };
+          prevCpuRef.current = {
+            taskId,
+            cpuTimeMs: nextCpu,
+            sampledAt,
+            serverSampledAt,
+          };
         } else if (nextCpu < prev.cpuTimeMs) {
           setCpuDeltaMs(undefined);
-          prevCpuRef.current = { taskId, cpuTimeMs: nextCpu, sampledAt };
-        } else if (sampledAt - prev.sampledAt >= HEALTH_CACHE_MIN_DELTA_MS) {
+          prevCpuRef.current = {
+            taskId,
+            cpuTimeMs: nextCpu,
+            sampledAt,
+            serverSampledAt,
+          };
+        } else if (
+          (serverSampledAt !== undefined &&
+            prev.serverSampledAt !== undefined &&
+            serverSampledAt !== prev.serverSampledAt) ||
+          sampledAt - prev.sampledAt >= HEALTH_CACHE_MIN_DELTA_MS
+        ) {
           setCpuDeltaMs(0);
-          prevCpuRef.current = { taskId, cpuTimeMs: nextCpu, sampledAt };
+          prevCpuRef.current = {
+            taskId,
+            cpuTimeMs: nextCpu,
+            sampledAt,
+            serverSampledAt,
+          };
         }
       }
     },

@@ -61,6 +61,7 @@ export const TASK_OBSERVABILITY_MESSAGES_EN: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': 'No events emitted yet.',
   'tasks.obs.monitorEventsUnsupported':
     'This daemon version does not expose the event buffer. Upgrade the daemon to inspect recent monitor events.',
+  'tasks.obs.monitorEventsLoadFailed': 'Could not load recent monitor events.',
   'tasks.obs.monitorCopyEvents': 'Copy events',
   'tasks.obs.monitorEventsCopied': 'Copied',
   'tasks.obs.monitorEventsFilterEmpty': 'No events match the current filter.',
@@ -111,6 +112,7 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': '暂无事件。',
   'tasks.obs.monitorEventsUnsupported':
     '当前 Daemon 版本未提供事件缓冲，升级后可查看最近事件流。',
+  'tasks.obs.monitorEventsLoadFailed': '无法加载最近事件流。',
   'tasks.obs.monitorCopyEvents': '复制事件',
   'tasks.obs.monitorEventsCopied': '已复制',
   'tasks.obs.monitorEventsFilterEmpty': '没有匹配当前关键字的事件。',
@@ -161,6 +163,7 @@ export const TASK_OBSERVABILITY_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': '暫無事件。',
   'tasks.obs.monitorEventsUnsupported':
     '目前 Daemon 版本未提供事件緩衝，升級後可檢視最近事件流。',
+  'tasks.obs.monitorEventsLoadFailed': '無法載入最近事件流。',
   'tasks.obs.monitorCopyEvents': '複製事件',
   'tasks.obs.monitorEventsCopied': '已複製',
   'tasks.obs.monitorEventsFilterEmpty': '沒有符合目前關鍵字的事件。',
@@ -212,6 +215,8 @@ export const TASK_OBSERVABILITY_MESSAGES_RU: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': 'Событий пока нет.',
   'tasks.obs.monitorEventsUnsupported':
     'Эта версия демона не передаёт буфер событий. Обновите демон для просмотра последних событий.',
+  'tasks.obs.monitorEventsLoadFailed':
+    'Не удалось загрузить последние события.',
   'tasks.obs.monitorCopyEvents': 'Копировать события',
   'tasks.obs.monitorEventsCopied': 'Скопировано',
   'tasks.obs.monitorEventsFilterEmpty': 'Нет событий, соответствующих фильтру.',
@@ -271,6 +276,7 @@ export const TASK_OBSERVABILITY_MESSAGES_AR: Record<string, MessageEntry> = {
   'tasks.obs.monitorEventsEmpty': 'لم تصدر أي أحداث بعد.',
   'tasks.obs.monitorEventsUnsupported':
     'لا يوفر إصدار الخدمة الحالي ذاكرة مؤقتة للأحداث. قم بالترقية لعرض الأحداث الأخيرة.',
+  'tasks.obs.monitorEventsLoadFailed': 'تعذر تحميل الأحداث الأخيرة.',
   'tasks.obs.monitorCopyEvents': 'نسخ الأحداث',
   'tasks.obs.monitorEventsCopied': 'تم النسخ',
   'tasks.obs.monitorEventsFilterEmpty':

@@ -16,6 +16,7 @@ import {
 import {
   MAX_RECENT_MONITOR_EVENT_LINE_CHARS,
   MAX_RECENT_MONITOR_EVENTS,
+  MAX_RECENT_MONITOR_EVENTS_BYTES,
   MAX_RETAINED_TERMINAL_MONITORS,
   MonitorRegistry,
   type MonitorNotificationMeta,
@@ -922,6 +923,26 @@ describe('MonitorRegistry', () => {
       expect(entry.recentEvents![entry.recentEvents!.length - 1]!.line).toBe(
         `event-${total}`,
       );
+    });
+
+    it('enforces MAX_RECENT_MONITOR_EVENTS_BYTES aggregate UTF-8 cap while keeping the newest event', () => {
+      const entry = reg('mon-bytes', { maxEvents: 100 });
+      const padding = 'y'.repeat(MAX_RECENT_MONITOR_EVENT_LINE_CHARS - 10);
+      for (let i = 1; i <= MAX_RECENT_MONITOR_EVENTS; i++) {
+        vi.advanceTimersByTime(10);
+        registry.emitEvent(
+          'mon-bytes',
+          `evt-${String(i).padStart(2, '0')}-${padding}`,
+        );
+      }
+      const events = entry.recentEvents!;
+      const totalBytes = events.reduce(
+        (sum, ev) => sum + Buffer.byteLength(ev.line, 'utf8'),
+        0,
+      );
+      expect(totalBytes).toBeLessThanOrEqual(MAX_RECENT_MONITOR_EVENTS_BYTES);
+      expect(events.length).toBeLessThan(MAX_RECENT_MONITOR_EVENTS);
+      expect(events[events.length - 1]!.line).toMatch(/^evt-50-/);
     });
   });
 });

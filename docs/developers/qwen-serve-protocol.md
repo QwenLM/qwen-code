@@ -3123,11 +3123,13 @@ optional and fall back to a flat list when they are absent.
 
 Monitor tasks may carry optional `cwd`, `maxEvents`, `idleTimeoutMs`, and a
 bounded `recentEvents` ring (`{ at, line }[]`, at most 50 sanitized entries).
-Running monitors include `recentEvents` in the default snapshot; settled
-monitors omit it unless the request passes `?includeMonitorEvents=true` (ACP
-`_qwen/session/tasks` parameter `includeMonitorEvents`) so a client with an
-open monitor detail panel can still inspect the final buffered events without
-re-sending settled rings on every list poll.
+Running monitors include `recentEvents` in the default snapshot once their
+bounded ring buffer (capped at 50 events and 8 KiB aggregate UTF-8 text) is
+non-empty; settled monitors omit it unless the request passes
+`?includeMonitorEvents=true` (ACP `_qwen/session/tasks` parameter
+`includeMonitorEvents`) so a client with an open monitor detail panel can still
+inspect the final buffered events without re-sending settled rings on every
+list poll.
 
 With `?includeSubSessions=true` (capability `session_sub_session_send`), the
 response also carries `subSessions`: the `sent` launches the daemon reports
@@ -3154,9 +3156,11 @@ re-read this route.
 
 ### `GET /session/:id/tasks/:taskId/runtime`
 
-On-demand detail for one shell task. `GET /session/:id/tasks` carries lifecycle
-facts only; this route reads the captured output file and probes the process
-tree, so an open detail panel asks for it separately.
+On-demand detail for one shell task. `GET /session/:id/tasks` carries task
+lifecycle metadata (plus bounded `recentEvents` rings for monitors as noted
+above), without reading shell output files or probing shell process trees; this
+route reads the captured output file and probes the process tree, so an open
+shell detail panel asks for it separately.
 
 The ACP method is `_qwen/session/task_runtime`, with `sessionId` and `taskId`
 parameters and an optional positive integer `tailBytes` (HTTP query
@@ -3192,6 +3196,7 @@ is sampled only while running):
       }
     ],
     "childProcessCount": 1,
+    "processSampledAt": 1700000001200,
     "outputRedirectedTarget": "/tmp/watch.log",
     "outputBytes": 65536,
     "outputModifiedAt": 1700000000000,
@@ -3249,10 +3254,13 @@ wrapper process. `processState` is a normalized active-state code (`R`, `S`,
 `D`, `T`, `Z`) chosen across the process tree; `cpuTimeMs` is cumulative
 process-tree CPU time; `childProcesses` is a bounded summary (at most five
 descendants) while `childProcessCount` reports the total descendant count.
-Process-tree samples are cached for a short minimum interval so repeated
-read-only polls (for example detail polling plus a download click) do not
-respawn the OS probe. `outputAgeMs` is the age of the captured file at sample
-time so clients do not compare browser and daemon clocks. `outputRedirectedTarget`
+Process-tree samples are cached for a short minimum interval (with in-flight
+single-flight deduplication) so repeated read-only polls (for example detail
+polling plus a download click) do not respawn the OS probe; `processSampledAt`
+reports the epoch ms when the process sample was collected so clients can
+distinguish fresh CPU samples from cached ones. `outputAgeMs` is the age of
+the captured file at sample time so clients do not compare browser and daemon
+clocks. `outputRedirectedTarget`
 is a purely static heuristic hint derived from the command string (it never
 opens or reads the target path), and `outputTail` is capped at the same 8 KiB
 limit used by the completion notification unless `?tailBytes=<positive-int>`

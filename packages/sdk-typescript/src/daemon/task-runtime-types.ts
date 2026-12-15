@@ -74,6 +74,7 @@ export interface DaemonSessionShellTaskRuntime {
   cpuTimeMs?: number;
   childProcesses?: DaemonSessionShellChildProcess[];
   childProcessCount?: number;
+  processSampledAt?: number;
   outputRedirectedTarget?: string;
   outputBytes?: number;
   outputModifiedAt?: number;

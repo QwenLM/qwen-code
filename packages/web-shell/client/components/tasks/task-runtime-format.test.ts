@@ -50,5 +50,13 @@ describe('task-runtime-format', () => {
       { at: 100, line: 'same' },
     ]);
     expect(new Set(duplicates).size).toBe(2);
+
+    // Length prefix keeps keys injective even when raw lines end in `#1`.
+    const adversarial = buildStableEventKeys([
+      { at: 1, line: 'a' },
+      { at: 1, line: 'a' },
+      { at: 1, line: 'a#1' },
+    ]);
+    expect(new Set(adversarial).size).toBe(3);
   });
 });
