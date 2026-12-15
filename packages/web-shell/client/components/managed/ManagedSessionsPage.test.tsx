@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isShellResultDisplay } from '@qwen-code/sdk/daemon';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { getManagedClientId } from './managed-session-storage';
+import { modelShortcutKey } from '../model-shortcuts';
 import { webcrypto } from 'node:crypto';
 import { pendingQuestion } from './managed-question.test-fixtures';
 import {
@@ -3121,6 +3122,17 @@ describe('ManagedSessionsPage', () => {
       workspaceId: 'session-workspace',
     });
     expect(mocks.editorProps?.sessionId).toBeUndefined();
+    const key = modelShortcutKey({
+      providerKey: provider.storageKey,
+      workspaceId: 'session-workspace',
+    })!;
+    expect(mocks.editorProps?.modelShortcutsKey).toBe(key);
+    expect(localStorage.getItem(key)).toBeNull();
+    await act(async () => {
+      mocks.editorProps!.onSelectModel!('B');
+      await flush();
+    });
+    expect(JSON.parse(localStorage.getItem(key)!).recent).toHaveLength(1);
   });
 
   it('uses the selected managed draft workspace for model picker content', async () => {

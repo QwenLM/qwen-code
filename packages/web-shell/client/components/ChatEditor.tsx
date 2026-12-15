@@ -116,7 +116,8 @@ import type {
   WebShellUnavailableModel,
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
-import { appendUnavailableComposerModels } from '../utils/composerModels';
+import { useModelShortcuts, type ModelShortcutItem } from './model-shortcuts';
+import { ModelShortcutRow, ModelShortcuts } from './ModelShortcuts';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
   VoiceStatusRevision,
@@ -383,6 +384,8 @@ interface ChatEditorProps {
   onOpenContextUsage?: () => void;
   contextUsageControls?: ContextCompressionControls;
   modelRefresh?: ModelRefreshState;
+  modelShortcutsKey?: string;
+  modelRoutes?: ReadonlyMap<string, string>;
   modelPickerScope?: Pick<
     WebShellModelPickerContext,
     'sessionId' | 'workspaceId' | 'workspaceCwd' | 'daemonBaseUrl'
@@ -833,7 +836,7 @@ function ModelIcon() {
   );
 }
 
-interface DropdownItem extends ToolbarDropdownItem {
+interface DropdownItem extends ToolbarDropdownItem, ModelShortcutItem {
   description?: string;
   icon?: ReactNode;
   disabled?: boolean;
@@ -1157,33 +1160,39 @@ function ToolbarPopover({
         </div>
       )}
       {pickerHeader}
-      {pickerContext && (
+      {pickerContext && !visibleItems[0]?.section && (
         <div className={styles.modelSectionTitle}>{t('model.section')}</div>
       )}
-      {visibleItems.map((item) => (
-        <ToolbarDropdownRow
+      {visibleItems.map((item, index) => (
+        <ModelShortcutRow
           key={JSON.stringify([scopeKey, item.id])}
           item={item}
-          activeId={activeId}
-          hasRichItems={hasRichItems}
-          hasCheckItems={hasCheckItems}
-          onSelect={(id) => {
-            selectionRef.current = true;
-            if (mobileSheet && !modePopover) {
-              setSubmenuOpen(false);
-              setSearchQuery('');
-              sheetFooterRef.current?.focus();
-              onSelect(id, 'sheet');
-              return;
-            }
-            onSelect(id);
-          }}
-          itemTooltipMount={itemTooltipMount}
-          itemTooltipSide={mobileSheet ? 'top' : undefined}
-          modelPicker={modelPicker}
-          pickerContext={pickerContext}
-          overlayRoot={overlayRoot}
-        />
+          previous={visibleItems[index - 1]}
+          mobile={mobileSheet}
+        >
+          <ToolbarDropdownRow
+            item={item}
+            activeId={activeId}
+            hasRichItems={hasRichItems}
+            hasCheckItems={hasCheckItems}
+            onSelect={(id) => {
+              selectionRef.current = true;
+              if (mobileSheet && !modePopover) {
+                setSubmenuOpen(false);
+                setSearchQuery('');
+                sheetFooterRef.current?.focus();
+                onSelect(id, 'sheet');
+                return;
+              }
+              onSelect(id);
+            }}
+            itemTooltipMount={itemTooltipMount}
+            itemTooltipSide={mobileSheet ? 'top' : undefined}
+            modelPicker={modelPicker}
+            pickerContext={pickerContext}
+            overlayRoot={overlayRoot}
+          />
+        </ModelShortcutRow>
       ))}
       {visibleItems.length === 0 && pickerContext && (
         <div className={styles.dropdownEmpty} role="status">
@@ -2149,6 +2158,8 @@ export const ChatEditor = memo(
       contextUsageControls,
       modelRefresh,
       modelPickerScope,
+      modelShortcutsKey,
+      modelRoutes,
       availableModels = [],
       unavailableModels,
       mountUnavailableModelTooltip,
@@ -3184,18 +3195,11 @@ export const ChatEditor = memo(
     }, [showWorkflowChip, handOffChipFocus]);
     const showModelAction = showToolbarAction('model');
     const showCommandAction = showToolbarAction('commands');
-    const modelItems = useMemo<DropdownItem[]>(
-      () =>
-        appendUnavailableComposerModels(availableModels, unavailableModels).map(
-          (m) => ({
-            id: m.id,
-            label: getModelDisplayName(m.label || m.id),
-            searchText: `${m.label ?? ''}\n${m.id}`,
-            disabled: m.disabled,
-            tooltip: m.tooltip,
-          }),
-        ),
-      [availableModels, unavailableModels],
+    const { items: modelItems, shortcuts } = useModelShortcuts(
+      onSelectModel ? modelShortcutsKey : undefined,
+      availableModels,
+      unavailableModels,
+      modelRoutes,
     );
 
     const handleModeSelect = useCallback(
@@ -4711,6 +4715,14 @@ export const ChatEditor = memo(
             <div ref={core.containerRef} data-web-shell-composer-editor />
           )}
         </div>
+        {showModelAction && !mobileModelSheet && !isSimple && (
+          <ModelShortcuts
+            items={shortcuts}
+            activeId={currentModel}
+            disabled={modelControlsDisabled}
+            onSelect={handleModelSelect}
+          />
+        )}
         {!welcomeComposer && controlsRow}
         <div
           ref={toolbarRef}

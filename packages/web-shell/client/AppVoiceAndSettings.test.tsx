@@ -24,6 +24,7 @@ import {
 } from './test/app-fixture';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
+import { modelShortcutKey } from './components/model-shortcuts';
 
 import type { DaemonProductSessionContext } from './daemon/session/types';
 
@@ -712,6 +713,25 @@ describe('App session callbacks', () => {
       );
     },
   );
+
+  it('does not promote a failed model selection to recents', async () => {
+    mockWorkspace.baseUrl = 'https://daemon.example';
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    const key = modelShortcutKey({
+      daemonBaseUrl: mockWorkspace.baseUrl,
+      workspaceCwd: '/tmp/project',
+    })!;
+    mockSessionActions.setModel.mockRejectedValueOnce(new Error('Denied'));
+    renderApp();
+    await flush();
+    act(() => testState.latestChatEditorProps?.onSelectModel?.('failed'));
+    await flush();
+    expect(mockSessionActions.setModel).toHaveBeenCalledWith('failed');
+    expect(localStorage.getItem(key)).toBeNull();
+    act(() => testState.latestChatEditorProps?.onSelectModel?.('accepted'));
+    await flush();
+    expect(JSON.parse(localStorage.getItem(key)!).recent).toHaveLength(1);
+  });
 
   it.each(['default(openai)', 'qwen-route:v1:opaque-route'])(
     'preserves the selected model route and display name after switching %s',
