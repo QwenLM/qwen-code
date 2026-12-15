@@ -48,6 +48,12 @@ const escapeRe = (value: string): string =>
   value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function expectIsolated(value: string, fragment: string) {
+  // The span matcher below only sees innermost isolates, so an extra enclosing
+  // LRI…PDI would leave the inner span clean while swallowing Arabic prose.
+  expect(
+    (value.match(/[\u2066\u2069]/g) ?? []).join(''),
+    'bidi isolates must not nest',
+  ).toMatch(/^(?:\u2066\u2069)*$/);
   const spans = [...value.matchAll(/\u2066([^\u2066\u2069]*)\u2069/g)]
     .map(([, span]) => span)
     .filter((span) => span.includes(fragment));
