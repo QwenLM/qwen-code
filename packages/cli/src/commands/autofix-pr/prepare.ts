@@ -625,6 +625,10 @@ function reconcileHistory(
   }
   if (copies.length === 0) return null;
   let merged: AutofixPrHistory = { ...copies[0]!.history };
+  const revisions: Record<string, string> = {};
+  for (const { history } of copies) {
+    Object.assign(revisions, history.commentRevisions ?? {});
+  }
   for (const { history } of copies.slice(1)) {
     merged = {
       ...merged,
@@ -643,6 +647,7 @@ function reconcileHistory(
   const newest = copies.reduce((a, b) =>
     b.mtimeMs > a.mtimeMs ? b : a,
   ).history;
+  Object.assign(revisions, newest.commentRevisions ?? {});
   const settledFloors = new Set(merged.rerunChecks ?? []);
   return {
     ...merged,
@@ -656,6 +661,9 @@ function reconcileHistory(
     ),
     deferredRuns: newest.deferredRuns ?? [],
     pendingPosts: newest.pendingPosts ?? [],
+    ...(Object.keys(revisions).length > 0
+      ? { commentRevisions: revisions }
+      : {}),
   };
 }
 
@@ -976,6 +984,9 @@ function runInPlacePrepare(
       pushedShas: [],
       handledCommentIds: history?.handledCommentIds ?? [],
       postedCommentIds: history?.postedCommentIds ?? [],
+      ...(history?.commentRevisions
+        ? { commentRevisions: history.commentRevisions }
+        : {}),
       ...(history
         ? {
             handledChecks: history.handledChecks,
@@ -1396,6 +1407,14 @@ export function runPrepare(args: PrepareArgs): void {
         existing?.handledCommentIds ?? history?.handledCommentIds ?? [],
       postedCommentIds:
         existing?.postedCommentIds ?? history?.postedCommentIds ?? [],
+      ...(existing?.commentRevisions || history?.commentRevisions
+        ? {
+            commentRevisions: {
+              ...(history?.commentRevisions ?? {}),
+              ...(existing?.commentRevisions ?? {}),
+            },
+          }
+        : {}),
       ...(history && !existing
         ? {
             handledChecks: history.handledChecks,

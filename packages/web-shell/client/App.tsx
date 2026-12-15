@@ -26288,7 +26288,7 @@ export function App({
       onCommitFollowup: clearFollowup,
     });
   const transcriptTail = useAsyncUserQuestionTail({
-    blocks,
+    blocks: getLatestBlocks(),
     sessionId: connection.sessionId,
     queuedPrompts,
     enqueuePrompt: rawEnqueuePrompt,
@@ -28908,6 +28908,9 @@ export function App({
                         }
                         onOpenSession={handleOpenSessionFromOverview}
                         currentSessionId={connection.sessionId ?? undefined}
+                        managedLocalOpsEnabled={
+                          managedAgentProvider !== undefined || undefined
+                        }
                       />
                     ) : activePanel === 'extensions' ? (
                       <ExtensionsManagerPage
