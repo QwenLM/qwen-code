@@ -30,7 +30,7 @@ const BACKGROUND_PATHS = [
   /^integration-tests\/helpers\/hosted-/,
   /^integration-tests\/vitest\.hosted\.config\.ts$/,
   /^scripts\/hosted-failsafe-shards\.json$/,
-  /^scripts\/(run-managed-agent-server-e2e\.ts|run-managed-pr-watch-e2e\.mjs|rocketmq-lite-broker\.sh)$/,
+  /^scripts\/(run-managed-agent-server-e2e\.ts|run-managed-pr-watch-e2e\.mjs|run-managed-local-smoke\.mjs|rocketmq-lite-broker\.sh)$/,
 ];
 
 export function managedAgentCoverage(paths) {

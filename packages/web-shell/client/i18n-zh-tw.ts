@@ -18,6 +18,7 @@ import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
+import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
 
 type MessageValue =
   | string
@@ -754,6 +755,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.list_directory': '列出檔案',
   'toolName.lsp': 'LSP',
   'toolName.ask_user_question': '詢問使用者',
+  'toolName.ask_user_question_async': '非同步詢問使用者',
+  'toolName.wait_for_user_input': '等待使用者回覆',
   'toolName.cron_create': '建立定時任務',
   'toolName.cron_list': '定時任務列表',
   'toolName.cron_delete': '刪除定時任務',
@@ -7229,4 +7232,5 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...SESSION_STACK_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
+  ...WORKTREE_LOCK_MESSAGES_ZH_TW,
 };

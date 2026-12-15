@@ -25,6 +25,7 @@ import type { WorkspaceRuntime } from '../../workspace-registry.js';
 import { WorktreeResetInvalidStateError } from '../../server/worktree-reset-errors.js';
 import { WorktreeRestoreUnavailableError } from '../../server/session-worktree-restore.js';
 import { acquireWorktreeOwnershipOp } from '../../server/worktree-ownership-op.js';
+import { sendTypedWorktreeCreateError } from '../session-worktree-create-error.js';
 import {
   assertAnyManagedRootContained,
   readRuntimeWorktreeRootForRoute,
@@ -945,23 +946,15 @@ export function registerSessionWorktreeHandoffRoutes(
               },
             );
             if (!created.success || !created.worktree) {
-              if (created.code === 'invalid_worktree_root') {
-                res.status(400).json({
-                  error: created.error ?? 'Invalid worktree.root setting',
-                  code: 'invalid_worktree_root',
+              if (
+                sendTypedWorktreeCreateError(res, created, {
+                  daemonLog,
+                  route,
+                  workspaceCwd,
+                  slug,
                   sessionId: storageSessionId,
-                });
-                return;
-              }
-              // An in-progress merge/rebase is a user-clearable state, not a
-              // daemon fault: surface the typed 409 here too (R13-2).
-              if (created.code === 'worktree_merge_in_progress') {
-                res.status(409).json({
-                  error:
-                    created.error ?? 'The workspace has an in-progress merge',
-                  code: 'worktree_merge_in_progress',
-                  sessionId: storageSessionId,
-                });
+                })
+              ) {
                 return;
               }
               const error = created.error ?? 'Failed to create worktree';

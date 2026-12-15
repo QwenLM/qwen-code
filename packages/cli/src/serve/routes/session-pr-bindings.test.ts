@@ -26,6 +26,7 @@ import { createWorkspaceGenerationGuard } from '../workspace-registry.js';
 import {
   hydrateSessionPrsForStatus,
   registerSessionPrBindingsRoutes,
+  resetWatchDetectionUnavailableWarningsForTesting,
 } from './session-pr-bindings.js';
 
 const watchMocks = vi.hoisted(() => ({
@@ -55,6 +56,7 @@ beforeEach(async () => {
   );
   process.env['QWEN_RUNTIME_DIR'] = runtimeDir;
   liveSessions = new Map();
+  resetWatchDetectionUnavailableWarningsForTesting();
   watchMocks.collectActivePrWatches.mockReset();
   watchMocks.collectActivePrWatches.mockResolvedValue(new Map());
 });
@@ -1250,6 +1252,101 @@ describe('GET /sessions/pr-bindings', () => {
     expect(lines).toContainEqual(
       expect.stringContaining('watch detection unavailable'),
     );
+  });
+
+  it('deduplicates watch detection unavailable warnings per workspace and re-arms on recovery', async () => {
+    const cwdA = await makeWorkspace();
+    const cwdB = await makeWorkspace();
+    await seedTranscript(cwdA, SESSION_A);
+    await seedBinding(cwdA, SESSION_A, [101], { role: 'verify' });
+    await seedTranscript(cwdB, SESSION_B);
+    await seedBinding(cwdB, SESSION_B, [202], { role: 'verify' });
+    let aFails = true;
+    watchMocks.collectActivePrWatches.mockImplementation(
+      async (cwd: string) => {
+        if (cwd === cwdA) return aFails ? undefined : new Map();
+        if (cwd === cwdB) return undefined;
+        return new Map();
+      },
+    );
+    const lines = captureStderr();
+    const unavailableCount = () =>
+      lines.filter((line) => line.includes('watch detection unavailable'))
+        .length;
+    const entryA = makeEntry(makeRuntime(cwdA));
+    const entryB = makeEntry(makeRuntime(cwdB));
+
+    const firstA = await fetchBindings([entryA]);
+    expect(firstA.bindings[0]?.prs[0]).not.toHaveProperty('watching');
+    expect(unavailableCount()).toBe(1);
+
+    // Sustained failure in the same workspace stays fail-open without spamming stderr.
+    const secondA = await fetchBindings([entryA]);
+    expect(secondA.bindings[0]?.prs[0]).not.toHaveProperty('watching');
+    expect(unavailableCount()).toBe(1);
+
+    // A second workspace has an independent latch: its failure logs even while A is latched.
+    const withBoth = await fetchBindings([entryA, entryB]);
+    expect(
+      withBoth.bindings.find((binding) => binding.sessionId === SESSION_B)
+        ?.prs[0],
+    ).not.toHaveProperty('watching');
+    expect(unavailableCount()).toBe(2);
+
+    // Recovery clears only A's latch; B stays latched.
+    aFails = false;
+    const recovered = await fetchBindings([entryA, entryB]);
+    expect(
+      recovered.bindings.find((binding) => binding.sessionId === SESSION_A)
+        ?.prs[0],
+    ).toEqual(expect.objectContaining({ number: 101, watching: false }));
+    expect(unavailableCount()).toBe(2);
+
+    // A later failure of A emits a fresh warning after recovery.
+    aFails = true;
+    await fetchBindings([entryA, entryB]);
+    expect(unavailableCount()).toBe(3);
+  });
+
+  it('clears the watch detection unavailable latch when a workspace loses all bindings', async () => {
+    const cwd = await makeWorkspace();
+    await seedTranscript(cwd, SESSION_A);
+    const prPath = await seedBinding(cwd, SESSION_A, [101], {
+      role: 'verify',
+    });
+    watchMocks.collectActivePrWatches.mockResolvedValue(undefined);
+    const lines = captureStderr();
+    const unavailableCount = () =>
+      lines.filter((line) => line.includes('watch detection unavailable'))
+        .length;
+    const entry = makeEntry(makeRuntime(cwd));
+
+    await fetchBindings([entry]);
+    expect(unavailableCount()).toBe(1);
+
+    // Empty bindings skip watch detection and clear the latch.
+    await fsp.rm(prPath, { force: true });
+    const empty = await fetchBindings([entry]);
+    expect(empty).toEqual({ partial: false, bindings: [] });
+    expect(watchMocks.collectActivePrWatches).toHaveBeenCalledTimes(1);
+
+    // Re-adding the binding and failing again logs a fresh warning.
+    await seedBinding(cwd, SESSION_A, [101], { role: 'verify' });
+    await fetchBindings([entry]);
+    expect(unavailableCount()).toBe(2);
+  });
+
+  it('skips watch detection when a workspace has no PR bindings', async () => {
+    const cwd = await makeWorkspace();
+    await seedTranscript(cwd, SESSION_A);
+    watchMocks.collectActivePrWatches.mockResolvedValue(undefined);
+    const lines = captureStderr();
+
+    const body = await fetchBindings([makeEntry(makeRuntime(cwd))]);
+
+    expect(body).toEqual({ partial: false, bindings: [] });
+    expect(watchMocks.collectActivePrWatches).not.toHaveBeenCalled();
+    expect(lines).toEqual([]);
   });
 
   it('leaves watching absent for an unparseable binding URL, even with an active watch', async () => {

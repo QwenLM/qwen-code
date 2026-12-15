@@ -6,6 +6,10 @@
 
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import {
+  sendSessionStatsConditional,
+  sendSessionTasksConditional,
+} from '../server/session-status-etag.js';
+import {
   isSessionStartupConfigError,
   parseSessionStartupConfig,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
@@ -80,6 +84,7 @@ import {
   SessionAttachmentUploadError,
 } from '@qwen-code/acp-bridge/sessionAttachments';
 import * as wtInit from './worktree-initial-cwd.js';
+import { sendTypedWorktreeCreateError } from './session-worktree-create-error.js';
 import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
@@ -2929,20 +2934,14 @@ export function registerSessionRoutes(
         });
         if (!wtResult.success || !wtResult.worktree) {
           wtInit.retireUnusedWorktreePreheat(runtime.bridge, coldPreheatHandle);
-          // An in-progress merge/rebase is a state the user can clear, not a
-          // daemon fault: answer a readable 409 rather than a 500 (R12-1).
-          if (wtResult.code === 'invalid_worktree_root') {
-            res.status(400).json({
-              error: wtResult.error ?? 'Invalid worktree.root setting',
-              code: 'invalid_worktree_root',
-            });
-            return;
-          }
-          if (wtResult.code === 'worktree_merge_in_progress') {
-            res.status(409).json({
-              error: wtResult.error ?? 'The workspace has an in-progress merge',
-              code: 'worktree_merge_in_progress',
-            });
+          if (
+            sendTypedWorktreeCreateError(res, wtResult, {
+              daemonLog,
+              route: 'POST /session',
+              workspaceCwd,
+              slug,
+            })
+          ) {
             return;
           }
           const error = wtResult.error ?? 'Failed to create worktree';
@@ -4321,25 +4320,14 @@ export function registerSessionRoutes(
                 );
                 if (!worktreeResult.success || !worktreeResult.worktree) {
                   await cleanupPrepared();
-                  // An in-progress merge/rebase is a user-clearable state, not
-                  // a daemon fault: surface the typed 409 here too, and keep
-                  // the service's refusal text rather than a generic one
-                  // (R13-2).
-                  if (worktreeResult.code === 'invalid_worktree_root') {
-                    res.status(400).json({
-                      error:
-                        worktreeResult.error ?? 'Invalid worktree.root setting',
-                      code: 'invalid_worktree_root',
-                    });
-                    return;
-                  }
-                  if (worktreeResult.code === 'worktree_merge_in_progress') {
-                    res.status(409).json({
-                      error:
-                        worktreeResult.error ??
-                        'The workspace has an in-progress merge',
-                      code: 'worktree_merge_in_progress',
-                    });
+                  if (
+                    sendTypedWorktreeCreateError(res, worktreeResult, {
+                      daemonLog,
+                      route: 'POST /session/:id/branch',
+                      workspaceCwd: runtime.workspaceCwd,
+                      slug,
+                    })
+                  ) {
                     return;
                   }
                   sendWorktreeFailure(
@@ -5210,11 +5198,12 @@ export function registerSessionRoutes(
     '/session/:id/stats',
     withOwnerReadSession(
       'GET /session/:id/stats',
-      async (_req, res, sessionId, runtime) => {
-        res
-          .status(200)
-          .set('Cache-Control', 'no-store')
-          .json(await runtime.bridge.getSessionStatsStatus(sessionId));
+      async (req, res, sessionId, runtime) => {
+        sendSessionStatsConditional(
+          req,
+          res,
+          await runtime.bridge.getSessionStatsStatus(sessionId),
+        );
       },
     ),
   );
@@ -5281,7 +5270,7 @@ export function registerSessionRoutes(
             runtime.trusted && req.query['includeWorkflows'] === 'true',
         });
         if (req.query['includeSubSessions'] !== 'true') {
-          res.status(200).json(status);
+          sendSessionTasksConditional(req, res, status);
           return;
         }
         // The daemon, not the child, follows these launches, so it lists
@@ -5296,7 +5285,7 @@ export function registerSessionRoutes(
         // A client that cannot tell a session on a linked daemon from one
         // here would open the wrong session, so those rows are opt-in.
         const includeRemote = req.query['includeRemoteSubSessions'] === 'true';
-        res.status(200).json({
+        sendSessionTasksConditional(req, res, {
           ...status,
           subSessions: (launcher?.listOutgoing(sessionId) ?? [])
             .filter((task) => includeRemote || task.daemonLink === undefined)
