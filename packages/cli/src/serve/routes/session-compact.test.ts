@@ -270,6 +270,7 @@ describe('session-compact routes', () => {
       SESSION_B,
       { compactable: true, archived: true },
     );
+    const before = (await fs.stat(filePath)).size;
     const { app } = buildApp([primaryRuntime(), secondaryRuntime()]);
     const res = await request(app)
       .post(
@@ -278,7 +279,67 @@ describe('session-compact routes', () => {
       .send({});
     expect(res.status).toBe(200);
     expect(res.body.status).toBe('compacted');
-    expect(await fs.stat(filePath)).toBeTruthy();
+    const after = await fs.stat(filePath);
+    expect(after.size).toBe(res.body.afterBytes);
+    expect(after.size).toBeLessThan(before);
+    const location = await Storage.runWithResolvedRuntimeBaseDir(
+      runtimeBaseDir,
+      () =>
+        new SessionService(wsB, { runtimeBaseDir }).getSessionLocation(
+          SESSION_B,
+        ),
+    );
+    expect(location).toBe('archived');
+    const activePath = await Storage.runWithResolvedRuntimeBaseDir(
+      runtimeBaseDir,
+      async () =>
+        path.join(
+          new SessionService(wsB, {
+            runtimeBaseDir,
+          }).getChatsDirForArchiveState('active'),
+          `${SESSION_B}.jsonl`,
+        ),
+    );
+    await expect(fs.stat(activePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('rejects a present non-boolean dryRun with 400 and leaves the transcript alone', async () => {
+    const filePath = await writePersistedSession(
+      runtimeBaseDir,
+      wsB,
+      SESSION_B,
+      { compactable: true },
+    );
+    const before = await fs.readFile(filePath, 'utf8');
+    const { app } = buildApp([primaryRuntime(), secondaryRuntime()]);
+    for (const route of [
+      `/workspaces/${encodeURIComponent(wsB)}/session/${SESSION_B}/compact`,
+      `/session/${SESSION_B}/compact`,
+    ]) {
+      const res = await request(app).post(route).send({ dryRun: 'true' });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('invalid_dry_run');
+    }
+    expect(await fs.readFile(filePath, 'utf8')).toBe(before);
+  });
+
+  it('returns workspace_runtime_unavailable when the session lives in a draining workspace', async () => {
+    const secondary = secondaryRuntime();
+    const { app, registry } = buildApp([primaryRuntime(), secondary]);
+    expect(registry.beginDrain(secondary)).toBe(true);
+    const filePath = await writePersistedSession(
+      runtimeBaseDir,
+      wsB,
+      SESSION_B,
+      { compactable: true },
+    );
+    const before = await fs.readFile(filePath, 'utf8');
+    const res = await request(app)
+      .post(`/session/${SESSION_B}/compact`)
+      .send({});
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('workspace_runtime_unavailable');
+    expect(await fs.readFile(filePath, 'utf8')).toBe(before);
   });
 
   it('returns 409 session_busy for a live session and leaves the bytes alone', async () => {

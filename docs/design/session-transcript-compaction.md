@@ -67,6 +67,12 @@ This PR does **not** touch:
 - Archived-session pre-checks in `sessionService.loadArchivedSession`: an
   archived transcript over the caller's `maxBytes` still raises 413 before the
   restore read. Archived sessions heal through the explicit CLI/REST surface.
+- Restore reads (`readSessionRestoreTranscript` behind CLI `/resume`, ACP
+  `loadSession`, and daemon `/load`): their `maxBytes` budgets are at most
+  256 MiB, far below the 1 GiB heal threshold, and a rename-based heal would
+  change the inode that `loadSessionFromState` asserts against its pre-read
+  archive identity. The restore path is deliberately not wrapped;
+  `sessionService.ts` is unchanged.
 
 ## Proposed solution
 
@@ -83,8 +89,10 @@ gate:
 1. Acquire `SessionWriterLease` (`reclaimPolicy: 'local'`,
    `takeoverPolicy: 'never'`). A held or sealed lease, or a lock whose ownership
    cannot be verified, returns `{ status: 'busy' }` — a live session is never
-   rewritten. Then take `acquireSessionArchiveWriteLock` and assert the archive
-   generation, so a legacy recorder cannot move the pathname underneath.
+   rewritten. Then take `acquireSessionArchiveWriteLock`, read the archive
+   generation, and assert it once (this also rejects a transcript already
+   present under `archive/`). That captured generation is asserted again right
+   before the rename, so an advance between plan and replace aborts as `busy`.
 2. Plan: strip **every** inline `system:attribution_snapshot`; strip
    `system:custom_title` / `system:session_source` re-anchor duplicates whose
    value equals the newest anchor of that subtype, keeping the newest one.
@@ -94,11 +102,13 @@ gate:
    other subtype's removals. If it would drift out, that subtype is left intact.
    Anchors with a different value are never stripped.
 4. Rewrite to a same-directory `.compact-<uuid>.tmp` (never `.jsonl`, so no
-   directory scanner mistakes it for a session). Retained lines that are not
-   rewired are emitted **byte-for-byte**; a rewired line only substitutes the
-   `parentUuid` token. A `parentUuid` pointing at a removed node folds along the
-   removed chain to the nearest retained ancestor, with a visited set against
-   cycles. The source's trailing-newline state is reproduced.
+   directory scanner mistakes it for a session). Stale `.compact-*.tmp` files
+   older than 10 minutes (crashed processes) are reaped when a compaction
+   starts. Retained lines that are not rewired are emitted **byte-for-byte**; a
+   rewired line only substitutes the `parentUuid` token. A `parentUuid` pointing
+   at a removed node folds along the removed chain to the nearest retained
+   ancestor, with a visited set against cycles. The source's trailing-newline
+   state is reproduced.
 5. Fail-closed reference guard: a removed uuid may appear in a retained line
    only as its single top-level `parentUuid`. Any other occurrence aborts the
    whole rewrite (`status: 'unsafe'`) rather than silently breaking a reference
@@ -107,13 +117,17 @@ gate:
    dangling `parentUuid`, and a record-type census identical to the source minus
    exactly the stripped records.
 7. Migrate the **last legal** attribution snapshot to `<sid>.attribution.json`
-   via `writeSessionAttributionSidecarAsync` when no sidecar exists yet. This
+   via `writeSessionAttributionSidecarAsync` when no sidecar exists yet, then
+   require the sidecar to exist as a regular file: the sidecar writer silently
+   skips payloads above its 16 MiB cap, and that skip aborts as `unsafe`. This
    happens after the rewrite proved safe and before the replace, so a refusal
-   leaves no sidecar behind and the attribution survives the loss of the inline
-   records.
+   leaves no sidecar behind. Only that HEAD snapshot survives: a checkpoint fork
+   (`atRecordId`) of a compacted legacy transcript inherits no attribution,
+   matching a sidecar-era session, which keeps no per-turn inline history.
 8. Re-check the source `size`/`mtimeMs`/`dev`/`ino`, optionally copy a full
-   backup into `backupDir`, then atomically `rename` the temp over the source
-   with the original permission bits. Failures clean the temp file up.
+   backup into `backupDir`, assert the archive generation captured in step 1
+   again, then atomically `rename` the temp over the source with the original
+   permission bits. Failures clean the temp file up.
 
 `tryAutoCompactOversizedTranscript(options)` coordinates per canonical path with
 a single-flight map. It acts only when the file is over the cap, the probe finds
@@ -132,12 +146,9 @@ caller rethrows the original 413 instead of looping.
   `lastUpdated` from the built index, so a healed read issues a token describing
   the bytes that actually exist (a no-op on the unhealed path, where the reader
   already verified they match).
-- `session-restore-transcript.ts`: `readSessionRestoreTranscript` accepts the
-  runtime base dir and wraps its read in `withTranscriptRestoreAutoCompact`,
-  covering CLI `/resume`, ACP `loadSession`, and daemon `/load`.
 
-Both wirings keep the file-size ratchet: the reader stays under its 7368-line
-ceiling and `sessionService.ts` under 7324.
+The reader wiring keeps the file-size ratchet: the reader stays under its
+7368-line ceiling and `sessionService.ts` under 7324.
 
 ### CLI: `qwen sessions compact`
 
@@ -153,15 +164,18 @@ registry re-exported by `serve/capabilities.ts`, with a `legacy` parity row).
 
 - `POST /workspaces/:workspace/session/:id/compact`
 - `POST /session/:id/compact` (optional body `{ workspace?, cwd? }` or
-  `?workspace=...`; without a selector the persisted owner is resolved across
-  managed runtimes, never the primary runtime by default)
+  `?workspace=...`; without a selector the live owner is tried first, then the
+  persisted owner is resolved across **active** managed entries — never the
+  primary runtime by default, and a session found only in a non-active entry
+  returns `503 workspace_runtime_unavailable`)
 
 Ownership is `persisted-workspace`. Unknown, untrusted, draining, and removed
 workspaces follow the shared workspace failure semantics and never fall back to
 primary. The mutation gate runs strict, and the rewrite is serialized through
 `SessionArchiveCoordinator.runSharedMany`.
 
-Request body (optional): `{ dryRun?: boolean }`.
+Request body (optional): `{ dryRun?: boolean }`. A present non-boolean `dryRun`
+returns `400 invalid_dry_run` and leaves the transcript untouched.
 
 `200 OK`:
 
@@ -197,7 +211,12 @@ Per runtime base it scans the active and archive chats directories for
 non-live transcripts at or above 512 MiB that still carry reclaimable inline
 snapshots, and rewrites **at most two per pass**. Busy writers and unreclaimable
 files are skipped silently; a refusal never aborts the remaining candidates.
-The pass runs on the existing 24 h housekeeping cycle.
+Each runtime base's sweep is wrapped in `runThrottledOnce` with a
+`.transcript-compact-<hash>` marker under the global Qwen dir, so restarts
+within 24 h do not re-stream the corpus; the marker participates in the
+first-pass catch-up delay check. Stale `.compact-*.tmp` scratch files are reaped
+in every chats directory outside the two-rewrite budget. The pass runs on the
+existing 24 h housekeeping cycle.
 
 ## Design decisions and rationale
 
@@ -242,10 +261,13 @@ The pass runs on the existing 24 h housekeeping cycle.
 ## Validation plan
 
 - Unit: compactor (census, folding, tail guard, reference guard, sidecar
-  migration, mode preservation, backup, dry-run, busy, single-flight, retry
-  semantics), route (contract body, 409/404/422, workspace failure semantics,
-  selectors), housekeeping sweep (threshold, live exclusion, per-pass cap),
-  CLI command (selection, JSON shape, exit codes).
+  migration and oversized-snapshot refusal, archive-generation fence, stale
+  temp reaping, mode preservation, backup, dry-run, busy, single-flight, retry
+  semantics), reader (heal on `readPage` with replaced-file tokens), route
+  (contract body, 409/404/422, `400 invalid_dry_run`, draining workspace 503,
+  workspace failure semantics, selectors), housekeeping sweep (threshold, live
+  exclusion, per-pass cap, throttle marker, stale temp reaping), CLI command
+  (selection, JSON shape, exit codes).
 - `npm run build && npm run typecheck`, the TS file-size ratchet, lint/format.
 - Real environment: an isolated `qwen serve` with a synthetic >1 GiB transcript
   carrying inline snapshots and `parentUuid` chains; assert the qualified

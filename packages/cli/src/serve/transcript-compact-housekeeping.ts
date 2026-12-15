@@ -4,11 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   compactSessionTranscript,
   inspectSessionTranscriptCompaction,
+  reapStaleCompactionTemps,
 } from '@qwen-code/qwen-code-core/services/session-transcript-compactor.js';
 
 /** Preventive threshold: half the 1 GiB index cap, before a session bricks. */
@@ -18,6 +20,19 @@ export const TRANSCRIPT_COMPACT_MAX_PER_PASS = 2;
 
 const SESSION_TRANSCRIPT_NAME =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i;
+const TRANSCRIPT_COMPACT_MARKER = '.transcript-compact';
+
+/** Throttle marker for one runtime base's transcript-compact sweep. */
+export function getTranscriptCompactMarkerPath(
+  qwenDir: string,
+  runtimeBaseDir: string,
+): string {
+  const key = createHash('sha256')
+    .update(runtimeBaseDir)
+    .digest('hex')
+    .slice(0, 16);
+  return join(qwenDir, `${TRANSCRIPT_COMPACT_MARKER}-${key}`);
+}
 
 export interface TranscriptCompactSweepOptions {
   /** Chats directories (active and archive) of one runtime base. */
@@ -46,6 +61,11 @@ export async function runTranscriptCompactSweep(
   options: TranscriptCompactSweepOptions,
 ): Promise<TranscriptCompactSweepResult> {
   const minBytes = options.minBytes ?? TRANSCRIPT_COMPACT_MIN_BYTES;
+  // Reap crash leftovers first, outside the rewrite budget: a pass that
+  // exhausts its quota must still clear stale scratch files in every dir.
+  for (const chatsDir of options.chatsDirs) {
+    await reapStaleCompactionTemps(chatsDir);
+  }
   let scanned = 0;
   let compacted = 0;
   let savedBytes = 0;

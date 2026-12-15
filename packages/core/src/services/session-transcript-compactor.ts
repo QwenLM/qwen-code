@@ -41,6 +41,14 @@ const debugLogger = createDebugLogger('SESSION_TRANSCRIPT_COMPACTOR');
  */
 const METADATA_TAIL_WINDOW_BYTES = 64 * 1024;
 const READ_CHUNK_BYTES = 64 * 1024;
+/** Temp files older than this belong to a crashed process and are reaped. */
+const COMPACT_TEMP_STALE_MS = 10 * 60 * 1000;
+const COMPACT_TEMP_PATTERN =
+  /^\.compact-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/i;
+let maxIndexBytesForTest: number | undefined;
+function maxIndexBytes(): number {
+  return maxIndexBytesForTest ?? SESSION_TRANSCRIPT_MAX_INDEX_BYTES;
+}
 /** Fail closed rather than buffer an unbounded single line in the daemon. */
 const MAX_COMPACT_LINE_BYTES = 64 * 1024 * 1024;
 const UUID_TOKEN_PATTERN =
@@ -168,8 +176,10 @@ function anchorValueKey(subtype: string, payload: unknown): string | undefined {
 
 /**
  * Byte-exact line framing. The callback receives the line without its
- * terminator plus its half-open byte range; the return value reports whether
- * the source ended with a newline so the rewrite can reproduce it.
+ * terminator plus its terminator-inclusive half-open byte range, so the ranges
+ * partition the file and `end - start` is exactly what removing the line saves;
+ * the return value reports whether the source ended with a newline so the
+ * rewrite can reproduce it.
  */
 async function forEachSourceLine(
   filePath: string,
@@ -212,7 +222,7 @@ async function forEachSourceLine(
         if (pendingBytes > MAX_COMPACT_LINE_BYTES) {
           throw new Error('Transcript line exceeds the compaction line budget');
         }
-        await flushLine(position + i);
+        await flushLine(position + i + 1);
         segmentStart = i + 1;
       }
       if (segmentStart < bytesRead) {
@@ -557,6 +567,38 @@ function tempTranscriptPath(filePath: string): string {
 }
 
 /**
+ * Remove scratch transcripts a crashed compaction left behind. Fresh temps
+ * belong to a running compaction, so only files older than `staleMs` are
+ * reaped. Best-effort; returns how many files were removed.
+ */
+export async function reapStaleCompactionTemps(
+  chatsDir: string,
+  staleMs = COMPACT_TEMP_STALE_MS,
+): Promise<number> {
+  let entries: string[];
+  try {
+    entries = await fsp.readdir(chatsDir);
+  } catch {
+    return 0;
+  }
+  const cutoff = Date.now() - staleMs;
+  let removed = 0;
+  for (const entry of entries) {
+    if (!COMPACT_TEMP_PATTERN.test(entry)) continue;
+    const candidate = path.join(chatsDir, entry);
+    try {
+      const stats = await fsp.lstat(candidate);
+      if (!stats.isFile() || stats.mtimeMs > cutoff) continue;
+      await fsp.rm(candidate, { force: true });
+      removed += 1;
+    } catch {
+      // Another process may have reaped it first.
+    }
+  }
+  return removed;
+}
+
+/**
  * Lossless compaction of one historical transcript. Never touches a session
  * whose writer lease is held: the lease is the exclusive gate, and the legacy
  * archive write lock plus its generation fence additionally serialize the
@@ -595,13 +637,12 @@ export async function compactSessionTranscript(
   }
 
   let archiveLock: { assertHeld(): void; release(): Promise<void> } | undefined;
+  let archiveGeneration: string | undefined;
   try {
     try {
       archiveLock = await acquireSessionArchiveWriteLock(filePath);
-      assertSessionArchiveGeneration(
-        filePath,
-        readSessionArchiveGeneration(filePath),
-      );
+      archiveGeneration = readSessionArchiveGeneration(filePath);
+      assertSessionArchiveGeneration(filePath, archiveGeneration);
     } catch (error) {
       warn(
         options,
@@ -609,6 +650,7 @@ export async function compactSessionTranscript(
       );
       return emptyResult('busy', stats.size);
     }
+    await reapStaleCompactionTemps(path.dirname(filePath));
     const plan = await planCompaction(filePath, stats);
     if (plan.removed.size === 0) {
       return emptyResult('already_compact', stats.size);
@@ -668,8 +710,11 @@ export async function compactSessionTranscript(
         return emptyResult('unsafe', stats.size);
       }
       // Migrate only after the rewrite proved safe, so a refused compaction
-      // leaves no sidecar behind, and before the replace, so the attribution
-      // survives the loss of the inline snapshots.
+      // leaves no sidecar behind, and before the replace, so the newest
+      // attribution snapshot survives the loss of the inline records. Only
+      // that HEAD snapshot moves: a checkpoint fork (`atRecordId`) of a
+      // compacted legacy transcript inherits no attribution, the same as a
+      // sidecar-era session, which keeps no per-turn inline history.
       if (plan.lastAttributionSnapshot !== undefined) {
         const sidecarPath = sessionAttributionSidecarPath(
           path.dirname(filePath),
@@ -686,6 +731,12 @@ export async function compactSessionTranscript(
               plan.lastAttributionSnapshot,
               { assertCanCommit: () => archiveLock?.assertHeld() },
             );
+            const sidecarStats = await fsp
+              .lstat(sidecarPath)
+              .catch(() => undefined);
+            if (!sidecarStats?.isFile()) {
+              throw new Error('attribution sidecar was not written');
+            }
             migratedAttributionSidecar = true;
           } catch (error) {
             warn(
@@ -719,6 +770,15 @@ export async function compactSessionTranscript(
             `${options.sessionId}.${Date.now()}.jsonl`,
           ),
         );
+      }
+      try {
+        assertSessionArchiveGeneration(filePath, archiveGeneration);
+      } catch (error) {
+        warn(
+          options,
+          `transcript compaction aborted for ${options.sessionId}: archive generation changed during the rewrite: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return emptyResult('busy', stats.size);
       }
       await fsp.rename(tempPath, filePath);
     } finally {
@@ -757,7 +817,7 @@ export async function inspectSessionTranscriptCompaction(
   const plan = await planCompaction(resolved, stats);
   return {
     fileBytes: stats.size,
-    overIndexCap: stats.size > SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+    overIndexCap: stats.size > maxIndexBytes(),
     attributionSnapshotCount: plan.attributionSnapshotCount,
     attributionSnapshotBytes: plan.attributionSnapshotBytes,
     redundantReanchorCount: plan.redundantReanchorCount,
@@ -784,14 +844,12 @@ export async function tryAutoCompactOversizedTranscript(
   const task = (async (): Promise<boolean> => {
     try {
       const stats = await fsp.stat(key);
-      if (!stats.isFile() || stats.size <= SESSION_TRANSCRIPT_MAX_INDEX_BYTES) {
+      const cap = maxIndexBytes();
+      if (!stats.isFile() || stats.size <= cap) {
         return false;
       }
       const inspection = await inspectSessionTranscriptCompaction(key);
-      if (
-        !inspection.canCompact ||
-        inspection.estimatedAfterBytes >= SESSION_TRANSCRIPT_MAX_INDEX_BYTES
-      ) {
+      if (!inspection.canCompact || inspection.estimatedAfterBytes >= cap) {
         return false;
       }
       const result = await compactSessionTranscript({
@@ -826,16 +884,13 @@ export function assertTranscriptSnapshotIndexable(
   sessionId: string,
   snapshotSize: number,
 ): void {
-  if (snapshotSize <= SESSION_TRANSCRIPT_MAX_INDEX_BYTES) return;
+  const cap = maxIndexBytes();
+  if (snapshotSize <= cap) return;
   debugLogger.warn(
     `index rejected: snapshot too large session=${sessionId} ` +
-      `snapshotSize=${snapshotSize} max=${SESSION_TRANSCRIPT_MAX_INDEX_BYTES}`,
+      `snapshotSize=${snapshotSize} max=${cap}`,
   );
-  throw new SessionTranscriptTooLargeError(
-    sessionId,
-    snapshotSize,
-    SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
-  );
+  throw new SessionTranscriptTooLargeError(sessionId, snapshotSize, cap);
 }
 
 export interface AutoCompactSnapshotParams {
@@ -897,23 +952,15 @@ export async function withTranscriptAutoCompact<
   }
 }
 
-/**
- * Restore-path heal: the caller re-reads the whole transcript from scratch, so
- * no frozen snapshot identity has to be refreshed.
- */
-export async function withTranscriptRestoreAutoCompact<T>(
-  filePath: string,
-  runtimeBaseDir: string | undefined,
-  read: () => Promise<T>,
-): Promise<T> {
-  try {
-    return await read();
-  } catch (error) {
-    return retryAfterSnapshotHeal(filePath, runtimeBaseDir, error, read);
-  }
-}
-
-/** Test seam: drop the single-flight coordination map. */
+/** Test seam: drop the single-flight coordination map and cap override. */
 export function resetSessionTranscriptAutoCompactForTest(): void {
   autoCompactInFlight.clear();
+  maxIndexBytesForTest = undefined;
+}
+
+/** Test seam: lower the index cap so heal-decision fixtures stay small. */
+export function setSessionTranscriptMaxIndexBytesForTest(
+  maxBytes: number | undefined,
+): void {
+  maxIndexBytesForTest = maxBytes;
 }

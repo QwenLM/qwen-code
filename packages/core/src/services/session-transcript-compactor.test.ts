@@ -5,28 +5,53 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The real index cap is 1 GiB; lowering it here keeps the heal-decision unit
-// fixtures small while exercising the exact production predicate.
-const { TEST_INDEX_CAP } = vi.hoisted(() => ({ TEST_INDEX_CAP: 64 * 1024 }));
-vi.mock('./session-transcript-reader.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('./session-transcript-reader.js')>();
-  return { ...actual, SESSION_TRANSCRIPT_MAX_INDEX_BYTES: TEST_INDEX_CAP };
+// The real index cap is 1 GiB; lowering it through the test seam keeps the
+// heal-decision unit fixtures small while exercising the same predicate.
+const TEST_INDEX_CAP = 64 * 1024;
+
+const fsHooks = vi.hoisted(() => ({
+  beforeCopyFile: undefined as (() => void | Promise<void>) | undefined,
+}));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    copyFile: async (...args: Parameters<typeof actual.copyFile>) => {
+      const hook = fsHooks.beforeCopyFile;
+      if (hook) {
+        fsHooks.beforeCopyFile = undefined;
+        await hook();
+      }
+      return actual.copyFile(...args);
+    },
+  };
 });
 
 import {
   compactSessionTranscript,
   inspectSessionTranscriptCompaction,
   resetSessionTranscriptAutoCompactForTest,
+  setSessionTranscriptMaxIndexBytesForTest,
   tryAutoCompactOversizedTranscript,
   withTranscriptAutoCompact,
 } from './session-transcript-compactor.js';
-import { readSessionAttributionSidecarAsync } from './session-attribution-sidecar.js';
+import {
+  copyForkAttributionSidecar,
+  readSessionAttributionSidecarAsync,
+} from './session-attribution-sidecar.js';
+import { advanceSessionArchiveGeneration } from './session-archive-write-fence.js';
 import { SessionTranscriptTooLargeError } from './session-transcript-reader.js';
 import { SessionWriterLease } from './session-writer-lease.js';
 
@@ -54,10 +79,14 @@ beforeEach(async () => {
     filePath: join(chatsDir, `${SESSION_ID}.jsonl`),
     runtimeBaseDir,
   };
+  fsHooks.beforeCopyFile = undefined;
   resetSessionTranscriptAutoCompactForTest();
+  setSessionTranscriptMaxIndexBytesForTest(TEST_INDEX_CAP);
 });
 
 afterEach(async () => {
+  fsHooks.beforeCopyFile = undefined;
+  resetSessionTranscriptAutoCompactForTest();
   await rm(fixture.root, { recursive: true, force: true });
 });
 
@@ -274,10 +303,12 @@ describe('compactSessionTranscript', () => {
       join(fixture.chatsDir, `${SESSION_ID}.attribution.json`),
     );
     expect(sidecar?.snapshot.promptCount).toBe(2);
-    const mode = (
-      await stat(join(fixture.chatsDir, `${SESSION_ID}.attribution.json`))
-    ).mode;
-    expect(mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') {
+      const mode = (
+        await stat(join(fixture.chatsDir, `${SESSION_ID}.attribution.json`))
+      ).mode;
+      expect(mode & 0o777).toBe(0o600);
+    }
   });
 
   it('keeps an existing sidecar untouched', async () => {
@@ -299,7 +330,9 @@ describe('compactSessionTranscript', () => {
     const { chmod } = await import('node:fs/promises');
     await chmod(fixture.filePath, 0o640);
     await compactSessionTranscript(compactOptions());
-    expect((await stat(fixture.filePath)).mode & 0o777).toBe(0o640);
+    if (process.platform !== 'win32') {
+      expect((await stat(fixture.filePath)).mode & 0o777).toBe(0o640);
+    }
   });
 
   it('returns already_compact and leaves the bytes alone', async () => {
@@ -487,6 +520,147 @@ describe('compactSessionTranscript', () => {
     expect(after).toHaveLength(1);
     expect(after[0]!['parentUuid']).toBeNull();
   });
+
+  it('counts a stripped first line terminator-inclusive and predicts the exact after size', async () => {
+    const snapUuid = randomUUID();
+    const snap = attribution(snapUuid, null, 1);
+    const snapLine = JSON.stringify(snap);
+    await writeFixture([
+      snap,
+      record(randomUUID(), null),
+      record(randomUUID(), null),
+    ]);
+    const inspection = await inspectSessionTranscriptCompaction(
+      fixture.filePath,
+    );
+    expect(inspection.attributionSnapshotBytes).toBe(
+      Buffer.byteLength(snapLine) + 1,
+    );
+    expect(inspection.estimatedAfterBytes).toBe(
+      inspection.fileBytes - inspection.attributionSnapshotBytes,
+    );
+    const result = await compactSessionTranscript(compactOptions());
+    expect(result.status).toBe('compacted');
+    expect(result.rewiredParentUuids).toBe(0);
+    expect(result.afterBytes).toBe(inspection.estimatedAfterBytes);
+    expect((await stat(fixture.filePath)).size).toBe(
+      inspection.estimatedAfterBytes,
+    );
+  });
+
+  it('refuses when the newest snapshot exceeds the sidecar cap and cannot be migrated', async () => {
+    const { records } = chainFixture();
+    const tail = record(randomUUID(), null);
+    const bigSnapshot = systemRecord(
+      randomUUID(),
+      tail['uuid'] as string,
+      'attribution_snapshot',
+      {
+        snapshot: {
+          type: 'attribution-snapshot',
+          version: 1,
+          surface: 'cli',
+          fileStates: {},
+          promptCount: 3,
+          promptCountAtLastCommit: 0,
+          padding: 'x'.repeat(16 * 1024 * 1024),
+        },
+      },
+    );
+    await writeFixture([...records, tail, bigSnapshot]);
+    const before = await readFile(fixture.filePath, 'utf8');
+    const result = await compactSessionTranscript(compactOptions());
+    expect(result.status).toBe('unsafe');
+    expect(await readFile(fixture.filePath, 'utf8')).toBe(before);
+    const { access, readdir } = await import('node:fs/promises');
+    await expect(
+      access(join(fixture.chatsDir, `${SESSION_ID}.attribution.json`)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(
+      (await readdir(fixture.chatsDir)).filter((name) =>
+        name.startsWith('.compact-'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('aborts when the archive generation advances after planning', async () => {
+    const { records } = chainFixture();
+    await writeFixture(records);
+    const before = await readFile(fixture.filePath, 'utf8');
+    const backupDir = join(fixture.root, 'backups');
+    fsHooks.beforeCopyFile = () => {
+      advanceSessionArchiveGeneration(fixture.filePath);
+    };
+    const result = await compactSessionTranscript(
+      compactOptions({ backupDir }),
+    );
+    expect(result.status).toBe('busy');
+    expect(await readFile(fixture.filePath, 'utf8')).toBe(before);
+    const { readdir } = await import('node:fs/promises');
+    expect(
+      (await readdir(fixture.chatsDir)).filter((name) =>
+        name.startsWith('.compact-'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('reaps stale compaction temp files on start while keeping fresh ones', async () => {
+    const { records } = chainFixture();
+    await writeFixture(records);
+    const staleName = `.compact-${randomUUID()}.tmp`;
+    const freshName = `.compact-${randomUUID()}.tmp`;
+    const stale = join(fixture.chatsDir, staleName);
+    const fresh = join(fixture.chatsDir, freshName);
+    await writeFile(stale, 'stale');
+    await writeFile(fresh, 'fresh');
+    const old = new Date(Date.now() - 60 * 60 * 1000);
+    await utimes(stale, old, old);
+    const result = await compactSessionTranscript(compactOptions());
+    expect(result.status).toBe('compacted');
+    const { readdir } = await import('node:fs/promises');
+    const remaining = await readdir(fixture.chatsDir);
+    expect(remaining).not.toContain(staleName);
+    expect(remaining).toContain(freshName);
+  });
+
+  it('documents the checkpoint-fork contract: compaction keeps only the HEAD sidecar', async () => {
+    const { records } = chainFixture();
+    await writeFixture(records);
+    await compactSessionTranscript(compactOptions());
+    const headForkId = randomUUID();
+    const checkpointForkId = randomUUID();
+    const warnings: string[] = [];
+    const compactedMessages =
+      (await readRecords()) as unknown as ReadonlyArray<{
+        subtype?: string;
+        systemPayload?: unknown;
+      }>;
+    await copyForkAttributionSidecar({
+      chatsDir: fixture.chatsDir,
+      sourceSessionId: SESSION_ID,
+      newSessionId: headForkId,
+      activeMessages: [],
+      warn: (message) => warnings.push(message),
+    });
+    await copyForkAttributionSidecar({
+      chatsDir: fixture.chatsDir,
+      sourceSessionId: SESSION_ID,
+      newSessionId: checkpointForkId,
+      activeMessages: compactedMessages,
+      atRecordId: 'checkpoint-2',
+      warn: (message) => warnings.push(message),
+    });
+    const headSidecar = await readSessionAttributionSidecarAsync(
+      join(fixture.chatsDir, `${headForkId}.attribution.json`),
+    );
+    expect(headSidecar?.snapshot.promptCount).toBe(2);
+    expect(
+      await readSessionAttributionSidecarAsync(
+        join(fixture.chatsDir, `${checkpointForkId}.attribution.json`),
+      ),
+    ).toBeUndefined();
+    expect(warnings).toEqual([]);
+  });
 });
 
 describe('tryAutoCompactOversizedTranscript', () => {
@@ -630,11 +804,7 @@ describe('withTranscriptAutoCompact', () => {
   });
 
   it('does not heal a non-snapshot dimension', async () => {
-    const { records } = chainFixture();
-    const padding = record(randomUUID(), null, {
-      message: { role: 'user', content: 'x'.repeat(TEST_INDEX_CAP) },
-    });
-    await writeFixture([padding, ...records]);
+    await writeOversizedFixture();
     const error = new SessionTranscriptTooLargeError(
       SESSION_ID,
       TEST_INDEX_CAP + 1,

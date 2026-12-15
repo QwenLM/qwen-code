@@ -149,6 +149,25 @@ describe('runTranscriptCompactSweep', () => {
     expect(shrunk).toBe(TRANSCRIPT_COMPACT_MAX_PER_PASS);
   });
 
+  it('reaps stale compaction temps in every chats dir even when the rewrite budget is spent', async () => {
+    await Promise.all(
+      SESSION_IDS.slice(0, 3).map((id) => writeCompactable(chatsDir, id)),
+    );
+    const staleName = '.compact-11111111-2222-4333-8444-555555555555.tmp';
+    const freshName = '.compact-66666666-7777-4888-8999-aaaaaaaaaaaa.tmp';
+    const stale = path.join(archiveDir, staleName);
+    const fresh = path.join(archiveDir, freshName);
+    await fs.writeFile(stale, 'stale');
+    await fs.writeFile(fresh, 'fresh');
+    const old = new Date(Date.now() - 60 * 60 * 1000);
+    await fs.utimes(stale, old, old);
+    const result = await runTranscriptCompactSweep(sweepOptions());
+    expect(result.compacted).toBe(TRANSCRIPT_COMPACT_MAX_PER_PASS);
+    const remaining = await fs.readdir(archiveDir);
+    expect(remaining).not.toContain(staleName);
+    expect(remaining).toContain(freshName);
+  });
+
   it('silently skips a transcript without reclaimable redundancy', async () => {
     const filePath = path.join(chatsDir, `${SESSION_IDS[0]}.jsonl`);
     await fs.writeFile(

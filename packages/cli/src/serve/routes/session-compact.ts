@@ -20,6 +20,7 @@ import type { SendBridgeError } from '../server/error-response.js';
 import type { SessionArchiveCoordinator } from '../server/session-archive.js';
 import { setDaemonTelemetryWorkspace } from '../server/telemetry.js';
 import type {
+  WorkspaceEntry,
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
@@ -101,13 +102,20 @@ function compactResponseBody(
   };
 }
 
-function readDryRun(req: Request): boolean {
+/** Reads `dryRun`, answering 400 for a present non-boolean value (fail closed). */
+function readDryRun(req: Request, res: Response): boolean | undefined {
   const body: unknown = req.body;
-  return (
-    typeof body === 'object' &&
-    body !== null &&
-    (body as { dryRun?: unknown })['dryRun'] === true
-  );
+  if (typeof body !== 'object' || body === null) return false;
+  const dryRun = (body as { dryRun?: unknown })['dryRun'];
+  if (dryRun === undefined) return false;
+  if (typeof dryRun !== 'boolean') {
+    res.status(400).json({
+      error: '`dryRun` must be a boolean.',
+      code: 'invalid_dry_run',
+    });
+    return undefined;
+  }
+  return dryRun;
 }
 
 /** The workspace selector a legacy `/session/:id/compact` caller may supply. */
@@ -283,15 +291,21 @@ export function registerSessionCompactRoutes(
         runtime = liveOwner.runtime;
       } else {
         const owners: WorkspaceRuntime[] = [];
-        for (const candidate of workspaceRegistry.listManaged()) {
+        let unavailableEntry: WorkspaceEntry | undefined;
+        for (const entry of workspaceRegistry.listEntries()) {
+          const candidate = entry.current?.runtime;
+          if (!candidate) continue;
           const location = await runWithWorkspaceRuntimeStorage(candidate, () =>
             createWorkspaceRuntimeSessionService(candidate).getSessionLocation(
               sessionId,
             ),
           );
-          if (location === 'active' || location === 'archived') {
-            owners.push(candidate);
+          if (location !== 'active' && location !== 'archived') continue;
+          if (entry.state !== 'active') {
+            unavailableEntry ??= entry;
+            continue;
           }
+          owners.push(candidate);
         }
         if (owners.length > 1) {
           sendAmbiguousSessionOwnerResponse(
@@ -301,6 +315,10 @@ export function registerSessionCompactRoutes(
             owners,
             daemonLog,
           );
+          return undefined;
+        }
+        if (owners.length === 0 && unavailableEntry) {
+          sendWorkspaceRuntimeUnavailable(res, unavailableEntry);
           return undefined;
         }
         runtime = owners[0];
@@ -328,7 +346,8 @@ export function registerSessionCompactRoutes(
       const route = 'POST /session/:id/compact';
       const sessionId = resolveSessionIdParam(req, res);
       if (!sessionId) return;
-      const dryRun = readDryRun(req);
+      const dryRun = readDryRun(req, res);
+      if (dryRun === undefined) return;
       try {
         const runtime = await resolveLegacyRuntime(req, res, sessionId, route);
         if (!runtime) return;
@@ -390,7 +409,9 @@ export function registerSessionCompactRoutes(
         );
         return;
       }
-      await executeCompact(runtime, sessionId, readDryRun(req), res, route);
+      const dryRun = readDryRun(req, res);
+      if (dryRun === undefined) return;
+      await executeCompact(runtime, sessionId, dryRun, res, route);
     },
   );
 }
