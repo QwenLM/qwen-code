@@ -2794,6 +2794,7 @@ describe('App session callbacks', () => {
         ?.click();
       await Promise.resolve();
     });
+    await flush();
     const panel = container.querySelector('[data-testid="inline-panel"]');
     const mcpTab =
       panel?.querySelectorAll<HTMLButtonElement>('button[role="tab"]')[1];
