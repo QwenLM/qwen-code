@@ -463,6 +463,7 @@ describe('release workflow', () => {
       'integration_none',
       'integration_docker',
       'build_release',
+      'publish_renderer',
       'reconcile_failure',
     ]);
     for (const [id, job] of checkoutJobs) {
@@ -540,7 +541,8 @@ describe('release workflow', () => {
     // reconcile_failure also stays exempt: it checks out only the release
     // scripts and does no post-checkout disk work, so it carries no disk
     // floor gate step of its own.
-    const GATE_EXEMPT = new Set(['reconcile_failure']);
+    // The renderer downloads only the JS, CSS and manifest after preflight.
+    const GATE_EXEMPT = new Set(['reconcile_failure', 'publish_renderer']);
     const isPoolRouted = (job) =>
       /ecs-qwen-(?:hk4-host|release-host)/.test(String(job['runs-on'] ?? ''));
     const gated = [];
@@ -623,6 +625,7 @@ describe('release workflow', () => {
       'workspace_tests',
       'integration_docker',
       'build_release',
+      'publish_renderer',
       'publish',
       'notify_failure',
       'reconcile_failure',
@@ -650,10 +653,15 @@ describe('release workflow', () => {
         'sparse-checkout-cone-mode': false,
         path: '.release-workflow',
       });
-      // The two issue jobs are the only ones whose script checkout has no
-      // preceding target checkout: they must run when that checkout is what
-      // failed.
-      if (jobId !== 'notify_failure' && jobId !== 'reconcile_failure') {
+      // The renderer consumes data only. The issue jobs can run after a
+      // checkout failure. None should execute the selected release ref.
+      if (
+        ['notify_failure', 'reconcile_failure', 'publish_renderer'].includes(
+          jobId,
+        )
+      ) {
+        expect(targetCheckoutIndex, jobId).toBe(-1);
+      } else {
         expect(scriptCheckoutIndex, jobId).toBeGreaterThan(targetCheckoutIndex);
       }
       for (const [index, step] of steps.entries()) {
@@ -809,7 +817,8 @@ describe('release workflow', () => {
     // macOS native helper signing (#19692) adds the reusable-workflow call
     // with explicit secret mapping and two anchored artifact handoff steps;
     // signing, notarization, and Mach-O verification live in scripts.
-    expect(workflow.split('\n').length).toBeLessThan(1230);
+    // The isolated renderer job adds artifact routing and OIDC orchestration.
+    expect(workflow.split('\n').length).toBeLessThan(1280);
     for (const [jobId, job] of Object.entries(releaseYaml.jobs)) {
       for (const step of job.steps ?? []) {
         if (step.name === 'Restore workspace ownership' || !step.run) continue;
@@ -6232,6 +6241,25 @@ describe('release artifact handoff', () => {
       expectedPublish: false,
     },
     {
+      name: 'failed renderer upload',
+      renderer: 'failure',
+      expectedBuild: true,
+      expectedPublish: false,
+    },
+    {
+      name: 'unexpectedly skipped renderer upload',
+      renderer: 'skipped',
+      expectedBuild: true,
+      expectedPublish: false,
+    },
+    {
+      name: 'legacy ref without a renderer',
+      renderer: 'skipped',
+      legacy: true,
+      expectedBuild: true,
+      expectedPublish: true,
+    },
+    {
       name: 'unexpectedly skipped handoff',
       build: 'skipped',
       expectedBuild: true,
@@ -6248,7 +6276,15 @@ describe('release artifact handoff', () => {
       integration_docker: { result: 'success' },
       audio_capture_prebuilds: { result: scenario.audio ?? 'success' },
       macos_native_helpers: { result: scenario.macosHelpers ?? 'success' },
-      build_release: { result: scenario.build ?? 'success' },
+      build_release: {
+        result: scenario.build ?? 'success',
+        outputs: {
+          renderer_id: scenario.build || scenario.legacy ? '' : '456',
+        },
+      },
+      publish_renderer: {
+        result: scenario.renderer ?? (scenario.build ? 'skipped' : 'success'),
+      },
     };
     const github = {
       repository: 'QwenLM/qwen-code',
@@ -6315,6 +6351,7 @@ describe('release artifact handoff', () => {
       'audio_capture_prebuilds',
       'macos_native_helpers',
       'build_release',
+      'publish_renderer',
     ]) {
       expect(releaseYaml.jobs.notify_failure.needs).toContain(dependency);
       expect(releaseYaml.jobs.notify_failure.if).toContain(

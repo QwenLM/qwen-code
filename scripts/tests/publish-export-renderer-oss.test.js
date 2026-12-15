@@ -384,6 +384,27 @@ process.exit(n < 2 ? 1 : 0);
       readFileSync('.github/workflows/release.yml', 'utf8'),
     );
     const publishSteps = releaseYml.jobs.publish.steps;
+    const renderer = releaseYml.jobs.publish_renderer;
+    expect(renderer['runs-on']).toContain('ecs-qwen-release-host');
+    expect(renderer.if).toContain(
+      "vars.ECS_RELEASE_HOST_RUNNER_ENABLED == 'true'",
+    );
+    expect(renderer.if).toContain(
+      "needs.prepare.outputs.is_dry_run == 'false'",
+    );
+    expect(renderer.environment.name).toBe('production-release');
+    expect(renderer.permissions).toEqual({
+      contents: 'read',
+      actions: 'read',
+      'id-token': 'write',
+    });
+    expect(
+      renderer.steps.find((s) => s.name === 'Download export renderer').with[
+        'artifact-ids'
+      ],
+    ).toBe('${{ needs.build_release.outputs.renderer_id }}');
+    expect(releaseYml.jobs.publish.needs).toContain('publish_renderer');
+    expect(releaseYml.jobs.publish['runs-on']).toBe('ubuntu-latest');
     const authIdx = publishSteps.findIndex(
       (step) =>
         step.name === 'Authenticate to Aliyun via OIDC for export renderer',
@@ -399,6 +420,14 @@ process.exit(n < 2 ? 1 : 0);
     );
     expect(authIdx).toBeGreaterThan(-1);
     expect(uploadIdx).toBe(authIdx + 1);
+    expect(renderer.steps.slice(-2)).toEqual([
+      publishSteps[authIdx],
+      publishSteps[uploadIdx],
+    ]);
+    expect(publishSteps[authIdx].if).toContain(
+      "needs.build_release.result == 'skipped'",
+    );
+    expect(publishSteps[npmPublishIdx - 1].run).toContain('--verify-only');
     expect(npmPublishIdx).toBeGreaterThan(uploadIdx);
     expect(ghReleaseIdx).toBeGreaterThan(npmPublishIdx);
     expect(publishSteps[authIdx].if).toContain(

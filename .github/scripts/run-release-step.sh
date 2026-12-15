@@ -539,6 +539,7 @@ case "${step}" in
         "audio_capture_prebuilds:${AUDIO_PREBUILDS_RESULT}" \
         "macos_native_helpers:${MACOS_NATIVE_HELPERS_RESULT}" \
         "build_release:${BUILD_RELEASE_RESULT}" \
+        "publish_renderer:${PUBLISH_RENDERER_RESULT}" \
         "publish:${PUBLISH_RESULT}"; do
         name="${job%%:*}"
         result="${job#*:}"

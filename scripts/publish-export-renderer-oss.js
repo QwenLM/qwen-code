@@ -222,7 +222,7 @@ function uploadAssetToOss(
   uploadWithRetry(asset.localPath, bucket, asset.objectKey, config, {
     ossutilCommand,
     ossutilCommandArgs,
-    attemptTimeoutMs: 60_000,
+    attemptTimeoutMs: 180_000,
     metadata: `Cache-Control:${IMMUTABLE_CACHE_CONTROL}#Content-Type:${asset.contentType}`,
     sleep,
   });
