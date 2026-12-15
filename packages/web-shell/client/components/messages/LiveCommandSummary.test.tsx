@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ACPToolCall } from '../../adapters/types';
+import { WebShellCustomizationProvider } from '../../customization';
 import { getTranslator, I18nProvider, loadLanguage } from '../../i18n';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 import { ToolGroup } from './ToolGroup';
@@ -163,6 +164,26 @@ it('preserves mixed tools, pending approval and background launchers', () => {
     ),
   );
   expect(container.querySelector('time')).toBeNull();
+  expect(container.textContent).toContain('sleep 6');
+});
+
+it('defers to a host header override instead of live rows', () => {
+  act(() =>
+    root.render(
+      <WebShellCustomizationProvider
+        value={{ renderToolHeaderExtra: () => <span>custom header</span> }}
+      >
+        <I18nProvider language="en">
+          <ToolGroup tools={[wait]} />
+        </I18nProvider>
+      </WebShellCustomizationProvider>,
+    ),
+  );
+  const button = container.querySelector('button')!;
+  expect(button.textContent).toContain('custom header');
+  expect(button.textContent).not.toContain('Waiting');
+  expect(button.querySelector('time')).toBeNull();
+  act(() => button.click());
   expect(container.textContent).toContain('sleep 6');
 });
 
