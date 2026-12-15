@@ -60,7 +60,7 @@
 
 `WebShellArtifactsProvider` 提供：
 
-- `listArtifacts({ sessionId, turnId?, turnIds?, signal? })` → `Promise<{ artifacts: readonly WebShellSessionArtifact[]; truncated?: boolean }>`（`turnId` 与 `turnIds` 为面向宿主 provider 的公开可选过滤参数，供按轮次查询使用；当前内建 Hook 按会话维度查询）。`truncated` 为可选字段；只有返回 `truncated: true` 面板才会展示列表已截断的提示，宿主若从不设置该字段，被截断的列表也会被当作完整列表呈现。
+- `listArtifacts({ sessionId, turnId?, turnIds?, signal? })` → `Promise<{ artifacts: readonly WebShellSessionArtifact[]; truncated?: boolean }>`（`turnId` 与 `turnIds` 为面向宿主 provider 的公开可选过滤参数，供按轮次查询使用；当前内建 Hook 按会话维度查询）。`truncated` 为可选字段，当前仅由 `use-managed-deliverables.ts` / `ManagedDeliverablePanel` 消费以展示列表截断提示（宿主若从不设置该字段，被截断的列表也会被当作完整列表呈现）；`useSessionArtifacts` 当前会忽略 `truncated`，`ArtifactsListPanel` 暂不渲染截断提示。
 - 可选 `readArtifactContent?(artifact, { sessionId?, signal? })`
 - 可选 `subscribe?(sessionId, onChange)`
 
