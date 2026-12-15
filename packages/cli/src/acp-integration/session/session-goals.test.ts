@@ -618,7 +618,6 @@ describe('Session', () => {
     });
 
     it('holds a cancelled Goal when pause persistence fails, then permits a user pause and resume', async () => {
-      pinLegacyLoop();
       const goal = {
         goalId: 'approved-goal',
         revision: 1,
@@ -679,10 +678,51 @@ describe('Session', () => {
         }),
       );
 
-      await session.prompt({
-        sessionId: 'test-session-id',
-        prompt: [{ type: 'text', text: 'What is the weather?' }],
+      // A failed settlement would leave the only available permit occupied.
+      mockGoalRuntime.beginTurn.mockReturnValueOnce({
+        goalId: goal.goalId,
+        revision: goal.revision,
+        turnId: 'unexpected-user-turn',
       });
+      mockGoalRuntime.finishTurn.mockRejectedValue(
+        new Error('pause journal write failed'),
+      );
+      const execute = vi.fn().mockResolvedValue({
+        llmContent: 'Sunny',
+        returnDisplay: 'Sunny',
+      });
+      mockToolRegistry.getTool.mockImplementation((name) =>
+        mockConfirmingTool(name, execute),
+      );
+      const sendMessageStream = vi
+        .fn()
+        .mockResolvedValueOnce(
+          createStreamWithChunks([
+            {
+              type: core.StreamEventType.CHUNK,
+              value: {
+                functionCalls: [{ id: 'forecast', name: 'weather', args: {} }],
+              },
+            },
+          ]),
+        )
+        .mockImplementation(async () => createEmptyStream());
+      mockChat.sendMessageStream = sendMessageStream;
+      for (const text of ['What is the weather?', 'And tomorrow?']) {
+        await expect(
+          session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text }],
+          }),
+        ).resolves.toEqual({ stopReason: 'end_turn' });
+      }
+      expect(execute).toHaveBeenCalledOnce();
+      expect(sendMessageStream.mock.calls[1][1].message).toContainEqual(
+        expect.objectContaining({
+          functionResponse: expect.objectContaining({ id: 'forecast' }),
+        }),
+      );
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
       expect(mockGoalRuntime.beginTurn).not.toHaveBeenCalled();
       expect(mockGoalRuntime.finishTurn).not.toHaveBeenCalled();
       expect(mockGoalRuntime.releaseTurn).toHaveBeenCalledWith(
@@ -700,6 +740,7 @@ describe('Session', () => {
         }),
       );
 
+      mockGoalRuntime.finishTurn.mockResolvedValue(undefined);
       const paused = {
         ...snapshot,
         goal: { ...goal, status: 'paused' as const },
@@ -720,7 +761,7 @@ describe('Session', () => {
         continuationContext: objective,
       });
       await vi.waitFor(() =>
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3),
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4),
       );
       await vi.waitFor(() =>
         expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit),

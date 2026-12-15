@@ -15,6 +15,11 @@ import {
   APPROVAL_MODES,
   type ApprovalMode,
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import {
+  SESSION_AUTOMATIC_MEMORY_POLICIES,
+  isValidSessionAutomaticMemoryPolicy,
+  type SessionAutomaticMemoryPolicy,
+} from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import { MAX_SUB_SESSION_WORKSPACE_CHARS } from '@qwen-code/acp-bridge/bridgeOptions';
@@ -163,6 +168,34 @@ export function parseOptionalPlanMode(
     return null;
   }
   return true;
+}
+
+export function parseOptionalAutomaticMemory(
+  body: Record<string, unknown>,
+  sessionScope: 'single' | 'thread' | undefined,
+  res: Response,
+): SessionAutomaticMemoryPolicy | undefined | null {
+  const raw = body['automaticMemory'];
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!isValidSessionAutomaticMemoryPolicy(raw)) {
+    res.status(400).json({
+      error: '`automaticMemory` must be "default" or "off" when provided',
+      code: 'invalid_automatic_memory',
+      allowed: SESSION_AUTOMATIC_MEMORY_POLICIES,
+    });
+    return null;
+  }
+  if (raw === 'off' && sessionScope === 'single') {
+    res.status(400).json({
+      error:
+        '`automaticMemory` "off" cannot be combined with sessionScope "single"',
+      code: 'invalid_automatic_memory',
+    });
+    return null;
+  }
+  return raw;
 }
 
 export function parseRequestedSessionSource(

@@ -144,9 +144,8 @@ import {
   mountWorkspaceQualifiedMemoryRememberRoutes,
   WorkspaceRememberTaskLane,
 } from './workspace-remember.js';
-import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
+import { registerDaemonControlRoutes } from './daemon-maintenance.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
-import { registerDaemonUpdateRoutes } from './routes/daemon-update.js';
 import { createHealthRoutes } from './routes/health.js';
 import { registerWorkspaceAuthRoutes } from './routes/workspace-auth.js';
 import { registerWorkspaceSubscriptionRoutes } from './routes/workspace-subscription.js';
@@ -2985,14 +2984,12 @@ export function createServeApp(
   const cdpTunnelRegistry =
     opts.cdpTunnelOverWs === true ? new CdpTunnelRegistry() : undefined;
 
-  registerDaemonUpdateRoutes(app, {
-    currentVersion: deps.qwenCodeVersion,
-    runtimeToken: opts.token,
+  registerDaemonControlRoutes(app, {
+    hostedHarness: Boolean(hostedHarness),
+    isPrimaryWorkspaceTrusted,
     restartForUpdate: deps.restartForUpdate,
     mutate,
-  });
-
-  registerDaemonStatusRoutes(app, {
+    serveAppLifecycle,
     opts,
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,
