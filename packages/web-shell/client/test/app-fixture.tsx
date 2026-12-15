@@ -1123,6 +1123,13 @@ const {
       backgroundDetails: undefined as
         | ((turn: import('@qwen-code/sdk/daemon').DaemonBackgroundTurn) => void)
         | undefined,
+      openSessionFromReply: undefined as
+        | ((request: {
+            sessionId: string;
+            workspaceCwd?: string;
+            title?: string;
+          }) => void)
+        | undefined,
       capturedHostOwnsArtifactPreview: undefined as boolean | undefined,
       capturedAssistantFeedback: undefined as
         | WebShellAssistantFeedbackOptions
@@ -2110,6 +2117,7 @@ vi.mock('../components/TranscriptViewport', async () => {
     ) {
       testState.latestMessageListProps = props;
       testState.backgroundDetails = useSubagentDetails()?.onOpenBackground;
+      testState.openSessionFromReply = useSubagentDetails()?.onOpenSession;
       testState.openTurnCalls = useOpenTurnCalls();
       testState.daemonStatusCards = useDaemonStatusCards();
       // The main transcript mounts inside mainChatCustomization, so this reads
@@ -4642,6 +4650,7 @@ beforeEach(() => {
   testState.latestTaskChipsListContainerRef = null;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
+  testState.openSessionFromReply = undefined;
   testState.openTurnCalls = undefined;
   testState.daemonStatusCards = undefined;
   testState.capturedHostOwnsArtifactPreview = undefined;

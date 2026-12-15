@@ -41,6 +41,7 @@ import {
 } from '../../i18n';
 import { ArrowKeyHistoryContext } from '../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../browser-turn-notifications';
+import { ReadAloudSettingsRow } from '../../read-aloud/ReadAloudSettingsRow';
 import { LiveVoiceSettingsCard } from '../../live/LiveVoiceSettingsCard';
 import type { UseLiveVoiceSetupResult } from '../../live/useLiveVoiceSetup';
 import {
@@ -96,6 +97,7 @@ import { Separator } from '../ui/separator';
 import { Spinner } from '../ui/spinner';
 import { Switch } from '../ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
+import { CareModeQuickToggle, CareModeSettingsRow } from '../../care-mode';
 
 import {
   isItemVisible,
@@ -346,9 +348,11 @@ interface CategoryGroup {
 }
 
 const LOCAL_SETTING_IDS = {
+  careMode: 'builtin:care-mode',
   chatWidth: 'builtin:chat-width',
   arrowKeyHistory: 'builtin:arrow-key-history',
   browserNotifications: 'builtin:browser-notifications',
+  readAloud: 'builtin:read-aloud',
 } as const;
 
 type LocalSettingItem = {
@@ -746,6 +750,7 @@ export function SettingsMessage({
         })),
       }));
       const localItems: LocalSettingItem[] = [
+        { type: 'local', localKey: 'careMode' },
         { type: 'local', localKey: 'chatWidth' },
       ];
       if (hasArrowKeyHistory) {
@@ -778,6 +783,10 @@ export function SettingsMessage({
           localKey: 'browserNotifications',
         });
       }
+      (uiGroup?.items ?? localItems).push({
+        type: 'local',
+        localKey: 'readAloud',
+      });
       if (liveSetup?.supported) {
         const experimental = groups.find(
           (group) => group.id === 'Experimental',
@@ -1624,6 +1633,14 @@ export function SettingsMessage({
     const separator = index > 0 && (
       <Separator className="mx-5 w-auto max-md:mx-4" />
     );
+    if (item.type === 'local' && item.localKey === 'careMode') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <CareModeSettingsRow />
+        </div>
+      );
+    }
     if (
       item.type === 'local' &&
       item.localKey === 'arrowKeyHistory' &&
@@ -1717,6 +1734,14 @@ export function SettingsMessage({
               </div>
             }
           />
+        </div>
+      );
+    }
+    if (item.type === 'local' && item.localKey === 'readAloud') {
+      return (
+        <div key={item.localKey}>
+          {separator}
+          <ReadAloudSettingsRow />
         </div>
       );
     }
@@ -2131,6 +2156,9 @@ export function SettingsMessage({
                     {modifiedCount}
                   </span>
                 </Button>
+                {isItemVisible('builtin:care-mode', presentation) && (
+                  <CareModeQuickToggle />
+                )}
               </div>
             )}
           </div>
