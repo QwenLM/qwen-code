@@ -629,6 +629,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   extension_local_path_install: NO_MANAGED_EQUIVALENT(
     'Managed packages use a separate Session-pinned lifecycle contract',
   ),
+  versioned_workspace_extensions: NO_MANAGED_EQUIVALENT(
+    'Managed packages use a separate Session-pinned lifecycle contract',
+  ),
   workspace_persisted_transcript: {
     standing: 'managed',
     evidence: 'surface:TRANSCRIPT_QUERY',
