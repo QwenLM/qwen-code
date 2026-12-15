@@ -956,6 +956,39 @@ describe('POST /sessions/recovery/dismiss', () => {
     expect(entries.some(isPromptLedgerRecoveryDismissedRecord)).toBe(false);
   });
 
+  it('rejects a case-conflict session id without touching either ledger', async () => {
+    const fixture = makeFixture();
+    const lowerSessionId = randomUUID().toLowerCase();
+    const upperSessionId = lowerSessionId.toUpperCase();
+    fixture.seed(lowerSessionId, [inFlight('p1', Date.now() - 1000)]);
+    fixture.seed(upperSessionId, []);
+    const lowerLedgerPath =
+      fixture.sessionService.getPromptLedgerPath(lowerSessionId);
+
+    const res = await request(fixture.app)
+      .post('/sessions/recovery/dismiss')
+      .send({
+        sessions: [
+          {
+            workspace: fixture.runtime.workspaceCwd,
+            sessionId: upperSessionId,
+          },
+        ],
+      });
+
+    expect(res.body.results[0]).toEqual({
+      workspace: fixture.runtime.workspaceCwd,
+      sessionId: upperSessionId,
+      status: 'rejected',
+      code: 'invalid_session_id',
+    });
+    const lowerEntries = await readPromptLedgerEntriesAsync(lowerLedgerPath);
+    expect(lowerEntries).toHaveLength(1);
+    expect(lowerEntries.some(isPromptLedgerRecoveryDismissedRecord)).toBe(
+      false,
+    );
+  });
+
   it('dismisses with a case-variant session id using the canonical ledger path and invalidates the warm cache', async () => {
     const fixture = makeFixture();
     const sessionId = randomUUID().toLowerCase();
