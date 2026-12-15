@@ -545,6 +545,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.ui.sidebar.showArtifacts': '显示产物入口',
   'settings.description.ui.sidebar.showArtifacts':
     '在 Web Shell 侧栏列出产物入口。关闭只隐藏工作区产物库按钮——会话自身的产物面板不受影响。',
+  'settings.label.ui.sidebar.showResourceStrip': '常驻资源水位条',
+  'settings.description.ui.sidebar.showResourceStrip':
+    '即使系统健康，也在 Web Shell 侧栏顶部固定显示紧凑的 Daemon 负载、内存与磁盘余量条。',
   'settings.label.ui.showToolCallDetails': '显示工具调用详情',
   'settings.description.ui.showToolCallDetails':
     '内联显示工具的参数和结果。关闭后普通工具调用渲染为单行摘要；在虚拟化历史中点击摘要或按 Ctrl+O 可展开详情。审批提示、用户主动发起的 shell 命令和获得焦点的交互式 shell 保持展开。',
@@ -1063,6 +1066,10 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.ui.sidebar.showArtifacts': 'Показывать пункт «Артефакты»',
   'settings.description.ui.sidebar.showArtifacts':
     'Показывать пункт «Артефакты» в боковой панели Web Shell. Выключение скрывает только кнопку библиотеки артефактов рабочей области — панель артефактов самой сессии не затрагивается.',
+  'settings.label.ui.sidebar.showResourceStrip':
+    'Полоса ресурсов в боковой панели',
+  'settings.description.ui.sidebar.showResourceStrip':
+    'Закреплять компактную полосу нагрузки, памяти и диска daemon в верхней части боковой панели Web Shell даже при нормальной работе.',
   'settings.label.ui.showToolCallDetails':
     'Показывать детали вызовов инструментов',
   'settings.description.ui.showToolCallDetails':
@@ -1540,6 +1547,10 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.ui.showToolCallDetails': 'إظهار تفاصيل استدعاءات الأدوات',
   'settings.description.ui.showToolCallDetails':
     'عرض وسائط ونتائج الأدوات مضمّنة. عند إيقافه تظهر الاستدعاءات العادية كملخص من سطر واحد.',
+  'settings.label.ui.sidebar.showResourceStrip':
+    'شريط الموارد في الشريط الجانبي',
+  'settings.description.ui.sidebar.showResourceStrip':
+    'تثبيت شريط مدمج لحمل الخادم والذاكرة والقرص أعلى الشريط الجانبي حتى في الحالة السليمة.',
   'settings.label.privacy.usageStatisticsEnabled': 'تفعيل إحصائيات الاستخدام',
   'settings.description.privacy.usageStatisticsEnabled':
     'السماح بجمع إحصائيات الاستخدام.',

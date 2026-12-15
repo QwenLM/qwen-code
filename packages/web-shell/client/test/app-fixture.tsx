@@ -1860,6 +1860,9 @@ const overloadPauseStub = vi.hoisted(() => ({
         sampledAtMs: number;
       }
     | undefined,
+  hostMemory: undefined as
+    | import('../daemon/index.js').DaemonHostMemorySnapshot
+    | undefined,
   diskSpace: undefined as
     | import('../daemon/index.js').DaemonDiskSpaceSnapshot
     | undefined,
@@ -1887,6 +1890,7 @@ vi.mock('../daemon/workspace/hooks/useDaemonOverloadPause.js', () => ({
       paused: (enabled && overloadPauseStub.paused) || reactiveActive,
       pollOverloaded: enabled && overloadPauseStub.pollOverloaded,
       loadAdmission: enabled ? overloadPauseStub.loadAdmission : undefined,
+      hostMemory: enabled ? overloadPauseStub.hostMemory : undefined,
       diskSpace: enabled ? overloadPauseStub.diskSpace : undefined,
       refusalMessage: refusal?.message ?? overloadPauseStub.refusalMessage,
       healthStatus: enabled ? overloadPauseStub.healthStatus : undefined,
@@ -2488,7 +2492,10 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenLive?: () => void;
       onOpenDaemonStatus?: () => void;
       onInspectOverload?: () => void;
+      loadAdmission?: import('../components/sidebar/daemon-resource-headroom').DaemonLoadAdmissionSnapshot;
+      hostMemory?: import('../daemon/index.js').DaemonHostMemorySnapshot;
       diskSpace?: import('../daemon/index.js').DaemonDiskSpaceSnapshot;
+      showResourceStrip?: boolean;
       onInspectDiskSpace?: () => void;
       daemonHealthStatus?: 'ok' | 'warning' | 'error';
       daemonIssueCount?: number;
@@ -4700,6 +4707,7 @@ beforeEach(() => {
   overloadPauseStub.paused = false;
   overloadPauseStub.pollOverloaded = false;
   overloadPauseStub.loadAdmission = undefined;
+  overloadPauseStub.hostMemory = undefined;
   overloadPauseStub.diskSpace = undefined;
   overloadPauseStub.refusalMessage = undefined;
   overloadPauseStub.healthStatus = undefined;

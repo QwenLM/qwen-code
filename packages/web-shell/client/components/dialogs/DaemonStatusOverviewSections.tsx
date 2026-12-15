@@ -54,14 +54,18 @@ function workerBadgeClass(state: string): string {
 export function MemoryPressureCard({
   processMemory,
   runtimeMemory,
+  hostMemory,
   memoryLimits,
 }: {
   processMemory: DaemonStatusReport['runtime']['process'];
   runtimeMemory?: DaemonStatusReport['runtime']['memory'];
+  hostMemory?: DaemonStatusReport['runtime']['hostMemory'];
   memoryLimits?: DaemonStatusReport['limits']['memory'];
 }) {
   const { t } = useI18n();
-  if (runtimeMemory === undefined && !memoryLimits) return null;
+  if (runtimeMemory === undefined && !memoryLimits && !hostMemory?.enabled) {
+    return null;
+  }
 
   const pressure = runtimeMemory?.pressure;
   const children = runtimeMemory?.children;
@@ -124,6 +128,35 @@ export function MemoryPressureCard({
 
   return (
     <Card title={t('daemon.memory.title')}>
+      {hostMemory?.enabled && hostMemory.sampledAtMs > 0 && (
+        <Row
+          label={t('daemon.memory.hostMemory')}
+          value={
+            <span className={styles.inlineValueGroup}>
+              {hostMemory.scope !== 'daemon_tree' && (
+                <span
+                  className={`${styles.badge} ${
+                    hostMemory.level === 'critical'
+                      ? styles.levelError
+                      : hostMemory.level === 'warning'
+                        ? styles.levelWarning
+                        : styles.levelOk
+                  }`}
+                >
+                  {`${Math.round(hostMemory.usedRatio * 100)}%`}
+                </span>
+              )}
+              <span>
+                {`${formatBytes(hostMemory.usedBytes)} / ${formatBytes(hostMemory.totalBytes)}`}
+              </span>
+              <span className={styles.mutedMeta}>
+                {`(${enumLabel(t, 'daemon.memory.hostScope', hostMemory.scope)})`}
+              </span>
+            </span>
+          }
+          valueClassName={styles.wrapRowValue}
+        />
+      )}
       {pressure && (
         <Row
           label={t('daemon.memory.pressure')}

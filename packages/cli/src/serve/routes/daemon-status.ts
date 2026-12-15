@@ -34,6 +34,7 @@ import { getServeProtocolVersions } from '../capabilities.js';
 import type { TotalSessionAdmissionSnapshot } from '../total-session-admission.js';
 import type { LoadAdmissionSnapshot } from '../load-admission.js';
 import type { DiskSpaceSnapshot } from '../disk-space-monitor.js';
+import type { HostMemorySnapshot } from '../host-memory-monitor.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import type { ChildHeapPolicySnapshot } from '@qwen-code/acp-bridge/childHeapPolicy';
 
@@ -66,6 +67,7 @@ interface RegisterDaemonStatusRoutesDeps {
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  getHostMemorySnapshot?: () => HostMemorySnapshot;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
@@ -118,6 +120,7 @@ export function registerDaemonStatusRoutes(
           getTotalSessionAdmissionSnapshot:
             deps.getTotalSessionAdmissionSnapshot,
           getLoadAdmissionSnapshot: deps.getLoadAdmissionSnapshot,
+          getHostMemorySnapshot: deps.getHostMemorySnapshot,
           getDiskSpaceSnapshot: deps.getDiskSpaceSnapshot,
           getChildHeapPolicySnapshot: deps.getChildHeapPolicySnapshot,
           getCommittedAcpChildCount: deps.getCommittedAcpChildCount,

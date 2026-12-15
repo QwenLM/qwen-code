@@ -846,4 +846,64 @@ describe('WebShellSidebar overload strip', () => {
     expect(container.querySelector('[data-daemon-health]')).toBeNull();
     expect(container.querySelector('[data-daemon-health-badge]')).toBeNull();
   });
+
+  it('pins top-left headroom strip when showResourceStrip is enabled and appends live readout to footer hover title', async () => {
+    const GiB = 1024 ** 3;
+    const onInspectOverload = vi.fn();
+    const onInspectDiskSpace = vi.fn();
+    renderSidebar({
+      footer: { items: ['daemonStatus'] },
+      showResourceStrip: true,
+      loadAdmission: {
+        enabled: true,
+        overloaded: false,
+        reason: null,
+        loadRatio: 0.7,
+        eventLoopLagP99Ms: 12,
+        sampledAtMs: 5_000,
+      },
+      hostMemory: {
+        enabled: true,
+        level: 'ok',
+        source: 'meminfo',
+        scope: 'host',
+        usedBytes: 32 * GiB,
+        availableBytes: 32 * GiB,
+        totalBytes: 64 * GiB,
+        usedRatio: 0.5,
+        sampledAtMs: 5_000,
+      },
+      diskSpace: {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: 5_000,
+        mounts: [],
+        headroom: {
+          minFreeBytes: 180 * GiB,
+          minFreeTotalBytes: 500 * GiB,
+          minFreeRatio: 0.36,
+        },
+      },
+      onInspectOverload,
+      onInspectDiskSpace,
+    });
+    await flushSidebar();
+
+    const pinned = container.querySelector(
+      '[data-daemon-resource-pills="sidebar"]',
+    );
+    expect(pinned).not.toBeNull();
+    const loadPill = pinned!.querySelector<HTMLButtonElement>(
+      '[data-daemon-resource-pill="load"]',
+    )!;
+    act(() => loadPill.click());
+    expect(onInspectOverload).toHaveBeenCalledTimes(1);
+
+    const footerButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Daemon Status"]',
+    );
+    expect(footerButton?.getAttribute('title')).toBe(
+      'Daemon Status\nLoad 0.7x · MEM 50% · DSK 180G',
+    );
+  });
 });

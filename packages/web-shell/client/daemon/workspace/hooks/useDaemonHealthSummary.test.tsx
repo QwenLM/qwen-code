@@ -292,4 +292,52 @@ describe('useDaemonHealthSummary capability negotiation and fallback', () => {
     expect(mocks.loadDaemonStatus).toHaveBeenCalledTimes(1);
     expect(mocks.loadDaemonStatus).toHaveBeenCalledWith('health');
   });
+
+  it('exposes fresh hostMemory from health reports and clears it on poll error', async () => {
+    mocks.state.capabilities = {
+      features: ['daemon_status', 'daemon_status_lightweight'],
+    };
+    const hostMemory = {
+      enabled: true,
+      level: 'warning' as const,
+      source: 'meminfo' as const,
+      scope: 'host' as const,
+      usedBytes: 56 * 1024 ** 3,
+      availableBytes: 8 * 1024 ** 3,
+      totalBytes: 64 * 1024 ** 3,
+      usedRatio: 0.875,
+      sampledAtMs: 5_000,
+    };
+    mocks.loadDaemonStatus.mockResolvedValueOnce(
+      healthReport({
+        status: 'warning',
+        runtime: {
+          activity: {
+            activePrompts: 0,
+            pendingPrompts: 0,
+            queuedPrompts: 0,
+            lastActivityAt: null,
+            idleSinceMs: null,
+          },
+          hostMemory,
+        },
+      }),
+    );
+
+    let latest: ReturnType<typeof useDaemonHealthSummary> | undefined;
+    function Harness() {
+      latest = useDaemonHealthSummary({ enabled: true });
+      return null;
+    }
+
+    await act(async () => {
+      root.render((<Harness />) as ReactNode);
+    });
+    expect(latest?.hostMemory).toEqual(hostMemory);
+
+    await act(async () => {
+      latest?.syncSummary({ error: new Error('poll failed') });
+    });
+    expect(latest?.hostMemory).toBeUndefined();
+  });
 });

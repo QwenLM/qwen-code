@@ -191,6 +191,12 @@ import {
   type DiskSpaceSnapshot,
 } from './disk-space-monitor.js';
 import {
+  applyHostMemoryToIssues,
+  createManagedHostMemorySource,
+  readDaemonTreeRssBytes,
+  type HostMemorySnapshot,
+} from './host-memory-monitor.js';
+import {
   getAdvertisedServeFeatures,
   getServeProtocolVersions,
   isSessionPrRefreshEnabledByEnv,
@@ -1815,6 +1821,7 @@ export interface RunQwenServeDeps {
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
   bridge?: AcpSessionBridge;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
+  getHostMemorySnapshot?: () => HostMemorySnapshot;
   /** Test/embed override for the plain HTTP server constructor. */
   httpServerFactory?: (app: Application) => Server;
   /** Test override for resolving `localhost` before authority is derived. */
@@ -2350,6 +2357,7 @@ export function createBootstrapServeApp(input: {
   getChannelWorkerSnapshots: () => ChannelWorkerGroupSnapshot[];
   getChannelRestoreFailures: () => readonly ChannelRestoreFailure[];
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
+  getHostMemorySnapshot?: () => HostMemorySnapshot;
   hostCapabilities: HostCapabilities;
   onHealthServed?: () => void;
   remoteOAuth?: RemoteOAuthRuntime;
@@ -2373,6 +2381,7 @@ export function createBootstrapServeApp(input: {
     getChannelWorkerSnapshots,
     getChannelRestoreFailures,
     getDiskSpaceSnapshot,
+    getHostMemorySnapshot,
     hostCapabilities,
     onHealthServed,
     remoteOAuth,
@@ -2517,6 +2526,7 @@ export function createBootstrapServeApp(input: {
       issues.push(nativeScannerStatus.issue);
     }
     const disk = applyDiskSpaceToIssues(issues, getDiskSpaceSnapshot);
+    const hostMemory = applyHostMemoryToIssues(issues, getHostMemorySnapshot);
     if (detail.detail === 'health') {
       res.status(200).json(
         buildBootstrapDaemonStatusHealthResponse({
@@ -2528,6 +2538,7 @@ export function createBootstrapServeApp(input: {
           qwenCodeVersion,
           runId: daemonLogStatus.runId,
           runtimeError,
+          hostMemory,
           diskSpace: disk,
         }),
       );
@@ -2671,6 +2682,7 @@ export function createBootstrapServeApp(input: {
       runtime: {
         loading: runtimeError === undefined,
         ...(runtimeError ? { error: runtimeError } : {}),
+        ...(hostMemory ? { hostMemory } : {}),
         ...(disk ? { diskSpace: disk } : {}),
         ...(nativeScannerStatus
           ? { nativeScanner: nativeScannerStatus.nativeScanner }
@@ -4604,9 +4616,18 @@ async function runQwenServeImpl(
     boundWorkspace,
     () => diskRegistry,
   );
+  const hostMemory = createManagedHostMemorySource(deps.getHostMemorySnapshot, {
+    getDaemonTreeRssBytes: () =>
+      readDaemonTreeRssBytes(() => diskRegistry?.listAll()),
+    getBudgetTotalBytes: () =>
+      opts.daemonMemoryBudget
+        ? opts.daemonMemoryBudget.availableMemoryMb * 1024 * 1024
+        : undefined,
+  });
   const releaseScannerWorkerMode = acquireSessionScannerWorkerMode();
   serveAppLifecycle.addAppDrain(async () => {
     diskSpace.dispose();
+    hostMemory.dispose();
     autofixConcurrencyGate.dispose();
     await stopPrWatchOnShutdown?.();
   });
@@ -8820,6 +8841,7 @@ async function runQwenServeImpl(
         loadAdmissionMonitor?.snapshot() ??
         runtime.DISABLED_LOAD_ADMISSION_SNAPSHOT,
       getDiskSpaceSnapshot: diskSpace.getSnapshot,
+      getHostMemorySnapshot: hostMemory.getSnapshot,
       getChildHeapPolicySnapshot: () => managedChildHeapPolicy?.snapshot(),
       ...(childHeapPolicy
         ? {
@@ -9534,6 +9556,7 @@ async function runQwenServeImpl(
     getChannelWorkerSnapshots,
     getChannelRestoreFailures: () => channelRestoreFailures.list(),
     getDiskSpaceSnapshot: diskSpace.getSnapshot,
+    getHostMemorySnapshot: hostMemory.getSnapshot,
     hostCapabilities: getHostCapabilities(),
     remoteOAuth: remoteOAuthRuntime,
     onHealthServed: deferRuntimeUntilFirstHealth

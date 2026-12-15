@@ -4816,6 +4816,9 @@ export function App({
   const hidePrWatchesEntry = sidebarEntryOff('ui.sidebar.showPrWatches');
   const hideGoalsEntry = sidebarEntryOff('ui.sidebar.showGoals');
   const hideArtifactsEntry = sidebarEntryOff('ui.sidebar.showArtifacts');
+  const showSidebarResourceStrip =
+    workspaceSettings.find((s) => s.key === 'ui.sidebar.showResourceStrip')
+      ?.values.effective === true;
   const sidebarPrimaryNav = useMemo(() => {
     const hiddenItems = new Set<WebShellSidebarPrimaryNavItem>();
     if (hidePrWatchesEntry) hiddenItems.add('prWatches');
@@ -11629,7 +11632,10 @@ export function App({
     overloadDetail,
     overloadHintSource,
     overloadLiveAnnouncement,
+    activeLoadAdmission,
+    activeHostMemory,
     activeDiskSpace,
+    activeResourceHealth,
     daemonHealthStatus,
     daemonIssueCount,
     syncDaemonSummary,
@@ -28128,7 +28134,10 @@ export function App({
                     }));
                     openPanel('status');
                   }}
+                  loadAdmission={activeLoadAdmission}
+                  hostMemory={activeHostMemory}
                   diskSpace={activeDiskSpace}
+                  showResourceStrip={!managedMode && showSidebarResourceStrip}
                   onInspectDiskSpace={() => {
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({
@@ -29311,6 +29320,14 @@ export function App({
                               }
                             : undefined
                         }
+                        resourceHealth={activeResourceHealth}
+                        onInspectDaemonResource={(tab) => {
+                          setDaemonStatusTabRequest((p) => ({
+                            tab,
+                            key: p.key + 1,
+                          }));
+                          openPanel('status');
+                        }}
                       />
                     )}
                     </ShadowDomBoundary>

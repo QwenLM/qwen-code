@@ -3009,6 +3009,7 @@ export function createServeApp(
     getTotalSessionAdmissionSnapshot:
       deps.getTotalSessionAdmissionSnapshot ?? totalSessionAdmission?.snapshot,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+    getHostMemorySnapshot: healthMonitors.getHostMemorySnapshot,
     getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,
     getChildHeapPolicySnapshot: deps.managedChildProcesses
       ? () => deps.managedChildProcesses!.policy.snapshot()
@@ -4907,7 +4908,11 @@ export function createServeApp(
     ]);
   };
   serveAppLifecycle.addAppDrain(disposeSkillsConfigStatus);
-  if (healthMonitors.loadAdmission || healthMonitors.diskSpace) {
+  if (
+    healthMonitors.loadAdmission ||
+    healthMonitors.diskSpace ||
+    healthMonitors.hostMemory
+  ) {
     serveAppLifecycle.addAppDrain(async () => {
       healthMonitors.dispose();
     });

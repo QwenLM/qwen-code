@@ -1143,9 +1143,17 @@ export type {
 } from './capabilities.js';
 
 export type {
+  DaemonDiskHeadroomSummary,
   DaemonDiskSpaceLevel,
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
 } from './disk-space-types.js';
+
+export type {
+  DaemonHostMemoryLevel,
+  DaemonHostMemoryScope,
+  DaemonHostMemorySnapshot,
+  DaemonHostMemorySource,
+} from './host-memory-types.js';
 
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';

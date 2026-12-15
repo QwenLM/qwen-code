@@ -74,6 +74,14 @@ export interface DiskSpaceMountSnapshot {
   readonly critExitInodes: number | null;
 }
 
+export interface DiskHeadroomSummary {
+  readonly minFreeBytes: number;
+  readonly minFreeTotalBytes: number;
+  readonly minFreeRatio: number;
+  readonly minFreeInodeRatio?: number;
+  readonly minFreeInodes?: number;
+}
+
 export interface DiskSpaceSnapshot {
   readonly enabled: boolean;
   readonly level: DiskSpaceLevel;
@@ -86,6 +94,69 @@ export interface DiskSpaceSnapshot {
    */
   readonly tickSampledAtMs?: number;
   readonly mounts: readonly DiskSpaceMountSnapshot[];
+  /** Compact worst-mount headroom summary kept even when healthy. */
+  readonly headroom?: DiskHeadroomSummary;
+}
+
+function diskLevelRank(level: DiskSpaceLevel): number {
+  if (level === 'critical') return 2;
+  if (level === 'warning') return 1;
+  return 0;
+}
+
+function isTighterByteMount(
+  candidate: DiskSpaceMountSnapshot,
+  current: DiskSpaceMountSnapshot,
+): boolean {
+  const rankDiff =
+    diskLevelRank(candidate.level) - diskLevelRank(current.level);
+  if (rankDiff !== 0) return rankDiff > 0;
+  const candidateMargin =
+    candidate.warnEnterBytes > 0
+      ? candidate.freeBytes / candidate.warnEnterBytes
+      : candidate.freeRatio;
+  const currentMargin =
+    current.warnEnterBytes > 0
+      ? current.freeBytes / current.warnEnterBytes
+      : current.freeRatio;
+  if (candidateMargin !== currentMargin) {
+    return candidateMargin < currentMargin;
+  }
+  return candidate.freeBytes < current.freeBytes;
+}
+
+export function summarizeDiskHeadroom(
+  mounts: readonly DiskSpaceMountSnapshot[],
+): DiskHeadroomSummary | undefined {
+  if (mounts.length === 0) return undefined;
+  let worstBytesMount = mounts[0]!;
+  let worstInodeMount: DiskSpaceMountSnapshot | undefined;
+  for (const mount of mounts) {
+    if (isTighterByteMount(mount, worstBytesMount)) {
+      worstBytesMount = mount;
+    }
+    if (mount.freeInodeRatio !== null && mount.freeInodes !== null) {
+      if (
+        !worstInodeMount ||
+        mount.freeInodeRatio < worstInodeMount.freeInodeRatio!
+      ) {
+        worstInodeMount = mount;
+      }
+    }
+  }
+  return {
+    minFreeBytes: worstBytesMount.freeBytes,
+    minFreeTotalBytes: worstBytesMount.totalBytes,
+    minFreeRatio: worstBytesMount.freeRatio,
+    ...(worstInodeMount &&
+    worstInodeMount.freeInodeRatio !== null &&
+    worstInodeMount.freeInodes !== null
+      ? {
+          minFreeInodeRatio: worstInodeMount.freeInodeRatio,
+          minFreeInodes: worstInodeMount.freeInodes,
+        }
+      : {}),
+  };
 }
 
 export const DISABLED_DISK_SPACE_SNAPSHOT: DiskSpaceSnapshot = {
@@ -605,12 +676,14 @@ export function createDiskSpaceMonitor(
       aggregateLevel = highestLevel(aggregateLevel, mount.level);
     }
 
+    const headroom = summarizeDiskHeadroom(mounts);
     latest = {
       enabled: true,
       level: aggregateLevel,
       sampledAtMs: completeSample ? tickSampledAtMs : latest.sampledAtMs,
       tickSampledAtMs,
       mounts,
+      ...(headroom ? { headroom } : {}),
     };
     return latest;
   };

@@ -1505,4 +1505,32 @@ describe('daemon-status-export', () => {
     );
     expect(partialText).toContain('/home/dev [critical]');
   });
+
+  it('includes hostMemory summary in the Memory section when reported', () => {
+    const GiB = 1024 ** 3;
+    const report = makeSummaryReport({
+      runtime: {
+        ...makeSummaryReport().runtime,
+        hostMemory: {
+          enabled: true,
+          level: 'warning',
+          source: 'meminfo',
+          scope: 'host',
+          usedBytes: 56 * GiB,
+          availableBytes: 8 * GiB,
+          totalBytes: 64 * GiB,
+          usedRatio: 0.875,
+          sampledAtMs: 5_000,
+        },
+      },
+    });
+    const text = formatDaemonDiagnosticsSummary({
+      report,
+      effectiveStatus: 'warning',
+      issues: [],
+    });
+    expect(text).toContain(
+      'System memory (host/meminfo): level=warning, used=56.00 GiB / 64.00 GiB (88%), available=8.00 GiB',
+    );
+  });
 });

@@ -987,4 +987,81 @@ describe('collectDaemonDiskSpaceTargets and buildDiskSpaceIssue', () => {
     expect(issue?.message).toContain('20.0 TB');
     expect(issue?.message).not.toContain('20480.0 GB');
   });
+
+  it('populates headroom with the tightest bytes and inode ratios across mounts', async () => {
+    const GIB = 1024 ** 3;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [
+        { path: '/tight-bytes', role: 'workspace' },
+        { path: '/tight-inodes', role: 'qwen_home' },
+      ],
+      stat: async (p) => ({ dev: p === '/tight-bytes' ? 11 : 12 }),
+      statfs: async (p) =>
+        p === '/tight-bytes'
+          ? {
+              bsize: 4096,
+              blocks: (200 * GIB) / 4096,
+              bavail: (30 * GIB) / 4096,
+              files: 1_000_000,
+              ffree: 800_000,
+            }
+          : {
+              bsize: 4096,
+              blocks: (500 * GIB) / 4096,
+              bavail: (200 * GIB) / 4096,
+              files: 1_000_000,
+              ffree: 200_000,
+            },
+    });
+    const snap = await monitor.refresh();
+    expect(snap.level).toBe('ok');
+    expect(snap.headroom).toEqual({
+      minFreeBytes: 30 * GIB,
+      minFreeTotalBytes: 200 * GIB,
+      minFreeRatio: 0.15,
+      minFreeInodeRatio: 0.2,
+      minFreeInodes: 200_000,
+    });
+    monitor.dispose();
+  });
+
+  it('prefers a large volume near its warning floor over a small nearly-empty tmpfs mount', async () => {
+    const GIB = 1024 ** 3;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [
+        { path: '/tmp', role: 'tmpdir' },
+        { path: '/work', role: 'workspace' },
+      ],
+      stat: async (p) => ({ dev: p === '/tmp' ? 21 : 22 }),
+      statfs: async (p) =>
+        p === '/tmp'
+          ? {
+              // 16 GiB tmpfs with 15 GiB free (93.75% free, warnEnter=1.6 GiB -> 9.4x margin)
+              bsize: 4096,
+              blocks: (16 * GIB) / 4096,
+              bavail: (15 * GIB) / 4096,
+              files: 1_000_000,
+              ffree: 990_000,
+            }
+          : {
+              // 1000 GiB root disk with 20 GiB free (2% free, warnEnter=5 GiB -> 4x margin)
+              bsize: 4096,
+              blocks: (1000 * GIB) / 4096,
+              bavail: (20 * GIB) / 4096,
+              files: 1_000_000,
+              ffree: 500_000,
+            },
+    });
+    const snap = await monitor.refresh();
+    expect(snap.headroom).toEqual({
+      minFreeBytes: 20 * GIB,
+      minFreeTotalBytes: 1000 * GIB,
+      minFreeRatio: 0.02,
+      minFreeInodeRatio: 0.5,
+      minFreeInodes: 500_000,
+    });
+    monitor.dispose();
+  });
 });

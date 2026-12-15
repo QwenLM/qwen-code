@@ -168,9 +168,14 @@ import type {
   DaemonStatusReportLevel,
   DaemonStatusReportSection,
   DaemonStatusReportSession,
+  DaemonDiskHeadroomSummary,
   DaemonDiskSpaceLevel,
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
+  DaemonHostMemoryLevel,
+  DaemonHostMemoryScope,
+  DaemonHostMemorySnapshot,
+  DaemonHostMemorySource,
   DaemonStatusQuarantinedChannel,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
@@ -1229,6 +1234,27 @@ it('mirrors runtime.diskSpace as an additive optional member', () => {
   expectTypeOf<DaemonDiskSpaceSnapshot['tickSampledAtMs']>().toEqualTypeOf<
     number | undefined
   >();
+  expectTypeOf<DaemonDiskSpaceSnapshot['headroom']>().toEqualTypeOf<
+    DaemonDiskHeadroomSummary | undefined
+  >();
+});
+
+it('mirrors runtime.hostMemory as an additive optional member', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['hostMemory']>().toEqualTypeOf<
+    DaemonHostMemorySnapshot | undefined
+  >();
+  expectTypeOf<
+    DaemonStatusHealthReport['runtime']['hostMemory']
+  >().toEqualTypeOf<DaemonHostMemorySnapshot | undefined>();
+  expectTypeOf<
+    DaemonHostMemorySnapshot['level']
+  >().toEqualTypeOf<DaemonHostMemoryLevel>();
+  expectTypeOf<
+    DaemonHostMemorySnapshot['source']
+  >().toEqualTypeOf<DaemonHostMemorySource>();
+  expectTypeOf<
+    DaemonHostMemorySnapshot['scope']
+  >().toEqualTypeOf<DaemonHostMemoryScope>();
 });
 
 it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {

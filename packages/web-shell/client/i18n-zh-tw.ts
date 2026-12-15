@@ -6726,6 +6726,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.ui.sidebar.showArtifacts': '顯示產物入口',
   'settings.description.ui.sidebar.showArtifacts':
     '在 Web Shell 側欄列出產物入口。關閉只隱藏工作區產物庫按鈕——會話自身的產物面板不受影響。',
+  'settings.label.ui.sidebar.showResourceStrip': '常駐資源水位條',
+  'settings.description.ui.sidebar.showResourceStrip':
+    '即使系統健康，也在 Web Shell 側欄頂部固定顯示緊湊的 Daemon 負載、記憶體與磁碟餘量條。',
   'settings.label.ui.showToolCallDetails': '顯示工具呼叫詳情',
   'settings.description.ui.showToolCallDetails':
     '內聯顯示工具的參數和結果。關閉後普通工具呼叫渲染為單行摘要；在虛擬化歷史中點選摘要或按 Ctrl+O 可展開詳情。審批提示、使用者主動發起的 shell 命令和獲得焦點的互動式 shell 保持展開。',

@@ -638,6 +638,12 @@ export function formatDaemonDiagnosticsSummary({
 
   // Memory
   lines.push('', 'Memory:');
+  const hostMemory = metricsSource.runtime.hostMemory ?? runtime.hostMemory;
+  if (hostMemory?.enabled && hostMemory.sampledAtMs > 0) {
+    lines.push(
+      `  System memory (${hostMemory.scope}/${hostMemory.source}): level=${hostMemory.level}, used=${formatBytes(hostMemory.usedBytes)} / ${formatBytes(hostMemory.totalBytes)} (${Math.round(hostMemory.usedRatio * 100)}%), available=${formatBytes(hostMemory.availableBytes)}`,
+    );
+  }
   lines.push(
     `  Process: rss=${formatBytes(runtime.process.rss)}, heapUsed=${formatBytes(runtime.process.heapUsed)}, heapTotal=${formatBytes(runtime.process.heapTotal)}${runtime.process.external !== undefined ? `, external=${formatBytes(runtime.process.external)}` : ''}`,
   );

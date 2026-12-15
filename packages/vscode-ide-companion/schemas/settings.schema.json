@@ -475,6 +475,11 @@
               "description": "List the Artifacts entry in the Web Shell sidebar. Turning it off hides the workspace artifact library button only — a session's own artifacts panel is unaffected.",
               "type": "boolean",
               "default": true
+            },
+            "showResourceStrip": {
+              "description": "Pin a compact daemon load, memory, and disk headroom strip at the top of the Web Shell sidebar even when healthy.",
+              "type": "boolean",
+              "default": false
             }
           }
         },

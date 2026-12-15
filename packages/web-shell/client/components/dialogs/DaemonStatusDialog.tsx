@@ -151,6 +151,8 @@ const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
   'channel_restore_failed',
   'daemon_log_degraded',
   'daemon_memory_pressure',
+  'daemon_host_memory_high',
+  'daemon_host_memory_critical',
   'daemon_disk_low',
   'daemon_disk_critical',
   'native_scanner_unavailable',
@@ -2230,6 +2232,7 @@ function DaemonStatusDialogInner({
             <MemoryPressureCard
               processMemory={runtime.process}
               runtimeMemory={runtime.memory}
+              hostMemory={runtime.hostMemory}
               memoryLimits={limits.memory}
             />
 

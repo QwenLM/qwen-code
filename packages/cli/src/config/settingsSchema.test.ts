@@ -102,6 +102,13 @@ describe('SettingsSchema', () => {
         showInDialog: true,
       });
     }
+    expect(sidebar.properties?.showResourceStrip).toMatchObject({
+      type: 'boolean',
+      default: false,
+      category: 'UI',
+      requiresRestart: false,
+      showInDialog: true,
+    });
   });
 
   describe('getSettingsSchema', () => {
