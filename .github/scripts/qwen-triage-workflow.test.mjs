@@ -218,34 +218,6 @@ const assertUnconditional = (jobSteps, step, label) => {
   );
 };
 
-// Unknown action inputs are dropped without error — that is how the
-// settings_json bug survived in three workflows. Every agent step must pass
-// this contract before its settings are even read; callers pin their own
-// values on the returned object.
-const assertSettingsContract = (step, label) => {
-  assert.ok(step, `${label} must keep its agent step`);
-  assert.ok(
-    typeof step.with?.settings === 'string',
-    `${label} must pass a \`settings\` string`,
-  );
-  assert.equal(
-    step.with.settings_json,
-    undefined,
-    `${label}: \`settings_json\` is silently ignored by the action — never use it`,
-  );
-  const settings = JSON.parse(step.with.settings);
-  // v1 top-level keys only work through runtime migration; write the native
-  // v2 shape (the qwen-triage.yml convention).
-  for (const key of ['coreTools', 'maxSessionTurns', 'sandbox']) {
-    assert.equal(
-      settings[key],
-      undefined,
-      `${label}: v1 top-level \`${key}\` is a legacy key — use the v2 shape`,
-    );
-  }
-  return settings;
-};
-
 describe('qwen-triage: agent tool/permission settings', () => {
   it('writes settings host-side; the agent is a direct launch, not an action', () => {
     // The settings_json bug class (an unknown action input silently dropped)
