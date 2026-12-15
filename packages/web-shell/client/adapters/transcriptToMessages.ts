@@ -44,6 +44,7 @@ import {
   resolveToolCallName,
 } from './toolClassification.js';
 import { parseTodoItemsFromEntries } from '../utils/todos.js';
+import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import {
   parseContextCompressionMeta,
   type ContextCompressionMeta,
@@ -413,10 +414,14 @@ function getMidTurnInjectedFiles(
  * only the unavailability notice, so the echo text can be empty while the
  * items still hold renderable text.
  */
-function getMidTurnInjectedItemText(data: unknown): string | undefined {
-  if (!data || typeof data !== 'object') return undefined;
+export function getMidTurnInjectedText(message: {
+  text: string;
+  data?: unknown;
+}): string {
+  const { data } = message;
+  if (message.text || !data || typeof data !== 'object') return message.text;
   const items = (data as { items?: unknown }).items;
-  if (!Array.isArray(items) || items.length === 0) return undefined;
+  if (!Array.isArray(items) || items.length === 0) return message.text;
 
   const texts: string[] = [];
   for (const item of items) {
@@ -432,7 +437,7 @@ function getMidTurnInjectedItemText(data: unknown): string | undefined {
     }
   }
 
-  return texts.length > 0 ? texts.join('\n') : undefined;
+  return texts.join('\n');
 }
 
 function isBackgroundNotificationBlock(
@@ -621,6 +626,15 @@ export function transcriptBlocksToDaemonMessages(
     ),
   );
   const completedTaskIds = new Set<string>();
+  const pendingQuestions = new Set<string>();
+  const displayUserText = (text: string, injected = false) => {
+    const reply = parseAsyncUserReply(text);
+    if (!reply) return text;
+    // A mid-turn echo may be loaded without its question. An ordinary
+    // prompt can also be pasted protocol text, so require a pending call.
+    const matched = pendingQuestions.delete(reply.toolUseId);
+    return matched || injected ? reply.text : text;
+  };
 
   for (let i = 0; i < blocks.length; i++) {
     const block = blocks[i];
@@ -803,7 +817,7 @@ export function transcriptBlocksToDaemonMessages(
           messages.push({
             id: block.id,
             role: 'system',
-            content: textBlock.text,
+            content: displayUserText(textBlock.text, true),
             variant: 'info',
             source,
             timestamp: blockTime,
@@ -819,7 +833,7 @@ export function transcriptBlocksToDaemonMessages(
         const msg: DaemonUserMessage = {
           id: block.id,
           role: 'user',
-          content: textBlock.text,
+          content: displayUserText(textBlock.text),
           timestamp: blockTime,
           sourceBlockIds: [block.id],
           ...(source ? { source } : {}),
@@ -843,6 +857,7 @@ export function transcriptBlocksToDaemonMessages(
         }
         if (files && files.length > 0) msg.files = files;
         messages.push(msg);
+        if (!agentMessage && !backgroundTurn) pendingQuestions.clear();
         break;
       }
 
@@ -1166,6 +1181,14 @@ export function transcriptBlocksToDaemonMessages(
 
       case 'tool': {
         const toolBlock = block as DaemonToolTranscriptBlock;
+        if (
+          toolBlock.toolName === 'ask_user_question_async' &&
+          toolBlock.status === 'completed' &&
+          !backgroundTurn &&
+          !toolBlock.parentToolCallId
+        ) {
+          pendingQuestions.add(toolBlock.toolCallId);
+        }
         const projectedToolCall = daemonToolBlockToToolCall(
           toolBlock,
           safeToolProjection,
@@ -1406,11 +1429,7 @@ export function transcriptBlocksToDaemonMessages(
           messages.push({
             id: block.id,
             role: 'system',
-            content:
-              statusBlock.text.length > 0
-                ? statusBlock.text
-                : (getMidTurnInjectedItemText(statusBlock.data) ??
-                  statusBlock.text),
+            content: displayUserText(getMidTurnInjectedText(statusBlock), true),
             variant: 'info',
             timestamp: blockTime,
             source: statusBlock.source,
@@ -1487,6 +1506,7 @@ export function transcriptBlocksToDaemonMessages(
       }
 
       case 'prompt_cancelled':
+        pendingQuestions.clear();
         messages.push({
           id: block.id,
           role: 'system',

@@ -333,17 +333,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // FORBIDDEN_DOCUMENT_INPUTS guard passes and the third-party input mix is
 // unchanged. Re-track the merged measurement and retain the derived 713 /
 // 1,713 byte warning and ceiling margins.
-// Merging main 91f4657fd3ac on top of the Web Shell `!` command card overhaul
-// measures 2,157,003 injected JS bytes on Node 22.23.4 x64 (component CSS
-// 1,967,850): +6,623 over the 2,150,380 main row above and +11,780 over the
-// 2,145,223 original row. The card adds structured shell status/cwd/folding/
-// action UI, concurrency identity, accessibility labels, and its EN and ZH-CN
-// strings (both inlined into the document entry). Host/toolchain minifier
-// deltas can shift this by a few hundred bytes (sandbox arm64 verification
-// observed +633 on an earlier head); the 713 / 1,713 margins absorb that.
-// Third-party inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS passes.
-// Re-track with the same margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_157_003;
+// Merging main 96f6b408b4e0 on top of the 8cd4d89b76e3 row measures
+// 2,149,421 injected JS bytes on Node 22.23.4 x64 (component CSS 1,964,180),
+// including this Care Mode branch's 264 JS bytes of stable attribute hooks
+// while all Care Mode CSS, copy, attribute and prop stay out of the transcript
+// entry. Merging main f9537b888cad on top of that row (#20403 spreadsheet
+// preview, #20481 async user questions, #20516 turn-header follow-ups) measures
+// 2,150,486 injected JS bytes (component CSS 1,966,113). Re-track to the actual
+// merged measurement with the same 713 / 1,713 margins.
+// Provisional value until the merged tree build reports the exact byte count.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_000;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

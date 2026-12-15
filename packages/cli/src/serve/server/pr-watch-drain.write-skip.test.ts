@@ -386,4 +386,74 @@ describe('runPrWatchDrainTick no-op write skipping', () => {
       expect(stored.state.delivered).toContain(key);
     }
   });
+
+  it('keeps an unclassified central entry on a partial scan with a binder, then drops it once the scan is complete', async () => {
+    const key = 'pr-state:owner/repo#42:ci_failure:partial';
+    await writePrWatchState(dir, identity, {
+      pr: identity,
+      observedAt: T0,
+      lastBoundAt: T0,
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'failing',
+      pending: [
+        {
+          type: 'ci_failure',
+          key,
+          summary: 'CI failing',
+          detectedAt: T0,
+        },
+      ],
+    });
+    const centralDriver = {
+      isEnabled: () => true,
+      handlePrWatchState: vi.fn(async () => ({
+        handledPendingKeys: new Set<string>(),
+        deferredPendingKeys: new Set<string>(),
+        suppressedPendingKeys: new Set<string>(),
+      })),
+    };
+
+    // Partial scan with a binder present: the driver ran but left the entry
+    // unclassified. The partial flag must keep the entry persisted.
+    const partialResult = await runPrWatchDrainTick(
+      [makeRuntime()],
+      makeDeps({
+        scanBindings: async () => ({
+          bindings: [bindingRow('fixer', 'fix')],
+          partial: true,
+        }),
+        autofixCentralDriver: centralDriver,
+        now: () => Date.parse(T0) + 60_000,
+      }),
+      state,
+    );
+    expect(partialResult.dropped).toBe(0);
+    const afterPartial = await readPrWatchState(dir, identity);
+    expect(
+      afterPartial.kind === 'state' &&
+        (afterPartial.state.pending?.some((e) => e.key === key) ?? false),
+    ).toBe(true);
+    expect(centralDriver.handlePrWatchState).toHaveBeenCalledTimes(1);
+
+    // Complete scan with the same binder and still-unclassified entry drops.
+    const completeResult = await runPrWatchDrainTick(
+      [makeRuntime()],
+      makeDeps({
+        scanBindings: async () => ({
+          bindings: [bindingRow('fixer', 'fix')],
+          partial: false,
+        }),
+        autofixCentralDriver: centralDriver,
+        now: () => Date.parse(T0) + 120_000,
+      }),
+      state,
+    );
+    expect(completeResult.dropped).toBe(1);
+    const afterComplete = await readPrWatchState(dir, identity);
+    expect(
+      afterComplete.kind === 'state' &&
+        (afterComplete.state.pending?.some((e) => e.key === key) ?? false),
+    ).toBe(false);
+  });
 });

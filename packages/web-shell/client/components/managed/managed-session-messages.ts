@@ -297,14 +297,15 @@ function appendManagedEvents(
       const result = readResult(data['result'], event);
       if (!tool) {
         if (event.turnId === currentTurnId) settle();
+        const toolName =
+          typeof data['toolName'] === 'string'
+            ? data['toolName']
+            : typeof data['title'] === 'string'
+              ? data['title']
+              : undefined;
         tool = {
           callId: key,
-          toolName:
-            typeof data['toolName'] === 'string'
-              ? data['toolName']
-              : result
-                ? 'run_shell_command'
-                : itemId,
+          toolName: toolName ?? (result ? 'run_shell_command' : itemId),
           status: 'pending',
         };
         const message: Message = {

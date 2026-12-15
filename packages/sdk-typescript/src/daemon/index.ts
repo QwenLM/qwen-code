@@ -775,6 +775,12 @@ export type {
   DaemonSessionSearchResult,
 } from './types.js';
 export type {
+  ManagedLocalLogSource,
+  ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsStatusResponse,
+  ManagedLocalOpsWorkerItem,
+} from './managed-local-ops-types.js';
+export type {
   DaemonSessionSearchStreamRequest,
   DaemonSessionSearchStreamEvent,
   DaemonSessionSearchStreamHit,
