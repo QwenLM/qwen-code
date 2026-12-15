@@ -6,7 +6,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, useEffect } from 'react';
+import { StrictMode, act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { AUTOFIX_PR_WATCHES_RELOAD_MS } from '../../hooks/useAutofixPrWatches';
 import type { AutofixPrFleetContextValue } from './AutofixPrContext';
@@ -36,7 +36,10 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function mountHook(options: UseAutofixPrFleetOptions) {
+function mountHook(
+  options: UseAutofixPrFleetOptions,
+  { strict = false }: { strict?: boolean } = {},
+) {
   let latest!: AutofixPrFleetContextValue;
   function Harness({ opts }: { opts: UseAutofixPrFleetOptions }) {
     const value = useAutofixPrFleet(opts);
@@ -50,7 +53,15 @@ function mountHook(options: UseAutofixPrFleetOptions) {
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
-    root!.render(<Harness opts={options} />);
+    root!.render(
+      strict ? (
+        <StrictMode>
+          <Harness opts={options} />
+        </StrictMode>
+      ) : (
+        <Harness opts={options} />
+      ),
+    );
   });
   return {
     get current() {
@@ -885,5 +896,45 @@ describe('useAutofixPrFleet', () => {
       workspaceSelector: 'ws-b',
       prNumber: 802,
     });
+  });
+
+  it('sends a single fleet capability probe when StrictMode replays mount effects', async () => {
+    let resolveProbe!: (value: FleetFetchResult) => void;
+    const getFleet = vi.fn(
+      () =>
+        new Promise<FleetFetchResult>((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+    const startClient: AutofixPrStartClient = {
+      startWatch: vi.fn().mockResolvedValue({ ok: true, queued: false }),
+      getFleet,
+      pauseFleet: vi.fn(),
+      resumeFleet: vi.fn(),
+    };
+    const hook = mountHook(
+      {
+        enabled: true,
+        activeView: true,
+        startClient,
+        reloadWatches: vi.fn().mockResolvedValue(undefined),
+        fallbackStartInSession: vi.fn().mockResolvedValue(undefined),
+        fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+      },
+      { strict: true },
+    );
+    expect(getFleet).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveProbe({ supported: false, snapshot: null });
+    });
+    await flush();
+    expect(getFleet).toHaveBeenCalledTimes(1);
+    expect(hook.current.fleetApiAvailable).toBe(false);
+
+    await act(async () => {
+      await hook.current.reloadFleet();
+    });
+    expect(getFleet).toHaveBeenCalledTimes(1);
   });
 });

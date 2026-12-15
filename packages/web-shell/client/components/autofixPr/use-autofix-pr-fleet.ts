@@ -136,6 +136,10 @@ export function useAutofixPrFleet({
   const startUnsupportedRef = useRef(false);
   const legacySerialQueueRef = useRef<Promise<void>>(Promise.resolve());
   const fleetSeqRef = useRef(0);
+  const fleetRequestRef = useRef<ReturnType<
+    AutofixPrStartClient['getFleet']
+  > | null>(null);
+  const transportStartClientRef = useRef<AutofixPrStartClient | null>(null);
   const pollTimerRef = useRef(0);
 
   const updateBusyAction = useCallback(
@@ -158,9 +162,15 @@ export function useAutofixPrFleet({
   }, []);
 
   // Reset per-daemon capability probes when the underlying transport changes.
+  // Skip when only StrictMode re-runs the effect so an in-flight capability
+  // probe keeps its single-flight slot.
   useEffect(() => {
+    if (transportStartClientRef.current === startClient) return;
+    transportStartClientRef.current = startClient;
     fleetUnsupportedRef.current = false;
     startUnsupportedRef.current = false;
+    fleetSeqRef.current += 1;
+    fleetRequestRef.current = null;
     admittedRef.current.clear();
     setAdmittedPrKeys(new Set());
     setSnapshot(null);
@@ -220,7 +230,20 @@ export function useAutofixPrFleet({
     if (!enabled || fleetUnsupportedRef.current) return;
     const seq = ++fleetSeqRef.current;
     clearPollTimer();
-    const res = await startClient.getFleet();
+    // Single-flight: React StrictMode re-runs mount effects in dev, and a
+    // remount must join the in-flight capability probe rather than issue a
+    // second GET.
+    let request = fleetRequestRef.current;
+    if (!request) {
+      const pending = startClient.getFleet();
+      fleetRequestRef.current = pending;
+      const clear = () => {
+        if (fleetRequestRef.current === pending) fleetRequestRef.current = null;
+      };
+      void pending.then(clear, clear);
+      request = pending;
+    }
+    const res = await request;
     if (!aliveRef.current || seq !== fleetSeqRef.current) return;
     if (!res.supported) {
       fleetUnsupportedRef.current = true;
@@ -521,6 +544,7 @@ export function useAutofixPrFleet({
   const pauseFleet = useCallback(async () => {
     if (!fleetApiAvailable || busyActionRef.current !== null) return;
     fleetSeqRef.current += 1;
+    fleetRequestRef.current = null;
     updateBusyAction('pause');
     let reloading = false;
     try {
@@ -567,6 +591,7 @@ export function useAutofixPrFleet({
   const resumeFleet = useCallback(async () => {
     if (!fleetApiAvailable || busyActionRef.current !== null) return;
     fleetSeqRef.current += 1;
+    fleetRequestRef.current = null;
     updateBusyAction('resume');
     let reloading = false;
     try {

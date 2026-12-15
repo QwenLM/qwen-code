@@ -795,7 +795,6 @@ export function AutofixPrWatchesDialog({
   }, [batchTargets, fleet, t]);
 
   const fleetBarVisible = classifiedFleet.length > 0 || fleet.fleetApiAvailable;
-  const effectiveDecisionFilter = fleetBarVisible ? decisionFilter : 'all';
 
   const isEmpty =
     loaded &&
@@ -809,11 +808,11 @@ export function AutofixPrWatchesDialog({
   const needle = query.trim().toLowerCase();
   const effectiveFilter = rows.length > 0 ? filter : 'all';
   const matchesDecision = (prUrl: string) => {
-    if (effectiveDecisionFilter === 'all') return true;
+    if (decisionFilter === 'all') return true;
     const key = normalizePrUrlKey(prUrl);
     const classified = findPrKeyedEntry(classifiedByKey, key);
     return classified
-      ? matchesWatchFleetFilter(classified.bucket, effectiveDecisionFilter)
+      ? matchesWatchFleetFilter(classified.bucket, decisionFilter)
       : true;
   };
   const matchesRow = ({ watch, title }: Row) =>
@@ -858,7 +857,7 @@ export function AutofixPrWatchesDialog({
           .filter(
             (item) =>
               !prGroupKeys.has(canonicalKey(item.prKey)) &&
-              matchesWatchFleetFilter(item.bucket, effectiveDecisionFilter) &&
+              matchesWatchFleetFilter(item.bucket, decisionFilter) &&
               (!needle ||
                 `${item.prKey} ${item.title ?? ''}`
                   .toLowerCase()
@@ -959,7 +958,7 @@ export function AutofixPrWatchesDialog({
       {fleetBarVisible && (
         <AutofixPrFleetBar
           counts={fleetCounts}
-          activeFilter={effectiveDecisionFilter}
+          activeFilter={decisionFilter}
           onFilterChange={setDecisionFilter}
           batchTargetCount={batchTargets.length}
           onWatchAll={handleWatchAll}
@@ -1038,7 +1037,7 @@ export function AutofixPrWatchesDialog({
               !visibleLinkOnly.length &&
               !visibleCatalogOnly.length && (
                 <div role="status" className={styles.empty}>
-                  {effectiveDecisionFilter !== 'all'
+                  {decisionFilter !== 'all'
                     ? t('watchFleet.empty.filtered')
                     : t('watchManagement.noResults')}
                 </div>

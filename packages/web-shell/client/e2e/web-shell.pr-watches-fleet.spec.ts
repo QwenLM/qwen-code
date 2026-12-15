@@ -31,7 +31,7 @@ interface FleetMockState {
 async function setupFleetScenario(
   page: Page,
   testInfo: TestInfo,
-  options: { legacy404?: boolean } = {},
+  options: { legacy404?: boolean; staleReadyComments?: boolean } = {},
 ): Promise<{
   scenario: WebShellDaemonScenario;
   daemon: MockDaemonController;
@@ -55,18 +55,23 @@ async function setupFleetScenario(
     },
   });
   const now = new Date().toISOString();
+  const commentsObservedAt = options.staleReadyComments
+    ? new Date(Date.parse(now) - 60_000).toISOString()
+    : now;
   scenario.sessions[0]!.displayName = 'Ready PR session';
   scenario.sessions[0]!.prs = [
     {
       number: 401,
       url: 'https://github.com/acme/widgets/pull/401',
       state: 'open',
+      // The wire omits a zero unresolved-thread count, so Ready to Merge
+      // depends on a fresh commentsObservedAt rather than a literal 0.
       activity: {
         observedAt: now,
         isDraft: false,
         reviewDecision: 'approved',
         checks: 'passing',
-        unresolvedReviewThreads: 0,
+        commentsObservedAt,
         mergeable: 'mergeable',
       },
     },
@@ -244,7 +249,7 @@ async function setupFleetScenario(
               isDraft: false,
               reviewDecision: 'approved',
               checks: 'passing',
-              unresolvedReviewThreads: 0,
+              commentsObservedAt,
               mergeable: 'mergeable',
             },
           },
@@ -480,6 +485,39 @@ test('desktop fleet controls: filters, non-preemptive batch watch, mode persiste
   await fleetBar.getByTestId('watch-fleet-pause-resume').click();
   await expect(fleetBar.getByTestId('watch-fleet-paused-badge')).toBeHidden();
   expect(state.resumePosts).toBe(1);
+});
+
+test('stale comment observation keeps wire-omitted threads out of Ready to Merge', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { scenario, daemon } = await setupFleetScenario(page, testInfo, {
+    staleReadyComments: true,
+  });
+  await openPrWatchesPage(page, scenario, daemon, false);
+
+  const fleetBar = page.getByTestId('autofix-pr-fleet-bar');
+  await expect(fleetBar).toBeVisible();
+  await expect(
+    fleetBar
+      .getByTestId('watch-fleet-filter-ready_to_merge')
+      .locator('span')
+      .last(),
+  ).toHaveText('0');
+  await expect(
+    fleetBar
+      .getByTestId('watch-fleet-filter-needs_human')
+      .locator('span')
+      .last(),
+  ).toHaveText('1');
+
+  await fleetBar.getByTestId('watch-fleet-filter-ready_to_merge').click();
+  await expect(
+    page.getByText('No open PRs match this decision view.'),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId('pr-watches-page').locator('[data-pr-link]'),
+  ).toHaveCount(0);
 });
 
 test('mobile viewport keeps every fleet interactive control >= 44px with zero horizontal overflow', async ({
