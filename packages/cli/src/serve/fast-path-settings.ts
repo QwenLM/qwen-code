@@ -7,7 +7,7 @@
 import {
   readOperatorSandboxSettings,
   stripUtf8Bom,
-} from '../config/execution-sandbox-settings.js';
+} from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';

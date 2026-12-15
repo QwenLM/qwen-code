@@ -22,7 +22,9 @@ import {
 import {
   commitProjectMemoryWrite,
   getProjectMemoryWriteRoot,
-  projectMemoryIndexWriteError,
+  isManagedMemoryTopicPath,
+  managedMemoryIndexWriteError,
+  managedMemoryTopicWriteError,
 } from '../memory/project-write.js';
 import {
   checkTeamMemorySecrets,
@@ -404,6 +406,26 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       };
     }
 
+    const topicMemoryError = managedMemoryTopicWriteError(
+      file_path,
+      content,
+      this.config.getProjectRoot(),
+      {
+        owner,
+        followAliases: !this.config.getFileSystemService().textFileIo,
+      },
+    );
+    if (topicMemoryError) {
+      return {
+        llmContent: `[ERROR: ${topicMemoryError}]`,
+        returnDisplay: topicMemoryError,
+        error: {
+          message: topicMemoryError,
+          type: ToolErrorType.INVALID_TOOL_PARAMS,
+        },
+      };
+    }
+
     // Prior-read enforcement runs BEFORE we read the existing file:
     //  - rejecting a write should not first slurp the entire file
     //    into memory (wasted I/O on every reject), and
@@ -518,6 +540,19 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       }
       // else: user explicitly set 'utf-8' (no BOM) — respect it
       detectedEncoding = undefined;
+    }
+
+    // A managed topic must be stored without a BOM: the scanner reads raw
+    // bytes and rejects a BOM-prefixed frontmatter, so persisting a BOM would
+    // make a write this guard accepted permanently unindexable.
+    if (
+      useBOM &&
+      isManagedMemoryTopicPath(file_path, this.config.getProjectRoot(), {
+        owner,
+        followAliases: !this.config.getFileSystemService().textFileIo,
+      })
+    ) {
+      useBOM = false;
     }
 
     // Backup the pre-edit content BEFORE the final freshness check.
@@ -856,13 +891,12 @@ The user has the ability to modify \`content\`. If modified, this will be stated
     if (!path.isAbsolute(filePath)) {
       return `File path must be absolute: ${filePath}`;
     }
-    const indexError = projectMemoryIndexWriteError(
-      getAutoMemoryRoot(
-        this.config.getProjectRoot(),
-        this.config.getProjectMemoryOwner?.(),
-      ),
+    const owner = this.config.getProjectMemoryOwner?.();
+    const followAliases = !this.config.getFileSystemService().textFileIo;
+    const indexError = managedMemoryIndexWriteError(
       filePath,
-      !this.config.getFileSystemService().textFileIo,
+      this.config.getProjectRoot(),
+      { owner, followAliases },
     );
     if (indexError) return indexError;
 
@@ -889,6 +923,16 @@ The user has the ability to modify \`content\`. If modified, this will be stated
     )(filePath, params.content ?? '', this.config.getProjectRoot());
     if (teamMemoryError) {
       return teamMemoryError;
+    }
+
+    const topicMemoryError = managedMemoryTopicWriteError(
+      filePath,
+      params.content ?? '',
+      this.config.getProjectRoot(),
+      { owner, followAliases },
+    );
+    if (topicMemoryError) {
+      return topicMemoryError;
     }
 
     return null;
