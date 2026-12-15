@@ -3683,6 +3683,10 @@ export class LlmChat {
     const rebuildAfterCompaction = (
       startupContextWasMissing: boolean,
       promptEstimate: number,
+      {
+        estimationPad = 0,
+        window = contextWindowForClamp,
+      }: { estimationPad?: number; window?: number } = {},
     ) => {
       // The consumer can reinstall copies of the history at COMPRESSED.
       currentUserContent = this.history.at(-1);
@@ -3699,14 +3703,20 @@ export class LlmChat {
         0,
         promptEstimate + restoredStartupTokens,
       );
-      if (promptWithStartup >= contextWindowForClamp) {
+      const promptForClamp = promptWithStartup + estimationPad;
+      // An estimation pad can exceed the window even when the request fits.
+      const promptForDeferral =
+        promptEstimate + estimationPad < window
+          ? promptForClamp
+          : promptWithStartup;
+      if (promptForDeferral >= window) {
         // Defer startup context on the wire while keeping it in live history.
         return buildRequestContents(startupContextLength);
       }
       const maxOutputTokens = clampOutputTokensToWindow(
         params.config?.maxOutputTokens ?? outputCeiling,
-        contextWindowForClamp,
-        promptWithStartup,
+        window,
+        promptForClamp,
       );
       this.lastRequestMaxOutputTokens = maxOutputTokens;
       params = { ...params, config: { ...params.config, maxOutputTokens } };
@@ -4496,17 +4506,17 @@ export class LlmChat {
         ) {
           const startupContextWasMissing =
             getStartupContextLength(self.history) === 0;
-          // The existing output cap already includes the estimation pad.
-          const preSendPromptEstimate = self.promptCountIsEstimateDerived()
-            ? promptTokensForClamp - ESTIMATE_CLAMP_OVERHEAD_PAD
-            : promptTokensForClamp;
+          const estimationPad = self.promptCountIsEstimateDerived()
+            ? ESTIMATE_CLAMP_OVERHEAD_PAD
+            : 0;
           yield {
             type: StreamEventType.COMPRESSED,
             info: compressionInfo,
           };
           requestContents = rebuildAfterCompaction(
             startupContextWasMissing,
-            preSendPromptEstimate,
+            promptTokensForClamp - estimationPad,
+            { estimationPad },
           );
         }
 
@@ -5372,6 +5382,14 @@ export class LlmChat {
                       promptTokensForClamp -
                       reactiveInfo.originalTokenCount +
                       reactiveInfo.newTokenCount;
+                    const retryWindow =
+                      contextOverflow.limitKind === 'total'
+                        ? Math.min(
+                            contextWindowForClamp,
+                            contextOverflow.limitTokens ??
+                              contextWindowForClamp,
+                          )
+                        : contextWindowForClamp;
                     if (repetitiveToolCalls.isRepetitiveToolCalls) {
                       const maxOutputTokens = rr.recompressedRetryOutputTokens(
                         outputCeiling,
@@ -5393,6 +5411,7 @@ export class LlmChat {
                             compactedPromptEstimate,
                             reactiveInfo.newTokenCount,
                           ),
+                      { window: retryWindow },
                     );
                     // Drop the stale continuation before telling the UI to
                     // clear it: the consumer may cancel at the RETRY yield.

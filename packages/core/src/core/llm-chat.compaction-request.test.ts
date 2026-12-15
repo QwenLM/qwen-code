@@ -230,26 +230,45 @@ describe('the request sent after a compaction', () => {
   it.each([
     {
       trigger: 'pre-send with no room for startup context',
-      reactive: false,
       compactedTokens: 31_500,
       sendsStartupContext: false,
     },
     {
       trigger: 'pre-send with room for startup context',
-      reactive: false,
       compactedTokens: 28_000,
       sendsStartupContext: true,
     },
     {
+      trigger: 'pre-send with estimated system overhead',
+      compactedTokens: 8_000,
+      sendsStartupContext: true,
+      systemTokens: 20_000,
+    },
+    {
       trigger: 'context-overflow retry',
-      reactive: true,
+      providerError: 'prompt is too long: 35000 tokens > 32768 maximum',
       compactedTokens: 27_500,
+      sendsStartupContext: true,
+    },
+    {
+      trigger: 'context-overflow retry with a smaller reported total window',
+      providerError:
+        "This model's maximum context length is 32768 tokens. However, you requested 38060 tokens.",
+      configuredWindow: 65_536,
+      compactedTokens: 28_000,
       sendsStartupContext: true,
     },
   ])(
     'fits the $trigger request into the provider window after restoring startup context',
-    async ({ reactive, compactedTokens, sendsStartupContext }) => {
+    async ({
+      providerError,
+      configuredWindow,
+      compactedTokens,
+      sendsStartupContext,
+      systemTokens,
+    }) => {
       const contextWindowSize = 32_768;
+      const reactive = providerError !== undefined;
       const startupContext = user(wrapSystemReminder('skills '.repeat(1_143)));
       const message = 'go';
       const newHistory = [user('x'.repeat(compactedTokens * 4)), model('ack')];
@@ -260,6 +279,10 @@ describe('the request sent after a compaction', () => {
       }
       compress.mockImplementationOnce(async (_chat, options) => {
         expect(options.repetitiveToolCalls).not.toBe(true);
+        if (configuredWindow) {
+          expect(options.observedServerCeiling).toBe(contextWindowSize);
+          expect(options.observedServerCeilingKind).toBe('total');
+        }
         return {
           newHistory,
           info: {
@@ -271,28 +294,38 @@ describe('the request sent after a compaction', () => {
       });
       const generateContentStream = vi.fn();
       if (reactive) {
-        generateContentStream.mockRejectedValueOnce(
-          new Error('prompt is too long: 35000 tokens > 32768 maximum'),
-        );
+        generateContentStream.mockRejectedValueOnce(new Error(providerError));
       }
       generateContentStream.mockImplementationOnce(
         async (request: {
           contents: Content[];
-          config: { maxOutputTokens: number };
+          config: { maxOutputTokens: number; systemInstruction?: string };
         }) => {
-          const input = estimateContentTokens(request.contents);
+          const input = estimateContentTokens([
+            ...request.contents,
+            user(request.config.systemInstruction ?? ''),
+          ]);
           const output = request.config.maxOutputTokens;
           expect(input + output).toBeLessThanOrEqual(contextWindowSize);
           return answer();
         },
       );
-      const config = makeConfig(generateContentStream, contextWindowSize);
-      vi.spyOn(config, 'getAutoCompactThreshold').mockReturnValue(0.94);
-      const chat = new LlmChat(config);
-      chat.setLastPromptTokenCount(reactive ? 26_000 : 32_000);
+      const config = makeConfig(
+        generateContentStream,
+        configuredWindow ?? contextWindowSize,
+      );
+      const chat = new LlmChat(
+        config,
+        systemTokens ? { systemInstruction: 's'.repeat(systemTokens * 4) } : {},
+        systemTokens ? [user('x'.repeat(116_000))] : [],
+      );
+      if (!systemTokens) {
+        vi.spyOn(config, 'getAutoCompactThreshold').mockReturnValue(0.94);
+        chat.setLastPromptTokenCount(reactive ? 26_000 : 32_000);
+      }
       const stream = await chat.sendMessageStream(
         'test-model',
-        { message },
+        { message, config: { maxOutputTokens: 4_000 } },
         'prompt-id',
       );
       for await (const event of stream) {
