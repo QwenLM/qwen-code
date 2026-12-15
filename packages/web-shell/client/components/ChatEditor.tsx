@@ -1691,33 +1691,39 @@ function SlashCommandPanel({
     });
   }, [menu.items, menu.selectedIndex, mobile]);
 
-  // A rebuild is not the pointer leaving: keep the card while its row survives,
-  // and re-derive its payload from the current item so it cannot keep showing
-  // the description or extension the row had before the rebuild.
-  useEffect(() => {
-    const item = menu.items[itemRefs.current.indexOf(hoverAnchorRef.current)];
-    const display = item
-      ? resolveSlashItemDisplay(item, menu.kind, commandsByName, skillsByName)
-      : undefined;
-    const detail = item?.detail?.trim() ? item.detail : undefined;
-    setHoverDetail((current) => {
-      if (!display || stacked || (!detail && !display.extensionName))
-        return null;
-      if (!current) return current;
-      if (
-        current.label === display.detailLabel &&
-        current.extensionName === display.extensionName &&
-        current.detail === detail
-      )
-        return current;
+  // Opening the card and refreshing it after a rebuild must agree on what there
+  // is to show. `side` is excluded: it comes from row geometry at hover time.
+  const hoverPayload = useCallback(
+    (item: SlashMenuState['items'][number] | undefined) => {
+      if (!item) return null;
+      const display = resolveSlashItemDisplay(
+        item,
+        menu.kind,
+        commandsByName,
+        skillsByName,
+      );
+      const detail = item.detail?.trim() ? item.detail : undefined;
+      if (!detail && !display.extensionName) return null;
       return {
-        ...current,
         label: display.detailLabel,
         extensionName: display.extensionName,
         detail,
       };
+    },
+    [menu.kind, commandsByName, skillsByName],
+  );
+
+  // A rebuild is not the pointer leaving: keep the card while its row survives,
+  // with its payload re-derived so it cannot show pre-rebuild text.
+  useEffect(() => {
+    const payload = hoverPayload(
+      menu.items[itemRefs.current.indexOf(hoverAnchorRef.current)],
+    );
+    setHoverDetail((current) => {
+      if (!payload || stacked) return null;
+      return current ? { ...current, ...payload } : current;
     });
-  }, [menu.items, menu.kind, commandsByName, skillsByName, stacked]);
+  }, [menu.items, hoverPayload, stacked]);
 
   useLayoutEffect(() => {
     setCollisionBoundary(
@@ -1963,10 +1969,8 @@ function SlashCommandPanel({
                         onMouseEnter={(event) => {
                           if (mobile) return;
                           onSelect(index);
-                          const detail = item.detail?.trim()
-                            ? item.detail
-                            : undefined;
-                          if ((!detail && !display.extensionName) || stacked) {
+                          const payload = hoverPayload(item);
+                          if (!payload || stacked) {
                             setHoverDetail(null);
                             return;
                           }
@@ -1990,12 +1994,7 @@ function SlashCommandPanel({
                                 : rowRect.top - top >= bottom - rowRect.bottom
                                   ? 'top'
                                   : 'bottom';
-                          setHoverDetail({
-                            label: display.detailLabel,
-                            extensionName: display.extensionName,
-                            detail,
-                            side,
-                          });
+                          setHoverDetail({ ...payload, side });
                         }}
                         onMouseDown={(event) => {
                           onPanelInteractStart?.();

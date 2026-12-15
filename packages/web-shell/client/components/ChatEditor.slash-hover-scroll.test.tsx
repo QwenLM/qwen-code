@@ -421,11 +421,38 @@ describe('ChatEditor slash hover scroll', () => {
     expect(card()?.textContent).toContain('Refreshed description');
     expect(card()?.textContent).not.toContain('Original description');
 
+    // An extension-only row is a supported state: the description goes away
+    // but the badge still explains the command, so the card stays open.
+    composerCoreState.slashMenu = menu('');
+    renderEditor(root, portalRoot, props('', 'suite'));
+    expect(card()).not.toBeNull();
+    expect(card()?.textContent).toContain('suite');
+
+    // A rebuilt extension moves the card header with the row.
+    composerCoreState.slashMenu = menu('Refreshed description');
+    renderEditor(
+      root,
+      portalRoot,
+      props('Refreshed description', 'other-suite'),
+    );
+    expect(card()?.textContent).toContain('other-suite');
+    // The header is re-derived too: the new extension no longer prefixes the
+    // command name, so the card must show it in full rather than the stripped
+    // form the previous extension produced.
+    expect(card()?.textContent).toContain('suite:rust:chat');
+
     // Nothing left to explain — no description, and no extension derivable
     // from either the skill entry or a plugin-style command name: the card
     // closes instead of showing an empty box.
     composerCoreState.slashMenu = menu('');
     renderEditor(root, portalRoot, props('', undefined, 'skill-dir-command'));
+    expect(card()).toBeNull();
+
+    // A closed card stays closed across a rebuild. The anchor still points at
+    // the row hovered before it closed, so the rebuild can resolve a payload
+    // for it; without the guard the reducer would dereference a null current.
+    composerCoreState.slashMenu = menu('Back with a description');
+    renderEditor(root, portalRoot, props('Back with a description', 'suite'));
     expect(card()).toBeNull();
   });
 });
