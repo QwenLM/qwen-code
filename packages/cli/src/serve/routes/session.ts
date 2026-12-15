@@ -2992,10 +2992,15 @@ export function registerSessionRoutes(
       sendBridgeError(res, error, { route: 'POST /session' });
       return;
     }
-    const modelServiceId =
+    let modelServiceId =
       typeof body['modelServiceId'] === 'string'
         ? (body['modelServiceId'] as string)
         : undefined;
+    const explicitModelServiceId =
+      modelServiceId !== undefined && modelServiceId.trim().length > 0
+        ? modelServiceId
+        : undefined;
+    if (explicitModelServiceId === undefined) modelServiceId = undefined;
     // Per-request `sessionScope` override. Validate at the route
     // boundary so a 400 surfaces before touching the bridge.
     const rawSessionScope = body['sessionScope'];
@@ -3113,7 +3118,6 @@ export function registerSessionRoutes(
       const modelPolicyEnv = runtime.env.effectiveEnv;
       if (
         !startupConfig &&
-        modelServiceId === undefined &&
         createsThreadSession(sessionScope, body, requestedSessionId) &&
         runtime.trusted &&
         !runtime.routeFileSystemFactory.sshWorkspace &&
@@ -3122,7 +3126,10 @@ export function registerSessionRoutes(
         startupConfig = await resolveSessionModelPolicy(
           workspaceCwd,
           modelPolicyEnv,
+          undefined,
+          explicitModelServiceId,
         );
+        if (startupConfig) modelServiceId = undefined;
         assertRuntimeGenerationOpen?.();
       }
       const rawBranch = body['branch'];

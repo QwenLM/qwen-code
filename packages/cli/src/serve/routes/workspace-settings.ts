@@ -373,7 +373,7 @@ function buildSettingsResponse(
     if (!def) continue;
     if (isSessionModelPolicy(key)) {
       if (!workspaceTrusted) continue;
-      const options = policyOptions(loaded, key);
+      const options = policyOptions(loaded, key, environment);
       const saved = getNestedProperty(
         loaded.workspace.settings as Record<string, unknown>,
         key,

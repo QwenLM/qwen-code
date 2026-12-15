@@ -14956,6 +14956,52 @@ export function createSessionControlPlane(
       );
     },
 
+    async getConfirmedSessionContextStatus(sessionId) {
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const queue = entry.modelChangeQueue;
+        await queue;
+        if (byId.get(sessionId) !== entry) {
+          throw new SessionNotFoundError(sessionId);
+        }
+        if (entry.modelChangeQueue !== queue || entry.modelRoundtripInFlight) {
+          continue;
+        }
+        const generation = entry.modelPublishGeneration;
+        const expected = entry.currentModelId;
+        if (!expected) {
+          throw new Error(
+            'Cannot confirm the session model. Retry the delegation.',
+          );
+        }
+        const status = await statusCache.read<ServeSessionContextStatus>(
+          sessionId,
+          'context',
+          () =>
+            requestSessionStatus<ServeSessionContextStatus>(
+              sessionId,
+              SERVE_STATUS_EXT_METHODS.sessionContext,
+            ),
+        );
+        const actual = (
+          status.state?.models as { currentModelId?: unknown } | undefined
+        )?.currentModelId;
+        if (
+          entry.modelChangeQueue === queue &&
+          !entry.modelRoundtripInFlight &&
+          entry.modelPublishGeneration === generation &&
+          actual === expected
+        ) {
+          return status;
+        }
+        statusCache.invalidate(entry.events, 'context');
+      }
+      throw new Error(
+        'The session model changed during delegation. Retry the launch.',
+      );
+    },
+
     captureSessionApprovalModeGuard(sessionId) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
@@ -15718,26 +15764,42 @@ export function createSessionControlPlane(
       assertCurrentOwner();
       const normalized: SetSessionConfigOptionRequest = { ...req, sessionId };
       const transportClosed = getTransportClosedReject(entry);
+      const isModelChange = normalized.configId === 'model';
       const work = entry.modelChangeQueue.then(async () => {
         assertCurrentOwner();
-        const response = await statusCache.withInvalidation(
-          entry.events,
-          'context',
-          () =>
-            raceLongLived(
-              withTimeout(
-                entry.connection.setSessionConfigOption(normalized),
-                initTimeoutMs,
-                'setSessionConfigOption',
+        if (isModelChange) entry.modelRoundtripInFlight = true;
+        try {
+          const response = await statusCache.withInvalidation(
+            entry.events,
+            'context',
+            () =>
+              raceLongLived(
+                withTimeout(
+                  entry.connection.setSessionConfigOption(normalized),
+                  initTimeoutMs,
+                  'setSessionConfigOption',
+                ),
+                transportClosed,
               ),
-              transportClosed,
-            ),
-        );
-        assertCurrentOwner();
-        if (entry.restoreState) {
-          entry.restoreState.configOptions = response.configOptions;
+          );
+          assertCurrentOwner();
+          if (entry.restoreState) {
+            entry.restoreState.configOptions = response.configOptions;
+          }
+          if (isModelChange) {
+            const currentModel = (
+              response.configOptions as
+                | Array<{ id?: string; currentValue?: unknown }>
+                | undefined
+            )?.find((option) => option.id === 'model')?.currentValue;
+            if (typeof currentModel === 'string' && currentModel.length > 0) {
+              publishModelSwitched(entry, currentModel, undefined);
+            }
+          }
+          return response;
+        } finally {
+          if (isModelChange) entry.modelRoundtripInFlight = false;
         }
-        return response;
       });
       entry.modelChangeQueue = work.then(
         () => undefined,

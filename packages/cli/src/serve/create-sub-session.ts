@@ -78,7 +78,7 @@ import {
   DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import {
-  confirmedModelChannel,
+  resolveConfirmedModelChannel,
   resolveSessionModelPolicy,
 } from './session-model-policy.js';
 import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
@@ -652,7 +652,9 @@ function delegatedApprovalMode(
 
 async function readApprovalMode(bridge: AcpSessionBridge, sessionId: string) {
   const assertCurrent = bridge.captureSessionApprovalModeGuard(sessionId);
-  const status = await bridge.getSessionContextStatus(sessionId);
+  const status = bridge.getConfirmedSessionContextStatus
+    ? await bridge.getConfirmedSessionContextStatus(sessionId)
+    : await bridge.getSessionContextStatus(sessionId);
   assertCurrent();
   const { modes } = status.state;
   const modeId =
@@ -2129,10 +2131,18 @@ export function createSubSessionLauncher(
             opts.modelPolicyEnv,
             async () => {
               if (remote) return remote.parentModelChannel;
-              const status = await bridge.getSessionContextStatus(
-                info.callerSessionId,
-              );
-              return confirmedModelChannel(status.state.models);
+              const status = bridge.getConfirmedSessionContextStatus
+                ? await bridge.getConfirmedSessionContextStatus(
+                    info.callerSessionId,
+                  )
+                : await bridge.getSessionContextStatus(info.callerSessionId);
+              return opts.modelPolicyEnv
+                ? resolveConfirmedModelChannel(
+                    status.state.models,
+                    boundWorkspace,
+                    opts.modelPolicyEnv,
+                  )
+                : undefined;
             },
             info.model,
           );
@@ -3282,7 +3292,15 @@ export function createSubSessionLauncher(
       return await target.launcher.launchForRemoteCaller(local, {
         approvalMode: callerApproval.mode,
         ...(!local.model && !local.sessionId && !byPerson
-          ? { parentModelChannel: confirmedModelChannel(callerApproval.models) }
+          ? {
+              parentModelChannel: opts.modelPolicyEnv
+                ? resolveConfirmedModelChannel(
+                    callerApproval.models,
+                    boundWorkspace,
+                    opts.modelPolicyEnv,
+                  )
+                : undefined,
+            }
           : {}),
         ...(byPerson ? { byPerson: true } : {}),
         assertCurrent: assertTargetCurrent,

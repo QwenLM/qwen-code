@@ -3007,6 +3007,14 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
   ): Promise<ServeSessionContextStatus>;
 
+  /**
+   * Read context/config state after pending model changes settle and verify
+   * the snapshot matches the bridge's confirmed current model.
+   */
+  getConfirmedSessionContextStatus?(
+    sessionId: string,
+  ): Promise<ServeSessionContextStatus>;
+
   /** Capture a guard for a live approval-mode read used by the daemon. */
   captureSessionApprovalModeGuard(sessionId: string): () => void;
 

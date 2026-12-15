@@ -7,7 +7,9 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { SessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
+import { AUTH_ENV_MAPPINGS } from '@qwen-code/qwen-code-core/models/constants.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
+import type { AvailableModel } from '@qwen-code/qwen-code-core/models/types.js';
 import {
   buildAcpModelOptions,
   sanitizeProviderBaseUrl,
@@ -29,6 +31,51 @@ function channel(auth: string, id: string, url?: string, envKey?: string) {
     .digest('hex');
 }
 
+function sameOrCompatibleAuthType(
+  selected: string | undefined,
+  authType: string,
+): boolean {
+  if (!selected) return true;
+  if (selected === authType) return true;
+  return (
+    (selected === 'openai' || selected === 'openai-responses') &&
+    (authType === 'openai' || authType === 'openai-responses')
+  );
+}
+
+function effectiveChannelBaseUrl(
+  model: AvailableModel,
+  loaded: Snapshot,
+  environment: Readonly<NodeJS.ProcessEnv>,
+): string | undefined {
+  if (
+    model.registryBaseUrl !== undefined &&
+    model.registryBaseUrl.trim() !== ''
+  ) {
+    return sanitizeProviderBaseUrl(model.registryBaseUrl);
+  }
+  const envKeys =
+    AUTH_ENV_MAPPINGS[model.authType as keyof typeof AUTH_ENV_MAPPINGS]
+      ?.baseUrl ?? [];
+  for (const key of envKeys) {
+    const value = environment[key];
+    if (typeof value === 'string' && value.trim() !== '') {
+      return sanitizeProviderBaseUrl(value);
+    }
+  }
+  const auth = loaded.merged.security?.auth;
+  if (
+    auth?.baseUrl &&
+    auth.baseUrl.trim() !== '' &&
+    sameOrCompatibleAuthType(auth.selectedType, model.authType)
+  ) {
+    return sanitizeProviderBaseUrl(auth.baseUrl);
+  }
+  return model.baseUrl === undefined
+    ? undefined
+    : sanitizeProviderBaseUrl(model.baseUrl);
+}
+
 const currentModels = z.object({
   currentModelId: z.string(),
   availableModels: z.array(
@@ -46,18 +93,57 @@ const currentModels = z.object({
     }),
   ),
 });
-export function confirmedModelChannel(models: unknown) {
+
+function confirmedModelSelection(models: unknown) {
   const state = currentModels.safeParse(models);
   if (!state.success) return undefined;
   const meta = state.data.availableModels.find(
     (row) => row.modelId === state.data.currentModelId,
   )?._meta;
   return meta && !meta.isRuntime
-    ? channel(meta.authType, meta.baseModelId, meta.baseUrl, meta.envKey)
+    ? { modelId: state.data.currentModelId, meta }
     : undefined;
 }
 
-function catalog({ merged }: Snapshot) {
+export function confirmedModelChannel(models: unknown) {
+  const selection = confirmedModelSelection(models);
+  return selection
+    ? channel(
+        selection.meta.authType,
+        selection.meta.baseModelId,
+        selection.meta.baseUrl,
+        selection.meta.envKey,
+      )
+    : undefined;
+}
+
+export function resolveConfirmedModelChannel(
+  models: unknown,
+  cwd: string,
+  environment?: Readonly<NodeJS.ProcessEnv>,
+) {
+  const selection = confirmedModelSelection(models);
+  if (!selection) return undefined;
+  if (!environment) return confirmedModelChannel(models);
+  try {
+    const loaded = readSettingsSnapshot(cwd, {
+      environment,
+      workspaceTrusted: true,
+      tolerateUnsupportedVersion: true,
+    });
+    return catalog(loaded, environment).find(
+      (row) => row.modelId === selection.modelId,
+    )?.value;
+  } catch {
+    return undefined;
+  }
+}
+
+function catalog(
+  loaded: Snapshot,
+  environment: Readonly<NodeJS.ProcessEnv> = {},
+) {
+  const { merged } = loaded;
   const config = new ModelsConfig({
     modelProvidersConfig: merged.modelProviders,
     providerProtocolConfig: merged.providerProtocol,
@@ -70,9 +156,7 @@ function catalog({ merged }: Snapshot) {
       const value = channel(
         model.authType,
         model.id,
-        model.baseUrl === undefined
-          ? undefined
-          : sanitizeProviderBaseUrl(model.baseUrl),
+        effectiveChannelBaseUrl(model, loaded, environment),
         model.envKey,
       );
       return {
@@ -91,18 +175,23 @@ export function createsThreadSession(
 ): boolean {
   return (
     sessionScope === 'thread' ||
+    body['planMode'] === true ||
     requestedSessionId !== undefined ||
     (body['branch'] !== undefined && body['branch'] !== null) ||
     (body['worktree'] !== undefined && body['worktree'] !== null)
   );
 }
 
-export function policyOptions(loaded: Snapshot, key: PolicyKey) {
+export function policyOptions(
+  loaded: Snapshot,
+  key: PolicyKey,
+  environment: Readonly<NodeJS.ProcessEnv> = {},
+) {
   const options = [{ value: 'default', label: 'Agent default' }];
   if (key === 'serve.subSessionModel')
     options.push({ value: 'inherit', label: 'Parent’s current model' });
   try {
-    const rows = catalog(loaded);
+    const rows = catalog(loaded, environment);
     for (const { value, label } of rows) {
       if (rows.filter((row) => row.value === value).length === 1)
         options.push({ value, label });
@@ -127,8 +216,11 @@ export function validPolicyWrite(
     const loaded = readSettingsSnapshot(cwd, {
       environment,
       workspaceTrusted: true,
+      tolerateUnsupportedVersion: true,
     });
-    return policyOptions(loaded, key).some((option) => option.value === value);
+    return policyOptions(loaded, key, environment).some(
+      (option) => option.value === value,
+    );
   } catch {
     return false;
   }
@@ -154,7 +246,8 @@ export async function resolveSessionModelPolicy(
   const serve = loaded.workspace.settings.serve;
   let value = parent ? serve?.subSessionModel : serve?.newSessionModel;
   if (value === undefined || value === 'default') return undefined;
-  if (!explicitModel && parent && value === 'inherit') {
+  const explicit = explicitModel?.trim() || undefined;
+  if (!explicit && parent && value === 'inherit') {
     value = await parent();
     if (!value)
       throw new Error(
@@ -162,12 +255,11 @@ export async function resolveSessionModelPolicy(
       );
   }
   try {
-    const rows = catalog(loaded);
-    const exact =
-      explicitModel && rows.find((row) => row.modelId === explicitModel);
+    const rows = catalog(loaded, environment);
+    const exact = explicit && rows.find((row) => row.modelId === explicit);
     if (exact) return { modelServiceId: exact.modelId };
     const matches = rows.filter((row) =>
-      explicitModel ? row.baseModelId === explicitModel : row.value === value,
+      explicit ? row.baseModelId === explicit : row.value === value,
     );
     if (matches.length === 1) return { modelServiceId: matches[0]!.modelId };
   } catch {

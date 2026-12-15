@@ -20,7 +20,10 @@ import { createSubSessionLauncher } from './create-sub-session.js';
 import {
   confirmedModelChannel,
   createsThreadSession,
+  policyOptions,
+  resolveConfirmedModelChannel,
   resolveSessionModelPolicy,
+  validPolicyWrite,
 } from './session-model-policy.js';
 
 vi.mock('../config/settings.js', async (importOriginal) => {
@@ -91,6 +94,8 @@ describe('workspace session model policy', () => {
       true,
     );
     expect(createsThreadSession('single', { worktree: {} })).toBe(true);
+    expect(createsThreadSession(undefined, { planMode: true })).toBe(true);
+    expect(createsThreadSession('single', { planMode: false })).toBe(false);
     expect(createsThreadSession(undefined, {}, 'session-id')).toBe(true);
     expect(createsThreadSession(undefined, {})).toBe(false);
     expect(
@@ -134,7 +139,10 @@ describe('workspace session model policy', () => {
       .expect(200);
     expect(loadSettings).toHaveBeenCalledWith(
       '/selected-workspace',
-      expect.objectContaining({ environment: { TARGET: 'yes' } }),
+      expect.objectContaining({
+        environment: { TARGET: 'yes' },
+        tolerateUnsupportedVersion: true,
+      }),
     );
     expect(persistSetting).toHaveBeenCalledWith(
       '/selected-workspace',
@@ -244,6 +252,111 @@ describe('workspace session model policy', () => {
       launcher.launch({ ...info, model: 'unknown(openai)' }),
     ).rejects.toThrow(/unavailable/);
     expect(fake.spawns).toHaveLength(1);
+    launcher.stop();
+  });
+  it('validates policy writes with a version-tolerant snapshot', () => {
+    makeApp({ userSettings, workspaceSettings: { serve: {} } });
+    expect(
+      validPolicyWrite(
+        '/workspace',
+        { TARGET: 'yes' },
+        child,
+        'workspace',
+        pin,
+      ),
+    ).toBe(true);
+    expect(loadSettings).toHaveBeenLastCalledWith(
+      '/workspace',
+      expect.objectContaining({ tolerateUnsupportedVersion: true }),
+    );
+  });
+  it('binds channel identity to effective endpoint overrides', () => {
+    const noBaseUrl = {
+      merged: {
+        security: { auth: { selectedType: 'openai' } },
+        modelProviders: {
+          openai: [{ id: 'chat', name: 'Chat', envKey: 'LOCAL_KEY' }],
+        },
+      },
+      workspace: { settings: {} },
+    } as never;
+    const channelFor = (env: Record<string, string>, loaded = noBaseUrl) =>
+      policyOptions(loaded, primary, env).find((option) =>
+        option.label.startsWith('Chat · openai'),
+      )?.value;
+    const a = channelFor({ OPENAI_BASE_URL: 'https://a.example/v1' });
+    const b = channelFor({ OPENAI_BASE_URL: 'https://b.example/v1' });
+    expect(a).toBeTypeOf('string');
+    expect(a).not.toBe(b);
+    const explicit = {
+      merged: {
+        security: { auth: { selectedType: 'openai' } },
+        modelProviders: {
+          openai: [
+            {
+              id: 'chat',
+              name: 'Chat',
+              baseUrl: 'https://fixed.example/v1',
+              envKey: 'LOCAL_KEY',
+            },
+          ],
+        },
+      },
+      workspace: { settings: {} },
+    } as never;
+    expect(
+      channelFor({ OPENAI_BASE_URL: 'https://a.example/v1' }, explicit),
+    ).toBe(channelFor({ OPENAI_BASE_URL: 'https://b.example/v1' }, explicit));
+    vi.mocked(loadSettings).mockReturnValue(noBaseUrl);
+    const defaultMetaModels = {
+      currentModelId: 'chat(openai)',
+      availableModels: [
+        {
+          modelId: 'chat(openai)',
+          _meta: {
+            authType: 'openai',
+            baseModelId: 'chat',
+            baseUrl: 'https://api.openai.com/v1',
+            envKey: 'LOCAL_KEY',
+            isRuntime: false,
+          },
+        },
+      ],
+    };
+    expect(
+      resolveConfirmedModelChannel(defaultMetaModels, '/source', {
+        OPENAI_BASE_URL: 'https://a.example/v1',
+      }),
+    ).toBe(a);
+    expect(
+      resolveConfirmedModelChannel(defaultMetaModels, '/source', {
+        OPENAI_BASE_URL: 'https://b.example/v1',
+      }),
+    ).toBe(b);
+  });
+  it('trims explicit model selectors before policy matching', async () => {
+    const { launcher, fake } = setup('stale');
+    await launcher.launch({ ...info, model: ' other(openai) ' });
+    expect(fake.spawns[0]).toMatchObject({
+      startupConfig: { modelServiceId: 'other(openai)' },
+    });
+    launcher.stop();
+  });
+  it('uses the confirmed status reader and refuses a changing parent model', async () => {
+    const { launcher, fake } = setup('inherit');
+    const confirmed = vi
+      .fn()
+      .mockRejectedValue(
+        new Error(
+          'The session model changed during delegation. Retry the launch.',
+        ),
+      );
+    Object.assign(fake.bridge, { getConfirmedSessionContextStatus: confirmed });
+    await expect(launcher.launch(info)).rejects.toThrow(
+      /changed during delegation/,
+    );
+    expect(confirmed).toHaveBeenCalledWith('parent');
+    expect(fake.spawns).toHaveLength(0);
     launcher.stop();
   });
   it('refuses a missing parent or a same-name channel on another endpoint before spawn', async () => {
