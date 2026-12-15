@@ -422,6 +422,7 @@ type ChatEditorTestProps = {
   onSelectModel?: (modelId: string) => void;
   currentModel?: string;
   availableModels?: Array<{ id: string; label: string }>;
+  onConnectModel?: () => void;
   onSelectReasoningEffort?: (value: string) => Promise<void> | void;
   voiceTarget?: VoiceWorkspaceTarget;
   voiceStatusRevision?: VoiceStatusRevision;
@@ -1122,6 +1123,13 @@ const {
       daemonStatusCards: undefined as DaemonStatusCardRenderers | undefined,
       backgroundDetails: undefined as
         | ((turn: import('@qwen-code/sdk/daemon').DaemonBackgroundTurn) => void)
+        | undefined,
+      openSessionFromReply: undefined as
+        | ((request: {
+            sessionId: string;
+            workspaceCwd?: string;
+            title?: string;
+          }) => void)
         | undefined,
       capturedHostOwnsArtifactPreview: undefined as boolean | undefined,
       capturedAssistantFeedback: undefined as
@@ -2108,6 +2116,7 @@ vi.mock('../components/TranscriptViewport', async () => {
     ) {
       testState.latestMessageListProps = props;
       testState.backgroundDetails = useSubagentDetails()?.onOpenBackground;
+      testState.openSessionFromReply = useSubagentDetails()?.onOpenSession;
       testState.openTurnCalls = useOpenTurnCalls();
       testState.daemonStatusCards = useDaemonStatusCards();
       // The main transcript mounts inside mainChatCustomization, so this reads
@@ -2488,6 +2497,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
       onOpenSessions?: () => void;
+      onOpenLiveMonitor?: () => void;
       onOpenSplitView?: () => void;
       onAddSessionToSplitView?: (sessionId: string) => void;
       splitSessionIds?: readonly string[];
@@ -2845,6 +2855,15 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
         React.createElement(
           'button',
           {
+            'data-testid': 'open-live-monitor',
+            type: 'button',
+            onClick: props.onOpenLiveMonitor,
+          },
+          'live monitor',
+        ),
+        React.createElement(
+          'button',
+          {
             'data-testid': 'open-split-view',
             type: 'button',
             onClick: props.onOpenSplitView,
@@ -2954,6 +2973,25 @@ vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => {
     }),
     useDaemonSessionActivityBridge: mockUseDaemonSessionActivityBridge,
     useDaemonActivePromptBridge: mockUseDaemonActivePromptBridge,
+    useWebShellSessions: () => ({
+      data: [],
+      sessions: [],
+      loading: false,
+      error: undefined,
+      reload: vi.fn(async () => []),
+      deleteSession: vi.fn(async () => false),
+      deleteSessions: vi.fn(async () => ({
+        removed: [],
+        notFound: [],
+        errors: [],
+      })),
+      releaseSessionAction: undefined,
+      nextCursor: undefined,
+      liveMergeFailed: false,
+      truncated: false,
+      stale: false,
+    }),
+    useSessionCatalogQueries: () => [],
     // The Workspaces overview panel's per-row session counts; inert here.
     useSessionCatalogQuery: () => ({
       page: undefined,
@@ -2961,6 +2999,9 @@ vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => {
       truncated: false,
       loading: false,
       stale: false,
+      error: undefined,
+      nextCursor: undefined,
+      liveMergeFailed: false,
       reload: vi.fn(),
     }),
   };
@@ -4078,7 +4119,7 @@ function renderApp(
 
 async function flush(): Promise<void> {
   await act(async () => {
-    await Promise.resolve();
+    await vi.dynamicImportSettled();
   });
 }
 
@@ -4604,6 +4645,7 @@ beforeEach(() => {
   testState.latestTaskChipsListContainerRef = null;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
+  testState.openSessionFromReply = undefined;
   testState.openTurnCalls = undefined;
   testState.daemonStatusCards = undefined;
   testState.capturedHostOwnsArtifactPreview = undefined;

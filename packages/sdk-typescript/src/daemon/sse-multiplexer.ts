@@ -524,6 +524,10 @@ export function createRestSseMultiplexer(
             drop(s, subId);
             if (s.cancelled) return;
             if (s.closed && attempt === 0 && !joinSignal.aborted) continue;
+            // A proxy can allow the stream GET but block the token-bearing POST.
+            if (!postSignal.aborted && e instanceof TypeError) {
+              throw new SseMultiplexUnavailableError();
+            }
             throw e;
           }
 

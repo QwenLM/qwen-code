@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import postcss from 'postcss';
 import { act, createContext, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -135,6 +136,80 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(stats[5]?.getAttribute('aria-label')).toBe('智能体 1 个');
     expect(stats[7]?.getAttribute('data-turn-stat')).toBe('otherTools');
     expect(stats[7]?.getAttribute('aria-label')).toBe('其他工具 1 次');
+  });
+
+  it('shows a confirmed edit basename and keeps the duration and toggle', () => {
+    const write = makeTool('w', 'write_file', 'completed', {
+      args: { path: '/work/report.md' },
+    });
+    const container = renderNode(
+      <MessageList
+        messages={[
+          { id: 'u', role: 'user', content: 'Write', timestamp: 1000 },
+          {
+            id: 'g',
+            role: 'tool_group',
+            content: '',
+            timestamp: 2000,
+            tools: [write],
+          },
+          { id: 'a', role: 'assistant', content: 'Done', timestamp: 4000 },
+        ]}
+        isResponding={false}
+      />,
+      'zh-CN',
+    );
+    const action = container.querySelector<HTMLElement>(
+      '[data-turn-execution]',
+    )!;
+    expect(action.textContent).toBe('编辑文件 report.md');
+    const row = action.closest('[aria-expanded]')!;
+    expect(row.textContent).toContain('3秒');
+    expect(row.getAttribute('aria-expanded')).toBe('false');
+    act(() => action.click());
+    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-testid="msg-g"]')).not.toBeNull();
+
+    const edit = makeTool('e', 'edit', 'completed', {
+      args: { file_path: '/work/report.md' },
+    });
+    expect(renderNode(<TurnExecution tools={[edit]} />).textContent).toBe(
+      'Edit report.md',
+    );
+    const narrow = renderNode(
+      <TurnExecution tools={[write, edit]} compactIcons />,
+      'zh-CN',
+    );
+    const stat = narrow.querySelector('[data-turn-stat="editedFiles"]')!;
+    expect(stat.textContent).toBe('report.md');
+    expect(stat.getAttribute('aria-label')).toBe('编辑文件 report.md');
+    expect(stat.querySelector('svg')).not.toBeNull();
+  });
+
+  it('keeps call summaries for mixed, failed, incomplete or ambiguous edits', () => {
+    const edit = makeTool('e', 'edit', 'completed', {
+      args: { file_path: '/src/a.ts' },
+    });
+    for (const tools of [
+      [
+        edit,
+        makeTool('w', 'write_file', 'completed', {
+          args: { path: '/test/a.ts' },
+        }),
+      ],
+      [edit, makeTool('r', 'read_file')],
+      [edit, makeTool('w', 'write_file', 'failed')],
+      [edit, makeTool('w', 'write_file', 'pending')],
+      [edit, makeTool('w', 'write_file')],
+      [{ ...edit, args: { file_path: '/src/a.ts\u202etxt' } }],
+      [{ ...edit, args: { file_path: '/src/a.ts\n.txt' } }],
+      [{ ...edit, locations: [{ file: '/test/a.ts' }] }],
+      [{ ...edit, content: [{ type: 'diff' as const, path: '/test/a.ts' }] }],
+    ]) {
+      const container = renderNode(<TurnExecution tools={tools} />, 'zh-CN');
+      expect(container.textContent).toMatch(/编辑文件 [12] 次/);
+      expect(container.textContent).not.toContain('a.ts');
+    }
   });
 
   it('switches MessageList turn headers to compact icon-plus-count + right duration + cache-percent layout below 640px', () => {
@@ -271,20 +346,58 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(labelEn.textContent).not.toContain('6h 11m 22s');
     expect(labelEn.title).toContain('6h 11m 22s');
 
-    // Live turn >= 1h keeps seconds ticking so the active timer never looks frozen.
-    const liveHourStart = Date.now() - (3600 + 6) * 1000;
+    // Exact 3600s (and ceil-to-3600s) finished boundary stays continuous, and
+    // 3601s drops the trailing second in the header while keeping it in title.
+    for (const [elapsedMs, expectedVisible, expectedTitle] of [
+      [3_599_000, '59分59秒', '59分59秒'],
+      [3_599_500, '1小时', '1小时'],
+      [3_600_000, '1小时', '1小时'],
+      [3_601_000, '1小时', '1小时1秒'],
+    ] as const) {
+      const boundaryMsgs: Message[] = [
+        { id: 'u-b', role: 'user', content: 'Boundary', timestamp: 1_000_000 },
+        {
+          id: 'g-b',
+          role: 'tool_group',
+          content: '',
+          timestamp: 1_001_000,
+          tools: [makeTool('t-b', 'read_file')],
+        },
+        {
+          id: 'a-b',
+          role: 'assistant',
+          content: 'Done',
+          timestamp: 1_000_000 + elapsedMs,
+        },
+      ];
+      const boundaryContainer = renderNode(
+        <MessageList messages={boundaryMsgs} isResponding={false} />,
+        'zh-CN',
+      );
+      const boundaryLabel = boundaryContainer.querySelector<HTMLElement>(
+        `.${turnCollapseStyles.processedLabel}`,
+      )!;
+      expect(
+        boundaryLabel.querySelector(`.${turnCollapseStyles.summaryMetrics}`)
+          ?.textContent,
+      ).toBe(` · ${expectedVisible}`);
+      expect(boundaryLabel.title).toContain(expectedTitle);
+    }
+
+    // Live turn crossing 3599s -> 3600s -> 3601s keeps ticking seconds past 1h.
+    const liveCrossingStart = Date.now() - 3_599_000;
     const liveMessages: Message[] = [
       {
         id: 'u2',
         role: 'user',
         content: 'Run checks',
-        timestamp: liveHourStart,
+        timestamp: liveCrossingStart,
       },
       {
         id: 'g2',
         role: 'tool_group',
         content: '',
-        timestamp: liveHourStart + 1000,
+        timestamp: liveCrossingStart + 1000,
         tools: [makeTool('t2', 'run_shell_command')],
       },
     ];
@@ -295,7 +408,16 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     const liveLabel = liveZh.querySelector<HTMLElement>(
       `.${turnCollapseStyles.processedLabel}`,
     )!;
-    expect(liveLabel.textContent).toContain('处理中 1小时6秒');
+    expect(liveLabel.textContent).toContain('处理中 59分59秒');
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(liveLabel.textContent).toContain('处理中 1小时');
+    expect(liveLabel.textContent).not.toContain('处理中 1小时0秒');
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(liveLabel.textContent).toContain('处理中 1小时1秒');
   });
 
   it('keeps seconds for completed turns under one hour', () => {
@@ -366,30 +488,140 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     ).toBe('— · 1 أدوات · —');
   });
 
-  it('declares narrow container wrapping, coarse touch height, and keeps trajectory turnSummary visible', () => {
+  it('declares narrow container wrapping, coarse-only touch height, and keeps trajectory turnSummary visible', () => {
     const dir = dirname(fileURLToPath(import.meta.url));
-    const collapseCss = readFileSync(
-      resolve(dir, 'TurnCollapseRow.module.css'),
-      'utf8',
+    const collapseRoot = postcss.parse(
+      readFileSync(resolve(dir, 'TurnCollapseRow.module.css'), 'utf8'),
     );
-    const listCss = readFileSync(
-      resolve(dir, 'MessageList.module.css'),
-      'utf8',
+    const listRoot = postcss.parse(
+      readFileSync(resolve(dir, 'MessageList.module.css'), 'utf8'),
     );
-    const trajCss = readFileSync(
-      resolve(dir, 'artifacts/TrajectoryPanel.module.css'),
-      'utf8',
+    const trajRoot = postcss.parse(
+      readFileSync(
+        resolve(dir, 'artifacts/TrajectoryPanel.module.css'),
+        'utf8',
+      ),
     );
 
-    expect(listCss).toContain('container-name: turn-status;');
-    expect(collapseCss).toContain('@container turn-status (max-width: 599px)');
-    expect(collapseCss).toContain('@media (pointer: coarse)');
-    expect(collapseCss).toContain('min-height: 44px;');
-    expect(collapseCss).not.toMatch(
-      /\.processedLabel\s*\{[^}]*white-space:\s*nowrap/,
+    const hasAncestorAtRule = (
+      node: postcss.ChildNode,
+      name: string,
+      paramsPattern: RegExp,
+    ): boolean => {
+      let current = node.parent;
+      while (current) {
+        if (
+          current.type === 'atrule' &&
+          current.name === name &&
+          paramsPattern.test(current.params)
+        ) {
+          return true;
+        }
+        current = current.parent;
+      }
+      return false;
+    };
+
+    let hasTurnStatusContainer = false;
+    listRoot.walkRules((rule) => {
+      const selectors = rule.selector.split(',').map((s) => s.trim());
+      if (!selectors.includes('.turnStatusRow')) return;
+      const decls = new Map<string, string>();
+      rule.walkDecls((d) => decls.set(d.prop, d.value));
+      if (
+        decls.get('container-name') === 'turn-status' &&
+        decls.get('container-type') === 'inline-size'
+      ) {
+        hasTurnStatusContainer = true;
+      }
+    });
+    expect(hasTurnStatusContainer).toBe(true);
+
+    let hasNarrowTurnStatusQuery = false;
+    collapseRoot.walkAtRules('container', (atRule) => {
+      if (/turn-status\s*\(\s*max-width:\s*599px\s*\)/.test(atRule.params)) {
+        hasNarrowTurnStatusQuery = true;
+      }
+    });
+    expect(hasNarrowTurnStatusQuery).toBe(true);
+
+    const coarseMinHeightTargets = new Set<string>();
+    const nonCoarseMinHeightLeaks: string[] = [];
+    let processedLabelHasNowrap = false;
+    const coarseTargetClasses = [
+      '.collapseRowClickable',
+      '.backgroundRoundRow',
+    ];
+    const nonCoarseGuardedClasses = [
+      '.collapseRow',
+      '.collapseRowClickable',
+      '.backgroundRoundRow',
+    ];
+    const hasClassToken = (selector: string, cls: string) =>
+      new RegExp(`${cls.replace('.', '\\.')}(?![\\w-])`).test(selector);
+
+    collapseRoot.walkRules((rule) => {
+      const selectors = rule.selector.split(',').map((s) => s.trim());
+      const inCoarse = hasAncestorAtRule(
+        rule,
+        'media',
+        /^(?!.*\bnot\b).*\(\s*pointer:\s*coarse\s*\)/i,
+      );
+      rule.walkDecls((decl) => {
+        if (
+          decl.prop === 'white-space' &&
+          decl.value.trim() === 'nowrap' &&
+          selectors.some((s) => hasClassToken(s, '.processedLabel'))
+        ) {
+          processedLabelHasNowrap = true;
+        }
+        if (decl.prop !== 'min-height') return;
+        if (inCoarse) {
+          for (const cls of coarseTargetClasses) {
+            if (
+              selectors.includes(cls) &&
+              /^(?:44px|2\.75rem)$/.test(decl.value.trim())
+            ) {
+              coarseMinHeightTargets.add(cls);
+            }
+          }
+          return;
+        }
+        for (const cls of nonCoarseGuardedClasses) {
+          if (selectors.some((s) => hasClassToken(s, cls))) {
+            nonCoarseMinHeightLeaks.push(
+              `${rule.selector} { min-height: ${decl.value} }`,
+            );
+          }
+        }
+      });
+    });
+
+    expect([...coarseMinHeightTargets].sort()).toEqual(
+      [...coarseTargetClasses].sort(),
     );
-    expect(trajCss).not.toMatch(
-      /@container\s+trajectory\s*\(max-width:\s*479px\)[\s\S]*?\.turnSummary\s*\{[^}]*display:\s*none/,
-    );
+    expect(nonCoarseMinHeightLeaks).toEqual([]);
+    expect(processedLabelHasNowrap).toBe(false);
+
+    let hidesNarrowTrajSummary = false;
+    trajRoot.walkRules((rule) => {
+      if (
+        !hasAncestorAtRule(
+          rule,
+          'container',
+          /trajectory\s*\(\s*max-width:\s*479px\s*\)/,
+        )
+      ) {
+        return;
+      }
+      const selectors = rule.selector.split(',').map((s) => s.trim());
+      if (!selectors.some((s) => s.includes('.turnSummary'))) return;
+      rule.walkDecls('display', (decl) => {
+        if (decl.value.trim() === 'none') {
+          hidesNarrowTrajSummary = true;
+        }
+      });
+    });
+    expect(hidesNarrowTrajSummary).toBe(false);
   });
 });

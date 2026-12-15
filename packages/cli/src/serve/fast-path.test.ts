@@ -19,7 +19,8 @@ import {
 import * as os from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import * as ts from 'typescript';
-import { QWEN_DIR, Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 
 import {
   bootstrapServeFastPathEnvironment,
@@ -34,7 +35,7 @@ import {
   preResolveServeFastPathHomeEnvOverrides,
   resetServeFastPathHomeEnvBootstrapForTesting,
 } from './fast-path-settings.js';
-import { resetLoaderKeyRejectionReportingForTesting } from '../config/shared-env-keys.js';
+import { resetLoaderKeyRejectionReportingForTesting } from '@qwen-code/settings/config/shared-env-keys.js';
 import {
   getGlobalQwenDirLite,
   SETTINGS_DIRECTORY_NAME,
@@ -47,7 +48,7 @@ import {
 import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '@qwen-code/serve/support/utils/headlessSafetyWarnings.js';
 import * as runQwenServeModule from './run-qwen-serve.js';
 import type { ServeFastPathSettings } from './fast-path-settings.js';
-import type { Settings } from '../config/settingsSchema.js';
+import type { Settings } from '@qwen-code/settings/config/settingsSchema.js';
 import { serveCommand } from '../commands/serve.js';
 
 let tempWorkspace: string | undefined;

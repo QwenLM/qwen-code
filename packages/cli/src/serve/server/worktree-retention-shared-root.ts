@@ -4,17 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as path from 'node:path';
+import path from 'node:path';
 import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
-import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { collectBoundSessionIds } from '../scheduled-task-keepalive.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
-import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
+import {
+  runWithWorkspaceRuntimeStorage,
+  workspaceChatsDirs,
+} from '../workspace-runtime-storage.js';
 import { sessionLiveOnBridge } from './session-archive.js';
 import { isBridgeSessionRetirementFenced } from './session-list.js';
 import { resolveManagedWorktreePath } from './worktree-snapshot-binding.js';
@@ -67,18 +70,6 @@ function normalizeChatsDirKey(dir: string): string {
   return process.platform === 'win32' || process.platform === 'darwin'
     ? resolved.toLowerCase()
     : resolved;
-}
-
-export function workspaceChatsDirs(
-  runtime: WorkspaceRuntime,
-): readonly [string, string] {
-  const service = new SessionService(runtime.workspaceCwd, {
-    runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-  });
-  return [
-    path.dirname(service.getWorktreeSessionPathForArchiveState('', 'active')),
-    path.dirname(service.getWorktreeSessionPathForArchiveState('', 'archived')),
-  ] as const;
 }
 
 export function hasDistinctWorkspaceChatsDirs(

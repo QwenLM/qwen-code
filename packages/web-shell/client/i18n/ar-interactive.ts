@@ -1036,6 +1036,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'composerAdd.trigger': 'إضافة إلى الرسالة',
   'composerMobile.expand': 'توسيع المحرر',
   'composerMobile.advancedMode': 'التبديل إلى الوضع المتقدم',
+  'composerMobile.tapOrHold': 'اضغط للكتابة أو اضغط مطولًا للتحدث',
   'composerMobile.simpleMode': 'التبديل إلى الوضع البسيط',
   'composerMobile.hideKeyboard': 'إخفاء لوحة المفاتيح',
   'composerMobile.collapseComposer': 'إخفاء حقل الإدخال',
@@ -1614,6 +1615,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'editor.historyUnpin': 'إلغاء التثبيت',
   'editor.historySend': 'إرسال الآن',
   'editor.historyDelete': 'إزالة من السجل',
+  'editor.historyMore': 'المزيد من الإجراءات',
+  'editor.historyCancel': 'إلغاء',
+  'editor.historyDeletePrompt': 'هل تريد إزالة هذا الإدخال من السجل؟',
+  'editor.historyDeleteConfirm': 'إزالة',
   'editor.newSessionSuggestionTitle': 'يبدو هذا موضوعًا جديدًا',
   'editor.newSessionSuggestionStart': 'إرسال في جلسة جديدة',
   'editor.btwSuggestionTitle': 'يبدو هذا سؤالًا جانبيًا',
@@ -2075,6 +2080,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'الوصول إلى الملفات المحلية محجوب داخل إطار عبر مصدر مختلف. افتح Web Shell في علامة تبويب متصفح مستقلة لربط دليل.',
   'localFiles.blocker.unsupportedBrowser':
     'لا يدعم هذا المتصفح واجهة File System Access API. استخدم Chrome أو Edge لربط دليل محلي.',
+  'localFiles.blocker.mobileUnsupported':
+    'لا يستطيع هذا المتصفح المحمول ربط دليل محلي. افتح Web Shell على حاسوب مكتبي باستخدام Chrome أو Edge.',
+  'localFiles.blocker.mobileInsecureContext':
+    'هذه الصفحة ليست سياقًا آمنًا، لذا لن يمنح المتصفح حق الوصول إلى الملفات المحلية. افتح Web Shell عبر https في Chrome 132+ على Android، أو استخدم Chrome أو Edge على حاسوب مكتبي (متصفحات iOS لا تدعم الوصول إلى الأدلة).',
   'localFiles.blocker.workspaceIneligible':
     'لا تستطيع مساحة عمل هذه المحادثة استضافة دليل محلي (مساحة عمل غير موثوقة أو حية). استخدم جلسة في مساحة عمل عادية موثوقة بدلًا من ذلك.',
   'localFiles.blocker.workspaceResolving':
@@ -2571,6 +2580,56 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `جارٍ تحديث PR رقم ${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': 'فشل التحديث. يتم عرض اللقطة السابقة.',
+  'sidebar.sessionPrActionsMenu': 'إجراءات PR',
+  'sidebar.sessionPrActionsMenuFor': (v) =>
+    `إجراءات PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrUpdateBranch': 'تحديث الفرع',
+  'sidebar.sessionPrUpdatingBranch': 'جارٍ التحديث…',
+  'sidebar.sessionPrUpdateBranchFor': (v) =>
+    `تحديث فرع PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrUpdateBranchConflictHint':
+    'قم بحل تعارضات الدمج محليًا أولاً',
+  'sidebar.sessionPrUpdateBranchSucceeded': 'تم تحديث الفرع.',
+  'sidebar.sessionPrUpdateBranchFailed': 'فشل تحديث الفرع.',
+  'sidebar.sessionPrUpdateBranchConfirmTitle': (v) =>
+    `تحديث فرع PR رقم ${v?.['number'] ?? ''}؟`,
+  'sidebar.sessionPrUpdateBranchConfirmDesc':
+    'سيؤدي دمج الفرع الأساسي على GitHub إلى تشغيل CI جديد وقد يُلغي الموافقات الحالية حسب قواعد المستودع.',
+  'sidebar.sessionPrUpdateBranchConfirmAction': 'تحديث الفرع',
+  'sidebar.sessionPrDismissReview': 'رفض طلب التعديل…',
+  'sidebar.sessionPrDismissReviewMenu': 'رفض طلبات التعديل…',
+  'sidebar.sessionPrDismissReviewTitle': (v) =>
+    `رفض طلبات التعديل على PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewDesc':
+    'اختر المراجعات المانعة لرفضها وأدخل سببًا يُسجّل على GitHub.',
+  'sidebar.sessionPrDismissReviewLoading': 'جارٍ تحميل المراجعات المانعة…',
+  'sidebar.sessionPrDismissReviewLoadFailed': 'تعذر تحميل المراجعات المانعة.',
+  'sidebar.sessionPrDismissReviewRetry': 'إعادة المحاولة',
+  'sidebar.sessionPrDismissReviewEmpty':
+    'لا توجد مراجعات نشطة تطلب تعديلات على هذا PR.',
+  'sidebar.sessionPrDismissReviewTerminal': 'لم يعد هذا PR مفتوحًا.',
+  'sidebar.sessionPrDismissReviewTruncated': 'عرض أحدث 50 مراجعة ذات قرار.',
+  'sidebar.sessionPrDismissReviewStaleCommit': (v) =>
+    `إيداع قديم ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewCurrentCommit': (v) =>
+    `الإيداع الحالي ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewActor': (v) =>
+    `التنفيذ بصفتك @${v?.['login'] ?? ''} على GitHub`,
+  'sidebar.sessionPrDismissReviewReasonLabel': 'سبب الرفض',
+  'sidebar.sessionPrDismissReviewReasonPlaceholder':
+    'اشرح سبب رفض طلب التعديل…',
+  'sidebar.sessionPrDismissReviewPresetAddressed': 'تمت المعالجة في أحدث إيداع',
+  'sidebar.sessionPrDismissReviewPresetOutdated': 'المراجعة أصبحت قديمة',
+  'sidebar.sessionPrDismissReviewPresetNonBlocking': 'لم تعد تمنع الدمج',
+  'sidebar.sessionPrDismissReviewSubmit': (v) =>
+    `رفض ${v?.['count'] ?? 0} مراجعة`,
+  'sidebar.sessionPrDismissReviewSubmitting': 'جارٍ الرفض…',
+  'sidebar.sessionPrDismissReviewSucceeded': (v) =>
+    `تم رفض ${v?.['count'] ?? 0} مراجعة.`,
+  'sidebar.sessionPrDismissReviewPartialFailed': (v) =>
+    `تم رفض ${v?.['dismissed'] ?? 0} وفشل ${v?.['failed'] ?? 0}.`,
+  'sidebar.sessionPrDismissReviewFailed': 'فشل رفض المراجعة.',
+  'sidebar.sessionPrActionCancel': 'إلغاء',
   'sidebar.sessionPrCiPendingCount': (v) =>
     `الفحوصات معلقة (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
@@ -2908,6 +2967,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'local.approvalMode': 'تغيير وضع الموافقة',
   'local.auth': 'ربط مزود نماذج لغوية (LLM)',
   'auth.title': 'ربط مزود',
+  'auth.connectModel': 'ربط نموذج',
+  'auth.required': 'اربط نموذجًا قبل إرسال الرسالة.',
+  'auth.saved': 'تم حفظ إعدادات النموذج.',
   'auth.step.group': 'النوع',
   'auth.step.authorization': 'التفويض',
   'auth.step.provider': 'المزود',
@@ -2989,6 +3051,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'local.goal': 'تعيين هدف ومواصلة العمل حتى يتحقق',
   'local.recap': 'توليد ملخص للجلسة',
   'recap.label': 'ملخص الجلسة',
+  'recap.title': 'ملخص الجولة السابقة',
   'recap.dismiss': 'إغلاق ملخص الجلسة',
   'recap.loading': 'جارٍ توليد الملخص...',
   'recap.empty': 'لا يوجد سياق محادثة كافٍ لتوليد ملخص بعد.',

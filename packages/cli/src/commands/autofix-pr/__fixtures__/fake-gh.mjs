@@ -236,10 +236,15 @@ function findRun(id) {
 function commentNode(comment, anchor) {
   return {
     id: comment.id,
-    author: { __typename: 'User', login: comment.author },
+    author: {
+      __typename: comment.authorType ?? 'User',
+      login: comment.author,
+    },
     authorAssociation: comment.authorAssociation,
     body: comment.body,
     url: `${prUrl}#${anchor}${comment.databaseId}`,
+    updatedAt:
+      comment.updatedAt ?? world.pr.updatedAt ?? '2026-10-25T00:00:00Z',
   };
 }
 
