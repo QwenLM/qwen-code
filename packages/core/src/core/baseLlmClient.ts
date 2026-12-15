@@ -292,7 +292,10 @@ function budgetOutputTokensForWindow(
     contentGeneratorConfig?.contextWindowSize,
   ].find((v): v is number => typeof v === 'number' && v > 0);
   const room =
-    (declaredWindow ?? tokenLimit(model, 'input')) -
+    (declaredWindow ??
+      tokenLimit(model, 'input', {
+        baseUrl: contentGeneratorConfig?.baseUrl,
+      })) -
     // The operator's resolved estimate, not `DEFAULT_IMAGE_TOKEN_ESTIMATE`:
     // every other estimator on the send path uses it, and pricing a kept image
     // low here over-states the room, which is the 400 this budget exists to
@@ -1026,7 +1029,9 @@ export class BaseLlmClient {
       contextWindowSize: fellBackToSessionGenerator
         ? undefined
         : (contentGeneratorConfig?.contextWindowSize ??
-          knownTokenLimit(effectiveModel, 'input')),
+          knownTokenLimit(effectiveModel, 'input', {
+            baseUrl: contentGeneratorConfig?.baseUrl,
+          })),
     };
   }
 
