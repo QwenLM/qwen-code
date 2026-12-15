@@ -267,8 +267,10 @@ Dispatcher 不在 Managed Config 中加载或执行环境中的 Legacy Hooks。H
 设置。显式 after/batch Hook stop 结束编排，同时保留物理回执和未被模型消费的状态，
 Session 仍可开始下一轮。
 
-已加载目录包含 Stop 或 MessageDisplay 时，模型文本在两者完成决策前保持缓冲。
-丢弃或隐藏的草稿不会成为持久化 text delta。没有这两类输出策略的 Session 保留增量流式输出。
+已加载目录包含可生效的 MessageDisplay Hook 时，模型文本在其完成决策前保持缓冲，
+确保被隐藏的回复不会成为公共 text delta。仅包含 Stop Hook（无生效
+MessageDisplay Hook）的 Session 保留增量流式输出，并在被阻断续跑前通过
+`message.retracted` 撤回已发布的草稿。
 
 ## 接口与兼容性
 
