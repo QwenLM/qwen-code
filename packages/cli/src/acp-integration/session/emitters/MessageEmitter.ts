@@ -160,6 +160,15 @@ export class MessageEmitter extends BaseEmitter {
         );
       });
     }
+    // A background timer flush may have latched a failure that no lifecycle
+    // flush surfaced before teardown; log it instead of dropping it silently.
+    const latched = this.coalescer?.consumeDeferredError();
+    if (latched) {
+      debugLogger.warn(
+        'Failed to flush buffered message chunks (latched before dispose):',
+        latched.error,
+      );
+    }
   }
 
   private sendNonCoalescedUpdate(update: SessionUpdate): Promise<void> {

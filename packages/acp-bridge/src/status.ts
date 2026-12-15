@@ -205,6 +205,7 @@ export const SERVE_CONTROL_EXT_METHODS = {
   sessionSideTask: 'qwen/control/session/side_task',
   sessionForkAgent: 'qwen/control/session/fork_agent',
   sessionRecap: 'qwen/control/session/recap',
+  sessionChapterTitle: 'qwen/control/session/chapter_title',
   /**
    * Ask a session's Mods for a transcript row the client draws. Params:
    * `{ sessionId, component, props }`; result: `BridgeModRowAnswer`.
@@ -358,6 +359,8 @@ export const SERVE_CONTROL_EXT_METHODS = {
    * `first-turn` mode, which waits for the sub-session's first turn to finish).
    */
   createSubSession: 'qwen/control/create-sub-session',
+  querySubSessions: 'qwen/control/query-sub-sessions',
+  cancelSubSessionQuery: 'qwen/control/cancel-sub-session-query',
   createCurrentSessionScheduledTask:
     'qwen/control/scheduled-task/create-current',
   liveCaptureScreenContext: 'qwen/control/live/capture-screen-context',
@@ -1472,7 +1475,12 @@ export interface SessionModelUsage {
   durationMs: number;
 }
 
-export interface ServeSessionStatsStatus {
+export interface ServeSessionStatsStatus
+  extends Partial<
+    ReturnType<
+      import('@qwen-code/qwen-code-core/telemetry/usage-history.js').UsageHistory['snapshot']
+    >
+  > {
   v: typeof STATUS_SCHEMA_VERSION;
   sessionId: string;
   workspaceCwd: string;

@@ -532,6 +532,57 @@ Notes:
 - **An IPv6 wildcard bind is dialled back on the loopback this host actually assigns** — `--hostname ::` (or `[::]`) binds an IPv6 socket. (An empty `--hostname` never reaches the listener: boot refuses it as operator error before binding, so a compose file with an unset `HOSTNAME` fails loudly instead of silently wildcarding.) That socket is dual-stack (Node pins `IPV6_V6ONLY=0` on it, so the `net.ipv6.bindv6only` sysctl does not change this), and both loopbacks usually reach it — but a host with no IPv4 at all has only `::1`, while a host that binds `::` yet carries no `::1` on its loopback (for example `net.ipv6.conf.lo.disable_ipv6=1`) has only `127.0.0.1`. Workers are sent to `[::1]` when this host assigns it and to `127.0.0.1` otherwise. A serving certificate for an IPv6 wildcard bind should carry both loopbacks in its SANs (`mkcert localhost 127.0.0.1 ::1` covers it); the boot trust diagnostic inspects the exact URL workers will dial and names the gap. `--hostname 0.0.0.0` is unchanged and still needs `127.0.0.1`.
 - **Rotating `--tls-cert` in place needs a daemon restart** — the daemon serves the bytes it read at boot, so until it restarts, respawned workers can load newer contents than the daemon presents and their handshakes fail.
 
+## Built-in third-party OAuth login (GitHub / OIDC)
+
+To replace long-lived static bearer tokens in remote browsers with short-lived, revocable `HttpOnly` session cookies (`__Host-qwen_session` over HTTPS), configure built-in OAuth for **GitHub** and/or any standard **OpenID Connect (OIDC)** identity provider that supports Authorization Code + PKCE and asymmetric JWKS ID tokens.
+
+Configure it either in operator-owned settings (`~/.qwen/settings.json`, under `serve.oauth` — workspace settings are ignored for security) or via a standalone JSON file passed to `--oauth-config <path>` (or `QWEN_SERVE_OAUTH_CONFIG`):
+
+```json
+{
+  "enabled": true,
+  "publicOrigin": "https://daemon.example.com",
+  "allowBearer": true,
+  "sessionTtlSeconds": 86400,
+  "sessionIdleTtlSeconds": 28800,
+  "providers": [
+    {
+      "id": "github",
+      "type": "github",
+      "label": "GitHub",
+      "clientId": "Ov23li...",
+      "clientSecretEnv": "QWEN_SERVE_GITHUB_CLIENT_SECRET",
+      "allowedSubjects": ["123456"]
+    },
+    {
+      "id": "corp",
+      "type": "oidc",
+      "label": "Company SSO",
+      "issuer": "https://idp.example.com",
+      "clientId": "qwen-daemon",
+      "clientSecretEnv": "QWEN_SERVE_OIDC_CLIENT_SECRET",
+      "allowedSubjects": ["user-sub-1"],
+      "allowedEmails": ["alice@example.com"]
+    }
+  ]
+}
+```
+
+Register the provider callback URL as `<publicOrigin>/auth/oauth/callback/<provider-id>` (for example `https://daemon.example.com/auth/oauth/callback/github`), export the secret environment variable, and launch:
+
+```bash
+export QWEN_SERVE_GITHUB_CLIENT_SECRET="..."
+qwen serve --hostname 0.0.0.0 --oauth-config /etc/qwen/oauth.json
+```
+
+Security posture and options:
+
+- **Fail-closed authorization allowlist** — OAuth authentication proves identity, not host permission. Every provider must list at least one entry in `allowedSubjects` (preferred: immutable GitHub numeric user ID or OIDC `sub`), `allowedLogins` (GitHub), or `allowedEmails` (OIDC, strictly requiring `email_verified: true`). Boot fails if an allowlist is empty.
+- **HTTPS required for remote origins** — non-loopback `publicOrigin` and OIDC `issuer` values must use `https://`. Redirect URIs are always built from `publicOrigin`, never from forwarded request headers.
+- **Same-origin `HttpOnly` sessions + CSRF/CSWSH protection** — browser sessions use `HttpOnly; SameSite=Lax` cookies (`Secure` over HTTPS). Cookie-authenticated mutations require exact same-origin `Origin` / `Sec-Fetch-Site: same-origin`, and Cookie-authenticated WebSocket upgrades require a verified same-origin `Origin`. Only SHA-256 session hashes are persisted (`0600`) under `$RUNTIME_DIR/daemon/oauth-sessions.json`; persisted sessions are ignored when the `publicOrigin` or provider allowlist/client configuration changes.
+- **Coexistence with bearer tokens** — `allowBearer` defaults to `true` so CLI, SDK, and channel workers keep using `QWEN_SERVER_TOKEN` while browsers sign in via OAuth (with a collapsible bearer fallback on the login screen). Set `allowBearer: false` to disable bearer authentication on the primary listener.
+- **Session management** — open **Daemon Status** in the Web Shell to view active browser sessions, revoke lost devices, or sign out.
+
 ## Install the Web Shell as an app
 
 On a supported browser, open the daemon's Web Shell and use the browser's
@@ -998,7 +1049,18 @@ Open a closed worktree session and wait for its working directory to be restored
 
 In Web Shell, a `first-turn` launch shows in the chip above the caller's composer. The chip can stay after the tool stops waiting. It disappears when the turn finishes or the 30-minute observation limit expires, and the target can continue running after that limit. The observation clock pauses while the target waits for input. Click the chip to open the target in the side panel. Approve or answer there only if the target workspace's permission policy allows that client to vote. With `designated`, a request tied to the client that originated the prompt can only be answered or approved by that client. With `local-only`, approval and answer requests must reach the daemon over a loopback connection. Under `consensus`, a panel client that joins after a request was issued cannot approve it or answer the question.
 
-In Web Shell, type `/send [--workspace <name>] [--session-id <id>] <message>` in the composer. Without `--workspace` it goes to the current workspace, and without `--session-id` it starts a new session there; completion lists the trusted workspaces and the sessions of the one you picked. The page stays where it is: a chip above the composer shows while the target works, and clicking it opens the target, live and read-only, in the right panel, where you can also answer its approvals and questions; while it waits for one, the chip says so. The open session shows the message you sent, headed with where it went. When the target finishes, the open session runs a turn headed as a cross-session message from it and tells you what it replied. In the target, the message is headed with the session it came from. This works like a `sent` launch of the tool with the open session as the caller, but as if you typed the message into the target directly: naming the workspace is the approval, so nothing is asked separately; the target keeps its own approval mode; and it works from a sub-session's page too. The open session needs chat recording enabled.
+In Web Shell, use `/send [--workspace <name>] [--session-id <id>] <message>` to send a message to another session on this daemon. Without `--workspace` it goes to the current workspace. Without `--session-id` it starts a new session. The composer suggests trusted workspaces and their sessions. Selecting a workspace approves a local send, the target keeps its own approval mode, and you can send from a sub-session's page too. The chip above the composer opens the local session in the side panel and shows when the session needs an answer or approval.
+
+To send to a linked daemon, name the link and a workspace path or ID on that daemon. To continue the conversation, use the full session ID returned by the linked daemon.
+
+```text
+/send --daemon devbox --workspace "/work/my project" Summarize the failing tests
+/send --daemon devbox --workspace "/work/my project" --session-id <id> Explain the first failure
+```
+
+The remote daemon applies the same permissions as a linked tool call. Only children created under the same grant and caller session can receive follow-ups. The task opens through an existing connection to the remote daemon. The composer does not suggest local workspaces or sessions for a remote target. Upgrade Web Shell and the sending daemon before using `--daemon`. An older Web Shell may treat that option as message text and send it locally.
+
+For both kinds of send, the open session needs chat recording enabled. It shows the outgoing message and reports the reply when the target finishes.
 
 The read-only panel shows saved MCP card output or a summary. If the destination workspace uses the `consensus` permission policy, open the destination session and send the message there.
 

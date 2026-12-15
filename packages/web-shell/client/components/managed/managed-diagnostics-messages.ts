@@ -11,6 +11,12 @@ const messages = {
     'Более ранний вызов недоступен.',
   ],
   context: ['Context', '上下文', '上下文', 'Контекст'],
+  contextTabHint: [
+    'Current context occupancy, category breakdown, and per-item details.',
+    '当前上下文占用、分类占比与逐项明细。',
+    '當前上下文佔用、分類佔比與逐項明細。',
+    'Текущее заполнение контекста, разбивка по категориям и детали по элементам.',
+  ],
   statistics: ['Statistics', '统计', '統計', 'Статистика'],
   modelStatistics: [
     'Model statistics',
@@ -319,7 +325,7 @@ const messages = {
   ],
   http: ['HTTP errors', 'HTTP 错误', 'HTTP 錯誤', 'Ошибки HTTP'],
   transport: ['Transport errors', '传输错误', '傳輸錯誤', 'Ошибки транспорта'],
-  timeout: ['Timeouts', '超时', '超時', 'Таймауты'],
+  timeout: ['Timeouts', '超时', '超時', 'Тайм-ауты'],
   other: ['Other errors', '其他错误', '其他錯誤', 'Прочие ошибки'],
   ownOnly: [
     'Counts belong to this Session. Open a child Session to inspect its statistics.',
@@ -590,6 +596,8 @@ const messages = {
 } as const satisfies Record<string, readonly [string, string, string, string]>;
 
 const arMessages: Record<keyof typeof messages, string> = {
+  contextTabHint:
+    'الإشغال الحالي للسياق، والتفصيل حسب الفئة، والتفاصيل لكل عنصر.',
   title: 'تشخيصات الجلسة',
   partialState: 'جزئي',
   invocations: 'استدعاءات الوكيل',

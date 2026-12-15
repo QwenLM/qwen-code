@@ -15,13 +15,13 @@ import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionService } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  Storage,
   readSessionPrs,
   updateSessionPrStates,
   upsertSessionPr,
-  type SessionService,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { fetchGitHubPullRequests } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import {
   AONE_MAX_MR_VIEW_CALLS_PER_RUN,
@@ -201,6 +201,24 @@ function pr(number: number, state: string) {
     checks: 'passing' as const,
     updatedAt: 1_800_000_000,
   };
+}
+
+/**
+ * Stamps the head ref the listing will report, so the sweep under test has
+ * nothing new to learn and `updated` counts only the change the case is about.
+ * Without it the first sweep after a binding also persists branch refs, which
+ * is a real rewrite but not the one these cases measure.
+ */
+async function seedListedRefs(prPath: string, ...numbers: number[]) {
+  await updateSessionPrStates(
+    prPath,
+    new Map(
+      numbers.map((n) => [
+        n,
+        { url: `https://github.com/o/r/pull/${n}`, headRefName: `fix/${n}` },
+      ]),
+    ),
+  );
 }
 
 describe('resolveSessionPrRefreshIntervalMs', () => {
@@ -1014,6 +1032,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       url: 'https://github.com/o/r/pull/43',
       state: 'open',
     });
+    await seedListedRefs(prPath, 42, 43);
     fetchGitHubPullRequestsMock.mockResolvedValue({
       kind: 'ok',
       pullRequests: [pr(42, 'merged'), pr(43, 'open')],
@@ -1079,6 +1098,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       url: 'https://github.com/o/r/pull/42',
       state: 'open',
     });
+    await seedListedRefs(prPath, 42);
     fetchGitHubPullRequestsMock.mockResolvedValue({
       kind: 'ok',
       pullRequests: [pr(42, 'open')],
@@ -1890,7 +1910,10 @@ describe('refreshWorkspaceSessionPrStates', () => {
             createdAt: '2026-08-20T00:00:01.000Z',
             state: 'open',
             // Already current, so this sweep writes nothing and the fork
-            // entry's on-disk bytes are the ones under test.
+            // entry's on-disk bytes are the ones under test. The head ref is
+            // part of "current": the listing reports it, and a binding without
+            // it would be rewritten on the first sweep.
+            headRefName: 'fix/47',
             issues: [],
           },
         ],
@@ -2291,6 +2314,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       url: 'https://github.com/o/r/pull/43',
       state: 'open',
     });
+    await seedListedRefs(prPathB, 43);
     fetchGitHubPullRequestsMock.mockResolvedValue({
       kind: 'ok',
       pullRequests: [pr(43, 'open')],

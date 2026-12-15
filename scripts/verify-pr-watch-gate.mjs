@@ -49,30 +49,78 @@ export { isEntryPoint } from './lib/entry-point.js';
 
 const SCRIPT_CLONE = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-function resolveMainWorktree(dir) {
-  const result = spawnSync('git', ['worktree', 'list', '--porcelain'], {
+/**
+ * `complete` is false when git could not answer the NUL-separated listing
+ * (pre-2.36): the newline fallback yields the main worktree only, which locates
+ * the root but must never authorise a clone-wide guard. Recovering sibling
+ * roots by line-parsing is forbidden — a path may contain a newline — so
+ * callers fail closed instead of treating a main-only list as authoritative.
+ */
+function listCloneWorktrees(dir) {
+  if (!dir) return { roots: [], complete: false };
+  const nul = spawnSync('git', ['worktree', 'list', '--porcelain', '-z'], {
     cwd: dir,
     encoding: 'utf8',
   });
-  if (result.status !== 0) return null;
-  const first = result.stdout
+  if (nul.status === 0) {
+    return {
+      roots: nul.stdout
+        .split('\0')
+        .filter((entry) => entry.startsWith('worktree '))
+        .map((entry) => entry.slice('worktree '.length))
+        .filter((entry) => entry !== ''),
+      complete: true,
+    };
+  }
+  const plain = spawnSync('git', ['worktree', 'list', '--porcelain'], {
+    cwd: dir,
+    encoding: 'utf8',
+  });
+  if (plain.status !== 0) return { roots: [], complete: false };
+  const first = plain.stdout
     .split('\n')
     .find((line) => line.startsWith('worktree '));
-  return first ? first.slice('worktree '.length).trim() : null;
+  return {
+    roots: first ? [first.slice('worktree '.length).trim()] : [],
+    complete: false,
+  };
+}
+
+function resolveMainWorktree(dir) {
+  return listCloneWorktrees(dir).roots[0] ?? null;
+}
+
+/** A worktree root carries `.git` as a directory (main) or a gitfile (linked). */
+function hasGitMarker(dir) {
+  try {
+    return (
+      lstatSync(join(dir, '.git'), { throwIfNoEntry: false }) !== undefined
+    );
+  } catch {
+    return false;
+  }
+}
+
+function sameRealpath(a, b) {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
 }
 
 function checkProbeWorktree(dir) {
-  if (!dir) return { ok: false, mainRoot: null };
-  const mainRoot = resolveMainWorktree(dir);
-  if (!mainRoot) return { ok: false, mainRoot: null };
-  try {
-    return {
-      ok: realpathSync(dir) === realpathSync(mainRoot),
-      mainRoot,
-    };
-  } catch {
-    return { ok: false, mainRoot };
-  }
+  if (!dir)
+    return { ok: false, mainRoot: null, worktrees: [], complete: false };
+  const { roots, complete } = listCloneWorktrees(dir);
+  const mainRoot = roots[0] ?? null;
+  if (!mainRoot) return { ok: false, mainRoot: null, worktrees: [], complete };
+  return {
+    ok: sameRealpath(dir, mainRoot),
+    mainRoot,
+    worktrees: roots,
+    complete,
+  };
 }
 
 function sameRepo(a, b) {
@@ -213,6 +261,79 @@ export function conflictingStateFiles(stateRoot, prNumber) {
   return ownedStateFiles(prNumber)
     .map((name) => join(tmp, name))
     .filter((path) => existsSync(path));
+}
+
+function pathIdentity(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+function mergeConflictPaths(base, extra) {
+  const out = [...base];
+  const seen = new Set(base.map(pathIdentity));
+  for (const path of extra) {
+    const key = pathIdentity(path);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(path);
+  }
+  return out;
+}
+
+function normalizeRootKey(path) {
+  const key = pathIdentity(path).replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  return process.platform === 'win32' ? key.toLowerCase() : key;
+}
+
+function filterNonNestedWorktrees(worktrees) {
+  const tmpRoots = new Set();
+  for (const other of worktrees) {
+    tmpRoots.add(normalizeRootKey(join(other, '.qwen', 'tmp')));
+  }
+  return worktrees.filter((root) => {
+    let cur = normalizeRootKey(root);
+    while (true) {
+      if (tmpRoots.has(cur)) return false;
+      const parent = dirname(cur);
+      if (parent === cur) return true;
+      cur = parent;
+    }
+  });
+}
+
+/**
+ * Returns every regular `autofix-pr-<pr>-state.json` across the clone's
+ * non-nested worktrees, mirroring `vouchedScanRoots` / `isRegularFile` in
+ * `autofix-pr/state.ts`. `autofix-pr snapshot --gate` resolves state
+ * clone-wide by PR number, so a regular state file in any non-nested worktree
+ * means Autofix owns this PR's shared cursor — unless that watch has ended.
+ * Cleanup keeps the file of a finished watch, so blocking on mere existence
+ * would silence Verify for that PR permanently; `authority()` already treats
+ * `ended` as not active, and this mirrors it.
+ */
+export function cloneAutofixStateFiles(worktrees, prNumber) {
+  const [, stateName] = ownedStateFiles(prNumber);
+  const found = [];
+  for (const root of filterNonNestedWorktrees(worktrees)) {
+    const candidate = join(root, '.qwen', 'tmp', stateName);
+    let stat;
+    try {
+      stat = lstatSync(candidate, { throwIfNoEntry: false });
+    } catch {
+      continue;
+    }
+    if (stat?.isFile() !== true) continue;
+    try {
+      if (JSON.parse(readFileSync(candidate, 'utf8'))?.ended) continue;
+    } catch {
+      // An unreadable or malformed state still claims the cursor: fail closed.
+    }
+    found.push(candidate);
+  }
+  return mergeConflictPaths([], found);
 }
 
 /** This watch's own reservation, distinct from the probe cursor it protects. */
@@ -487,6 +608,25 @@ function refuse(prNumber, conflicts) {
   process.exit(3);
 }
 
+function refuseIncompleteEnumeration(prNumber) {
+  process.stderr.write(
+    `verify-pr watch: cannot enumerate this clone's worktrees for PR ${prNumber} ` +
+      '(git worktree list --porcelain -z is unsupported here), so an Autofix watch ' +
+      'in a linked worktree could own the shared cursor unseen. Refusing rather ' +
+      'than guessing. Upgrade git to 2.36 or newer.\n',
+  );
+  process.exit(3);
+}
+
+function refuseProbeTick(prNumber, conflicts) {
+  process.stderr.write(
+    `verify-pr watch: skipping probe tick for PR ${prNumber} because an Autofix watch owns the shared cursor (${conflicts.join(', ')}). ` +
+      'Running the Verify probe here would advance that cursor and drop events meant for Autofix. ' +
+      'Pause, unlink, or stop this Verify watch, or let the Autofix watch finish before resuming Verify.\n',
+  );
+  process.exit(3);
+}
+
 function main() {
   let args;
   try {
@@ -547,8 +687,22 @@ function main() {
   }
 
   if (args.check) {
+    const { roots: worktrees, complete } = listCloneWorktrees(root);
+    // A root with no `.git` is simply not a clone, so there is nothing to
+    // scan clone-wide. A root that *is* a clone but whose worktrees could not
+    // be enumerated — git absent from the scheduled shell's PATH, or a
+    // dubious-ownership refusal — must not read as "no clone": an Autofix
+    // owner in a linked worktree would be invisible while the claim is written.
+    if (!complete && (worktrees.length > 0 || hasGitMarker(root)))
+      refuseIncompleteEnumeration(args.pr);
+    const cloneStates = worktrees.some((wt) => sameRealpath(wt, root))
+      ? cloneAutofixStateFiles(worktrees, args.pr)
+      : [];
     if (args.claim) {
-      const conflicts = conflictingStateFiles(root, args.pr);
+      const conflicts = mergeConflictPaths(
+        conflictingStateFiles(root, args.pr),
+        cloneStates,
+      );
       if (conflicts.length > 0) refuse(args.pr, conflicts);
       const claim = claimOwnership(root, args.pr);
       if (!claim.ok) refuse(args.pr, [claim.path]);
@@ -559,7 +713,10 @@ function main() {
       // A read-only check reports an existing claim too; it runs before any
       // install, so it must not look installable just because no probe has
       // written its cursor yet.
-      const conflicts = checkConflicts(root, args.pr);
+      const conflicts = mergeConflictPaths(
+        checkConflicts(root, args.pr),
+        cloneStates,
+      );
       if (conflicts.length > 0) refuse(args.pr, conflicts);
     }
     return;
@@ -583,6 +740,9 @@ function main() {
     );
     process.exit(2);
   }
+  if (!probeRoot.complete) refuseIncompleteEnumeration(args.pr);
+  const autofixConflicts = cloneAutofixStateFiles(probeRoot.worktrees, args.pr);
+  if (autofixConflicts.length > 0) refuseProbeTick(args.pr, autofixConflicts);
   const probe = spawnSync(
     args.cli,
     ['autofix-pr', 'snapshot', String(args.pr), '--gate', '--repo', args.repo],

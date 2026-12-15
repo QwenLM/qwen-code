@@ -295,7 +295,11 @@ export function registerHostedSessionOpenRoutes({
   recordApprovalRecoveryStart: (durationMs: number) => void;
   suspension: Pick<
     HostedSessionSuspension,
-    'suspensions' | 'dropSuspension' | 'armFor' | 'noteActivity'
+    | 'suspensions'
+    | 'evictSupersededResident'
+    | 'dropSuspension'
+    | 'armFor'
+    | 'noteActivity'
   >;
   ownership: Pick<
     HostedRuntimeOwnership,
@@ -306,7 +310,13 @@ export function registerHostedSessionOpenRoutes({
   >;
   extensionsManager: HostedExtensionsManager;
 }): { freeColdOpenSlots: () => number } {
-  const { suspensions, dropSuspension, armFor, noteActivity } = suspension;
+  const {
+    suspensions,
+    evictSupersededResident,
+    dropSuspension,
+    armFor,
+    noteActivity,
+  } = suspension;
   const {
     refusedAdoptions,
     noteOwedAdoption,
@@ -818,8 +828,56 @@ export function registerHostedSessionOpenRoutes({
       return error(res, 409, 'hosted_lifecycle_profile_unavailable');
     }
     let resident = sessions.get(sessionId);
-    if (resident && !isDeepStrictEqual(resident.placement, placement))
-      return error(res, 409, 'hosted_harness_placement_mismatch');
+    if (resident && !isDeepStrictEqual(resident.placement, placement)) {
+      if (
+        create ||
+        resident.placement === undefined ||
+        placement === undefined ||
+        resident.placement.instanceId !== placement.instanceId ||
+        resident.placement.bootId !== placement.bootId ||
+        placement.placementEpoch <= resident.placement.placementEpoch
+      )
+        return error(res, 409, 'hosted_harness_placement_mismatch');
+      if (
+        body?.['mcpManagementOnly'] === true &&
+        (lifecycle ||
+          body?.['passiveManagedRuntimeRecovery'] === true ||
+          body?.['driveRuntimeRecovery'] === true ||
+          body?.['stopMessages'] === true ||
+          body?.['cancellationTakeover'] === true ||
+          cleanupPromptId !== undefined)
+      )
+        return error(res, 400, 'invalid_mcp_management_attachment');
+      if (body?.['mcpManagementOnly'] === true)
+        return error(res, 409, 'hosted_harness_placement_mismatch');
+      if (body?.['lineage'] !== undefined && body['lineage'] !== null)
+        return error(res, 400, 'invalid_hosted_lineage');
+      const key = resident.managed.authority.sessionHeader.sessionKey;
+      if (
+        key.tenantId !== store.tenantId ||
+        key.workspaceId !== store.workspaceId
+      )
+        return error(res, 409, 'hosted_session_already_attached');
+      if (resident.storeBaseUrl !== store.baseUrl)
+        return error(res, 409, 'hosted_session_store_mismatch');
+      const eviction = await evictSupersededResident(
+        sessionId,
+        resident,
+        `load:epoch=${placement.placementEpoch}`,
+      );
+      if (eviction === 'closing')
+        return error(res, 409, 'hosted_session_closing');
+      if (eviction === 'busy')
+        return error(res, 409, 'hosted_session_already_attached');
+      if (instance && !instance.accepting)
+        return error(res, 409, 'hosted_harness_quiescing');
+      const gated = suspensions.get(sessionId);
+      const refusal = gated ? suspensionRefusalCode(gated) : undefined;
+      if (refusal) return error(res, 409, refusal);
+      resident = sessions.get(sessionId);
+      if (resident && !isDeepStrictEqual(resident.placement, placement))
+        return error(res, 409, 'hosted_harness_placement_mismatch');
+    }
     // H4f × H4d-b: the load of a stopped run's child carries the stop, so
     // its wake pump starts none of its message inputs, not even the first
     // pass this load kicks before the stop itself arrives.
@@ -3598,11 +3656,13 @@ export function registerHostedSessionOpenRoutes({
         error(res, 409, cause.code);
       } else if (
         cause instanceof ManagedSessionStoreHttpError &&
-        cause.remoteCode === 'managed_session_writer_conflict'
+        (cause.remoteCode === 'managed_session_writer_conflict' ||
+          cause.remoteCode === 'managed_session_writer_boot_lapsed')
       ) {
-        // A fenced-but-alive predecessor's writer lease is the one 409 whose
-        // wait self-heals when the lease lapses; it must not collapse into
-        // the generic open failure, or the wait dies at the budget instead.
+        // A fenced-but-alive predecessor's writer lease, or this boot's own
+        // lapsed boot lease, is a 409 whose wait self-heals when the lease
+        // lapses or the boot polls again; it must not collapse into the
+        // generic open failure, or the wait dies at the budget instead.
         error(res, 409, cause.remoteCode);
       } else if (cause instanceof ManagedSessionAlreadyExistsError) {
         error(res, 409, 'managed_session_already_exists');

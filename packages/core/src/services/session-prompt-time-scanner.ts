@@ -24,6 +24,10 @@ import {
   runSessionScannerWorker,
 } from './session-scanner-worker.js';
 import {
+  createSessionScanNdjsonMachine,
+  type SessionScanFrame,
+} from './session-scan-ndjson.js';
+import {
   buildPromptUuidBloom,
   decodePromptUuidBloom,
   isMetadataReanchorRecord,
@@ -704,71 +708,47 @@ export async function scanSessionPromptTimesBatchWithRust(
       )
       .join('\n') + '\n';
 
+  const parsePromptTimeFrame = (
+    line: string,
+  ): SessionScanFrame<RustPromptTimeScanFileResult> | undefined => {
+    const event = parseRustPromptTimeStreamLine(line, expectedKeys);
+    if (!event) return undefined;
+    if (event.type === 'header') return { kind: 'header' };
+    if (event.type === 'done') return { kind: 'done' };
+    const { type: _type, ...fileResult } = event;
+    return { kind: 'record', key: event.key, record: fileResult };
+  };
+
+  const deliverPromptTimeResult = (
+    key: string,
+    fileResult: RustPromptTimeScanFileResult,
+    lineChars: number,
+  ): void => {
+    if (onResult) {
+      onResult(fileResult, lineChars);
+    } else {
+      results.set(key, fileResult);
+    }
+  };
+
   let oneShotTargets = wireTargets;
   if (spawnImpl === spawn && isSessionScannerWorkerEnabled()) {
-    let sawHeader = false;
-    let sawDone = false;
-    let protocolInvalid = false;
-    let consecutiveEmptyLines = 0;
-    let pending = '';
     const workerAbort = new AbortController();
     const forwardAbort = () => workerAbort.abort();
     signal?.addEventListener('abort', forwardAbort, { once: true });
 
-    const handleWorkerLine = (rawLine: string): boolean => {
-      if (!rawLine) {
-        consecutiveEmptyLines += 1;
-        if (consecutiveEmptyLines > MAX_EMPTY_STDOUT_LINES) {
-          protocolInvalid = true;
-          workerAbort.abort();
-          return false;
-        }
-        return true;
-      }
-      consecutiveEmptyLines = 0;
-      const event = parseRustPromptTimeStreamLine(rawLine, expectedKeys);
-      if (!event) {
-        protocolInvalid = true;
-        workerAbort.abort();
-        return false;
-      }
-      if (!sawHeader) {
-        if (event.type !== 'header') {
-          protocolInvalid = true;
-          workerAbort.abort();
-          return false;
-        }
-        sawHeader = true;
-        return true;
-      }
-      if (event.type === 'header') {
-        protocolInvalid = true;
-        workerAbort.abort();
-        return false;
-      }
-      if (event.type === 'done') {
-        if (sawDone) {
-          protocolInvalid = true;
-          workerAbort.abort();
-          return false;
-        }
-        sawDone = true;
-        return true;
-      }
-      if (sawDone || seenResultKeys.has(event.key)) {
-        protocolInvalid = true;
-        workerAbort.abort();
-        return false;
-      }
-      seenResultKeys.add(event.key);
-      const { type: _type, ...fileResult } = event;
-      if (onResult) {
-        onResult(fileResult, rawLine.length);
-      } else {
-        results.set(fileResult.key, fileResult);
-      }
-      return true;
-    };
+    const stream = createSessionScanNdjsonMachine<RustPromptTimeScanFileResult>(
+      {
+        parseFrame: parsePromptTimeFrame,
+        onRecord: deliverPromptTimeResult,
+        onViolation: () => workerAbort.abort(),
+        seenKeys: seenResultKeys,
+        isStopped: () => signal?.aborted ?? false,
+        maxLineChars: MAX_STDOUT_LINE_CHARS,
+        emptyLinePolicy: 'consecutive',
+        maxEmptyLines: MAX_EMPTY_STDOUT_LINES,
+      },
+    );
 
     const workerResult = await runSessionScannerWorker({
       binaryPath: binary,
@@ -778,50 +758,19 @@ export async function scanSessionPromptTimesBatchWithRust(
       stream: true,
       timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
       signal: workerAbort.signal,
-      onChunk: (text) => {
-        if (protocolInvalid || signal?.aborted) return;
-        let offset = 0;
-        while (offset < text.length) {
-          const nl = text.indexOf('\n', offset);
-          if (nl === -1) {
-            const tail = text.slice(offset);
-            if (pending.length + tail.length > MAX_STDOUT_LINE_CHARS) {
-              protocolInvalid = true;
-              workerAbort.abort();
-              return;
-            }
-            pending += tail;
-            return;
-          }
-          const segment = text.slice(offset, nl);
-          if (pending.length + segment.length > MAX_STDOUT_LINE_CHARS) {
-            protocolInvalid = true;
-            workerAbort.abort();
-            return;
-          }
-          const line = pending ? pending + segment : segment;
-          pending = '';
-          const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
-          if (!handleWorkerLine(clean)) return;
-          offset = nl + 1;
-        }
-      },
+      onChunk: (text) => stream.pushText(text),
     });
     signal?.removeEventListener('abort', forwardAbort);
 
-    if (pending && !protocolInvalid && !signal?.aborted) {
-      const clean = pending.endsWith('\r') ? pending.slice(0, -1) : pending;
-      pending = '';
-      handleWorkerLine(clean);
-    }
+    stream.finish();
     if (signal?.aborted) {
       return undefined;
     }
     if (
       workerResult.kind === 'ok' &&
-      !protocolInvalid &&
-      sawHeader &&
-      sawDone
+      !stream.invalid &&
+      stream.sawHeader &&
+      stream.sawDone
     ) {
       return results;
     }
@@ -880,11 +829,7 @@ export async function scanSessionPromptTimesBatchWithRust(
     let spawnError: NodeJS.ErrnoException | undefined;
     let exitCode: number | null = null;
     let exitSignal: NodeJS.Signals | null = null;
-    let sawHeader = false;
-    let sawDone = false;
-    let protocolInvalid = false;
     let timedOut = false;
-    let consecutiveEmptyLines = 0;
 
     const watchdog = createSessionScanInactivityWatchdog(
       'scan-prompt-time',
@@ -909,7 +854,6 @@ export async function scanSessionPromptTimesBatchWithRust(
     };
 
     const failAndKill = () => {
-      protocolInvalid = true;
       watchdog.clear();
       killHelperChild(child);
       child.stdout?.destroy();
@@ -926,98 +870,29 @@ export async function scanSessionPromptTimesBatchWithRust(
     signal?.addEventListener('abort', onAbort, { once: true });
 
     const decoder = new StringDecoder('utf8');
-    let pending = '';
-
-    const handleLine = (rawLine: string): boolean => {
-      if (!rawLine) {
-        consecutiveEmptyLines += 1;
-        if (consecutiveEmptyLines > MAX_EMPTY_STDOUT_LINES) {
-          failAndKill();
-          return false;
-        }
-        return true;
-      }
-      consecutiveEmptyLines = 0;
-      const event = parseRustPromptTimeStreamLine(rawLine, expectedKeys);
-      if (!event) {
-        failAndKill();
-        return false;
-      }
-      if (!sawHeader) {
-        if (event.type !== 'header') {
-          failAndKill();
-          return false;
-        }
-        sawHeader = true;
-        return true;
-      }
-      if (event.type === 'header') {
-        failAndKill();
-        return false;
-      }
-      if (event.type === 'done') {
-        if (sawDone) {
-          failAndKill();
-          return false;
-        }
-        sawDone = true;
-        return true;
-      }
-      if (sawDone || seenResultKeys.has(event.key)) {
-        failAndKill();
-        return false;
-      }
-      seenResultKeys.add(event.key);
-      const { type: _type, ...fileResult } = event;
-      if (onResult) {
-        onResult(fileResult, rawLine.length);
-      } else {
-        results.set(fileResult.key, fileResult);
-      }
-      return true;
-    };
-
-    const processTextChunk = (text: string) => {
-      if (protocolInvalid || settled || signal?.aborted) return;
-      let offset = 0;
-      while (offset < text.length) {
-        const nl = text.indexOf('\n', offset);
-        if (nl === -1) {
-          const tail = text.slice(offset);
-          if (pending.length + tail.length > MAX_STDOUT_LINE_CHARS) {
-            failAndKill();
-            return;
-          }
-          pending += tail;
-          return;
-        }
-        const segment = text.slice(offset, nl);
-        if (pending.length + segment.length > MAX_STDOUT_LINE_CHARS) {
-          failAndKill();
-          return;
-        }
-        const line = pending ? pending + segment : segment;
-        pending = '';
-        const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
-        if (!handleLine(clean)) return;
-        offset = nl + 1;
-      }
-    };
+    const stream = createSessionScanNdjsonMachine<RustPromptTimeScanFileResult>(
+      {
+        parseFrame: parsePromptTimeFrame,
+        onRecord: deliverPromptTimeResult,
+        onViolation: failAndKill,
+        seenKeys: seenResultKeys,
+        isStopped: () => settled || (signal?.aborted ?? false),
+        maxLineChars: MAX_STDOUT_LINE_CHARS,
+        emptyLinePolicy: 'consecutive',
+        maxEmptyLines: MAX_EMPTY_STDOUT_LINES,
+      },
+    );
 
     child.stdout.on('data', (chunk: Buffer | string) => {
       watchdog.reset();
       const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
-      processTextChunk(text);
+      stream.pushText(text);
     });
 
     child.stdout.on('end', () => {
       const tail = decoder.end();
-      if (tail) processTextChunk(tail);
-      if (pending && !protocolInvalid && !settled && !signal?.aborted) {
-        const clean = pending.endsWith('\r') ? pending.slice(0, -1) : pending;
-        pending = '';
-        handleLine(clean);
-      }
+      if (tail) stream.pushText(tail);
+      stream.finish();
     });
 
     child.stdout.on('error', () => {
@@ -1056,9 +931,9 @@ export async function scanSessionPromptTimesBatchWithRust(
         spawnError ||
         signal?.aborted ||
         timedOut ||
-        protocolInvalid ||
-        !sawHeader ||
-        !sawDone ||
+        stream.invalid ||
+        !stream.sawHeader ||
+        !stream.sawDone ||
         exitCode !== 0 ||
         exitSignal !== null
       ) {

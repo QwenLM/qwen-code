@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { PackageIcon } from 'lucide-react';
+import { GaugeIcon, LayersIcon, PackageIcon } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -14,7 +14,9 @@ import {
   type ReactNode,
 } from 'react';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
+import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
 import { languageDirection, useI18n } from '../../i18n';
+import { setBoundedMapEntry } from '../../utils/bounded-map';
 import {
   RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES,
   RIGHT_PANEL_DRAWER_WIDTH_CLASSES,
@@ -25,12 +27,18 @@ import {
 } from '../right-panel/RightPanelShell';
 import shellStyles from '../artifacts/ArtifactPanel.module.css';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
+import { ManagedContextUsagePanel } from './ManagedContextUsagePanel';
 import { ManagedToolResultsTab } from './ManagedToolResultsTab';
+import { ManagedUsageTab } from './ManagedUsageTab';
+import { useManagedDiagnosticsText } from './managed-diagnostics-messages';
+import { managedTrajectoryContribution } from '../../trajectory/managed-trajectory-contribution';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
 } from './managed-agent-provider';
 import type { ManagedToolResultReader } from './managed-tool-result-types';
+
+const MAX_OPEN_TABS = 20;
 
 /**
  * Managed consumer of the shared right-panel shell. Tab state belongs to the
@@ -45,7 +53,7 @@ import type { ManagedToolResultReader } from './managed-tool-result-types';
  */
 
 export interface ManagedRightPanelHost {
-  reader: ManagedToolResultReader;
+  reader?: ManagedToolResultReader;
   provider: ManagedAgentProvider;
   /** Session capability flags for contribution gating; absent while loading. */
   capabilities?: ManagedAgentSessionSummary['capabilities'];
@@ -53,6 +61,10 @@ export interface ManagedRightPanelHost {
   running: boolean;
   sessionId: string;
   clientId: string;
+  compression?: ContextCompressionControls;
+  contextRevision?: string;
+  /** True while this keep-alive tab is the visible active tab. */
+  active?: boolean;
 }
 
 export interface ManagedRightPanelTab {
@@ -71,15 +83,19 @@ export interface ManagedRightPanelContribution {
 }
 
 export interface ManagedRightPanelProps {
-  reader: ManagedToolResultReader;
+  reader?: ManagedToolResultReader;
   provider: ManagedAgentProvider;
   capabilities?: ManagedAgentSessionSummary['capabilities'];
   running: boolean;
   sessionId: string;
   clientId: string;
+  compression?: ContextCompressionControls;
+  contextRevision?: string;
   initialItemId?: string;
   /** Monotonic request token so re-requesting the same item refocuses or reopens its tab. */
   openRequestId?: number;
+  /** Contribution kind to open on mount; defaults to tool_results. */
+  initialKind?: string;
   onClose: () => void;
   restoreFocus?: () => void;
   /** Render as a drawer even on large screens (the wide task panel owns the dock). */
@@ -95,14 +111,18 @@ export function ManagedRightPanel({
   running,
   sessionId,
   clientId,
+  compression,
+  contextRevision,
   initialItemId,
   openRequestId,
+  initialKind,
   onClose,
   restoreFocus,
   floating = false,
   interactive = true,
 }: ManagedRightPanelProps) {
   const { t, language } = useI18n();
+  const diagnosticsText = useManagedDiagnosticsText();
   const canDock = useIsLargeScreen('(min-width: 1001px)') && !floating;
   const [tabs, setTabs] = useState<ManagedRightPanelTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -110,13 +130,12 @@ export function ManagedRightPanel({
   // Every open tab body stays mounted (keep-alive), so bound how many a single
   // session can accumulate: past the cap, evict the least-recently-used
   // inactive tab. Daemon bounds cross-session tab state at LRU 20; this is the
-  // in-session analogue for mounted artifact lists and paged bytes.
-  const maxOpenTabs = 20;
-  const tabRecencyRef = useRef(new Map<string, number>());
-  const recencySeqRef = useRef(0);
+  // in-session analogue for mounted artifact lists and paged bytes. The map's
+  // insertion order IS recency order (setBoundedMapEntry re-records on touch).
+  const tabsRef = useRef<ManagedRightPanelTab[]>([]);
+  const tabRecencyRef = useRef(new Map<string, true>());
   const touchTab = useCallback((id: string) => {
-    recencySeqRef.current += 1;
-    tabRecencyRef.current.set(id, recencySeqRef.current);
+    setBoundedMapEntry(tabRecencyRef.current, id, true, MAX_OPEN_TABS);
   }, []);
   // Autofocus the drawer only when the panel genuinely opened as a drawer,
   // not on a docked -> floating hand-over triggered by opening the task panel.
@@ -152,30 +171,106 @@ export function ManagedRightPanel({
     running,
     sessionId,
     clientId,
+    compression,
+    contextRevision,
   };
 
   const contributions = useMemo<ManagedRightPanelContribution[]>(
     () => [
-      {
-        kind: 'tool_results',
-        title: t('managed.result.outputs'),
-        hint: t('managed.result.description'),
-        icon: (
-          <PackageIcon className={shellStyles.tabIconSvg} strokeWidth={1.6} />
-        ),
-        tabId: (itemId) => `tool_results:${itemId ?? 'all'}`,
-        render: (tab, panelHost) => (
-          <ManagedToolResultsTab
-            reader={panelHost.reader}
-            sessionId={panelHost.sessionId}
-            clientId={panelHost.clientId}
-            itemId={tab.itemId}
-          />
-        ),
-      },
+      ...(reader !== undefined
+        ? [
+            {
+              kind: 'tool_results',
+              title: t('managed.result.outputs'),
+              hint: t('managed.result.description'),
+              icon: (
+                <PackageIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: (itemId?: string) => `tool_results:${itemId ?? 'all'}`,
+              render: (
+                tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) =>
+                panelHost.reader ? (
+                  <ManagedToolResultsTab
+                    reader={panelHost.reader}
+                    sessionId={panelHost.sessionId}
+                    clientId={panelHost.clientId}
+                    itemId={tab.itemId}
+                  />
+                ) : null,
+            },
+          ]
+        : []),
+      // S4: one contribution, gated on the diagnostics capability/provider.
+      ...(capabilities?.diagnostics && provider.diagnostics
+        ? [
+            {
+              kind: 'usage',
+              title: t('tokenUsage.title'),
+              hint: t('tokenUsage.open'),
+              icon: (
+                <GaugeIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: () => 'usage',
+              render: (
+                _tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) =>
+                panelHost.provider.diagnostics ? (
+                  <ManagedUsageTab
+                    diagnostics={panelHost.provider.diagnostics}
+                    sessionId={panelHost.sessionId}
+                    clientId={panelHost.clientId}
+                    active={panelHost.active}
+                  />
+                ) : null,
+            },
+          ]
+        : []),
+      // S5: one contribution, gated on the diagnostics capability/provider.
+      ...(capabilities?.diagnostics && provider.diagnostics
+        ? [
+            {
+              kind: 'context',
+              title: t('contextUsage.title'),
+              hint: diagnosticsText('contextTabHint'),
+              icon: (
+                <LayersIcon
+                  className={shellStyles.tabIconSvg}
+                  strokeWidth={1.6}
+                />
+              ),
+              tabId: () => 'context:usage',
+              render: (
+                _tab: ManagedRightPanelTab,
+                panelHost: ManagedRightPanelHost,
+              ) =>
+                panelHost.provider.diagnostics ? (
+                  <ManagedContextUsagePanel
+                    provider={panelHost.provider.diagnostics}
+                    sessionId={panelHost.sessionId}
+                    clientId={panelHost.clientId}
+                    compression={panelHost.compression}
+                    revision={panelHost.contextRevision}
+                    active={panelHost.active}
+                  />
+                ) : null,
+            },
+          ]
+        : []),
       // S3–S8: add one contribution per slice here, from its own module.
+      ...(typeof provider.getTranscript === 'function'
+        ? [managedTrajectoryContribution(t)]
+        : []),
     ],
-    [t],
+    [t, diagnosticsText, reader, capabilities, provider],
   );
 
   const openTab = useCallback(
@@ -183,29 +278,24 @@ export function ManagedRightPanel({
       const contribution = contributions.find((entry) => entry.kind === kind);
       if (!contribution) return;
       const id = contribution.tabId(itemId);
-      touchTab(id);
-      setTabs((current) => {
-        const next = current.some((tab) => tab.id === id)
-          ? current
-          : [...current, { id, kind, itemId }];
-        if (next.length <= maxOpenTabs) return next;
-        let evictId: string | undefined;
-        let oldest = Infinity;
-        for (const tab of next) {
-          if (tab.id === id) continue;
-          const recency = tabRecencyRef.current.get(tab.id) ?? 0;
-          if (recency < oldest) {
-            oldest = recency;
-            evictId = tab.id;
-          }
+      const current = tabsRef.current;
+      const exists = current.some((tab) => tab.id === id);
+      let next = exists ? current : [...current, { id, kind, itemId }];
+      if (!exists && next.length > MAX_OPEN_TABS) {
+        // Oldest map key is the LRU victim; the active tab is always touched
+        // last, so it is never the oldest. Eviction stays outside the state
+        // updater to keep the updater pure.
+        const victim = tabRecencyRef.current.keys().next().value;
+        if (victim !== undefined) {
+          next = next.filter((tab) => tab.id !== victim);
         }
-        if (evictId === undefined) return next;
-        tabRecencyRef.current.delete(evictId);
-        return next.filter((tab) => tab.id !== evictId);
-      });
+      }
+      tabsRef.current = next;
+      setTabs(next);
+      touchTab(id);
       setActiveTabId(id);
     },
-    [contributions, touchTab, maxOpenTabs],
+    [contributions, touchTab],
   );
 
   const selectTab = useCallback(
@@ -220,38 +310,56 @@ export function ManagedRightPanel({
   // new open request for the same scope — not when a lazy catalog rebuilds `t`
   // (and thus openTab), which would yank the user's active tab back.
   const openedInitialRef = useRef<
-    { itemId?: string; requestId?: number } | undefined
+    { itemId?: string; kind?: string; requestId?: number } | undefined
   >(undefined);
   useEffect(() => {
     const opened = openedInitialRef.current;
     if (
       opened &&
       opened.itemId === initialItemId &&
+      opened.kind === initialKind &&
       opened.requestId === openRequestId
     )
       return;
     openedInitialRef.current = {
       itemId: initialItemId,
+      kind: initialKind,
       requestId: openRequestId,
     };
-    openTab('tool_results', initialItemId);
-  }, [openTab, initialItemId, openRequestId]);
+    openTab(initialKind ?? 'tool_results', initialItemId);
+  }, [openTab, initialItemId, initialKind, openRequestId]);
 
   const closeTab = (tabId: string) => {
-    const index = tabs.findIndex((tab) => tab.id === tabId);
-    const next = tabs.filter((tab) => tab.id !== tabId);
+    // Read the mirror, not the render-time state: two closes dispatched in one
+    // task must compose, not resurrect the first closed tab.
+    const current = tabsRef.current;
+    const index = current.findIndex((tab) => tab.id === tabId);
+    // A second close of the same tab in one task (double click) must be a
+    // no-op: the mirror no longer holds it, and a -1 index would otherwise
+    // pick a bogus fallback instead of leaving the first close's neighbour.
+    if (index === -1) return;
+    const next = current.filter((tab) => tab.id !== tabId);
+    tabsRef.current = next;
     tabRecencyRef.current.delete(tabId);
     setTabs(next);
     if (activeTabId === tabId) {
-      setActiveTabId(
+      const fallbackId =
         next.length > 0
           ? (next[Math.min(index, next.length - 1)]?.id ?? null)
-          : null,
-      );
+          : null;
+      // The neighbour the user lands on is a view too: refresh its recency so
+      // it is not the next LRU victim.
+      if (fallbackId) touchTab(fallbackId);
+      setActiveTabId(fallbackId);
     }
   };
 
-  const tabDescriptors: RightPanelTabDescriptor[] = tabs.map((tab) => {
+  // A capability can drop while its tab is open (summary reload); the
+  // contribution then leaves the list, so derive the visible tab set from it.
+  const visibleTabs = tabs.filter((tab) =>
+    contributions.some((entry) => entry.kind === tab.kind),
+  );
+  const tabDescriptors: RightPanelTabDescriptor[] = visibleTabs.map((tab) => {
     const contribution = contributions.find((entry) => entry.kind === tab.kind);
     const baseTitle = contribution?.title ?? tab.id;
     return {
@@ -280,12 +388,13 @@ export function ManagedRightPanel({
       onSelect: () => openTab(contribution.kind),
     }),
   );
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const activeTab =
+    visibleTabs.find((tab) => tab.id === activeTabId) ?? visibleTabs[0];
 
   const shell = (
     <RightPanelShell
       tabs={tabDescriptors}
-      activeTabId={activeTabId}
+      activeTabId={activeTab?.id ?? null}
       onSelectTab={selectTab}
       onCloseTab={closeTab}
       menuEntries={menuEntries}
@@ -303,13 +412,10 @@ export function ManagedRightPanel({
           (entry) => entry.kind === tab.kind,
         );
         if (!contribution) return null;
+        const isActive = tab.id === activeTab?.id;
         return (
-          <div
-            key={tab.id}
-            className="h-full"
-            hidden={tab.id !== activeTab?.id}
-          >
-            {contribution.render(tab, host)}
+          <div key={tab.id} className="h-full" hidden={!isActive}>
+            {contribution.render(tab, { ...host, active: isActive })}
           </div>
         );
       })}

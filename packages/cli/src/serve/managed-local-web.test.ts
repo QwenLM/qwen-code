@@ -15,7 +15,10 @@ import express from 'express';
 import { createServeApp } from './server.js';
 import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import {
+  forwardManagedAcpUpgrade,
   forwardManagedTerminalUpgrade,
+  isManagedAcpUpgradePath,
+  isManagedAcpUpgradeRequest,
   signedManagedHeaders,
   mountManagedLocalWeb,
 } from './managed-local-web.js';
@@ -104,6 +107,13 @@ describe('Managed local front door', () => {
       { webShellDir: directory, managedLocalWeb: options() },
     );
     const server = createServer(app);
+    (
+      app.locals as {
+        acpHandle?: {
+          attachServer(target: ReturnType<typeof createServer>): void;
+        };
+      }
+    ).acpHandle?.attachServer(server);
     await new Promise<void>((resolve) =>
       server.listen(0, '127.0.0.1', resolve),
     );
@@ -423,6 +433,137 @@ describe('Managed local front door', () => {
     expect(calls).toHaveLength(callCountBefore);
   });
 
+  it('wires /managed/acp WebSocket upgrades through createServeApp while isolating daemon /acp', async () => {
+    const javaUpgrades: Array<{
+      url?: string;
+      protocol?: string;
+      authorization?: string;
+      cookie?: string;
+    }> = [];
+    const upstreamSockets = new Set<import('node:stream').Duplex>();
+    const onUpgrade = (
+      req: IncomingMessage,
+      socket: import('node:stream').Duplex,
+    ) => {
+      javaUpgrades.push({
+        url: req.url,
+        protocol: req.headers['sec-websocket-protocol'],
+        authorization: req.headers['authorization'],
+        cookie: req.headers['cookie'],
+      });
+      upstreamSockets.add(socket);
+      socket.once('close', () => upstreamSockets.delete(socket));
+      socket.on('end', () => socket.end());
+      socket.resume();
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          'Sec-WebSocket-Accept: test-accept\r\n' +
+          'Sec-WebSocket-Protocol: qwen-ws\r\n\r\n',
+      );
+    };
+    java.on('upgrade', onUpgrade);
+    try {
+      const attemptUpgrade = (
+        targetPath: string,
+        headers: Record<string, string>,
+      ) =>
+        new Promise<{
+          kind: 'upgrade' | 'response' | 'closed';
+          status?: number;
+          protocol?: string;
+        }>((resolve) => {
+          const req = httpRequest(`${web!.url}${targetPath}`, {
+            headers: {
+              Connection: 'Upgrade',
+              Upgrade: 'websocket',
+              'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+              'Sec-WebSocket-Version': '13',
+              ...headers,
+            },
+          });
+          let settled = false;
+          const done = (result: {
+            kind: 'upgrade' | 'response' | 'closed';
+            status?: number;
+            protocol?: string;
+          }) => {
+            if (settled) return;
+            settled = true;
+            resolve(result);
+          };
+          req.on('upgrade', (res, socket) => {
+            socket.destroy();
+            done({
+              kind: 'upgrade',
+              status: res.statusCode ?? 0,
+              protocol: res.headers['sec-websocket-protocol'],
+            });
+          });
+          req.on('response', (res) => {
+            res.resume();
+            done({ kind: 'response', status: res.statusCode ?? 0 });
+          });
+          req.on('error', () => done({ kind: 'closed' }));
+          req.end();
+        });
+
+      // Valid ticket-authenticated upgrade on /managed/acp reaches Java as /acp without browser secrets.
+      const allowed = await attemptUpgrade('/managed/acp', {
+        Origin: web!.url,
+        'Sec-WebSocket-Protocol': 'qwen-ws, qwen-bearer.create-serve-ticket-1',
+        Authorization: 'Bearer browser-token',
+        Cookie: 'session=browser-secret',
+      });
+      expect(allowed).toEqual({
+        kind: 'upgrade',
+        status: 101,
+        protocol: 'qwen-ws',
+      });
+      expect(javaUpgrades).toEqual([
+        {
+          url: '/acp',
+          protocol: 'qwen-ws, qwen-bearer.create-serve-ticket-1',
+          authorization: undefined,
+          cookie: undefined,
+        },
+      ]);
+
+      // Missing bearer ticket, query string smuggling, and foreign Origin are rejected before Java.
+      const missingTicket = await attemptUpgrade('/managed/acp', {
+        Origin: web!.url,
+        'Sec-WebSocket-Protocol': 'qwen-ws',
+        Authorization: 'Bearer browser-token',
+      });
+      expect(missingTicket.kind).not.toBe('upgrade');
+
+      const withQuery = await attemptUpgrade('/managed/acp?extra=1', {
+        Origin: web!.url,
+        'Sec-WebSocket-Protocol': 'qwen-ws, qwen-bearer.create-serve-ticket-2',
+      });
+      expect(withQuery.kind).not.toBe('upgrade');
+
+      const foreignOrigin = await attemptUpgrade('/managed/acp', {
+        Origin: 'https://attacker.example',
+        'Sec-WebSocket-Protocol': 'qwen-ws, qwen-bearer.create-serve-ticket-3',
+      });
+      expect(foreignOrigin).toEqual({ kind: 'response', status: 403 });
+
+      // Local Daemon /acp WebSocket stays routed to the Daemon (never forwarded to Java).
+      const daemonWs = await attemptUpgrade('/acp', {
+        Origin: web!.url,
+        Authorization: 'Bearer browser-token',
+      });
+      expect(daemonWs.kind).toBe('upgrade');
+      expect(daemonWs.status).toBe(101);
+      expect(javaUpgrades).toHaveLength(1);
+    } finally {
+      java.off('upgrade', onUpgrade);
+      for (const socket of upstreamSockets) socket.destroy();
+    }
+  });
+
   it('streams SSE before completion and cancels Java when the browser disconnects', async () => {
     let disconnected = false;
     handler = (_request, response) => {
@@ -519,5 +660,170 @@ describe('Managed local front door', () => {
         javaUrl: 'http://attacker.example',
       }),
     ).toThrow('loopback');
+  });
+
+  it('matches and forwards ticket-authenticated Managed /acp WebSocket upgrades cleanly', async () => {
+    expect(isManagedAcpUpgradePath('/acp', true)).toBe(true);
+    expect(isManagedAcpUpgradePath('/managed/acp', true)).toBe(false);
+    expect(isManagedAcpUpgradePath('/managed/acp', false)).toBe(true);
+    expect(isManagedAcpUpgradePath('/acp', false)).toBe(false);
+
+    const reqWith = (
+      url: string,
+      headers: Record<string, string>,
+    ): IncomingMessage => ({ url, headers }) as unknown as IncomingMessage;
+    expect(
+      isManagedAcpUpgradeRequest(
+        reqWith('/managed/acp', {
+          'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+          'sec-websocket-protocol': 'qwen-ws, qwen-bearer.ticket-123',
+        }),
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      isManagedAcpUpgradeRequest(
+        reqWith('/managed/acp?extra=1', {
+          'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+          'sec-websocket-protocol': 'qwen-ws, qwen-bearer.ticket-123',
+        }),
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isManagedAcpUpgradeRequest(
+        reqWith('/managed/acp', {
+          'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+          'sec-websocket-protocol': 'qwen-ws, qwen-bearer.',
+        }),
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isManagedAcpUpgradeRequest(
+        reqWith('/managed/acp', {
+          'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+          'sec-websocket-protocol': 'qwen-ws',
+        }),
+        false,
+      ),
+    ).toBe(false);
+
+    let upstreamUrl: string | undefined;
+    let upstreamProtocol: string | undefined;
+    let upstreamAuthorization: string | undefined;
+    let upstreamCookie: string | undefined;
+    let upstreamSocket: import('node:stream').Duplex | undefined;
+    const onUpgrade = (
+      req: IncomingMessage,
+      socket: import('node:stream').Duplex,
+    ) => {
+      upstreamUrl = req.url;
+      upstreamProtocol = req.headers['sec-websocket-protocol'];
+      upstreamAuthorization = req.headers['authorization'];
+      upstreamCookie = req.headers['cookie'];
+      upstreamSocket = socket;
+      socket.on('end', () => socket.end());
+      socket.resume();
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          'Sec-WebSocket-Accept: test-accept\r\n' +
+          'Sec-WebSocket-Protocol: qwen-ws\r\n\r\n',
+      );
+    };
+    java.on('upgrade', onUpgrade);
+
+    const tracked = new Set<import('node:stream').Duplex>();
+    const front = createServer();
+    front.on('upgrade', (request, socket, head) => {
+      if (isManagedAcpUpgradeRequest(request, false)) {
+        forwardManagedAcpUpgrade(
+          new URL(javaUrl),
+          request,
+          socket,
+          head,
+          tracked,
+        );
+      } else {
+        socket.destroy();
+      }
+    });
+    await new Promise<void>((resolve) => front.listen(0, '127.0.0.1', resolve));
+    const address = front.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('missing front port');
+    }
+    try {
+      const upgraded = await new Promise<{ status: number; protocol?: string }>(
+        (resolve, reject) => {
+          const upgrade = httpRequest(
+            `http://127.0.0.1:${address.port}/managed/acp`,
+            {
+              headers: {
+                Connection: 'Upgrade',
+                Upgrade: 'websocket',
+                'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+                'Sec-WebSocket-Version': '13',
+                'Sec-WebSocket-Protocol': 'qwen-ws, qwen-bearer.acp-ticket-1',
+                Authorization: 'Bearer secret-gateway-token',
+                Cookie: 'session=secret-cookie',
+              },
+            },
+          );
+          upgrade.on('upgrade', (res, socket) => {
+            socket.destroy();
+            resolve({
+              status: res.statusCode ?? 0,
+              protocol: res.headers['sec-websocket-protocol'],
+            });
+          });
+          upgrade.on('response', (res) => {
+            res.resume();
+            resolve({ status: res.statusCode ?? 0 });
+          });
+          upgrade.on('error', reject);
+          upgrade.end();
+        },
+      );
+      expect(upgraded).toEqual({ status: 101, protocol: 'qwen-ws' });
+      expect(upstreamUrl).toBe('/acp');
+      expect(upstreamProtocol).toBe('qwen-ws, qwen-bearer.acp-ticket-1');
+      expect(upstreamAuthorization).toBeUndefined();
+      expect(upstreamCookie).toBeUndefined();
+      await vi.waitFor(() => expect(tracked.size).toBe(0));
+
+      // Upstream-initiated teardown must also close the browser leg cleanly.
+      const browserClosed = await new Promise<boolean>((resolve, reject) => {
+        const upgrade = httpRequest(
+          `http://127.0.0.1:${address.port}/managed/acp`,
+          {
+            headers: {
+              Connection: 'Upgrade',
+              Upgrade: 'websocket',
+              'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+              'Sec-WebSocket-Version': '13',
+              'Sec-WebSocket-Protocol': 'qwen-ws, qwen-bearer.acp-ticket-2',
+            },
+          },
+        );
+        upgrade.on('upgrade', (_res, socket) => {
+          socket.resume();
+          socket.once('close', () => resolve(true));
+          upstreamSocket?.destroy();
+        });
+        upgrade.on('error', reject);
+        upgrade.end();
+      });
+      expect(browserClosed).toBe(true);
+      await vi.waitFor(() => expect(tracked.size).toBe(0));
+    } finally {
+      java.off('upgrade', onUpgrade);
+      upstreamSocket?.destroy();
+      front.closeAllConnections();
+      for (const socket of tracked) socket.destroy();
+      await new Promise<void>((resolve) => front.close(() => resolve()));
+    }
   });
 });

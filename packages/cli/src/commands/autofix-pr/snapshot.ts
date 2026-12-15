@@ -34,12 +34,23 @@ import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
-  ensureAuthenticated,
+  ensureLocalAuth,
   gh,
   isOwnerRepo,
   resolveGhHost,
   setGhHost,
 } from '../review/lib/gh.js';
+import {
+  buildProbeFingerprint,
+  computeNextBackoff,
+  fetchGateProbe,
+  gateDeferredSig,
+  isProbeSettled,
+  isUnsupportedProbeFieldError,
+  shouldSkipForBackoff,
+  type GateProbeCommitStatus,
+  type GateProbeStateCount,
+} from './gate-probe.js';
 import {
   GATE_OUTPUT_BUDGET_BYTES,
   jsonBytes,
@@ -73,12 +84,7 @@ import {
 } from './state.js';
 import type { ActivityKind } from './activity.js';
 import { remoteRef } from './worktree.js';
-import {
-  assertNoFixInFlight,
-  fixInFlight,
-  freshAttempt,
-  readFixMarker,
-} from './fix.js';
+import { assertNoFixInFlight, freshAttempt, readFixMarker } from './fix.js';
 import { AutofixPrRefusal } from './refusal.js';
 
 const CHECK_CONTEXT_FIELDS = `nodes {
@@ -90,14 +96,38 @@ const CHECK_CONTEXT_FIELDS = `nodes {
   ... on StatusContext { context state targetUrl createdAt }
 }`;
 
-// Suites are listed oldest first, and those a push created are the oldest
-// of a head: every review comment can add one after them.
-const CHECK_SUITE_FIELDS = `pageInfo { hasPreviousPage startCursor }
+const CHECK_SUITE_FIELDS_LEGACY = `pageInfo { hasPreviousPage startCursor }
 nodes {
   databaseId
   conclusion
   app { databaseId }
   workflowRun { databaseId url event workflow { databaseId name } }
+}`;
+
+// Suites are listed oldest first, and those a push created are the oldest
+// of a head: every review comment can add one after them.
+const CHECK_SUITE_FIELDS = `pageInfo { hasPreviousPage startCursor }
+nodes {
+  databaseId
+  status
+  conclusion
+  updatedAt
+  app { databaseId }
+  workflowRun { databaseId url event workflow { databaseId name } }
+}`;
+
+const REVIEW_THREAD_FIELDS_LEGACY = `pageInfo { hasNextPage endCursor }
+nodes {
+  id
+  isResolved
+  isOutdated
+  path
+  line
+  root: comments(first: 1) { nodes { databaseId } }
+  comments(last: 100) {
+    pageInfo { hasPreviousPage }
+    nodes { id databaseId author { __typename login } authorAssociation body url state replyTo { id } }
+  }
 }`;
 
 // `last: 100`: a thread's newest replies are the ones that can be new; the
@@ -112,11 +142,69 @@ nodes {
   root: comments(first: 1) { nodes { databaseId } }
   comments(last: 100) {
     pageInfo { hasPreviousPage }
+    totalCount
     nodes { id databaseId author { __typename login } authorAssociation body url state replyTo { id } }
   }
 }`;
 
 const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      state
+      isDraft
+      title
+      url
+      updatedAt
+      headRefOid
+      mergeable
+      author { login }
+      commits(last: 1) {
+        nodes {
+          commit {
+            oid
+            statusCheckRollup {
+              state
+              contexts(first: 100) {
+                pageInfo { hasNextPage endCursor }
+                totalCount
+                checkRunCountsByState { state count }
+                statusContextCountsByState { state count }
+                ${CHECK_CONTEXT_FIELDS}
+              }
+            }
+            checkSuites(last: 100) {
+              totalCount
+              ${CHECK_SUITE_FIELDS}
+            }
+            status {
+              contexts { context state createdAt }
+            }
+          }
+        }
+      }
+      reviewThreads(first: 100) {
+        totalCount
+        ${REVIEW_THREAD_FIELDS}
+      }
+      reviews(last: 100) {
+        pageInfo { hasPreviousPage }
+        totalCount
+        nodes { id author { __typename login } authorAssociation state body url }
+      }
+      comments(last: 100) {
+        pageInfo { hasPreviousPage }
+        totalCount
+        nodes { id author { __typename login } authorAssociation body url }
+      }
+    }
+  }
+}`;
+
+// Pre-probe schema fallback for older GHES instances that lack newer probe
+// metadata fields (`checkRunCountsByState`, `statusContextCountsByState`,
+// `totalCount`, `updatedAt`, `checkSuites.status`, `commit.status`).
+const PR_QUERY_LEGACY = `query($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -138,13 +226,13 @@ const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
               }
             }
             checkSuites(last: 100) {
-              ${CHECK_SUITE_FIELDS}
+              ${CHECK_SUITE_FIELDS_LEGACY}
             }
           }
         }
       }
       reviewThreads(first: 100) {
-        ${REVIEW_THREAD_FIELDS}
+        ${REVIEW_THREAD_FIELDS_LEGACY}
       }
       reviews(last: 100) {
         pageInfo { hasPreviousPage }
@@ -158,6 +246,38 @@ const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   }
 }`;
 
+// Lightweight PR read for `reply` when no live check validation is required:
+// omits `commits` (`statusCheckRollup` and `checkSuites`) and all check/suite
+// pagination while preserving comments, reviews, threads, state and mergeable.
+// Uses the legacy thread field set so older GHES hosts succeed on the first call.
+const PR_REPLY_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      state
+      isDraft
+      title
+      url
+      headRefOid
+      mergeable
+      author { login }
+      reviewThreads(first: 100) {
+        ${REVIEW_THREAD_FIELDS_LEGACY}
+      }
+      reviews(last: 100) {
+        pageInfo { hasPreviousPage }
+        nodes { id author { __typename login } authorAssociation state body url }
+      }
+      comments(last: 100) {
+        pageInfo { hasPreviousPage }
+        nodes { id author { __typename login } authorAssociation body url }
+      }
+    }
+  }
+}`;
+
+// Pagination past page 1 (>100 suites) never feeds Stage 1 fingerprinting, so
+// it stays on the legacy field set for full older-GHES compatibility.
 const SUITES_PAGE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $before: String!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
@@ -166,7 +286,7 @@ const SUITES_PAGE_QUERY = `query($owner: String!, $name: String!, $number: Int!,
           commit {
             oid
             checkSuites(last: 100, before: $before) {
-              ${CHECK_SUITE_FIELDS}
+              ${CHECK_SUITE_FIELDS_LEGACY}
             }
           }
         }
@@ -200,12 +320,13 @@ const CHECKS_PAGE_QUERY = `query($owner: String!, $name: String!, $number: Int!,
 }`;
 
 // Threads come oldest first, so a new one on a PR past 100 threads is on a
-// later page.
+// later page. Page 2+ never feeds Stage 1 fingerprinting, so it stays on the
+// legacy field set for full older-GHES compatibility.
 const THREADS_PAGE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       reviewThreads(first: 100, after: $after) {
-        ${REVIEW_THREAD_FIELDS}
+        ${REVIEW_THREAD_FIELDS_LEGACY}
       }
     }
   }
@@ -261,13 +382,18 @@ type CheckContext =
     };
 
 interface CheckRollup {
+  state?: string;
   contexts: {
+    totalCount?: number;
+    checkRunCountsByState?: GateProbeStateCount[] | null;
+    statusContextCountsByState?: GateProbeStateCount[] | null;
     pageInfo: { hasNextPage: boolean; endCursor?: string | null };
     nodes: CheckContext[];
   };
 }
 
 interface CheckSuites {
+  totalCount?: number;
   pageInfo?: { hasPreviousPage: boolean; startCursor?: string | null };
   nodes: CheckSuite[];
 }
@@ -275,7 +401,9 @@ interface CheckSuites {
 /** A check suite: what is left of a workflow GitHub could not start. */
 interface CheckSuite {
   databaseId: number;
+  status?: string | null;
   conclusion: string | null;
+  updatedAt?: string | null;
   app?: { databaseId: number } | null;
   workflowRun: {
     databaseId: number;
@@ -286,6 +414,7 @@ interface CheckSuite {
 }
 
 interface ReviewThreads {
+  totalCount?: number;
   pageInfo: { hasNextPage: boolean; endCursor?: string | null };
   nodes: Array<{
     id: string;
@@ -296,6 +425,7 @@ interface ReviewThreads {
     root: { nodes: Array<{ databaseId: number }> };
     // `last: 100`: what is cut is the oldest replies.
     comments: {
+      totalCount?: number;
       pageInfo: { hasPreviousPage: boolean };
       nodes: CommentNode[];
     };
@@ -307,6 +437,7 @@ export interface PrData {
   isDraft: boolean;
   title?: string;
   url: string;
+  updatedAt?: string;
   headRefOid: string;
   mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
   author?: { login: string } | null;
@@ -316,16 +447,19 @@ export interface PrData {
         oid: string;
         statusCheckRollup: CheckRollup | null;
         checkSuites?: CheckSuites;
+        status?: GateProbeCommitStatus | null;
       };
     }>;
   };
   reviewThreads: ReviewThreads;
   // `last: 100`: what is cut is the oldest entries.
   reviews: {
+    totalCount?: number;
     pageInfo: { hasPreviousPage: boolean };
     nodes: CommentNode[];
   };
   comments: {
+    totalCount?: number;
     pageInfo: { hasPreviousPage: boolean };
     nodes: CommentNode[];
   };
@@ -353,6 +487,10 @@ export type SnapshotEvent =
       check: string;
       url: string | null;
       runId: number | null;
+      /** Actions job id (`CheckRun.databaseId`), when the check is a GitHub
+       * Actions job: lets `ci-log --job-ids` fetch its log directly without
+       * paginating every job of the run. */
+      jobId?: number;
       /** Prepared mode only: the attempt's key, which `reply` records for a
        * failure handled without a push. */
       key?: string;
@@ -632,16 +770,22 @@ export function checkEvents(
     if (ctx.__typename === 'CheckRun') {
       if (ctx.status !== 'COMPLETED') pending.push(ctx.name);
       else if (ctx.conclusion && FAILED_CONCLUSIONS.has(ctx.conclusion)) {
+        const runId = runIdFrom(
+          ctx.detailsUrl,
+          runsPrefix,
+          Boolean(ctx.checkSuite?.workflowRun),
+        );
         failed.push({
           event: {
             type: 'ci_failed',
             check: ctx.name,
             url: ctx.detailsUrl,
-            runId: runIdFrom(
-              ctx.detailsUrl,
-              runsPrefix,
-              Boolean(ctx.checkSuite?.workflowRun),
-            ),
+            runId,
+            ...(runId !== null &&
+            Number.isSafeInteger(ctx.databaseId) &&
+            ctx.databaseId > 0
+              ? { jobId: ctx.databaseId }
+              : {}),
           },
           attempt: checkRunAttempt(ctx, pr.headRefOid, rerun),
           identity: checkIdentity(ctx),
@@ -1408,7 +1552,11 @@ function isActionable(event: SnapshotEvent): boolean {
  */
 export function isOwnReply(node: CommentNode, viewer: string): boolean {
   return (
-    node.author?.login === viewer && node.body.trimEnd().endsWith(REPLY_MARKER)
+    // `stateDefect` does not require `viewer`, so an absent one must read as
+    // "not own" rather than throw here.
+    node.author?.login?.toLowerCase() ===
+      (typeof viewer === 'string' ? viewer : '').toLowerCase() &&
+    node.body.trimEnd().endsWith(REPLY_MARKER)
   );
 }
 
@@ -1980,6 +2128,10 @@ export interface ReplyCheck {
   /** Where the answers are kept: one never changes, so each comment is
    * asked about once. */
   cachePath: string;
+  /** The absolute time this check must stop asking. A composite helper
+   * shares one call with other stages, so it caps this one by what the call
+   * has left instead of by a budget sized for a call of its own. */
+  deadlineMs?: number;
 }
 
 function readReplyCache(path: string): Record<string, string | null> {
@@ -2025,9 +2177,10 @@ function markOrphanReplies(
       NO_FOLLOW,
     );
   };
-  const deadline = check.strict
-    ? Date.now() + ROUND_REPLY_CHECK_BUDGET_MS
-    : gateDeadline;
+  const deadline = Math.min(
+    check.deadlineMs ?? Infinity,
+    check.strict ? Date.now() + ROUND_REPLY_CHECK_BUDGET_MS : gateDeadline,
+  );
   let asked = 0;
   let failed = false;
   for (const thread of pr.reviewThreads.nodes) {
@@ -2086,32 +2239,105 @@ function markOrphanReplies(
   }
 }
 
+export interface FetchPrDataOptions {
+  /** Include `commits` (`statusCheckRollup` and `checkSuites`) and their
+   * pagination. Defaults to true; `reply` sets false when no live check
+   * validation is needed. */
+  includeChecks?: boolean;
+  /** Skip newer probe metadata fields up front (set after a host rejected
+   * them so older GHES instances incur zero rejected calls). */
+  legacySchema?: boolean;
+}
+
+type PrQueryPayload = {
+  errors?: Array<{ message?: string }>;
+  data?: {
+    viewer?: { login: string };
+    repository?: { pullRequest?: PrData | null } | null;
+  };
+};
+
+function hasUnsupportedFieldGraphQlErrors(payload: PrQueryPayload): boolean {
+  return (
+    Array.isArray(payload.errors) &&
+    payload.errors.length > 0 &&
+    payload.errors.some((entry) =>
+      isUnsupportedProbeFieldError(new Error(entry.message ?? '')),
+    )
+  );
+}
+
 export function fetchPrData(
   target: PrTarget,
   replyCheck?: ReplyCheck,
   deadline = Number.POSITIVE_INFINITY,
+  options?: FetchPrDataOptions,
 ): {
   pr: PrData;
   viewer: string;
   partial?: 'checks' | 'suites' | 'threads';
+  page1Probeable?: boolean;
+  hasUnknownReplies?: boolean;
+  usedLegacySchema?: boolean;
 } {
-  const data = graphql(PR_QUERY, target, []) as {
-    data: {
-      viewer: { login: string };
-      repository: { pullRequest: PrData | null } | null;
-    };
-  };
-  const pr = data.data.repository?.pullRequest;
+  const includeChecks = options?.includeChecks !== false;
+  let legacySchema = options?.legacySchema === true;
+  const primaryQuery = !includeChecks
+    ? PR_REPLY_QUERY
+    : legacySchema
+      ? PR_QUERY_LEGACY
+      : PR_QUERY;
+  let data: PrQueryPayload;
+  try {
+    data = graphql(primaryQuery, target, []) as PrQueryPayload;
+    if (
+      includeChecks &&
+      !legacySchema &&
+      !data.data?.repository?.pullRequest &&
+      hasUnsupportedFieldGraphQlErrors(data)
+    ) {
+      legacySchema = true;
+      data = graphql(PR_QUERY_LEGACY, target, []) as PrQueryPayload;
+    }
+  } catch (err) {
+    if (!includeChecks || legacySchema || !isUnsupportedProbeFieldError(err)) {
+      throw err;
+    }
+    legacySchema = true;
+    data = graphql(PR_QUERY_LEGACY, target, []) as PrQueryPayload;
+  }
+  const pr = data.data?.repository?.pullRequest;
   if (!pr) {
     throw new Error(
       `PR #${target.prNumber} not found in ${target.owner}/${target.repo}`,
     );
   }
+  const viewer = data.data?.viewer?.login ?? '';
+  if (!includeChecks) {
+    pr.commits ??= { nodes: [] };
+  }
+  // Capture page-1 overflow before pagination mutates `pageInfo`: if threads
+  // or checkSuites overflow page 1 (>100), Stage 1's single-page probe cannot
+  // observe later pages safely.
+  let page1Probeable =
+    includeChecks &&
+    !legacySchema &&
+    (pr.state !== 'OPEN' ||
+      (pr.reviewThreads.pageInfo.hasNextPage !== true &&
+        pr.commits.nodes[0]?.commit.checkSuites?.pageInfo?.hasPreviousPage !==
+          true));
   // A merged or closed PR is a stop, which needs nothing past the first
   // page: on a busy head the paging took most of a gate's time, on every
   // fire after the stop as well.
-  if (pr.state !== 'OPEN') return { pr, viewer: data.data.viewer.login };
-  const head = pr.commits.nodes[0]?.commit;
+  if (pr.state !== 'OPEN') {
+    return {
+      pr,
+      viewer,
+      page1Probeable,
+      ...(legacySchema ? { usedLegacySchema: true } : {}),
+    };
+  }
+  const head = includeChecks ? pr.commits.nodes[0]?.commit : undefined;
   const rollup = head?.statusCheckRollup;
   // Each loop's page count tells a page cap, which every run meets alike,
   // from the time running out.
@@ -2147,7 +2373,10 @@ export function fetchPrData(
     ).data.repository?.pullRequest?.commits.nodes[0]?.commit;
     // The head moved between the two calls: what is left stays `truncated`
     // and the next run reads the new head whole.
-    if (!more?.statusCheckRollup || more.oid !== head!.oid) break;
+    if (!more?.statusCheckRollup || more.oid !== head!.oid) {
+      page1Probeable = false;
+      break;
+    }
     rollup.contexts.nodes.push(...more.statusCheckRollup.contexts.nodes);
     rollup.contexts.pageInfo = more.statusCheckRollup.contexts.pageInfo;
   }
@@ -2179,7 +2408,10 @@ export function fetchPrData(
         };
       }
     ).data.repository?.pullRequest?.commits.nodes[0]?.commit;
-    if (!more?.checkSuites || more.oid !== head!.oid) break;
+    if (!more?.checkSuites || more.oid !== head!.oid) {
+      page1Probeable = false;
+      break;
+    }
     suites.nodes.unshift(...more.checkSuites.nodes);
     suites.pageInfo = more.checkSuites.pageInfo;
   }
@@ -2236,10 +2468,16 @@ export function fetchPrData(
       Math.min(deadline, Date.now() + GATE_READ_BUDGET_MS),
     );
   }
+  const hasUnknownReplies = pr.reviewThreads.nodes.some(
+    (thread) => thread.comments.nodes[0]?.replyUnknown === true,
+  );
   return {
     pr,
-    viewer: data.data.viewer.login,
+    viewer,
     ...(partial ? { partial } : {}),
+    page1Probeable,
+    hasUnknownReplies,
+    ...(legacySchema ? { usedLegacySchema: true } : {}),
   };
 }
 
@@ -2254,6 +2492,9 @@ export interface SnapshotArgs {
   /** The task, as `schedule` minted it: with `--gate`, the task whose gate
    * this is; without, the task that woke the round. */
   task?: string;
+  /** The absolute time this snapshot must finish by, when a composite
+   * helper shares one call with other stages. */
+  deadlineMs?: number;
 }
 
 /** Creates or touches `path`; a link is not followed. */
@@ -2390,21 +2631,130 @@ function runGate(args: SnapshotArgs): void {
   // attempt ends, so a fire costs no turn, and the cursor keeps what changed
   // meanwhile for the round after it (Section 6.14).
   const ownFix = state !== null && sameRepository(state, target);
-  if (ownFix && fixInFlight(paths)) {
+  const ownState = ownFix ? state : null;
+  const abandonedKeyOf = (m: ReturnType<typeof readFixMarker>) =>
+    !m || freshAttempt(m)
+      ? null
+      : (m.attempt?.attempt ?? `unreadable@${m.mtimeMs}`);
+  const preMarker = ownFix ? readFixMarker(paths) : null;
+  if (freshAttempt(preMarker)) {
     // The watch is running: `status` must not read it as left behind.
     if (session !== '') markChecked(paths.checkedPath);
     return;
   }
+  const preAbandonedKey = session !== '' ? abandonedKeyOf(preMarker) : null;
+  const hasUnreportedAbandonedFix =
+    preAbandonedKey !== null &&
+    preAbandonedKey !== existing?.reportedAbandonedFix;
+
+  // Stage 0: stepped idle backoff for scheduled ticks. Skips remote queries
+  // (and `ensureLocalAuth`) while refreshing `checkedPath` so `status` and
+  // Web Shell keep `checkedRecently` accurate.
+  if (
+    shouldSkipForBackoff({
+      session,
+      state: ownState,
+      backoff: existing?.backoff,
+      hasProbeFingerprint: existing?.probeFingerprint !== undefined,
+      hasUnreportedAbandonedFix,
+      nowMs: Date.now(),
+    })
+  ) {
+    markChecked(paths.checkedPath);
+    return;
+  }
 
   setGhHost(target.host);
-  ensureAuthenticated();
+  ensureLocalAuth();
+
+  // Stage 1: minimal 1-point GraphQL probe when a complete baseline
+  // fingerprint exists and no abandoned fix needs reporting.
+  const deferredKey = gateDeferredSig(ownState);
+  let forceLegacySchema = existing?.legacySchema === true;
+  if (
+    existing &&
+    !forceLegacySchema &&
+    existing.probeFingerprint !== undefined &&
+    !hasUnreportedAbandonedFix
+  ) {
+    const probeResult = fetchGateProbe({ ...target, prNumber: args.pr });
+    if (!probeResult.ok) {
+      forceLegacySchema = true;
+    } else if (probeResult.probe !== null) {
+      const probeFp = buildProbeFingerprint(probeResult.probe, deferredKey);
+      if (probeFp !== undefined && probeFp === existing.probeFingerprint) {
+        const postState = readState(paths.statePath);
+        const restale = staleTask(postState, target, session, args.task);
+        if (restale) {
+          writeStdoutLine(
+            JSON.stringify({ action: 'stop', events: [restale] }),
+          );
+          return;
+        }
+        const postOwnState =
+          postState !== null && sameRepository(postState, target)
+            ? postState
+            : null;
+        const postMarker = postOwnState !== null ? readFixMarker(paths) : null;
+        if (freshAttempt(postMarker)) {
+          if (session !== '') markChecked(paths.checkedPath);
+          return;
+        }
+        const postAbandonedKey =
+          session !== '' ? abandonedKeyOf(postMarker) : null;
+        const postAbandonedPending =
+          postAbandonedKey !== null &&
+          postAbandonedKey !== existing.reportedAbandonedFix;
+        if (
+          !postAbandonedPending &&
+          gateDeferredSig(postOwnState) === deferredKey
+        ) {
+          const settled = isProbeSettled(
+            probeResult.probe,
+            postOwnState?.deferredRuns ?? [],
+          );
+          let nextCursor: AutofixPrGateCursor;
+          if (session !== '' && postOwnState !== null && settled) {
+            nextCursor = {
+              ...existing,
+              backoff: computeNextBackoff({
+                state: postOwnState,
+                previous: existing.backoff,
+                stopped: existing.stopped,
+                nowMs: Date.now(),
+              }),
+            };
+          } else if (existing.backoff !== undefined) {
+            const { backoff: _cleared, ...rest } = existing;
+            nextCursor = rest;
+          } else {
+            nextCursor = existing;
+          }
+          if (JSON.stringify(nextCursor) !== JSON.stringify(existing)) {
+            mkdirSync(dirname(paths.gatePath), { recursive: true });
+            writeGateCursor(paths.gatePath, nextCursor);
+          }
+          if (session !== '') markChecked(paths.checkedPath);
+          return;
+        }
+      }
+    }
+  }
+
   const reportedBefore = new Set([
     ...(existing?.reportedCommentIds ?? []),
     ...watch.seenCommentIds,
   ]);
   // The gate goes on without an answer: the comment is asked about again
   // at the next fire.
-  const { pr, viewer, partial } = fetchPrData(
+  const {
+    pr,
+    viewer,
+    partial,
+    page1Probeable,
+    hasUnknownReplies,
+    usedLegacySchema,
+  } = fetchPrData(
     { ...target, prNumber: args.pr },
     {
       known: (id) => reportedBefore.has(id),
@@ -2412,6 +2762,7 @@ function runGate(args: SnapshotArgs): void {
       cachePath: paths.repliesPath,
     },
     deadline,
+    { legacySchema: forceLegacySchema },
   );
   // When this run finished reading the PR: a round's snapshot that began
   // to read later saw everything it may report.
@@ -2465,9 +2816,26 @@ function runGate(args: SnapshotArgs): void {
   // A run that reports wakes a round: when it finished reading the PR says
   // whether a round's snapshot saw what it reported (`fix-start`). A quiet
   // run, which may still move the cursor, wakes none.
-  const next = snapshot
-    ? { ...reported.cursor, reportedAt: new Date(readAt).toISOString() }
-    : reported.cursor;
+  const canCacheProbe =
+    !usedLegacySchema &&
+    partial === undefined &&
+    !hasUnknownReplies &&
+    (snapshot?.deferred ?? 0) === 0;
+  const freshProbeFp = canCacheProbe
+    ? buildProbeFingerprint(pr, deferredKey, page1Probeable !== false)
+    : undefined;
+  const {
+    probeFingerprint: _prevFp,
+    backoff: _prevBackoff,
+    legacySchema: _prevLegacy,
+    ...cursorWithoutProbe
+  } = reported.cursor;
+  const next: AutofixPrGateCursor = {
+    ...cursorWithoutProbe,
+    ...(snapshot ? { reportedAt: new Date(readAt).toISOString() } : {}),
+    ...(freshProbeFp !== undefined ? { probeFingerprint: freshProbeFp } : {}),
+    ...(usedLegacySchema ? { legacySchema: true } : {}),
+  };
   // The cursor lands before the output: a probe that prints and then dies
   // would otherwise report the same transitions on the next fire.
   if (JSON.stringify(next) !== JSON.stringify(existing)) {
@@ -2553,22 +2921,45 @@ export function withAbandonedFix(
   };
 }
 
-export function runSnapshot(args: SnapshotArgs): void {
-  if (args.gate) {
-    runGate(args);
-    return;
-  }
+export interface SnapshotSummary {
+  headSha: string;
+  isDraft: boolean;
+  url: string;
+  title?: string;
+  action: Snapshot['action'];
+  baseBehind?: boolean;
+  lagging?: boolean;
+  truncated: string[];
+  events: number;
+  eventTypes: Array<SnapshotEvent['type']>;
+  snapshot: string;
+  roundId: string;
+}
+
+export interface SnapshotTakeResult {
+  snapshot: Snapshot;
+  snapshotPath: string;
+  roundId: string;
+  summary: SnapshotSummary;
+}
+
+export function takeSnapshot(
+  args: Omit<SnapshotArgs, 'gate'>,
+): SnapshotTakeResult {
   const paths = autofixPrPaths(resolveWatchRoot(args.pr), args.pr);
   const state = requireState(paths.statePath, args.pr);
   assertWatching(state, args.task);
   // The snapshot file is the one the agent working now reads.
   assertNoFixInFlight(paths, args.pr);
   setGhHost(state.host);
-  ensureAuthenticated();
+  ensureLocalAuth();
   // When this snapshot began to read the PR: the gate's runs that read it
   // later may have reported what it does not hold (`fix-start`).
   const readAt = new Date().toISOString();
-  const { pr } = fetchPrData(state, roundReplyCheck(state));
+  const { pr } = fetchPrData(
+    state,
+    roundReplyCheck(state, true, args.deadlineMs),
+  );
   // Asked only when the API disagrees with the watch: whether the branch
   // moved, or the API has yet to see the head `sync` or `push` recorded.
   let branchHead: string | null | undefined;
@@ -2657,15 +3048,23 @@ export function runSnapshot(args: SnapshotArgs): void {
     NO_FOLLOW,
   );
   const { events, ...rest } = snapshot;
-  writeStdoutLine(
-    JSON.stringify({
-      ...rest,
-      events: events.length,
-      eventTypes: [...new Set(events.map((event) => event.type))],
-      snapshot: paths.snapshotPath,
-      roundId,
-    }),
-  );
+  const summary: SnapshotSummary = {
+    ...rest,
+    events: events.length,
+    eventTypes: [...new Set(events.map((event) => event.type))],
+    snapshot: paths.snapshotPath,
+    roundId,
+  };
+  return { snapshot, snapshotPath: paths.snapshotPath, roundId, summary };
+}
+
+export function runSnapshot(args: SnapshotArgs): void {
+  if (args.gate) {
+    runGate(args);
+    return;
+  }
+  const taken = takeSnapshot(args);
+  writeStdoutLine(JSON.stringify(taken.summary));
 }
 
 /** The longest line a body keeps in the snapshot file; longer ones fold. */
@@ -2692,6 +3091,7 @@ export function bodyLines(body: string): Array<string | string[]> {
 export function roundReplyCheck(
   state: AutofixPrState,
   strict = true,
+  deadlineMs?: number,
 ): ReplyCheck {
   const seen = new Set([...state.handledCommentIds, ...state.postedCommentIds]);
   return {
@@ -2699,6 +3099,7 @@ export function roundReplyCheck(
     strict,
     cachePath: autofixPrPaths(resolveWatchRoot(state.prNumber), state.prNumber)
       .repliesPath,
+    ...(deadlineMs === undefined ? {} : { deadlineMs }),
   };
 }
 

@@ -6,6 +6,10 @@
 
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import {
+  sendSessionStatsConditional,
+  sendSessionTasksConditional,
+} from '../server/session-status-etag.js';
+import {
   isSessionStartupConfigError,
   parseSessionStartupConfig,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
@@ -21,7 +25,6 @@ import {
 import { GENERATED_UI_CARD_ID_PATTERN } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
 import { writeSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/session-branch-sidecar.js';
 import {
-  SESSION_TRANSCRIPT_DEFAULT_LIMIT,
   encodeSessionTranscriptCursor,
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
   SessionTranscriptCursorCodec,
@@ -83,11 +86,9 @@ import type {
   SessionArchiveState,
   WorktreeSession,
 } from '@qwen-code/qwen-code-core';
-import {
-  MAX_SUB_SESSION_PROMPT_CHARS,
-  MAX_SUB_SESSION_WORKSPACE_CHARS,
-} from '@qwen-code/acp-bridge/bridgeOptions';
+import { MAX_SUB_SESSION_PROMPT_CHARS } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { SubSessionLauncher } from '../create-sub-session.js';
+import { DaemonLinkError } from '../daemon-link-client.js';
 import {
   normalizeSessionArtifactListFilter,
   type SessionArtifactInput,
@@ -97,6 +98,7 @@ import {
   SessionAttachmentUploadError,
 } from '@qwen-code/acp-bridge/sessionAttachments';
 import * as wtInit from './worktree-initial-cwd.js';
+import { sendTypedWorktreeCreateError } from './session-worktree-create-error.js';
 import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
@@ -156,20 +158,31 @@ import {
   type BridgePromptContentBlock,
 } from '../acp-session-bridge.js';
 import {
+  MEDIA_CONTENT_MAX_BLOCKS,
+  parseMediaContentBlock,
+  mediaBlockParseError,
+} from './session-media-blocks.js';
+import {
   parseTranscriptLimitQuery,
   parseTranscriptCursorQuery,
   parseTranscriptDirectionQuery,
   parseTranscriptSnapshotQuery,
   parseTranscriptStartQuery,
+  parseChapterTimeZoneQuery,
   parseTranscriptRecordBoundaryQuery,
   parseTranscriptTurnAnchorQuery,
 } from './session-transcript-query.js';
+import {
+  parseChapterTitleRange,
+  readClosedChapterTitleInput,
+} from './session-chapter-title.js';
 import {
   parseOptionalApprovalMode,
   parseOptionalPlanMode,
   parseReplayMode,
   parseRequestedSessionSource,
   parseSessionRestoreFields,
+  parseSubSessionWorkspace,
 } from './session-request-parsers.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { LoadAdmissionSnapshot } from '../load-admission.js';
@@ -194,9 +207,14 @@ import {
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
 import {
   HiddenRestartRecoverySessionError,
-  isOversizedReplayRejection,
   mapRestartRecoveryContinueError,
 } from './session-restart-recovery-continue-error.js';
+import {
+  RecoveryContinuePermanentFailureCache,
+  RESTART_RECOVERY_CONTINUE_CONCURRENCY,
+  restoreColdSessionForRecoveryContinue,
+  runRestartRecoveryContinueBatch,
+} from './session-restart-recovery-continue.js';
 import {
   refuseStaleWorkspaceGeneration,
   type ParsedSessionRestoreFields,
@@ -212,6 +230,7 @@ import {
   requireSessionId,
   safeBody,
   safeLogValue,
+  withRequestAbortSignal,
 } from '../server/request-helpers.js';
 import {
   InvalidCursorError,
@@ -270,6 +289,7 @@ import {
   PROMPT_IDEMPOTENCY_KEY_MAX_LENGTH,
   admitSessionPrompt,
   findPromptReceipt,
+  promptReceiptScope,
   classifyPromptRequest,
   type SessionPromptAdmission,
 } from './session-prompt-admission.js';
@@ -282,6 +302,7 @@ import {
   restoreSessionCore,
   type WorktreeRestoreHandoff,
 } from '../server/session-restore.js';
+import { hydrateSessionDisplayName } from '../server/session-display-name.js';
 import {
   assertNotRetirementFenced,
   restoreWorktreeFromSessionSnapshot,
@@ -358,6 +379,7 @@ import {
   failedBatchMember,
   isGenerationClosedError,
   MAX_BATCH_WORKSPACES,
+  MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
   canonicalizeExistingAncestorAsync,
   canonicalizeIfPresentAsync,
   MAX_MEMBER_BYTES,
@@ -538,9 +560,6 @@ const ARTIFACT_LIBRARY_CONCURRENCY = 4;
 // Media blocks are resolved into inline bytes at dispatch, so an unbounded
 // content array lets one small request fan out into gigabytes of heap (a
 // repeated reference resolves to the same 8 MiB image once per occurrence).
-// Keep a single request from expanding an unbounded number of content blocks.
-const MEDIA_CONTENT_MAX_BLOCKS = 256;
-
 // The two restoreFailed refusal notes for a handoff-to-local snapshot conflict,
 // chosen from rollback()'s actual result. Named so each arm is greppable by its
 // text (the route tests assert on these substrings).
@@ -549,84 +568,6 @@ const HANDOFF_RESTORE_NOTE_RESTORED =
 const HANDOFF_RESTORE_NOTE_FAILED =
   ' — the local checkout could not be restored and may still hold conflict markers; inspect it before retrying';
 
-// SVG is allowed as an ordinary file resource but never as an inline image.
-// Compare the normalized media type so spelling variants cannot bypass the
-// image-block check.
-function isSvgMimeType(mimeType: string | undefined): boolean {
-  return mimeType?.split(';', 1)[0]?.trim().toLowerCase() === 'image/svg+xml';
-}
-
-// Shared per-block validation for the prompt and mid-turn routes.
-type MediaBlockParseResult =
-  | { valid: true; block: BridgePromptContentBlock }
-  | { valid: false; code: 'not-object' | 'invalid-shape' | 'svg' };
-
-function parseMediaContentBlock(block: unknown): MediaBlockParseResult {
-  if (typeof block !== 'object' || block === null || Array.isArray(block)) {
-    return { valid: false, code: 'not-object' };
-  }
-  const record = block as Record<string, unknown>;
-  const type = record['type'];
-  const data = record['data'];
-  const attachmentId = record['attachmentId'];
-  const mimeType = record['mimeType'];
-  const size = record['size'];
-  const inline = typeof data === 'string' && data.length > 0;
-  const reference =
-    typeof attachmentId === 'string' &&
-    attachmentId.length > 0 &&
-    typeof size === 'number' &&
-    Number.isSafeInteger(size) &&
-    size >= 0 &&
-    (type !== 'image' || size > 0);
-  if (type === 'resource' && !reference) {
-    const resource = record['resource'];
-    if (typeof resource !== 'object' || resource === null) {
-      return { valid: false, code: 'invalid-shape' };
-    }
-    const value = resource as Record<string, unknown>;
-    const hasText = typeof value['text'] === 'string';
-    const hasBlob = typeof value['blob'] === 'string';
-    if (
-      typeof value['uri'] !== 'string' ||
-      value['uri'].length === 0 ||
-      hasText === hasBlob
-    ) {
-      return { valid: false, code: 'invalid-shape' };
-    }
-    return { valid: true, block: block as BridgePromptContentBlock };
-  }
-  if (
-    (type !== 'image' && type !== 'resource') ||
-    (type === 'image' ? inline === reference : inline || !reference) ||
-    typeof mimeType !== 'string' ||
-    (type === 'image' && !mimeType.startsWith('image/'))
-  ) {
-    return { valid: false, code: 'invalid-shape' };
-  }
-  if (type === 'image' && isSvgMimeType(mimeType)) {
-    return { valid: false, code: 'svg' };
-  }
-  return {
-    valid: true,
-    block: inline
-      ? ({ type, data, mimeType } as BridgePromptContentBlock)
-      : ({ type, attachmentId, mimeType, size } as BridgePromptContentBlock),
-  };
-}
-
-function mediaBlockParseError(
-  code: 'not-object' | 'invalid-shape' | 'svg',
-  entryLabel: string,
-): string {
-  if (code === 'not-object') {
-    return `each ${entryLabel} must be a media content block`;
-  }
-  if (code === 'svg') {
-    return 'SVG images are not supported';
-  }
-  return `each ${entryLabel} must be an inline content block or carry \`attachmentId\`, \`size\`, and \`mimeType\``;
-}
 const PRIMARY_OR_INTERNAL_LIVE_SESSION_ROUTES = [
   'POST /session/:id/branch',
   'POST /session/:id/fork',
@@ -766,9 +707,12 @@ export function registerSessionRoutes(
   const btwStreams = new BtwStreamRequests();
   const skillPreparations = new Map<string, Promise<void>>();
   const restartRecoveryCache = new RestartRecoveryCache();
+  const recoveryContinueFailureCache =
+    new RecoveryContinuePermanentFailureCache();
   try {
     getServeAppLifecycleController(app).addAppDrain(async () => {
       restartRecoveryCache.close();
+      recoveryContinueFailureCache.clear();
     });
   } catch {
     // Bare express() instances in isolated route tests do not install ServeAppLifecycle.
@@ -949,37 +893,6 @@ export function registerSessionRoutes(
   // runtime resolution before this helper runs; the loadable re-check here
   // mirrors the workspace route and tolerates an active conflict the caller
   // already admitted.
-  const withRequestAbortSignal = async <T>(
-    req: Request,
-    res: Response,
-    fn: (signal: AbortSignal) => Promise<T>,
-  ): Promise<T | undefined> => {
-    const controller = new AbortController();
-    const onRequestAborted = () => {
-      controller.abort(new DOMException('Request aborted', 'AbortError'));
-    };
-    const onResponseClosed = () => {
-      if (!res.writableEnded) {
-        controller.abort(new DOMException('Response closed', 'AbortError'));
-      }
-    };
-    req.once('aborted', onRequestAborted);
-    res.once('close', onResponseClosed);
-    if (req.aborted || res.destroyed) onRequestAborted();
-    try {
-      controller.signal.throwIfAborted();
-      const value = await fn(controller.signal);
-      if (controller.signal.aborted || res.destroyed) return undefined;
-      return value;
-    } catch (err) {
-      if (controller.signal.aborted || res.destroyed) return undefined;
-      throw err;
-    } finally {
-      req.off('aborted', onRequestAborted);
-      res.off('close', onResponseClosed);
-    }
-  };
-
   const readDaemonLocalTranscriptPage = async (
     runtime: WorkspaceRuntime,
     sessionId: string,
@@ -2882,6 +2795,9 @@ export function registerSessionRoutes(
               requireIdle,
               assertCanMutate,
               runtimeWorkspaceCwd: runtime.workspaceCwd,
+              isClaimWorkspaceActive: (cwd) =>
+                workspaceRegistry.getByWorkspaceCwd(cwd) !== undefined,
+              workspaceRegistry,
               onError: ({ phase, sessionId, error }) => {
                 writeStderrLine(
                   `qwen serve: ${phase}Session failed for ${safeLogValue(sessionId)}: ${safeLogValue(error)}`,
@@ -3497,20 +3413,14 @@ export function registerSessionRoutes(
         });
         if (!wtResult.success || !wtResult.worktree) {
           wtInit.retireUnusedWorktreePreheat(runtime.bridge, coldPreheatHandle);
-          // An in-progress merge/rebase is a state the user can clear, not a
-          // daemon fault: answer a readable 409 rather than a 500 (R12-1).
-          if (wtResult.code === 'invalid_worktree_root') {
-            res.status(400).json({
-              error: wtResult.error ?? 'Invalid worktree.root setting',
-              code: 'invalid_worktree_root',
-            });
-            return;
-          }
-          if (wtResult.code === 'worktree_merge_in_progress') {
-            res.status(409).json({
-              error: wtResult.error ?? 'The workspace has an in-progress merge',
-              code: 'worktree_merge_in_progress',
-            });
+          if (
+            sendTypedWorktreeCreateError(res, wtResult, {
+              daemonLog,
+              route: 'POST /session',
+              workspaceCwd,
+              slug,
+            })
+          ) {
             return;
           }
           const error = wtResult.error ?? 'Failed to create worktree';
@@ -6279,23 +6189,15 @@ export function registerSessionRoutes(
               },
             );
             if (!created.success || !created.worktree) {
-              if (created.code === 'invalid_worktree_root') {
-                res.status(400).json({
-                  error: created.error ?? 'Invalid worktree.root setting',
-                  code: 'invalid_worktree_root',
+              if (
+                sendTypedWorktreeCreateError(res, created, {
+                  daemonLog,
+                  route,
+                  workspaceCwd,
+                  slug,
                   sessionId: storageSessionId,
-                });
-                return;
-              }
-              // An in-progress merge/rebase is a user-clearable state, not a
-              // daemon fault: surface the typed 409 here too (R13-2).
-              if (created.code === 'worktree_merge_in_progress') {
-                res.status(409).json({
-                  error:
-                    created.error ?? 'The workspace has an in-progress merge',
-                  code: 'worktree_merge_in_progress',
-                  sessionId: storageSessionId,
-                });
+                })
+              ) {
                 return;
               }
               const error = created.error ?? 'Failed to create worktree';
@@ -7019,25 +6921,14 @@ export function registerSessionRoutes(
                 );
                 if (!worktreeResult.success || !worktreeResult.worktree) {
                   await cleanupPrepared();
-                  // An in-progress merge/rebase is a user-clearable state, not
-                  // a daemon fault: surface the typed 409 here too, and keep
-                  // the service's refusal text rather than a generic one
-                  // (R13-2).
-                  if (worktreeResult.code === 'invalid_worktree_root') {
-                    res.status(400).json({
-                      error:
-                        worktreeResult.error ?? 'Invalid worktree.root setting',
-                      code: 'invalid_worktree_root',
-                    });
-                    return;
-                  }
-                  if (worktreeResult.code === 'worktree_merge_in_progress') {
-                    res.status(409).json({
-                      error:
-                        worktreeResult.error ??
-                        'The workspace has an in-progress merge',
-                      code: 'worktree_merge_in_progress',
-                    });
+                  if (
+                    sendTypedWorktreeCreateError(res, worktreeResult, {
+                      daemonLog,
+                      route: 'POST /session/:id/branch',
+                      workspaceCwd: runtime.workspaceCwd,
+                      slug,
+                    })
+                  ) {
                     return;
                   }
                   sendWorktreeFailure(
@@ -7505,29 +7396,21 @@ export function registerSessionRoutes(
           });
           return;
         }
-        const workspace = body['workspace'];
-        if (
-          workspace !== undefined &&
-          (typeof workspace !== 'string' ||
-            workspace.trim().length === 0 ||
-            workspace.length > MAX_SUB_SESSION_WORKSPACE_CHARS ||
-            // eslint-disable-next-line no-control-regex -- rejecting C0 control chars
-            /[\x00-\x1f\x7f]/.test(workspace))
-        ) {
-          res.status(400).json({
-            code: 'invalid_sub_session_workspace',
-            error: `\`workspace\` must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters`,
-          });
-          return;
-        }
+        const destination = parseSubSessionWorkspace(body, res);
+        if (destination === null) return;
         const targetSessionId = body['targetSessionId'];
         if (
           targetSessionId !== undefined &&
-          !isValidCronTaskRoutingId(targetSessionId)
+          (destination.daemon !== undefined
+            ? parseCallerSuppliedSessionId(targetSessionId).kind !== 'valid'
+            : !isValidCronTaskRoutingId(targetSessionId))
         ) {
           res.status(400).json({
             code: 'invalid_sub_session_target',
-            error: `\`targetSessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
+            error:
+              destination.daemon !== undefined
+                ? '`targetSessionId` must be the full remote session UUID'
+                : `\`targetSessionId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters`,
           });
           return;
         }
@@ -7550,16 +7433,16 @@ export function registerSessionRoutes(
           result = await launcher.launchForPerson({
             callerSessionId: sessionId,
             prompt: prompt.trim(),
-            ...(typeof workspace === 'string' ? { workspace } : {}),
+            ...destination,
             ...(typeof targetSessionId === 'string'
               ? { sessionId: targetSessionId }
               : {}),
           });
         } catch (error) {
-          // The launcher refuses with plain errors (untrusted or unknown
-          // workspace, an unknown target, caps), written for the person.
-          // Typed errors keep their usual status.
-          if (!(error instanceof Error) || error.constructor !== Error) {
+          if (
+            !(error instanceof DaemonLinkError) &&
+            (!(error instanceof Error) || error.constructor !== Error)
+          ) {
             throw error;
           }
           res.status(409).json({
@@ -7570,6 +7453,13 @@ export function registerSessionRoutes(
         }
         res.status(202).json({
           sessionId: result.sessionId,
+          ...(result.daemonLink !== undefined
+            ? {
+                daemonLink: result.daemonLink,
+                workspaceId: result.workspaceId,
+                workspaceGeneration: result.workspaceGeneration,
+              }
+            : {}),
           ...(result.workspaceCwd !== undefined
             ? { workspaceCwd: result.workspaceCwd }
             : {}),
@@ -7787,6 +7677,15 @@ export function registerSessionRoutes(
           daemonLog,
         );
         const summary = { ...runtime.bridge.getSessionSummary(sessionId) };
+        if (!summary.displayName?.trim()) {
+          const persistedDisplayName = await hydrateSessionDisplayName({
+            storageSessionId: sessionId,
+            sessionService: service,
+          });
+          if (persistedDisplayName) {
+            summary.displayName = persistedDisplayName;
+          }
+        }
         try {
           summary.lastUserPromptAt =
             runtime.trusted === false
@@ -8444,6 +8343,9 @@ export function registerSessionRoutes(
     if (snapshot === null) return;
     const start = parseTranscriptStartQuery(req.query['start'], res);
     if (start === null) return;
+    const chapterTimeZone = parseChapterTimeZoneQuery(
+      req.query['chapterTimeZone'],
+    );
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -8517,6 +8419,7 @@ export function registerSessionRoutes(
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
                   ...(limit !== undefined ? { limit } : {}),
+                  chapterTimeZone,
                   signal,
                 });
                 assertRuntimeGenerationOpen?.();
@@ -8575,6 +8478,9 @@ export function registerSessionRoutes(
     if (snapshot === null) return;
     const start = parseTranscriptStartQuery(req.query['start'], res);
     if (start === null) return;
+    const chapterTimeZone = parseChapterTimeZoneQuery(
+      req.query['chapterTimeZone'],
+    );
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -8634,6 +8540,7 @@ export function registerSessionRoutes(
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
                   ...(limit !== undefined ? { limit } : {}),
+                  chapterTimeZone,
                   signal,
                 });
                 assertRuntimeGenerationOpen?.();
@@ -8742,11 +8649,12 @@ export function registerSessionRoutes(
     '/session/:id/stats',
     withOwnerReadSession(
       'GET /session/:id/stats',
-      async (_req, res, sessionId, runtime) => {
-        res
-          .status(200)
-          .set('Cache-Control', 'no-store')
-          .json(await runtime.bridge.getSessionStatsStatus(sessionId));
+      async (req, res, sessionId, runtime) => {
+        sendSessionStatsConditional(
+          req,
+          res,
+          await runtime.bridge.getSessionStatsStatus(sessionId),
+        );
       },
     ),
   );
@@ -8813,7 +8721,7 @@ export function registerSessionRoutes(
             runtime.trusted && req.query['includeWorkflows'] === 'true',
         });
         if (req.query['includeSubSessions'] !== 'true') {
-          res.status(200).json(status);
+          sendSessionTasksConditional(req, res, status);
           return;
         }
         // The daemon, not the child, follows these launches, so it lists
@@ -8828,7 +8736,7 @@ export function registerSessionRoutes(
         // A client that cannot tell a session on a linked daemon from one
         // here would open the wrong session, so those rows are opt-in.
         const includeRemote = req.query['includeRemoteSubSessions'] === 'true';
-        res.status(200).json({
+        sendSessionTasksConditional(req, res, {
           ...status,
           subSessions: (launcher?.listOutgoing(sessionId) ?? [])
             .filter((task) => includeRemote || task.daemonLink === undefined)
@@ -10506,13 +10414,20 @@ export function registerSessionRoutes(
                   .update(JSON.stringify(prompt))
                   .digest('hex')
               : undefined;
+          const receiptScope = promptReceiptScope({
+            runtime,
+            sessionId,
+            classification,
+            delivery,
+            idempotencyKey,
+          });
           const key =
             idempotencyKey === undefined
               ? undefined
-              : JSON.stringify([sessionId, idempotencyKey]);
+              : JSON.stringify([receiptScope, idempotencyKey]);
           // Serialize only same-key preparations. A synchronous admit below
           // publishes its receipt before waiting retries can capture again.
-          if (key && !findPromptReceipt(sessionId, idempotencyKey)) {
+          if (key && !findPromptReceipt(receiptScope, idempotencyKey)) {
             for (
               let pending = skillPreparations.get(key);
               pending;
@@ -10523,7 +10438,7 @@ export function registerSessionRoutes(
             }
             if (
               pinSkills === true &&
-              !findPromptReceipt(sessionId, idempotencyKey)
+              !findPromptReceipt(receiptScope, idempotencyKey)
             ) {
               const pending = new Promise<void>((resolve) => {
                 releasePreparation = () => {
@@ -10535,7 +10450,7 @@ export function registerSessionRoutes(
             }
           }
           const hasIncompatibleReceipt = () => {
-            const previous = findPromptReceipt(sessionId, idempotencyKey);
+            const previous = findPromptReceipt(receiptScope, idempotencyKey);
             if (
               !previous ||
               (pinSkills !== true && previous.skillDigest === undefined) ||
@@ -10561,7 +10476,7 @@ export function registerSessionRoutes(
           // An accepted retry uses its original receipt even after an update.
           if (
             pinSkills === true &&
-            !findPromptReceipt(sessionId, idempotencyKey)
+            !findPromptReceipt(receiptScope, idempotencyKey)
           ) {
             if (
               !runtime.trusted ||
@@ -10639,7 +10554,7 @@ export function registerSessionRoutes(
           runtime.generationGuard?.assertOpen();
           const primedTailUuid =
             idempotencyKey !== undefined &&
-            findPromptReceipt(sessionId, idempotencyKey) !== undefined
+            findPromptReceipt(receiptScope, idempotencyKey) !== undefined
               ? undefined
               : await prefetchBridgeTranscriptTailUuid(
                   runtime.bridge,
@@ -10732,6 +10647,54 @@ export function registerSessionRoutes(
         });
       },
       { promptAdmission: true },
+    ),
+  );
+
+  app.post(
+    '/session/:id/turn-chapter-title',
+    mutate(),
+    withOwnerReadSession(
+      'POST /session/:id/turn-chapter-title',
+      async (req, res, sessionId, runtime) => {
+        const range = parseChapterTitleRange(safeBody(req), res);
+        if (!range) return;
+        const clientId = parseClientIdHeader(req, res);
+        if (clientId === null) return;
+        const generateTitle = runtime.bridge.generateSessionChapterTitle;
+        if (!runtime.trusted || !generateTitle) {
+          res.json({ title: null });
+          return;
+        }
+        const assertOpen = captureRuntimeGenerationAssertion(runtime);
+        assertOpen?.();
+        runtime.bridge.getSessionSummary(sessionId);
+        const title = await withRequestAbortSignal(req, res, async (signal) => {
+          const chapter = await runWithWorkspaceRuntimeStorage(runtime, () =>
+            archiveCoordinator.runSharedMany([sessionId], async () => {
+              assertOpen?.();
+              return readClosedChapterTitleInput(
+                new SessionTranscriptReader(runtime.workspaceCwd),
+                sessionId,
+                range,
+                signal,
+              );
+            }),
+          );
+          if (!chapter) return null;
+          signal.throwIfAborted();
+          assertOpen?.();
+          const generated = await generateTitle.call(
+            runtime.bridge,
+            sessionId,
+            chapter,
+            clientId ? { clientId } : undefined,
+          );
+          assertOpen?.();
+          return generated;
+        });
+        if (title !== undefined && !res.destroyed)
+          res.set('Cache-Control', 'no-store').json({ title });
+      },
     ),
   );
 
@@ -12403,7 +12366,7 @@ export function registerSessionRoutes(
       workspaces: z
         .array(z.string().min(1).max(MAX_SELECTOR_CHARS))
         .min(1)
-        .max(MAX_BATCH_WORKSPACES),
+        .max(MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES),
     })
     .strict();
 
@@ -12807,6 +12770,14 @@ export function registerSessionRoutes(
       }
 
       const confirmToolTurn = parsed.data.confirmToolTurn === true;
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      const onClose = () => {
+        if (!res.writableEnded) abort();
+      };
+      req.once('aborted', abort);
+      res.once('close', onClose);
+      if (req.aborted || res.destroyed) abort();
 
       const continueOne = async (requested: {
         workspace: string;
@@ -12884,6 +12855,7 @@ export function registerSessionRoutes(
               runtime,
               sessionService,
               requested.sessionId,
+              controller.signal,
             );
           if (!isCurrent()) {
             return {
@@ -12912,49 +12884,42 @@ export function registerSessionRoutes(
             | undefined;
           let restoredSessionId: string | undefined;
           if (!loaded) {
-            const restoreFor = (historyPageSize: number | undefined) =>
-              restoreSessionCore({
-                action: 'load',
-                runtime,
-                workspaceCwd: runtime.workspaceCwd,
-                sessionId: requested.sessionId,
-                archiveCoordinator,
-                requestedSessionIdAdmission,
-                assertRuntimeGenerationOpen:
-                  captureRuntimeGenerationAssertion(runtime),
-                daemonLog,
-                materializeLiveConversationDirectory:
-                  deps.materializeLiveConversationDirectory,
-                historyPageSize,
-                liveReplayMode: undefined,
-                compactedReplayMode: undefined,
-                clientId: undefined,
-                approvalMode: undefined,
-                restoreSource: {},
-                isCancelled: () => false,
-              });
-            // Unpaged first: ordinary sessions seed their whole replay into the
-            // window an unpaged attach and rewind both read, instead of a
-            // 100-record page. Only a transcript the unpaged envelope refuses —
-            // the all-replay cap or the envelope's own byte/update budget —
-            // retries with a bounded recent page, which still seeds recent
-            // history and a pagination anchor for clients attaching during
-            // continuation.
-            const outcome = await restoreFor(undefined).catch(
-              (error: unknown) => {
-                if (!isOversizedReplayRejection(error)) throw error;
-                daemonLog?.info(
-                  'restart recovery retrying with a bounded page',
-                  {
-                    route,
-                    workspaceId: entry.workspaceId,
-                    sessionId: requested.sessionId,
-                    historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
-                  },
-                );
-                return restoreFor(SESSION_TRANSCRIPT_DEFAULT_LIMIT);
-              },
-            );
+            const isCancelled = () =>
+              controller.signal.aborted || isClientDisconnected(res);
+            const outcome = await restoreColdSessionForRecoveryContinue({
+              sessionId: requested.sessionId,
+              activeChatsDir:
+                sessionService.getChatsDirForArchiveState('active'),
+              route,
+              workspaceId: entry.workspaceId,
+              daemonLog,
+              failureCache: recoveryContinueFailureCache,
+              isCancelled,
+              restoreFor: (historyPageSize) =>
+                restoreSessionCore({
+                  action: 'load',
+                  runtime,
+                  workspaceCwd: runtime.workspaceCwd,
+                  sessionId: requested.sessionId,
+                  archiveCoordinator,
+                  requestedSessionIdAdmission,
+                  assertRuntimeGenerationOpen:
+                    captureRuntimeGenerationAssertion(runtime),
+                  daemonLog,
+                  materializeLiveConversationDirectory:
+                    deps.materializeLiveConversationDirectory,
+                  historyPageSize,
+                  liveReplayMode: undefined,
+                  compactedReplayMode: undefined,
+                  clientId: undefined,
+                  approvalMode: undefined,
+                  restoreSource: {},
+                  isCancelled,
+                }),
+            });
+            if (outcome.kind === 'short_circuited') {
+              return { ...base, status: 'error', code: 'continue_failed' };
+            }
             if (outcome.kind === 'cancelled') {
               return { ...base, status: 'error', code: 'cancelled' };
             }
@@ -13122,25 +13087,16 @@ export function registerSessionRoutes(
         }
       };
 
-      const controller = new AbortController();
-      const abort = () => controller.abort();
-      const onClose = () => {
-        if (!res.writableEnded) abort();
-      };
-      req.once('aborted', abort);
-      res.once('close', onClose);
-      if (req.aborted || res.destroyed) abort();
-
-      const results: Array<Record<string, unknown>> = [];
       try {
-        for (const requested of parsed.data.sessions) {
-          if (controller.signal.aborted) return;
-          results.push(await continueOne(requested));
-          // Loading and continuing are serial disk/bridge work; yield so a
-          // client disconnect is observed between sessions.
-          await new Promise((resolve) => setImmediate(resolve));
-        }
-        if (controller.signal.aborted) return;
+        const results = await runRestartRecoveryContinueBatch(
+          parsed.data.sessions,
+          continueOne,
+          {
+            concurrency: RESTART_RECOVERY_CONTINUE_CONCURRENCY,
+            signal: controller.signal,
+          },
+        );
+        if (!results || controller.signal.aborted) return;
         addDaemonRequestAttribute(
           'qwen-code.daemon.restart_recovery_continue_batch.members',
           results.length,

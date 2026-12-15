@@ -2,7 +2,7 @@
 
 [English](2026-12-11-managed-delta-materialization-pacing.md) | [简体中文](2026-12-11-managed-delta-materialization-pacing.zh-CN.md)
 
-**Status:** Implemented (PR pending CI acceptance)  
+**Status:** Implemented (PR pending CI acceptance); §5 amended 2026-12-13 (pending CI acceptance)  
 **Date:** 2026-12-11  
 **Tracking:** Part of `#19733`
 
@@ -166,6 +166,42 @@ Then the existing `UPDATE ma_event_stream` statement (zero extra SQL):
     rotating it behind fresher immediate rows (`projection_due_at = 0`) and
     earlier-due rows (`projection_due_at < now`) under the new index order.
 
+### 5. Wake-Driven Passes (amended 2026-12-13)
+
+The fixed `100ms` schedule cost every replica about 9 JDBC calls/s while idle
+(`#20215`). Passes now run on the replica's `MaterializePassTrigger`:
+
+- **After a commit.** The committed-event publisher signals the trigger right
+  after the hub fan-out, so the replica that committed Session events runs a
+  pass at once. Every append of a Session event publishes after its commit, so
+  the committing replica never misses one.
+- **When paced deltas fall due.** A commit also asks for a pass at its time
+  plus `delta-materialize-delay`, rounded up to the spacing. A continuing delta
+  batch falls due at most that long after the commit that opened its window,
+  so that pass covers it.
+- **After a pass that did work.** A pass that ran a batch, or found the
+  selection window saturated, asks for another, which drains a backlog past
+  the 200-event batch limit and confirms the Session caught up.
+- **Fallback.** Otherwise a pass runs once a second. It covers events whose
+  committing replica died before its own pass, and the retries of failing
+  targets.
+- **Spacing.** `materialize-interval` is now the shortest gap between two
+  passes, so a busy replica scans no more often than before. A failing
+  target's backoff still counts passes; while idle they come once a second,
+  so its retries spread out further.
+
+The trigger has no dependency of its own. The materializer depends on the
+store, the store on the publisher and the publisher on the trigger, so the
+configuration hands the trigger the materializer's pass once both exist. A test context that sets
+`materialize-interval` to `1h` to drive materialization itself still gets a
+single pass at startup, as with the fixed schedule.
+
+An idle replica now scans once a second instead of about 9.3 times, and it
+materializes a commit at once instead of after an average 50 ms wait for the
+next tick; a busy one waits at most the spacing, as before. Paced deltas keep
+their due time. Only events whose committing replica died before
+its pass wait up to a second longer.
+
 ## Design Decisions & Rationale
 
 1. **Database column (`projection_due_at`) instead of in-memory throttling in
@@ -193,8 +229,9 @@ Then the existing `UPDATE ma_event_stream` statement (zero extra SQL):
   `covered_sequence < last_sequence`. During an active stream, the catch-up
   window for continuing deltas widens from ~100 ms to up to `2s`; WebShell
   transcripts (`backward = true`) read through `covered_sequence` and overlay
-  SSE, and completed Turns still materialize within one `materialize-interval`
-  tick (`100ms`) because terminal events reset `projection_due_at = 0`.
+  SSE, and completed Turns still materialize at once on the committing replica,
+  at most one `materialize-interval` after its previous pass, because terminal
+  events reset `projection_due_at = 0`.
 - **Clock skew across replicas**: `projection_due_at` is written and read with
   the control-plane `Clock` bean (`clock.millis()`). Because it is purely a
   2-second batching hint (never a correctness lock or lease fence), typical
@@ -222,3 +259,11 @@ Then the existing `UPDATE ma_event_stream` statement (zero extra SQL):
   MySQL schema/session concurrency integration tests.
 - **Static analysis**: `checkstyle:check` and `spotbugs:check` report zero
   violations.
+- **Wake-driven passes (§5)**: `MaterializePassTriggerTest` drives the trigger
+  on a hand-advanced scheduler: a pass at start, a commit bringing the next
+  pass forward to the spacing, a follow-up after a pass that did work, a pass
+  when paced deltas fall due, a pass after a commit that raced a pass, a
+  failed pass still scheduling the next, and closing. `CompositeCommittedEventPublisherTest`
+  checks that publishing wakes the trigger, and `MessageMaterializerTest` the
+  follow-up signal. A rerun of the idle probe should show the materializer at
+  about 1 JDBC call/s per replica instead of about 9.3.

@@ -403,6 +403,7 @@ describe('qwen serve — capabilities envelope', () => {
     ).toEqual([
       'health',
       'daemon_status',
+      'daemon_status_lightweight',
       'daemon_update',
       'capabilities',
       'session_create',
@@ -421,6 +422,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_source_metadata',
       'session_side_task',
       'session_sub_session_send',
+      'session_sub_session_send_daemon',
       'session_prompt',
       'session_references',
       'session_turn_status',

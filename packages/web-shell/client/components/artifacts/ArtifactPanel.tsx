@@ -105,6 +105,7 @@ import {
   artifactKindLabel,
   canPreviewWorkspaceArtifact,
   downloadWorkspaceFile,
+  fileExtensionLabel,
   formatArtifactSize,
   getArtifactFreshnessKey,
   getArtifactLocation,
@@ -137,7 +138,16 @@ import {
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
+import {
+  getDeliverableDetailFields,
+  isArtifactContentReadBlocked,
+  type WebShellSessionArtifact,
+} from './session-artifact-contract';
 import { ArtifactIcon } from './ArtifactIcon';
+import {
+  useWorkspaceFileDownload,
+  WorkspaceFileDownloadFrame,
+} from './WorkspaceFileDownloadBar';
 import DocxPreview from './DocxPreview';
 import { SubagentDetail } from './SubagentDetail';
 import { AgentWorkflow } from './AgentWorkflow';
@@ -157,13 +167,12 @@ import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
-import { TokenUsagePanel } from './TokenUsagePanel';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
 import { ChangeOverviewPanel } from './ChangeOverviewPanel';
-import { TrajectoryPanel } from './TrajectoryPanel';
+import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
+import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
 import type { TrajectoryPageLoader } from '../../trajectory/useTrajectoryWindow';
 import type { ContextUsageControls } from '../../hooks/useContextUsageControls';
-import { ContextUsagePanel } from './ContextUsagePanel';
 import {
   useArtifactWorkspaceTarget,
   resolveArtifactWorkspaceOwner,
@@ -541,6 +550,7 @@ interface ArtifactPanelProps {
    * than for any trajectory tab at all.
    */
   trajectoryTabId?: string;
+  trajectoryNavigation?: TrajectoryNavigation;
   onOpenFiles?: () => void;
   onReferenceFile?: (path: string) => void;
   onOpenWebPreview?: () => void;
@@ -790,6 +800,7 @@ export function ArtifactPanel({
   onOpenTerminal,
   onOpenTrajectory,
   trajectoryTabId,
+  trajectoryNavigation,
   onOpenFiles,
   onReferenceFile,
   onOpenWebPreview,
@@ -1633,6 +1644,11 @@ export function ArtifactPanel({
               previewData={activeTab.previewData}
               previewMimeType={activeTab.previewMimeType}
               previewOnly={activeTab.previewOnly}
+              showDownloadBar={
+                Boolean(activeWorkspaceActions) &&
+                !activeTab.previewOnly &&
+                !activeTab.previewData
+              }
               previewKind={
                 sourceHtmlPreview ||
                 (activeTab.previewOnly && !attachmentPreview)
@@ -1743,29 +1759,23 @@ export function ArtifactPanel({
               {activeTab.loadError ?? t('common.loading')}
             </div>
           )
-        ) : activeTab.kind === 'context_usage' ? (
-          <ContextUsagePanel
-            key={activeTab.id}
-            controls={contextUsageControls?.[activeTab.sessionId]}
-            sessionActions={activeTab.sessionActions}
-            sessionId={activeTab.sessionId}
+        ) : activeTab.kind === 'context_usage' ||
+          activeTab.kind === 'token_usage' ||
+          activeTab.kind === 'trajectory' ? (
+          <SessionAnalyticsTabPanel
+            tab={activeTab}
+            controls={
+              activeTab.kind === 'context_usage'
+                ? contextUsageControls?.[activeTab.sessionId]
+                : undefined
+            }
             onOpenMemoryFile={onOpenMemoryFile}
-          />
-        ) : activeTab.kind === 'trajectory' ? (
-          <TrajectoryPanel
-            key={activeTab.id}
-            loadPage={activeTab.loadPage}
-            historyGapRevision={activeTab.historyGapRevision}
-          />
-        ) : activeTab.kind === 'token_usage' ? (
-          <TokenUsagePanel
-            key={activeTab.id}
-            sessionActions={activeTab.sessionActions}
-            sessionId={activeTab.sessionId}
+            navigation={trajectoryNavigation}
           />
         ) : activeTab.kind === 'artifacts' ? (
           <ArtifactsListPanel
             key={activeTab.id}
+            sessionId={activeTab.sessionId}
             artifacts={sessionArtifacts ?? artifacts}
             loading={loading}
             onOpenArtifact={onOpenArtifact}
@@ -3849,25 +3859,6 @@ function fileName(value: string) {
   return parts.at(-1) ?? value;
 }
 
-function fileExtensionLabel(value: string) {
-  const name = fileName(value);
-  const extension = name.includes('.')
-    ? name.split('.').pop()?.toLowerCase()
-    : '';
-  if (!extension) return 'FILE';
-  const labels: Record<string, string> = {
-    css: 'CSS',
-    html: 'HTML',
-    js: 'JS',
-    json: 'JSON',
-    jsx: 'JSX',
-    md: 'MD',
-    ts: 'TS',
-    tsx: 'TSX',
-  };
-  return labels[extension] ?? extension.slice(0, 3).toUpperCase();
-}
-
 export function ArtifactDetail({
   artifact,
   sourceSessionId,
@@ -3887,7 +3878,9 @@ export function ArtifactDetail({
   const safeUrl = isSafeHref(artifact.url) ? artifact.url : undefined;
   const isAutomationSnapshot = isAutomationSnapshotArtifact(artifact);
   const isCodeReview = isCodeReviewArtifact(artifact);
-  const canPreviewWorkspaceFile = canPreviewWorkspaceArtifact(artifact);
+  const canPreviewWorkspaceFile =
+    !isArtifactContentReadBlocked(artifact as WebShellSessionArtifact) &&
+    canPreviewWorkspaceArtifact(artifact);
   const imageMimeType = getArtifactImageMimeType(artifact);
 
   if (isWebPreviewSnapshotArtifact(artifact)) {
@@ -3943,6 +3936,10 @@ export function ArtifactDetail({
           isPdfArtifact(artifact) ? 'application/pdf' : artifact.mimeType
         }
         imageMimeType={imageMimeType}
+        showDownloadBar={
+          Boolean(workspaceActions) &&
+          (artifact.status === 'available' || artifact.status === 'changed')
+        }
         previewKind={
           isHtmlArtifact(artifact)
             ? 'html'
@@ -4008,6 +4005,12 @@ export function ArtifactDetail({
               value={artifact.toolCallId}
             />
           )}
+          {getDeliverableDetailFields(
+            artifact as WebShellSessionArtifact,
+            t,
+          ).map((field) => (
+            <Field key={field.key} label={field.label} value={field.value} />
+          ))}
         </div>
       </div>
 
@@ -4149,38 +4152,15 @@ function DownloadableWorkspaceArtifact({
   workspaceActions: ArtifactWorkspaceActions;
 }) {
   const { t } = useI18n();
-  const [error, setError] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState(false);
-  const mountedRef = useRef(true);
+  const [error, setError] = useState<string | undefined>();
   const location = artifact.workspacePath;
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const download = async () => {
-    if (!artifact.workspacePath) return;
-    setDownloading(true);
-    setError(null);
-    try {
-      await downloadWorkspaceFile(
-        workspaceActions,
-        artifact.workspacePath,
-        artifact.mimeType,
-        () => !mountedRef.current,
-      );
-    } catch (err: unknown) {
-      if (!mountedRef.current) return;
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (mountedRef.current) {
-        setDownloading(false);
-      }
-    }
-  };
+  const { downloading, startDownload } = useWorkspaceFileDownload({
+    workspacePath: artifact.workspacePath,
+    workspaceActions,
+    mimeType: artifact.mimeType,
+    formatError: (err) => (err instanceof Error ? err.message : String(err)),
+    onError: setError,
+  });
 
   return (
     <div className={styles.detail}>
@@ -4217,9 +4197,7 @@ function DownloadableWorkspaceArtifact({
           <button
             type="button"
             className={styles.downloadButton}
-            onClick={() => {
-              void download();
-            }}
+            onClick={startDownload}
             disabled={
               downloading ||
               (artifact.status !== 'available' && artifact.status !== 'changed')
@@ -4497,6 +4475,7 @@ function WorkspaceFilePreview({
   imageMimeType,
   previewKind,
   previewOnly,
+  showDownloadBar,
   onLoadError,
   sourceRenderer,
   downloadName,
@@ -4513,6 +4492,7 @@ function WorkspaceFilePreview({
   imageMimeType?: string;
   previewKind?: 'html' | 'markdown' | 'image' | 'source';
   previewOnly?: boolean;
+  showDownloadBar?: boolean;
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
@@ -4613,32 +4593,6 @@ function WorkspaceFilePreview({
         : resolvedImageMimeType
           ? 'image'
           : 'source');
-  if (resolvedPreviewKind === 'html') {
-    return (
-      <HtmlArtifactPreview
-        workspacePath={workspacePath}
-        artifactVersion={artifactVersion}
-        workspaceActions={workspaceActions}
-        previewContent={previewContent}
-        previewSizeBytes={previewSizeBytes}
-        previewOnly={previewOnly}
-        onLoadError={onLoadError}
-      />
-    );
-  }
-  if (resolvedPreviewKind === 'markdown') {
-    return (
-      <MarkdownArtifactPreview
-        workspacePath={workspacePath}
-        artifactVersion={artifactVersion}
-        workspaceActions={workspaceActions}
-        previewContent={previewContent}
-        previewSizeBytes={previewSizeBytes}
-        previewOnly={previewOnly}
-        onLoadError={onLoadError}
-      />
-    );
-  }
   if (resolvedPreviewKind === 'image' && resolvedImageMimeType) {
     return (
       <ImageArtifactPreview
@@ -4650,17 +4604,40 @@ function WorkspaceFilePreview({
       />
     );
   }
-  return (
-    <FileArtifactPreview
-      sourceRenderer={sourceRenderer}
-      workspacePath={workspacePath}
-      artifactVersion={artifactVersion}
-      workspaceActions={workspaceActions}
-      previewContent={previewContent}
-      previewOnly={previewOnly}
-      onLoadError={onLoadError}
-    />
-  );
+  const commonProps = {
+    workspacePath,
+    artifactVersion,
+    workspaceActions,
+    previewContent,
+    previewOnly,
+    onLoadError,
+  };
+  const preview =
+    resolvedPreviewKind === 'html' ? (
+      <HtmlArtifactPreview
+        {...commonProps}
+        previewSizeBytes={previewSizeBytes}
+      />
+    ) : resolvedPreviewKind === 'markdown' ? (
+      <MarkdownArtifactPreview
+        {...commonProps}
+        previewSizeBytes={previewSizeBytes}
+      />
+    ) : (
+      <FileArtifactPreview {...commonProps} sourceRenderer={sourceRenderer} />
+    );
+  if (showDownloadBar && !previewOnly) {
+    return (
+      <WorkspaceFileDownloadFrame
+        workspacePath={workspacePath}
+        workspaceActions={workspaceActions}
+        mimeType={previewMimeType}
+      >
+        {preview}
+      </WorkspaceFileDownloadFrame>
+    );
+  }
+  return preview;
 }
 
 function AttachmentBlobPreview({

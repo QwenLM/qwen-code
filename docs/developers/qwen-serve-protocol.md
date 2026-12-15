@@ -625,6 +625,33 @@ Validation and authorization failures are synchronous HTTP errors using `{ "erro
 `daemon_status` advertises `GET /daemon/status`, the consolidated read-only
 operator diagnostic snapshot documented below.
 
+`daemon_status_lightweight` advertises lightweight polling options on
+`GET /daemon/status`:
+
+- `?detail=health` returns a compact health envelope with the exact same issue
+  rollup as `detail=summary`. Top-level fields are `v`, `detail`, `generatedAt`,
+  `status`, and `issues`; `daemon` is compacted to `pid`, `uptimeMs`, optional
+  `qwenCodeVersion`, and optional `runId`. On the ready runtime, `runtime`
+  carries `activity`, `memory.pressure`, `loadAdmission`, and `diskSpace` where
+  available, with `diskSpace.mounts` filtered to non-`ok` alerting mounts. It
+  omits `capabilities`, `limits`, `workspaces`, `security`, `full`, the other
+  `daemon` fields (`mode`, `workspaceCwd`, `logMode`, `logHealth`, `logIssues`,
+  `logDroppedRecords`, `logDroppedBytes`), all `runtime.memory` members except
+  `pressure`, `runtime.loading`, `runtime.error`, and the `runtime` members
+  `sessions`, `permissions`, `channel`, `channelWorker`, `channelWorkers`,
+  `transport`, `rateLimit`, `nativeScanner`, `perf`, `metrics`, and `process`.
+  Payload size is about 1 KB on a healthy
+  host and grows with issues and alerting mounts (each alerting mount adds its
+  full mount snapshot). The bootstrap app supports `detail=health` too, but its
+  health envelope carries `runtime.loading`, optional `error`, `activity`, and
+  optional `diskSpace` without `memory.pressure` or `loadAdmission`.
+- On the ready runtime, `?metricsSince=<timestampMs>` (strict non-negative
+  finite integer; invalid values return `400 invalid_metrics_since`) filters
+  `runtime.metrics.series` to buckets with `t > metricsSince` while keeping
+  `runtime.metrics` present so incremental pollers can merge new buckets into
+  a local 180-bucket window. The bootstrap app has no metrics ring: it validates
+  `metricsSince` but ignores it and never includes `runtime.metrics`.
+
 `daemon_update` advertises the process-global `GET /daemon/update`,
 `POST /daemon/update/prepare`, and `POST /daemon/update/restart` surface.
 
@@ -670,9 +697,11 @@ as `qwen autofix-pr status` lists them, read from the watches' files under
 the clone's main worktree (`.qwen/tmp`), each opened without following a link
 and without blocking. No lock is taken, GitHub is not asked, and no git
 command runs but `git worktree list`, which finds the clone. The answer is
-`{ v: 1, available, root?, now?, watches, unreadable? }`: `available` is false,
+`{ v: 1, available, reason?, root?, now?, watches, unreadable? }`: `available` is false,
 with no watches, when no git repository is found for the workspace (or git
-cannot run there), and `root` is the clone's main worktree, the same for two
+cannot run there); `reason: 'not-a-repository'` is present only when filesystem
+discovery confirmed no repository covers the workspace (a broken repository or
+enumeration failure omits it), and `root` is the clone's main worktree, the same for two
 workspaces of one clone. A watch carries the fields of `status` (Section 6.10
 of the `/autofix-pr` design) but `thisSession`, `worktreePath`, `pushTarget`,
 `gitTrusted` and `worktreeWork`; its `session` is the session that owns it,
@@ -975,6 +1004,13 @@ Read-only operator diagnostics. Unlike `/health`, this is a normal daemon API:
 it is registered after bearer auth and rate limiting, including on loopback
 binds. Query parameters:
 
+- `detail=health` returns the compact health envelope with the full issue
+  rollup and skips metrics collection (no `runtime.metrics`). On the ready
+  runtime it includes `runtime.activity`, `runtime.memory.pressure`,
+  `runtime.loadAdmission`, and `runtime.diskSpace` where available, and filters
+  `runtime.diskSpace.mounts` to non-`ok` alerting mounts; on the bootstrap app
+  it carries `runtime.loading`, optional `error`, `activity`, and optional
+  `diskSpace` without `memory.pressure` or `loadAdmission`.
 - `detail=summary` (default) reads only in-memory daemon state.
 - `detail=full` also includes live session diagnostics, ACP connection
   diagnostics, auth device-flow counts, and workspace status sections.
@@ -985,6 +1021,14 @@ binds. Query parameters:
   Everything else in the envelope — `status`, `issues`, `runtime.loadAdmission`,
   `runtime.diskSpace` and the cheap counters — is unchanged.
 - `metrics=1`, `metrics=true`, or omitting `metrics` keeps `runtime.metrics`.
+- `metricsSince=<timestampMs>` (ready runtime only; strict non-negative safe
+  integer matching `/^\d+$/`; invalid values return `400` with
+  `{ "code": "invalid_metrics_since" }`) filters `runtime.metrics.series` to
+  buckets with `t > metricsSince` while keeping `runtime.metrics` present
+  (with `series: []` when no newer bucket has closed) whenever metrics
+  collection is active. The bootstrap app accepts a valid `metricsSince` but
+  has no metrics ring, so it ignores the value and returns no
+  `runtime.metrics`.
 - any other `metrics` value returns `400 { "code": "invalid_metrics" }`.
 
 `metrics` composes with `detail`: `?detail=full&metrics=0` still returns the
@@ -3027,7 +3071,12 @@ names only; clients must not expect skill bodies or paths over this route.
 }
 ```
 
-This route is a read-only out-of-band snapshot. It is intentionally not a
+This route is a read-only out-of-band snapshot. Both `GET /session/:id/tasks`
+and `GET /session/:id/stats` emit deterministic weak `ETag` validators with
+`Cache-Control: private, no-cache` and return `304 Not Modified` on matching
+`If-None-Match` (excluding wall-clock derived fields `now`, running-task
+`runtimeMs`, and `durationMs` from the digest so steady-state polls revalidate
+without resending full JSON bodies). It is intentionally not a
 prompt and can be queried while the session is streaming. Agent, shell, and
 monitor registry entries contain only whitelisted metadata; controllers,
 timers, offsets, pending messages, and raw registry objects are never
@@ -4014,7 +4063,7 @@ Read independently paginated session catalogs for several registered workspaces 
 }
 ```
 
-`workspaces` is an ordered array of 1–20 `{ workspace, cursor?, etag? }` entries, or `"all"` to select all public registered workspaces. Selectors resolve as exact ids before canonical absolute paths. `all` excludes internal Conversations and removed entries, includes temporarily unavailable entries, and fails if more than 20 entries would be selected; callers must then split explicit selections. An empty public registry returns an empty result. Explicit internal selectors return an entry error without booting the internal runtime. The optional `etag` is the weak validator returned by the previous full response for the same workspace, cursor, filters, page size, sort, archive state, and `includeGroups` value; it is limited to 256 characters. The validator hashes the canonical member representation independent of whether `workspace` was addressed by id or canonical cwd, and wildcard `"*"` is ignored rather than emitting a synthetic 304. Omit it when that exact member representation has not been read before. Older daemons reject the additive field, so clients learning validators must not send them speculatively to a daemon that has never returned one.
+`workspaces` is an ordered array of 1–64 `{ workspace, cursor?, etag? }` entries, or `"all"` to select all public registered workspaces. Selectors resolve as exact ids before canonical absolute paths. `all` excludes internal Conversations and removed entries, includes temporarily unavailable entries, and fails if more than 64 entries would be selected; callers must then split explicit selections. An empty public registry returns an empty result. Explicit internal selectors return an entry error without booting the internal runtime. The optional `etag` is the weak validator returned by the previous full response for the same workspace, cursor, filters, page size, sort, archive state, and `includeGroups` value; it is limited to 256 characters. The validator hashes the canonical member representation independent of whether `workspace` was addressed by id or canonical cwd, and wildcard `"*"` is ignored rather than emitting a synthetic 304. Omit it when that exact member representation has not been read before. Older daemons reject the additive field, so clients learning validators must not send them speculatively to a daemon that has never returned one.
 
 Shared `options` accept `size` (integer 1–100, default 20), `archiveState`, `view`, `group`, `parentSessionId`, `sourceType`, and `sourceId` with the existing list filters and combinations. `group` and `parentSessionId` are limited to 256 characters. `includeGroups` defaults to false. Each workspace has its own cursor. Batch default pages use activity ordering and opaque cursors, including for live-only sessions; these cursors are not interchangeable with the persisted list cursors described above. Continue with that entry's returned `cwd` and `nextCursor`, preserving the filters. There is no global sort or global pagination cursor.
 
@@ -4077,9 +4126,9 @@ The route cold-loads each selected session through the same restore core as `POS
 
 ### `POST /sessions/live-state`
 
-Read live-state snapshots for 1–20 explicitly selected registered workspaces in one request. The strict body is `{ "workspaces": ["workspace-id", "/absolute/workspace/path"] }`; selectors resolve as exact workspace ids before canonical absolute paths. The response is `{ "workspaces": [...] }` in request order. Each successful entry includes its original `workspace` selector, canonical `workspaceId` and `cwd`, plus the same `v: 1`, `catalogVersion`, and complete `sessions` snapshot as the single-workspace route below. The snapshots are independent; there is no cross-workspace atomicity or merged session feed. Both routes share catalog-version exposure and cache invalidation, so alternating between them preserves the single-workspace catalog reconciliation contract. A valid batch returns HTTP 200 and `Cache-Control: no-store` even if some entries fail.
+Read live-state snapshots for 1–100 explicitly selected registered workspaces in one request (advertised via `GET /capabilities` as `limits.maxSessionLiveStateBatchWorkspaces`; older daemons cap at 20). The strict body is `{ "workspaces": ["workspace-id", "/absolute/workspace/path"] }`; selectors resolve as exact workspace ids before canonical absolute paths. The response is `{ "workspaces": [...] }` in request order. Each successful entry includes its original `workspace` selector, canonical `workspaceId` and `cwd`, plus the same `v: 1`, `catalogVersion`, and complete `sessions` snapshot as the single-workspace route below. The snapshots are independent; there is no cross-workspace atomicity or merged session feed. Both routes share catalog-version exposure and cache invalidation, so alternating between them preserves the single-workspace catalog reconciliation contract. A valid batch returns HTTP 200 and `Cache-Control: no-store` even if some entries fail.
 
-Each failed entry contains `workspace`, optional resolved `workspaceId` and `cwd`, and `error: { code, message, status }` without a successful empty `sessions` list. Unknown, internal, or removed selectors return `404 workspace_not_found`; unavailable or replaced runtime generations return `503 workspace_runtime_unavailable`; untrusted primary or secondary workspaces return `403 untrusted_workspace`; unexpected bridge failures return `500 session_live_state_failed`. A successful entry exceeding 512 KiB returns `413 live_state_response_too_large`. Invalid envelopes, extra keys, empty arrays, more than 20 selectors, and selectors longer than 4096 characters return HTTP 400 `invalid_session_live_state_batch_request` before any bridge reads. The route reads only each selected active runtime's in-memory bridge, never persisted catalogs or ACP children; member reads run sequentially, and the POST is charged to the daemon read rate-limit tier.
+Each failed entry contains `workspace`, optional resolved `workspaceId` and `cwd`, and `error: { code, message, status }` without a successful empty `sessions` list. Unknown, internal, or removed selectors return `404 workspace_not_found`; unavailable or replaced runtime generations return `503 workspace_runtime_unavailable`; untrusted primary or secondary workspaces return `403 untrusted_workspace`; unexpected bridge failures return `500 session_live_state_failed`. A successful entry exceeding 512 KiB returns `413 live_state_response_too_large`. Invalid envelopes, extra keys, empty arrays, more than 100 selectors, and selectors longer than 4096 characters return HTTP 400 `invalid_session_live_state_batch_request` before any bridge reads. The route reads only each selected active runtime's in-memory bridge, never persisted catalogs or ACP children; member reads run sequentially, and the POST is charged to the daemon read rate-limit tier.
 
 ### `GET /workspaces/:workspace/sessions/live-state`
 
@@ -4666,7 +4715,7 @@ independent per-thread conversations, create sessions with
 
 ### `POST /session/:id/sub-sessions`
 
-A person sends a prompt from the page of session `:id` to a new session or any existing one, in its own workspace or another registered one (capability `session_sub_session_send`). The daemon runs it as a `sent` launch of `create_sub_session` with `:id` as the caller: the same trust and cap checks, and the same completion notification, which `:id` takes as a turn of its own. Unlike the tool, picking the workspace is the approval, so nothing is asked separately; the target keeps its own approval mode; and the delegation depth limit does not apply. As with the tool, any session but `:id` itself can be the target, keeping its own parent and source.
+A person sends a prompt from the page of session `:id` using `session_sub_session_send`. A send queues a turn and reports its result to the open session. On the same daemon, a person can select any other active session in a trusted workspace or start a new session. Choosing the workspace approves that local send, the target keeps its own approval mode and the delegation depth limit does not apply.
 
 ```bash
 curl -X POST http://127.0.0.1:4170/session/$SID/sub-sessions \
@@ -4676,16 +4725,36 @@ curl -X POST http://127.0.0.1:4170/session/$SID/sub-sessions \
 ```
 
 - `prompt` (required): non-empty, at most the `create_sub_session` prompt limit.
-- `workspace`: a registered, trusted workspace path or id. Absent means the caller's own workspace.
-- `targetSessionId`: an existing session to send to instead of starting a new one. Pass `workspace` too when it lives in another workspace.
+- `daemon` names a link configured on the sending daemon. Omit it for a local send.
+- `workspace` names a trusted workspace by path or ID. A linked send requires a workspace on the target daemon. A local send defaults to the caller's workspace.
+- `targetSessionId` requests a follow-up. On a linked daemon, use the full UUID of a child started with the same grant and caller session.
 
-The response carries `sessionId`, `workspaceCwd` when the session runs in another workspace, and `taskId` when the completion's task id is not the session id (a follow-up). Errors: `400` (`invalid_sub_session_prompt`, `invalid_sub_session_workspace`, `invalid_sub_session_target`), `409 sub_session_send_refused` with the launcher's reason (an untrusted or unknown workspace, an unknown session, `:id` itself as the target, a cap, or a caller that does not record its chat), `501 sub_session_send_unavailable` for a session whose runtime cannot start sub-sessions, and the usual owner-route errors (standalone sessions are refused).
+Before sending `daemon`, check that the sending daemon advertises `session_sub_session_send_daemon` in `GET /capabilities`. Older daemons can ignore the field and send locally. Use a TypeScript SDK that supports the option. Its `sendToSubSession` method checks the capability on each remote send. The target daemon applies the caller's approval mode and its own limits as for a linked tool call. Only the caller records that a person initiated the send.
 
-While the target runs, the send is listed in `GET /session/:id/tasks?includeSubSessions=true`.
+```ts
+const destination = { daemon: 'devbox', workspace: '/work/other' };
+const first = await client.sendToSubSession(sessionId, {
+  ...destination,
+  prompt: 'Summarize the open issues',
+});
+await client.sendToSubSession(sessionId, {
+  ...destination,
+  targetSessionId: first.sessionId,
+  prompt: 'Group them by priority',
+});
+```
+
+The `202` response includes `sessionId`, the destination `workspaceCwd` for cross-workspace sends and a distinct `taskId` for a follow-up. A linked send always returns `daemonLink`, `workspaceId`, `workspaceCwd`, `workspaceGeneration`, `sessionId` and `taskId`. The first task ID equals the child session ID. Use the task ID to match each subsequent notification to its turn.
+
+Malformed inputs return `400` with `invalid_sub_session_prompt`, `invalid_sub_session_daemon`, `invalid_sub_session_workspace` or `invalid_sub_session_target`. A refused launch returns `409 sub_session_send_refused` with the reason. A runtime that cannot start sub-sessions returns `501 sub_session_send_unavailable`. The usual owner checks apply, including the restriction on standalone sessions. If the connection drops, the target may already have received the prompt. Check its session before sending again.
+
+Use `GET /session/:id/tasks?includeSubSessions=true&includeRemoteSubSessions=true` to include linked sends. Omitting `includeRemoteSubSessions` keeps the list local.
 
 A destination workspace using the `consensus` permission policy returns `409 sub_session_send_refused` before launching work. Send the message directly from the destination session to use its consensus approvals.
 
-The message is written to `:id`'s conversation as an `agent_mention` record whose `_meta.qwenAgentMessage.sentTo` is `{ sessionId, workspaceCwd, title? }` (the target), without starting a turn. When the target's turn settles, `:id` receives the completion notification and runs a turn in which its model tells the person what the target replied; the notification's label is `<workspace> · <title>`, and `backgroundTask.fromSession` identifies `{ sessionId, workspaceCwd }` for the target. The prompt the target receives carries `{ type: "source", sessionId, workspaceCwd, title? }` (the caller) among `_meta.inputAnnotations` on its `user_message_chunk`, live and on replay; the model's `create_sub_session` launches carry it too. The TypeScript SDK exposes the sender on normalized delta metadata as `sourceAnnotation` and keeps `inputAnnotations` for reference annotations.
+The caller records an `agent_mention` with `_meta.qwenAgentMessage.sentTo` containing `{ sessionId, workspaceCwd, title? }` without starting a turn. A linked destination's title includes the link name. When the target finishes, the caller receives a completion notification and runs a turn to relay the response. Local notifications use `backgroundTask.fromSession` to identify the target. Linked notifications use a remote session link with the workspace ID and generation.
+
+The target receives the caller's `{ type: "source", sessionId, workspaceCwd, title? }` among `_meta.inputAnnotations` on its `user_message_chunk`, live and on replay. The model's `create_sub_session` launches carry it too. The TypeScript SDK exposes the sender on normalized delta metadata as `sourceAnnotation` and keeps `inputAnnotations` for reference annotations.
 
 ### `DELETE /session/:id`
 
