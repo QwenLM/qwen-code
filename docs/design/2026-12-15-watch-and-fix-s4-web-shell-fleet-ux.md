@@ -61,7 +61,7 @@ Today's Watch & Fix UX breaks down under fleet scale in four ways:
 - Uses `createDaemonRestRequest` (inheriting Bearer auth, transport, and timeout behavior; HTTP 404/405/501 does not trip daemon availability offline).
 - **Slice 1 start contract:**
   - `POST /workspaces/:ws/sessions/:sid/autofix-pr/start`
-  - JSON body: `{ prUrl, prNumber, mode, autonomous, auditOnStart }` where `autonomous = (mode === 'auto')`.
+  - JSON body: `{ prUrl, prNumber, mode, autonomous, auditOnStart }`, matching Slice 1's strict schema: `mode` is the workspace-placement strategy (`'auto'` → `--auto-workspace --watch`), while the persisted `Auto` / `Ask` preference controls `autonomous` (`auto` → `true`, `ask` → `false`, confirm each round). The UI preference is never sent as `mode: 'ask'`, which Slice 1 rejects with HTTP 400.
   - `2xx` returns `{ ok: true, transport: 'rest', queued }`.
   - `404` / `405` / `501` returns `{ ok: false, unsupported: true }` so the caller falls back cleanly; a `404` whose body names `workspace_not_found` or `session_not_found` is instead a per-target error (`unsupported: false`) so it cannot latch the route probe.
   - Other HTTP/network errors return `{ ok: false, unsupported: false, error }` and surface to the user.

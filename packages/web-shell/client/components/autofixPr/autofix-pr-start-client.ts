@@ -14,7 +14,6 @@ import type {
 import {
   parseAutofixPrFleetSnapshot,
   type AutofixPrFleetSnapshot,
-  type WatchFleetMode,
 } from './watch-fleet-model';
 
 export type DaemonRestRequestFn = (
@@ -22,12 +21,14 @@ export type DaemonRestRequestFn = (
   init?: RequestInit,
 ) => Promise<Response>;
 
+export type AutofixPrStartWorkspaceMode = 'auto' | 'in_place' | 'worktree';
+
 export interface StartWatchRestInput {
   workspaceSelector: string;
   sessionId: string;
   prUrl: string;
   prNumber: number;
-  mode: WatchFleetMode;
+  mode: AutofixPrStartWorkspaceMode;
   autonomous: boolean;
   auditOnStart: boolean;
 }

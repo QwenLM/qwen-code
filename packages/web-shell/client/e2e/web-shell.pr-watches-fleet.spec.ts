@@ -468,7 +468,7 @@ test('desktop fleet controls: filters, non-preemptive batch watch, mode persiste
   ]);
   for (const post of state.startPosts) {
     expect(post.body).toMatchObject({
-      mode: 'ask',
+      mode: 'auto',
       autonomous: false,
       auditOnStart: true,
     });

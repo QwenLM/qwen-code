@@ -70,7 +70,7 @@ describe('autofix-pr-start-client', () => {
         sessionId: 'sess-1',
         prUrl: 'https://github.com/acme/widgets/pull/7',
         prNumber: 7,
-        mode: 'ask',
+        mode: 'auto',
         autonomous: false,
         auditOnStart: false,
       });

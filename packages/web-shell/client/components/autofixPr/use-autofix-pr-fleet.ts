@@ -333,7 +333,7 @@ export function useAutofixPrFleet({
         }
       }
 
-      const { mode, auditOnStart } = preferencesRef.current;
+      const { mode: watchMode, auditOnStart } = preferencesRef.current;
       const sessionId = request.sessionId?.trim();
       const workspaceSelector = resolveWorkspaceSelector(request);
 
@@ -344,8 +344,11 @@ export function useAutofixPrFleet({
             sessionId,
             prUrl: request.prUrl,
             prNumber: request.prNumber,
-            mode,
-            autonomous: mode === 'auto',
+            // Slice 1 `mode` selects workspace placement (`auto` requests
+            // `--auto-workspace --watch`); the Ask/Auto preference controls
+            // `autonomous` (unattended vs confirm-each-round), not placement.
+            mode: 'auto',
+            autonomous: watchMode === 'auto',
             auditOnStart,
           });
           if (restResult.ok) {

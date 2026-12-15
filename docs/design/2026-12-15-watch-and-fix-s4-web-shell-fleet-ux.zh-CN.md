@@ -61,7 +61,7 @@
 - 复用 `createDaemonRestRequest`（自动继承 Bearer 鉴权、transport 与超时；HTTP 404/405/501 不会触发 `DaemonAvailability` 误判离线）。
 - **Slice 1 启动契约：**
   - `POST /workspaces/:ws/sessions/:sid/autofix-pr/start`
-  - JSON body：`{ prUrl, prNumber, mode, autonomous, auditOnStart }`，其中 `autonomous = (mode === 'auto')`。
+  - JSON body：`{ prUrl, prNumber, mode, autonomous, auditOnStart }`，与 Slice 1 严格 zod 模式一致：`mode` 表示工作区落点策略（`'auto'` → `--auto-workspace --watch`），持久化的 `Auto` / `Ask` 偏好则只控制 `autonomous`（`auto` → `true`，`ask` → `false`，逐轮询问）；前端不再把偏好当作 `mode: 'ask'` 发送（Slice 1 会以 HTTP 400 拒绝）。
   - `2xx` 返回 `{ ok: true, transport: 'rest', queued }`。
   - `404` / `405` / `501` 返回 `{ ok: false, unsupported: true }` 交由调用方平滑回退；响应体指明 `workspace_not_found` 或 `session_not_found` 的 `404` 则按单目标错误处理（`unsupported: false`），不会把整页路由探测 latch 成不支持。
   - 其他 HTTP 或网络错误返回 `{ ok: false, unsupported: false, error }` 并如实提示。

@@ -937,4 +937,45 @@ describe('useAutofixPrFleet', () => {
     });
     expect(getFleet).toHaveBeenCalledTimes(1);
   });
+
+  it('maps the Ask preference to autonomous:false while keeping the valid auto workspace mode', async () => {
+    const startWatch = vi.fn().mockResolvedValue({ ok: true, queued: false });
+    const startClient: AutofixPrStartClient = {
+      startWatch,
+      getFleet: vi.fn().mockResolvedValue({ supported: false, snapshot: null }),
+      pauseFleet: vi.fn(),
+      resumeFleet: vi.fn(),
+    };
+    const hook = mountHook({
+      enabled: true,
+      activeView: true,
+      startClient,
+      workspaces: [{ id: 'ws-alpha', cwd: '/repo', primary: true }],
+      reloadWatches: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInSession: vi.fn().mockResolvedValue(undefined),
+      fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+    });
+    await flush();
+
+    act(() => {
+      hook.current.setMode('ask');
+      hook.current.setAuditOnStart(true);
+    });
+    await act(async () => {
+      await hook.current.startWatchNonPreemptive({
+        prNumber: 401,
+        prUrl: 'https://github.com/acme/widgets/pull/401',
+        sessionId: 'sess-401',
+        workspaceId: 'ws-alpha',
+        fallbackPrompt: '/autofix-pr 401',
+      });
+    });
+    expect(startWatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: 'auto',
+        autonomous: false,
+        auditOnStart: true,
+      }),
+    );
+  });
 });
