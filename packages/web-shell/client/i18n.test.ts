@@ -1756,6 +1756,24 @@ describe('PR attention catalog parity', () => {
     }
   });
 
+  it('pins the renamed button and session-menu labels in every locale', () => {
+    const expected = {
+      en: ['Watch and fix', 'Watch and fix PR #42 in this session'],
+      'zh-CN': ['监视并修复', '在本会话中监视并修复 PR #42'],
+      'zh-TW': ['監視並修復', '在本會話中監視並修復 PR #42'],
+      ru: [
+        'Следить и исправлять',
+        'Следить за PR #42 и исправлять его в этой сессии',
+      ],
+      ar: ['مراقبة وإصلاح', 'راقب طلب السحب #42 وأصلحه في هذه الجلسة'],
+    } as const;
+    for (const [language, [button, menu]] of Object.entries(expected)) {
+      const t = getTranslator(language as keyof typeof expected);
+      expect(t('autofixPr.action.start')).toBe(button);
+      expect(t('autofixPr.menu.start', { number: 42 })).toBe(menu);
+    }
+  });
+
   it('pins exact pending-checks wording and cross-surface dialog alignment across all five locales (R2-1, R1-1)', () => {
     const expectedPendingLabels = {
       en: 'Checks pending',
