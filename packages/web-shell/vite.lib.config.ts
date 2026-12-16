@@ -441,6 +441,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-status-controls-messages.transcript-stub.ts',
     ],
     [
+      './client/components/oauth-session-messages.ts',
+      './client/components/oauth-session-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/daemon-status-messages.ts',
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
     ],
