@@ -19,7 +19,6 @@ use crate::catalog::{cmd_scan_catalog_to, cmd_scan_project_ids_to, DEFAULT_MAX_F
 use crate::dir_fingerprint::{cmd_dir_fingerprint_with_io, DEFAULT_DIR_FINGERPRINT_MAX_FILES};
 use crate::json::{write_json_str, JsonParser};
 use crate::ledger::cmd_aggregate_token_ledger_to;
-use crate::platform::default_threads;
 use crate::pr_commands::cmd_scan_pr_commands_with_io;
 use crate::prompt_time::{
     cmd_scan_prompt_time_with_io, PromptTimeScanError, DEFAULT_MAX_INDEX_BYTES,
@@ -76,9 +75,11 @@ pub(crate) fn cmd_worker(explicit_threads: Option<usize>, source_sha256: &str) -
     let pool_threads = explicit_threads
         .map(|n| n.clamp(1, 32))
         .unwrap_or_else(default_worker_threads);
+    // Keep the inner compute pool within the dispatcher pool size so the two
+    // default pools stay at 1 + 8 + 7 OS threads instead of 1 + 8 + 15.
     let total_budget = explicit_threads
         .map(|n| n.clamp(1, 32))
-        .unwrap_or_else(|| default_threads().max(pool_threads));
+        .unwrap_or(pool_threads);
     let stdin = io::stdin();
     let reader = BufReader::with_capacity(64 * 1024, stdin.lock());
     let writer = io::stdout();
@@ -715,7 +716,9 @@ fn worker_thread_main<W: Write + Send>(runtime: Arc<WorkerRuntime<W>>) {
         };
 
         runtime.remove_active(id);
-        runtime.pending_tasks.fetch_sub(1, Ordering::Relaxed);
+        if runtime.pending_tasks.fetch_sub(1, Ordering::AcqRel) == 1 {
+            crate::platform::trim_heap();
+        }
 
         if runtime.sink.is_broken() {
             runtime.cancel_all();

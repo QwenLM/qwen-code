@@ -546,6 +546,10 @@ class PersistentScannerWorker {
       child = spawn(this.binaryPath, args, {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
+        env: {
+          ...process.env,
+          MALLOC_ARENA_MAX: process.env['MALLOC_ARENA_MAX'] || '2',
+        },
       });
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
