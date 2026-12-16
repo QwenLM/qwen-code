@@ -7,10 +7,7 @@
 import type { Argv, CommandModule } from 'yargs';
 import { t } from '../i18n/index.js';
 import { authCommandMetadata } from './auth-command-metadata.js';
-import {
-  commandMetadata,
-  isUsageCommandAvailable,
-} from './command-metadata.js';
+import { commandMetadata } from './command-metadata.js';
 
 interface RegistrationMetadata {
   command: string;
@@ -28,7 +25,7 @@ const updateMetadata = {
 export async function registerTopLevelCommands(
   parser: Argv,
   rawArgv: readonly string[],
-): Promise<{ usageEnabled: boolean }> {
+): Promise<void> {
   // Keep yargs builders synchronous so validation retains its .fail() path.
   const eager = rawArgv.some((arg) => arg.includes('get-yargs-completions'));
 
@@ -97,14 +94,7 @@ export async function registerTopLevelCommands(
   await register(updateMetadata, () =>
     import('./update.js').then((module) => module.updateCommand),
   );
-  const usageEnabled = await isUsageCommandAvailable();
-  if (usageEnabled) {
-    await register(commandMetadata.usage, () =>
-      import('./usage.js').then((module) => module.usageCommand),
-    );
-  }
   await register(commandMetadata.sandbox, () =>
     import('./sandbox.js').then((module) => module.sandboxCommand),
   );
-  return { usageEnabled };
 }

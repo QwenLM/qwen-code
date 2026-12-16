@@ -4,13 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export async function isUsageCommandAvailable(): Promise<boolean> {
-  const { QwenSubscriptionSession } = await import(
-    '@qwen-code/qwen-code-core/qwen/subscription-session.js'
-  );
-  return new QwenSubscriptionSession().isSignedIn();
-}
-
 export const commandMetadata = {
   mcp: {
     command: 'mcp',
@@ -69,10 +62,6 @@ export const commandMetadata = {
   update: {
     command: 'update',
     describe: 'Check for Qwen Code updates and install if available',
-  },
-  usage: {
-    command: 'usage',
-    describe: 'Show weekly Qwen Subscription quota as JSON',
   },
   sandbox: {
     command: 'sandbox [cmd...]',

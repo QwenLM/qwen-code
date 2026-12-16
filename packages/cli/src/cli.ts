@@ -24,7 +24,6 @@ import {
   TOP_LEVEL_HELP_OPTIONS,
   TOP_LEVEL_USAGE,
 } from './config/top-level-options.js';
-import { isUsageCommandAvailable } from './commands/command-metadata.js';
 import { clearInheritedPeerMessagingEnv } from './peerMessaging/env.js';
 import { normalizeServeFastPathArgv } from './utils/serve-fast-path-argv.js';
 import { initStartupProfiler } from './utils/startupProfiler.js';
@@ -87,7 +86,6 @@ export const TOP_LEVEL_COMMANDS = [
   ['daemon <command>', 'Inspect and control local qwen serve daemons'],
   ['sessions <command>', 'Manage Qwen Code sessions'],
   ['update', 'Check for Qwen Code updates and install if available'],
-  ['usage --json', 'Show weekly Qwen Subscription quota as JSON'],
 ] as const;
 
 export const MCP_COMMANDS = [
@@ -317,8 +315,6 @@ async function buildTopLevelHelpParser() {
   );
 
   for (const [command, description] of TOP_LEVEL_COMMANDS) {
-    if (command === 'usage --json' && !(await isUsageCommandAvailable()))
-      continue;
     parser.command(command, description);
   }
 

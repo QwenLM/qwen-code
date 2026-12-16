@@ -23,11 +23,6 @@ model request budget mapping, language headers and other clients unchanged.
 - Show the plan, remaining percentage, and local reset time from epoch milliseconds.
   Identify pending estimates and exhaustion (`lowCredits.zeroCredits`). A missing
   field or failed request shows a dash without blocking other statistics.
-- In `commands/usage.ts`, support `qwen usage --json` for scripts using the saved
-  subscription login. Without that login, omit the command from help and
-  completion and parse `usage` as an ordinary prompt. For a signed-in query,
-  emit the validated quota fields without email or tokens.
-  Fail on stderr with nonzero status. Never start a model request.
 - In `subscription-models.ts` and `modelRegistry.ts`, carry `default_effort`
   with the advertised levels through model and scene refreshes. Honor explicit
   choices first. If the default is absent or unsupported, prefer medium, then
@@ -40,5 +35,5 @@ model request budget mapping, language headers and other clients unchanged.
 
 Exercise both renderers with and without a subscription. Check tab order, account
 changes, missing fields, pending and exhausted states, and retry after failure.
-Check JSON success and failure without inference. Test both catalog refresh
-directions, an old cache, and explicit effort overrides. No open design questions.
+Test both catalog refresh directions, an old cache, and explicit effort overrides.
+No open design questions.
