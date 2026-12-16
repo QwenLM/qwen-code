@@ -4642,7 +4642,7 @@ describe('Vim composer ownership', () => {
       () => createVimBuffer(() => liveBuffer.current!),
       [],
     );
-    const { handleInput, vimModeEnabled } = useVim(
+    const { handleInput, vimModeEnabled, mode } = useVim(
       buffer,
       (text) => {
         void composer.current?.submitDraft?.(text);
@@ -4655,7 +4655,12 @@ describe('Vim composer ownership', () => {
         onSubmit={() => true}
         {...props}
         composerHandle={composer}
-        vim={{ buffer: liveBuffer, handleInput, enabled: vimModeEnabled }}
+        vim={{
+          buffer: liveBuffer,
+          handleInput,
+          enabled: vimModeEnabled,
+          mode,
+        }}
       />
     );
   }
@@ -4997,6 +5002,21 @@ describe('Vim composer ownership', () => {
     );
     expect(currentEditor().plainText).toBe('note\n\nNEXT');
     expect(screen.getByText('📎 owned-before-enter.png')).toBeTruthy();
+  });
+
+  it('leaves a NORMAL-mode edited buffer on its last character', async () => {
+    mocks.state.editExternally.mockImplementation((text, options) => {
+      options.beforeLaunch();
+      return text + 'ed';
+    });
+    renderVim();
+    await typeText('ibase');
+    await pressKey('escape');
+    await pressKey('x', true);
+    expect(currentBuffer().text).toBe('baseed');
+    expect(currentBuffer().cursor).toEqual([0, 5]);
+    await typeText('x');
+    expect(currentBuffer().text).toBe('basee');
   });
 
   it('INSERT consumes unmapped controls and a release event cannot repeat a Vim edit', async () => {

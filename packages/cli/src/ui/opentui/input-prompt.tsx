@@ -262,6 +262,7 @@ export interface InputPromptProps {
     buffer: RefObject<VimBuffer | null>;
     handleInput: (key: Key) => boolean;
     enabled: boolean;
+    mode?: 'NORMAL' | 'INSERT';
   };
   /** Submitted prompts (chronological) feeding history navigation. */
   userMessages: readonly string[];
@@ -363,6 +364,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
   }, [focus]);
   const scrollCursorBefore = useRef<number | null>(null);
   const vimModeEnabled = props.vim?.enabled ?? false;
+  const vimMode = props.vim?.mode;
   const userMessagesRef = useRef(userMessages);
   userMessagesRef.current = userMessages;
   // Read through a ref inside refreshCompletion so recency updates never
@@ -1453,7 +1455,18 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
         after !== before
       ) {
         replaceText(after);
-        bufferRef.current.moveToOffset(cpLen(bufferRef.current.text));
+        if (vimMode === 'NORMAL') {
+          const [row, col] = bufferRef.current.cursor;
+          bufferRef.current.moveToOffset(
+            logicalPosToOffset(
+              bufferRef.current.lines,
+              row,
+              Math.max(0, col - 1),
+            ),
+          );
+        } else {
+          bufferRef.current.moveToOffset(cpLen(bufferRef.current.text));
+        }
         restoredProvenanceRef.current = null;
         historyRestoredTextRef.current = null;
         setTextVersion((v) => v + 1);
@@ -1476,7 +1489,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
         }
       }
     }
-  }, [props.preferredEditor, renderer, onNotice, replaceText]);
+  }, [props.preferredEditor, renderer, onNotice, replaceText, vimMode]);
 
   const voiceInput = usePromptVoiceInput({
     ...props.voice,

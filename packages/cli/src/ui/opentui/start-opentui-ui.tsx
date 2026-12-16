@@ -628,6 +628,7 @@ function OpenTuiEntryApp({
         handleInput: (key) =>
           Boolean(vimComposerBuffer.current) && handleVimInput(key),
         enabled: vimEnabled,
+        mode: vimEnabled ? vimMode : undefined,
       }}
       promptSuggestion={promptSuggestion}
       onPromptSuggestionDismiss={dismissPromptSuggestion}

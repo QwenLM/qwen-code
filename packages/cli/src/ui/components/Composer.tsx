@@ -36,7 +36,7 @@ export const Composer = ({ footerRef }: ComposerProps) => {
     config.getAuthType() === AuthType.QWEN_SUBSCRIPTION;
   const uiActions = useUIActions();
   const showInput = uiState.isInputActive || uiState.isStatusLineDialogOpen;
-  const { vimEnabled } = useVimModeState();
+  const { vimEnabled, vimMode } = useVimModeState();
   const modBand = useModBand(config);
 
   const {
@@ -155,6 +155,7 @@ export const Composer = ({ footerRef }: ComposerProps) => {
           onTabConsumerChange={handleTabConsumerChange}
           focus={!uiState.isStatusLineDialogOpen}
           vimHandleInput={uiActions.vimHandleInput}
+          vimMode={vimEnabled ? vimMode : undefined}
           isEmbeddedShellFocused={uiState.embeddedShellFocused}
           placeholder={
             vimEnabled

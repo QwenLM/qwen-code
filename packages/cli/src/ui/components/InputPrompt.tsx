@@ -175,6 +175,7 @@ export interface InputPromptProps {
    */
   onTabConsumerChange?: (active: boolean) => void;
   vimHandleInput?: (key: Key) => boolean;
+  vimMode?: 'NORMAL' | 'INSERT';
   isEmbeddedShellFocused?: boolean;
   /** Prompt suggestion text to display after response completes */
   promptSuggestion?: string | null;
@@ -215,6 +216,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
   onSuggestionsVisibilityChange,
   onTabConsumerChange,
   vimHandleInput,
+  vimMode,
   isEmbeddedShellFocused,
   promptSuggestion,
   onPromptSuggestionDismiss,
@@ -2498,6 +2500,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
         isActive={!isEmbeddedShellFocused && !uiState.isStatusLineDialogOpen}
         renderLine={renderLineWithHighlighting}
         mouseEnabled={mouseInteractionsEnabled}
+        vimMode={vimMode}
       />
       {shouldShowSuggestions && (
         <Box marginLeft={2} marginRight={2}>
