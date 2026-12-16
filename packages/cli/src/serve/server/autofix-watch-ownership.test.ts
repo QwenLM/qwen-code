@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createAutofixWatchReconciler } from './autofix-watch-reconciler.js';
 import { listAutofixPrWatches } from '../routes/autofix-pr-watches.js';
@@ -24,6 +24,7 @@ import {
   disableAutofixWatch,
   listAutofixWatchIntents,
   observeAutofixWatch,
+  peekRegisteredAutofixOwner,
   readAutofixWatch,
   registerAutofixWatch,
 } from './autofix-watch-ownership.js';
@@ -32,7 +33,14 @@ import {
   createPrWatchDrainState,
   runPrWatchDrainTick,
 } from './pr-watch-drain.js';
-import { writePrWatchState, readPrWatchState } from './pr-watch-store.js';
+import {
+  buildPrWatchOwnerRecord,
+  defaultPrWatchDir,
+  prWatchFileKey,
+  prWatchOwnerPath,
+  readPrWatchState,
+  writePrWatchState,
+} from './pr-watch-store.js';
 import {
   resolvePrWatchSubscription,
   resolveSessionPrWatchConfig,
@@ -238,6 +246,7 @@ it('reconstructs native ownership after restart without cron, respects the lease
     status: 'present',
     nativeWorkspaceId: 'ws',
     lastCheck: expect.any(String),
+    boundAt: expect.any(String),
   });
   expect(service.evidence({ ...watch, session: 'other' }, listing.root!)).toBe(
     'unknown',
@@ -313,22 +322,25 @@ it('retries a failed native turn and does not acknowledge signals arriving durin
   await idle();
   await tick('b');
   expect(admit).toHaveBeenCalledTimes(1);
-  const realNow = Date.now();
-  const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(realNow + 120_000);
-  try {
-    await tick('b');
-    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2));
-    expect(admit.mock.calls[1][3]).toBe(admit.mock.calls[0][3]);
-    await tick('c', 'c1');
-    finish();
-    await idle();
-    await tick('c', 'c1');
-    await idle();
-    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(3));
-    expect(admit.mock.calls[2][3]).not.toBe(admit.mock.calls[1][3]);
-  } finally {
-    nowSpy.mockRestore();
+  // Advance past the persisted retry backoff without forging Date.now() ahead
+  // of real filesystem mtime (which proper-lockfile uses for staleness checks).
+  const intentStoreDir = `${defaultPrWatchDir()}-autofix`;
+  const saved = await readPrWatchState(intentStoreDir, pr);
+  expect(saved.kind).toBe('state');
+  if (saved.kind === 'state' && saved.state.autofixRetry) {
+    saved.state.autofixRetry.nextAt = new Date(Date.now() - 1000).toISOString();
+    await writePrWatchState(intentStoreDir, pr, saved.state);
   }
+  await tick('b');
+  await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2));
+  expect(admit.mock.calls[1][3]).toBe(admit.mock.calls[0][3]);
+  await tick('c', 'c1');
+  finish();
+  await idle();
+  await tick('c', 'c1');
+  await idle();
+  await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(3));
+  expect(admit.mock.calls[2][3]).not.toBe(admit.mock.calls[1][3]);
 });
 
 it('does not consume a pending edge when the owner is busy at admission', async () => {
@@ -511,4 +523,111 @@ it('wires native observation with the global driver off and excludes the PR from
   expect(admitPrompt).not.toHaveBeenCalled();
   const after = await readPrWatchState(drain.watchDir, pr);
   expect(after.kind === 'state' && !after.state.pending).toBe(true);
+});
+
+it('tracks peekRegisteredAutofixOwner, blocks ineligible lineage, enforces take-over local cleanup and retires old tasks', async () => {
+  const { input, state, save } = await fixture(false);
+  const prKey = prWatchFileKey(pr);
+  expect(peekRegisteredAutofixOwner(prKey)).toBeUndefined();
+  await registerAutofixWatch(input);
+  expect(peekRegisteredAutofixOwner(prKey)).toEqual({
+    workspaceId: 'ws',
+    sessionId,
+    task,
+    scheduler: 'native',
+  });
+
+  // Ineligible caller with sourceId cannot register or disable.
+  const otherSessionId = randomUUID();
+  const originalGetSummary = input.runtime.bridge.getSessionSummary;
+  const sourceIdSummary = {
+    workspaceCwd: dir,
+    sessionId: otherSessionId,
+    sourceType: 'default',
+    sourceId: 'scheduled_task_run:t1',
+  };
+  input.runtime.bridge.getSessionSummary = ((id: string) =>
+    id === otherSessionId
+      ? sourceIdSummary
+      : originalGetSummary(id)) as typeof originalGetSummary;
+  await expect(
+    disableAutofixWatch({
+      ...input,
+      sessionId: otherSessionId,
+      takeOver: true,
+    }),
+  ).rejects.toThrow();
+
+  // Legitimate peer session cannot take-over disable while local state is still live.
+  const peerSessionId = randomUUID();
+  const peerSummary = {
+    workspaceCwd: dir,
+    sessionId: peerSessionId,
+    sourceType: 'default',
+  };
+  input.runtime.bridge.getSessionSummary = ((id: string) =>
+    id === peerSessionId
+      ? peerSummary
+      : originalGetSummary(id)) as typeof originalGetSummary;
+  await expect(
+    disableAutofixWatch({
+      ...input,
+      sessionId: peerSessionId,
+      takeOver: true,
+    }),
+  ).rejects.toThrow();
+
+  // After local cleanup ends the watch, peer session takeOver disable succeeds.
+  await rm(autofixPrPaths(dir, 42).statePath, { force: true });
+  await disableAutofixWatch({
+    ...input,
+    sessionId: peerSessionId,
+    takeOver: true,
+  });
+  expect(peekRegisteredAutofixOwner(prKey)).toBeUndefined();
+  expect((await readAutofixWatch(pr))?.disabled).toBe(true);
+
+  // Replaying the retired task is rejected, while a new task from peerSessionId succeeds.
+  const nextTask = 'abcdef012345';
+  state.sessionId = peerSessionId;
+  state.watch = { ...state.watch, task };
+  await save();
+  await expect(
+    registerAutofixWatch({ ...input, sessionId: peerSessionId, task }),
+  ).rejects.toThrow();
+  state.watch = { ...state.watch, task: nextTask };
+  await save();
+  await registerAutofixWatch({
+    ...input,
+    sessionId: peerSessionId,
+    task: nextTask,
+  });
+  expect(peekRegisteredAutofixOwner(prKey)).toEqual({
+    workspaceId: 'ws',
+    sessionId: peerSessionId,
+    task: nextTask,
+    scheduler: 'native',
+  });
+});
+
+it('defers round delivery when another daemon holds the cross-process PR lease', async () => {
+  const { input, tick, admit, idle } = await fixture(false);
+  await registerAutofixWatch(input);
+  const leaseDir = join(
+    `${defaultPrWatchDir()}-autofix`,
+    'leases',
+    createHash('sha1').update(prWatchFileKey(pr)).digest('hex'),
+  );
+  await mkdir(leaseDir, { recursive: true });
+  await writeFile(
+    prWatchOwnerPath(leaseDir),
+    JSON.stringify({
+      ...buildPrWatchOwnerRecord(),
+      nonce: 'foreign-daemon-nonce',
+    }),
+    'utf-8',
+  );
+  await tick('b');
+  await idle();
+  expect(admit).not.toHaveBeenCalled();
 });

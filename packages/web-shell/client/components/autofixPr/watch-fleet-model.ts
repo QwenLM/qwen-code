@@ -568,6 +568,11 @@ export function classifyOpenPrFleet(
       localQueued: input.localQueued,
     });
 
+    const healthInactive =
+      health === 'stalled' ||
+      health === 'degraded' ||
+      health === 'paused' ||
+      health === 'completed';
     const isActivelyWatched =
       (health
         ? health === 'initializing' ||
@@ -577,8 +582,8 @@ export function classifyOpenPrFleet(
           isWatchActivePhase(input.watchEntry.phase)) ||
       fleetState === 'running' ||
       fleetState === 'fixing' ||
-      fleetState === 'watching' ||
-      fleetState === 'paused';
+      (!healthInactive &&
+        (fleetState === 'watching' || fleetState === 'paused'));
     const isQueued = fleetState === 'queued' || input.localQueued === true;
     const isAutonomous =
       input.fleetItem?.autonomous ??

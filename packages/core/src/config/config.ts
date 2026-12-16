@@ -14723,6 +14723,7 @@ export class Config {
     prUrl: string;
     task: string;
     autonomous: boolean;
+    takeOver?: boolean;
   }) => Promise<void>;
 
   /**

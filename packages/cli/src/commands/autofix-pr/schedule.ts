@@ -15,9 +15,11 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import type { CommandModule } from 'yargs';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
+  assertOwnedBySession,
   assertWatching,
   autofixPrPaths,
   MAX_INSTRUCTIONS_CHARS,
+  readState,
   resolveWatchRoot,
   requireState,
   WATCH_INTERVALS,
@@ -137,9 +139,43 @@ export interface ScheduleArgs {
   again?: boolean;
 }
 
+export function runScheduleRollback(
+  pr: number,
+  task: string,
+  restoreTask?: string,
+): { rolledBack: boolean } {
+  if (!/^[0-9a-f]{12}$/.test(task)) {
+    throw new TypeError(`--rollback must be a 12-hex task id, got ${task}`);
+  }
+  if (restoreTask !== undefined && !/^[0-9a-f]{12}$/.test(restoreTask)) {
+    throw new TypeError(
+      `--restore-task must be a 12-hex task id, got ${restoreTask}`,
+    );
+  }
+  const paths = autofixPrPaths(resolveWatchRoot(pr), pr);
+  return withWatchLock(paths, pr, () => {
+    const state = readState(paths.statePath);
+    if (!state || state.prNumber !== pr || state.watch?.task !== task) {
+      return { rolledBack: false };
+    }
+    assertOwnedBySession(state);
+    assertNoFixInFlight(paths, pr);
+    if (restoreTask) {
+      writeState(paths.statePath, {
+        ...state,
+        watch: { ...state.watch, task: restoreTask },
+      });
+    } else {
+      const { watch: _dropped, ...rest } = state;
+      writeState(paths.statePath, rest);
+    }
+    return { rolledBack: true };
+  });
+}
+
 export function runSchedule(
   args: ScheduleArgs,
-): ScheduledTask & AutofixPrWatchOptions {
+): ScheduledTask & AutofixPrWatchOptions & { previousTask?: string } {
   const paths = autofixPrPaths(resolveWatchRoot(args.pr), args.pr);
   if (
     args.again &&
@@ -242,6 +278,7 @@ export function runSchedule(
       profile?.configured.auditOnStart && !profile.envOverrides.auditOnStart;
     const persistMax =
       profile?.configured.maxPushes && !profile.envOverrides.maxPushes;
+    const previousTask = state.watch?.task;
     writeState(paths.statePath, {
       ...restState,
       ...keepPrior,
@@ -253,7 +290,11 @@ export function runSchedule(
         args.again || state.lastWatch ? 'resumed' : 'scheduled',
       ),
     });
-    return { ...task, ...watch };
+    return {
+      ...task,
+      ...watch,
+      ...(previousTask ? { previousTask } : {}),
+    };
   });
 }
 
@@ -296,8 +337,34 @@ export const scheduleCommand: CommandModule = {
         default: false,
         describe:
           'Schedule the task recorded already again, under a new id (after a take-over)',
+      })
+      .option('rollback', {
+        type: 'string',
+        hidden: true,
+        requiresArg: true,
+        describe: 'Revert an unconfirmed schedule generation',
+      })
+      .option('restore-task', {
+        type: 'string',
+        hidden: true,
+        requiresArg: true,
+        describe: 'Previous task generation to restore during rollback',
       }),
   handler: (argv) => {
+    if (typeof argv['rollback'] === 'string') {
+      writeStdoutLine(
+        JSON.stringify(
+          runScheduleRollback(
+            Number(argv['pr']),
+            argv['rollback'],
+            typeof argv['restoreTask'] === 'string'
+              ? argv['restoreTask']
+              : undefined,
+          ),
+        ),
+      );
+      return;
+    }
     writeStdoutLine(
       JSON.stringify(
         runSchedule({

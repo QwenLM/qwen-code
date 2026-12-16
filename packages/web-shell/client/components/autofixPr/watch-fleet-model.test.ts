@@ -604,4 +604,65 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
     const targets = selectBatchWatchTargets(fleet);
     expect(targets.map((item) => item.prNumber)).toEqual([15, 12, 11]);
   });
+
+  it('keeps inactive health watches non-active even when fleet state says watching or paused and preserves ready_to_merge', () => {
+    const pausedReady = makeWatchEntry({
+      health: 'paused',
+      checkedRecently: false,
+    });
+    const stalled = makeWatchEntry({
+      health: 'stalled',
+      checkedRecently: false,
+      pr: 43,
+      url: 'https://github.com/acme/widgets/pull/43',
+    });
+    const fleet = classifyOpenPrFleet(
+      [
+        {
+          prNumber: 42,
+          prUrl: pausedReady.watch.url,
+          prState: 'open',
+          watchEntry: pausedReady,
+          fleetItem: {
+            prKey: 'github.com/acme/widgets#42',
+            prNumber: 42,
+            state: 'paused',
+            autonomous: true,
+          },
+          activity: {
+            reviewDecision: 'approved',
+            checks: 'passing',
+            mergeable: 'mergeable',
+            unresolvedReviewThreads: 0,
+            isDraft: false,
+          },
+        },
+        {
+          prNumber: 43,
+          prUrl: stalled.watch.url,
+          prState: 'open',
+          watchEntry: stalled,
+          fleetItem: {
+            prKey: 'github.com/acme/widgets#43',
+            prNumber: 43,
+            state: 'watching',
+          },
+        },
+      ],
+      true,
+    );
+    expect(fleet.find((i) => i.prNumber === 42)).toMatchObject({
+      bucket: 'ready_to_merge',
+      isActivelyWatched: false,
+    });
+    expect(fleet.find((i) => i.prNumber === 43)).toMatchObject({
+      bucket: 'inactive',
+      isActivelyWatched: false,
+    });
+    expect(summarizeWatchFleetBuckets(fleet)).toMatchObject({
+      all: 2,
+      readyToMerge: 1,
+      unwatched: 1,
+    });
+  });
 });

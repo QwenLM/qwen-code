@@ -599,6 +599,7 @@ export type ReadWatchEvidence = (
       status: WatchEvidence;
       nativeWorkspaceId: string;
       lastCheck: string | null;
+      boundAt?: string;
       intervalMs?: number;
     };
 
@@ -606,6 +607,7 @@ export function watchHealth(
   w: AutofixPrWatchView,
   evidence: WatchEvidence,
   now: number,
+  options?: { intervalMs?: number; boundAt?: string },
 ): WatchHealth {
   if (w.ended || w.stopped || evidence === 'completed') return 'completed';
   if (evidence === 'paused') return 'paused';
@@ -616,12 +618,18 @@ export function watchHealth(
     return 'needs_human';
   if (w.fix?.fresh || evidence === 'fixing') return 'fixing';
   if (evidence === 'initializing') return 'initializing';
-  const time = w.lastCheck ?? w.preparedAt;
+  const anchor =
+    options?.boundAt &&
+    (!w.preparedAt || Date.parse(options.boundAt) > Date.parse(w.preparedAt))
+      ? options.boundAt
+      : w.preparedAt;
+  const time = w.lastCheck ?? anchor;
   if (!time) return 'degraded';
   const age = now - Date.parse(time);
   if (!(age >= 0)) return 'degraded';
   if (!w.watch) return 'degraded';
-  if (age >= 2 * w.watch.every * 60_000) return 'stalled';
+  const cadenceMs = options?.intervalMs ?? w.watch.every * 60_000;
+  if (age >= 2 * cadenceMs) return 'stalled';
   if (!w.lastCheck) return 'initializing';
   return evidence === 'present' && w.worktreeExists ? 'watching' : 'degraded';
 }
@@ -637,23 +645,20 @@ function withHealth(
       const evidence = view.root && read ? read(w, view.root) : 'unknown';
       if (typeof evidence === 'string')
         return { ...w, health: watchHealth(w, evidence, now) };
-      const { lastCheck, nativeWorkspaceId, status } = evidence;
+      const { lastCheck, nativeWorkspaceId, status, intervalMs, boundAt } =
+        evidence;
       const age = lastCheck ? now - Date.parse(lastCheck) : NaN;
-      const schedule =
-        w.watch && evidence.intervalMs
-          ? {
-              ...w.watch,
-              every: Math.round((evidence.intervalMs / 60_000) * 100) / 100,
-            }
-          : w.watch;
+      const cadenceMs = intervalMs ?? (w.watch?.every ?? 0) * 60_000;
       const watch = {
         ...w,
-        watch: schedule,
         nativeWorkspaceId,
         lastCheck,
-        checkedRecently: age >= 0 && age < (schedule?.every ?? 0) * 120_000,
+        checkedRecently: cadenceMs > 0 && age >= 0 && age < 2 * cadenceMs,
       };
-      return { ...watch, health: watchHealth(watch, status, now) };
+      return {
+        ...watch,
+        health: watchHealth(watch, status, now, { intervalMs, boundAt }),
+      };
     }),
   };
 }

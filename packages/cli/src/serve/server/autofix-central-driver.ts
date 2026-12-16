@@ -95,6 +95,7 @@ export interface AutofixCentralDriverDeps {
     promptText: string;
     idempotencyKey: string;
     assertCurrent?: () => void;
+    prUrl?: string;
   }) => Promise<CentralDriverPromptDeliveryResult>;
   archiveCoordinator?: () => SessionArchiveCoordinator | undefined;
   ghCwd?: string;
@@ -551,8 +552,9 @@ export class AutofixCentralDriver {
     const isCurrent = () => {
       if (!this.gate.registeredOwner) return true;
       const owner = this.gate.registeredOwner(event.prKey);
+      if (!owner) return task === undefined;
       return (
-        owner?.scheduler === 'central' &&
+        owner.scheduler === 'central' &&
         owner.task === task &&
         owner.workspaceId === preCheck.runtime.workspaceId &&
         owner.sessionId === event.sessionId
@@ -1145,6 +1147,7 @@ export class AutofixCentralDriver {
         sessionId: event.sessionId,
         promptText: formatAutofixCentralPrompt(event),
         idempotencyKey: buildIdempotencyKey(dedupeKey),
+        prUrl: event.prUrl,
       });
 
       // Detach the temporary wake client right after prompt admission so the

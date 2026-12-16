@@ -1319,6 +1319,10 @@ class AutofixPrInvocation extends BaseToolInvocation<
       };
     }
     const sessionId = this.config.getSessionId();
+    const hadInitialSchedule =
+      this.params.command === 'schedule' &&
+      this.params.pr !== undefined &&
+      hasInitialSchedule(sessionId, this.params.pr);
     if (
       this.params.pr !== undefined &&
       INITIAL_SCHEDULE_REVOKE_COMMANDS.has(this.params.command)
@@ -1429,6 +1433,7 @@ class AutofixPrInvocation extends BaseToolInvocation<
             | Record<string, unknown>
             | undefined;
           const task = printed?.['task'];
+          const previousTask = printed?.['previousTask'];
           if (
             !prepared?.host ||
             !prepared.authorCanPush ||
@@ -1440,12 +1445,39 @@ class AutofixPrInvocation extends BaseToolInvocation<
             );
           }
           const prUrl = `https://${prepared.host}/${prepared.repo}/pull/${pr}`;
-          await updateWatch({
-            action: 'register',
-            prUrl,
-            task,
-            autonomous: prepared.autonomous === true,
-          });
+          try {
+            await updateWatch({
+              action: 'register',
+              prUrl,
+              task,
+              autonomous: prepared.autonomous === true,
+            });
+          } catch (registerErr) {
+            const rollbackArgs = [
+              'schedule',
+              String(pr),
+              '--rollback',
+              task,
+              ...(typeof previousTask === 'string' &&
+              /^[a-f0-9]{12}$/.test(previousTask)
+                ? ['--restore-task', previousTask]
+                : []),
+            ];
+            const rolled = await runAutofixPrHelper(
+              this.config,
+              rollbackArgs,
+              signal,
+            ).catch(() => null);
+            const reverted =
+              rolled !== null && !rolled.failure && rolled.exitCode === 0;
+            if (reverted && hadInitialSchedule) {
+              grantInitialSchedule(sessionId, pr);
+            }
+            const suffix = reverted
+              ? ' Local schedule state was rolled back.'
+              : ' Local schedule state could not be rolled back automatically; run cleanup before retrying.';
+            throw new Error(`${getErrorMessage(registerErr)}${suffix}`);
+          }
           this.recordTask(sessionId, out);
           const receipt = JSON.stringify({
             ...printed,
@@ -1455,20 +1487,55 @@ class AutofixPrInvocation extends BaseToolInvocation<
         }
         this.recordTask(sessionId, out);
       }
-      if (
-        updateWatch &&
-        stopping &&
-        typeof stopping.watch.task === 'string' &&
-        typeof stopping.host === 'string' &&
-        typeof stopping.owner === 'string' &&
-        typeof stopping.repo === 'string'
-      ) {
-        await updateWatch({
-          action: 'disable',
-          prUrl: `https://${stopping.host}/${stopping.owner}/${stopping.repo}/pull/${this.params.pr}`,
-          task: stopping.watch.task,
-          autonomous: false,
-        });
+      if (updateWatch && this.params.command === 'cleanup') {
+        const printed = lastJsonLine(out) as
+          | Record<string, unknown>
+          | undefined;
+        const rawStopped = printed?.['stoppedWatch'];
+        const stoppedFromOut =
+          rawStopped && typeof rawStopped === 'object'
+            ? (rawStopped as Record<string, unknown>)
+            : undefined;
+        const candidate =
+          stoppedFromOut &&
+          typeof stoppedFromOut['host'] === 'string' &&
+          typeof stoppedFromOut['owner'] === 'string' &&
+          typeof stoppedFromOut['repo'] === 'string' &&
+          typeof stoppedFromOut['task'] === 'string' &&
+          /^[a-f0-9]{12}$/.test(stoppedFromOut['task']) &&
+          typeof stoppedFromOut['sessionId'] === 'string'
+            ? {
+                host: stoppedFromOut['host'],
+                owner: stoppedFromOut['owner'],
+                repo: stoppedFromOut['repo'],
+                task: stoppedFromOut['task'],
+                sessionId: stoppedFromOut['sessionId'],
+              }
+            : stopping &&
+                typeof stopping.watch.task === 'string' &&
+                typeof stopping.host === 'string' &&
+                typeof stopping.owner === 'string' &&
+                typeof stopping.repo === 'string'
+              ? {
+                  host: stopping.host,
+                  owner: stopping.owner,
+                  repo: stopping.repo,
+                  task: stopping.watch.task,
+                  sessionId,
+                }
+              : undefined;
+        if (
+          candidate &&
+          (candidate.sessionId === sessionId || this.params.take_over === true)
+        ) {
+          await updateWatch({
+            action: 'disable',
+            prUrl: `https://${candidate.host}/${candidate.owner}/${candidate.repo}/pull/${this.params.pr}`,
+            task: candidate.task,
+            autonomous: false,
+            ...(candidate.sessionId !== sessionId ? { takeOver: true } : {}),
+          });
+        }
       }
     } catch (error) {
       const message = `autofix-pr ${this.params.command} completed locally but the daemon did not confirm the watch update: ${getErrorMessage(error)}. Do not create a cron task or start a round.`;

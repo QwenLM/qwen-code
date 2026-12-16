@@ -4230,6 +4230,7 @@ export class Session implements SessionContext {
       prUrl,
       task,
       autonomous,
+      takeOver,
     }) => {
       const promptId =
         getInvocationContext()?.promptId ?? promptIdContext.getStore();
@@ -4243,6 +4244,7 @@ export class Session implements SessionContext {
           prUrl,
           task,
           autonomous,
+          ...(takeOver === true ? { takeOver: true } : {}),
         },
       );
       if (result['ok'] !== true || result['task'] !== task) {

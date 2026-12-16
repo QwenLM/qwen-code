@@ -88,7 +88,7 @@ export interface AutofixRoundOwner {
   workspaceId: string;
   sessionId: string;
   task: string;
-  scheduler: 'cron' | 'central';
+  scheduler: 'cron' | 'central' | 'native';
 }
 
 export interface AutofixConcurrencyGateOptions {

@@ -1860,8 +1860,15 @@ export class BridgeClient implements Client {
     }
     if (method === SERVE_CONTROL_EXT_METHODS.updateAutofixWatch) {
       if (!this.onUpdateAutofixWatch) throw RequestError.methodNotFound(method);
-      const { callerSessionId, promptId, action, prUrl, task, autonomous } =
-        params;
+      const {
+        callerSessionId,
+        promptId,
+        action,
+        prUrl,
+        task,
+        autonomous,
+        takeOver,
+      } = params;
       if (
         typeof callerSessionId !== 'string' ||
         !callerSessionId ||
@@ -1874,7 +1881,9 @@ export class BridgeClient implements Client {
         prUrl.length > 2048 ||
         typeof task !== 'string' ||
         !/^[0-9a-f]{12}$/.test(task) ||
-        typeof autonomous !== 'boolean'
+        typeof autonomous !== 'boolean' ||
+        (takeOver !== undefined && typeof takeOver !== 'boolean') ||
+        (takeOver === true && action !== 'disable')
       ) {
         throw RequestError.invalidParams(
           undefined,
@@ -1902,6 +1911,7 @@ export class BridgeClient implements Client {
         prUrl,
         task,
         autonomous,
+        ...(takeOver === true ? { takeOver: true } : {}),
         assertCallerPromptActive,
       });
       return { ok: true, task };

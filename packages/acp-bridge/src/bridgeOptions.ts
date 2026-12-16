@@ -790,6 +790,7 @@ export interface BridgeOptions {
     prUrl: string;
     task: string;
     autonomous: boolean;
+    takeOver?: boolean;
     assertCallerPromptActive: () => void;
   }) => Promise<void>;
   /** Handles one child-initiated Channel delivery attempt. The bridge

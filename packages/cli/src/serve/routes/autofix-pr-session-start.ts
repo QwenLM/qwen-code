@@ -29,6 +29,8 @@ import {
   withAutofixWatchIdentityLock,
 } from '../server/autofix-watch-ownership.js';
 import { prWatchIdentityFromUrl } from '../server/pr-watch-observation.js';
+import { prWatchFileKey } from '../server/pr-watch-store.js';
+import { lifecyclePrKey } from './pr-link-lifecycle.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
 import type { SessionArchiveCoordinator } from '../server/session-archive.js';
@@ -134,7 +136,8 @@ export function parseAutofixPrUrl(rawUrl: string): ParsedAutofixPrUrl | null {
   if (!Number.isSafeInteger(prNumber) || prNumber < 1) {
     return null;
   }
-  const foldedHost = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  const lowerHost = parsed.hostname.toLowerCase();
+  const foldedHost = lowerHost === 'www.github.com' ? 'github.com' : lowerHost;
   const canonicalHost = parsed.port
     ? `${foldedHost}:${parsed.port}`
     : foldedHost;
@@ -405,11 +408,20 @@ export function registerAutofixPrSessionStartRoutes(
       const admission = await archiveCoordinator.runSharedMany(
         [sessionId],
         async () => {
-          const pr = prWatchIdentityFromUrl(urlInfo.prUrl);
-          if (!pr) return null;
-          const prKey = canonicalPrKey(pr);
-          return withAutofixWatchIdentityLock(pr, async () => {
-            const native = await readAutofixWatch(pr);
+          const fallbackPr = {
+            host: urlInfo.host,
+            repo: `${urlInfo.owner}/${urlInfo.repo}`,
+            number: urlInfo.prNumber,
+          };
+          const parsedPr = prWatchIdentityFromUrl(urlInfo.prUrl);
+          const nativeSupported =
+            parsedPr !== undefined &&
+            lifecyclePrKey(urlInfo.prUrl) === prWatchFileKey(parsedPr);
+          const prKey = canonicalPrKey(nativeSupported ? parsedPr : fallbackPr);
+          const admitBody = async () => {
+            const native = nativeSupported
+              ? await readAutofixWatch(parsedPr)
+              : undefined;
             assertCurrent?.();
             const owner =
               native && !native.disabled
@@ -481,7 +493,10 @@ export function registerAutofixPrSessionStartRoutes(
               rollback();
               throw err;
             }
-          });
+          };
+          return nativeSupported
+            ? withAutofixWatchIdentityLock(parsedPr, admitBody)
+            : admitBody();
         },
       );
 

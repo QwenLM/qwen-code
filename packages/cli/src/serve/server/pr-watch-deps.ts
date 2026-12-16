@@ -568,6 +568,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
             promptText,
             idempotencyKey,
             assertCurrent,
+            prUrl,
           }) =>
             admitPromptWithSettlement(
               runtime,
@@ -575,6 +576,18 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
               promptText,
               idempotencyKey,
               assertCurrent,
+              prUrl
+                ? async () => {
+                    const pr = prWatchIdentityFromUrl(prUrl);
+                    if (!pr) return;
+                    const native = await readAutofixWatch(pr);
+                    if (native && !native.disabled) {
+                      throw new Error(
+                        'Autofix deferred: PR is owned by a native watch',
+                      );
+                    }
+                  }
+                : undefined,
             ),
           archiveCoordinator: sources.archiveCoordinator,
           ghCwd: watchDir,

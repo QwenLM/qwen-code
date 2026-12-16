@@ -5,7 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { realpathSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isWorkspaceSubSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -21,6 +21,8 @@ import {
   readState,
 } from '../../commands/autofix-pr/state.js';
 import { withChannelPidfileLockAsync } from '../../commands/channel/pidfile-lock.js';
+import { isWithinRoot } from '../../config/path-comparison.js';
+import { cloneWorktreesOf } from '../routes/autofix-pr-watches.js';
 import {
   expectedAutofixTask,
   lifecyclePrKey,
@@ -33,16 +35,22 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { resolveStrictWorkspaceRuntime } from './autofix-central-driver.js';
-import type { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
+import type {
+  AutofixConcurrencyGate,
+  AutofixRoundOwner,
+} from './autofix-concurrency-gate.js';
 import {
   detectPrTransitions,
   prWatchIdentityFromUrl,
   type PrWatchObservation,
 } from './pr-watch-observation.js';
 import {
+  claimPrWatchOwnership,
   defaultPrWatchDir,
   listPrWatchStateFiles,
   readPrWatchFile,
+  releasePrWatchOwnership,
+  type AutofixWatchOwner,
   type PrWatchState,
   prWatchFileKey,
   prWatchFilePath,
@@ -65,6 +73,41 @@ function intentDir() {
   return `${defaultPrWatchDir()}-autofix`;
 }
 
+function prLeaseDir(pr: PrWatchIdentity) {
+  return join(
+    intentDir(),
+    'leases',
+    createHash('sha1').update(prWatchFileKey(pr)).digest('hex'),
+  );
+}
+
+// Keyed by `${intentDir()}\0${prKey}` so tests that rotate QWEN_HOME never
+// leak cached owners into another fixture.
+const nativeOwnerCache = new Map<string, AutofixWatchOwner>();
+
+function cacheOwner(
+  dir: string,
+  pr: PrWatchIdentity,
+  owner: AutofixWatchOwner | undefined,
+) {
+  const key = `${dir}\0${prWatchFileKey(pr)}`;
+  if (!owner || owner.disabled) nativeOwnerCache.delete(key);
+  else nativeOwnerCache.set(key, { ...owner });
+}
+
+export function peekRegisteredAutofixOwner(
+  prKey: string,
+): AutofixRoundOwner | undefined {
+  const owner = nativeOwnerCache.get(`${intentDir()}\0${prKey}`);
+  if (!owner || owner.disabled) return undefined;
+  return {
+    workspaceId: owner.workspaceId,
+    sessionId: owner.sessionId,
+    task: owner.task,
+    scheduler: 'native',
+  };
+}
+
 function locked<T>(pr: PrWatchIdentity, run: () => Promise<T>) {
   return withChannelPidfileLockAsync(prWatchFilePath(intentDir(), pr), run, {
     dirMode: 0o700,
@@ -79,10 +122,15 @@ export function withAutofixWatchIdentityLock<T>(
 }
 
 async function readIntent(pr: PrWatchIdentity) {
-  const result = await readPrWatchState(intentDir(), pr);
-  if (result.kind === 'absent') return undefined;
+  const dir = intentDir();
+  const result = await readPrWatchState(dir, pr);
+  if (result.kind === 'absent') {
+    cacheOwner(dir, pr, undefined);
+    return undefined;
+  }
   if (result.kind === 'error') throw result.error;
   requireMatch(result.kind === 'state' && result.state.autofix);
+  cacheOwner(dir, pr, result.state.autofix);
   return { ...result.state, autofix: result.state.autofix };
 }
 
@@ -93,6 +141,7 @@ export async function readAutofixWatch(pr: PrWatchIdentity) {
 export async function listAutofixWatchIntents(signal: AbortSignal) {
   const dir = intentDir();
   const rows: PrWatchState[] = [];
+  const seen = new Set<string>();
   for (const name of await listPrWatchStateFiles(dir)) {
     signal.throwIfAborted();
     const path = join(dir, name);
@@ -104,7 +153,13 @@ export async function listAutofixWatchIntents(signal: AbortSignal) {
     if (result.kind !== 'state') continue;
     const { state } = result;
     if (!state.autofix || prWatchFilePath(dir, state.pr) !== path) continue;
+    cacheOwner(dir, state.pr, state.autofix);
+    seen.add(`${dir}\0${prWatchFileKey(state.pr)}`);
     rows.push(state);
+  }
+  const prefix = `${dir}\0`;
+  for (const k of [...nativeOwnerCache.keys()]) {
+    if (k.startsWith(prefix) && !seen.has(k)) nativeOwnerCache.delete(k);
   }
   return rows;
 }
@@ -236,9 +291,9 @@ function watchPrompt(
   autonomous: boolean,
 ) {
   const paths = autofixPrPaths(root, pr.number);
+  const realRoot = realpathSync(root);
   requireMatch(
-    realpathSync(join(root, '.qwen', 'tmp')) ===
-      join(realpathSync(root), '.qwen', 'tmp'),
+    realpathSync(join(root, '.qwen', 'tmp')) === join(realRoot, '.qwen', 'tmp'),
   );
   const state = readState(paths.statePath);
   requireMatch(
@@ -249,6 +304,9 @@ function watchPrompt(
       (!autonomous || state.authorCanPush === true) &&
       (state.autonomous ?? false) === autonomous &&
       state.prNumber === pr.number &&
+      typeof state.worktreePath === 'string' &&
+      existsSync(state.worktreePath) &&
+      isWithinRoot(realpathSync(state.worktreePath), realRoot) &&
       lifecyclePrKey(
         `https://${state.host}/${state.owner}/${state.repo}/pull/${state.prNumber}`,
       ) === prWatchFileKey(pr),
@@ -258,7 +316,9 @@ function watchPrompt(
   return {
     prompt,
     digest: createHash('sha256')
-      .update(JSON.stringify([realpathSync(root), state.worktreePath, prompt]))
+      .update(
+        JSON.stringify([realRoot, realpathSync(state.worktreePath), prompt]),
+      )
       .digest('hex'),
     headSha: state.lastKnownHeadSha,
     pushed: state.pushedShas,
@@ -327,6 +387,7 @@ interface Registration {
   prUrl: string;
   task: string;
   autonomous?: boolean;
+  takeOver?: boolean;
 }
 
 export async function registerAutofixWatch(input: Registration) {
@@ -403,7 +464,18 @@ export async function registerAutofixWatch(input: Registration) {
     const snapshot =
       watchDirRead.kind === 'state' ? watchDirRead.state : undefined;
     const sameHead = snapshot?.headSha === headSha;
-    await writePrWatchState(intentDir(), pr, {
+    const nextOwner: AutofixWatchOwner = {
+      workspaceId: runtime.workspaceId,
+      sessionId,
+      task,
+      autonomous,
+      disabled: false,
+      boundAt: bound.createdAt,
+      promptDigest: digest,
+      ...(retiredTasks ? { retiredTasks } : {}),
+    };
+    const dir = intentDir();
+    await writePrWatchState(dir, pr, {
       ...(sameHead
         ? {
             state: snapshot.state,
@@ -442,29 +514,64 @@ export async function registerAutofixWatch(input: Registration) {
       pr,
       headSha,
       lastBoundAt: new Date().toISOString(),
-      autofix: {
-        workspaceId: runtime.workspaceId,
-        sessionId,
-        task,
-        autonomous,
-        disabled: false,
-        boundAt: bound.createdAt,
-        promptDigest: digest,
-        ...(retiredTasks ? { retiredTasks } : {}),
-      },
+      autofix: nextOwner,
     });
+    cacheOwner(dir, pr, nextOwner);
   });
 }
 
+async function hasLiveLocalWatch(
+  runtime: WorkspaceRuntime,
+  fallbackRoot: string,
+  ownerSessionId: string,
+  prNumber: number,
+  task: string,
+): Promise<boolean> {
+  const worktrees = await cloneWorktreesOf(runtime.workspaceCwd).catch(
+    () => [],
+  );
+  const roots = new Set<string>([fallbackRoot, ...worktrees]);
+  try {
+    const ownerWorktree =
+      runtime.bridge.getSessionSummary(ownerSessionId).worktree?.path;
+    if (ownerWorktree) roots.add(ownerWorktree);
+  } catch {
+    // Original owner session may already be cold/evicted; fall back to clone scan.
+  }
+  for (const candidate of roots) {
+    try {
+      const state = readState(autofixPrPaths(candidate, prNumber).statePath);
+      if (
+        state &&
+        state.prNumber === prNumber &&
+        !state.ended &&
+        state.watch?.task === task
+      ) {
+        return true;
+      }
+    } catch {
+      // Unreadable state file: fail closed so take-over disable cannot bypass
+      // an active local watch whose state cannot be verified as stopped.
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function disableAutofixWatch(input: Registration) {
-  const { workspaceRegistry, runtime, sessionId, prUrl, task } = input;
+  const { workspaceRegistry, runtime, sessionId, prUrl, task, takeOver } =
+    input;
   const pr = prWatchIdentityFromUrl(prUrl);
   requireMatch(pr && lifecyclePrKey(prUrl) === prWatchFileKey(pr));
   await locked(pr, async () => {
-    liveOwner(workspaceRegistry, runtime, sessionId);
+    const root = liveOwner(workspaceRegistry, runtime, sessionId);
     input.assertCallerPromptActive?.();
-    const result = await readPrWatchState(intentDir(), pr);
-    if (result.kind === 'absent') return;
+    const dir = intentDir();
+    const result = await readPrWatchState(dir, pr);
+    if (result.kind === 'absent') {
+      cacheOwner(dir, pr, undefined);
+      return;
+    }
     if (result.kind === 'error') throw result.error;
     if (result.kind !== 'state' || !result.state.autofix) {
       throw new AutofixOwnershipConflict('Watch ownership is unreadable');
@@ -475,17 +582,31 @@ export async function disableAutofixWatch(input: Registration) {
       throw new AutofixOwnershipConflict('Watch ownership is unreadable');
     }
     requireMatch(
-      autofix.workspaceId === runtime.workspaceId &&
-        autofix.sessionId === sessionId &&
-        autofix.task === task,
+      autofix.workspaceId === runtime.workspaceId && autofix.task === task,
     );
+    if (autofix.sessionId !== sessionId) {
+      // Cross-session cleanup (--take-over) may tombstone another session's
+      // watch in the same trusted workspace only after local cleanup actually
+      // ended or removed that generation on disk.
+      requireMatch(takeOver === true);
+      requireMatch(
+        !(await hasLiveLocalWatch(
+          runtime,
+          root,
+          autofix.sessionId,
+          pr.number,
+          task,
+        )),
+      );
+    }
     autofix.disabled = true;
     delete state.pending;
     delete state.commentsChangedAt;
     delete state.commentSignalKeys;
     delete state.autofixRetry;
     delete state.autofixBlockedDigest;
-    await writePrWatchState(intentDir(), pr, state);
+    await writePrWatchState(dir, pr, state);
+    cacheOwner(dir, pr, autofix);
   });
 }
 
@@ -537,7 +658,9 @@ export async function observeAutofixWatch(
       delete previous.pending;
       delete previous.commentsChangedAt;
       delete previous.commentSignalKeys;
-      await writePrWatchState(intentDir(), pr, previous);
+      const dir = intentDir();
+      await writePrWatchState(dir, pr, previous);
+      cacheOwner(dir, pr, previous.autofix);
       return;
     }
     assertRuntime(driver.registry, runtime, owner.workspaceId);
@@ -555,7 +678,9 @@ export async function observeAutofixWatch(
       delete state.commentSignalKeys;
       delete state.autofixRetry;
       delete state.autofixBlockedDigest;
-      await writePrWatchState(intentDir(), pr, state);
+      const dir = intentDir();
+      await writePrWatchState(dir, pr, state);
+      cacheOwner(dir, pr, owner);
       return;
     }
     state.commentsChangedAt = previous.commentsChangedAt;
@@ -615,13 +740,19 @@ export async function observeAutofixWatch(
             lease.isReleased()
           )
             return;
-          const live = driver.registry.resolveLiveSessionOwner(sessionId);
-          const wake =
-            live.kind === 'not_found'
-              ? await driver.wake?.(runtime, sessionId)
-              : undefined;
-          if (live.kind === 'not_found' && wake?.kind !== 'restored') return;
+          // Cross-process per-PR lease so two daemons sharing HOME never
+          // deliver concurrent rounds for the same PR.
+          const leaseDir = prLeaseDir(pr);
+          const processLease = await claimPrWatchOwnership(leaseDir);
+          if (processLease.kind !== 'claimed') return;
+          let wake: PrWatchWakeOutcome | undefined;
           try {
+            const live = driver.registry.resolveLiveSessionOwner(sessionId);
+            wake =
+              live.kind === 'not_found'
+                ? await driver.wake?.(runtime, sessionId)
+                : undefined;
+            if (live.kind === 'not_found' && wake?.kind !== 'restored') return;
             const prepared = await locked(pr, async () => {
               const current = await readIntent(pr);
               if (
@@ -791,6 +922,7 @@ export async function observeAutofixWatch(
             }
           } finally {
             if (wake?.kind === 'restored') await wake.release();
+            await releasePrWatchOwnership(leaseDir, processLease.record);
           }
         },
       );

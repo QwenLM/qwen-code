@@ -1809,7 +1809,6 @@ function channelServiceStartingConflictError(): Error {
 }
 
 export interface RunQwenServeDeps {
-  autofixWatchRecovery?: import('./server/autofix-watch-reconciler.js').AutofixWatchRecovery;
   /** The application launcher owns signals when it supervises other services. */
   installSignalHandlers?: boolean;
   managedLocalWeb?: ManagedLocalWebOptions;
@@ -3941,10 +3940,13 @@ async function runQwenServeImpl(
     bootSettings?.serve?.autofixPr,
     writeStderrLine,
   );
-  const { AutofixConcurrencyGate } = await import(
-    './server/autofix-concurrency-gate.js'
-  );
+  const [{ AutofixConcurrencyGate }, { peekRegisteredAutofixOwner }] =
+    await Promise.all([
+      import('./server/autofix-concurrency-gate.js'),
+      import('./server/autofix-watch-ownership.js'),
+    ]);
   const autofixConcurrencyGate = new AutofixConcurrencyGate({
+    registeredOwner: peekRegisteredAutofixOwner,
     maxConcurrentRounds: autofixPrConfig.maxConcurrentRounds,
     centralDriverEnabled: autofixPrConfig.centralDriver,
     onLeaseExpired: (e) =>
@@ -6282,6 +6284,7 @@ async function runQwenServeImpl(
         prUrl,
         task,
         autonomous,
+        takeOver,
         assertCallerPromptActive,
       }) => {
         if (optsIn.profile === 'hosted-harness') {
@@ -6317,6 +6320,7 @@ async function runQwenServeImpl(
             prUrl,
             task,
             autonomous,
+            ...(takeOver === true ? { takeOver: true } : {}),
             assertCallerPromptActive,
           };
           assertGenerationOpen();
@@ -8808,14 +8812,26 @@ async function runQwenServeImpl(
       throw new Error('Workspace runtime publication validation failed.');
     };
 
-    const { createAutofixWatchReconciler } = await import(
-      './server/autofix-watch-reconciler.js'
-    );
+    const [
+      { createAutofixWatchReconciler },
+      { resolveSessionPrRefreshIntervalMs },
+    ] = await Promise.all([
+      import('./server/autofix-watch-reconciler.js'),
+      import('./server/session-pr-refresh.js'),
+    ]);
+    const configuredNativeIntervalMs =
+      opts.profile === 'hosted-harness'
+        ? undefined
+        : resolveSessionPrRefreshIntervalMs(daemonRuntimeBaseEnv);
     const reconciler = createAutofixWatchReconciler(
       workspaceRegistry,
       autofixConcurrencyGate,
-      deps.autofixWatchRecovery,
-      () => sessionPrRefreshTimer?.intervalMs,
+      undefined,
+      () => ({
+        enabled: configuredNativeIntervalMs !== undefined,
+        intervalMs:
+          sessionPrRefreshTimer?.intervalMs ?? configuredNativeIntervalMs,
+      }),
     );
     serveAppLifecycle.addAppDrain(reconciler.stop);
     void runtimeReady.then(reconciler.start, () => undefined);

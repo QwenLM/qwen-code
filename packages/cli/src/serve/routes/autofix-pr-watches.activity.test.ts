@@ -117,8 +117,33 @@ describe('autofix-pr watch routes activity projection', () => {
       lastCheck,
       checkedRecently: true,
       health: 'watching',
+      watch: { every: 2 },
     });
     expect((await listAutofixPrWatches(root)).watches[0].lastCheck).toBeNull();
+  });
+
+  it('keeps initializing health right after resume without faking lastCheck or mutating watch.every', async () => {
+    mkdirSync(paths.worktreePath);
+    const app = express();
+    const recentBoundAt = new Date().toISOString();
+    registerAutofixPrWatchesRoutes(app, {
+      boundWorkspace: root,
+      readWatchEvidence: () => ({
+        status: 'present',
+        nativeWorkspaceId: 'ws',
+        lastCheck: null,
+        boundAt: recentBoundAt,
+        intervalMs: 90_000,
+      }),
+    });
+    const res = await request(app).get('/autofix-pr/watches').expect(200);
+    expect(res.body.watches[0]).toMatchObject({
+      nativeWorkspaceId: 'ws',
+      lastCheck: null,
+      checkedRecently: false,
+      health: 'initializing',
+      watch: { every: 2 },
+    });
   });
 
   it('refreshes health without mutating the cached listing or lastCheck', async () => {

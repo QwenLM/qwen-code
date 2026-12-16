@@ -33,6 +33,7 @@ export interface WatchObservation {
   sessionId: string;
   task: string;
   nativeLastCheck?: string | null;
+  nativeBoundAt?: string;
   authorized: boolean;
   ownerConfirmed: boolean;
   intent: 'active' | 'paused' | 'stopped' | 'unknown';
@@ -53,6 +54,7 @@ export interface AutofixWatchRecovery {
 }
 
 const MINUTE = 60_000;
+const MAX_RETRY_AFTER_MS = 6 * 60 * 60_000;
 function key(w: Pick<WatchObservation, 'host' | 'repo' | 'pr'>) {
   return canonicalPrKey({ host: w.host, repo: w.repo, number: w.pr });
 }
@@ -113,7 +115,11 @@ async function legacySnapshot(
   return rows;
 }
 
-async function watchSnapshot(registry: WorkspaceRegistry, signal: AbortSignal) {
+async function watchSnapshot(
+  registry: WorkspaceRegistry,
+  signal: AbortSignal,
+  nativeEnabled = true,
+) {
   const rows = await legacySnapshot(registry, signal);
   // Native registrations are the shared observer's durable input, not cron jobs.
   for (const state of await listAutofixWatchIntents(signal)) {
@@ -137,20 +143,32 @@ async function watchSnapshot(registry: WorkspaceRegistry, signal: AbortSignal) {
       ownerConfirmed: confirmed,
       intent: owner.disabled ? 'stopped' : confirmed ? 'active' : 'unknown',
       prState: state.state ?? 'unknown',
-      job: confirmed ? 'present' : 'unknown',
+      job: !nativeEnabled ? 'missing' : confirmed ? 'present' : 'unknown',
       round: 'unknown',
-      nativeLastCheck: state.observedAt ?? state.lastBoundAt ?? null,
+      nativeLastCheck: state.observedAt ?? null,
+      ...(state.lastBoundAt ? { nativeBoundAt: state.lastBoundAt } : {}),
     });
   }
   return rows;
+}
+
+export interface NativeObserverStatus {
+  enabled: boolean;
+  intervalMs?: number;
 }
 
 export function createAutofixWatchReconciler(
   registry: WorkspaceRegistry,
   fleet: Pick<AutofixPrFleetController, 'getSnapshot'>,
   recovery?: AutofixWatchRecovery,
-  nativeIntervalMs?: () => number | undefined,
+  nativeObserver?: () => NativeObserverStatus | number | undefined,
 ) {
+  const readNativeObserver = (): NativeObserverStatus => {
+    const raw = nativeObserver?.();
+    if (typeof raw === 'number') return { enabled: true, intervalMs: raw };
+    if (raw) return raw;
+    return { enabled: true };
+  };
   const controller = new AbortController();
   const { signal } = controller;
   const retries = new Map<string, { attempts: number; next: number }>();
@@ -207,11 +225,13 @@ export function createAutofixWatchReconciler(
       status = 'fixing';
     else status = row.job;
     if (row.nativeLastCheck !== undefined) {
+      const obs = readNativeObserver();
       return {
-        status,
+        status: !obs.enabled && status === 'present' ? 'missing' : status,
         nativeWorkspaceId: row.workspaceId,
         lastCheck: row.nativeLastCheck,
-        intervalMs: nativeIntervalMs?.(),
+        ...(row.nativeBoundAt ? { boundAt: row.nativeBoundAt } : {}),
+        ...(obs.intervalMs !== undefined ? { intervalMs: obs.intervalMs } : {}),
       };
     }
     return status;
@@ -219,7 +239,7 @@ export function createAutofixWatchReconciler(
 
   async function sweep() {
     const rows = await (recovery?.snapshot(signal) ??
-      watchSnapshot(registry, signal));
+      watchSnapshot(registry, signal, readNativeObserver().enabled));
     const unique = new Map<string, WatchObservation | null>();
     for (const row of rows) {
       const id = key(row);
@@ -311,7 +331,11 @@ export function createAutofixWatchReconciler(
           signal,
         );
         if (typeof result === 'object') {
-          blockedUntil = Date.now() + result.retryAfterMs;
+          const ms = Number.isFinite(result.retryAfterMs)
+            ? result.retryAfterMs
+            : MINUTE;
+          blockedUntil =
+            Date.now() + Math.min(MAX_RETRY_AFTER_MS, Math.max(0, ms));
         } else {
           retry.next = Infinity;
           if (result === 'registered') row.job = 'present';

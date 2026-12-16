@@ -425,6 +425,62 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
     expect(rt.sendPrompt).toHaveBeenCalledTimes(3);
   });
 
+  it('blocks central driver on native-owned PRs while keeping legacy non-native PRs deliverable', async () => {
+    const rt = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: '/repo/a',
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+    });
+    let nativeOwned = true;
+    const gate = new AutofixConcurrencyGate({
+      registeredOwner: (key) =>
+        nativeOwned && key === 'github.com/o/r#55'
+          ? {
+              workspaceId: 'ws-a',
+              sessionId: SESSION_A,
+              task: 'aaaaaaaaaaaa',
+              scheduler: 'native',
+            }
+          : undefined,
+    });
+    const deliverPrompt = vi.fn(async () => ({ deduplicated: false }));
+    const driver = new AutofixCentralDriver({
+      gate,
+      config: {
+        centralDriver: true,
+        maxConcurrentRounds: 2,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime: rt.runtime }),
+      isSessionLive: () => true,
+      wakeSession: async () => ({ kind: 'gone' }),
+      deliverPrompt,
+    });
+    const event = {
+      prKey: 'github.com/o/r#55',
+      prNumber: 55,
+      prUrl: 'https://github.com/o/r/pull/55',
+      host: 'github.com',
+      repo: 'o/r',
+      sessionId: SESSION_A,
+      workspaceCwd: '/repo/a',
+      reason: 'ci_failure' as const,
+      summary: 'CI failed',
+      fingerprint: 'fp-1',
+      detectedAt: new Date().toISOString(),
+    };
+    expect(driver.submitEvent(event)).toEqual({ status: 'disabled' });
+    expect(deliverPrompt).not.toHaveBeenCalled();
+
+    nativeOwned = false;
+    expect(driver.submitEvent(event).status).toBe('started');
+    await vi.waitFor(() => expect(deliverPrompt).toHaveBeenCalledTimes(1));
+    driver.dispose();
+  });
+
   it('deduplicates rapid duplicate clicks within sliding window and re-admits after window expires', async () => {
     let clock = 1_000_000;
     const rt = makeRuntime({

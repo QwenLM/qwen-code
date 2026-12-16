@@ -56,7 +56,9 @@ else if (command === 'status') process.stdout.write(process.env.FAKE_STATUS + '\
 else if (command === 'round-begin' && process.env.FAKE_ROUND_BEGIN) process.stdout.write(process.env.FAKE_ROUND_BEGIN + '\\n');
 else if (command === 'fix-start') process.stdout.write(JSON.stringify({ attempt: (rest.find((a) => a.startsWith('--attempt=')) || '').slice(10), task: process.env.FAKE_TASK || 'feedc0ffee12' }) + '\\n');
 else if (command === 'fix-end') process.stdout.write(JSON.stringify({ attempt: (rest.find((a) => a.startsWith('--attempt=')) || '').slice(10), snapshot: 'snap.json', brief: 'brief.md', head: 'abc' }) + '\\n');
-else if (command === 'schedule') process.stdout.write(JSON.stringify({ task: process.env.FAKE_TASK || 'feedc0ffee12', reply: process.env.FAKE_REPLY !== '0', resolve: process.env.FAKE_RESOLVE !== '0', instructions: process.env.FAKE_INSTRUCTIONS || '' }) + '\\n');
+else if (command === 'schedule' && rest.includes('--rollback')) process.stdout.write(JSON.stringify({ rolledBack: true }) + '\\n');
+else if (command === 'schedule') process.stdout.write(JSON.stringify({ task: process.env.FAKE_TASK || 'feedc0ffee12', reply: process.env.FAKE_REPLY !== '0', resolve: process.env.FAKE_RESOLVE !== '0', instructions: process.env.FAKE_INSTRUCTIONS || '', ...(process.env.FAKE_PREV_TASK ? { previousTask: process.env.FAKE_PREV_TASK } : {}) }) + '\\n');
+else if (command === 'cleanup' && process.env.FAKE_STOPPED_WATCH) process.stdout.write(JSON.stringify({ removed: true, stoppedWatch: JSON.parse(process.env.FAKE_STOPPED_WATCH) }) + '\\n');
 else process.stdout.write(JSON.stringify({ command, rest, session: process.env.QWEN_CODE_SESSION_ID, cwd: process.cwd() }) + '\\n');
 `;
 
@@ -201,6 +203,53 @@ describe('composite round helpers and one-shot initial schedule', () => {
       prUrl,
       task,
       autonomous: false,
+    });
+  });
+
+  it('rolls back local schedule state on failed native registration and uses cleanup stoppedWatch for cross-session take-over', async () => {
+    vi.stubEnv('FAKE_HOST', 'github.com');
+    vi.stubEnv('FAKE_PREV_TASK', '111111111111');
+    const updateAutofixWatch = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('daemon busy'))
+      .mockResolvedValue(undefined);
+    const config = makeConfig({ updateAutofixWatch });
+    await prepare(config);
+    const failed = await invocation(
+      { command: 'schedule', pr: 12, every: 2 },
+      config,
+    ).execute(signal());
+    expect(failed.error?.message).toContain('daemon busy');
+    expect(failed.error?.message).toContain('rolled back');
+    const calls = fs
+      .readFileSync(path.join(dir, 'log'), 'utf8')
+      .trim()
+      .split('\n');
+    expect(calls).toContain(
+      'schedule 12 --rollback feedc0ffee12 --restore-task 111111111111',
+    );
+    // Clean up a watch owned by another session without relying on local cwd state.json.
+    vi.stubEnv(
+      'FAKE_STOPPED_WATCH',
+      JSON.stringify({
+        host: 'github.com',
+        owner: 'o',
+        repo: 'r',
+        task: 'abcdef012345',
+        sessionId: 'other-session',
+      }),
+    );
+    const cleaned = await invocation(
+      { command: 'cleanup', pr: 12, take_over: true },
+      config,
+    ).execute(signal());
+    expect(cleaned.error).toBeUndefined();
+    expect(updateAutofixWatch).toHaveBeenLastCalledWith({
+      action: 'disable',
+      prUrl: 'https://github.com/o/r/pull/12',
+      task: 'abcdef012345',
+      autonomous: false,
+      takeOver: true,
     });
   });
 
