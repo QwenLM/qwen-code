@@ -1808,6 +1808,7 @@ function channelServiceStartingConflictError(): Error {
 }
 
 export interface RunQwenServeDeps {
+  autofixWatchRecovery?: import('./server/autofix-watch-reconciler.js').AutofixWatchRecovery;
   /** The application launcher owns signals when it supervises other services. */
   installSignalHandlers?: boolean;
   managedLocalWeb?: ManagedLocalWebOptions;
@@ -8739,7 +8740,18 @@ async function runQwenServeImpl(
       throw new Error('Workspace runtime publication validation failed.');
     };
 
+    const { createAutofixWatchReconciler } = await import(
+      './server/autofix-watch-reconciler.js'
+    );
+    const reconciler = createAutofixWatchReconciler(
+      workspaceRegistry,
+      autofixConcurrencyGate,
+      deps.autofixWatchRecovery,
+    );
+    serveAppLifecycle.addAppDrain(reconciler.stop);
+    void runtimeReady.then(reconciler.start, () => undefined);
     const app = runtime.createServeApp(opts, () => actualPort, {
+      readWatchEvidence: reconciler.evidence,
       ...getHostCapabilities(),
       autofixFleet: autofixConcurrencyGate,
       gitWorkspaceCloneAvailable,

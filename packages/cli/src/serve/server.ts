@@ -384,6 +384,7 @@ import {
 import {
   registerAutofixPrWatchesRoutes,
   registerWorkspaceQualifiedAutofixPrWatchesRoutes,
+  type ReadWatchEvidence,
 } from './routes/autofix-pr-watches.js';
 import { registerAutofixPrFleetRoutes } from './routes/autofix-pr-fleet.js';
 import type { AutofixPrFleetController } from './server/autofix-concurrency-gate.js';
@@ -846,6 +847,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
     credential: LiveProviderCredential,
   ) => Promise<void>;
   autofixFleet?: AutofixPrFleetController;
+  readWatchEvidence?: ReadWatchEvidence;
 }
 
 /**
@@ -3276,7 +3278,10 @@ export function createServeApp(
   });
   // The /autofix-pr watches of a registered workspace's clone (the Web
   // Shell's "PR watches" page and scheduled-task cards). Read-only.
-  registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, { workspaceRegistry });
+  registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+    workspaceRegistry,
+    readWatchEvidence: deps.readWatchEvidence,
+  });
   registerWorkspaceQualifiedGitWorktreeRoutes(app, {
     workspaceRegistry,
     sendBridgeError,
@@ -4239,6 +4244,7 @@ export function createServeApp(
   // The primary workspace's /autofix-pr watches, read from the clone's files
   // (as `qwen autofix-pr status` lists them). Read-only.
   registerAutofixPrWatchesRoutes(app, {
+    readWatchEvidence: deps.readWatchEvidence,
     boundWorkspace: primaryBoundWorkspace,
     isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,

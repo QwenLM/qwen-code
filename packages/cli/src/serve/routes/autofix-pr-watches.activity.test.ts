@@ -26,6 +26,7 @@ import {
   clearAutofixPrWatchesCacheForTesting,
   listAutofixPrWatches,
   registerAutofixPrWatchesRoutes,
+  scanReconciliationWatches,
 } from './autofix-pr-watches.js';
 
 const HEAD = 'a'.repeat(40);
@@ -81,6 +82,44 @@ describe('autofix-pr watch routes activity projection', () => {
   afterEach(() => {
     clearAutofixPrWatchesCacheForTesting();
     rmSync(tempBase, { recursive: true, force: true });
+  });
+
+  it('does not recover a PR with two state files even though status picks one', async () => {
+    expect((await scanReconciliationWatches(root)).watches).toHaveLength(1);
+    const sibling = join(tempBase, 'sibling');
+    git(root, 'worktree', 'add', '--detach', sibling);
+    const other = autofixPrPaths(sibling, 7);
+    mkdirSync(dirname(other.statePath), { recursive: true });
+    writeState(
+      other.statePath,
+      watchState({ sessionId: 'second', worktreePath: other.worktreePath }),
+    );
+    expect((await listAutofixPrWatches(root)).watches).toHaveLength(1);
+    expect((await scanReconciliationWatches(root)).watches).toEqual([]);
+  });
+
+  it('refreshes health without mutating the cached listing or lastCheck', async () => {
+    mkdirSync(paths.worktreePath);
+    writeFileSync(paths.checkedPath, '');
+    const app = express();
+    let paused = false;
+    registerAutofixPrWatchesRoutes(app, {
+      boundWorkspace: root,
+      readWatchEvidence: () => (paused ? 'paused' : 'present'),
+    });
+    const read = async () =>
+      (await request(app).get('/autofix-pr/watches').expect(200)).body
+        .watches[0];
+    const before = await read();
+    expect(before.health).toBe('watching');
+    paused = true;
+    expect(await read()).toMatchObject({
+      health: 'paused',
+      lastCheck: before.lastCheck,
+    });
+    expect((await listAutofixPrWatches(root)).watches[0]).not.toHaveProperty(
+      'health',
+    );
   });
 
   it('projects only bounded, sanitized activity and sanitizes aged-out stored lastFix over HTTP', async () => {

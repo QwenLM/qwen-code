@@ -574,7 +574,68 @@ function storeCachedCloneWatches(params: {
 export type AutofixPrWatchView = Omit<
   WatchStatus,
   'thisSession' | 'worktreePath' | 'gitTrusted' | 'worktreeWork' | 'pushTarget'
->;
+> & { health?: WatchHealth };
+
+type WatchHealth =
+  | 'initializing'
+  | 'watching'
+  | 'fixing'
+  | 'stalled'
+  | 'degraded'
+  | 'needs_human'
+  | 'paused'
+  | 'completed';
+export type WatchEvidence =
+  | Exclude<WatchHealth, 'watching' | 'stalled' | 'degraded'>
+  | 'present'
+  | 'missing'
+  | 'unknown';
+export type ReadWatchEvidence = (
+  watch: AutofixPrWatchView,
+  root: string,
+) => WatchEvidence;
+
+export function watchHealth(
+  w: AutofixPrWatchView,
+  evidence: WatchEvidence,
+  now: number,
+): WatchHealth {
+  if (w.ended || w.stopped || evidence === 'completed') return 'completed';
+  if (evidence === 'paused') return 'paused';
+  if (
+    evidence === 'needs_human' ||
+    w.needsHuman.some((n) => n.sha === w.headSha)
+  )
+    return 'needs_human';
+  if (w.fix?.fresh || evidence === 'fixing') return 'fixing';
+  if (evidence === 'initializing') return 'initializing';
+  const time = w.lastCheck ?? w.preparedAt;
+  if (!time) return 'degraded';
+  const age = now - Date.parse(time);
+  if (!(age >= 0)) return 'degraded';
+  if (!w.watch) return 'degraded';
+  if (age >= 2 * w.watch.every * 60_000) return 'stalled';
+  if (!w.lastCheck) return 'initializing';
+  return evidence === 'present' && w.worktreeExists ? 'watching' : 'degraded';
+}
+
+function withHealth(
+  view: AutofixPrWatchesView,
+  read?: ReadWatchEvidence,
+): AutofixPrWatchesView {
+  const now = Date.now();
+  return {
+    ...view,
+    watches: view.watches.map((w) => ({
+      ...w,
+      health: watchHealth(
+        w,
+        view.root && read ? read(w, view.root) : 'unknown',
+        now,
+      ),
+    })),
+  };
+}
 
 export interface AutofixPrWatchesView {
   v: 1;
@@ -885,6 +946,28 @@ export async function cloneWorktreesOf(cwd: string): Promise<string[]> {
   }
 }
 
+/** Status picks one root per PR. Recovery must not guess between siblings. */
+export async function scanReconciliationWatches(
+  cwd: string,
+): Promise<AutofixPrWatchesView> {
+  const worktrees = await cloneWorktreesOf(cwd);
+  if (!worktrees.length) return { v: 1, available: false, watches: [] };
+  const { snapshot, tmpWatchNames } = await coalesceCloneScan(worktrees);
+  if (!tmpWatchNames || !snapshot.cacheable)
+    return { v: 1, available: false, watches: [] };
+  const counts = new Map<string, number>();
+  for (const { names } of tmpWatchNames) {
+    for (const name of names.split('\0')) {
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+  }
+  const view = buildWatchesView(worktrees, snapshot.outcome);
+  view.watches = view.watches.filter(
+    (w) => counts.get(`autofix-pr-${w.pr}-state.json`) === 1,
+  );
+  return view;
+}
+
 /**
  * What `qwen autofix-pr status` lists for the clone of `cwd`, read from the
  * files alone: no lock is taken, GitHub is not asked, and no git command
@@ -959,10 +1042,13 @@ async function respond(
   res: Response,
   cwd: string,
   assertGenerationOpen?: () => void,
+  read?: ReadWatchEvidence,
 ): Promise<void> {
   applyReadHeaders(res);
   try {
-    res.status(200).json(await listAutofixPrWatches(cwd, assertGenerationOpen));
+    const view = await listAutofixPrWatches(cwd, assertGenerationOpen);
+    assertGenerationOpen?.();
+    res.status(200).json(withHealth(view, read));
   } catch (err) {
     if (sendGenerationClosedError(res, err)) return;
     // The reason goes to the daemon's log; the answer names none of its
@@ -982,6 +1068,7 @@ export function registerAutofixPrWatchesRoutes(
   app: Application,
   deps: {
     boundWorkspace: string;
+    readWatchEvidence?: ReadWatchEvidence;
     isWorkspaceTrusted?: () => boolean;
     /** The primary runtime's generation, captured as a request starts. */
     captureGenerationAssertion?: () => (() => void) | undefined;
@@ -996,6 +1083,7 @@ export function registerAutofixPrWatchesRoutes(
       res,
       deps.boundWorkspace,
       deps.captureGenerationAssertion?.(),
+      deps.readWatchEvidence,
     );
   });
 }
@@ -1015,7 +1103,10 @@ interface BatchActiveTarget {
  */
 export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
   app: Application,
-  deps: { workspaceRegistry: WorkspaceRegistry },
+  deps: {
+    workspaceRegistry: WorkspaceRegistry;
+    readWatchEvidence?: ReadWatchEvidence;
+  },
 ): void {
   app.get('/workspaces/:workspace/autofix-pr/watches', async (req, res) => {
     const runtime = resolveWorkspaceRuntimeFromParam(
@@ -1025,8 +1116,11 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
     );
     if (!runtime) return;
     if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
-    await respond(res, runtime.workspaceCwd, () =>
-      runtime.generationGuard?.assertOpen(),
+    await respond(
+      res,
+      runtime.workspaceCwd,
+      () => runtime.generationGuard?.assertOpen(),
+      deps.readWatchEvidence,
     );
   });
 
@@ -1395,7 +1489,10 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
           Object.hasOwn(clones, member.cloneKey) &&
           !Object.hasOwn(referencedClones, member.cloneKey)
         ) {
-          referencedClones[member.cloneKey] = clones[member.cloneKey]!;
+          referencedClones[member.cloneKey] = withHealth(
+            clones[member.cloneKey]!,
+            deps.readWatchEvidence,
+          );
         }
       }
 

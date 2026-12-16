@@ -127,7 +127,7 @@ function digest(...values: unknown[]): string {
   return createHash('sha256').update(JSON.stringify(values)).digest('hex');
 }
 
-function identity(task: Task) {
+export function prTaskIdentity(task: Task) {
   if (
     !task.sessionId ||
     !task.recurring ||
@@ -152,6 +152,7 @@ function identity(task: Task) {
       pr: Number(fix[1]),
       repo: fix[2]!,
       host: fix[3]!,
+      task: fix[5]!,
     };
   }
   const verify = parseVerifyPrWatchGate(task.gate);
@@ -183,7 +184,7 @@ function identity(task: Task) {
 }
 
 export function lifecycleView(task: Task) {
-  const target = identity(task);
+  const target = prTaskIdentity(task);
   if (!target || (!task.prLink && task.enabled === false)) return;
   const { role, repo, pr } = target;
   return {
@@ -259,7 +260,7 @@ function authority(
   task: Task,
 ) {
   runtime.generationGuard?.assertOpen();
-  const target = identity(task);
+  const target = prTaskIdentity(task);
   if (!target || !runtime.trusted || runtime.provenance === 'live-conversation')
     return;
   const owner = resolve(task.sessionId!);
