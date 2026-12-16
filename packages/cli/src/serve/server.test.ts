@@ -25,7 +25,7 @@ import * as os from 'node:os';
 import {
   loadSettings as loadModelSettings,
   resetHomeEnvBootstrapForTesting,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { updateModelContextWindow } from './model-configuration.js';
 import { preclassifyWorktreeCleanup } from './server/worktree-orphan-cleanup.js';
 import * as path from 'node:path';
@@ -250,7 +250,7 @@ import {
 import {
   resetTrustedFoldersForTesting,
   TRUSTED_FOLDERS_FILENAME,
-} from '../config/trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 import {
   createVirtualSubagentSessionId,
   VirtualSubagentSessions,
@@ -39079,7 +39079,9 @@ describe('createServeApp', () => {
     });
 
     it('loads fallback workspace settings fail-closed during trust hot reload', async () => {
-      const settingsRuntime = await import('../config/settings.js');
+      const settingsRuntime = await import(
+        '@qwen-code/settings/config/settings.js'
+      );
       const loadSettings = vi.spyOn(settingsRuntime, 'loadSettings');
       const bridge = fakeBridge();
       const app = createServeApp(tokenOpts, undefined, {
@@ -55779,7 +55781,9 @@ describe('Live Appshot server integration', () => {
     const previousQwenHome = process.env['QWEN_HOME'];
     process.env['QWEN_HOME'] = qwenHome;
     resetHomeEnvBootstrapForTesting();
-    const settingsRuntime = await import('../config/settings.js');
+    const settingsRuntime = await import(
+      '@qwen-code/settings/config/settings.js'
+    );
     const loadSettings = vi.spyOn(settingsRuntime, 'loadSettings');
     let app: ReturnType<typeof createServeApp> | undefined;
     try {

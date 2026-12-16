@@ -20,7 +20,7 @@ import { makeOptions } from './daemon-status.test-helpers.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 import { resetServeFastPathHomeEnvBootstrapForTesting } from './fast-path-settings.js';
 import { runQwenServe } from './run-qwen-serve.js';
-import * as settingsRuntime from '../config/settings.js';
+import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
 
 const BASE_BRIDGE_SNAPSHOT: BridgeDaemonStatusSnapshot = {
   limits: {
