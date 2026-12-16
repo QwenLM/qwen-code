@@ -285,6 +285,8 @@ export interface IndexedAutofixPrWatch {
   needsHumanCount: number;
   /** Distinct clones currently in an active phase for this PR. */
   activeCloneCount: number;
+  /** Whether any non-terminal `idle` clone has completed at least one check. */
+  idleCheckedOnce: boolean;
 }
 
 const PHASE_PRIORITY: Record<AutofixPrWatchPhase, number> = {
@@ -339,6 +341,7 @@ export function indexAutofixPrWatches(
         ? watchPendingNeedsHumanCount(watch)
         : 0;
       const cloneActive = isNewClone && isWatchActivePhase(phase) ? 1 : 0;
+      const cloneIdleCheckedOnce = phase === 'idle' && Boolean(watch.lastCheck);
       const existing = index.get(key);
       if (!existing) {
         const terminal = isTerminalWatchPhase(phase);
@@ -350,6 +353,7 @@ export function indexAutofixPrWatches(
           ...(listRoot ? { listRoot } : {}),
           needsHumanCount: terminal ? 0 : cloneNeedsHuman,
           activeCloneCount: terminal ? 0 : cloneActive,
+          idleCheckedOnce: terminal ? false : cloneIdleCheckedOnce,
         });
       } else {
         const winningPhase =
@@ -363,6 +367,9 @@ export function indexAutofixPrWatches(
         const totalActiveClones = terminal
           ? 0
           : existing.activeCloneCount + cloneActive;
+        const totalIdleCheckedOnce = terminal
+          ? false
+          : existing.idleCheckedOnce || cloneIdleCheckedOnce;
         if (PHASE_PRIORITY[phase] > PHASE_PRIORITY[existing.phase]) {
           index.set(key, {
             watch,
@@ -372,12 +379,14 @@ export function indexAutofixPrWatches(
             ...(listRoot ? { listRoot } : {}),
             needsHumanCount: totalNeedsHuman,
             activeCloneCount: totalActiveClones,
+            idleCheckedOnce: totalIdleCheckedOnce,
           });
         } else {
           index.set(key, {
             ...existing,
             needsHumanCount: totalNeedsHuman,
             activeCloneCount: totalActiveClones,
+            idleCheckedOnce: totalIdleCheckedOnce,
           });
         }
       }
@@ -571,11 +580,18 @@ export interface AutofixPrActiveStatusInfo {
   needsHumanCount: number;
 }
 
-const ACTIVE_STATUS_PRIORITY: Record<AutofixPrActiveStatus, number> = {
-  needsHuman: 4,
+const SESSION_PRIORITY = {
+  needsHuman: 6,
+  retrying: 5,
+  overdue: 4,
   fixing: 3,
-  retrying: 2,
-  watching: 1,
+  watching: 2,
+  pending: 1,
+};
+
+type SessionWatchInfo = {
+  status: keyof typeof SESSION_PRIORITY;
+  needsHumanCount: number;
 };
 
 /**
@@ -606,8 +622,8 @@ export function getWatchActiveStatus(
 export function summarizeSessionPrWatchStatus(
   index: ReadonlyMap<string, IndexedAutofixPrWatch>,
   prs: ReadonlyArray<{ url: string; state?: string }>,
-): AutofixPrActiveStatusInfo | null {
-  let best: AutofixPrActiveStatusInfo | null = null;
+): SessionWatchInfo | null {
+  let best: SessionWatchInfo | null = null;
   let totalNeedsHuman = 0;
   const seenPrKeys = new Set<string>();
   for (const pr of prs) {
@@ -617,18 +633,24 @@ export function summarizeSessionPrWatchStatus(
     seenPrKeys.add(prKey);
     const entry = index.get(prKey);
     if (!entry) continue;
-    const info = getWatchActiveStatus(
+    let info: SessionWatchInfo | null = getWatchActiveStatus(
       entry.watch,
       entry.phase,
       entry.needsHumanCount,
     );
+    if (!info && entry.phase === 'idle') {
+      info = {
+        status: entry.idleCheckedOnce ? 'overdue' : 'pending',
+        needsHumanCount: 0,
+      };
+    }
     if (!info) continue;
     if (info.status === 'needsHuman') {
       totalNeedsHuman += info.needsHumanCount;
     }
     if (
       !best ||
-      ACTIVE_STATUS_PRIORITY[info.status] > ACTIVE_STATUS_PRIORITY[best.status]
+      SESSION_PRIORITY[info.status] > SESSION_PRIORITY[best.status]
     ) {
       best = info;
     }

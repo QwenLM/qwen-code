@@ -314,9 +314,9 @@ export class ShardStartupCoordinator<T> {
 export function describeShardCandidateFor(
   channel: { retireWhenSessionsDrain: boolean; emptyReapPending: boolean },
   info: {
-    sessionIds: { size: number };
+    sessionIds: ReadonlySet<string>;
     sessionSpawnsInFlight: number;
-    pendingRestoreIds: { size: number };
+    pendingRestoreIds: ReadonlySet<string>;
     unsettledAbandonedRestores: { size: number };
     unsettledAbandonedNewSessions: { size: number };
   },
@@ -330,11 +330,15 @@ export function describeShardCandidateFor(
   if (opts.rssBytes === undefined && opts.highWaterEnabled) {
     void opts.refreshRss().catch(() => {});
   }
+  let distinctPendingRestores = 0;
+  for (const id of info.pendingRestoreIds) {
+    if (!info.sessionIds.has(id)) distinctPendingRestores += 1;
+  }
   return {
     load:
       info.sessionIds.size +
       info.sessionSpawnsInFlight +
-      info.pendingRestoreIds.size,
+      distinctPendingRestores,
     healthy:
       !opts.unavailable &&
       info.unsettledAbandonedRestores.size === 0 &&
@@ -384,7 +388,12 @@ export function createDeferred<T>(): {
  * Run an acquisition inside its span, then correct the span's channel-path
  * attribute from the acquired channel. Enrichment must never fail the create.
  */
-export async function withChannelPathSpan<T extends { channel: unknown }>(
+export async function withChannelPathSpan<
+  T extends {
+    channel: unknown;
+    channelPath?: 'reused' | 'joined' | 'spawned_on_request';
+  },
+>(
   telemetry: {
     withSpan<R>(
       operation: string,
@@ -407,7 +416,9 @@ export async function withChannelPathSpan<T extends { channel: unknown }>(
     },
     async () => {
       const acquired = await acquire();
-      path = describeChannelPath(current, starting, acquired.channel);
+      path =
+        acquired.channelPath ??
+        describeChannelPath(current, starting, acquired.channel);
       try {
         telemetry.setActiveSpanAttributes?.({
           'qwen-code.daemon.channel.path': path,

@@ -23,6 +23,7 @@ import {
   getCachedGitBranches,
   invalidateGitBranchesCache,
 } from './git-branches-cache.js';
+import { invalidateWorktreeGitCache } from './worktree-git-cache.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { safeBody } from '../server/request-helpers.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
@@ -586,8 +587,16 @@ async function handleCheckout(
   }
   try {
     const result = await gitCheckout(cwd, ref.trim(), { stash, force }, env);
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     res.status(200).json(result);
   } catch (err) {
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     if (err instanceof GitCheckoutFailure) {
       // A typed refusal or a failure the core already recovered from: the
       // repository is in a known state and the code tells the client what
@@ -601,8 +610,6 @@ async function handleCheckout(
       return;
     }
     await sendGitError(res, err, route, sendBridgeError, cwd);
-  } finally {
-    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -646,11 +653,17 @@ async function handleCreateBranch(
   }
   try {
     const result = await gitCreateBranch(cwd, name, startPoint, env);
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     res.status(200).json(result);
   } catch (err) {
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     await sendGitError(res, err, route, sendBridgeError, cwd);
-  } finally {
-    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -683,11 +696,17 @@ async function handlePush(
   const force = body['force'] === true;
   try {
     const result = await gitPush(cwd, { setUpstream, force }, env);
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     res.status(200).json(result);
   } catch (err) {
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     await sendGitError(res, err, route, sendBridgeError, cwd);
-  } finally {
-    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -748,12 +767,20 @@ async function handlePull(
   }
   try {
     const result = await gitPull(cwd, { rebase, fetchOnly, stash, force }, env);
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     // A successful stash pull can still carry git's notice about a failed
     // restore, which embeds absolute paths like any other git output.
     res
       .status(200)
       .json({ ...result, output: await redactGitPaths(result.output, cwd) });
   } catch (err) {
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     if (err instanceof GitPullFailure) {
       // A typed refusal or a failure the core already recovered from: the
       // repository is in a known state and the code tells the client what
@@ -765,8 +792,6 @@ async function handlePull(
       return;
     }
     await sendGitError(res, err, route, sendBridgeError, cwd);
-  } finally {
-    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -795,11 +820,17 @@ async function handleCommit(
   const all = body['all'] === true;
   try {
     const result = await gitCommit(cwd, message.trim(), { all }, env);
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     res.status(200).json(result);
   } catch (err) {
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     await sendGitError(res, err, route, sendBridgeError, cwd);
-  } finally {
-    invalidateGitBranchesCache(cwd);
   }
 }
 

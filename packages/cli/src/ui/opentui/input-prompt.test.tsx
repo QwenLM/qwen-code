@@ -33,7 +33,9 @@ import { tmpdir } from 'node:os';
 import { execFile, execFileSync } from 'child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { ApprovalMode, Storage, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { t } from '../../i18n/index.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {

@@ -61,6 +61,9 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'footnotes.previous': 'المرجع السابق',
   'footnotes.next': 'المرجع التالي',
   'managed.loading': 'جارٍ التحميل…',
+  'managed.toolDetails.inputTooLarge': 'المعاملات أكبر من أن تُعرض.',
+  'managed.toolDetails.mediaOmitted':
+    'لا تُعرض الصور والملفات الواردة في النتيجة.',
   'managed.result.view': 'عرض المخرجات',
   'managed.result.execution.success': 'نجح الأمر',
   'managed.result.execution.error': 'فشل الأمر',
@@ -148,7 +151,11 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   },
   'timeline.noActivity': 'لا يوجد نشاط',
   'timeline.sessionTimeline': 'الخط الزمني للجلسة',
+  'timeline.outline': 'فهرس المحادثة',
+  'turn.failedCalls': (v) => `استدعاءات فاشلة: ${v?.count ?? 0}`,
   'timeline.turnPrefix': (v) => `الجولة ${v?.index ?? 0}`,
+  'timeline.chapter': 'فصل من المحادثة',
+  'timeline.chapterTurns': (v) => `الجولات (${v?.count ?? 0})`,
   'timeline.currentTurn': 'الجولة الحالية',
   'timeline.kind.thought': 'تفكير',
   'timeline.kind.commentary': 'تحديث المساعد',
@@ -388,6 +395,11 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'contextUsage.skills': 'المهارات',
   'contextUsage.systemPrompt': 'موجه النظام',
   'contextUsage.title': 'استخدام السياق',
+  'contextUsage.sampledAt': (v) => `وقت القراءة: ${v?.time}`,
+  'contextUsage.samples': (v) => `القراءات الأخيرة: ${v?.count}`,
+  'contextUsage.beforeCompression': 'المتبقي حتى الضغط التلقائي',
+  'contextUsage.composition': 'التوزيع التقديري',
+  'contextUsage.ofUsed': '% من الرموز المستخدمة',
   'contextUsage.tokens': 'رمز',
   'contextUsage.used': 'مستخدم',
   'contextUsage.viewDetails': 'عرض التفاصيل',
@@ -430,6 +442,9 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'turnOutputs.showMoreArtifacts': (v) => `عرض ${v?.count ?? 0} مخرجات إضافية`,
   'turnOutputs.artifactMissing': 'الملف غير موجود في مساحة العمل',
   'turnOutputs.artifactChanged': 'تم تعديله بعد التسجيل',
+  'turnOutputs.artifactReference': 'مرجع',
+  'turnOutputs.artifactOversized': 'حجم كبير جداً',
+  'turnOutputs.artifactContentUnavailable': 'غير متاح',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `الملف غير موجود في مساحة العمل · ${v.path}`
@@ -868,6 +883,15 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   },
   'turn.stopped': 'لقد ألغيت هذا الطلب',
   'turn.stoppedAfter': (v) => `لقد ألغيت هذا الطلب بعد ${v?.duration ?? '0s'}`,
+  'turn.stoppedNeutral': 'تم إيقاف الطلب',
+  'turn.stoppedNeutralAfter': (v) =>
+    `تم إيقاف الطلب بعد ${v?.duration ?? '0s'}`,
+  'turn.stoppedPermissionTimeout': 'انتهت مهلة انتظار الموافقة؛ تم إيقاف الطلب',
+  'turn.stoppedPermissionTimeoutAfter': (v) =>
+    `انتهت مهلة انتظار الموافقة؛ تم إيقاف الطلب بعد ${v?.duration ?? '0s'}`,
+  'turn.stoppedQuestionTimeout': 'انتهت مهلة انتظار إجابتك؛ تم إيقاف الطلب',
+  'turn.stoppedQuestionTimeoutAfter': (v) =>
+    `انتهت مهلة انتظار إجابتك؛ تم إيقاف الطلب بعد ${v?.duration ?? '0s'}`,
   'message.renderError': 'تعذر عرض هذه الرسالة.',
   'tasks.title': 'مهام الخلفية',
   'tasks.empty': 'لا توجد مهام قيد التشغيل حالياً',

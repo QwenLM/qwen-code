@@ -18,6 +18,11 @@ import {
   withOnFailure,
 } from './types.js';
 import { hookIfProblem } from './hook-if-condition.js';
+import {
+  collectDisabledHookEntries,
+  isHookDisabledByList,
+  matchesHookIdentifier,
+} from './hook-key.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
 
@@ -119,6 +124,8 @@ export interface HookRegistryEntry {
   matcher?: string;
   sequential?: boolean;
   enabled: boolean;
+  /** Persistently disabled by settings, distinct from an in-memory toggle. */
+  settingsDisabled?: boolean;
   /**
    * Identifier for ephemeral entries attached at runtime by a specific
    * subagent (via {@link HookRegistry.addAgentHooks}). Used by the matching
@@ -142,6 +149,21 @@ export class HookRegistry {
   private readonly config: HookRegistryConfig;
   private readonly feedbackEmitter?: FeedbackEmitter;
   private entries: HookRegistryEntry[] = [];
+  /**
+   * UNION of the `hooks.disabled` string lists across trusted settings scopes
+   * (system, user, trusted project). Entries match a stable hook key or a
+   * hook name.
+   */
+  private disabledHookEntries: ReadonlySet<string> = new Set();
+  /** Project scopes only disable their own hooks, never user/system ones. */
+  private projectDisabledHookEntries: ReadonlySet<string> = new Set();
+  /**
+   * Entries the settings themselves keep disabled (persistent list or
+   * `enabled: false`), tracked by entry identity so two entries sharing a
+   * name never collide and a reload's in-memory snapshot cannot re-enable
+   * them.
+   */
+  private persistentlyDisabledEntries = new WeakSet<HookRegistryEntry>();
 
   constructor(config: HookRegistryConfig, feedbackEmitter?: FeedbackEmitter) {
     this.config = config;
@@ -162,12 +184,34 @@ export class HookRegistry {
 
   async reloadConfiguredHooks(): Promise<void> {
     const previousEntries = this.entries;
+    const previousDisabledHookEntries = this.disabledHookEntries;
+    const previousProjectDisabledHookEntries = this.projectDisabledHookEntries;
+    const previousPersistentlyDisabledEntries =
+      this.persistentlyDisabledEntries;
+    // A disable that came from the settings (persistent list or
+    // `enabled: false`) is not an in-memory toggle: snapshotting it would
+    // keep the hook off after the list entry is removed.
     const enabledSnapshot = new Map(
-      previousEntries.map((entry) => [
-        this.getHookStateKey(entry),
-        entry.enabled,
-      ]),
+      previousEntries
+        .filter((entry) => !this.persistentlyDisabledEntries.has(entry))
+        .map((entry) => [this.getHookStateKey(entry), entry.enabled]),
     );
+    const previousNameCounts = new Map<string, number>();
+    const enabledByName = new Map<
+      string,
+      { enabled: boolean; snapshotKey: string }
+    >();
+    for (const entry of previousEntries) {
+      const name = entry.config.name;
+      if (!name) continue;
+      previousNameCounts.set(name, (previousNameCounts.get(name) ?? 0) + 1);
+      if (!this.persistentlyDisabledEntries.has(entry)) {
+        enabledByName.set(name, {
+          enabled: entry.enabled,
+          snapshotKey: this.getHookStateKey(entry),
+        });
+      }
+    }
     const agentEntries = this.entries.filter(
       (entry) => entry.agentScope !== undefined,
     );
@@ -175,13 +219,43 @@ export class HookRegistry {
     try {
       this.entries = [...agentEntries];
       this.processHooksFromConfig();
+      const currentNameCounts = new Map<string, number>();
+      for (const entry of this.entries) {
+        const name = entry.config.name;
+        if (name) {
+          currentNameCounts.set(name, (currentNameCounts.get(name) ?? 0) + 1);
+        }
+      }
       const restoredKeys = new Set<string>();
       for (const entry of this.entries) {
         const key = this.getHookStateKey(entry);
-        const enabled = enabledSnapshot.get(key);
+        // The settings' own disable (persistent list or `enabled: false`)
+        // outranks the in-memory snapshot: a reload must not re-enable what
+        // the user persistently switched off.
+        if (this.persistentlyDisabledEntries.has(entry)) {
+          restoredKeys.add(key);
+          continue;
+        }
+        let enabled = enabledSnapshot.get(key);
+        let restoredKey = key;
+        const name = entry.config.name;
+        if (
+          enabled === undefined &&
+          name &&
+          previousNameCounts.get(name) === 1 &&
+          currentNameCounts.get(name) === 1
+        ) {
+          // A unique named entry may be edited on disk; only sibling-free
+          // name fallback preserves its state without collapsing siblings.
+          const named = enabledByName.get(name);
+          if (named) {
+            enabled = named.enabled;
+            restoredKey = named.snapshotKey;
+          }
+        }
         if (enabled !== undefined) {
           entry.enabled = enabled;
-          restoredKeys.add(key);
+          restoredKeys.add(restoredKey);
         }
       }
 
@@ -196,6 +270,9 @@ export class HookRegistry {
       }
     } catch (err) {
       this.entries = previousEntries;
+      this.disabledHookEntries = previousDisabledHookEntries;
+      this.projectDisabledHookEntries = previousProjectDisabledHookEntries;
+      this.persistentlyDisabledEntries = previousPersistentlyDisabledEntries;
       throw err;
     }
 
@@ -221,6 +298,16 @@ export class HookRegistry {
    */
   getAllHooks(): HookRegistryEntry[] {
     return [...this.entries];
+  }
+
+  /** Trusted system/user scopes' persistent disable list. */
+  getDisabledHookEntries(): ReadonlySet<string> {
+    return this.disabledHookEntries;
+  }
+
+  /** Trusted project scope's disable list, valid only for project hooks. */
+  getProjectDisabledHookEntries(): ReadonlySet<string> {
+    return this.projectDisabledHookEntries;
   }
 
   /**
@@ -271,29 +358,44 @@ export class HookRegistry {
   }
 
   /**
-   * Enable or disable a specific hook
+   * Enable or disable a specific hook in memory. Matches either the hook's
+   * non-empty `name` or its stable hook key (`v1:<event>:<matcher>:<hash>`),
+   * never a raw command string or URL.
    */
-  setHookEnabled(hookName: string, enabled: boolean): void {
-    const updated = this.entries.filter((entry) => {
-      if (!entry.config.name) {
-        return false;
-      }
-      if (entry.config.name === hookName) {
-        entry.enabled = enabled;
-        return true;
-      }
-      return false;
-    });
+  setHookEnabled(hookNameOrKey: string, enabled: boolean): void {
+    const matched = this.entries.filter((entry) =>
+      matchesHookIdentifier(
+        entry.config,
+        entry.eventName,
+        entry.matcher,
+        hookNameOrKey,
+      ),
+    );
+    const persistent = enabled
+      ? matched.filter((entry) => this.persistentlyDisabledEntries.has(entry))
+      : [];
+    // Persisted settings outrank the in-memory switch in both directions,
+    // not just during reload: enabling requires removing the settings entry.
+    if (persistent.length > 0) {
+      debugLogger.warn(
+        `Refusing to enable ${persistent.length} persistently disabled hook(s) matching "${hookNameOrKey}"; remove their hooks.disabled entries or set enabled:true in settings, then reload.`,
+      );
+    }
+    const updated = matched.filter(
+      (entry) => !(enabled && this.persistentlyDisabledEntries.has(entry)),
+    );
+    for (const entry of updated) {
+      entry.enabled = enabled;
+    }
 
     if (updated.length > 0) {
       debugLogger.info(
-        `${enabled ? 'Enabled' : 'Disabled'} ${updated.length} hook(s) matching "${hookName}"`,
+        `${enabled ? 'Enabled' : 'Disabled'} ${updated.length} hook(s) matching "${hookNameOrKey}"`,
       );
-    } else {
+    } else if (persistent.length === 0) {
       debugLogger.warn(
-        `No hooks found matching "${hookName}" to ${enabled ? 'enable' : 'disable'}. ` +
-          'Only hooks with a "name" field can be toggled individually; add a ' +
-          '"name" to the hook definition if it is unnamed.',
+        `No hooks found matching "${hookNameOrKey}" to ${enabled ? 'enable' : 'disable'}. ` +
+          'Identify a hook by its "name" or its stable hookKey (v1:<event>:<matcher>:<hash>).',
       );
     }
   }
@@ -321,7 +423,7 @@ export class HookRegistry {
       entry.eventName,
       entry.source,
       entry.agentScope ?? null,
-      entry.config.name ?? null,
+      `key:${getHookKey(entry.config, entry.eventName)}`,
       entry.matcher ?? null,
       entry.sequential ?? null,
     ]);
@@ -336,25 +438,35 @@ export class HookRegistry {
     // not decide execution order: getHooksForEvent sorts by source priority
     // (Project, User, System, Extensions).
     const systemHooks = this.config.getSystemHooks();
-    if (systemHooks) {
-      this.processHooksConfiguration(systemHooks, HooksConfigSource.System);
-    }
-
     // Load user hooks (always available, regardless of folder trust)
     const userHooks = this.config.getUserHooks();
-    if (userHooks) {
-      this.processHooksConfiguration(userHooks, HooksConfigSource.User);
-    }
-
     // Load project hooks (only in explicitly trusted folders)
     // The config.getProjectHooks() already checks trust status internally
     const projectHooks = this.config.getProjectHooks();
+    // Extension hooks are always loaded
+    const extensions = this.config.getExtensions() || [];
+
+    // Only settings scopes contribute to `hooks.disabled`. Extensions are not
+    // a settings scope. Project entries apply only to project hooks: a repo
+    // must not cross scope and silence an operator or installed command.
+    this.disabledHookEntries = collectDisabledHookEntries([
+      systemHooks,
+      userHooks,
+    ]);
+    this.projectDisabledHookEntries = collectDisabledHookEntries([
+      projectHooks,
+    ]);
+    this.persistentlyDisabledEntries = new WeakSet();
+
+    if (systemHooks) {
+      this.processHooksConfiguration(systemHooks, HooksConfigSource.System);
+    }
+    if (userHooks) {
+      this.processHooksConfiguration(userHooks, HooksConfigSource.User);
+    }
     if (projectHooks) {
       this.processHooksConfiguration(projectHooks, HooksConfigSource.Project);
     }
-
-    // Extension hooks are always loaded
-    const extensions = this.config.getExtensions() || [];
     for (const [index, extension] of extensions.entries()) {
       if (extension.isActive && extension.hooks) {
         this.processHooksConfiguration(
@@ -467,15 +579,38 @@ export class HookRegistry {
         (hookConfig as { source?: HooksConfigSource }).source = source;
       }
 
-      this.entries.push({
+      // The persistent disable list addresses settings hooks; ephemeral
+      // per-agent entries are not settings and only honor their own switch.
+      // A project disable never crosses out of its own source scope.
+      const matchesDisabledList = (disabled: ReadonlySet<string>) =>
+        isHookDisabledByList(
+          hookConfig,
+          eventName,
+          definition.matcher,
+          disabled,
+        );
+      const persistentlyDisabled =
+        ('enabled' in hookConfig && hookConfig.enabled === false) ||
+        (agentScope === undefined &&
+          (matchesDisabledList(this.disabledHookEntries) ||
+            (source === HooksConfigSource.Project &&
+              matchesDisabledList(this.projectDisabledHookEntries))));
+      const entry: HookRegistryEntry = {
         config: hookConfig,
         source,
         eventName,
         matcher: definition.matcher,
         sequential: definition.sequential,
-        enabled: true,
+        enabled: !persistentlyDisabled,
+        ...(agentScope === undefined && persistentlyDisabled
+          ? { settingsDisabled: true }
+          : {}),
         ...(agentScope !== undefined ? { agentScope } : {}),
-      });
+      };
+      if (persistentlyDisabled && agentScope === undefined) {
+        this.persistentlyDisabledEntries.add(entry);
+      }
+      this.entries.push(entry);
     }
   }
 
@@ -529,6 +664,10 @@ export class HookRegistry {
           `${where} sets "args", so its "command" must name one executable, but it contains a space and will not be found. Move the arguments into "args".`,
         );
       }
+    }
+
+    if (raw['enabled'] !== undefined && typeof raw['enabled'] !== 'boolean') {
+      this.warn(`${where} has an "enabled" that is not a boolean; ignored.`);
     }
 
     const onFailure = raw['onFailure'];

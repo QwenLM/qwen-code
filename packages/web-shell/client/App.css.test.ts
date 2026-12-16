@@ -121,6 +121,13 @@ describe('Chat layout relayout boundary CSS contracts', () => {
     expect(wrapRules[0]?.get('container-type')).toBe('inline-size');
   });
 
+  it('reserves space below an approval only when the slot has content', () => {
+    const [slot] = findRules(appCss, '.approvalOverlay');
+    const [active] = findRules(appCss, '.approvalOverlay:not(:empty)');
+    expect(slot?.has('margin-bottom')).toBe(false);
+    expect(active?.get('margin-bottom')).toBe('8px');
+  });
+
   it('resets .chatViewWrap containment/positioning in empty state and scopes approval positioning there', () => {
     const emptyWrapRules = findRules(appCss, '.appChatEmpty .chatViewWrap');
     expect(emptyWrapRules).toHaveLength(1);
@@ -232,6 +239,13 @@ describe('Collapsed composer FAB contract', () => {
     );
   });
 
+  it('optically sizes the collapsed expand icon to 15px', () => {
+    const iconRules = findRules(appCss, '.collapsedComposerIcon');
+    expect(iconRules).toHaveLength(1);
+    expect(iconRules[0]?.get('width')).toBe('15px');
+    expect(iconRules[0]?.get('height')).toBe('15px');
+  });
+
   it('styles the multi-slot collapsed voice/live capsule without clipping overlays and stacks scroll-to-bottom + /btw up to 560px', () => {
     const capsule = findRules(appCss, '.collapsedComposerBarCapsule');
     expect(capsule.length).toBeGreaterThan(0);
@@ -280,5 +294,18 @@ describe('Collapsed composer FAB contract', () => {
     expect(stackedBtwRule!.get('padding-bottom')).toContain(
       '--web-shell-collapsed-scroll-clearance',
     );
+  });
+});
+
+describe('Scoped root font-scale contract', () => {
+  it('binds .app root font-size to the scale token so inherited shell text scales', () => {
+    const rules = findRules(appCss, '.app');
+    expect(rules.length).toBeGreaterThan(0);
+    expect(
+      rules.some(
+        (decls) =>
+          decls.get('font-size') === 'var(--web-shell-text-base, 14px)',
+      ),
+    ).toBe(true);
   });
 });

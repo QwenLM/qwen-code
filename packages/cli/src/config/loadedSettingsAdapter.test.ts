@@ -14,14 +14,14 @@ import type { LoadedSettings } from './settings.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import { customProvider } from '@qwen-code/qwen-code-core/providers/all-providers.js';
+import { applyProviderInstallPlan } from '@qwen-code/qwen-code-core/providers/install.js';
+import { generateCustomEnvKey } from '@qwen-code/qwen-code-core/providers/presets/custom-provider.js';
 import {
-  AuthType,
-  applyProviderInstallPlan,
   buildInstallPlan,
-  customProvider,
-  generateCustomEnvKey,
   getModelsForProviderProtocol,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/providers/provider-config.js';
 
 const temporaryRoots: string[] = [];
 afterEach(() => {

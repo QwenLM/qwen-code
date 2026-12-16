@@ -44,7 +44,7 @@ interface SessionCatalogQueriesOptions extends SessionCatalogHookOptions {
 }
 
 export interface WebShellSessionsOptions extends SessionCatalogHookOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: DaemonSessionListPageOptions['sortBy'];
   pageSize?: number;
   cursor?: string;
   archiveState?: DaemonSessionArchiveState;

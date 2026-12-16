@@ -37,7 +37,7 @@ import * as fsSync from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Session } from './Session.js';
-import * as sessionReferences from './session-references.js';
+import * as sessionReferences from '../../runtime/session-references.js';
 
 import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 
@@ -1031,6 +1031,7 @@ describe('Session', () => {
               cancelReason: 'user',
             });
             expect(result._meta?.['qwen.promptCancelled']).toMatchObject({
+              reason: 'user',
               cancelledAt: expect.any(Number),
             });
           } else {
@@ -1510,6 +1511,35 @@ describe('Session', () => {
           stopReason: 'cancelled',
           promptText: 'second prompt',
         });
+      });
+    });
+
+    it('rebinds the transport context after Config rotates its session id', async () => {
+      vi.mocked(mockConfig.getSessionId).mockReturnValue(
+        'rotated-config-session',
+      );
+      let observed: core.InvocationContextV1 | undefined;
+      mockChat.sendMessageStream = vi.fn().mockImplementation(() => {
+        observed = core.getInvocationContext();
+        return Promise.resolve(createEmptyStream());
+      });
+      const trustedContext: core.InvocationContextV1 = {
+        version: 1,
+        sessionId: 'test-session-id',
+        promptId: 'daemon-prompt-id',
+      };
+
+      await session.prompt(
+        {
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'after clear' }],
+        },
+        trustedContext,
+      );
+
+      expect(observed).toMatchObject({
+        sessionId: 'rotated-config-session',
+        promptId: 'daemon-prompt-id',
       });
     });
 

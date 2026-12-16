@@ -563,7 +563,7 @@ final class AgentLifecycleOperations {
                                 + ManagedSchemaTime.SQL_NOW + ") + ?), gmt_modified = " + ManagedSchemaTime.SQL_NOW
                                 + " WHERE tenant_id = ? AND harness_session_id = ?"
                                 + " AND head_kind = 'MANAGED_SESSION' AND phase = 'LIFECYCLE_ONLY' AND operation_id = ? AND state = 'ACTIVE'"
-                                + " AND writer_lease_until > (" + ManagedSchemaTime.SQL_NOW + ")",
+                                + " AND " + HeadLiveness.writerLive("ma_session_head"),
                         lifecycleHandoffMillis, tenantId, sessionId, operationId);
             }
         }
@@ -588,8 +588,7 @@ final class AgentLifecycleOperations {
                         operationId));
     }
 
-    List<OperationTarget> findDeliverableOperations(long now, int limit) {
-        now = storeRows.lifecycleDatabaseTime();
+    List<OperationTarget> findDeliverableOperations(int limit) {
         List<OperationTarget> targets =
                 new ArrayList<>(
                         jdbc.query(
@@ -605,9 +604,9 @@ final class AgentLifecycleOperations {
                                     + " operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE',"
                                     + " 'CWD_CHANGE') AND state IN ('PENDING', 'RUNNING',"
                                     + " 'RECOVERY_BLOCKED') AND delivery_state IN ('PENDING',"
-                                    + " 'BLOCKED') AND available_at <= ? ORDER BY available_at LIMIT ?",
+                                    + " 'BLOCKED') AND available_at <= " + ManagedSchemaTime.SQL_NOW
+                                    + " ORDER BY available_at LIMIT ?",
                                 operationTargetMapper,
-                                now,
                                 limit));
         if (targets.size() < limit) {
             targets.addAll(

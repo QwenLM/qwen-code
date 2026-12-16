@@ -140,7 +140,7 @@ for (const width of [1280, 390]) {
     await ring.press('ArrowDown');
     await expect(popover).toContainText('Context usage has not been observed');
     await expect(popover).toContainText(
-      'Compression completed. Context usage will be observed on the next turn.',
+      'Compression completed. Context usage refreshed.',
     );
     await expect(
       popover.getByRole('button', { name: 'Compress context', exact: true }),

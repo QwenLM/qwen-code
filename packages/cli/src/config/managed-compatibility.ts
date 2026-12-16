@@ -90,13 +90,37 @@ export async function evaluateManagedCompatibility(
   if (runtime.forwardedArgs.includes('--restore-ask-user-question')) {
     return deferredResult('the daemon restores unanswered user questions');
   }
-  // A forwarded `--experimental-lsp` feeds the LSP decision below together
-  // with the operator kill switch, so it is a known argument rather than an
-  // unclassifiable one.
-  if (
-    runtime.forwardedArgs.filter((arg) => arg !== '--experimental-lsp').length >
-    0
-  ) {
+  const unclassifiedArgs: string[] = [];
+  for (let i = 0; i < runtime.forwardedArgs.length; i++) {
+    const arg = runtime.forwardedArgs[i]!;
+    // A forwarded `--experimental-lsp` feeds the LSP decision below together
+    // with the operator kill switch, so it is a known argument rather than an
+    // unclassifiable one.
+    if (arg === '--experimental-lsp') continue;
+    if (
+      arg.startsWith('--openai-logging-dir=') &&
+      arg.length > '--openai-logging-dir='.length
+    ) {
+      continue;
+    }
+    // `acpChildExtraArgs` only ever emits the joined `--openai-logging-dir=<v>`
+    // token. The split spelling is still classified so a value that starts with
+    // `-` is rejected as unclassifiable here instead of being consumed as the
+    // flag's value, and so an external caller forwarding the split form is not
+    // silently treated as unknown.
+    if (
+      arg === '--openai-logging-dir' &&
+      i + 1 < runtime.forwardedArgs.length
+    ) {
+      const value = runtime.forwardedArgs[i + 1];
+      if (value && !value.startsWith('-')) {
+        i++;
+        continue;
+      }
+    }
+    unclassifiedArgs.push(arg);
+  }
+  if (unclassifiedArgs.length > 0) {
     return unknownResult(
       'the daemon forwards an argument the evaluation does not know',
     );

@@ -14,13 +14,11 @@ import {
 import type { CommandContext } from './commands/types.js';
 import { getCliVersion } from '../utils/version.js';
 import { formatAuxModelSelectorForDisplay } from '../utils/aux-model-selector.js';
-import {
-  IdeClient,
-  AuthType,
-  createDebugLogger,
-  formatMemoryUsage,
-  type LspStatusSnapshot,
-} from '@qwen-code/qwen-code-core';
+import type { LspStatusSnapshot } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { IdeClient } from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { formatMemoryUsage } from '@qwen-code/qwen-code-core/utils/formatters.js';
 import type { AgentLoopSurface } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import { GIT_COMMIT_INFO } from '../generated/git-commit.js';
 import { getTuiRendererOfRecord } from './tui-renderer-of-record.js';

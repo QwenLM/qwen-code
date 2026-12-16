@@ -22,6 +22,7 @@ import type { Content, Part } from '@google/genai';
 import { execSync } from 'node:child_process';
 
 import { shellWords } from './shell-semantics.js';
+import { redactAsyncUserReplies } from './trusted-user-answers.js';
 
 /**
  * Destructive git commands that discard local work.
@@ -99,7 +100,7 @@ export function extractLastUserPrompt(
     if (msg.role !== 'user') continue;
     const texts = (msg.parts ?? [])
       .filter((p): p is Part => typeof (p as Part).text === 'string')
-      .map((p) => (p as Part).text!);
+      .map((p) => redactAsyncUserReplies(p.text!));
     if (texts.length > 0) return texts.join(' ');
   }
   return undefined;

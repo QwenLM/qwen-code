@@ -215,6 +215,15 @@ export class DaemonAvailability implements ServiceAvailabilityController {
         const request = input instanceof Request ? input : undefined;
         const method = init?.method ?? request?.method ?? 'GET';
         const [path] = (request?.url ?? String(input)).split(/[?#]/, 1);
+        // Let the SDK fall back to session SSE. Even a failed cleanup DELETE
+        // must not close the gate before that request can run.
+        const muxUrl = `${this.baseUrl}/events/multiplex`;
+        if (
+          error instanceof TypeError &&
+          (path === muxUrl || path.startsWith(`${muxUrl}/`))
+        ) {
+          throw error;
+        }
         const normalizedMethod = method.toUpperCase();
         const inputHistoryBestEffort =
           (normalizedMethod === 'GET' ||
@@ -281,6 +290,12 @@ export class DaemonAvailability implements ServiceAvailabilityController {
           throw error;
         }
       },
+      ...(transport.setMultiplexEnabled
+        ? {
+            setMultiplexEnabled: (enabled: boolean) =>
+              transport.setMultiplexEnabled?.(enabled),
+          }
+        : {}),
       dispose: () => transport.dispose(),
     };
   }

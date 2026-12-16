@@ -350,6 +350,239 @@ afterEach(() => {
 });
 
 describe('WebShellSidebar session grouping', () => {
+  it('moves branch metadata below the title and restores compact rows', async () => {
+    const key = 'web-shell:session-layout';
+    localStorage.setItem(key, 'unknown');
+    active.sessions = [
+      activityEntry('alpha', '/tmp/project', {
+        branch: { name: 'feat/sidebar', baseBranch: 'main' },
+        updatedAt: new Date(Date.now() - 180_000).toISOString(),
+      }).session,
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    const meta = () =>
+      container.querySelector('[data-web-shell-session-secondary-meta]');
+    expect(meta()).toBeNull();
+    await openDisplayMenu();
+    const layout = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.startsWith('Session layout'))!;
+    await act(async () => {
+      layout.focus();
+      layout.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    const detailed = document.querySelector<HTMLElement>(
+      '[role="menuitemradio"][data-state="unchecked"]',
+    )!;
+    expect(detailed.textContent).toBe('Detailed');
+    await act(async () => clickSidebarElement(detailed, true));
+    await flushSidebar();
+    expect(meta()?.textContent).toContain('feat/sidebar');
+    const time = meta()?.querySelector('time');
+    expect(time?.textContent).toBe('3m');
+    expect(time?.title).toBe('3 min ago');
+    expect(time?.getAttribute('aria-label')).toBe('3 min ago');
+    expect(localStorage.getItem(key)).toBe('detailed');
+    await openDisplayMenu();
+    const reset = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent === 'Restore defaults')!;
+    await act(async () => clickSidebarElement(reset, true));
+    await flushSidebar();
+    expect(meta()).toBeNull();
+    expect(localStorage.getItem(key)).toBe('compact');
+  });
+
+  it('keeps first-line action width reserved only for parent tree rows in detailed mode', async () => {
+    const key = 'web-shell:session-layout';
+    const updatedAt = new Date(Date.now() - 180_000).toISOString();
+    active.sessions = [
+      activityEntry('parent-row', '/tmp/project', { updatedAt }).session,
+      activityEntry('child-row', '/tmp/project', {
+        updatedAt,
+        parentSessionId: 'parent-row',
+      }).session,
+      activityEntry('pr-row', '/tmp/project', {
+        updatedAt,
+        prs: [
+          {
+            number: 42,
+            state: 'open',
+            url: 'https://github.com/QwenLM/qwen-code/pull/42',
+          },
+        ],
+      }).session,
+      activityEntry('goal-row', '/tmp/project', {
+        updatedAt,
+        goal: { status: 'active', objective: 'ship', updatedAt },
+      }).session,
+    ];
+    active.data = active.sessions;
+    localStorage.setItem(key, 'compact');
+    renderSidebar();
+    await flushSidebar();
+    const workspaceRow = (name: string) =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-sidebar-workspace] [data-web-shell-session-title]',
+        ),
+      )
+        .find((el) => el.textContent === name)
+        ?.closest<HTMLElement>('[role="button"]');
+    const isReserved = (name: string) =>
+      Boolean(
+        workspaceRow(name)?.querySelector('[class*="sessionMetaSlotReserved"]'),
+      );
+    expect(isReserved('parent-row')).toBe(true);
+    expect(isReserved('pr-row')).toBe(true);
+    expect(isReserved('goal-row')).toBe(true);
+
+    await openDisplayMenu();
+    const layout = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.startsWith('Session layout'))!;
+    await act(async () => {
+      layout.focus();
+      layout.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    const detailed = document.querySelector<HTMLElement>(
+      '[role="menuitemradio"][data-state="unchecked"]',
+    )!;
+    await act(async () => clickSidebarElement(detailed, true));
+    await flushSidebar();
+
+    expect(isReserved('parent-row')).toBe(true);
+    expect(isReserved('pr-row')).toBe(false);
+    expect(isReserved('goal-row')).toBe(false);
+  });
+
+  it('abbreviates time beside any secondary metadata in detailed mode and leaves standalone time unchanged', async () => {
+    const updatedAt = new Date(Date.now() - 180_000).toISOString();
+    localStorage.setItem('web-shell:session-layout', 'detailed');
+    active.sessions = [
+      activityEntry('continue-only', '/tmp/project', {
+        updatedAt,
+        needsContinuation: true,
+      }).session,
+      activityEntry('goal-only', '/tmp/project', {
+        updatedAt,
+        goal: { status: 'active', objective: 'ship', updatedAt },
+      }).session,
+      activityEntry('scheduled-only', '/tmp/project', {
+        updatedAt,
+        sourceType: 'scheduled_task',
+      }).session,
+      activityEntry('approval-only', '/tmp/project', {
+        updatedAt,
+        isWaitingForPermission: true,
+      }).session,
+      activityEntry('time-only', '/tmp/project', { updatedAt }).session,
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+
+    const rowTime = (name: string) => {
+      const row = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-sidebar-workspace] [data-web-shell-session-title]',
+        ),
+      )
+        .find((el) => el.textContent === name)
+        ?.closest<HTMLElement>('[role="button"]');
+      return row?.querySelector('time');
+    };
+    for (const name of [
+      'continue-only',
+      'goal-only',
+      'scheduled-only',
+      'approval-only',
+    ]) {
+      const time = rowTime(name);
+      expect({
+        name,
+        text: time?.textContent,
+        title: time?.title,
+        ariaLabel: time?.getAttribute('aria-label'),
+      }).toEqual({
+        name,
+        text: '3m',
+        title: '3 min ago',
+        ariaLabel: '3 min ago',
+      });
+    }
+    const standalone = rowTime('time-only');
+    expect(standalone?.textContent).toBe('3 min ago');
+    expect(standalone?.title).toBe('');
+    expect(standalone?.getAttribute('aria-label')).toBeNull();
+  });
+
+  it('displays the active sort timestamp in detailed rows instead of hardcoding updatedAt', async () => {
+    const now = Date.now();
+    const ago = (minutes: number) =>
+      new Date(
+        now - minutes * 60_000 - (minutes > 0 ? 5_000 : 0),
+      ).toISOString();
+    connection.capabilities = {
+      ...capabilities,
+      features: [
+        ...capabilities.features,
+        'session_recency_sort',
+        'session_created_at_sort',
+        'session_last_user_prompt_sort',
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    localStorage.setItem('web-shell:session-layout', 'detailed');
+    localStorage.setItem(
+      `web-shell:session-sort:${window.location.origin}`,
+      'createdAt',
+    );
+    active.sessions = [
+      activityEntry('alpha', '/tmp/project', {
+        createdAt: ago(3 * 24 * 60),
+        updatedAt: ago(0),
+        recencyAt: ago(15),
+        lastUserPromptAt: ago(45),
+      }).session,
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    const rowTime = () =>
+      container.querySelector('[data-web-shell-session-secondary-meta] time')
+        ?.textContent;
+    expect(rowTime()).toBe('3d ago');
+
+    // Switching sort to Recent follows recencyAt rather than updatedAt.
+    localStorage.setItem(
+      `web-shell:session-sort:${window.location.origin}`,
+      'recencyAt',
+    );
+    act(() => root.unmount());
+    root = createRoot(container);
+    renderSidebar();
+    await flushSidebar();
+    expect(rowTime()).toBe('15 min ago');
+
+    // Switching sort to Last question follows lastUserPromptAt.
+    localStorage.setItem(
+      `web-shell:session-sort:${window.location.origin}`,
+      'lastUserPromptAt',
+    );
+    act(() => root.unmount());
+    root = createRoot(container);
+    renderSidebar();
+    await flushSidebar();
+    expect(rowTime()).toBe('45 min ago');
+  });
+
   it('renders cross-workspace date groups with full rows and preserves search and outer sections', async () => {
     connection.capabilities = {
       ...capabilities,

@@ -16,7 +16,7 @@ import {
   type ExecutionMode,
   type SlashCommand,
 } from '../ui/commands/types.js';
-import { skillRestrictionNames } from '@qwen-code/qwen-code-core';
+import { skillRestrictionNames } from '@qwen-code/qwen-code-core/skills/types.js';
 
 /**
  * Every name a `slashCommands.disabled` entry can gate this command with,

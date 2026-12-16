@@ -135,6 +135,18 @@ describe('must-translate locale coverage', () => {
     expect(ruTranslations['Copied to clipboard']).toBe(
       'Скопировано в буфер обмена',
     );
+    const terminologyOffenders = Object.entries(ruTranslations).filter(
+      ([, value]) => {
+        const text =
+          typeof value === 'function'
+            ? value({})
+            : Array.isArray(value)
+              ? value.join('\n')
+              : value;
+        return /таймаут/i.test(text) || /мост[а-яё]*\s+зрен/i.test(text);
+      },
+    );
+    expect(terminologyOffenders).toEqual([]);
     await setLanguageAsync('ru');
     expect(t('{{count}} extensions', { count: '5' })).toBe('5 расширений');
   });

@@ -20,15 +20,15 @@ import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { writeSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SessionWriterLostError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
-  ApprovalMode,
   SessionIdCaseConflictError,
   SessionService,
   SessionStorageEntryError,
   SessionTranscriptDurabilityError,
-  SessionWriterLostError,
-  writeSessionPrs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -2962,6 +2962,20 @@ describe('StandaloneSessionService', () => {
     } finally {
       await fs.rm(temp, { recursive: true, force: true });
     }
+  });
+
+  it('passes creation order and its cursor to the shared catalog before paging', async () => {
+    const page = { sessions: [], nextCursor: 'page3' };
+    listWorkspaceSessionsForResponse.mockResolvedValueOnce(page);
+    const harness = createHarness();
+    const options = { sortBy: 'createdAt', cursor: 'page2', size: 1 } as const;
+    await expect(harness.service.list(options)).resolves.toEqual(page);
+    expect(listWorkspaceSessionsForResponse).toHaveBeenCalledWith(
+      harness.bridge,
+      root.canonicalRoot,
+      { conversationKind: 'standalone-top-level', ...options },
+      expect.anything(),
+    );
   });
 
   it('drops both spellings when the standalone catalog has a case conflict', async () => {

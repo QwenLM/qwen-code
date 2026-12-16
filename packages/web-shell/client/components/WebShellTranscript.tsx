@@ -34,7 +34,7 @@ import {
 import { ErrorBoundary } from './ErrorBoundary';
 import { MessageList } from './MessageList';
 import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
-import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
+import { TRANSCRIPT_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { RootErrorFallback } from './RootErrorFallback';
 import {
   I18nProvider,
@@ -325,7 +325,7 @@ function WebShellTranscriptContent({
                     details={todoDetails}
                   >
                     <DaemonStatusCardsContext.Provider
-                      value={DAEMON_STATUS_CARD_RENDERERS}
+                      value={TRANSCRIPT_STATUS_CARD_RENDERERS}
                     >
                       {/* Embedded read-only transcript API (not the main chat):
                         keep tool groups unmerged so hosts see the full record,

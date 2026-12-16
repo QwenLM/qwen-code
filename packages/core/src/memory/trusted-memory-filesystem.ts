@@ -7,6 +7,8 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
+export const AUTO_MEMORY_ARCHIVE_DIRNAME = 'archive';
+
 function isWithin(root: string, candidate: string): boolean {
   const relative = path.relative(comparable(root), comparable(candidate));
   return (
@@ -113,6 +115,13 @@ export async function listTrustedMemoryMarkdownFiles(
     const entries = await fs.readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
+      if (
+        relativeDir === '' &&
+        entry.isDirectory() &&
+        entry.name.toLowerCase() === AUTO_MEMORY_ARCHIVE_DIRNAME
+      ) {
+        continue;
+      }
       const relativePath = relativeDir
         ? path.join(relativeDir, entry.name)
         : entry.name;
