@@ -183,4 +183,50 @@ describe('managed local assets discovery host env expansion', () => {
       error: expect.stringContaining('headers'),
     });
   });
+
+  it('keeps url/httpUrl precedence for mixed endpoint MCP entries and fails closed on command fields', () => {
+    const candidates = discoverUserMcpServers(
+      {
+        mcpServers: {
+          commandWithUrl: {
+            command: 'node',
+            args: ['server.js'],
+            url: 'https://sse.example.test/events',
+          },
+          commandWithHttpUrl: {
+            command: 'node',
+            httpUrl: 'https://http.example.test/mcp',
+          },
+          bothUrls: {
+            httpUrl: 'https://http.example.test/mcp',
+            url: 'https://sse.example.test/events',
+          },
+        },
+      },
+      'local-tenant',
+      'ws-mixed-endpoints',
+      { version: 1, servers: [] },
+    );
+    const byName = (name: string) =>
+      candidates.find((candidate) => candidate.asset.name === name)!;
+    expect(byName('commandWithUrl').asset).toMatchObject({
+      transport: 'sse',
+      compatible: false,
+      error: expect.stringContaining('args, command'),
+    });
+    expect(byName('commandWithUrl').definitionInput).toBeUndefined();
+    expect(byName('commandWithHttpUrl').asset).toMatchObject({
+      transport: 'streamable-http',
+      compatible: false,
+      error: expect.stringContaining('command'),
+    });
+    expect(byName('commandWithHttpUrl').definitionInput).toBeUndefined();
+    expect(byName('bothUrls').asset).toMatchObject({
+      transport: 'streamable-http',
+      compatible: true,
+    });
+    expect(byName('bothUrls').definitionInput?.url).toBe(
+      'https://http.example.test/mcp',
+    );
+  });
 });
