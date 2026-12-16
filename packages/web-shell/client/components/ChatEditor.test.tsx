@@ -10574,6 +10574,11 @@ describe('ChatEditor legacy busy model guard', () => {
       '[data-model-id="qwen-max"]',
     )!;
     expect(row.getAttribute('aria-disabled')).toBe('true');
+    const active = document.querySelector<HTMLButtonElement>(
+      '[data-model-id="qwen-plus"]',
+    )!;
+    expect(active.getAttribute('aria-disabled')).toBeNull();
+    expect(active.getAttribute('aria-pressed')).toBe('true');
     act(() => row.click());
     expect(onSelectModel).not.toHaveBeenCalled();
   });

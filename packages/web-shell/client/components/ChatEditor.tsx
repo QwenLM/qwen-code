@@ -2720,7 +2720,11 @@ export const ChatEditor = memo(
       unavailableModels,
       modelRoutes,
     );
-    const modelItems = guardModelItems(shortcutItems, modelSelectionDisabled);
+    const modelItems = guardModelItems(
+      shortcutItems,
+      modelSelectionDisabled,
+      currentModel,
+    );
     const { scopeControl, selectModel, pendingModel } = useModelScope(
       modelScope,
       modelPickerScope,

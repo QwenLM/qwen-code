@@ -24,13 +24,16 @@ export function isQueuedModelSwitch(result: unknown): boolean {
   );
 }
 
-export function guardModelItems<T extends { disabled?: boolean }>(
+export function guardModelItems<T extends { id: string; disabled?: boolean }>(
   items: T[],
   disabled: boolean,
+  activeId?: string,
 ): T[] {
   if (!disabled) return items;
   return items.map((item) =>
-    item.disabled ? item : ({ ...item, disabled: true } as T),
+    item.disabled || item.id === activeId
+      ? item
+      : ({ ...item, disabled: true } as T),
   );
 }
 export interface ModelScopeState {
