@@ -15,6 +15,7 @@ import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
+import { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { CANCEL_SETTLEMENT_CAP_MS } from '@qwen-code/qwen-code-core/event-bus/conversation.js';
 import type {
   AgentLoopToolExecutor,
@@ -31,6 +32,7 @@ import {
 } from '../../ui/hooks/shared-loop-round.js';
 import {
   deferredToolUpdateContext,
+  managedOutcomeUnknownError,
   runAcpToolBatch,
   startAcpSharedLoopRound,
   type AcpToolBatchHost,
@@ -54,6 +56,7 @@ type SchedulerOptions = {
   ) => void;
   isTrustedTool?: (tool: unknown) => boolean;
   readOnlyRefusalMessage?: string;
+  shouldEmitPermissionPromptTerminalSequence?: () => boolean;
   beforeHookContexts?: () => Promise<void>;
 };
 
@@ -464,7 +467,6 @@ describe('runAcpToolBatch', () => {
       isTodoPlanApprovalStale: () => false,
       onTodoWriteSettled: vi.fn(),
       continueRelatedAgent: () => undefined,
-      sendTerminalSequence: vi.fn(),
       refuseToolCall: () => undefined,
     } as unknown as AcpToolBatchHost;
   });
@@ -1009,6 +1011,9 @@ describe('runAcpToolBatch', () => {
     let toolSignal: AbortSignal | undefined;
     batch.run = async (shared) => {
       toolSignal = shared.toolSignal;
+      expect(batch.options.shouldEmitPermissionPromptTerminalSequence?.()).toBe(
+        true,
+      );
       batch.options.onToolCallsUpdate([
         {
           status: 'awaiting_approval',
@@ -1043,6 +1048,9 @@ describe('runAcpToolBatch', () => {
       cancelMessage: 'Tool "write_file" was canceled by the user.',
     });
     expect(toolSignal?.aborted).toBe(true);
+    expect(batch.options.shouldEmitPermissionPromptTerminalSequence?.()).toBe(
+      false,
+    );
     expect(result.stopAfterPermissionCancel).toBe(true);
     expect(log.at(-1)).toEqual([
       'error',
@@ -1242,6 +1250,43 @@ describe('runAcpToolBatch', () => {
     );
   });
 
+  it('rethrows a failure that is not an unknown Managed outcome as it is', async () => {
+    const failure = new Error('scheduler failed');
+    batch.run = async () => {
+      throw failure;
+    };
+
+    await expect(
+      runAcpToolBatch(host, {
+        requests: [read],
+        loop,
+        signal: new AbortController().signal,
+        duplicates: { handled: new Map(), responded: new Set() },
+      }),
+    ).rejects.toBe(failure);
+  });
+
+  it('converts an unknown Managed outcome into a RequestError keeping errorKind', async () => {
+    batch.run = async () => {
+      throw new ManagedRuntimeOutcomeUnknownError('outcome unknown', {
+        cause: new Error('read ECONNRESET'),
+      });
+    };
+
+    await expect(
+      runAcpToolBatch(host, {
+        requests: [read],
+        loop,
+        signal: new AbortController().signal,
+        duplicates: { handled: new Map(), responded: new Set() },
+      }),
+    ).rejects.toMatchObject({
+      code: -32603,
+      message: 'outcome unknown (read ECONNRESET)',
+      data: { errorKind: 'managed_runtime_outcome_unknown' },
+    });
+  });
+
   it.each([
     ['local', true],
     ['managed', false],
@@ -1267,6 +1312,22 @@ describe('runAcpToolBatch', () => {
       expect(batch.options.beforeHookContexts !== undefined).toBe(waits);
     },
   );
+});
+
+describe('managedOutcomeUnknownError', () => {
+  it('keeps the message as it is when the outcome has no cause', () => {
+    const error = managedOutcomeUnknownError(
+      new ManagedRuntimeOutcomeUnknownError(
+        'A cancelled Runtime tool call did not settle.',
+      ),
+    );
+
+    expect(error).toMatchObject({
+      code: -32603,
+      message: 'A cancelled Runtime tool call did not settle.',
+      data: { errorKind: 'managed_runtime_outcome_unknown' },
+    });
+  });
 });
 
 describe('startAcpSharedLoopRound streaming tool dispatch gates', () => {

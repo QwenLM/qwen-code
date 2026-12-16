@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { registerWorkspaceModelsRoutes } from './workspace-models.js';
-import { SETTINGS_VERSION } from '../../config/settings.js';
+import { SETTINGS_VERSION } from '@qwen-code/settings/config/settings.js';
 import {
   WorkspaceGenerationClosedError,
   createWorkspaceRegistry,

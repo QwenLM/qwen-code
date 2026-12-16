@@ -10,6 +10,10 @@ import {
   EXTENSION_ARCHIVE_UPLOAD_TIMEOUT_MS,
   DaemonClient,
   DaemonHttpError,
+  type DaemonStatusHealthReport,
+  type DaemonStatusReport,
+  type DaemonStatusReportDetail,
+  type DaemonStatusRequestOptions,
   type GoalControlRequest,
   type GoalSnapshotV2,
   type GoalStateResponse,
@@ -33,6 +37,10 @@ import type {
 
 const AGENT_GENERATE_TIMEOUT_MS = 330_000;
 const AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE = 100;
+const inFlightUsageDashboardByClient = new WeakMap<
+  DaemonClient,
+  Map<string, Promise<Awaited<ReturnType<DaemonClient['usageDashboard']>>>>
+>();
 
 function parseInputHistorySnapshot(
   raw: unknown,
@@ -122,6 +130,28 @@ export function createDaemonWorkspaceActions({
       token,
       getClient(),
     )(daemonRoutePath(url, baseUrl), init);
+
+  function loadDaemonStatus(
+    detail: 'health',
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusHealthReport>;
+  function loadDaemonStatus(
+    detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusReport>;
+  async function loadDaemonStatus(
+    detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusReport | DaemonStatusHealthReport> {
+    const client = requireClient(getClient, 'Load daemon status failed');
+    return withActionTimeout(
+      options === undefined
+        ? client.daemonStatus(detail)
+        : client.daemonStatus(detail, options),
+      'Load daemon status timed out',
+    );
+  }
+
   return {
     async setUiLanguage(language, scope, workspaceCwd) {
       const client = requireClient(getClient, 'Change UI language failed');
@@ -653,22 +683,23 @@ export function createDaemonWorkspaceActions({
         : workspace.setMcpServerEnabled(name, enabled);
     },
 
-    async loadDaemonStatus(detail, options) {
-      const client = requireClient(getClient, 'Load daemon status failed');
-      return withActionTimeout(
-        options === undefined
-          ? client.daemonStatus(detail)
-          : client.daemonStatus(detail, options),
-        'Load daemon status timed out',
-      );
-    },
+    loadDaemonStatus,
 
     async loadUsageDashboard(opts) {
       const client = requireClient(getClient, 'Load usage dashboard failed');
-      return withActionTimeout(
-        client.usageDashboard(opts),
-        'Load usage dashboard timed out',
-      );
+      const key = `${opts?.range ?? 'today'}:${opts?.heatmapDays ?? ''}:${opts?.refresh ? '1' : '0'}`;
+      let byKey = inFlightUsageDashboardByClient.get(client);
+      if (!byKey) {
+        byKey = new Map();
+        inFlightUsageDashboardByClient.set(client, byKey);
+      }
+      const existing = byKey.get(key);
+      if (existing) return existing;
+      const pending = client.usageDashboard(opts).finally(() => {
+        if (byKey.get(key) === pending) byKey.delete(key);
+      });
+      byKey.set(key, pending);
+      return pending;
     },
 
     async loadSkillsStatus() {

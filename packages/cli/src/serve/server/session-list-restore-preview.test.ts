@@ -5,17 +5,19 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import {
   buildWorktreeSnapshotMeta,
   captureWorktreeSnapshot,
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import {
   writeWorktreeSession,
   readWorktreeSession,
-  GitWorktreeService,
   WorktreeSessionReadInconclusiveError,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import type {
   AcpSessionBridge,
   BridgeSessionSummary,
@@ -31,6 +33,7 @@ import {
   type RetentionTestRuntime,
 } from '../../test-utils/worktree-session-retention-fixtures.js';
 import {
+  clearPersistedSessionListCacheForTest,
   enrichWorktreeSidecars,
   isBridgeSessionRetirementFenced,
   listWorkspaceSessionsForResponse,
@@ -385,6 +388,103 @@ describe('worktree restoration preview metadata', () => {
       record.archiveKey,
     );
     expect(retained.worktree?.canRestore).toBe(false);
+  });
+
+  it('keeps a cached removed record disabled when an unwatched revalidation is inconclusive', async () => {
+    clearPersistedSessionListCacheForTest();
+    const watchSpy = vi.spyOn(fs, 'watch').mockImplementation(() => {
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    });
+    try {
+      const target = makeRetentionRepo(root, 'primary');
+      const record = await removedRecord(target);
+      await writeWorktreeSession(record.sidecarPath, {
+        ...record.sidecar,
+        worktreeRemoved: { archiveKey: record.archiveKey },
+        dependsOnSessionIds: ['upstream-stack'],
+      });
+      const bridge = {
+        listWorkspaceSessions: () => [],
+      } as unknown as AcpSessionBridge;
+      const load = async () => {
+        const result = await runWithWorkspaceRuntimeStorage(
+          target.runtime,
+          () =>
+            listWorkspaceSessionsForResponse(
+              bridge,
+              target.repo,
+              { size: 100, view: 'organized' },
+              { runtimeBaseDir: target.runtime.sessionRuntimeBaseDir },
+            ),
+        );
+        return result.sessions.find((row) => row.sessionId === record.id)!;
+      };
+
+      expect((await load()).worktree?.canRestore).toBe(true);
+      coreMocks.read.mockImplementationOnce(async () => {
+        throw new WorktreeSessionReadInconclusiveError(record.sidecarPath);
+      });
+
+      const retained = await load();
+      expect(retained.worktree?.path).toBe(record.worktreePath);
+      expect(retained.worktree?.worktreeRemoved?.archiveKey).toBe(
+        record.archiveKey,
+      );
+      expect(retained.worktree?.canRestore).toBe(false);
+      // An inconclusive read returns before the stack link is lifted from the
+      // sidecar, so the seed is the only carrier that keeps it on the row.
+      expect(retained.dependsOnSessionIds).toEqual(['upstream-stack']);
+    } finally {
+      watchSpy.mockRestore();
+      clearPersistedSessionListCacheForTest();
+    }
+  });
+
+  it('refreshes live coordinates when an unwatched re-read succeeds', async () => {
+    clearPersistedSessionListCacheForTest();
+    const watchSpy = vi.spyOn(fs, 'watch').mockImplementation(() => {
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    });
+    try {
+      const target = makeRetentionRepo(root, 'primary');
+      const session = await makeRetainedSession(target, {
+        slug: 'live-coordinate-refresh',
+        branch: 'qwen/initial',
+      });
+      const bridge = {
+        listWorkspaceSessions: () => [],
+      } as unknown as AcpSessionBridge;
+      const load = async () => {
+        const result = await runWithWorkspaceRuntimeStorage(
+          target.runtime,
+          () =>
+            listWorkspaceSessionsForResponse(
+              bridge,
+              target.repo,
+              { size: 100, view: 'organized' },
+              { runtimeBaseDir: target.runtime.sessionRuntimeBaseDir },
+            ),
+        );
+        return result.sessions.find((row) => row.sessionId === session.id)!;
+      };
+
+      expect((await load()).worktree?.branch).toBe('qwen/initial');
+
+      // Distinct from originalHeadCommit, or the refresh branch's `||`
+      // fallback masks a dropped worktreeBase.
+      const rewrittenBase = '0123456789abcdef0123456789abcdef01234567';
+      await writeWorktreeSession(session.sidecarPath, {
+        ...session.sidecar,
+        worktreeBranch: 'qwen/rewritten',
+        worktreeBase: rewrittenBase,
+      });
+      const refreshed = await load();
+      expect(refreshed.worktree?.branch).toBe('qwen/rewritten');
+      expect(refreshed.worktree?.baseCommit).toBe(rewrittenBase);
+    } finally {
+      watchSpy.mockRestore();
+      clearPersistedSessionListCacheForTest();
+    }
   });
 
   it('preserves an invalid removed binding but clears it for genuine absence', async () => {

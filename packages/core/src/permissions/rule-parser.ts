@@ -220,6 +220,12 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   ask_user_question: 'ask_user_question',
   AskUserQuestion: 'ask_user_question',
   AskUserQuestionTool: 'ask_user_question',
+  ask_user_question_async: 'ask_user_question_async',
+  AskUserQuestionAsync: 'ask_user_question_async',
+  AskUserQuestionAsyncTool: 'ask_user_question_async',
+  wait_for_user_input: 'wait_for_user_input',
+  WaitForUserInput: 'wait_for_user_input',
+  WaitForUserInputTool: 'wait_for_user_input',
 
   // Cron tools
   cron_create: 'cron_create',
@@ -2083,7 +2089,7 @@ export interface PathMatchContext {
  *    - `command`: Shell glob matching with word boundary & operator awareness
  *    - `path`: Gitignore-style file path matching (*, **)
  *    - `domain`: Domain matching for WebFetch
- *    - `literal`: Exact string match (for Agent subagent names, etc.)
+ *    - `literal`: Exact string match (case-insensitive for Agent subagent names)
  *
  * @param rule - The parsed permission rule
  * @param toolName - The canonical tool name being checked
@@ -2213,7 +2219,11 @@ export function matchesRule(
       case 'literal':
       default: {
         const value = command ?? specifier;
-        specifierMatched = value !== undefined && value === rule.specifier;
+        specifierMatched =
+          value !== undefined &&
+          (canonicalCtxToolName === 'agent'
+            ? value.toLowerCase() === rule.specifier.toLowerCase()
+            : value === rule.specifier);
         break;
       }
     }

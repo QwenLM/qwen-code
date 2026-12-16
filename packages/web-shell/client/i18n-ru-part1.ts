@@ -1,9 +1,11 @@
 import { ruPlural } from './utils/plural.js';
+import { OAUTH_SESSION_MESSAGES_RU } from './components/oauth-session-messages.js';
 
 export const RU_PART1: Record<
   string,
   string | ((vars?: Record<string, string | number>) => string)
 > = {
+  ...OAUTH_SESSION_MESSAGES_RU,
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     (v) =>
       `Недельный лимит кредитов исчерпан.${v?.['reset'] ?? ''} Можно подождать или выполнить /upgrade, чтобы получить больше кредитов.`,

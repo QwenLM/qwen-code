@@ -117,9 +117,13 @@ public class ActionResponseCoordinator {
         try (renewal) {
             Response response = actions.response(tenant, session, operation);
             if (settled(op, response)) {
+                span.setAttribute("managed_agent.outcome", "already_settled");
                 return;
             }
             if (!renewal.isLive()) {
+                span.setAttribute("managed_agent.outcome", "lease_lost");
+                span.setAttribute("managed_agent.error_code", "operation_lease_lost");
+                span.setError("operation_lease_lost", null);
                 return;
             }
             try {
@@ -127,21 +131,27 @@ public class ActionResponseCoordinator {
                 harnessAnswered = true;
             } catch (HarnessHttpFailure error) {
                 if (settled(op, response)) {
+                    span.setAttribute("managed_agent.outcome", "already_settled");
                     return;
                 }
                 if (error.getStatusCode() == 400) {
                     harnessAnswered = true;
+                    span.setAttribute("managed_agent.outcome", "invalid_action_response");
+                    span.setAttribute("managed_agent.error_code", "invalid_action_response");
+                    span.setError("invalid_action_response", null);
                     actions.complete(op, owner, "invalid_action_response", null, true, clock.millis());
                     return;
                 }
                 throw error;
             }
             if (settled(op, response)) {
+                span.setAttribute("managed_agent.outcome", "completed");
                 return;
             }
             throw new DecisionNotYetProjected();
         } catch (HarnessCapabilityFailure error) {
-            span.recordError(error);
+            span.setAttribute("managed_agent.outcome", "capability_mismatch");
+            span.recordSafeError(error);
             // A Harness whose capability digest no longer matches will
             // still mismatch on every future negotiation, so returning
             // this command to the outbox would retry it forever. Complete
@@ -177,7 +187,7 @@ public class ActionResponseCoordinator {
             }
             boolean projectionLag = error instanceof DecisionNotYetProjected;
             if (!projectionLag) {
-                span.recordError(error);
+                span.recordSafeError(error);
             }
             // The answer is durable, not per-attempt: an answered attempt
             // reschedules budget-exempt, and the row's watermark keeps every
@@ -198,7 +208,7 @@ public class ActionResponseCoordinator {
             // there is nothing the Harness confirmed that Java could certify.
             if (answered && decisionExpired(currentAction)) {
                 if (projectionLag) {
-                    span.recordError(error);
+                    span.recordSafeError(error);
                 }
                 LOG.error(
                         "Action response outlived its Action tenant={} session={}"

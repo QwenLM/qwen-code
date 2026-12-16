@@ -11,8 +11,8 @@ import { PromptHookRunner } from '@qwen-code/qwen-code-core/hooks/promptHookRunn
 import type { ManagedHookModelScope } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import { loadCliConfig, type CliArgs } from '../config/config.js';
 import type { HostedModelConfigReader } from './hosted-model-config.js';
-import { loadSettings } from '../config/settings.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { HostedPromptHookRunner } from './hosted-hook-session.js';
 
 function validateResponse(response: GenerateContentResponse): void {

@@ -281,6 +281,9 @@ export default {
   'toolDisplayName.ListFiles': 'toolDisplayName.ListFiles',
   'toolDisplayName.Lsp': 'toolDisplayName.Lsp',
   'toolDisplayName.AskUserQuestion': 'toolDisplayName.AskUserQuestion',
+  'toolDisplayName.AskUserQuestionAsync':
+    'toolDisplayName.AskUserQuestionAsync',
+  'toolDisplayName.WaitForUserInput': 'toolDisplayName.WaitForUserInput',
   'toolDisplayName.CronCreate': 'toolDisplayName.CronCreate',
   'toolDisplayName.CronList': 'toolDisplayName.CronList',
   'toolDisplayName.CronDelete': 'toolDisplayName.CronDelete',
@@ -3175,4 +3178,8 @@ export default {
     'Space or d to toggle · Esc to go back',
   'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
     'To add or modify hooks, edit settings.json directly or ask Qwen Code.',
+  'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.':
+    'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.',
+  'advisory context only; use /permissions for enforced rules':
+    'advisory context only; use /permissions for enforced rules',
 };

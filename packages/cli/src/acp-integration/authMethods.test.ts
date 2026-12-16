@@ -49,4 +49,24 @@ describe('ACP auth methods', () => {
       AuthType.USE_OPENAI,
     ]);
   });
+
+  it('returns only the enforced method when enforcedType matches an advertised method', () => {
+    const authMethods = pickAuthMethodsForAuthRequired(
+      AuthType.QWEN_OAUTH,
+      AuthType.USE_OPENAI,
+    );
+
+    expect(authMethods.map((method) => method.id)).toEqual([
+      AuthType.USE_OPENAI,
+    ]);
+  });
+
+  it('does not fall back to disallowed methods when enforcedType has no advertised match', () => {
+    expect(
+      pickAuthMethodsForAuthRequired(AuthType.USE_OPENAI, AuthType.QWEN_OAUTH),
+    ).toEqual([]);
+    expect(
+      pickAuthMethodsForAuthRequired(undefined, AuthType.USE_OPENAI_RESPONSES),
+    ).toEqual([]);
+  });
 });

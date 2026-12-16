@@ -465,7 +465,7 @@ export function resolveGhBinary(
  * install path names the host's HOME, so it must never leave the process. The
  * bare name carries no layout and needs no field.
  */
-function fallbackBinaryField(
+export function fallbackBinaryField(
   env: Readonly<Record<string, string | undefined>>,
   gitRoot: string,
 ): { binary?: string } {
@@ -477,6 +477,10 @@ function fallbackBinaryField(
 export const GITHUB_PR_ERROR_MESSAGE_MAX = 512;
 
 export const GITHUB_PR_LIST_LIMIT = 30;
+export const MAX_PR_LIST_LIMIT = 100;
+export const MAX_PR_LIST_SEARCH_LENGTH = 256;
+
+export type GitHubPullRequestListState = 'open' | 'closed' | 'merged' | 'all';
 
 const GH_PR_LIST_FIELDS =
   'number,title,url,author,headRefName,baseRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,state';
@@ -524,6 +528,7 @@ export type FetchGitHubPullRequestsResult =
       kind: 'failed';
       message: string;
       gitRoot: string;
+      reason?: 'invalid_query';
       /**
        * The gh binary this failure ran. Present only when resolution fell back
        * to an absolute install: that exact value is the one a client body must
@@ -1045,8 +1050,12 @@ export function parseGhPrList(stdout: string): GitHubPullRequest[] {
 export interface FetchGitHubPullRequestsOptions {
   /** Bound on the returned list; defaults to {@link GITHUB_PR_LIST_LIMIT}. */
   limit?: number;
-  /** `open` (default, glanceable panel) or `all` (merged/closed heads too). */
-  state?: 'open' | 'all';
+  /** `open` (default, glanceable panel), `closed`, `merged`, or `all`. */
+  state?: GitHubPullRequestListState;
+  /** Author filter: `@me` or a valid GitHub login. */
+  author?: string;
+  /** GitHub PR search query passed via `--search=<value>`. */
+  search?: string;
   /**
    * Request only number/url/headRefName/baseRefName/state. The panel's CI
    * rollup field makes large `--state all` queries hit GitHub GraphQL server
@@ -1062,6 +1071,55 @@ export interface FetchGitHubPullRequestsOptions {
   repo?: string;
   /** Cancels the in-flight `gh` subprocess and waits for it to be reaped. */
   signal?: AbortSignal;
+}
+
+const GITHUB_PR_LIST_STATES = new Set(['open', 'closed', 'merged', 'all']);
+const GITHUB_LOGIN_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+
+export function isValidGitHubPrListState(
+  value: string,
+): value is GitHubPullRequestListState {
+  return GITHUB_PR_LIST_STATES.has(value);
+}
+
+export function isValidGitHubPrAuthor(value: string): boolean {
+  return value === '@me' || GITHUB_LOGIN_PATTERN.test(value);
+}
+
+export function isValidGitHubPrSearch(value: string): boolean {
+  if (value.length > MAX_PR_LIST_SEARCH_LENGTH) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 && !trimmed.startsWith('-');
+}
+
+export function validateGitHubPrListOptions(
+  options?: FetchGitHubPullRequestsOptions,
+): string | null {
+  if (!options) return null;
+  if (options.state !== undefined && !isValidGitHubPrListState(options.state)) {
+    return 'invalid pull request state filter';
+  }
+  if (options.author !== undefined && !isValidGitHubPrAuthor(options.author)) {
+    return 'invalid pull request author filter';
+  }
+  if (options.search !== undefined && !isValidGitHubPrSearch(options.search)) {
+    return 'invalid pull request search filter';
+  }
+  if (options.limit !== undefined) {
+    const maxLimit = options.slim ? 1000 : MAX_PR_LIST_LIMIT;
+    if (
+      !Number.isInteger(options.limit) ||
+      options.limit < 1 ||
+      options.limit > maxLimit
+    ) {
+      return `invalid pull request limit (expected integer 1..${maxLimit})`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -1174,7 +1232,7 @@ export function isGitHubRateLimitMessage(message: string): boolean {
  * discarding stdout on non-zero exits (needed for batched `gh api graphql`
  * partial-error responses, where `gh` exits 1 while still printing JSON data).
  */
-async function runGhRaw(
+export async function runGhRaw(
   args: readonly string[],
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
@@ -1199,7 +1257,7 @@ async function runGhRaw(
  * and ghErrorMessage reports gh's diagnostic from it instead of Node's
  * "Command failed: <argv>" message.
  */
-async function runGh(
+export async function runGh(
   args: readonly string[],
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
@@ -1222,9 +1280,10 @@ function runGhPrList(
   env?: Readonly<Record<string, string | undefined>>,
   options: FetchGitHubPullRequestsOptions = {},
 ): Promise<string> {
+  const maxLimit = options.slim ? 1000 : MAX_PR_LIST_LIMIT;
   const limit = Math.min(
     Math.max(options.limit ?? GITHUB_PR_LIST_LIMIT, 1),
-    1000,
+    maxLimit,
   );
   const args = [
     'pr',
@@ -1236,6 +1295,10 @@ function runGhPrList(
     '--json',
     options.slim ? GH_PR_LIST_FIELDS_SLIM : GH_PR_LIST_FIELDS,
   ];
+  if (options.author !== undefined) args.push('--author', options.author);
+  if (options.search !== undefined) {
+    args.push(`--search=${options.search.trim()}`);
+  }
   if (options.repo !== undefined) args.push('--repo', options.repo);
   return runGh(args, gitRoot, env, GH_TIMEOUT_MS, options.signal);
 }
@@ -1291,6 +1354,15 @@ export async function fetchGitHubPullRequests(
   env?: Readonly<Record<string, string | undefined>>,
   options?: FetchGitHubPullRequestsOptions,
 ): Promise<FetchGitHubPullRequestsResult> {
+  const invalidQuery = validateGitHubPrListOptions(options);
+  if (invalidQuery !== null) {
+    return {
+      kind: 'failed',
+      reason: 'invalid_query',
+      message: invalidQuery,
+      gitRoot: findGitRoot(cwd) ?? cwd,
+    };
+  }
   const repo = options?.repo;
   if (repo !== undefined && !isSafeGhRepoArg(repo)) {
     return {
@@ -1792,17 +1864,24 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
 const PULL_REQUEST_URL_PATH =
   /^\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:\/|\.diff$|\.patch$|$)/;
 
+export interface ParsedPullRequestViewUrl {
+  host: string;
+  hostname: string;
+  hasPort: boolean;
+  owner: string;
+  repo: string;
+  number: number;
+  canonicalUrl: string;
+}
+
 /**
- * The URL to hand `gh pr view`: `<scheme>//<host>/<owner>/<repo>/pull/<n>`
- * rebuilt from the parsed input, or undefined when the input is not an
- * http(s) pull request URL. Rebuilding drops credentials, a query, a
- * fragment, any tab path or `.diff` / `.patch` suffix and leading zeros of
- * the number, and anything
- * outside the accepted spellings — an issue URL, `/PULL/7` or `/pull/0`
- * (which `gh` would take as a branch name), a percent-encoded name — never
- * reaches it.
+ * Parse an http(s) pull request URL into validated components and its rebuilt
+ * `<scheme>//<host>/<owner>/<repo>/pull/<n>` form, or undefined when the input
+ * is not a valid pull request URL.
  */
-export function pullRequestViewUrl(url: string): string | undefined {
+export function parsePullRequestViewUrlParts(
+  url: string,
+): ParsedPullRequestViewUrl | undefined {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -1816,11 +1895,36 @@ export function pullRequestViewUrl(url: string): string | undefined {
   const number = match ? Number(match[3]) : Number.NaN;
   if (!match || !Number.isSafeInteger(number) || number < 1) return undefined;
   const [, owner, repo] = match;
-  return `${parsed.protocol}//${parsed.host}/${owner}/${repo}/pull/${number}`;
+  if (owner === '.' || owner === '..' || repo === '.' || repo === '..') {
+    return undefined;
+  }
+  return {
+    host: parsed.host,
+    hostname: parsed.hostname,
+    hasPort: parsed.port.length > 0,
+    owner: owner!,
+    repo: repo!,
+    number,
+    canonicalUrl: `${parsed.protocol}//${parsed.host}/${owner}/${repo}/pull/${number}`,
+  };
+}
+
+/**
+ * The URL to hand `gh pr view`: `<scheme>//<host>/<owner>/<repo>/pull/<n>`
+ * rebuilt from the parsed input, or undefined when the input is not an
+ * http(s) pull request URL. Rebuilding drops credentials, a query, a
+ * fragment, any tab path or `.diff` / `.patch` suffix and leading zeros of
+ * the number, and anything
+ * outside the accepted spellings — an issue URL, `/PULL/7` or `/pull/0`
+ * (which `gh` would take as a branch name), a percent-encoded name — never
+ * reaches it.
+ */
+export function pullRequestViewUrl(url: string): string | undefined {
+  return parsePullRequestViewUrlParts(url)?.canonicalUrl;
 }
 
 /** Why `cwd` cannot host a `gh pr view`, or undefined when it can. */
-function viewWorkingDirectoryProblem(
+export function viewWorkingDirectoryProblem(
   cwd: string,
 ): { reason: 'cwd_missing' | 'cwd_unusable'; message: string } | undefined {
   let isDirectory: boolean;
@@ -3271,6 +3375,7 @@ export interface CreateGitHubPullRequestOptions {
   body?: string;
   base?: string;
   head?: string;
+  draft?: boolean;
 }
 
 export type CreateGitHubPullRequestResult =
@@ -3297,8 +3402,15 @@ function runGhPrCreate(
   args.push('--body', opts.body ?? '');
   if (opts.base) args.push('--base', opts.base);
   if (opts.head) args.push('--head', opts.head);
+  if (opts.draft === true) args.push('--draft');
   return runGh(args, gitRoot, env, GH_CREATE_TIMEOUT_MS);
 }
+
+export {
+  GITHUB_PR_TEMPLATE_CANDIDATES,
+  GITHUB_PR_TEMPLATE_MAX_BYTES,
+  readGitHubPullRequestTemplate,
+} from './github-pr-template.js';
 
 /**
  * Create a pull request via `gh pr create`. Returns the PR URL on success.

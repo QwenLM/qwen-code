@@ -98,6 +98,32 @@ function makeHeavyTurnEvents(baseTs: number): DaemonEvent[] {
   return events;
 }
 
+function makeShortTurnEvents(baseTs: number): DaemonEvent[] {
+  // Single-row turn (no usage/thinking) whose natural content is ~34 px tall so
+  // the >= 43.5 px rendered-height assertion isolates the coarse-pointer 44 px
+  // min-height rule rather than two-row content height.
+  return [
+    stampedUpdate(1, baseTs, {
+      sessionUpdate: 'user_message_chunk',
+      content: { type: 'text', text: '查看 git 状态' },
+    }),
+    stampedUpdate(2, baseTs + 1000, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-short-1',
+      toolName: 'run_shell_command',
+      title: 'run_shell_command',
+      kind: 'other',
+      status: 'completed',
+      rawInput: {},
+    }),
+    stampedUpdate(3, baseTs + 3000, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: '工作树干净。' },
+    }),
+    turnCompleteEvent('short-turn', { id: 4 }),
+  ];
+}
+
 test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke', async ({
   page,
 }, testInfo) => {
@@ -169,6 +195,7 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
       (el) => el.getBoundingClientRect().right > rowRect.right + 1,
     ).length;
     return {
+      minHeight: getComputedStyle(row).minHeight,
       rowHeight: Math.round(rowRect.height * 10) / 10,
       rowRight: rowRect.right,
       labelOverflowPx: labelEl.scrollWidth - labelEl.clientWidth,
@@ -186,6 +213,7 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
     };
   });
 
+  expect(geometry.minHeight).toBe('44px');
   expect(geometry.labelOverflowPx).toBeLessThanOrEqual(1);
   expect(geometry.itemOverflows).toBe(0);
   expect(geometry.execRight).toBeLessThanOrEqual(geometry.durationLeft + 1);
@@ -201,6 +229,59 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
 
   await page.screenshot({
     path: testInfo.outputPath('turn-header-mobile-zh.png'),
+    fullPage: false,
+  });
+});
+
+test('short single-row turn header keeps 44px coarse-pointer touch height on iPhone @smoke', async ({
+  page,
+}, testInfo) => {
+  const baseTs = Date.UTC(2026, 11, 14, 7, 12, 22);
+  const scenario = createWebShellDaemonScenario({
+    events: makeShortTurnEvents(baseTs),
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+
+  await page.goto(`/session/${scenario.sessionId}?lang=zh-CN&theme=light`);
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: scenario.sessionId,
+      replayedCount: scenario.events.length,
+    }),
+  );
+
+  const shortToggle = page.getByRole('button', {
+    name: '展开步骤',
+    exact: true,
+  });
+  await expect(shortToggle).toBeVisible();
+  await expect(
+    shortToggle.locator('[data-turn-stat="ranCommands"]'),
+  ).toHaveAttribute('aria-label', '执行命令 1 次');
+  await expect(
+    shortToggle.locator('[data-turn-stat="ranCommands"]'),
+  ).toHaveText('1');
+  await expect(shortToggle.locator('[data-turn-duration]')).toHaveText('3秒');
+
+  const shortGeometry = await shortToggle.evaluate((row) => ({
+    minHeight: getComputedStyle(row).minHeight,
+    rowHeight: Math.round(row.getBoundingClientRect().height * 10) / 10,
+    overflowPx:
+      row.querySelector<HTMLElement>('[class*="processedLabel"]')!.scrollWidth -
+      row.querySelector<HTMLElement>('[class*="processedLabel"]')!.clientWidth,
+    hasSummaryMetrics: row.querySelector('[class*="summaryMetrics"]') !== null,
+  }));
+  expect(shortGeometry.hasSummaryMetrics).toBe(false);
+  expect(shortGeometry.overflowPx).toBeLessThanOrEqual(1);
+  expect(shortGeometry.minHeight).toBe('44px');
+  expect(shortGeometry.rowHeight).toBeGreaterThanOrEqual(43.5);
+  expect(shortGeometry.rowHeight).toBeLessThanOrEqual(46);
+
+  await page.screenshot({
+    path: testInfo.outputPath('short-turn-header-mobile-zh.png'),
     fullPage: false,
   });
 });

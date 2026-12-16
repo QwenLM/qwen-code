@@ -467,6 +467,7 @@ describe('runSchedule', () => {
     const cases = [
       [base, watch],
       [{ ...base, host: 'ghe.example.com:8443', inPlace: true }, watch],
+      [{ ...base, inPlace: true, autonomous: true }, watch],
       [
         base,
         {

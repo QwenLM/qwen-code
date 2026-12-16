@@ -135,7 +135,9 @@
 }
 
 .popover {
-  width: 240px;
+  width: 260px;
+  max-height: var(--radix-popover-content-available-height);
+  overflow-y: auto;
   gap: 10px;
   font-size: 13px;
 }

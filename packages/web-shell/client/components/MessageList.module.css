@@ -16,6 +16,18 @@
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
   min-height: 0;
+  /* .list is tabIndex={-1} (not in Tab order) so pointer-click + arrow
+     scrolling activates Chromium's :focus-visible; keep the default ring off
+     in standard mode (Care Mode overrides with higher specificity) and restore
+     an inset system indicator under forced-colors. */
+  outline: none;
+}
+
+@media (forced-colors: active) {
+  .list:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 
 .list::highlight(qwen-conversation-search) {

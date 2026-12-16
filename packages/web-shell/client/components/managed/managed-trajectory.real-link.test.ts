@@ -410,7 +410,7 @@ describe('managed trajectory real link', () => {
     expect(tool?.kind === 'tool' && tool.block.toolCallId).toBe('call-1');
     expect(tool?.kind === 'tool' && tool.timing?.durationMs).toBe(1234);
     expect(tool?.kind === 'tool' && tool.toolStatus).toBe('success');
-    expect(tool?.kind === 'tool' && tool.timing?.startedAt).toBeUndefined();
+    expect(tool?.kind === 'tool' && tool.timing?.startedAt).toBe(1002);
     expect(trajectory.rows.some((row) => row.kind === 'request')).toBe(false);
     expect(latest.hasMore).toBe(true);
     const older = await loader({ limit: 100, cursor: latest.nextCursor! });
@@ -555,6 +555,7 @@ describe('managed trajectory real link', () => {
       history: true,
       live: true,
       toolTiming: true,
+      modelStats: true,
     });
     expect(unauthorized).toBe(0);
     expect(Object.keys(counts).every((url) => url.startsWith(PREFIX))).toBe(

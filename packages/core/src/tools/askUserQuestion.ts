@@ -57,7 +57,7 @@ Usage notes:
 Plan mode note: Use this tool to clarify requirements or approaches BEFORE finalizing your plan. Do NOT ask "Is this plan ready?" or "Should I proceed?" — use ExitPlanMode for plan approval.
 `;
 
-const askUserQuestionToolSchemaData: FunctionDeclaration = {
+export const askUserQuestionToolSchemaData: FunctionDeclaration = {
   name: 'ask_user_question',
   description: askUserQuestionToolDescription,
   parametersJsonSchema: {
@@ -342,6 +342,17 @@ export class AskUserQuestionTool extends BaseDeclarativeTool<
       false, // canUpdateOutput
       false, // shouldDefer — kept always-visible so the model reaches for the structured clarification UX instead of asking in plain prose
     );
+  }
+
+  override get schema(): FunctionDeclaration {
+    const schema = super.schema;
+    if (
+      this.config.getAsyncUserQuestionWaiter?.() &&
+      this.config.getToolRegistry()?.getTool(ToolNames.ASK_USER_QUESTION_ASYNC)
+    ) {
+      schema.description = `This blocks the turn. Prefer ${ToolNames.ASK_USER_QUESTION_ASYNC} when independent work can continue.\n${this.description}`;
+    }
+    return schema;
   }
 
   override validateToolParams(params: AskUserQuestionParams): string | null {

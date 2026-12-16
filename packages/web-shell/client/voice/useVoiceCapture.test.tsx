@@ -333,8 +333,7 @@ describe('useVoiceCapture', () => {
     expect(capture?.status).toBe('recording');
   });
 
-  it('times out and cleans up when mobile audio resume stalls', async () => {
-    vi.useFakeTimers();
+  function stallAudioResume() {
     const close = vi.fn(async () => {});
     class StalledAudioContext extends MockAudioContext {
       override state = 'suspended';
@@ -345,6 +344,12 @@ describe('useVoiceCapture', () => {
       value: StalledAudioContext,
       configurable: true,
     });
+    return close;
+  }
+
+  it('times out and cleans up when mobile audio resume stalls', async () => {
+    vi.useFakeTimers();
+    const close = stallAudioResume();
     const result = await renderHookHost();
 
     await act(async () => {
@@ -387,6 +392,33 @@ describe('useVoiceCapture', () => {
 
     expect(onError).toHaveBeenCalledWith('No voice model is configured.');
     expect(capture?.status).toBe('error');
+  });
+
+  it('releases the microphone if the hold ends during audio startup', async () => {
+    const close = stallAudioResume();
+    const result = await renderHookHost();
+    await act(async () => result.start());
+    expect(capture?.status).toBe('connecting');
+    expect(track.stop).not.toHaveBeenCalled();
+    act(() => result.releaseHold());
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(capture?.status).toBe('idle');
+    expect(MockWebSocket.latest).toBeUndefined();
+  });
+
+  it('keeps a microphone failure visible when the held field is released', async () => {
+    const result = await renderHookHost();
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(
+      new DOMException('Denied', 'NotAllowedError'),
+    );
+    await act(async () => {
+      result.start();
+    });
+    expect(capture?.status).toBe('error');
+    act(() => result.releaseHold());
+    expect(capture?.status).toBe('error');
+    expect(onFinal).not.toHaveBeenCalled();
   });
 
   it('delivers final transcripts and returns to idle', async () => {

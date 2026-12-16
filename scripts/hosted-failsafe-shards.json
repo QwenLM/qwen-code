@@ -40,6 +40,7 @@
     "com.alibaba.qwen.code.managedagent.HostedWorkflowRelayFaultGatesIT"
   ],
   "public-workspace": [
+    "com.alibaba.qwen.code.managedagent.HostedBootLeaseFaultGatesIT",
     "com.alibaba.qwen.code.managedagent.HostedPublicWorkspaceIT"
   ]
 }

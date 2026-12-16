@@ -372,8 +372,12 @@ export function deriveSessionCards(
       !needsApproval && session.isWaitingForUserQuestion === true;
     const hasTurnError =
       !needsApproval && !askUserQuestion && session.hasTurnError === true;
+    // Additive, not `??`: the persisted catalog projection pins an explicit
+    // `hasActivePrompt: false`, so a nullish fallback could never let a fresher
+    // status report upgrade a stale summary (same reason `needsApproval` ORs).
     const hasActivePrompt =
-      (session.hasActivePrompt ?? statusSession?.hasActivePrompt) === true;
+      session.hasActivePrompt === true ||
+      statusSession?.hasActivePrompt === true;
     const isRunning =
       !needsApproval &&
       !askUserQuestion &&
