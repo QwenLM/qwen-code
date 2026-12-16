@@ -213,7 +213,7 @@ for (const theme of ['light', 'dark']) {
     ).toHaveCount(1);
     const panel = page.locator('[class*="panel"][aria-busy]');
     const feedbackColor =
-      theme === 'dark' ? 'rgb(188, 192, 202)' : 'rgb(76, 79, 71)';
+      theme === 'dark' ? 'rgb(188, 192, 202)' : 'rgb(80, 87, 101)';
     const errorColor =
       theme === 'dark' ? 'rgb(252, 129, 129)' : 'rgb(192, 54, 44)';
     const compress = panel.getByRole('button', {

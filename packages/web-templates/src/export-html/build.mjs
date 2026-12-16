@@ -411,7 +411,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // sides' ledger rows are kept, and neither parent's pin describes the merged
 // tree, so re-track to the actual merged measurement with the same 713 / 1,713
 // margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_158_642;
+// Merging the model-hover-effort branch on top of that baseline measures
+// 2,159,505 injected JS bytes (+1,918 bytes from the added reasoning.effort.*
+// keys in the EN/ZH-CN/AR i18n catalogs inlined into transcript; third-party
+// inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
+// same 713 / 1,713 margins.
+// Merging main ad44566a9327 (43 commits: model hover card #20916, mobile Live
+// Voice #20914, PR fix suggestions #20862, light-mode separation #20883/#20911,
+// serve package split #20917/#20945) on top of the 027e75719901 row measures
+// 2,159,696 injected JS bytes on Node 22.23.4 x64 (component CSS 1,992,877);
+// the FORBIDDEN_DOCUMENT_INPUTS guard passes. Both sides' ledger rows are kept
+// and neither parent's pin describes the merged tree, so re-track to the actual
+// merged measurement with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_696;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
