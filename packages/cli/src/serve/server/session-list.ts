@@ -2935,7 +2935,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
     readOptions.onCatalogVersionsObserved,
   );
   readOptions.signal?.throwIfAborted();
-  const persistedById: Map<
+  const persistedById: ReadonlyMap<
     string,
     Readonly<BridgeSessionSummary>
   > = persisted.summaryById ??
@@ -3421,7 +3421,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
   const isTimelineSort =
     sortBy === 'lastUserPromptAt' || sortBy === 'recencyAt';
   if (!canonicalizeStandaloneIds && !isTimelineSort) {
-    const persistedById: Map<
+    const persistedById: ReadonlyMap<
       string,
       Readonly<BridgeSessionSummary>
     > = persisted.summaryById ??
