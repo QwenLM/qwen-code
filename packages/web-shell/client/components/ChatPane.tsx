@@ -196,11 +196,7 @@ import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import { useTouchSidebarActions } from './sidebar/use-touch-sidebar-actions';
 import { openableSessionPrs } from './SessionPrBadge';
 import { SessionPrStateIcon } from './SessionPrStateIcon';
-import {
-  SESSION_PR_REFRESH_FEATURE,
-  createSessionPrRefreshAction,
-  resolveSessionPrWorkspaceScope,
-} from './sidebar/session-pr-refresh';
+import { createSessionPrWorkspaceBindings } from './sidebar/session-pr-actions';
 import styles from './ChatPane.module.css';
 import accentStyles from './WorkspaceAccent.module.css';
 
@@ -2206,14 +2202,18 @@ export function ChatPane({
     void setComposerMode(executionMode, !planMode);
   }, [setComposerMode, executionMode, planMode]);
   const handleSelectModel = useCallback(
-    (modelId: string) => {
-      actions
-        .setModel(modelId)
-        .catch((error: unknown) =>
-          reportError(error, 'Failed to switch model'),
-        );
+    async (modelId: string) => {
+      if (!connectionRef.current.sessionId) return false;
+      const owner = sessionOwnerGuard.capture();
+      try {
+        await actions.setModel(modelId);
+        return owner.isCurrent();
+      } catch (error) {
+        if (owner.isCurrent()) reportError(error, 'Failed to switch model');
+        return false;
+      }
     },
-    [actions, reportError],
+    [actions, reportError, sessionOwnerGuard],
   );
   const handleWorkflowModeChange = useCallback(
     (requested: boolean) => {
@@ -2234,15 +2234,24 @@ export function ChatPane({
     ],
   );
   const handleSelectReasoningEffort = useCallback(
-    (value: ReasoningSelection) =>
-      actions
-        .setReasoningEffort(value, {
-          persistIfUnset: connection.sessionContext?.kind !== 'standalone',
-        })
-        .catch((error: unknown) =>
-          reportError(error, t('reasoning.updateFailed')),
-        ),
-    [actions, connection.sessionContext?.kind, reportError, t],
+    async (value: ReasoningSelection) => {
+      if (!connectionRef.current.sessionId) return false;
+      const owner = sessionOwnerGuard.capture();
+      const model = connectionRef.current.currentModel;
+      try {
+        await actions.setReasoningEffort(value, {
+          persistIfUnset:
+            connectionRef.current.sessionContext?.kind !== 'standalone',
+        });
+        return (
+          owner.isCurrent() && connectionRef.current.currentModel === model
+        );
+      } catch (error) {
+        if (owner.isCurrent()) reportError(error, t('reasoning.updateFailed'));
+        return false;
+      }
+    },
+    [actions, reportError, sessionOwnerGuard, t],
   );
 
   const matchedDisplayNameHint =
@@ -2449,31 +2458,26 @@ export function ChatPane({
     workspace.capabilities?.workspaces ?? connection.capabilities?.workspaces;
   const headerPrFeatures =
     connection.capabilities?.features ?? workspace.capabilities?.features;
-  const headerPrRefreshAction = useMemo(() => {
+  const headerPrBindings = useMemo(() => {
     if (!showSessionDetails || !sessionSummary || hidden || readOnly) {
-      return undefined;
+      return { onRefreshPr: undefined, prActions: undefined };
     }
-    return createSessionPrRefreshAction(
-      {
-        scope: resolveSessionPrWorkspaceScope({
-          sessionWorkspaceCwd:
-            nonEmptyCwd(sessionSummary.workspaceCwd) ??
-            nonEmptyCwd(paneWorkspaceCwd),
-          workspaces: headerPrWorkspaces,
-          primaryWorkspaceCwd:
-            headerPrWorkspaces?.find((entry) => entry.primary)?.cwd ??
-            workspace.capabilities?.workspaceCwd ??
-            connection.capabilities?.workspaceCwd ??
-            workspace.workspaceCwd,
-        }),
-        client: workspace.client,
-        sessionPrRefreshEnabled:
-          headerPrFeatures?.includes(SESSION_PR_REFRESH_FEATURE) === true,
-        standalone: connection.sessionContext?.kind === 'standalone',
-        refreshWorkspace: sessionCatalogController.refreshWorkspace,
-      },
-      sessionSummary.sessionId,
-    );
+    return createSessionPrWorkspaceBindings({
+      sessionId: sessionSummary.sessionId,
+      sessionWorkspaceCwd:
+        nonEmptyCwd(sessionSummary.workspaceCwd) ??
+        nonEmptyCwd(paneWorkspaceCwd),
+      workspaces: headerPrWorkspaces,
+      primaryWorkspaceCwd:
+        headerPrWorkspaces?.find((entry) => entry.primary)?.cwd ??
+        workspace.capabilities?.workspaceCwd ??
+        connection.capabilities?.workspaceCwd ??
+        workspace.workspaceCwd,
+      features: headerPrFeatures,
+      standalone: connection.sessionContext?.kind === 'standalone',
+      client: workspace.client,
+      refreshWorkspace: sessionCatalogController.refreshWorkspace,
+    });
   }, [
     connection.capabilities?.workspaceCwd,
     connection.sessionContext?.kind,
@@ -2568,7 +2572,8 @@ export function ChatPane({
               completedUnread={false}
               workspaceLabel={workspaceLabel}
               readOnly={connection.sessionContext?.kind === 'standalone'}
-              onRefreshPr={headerPrRefreshAction}
+              onRefreshPr={headerPrBindings.onRefreshPr}
+              prActions={headerPrBindings.prActions}
               openOnClick={isTouchActions}
               side="bottom"
             >
@@ -2760,6 +2765,7 @@ export function ChatPane({
                     transcriptProps={{
                       sessionViewportComponent: DaemonTranscriptViewport,
                       sourceSessionId: connection.sessionId,
+                      historyBoundary: transcriptHistory.boundary,
                       catchingUp: connection.catchingUp,
                       transcriptBlockCount: blocks.length,
                       transcriptActivity: store,

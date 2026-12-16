@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingReposit
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeBrokerTestAccess;
+import com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol;
 import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalHttpRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalWorkspaceProvisioner;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
@@ -55,6 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -295,13 +297,16 @@ class RuntimeExternalWorkspaceDrainTest {
     static void verifyFirstLeaseRetry(DataSource source) throws Exception {
         var client = mock(ExternalRuntimeClient.class);
         var providerState = new AtomicReference<>("GONE");
+        var worker = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var running = Map.<String, Object>of("protocolVersion", 1, "state", "RUNNING",
+                "endpoint", "http://127.0.0.1:" + worker.getAddress().getPort());
         when(client.provision(anyMap())).thenAnswer(call -> {
             Map<String, Object> request = call.getArgument(0);
             return CompletableFuture.completedFuture(Map.of("protocolVersion", 1, "handle", request.get("handle")));
         });
         when(client.observe(anyMap())).thenAnswer(call -> CompletableFuture.completedFuture(
                 "RUNNING".equals(providerState.get())
-                        ? Map.of("protocolVersion", 1, "state", "RUNNING", "endpoint", "http://127.0.0.1:9999")
+                        ? running
                         : Map.of("protocolVersion", 1, "state", providerState.get())));
         try (var fixture = new Fixture(source, "workspace", client);
                 var competitor = fixture.newService(Duration.ofMinutes(1), "broker-competitor")) {
@@ -318,11 +323,14 @@ class RuntimeExternalWorkspaceDrainTest {
 
             assertEquals("runtime_broker_recovery_blocked",
                     retryFailure(service.retryInitialWorkspaceRuntime("tenant", "harness")));
-            providerState.set("UNKNOWN");
-            assertEquals("runtime_broker_reconciliation_required",
-                    retryFailure(service.retryInitialWorkspaceRuntime("tenant", "harness")));
-            assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, fixture.binding().getState());
-            assertNull(fixture.binding().getLease());
+            for (String state : List.of("UNKNOWN", "STARTING")) {
+                providerState.set(state);
+                var failure = retryError(service.retryInitialWorkspaceRuntime("tenant", "harness"));
+                assertEquals("runtime_broker_reconciliation_required", failure.getCode(), state);
+                assertTrue(failure.isRetryable(), state);
+                assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, fixture.binding().getState(), state);
+                assertNull(fixture.binding().getLease(), state);
+            }
 
             providerState.set("RUNNING");
             service.requestHarnessDrain("tenant", "harness");
@@ -339,8 +347,19 @@ class RuntimeExternalWorkspaceDrainTest {
             assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, fixture.binding().getState());
             assertNull(fixture.binding().getLease());
             assertTrue(fixture.events.isEmpty());
-            verify(client, times(3)).observe(anyMap());
+            verify(client, times(4)).observe(anyMap());
             doCallRealMethod().when(fixture.executions).hasActiveByBinding(blocked.getBindingId(), blocked.getGeneration());
+
+            doAnswer(call -> {
+                fixture.setDrainRequested(true);
+                return CompletableFuture.completedFuture(running);
+            }).when(client).observe(anyMap());
+            assertEquals("runtime_broker_recovery_blocked",
+                    retryFailure(service.retryInitialWorkspaceRuntime("tenant", "harness")));
+            assertTrue(fixture.events.isEmpty(), "Drain requested during observation must preclude attestation");
+            assertNull(fixture.binding().getLease());
+            fixture.setDrainRequested(false);
+            doReturn(CompletableFuture.completedFuture(running)).when(client).observe(anyMap());
 
             fixture.mismatchedIncarnation = true;
             assertEquals("runtime_broker_attestation_conflict",
@@ -364,19 +383,62 @@ class RuntimeExternalWorkspaceDrainTest {
             fixture.jdbc.update("UPDATE ma_storage SET fence_operation_id = NULL WHERE tenant_id = 'tenant'"
                     + " AND storage_id = 'workspace' AND fence_operation_id = 'migration'");
 
+            fixture.attestationStarted = new CompletableFuture<>();
+            fixture.pendingAttestation = new CompletableFuture<>();
+            var retryDuringDrain = service.retryInitialWorkspaceRuntime("tenant", "harness");
+            fixture.attestationStarted.get(5, TimeUnit.SECONDS);
+            fixture.setDrainRequested(true);
+            fixture.pendingAttestation.complete(null);
+            assertEquals("runtime_broker_recovery_blocked", retryFailure(retryDuringDrain));
+            assertNull(fixture.binding().getLease());
+            assertEquals(0, fixture.binding().getAttestationGeneration());
+            fixture.setDrainRequested(false);
+            fixture.pendingAttestation = null;
+
+            var staleBlocked = fixture.binding();
+            var winner = new AtomicReference<RuntimeBindingRecord>();
             fixture.repository = new DelegatingBindingRepository(fixture.bindings) {
                 @Override
                 public RuntimeBindingRecord findLatestForRequest(RuntimeProvisionRequest request) {
-                    var snapshot = super.findLatestForRequest(request);
-                    assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, snapshot.getState());
+                    return winner.get() == null ? super.findLatestForRequest(request) : staleBlocked;
+                }
+
+                @Override
+                public RuntimeBindingRecord claimOperation(String bindingId, String owner, Duration leaseDuration) {
+                    assertNull(winner.get(), "A pre-claim READY read must skip claiming");
                     service.retryInitialWorkspaceRuntime("tenant", "harness").toCompletableFuture().join();
-                    doReturn(true).when(fixture.executions)
-                            .hasActiveByBinding(snapshot.getBindingId(), snapshot.getGeneration());
-                    return snapshot;
+                    winner.set(fixture.binding());
+                    var claimed = super.claimOperation(bindingId, owner, leaseDuration);
+                    assertNotNull(claimed);
+                    assertEquals(RuntimeBindingRecord.State.READY, claimed.getState());
+                    assertTrue(claimed.hasSameLease(winner.get().getLease()));
+                    return claimed;
                 }
             };
+
+            byte[] attestation = JsonCodec.encode(ManagedContextProtocol.attestationResponse(
+                    ManagedContextProtocol.boot(blocked.getRequest(), blocked.getProvisionSeed()).toWire()));
+            worker.createContext(ManagedContextProtocol.ATTEST_PATH, exchange -> {
+                try (exchange) {
+                    exchange.getRequestBody().readAllBytes();
+                    exchange.getResponseHeaders().set("Cache-Control", "no-store");
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, attestation.length);
+                    exchange.getResponseBody().write(attestation);
+                }
+            });
+            worker.start();
             try (var late = fixture.newService(Duration.ofMinutes(1), "broker-late")) {
                 late.retryInitialWorkspaceRuntime("tenant", "harness").toCompletableFuture().join();
+                doReturn(true).when(fixture.executions).hasActiveByBinding(blocked.getBindingId(), blocked.getGeneration());
+                late.retryInitialWorkspaceRuntime("tenant", "harness").toCompletableFuture().join();
+                doCallRealMethod().when(fixture.executions).hasActiveByBinding(blocked.getBindingId(), blocked.getGeneration());
+
+                var warmed = service.warm("harness").toCompletableFuture().join();
+                assertEquals(RuntimeBindingRecord.State.READY, warmed.getState());
+                assertTrue(blocked.sameIdentity(warmed));
+                assertTrue(warmed.hasSameLease(winner.get().getLease()));
+                assertEquals(1, warmed.getAttestationGeneration());
             }
             service.retryInitialWorkspaceRuntime("tenant", "harness").toCompletableFuture().join();
             assertEquals("runtime_broker_recovery_blocked",
@@ -388,6 +450,7 @@ class RuntimeExternalWorkspaceDrainTest {
             assertEquals(blocked.getProvisionSeed(), ready.getProvisionSeed());
             assertEquals(blocked.getResourceHandle(), ready.getResourceHandle());
             assertTrue(blocked.getProvisionSeed().matches(ready.getLease()));
+            assertTrue(ready.hasSameLease(winner.get().getLease()));
             assertEquals(1, ready.getAttestationGeneration());
 
             var drainClaim = fixture.bindings.claimOperation(ready.getBindingId(), "drain-owner", Duration.ofMinutes(1));
@@ -398,7 +461,6 @@ class RuntimeExternalWorkspaceDrainTest {
             assertEquals("runtime_broker_recovery_blocked",
                     retryFailure(service.retryInitialWorkspaceRuntime("tenant", "harness")));
 
-            doCallRealMethod().when(fixture.executions).hasActiveByBinding(ready.getBindingId(), ready.getGeneration());
             var previouslyAttested = fixture.bindings.compareAndSet(draining,
                     draining.withState(RuntimeBindingRecord.State.RECOVERY_BLOCKED, null, fixture.clock.instant())
                             .withDrainRequested(false, fixture.clock.instant()));
@@ -410,10 +472,12 @@ class RuntimeExternalWorkspaceDrainTest {
                     retryFailure(service.retryInitialWorkspaceRuntime("tenant", "harness")));
             assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED, fixture.binding().getState());
             assertNull(fixture.binding().getLease());
-            assertEquals(List.of("attest", "attest", "attest"), fixture.events);
+            assertEquals(List.of("attest", "attest", "attest", "attest"), fixture.events);
             verify(client).provision(anyMap());
-            verify(client, times(6)).observe(anyMap());
+            verify(client, times(10)).observe(anyMap());
             verify(client, never()).reattach(anyMap());
+        } finally {
+            worker.stop(0);
         }
     }
 
@@ -429,8 +493,12 @@ class RuntimeExternalWorkspaceDrainTest {
     }
 
     private static String retryFailure(CompletionStage<?> operation) {
+        return retryError(operation).getCode();
+    }
+
+    private static RuntimeBrokerException retryError(CompletionStage<?> operation) {
         var error = assertThrows(CompletionException.class, () -> operation.toCompletableFuture().join());
-        return ((RuntimeBrokerException) error.getCause()).getCode();
+        return (RuntimeBrokerException) error.getCause();
     }
 
     @Test
@@ -756,7 +824,7 @@ class RuntimeExternalWorkspaceDrainTest {
         private boolean failAttestation;
         private boolean mismatchedIncarnation;
         private volatile CompletableFuture<Void> pendingAttestation;
-        private final CompletableFuture<Void> attestationStarted = new CompletableFuture<>();
+        private CompletableFuture<Void> attestationStarted = new CompletableFuture<>();
         private final List<RuntimeProvisionSeed> provisionedSeeds = new ArrayList<>();
         private RuntimeBindingRecord stopped;
         private final JdbcRuntimeSessionRepository sessions;
@@ -1018,6 +1086,11 @@ class RuntimeExternalWorkspaceDrainTest {
             return provider.createRequest(scope, "session".equals(scope.getIsolationClass()) ? "harness" : null);
         }
         RuntimeBindingRecord binding() { return bindings.findById("binding"); }
+
+        void setDrainRequested(boolean requested) {
+            assertEquals(1, jdbc.update("UPDATE ma_runtime_binding SET is_drain_requested = ? WHERE binding_id = 'binding'",
+                    requested));
+        }
         RuntimeLease lease(RuntimeProvisionSeed seed) {
             return new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:9999"),
                     seed.getToken(), seed.getLeaseId(), seed.getEpoch());
