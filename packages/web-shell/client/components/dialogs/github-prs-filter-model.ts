@@ -1,0 +1,193 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { DaemonGitHubPullRequest } from '@qwen-code/sdk/daemon';
+import {
+  findWatchForPr,
+  isWatchActivePhase,
+  type IndexedAutofixPrWatch,
+} from '../../utils/autofixPrWatches';
+
+export type GitHubPrStateFilter = 'open' | 'merged' | 'closed';
+
+export type GitHubPrQuickFilter =
+  | 'all'
+  | 'mine'
+  | 'attention'
+  | 'draft'
+  | 'watching';
+
+export type GitHubPrSortOrder = 'updated' | 'attentionFirst';
+
+export const PR_LIST_DEFAULT_LIMIT = 30;
+export const PR_LIST_LOAD_MORE_STEPS = [30, 60, 100] as const;
+export const MAX_PR_SEARCH_LENGTH = 256;
+
+const DEFAULT_BASE_BRANCHES = new Set(['main', 'master']);
+
+export function nextPrListLimit(current: number): number | null {
+  for (const step of PR_LIST_LOAD_MORE_STEPS) {
+    if (step > current) return step;
+  }
+  return null;
+}
+
+export function isPrNeedsAttention(
+  pr: Pick<DaemonGitHubPullRequest, 'checks' | 'reviewDecision'>,
+): boolean {
+  return pr.checks === 'failing' || pr.reviewDecision === 'changes_requested';
+}
+
+export function isPrActivelyWatched(
+  pr: Pick<DaemonGitHubPullRequest, 'url'>,
+  watchIndex?: ReadonlyMap<string, IndexedAutofixPrWatch>,
+): boolean {
+  if (!watchIndex || watchIndex.size === 0) return false;
+  const entry = findWatchForPr(watchIndex, pr.url);
+  return entry !== undefined && isWatchActivePhase(entry.phase);
+}
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function sanitizeServerSearchQuery(raw: string): string | undefined {
+  if (raw.length > MAX_PR_SEARCH_LENGTH || hasControlChars(raw)) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('-')) return undefined;
+  return trimmed;
+}
+
+export function isLocalOnlySearchQuery(raw: string): boolean {
+  return raw.trim().startsWith('-');
+}
+
+export function matchesPrLocalSearch(
+  pr: Pick<
+    DaemonGitHubPullRequest,
+    'number' | 'title' | 'headRefName' | 'baseRefName' | 'author'
+  >,
+  rawQuery: string,
+): boolean {
+  const trimmed = rawQuery.trim().toLowerCase();
+  if (!trimmed) return true;
+  const tokens = trimmed.split(/\s+/);
+  const numberText = String(pr.number);
+  const hashNumber = `#${numberText}`;
+  const haystack = [
+    hashNumber,
+    numberText,
+    pr.title.toLowerCase(),
+    pr.headRefName.toLowerCase(),
+    (pr.baseRefName ?? '').toLowerCase(),
+    pr.author.toLowerCase(),
+  ];
+  return tokens.every((token) =>
+    haystack.some((field) => field.includes(token)),
+  );
+}
+
+function attentionRank(
+  pr: Pick<DaemonGitHubPullRequest, 'checks' | 'reviewDecision'>,
+): number {
+  if (pr.checks === 'failing' && pr.reviewDecision === 'changes_requested') {
+    return 3;
+  }
+  if (pr.checks === 'failing') return 2;
+  if (pr.reviewDecision === 'changes_requested') return 1;
+  return 0;
+}
+
+export interface FilterAndSortPullRequestsOptions {
+  search: string;
+  quickFilter: GitHubPrQuickFilter;
+  sortOrder: GitHubPrSortOrder;
+  watchIndex?: ReadonlyMap<string, IndexedAutofixPrWatch>;
+}
+
+export function filterAndSortPullRequests(
+  prs: readonly DaemonGitHubPullRequest[],
+  options: FilterAndSortPullRequestsOptions,
+): DaemonGitHubPullRequest[] {
+  const { search, quickFilter, sortOrder, watchIndex } = options;
+  const filtered = prs.filter((pr) => {
+    if (!matchesPrLocalSearch(pr, search)) return false;
+    switch (quickFilter) {
+      case 'attention':
+        return isPrNeedsAttention(pr);
+      case 'draft':
+        return pr.state === 'draft';
+      case 'watching':
+        return isPrActivelyWatched(pr, watchIndex);
+      case 'mine':
+      case 'all':
+      default:
+        return true;
+    }
+  });
+
+  return filtered.sort((a, b) => {
+    if (sortOrder === 'attentionFirst') {
+      const rankDiff = attentionRank(b) - attentionRank(a);
+      if (rankDiff !== 0) return rankDiff;
+      const updatedDiff = b.updatedAt - a.updatedAt;
+      if (updatedDiff !== 0) return updatedDiff;
+      return b.number - a.number;
+    }
+    return b.updatedAt - a.updatedAt;
+  });
+}
+
+export interface PrQuickFilterCounts {
+  all: number;
+  attention: number;
+  draft: number;
+  watching: number;
+}
+
+export function computePrQuickFilterCounts(
+  prs: readonly DaemonGitHubPullRequest[],
+  watchIndex?: ReadonlyMap<string, IndexedAutofixPrWatch>,
+): PrQuickFilterCounts {
+  let attention = 0;
+  let draft = 0;
+  let watching = 0;
+  for (const pr of prs) {
+    if (isPrNeedsAttention(pr)) attention += 1;
+    if (pr.state === 'draft') draft += 1;
+    if (isPrActivelyWatched(pr, watchIndex)) watching += 1;
+  }
+  return { all: prs.length, attention, draft, watching };
+}
+
+export interface FormattedPrBranchDisplay {
+  text: string;
+  isStacked: boolean;
+  baseRefName?: string;
+}
+
+export function formatPrBranchDisplay(
+  pr: Pick<DaemonGitHubPullRequest, 'headRefName' | 'baseRefName'>,
+): FormattedPrBranchDisplay {
+  const head = pr.headRefName;
+  const base = pr.baseRefName?.trim();
+  const isStacked =
+    Boolean(base) && base !== head && !DEFAULT_BASE_BRANCHES.has(base!);
+  if (isStacked && base) {
+    return {
+      text: head ? `${head} → ${base}` : base,
+      isStacked: true,
+      baseRefName: base,
+    };
+  }
+  return { text: head, isStacked: false };
+}
