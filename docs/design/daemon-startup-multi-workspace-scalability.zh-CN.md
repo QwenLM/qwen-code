@@ -264,6 +264,10 @@ serve 的 **fast-path** 扫描是另一条复用路径，生命周期也不同�
 - drain 必须等待已经开始执行的 recovery promise，包括运行中已观察到 aborted 状态的条目。生命周期取消与 drain 是各自独立的义务：测试须观察到真实 worktree、branch 和 journal 在恢复闸口释放前均保留，而不能只观察 promise 计数。
 - daemon 启动已结清后才构造的主 runtime 仍接入共享 recovery tracker，并在 runtime ready 后启动其待执行恢复；不得给它分配孤立 tracker 或让延迟恢复永久不启动。
 
+### 精确 head `2f471f9eebe52b939da282213b83df616eec2585` 的验证
+
+这是合入基线 `5352cf29c1a93bff44a16b9ff7b4467cec478a18` 上 main（含 #20846 settings loader 移包）之后的精确生产 head。本 PR 的 `environment`/`settings` 改动已迁到 `packages/settings/src/config/`，CLI 旧路径仅保留纯 re-export；恢复屏障保留在 `session.ts` 并移植到抽出的 `session/worktree-ownership-routes.ts` handler（reset 与 restore）。此 head 上全仓 build、全 workspace typecheck、bundle 均 exit 0（`dist/cli.js` SHA-256 `8e00cfad1f1f66d37ba2a0aab0d59b6879f12c028489b59962d177783af19484`）；ACP 4 文件 **99/99**，CLI 18 文件 **2603/2603**，`process-env-guard.test.ts` **3/3**；变更文件 Prettier 与 ESLint 0 error；`check-serve-boundary.mjs` 通过；体积门生产 23 green/1 advisory/0 red、测试 19 green/3 advisory/0 red。真实隔离 bundle 验证 settings **8/8**、daemon **14/14**（动态工作区 candidate 345ms、启动 candidate 29.638s、陈旧 journal/孤立 worktree 清理、HEAD 不变）。两轮连续审计（合并解决、settings 迁移、barrier 移植、旧路径 import）未发现剩余本 PR 缺陷。之后唯一提交仅为文档更新；推送 head 的 CI 结果记录在 PR 描述中。
+
 ### 精确 head `f7af636b86a8a16b76176eec4bf9db54000598de` 的验证
 
 此处是晚于下文旧 head 快照、且在精确 base `2b4c3bed86b65f1c7af82bef6d38ca1a7e94992d` 上执行的结果，不重标旧数据。全仓 build、全 workspace typecheck、bundle 通过；CLI **20 文件 2477 用例**，ACP **10 文件 152 用例**。五个新生产变异都真正进入目标并由断言检出，均有正对照与工作 diff 逐字节还原。真实 daemon **14/14** 通过；保持 journal 期间单个 HTTP 请求未结清，释放后创建真实 worktree 和 ACP 子进程，35 个旧 journal/checkout 全清且 daemon 以 0 退出。五轮精确 A/B 计数以及 home `.env` 和 workspace settings 明确非 O(1) 的边界见公开 R20 评论。trusted-folder 序列化指纹作为值使用而不再被当文件 stat，真实文件系统 drain 用例也证明 generation guard 尚未关闭时 worktree、branch、journal 均保留。上述数字不构成启动提速或原生 macOS/Windows 实测声明。
