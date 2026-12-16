@@ -592,8 +592,11 @@ class QwenHostedHarnessConnectorTest {
 
         // A marker of the prompt being submitted is its own retry, not a stale one.
         when(client.activePromptId(SESSION_ID)).thenReturn(SUBMIT_PROMPT_ID);
+        clearInvocations(sessions);
         connector.submit("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID, SUBMIT_CONTENT, SUBMIT_DIGEST);
         verify(sessions, never()).isHarnessSettledPrompt("tenant-a", SESSION_ID, SUBMIT_PROMPT_ID);
+        // A submit on a live attachment reads the Session once.
+        verify(sessions).requireSession("tenant-a", SESSION_ID);
     }
 
     @Test
