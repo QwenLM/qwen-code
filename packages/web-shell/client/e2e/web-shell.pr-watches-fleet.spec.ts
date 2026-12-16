@@ -440,12 +440,9 @@ test('Strict gates an unaudited watch and posts independently of Ask in a batch'
   await expect(page.getByTestId('autofix-pr-add-watch')).toBeDisabled();
   expect(
     await page.evaluate(() =>
-      JSON.parse(
-        localStorage.getItem('qwen-web-shell:autofix-pr-fleet-prefs:v1') ??
-          '{}',
-      ),
+      localStorage.getItem('qwen-web-shell:autofix-pr-fleet-prefs:v1'),
     ),
-  ).toMatchObject({ strict: true });
+  ).toContain('"strict":true');
   await page.getByTestId('watch-fleet-mode-ask').click();
   await page.getByTestId('watch-fleet-watch-all').click();
   await expect.poll(() => state.startPosts.length).toBe(2);

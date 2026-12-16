@@ -436,20 +436,12 @@ describe('runPrWatchDrainTick', () => {
   });
 
   it('preserves verified Strict worktree checkout over resolveSessionWorktreePath', async () => {
-    await writePrWatchState(
-      dir,
-      identity,
-      pendingState({
-        pending: [
-          {
-            type: 'state_change',
-            key: 'state-change:k',
-            summary: 'Merged base',
-            detectedAt: T0,
-          },
-        ],
-      }),
-    );
+    const pending = pendingState();
+    Object.assign(pending.pending![0]!, {
+      type: 'state_change',
+      summary: 'merged',
+    });
+    await writePrWatchState(dir, identity, pending);
     const handlePrWatchState = vi.fn(async () => ({
       handledPendingKeys: new Set<string>(),
     }));

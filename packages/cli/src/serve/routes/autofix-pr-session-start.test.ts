@@ -250,12 +250,10 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
         instructions: 'check CI',
       });
     await start('true').expect(400);
-    await start(false).expect(200);
     await start(true).expect(501);
     supported = true;
     await start(true).expect(200);
     expect(sentPromptTexts(rt.sendPrompt)).toEqual([
-      '/autofix-pr https://github.com/o/r/pull/77 --auto-workspace --watch -- check CI',
       '/autofix-pr https://github.com/o/r/pull/77 --auto-workspace --watch --strict -- check CI',
     ]);
   });

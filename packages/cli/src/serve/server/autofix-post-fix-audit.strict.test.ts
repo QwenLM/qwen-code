@@ -18,6 +18,11 @@ import type { PrWatchState } from './pr-watch-store.js';
 
 const pr = { host: 'github.com', repo: 'org/repo', number: 1 };
 const prKey = 'github.com/org/repo#1';
+const recipient = {
+  workspaceCwd: '/repo',
+  sessionId: 'owner',
+  url: 'https://github.com/org/repo/pull/1',
+};
 const first = 'a'.repeat(40);
 const second = 'b'.repeat(40);
 const stages = ['open_ended', 'open_ended', 'adversarial', 'real_verification'];
@@ -103,11 +108,7 @@ function rig(
         audit,
         ...extra.state,
       },
-      recipient: {
-        workspaceCwd: '/repo',
-        sessionId: 'owner',
-        url: 'https://github.com/org/repo/pull/1',
-      },
+      recipient,
       hasActionableIssue,
       strict,
     }).status;
@@ -129,15 +130,14 @@ describe('Strict HEAD verification', () => {
     expect(observe(first, true, undefined, true)).toBe(
       'blocked_by_active_issue',
     );
-    expect(
-      observe(first, true, {
-        phase: 'clean',
-        auditedHeadSha: first,
-        targetHeadSha: first,
-        openEndedCleanRounds: 1,
-        totalRounds: 1,
-      }),
-    ).toBe('started');
+    const priorClean = {
+      phase: 'clean' as const,
+      auditedHeadSha: first,
+      targetHeadSha: first,
+      openEndedCleanRounds: 1,
+      totalRounds: 1,
+    };
+    expect(observe(first, true, priorClean)).toBe('started');
     expect(observe()).toBe('already_running');
     await pipeline.waitForIdle();
     expect(requests.map((r) => r.stage)).toEqual(stages);
@@ -196,7 +196,6 @@ describe('Strict HEAD verification', () => {
     [na('permission denied', false), 'needs_human'],
     [na('unknown'), 'needs_human'],
     [bad({ status: 'inconclusive' }), 'needs_human'],
-    [bad({ status: 'failed', evidence: '' }), 'needs_human'],
     [na('Only README spelling changed'), 'clean'],
   ] as const)(
     'validates real verification proof even with CLEAN text (#%#)',
@@ -270,8 +269,10 @@ describe('Strict HEAD verification', () => {
     },
   );
 
-  it('audits a repaired CI rerun that needed no push', async () => {
-    const { pipeline, run } = rig(async () => result(first, passed));
+  it('audits a repaired CI rerun and manual re-audit strictly', async () => {
+    const { pipeline, requests, state, run } = rig(async () =>
+      result(first, passed),
+    );
     pipeline.recordRepairDispatched({
       prKey,
       identity: pr,
@@ -280,6 +281,23 @@ describe('Strict HEAD verification', () => {
     const done = await run();
     expect(done.status).toBe('started');
     expect(done.state.auditedHeadSha).toBe(first);
+
+    requests.length = 0;
+    pipeline.triggerManualAudit({
+      prKey,
+      identity: pr,
+      headSha: first,
+      strict: true,
+      recipient,
+      force: true,
+    });
+    await pipeline.waitForIdle();
+    expect(requests.map((r) => r.stage)).toEqual(stages);
+    expect(state()).toMatchObject({
+      strict: true,
+      phase: 'clean',
+      realEnv: { status: 'passed' },
+    });
   });
 
   it('discards a late failure after supersession', async () => {

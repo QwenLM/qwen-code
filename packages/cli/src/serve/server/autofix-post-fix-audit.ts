@@ -219,6 +219,7 @@ export interface AutofixAuditScheduleTarget {
   readonly title?: string;
   readonly headRefName?: string;
   readonly baseRefName?: string;
+  readonly strict?: boolean;
 }
 
 export type StrictAuditPipelineSnapshot =
@@ -1145,16 +1146,23 @@ export class AutofixPostFixAuditPipeline {
     const queued = this.queuedByKey.get(input.prKey);
     if (queued) return { status: 'queued', done: queued.done };
     const cur = this.states.get(input.prKey);
+    const strict = input.strict === true || cur?.strict === true;
     if (
       !input.force &&
       cur?.phase === 'clean' &&
-      cur.auditedHeadSha === input.headSha
+      cur.auditedHeadSha === input.headSha &&
+      (!strict ||
+        (cur.strict === true &&
+          (cur.realEnv?.status === 'passed' ||
+            cur.realEnv?.status === 'not_applicable') &&
+          cur.realEnv.evidence.trim()))
     ) {
       return { status: 'already_audited' };
     }
     return this.scheduleAudit({
       ...input,
       startingState: {
+        ...(strict ? { strict: true } : {}),
         phase: 'open_ended',
         targetHeadSha: input.headSha,
         ...(cur?.auditedHeadSha && !input.force

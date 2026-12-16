@@ -713,7 +713,6 @@ describe('createPrWatchDeps', () => {
           writeCronTasks(CWD, [{ ...task, enabled }]),
         );
       const checkout = (r = recipient) => strictWatchCheckout(rt, r, root);
-      expect(await checkout()).toBeUndefined();
       await save(true);
       expect(await checkout()).toBe(root);
       for (const patch of [
@@ -727,6 +726,8 @@ describe('createPrWatchDeps', () => {
       await save(true);
       const stale = { ...record, watch: { ...watch, task: '123456abcdef' } };
       await seedState(root, stale);
+      expect(await checkout()).toBeUndefined();
+      await seedState(root, { ...record, strict: undefined });
       expect(await checkout()).toBeUndefined();
     });
 

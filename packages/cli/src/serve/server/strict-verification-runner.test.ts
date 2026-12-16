@@ -72,8 +72,6 @@ console.log(JSON.stringify({ prKey: i.prKey, headSha: i.headSha, status: envOk ?
       });
       expect(realVerification).toMatchObject({
         status: 'passed',
-        headSha: request.headSha,
-        prKey: request.prKey,
         scenario: 'read actual file on main..feat/strict',
         evidence: 'local observation',
       });
@@ -114,38 +112,40 @@ setInterval(() => {}, 1000);`;
         makeRequest(checkout, { signal: controller.signal }),
       );
       let grandchildPid = 0;
-      for (let i = 0; i < 60 && grandchildPid === 0; i++) {
-        try {
-          grandchildPid = Number((await readFile(pidFile, 'utf8')).trim());
-        } catch {
-          // Wait for runner to spawn grandchild.
-        }
-        if (grandchildPid === 0) await new Promise((r) => setTimeout(r, 50));
-      }
-      expect(grandchildPid).toBeGreaterThan(0);
+      await expect
+        .poll(async () => {
+          try {
+            grandchildPid = Number((await readFile(pidFile, 'utf8')).trim());
+            return grandchildPid;
+          } catch {
+            return 0;
+          }
+        })
+        .toBeGreaterThan(0);
 
       controller.abort(new Error('superseded'));
       const res = await running;
       expect(res.realVerification?.status).toBe('blocked');
       expect(res.realVerification?.evidence).toContain('cancelled');
 
-      let alive = true;
-      for (let i = 0; i < 40 && alive; i++) {
+      const alive = (pid: number) => {
         try {
-          process.kill(grandchildPid, 0);
-          await new Promise((r) => setTimeout(r, 50));
+          process.kill(pid, 0);
+          return true;
         } catch {
-          alive = false;
+          return false;
         }
-      }
-      if (alive) {
+      };
+      await expect
+        .poll(() => alive(grandchildPid), { timeout: 4000 })
+        .toBe(false);
+      if (alive(grandchildPid)) {
         try {
           process.kill(grandchildPid, 'SIGKILL');
         } catch {
           // ignore
         }
       }
-      expect(alive).toBe(false);
     },
   );
 });

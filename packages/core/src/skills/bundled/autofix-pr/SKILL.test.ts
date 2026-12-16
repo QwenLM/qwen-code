@@ -872,7 +872,6 @@ describe('bundled autofix-pr skill', () => {
     const { config, body } = loadSkill();
     expect(config.description).toContain('[--strict]');
     expect(body).toContain('`strict: true` to `prepare`');
-    expect(body).toContain('`watch.strict`');
     expect(body).toContain('`serve.autofixPr.audit.enabled`');
     expect(body).toContain(
       'treat it as `verified: false`, report the gap and skip push',

@@ -416,6 +416,7 @@ export function createAutofixFleetAuditRouteDeps(
         prKey: parsed.prKey,
         identity: loaded.state.pr,
         headSha,
+        ...(loaded.state.audit?.strict === true ? { strict: true } : {}),
         recipient: {
           sessionId: input.sessionId,
           workspaceCwd: input.workspaceCwd,

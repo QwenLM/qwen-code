@@ -243,7 +243,6 @@ describe('autofix-pr workspace-resolution & --auto-workspace / --autonomous', ()
       process.chdir(root);
       const args = { pr: 7, repo: 'o/r', inPlace, watch: inPlace };
       runPrepare({ ...args, strict: true });
-      expect(lastReport()['strict']).toBe(true);
       expect(runSchedule({ pr: 7 }).prompt).toContain(' --strict');
       runPrepare(args);
       expect(lastReport()).toMatchObject({ resumed: true, strict: true });

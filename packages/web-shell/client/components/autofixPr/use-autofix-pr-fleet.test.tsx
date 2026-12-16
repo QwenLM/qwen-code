@@ -80,20 +80,21 @@ async function flush() {
 
 describe('useAutofixPrFleet', () => {
   it('keeps a saved Strict choice fail-closed without capability or session', async () => {
-    window.localStorage.setItem(
-      WATCH_FLEET_PREFS_STORAGE_KEY,
-      '{"strict":true}',
-    );
+    const store = window.localStorage;
+    store.setItem(WATCH_FLEET_PREFS_STORAGE_KEY, '{"strict":true}');
     const fallback = vi.fn();
     const startWatch = vi.fn();
     const noop = vi.fn();
+    const empty = { items: [] };
+    const noCap = { supported: true, snapshot: empty };
+    const cap = {
+      supported: true,
+      snapshot: { ...empty, strictSupported: true },
+    };
     const getFleet = vi
       .fn()
-      .mockResolvedValueOnce({ supported: true, snapshot: { items: [] } })
-      .mockResolvedValue({
-        supported: true,
-        snapshot: { items: [], strictSupported: true },
-      });
+      .mockResolvedValueOnce(noCap)
+      .mockResolvedValue(cap);
     const hook = mountHook({
       enabled: true,
       activeView: true,
@@ -108,20 +109,17 @@ describe('useAutofixPrFleet', () => {
       fallbackStartInNewSession: fallback,
     });
     await flush();
-    const target = {
-      prNumber: 42,
-      prUrl: 'https://github.com/acme/widgets/pull/42',
-      fallbackPrompt: 'legacy',
-    };
+    const url = 'https://github.com/acme/widgets/pull/42';
+    const target = { prNumber: 42, prUrl: url, fallbackPrompt: 'legacy' };
     await act(async () => {
-      const noCap = await hook.current.startWatchNonPreemptive({
+      const a = await hook.current.startWatchNonPreemptive({
         ...target,
         sessionId: 's',
       });
-      expect(noCap.ok).toBe(false);
+      expect(a.ok).toBe(false);
       await hook.current.reloadFleet();
-      const noSession = await hook.current.startWatchNonPreemptive(target);
-      expect(noSession.ok).toBe(false);
+      const b = await hook.current.startWatchNonPreemptive(target);
+      expect(b.ok).toBe(false);
     });
     expect(startWatch).not.toHaveBeenCalled();
     expect(fallback).not.toHaveBeenCalled();
