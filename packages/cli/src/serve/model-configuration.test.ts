@@ -7,6 +7,7 @@ import {
   getQwenOAuthConfig,
   QWEN_SUBSCRIPTION_BASE_URL,
 } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
+import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import {
   loadSettings,
   SettingScope,
@@ -199,6 +200,12 @@ describe('persisted model configuration', () => {
     expect(configs[2]).toMatchObject({
       purpose: 'image',
       imageModel: 'openai:image-01\0https://images.example/v1',
+      channelKey: modelChannelKey(
+        'openai',
+        'image-01',
+        'https://images.example/v1',
+        'IMAGE',
+      ),
     });
     expect(JSON.stringify(configs)).not.toMatch(
       /secret-one|env-secret|X-Secret|private/,

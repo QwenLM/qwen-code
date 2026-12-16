@@ -220,6 +220,46 @@ it('records a failure when an abort-shaped error arrives without an aborted sign
   });
 });
 
+it('emits success when validation accepts a trailing error observation', async () => {
+  const emit = vi.fn();
+  const attempt = createChatChannelAttempt(
+    configWith(() => null),
+    'shared',
+    actualConfig,
+    emit,
+  )!;
+  const stream = trackProcessedStreamChannel(
+    (async function* () {
+      const observation = observeModelChannel('s', attempt, () =>
+        startModelInvocationObservation({
+          sessionId: 's',
+          executionId: 'trailing-error',
+          model: 'shared',
+          startedAt: Date.now(),
+          retryAttempt: 1,
+        }),
+      );
+      observation?.update(undefined, undefined, { ttftMs: 42 });
+      observation?.finish('error', new TypeError('terminated'));
+      yield 'answer';
+    })(),
+    attempt,
+  );
+  for await (const value of stream) void value;
+  expect(emit).toHaveBeenCalledWith({
+    channelKey: modelChannelKey(
+      'openai',
+      'shared',
+      'https://selected.example/v1',
+      'KEY',
+    ),
+    executionId: 'trailing-error',
+    at: expect.any(Number),
+    success: true,
+    ttftMs: 42,
+  });
+});
+
 it('drops a pending success completed after abort', async () => {
   const emit = vi.fn();
   const controller = new AbortController();

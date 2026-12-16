@@ -871,6 +871,14 @@ function getModeListLabel(modeId: string, t: (key: string) => string): string {
   return labels[modeId] ?? getModeLabel(modeId, t);
 }
 
+function isChannelAliasInput(target: EventTarget | null) {
+  return (
+    typeof Element !== 'undefined' &&
+    target instanceof Element &&
+    target.closest('[data-channel-input]') !== null
+  );
+}
+
 function ToolbarPopover({
   open,
   items,
@@ -1165,7 +1173,12 @@ function ToolbarPopover({
             triggerRef.current?.focus();
           }}
           onEscapeKeyDown={(event) => {
-            if (isHostOverlayEvent(event)) event.preventDefault();
+            if (
+              isChannelAliasInput(event.target) ||
+              isHostOverlayEvent(event)
+            ) {
+              event.preventDefault();
+            }
           }}
           onPointerDownOutside={(event) => {
             if (isHostOverlayEvent(event.detail.originalEvent)) {
@@ -1254,6 +1267,10 @@ function ToolbarPopover({
         onPointerDownCapture={hover?.content.onPointerDownCapture}
         onFocusCapture={hover?.content.onFocusCapture}
         onEscapeKeyDown={(event) => {
+          if (isChannelAliasInput(event.target)) {
+            event.preventDefault();
+            return;
+          }
           if (isHostOverlayEvent(event) || hoverCard.handleEscapeKeyDown()) {
             event.preventDefault();
           } else {

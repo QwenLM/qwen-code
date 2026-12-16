@@ -6533,10 +6533,16 @@ export class LlmChat {
       },
     });
 
-    const streamResponse = await abortableProviderStream(
-      pendingStream,
-      params.config?.abortSignal,
-    );
+    let streamResponse: AsyncGenerator<GenerateContentResponse>;
+    try {
+      streamResponse = await abortableProviderStream(
+        pendingStream,
+        params.config?.abortSignal,
+      );
+    } catch (error) {
+      channelAttempt?.fail();
+      throw error;
+    }
     const processedStream = this.processStreamResponse(
       model,
       rejectDegradedPlaceholderResponse(streamResponse),

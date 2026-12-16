@@ -273,6 +273,46 @@ describe('ChatEditor model hover card and mobile slider', () => {
   const row = (id: string) =>
     document.querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`)!;
 
+  it('cancels alias editing with Escape without closing the model popover', () => {
+    const channelKey = 'a'.repeat(64);
+    localStorage.clear();
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'shared-model(openai)',
+      availableModels: [
+        {
+          id: 'shared-model(openai)',
+          label: 'Shared Model',
+          channelKey,
+        },
+      ],
+    });
+    open(container);
+    act(() =>
+      document
+        .querySelector<HTMLButtonElement>('[data-channel-alias]')!
+        .click(),
+    );
+    const input = document.querySelector<HTMLInputElement>(
+      '[data-channel-input]',
+    )!;
+    expect(input).toBeTruthy();
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(document.querySelector('[data-channel-input]')).toBeNull();
+    expect(
+      document.querySelector('[data-web-shell-toolbar-popover]'),
+    ).not.toBeNull();
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${channelKey}`)).toBeNull();
+  });
+
   it('uses a single clean model trigger button without splitting effort into a second button', () => {
     const container = renderChatEditor({
       visibleToolbarActions: ['model'],

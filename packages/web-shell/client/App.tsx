@@ -17007,6 +17007,7 @@ export function App({
             baseModelId: model.modelId,
             label: model.name ?? model.modelId,
             authType: model.authType,
+            channelKey: model.channelKey,
             baseUrl: model.baseUrl,
             envKey: model.envKey,
             contextWindow: model.contextWindowSize,

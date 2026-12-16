@@ -133,6 +133,9 @@ export function createModelChannelAttempt(
   signal?: AbortSignal,
 ): ChannelAttempt {
   let pending: ChannelSample | undefined;
+  let pendingError:
+    | { executionId: string; at: number; ttftMs?: number }
+    | undefined;
   let settled = false;
   const aborted = () => signal?.aborted === true;
   const emitSample = (sample: ChannelSample) => {
@@ -155,36 +158,72 @@ export function createModelChannelAttempt(
       ) {
         return;
       }
-      const sample: ChannelSample = {
-        channelKey,
-        executionId,
-        at,
-        success: outcome === 'success',
-        ...(outcome === 'success' && ttftMs !== undefined ? { ttftMs } : {}),
-      };
+      if (pendingError) {
+        const failed = pendingError;
+        pendingError = undefined;
+        emitSample({
+          channelKey,
+          executionId: failed.executionId,
+          at: failed.at,
+          success: false,
+        });
+      }
       if (outcome === 'success') {
-        pending = sample;
+        pending = {
+          channelKey,
+          executionId,
+          at,
+          success: true,
+          ...(ttftMs !== undefined ? { ttftMs } : {}),
+        };
         return;
       }
-      emitSample(sample);
+      pendingError = {
+        executionId,
+        at,
+        ...(ttftMs !== undefined ? { ttftMs } : {}),
+      };
     },
     confirm() {
       if (settled) return;
       settled = true;
       const sample = pending;
+      const error = pendingError;
       pending = undefined;
-      if (sample && !aborted()) emitSample(sample);
+      pendingError = undefined;
+      if (aborted()) return;
+      if (sample) emitSample(sample);
+      if (error) {
+        emitSample({
+          channelKey,
+          executionId: error.executionId,
+          at: error.at,
+          success: true,
+          ...(error.ttftMs !== undefined ? { ttftMs: error.ttftMs } : {}),
+        });
+      }
     },
     fail() {
       if (settled) return;
       settled = true;
       const sample = pending;
+      const error = pendingError;
       pending = undefined;
-      if (sample && !aborted()) {
+      pendingError = undefined;
+      if (aborted()) return;
+      if (sample) {
         emitSample({
           channelKey: sample.channelKey,
           executionId: sample.executionId,
           at: sample.at,
+          success: false,
+        });
+      }
+      if (error) {
+        emitSample({
+          channelKey,
+          executionId: error.executionId,
+          at: error.at,
           success: false,
         });
       }
@@ -193,6 +232,7 @@ export function createModelChannelAttempt(
       if (settled) return;
       settled = true;
       pending = undefined;
+      pendingError = undefined;
     },
   };
 }

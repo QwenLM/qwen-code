@@ -9,6 +9,7 @@ import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.j
 import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import type { SubscriptionSceneCatalog } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import {
   getSubscriptionModelConfig,
   buildSubscriptionModelProviders,
@@ -55,6 +56,7 @@ export interface WorkspaceVoiceModelDescriptor {
   contextWindow?: number;
   id: string;
   authType?: string;
+  channelKey?: string;
   transport: Exclude<VoiceTransport, 'unsupported'>;
 }
 
@@ -290,6 +292,12 @@ export function listAvailableVoiceModels(
           ...(model.contextWindowSize
             ? { contextWindow: model.contextWindowSize }
             : {}),
+          channelKey: modelChannelKey(
+            model.authType,
+            model.id,
+            model.baseUrl,
+            model.envKey,
+          ),
           transport,
         },
       ];

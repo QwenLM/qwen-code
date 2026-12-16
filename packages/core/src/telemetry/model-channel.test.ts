@@ -94,6 +94,43 @@ it('separates same-name routes and downgrades pending success when validation fa
   expect(cancelledEmit).not.toHaveBeenCalled();
 });
 
+it('defers error observations until validation commits the attempt', () => {
+  const key = modelChannelKey(
+    'openai',
+    'same',
+    'https://route.example/v1',
+    'SOURCE',
+  );
+  const emit = vi.fn();
+  const attempt = createModelChannelAttempt(key, emit);
+  const stream = observeModelChannel('s', attempt, observation);
+  stream?.update(undefined, undefined, { ttftMs: 456 });
+  stream?.finish('error', new Error('terminated'));
+  expect(emit).not.toHaveBeenCalled();
+  attempt.confirm();
+  expect(emit).toHaveBeenCalledWith({
+    channelKey: key,
+    executionId: 'attempt',
+    at: expect.any(Number),
+    success: true,
+    ttftMs: 456,
+  });
+
+  const failedEmit = vi.fn();
+  const failedAttempt = createModelChannelAttempt(key, failedEmit);
+  const failedStream = observeModelChannel('s', failedAttempt, observation);
+  failedStream?.update(undefined, undefined, { ttftMs: 789 });
+  failedStream?.finish('error', new Error('boom'));
+  expect(failedEmit).not.toHaveBeenCalled();
+  failedAttempt.fail();
+  expect(failedEmit).toHaveBeenCalledWith({
+    channelKey: key,
+    executionId: 'attempt',
+    at: expect.any(Number),
+    success: false,
+  });
+});
+
 it('prefers the selected route over a same-id runtime row and withholds ambiguous requests', () => {
   const routes = [
     {
