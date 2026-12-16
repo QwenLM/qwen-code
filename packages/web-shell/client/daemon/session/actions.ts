@@ -3785,7 +3785,9 @@ export function createDaemonSessionActions({
       }
     },
 
-    async recapSession(): Promise<DaemonSessionRecapResult> {
+    async recapSession(options?: {
+      trigger?: 'automatic';
+    }): Promise<DaemonSessionRecapResult> {
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -3794,7 +3796,7 @@ export function createDaemonSessionActions({
       );
       try {
         return await withActionTimeout(
-          session.recap(),
+          session.recap(options),
           'Recap session timed out',
         );
       } catch (error) {

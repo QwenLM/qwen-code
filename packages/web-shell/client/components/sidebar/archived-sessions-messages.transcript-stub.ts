@@ -7,3 +7,4 @@
 export const ARCHIVED_SESSIONS_MESSAGES_EN = {};
 export const ARCHIVED_SESSIONS_MESSAGES_ZH = {};
 export const ARCHIVED_SESSIONS_MESSAGES_RU = {};
+export const ARCHIVED_SESSIONS_MESSAGES_AR = {};
