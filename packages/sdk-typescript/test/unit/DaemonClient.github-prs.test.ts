@@ -17,6 +17,7 @@ describe('workspaceGitHubPullRequests query serialization', () => {
             workspaceCwd: '/repo',
             available: true,
             pullRequests: [],
+            fetchedAt: 1_800_000_123_456,
             truncated: false,
             limit: 30,
           }),
@@ -28,6 +29,7 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       .workspaceByCwd('/repo')
       .workspaceGitHubPullRequests();
 
+    expect(result.fetchedAt).toBe(1_800_000_123_456);
     expect(result.truncated).toBe(false);
     expect(result.limit).toBe(30);
     const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
@@ -71,5 +73,66 @@ describe('workspaceGitHubPullRequests query serialization', () => {
     expect(parsed.searchParams.get('search')).toBe('fix auth');
     expect(parsed.searchParams.get('limit')).toBe('60');
     expect(parsed.searchParams.get('refresh')).toBe('1');
+  });
+
+  it('appends ?refresh=1 when only refresh is requested and omits it when false', async () => {
+    const urls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      urls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          v: 1,
+          workspaceCwd: '/work/repo',
+          available: true,
+          pullRequests: [],
+        }),
+        { headers: { 'content-type': 'application/json' } },
+      );
+    };
+
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: fetchImpl,
+    });
+    const ws = client.workspaceByCwd('/work/repo');
+
+    await ws.workspaceGitHubPullRequests({ refresh: true });
+    await ws.workspaceGitHubPullRequests({ refresh: false });
+
+    expect(urls).toEqual([
+      'http://daemon/workspaces/%2Fwork%2Frepo/github/prs?refresh=1',
+      'http://daemon/workspaces/%2Fwork%2Frepo/github/prs',
+    ]);
+  });
+
+  it('forwards an AbortSignal to the underlying fetch call', async () => {
+    let observedSignal: AbortSignal | undefined;
+    const controller = new AbortController();
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      observedSignal = init?.signal ?? undefined;
+      return new Response(
+        JSON.stringify({
+          v: 1,
+          workspaceCwd: '/work/repo',
+          available: true,
+          pullRequests: [],
+        }),
+        { headers: { 'content-type': 'application/json' } },
+      );
+    };
+
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: fetchImpl,
+    });
+    await client.workspaceByCwd('/work/repo').workspaceGitHubPullRequests({
+      refresh: true,
+      signal: controller.signal,
+    });
+
+    expect(observedSignal).toBeDefined();
+    expect(observedSignal?.aborted).toBe(false);
+    controller.abort();
+    expect(observedSignal?.aborted).toBe(true);
   });
 });
