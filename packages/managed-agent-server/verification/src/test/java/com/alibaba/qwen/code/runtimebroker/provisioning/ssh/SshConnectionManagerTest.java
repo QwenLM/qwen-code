@@ -305,6 +305,7 @@ class SshConnectionManagerTest {
     @Test
     void checksTheWorkspaceFileCapabilityWithoutWritingToTheHelpStdin() {
         var helpInputs = new ArrayList<byte[]>();
+        var probedCommands = new ArrayList<List<String>>();
         var capability = JsonCodec.encode(Map.of("protocolVersion", 1,
                 "capabilities", Map.of("workspaceFiles", 1, "workspaceFileUpload", 1)));
         var runner = new SshConnectionManager.CommandRunner() {
@@ -322,6 +323,12 @@ class SshConnectionManagerTest {
 
             @Override
             public HostCommandRunner.Result probe(List<String> command, Duration timeout) {
+                probedCommands.add(List.copyOf(command));
+                // The real CLI only prints the capability document for --help, so the fake
+                // must answer empty stdout for any other command it is handed.
+                if (!command.getLast().endsWith("--help")) {
+                    return new HostCommandRunner.Result(0, new byte[0]);
+                }
                 helpInputs.add(new byte[0]);
                 return new HostCommandRunner.Result(0, capability);
             }
@@ -332,6 +339,9 @@ class SshConnectionManagerTest {
         assertEquals(1, helpInputs.size());
         assertEquals(0, helpInputs.getFirst().length,
                 "The help process already exited, so the probe must not send it a stdin payload");
+        assertEquals(1, probedCommands.size(), "The capability must be probed exactly once");
+        assertTrue(probedCommands.getFirst().getLast().endsWith("--help"),
+                "The probe must ask the CLI for --help, otherwise it prints no capability document");
     }
 
     @Test
