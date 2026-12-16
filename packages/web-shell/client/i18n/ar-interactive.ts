@@ -1,3 +1,4 @@
+import { WORKSPACE_HOOKS_MESSAGES_AR } from '../components/dialogs/workspace-hooks-messages.js';
 import { arPlural } from '../utils/plural.js';
 import type { ArMessageValue } from './ar-transcript.js';
 import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
@@ -214,6 +215,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.connection.unavailable': 'تعذر الوصول إلى الخدمة.',
   'localControl.connectionRetry': 'انقطع الاتصال. أعد المحاولة لتحديث رمز QR.',
   'daemon.connection.retry': 'إعادة محاولة الاتصال',
+  ...WORKSPACE_HOOKS_MESSAGES_AR,
+  'sidebar.overview.hooksBroken': (v) =>
+    `عدد الخطافات: ${v?.count ?? 0}، المعطوبة منها: ${v?.broken ?? 0}. افتح إدارة الخطافات لتعطيلها أو إصلاحها.`,
+  'hooks.source.user': 'المستخدم',
+  'hooks.source.project': 'المشروع',
+  'hooks.source.system': 'النظام',
+  'hooks.source.extensions': 'الإضافة',
+  'hooks.source.session': 'الجلسة',
+  'hooks.source.unknown': 'مصدر غير معروف',
   'hooksApproval.title': 'يرغب هذا المشروع في تشغيل خطافات (Hooks)',
   'hooksApproval.description':
     'تُشغّل الخطافات الموجودة في .qwen/settings.json الخاص بهذا المشروع أوامر على جهازك. وتبقى معطّلة حتى توافق على هذا التكوين بالضبط. أي تغيير في الخطافات أو ملف .env الخاص بالمشروع سيعيد طلب الموافقة.',
@@ -2398,6 +2408,14 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'بدّل إلى مساحة عمل أخرى أو أغلق الجلسة الحالية قبل الإزالة القسرية.',
   'sidebar.removeWorkspaceInProgress':
     'يقوم عميل آخر بإزالة مساحة العمل هذه بالفعل. حدّث بعد انتهاء تلك العملية.',
+  'sidebar.removeWorkspacePrimaryDisabled':
+    'لا يمكن إزالة مساحة العمل الأساسية',
+  'sidebar.removeWorkspaceStaticDisabled':
+    'لا يمكن إزالة مساحة العمل هذه أثناء التشغيل',
+  'sidebar.removeWorkspaceStartupNotice':
+    'تم تمرير مساحة العمل هذه عبر --workspace عند بدء التشغيل. ستؤدي إزالتها إلى إلغاء تحميلها فورًا واستبعادها من qwen daemon restart؛ إذا كان سكربت التشغيل الخارجي يمرر --workspace فحدّثه قبل إعادة التشغيل.',
+  'sidebar.removeWorkspaceDiscoveryRecordWarning':
+    'تمت إزالة مساحة العمل، لكن تعذّر على الخادم تحديث سجل الاكتشاف. قد تعيدها الأمر qwen daemon restart حتى يصبح السجل قابلاً للكتابة.',
   'sidebar.removeWorkspaceError': 'فشلت إزالة مساحة العمل',
   'sidebar.removeWorkspaceSessions': (v) => `الجلسات: ${v?.['count'] ?? 0}`,
   'sidebar.removeWorkspacePrompts': (v) =>
@@ -3056,6 +3074,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'local.recap': 'توليد ملخص للجلسة',
   'recap.label': 'ملخص الجلسة',
   'recap.title': 'ملخص الجولة السابقة',
+  'recap.lastTurn': 'بداية الجولة الأخيرة',
   'recap.dismiss': 'إغلاق ملخص الجلسة',
   'recap.loading': 'جارٍ توليد الملخص...',
   'recap.empty': 'لا يوجد سياق محادثة كافٍ لتوليد ملخص بعد.',
