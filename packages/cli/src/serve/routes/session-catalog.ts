@@ -187,17 +187,46 @@ export interface LiveStateCatalogReconcileTarget {
   workspaceCwd: string;
 }
 
+function liveSessionReconcileSignature(session: BridgeSessionSummary): string {
+  return JSON.stringify([
+    session.updatedAt ?? null,
+    session.recencyAt ?? null,
+    session.lastUserPromptAt ?? null,
+    session.displayName ?? null,
+    session.titleSource ?? null,
+    session.parentSessionId ?? null,
+    session.sourceType ?? null,
+    session.sourceId ?? null,
+    session.scheduledTaskPending === true,
+    session.isArchived === true,
+    session.archivedAt ?? null,
+    session.worktree ?? null,
+    session.dependsOnSessionIds ?? null,
+    session.prs ?? null,
+    session.artifactCount ?? null,
+    session.artifactCountPending === true,
+    session.goal ?? null,
+    session.needsContinuation === true,
+    session.hasTurnError === true,
+    session.branch ?? null,
+    session.baseCommit ?? null,
+    session.isPinned === true,
+    session.pinnedAt ?? null,
+    session.groupId ?? null,
+    session.color ?? null,
+  ]);
+}
+
 /**
- * Tracks the last catalog version and live session membership exposed per
- * bridge by the live-state routes. When a newer version (or first exposure) is
- * observed, reconciles both catalog scopes before answering without wiping a
- * healthy watched snapshot: live sessions (current plus any that just closed
- * since the previous exposure) are marked dirty in `active`, while both
- * `active` and `archived` schedule a lightweight directory reconcile so newly
- * created or removed transcripts surface on the next catalog read. The
- * returned commit callback records the exposed version only after response
- * preparation and runtime-open checks pass, so a throwing request safely
- * re-reconciles on the next poll instead of skipping an unexposed version.
+ * Tracks the last catalog version and per-session metadata exposed per bridge
+ * by the live-state routes. A newer version (or first exposure) only marks the
+ * session ids whose membership or persisted-catalog metadata actually changed
+ * dirty in `active`; `archived` is touched only when live membership shrank so
+ * a just-closed session can surface in the archived catalog, instead of
+ * arming a directory reconcile on every revision bump. The returned commit
+ * callback records the exposed version only after response preparation and
+ * runtime-open checks pass, so a throwing request safely re-reconciles on the
+ * next poll instead of skipping an unexposed version.
  */
 export function createLiveStateCatalogReconciler(): (
   target: LiveStateCatalogReconcileTarget,
@@ -208,39 +237,69 @@ export function createLiveStateCatalogReconciler(): (
     AcpSessionBridge,
     {
       version: BridgeSessionCatalogVersion;
-      liveSessionIds: ReadonlySet<string>;
+      signatures: ReadonlyMap<string, string>;
     }
   >();
   return (target, catalogVersion, liveSessions) => {
     const lastExposed = lastExposedByBridge.get(target.bridge);
-    const currentLiveIds = new Set(
-      liveSessions.map((session) => session.sessionId),
-    );
+    const currentSignatures = new Map<string, string>();
+    for (const session of liveSessions) {
+      currentSignatures.set(
+        session.sessionId,
+        liveSessionReconcileSignature(session),
+      );
+    }
+    const changedLiveIds = new Set<string>();
+    const removedLiveIds = new Set<string>();
     if (
       lastExposed === undefined ||
-      lastExposed.version.generation !== catalogVersion.generation ||
-      lastExposed.version.revision !== catalogVersion.revision
+      lastExposed.version.generation !== catalogVersion.generation
     ) {
-      const affectedLiveIds =
-        lastExposed === undefined
-          ? [...currentLiveIds]
-          : [...new Set([...currentLiveIds, ...lastExposed.liveSessionIds])];
+      for (const sessionId of currentSignatures.keys()) {
+        changedLiveIds.add(sessionId);
+      }
+      if (lastExposed !== undefined) {
+        for (const sessionId of lastExposed.signatures.keys()) {
+          if (!currentSignatures.has(sessionId)) {
+            changedLiveIds.add(sessionId);
+            removedLiveIds.add(sessionId);
+          }
+        }
+      }
+    } else {
+      for (const [sessionId, signature] of currentSignatures) {
+        const previous = lastExposed.signatures.get(sessionId);
+        if (previous === undefined || previous !== signature) {
+          changedLiveIds.add(sessionId);
+        }
+      }
+      for (const sessionId of lastExposed.signatures.keys()) {
+        if (!currentSignatures.has(sessionId)) {
+          changedLiveIds.add(sessionId);
+          removedLiveIds.add(sessionId);
+        }
+      }
+    }
+    if (changedLiveIds.size > 0) {
       reconcileWorkspaceSessionListCache({
         runtimeBaseDir: target.sessionRuntimeBaseDir,
         workspaceCwd: target.workspaceCwd,
         archiveStates: ['active'],
-        sessionIds: affectedLiveIds,
+        sessionIds: [...changedLiveIds],
       });
+    }
+    if (removedLiveIds.size > 0) {
       reconcileWorkspaceSessionListCache({
         runtimeBaseDir: target.sessionRuntimeBaseDir,
         workspaceCwd: target.workspaceCwd,
         archiveStates: ['archived'],
+        sessionIds: [...removedLiveIds],
       });
     }
     return () => {
       lastExposedByBridge.set(target.bridge, {
         version: catalogVersion,
-        liveSessionIds: currentLiveIds,
+        signatures: currentSignatures,
       });
     };
   };
