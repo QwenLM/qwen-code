@@ -379,10 +379,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // db93ab93a7a0 touches only packages/core, which the transcript entry does
 // not import), so this merged tree projects to 2,155,907, inside the
 // re-tracked ceiling. Re-track with the same 713 / 1,713 margins.
-// Reconciling this branch (+1,750 measured bytes from parseQwenAgentMessageMeta
-// validators) onto main's 2,155,837 baseline yields 2,157,587; re-track with
-// the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_157_587;
+// Merging main 304ac586d181 plus the S2 user-shell card fixes (execution-id
+// cancellation, retainedBytes accounting for settled/truncated/eventId shell
+// blocks, timedOut result, terminal/copy outcome lines, localized signal
+// detail, reduced-motion/hover CSS) measures 2,166,665 injected JS bytes on
+// Node 22.23.4 x64 (component CSS 1,993,445), tracked with the same 713 /
+// 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_166_665;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
