@@ -26,8 +26,11 @@ import {
   validPolicyWrite,
 } from './session-model-policy.js';
 
-vi.mock('../config/settings.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../config/settings.js')>();
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   const loadSettings = vi.fn();
   return { ...actual, loadSettings, readSettingsSnapshot: loadSettings };
 });

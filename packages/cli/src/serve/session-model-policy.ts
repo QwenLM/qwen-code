@@ -16,7 +16,7 @@ import {
   sanitizeProviderBaseUrl,
 } from '@qwen-code/serve/support/utils/acpModelUtils.js';
 import { filterModelEntriesForDisplay } from '@qwen-code/serve/support/utils/model-display-order.js';
-import { readSettingsSnapshot } from '../config/settings.js';
+import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { getAuthTypeFromEnv } from '../utils/modelConfigUtils.js';
 
 type Snapshot = ReturnType<typeof readSettingsSnapshot>;

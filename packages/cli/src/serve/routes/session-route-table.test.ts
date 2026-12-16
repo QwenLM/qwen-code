@@ -30,7 +30,8 @@ type RouteEntry = readonly [HttpMethod, string, number, MutateMode, string];
 // only by routes main added after that baseline (currently turn-chapter-title
 // and the three PR action routes from #20346: update-branch, blocking-reviews,
 // and reviews/:reviewId/dismiss, bringing the table to 135; #20790 adds
-// merge-info, merge, auto-merge, and auto-merge/disable, bringing it to 139). It matches the
+// merge-info, merge, auto-merge, and auto-merge/disable, bringing it to 139;
+// #20845 adds mid-turn-messages/reorder, bringing it to 140). It matches the
 // pre-split table on the routes that existed at the baseline, not row-for-row:
 // turn-chapter-title does not exist at ab4b5d675d7d. A green run proves
 // head == this fixture, not head == base.
@@ -576,6 +577,13 @@ const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
     'middleware|ownerMutableHandler',
   ],
   [
+    'POST',
+    '/session/:id/mid-turn-messages/reorder',
+    2,
+    'default',
+    'middleware|ownerMutableHandler',
+  ],
+  [
     'DELETE',
     '/session/:id/mid-turn-messages/:messageId',
     2,
@@ -708,7 +716,7 @@ function deriveRouteTable(
 }
 
 describe('registerSessionRoutes route table parity', () => {
-  it('registers the exact 139 routes in order with matching handler counts and mutate guards', () => {
+  it('registers the exact 140 routes in order with matching handler counts and mutate guards', () => {
     const stack = routerStackOf(buildApp());
 
     // Every layer must be a route: middleware or a mounted Router would mean
