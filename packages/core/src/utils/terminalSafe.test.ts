@@ -90,6 +90,16 @@ describe('stripTerminalControlSequences', () => {
     expect(out).toContain('b');
     expect(out).toContain('c');
   });
+
+  it('strips CSI sequences whose final byte is not a letter', () => {
+    // Bracketed-paste markers (ESC[200~ / ESC[201~), private-parameter
+    // sequences (ESC[>4;1m) and intermediate-byte sequences (ESC[5 q,
+    // cursor style) are all CSI: parameter bytes 0x30-0x3F, intermediate
+    // bytes 0x20-0x2F, one final byte 0x40-0x7E. A letters-only final
+    // left the tail behind as visible garbage in the rendered title.
+    const input = 'a\x1B[200~b\x1B[201~c\x1B[>4;1md\x1B[5 qe\x1B[3~f';
+    expect(stripTerminalControlSequences(input)).toBe('a b c d e f');
+  });
 });
 
 describe('truncateNotificationLabel', () => {
