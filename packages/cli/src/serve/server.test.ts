@@ -14568,11 +14568,13 @@ describe('createServeApp', () => {
   describe('POST /session/:id/mid-turn-messages/reorder', () => {
     it.each([
       {},
-      { firstId: 'a', secondId: '' },
-      { firstId: 'a', secondId: 'a' },
-      { firstId: 'a'.repeat(129), secondId: 'b' },
-      { firstId: 'a', secondId: 2 },
-    ])('rejects an invalid pair %j before mutation', async (body) => {
+      { messageId: 'a', targetId: '', position: 'after' },
+      { messageId: 'a', targetId: 'a', position: 'before' },
+      { messageId: 'a'.repeat(129), targetId: 'b', position: 'after' },
+      { messageId: 'a', targetId: 2, position: 'after' },
+      { messageId: 'a', targetId: 'b' },
+      { messageId: 'a', targetId: 'b', position: 'above' },
+    ])('rejects an invalid move %j before mutation', async (body) => {
       const bridge = fakeBridge();
       const app = createServeApp(
         { ...baseOpts, token: 'secret', workspace: WS_BOUND },

@@ -3567,11 +3567,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     context?: BridgeClientRequestContext,
   ): { requested: boolean };
 
-  /** Swap two visible messages only while they are adjacent in this order. */
+  /** Move a visible message across a target only in the requested direction. */
   reorderMidTurnMessages(
     sessionId: string,
-    firstId: string,
-    secondId: string,
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
     context?: BridgeClientRequestContext,
   ): { reordered: boolean };
 

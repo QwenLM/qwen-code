@@ -4117,8 +4117,9 @@ export function createDaemonSessionActions({
     },
 
     async reorderMidTurnMessages(
-      firstId,
-      secondId,
+      messageId,
+      targetId,
+      position,
       opts,
     ): Promise<DaemonReorderMidTurnMessagesResult> {
       const session = sessionRef.current;
@@ -4128,7 +4129,11 @@ export function createDaemonSessionActions({
       ) {
         return { reordered: false };
       }
-      return await session.reorderMidTurnMessages(firstId, secondId);
+      return await session.reorderMidTurnMessages(
+        messageId,
+        targetId,
+        position,
+      );
     },
 
     async getMidTurnMessages(opts?: {

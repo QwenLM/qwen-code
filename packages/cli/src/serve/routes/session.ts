@@ -13755,24 +13755,23 @@ export function registerSessionRoutes(
       (req, res, sessionId, runtime) => {
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
-        const body = safeBody(req);
-        const firstId = body['firstId'];
-        const secondId = body['secondId'];
+        const { messageId, targetId, position } = safeBody(req);
         if (
-          !isMidTurnMessageId(firstId) ||
-          !isMidTurnMessageId(secondId) ||
-          firstId === secondId
+          !isMidTurnMessageId(messageId) ||
+          !isMidTurnMessageId(targetId) ||
+          messageId === targetId ||
+          (position !== 'before' && position !== 'after')
         ) {
           res.status(400).json({
-            error:
-              '`firstId` and `secondId` must be distinct non-empty strings of at most 128 characters',
+            error: 'Invalid `messageId`, `targetId` or `position`',
           });
           return;
         }
         const result = runtime.bridge.reorderMidTurnMessages(
           sessionId,
-          firstId,
-          secondId,
+          messageId,
+          targetId,
+          position,
           clientId !== undefined ? { clientId } : undefined,
         );
         res.status(200).json(result);

@@ -14,18 +14,21 @@ prompt FIFO cannot move. Terminal and Managed Agent queues are independent.
 
 ## Interaction and delivery
 
-Show Move up and Move down for two or more confirmed mid-turn messages
-when the daemon advertises `session_mid_turn_reorder`. Disable moves at
-the ends and during conflicting actions. Use buttons so keyboard and touch
-users can perform the same operation.
+When the daemon advertises `session_mid_turn_reorder` and at least two
+mid-turn messages are confirmed, replace their queue icons with grips.
+Drag the grip or text with a mouse or touch. A line marks the insertion
+point above an earlier row or below a later one. Release over that row
+to commit a single move. Cancelling, releasing outside the eligible rows
+or returning to the source leaves the queue unchanged. Existing actions
+keep their own click targets. Conflicting actions suspend dragging.
 
-The SDK posts the two IDs in their current order as `firstId` and
-`secondId` to `POST /session/:id/mid-turn-messages/reorder`. The live
-session owner checks the client binding and swaps the complete entries
-only if they are still adjacent in that order in the visible queue.
-Internal steering keeps its slots. A stale or repeated request returns
-`{ reordered: false }` and cannot move another message. The existing
-drain and end-of-turn promotion both read the updated queue.
+The SDK sends `messageId`, `targetId` and `position` (`before` or `after`)
+to `POST /session/:id/mid-turn-messages/reorder`. The live session owner
+checks the client binding and moves the complete entry across any number
+of visible messages. Internal steering keeps its slots. If either ID has
+left the queue or the source is already on the requested side of the
+target, the request returns `{ reordered: false }`. The existing drain
+and end-of-turn promotion both read the updated queue.
 
 On success the bridge publishes `mid_turn_messages_reordered` with the
 session ID. Other clients refresh from the daemon. The initiating client
@@ -35,7 +38,9 @@ attached and other types of rows keep their positions.
 
 ## Acceptance
 
-Queue A, B and C. Move C up twice and then down once. The composer,
-a second client and delivery must agree on A, C, B. Verify that moving
-identical text preserves each message's attachments, a concurrent drain
-cannot resurrect messages, and an older daemon shows no move controls.
+Queue A, B and C. Drag C onto A, C onto B, then B onto C. Both clients
+must show C A B, then A B C, then A C B. Check delivery in that final
+order with and without Send all now. Verify mouse and touch input, no
+extra buttons, cancelled drags, attachment identity for identical text,
+and that concurrent delivery cannot resurrect messages. With an older
+daemon the original icons remain and dragging has no effect.

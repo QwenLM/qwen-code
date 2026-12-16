@@ -910,8 +910,9 @@ export interface DaemonSessionActions {
     opts?: PendingPromptActionOptions,
   ): Promise<DaemonSendMidTurnMessagesNowResult>;
   reorderMidTurnMessages(
-    firstId: string,
-    secondId: string,
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
     opts?: PendingPromptActionOptions,
   ): Promise<DaemonReorderMidTurnMessagesResult>;
   /**

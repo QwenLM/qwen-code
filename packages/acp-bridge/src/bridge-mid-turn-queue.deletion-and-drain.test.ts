@@ -459,7 +459,7 @@ describe('createAcpSessionBridge — mid-turn message queue (deletion and drain)
     await bridge.shutdown();
   });
 
-  it('swaps adjacent visible messages with their media before the child drains them', async () => {
+  it('moves visible messages across multiple rows with their media before the child drains them', async () => {
     const done = deferred<void>();
     const handle = makeChannel({
       promptImpl: async () => {
@@ -491,18 +491,23 @@ describe('createAcpSessionBridge — mid-turn message queue (deletion and drain)
         queueOnly: true,
       });
       bridge.enqueueMidTurnMessage(sessionId, 'same', client, 'c');
-      const swap = (first: string, second: string) =>
-        bridge.reorderMidTurnMessages(sessionId, first, second, client);
+      bridge.enqueueMidTurnMessage(sessionId, 'last', client, 'd');
+      const move = (id: string, target: string, position: 'before' | 'after') =>
+        bridge.reorderMidTurnMessages(sessionId, id, target, position, client);
       expect(() =>
-        bridge.reorderMidTurnMessages(sessionId, 'b', 'c', {
+        bridge.reorderMidTurnMessages(sessionId, 'b', 'd', 'after', {
           clientId: 'unbound',
         }),
       ).toThrow(InvalidClientIdError);
-      expect(swap('a', 'c')).toEqual({ reordered: false });
-      expect(swap('b', 'hidden')).toEqual({ reordered: false });
-      expect(swap('b', 'c')).toEqual({ reordered: true });
-      expect(swap('b', 'c')).toEqual({ reordered: false });
+      expect(move('a', 'c', 'before')).toEqual({ reordered: false });
+      expect(move('b', 'hidden', 'after')).toEqual({ reordered: false });
+      expect(move('hidden', 'a', 'before')).toEqual({ reordered: false });
+      expect(move('b', 'd', 'after')).toEqual({ reordered: true });
+      expect(move('b', 'd', 'after')).toEqual({ reordered: false });
+      expect(move('d', 'a', 'before')).toEqual({ reordered: true });
+      expect(move('d', 'a', 'before')).toEqual({ reordered: false });
       expect(bridge.getMidTurnMessages(sessionId, client).messages).toEqual([
+        { messageId: 'd', text: 'last' },
         { messageId: 'a', text: 'first' },
         { messageId: 'c', text: 'same' },
         { messageId: 'b', text: 'same', content: [image] },
@@ -513,20 +518,21 @@ describe('createAcpSessionBridge — mid-turn message queue (deletion and drain)
           ?.liveJournal.filter(
             (event) => event.type === 'mid_turn_messages_reordered',
           ),
-      ).toMatchObject([{ data: { sessionId } }]);
+      ).toMatchObject([{ data: { sessionId } }, { data: { sessionId } }]);
       await expect(
         handle.agentConnection.extMethod('craft/drainMidTurnQueue', {
           sessionId,
         }),
       ).resolves.toMatchObject({
         items: [
+          { messageId: 'd' },
           { messageId: 'a' },
-          { messageId: 'c' },
           { messageId: 'hidden', queueOnly: true },
+          { messageId: 'c' },
           { messageId: 'b', content: [{ type: 'text', text: 'same' }, image] },
         ],
       });
-      expect(swap('c', 'b')).toEqual({ reordered: false });
+      expect(move('c', 'b', 'after')).toEqual({ reordered: false });
     } finally {
       done.resolve();
       await turn;

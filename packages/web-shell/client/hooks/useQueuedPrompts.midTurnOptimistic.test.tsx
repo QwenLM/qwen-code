@@ -256,10 +256,13 @@ describe('useQueuedPrompts optimistic plain-text mid-turn submission', () => {
         ...snapshot,
         messages: [b, a],
       });
-      await act(async () => harness.result().reorderQueuedPrompts!('a', 'b'));
+      await act(async () =>
+        harness.result().reorderQueuedPrompts!('a', 'b', 'after'),
+      );
       expect(sdkMock.actions.reorderMidTurnMessages).toHaveBeenCalledWith(
         'a',
         'b',
+        'after',
         { sessionId: 'session-a' },
       );
       expect(harness.result().queuedPrompts).toEqual([second, first]);
@@ -272,7 +275,9 @@ describe('useQueuedPrompts optimistic plain-text mid-turn submission', () => {
         messages: [a],
         settledMessageIds: ['b'],
       });
-      await act(async () => harness.result().reorderQueuedPrompts!('b', 'a'));
+      await act(async () =>
+        harness.result().reorderQueuedPrompts!('b', 'a', 'after'),
+      );
       expect(harness.result().queuedPrompts).toEqual([first]);
       expect(sdkMock.actions.enqueueMidTurnMessage).not.toHaveBeenCalled();
       expect(sdkMock.actions.removeMidTurnMessage).not.toHaveBeenCalled();

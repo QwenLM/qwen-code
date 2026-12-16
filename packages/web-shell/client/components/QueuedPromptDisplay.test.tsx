@@ -401,7 +401,7 @@ describe('QueuedPromptDisplay', () => {
     expect(send[0].disabled).toBe(false);
   });
 
-  it('moves adjacent confirmed messages in either direction and locks the queue during a move', async () => {
+  it('drags across confirmed messages in one move without adding buttons', async () => {
     let finish!: () => void;
     const onReorder = vi.fn(
       () =>
@@ -413,6 +413,7 @@ describe('QueuedPromptDisplay', () => {
       { id: 1, text: 'same', midTurnState: 'queued', midTurnMessageId: 'a' },
       { id: 2, text: 'pending', serverState: 'queued', serverPromptId: 'p' },
       { id: 3, text: 'same', midTurnState: 'queued', midTurnMessageId: 'b' },
+      { id: 5, text: 'same', midTurnState: 'queued', midTurnMessageId: 'd' },
       {
         id: 4,
         text: 'upload',
@@ -426,28 +427,98 @@ describe('QueuedPromptDisplay', () => {
       canSendMidTurnNow: true,
       onSendNow: vi.fn(),
     });
-    const buttons = (label: string) => [
-      ...container.querySelectorAll<HTMLButtonElement>(
-        `[aria-label="${label}"]`,
-      ),
+    const legacy = setup({
+      prompts,
+      canSendMidTurnNow: true,
+      onSendNow: vi.fn(),
+    });
+    const buttons = (root: HTMLElement) =>
+      [...root.querySelectorAll('button')].map((button) =>
+        button.getAttribute('aria-label'),
+      );
+    expect(buttons(container)).toEqual(buttons(legacy.container));
+    expect(legacy.container.querySelector('[data-queue-index]')).toBeNull();
+    const rows = [
+      ...container.querySelectorAll<HTMLElement>('[data-queue-index]'),
     ];
-    const up = buttons(t('queue.moveUp'));
-    const down = buttons(t('queue.moveDown'));
-    expect(up.map((b) => b.disabled)).toEqual([true, false]);
-    expect(down.map((b) => b.disabled)).toEqual([false, true]);
-    act(() => up[1]!.click());
-    expect(onReorder).toHaveBeenCalledWith('a', 'b');
-    expect(buttons(t('queue.sendAll'))[0]!.disabled).toBe(true);
-    act(() => down[0]!.click());
+    expect(rows).toHaveLength(3);
+    rows.forEach((row, index) => {
+      expect(row.textContent).toContain('same');
+      row.getBoundingClientRect = () => new DOMRect(0, 40 * index, 200, 30);
+    });
+    const queue = rows[0].parentElement!;
+    queue.style.rowGap = '10px';
+    queue.setPointerCapture = vi.fn();
+    const pointer = (type: string, y: number, target: Element = queue) =>
+      act(() => {
+        target.dispatchEvent(
+          Object.assign(
+            new MouseEvent(type, { bubbles: true, clientX: 20, clientY: y }),
+            { pointerId: 7, isPrimary: true },
+          ),
+        );
+      });
+
+    pointer('pointerdown', 90, rows[2]);
+    expect(queue.setPointerCapture).toHaveBeenCalledWith(7);
+    pointer('pointermove', 10);
+    expect(rows[0].dataset.drop).toBe('before');
+    expect(onReorder).not.toHaveBeenCalled();
+    pointer('pointerup', 10);
+    expect(onReorder).toHaveBeenCalledWith('d', 'a', 'before');
+    expect(container.querySelector('[data-queue-index]')).toBeNull();
+    const send = container.querySelector<HTMLButtonElement>(
+      `[aria-label="${t('queue.sendAll')}"]`,
+    )!;
+    expect(send.disabled).toBe(true);
+    await act(async () => finish());
+
+    pointer('pointerdown', 10, rows[0].querySelector('button')!);
+    pointer('pointerup', 90);
+    pointer('pointerdown', 10, rows[0]);
+    pointer('pointerup', -50);
+    pointer('pointerdown', 10, rows[0]);
+    pointer('pointercancel', 90);
+    pointer('pointerup', 90);
+    pointer('pointerdown', 10, rows[0]);
+    pointer('lostpointercapture', 90);
+    pointer('pointerup', 90);
     expect(onReorder).toHaveBeenCalledTimes(1);
+
+    pointer('pointerdown', 10, rows[0]);
+    pointer('pointermove', 90);
+    expect(rows[2].dataset.drop).toBe('after');
+    pointer('pointerup', 90);
+    expect(onReorder).toHaveBeenNthCalledWith(2, 'a', 'd', 'after');
     await act(async () => finish());
-    act(() => down[0]!.click());
-    expect(onReorder).toHaveBeenNthCalledWith(2, 'a', 'b');
+
+    pointer('pointerdown', 90, rows[2]);
+    pointer('pointermove', 50);
+    expect(rows[1].dataset.drop).toBe('before');
+    pointer('pointerup', 35);
+    expect(onReorder).toHaveBeenNthCalledWith(3, 'd', 'b', 'before');
     await act(async () => finish());
-    const legacy = setup({ prompts });
-    expect(
-      legacy.container.querySelector(`[aria-label="${t('queue.moveUp')}"]`),
-    ).toBeNull();
+
+    pointer('pointerdown', 90, rows[2]);
+    pointer('pointermove', 10);
+    act(() =>
+      mounted[0].root.render(
+        <WebShellCustomizationProvider value={{}}>
+          <QueuedPromptDisplay
+            t={t}
+            prompts={[...prompts].reverse()}
+            canMutateMidTurn
+            onReorder={onReorder}
+            onDelete={vi.fn()}
+            onEdit={vi.fn()}
+            onInsert={vi.fn()}
+          />
+        </WebShellCustomizationProvider>,
+      ),
+    );
+    expect(queue.querySelector('[data-drop]')).toBeNull();
+    pointer('pointerup', 10);
+    expect(onReorder).toHaveBeenCalledTimes(3);
   });
 
   it('offers send-now on a queued mid-turn row when the daemon supports it', async () => {

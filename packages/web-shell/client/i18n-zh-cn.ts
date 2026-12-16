@@ -3133,8 +3133,7 @@ export const ZH: Messages = {
   'queue.sendNowTip':
     '立即发送排队的消息。可能打断当前回复或工具调用。可转后台的 shell 命令会继续运行。',
   'queue.sendNowFailed': '立即发送排队消息失败',
-  'queue.moveUp': '上移',
-  'queue.moveDown': '下移',
+  'queue.dragToReorder': '拖拽调整顺序',
   'queue.reorderFailed': '调整排队消息顺序失败',
   'queue.footer': '按 ↑ 编辑最后一条排队消息 · Esc 清空队列',
   'queue.imageCount': (v) => `（+${v?.count ?? 0} 张图片）`,

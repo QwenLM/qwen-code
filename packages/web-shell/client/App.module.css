@@ -1471,6 +1471,40 @@
   border-top: 0;
 }
 
+.queuedPrompt[data-queue-index] {
+  position: relative;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.queuedPrompts:has([data-dragging]),
+.queuedPrompts:has([data-dragging]) .queuedPrompt {
+  cursor: grabbing;
+}
+
+.queuedPrompt[data-dragging] {
+  opacity: 0.5;
+}
+
+.queuedPrompt[data-drop]::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--primary);
+  pointer-events: none;
+}
+
+.queuedPrompt[data-drop='before']::after {
+  top: -6px;
+}
+
+.queuedPrompt[data-drop='after']::after {
+  bottom: -6px;
+}
+
 .queuedPromptIcon {
   display: inline-flex;
   width: 16px;

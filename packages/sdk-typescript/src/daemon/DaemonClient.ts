@@ -6037,19 +6037,25 @@ export class DaemonClient {
   }
 
   /**
-   * Swap two queued messages if they are still adjacent in the given order.
+   * Move a queued message before or after a target. A move is stale if
+   * the message is already on the requested side or either ID has left.
    * Requires the daemon's `session_mid_turn_reorder` capability.
    */
   async reorderMidTurnMessages(
     sessionId: string,
-    firstId: string,
-    secondId: string,
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
     opts?: { clientId?: string },
   ): Promise<DaemonReorderMidTurnMessagesResult> {
     return await this.jsonRequest<DaemonReorderMidTurnMessagesResult>(
       `/session/${urlEncode(sessionId)}/mid-turn-messages/reorder`,
       'POST /session/:id/mid-turn-messages/reorder',
-      { method: 'POST', clientId: opts?.clientId, body: { firstId, secondId } },
+      {
+        method: 'POST',
+        clientId: opts?.clientId,
+        body: { messageId, targetId, position },
+      },
     );
   }
 

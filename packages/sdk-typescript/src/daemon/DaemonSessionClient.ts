@@ -1370,13 +1370,15 @@ export class DaemonSessionClient {
   }
 
   reorderMidTurnMessages(
-    firstId: string,
-    secondId: string,
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
   ): Promise<DaemonReorderMidTurnMessagesResult> {
     return this.client.reorderMidTurnMessages(
       this.sessionId,
-      firstId,
-      secondId,
+      messageId,
+      targetId,
+      position,
       this.clientId ? { clientId: this.clientId } : {},
     );
   }

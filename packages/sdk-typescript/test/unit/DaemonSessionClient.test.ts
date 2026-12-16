@@ -2635,7 +2635,7 @@ describe('DaemonSessionClient', () => {
     expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
   });
 
-  it('posts the ordered pair of queued IDs with the bound session and client', async () => {
+  it('posts the queued message, target and position for the bound client', async () => {
     const stale = { reordered: false };
     const { fetch, calls } = recordingFetch(() => jsonResponse(200, stale));
     const session = new DaemonSessionClient({
@@ -2648,7 +2648,7 @@ describe('DaemonSessionClient', () => {
       },
     });
 
-    const result = await session.reorderMidTurnMessages('m/2', 'm/1');
+    const result = await session.reorderMidTurnMessages('c', 'a', 'before');
     expect(result).toEqual(stale);
     expect(calls[0]).toMatchObject({
       method: 'POST',
@@ -2659,7 +2659,7 @@ describe('DaemonSessionClient', () => {
       },
     });
     const body: unknown = JSON.parse(calls[0]!.body!);
-    expect(body).toEqual({ firstId: 'm/2', secondId: 'm/1' });
+    expect(body).toEqual({ messageId: 'c', targetId: 'a', position: 'before' });
   });
 
   it('maps pending prompt HTTP failures through DaemonClient errors', async () => {
@@ -2683,7 +2683,7 @@ describe('DaemonSessionClient', () => {
       status: 404,
     });
     await expect(
-      session.reorderMidTurnMessages('m-1', 'm-2'),
+      session.reorderMidTurnMessages('a', 'c', 'after'),
     ).rejects.toMatchObject({ status: 404 });
   });
 

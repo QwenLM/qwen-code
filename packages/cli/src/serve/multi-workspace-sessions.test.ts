@@ -1317,7 +1317,7 @@ function reorderMessages(
   return request(app)
     .post(`/session/${id}/mid-turn-messages/reorder`)
     .set('Host', host())
-    .send({ firstId: 'a', secondId: 'b' });
+    .send({ messageId: 'a', targetId: 'b', position: 'after' });
 }
 
 describe('multi-workspace session dispatch', () => {
@@ -4203,6 +4203,7 @@ describe('multi-workspace session dispatch', () => {
       '22222222-2222-4222-a222-222222222222',
       'a',
       'b',
+      'after',
       { clientId: 'secondary-client' },
     );
     expect(primaryBridge.reorderMidTurnMessages).not.toHaveBeenCalled();

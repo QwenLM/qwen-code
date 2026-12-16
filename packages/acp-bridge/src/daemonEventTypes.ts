@@ -24,7 +24,7 @@
  */
 export const MID_TURN_MESSAGE_INJECTED_EVENT = 'mid_turn_message_injected';
 
-/** Clients refresh the mid-turn snapshot for this session after a swap. */
+/** Clients refresh the mid-turn snapshot for this session after a move. */
 export const MID_TURN_MESSAGES_REORDERED_EVENT = 'mid_turn_messages_reordered';
 
 /**

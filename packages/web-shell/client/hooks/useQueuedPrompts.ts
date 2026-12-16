@@ -46,7 +46,10 @@ import { removeInjectedFromQueue } from '../midTurnDedup';
 import { isCommandPrompt } from '../utils/localCommandQueue';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { getTranslator } from '../i18n';
-import type { QueuedPrompt } from '../components/QueuedPromptDisplay';
+import type {
+  QueuedPrompt,
+  ReorderQueuedPrompt,
+} from '../components/QueuedPromptDisplay';
 import { readWorkspaceFileAsBlob } from '../components/artifacts/artifactUtils';
 import {
   MAX_FILE_ATTACHMENT_DATA_BYTES,
@@ -507,7 +510,7 @@ export interface UseQueuedPromptsResult {
   insertQueuedPrompt: (id: number) => Promise<void>;
   /** Ask the daemon to deliver the queued mid-turn messages now. */
   sendQueuedPromptNow: (id: number) => Promise<void>;
-  reorderQueuedPrompts?: (firstId: string, secondId: string) => Promise<void>;
+  reorderQueuedPrompts?: ReorderQueuedPrompt;
   editQueuedPrompt: (id: number) => Promise<void>;
   editLastQueuedPrompt: () => boolean;
   clearQueuedPrompts: () => boolean;
@@ -4735,8 +4738,8 @@ export function useQueuedPrompts({
     sessionActions,
   ]);
 
-  const reorderQueuedPrompts = useCallback(
-    async (firstId: string, secondId: string) => {
+  const reorderQueuedPrompts = useCallback<ReorderQueuedPrompt>(
+    async (messageId, targetId, position) => {
       if (
         !sessionId ||
         !isCurrentOwnerTokenRef.current(ownerToken) ||
@@ -4744,9 +4747,14 @@ export function useQueuedPrompts({
       )
         return;
       try {
-        await sessionActions.reorderMidTurnMessages(firstId, secondId, {
-          sessionId,
-        });
+        await sessionActions.reorderMidTurnMessages(
+          messageId,
+          targetId,
+          position,
+          {
+            sessionId,
+          },
+        );
       } catch (error) {
         if (isCurrentOwnerTokenRef.current(ownerToken)) {
           reportError(error, t('queue.reorderFailed'));
