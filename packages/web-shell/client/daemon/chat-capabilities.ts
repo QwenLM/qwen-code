@@ -40,6 +40,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   turn_skill_session_effects_check: [],
   turn_extension_store_lease: [],
   session_retire_if_idle: [],
+  session_transcript_compact: [],
   session_turn_status: [],
   // The marks gate on the capability directly in the app wiring; they are
   // not a chat region, so no region flips with this tag.
@@ -164,6 +165,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_input_history_metadata: [],
   workspace_mcp_restart: [],
   session_recap: [],
+  session_recap_cached: [],
   session_title_suggestion: [],
   session_mod_rows: [],
   session_generation: [],
