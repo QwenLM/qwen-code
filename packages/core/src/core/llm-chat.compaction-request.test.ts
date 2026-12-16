@@ -258,14 +258,37 @@ describe('the request sent after a compaction', () => {
       compactedTokens: 28_000,
       sendsStartupContext: true,
     },
+    {
+      trigger: 'context-overflow retry with no room for startup context',
+      providerError: 'prompt is too long: 35000 tokens > 32768 maximum',
+      compactedTokens: 30_500,
+      sendsStartupContext: false,
+    },
+    {
+      trigger: 'context-overflow retry without startup context',
+      providerError: 'prompt is too long: 35000 tokens > 32768 maximum',
+      compactedTokens: 30_000,
+      sendsStartupContext: false,
+      restoresStartupContext: false,
+    },
+    {
+      trigger:
+        'context-overflow retry with a smaller reported total window and no room for startup context',
+      providerError:
+        "This model's maximum context length is 32768 tokens. However, you requested 38060 tokens.",
+      configuredWindow: 65_536,
+      compactedTokens: 30_500,
+      sendsStartupContext: false,
+    },
   ])(
-    'fits the $trigger request into the provider window after restoring startup context',
+    'fits the $trigger request into the provider window',
     async ({
       providerError,
       configuredWindow,
       compactedTokens,
       sendsStartupContext,
       systemTokens,
+      restoresStartupContext = true,
     }) => {
       const contextWindowSize = 32_768;
       const reactive = providerError !== undefined;
@@ -329,7 +352,10 @@ describe('the request sent after a compaction', () => {
         'prompt-id',
       );
       for await (const event of stream) {
-        if (event.type === StreamEventType.COMPRESSED) {
+        if (
+          event.type === StreamEventType.COMPRESSED &&
+          restoresStartupContext
+        ) {
           chat.setHistory([startupContext, ...chat.getHistoryShallow()]);
         }
       }
@@ -341,7 +367,9 @@ describe('the request sent after a compaction', () => {
           'skills ',
         ),
       ).toBe(sendsStartupContext);
-      expect(getStartupContextLength(chat.getHistoryShallow())).toBe(1);
+      expect(getStartupContextLength(chat.getHistoryShallow())).toBe(
+        restoresStartupContext ? 1 : 0,
+      );
     },
   );
 

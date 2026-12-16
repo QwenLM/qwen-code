@@ -68,29 +68,25 @@ export interface WindowBudget {
   promptEstimate: number;
   window: number;
   estimationPad?: number;
-  /** The output cap to send unless restored startup context lowers it. */
+  /** The output cap to clamp instead of the request's current one. */
   maxOutputTokens?: number;
 }
 
 /**
  * Fits the startup context that the compaction event's consumer put back
- * into the request that follows. The output cap shrinks to make room; when
- * the window has none, the request leaves it out and the live history keeps
- * it for later requests.
+ * into the request that follows, and clamps the output cap to the prompt
+ * that is sent. When the window has no room for the startup context, the
+ * request leaves it out and the live history keeps it for later requests.
  */
 export function fitRestoredStartupContext(
   history: readonly Content[],
   startupContextWasMissing: boolean,
   currentMaxOutputTokens: number,
   { promptEstimate, window, estimationPad = 0, maxOutputTokens }: WindowBudget,
-): { startupContextLengthToSkip: number; maxOutputTokens?: number } {
+): { startupContextLengthToSkip: number; maxOutputTokens: number } {
   const startupContextLength = startupContextWasMissing
     ? getStartupContextLength(history)
     : 0;
-  if (!startupContextLength) {
-    return { startupContextLengthToSkip: 0, maxOutputTokens };
-  }
-
   const restoredStartupTokens = Math.ceil(
     estimateContentTokens(history.slice(0, startupContextLength)) *
       CONSERVATIVE_NEW_CONTENT_SAFETY_FACTOR,
@@ -102,18 +98,16 @@ export function fitRestoredStartupContext(
     promptEstimate + estimationPad < window
       ? promptForClamp
       : promptWithStartup;
-  if (promptForDeferral >= window) {
-    return {
-      startupContextLengthToSkip: startupContextLength,
-      maxOutputTokens,
-    };
-  }
+  const startupContextLengthToSkip =
+    promptForDeferral >= window ? startupContextLength : 0;
   return {
-    startupContextLengthToSkip: 0,
+    startupContextLengthToSkip,
     maxOutputTokens: clampOutputTokensToWindow(
       maxOutputTokens ?? currentMaxOutputTokens,
       window,
-      promptForClamp,
+      startupContextLengthToSkip
+        ? Math.max(0, promptEstimate) + estimationPad
+        : promptForClamp,
     ),
   };
 }
