@@ -3122,8 +3122,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'recap.empty': 'لا يوجد سياق محادثة كافٍ لتوليد ملخص بعد.',
   'recap.failed': 'فشل توليد الملخص',
   'recap.unavailable': 'لا يتوفر ملخص.',
-  'recap.modelUnavailable': 'نموذج التلخيص غير متاح.',
-  'recap.cancelled': 'تم إلغاء التلخيص.',
   'recap.goal': 'الهدف (الطلب)',
   'recap.done': 'تم إنجازه',
   'recap.blocked': 'العوائق',

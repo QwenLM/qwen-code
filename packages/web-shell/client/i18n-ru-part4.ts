@@ -610,8 +610,6 @@ export const RU_PART4: Record<
   'recap.empty': 'Пока недостаточно контекста диалога для обзора.',
   'recap.failed': 'Не удалось сформировать обзор',
   'recap.unavailable': 'Обзор недоступен.',
-  'recap.modelUnavailable': 'Модель для обзора недоступна.',
-  'recap.cancelled': 'Создание обзора отменено.',
   'recap.goal': 'Цель (запрос)',
   'recap.done': 'Выполнено',
   'recap.blocked': 'Препятствия',

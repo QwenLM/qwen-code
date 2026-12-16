@@ -3565,8 +3565,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
   'recap.failed': '生成摘要失敗',
   'recap.unavailable': '暫無可用摘要。',
-  'recap.modelUnavailable': '摘要模型暫不可用。',
-  'recap.cancelled': '已取消產生摘要。',
   'recap.goal': '目標（請求摘錄）',
   'recap.done': '已完成',
   'recap.blocked': '阻礙',

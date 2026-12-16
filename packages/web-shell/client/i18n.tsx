@@ -3669,8 +3669,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     ? {}
     : {
         'recap.unavailable': 'No recap available.',
-        'recap.modelUnavailable': 'The recap model is unavailable.',
-        'recap.cancelled': 'Recap cancelled.',
         'recap.goal': 'Goal (request)',
         'recap.done': 'Completed',
         'recap.blocked': 'Blockers',

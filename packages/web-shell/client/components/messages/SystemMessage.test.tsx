@@ -87,6 +87,45 @@ describe('manual recap', () => {
     act(() => buttons[0].click());
     expect(data.locate).toHaveBeenCalledWith('u');
     expect(container.textContent).toContain('来源已不可用');
+    expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(
+      container.querySelector('[role="status"]')?.textContent,
+    ).not.toContain('来源已不可用');
+    expect(
+      container.querySelector('[aria-live="polite"]')?.textContent,
+    ).toContain('来源已不可用');
+  });
+
+  it('locates the answer, hides placeholder drafts and omits live actions from transcripts', () => {
+    const data = new ManualRecap(
+      { goal: 'Goal', requestId: 'u', answerId: 'a', next: 'Unknown' },
+      vi.fn(() => true),
+      vi.fn(),
+    );
+    const message = (
+      <SystemMessage
+        content="Summary"
+        source="recap"
+        variant="info"
+        data={data}
+      />
+    );
+    const container = render(message);
+    const buttons = Array.from(container.querySelectorAll('button'));
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      'Show request',
+      'Show answer',
+    ]);
+    act(() => buttons[1].click());
+    expect(data.locate).toHaveBeenCalledWith('a');
+    try {
+      vi.stubEnv('MODE', 'transcript');
+      const transcript = render(message);
+      expect(transcript.textContent).toContain('Summary');
+      expect(transcript.querySelector('[data-manual-recap],button')).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('does not turn remote text or serialized metadata into actions', () => {

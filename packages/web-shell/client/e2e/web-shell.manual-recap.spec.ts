@@ -19,7 +19,9 @@ for (const mobile of [false, true]) {
           }
         : {},
     );
-    test('manual recap keeps next steps local', async ({ page }, testInfo) => {
+    test('@smoke manual recap keeps next steps local', async ({
+      page,
+    }, testInfo) => {
       const scenario = createWebShellDaemonScenario();
       scenario.capabilities.features.push('session_recap');
       const { sessionId } = scenario;
@@ -72,6 +74,7 @@ for (const mobile of [false, true]) {
       await draft.click();
       const text = () => (mobile ? editor.inputValue() : editor.innerText());
       await expect.poll(text).toBe('Keep my changes');
+      await expect(card.getByText(/Draft unchanged/)).toBeVisible();
       await editor.fill('');
       await draft.click();
       await expect.poll(text).toBe(next);

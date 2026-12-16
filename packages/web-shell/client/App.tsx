@@ -451,7 +451,6 @@ import { AutoRecapHint } from './components/composer/AutoRecapHint';
 import {
   captureManualRecap,
   type ManualRecap,
-  recapFailureKey,
 } from './components/messages/manual-recap';
 import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
 import {
@@ -16139,16 +16138,8 @@ export function App({
     sessionActions.recapSession().then(
       (result) => {
         if (!current()) return;
-        if (result.sessionId !== sessionId) {
+        if (result.sessionId !== sessionId || !result.recap?.trim()) {
           show(t('recap.unavailable'));
-          return;
-        }
-        if (!result.recap?.trim()) {
-          show(
-            t(
-              recapFailureKey('outcome' in result ? result.outcome : undefined),
-            ),
-          );
           return;
         }
         show(result.recap, recap);

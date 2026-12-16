@@ -1,41 +1,42 @@
 import type { Message } from '../../adapters/types';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 
-export function recapFailureKey(outcome: unknown) {
-  switch (outcome) {
-    case 'insufficient_context':
-      return 'recap.empty';
-    case 'model_unavailable':
-      return 'recap.modelUnavailable';
-    case 'generation_failed':
-      return 'recap.failed';
-    case 'cancelled':
-      return 'recap.cancelled';
-    default:
-      return 'recap.unavailable';
-  }
-}
-
 const labels = {
   done: /^(?:done|completed|已完成|完成|готово|выполнено|تم إنجازه|المكتمل)$/iu,
   blocked:
     /^(?:blocked|blockers?|阻塞|阻碍|阻礙|блокеры|препятствия|العوائق)$/iu,
-  next: /^(?:next(?: step)?|下一步|далее|следующий шаг|الخطوة التالية)$/iu,
+  next: /^(?:next(?: steps?)?|下一步|далее|следующий шаг|الخطوة التالية)$/iu,
 };
 
 function excerpts(answer: string) {
   const fields: Partial<Record<keyof typeof labels, string>> = {};
-  if (answer.length > 32000 || /```|~~~/u.test(answer)) return fields;
-  for (const line of answer.split(/\r?\n/u)) {
-    if (/^(?: {4}|\t)/u.test(line)) continue;
+  if (answer.length > 32000) return fields;
+  let fence = '';
+  for (const line of answer.split(/\r\n?|\n/u)) {
+    if (/^(?: {4}| {0,3}\t)/u.test(line)) continue;
+    if (fence) {
+      const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line);
+      if (closing?.[1].startsWith(fence)) fence = '';
+      continue;
+    }
+    const marker = /^ {0,3}(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})/u.exec(
+      line,
+    );
+    if (marker) {
+      fence = marker[1];
+      continue;
+    }
     const match =
-      /^ {0,3}(?:[-*] )?(?:\*\*)?([^:*：]{1,32})(?:\*\*)?[:：](?:\*\*)?(.+)$/u.exec(
-        line,
-      );
+      /^ {0,3}(?:[-*] )?(\*\*)?([^:*：]{1,32})(\*\*)?[:：](.+)$/u.exec(line);
     if (!match) continue;
-    const value = match[2].trim();
+    let value = match[4];
+    if (match[1] && !match[3] && value.startsWith('**')) value = value.slice(2);
+    value = value
+      .trim()
+      .replace(/^\*\*([^*]+)\*\*$/u, '$1')
+      .trim();
     for (const key of ['done', 'blocked', 'next'] as const) {
-      if (labels[key].test(match[1].trim())) {
+      if (labels[key].test(match[2].trim())) {
         fields[key] = key in fields || value.length > 300 ? undefined : value;
       }
     }
@@ -43,37 +44,51 @@ function excerpts(answer: string) {
   return fields;
 }
 
-export function recapEvidence(messages: Message[]) {
-  const recent = messages.slice(-30).reverse();
-  const start = recent.findIndex((m) => m.role === 'user');
-  const request = recent[start];
-  if (
-    request?.role !== 'user' ||
-    request.source ||
-    request.agentMessage ||
-    request.sentFrom
-  )
-    return;
+export function recapEvidence(messages: Message[], end = messages.length) {
+  let start = end - 1;
+  for (; start >= 0; start--) {
+    const row = messages[start];
+    if (row.role !== 'user') continue;
+    if (
+      !row.source &&
+      !row.agentMessage &&
+      !row.sentFrom &&
+      !row.backgroundTurn &&
+      !/^[!/]/u.test(row.content.trimStart())
+    )
+      break;
+    // An untagged reply beyond a skipped user row may belong to that sender.
+    end = start;
+  }
+  const request = messages[start];
+  if (request?.role !== 'user') return;
   const goal = request.content.trim();
-  if (!goal || /^[!/]/u.test(goal)) return;
-  const answer = recent.slice(0, start).find((m) => m.role === 'assistant');
-  const fields =
-    answer &&
-    !answer.source &&
-    !answer.isStreaming &&
-    !answer.parentToolCallId &&
-    !answer.backgroundTurn &&
-    !answer.agentMessage &&
-    (!request.promptId ||
-      !answer.promptId ||
-      request.promptId === answer.promptId)
-      ? excerpts(answer.content)
-      : {};
+  if (!goal) return;
+  let answer;
+  for (let i = end - 1; i > start; i--) {
+    const row = messages[i];
+    if (
+      row.role === 'assistant' &&
+      !row.source &&
+      !row.isStreaming &&
+      !row.parentToolCallId &&
+      !row.backgroundTurn &&
+      !row.agentMessage &&
+      (!request.promptId || !row.promptId || request.promptId === row.promptId)
+    ) {
+      answer = row;
+      break;
+    }
+  }
+  const fields = answer ? excerpts(answer.content) : {};
+  const quoted =
+    fields.done || fields.blocked || fields.next ? answer : undefined;
   return {
     goal: goal.length > 200 ? `${goal.slice(0, 200)}…` : goal,
     requestId: request.id,
-    answerId:
-      fields.done || fields.blocked || fields.next ? answer?.id : undefined,
+    requestText: request.content,
+    answerId: quoted?.id,
+    answerText: quoted?.content,
     ...fields,
   };
 }
@@ -85,22 +100,15 @@ export function hasRecapSource(
   evidence: Evidence,
   id: string,
 ) {
-  const start = messages.findIndex((m) => m.id === evidence.requestId);
-  if (start < 0) return false;
-  if (id === evidence.requestId)
-    return recapEvidence([messages[start]])?.goal === evidence.goal;
-  if (id !== evidence.answerId) return false;
-  const turn = messages.slice(start, start + 30);
-  const end = turn.findIndex((m) => m.id === id);
-  if (end < 0) return false;
-  const fields = recapEvidence(turn.slice(0, end + 1));
+  if (id !== evidence.requestId && id !== evidence.answerId) return false;
+  const index = messages.findIndex((m) => m.id === id);
+  if (index < 0) return false;
+  const live = recapEvidence(messages, index + 1);
   return (
-    fields?.requestId === evidence.requestId &&
-    fields.goal === evidence.goal &&
-    fields.answerId === id &&
-    fields.done === evidence.done &&
-    fields.blocked === evidence.blocked &&
-    fields.next === evidence.next
+    live?.requestId === evidence.requestId &&
+    live.requestText === evidence.requestText &&
+    (id === evidence.requestId ||
+      (live.answerId === id && live.answerText === evidence.answerText))
   );
 }
 
@@ -134,14 +142,15 @@ export function captureManualRecap(actions: {
   current: () => boolean;
   locate: (id: string) => boolean;
   canWrite: () => boolean;
-  editor: () => EditorHandle | null;
+  editor: () => Parameters<typeof fillRecapDraft>[0];
 }) {
   const evidence = recapEvidence(actions.messages());
   if (!evidence) return;
   const valid = (id: string) =>
     actions.current() && hasRecapSource(actions.messages(), evidence, id);
+  const { goal, requestId, answerId, done, blocked, next } = evidence;
   return new ManualRecap(
-    evidence,
+    { goal, requestId, answerId, done, blocked, next },
     (id) => valid(id) && actions.locate(id),
     () =>
       !!evidence.answerId &&
@@ -154,7 +163,7 @@ export function captureManualRecap(actions: {
 
 export class ManualRecap {
   constructor(
-    readonly evidence: Evidence,
+    readonly evidence: Omit<Evidence, 'requestText' | 'answerText'>,
     readonly locate: (id: string) => boolean,
     readonly draft: () => boolean,
   ) {}

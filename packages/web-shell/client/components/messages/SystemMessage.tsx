@@ -425,11 +425,7 @@ export const SystemMessage = memo(function SystemMessage({
     return (
       <RecapCard
         recap={content}
-        data={
-          import.meta.env.MODE !== 'transcript' && data instanceof ManualRecap
-            ? data
-            : undefined
-        }
+        data={data instanceof ManualRecap ? data : undefined}
       />
     );
   }

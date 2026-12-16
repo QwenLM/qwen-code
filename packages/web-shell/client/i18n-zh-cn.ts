@@ -3496,8 +3496,6 @@ export const ZH: Messages = {
     ? {}
     : {
         'recap.unavailable': '暂无可用摘要。',
-        'recap.modelUnavailable': '摘要模型暂不可用。',
-        'recap.cancelled': '已取消生成摘要。',
         'recap.goal': '目标（请求摘录）',
         'recap.done': '已完成',
         'recap.blocked': '阻塞',

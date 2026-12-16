@@ -12,26 +12,57 @@ import {
   visibleRecapTexts,
 } from './test/app-fixture';
 
-it.each([
-  [undefined, 'No recap available.'],
-  ['insufficient_context', 'Not enough conversation context for a recap yet.'],
-  ['model_unavailable', 'The recap model is unavailable.'],
-  ['generation_failed', 'Failed to generate recap'],
-  ['cancelled', 'Recap cancelled.'],
-])(
-  'shows the manual recap result for outcome %s',
-  async (outcome, expected) => {
+it('binds the card to the turn present at submission', async () => {
+  testState.messages = [
+    { role: 'user', id: 'u', content: 'First' },
+    { role: 'assistant', id: 'a', content: 'Next: check' },
+  ];
+  const pending = deferred<{ sessionId: string; recap: string }>();
+  const { container, rerender } = renderApp();
+  await flush();
+  mockSessionActions.recapSession.mockReturnValueOnce(pending.promise);
+  testState.prompt = '/recap';
+  await clickSubmit(container);
+  testState.messages = [
+    ...testState.messages,
+    { role: 'user', id: 'u2', content: 'Second' },
+  ];
+  rerender();
+  await flush();
+  expect(testState.latestMessageListProps?.messages).toContainEqual(
+    expect.objectContaining({ content: 'Second' }),
+  );
+  await act(async () => {
+    pending.resolve({ sessionId: 'session-1', recap: 'Summary' });
+    await pending.promise;
+  });
+  expect(testState.latestMessageListProps?.messages).toContainEqual(
+    expect.objectContaining({
+      content: 'Summary',
+      data: expect.objectContaining({
+        evidence: expect.objectContaining({
+          goal: 'First',
+          answerId: 'a',
+          next: 'check',
+        }),
+      }),
+    }),
+  );
+});
+
+it.each([null, '  '])(
+  'does not guess why the recap is unavailable (%s)',
+  async (recap) => {
     const { container } = renderApp();
     await flush();
     mockSessionActions.recapSession.mockResolvedValueOnce({
       sessionId: 'session-1',
-      recap: null,
-      ...(outcome ? { outcome } : {}),
+      recap,
     });
     testState.prompt = '/recap';
     await clickSubmit(container);
     await flush();
-    expect(visibleRecapTexts()).toEqual([expected]);
+    expect(visibleRecapTexts()).toEqual(['No recap available.']);
     expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
   },
 );
@@ -95,6 +126,11 @@ it('drops a manual result that resolves after switching sessions', async () => {
   testState.ownerVersion++;
   mockConnection.sessionId = 'session-2';
   rerender();
+  await flush();
+  testState.ownerVersion++;
+  mockConnection.sessionId = 'session-1';
+  rerender();
+  await flush();
   await act(async () => {
     pending.resolve({ sessionId: 'session-1', recap: 'Stale summary' });
     await pending.promise;

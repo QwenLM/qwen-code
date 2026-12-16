@@ -46,7 +46,7 @@ export function ManualRecapDetails({ recap }: { recap: ManualRecap }) {
           </Button>
         )}
       </div>
-      {notice && <div role="status">{t(notice)}</div>}
+      <div aria-live="polite">{notice && t(notice)}</div>
     </div>
   );
 }
