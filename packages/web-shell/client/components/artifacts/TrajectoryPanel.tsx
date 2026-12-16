@@ -2022,6 +2022,9 @@ export function TrajectoryPanel({
                                 layout?.unresolvedParents.has(entry.key) ??
                                 false
                               }
+                              workflowOrigin={layout?.workflowOrigins.get(
+                                entry.key,
+                              )}
                               fold={
                                 layout?.groups.has(entry.key) &&
                                 (hiddenCounts.get(entry.key) ?? 0) > 0
@@ -2194,6 +2197,7 @@ function RecordRow({
   row,
   grouped,
   unresolvedParent,
+  workflowOrigin,
   fold,
   span,
   total,
@@ -2206,6 +2210,7 @@ function RecordRow({
   row: TrajectoryRow;
   grouped: boolean;
   unresolvedParent: boolean;
+  workflowOrigin: TrajectoryToolRow | undefined;
   fold?: { collapsed: boolean; hiddenCount: number; onToggle: () => void };
   span?: TimelineSpan;
   total: number;
@@ -2274,6 +2279,15 @@ function RecordRow({
       >
         {label.text}
       </span>
+      {workflowOrigin && (
+        <span
+          className={styles.parentNotice}
+          title={`${t('trajectory.inspector.parentCall')}: ${workflowOrigin.block.toolCallId}`}
+        >
+          {t('workflow.title')} ·{' '}
+          {t('trajectory.turn', { index: workflowOrigin.turnIndex })}
+        </span>
+      )}
       {unresolvedParent && (
         <span
           className={styles.parentNotice}

@@ -276,6 +276,46 @@ describe('trajectory layout', () => {
     ]);
   });
 
+  it('rejects conflicting Workflow references even when the call is unique', () => {
+    const parent = tool('spawn', 'batch-east');
+    parent.block.toolName = 'workflow';
+    const child = {
+      ...request('child'),
+      turnIndex: 2,
+      depth: 1,
+      parentToolCallId: 'batch-east',
+      subagentId: 'workflow-agent-0123456789abcdef-batch-east',
+    };
+    const read = tool('read');
+    read.depth = 1;
+    read.turnIndex = 2;
+    read.block.parentToolCallId = 'batch-east';
+    read.block.parentBlockId = 'different-block';
+    const root = tool('root');
+    root.turnIndex = 2;
+    root.depth = 1;
+    root.block.parentToolCallId = 'batch-east';
+    root.block.agent = { kind: 'root', depth: 0, agentName: '/root' };
+    const later = [
+      { ...child, promptId: 's#workflow-agent-0123456789abcdef-other#1' },
+      {
+        ...child,
+        key: 'legacy',
+        subagentId: 'workflow-agent-0123456789abcdef',
+      },
+      { ...child, key: 'other', subagentId: 'other-agent-batch-east' },
+      read,
+      root,
+    ];
+    const trajectory = windowOf([request('main'), parent]);
+    trajectory.rows.push(...later);
+    const rowKeys = later.map((row) => row.key);
+    trajectory.turns.push({ ...trajectory.turns[0]!, index: 2, rowKeys });
+    const layout = buildTrajectoryLayout(trajectory);
+    expect([...layout.unresolvedParents]).toEqual(rowKeys);
+    expect(layout.workflowOrigins.size).toBe(0);
+  });
+
   it('keeps missing, duplicate and cross-turn parents independent', () => {
     const children = ['missing', 'duplicate', 'elsewhere'].map(
       (parentToolCallId) => ({
