@@ -408,6 +408,18 @@ const SETTINGS_SCHEMA = {
           'Per-workspace cap on concurrent live sessions. New spawn requests beyond this return 503; attaching to an existing session still works. Set to 0 to disable. Honored from user, system, and system-defaults settings only — a workspace settings file must not raise a daemon-wide resource cap; qwen serve --max-sessions wins when passed.',
         showInDialog: false,
       },
+      maxSubSessionDepth: {
+        type: 'integer',
+        label: 'Max Sub-Session Depth',
+        category: 'Advanced',
+        requiresRestart: true,
+        default: 1,
+        minimum: 1,
+        maximum: 100,
+        description:
+          'Maximum depth for new create_sub_session calls in the same project workspace. The first child is level 1. Workspace settings cannot override this limit.',
+        showInDialog: false,
+      },
       maxConcurrentSubSessionsPerCaller: {
         type: 'integer',
         label: 'Max Concurrent Sub-Sessions Per Caller',
@@ -1147,6 +1159,16 @@ const SETTINGS_SCHEMA = {
             default: true,
             description:
               "List the Artifacts entry in the Web Shell sidebar. Turning it off hides the workspace artifact library button only — a session's own artifacts panel is unaffected.",
+            showInDialog: true,
+          },
+          showResourceStrip: {
+            type: 'boolean',
+            label: 'Show Resource Strip',
+            category: 'UI',
+            requiresRestart: false,
+            default: false,
+            description:
+              'Pin a compact daemon load, memory, and disk headroom strip at the top of the Web Shell sidebar even when healthy.',
             showInDialog: true,
           },
         },

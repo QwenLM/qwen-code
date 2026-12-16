@@ -59,7 +59,7 @@ vi.mock('@qwen-code/qwen-code-core/utils/runtimeStatus.js', () => ({
   writeRuntimeStatus: mockState.writeRuntimeStatus,
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockState.writeStderrLine,
 }));
 
