@@ -90,6 +90,85 @@ describe('session-list worktree stat cache and single-flight', () => {
     clearWorktreeStatCache();
   });
 
+  it('reuses realpath resolution for an unchanged removed-worktree parent directory', async () => {
+    const sid = '550e8400-e29b-41d4-a716-446655440811';
+    const archiveKey = `${sid}.1700000000000.1234.worktree-snapshot.tar.gz`;
+    const metaKey = `${sid}.1700000000000.1234.worktree-snapshot.json`;
+    const wtRoot = path.join(workspaceCwd, '.qwen', 'worktrees');
+    const removedPath = path.join(wtRoot, 'removed-slug');
+    await fs.mkdir(wtRoot, { recursive: true });
+    await fs.mkdir(chatsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(chatsDir, `${sid}.jsonl`),
+      `${JSON.stringify({
+        uuid: `${sid}-u1`,
+        parentUuid: null,
+        sessionId: sid,
+        timestamp: '2026-06-01T00:00:00.000Z',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'removed worktree test' }] },
+        cwd: workspaceCwd,
+      })}\n`,
+    );
+    await fs.writeFile(path.join(chatsDir, archiveKey), 'fake-tar-gz');
+    await fs.writeFile(
+      path.join(chatsDir, metaKey),
+      JSON.stringify({
+        version: 2,
+        sessionId: sid,
+        slug: 'removed-slug',
+        baseCommit: '0'.repeat(40),
+        headCommit: '0'.repeat(40),
+        branch: '',
+        dirty: { tracked: 0, untracked: 0, deleted: [] },
+        createdAt: 1700000000000,
+      }),
+    );
+    await writeWorktreeSession(path.join(chatsDir, `${sid}.worktree.json`), {
+      slug: 'removed-slug',
+      worktreePath: removedPath,
+      worktreeBranch: 'worktree/removed-slug',
+      originalCwd: workspaceCwd,
+      workspaceCwd,
+      originalBranch: 'main',
+      worktreeBase: '0'.repeat(40),
+      originalHeadCommit: '0'.repeat(40),
+      worktreeRemoved: { archiveKey },
+    });
+    await new Promise((r) => setTimeout(r, 80));
+
+    const port = 43212;
+    const token = 'wt-realpath-token';
+    const app = createServeApp(
+      {
+        port,
+        hostname: '127.0.0.1',
+        workspace: workspaceCwd,
+        token,
+        mode: 'http-bridge',
+      },
+      undefined,
+      { bridge, boundWorkspace: workspaceCwd, primaryWorkspaceTrusted: true },
+    );
+    const get = (url: string) =>
+      request(app)
+        .get(url)
+        .set('Host', `127.0.0.1:${port}`)
+        .set('Authorization', `Bearer ${token}`);
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=20`;
+    const cold = await get(url).expect(200);
+    const etag = cold.headers['etag'] as string;
+    await new Promise((r) => setTimeout(r, 80));
+    await get(url).set('If-None-Match', etag).expect(304);
+
+    const realpathSpy = vi.spyOn(fs, 'realpath');
+    await get(url).set('If-None-Match', etag).expect(304);
+    expect(
+      realpathSpy.mock.calls.filter(([target]) => String(target) === wtRoot),
+    ).toHaveLength(0);
+    realpathSpy.mockRestore();
+  });
+
   it('reuses settled worktree marker stamps across rebuilt FastEtagRecords while catching immediate rewrites', async () => {
     await fs.mkdir(chatsDir, { recursive: true });
     await fs.writeFile(

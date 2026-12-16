@@ -55,7 +55,7 @@ import {
 const MAX_FAST_ETAG_ENTRIES = 256;
 const UNWATCHED_ETAG_MAX_AGE_MS = 2_000;
 const UNWATCHED_FINGERPRINT_ETAG_MAX_AGE_MS = 300_000;
-const WORKTREE_VALIDATION_CONCURRENCY = 8;
+const WORKTREE_VALIDATION_CONCURRENCY = 32;
 const COARSE_FS_CLOCK_TICK_MS = 50;
 
 interface WorktreeMarkerStamp {
@@ -138,10 +138,19 @@ export interface SessionListEtagCapture {
   startedAtMs?: number;
 }
 
+interface CachedDirectoryResolution {
+  pathStamp: string;
+  parentStamp: string;
+  real: string;
+}
+
+const MAX_DIRECTORY_RESOLUTION_CACHE_ENTRIES = 1024;
 const fastEtagEntries = new Map<string, FastEtagRecord>();
+const directoryResolutionCache = new Map<string, CachedDirectoryResolution>();
 
 export function clearSessionListEtagCache(): void {
   fastEtagEntries.clear();
+  directoryResolutionCache.clear();
   clearWorktreeStatCache();
 }
 
@@ -306,6 +315,24 @@ async function resolveExistingPathRealpath(
   }
 }
 
+async function readDirectoryResolutionParentStamp(
+  dirPath: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  signal?.throwIfAborted();
+  try {
+    const st = await fsPromises.lstat(path.dirname(dirPath), {
+      bigint: true,
+    });
+    signal?.throwIfAborted();
+    return `${st.dev}:${st.ino}:${st.mode}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'enoent';
+    return 'err';
+  }
+}
+
 async function readDirectoryLstatStamp(
   dirPath: string,
   signal?: AbortSignal,
@@ -317,8 +344,32 @@ async function readDirectoryLstatStamp(
       try {
         const st = await fsPromises.lstat(dirPath, { bigint: true });
         if (!st.isDirectory()) return undefined;
+        const pathStamp = `${st.dev}:${st.ino}:${st.mode}`;
+        const parentStamp = await readDirectoryResolutionParentStamp(
+          dirPath,
+          signal,
+        );
+        const cached = directoryResolutionCache.get(dirPath);
+        if (
+          cached !== undefined &&
+          cached.pathStamp === pathStamp &&
+          cached.parentStamp === parentStamp
+        ) {
+          return `${pathStamp}:${cached.real}`;
+        }
+        signal?.throwIfAborted();
         const real = await fsPromises.realpath(dirPath);
-        return `${st.dev}:${st.ino}:${st.mode}:${real}`;
+        signal?.throwIfAborted();
+        if (
+          directoryResolutionCache.size >=
+            MAX_DIRECTORY_RESOLUTION_CACHE_ENTRIES &&
+          !directoryResolutionCache.has(dirPath)
+        ) {
+          const oldest = directoryResolutionCache.keys().next().value;
+          if (oldest !== undefined) directoryResolutionCache.delete(oldest);
+        }
+        directoryResolutionCache.set(dirPath, { pathStamp, parentStamp, real });
+        return `${pathStamp}:${real}`;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
           const real = await resolveExistingPathRealpath(dirPath);
