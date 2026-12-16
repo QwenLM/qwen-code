@@ -821,4 +821,14 @@ describe('R9 list container exits, indented list code and escaped backticks', ()
       parseThreadSeverity('``code ` tick **[Critical]**``'),
     ).toBeUndefined();
   });
+
+  it('closes a list-nested fence at an indented closer before visible list content', () => {
+    expect(
+      parseThreadSeverity(
+        ['- item', '    ~~~', '    body', '    ~~~', '    **[Critical]**'].join(
+          '\n',
+        ),
+      ),
+    ).toBe('critical');
+  });
 });
