@@ -61,8 +61,7 @@ export type AutofixPrFleetAuditTriggerOutcome =
   | { ok: true; response: AutofixFleetAuditTriggerResponse }
   | { ok: false; code: AutofixPrFleetAuditTriggerErrorCode; error: string };
 
-export interface AutofixPrFleetRouteDeps {
-  fleet: AutofixPrFleetController;
+export interface AutofixPrFleetAuditRouteHooks {
   /** Optional additive Slice 7 audit snapshot appended to `GET /autofix-pr/fleet`. */
   getAuditSnapshot?: () => AutofixPrFleetAuditSnapshot | undefined;
   /**
@@ -80,6 +79,12 @@ export interface AutofixPrFleetRouteDeps {
   ) =>
     | AutofixPrFleetAuditTriggerOutcome
     | Promise<AutofixPrFleetAuditTriggerOutcome>;
+}
+
+export interface AutofixPrFleetRouteDeps extends AutofixPrFleetAuditRouteHooks {
+  fleet: AutofixPrFleetController;
+  /** Optional late-bound audit hooks supplier (avoids static import in fast-path root). */
+  getAuditHooks?: () => AutofixPrFleetAuditRouteHooks | undefined;
 }
 
 const AUDIT_ERROR_STATUS: Record<AutofixPrFleetAuditTriggerErrorCode, number> =
@@ -153,10 +158,13 @@ export function registerAutofixPrFleetRoutes(
   app: Application,
   deps: AutofixPrFleetRouteDeps,
 ): void {
+  const resolveHooks = (): AutofixPrFleetAuditRouteHooks =>
+    deps.getAuditHooks?.() ?? deps;
+
   app.get('/autofix-pr/fleet', (_req, res) => {
     applyReadHeaders(res);
     const base = deps.fleet.getSnapshot();
-    const auditExtra = deps.getAuditSnapshot?.();
+    const auditExtra = resolveHooks().getAuditSnapshot?.();
     if (!auditExtra) {
       res.status(200).json(base);
       return;
@@ -176,7 +184,8 @@ export function registerAutofixPrFleetRoutes(
 
   app.post('/autofix-pr/fleet/audit', async (req, res) => {
     applyReadHeaders(res);
-    if (!deps.triggerAudit) {
+    const hooks = resolveHooks();
+    if (!hooks.triggerAudit) {
       res.status(501).json({
         code: 'audit_disabled',
         error: 'Post-fix audit is not enabled on this daemon',
@@ -256,7 +265,7 @@ export function registerAutofixPrFleetRoutes(
     }
     const force = rawForce === true;
 
-    if (!deps.resolveWorkspace) {
+    if (!hooks.resolveWorkspace) {
       res.status(501).json({
         code: 'audit_disabled',
         error: 'Workspace resolution is not configured for post-fix audit',
@@ -265,7 +274,7 @@ export function registerAutofixPrFleetRoutes(
     }
 
     try {
-      const resolved = await deps.resolveWorkspace({
+      const resolved = await hooks.resolveWorkspace({
         ...(workspaceId ? { workspaceId } : {}),
         ...(workspaceCwd ? { workspaceCwd } : {}),
       });
@@ -307,7 +316,7 @@ export function registerAutofixPrFleetRoutes(
         }
       }
 
-      const outcome = await deps.triggerAudit({
+      const outcome = await hooks.triggerAudit({
         sessionId,
         prKey,
         workspaceId: targetId,

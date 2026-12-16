@@ -27,6 +27,8 @@ import {
   type AuditSessionRunner,
   type AutofixAuditEvent,
   type AutofixAuditPipelineSnapshot,
+  type AutofixAuditScheduleTarget,
+  type ObserveAuditOutcome,
 } from './autofix-post-fix-audit.js';
 import {
   DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
@@ -419,6 +421,10 @@ export class AutofixCentralDriver {
     Promise<AutofixPostMergeCloseoutReport | undefined>
   >();
   private readonly goneSessions = new Map<string, number>();
+  private readonly lastObserved = new Map<
+    string,
+    { state: PrWatchState; recipient: AutofixPrWatchStateRecipient }
+  >();
 
   constructor(deps: AutofixCentralDriverDeps) {
     this.deps = deps;
@@ -512,6 +518,22 @@ export class AutofixCentralDriver {
   /** Read-only snapshot of post-fix audit pipeline status across watched PRs. */
   getAuditSnapshot(): AutofixAuditPipelineSnapshot {
     return this.auditPipeline.getSnapshot();
+  }
+
+  /** Latest observed watch state + recipient for a canonical `prKey`. */
+  getObservedPrWatch(
+    prKey: string,
+  ):
+    | { state: PrWatchState; recipient: AutofixPrWatchStateRecipient }
+    | undefined {
+    return this.lastObserved.get(prKey);
+  }
+
+  /** Requests an on-demand post-fix audit via the underlying audit pipeline. */
+  triggerManualAudit(
+    input: AutofixAuditScheduleTarget & { readonly force: boolean },
+  ): ObserveAuditOutcome {
+    return this.auditPipeline.triggerManualAudit(input);
   }
 
   /** Waits until all active/queued audits and persistence writes settle. */
@@ -933,6 +955,7 @@ export class AutofixCentralDriver {
 
     if (mergedState || hasMergedTransition) {
       this.auditPipeline.cancelForPr(prKey, 'pr_merged');
+      this.lastObserved.delete(prKey);
       this.fireCloseout(state, recipient, prKey);
       this.reviewCursors.delete(prKey);
       if (!this.config.centralDriver) {
@@ -1006,6 +1029,7 @@ export class AutofixCentralDriver {
 
     if (state.state === 'closed') {
       this.auditPipeline.cancelForPr(prKey, 'pr_closed');
+      this.lastObserved.delete(prKey);
       if (this.config.centralDriver) {
         for (const entry of pending) {
           suppressedPendingKeys.add(entry.key);
@@ -1019,6 +1043,13 @@ export class AutofixCentralDriver {
         reviewTriggered,
       };
     }
+
+    rememberBounded(
+      this.lastObserved,
+      prKey,
+      { state, recipient },
+      MAX_REVIEW_CURSORS,
+    );
 
     if (!this.config.centralDriver) {
       return {

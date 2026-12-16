@@ -98,6 +98,7 @@ export interface AuditSessionRunRequest {
 
 export interface AuditSessionRunResult {
   readonly outputText: string;
+  readonly auditSessionId?: string;
   readonly appliedModelServiceId?: string;
   readonly appliedReasoningEffort?: string;
 }
@@ -196,14 +197,38 @@ export type AutofixAuditEvent =
       readonly reason: string;
     };
 
+export interface AutofixAuditScheduleTarget {
+  readonly prKey: string;
+  readonly identity: PrWatchIdentity;
+  readonly headSha: string;
+  readonly recipient: AutofixPostFixAuditRecipient;
+  readonly title?: string;
+  readonly headRefName?: string;
+  readonly baseRefName?: string;
+}
+
 export interface AutofixAuditPipelineSnapshot {
   readonly enabled: boolean;
   readonly maxConcurrentAudits: number;
+  readonly requiredCleanRounds: number;
+  readonly maxAuditRounds: number;
   readonly activeCount: number;
   readonly queuedCount: number;
   readonly activePrKeys: readonly string[];
   readonly queuedPrKeys: readonly string[];
   readonly states: Readonly<Record<string, PrWatchAuditState>>;
+  readonly metadata: Readonly<
+    Record<
+      string,
+      {
+        readonly prNumber: number;
+        readonly prUrl: string;
+        readonly sessionId: string;
+        readonly workspaceCwd: string;
+        readonly auditSessionId?: string;
+      }
+    >
+  >;
 }
 
 export interface AutofixPostFixAuditRecipient {
@@ -947,6 +972,7 @@ export async function runBridgeReadOnlyAuditSession(
 
     return {
       outputText: collected,
+      auditSessionId: session.sessionId,
       ...(session.startupConfigApplied?.modelServiceId
         ? { appliedModelServiceId: session.startupConfigApplied.modelServiceId }
         : request.modelServiceId
@@ -1023,6 +1049,10 @@ export class AutofixPostFixAuditPipeline {
   private readonly log: (message: string) => void;
   private readonly runSession: AuditSessionRunner;
   private readonly states = new Map<string, PrWatchAuditState>();
+  private readonly metadata = new Map<
+    string,
+    AutofixAuditPipelineSnapshot['metadata'][string]
+  >();
   private readonly active = new Map<string, ActiveAuditRecord>();
   private readonly queuedOrder: string[] = [];
   private readonly queuedByKey = new Map<string, ScheduledAuditJob>();
@@ -1053,15 +1083,68 @@ export class AutofixPostFixAuditPipeline {
     for (const [key, value] of this.states.entries()) {
       states[key] = cloneAuditState(value);
     }
+    const metadata = Object.fromEntries(
+      [...this.metadata].map(([k, v]) => [k, { ...v }]),
+    );
     return {
       enabled: this.config.enabled,
       maxConcurrentAudits: this.config.maxConcurrentAudits,
+      requiredCleanRounds: this.config.openEndedCleanRounds,
+      maxAuditRounds: this.config.maxAuditRounds,
       activeCount: this.active.size,
       queuedCount: this.queuedByKey.size,
       activePrKeys: [...this.active.keys()],
       queuedPrKeys: [...this.queuedOrder],
       states,
+      metadata,
     };
+  }
+
+  triggerManualAudit(
+    input: AutofixAuditScheduleTarget & { readonly force: boolean },
+  ): ObserveAuditOutcome {
+    this.recordMetadata(input.prKey, input.identity, input.recipient);
+    if (!this.config.enabled || this.disposed) return { status: 'disabled' };
+    if (this.active.has(input.prKey)) return { status: 'already_running' };
+    const queued = this.queuedByKey.get(input.prKey);
+    if (queued) return { status: 'queued', done: queued.done };
+    const cur = this.states.get(input.prKey);
+    if (
+      !input.force &&
+      cur?.phase === 'clean' &&
+      cur.auditedHeadSha === input.headSha
+    ) {
+      return { status: 'already_audited' };
+    }
+    return this.scheduleAudit({
+      ...input,
+      startingState: {
+        phase: 'open_ended',
+        targetHeadSha: input.headSha,
+        ...(cur?.auditedHeadSha && !input.force
+          ? { auditedHeadSha: cur.auditedHeadSha }
+          : {}),
+        openEndedCleanRounds: 0,
+        totalRounds: 0,
+        updatedAt: new Date(this.now()).toISOString(),
+      },
+    });
+  }
+
+  private recordMetadata(
+    prKey: string,
+    identity: PrWatchIdentity,
+    recipient: AutofixPostFixAuditRecipient,
+    auditSessionId?: string,
+  ): void {
+    const sid = auditSessionId ?? this.metadata.get(prKey)?.auditSessionId;
+    this.metadata.set(prKey, {
+      prNumber: identity.number,
+      prUrl: recipient.url,
+      sessionId: recipient.sessionId,
+      workspaceCwd: recipient.workspaceCwd,
+      ...(sid ? { auditSessionId: sid } : {}),
+    });
   }
 
   /**
@@ -1109,6 +1192,7 @@ export class AutofixPostFixAuditPipeline {
    */
   observePrState(input: ObserveAuditPrStateInput): ObserveAuditOutcome {
     const { prKey, state, recipient, hasActionableIssue } = input;
+    this.recordMetadata(prKey, state.pr, recipient);
 
     // Hydrate from persisted watch state on cold start / daemon restart.
     if (!this.states.has(prKey) && state.audit !== undefined) {
@@ -1286,16 +1370,11 @@ export class AutofixPostFixAuditPipeline {
     }
   }
 
-  private scheduleAudit(input: {
-    readonly prKey: string;
-    readonly identity: PrWatchIdentity;
-    readonly headSha: string;
-    readonly recipient: AutofixPostFixAuditRecipient;
-    readonly title?: string;
-    readonly headRefName?: string;
-    readonly baseRefName?: string;
-    readonly startingState: PrWatchAuditState;
-  }): ObserveAuditOutcome {
+  private scheduleAudit(
+    input: AutofixAuditScheduleTarget & {
+      readonly startingState: PrWatchAuditState;
+    },
+  ): ObserveAuditOutcome {
     const preCheck = this.deps.resolveWorkspaceRuntime(
       input.recipient.workspaceCwd,
     );
@@ -1687,6 +1766,15 @@ export class AutofixPostFixAuditPipeline {
         return;
       }
 
+      if (routeResult.value.auditSessionId) {
+        this.recordMetadata(
+          prKey,
+          identity,
+          recipient,
+          routeResult.value.auditSessionId,
+        );
+      }
+
       const usedModel = sanitizePersistedModelId(
         routeResult.value.appliedModelServiceId ?? routeResult.modelServiceId,
       );
@@ -1924,6 +2012,7 @@ export class AutofixPostFixAuditPipeline {
           !this.queuedByKey.has(candidateKey)
         ) {
           this.states.delete(candidateKey);
+          this.metadata.delete(candidateKey);
           break;
         }
       }
