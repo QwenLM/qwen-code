@@ -14,6 +14,25 @@ type FullStatus = NonNullable<DaemonStatusReport['full']>;
 type AcpConnection = FullStatus['acpConnections'][number];
 type AcpMount = NonNullable<FullStatus['acpMounts']>[number];
 
+/**
+ * Resolve the workspace id used for full diagnostics requests. When no
+ * workspace list has been observed yet (for example the summary request
+ * failed), keep the explicit selection instead of silently dropping back to
+ * primary; once a list is known, untrusted or missing ids are cleared.
+ */
+export function resolveDiagnosticsWorkspaceId(
+  workspaceId: string | undefined,
+  workspaces: DaemonStatusReport['workspaces'] | undefined,
+): string | undefined {
+  if (workspaceId === undefined) return undefined;
+  if (workspaces === undefined) return workspaceId;
+  return workspaces.some(
+    (workspace) => workspace.id === workspaceId && workspace.trusted,
+  )
+    ? workspaceId
+    : undefined;
+}
+
 function connectionBacklogFrames(connection: AcpConnection): number {
   return (
     (connection.bufferedConnectionFrames ?? 0) +

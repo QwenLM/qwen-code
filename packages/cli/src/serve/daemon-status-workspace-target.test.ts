@@ -404,6 +404,32 @@ describe('GET /daemon/status?detail=full&workspace=', () => {
     );
   });
 
+  it('accepts an absolute path selector for an active trusted workspace', async () => {
+    const primary = makeRuntime({
+      workspaceId: PRIMARY_ID,
+      workspaceCwd: '/work/primary',
+      primary: true,
+      trusted: true,
+    });
+    const app = makeApp(
+      makeOptions(),
+      makeRegistry([makeEntry(primary), makeEntry(makeRuntime())]),
+    );
+    const res = await request(app).get(
+      `/daemon/status?detail=full&workspace=${encodeURIComponent(SECONDARY_CWD)}`,
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.full.workspaceTarget).toEqual({
+      id: SECONDARY_ID,
+      cwd: SECONDARY_CWD,
+      displayName: 'Secondary',
+      primary: false,
+    });
+    expect(JSON.stringify(res.body.full.workspace.tools)).toContain(
+      'secondary-tool',
+    );
+  });
+
   it('defaults to primary without a workspace query and adds no workspaceTarget', async () => {
     const primary = makeRuntime({
       workspaceId: PRIMARY_ID,
@@ -491,9 +517,14 @@ describe('GET /daemon/status?detail=full&workspace=', () => {
     expect(res.body.workspaceId).toBe(SECONDARY_ID);
   });
 
-  it('fails closed with 409 for draining and transitioning workspaces', async () => {
+  it('fails closed with 409 for draining, transitioning, blocked, and removed entries', async () => {
     const primary = makeRuntime({ workspaceId: PRIMARY_ID, primary: true });
-    for (const state of ['draining', 'transitioning', 'blocked'] as const) {
+    for (const state of [
+      'draining',
+      'transitioning',
+      'blocked',
+      'removed',
+    ] as const) {
       const entry = makeEntry(makeRuntime(), { state });
       const app = makeApp(
         makeOptions(),

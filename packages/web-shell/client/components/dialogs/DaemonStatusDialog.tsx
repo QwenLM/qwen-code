@@ -117,7 +117,10 @@ import {
   DaemonStatusDiagnosticsDetail,
   LogsAndStartupCard,
 } from './DaemonStatusDiagnosticsDetail';
-import { DaemonStatusWorkspaceDiagnosticsSwitch } from './DaemonStatusAcpDiagnostics';
+import {
+  DaemonStatusWorkspaceDiagnosticsSwitch,
+  resolveDiagnosticsWorkspaceId,
+} from './DaemonStatusAcpDiagnostics';
 import { Card, Row, levelClass } from './daemon-status-ui';
 import styles from './DaemonStatusDialog.module.css';
 import { TriangleAlertIcon, XIcon } from 'lucide-react';
@@ -1044,20 +1047,15 @@ function DaemonStatusDialogInner({
     detail: 'summary',
     incrementalMetrics: true,
   });
-  const summaryDiagnosticsWorkspaces = summary.report?.workspaces ?? [];
-  const activeDiagnosticsWorkspaceId =
-    diagnosticsWorkspaceId !== undefined &&
-    summaryDiagnosticsWorkspaces.some(
-      (workspace) =>
-        workspace.id === diagnosticsWorkspaceId && workspace.trusted,
-    )
-      ? diagnosticsWorkspaceId
-      : undefined;
+  const requestDiagnosticsWorkspaceId = resolveDiagnosticsWorkspaceId(
+    diagnosticsWorkspaceId,
+    summary.report?.workspaces,
+  );
   const full = useStatusReport({
     autoLoad: !connectionsOnly,
     detail: 'full',
-    ...(activeDiagnosticsWorkspaceId !== undefined
-      ? { workspaceId: activeDiagnosticsWorkspaceId }
+    ...(requestDiagnosticsWorkspaceId !== undefined
+      ? { workspaceId: requestDiagnosticsWorkspaceId }
       : {}),
   });
   const workspaceActions = useWorkspaceActions();
@@ -1279,9 +1277,23 @@ function DaemonStatusDialogInner({
   // the full report so the dashboard still renders if only that has landed.
   const report = summary.report ?? full.report;
   const fullReport = full.report;
-  const diagnosticsWorkspaces = report?.workspaces ?? [];
+  const diagnosticsWorkspaces = report?.workspaces;
+  const activeDiagnosticsWorkspaceId = resolveDiagnosticsWorkspaceId(
+    diagnosticsWorkspaceId,
+    diagnosticsWorkspaces,
+  );
+  useEffect(() => {
+    if (!diagnosticsWorkspaceId || !diagnosticsWorkspaces) return;
+    if (activeDiagnosticsWorkspaceId === undefined) {
+      setDiagnosticsWorkspaceId(undefined);
+    }
+  }, [
+    diagnosticsWorkspaceId,
+    diagnosticsWorkspaces,
+    activeDiagnosticsWorkspaceId,
+  ]);
   const diagnosticsWorkspaceSwitch =
-    report && diagnosticsWorkspaces.length > 1 ? (
+    report && diagnosticsWorkspaces && diagnosticsWorkspaces.length > 1 ? (
       <DaemonStatusWorkspaceDiagnosticsSwitch
         workspaces={diagnosticsWorkspaces}
         selectedWorkspaceId={activeDiagnosticsWorkspaceId}

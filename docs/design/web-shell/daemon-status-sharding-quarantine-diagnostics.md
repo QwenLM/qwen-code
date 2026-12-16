@@ -40,9 +40,10 @@ extensions sections.
 
 `GET /daemon/status?detail=full&workspace=<selector>` is **selected-runtime
 scoped** for the eight `full.workspace` sections and **process-global** for the
-aggregated runtime transport, quarantine, and ACP mount summaries that already
-describe the daemon as a whole. The default request without `workspace` stays
-**legacy-primary scoped** and byte-compatible with existing behavior.
+aggregated runtime transport, quarantine, `full.sessions`, and ACP mount
+summaries that already describe the daemon as a whole. The default request
+without `workspace` stays **legacy-primary scoped** and byte-compatible with
+existing behavior.
 
 ### Selection and fail-closed semantics
 
@@ -56,8 +57,10 @@ falls back to the primary runtime:
   `invalid_workspace`.
 - Unknown, removed, or internal workspace → `404` `workspace_not_found`.
 - Untrusted workspace → `403` `untrusted_workspace`.
-- Non-active workspace (`draining`, `transitioning`, `blocked`) → `409`
-  `workspace_not_active` with the entry state.
+- Non-active workspace (`draining`, `transitioning`, `blocked`, or a retained
+  removed entry) → `409` `workspace_not_active` with the entry state; a
+  removed workspace no longer present in the registry → `404`
+  `workspace_not_found`.
 - Active trusted workspace → `200`, with `full.workspaceTarget` describing the
   selected workspace (`id`, `cwd`, optional `displayName`, `primary`).
 
@@ -107,7 +110,9 @@ remains compatible with older daemons.
   The card shows a loading state while switching, the target workspace path, and
   a friendly notice when an older daemon rejects or ignores the parameter. A
   response without a matching `workspaceTarget` is not presented as the selected
-  workspace's diagnostics.
+  workspace's diagnostics. If the summary report is unavailable, an explicit
+  selection is still requested and is validated against the workspace list as
+  soon as one arrives, clearing the selection if it became untrusted or gone.
 
 ### Diagnostics export
 

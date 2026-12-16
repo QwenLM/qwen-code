@@ -26,8 +26,8 @@ Daemon 状态响应已经包含 ACP 通道隔离记录、分片子进程数量�
 ### 路由所有权分类
 
 `GET /daemon/status?detail=full&workspace=<selector>` 的 8 项 `full.workspace`
-诊断属于**所选运行时作用域**；聚合的运行时传输、隔离与 ACP 挂载摘要仍描述整个
-Daemon，属于**进程全局作用域**。未携带 `workspace` 的默认请求保持**旧主工作区作用域**，与既有行为逐字节兼容。
+诊断属于**所选运行时作用域**；聚合的运行时传输、隔离、`full.sessions` 与 ACP
+挂载摘要仍描述整个 Daemon，属于**进程全局作用域**。未携带 `workspace` 的默认请求保持**旧主工作区作用域**，与既有行为逐字节兼容。
 
 ### 选择与 fail-closed 语义
 
@@ -39,8 +39,9 @@ fail-closed，绝不回退到主工作区运行时：
 - 空字符串、纯空白或重复非字符串选择器 → `400` `invalid_workspace`。
 - 未知、已移除或内部工作区 → `404` `workspace_not_found`。
 - 未信任工作区 → `403` `untrusted_workspace`。
-- 非活跃工作区（`draining`、`transitioning`、`blocked`）→ `409`
-  `workspace_not_active`，并返回当前状态。
+- 非活跃工作区（`draining`、`transitioning`、`blocked` 或残留的已移除条目）→
+  `409` `workspace_not_active`，并返回当前状态；已从注册表移除的工作区 → `404`
+  `workspace_not_found`。
 - 活跃且已信任的工作区 → `200`，并在 `full.workspaceTarget` 中返回所选工作区
   （`id`、`cwd`、可选的 `displayName`、`primary`）。
 
@@ -68,7 +69,7 @@ SDK 在 `DaemonStatusRequestOptions` 中新增 `workspace`，仅在 `detail=full
 ### Diagnostics
 
 - 独立的 ACP 挂载与分片卡片列出每个挂载的工作区、主工作区徽章、活跃 ACP 子进程数、连接数、WS 流数与保护失败数，并汇总存在缓冲积压帧的连接。旧版 Daemon 缺少 `acpMounts` 时降级为连接数与积压连接列表。
-- 当报告包含多个工作区时，Workspace Diagnostics 卡片头部展示工作区选择器。默认选中主工作区且不传 `workspace` 参数；已信任的次要工作区发送 `detail=full&workspace=<id>`；未信任工作区禁用并注明原因。切换时展示加载态、目标工作区路径，以及旧版 Daemon 拒绝或忽略参数时的友好提示。若响应缺少与所选工作区匹配的 `workspaceTarget`，不会把它当作目标工作区诊断展示。
+- 当报告包含多个工作区时，Workspace Diagnostics 卡片头部展示工作区选择器。默认选中主工作区且不传 `workspace` 参数；已信任的次要工作区发送 `detail=full&workspace=<id>`；未信任工作区禁用并注明原因。切换时展示加载态、目标工作区路径，以及旧版 Daemon 拒绝或忽略参数时的友好提示。若响应缺少与所选工作区匹配的 `workspaceTarget`，不会把它当作目标工作区诊断展示。若摘要请求不可用，显式选择仍会发起请求，并在拿到工作区列表后立即校验；若所选工作区已变为未信任或已移除，则清空选择。
 
 ### 诊断导出
 

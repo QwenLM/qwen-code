@@ -10,7 +10,10 @@ import { act, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import { DaemonStatusWorkspaceDiagnosticsSwitch } from './DaemonStatusAcpDiagnostics';
+import {
+  DaemonStatusWorkspaceDiagnosticsSwitch,
+  resolveDiagnosticsWorkspaceId,
+} from './DaemonStatusAcpDiagnostics';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -163,5 +166,24 @@ describe('DaemonStatusWorkspaceDiagnosticsSwitch', () => {
   it('renders nothing for a single-workspace daemon', () => {
     mount({ workspaces: [workspaces[0]!] });
     expect(container.textContent ?? '').toBe('');
+  });
+});
+
+describe('resolveDiagnosticsWorkspaceId', () => {
+  it('keeps an explicit trusted selection even before a workspace list arrives', () => {
+    expect(resolveDiagnosticsWorkspaceId('ws-sec', undefined)).toBe('ws-sec');
+    expect(resolveDiagnosticsWorkspaceId('ws-sec', workspaces)).toBe('ws-sec');
+    expect(
+      resolveDiagnosticsWorkspaceId(undefined, workspaces),
+    ).toBeUndefined();
+  });
+
+  it('clears selections that are untrusted or gone once the list is known', () => {
+    expect(
+      resolveDiagnosticsWorkspaceId('ws-untrusted', workspaces),
+    ).toBeUndefined();
+    expect(
+      resolveDiagnosticsWorkspaceId('ws-gone', workspaces),
+    ).toBeUndefined();
   });
 });
