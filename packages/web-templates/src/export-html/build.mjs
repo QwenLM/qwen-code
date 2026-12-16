@@ -373,6 +373,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // JS bytes on Node 22.23.4 x64 (component CSS 1,977,014); the build's
 // FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
 // the same 713 / 1,713 margins.
+// Merging main c1712087323fe measures 2,153,108 injected JS bytes (component
+// CSS 1,968,792). This is main's own growth, not this branch's: main's own push
+// run 49473119511 (head c1712087323fe) fails the same gate with the identical
+// 2,153,108 / ceiling 2,152,199, and this branch's unminified
+// web-shell/dist/transcript.js contains none of the PR's identifiers, so it
+// contributes 0 bytes. Re-track to the measurement with the same 713 / 1,713
+// margins; the prior ledger rows are kept.
 // Merging main d987c59ed4c3 on top of that row with the
 // session-external-records branch measures 2,153,436 injected JS bytes
 // (component CSS 1,988,057, byte identical to main's own build of the same
@@ -433,7 +440,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // JS bytes on Node 22.23.4 x64 (component CSS 1,993,676); the build's
 // FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
 // the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_633;
+// Merging main 93a7bbdb7732 on top of this branch measures 2,159,647 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,995,271); the build's
+// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
+// the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_647;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
