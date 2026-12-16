@@ -26,6 +26,7 @@ import type {
 } from 'react';
 import { Tooltip as TooltipPrimitive } from 'radix-ui';
 import { useOptionalComposerWorkspace } from '../hooks/useComposerWorkspace.js';
+import { prefersReducedMotion } from '../hooks/usePrefersReducedMotion';
 import type { CommandInfo } from '../adapters/types';
 import type { AtMentionWorkspaceActions } from '../hooks/useAtMentionSources';
 import { EXECUTION_APPROVAL_MODES } from '../utils/planMode';
@@ -689,7 +690,7 @@ function attachComposerGlow(glowRootEl: HTMLElement, inputEl: HTMLElement) {
     if (glowRaf !== undefined) window.cancelAnimationFrame(glowRaf);
     const start = glowCurrent;
     const diff = target - start;
-    if (Math.abs(diff) < 0.001) {
+    if (Math.abs(diff) < 0.001 || prefersReducedMotion()) {
       glowCurrent = target;
       apply(target, pulseCurrent);
       return;
@@ -706,6 +707,11 @@ function attachComposerGlow(glowRootEl: HTMLElement, inputEl: HTMLElement) {
 
   const animatePulseDecay = () => {
     if (pulseRaf !== undefined) window.cancelAnimationFrame(pulseRaf);
+    if (prefersReducedMotion()) {
+      pulseCurrent = 0;
+      apply(glowCurrent, 0);
+      return;
+    }
     const start = pulseCurrent;
     const t0 = performance.now();
     const tick = (now: number) => {

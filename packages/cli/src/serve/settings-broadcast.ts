@@ -11,7 +11,7 @@
  * stays under its size ratchet; the behavior is unchanged.
  */
 
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { AcpSessionBridge } from './acp-session-bridge.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 
