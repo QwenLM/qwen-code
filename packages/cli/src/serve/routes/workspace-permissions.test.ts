@@ -188,6 +188,23 @@ describe('workspace permissions routes', () => {
     });
   });
 
+  it('GET keeps malformed workspace settings bytes intact', async () => {
+    const settingsPath = path.join(
+      h.workspace,
+      SETTINGS_DIRECTORY_NAME,
+      'settings.json',
+    );
+    await fsp.mkdir(path.dirname(settingsPath), { recursive: true });
+    const malformed = '{"permissions": {';
+    await fsp.writeFile(settingsPath, malformed, 'utf8');
+
+    const res = await request(h.app).get('/workspace/permissions');
+
+    expect(res.status).toBe(500);
+    expect(await fsp.readFile(settingsPath, 'utf8')).toBe(malformed);
+    await expect(fsp.access(`${settingsPath}.corrupted`)).rejects.toThrow();
+  });
+
   it('GET remains available when settings persistence is unavailable', async () => {
     await teardown(h);
     h = await makeHarness();

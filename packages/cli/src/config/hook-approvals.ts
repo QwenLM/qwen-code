@@ -8,7 +8,10 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
+import {
+  HOOK_ORIGINAL_VALUES,
+  resolveEnvVarsInObject,
+} from '@qwen-code/qwen-code-core/utils/envVarResolver.js';
 import {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
   formatCommandHook,
@@ -39,7 +42,7 @@ export type HookApprovalState = HookApprovalStatus | 'pending';
 /**
  * The user's persisted decision for the `hooks` block of a workspace
  * `.qwen/settings.json`. Like an MCP approval it is bound to the hash of the
- * exact configuration reviewed, and of the env sources the workspace controls:
+ * definitions reviewed (excluding `hooks.disabled`) and of the workspace env:
  * any change to either returns the block to `pending`.
  */
 export interface HookApprovalRecord {
@@ -146,6 +149,30 @@ export function getProjectHooksForApprovalFromRawWorkspace(settings: {
   };
 }
 
+function stripUntrustedDisplayFields(
+  hooks: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!hooks) return undefined;
+  const cloned = structuredClone(hooks);
+  for (const definitions of Object.values(cloned)) {
+    if (!Array.isArray(definitions)) continue;
+    for (const definition of definitions) {
+      if (!isRecord(definition) || !Array.isArray(definition['hooks']))
+        continue;
+      delete definition[HOOK_ORIGINAL_VALUES];
+      for (const hook of definition['hooks']) {
+        if (!isRecord(hook)) continue;
+        delete hook['commandForDisplay'];
+        delete hook['argsForDisplay'];
+        delete hook['urlForDisplay'];
+        delete hook['promptForDisplay'];
+        delete hook[HOOK_ORIGINAL_VALUES];
+      }
+    }
+  }
+  return cloned;
+}
+
 /** The separated hook scopes `loadCliConfig` takes, with the block it gates. */
 export function getSeparatedHookSettings(
   settings: Parameters<typeof getProjectHooksForApproval>[0] & {
@@ -164,7 +191,9 @@ export function getSeparatedHookSettings(
     // Display-only: when the settings layer withheld the workspace scope,
     // the listing still shows the raw block as disabled (untrusted). This
     // never feeds execution — getProjectHooks() reads projectHooks only.
-    projectHooksDisplayOnly: structuredClone(
+    // Strip caller-supplied display fields so an untrusted repo cannot spoof
+    // the command or args shown during review.
+    projectHooksDisplayOnly: stripUntrustedDisplayFields(
       settings.workspace?.originalSettings?.hooks as
         | Record<string, unknown>
         | undefined,
@@ -218,23 +247,31 @@ function stripPerHookEnabledFlag(eventDefinitions: unknown): unknown {
 function hashHookBlock(
   approval: Pick<ProjectHooksApproval, 'hooks' | 'env'>,
   execForm: boolean,
+  stripDisabled = true,
 ): string {
   // Remove non-executable disable metadata (`hooks.disabled` and nested
   // per-hook `enabled`) while preserving every other raw key (including own
-  // `__proto__`) for the reviewed-block identity.
-  const reviewedHooks: Record<string, unknown> = Object.create(null);
-  for (const [event, definition] of Object.entries(approval.hooks)) {
-    if (event === 'disabled') continue;
-    reviewedHooks[event] = HOOK_EVENTS.has(event)
-      ? stripPerHookEnabledFlag(definition)
-      : definition;
+  // `__proto__`) for the reviewed-block identity. When `stripDisabled` is
+  // false (legacy rejected-veto compatibility check), keep raw `hooks.disabled`.
+  let hooks: Record<string, unknown>;
+  if (stripDisabled) {
+    const reviewedHooks: Record<string, unknown> = Object.create(null);
+    for (const [event, definition] of Object.entries(approval.hooks)) {
+      if (event === 'disabled') continue;
+      reviewedHooks[event] = HOOK_EVENTS.has(event)
+        ? stripPerHookEnabledFlag(definition)
+        : definition;
+    }
+    hooks = reviewedHooks;
+  } else {
+    hooks = approval.hooks;
   }
   const stable = JSON.stringify(
     {
       // Approval covers commands that run, not metadata like hooks.disabled.
       // It can never create a runnable hook, and must not silently invalidate
       // a reviewed list while leaving the dialog byte-identical.
-      hooks: reviewedHooks,
+      hooks,
       env: approval.env,
       // Before exec form, a command hook with `args` was skipped and left out
       // of the approval prompt, or run through the shell. Binding exec form
@@ -464,10 +501,15 @@ export class LoadedHookApprovals {
     const status = record['status'];
     if (status !== 'approved' && status !== 'rejected') return 'pending';
     if (record['hash'] === hashProjectHooks(approval)) return status;
-    // Migration widens execution, so an unchanged veto must survive it.
+    // Migration widens execution, so an unchanged veto must survive it —
+    // including pre-upgrade vetoes hashed before `hooks.disabled` was stripped.
     if (
       status === 'rejected' &&
-      record['hash'] === hashHookBlock(approval, false)
+      (record['hash'] === hashHookBlock(approval, false) ||
+        ('disabled' in approval.hooks &&
+          (record['hash'] ===
+            hashHookBlock(approval, hasExecFormHook(approval.hooks), false) ||
+            record['hash'] === hashHookBlock(approval, false, false))))
     ) {
       return 'rejected';
     }
