@@ -16526,7 +16526,7 @@ class QwenAgent implements Agent {
               merged.modelProviders,
               providerProtocol,
             );
-            config.setBaseUrlOverrideLayers(reloadedBaseUrlOverrideLayers);
+            config.setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
             if (config !== this.config) updateSubscriptionCatalog(config);
             await config.setImageModel(merged.imageModel);
             configsRefreshed += 1;
@@ -16568,7 +16568,7 @@ class QwenAgent implements Agent {
             await session.reloadModelProvidersFromDisk();
             session
               .getConfig()
-              .setBaseUrlOverrideLayers(reloadedBaseUrlOverrideLayers);
+              .setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
             updateSubscriptionCatalog(session.getConfig());
             configsRefreshed += 1;
           } catch {
@@ -16634,7 +16634,7 @@ class QwenAgent implements Agent {
           newMerged,
           this.argv.openaiBaseUrl,
         );
-        this.config.setBaseUrlOverrideLayers(reloadedBaseUrlOverrideLayers);
+        this.config.setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
         // Apply the reloaded gate to live sessions unconditionally. A
         // merged↔merged diff against `oldMerged` is unreliable here:
         // `this.settings` is a replaceable "latest loaded" cache that many
@@ -16676,7 +16676,7 @@ class QwenAgent implements Agent {
         const results = await Promise.allSettled(
           sessions.map(async ([id, session]) => {
             const config = session.getConfig();
-            config.setBaseUrlOverrideLayers(reloadedBaseUrlOverrideLayers);
+            config.setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
             if (hookFailures.has(config)) {
               skipped.push(id);
               return;
@@ -16770,7 +16770,7 @@ class QwenAgent implements Agent {
               try {
                 await applyHotReloadModelSwitch(config, reloadSwitch);
                 session.reloadReasoningSelection();
-                session.notifyModelUpdated();
+                session.notifyModelUpdated?.();
               } catch (err) {
                 debugLogger.warn(
                   `reload: switchModel failed for session ${id}: ${err}`,
