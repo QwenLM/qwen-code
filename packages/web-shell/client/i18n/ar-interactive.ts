@@ -13,6 +13,13 @@ import { OAUTH_SESSION_MESSAGES_AR } from '../components/oauth-session-messages.
  */
 export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   ...OAUTH_SESSION_MESSAGES_AR,
+  'runningCommands.history.succeeded': (v) => `نجح: ${v?.count}`,
+  'runningCommands.history.failed': (v) => `فشل: ${v?.count}`,
+  'runningCommands.history.cancelled': (v) => `أُلغي: ${v?.count}`,
+  'runningCommands.history.unknown': (v) => `غير معروف: ${v?.count}`,
+  'runningCommands.history.first': 'الانتقال إلى أول أمر فشل',
+  'runningCommands.history.poll': (v) =>
+    `مرات الانتظار: ${v?.waits} · عمليات الفحص: ${v?.checks}`,
   'subscription.entryTitle': 'حساب Qwen مع اشتراك',
   'subscription.entryDescription':
     'افتح Qwen Code + Agent مع باقة Plus/Pro عبر chat.qwen.ai',
