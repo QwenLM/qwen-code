@@ -19,6 +19,7 @@ import {
   fetchPullRequestByReference,
   fetchRemoteWebUrl,
   getDefaultBranch,
+  readGitHubPullRequestTemplate,
   type FetchGitHubPullRequestFilesResult,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
@@ -44,6 +45,7 @@ vi.mock(
     fetchPullRequestByReference: vi.fn(),
     fetchRemoteWebUrl: vi.fn(),
     getDefaultBranch: vi.fn(),
+    readGitHubPullRequestTemplate: vi.fn(),
   }),
 );
 
@@ -59,6 +61,9 @@ const createGitHubPullRequestMock = vi.mocked(createGitHubPullRequest);
 const fetchGitHubPullRequestsMock = vi.mocked(fetchGitHubPullRequests);
 const fetchGitHubPullRequestFilesMock = vi.mocked(fetchGitHubPullRequestFiles);
 const getDefaultBranchMock = vi.mocked(getDefaultBranch);
+const readGitHubPullRequestTemplateMock = vi.mocked(
+  readGitHubPullRequestTemplate,
+);
 const fetchPullRequestByReferenceMock = vi.mocked(fetchPullRequestByReference);
 const fetchRemoteWebUrlMock = vi.mocked(fetchRemoteWebUrl);
 
@@ -527,6 +532,232 @@ describe('workspace GitHub PR routes', () => {
       },
       undefined,
     );
+  });
+
+  it('forwards draft boolean and rejects non-boolean draft with 400 on PR create', async () => {
+    createGitHubPullRequestMock.mockResolvedValue({
+      kind: 'ok',
+      url: 'https://github.com/o/r/pull/44',
+      number: 44,
+    });
+    const app = express();
+    app.use(express.json());
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: registry([runtime('primary', '/work/main', true)]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+
+    const bad = await request(app)
+      .post('/workspaces/primary/github/prs/create')
+      .send({ title: 'Bad draft', draft: 'true' });
+    expect(bad.status).toBe(400);
+    expect(bad.body).toEqual({ error: 'draft must be a boolean' });
+    expect(createGitHubPullRequestMock).not.toHaveBeenCalled();
+
+    const ok = await request(app)
+      .post('/workspaces/primary/github/prs/create')
+      .send({ title: 'Draft thing', draft: true });
+    expect(ok.status).toBe(201);
+    expect(createGitHubPullRequestMock).toHaveBeenCalledWith(
+      '/work/main',
+      {
+        title: 'Draft thing',
+        body: undefined,
+        base: undefined,
+        head: undefined,
+        draft: true,
+      },
+      undefined,
+    );
+  });
+
+  it('returns the repository PR template or null for a trusted workspace and enforces trust/generation gates', async () => {
+    readGitHubPullRequestTemplateMock
+      .mockResolvedValueOnce('## Summary\n\n## Tests')
+      .mockResolvedValueOnce(null);
+    const generationGuard = createWorkspaceGenerationGuard();
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: registry([
+        { ...runtime('primary', '/work/main', true), generationGuard },
+        runtime('untrusted', '/work/untrusted', false),
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+
+    const found = await request(app).get(
+      '/workspaces/primary/github/pr-template',
+    );
+    expect(found.status).toBe(200);
+    expect(found.body).toEqual({
+      v: 1,
+      workspaceCwd: '/work/main',
+      template: '## Summary\n\n## Tests',
+    });
+    expect(readGitHubPullRequestTemplateMock).toHaveBeenCalledWith(
+      '/work/main',
+    );
+
+    const absent = await request(app).get(
+      '/workspaces/primary/github/pr-template',
+    );
+    expect(absent.status).toBe(200);
+    expect(absent.body).toEqual({
+      v: 1,
+      workspaceCwd: '/work/main',
+      template: null,
+    });
+
+    const untrusted = await request(app).get(
+      '/workspaces/untrusted/github/pr-template',
+    );
+    expect(untrusted.status).toBe(403);
+    expect(untrusted.body.code).toBe('untrusted_workspace');
+
+    const unknown = await request(app).get(
+      '/workspaces/missing/github/pr-template',
+    );
+    expect(unknown.status).toBe(400);
+    expect(unknown.body.code).toBe('workspace_mismatch');
+
+    const outside = await request(app)
+      .get('/workspaces/primary/github/pr-template')
+      .query({ cwd: '/etc' });
+    expect(outside.status).toBe(400);
+    expect(outside.body.error).toBe('invalid_cwd');
+
+    generationGuard.close();
+    const closed = await request(app).get(
+      '/workspaces/primary/github/pr-template',
+    );
+    expect(closed.status).toBe(503);
+    expect(closed.body.code).toBe('workspace_runtime_unavailable');
+  });
+
+  it('returns 503 if the generation guard closes while the PR template is being read', async () => {
+    const generationGuard = createWorkspaceGenerationGuard();
+    readGitHubPullRequestTemplateMock.mockImplementationOnce(async () => {
+      generationGuard.close();
+      return '## Late Template';
+    });
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: registry([
+        { ...runtime('primary', '/work/main', true), generationGuard },
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+
+    const res = await request(app).get(
+      '/workspaces/primary/github/pr-template',
+    );
+
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('workspace_runtime_unavailable');
+  });
+
+  it('reads the PR template from an owned managed-worktree cwd instead of the workspace root', async () => {
+    const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-template-wt-'));
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-template-home-'));
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    };
+    try {
+      execFileSync('git', ['init', '-b', 'main'], {
+        cwd: wsDir,
+        env: gitEnv,
+        stdio: 'ignore',
+      });
+      fs.writeFileSync(path.join(wsDir, 'README.md'), 'hi\n');
+      execFileSync('git', ['add', 'README.md'], {
+        cwd: wsDir,
+        env: gitEnv,
+        stdio: 'ignore',
+      });
+      execFileSync(
+        'git',
+        ['-c', 'commit.gpgsign=false', 'commit', '-m', 'init'],
+        { cwd: wsDir, env: gitEnv, stdio: 'ignore' },
+      );
+      const wtDir = path.join(wsDir, '.qwen', 'worktrees', 'wt-template');
+      fs.mkdirSync(path.dirname(wtDir), { recursive: true });
+      execFileSync('git', ['worktree', 'add', '-b', 'wt-template', wtDir], {
+        cwd: wsDir,
+        env: gitEnv,
+        stdio: 'ignore',
+      });
+      const realWsDir = fs.realpathSync(wsDir);
+      const realWtDir = fs.realpathSync(wtDir);
+      const wtSessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const wtRuntimeEnv = {
+        ...process.env,
+        HOME: tmpHome,
+        QWEN_RUNTIME_DIR: tmpHome,
+      };
+      const wtRuntime = {
+        ...runtime('primary', realWsDir, true, wtRuntimeEnv),
+        bridge: {
+          publishWorkspaceEvent: vi.fn(),
+          getSessionExecutionSnapshot: (id: string) =>
+            id === wtSessionId
+              ? {
+                  sessionId: id,
+                  workspaceCwd: realWsDir,
+                  worktree: { path: realWtDir },
+                }
+              : { sessionId: id, workspaceCwd: realWsDir },
+        } as unknown as AcpSessionBridge,
+      } as WorkspaceRuntime;
+      const sidecarPath =
+        createWorkspaceRuntimeSessionService(wtRuntime).getWorktreeSessionPath(
+          wtSessionId,
+        );
+      fs.mkdirSync(path.dirname(sidecarPath), { recursive: true });
+      fs.writeFileSync(
+        sidecarPath,
+        JSON.stringify({ worktreePath: realWtDir }),
+      );
+      fs.writeFileSync(
+        path.join(realWtDir, WORKTREE_SESSION_FILE),
+        `${wtSessionId}\n`,
+      );
+      readGitHubPullRequestTemplateMock.mockResolvedValueOnce(
+        '## Worktree Template',
+      );
+      const app = express();
+      registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+        workspaceRegistry: registry([wtRuntime]),
+        sendBridgeError,
+        mutate: passthroughMutate,
+      });
+
+      const res = await request(app)
+        .get('/workspaces/primary/github/pr-template')
+        .query({ cwd: realWtDir, sessionId: wtSessionId });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        v: 1,
+        workspaceCwd: realWsDir,
+        template: '## Worktree Template',
+      });
+      expect(readGitHubPullRequestTemplateMock).toHaveBeenCalledWith(realWtDir);
+      expect(readGitHubPullRequestTemplateMock).not.toHaveBeenCalledWith(
+        realWsDir,
+      );
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+      fs.rmSync(wsDir, { recursive: true, force: true });
+    }
   });
 
   it('returns the default branch for a trusted workspace', async () => {

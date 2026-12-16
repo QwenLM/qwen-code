@@ -263,6 +263,7 @@ function isWorkspaceVoiceTranscriptionAvailable(
         skipLoadEnvironment: skipLoadEnvironment || !workspaceTrusted,
         skipWorkspaceSettings: !workspaceTrusted,
         workspaceTrusted,
+        preserveInvalidWorkspaceSettings: true,
       }),
       { env },
     );
