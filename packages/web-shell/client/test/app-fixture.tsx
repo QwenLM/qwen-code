@@ -3044,7 +3044,11 @@ function mockComponent(path: string, exportName: string): void {
 
 vi.doMock('../components/ComposerTaskChips', async () => {
   const React = await import('react');
+  const actual = await vi.importActual<
+    typeof import('../components/ComposerTaskChips')
+  >('../components/ComposerTaskChips');
   return {
+    ...actual,
     ComposerTaskChips: React.forwardRef(function ComposerTaskChips(props: {
       tasks: readonly DaemonSessionTaskWithWorkflowStatus[];
       includeAgents: boolean;

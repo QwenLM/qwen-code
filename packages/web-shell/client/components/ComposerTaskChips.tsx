@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useId,
   useImperativeHandle,
@@ -7,9 +8,11 @@ import {
   useMemo,
   useRef,
   useState,
+  type Dispatch,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
+  type SetStateAction,
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -38,6 +41,7 @@ import {
   type ComposerTaskChipKind,
 } from '../utils/composerTasks';
 import {
+  cancelComposerTask,
   canStopComposerTask,
   formatComposerTaskDuration,
   getComposerTaskTitle,
@@ -51,6 +55,17 @@ import styles from './ComposerTaskChips.module.css';
 export interface ComposerTaskChipsHandle {
   /** Focus the first chip; false when there is none to focus. */
   focus(): boolean;
+}
+
+export function useCancelComposerTask(
+  actions: Parameters<typeof cancelComposerTask>[0],
+  setTasksRefresh: Dispatch<SetStateAction<number>>,
+): (task: ComposerChipTask) => Promise<void> {
+  return useCallback(
+    (task: ComposerChipTask) =>
+      cancelComposerTask(actions, task, () => setTasksRefresh((v) => v + 1)),
+    [actions, setTasksRefresh],
+  );
 }
 
 export interface ComposerTaskChipsProps {

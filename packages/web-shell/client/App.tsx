@@ -230,7 +230,6 @@ import {
 import { useModelRefresh } from './hooks/useModelRefresh';
 import { BackgroundStatusHost } from './components/BackgroundStatusHost';
 import { SessionDetailsHost } from './components/SessionDetailsHost';
-import { cancelComposerTask } from './components/composer/composerTaskHelpers';
 import { WorkflowDetailsProvider } from './workflowDetailsContext';
 import { createToolRevealStore, ToolRevealProvider } from './toolRevealContext';
 import { findMonitorTaskForTool } from './utils/monitorTasks';
@@ -329,6 +328,7 @@ import {
 import type { AttachmentPreviewRequest } from './adapters/messageTypes';
 import {
   ComposerTaskChips,
+  useCancelComposerTask,
   type ComposerTaskChipsHandle,
 } from './components/ComposerTaskChips';
 import { ComposerUsageStats } from './components/ComposerUsageStats';
@@ -24390,12 +24390,9 @@ export function App({
     },
     [expandMobileComposerIfCollapsed],
   );
-  const handleCancelComposerTask = useCallback(
-    (task: ComposerChipTask) =>
-      cancelComposerTask(sessionActions, task, () =>
-        setBackgroundTasksRefreshTrigger((v) => v + 1),
-      ),
-    [sessionActions],
+  const handleCancelComposerTask = useCancelComposerTask(
+    sessionActions,
+    setBackgroundTasksRefreshTrigger,
   );
   const handleCanScrollToBottomChange = useCallback(
     (canScrollToBottom: boolean) => {
