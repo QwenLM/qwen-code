@@ -9,7 +9,10 @@ import { createHash } from 'node:crypto';
 import { closeSync, openSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
+import {
+  writeStderrLine,
+  writeStdoutLine,
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { parseAllowOriginPatterns } from './auth.js';
 import {
   HOSTED_HARNESS_HEALTH_FILENAME,

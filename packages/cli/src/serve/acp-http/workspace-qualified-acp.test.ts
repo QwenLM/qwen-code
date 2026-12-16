@@ -26,7 +26,7 @@ import { ClientMcpSenderRegistry } from './client-mcp-sender-registry.js';
 import { WorkspaceRememberTaskLane } from '../workspace-remember.js';
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
@@ -36,7 +36,9 @@ import { countSseStream, getSseOccupancy } from '../sse-occupancy.js';
 
 const setupGithubMock = vi.hoisted(() => vi.fn());
 
-vi.mock('../../utils/stdioHelpers.js', () => ({ writeStderrLine: vi.fn() }));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStderrLine: vi.fn(),
+}));
 vi.mock('../../services/setup-github.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../services/setup-github.js')>()),
   setupGithub: setupGithubMock,

@@ -2944,6 +2944,25 @@ describe('extractContextFilename (#4297 fold-in 7 P2-1 helper)', () => {
 });
 
 describe('subSessionConcurrencyCapsFromSettings', () => {
+  it.each([1, 2, 100])('passes through depth %i', (maxSubSessionDepth) => {
+    expect(
+      subSessionConcurrencyCapsFromSettings({ maxSubSessionDepth }),
+    ).toEqual({ maxSubSessionDepth });
+  });
+
+  it.each([0, -1, 1.5, '2', 101, Infinity])(
+    'rejects depth %s',
+    (maxSubSessionDepth) => {
+      const warn = vi.fn();
+      expect(
+        subSessionConcurrencyCapsFromSettings({ maxSubSessionDepth }, warn),
+      ).toEqual({});
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('maxSubSessionDepth'),
+      );
+    },
+  );
+
   it('passes through positive integer caps', () => {
     expect(
       subSessionConcurrencyCapsFromSettings({

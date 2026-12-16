@@ -19,7 +19,7 @@ import {
   runWithDaemonTelemetryContext,
 } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import type { Application, Request, Response } from 'express';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { resolveWriterIdleBudgetMs } from '../daemon-status.js';
 import { errorMessage } from '../server/error-response.js';
 import {
