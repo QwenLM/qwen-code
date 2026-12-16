@@ -1,6 +1,13 @@
 import { ruPlural } from './utils/plural.js';
 import { WORKSPACE_HOOKS_MESSAGES_RU } from './components/dialogs/workspace-hooks-messages.js';
 
+const prFixAll =
+  'Устрани все проблемы, включая конфликты, сбои CI на текущем HEAD, открытые замечания ревью, запросы на изменения и комментарии, требующие действий.';
+
+function prFixPrompt(url: string | number | undefined, task: string) {
+  return `Проверь текущее состояние и исходную ветку PR ${url ?? ''}. ${task} Только после успешной проверки закоммить необходимые изменения и отправь их в исходную ветку. Не вливай PR и не публикуй комментарии.`;
+}
+
 export const RU_PART3: Record<
   string,
   string | ((vars?: Record<string, string | number>) => string)
@@ -432,6 +439,40 @@ export const RU_PART3: Record<
   'watchManagement.ended': 'Завершены',
   'watchManagement.search': 'Номер, репозиторий или название сеанса',
   'watchManagement.noResults': 'Нет совпадений',
+  'prSuggestion.conflict': (v) =>
+    `PR #${v?.number ?? ''}: Решить конфликты и запушить`,
+  'prSuggestion.conflictPrompt': (v) =>
+    prFixPrompt(v?.url, 'Разреши конфликты слияния.'),
+  'prSuggestion.ci': (v) => `PR #${v?.number ?? ''}: Исправить CI и запушить`,
+  'prSuggestion.ciPrompt': (v) =>
+    prFixPrompt(v?.url, 'Исправь только сбои CI на текущем HEAD.'),
+  'prSuggestion.review': (v) =>
+    `PR #${v?.number ?? ''}: Учесть ревью и запушить`,
+  'prSuggestion.reviewPrompt': (v) =>
+    prFixPrompt(v?.url, 'Разбери нерешённые замечания в обсуждениях ревью.'),
+  'prSuggestion.changes': (v) =>
+    `PR #${v?.number ?? ''}: Внести правки и запушить`,
+  'prSuggestion.changesPrompt': (v) =>
+    prFixPrompt(
+      v?.url,
+      'Обработай актуальные запросы на изменения от ревьюеров.',
+    ),
+  'prSuggestion.comment': (v) =>
+    `PR #${v?.number ?? ''}: Разобрать новые комментарии`,
+  'prSuggestion.commentPrompt': (v) =>
+    `Проверь текущее состояние PR ${v?.url ?? ''} и проанализируй только новые комментарии. Только чтение: ничего не меняй локально или удалённо.`,
+  'prSuggestion.all': (v) => `PR #${v?.number ?? ''}: Исправить всё и запушить`,
+  'prSuggestion.allPrompt': (v) => prFixPrompt(v?.url, prFixAll),
+  'prSuggestion.analyze': (v) => `PR #${v?.number ?? ''}: Сводка проблем`,
+  'prSuggestion.analyzePrompt': (v) =>
+    `Проверь текущее состояние PR ${v?.url ?? ''} и только составь сводку нерешённых проблем. Только чтение: ничего не меняй локально или удалённо.`,
+  'prSuggestion.deep': (v) =>
+    `PR #${v?.number ?? ''}: Исправить, тщательно проверить и запушить`,
+  'prSuggestion.deepPrompt': (v) =>
+    prFixPrompt(
+      v?.url,
+      `${prFixAll} Проведи несколько раундов аудита без заданного направления и состязательного аудита, исправляя проблемы до стабилизации результата. Проверь всё в реальной локальной среде.`,
+    ),
   'prLinks.bound': 'Привязано',
   'prLinks.verify': 'Наблюдение Verify',
   'prLinks.unknown': 'Неизвестно',

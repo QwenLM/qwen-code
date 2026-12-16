@@ -3,6 +3,13 @@ import { arPlural } from '../utils/plural.js';
 import type { ArMessageValue } from './ar-transcript.js';
 import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
 
+const prFixAll =
+  'عالج جميع المشاكل، بما فيها التعارضات وإخفاقات CI على HEAD الحالي وملاحظات المراجعة العالقة وطلبات التعديل والتعليقات التي تتطلب إجراءً.';
+
+function prFixPrompt(url: string | number | undefined, task: string) {
+  return `تحقق من الحالة الحالية والفرع المصدر لطلب السحب ${url ?? ''}. ${task} بعد نجاح التحقق فقط، ثبّت التغييرات اللازمة وادفعها إلى الفرع المصدر. لا تدمج طلب السحب ولا تنشر تعليقات.`;
+}
+
 /**
  * Arabic translations for interactive Web Shell surfaces (composers, panels,
  * dialogs, settings, sidebar, and management screens).
@@ -1894,6 +1901,36 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'watchManagement.ended': 'منتهية',
   'watchManagement.search': 'ابحث بالرقم أو المستودع أو عنوان الجلسة',
   'watchManagement.noResults': 'لا توجد مراقبات مطابقة',
+  'prSuggestion.conflict': (v) => `PR #${v?.number ?? ''}: حل التعارضات والدفع`,
+  'prSuggestion.conflictPrompt': (v) =>
+    prFixPrompt(v?.url, 'حل تعارضات الدمج.'),
+  'prSuggestion.ci': (v) => `PR #${v?.number ?? ''}: إصلاح CI والدفع`,
+  'prSuggestion.ciPrompt': (v) =>
+    prFixPrompt(v?.url, 'أصلح إخفاقات CI على HEAD الحالي فقط.'),
+  'prSuggestion.review': (v) =>
+    `PR #${v?.number ?? ''}: معالجة الملاحظات والدفع`,
+  'prSuggestion.reviewPrompt': (v) =>
+    prFixPrompt(v?.url, 'عالج نقاشات المراجعة التي لم تُحل بعد.'),
+  'prSuggestion.changes': (v) =>
+    `PR #${v?.number ?? ''}: تطبيق التعديلات والدفع`,
+  'prSuggestion.changesPrompt': (v) =>
+    prFixPrompt(v?.url, 'عالج طلبات التعديل القائمة من المراجعين.'),
+  'prSuggestion.comment': (v) =>
+    `PR #${v?.number ?? ''}: تحليل التعليقات الجديدة`,
+  'prSuggestion.commentPrompt': (v) =>
+    `تحقق من الحالة الحالية لطلب السحب ${v?.url ?? ''} وحلّل التعليقات الجديدة فقط. للقراءة فقط، لا تُجرِ أي تغييرات محلية أو عن بُعد.`,
+  'prSuggestion.all': (v) => `PR #${v?.number ?? ''}: إصلاح الكل والدفع`,
+  'prSuggestion.allPrompt': (v) => prFixPrompt(v?.url, prFixAll),
+  'prSuggestion.analyze': (v) => `PR #${v?.number ?? ''}: ملخص المشاكل`,
+  'prSuggestion.analyzePrompt': (v) =>
+    `تحقق من الحالة الحالية لطلب السحب ${v?.url ?? ''} ولخّص المشاكل العالقة فقط. للقراءة فقط، لا تُجرِ أي تغييرات محلية أو عن بُعد.`,
+  'prSuggestion.deep': (v) =>
+    `PR #${v?.number ?? ''}: إصلاح الكل والتحقق المعمّق والدفع`,
+  'prSuggestion.deepPrompt': (v) =>
+    prFixPrompt(
+      v?.url,
+      `${prFixAll} أجرِ عدة جولات من التدقيق المفتوح دون اتجاه مسبق والتدقيق بمنظور الخصم، وأصلح المشاكل حتى تستقر النتائج. تحقّق في بيئة محلية حقيقية.`,
+    ),
   'prLinks.bound': 'مرتبط',
   'prLinks.verify': 'مراقبة Verify',
   'prLinks.unknown': 'غير معروف',
