@@ -1027,6 +1027,7 @@ export class McpTransportPool {
       // the catch BEFORE these state writes can happen; if the
       // background IIFE eventually settles, its return value is
       // discarded by the rejected `await runWithTimeout(...)`.
+      const discoveryStartedAt = Date.now();
       const timeoutMs = discoveryTimeoutFor(cfg);
       const snap = await runWithTimeout(
         (async () => {
@@ -1041,6 +1042,7 @@ export class McpTransportPool {
           // different runtime trust state).
           return client.discoverAndReturn(this.cliConfig, {
             applyConfigFilters: false,
+            discoveryStartedAt,
           });
         })(),
         timeoutMs,
@@ -1263,6 +1265,7 @@ export class McpTransportPool {
       // prior "avoid double-registration" rationale is obsolete
       // `view.applyTools` calls `removeMcpToolsByServer(serverName)`
       // first, so the snapshot path is idempotent.
+      const discoveryStartedAt = Date.now();
       const snap = await runWithTimeout(
         (async () => {
           await client.connect();
@@ -1272,6 +1275,7 @@ export class McpTransportPool {
           // unpooled through attach's snapshot-replay).
           return await client.discoverAndReturn(this.cliConfig, {
             applyConfigFilters: false,
+            discoveryStartedAt,
           });
         })(),
         timeoutMs,
