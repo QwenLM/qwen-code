@@ -89,8 +89,11 @@ it('shows provider and tag separators without rendering address-like names', () 
               _meta: {
                 modelHistory: [
                   { name: 'http://secret.example/v1' },
+                  { name: 'http:/secret.example/v1' },
                   { name: '//host/share' },
                   { name: '10.0.0.1' },
+                  { name: '10.0.0.1/v1' },
+                  { name: '2001:db8::abcd' },
                   route,
                   tagged,
                 ],
@@ -108,6 +111,7 @@ it('shows provider and tag separators without rendering address-like names', () 
   expect(container.innerHTML).not.toContain('secret.example');
   expect(container.innerHTML).not.toContain('//host');
   expect(container.innerHTML).not.toContain('10.0.0.1');
+  expect(container.innerHTML).not.toContain('db8');
 });
 
 it('uses only contiguous Managed revisions from this session and deduplicates replay', () => {

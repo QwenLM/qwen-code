@@ -124,4 +124,53 @@ describe('session model history recording', () => {
       authType: 'openai',
     });
   });
+
+  it('does not resurrect a dropped previous binding when reattaching session_model metadata', async () => {
+    const config = makeConfig();
+    const recorder = new ChatRecordingService(config, undefined, false);
+    const args = { file_path: '/repo/a.ts' };
+    recorder.recordUserMessage([{ text: 'ask' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ functionCall: { id: 'call-1', name: 'edit', args } }],
+    });
+    await recorder.recordSessionModel(
+      { modelId: 'model-b', authType: 'openai' },
+      { modelId: 'model-a', authType: 'openai' },
+    );
+    await recorder.flush();
+    expect(recorder.getModelHistory().map((row) => row.modelId)).toEqual([
+      'model-a',
+      'model-b',
+    ]);
+
+    const restored = await recorder.restoreToolBranch({
+      sessionId: SESSION_ID,
+      originalCallId: 'call-1',
+      name: 'edit',
+      args,
+      execution: { callId: 'call-2', name: 'edit', args },
+      responseParts: [
+        {
+          functionResponse: {
+            id: 'call-2',
+            name: 'edit',
+            response: { output: 'new' },
+          },
+        },
+      ],
+      toolCallResult: {
+        callId: 'call-2',
+        status: 'success',
+        resultDisplay: 'updated',
+      },
+      truncatedCount: 1,
+      survivingFileHistorySnapshots: [],
+      isCurrent: () => true,
+    });
+    expect(restored).toBe(true);
+    expect(recorder.getModelHistory().map((row) => row.modelId)).toEqual([
+      'model-b',
+    ]);
+  });
 });

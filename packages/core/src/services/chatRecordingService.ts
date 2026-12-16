@@ -4778,6 +4778,9 @@ export class ChatRecordingService {
             ? { modelHistoryTurnCount: this.turnParentUuids.length }
             : {}),
         };
+        if (record.subtype === 'session_model') {
+          delete reattached.previousSessionModel;
+        }
         await strict(reattached);
         if (record.subtype === 'session_model') {
           appendModelHistory(this.modelHistory, reattached);
