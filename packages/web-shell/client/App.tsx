@@ -28711,11 +28711,10 @@ export function App({
                           : undefined
                       }
                       {...artifactsHeaderEntry}
+                      onOpenMobileSettings={hasLeadingQrAction ? handleOpenLocalControlSettings : undefined}
                       renderLeadingAction={
-                        (compactShell && headerPrSession) || hasLeadingQrAction
+                        compactShell && headerPrSession
                           ? (actionClassName) => (
-                              <>
-                                {compactShell && headerPrSession ? (
                                   <SessionPrHeaderStatus
                                     key={headerPrSession.sessionId}
                                     session={headerPrSession}
@@ -28728,16 +28727,6 @@ export function App({
                                     onRefreshPr={headerPrRefreshAction}
                                     onSendSyncFollowUp={sendStackSyncFollowUp}
                                   />
-                                ) : null}
-                                {hasLeadingQrAction ? (
-                                  <LocalControlQrButton
-                                    onOpenSettings={
-                                      handleOpenLocalControlSettings
-                                    }
-                                    className={actionClassName}
-                                  />
-                                ) : null}
-                              </>
                             )
                           : undefined
                       }
