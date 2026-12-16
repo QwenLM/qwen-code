@@ -19,12 +19,12 @@
 
 1. 在零静默数据丢失风险的前提下，安全、确定性地回收 `<runtimeBaseDir>/projects/` 下的空项目目录树。
 2. 在 `<runtimeBaseDir>/tmp/` 中回收空的 `tool-results/` 与空的 SHA-256 `<hash>/` 目录，并同时统计 `bytesFreed`（释放字节数）与 `dirsRemoved`（移除目录数）。
-3. 将空项目目录回收接入交互式后台 housekeeping 管道（`startBackgroundHousekeeping`），不新增用户配置项或 CLI 子命令。
+3. 将空项目目录回收接入后台 housekeeping 自动执行，不新增用户配置项或 CLI 子命令。当前存在两个触发面：交互式 `startBackgroundHousekeeping` 管道，以及 serve daemon 自身的 housekeeping/cleanup 轮次。
 4. 保持每次扫描在并发度、子树深度与单项目子树节点数方面有界。
 
 ## 非目标与范围边界
 
-- **仅在交互式后台维护管道触发：** 空项目目录回收运行于受 `config.isInteractive()` 门控的 `startBackgroundHousekeeping`（与 `file-history`、`debug-logs`、`subagents` 范围一致）。headless、ACP 与仅 serve 主机不会触发此清理；同一运行目录下共享的 `<runtimeBaseDir>/projects/` 积压会在下一次交互式会话中被回收，非交互模式覆盖作为后续跟进项。
+- **触发面（本设计落地后已更新）：** 最初的切片只接入交互式 `startBackgroundHousekeeping` 管道，它受 `config.isInteractive()` 门控（与 `file-history`、`debug-logs`、`subagents` 一致）。此后 daemon 侧的 housekeeping 与 cleanup 已独立落地并调用同样这两个入口，因此仅 serve 主机现已被覆盖：`packages/cli/src/serve/daemon-housekeeping.ts` 调用 `cleanupEmptyProjectDirs()`（传入 `AbortSignal`，使退出能在后续检查或删除之前停止本轮扫描），`packages/cli/src/serve/daemon-cleanup.ts` 调用 `cleanupOldToolResults()`，后者另支持 `dryRun` 预览并用 `completed` 报告枚举失败。这些调用方侧能力归 daemon housekeeping 工作所有，不属本回收设计；此处记录它们以保持范围声明准确。
 - **不删除任何非空项目目录：** 只要项目目录子树内存在任意文件、符号链接、FIFO、socket 或元数据文件（如 `.jsonl` 转录、`meta.json`、`extract-cursor.json`、`session-transcript-cursor-key`、`*.runtime.json`、`workflows/*.json`），一律不删除。清理非空转录或元数据需要显式用户命令与保留策略，不在本次范围内。
 - **不反向解析目录 slug：** `sanitizeCwd()` 是有损且非单射编码；清理逻辑绝不解析目录名去猜测源工作区路径。
 - **不对 `/tmp` 前缀做区别对待：** 用户的真实工作区也可能位于 `/tmp/...` 下。所有项目目录按统一规则评估，不按路径前缀区分。
@@ -51,7 +51,7 @@
 
 ### 2. `~/.qwen/tmp` 空哈希目录回收与字节统计（`packages/core/src/utils/toolResultCleanup.ts`）
 
-扩展 `cleanupOldToolResults(globalTempDir, maxAgeMs)`：
+扩展 `cleanupOldToolResults(globalTempDir, maxAgeMs)`（daemon 调用方此后新增了携带 `dryRun` 的第三个 `options` 参数，见上文触发面说明）：
 
 - 在 `CleanupResult` 中新增 `dirsRemoved: number`，与既有 `filesDeleted`、`bytesFreed`、`errors` 一并统计，并在产生清理时同时记录 `bytesFreed` 与 `dirsRemoved`。
 - 对非法 `maxAgeMs`（`!Number.isFinite(maxAgeMs) || maxAgeMs < 0`）执行 fail-closed 直接返回。
@@ -63,7 +63,7 @@
 
 在 `packages/cli/src/services/housekeeping/scheduler.ts` 的交互式串行 `runHousekeeping` 管道中接入 `empty-projects-cleanup`：
 
-- 仅在交互式会话中运行（`startBackgroundHousekeeping` 受 `config.isInteractive()` 门控，与 `file-history`、`debug-logs`、`subagents` 一致）。
+- 本管道仅在交互式会话中运行（`startBackgroundHousekeeping` 受 `config.isInteractive()` 门控，与 `file-history`、`debug-logs`、`subagents` 一致）。非交互覆盖来自上文所述的独立 daemon housekeeping/cleanup 调用方，而非本管道。
 - 通过 `runThrottledOnce` 按 `projectsDir` 维度每 24 小时最多执行一次，节流标记文件位于 `Storage.getGlobalQwenDir()` 下，命名为 `.empty-projects-cleanup-<sha256-16>`。
 - 将该标记纳入 `getFirstPassDelay()` 追赶检测列表，使已有积压的主机在启动后 60 秒即可触发首次清理，而不必等待 10 分钟。
 - 截止时间取 `new Date(Math.max(cutoffDate.getTime(), Date.now() - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS))`：默认 `cleanupPeriodDays = 30` 时回收超过 24 小时的零文件空目录，而 `cleanupPeriodDays = 0` 时钳制为 1 小时。

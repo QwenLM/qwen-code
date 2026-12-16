@@ -7,7 +7,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { safeRealpath, verifyNoSymlinkAncestors } from './fs-safety.js';
 
 describe('fs-safety', () => {
@@ -20,6 +20,7 @@ describe('fs-safety', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
   });
@@ -40,12 +41,19 @@ describe('fs-safety', () => {
 
   describe('verifyNoSymlinkAncestors', () => {
     it('accepts a real nested directory and a legitimate ..-prefixed child name', async () => {
+      // Depth-1 is the primary production shape (a project dir directly under
+      // the managed root), where the resolved parent equals the resolved root.
+      const direct = path.join(root, 'direct-child');
+      fs.mkdirSync(direct);
       const nested = path.join(root, 'a', 'b');
       fs.mkdirSync(nested, { recursive: true });
       const dotDotNamed = path.join(root, '..legit-child', 'chats');
       fs.mkdirSync(dotDotNamed, { recursive: true });
       const realRoot = fs.realpathSync(root);
 
+      await expect(
+        verifyNoSymlinkAncestors(root, realRoot, direct),
+      ).resolves.toBe('ok');
       await expect(
         verifyNoSymlinkAncestors(root, realRoot, nested),
       ).resolves.toBe('ok');
@@ -94,10 +102,17 @@ describe('fs-safety', () => {
         ),
       ).resolves.toBe('unsafe');
 
-      // Intermediate component swapped for a symlink: the leaf still resolves
-      // to a real directory through the link, so only the per-component lstat
-      // walk can reject it.
-      fs.symlinkSync(externalTree, path.join(root, 'swapped'));
+      // Intermediate component swapped for a symlink pointing at a decoy
+      // INSIDE the managed root: the leaf still resolves to a real directory
+      // through the link and realpath parent containment passes, so only the
+      // per-component lstat walk can reject it. An out-of-root target would be
+      // rejected by containment alone and could not pin the walk.
+      const inRootDecoy = path.join(root, 'decoy-tree');
+      fs.mkdirSync(path.join(inRootDecoy, 'archive'), { recursive: true });
+      fs.symlinkSync(inRootDecoy, path.join(root, 'swapped'));
+      expect(fs.realpathSync(path.join(root, 'swapped'))).toBe(
+        fs.realpathSync(inRootDecoy),
+      );
       await expect(
         verifyNoSymlinkAncestors(
           root,
@@ -105,7 +120,7 @@ describe('fs-safety', () => {
           path.join(root, 'swapped', 'archive'),
         ),
       ).resolves.toBe('unsafe');
-      expect(fs.existsSync(path.join(externalTree, 'archive'))).toBe(true);
+      expect(fs.existsSync(path.join(inRootDecoy, 'archive'))).toBe(true);
     });
 
     it('rejects a non-directory component and reports missing for ENOENT', async () => {
@@ -132,20 +147,52 @@ describe('fs-safety', () => {
       ).resolves.toBe('missing');
     });
 
+    // Drives the failure through lstat so the 'error' outcome is asserted on
+    // every platform and under uid 0, where a real chmod 000 would not deny
+    // access. Callers branch on 'error' vs 'missing' differently, so mapping a
+    // non-ENOENT failure to 'missing' must turn this red.
     it('reports error for a non-ENOENT lstat failure on an intermediate component', async () => {
-      if (process.platform === 'win32' || process.getuid?.() === 0) return;
       const locked = path.join(root, 'locked');
       fs.mkdirSync(path.join(locked, 'child'), { recursive: true });
       const realRoot = fs.realpathSync(root);
-      fs.chmodSync(locked, 0o000);
-      try {
-        await expect(
-          verifyNoSymlinkAncestors(root, realRoot, path.join(locked, 'child')),
-        ).resolves.toBe('error');
-      } finally {
-        fs.chmodSync(locked, 0o700);
-      }
+      vi.spyOn(fs.promises, 'lstat').mockRejectedValueOnce(
+        Object.assign(new Error('permission denied'), { code: 'EACCES' }),
+      );
+      await expect(
+        verifyNoSymlinkAncestors(root, realRoot, path.join(locked, 'child')),
+      ).resolves.toBe('error');
     });
+
+    it('still reports missing, not error, for an ENOENT lstat failure', async () => {
+      const realRoot = fs.realpathSync(root);
+      vi.spyOn(fs.promises, 'lstat').mockRejectedValueOnce(
+        Object.assign(new Error('no such file'), { code: 'ENOENT' }),
+      );
+      await expect(
+        verifyNoSymlinkAncestors(root, realRoot, path.join(root, 'vanished')),
+      ).resolves.toBe('missing');
+    });
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+      'reports error for a real kernel EACCES on an intermediate component',
+      async () => {
+        const locked = path.join(root, 'locked-real');
+        fs.mkdirSync(path.join(locked, 'child'), { recursive: true });
+        const realRoot = fs.realpathSync(root);
+        fs.chmodSync(locked, 0o000);
+        try {
+          await expect(
+            verifyNoSymlinkAncestors(
+              root,
+              realRoot,
+              path.join(locked, 'child'),
+            ),
+          ).resolves.toBe('error');
+        } finally {
+          fs.chmodSync(locked, 0o700);
+        }
+      },
+    );
 
     it('rejects a parent whose resolved path escapes the resolved managed root', async () => {
       const nested = path.join(root, 'a', 'b');

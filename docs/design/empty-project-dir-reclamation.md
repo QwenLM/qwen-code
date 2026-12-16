@@ -34,20 +34,28 @@ A census on the host that triggered issue #19600 (2026-12-09) showed:
 2. Reclaim empty `tool-results/` and empty SHA-256 `<hash>/` directories left
    behind under `<runtimeBaseDir>/tmp/` while tracking both `bytesFreed` and
    `dirsRemoved`.
-3. Run empty-project reclamation automatically in interactive background
-   housekeeping (`startBackgroundHousekeeping`) without introducing a new user
-   setting or CLI subcommand.
+3. Run empty-project reclamation automatically from background housekeeping
+   without introducing a new user setting or CLI subcommand. Two trigger
+   surfaces exist today: the interactive `startBackgroundHousekeeping` pipeline
+   and the serve daemon's own housekeeping/cleanup passes.
 4. Keep every sweep bounded in concurrency, subtree depth, and per-project
    subtree node count.
 
 ## Non-Goals and Scope Boundaries
 
-- **Interactive-only housekeeping trigger:** Empty-project reclamation runs
-  from `startBackgroundHousekeeping`, which is gated on `config.isInteractive()`
-  (matching `file-history`, `debug-logs`, and `subagents`). Headless, ACP, and
-  serve-only hosts do not run this pass; the shared `<runtimeBaseDir>/projects/`
-  backlog is reclaimed on the next interactive session in the same runtime dir,
-  and non-interactive coverage is left as a follow-up.
+- **Trigger surfaces (updated after this design landed):** The original slice
+  wired only the interactive `startBackgroundHousekeeping` pipeline, which is
+  gated on `config.isInteractive()` (matching `file-history`, `debug-logs`, and
+  `subagents`). Daemon-side housekeeping and cleanup have since landed
+  independently and call the same two entry points, so serve-only hosts are now
+  covered as well: `packages/cli/src/serve/daemon-housekeeping.ts` calls
+  `cleanupEmptyProjectDirs()` (passing an `AbortSignal` so a shutdown stops the
+  sweep before further inspection or removal), and
+  `packages/cli/src/serve/daemon-cleanup.ts` calls `cleanupOldToolResults()`,
+  which additionally supports a `dryRun` preview and reports `completed` for
+  enumeration failures. Those caller-side features are owned by the daemon
+  housekeeping work, not by this reclamation design; this document records them
+  so the scope statement stays accurate.
 - **No deletion of non-empty project directories:** Any project directory
   containing any file, symlink, FIFO, socket, or metadata artifact (such as
   `.jsonl` transcripts, `meta.json`, `extract-cursor.json`,
@@ -141,7 +149,9 @@ Safety and boundedness invariants:
 
 ### 2. Empty Hash-Directory Reclamation in `~/.qwen/tmp` (`packages/core/src/utils/toolResultCleanup.ts`)
 
-Extend `cleanupOldToolResults(globalTempDir, maxAgeMs)` to:
+Extend `cleanupOldToolResults(globalTempDir, maxAgeMs)` (the daemon caller has
+since added a third `options` argument carrying `dryRun`; see the trigger-surface
+note above) to:
 
 - Add `dirsRemoved: number` to `CleanupResult` alongside `filesDeleted`,
   `bytesFreed`, and `errors`, and log both `bytesFreed` and `dirsRemoved` when
@@ -167,9 +177,11 @@ Extend `cleanupOldToolResults(globalTempDir, maxAgeMs)` to:
 Add `empty-projects-cleanup` to the existing serial interactive
 `runHousekeeping` pipeline in `packages/cli/src/services/housekeeping/scheduler.ts`:
 
-- Runs only for interactive sessions (`startBackgroundHousekeeping` is gated on
-  `config.isInteractive()`, matching `file-history`, `debug-logs`, and
-  `subagents`).
+- This pipeline runs only for interactive sessions
+  (`startBackgroundHousekeeping` is gated on `config.isInteractive()`, matching
+  `file-history`, `debug-logs`, and `subagents`). Non-interactive coverage comes
+  from the separate daemon housekeeping/cleanup callers described above, not
+  from this pipeline.
 - Throttled at most once per 24 hours per `projectsDir` via `runThrottledOnce`
   using a hashed marker `.empty-projects-cleanup-<sha256-16>` under
   `Storage.getGlobalQwenDir()`.
