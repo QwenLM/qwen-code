@@ -1178,8 +1178,8 @@ function ToolbarPopover({
   );
   const dropdownItems = (
     <div
-      data-desktop-model-list={pickerContext && !mobileSheet ? '' : undefined}
       className={`${styles.dropdownList} ${hasRichItems ? styles.dropdownRich : pickerContext ? styles.dropdownCheck : ''}`}
+      data-desktop-model-list={pickerContext && !mobileSheet ? '' : undefined}
     >
       {modelRefresh?.refresh && modelRefresh.error && (
         <div className="flex shrink-0 items-center gap-2 px-2 [overflow-wrap:anywhere]">
