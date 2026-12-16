@@ -144,6 +144,65 @@ describe('bridge session/set_model persistDefault metadata', () => {
     }
   });
 
+  it('clears an older pending intent when a legacy immediate switch is applied', async () => {
+    let finish!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const order: string[] = [];
+    const handle = makeChannel({
+      promptImpl: async () => {
+        order.push('prompt');
+        await turn;
+        return { stopReason: 'end_turn' };
+      },
+      extMethodImpl: async (_method, params) => ({
+        v: 1,
+        sessionId: params['sessionId'],
+        workspaceCwd: WS_A,
+        state: {},
+      }),
+    });
+    Object.assign(handle.agent, {
+      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
+        order.push(req.modelId);
+        return {};
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const { sessionId } = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const pending = async () =>
+        (await bridge.getSessionContextStatus(sessionId)).state[
+          'modelBoundary'
+        ] as { id?: string; modelId?: string };
+      const prompt = bridge.sendPrompt(sessionId, {
+        sessionId,
+        prompt: [{ type: 'text', text: 'test' }],
+      });
+      await vi.waitFor(() => expect(order).toEqual(['prompt']));
+      await bridge.setSessionModel(sessionId, {
+        sessionId,
+        modelId: 'beta',
+        _meta: {
+          modelAtTurnBoundary: true,
+          modelDefaultScope: 'User',
+          [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+        },
+      });
+      await bridge.setSessionModel(sessionId, { sessionId, modelId: 'gamma' });
+      expect((await pending()).id).toBeUndefined();
+      expect(order).toEqual(['prompt', 'gamma']);
+      finish();
+      await prompt;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(order).toEqual(['prompt', 'gamma']);
+    } finally {
+      finish();
+      await bridge.shutdown();
+    }
+  });
+
   it('defaults persistDefault to true on setSessionModel and honors explicit false', async () => {
     const { bridge, setModelCalls } = setupSetModelBridge();
     try {

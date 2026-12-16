@@ -6337,6 +6337,7 @@ export function createSessionControlPlane(
     // wedges the HTTP handler for 10s.
     const transportClosed = getTransportClosedReject(entry);
     const work = entry.modelChangeQueue.then(async () => {
+      entry.modelBoundary.clearPending(entry);
       // A1: mark a bridge-driven model roundtrip so the agent's
       // `current_model_update` extNotification (this path also drives
       // `Session.setModel`, which emits it) is suppressed by the demux —
@@ -15702,6 +15703,7 @@ export function createSessionControlPlane(
       // signal for `unstable_setSessionModel`.
       const transportClosed = getTransportClosedReject(entry);
       const apply = async (track: (call: Promise<unknown>) => void) => {
+        entry.modelBoundary.clearPending(entry);
         // A1: suppress the agent's current_model_update notification (this
         // path drives Session.setModel, which emits it) while the bridge
         // owns the change. Publish the authoritative model_switched INSIDE

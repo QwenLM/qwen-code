@@ -149,6 +149,12 @@ export class ModelTurnBoundary {
     void this.start(apply);
   }
 
+  clearPending(owner: ModelTurnBoundaryOwner) {
+    if (!this.pending) return;
+    this.pending = undefined;
+    this.publish(owner);
+  }
+
   private start(apply: Apply) {
     const work = apply();
     // The model FIFO serializes all writes. Fence prompts on its newest tail,
