@@ -326,6 +326,7 @@ import type {
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
@@ -6035,6 +6036,29 @@ export class DaemonClient {
           );
         }
         return (await res.json()) as DaemonSendMidTurnMessagesNowResult;
+      },
+    );
+  }
+
+  /**
+   * Move a queued message before or after a target. A move is stale if
+   * the message is already on the requested side or either ID has left.
+   * Requires the daemon's `session_mid_turn_reorder` capability.
+   */
+  async reorderMidTurnMessages(
+    sessionId: string,
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
+    opts?: { clientId?: string },
+  ): Promise<DaemonReorderMidTurnMessagesResult> {
+    return await this.jsonRequest<DaemonReorderMidTurnMessagesResult>(
+      `/session/${urlEncode(sessionId)}/mid-turn-messages/reorder`,
+      'POST /session/:id/mid-turn-messages/reorder',
+      {
+        method: 'POST',
+        clientId: opts?.clientId,
+        body: { messageId, targetId, position },
       },
     );
   }
