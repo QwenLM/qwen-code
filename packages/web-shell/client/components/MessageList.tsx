@@ -125,6 +125,7 @@ import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
 import {
   SESSION_TIMELINE_MIN_VISIBLE_ENTRIES,
+  WEB_SHELL_HISTORICAL_MAX_PAGES,
   WEB_SHELL_TRANSCRIPT_RELOAD_BLOCKS,
 } from '../constants/sessions';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
@@ -178,6 +179,7 @@ export interface MessageListProps {
   loadingTranscript?: boolean;
   catchingUp?: boolean;
   hasOlderHistory?: boolean;
+  historyBoundary?: string;
   loadingOlderHistory?: boolean;
   historyCapacityReached?: boolean;
   historyPaginationError?: boolean;
@@ -2906,6 +2908,10 @@ export interface MessageListHandle {
     hit: ConversationSearchHit,
     isCurrent?: () => boolean,
   ) => Promise<boolean | 'cancelled'>;
+  /** Jump to an indexed or provisional turn by ordinal in the daemon viewport. */
+  scrollToTurnOrdinal?: (ordinal: number) => void;
+  /** Read the turn ordinal currently centered in the viewport, if indexed. */
+  getCurrentTurnOrdinal?: () => number | undefined;
   /** Resume bottom-follow mode and scroll to the latest output. */
   scrollToBottom: (behavior?: ScrollBehavior) => void;
 }
@@ -3629,6 +3635,7 @@ export const MessageList = memo(
       loadingTranscript,
       catchingUp,
       hasOlderHistory = false,
+      historyBoundary,
       loadingOlderHistory = false,
       historyCapacityReached = false,
       historyPaginationError = false,
@@ -4538,7 +4545,8 @@ export const MessageList = memo(
       transcriptReloadPaused || frozenViewport;
     const lastUnderfillAutoLoad = useRef<{
       loader: typeof onLoadOlderHistory;
-      totalVirtualSize: number;
+      position: string | number;
+      pages: number;
     } | null>(null);
     const [olderHistoryAnchor, setOlderHistoryAnchor] = useState<{
       scrollHeight: number;
@@ -4607,6 +4615,7 @@ export const MessageList = memo(
       olderHistoryLoadGeneration.current += 1;
       olderHistoryLoadInFlight.current = false;
       olderHistoryRetryBlocked.current = false;
+      lastUnderfillAutoLoad.current = null;
       setOlderHistoryAnchor(null);
     }
 
@@ -6272,34 +6281,46 @@ export const MessageList = memo(
     const loadOlderHistoryIfUnderfilled = useCallback(() => {
       if (
         !hasOlderHistory ||
+        !onLoadOlderHistory ||
         loadingOlderHistory ||
+        historyPaginationError ||
+        olderHistoryLoadInFlight.current ||
+        olderHistoryAnchor?.settled === false ||
         catchingUp ||
         showLoadingSkeleton
       ) {
         return;
       }
       const el = getScrollElement();
-      if (!el || el.scrollHeight > el.clientHeight + 1) return;
-      const previousLoad = lastUnderfillAutoLoad.current;
-      if (
-        previousLoad !== null &&
-        previousLoad.loader === onLoadOlderHistory &&
-        previousLoad.totalVirtualSize === totalVirtualSize
-      ) {
-        olderHistoryRetryBlocked.current = true;
+      if (!el || !el.clientHeight) return;
+      if (el.scrollHeight > el.clientHeight + 1) {
+        lastUnderfillAutoLoad.current = null;
         return;
+      }
+      // A page of timing or lifecycle records advances history without
+      // changing the height of the list.
+      const position = historyBoundary ?? totalVirtualSize;
+      const previousLoad = lastUnderfillAutoLoad.current;
+      const sameLoader = previousLoad?.loader === onLoadOlderHistory;
+      if (sameLoader) {
+        if (previousLoad.position === position) return;
+        if (previousLoad.pages >= WEB_SHELL_HISTORICAL_MAX_PAGES) return;
       }
       lastUnderfillAutoLoad.current = {
         loader: onLoadOlderHistory,
-        totalVirtualSize,
+        position,
+        pages: sameLoader ? previousLoad.pages + 1 : 1,
       };
       void loadOlderHistory();
     }, [
       catchingUp,
       getScrollElement,
       hasOlderHistory,
+      historyBoundary,
+      historyPaginationError,
       loadOlderHistory,
       loadingOlderHistory,
+      olderHistoryAnchor?.settled,
       onLoadOlderHistory,
       showLoadingSkeleton,
       totalVirtualSize,

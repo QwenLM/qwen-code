@@ -101,6 +101,11 @@ import type {
 import { isAskUserPermission } from '../utils/askUserPermission';
 import { isDaemonApprovalMode } from '../utils/sessionPreparation';
 import { isVisibleComposerModel } from '../utils/composerModels';
+import {
+  modelRouteKeys,
+  modelShortcutKey,
+  recordModelSwitch,
+} from './model-shortcuts';
 import { shouldBlockComposerSubmit } from '../utils/composerInputState';
 import { base64ToBlob } from '../utils/base64';
 import {
@@ -2201,15 +2206,29 @@ export function ChatPane({
   const handleTogglePlan = useCallback(() => {
     void setComposerMode(executionMode, !planMode);
   }, [setComposerMode, executionMode, planMode]);
+  const modelRoutes = useMemo(
+    () => modelRouteKeys(connection.models),
+    [connection.models],
+  );
+  const modelShortcutsKey = useMemo(
+    () => modelShortcutKey(modelPickerScope),
+    [modelPickerScope],
+  );
   const handleSelectModel = useCallback(
-    (modelId: string) => {
-      actions
-        .setModel(modelId)
-        .catch((error: unknown) =>
-          reportError(error, 'Failed to switch model'),
-        );
+    async (modelId: string) => {
+      if (!connectionRef.current.sessionId) return false;
+      const owner = sessionOwnerGuard.capture();
+      try {
+        await actions.setModel(modelId);
+        if (!owner.isCurrent()) return false;
+        recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
+        return true;
+      } catch (error) {
+        if (owner.isCurrent()) reportError(error, 'Failed to switch model');
+        return false;
+      }
     },
-    [actions, reportError],
+    [actions, reportError, modelShortcutsKey, modelRoutes, sessionOwnerGuard],
   );
   const handleWorkflowModeChange = useCallback(
     (requested: boolean) => {
@@ -2230,15 +2249,24 @@ export function ChatPane({
     ],
   );
   const handleSelectReasoningEffort = useCallback(
-    (value: ReasoningSelection) =>
-      actions
-        .setReasoningEffort(value, {
-          persistIfUnset: connection.sessionContext?.kind !== 'standalone',
-        })
-        .catch((error: unknown) =>
-          reportError(error, t('reasoning.updateFailed')),
-        ),
-    [actions, connection.sessionContext?.kind, reportError, t],
+    async (value: ReasoningSelection) => {
+      if (!connectionRef.current.sessionId) return false;
+      const owner = sessionOwnerGuard.capture();
+      const model = connectionRef.current.currentModel;
+      try {
+        await actions.setReasoningEffort(value, {
+          persistIfUnset:
+            connectionRef.current.sessionContext?.kind !== 'standalone',
+        });
+        return (
+          owner.isCurrent() && connectionRef.current.currentModel === model
+        );
+      } catch (error) {
+        if (owner.isCurrent()) reportError(error, t('reasoning.updateFailed'));
+        return false;
+      }
+    },
+    [actions, reportError, sessionOwnerGuard, t],
   );
 
   const matchedDisplayNameHint =
@@ -2752,6 +2780,7 @@ export function ChatPane({
                     transcriptProps={{
                       sessionViewportComponent: DaemonTranscriptViewport,
                       sourceSessionId: connection.sessionId,
+                      historyBoundary: transcriptHistory.boundary,
                       catchingUp: connection.catchingUp,
                       transcriptBlockCount: blocks.length,
                       transcriptActivity: store,
@@ -2957,6 +2986,8 @@ export function ChatPane({
                       modelRefresh,
                       availableModels,
                       modelPickerScope,
+                      modelShortcutsKey,
+                      modelRoutes,
                       unavailableModels,
                       mountUnavailableModelTooltip,
                       onSelectMode: handleSelectMode,

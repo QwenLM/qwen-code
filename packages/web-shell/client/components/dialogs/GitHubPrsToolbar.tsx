@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { AlertCircleIcon, RefreshCwIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { timeAgo } from '../../utils/timeAgo';
@@ -48,6 +48,7 @@ interface GitHubPrsToolbarProps {
   refreshError: PrsLoadError | null;
   canRefresh: boolean;
   onRefresh: () => void;
+  leadingAction?: ReactNode;
 }
 
 const UPDATED_AT_TICK_MS = 30_000;
@@ -58,11 +59,15 @@ export function GitHubPrsToolbar({
   refreshError,
   canRefresh,
   onRefresh,
+  leadingAction,
 }: GitHubPrsToolbarProps) {
   const { t, language } = useI18n();
   const hasTimestamp =
     typeof fetchedAt === 'number' && Number.isFinite(fetchedAt);
-  const showToolbar = canRefresh || hasTimestamp;
+  const showToolbar =
+    canRefresh ||
+    hasTimestamp ||
+    (leadingAction !== undefined && leadingAction !== null);
   const [nowSec, setNowSec] = useState(() => Date.now() / 1000);
 
   useEffect(() => {
@@ -78,6 +83,7 @@ export function GitHubPrsToolbar({
     <>
       {showToolbar && (
         <div className={styles.toolbar} data-testid="github-prs-toolbar">
+          {leadingAction}
           <span
             className={styles.toolbarMeta}
             data-testid="github-prs-updated-at"

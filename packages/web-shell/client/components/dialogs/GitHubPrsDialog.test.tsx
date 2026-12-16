@@ -28,6 +28,7 @@ if (!Element.prototype.scrollIntoView) {
 // fresh object per render would re-fire it in a loop.
 const {
   workspaceGitHubPullRequests,
+  workspaceGitHubPullRequestFiles,
   updateSessionMetadata,
   listWorkspaceSessions,
   listPrLinks,
@@ -36,12 +37,14 @@ const {
   mockCapabilities,
 } = vi.hoisted(() => {
   const workspaceGitHubPullRequests = vi.fn();
+  const workspaceGitHubPullRequestFiles = vi.fn();
   const updateSessionMetadata = vi.fn();
   const listWorkspaceSessions = vi.fn();
   const listPrLinks = vi.fn();
   const workspaceClient = {
     workspaceByCwd: () => ({
       workspaceGitHubPullRequests,
+      workspaceGitHubPullRequestFiles,
       updateSessionMetadata,
       listWorkspaceSessions,
     }),
@@ -52,6 +55,7 @@ const {
   };
   return {
     workspaceGitHubPullRequests,
+    workspaceGitHubPullRequestFiles,
     updateSessionMetadata,
     listWorkspaceSessions,
     listPrLinks,
@@ -82,6 +86,8 @@ function mount(
     sessionId?: string;
     onOpenSession?: (sessionId: string) => void;
     onNewWorktreeSession?: () => void;
+    onActionTriggered?: () => void;
+    onCreatePr?: () => void;
   },
 ) {
   container = document.createElement('div');
@@ -94,6 +100,8 @@ function mount(
       onOpenSession={options?.onOpenSession}
       onNewWorktreeSession={options?.onNewWorktreeSession}
       onSubtitleChange={onSubtitleChange}
+      onActionTriggered={options?.onActionTriggered}
+      onCreatePr={options?.onCreatePr}
     />
   );
   act(() => {
@@ -168,6 +176,13 @@ describe('GitHubPrsContent', () => {
     expect(text).toContain('octocat');
     expect(text).toContain('2 minutes ago');
     expect(text).toContain('Approved');
+    const rowButton = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-row-42"]',
+    );
+    expect(rowButton?.getAttribute('aria-label')).toBeNull();
+    expect(
+      rowButton?.getAttribute('aria-label') ?? rowButton?.textContent ?? '',
+    ).toContain('Fix the flaky test');
   });
 
   it('opens the pull request through the desktop opener when a row is clicked', async () => {
@@ -317,6 +332,7 @@ describe('GitHubPrsContent', () => {
   it('shows autofix action buttons, highlights failing PRs, and launches or opens watches', async () => {
     const startInNewSession = vi.fn().mockResolvedValue(undefined);
     const openWatch = vi.fn().mockResolvedValue(undefined);
+    const onActionTriggered = vi.fn();
     const lists = new Map([
       [
         '',
@@ -376,7 +392,7 @@ describe('GitHubPrsContent', () => {
         }),
       ]),
     );
-    mount('en', undefined, { autofixCtx });
+    mount('en', undefined, { autofixCtx, onActionTriggered });
     await flush();
 
     const buttons = Array.from(
@@ -387,12 +403,13 @@ describe('GitHubPrsContent', () => {
     expect(buttons).toHaveLength(2);
     expect(buttons[0]?.textContent).toBe('Watching');
     expect(buttons[1]?.textContent).toBe('Watch and fix');
-    expect(buttons[1]?.className).toContain('prominent');
+    expect(buttons[1]!.className).toContain('prominent');
 
     await act(async () => {
       buttons[1]!.click();
       await Promise.resolve();
     });
+    expect(onActionTriggered).toHaveBeenCalledTimes(1);
     expect(startInNewSession).toHaveBeenCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/43',
       workspaceCwd: '/repo',
@@ -403,6 +420,7 @@ describe('GitHubPrsContent', () => {
       buttons[0]!.click();
       await Promise.resolve();
     });
+    expect(onActionTriggered).toHaveBeenCalledTimes(1);
     expect(openWatch).not.toHaveBeenCalled();
     await act(async () =>
       document
@@ -411,6 +429,7 @@ describe('GitHubPrsContent', () => {
         )!
         .click(),
     );
+    expect(onActionTriggered).toHaveBeenCalledTimes(2);
     expect(openWatch).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'watching' }),
     );
@@ -1300,5 +1319,127 @@ describe('GitHubPrsContent', () => {
       document.body.querySelector('[data-testid="github-prs-toolbar"]'),
     ).toBeNull();
     expect(document.body.textContent).toContain('Fix the flaky test');
+  });
+
+  it('opens the in-app detail view when clicking a PR row and returns without re-fetching the list', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([pr()]));
+    workspaceGitHubPullRequestFiles.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      number: 42,
+      files: [{ path: 'src/flaky.test.ts', additions: 5, deletions: 2 }],
+      hiddenCount: 0,
+      additions: 5,
+      deletions: 2,
+      headSha: '1234567890',
+    });
+    const onSubtitleChange = vi.fn();
+    mount('en', onSubtitleChange);
+    await flush();
+
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="pr-row-42"]')!
+        .click();
+    });
+    await flush();
+
+    expect(
+      document.querySelector('[data-testid="pr-detail-view"]'),
+    ).toBeTruthy();
+    expect(document.body.textContent).toContain('src/flaky.test.ts');
+    expect(onSubtitleChange).toHaveBeenLastCalledWith('#42');
+    expect(document.activeElement).toBe(
+      document.querySelector('[data-testid="pr-detail-back"]'),
+    );
+
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="pr-detail-back"]')!
+        .click();
+    });
+    await flush();
+
+    expect(document.querySelector('[data-testid="pr-detail-view"]')).toBeNull();
+    expect(document.querySelector('[data-testid="pr-row-42"]')).toBeTruthy();
+    expect(document.activeElement).toBe(
+      document.querySelector('[data-testid="pr-row-42"]'),
+    );
+    expect(workspaceGitHubPullRequests).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders a + New PR shortcut in both populated and empty PR lists when onCreatePr is provided', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([]));
+    const onCreatePr = vi.fn();
+    mount('en', undefined, { onCreatePr });
+    await flush();
+
+    const newPrBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="prs-new-pr-button"]',
+    );
+    expect(newPrBtn).toBeTruthy();
+    expect(newPrBtn?.textContent).toContain('New PR');
+    expect(newPrBtn?.getAttribute('aria-label')).toBeNull();
+    expect(
+      newPrBtn?.getAttribute('aria-label') ?? newPrBtn?.textContent ?? '',
+    ).toContain('New PR');
+    await act(async () => {
+      newPrBtn!.click();
+    });
+    expect(onCreatePr).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the + New PR shortcut mounted while a filter refresh is pending', async () => {
+    workspaceGitHubPullRequests.mockResolvedValueOnce(listPayload([pr()]));
+    const onCreatePr = vi.fn();
+    mount('en', undefined, { onCreatePr });
+    await flush();
+
+    let resolveRefresh!: (value: ReturnType<typeof listPayload>) => void;
+    const refresh = new Promise<ReturnType<typeof listPayload>>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    workspaceGitHubPullRequests.mockImplementationOnce(() => refresh);
+
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="github-prs-state-merged"]',
+        )!
+        .click();
+    });
+    expect(
+      document.querySelector('[data-testid="prs-new-pr-button"]'),
+    ).toBeTruthy();
+
+    await act(async () => {
+      resolveRefresh(listPayload([]));
+      await refresh;
+    });
+    await flush();
+    expect(
+      document.querySelector('[data-testid="prs-new-pr-button"]'),
+    ).toBeTruthy();
+  });
+
+  it('omits the + New PR shortcut when onCreatePr is not provided', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([pr()]));
+    mount();
+    await flush();
+
+    expect(
+      document.querySelector('[data-testid="prs-new-pr-button"]'),
+    ).toBeNull();
+  });
+
+  it('omits the + New PR shortcut when the workspace is unavailable', async () => {
+    workspaceGitHubPullRequests.mockResolvedValue(listPayload([], false));
+    mount('en', undefined, { onCreatePr: vi.fn() });
+    await flush();
+
+    expect(
+      document.querySelector('[data-testid="prs-new-pr-button"]'),
+    ).toBeNull();
   });
 });

@@ -21,6 +21,7 @@ interface State {
   queries: ManagedSideQuery[];
   pending: ManagedSideQueryKind[];
   automatic: boolean;
+  hint?: string;
   open?: ManagedSideQueryKind;
   error?: string;
   nextCursor?: string | null;
@@ -77,12 +78,14 @@ export function useManagedSideQueries(
     interactive: boolean;
     btw: boolean;
     recap: boolean;
+    workspaceId?: string;
   },
 ) {
   const [epoch, setEpoch] = useState(0);
+  const { workspaceId, btw, recap } = options;
   const identity = useMemo(
-    () => ({ provider, clientId, sessionId, epoch }),
-    [provider, clientId, sessionId, epoch],
+    () => ({ provider, clientId, sessionId, epoch, workspaceId, btw, recap }),
+    [provider, clientId, sessionId, epoch, workspaceId, btw, recap],
   );
   const latest = useRef(options);
   latest.current = options;
@@ -100,7 +103,7 @@ export function useManagedSideQueries(
         cancel: (query: ManagedSideQuery) => Promise<void>;
         setAutomatic: (enabled: boolean) => void;
         tick: () => void;
-        mainInputAccepted: () => void;
+        resetAutomatic: () => void;
         refresh: () => Promise<void>;
         show: (kind: ManagedSideQueryKind) => void;
         close: () => void;
@@ -113,6 +116,11 @@ export function useManagedSideQueries(
     const api = provider.sideQueries;
     if (!api || !sessionId || !(options.btw || options.recap)) {
       controller.current = undefined;
+      setState((old) =>
+        old.context
+          ? { identity, queries: [], pending: [], automatic: false }
+          : old,
+      );
       return;
     }
     const abort = new AbortController();
@@ -133,11 +141,16 @@ export function useManagedSideQueries(
     const submitting = new Set<ManagedSideQueryKind>();
     const following = new Set<string>();
     const explicit = new Set<string>();
-    const automaticDisplay = new Set<string>();
-    const autoTokens = new Map<
-      string,
-      { epoch: number; version: string; boundary: number }
-    >();
+    let automaticDisplay: string | undefined;
+    let autoToken:
+      | { id: string; epoch: number; version: string; boundary: number }
+      | undefined;
+    const resetAutomatic = () => {
+      settingEpoch++;
+      candidate = undefined;
+      autoToken = undefined;
+      automaticDisplay = undefined;
+    };
     const alive = () => !abort.signal.aborted;
     const key = (kind: ManagedSideQueryKind) =>
       `managed-side-query:${JSON.stringify([provider.storageKey, actor, sessionId, kind])}`;
@@ -155,9 +168,10 @@ export function useManagedSideQueries(
             (query) =>
               query.trigger !== 'automatic' ||
               explicit.has(query.queryId) ||
-              automaticDisplay.has(query.queryId),
+              automaticDisplay === query.queryId,
           )
           .sort((a, b) => a.createdAt - b.createdAt),
+        hint: automaticDisplay,
         pending: [...intents.keys()],
         nextCursor,
         ...patch,
@@ -175,6 +189,8 @@ export function useManagedSideQueries(
       )
         return false;
       abort.abort();
+      queries.clear();
+      resetAutomatic();
       setState({ identity, queries: [], pending: [], automatic: false });
       return true;
     };
@@ -207,22 +223,24 @@ export function useManagedSideQueries(
       context = value;
       if (candidate && candidate.boundary !== value.mainInputBoundary)
         candidate = undefined;
-      for (const [id, token] of autoTokens) {
-        if (
-          token.boundary !== value.mainInputBoundary ||
-          token.version !== value.contentVersion
-        ) {
-          autoTokens.delete(id);
-          automaticDisplay.delete(id);
-        }
+      if (
+        autoToken &&
+        (!value.generationAvailable ||
+          autoToken.boundary !== value.mainInputBoundary ||
+          autoToken.version !== value.contentVersion)
+      ) {
+        autoToken = undefined;
+        automaticDisplay = undefined;
       }
       update();
       return value;
     };
     const displayAutomatic = async (query: ManagedSideQuery) => {
-      const token = autoTokens.get(query.queryId);
+      const token = autoToken;
       if (
-        !token ||
+        token?.id !== query.queryId ||
+        query.kind !== 'recap' ||
+        query.sessionId !== sessionId ||
         query.status !== 'completed' ||
         query.outcome !== 'success' ||
         !query.text?.trim()
@@ -248,8 +266,9 @@ export function useManagedSideQueries(
         fresh.contentVersion === token.version &&
         fresh.mainInputBoundary === token.boundary
       ) {
-        automaticDisplay.add(query.queryId);
-        update({ open: 'recap' });
+        if (manualKind || autoToken !== token) return;
+        automaticDisplay = query.queryId;
+        update();
       }
     };
     const follow = async (query: ManagedSideQuery) => {
@@ -390,12 +409,15 @@ export function useManagedSideQueries(
           expectedContentVersion: fresh.contentVersion,
           expectedMainInputBoundary: fresh.mainInputBoundary,
         });
-        if (!query || !alive()) return;
-        autoTokens.set(query.queryId, {
+        if (!query || !alive() || captured.epoch !== settingEpoch) return;
+        automaticDisplay = undefined;
+        autoToken = {
+          id: query.queryId,
           epoch: captured.epoch,
           version: fresh.contentVersion,
           boundary: fresh.mainInputBoundary,
-        });
+        };
+        update();
         const settled = queries.get(query.queryId) ?? query;
         if (!isManagedSideQueryActive(settled)) await displayAutomatic(settled);
       } catch (error) {
@@ -460,11 +482,8 @@ export function useManagedSideQueries(
         return;
       }
       automatic = enabled;
-      settingEpoch++;
       awayAt = undefined;
-      candidate = undefined;
-      autoTokens.clear();
-      automaticDisplay.clear();
+      resetAutomatic();
       update();
     };
     const returned = async () => {
@@ -551,12 +570,15 @@ export function useManagedSideQueries(
         }
       },
       tick: () => {
+        if (!latest.current.interactive) {
+          resetAutomatic();
+          update();
+          return;
+        }
         void attemptAutomatic();
       },
-      mainInputAccepted: () => {
-        candidate = undefined;
-        autoTokens.clear();
-        automaticDisplay.clear();
+      resetAutomatic: () => {
+        resetAutomatic();
         update();
       },
     };
@@ -628,6 +650,12 @@ export function useManagedSideQueries(
     cancel: (query: ManagedSideQuery) => ownedController()?.cancel(query),
     setAutomatic: (enabled: boolean) =>
       ownedController()?.setAutomatic(enabled),
-    mainInputAccepted: () => ownedController()?.mainInputAccepted(),
+    automaticRecap:
+      options.interactive && options.idle && !visible.open && visible.hint
+        ? (visible.queries.find((query) => query.queryId === visible.hint)
+            ?.text ?? null)
+        : null,
+    dismissAutomatic: () => ownedController()?.resetAutomatic(),
+    mainInputAccepted: () => ownedController()?.resetAutomatic(),
   };
 }

@@ -29,11 +29,13 @@ export function ManagedUsageTab({
   diagnostics,
   sessionId,
   clientId,
+  currentModel,
   active = true,
 }: {
   diagnostics: ManagedDiagnosticsProvider;
   sessionId: string;
   clientId: string;
+  currentModel?: string;
   /** False while the keep-alive tab is hidden behind another tab; pauses polling. */
   active?: boolean;
 }) {
@@ -68,6 +70,7 @@ export function ManagedUsageTab({
     <TokenUsagePanel
       sessionActions={reader}
       sessionId={sessionId}
+      currentModel={currentModel}
       pollIntervalMs={MANAGED_POLL_INTERVAL_MS}
       active={active}
     />

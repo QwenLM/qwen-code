@@ -334,6 +334,17 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
   });
 
+  it('keeps the popover status dot slot 14px wide without clipping its pulse halo', () => {
+    const dotSlot = declsOf('.sessionDetailsStatusDot');
+    expect(dotSlot.get('flex')).toBe('0 0 14px');
+    expect(dotSlot.get('width')).toBe('14px');
+    expect(dotSlot.get('height')).toBe('14px');
+    expect(declsOf('.sessionDetailsRow span').get('overflow')).toBe('hidden');
+    expect(
+      declsOf('.sessionDetailsRow .sessionDetailsStatusDot').get('overflow'),
+    ).toBe('visible');
+  });
+
   it('aligns top-level session text to the 30px workspace-name axis, indents depth-1 children with an ::after rail, and aligns trailing More buttons on touch', () => {
     // Top-level sessions share the 30px text axis with workspace folder names
     // (8px padding + 16px folder icon + 6px gap), with the status dot centered
@@ -437,11 +448,23 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       });
     }
     // The two-line pills keep their own sizing, so the line still renders them.
+    expect(
+      declsOf('.sessionSecondaryMeta').get('--session-secondary-meta-height'),
+    ).toBe('20px');
     for (const marker of ['sessionAttention', 'sessionContinuation']) {
       expect({
         [marker]: declsOf(`.sessionSecondaryMeta .${marker}`).get('height'),
-      }).toEqual({ [marker]: '20px' });
+      }).toEqual({ [marker]: 'var(--session-secondary-meta-height)' });
     }
+    expect(
+      declsOf('.sessionSecondaryMeta .sessionSourceIcon').get('height'),
+    ).toBe('var(--session-secondary-meta-height)');
+    expect(declsOf('.sessionWorktreeBadge').get('height')).toBe(
+      'var(--session-secondary-meta-height)',
+    );
+    expect(declsOf('.sessionSecondaryMetaPlaceholder').get('height')).toBe(
+      'var(--session-secondary-meta-height)',
+    );
 
     // Pin the trigger paths, not just the selectors that happen to be found.
     // The row-hover arm carries :not(.runningSession), so on a running row the
