@@ -219,9 +219,14 @@ export function collectSubSessionTaskLookupPlan(
   cards: readonly SessionCard[],
   excludedWorkspaceCwds: ReadonlySet<string>,
   budget: number = SUB_SESSION_PARENT_TASK_CHECK_BUDGET,
+  lockedWorkspaceCwd?: string,
 ): SubSessionTaskLookupPlan {
+  const lockedCards =
+    lockedWorkspaceCwd === undefined
+      ? cards
+      : cards.filter((card) => card.workspaceCwd === lockedWorkspaceCwd);
   const bySessionId = new Map<string, SessionCard[]>();
-  for (const card of cards) {
+  for (const card of lockedCards) {
     const existing = bySessionId.get(card.sessionId);
     if (existing) existing.push(card);
     else bySessionId.set(card.sessionId, [card]);
@@ -232,7 +237,7 @@ export function collectSubSessionTaskLookupPlan(
       .map(([sessionId]) => sessionId),
   );
 
-  const scopeCards = cards.filter(
+  const scopeCards = lockedCards.filter(
     (card) => !excludedWorkspaceCwds.has(card.workspaceCwd),
   );
   const referenced = new Map<string, SubSessionParentCandidate>();
@@ -469,6 +474,7 @@ function workspaceGroupKeyFor(
 export interface BuildSubSessionRowsInput {
   cards: readonly SessionCard[];
   excludedWorkspaceCwds: ReadonlySet<string>;
+  lockedWorkspaceCwd?: string;
   snapshots: SubSessionTaskSnapshots;
   unsupported: boolean;
   plan: SubSessionTaskLookupPlan;
@@ -477,18 +483,23 @@ export interface BuildSubSessionRowsInput {
 export function buildSubSessionRows({
   cards,
   excludedWorkspaceCwds,
+  lockedWorkspaceCwd,
   snapshots,
   unsupported,
   plan,
 }: BuildSubSessionRowsInput): SubSessionRow[] {
-  const scopeCards = cards.filter(
+  const lockedCards =
+    lockedWorkspaceCwd === undefined
+      ? cards
+      : cards.filter((card) => card.workspaceCwd === lockedWorkspaceCwd);
+  const scopeCards = lockedCards.filter(
     (card) => !excludedWorkspaceCwds.has(card.workspaceCwd),
   );
   const cardByIdentity = new Map(
-    cards.map((card) => [getSessionIdentity(card), card]),
+    lockedCards.map((card) => [getSessionIdentity(card), card]),
   );
   const bySessionId = new Map<string, SessionCard[]>();
-  for (const card of cards) {
+  for (const card of lockedCards) {
     const existing = bySessionId.get(card.sessionId);
     if (existing) existing.push(card);
     else bySessionId.set(card.sessionId, [card]);
@@ -499,6 +510,12 @@ export function buildSubSessionRows({
     const parent = parseSubSessionParentTaskKey(parentKey);
     for (const task of snapshot.tasks ?? []) {
       const childWorkspace = task.workspaceCwd || parent?.workspaceCwd || '';
+      if (
+        lockedWorkspaceCwd !== undefined &&
+        childWorkspace !== lockedWorkspaceCwd
+      ) {
+        continue;
+      }
       if (!task.daemonLink && excludedWorkspaceCwds.has(childWorkspace)) {
         continue;
       }
@@ -583,7 +600,7 @@ export function buildSubSessionRows({
     const parent = resolveParent(
       entry.card,
       entry.taskParentKey,
-      cards,
+      lockedCards,
       bySessionId,
       plan.ambiguousParentSessionIds,
     );
@@ -862,15 +879,20 @@ export function getActiveParentKeysForPolling(
 export function collectActiveSubSessionParentKeys(
   cards: readonly SessionCard[],
   excludedWorkspaceCwds: ReadonlySet<string>,
+  lockedWorkspaceCwd?: string,
 ): Set<string> {
+  const lockedCards =
+    lockedWorkspaceCwd === undefined
+      ? cards
+      : cards.filter((card) => card.workspaceCwd === lockedWorkspaceCwd);
   const bySessionId = new Map<string, SessionCard[]>();
-  for (const card of cards) {
+  for (const card of lockedCards) {
     const existing = bySessionId.get(card.sessionId);
     if (existing) existing.push(card);
     else bySessionId.set(card.sessionId, [card]);
   }
   const keys = new Set<string>();
-  for (const card of cards) {
+  for (const card of lockedCards) {
     if (excludedWorkspaceCwds.has(card.workspaceCwd)) continue;
     if (card.status === 'idle') continue;
     if (!isSubSessionCard(card) || !card.parentSessionId) continue;

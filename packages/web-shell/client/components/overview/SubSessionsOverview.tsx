@@ -253,12 +253,23 @@ export function SubSessionsOverview({
   const followUpPromptId = useId();
 
   const plan = useMemo(
-    () => collectSubSessionTaskLookupPlan(cards, excludedWorkspaceCwds),
-    [cards, excludedWorkspaceCwds],
+    () =>
+      collectSubSessionTaskLookupPlan(
+        cards,
+        excludedWorkspaceCwds,
+        undefined,
+        workspaceCwd,
+      ),
+    [cards, excludedWorkspaceCwds, workspaceCwd],
   );
   const activeParentKeys = useMemo(
-    () => collectActiveSubSessionParentKeys(cards, excludedWorkspaceCwds),
-    [cards, excludedWorkspaceCwds],
+    () =>
+      collectActiveSubSessionParentKeys(
+        cards,
+        excludedWorkspaceCwds,
+        workspaceCwd,
+      ),
+    [cards, excludedWorkspaceCwds, workspaceCwd],
   );
   const client = workspace.client;
   const {
@@ -277,11 +288,14 @@ export function SubSessionsOverview({
       buildSubSessionRows({
         cards,
         excludedWorkspaceCwds,
+        ...(workspaceCwd !== undefined
+          ? { lockedWorkspaceCwd: workspaceCwd }
+          : {}),
         snapshots,
         unsupported,
         plan,
       }),
-    [cards, excludedWorkspaceCwds, plan, snapshots, unsupported],
+    [cards, excludedWorkspaceCwds, plan, snapshots, unsupported, workspaceCwd],
   );
   const searchedRows = useMemo(
     () => filterSubSessionRowsBySearch(rows, searchQuery),
@@ -297,7 +311,7 @@ export function SubSessionsOverview({
   );
   const groups = useMemo(() => groupSubSessionRows(visibleRows), [visibleRows]);
 
-  const selectionResetKey = `${searchQuery}\u0000${filter}\u0000${[
+  const selectionResetKey = `${searchQuery}\u0000${filter}\u0000${workspaceCwd ?? ''}\u0000${[
     ...excludedWorkspaceCwds,
   ]
     .sort()

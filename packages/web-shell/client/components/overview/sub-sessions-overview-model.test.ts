@@ -165,9 +165,93 @@ describe('sub-sessions-overview-model lookup plan', () => {
       ...collectActiveSubSessionParentKeys(cards, new Set(['/ws/b'])),
     ]).toEqual([expect.stringContaining('parent-a')]);
   });
+  it('limits lookup plans and active keys to the locked workspace', () => {
+    const cards = [
+      makeCard({ sessionId: 'parent-a', workspaceCwd: '/ws/a' }),
+      makeCard({ sessionId: 'parent-b', workspaceCwd: '/ws/b' }),
+      makeCard({
+        sessionId: 'child-a',
+        workspaceCwd: '/ws/a',
+        parentSessionId: 'parent-a',
+        status: 'running',
+      }),
+      makeCard({
+        sessionId: 'child-b',
+        workspaceCwd: '/ws/b',
+        parentSessionId: 'parent-b',
+        status: 'running',
+      }),
+    ];
+    const plan = collectSubSessionTaskLookupPlan(
+      cards,
+      EMPTY_SET,
+      undefined,
+      '/ws/a',
+    );
+    expect(plan.parents.map((parent) => parent.sessionId)).toEqual([
+      'parent-a',
+    ]);
+    expect([
+      ...collectActiveSubSessionParentKeys(cards, EMPTY_SET, '/ws/a'),
+    ]).toEqual([expect.stringContaining('parent-a')]);
+  });
 });
 
 describe('sub-sessions-overview-model rows, isolation and grouping', () => {
+  it('filters cross-workspace cards, local tasks and remote rows when locked to one workspace', () => {
+    const parent = makeCard({
+      sessionId: 'parent-a',
+      workspaceCwd: '/ws/a',
+      label: 'Parent A',
+    });
+    const crossCard = makeCard({
+      sessionId: 'child-b',
+      workspaceCwd: '/ws/b',
+      label: 'Child B',
+      parentSessionId: 'parent-a',
+    });
+    const cards = [parent, crossCard];
+    const snapshots = new Map<string, SubSessionParentTaskSnapshot>([
+      [
+        `${'/ws/a'}\0parent-a`,
+        readySnapshot([
+          makeTask({
+            sessionId: 'child-a',
+            workspaceCwd: '/ws/a',
+            status: 'running',
+          }),
+          makeTask({
+            sessionId: 'child-b',
+            workspaceCwd: '/ws/b',
+            status: 'running',
+          }),
+          makeTask({
+            sessionId: 'remote-b',
+            workspaceCwd: '/ws/b',
+            label: 'Remote B',
+            daemonLink: 'devbox',
+            status: 'running',
+          }),
+        ]),
+      ],
+    ]);
+    const plan = collectSubSessionTaskLookupPlan(
+      cards,
+      EMPTY_SET,
+      undefined,
+      '/ws/a',
+    );
+    const rows = buildSubSessionRows({
+      cards,
+      excludedWorkspaceCwds: EMPTY_SET,
+      lockedWorkspaceCwd: '/ws/a',
+      snapshots,
+      unsupported: false,
+      plan,
+    });
+    expect(rows.map((row) => row.sessionId)).toEqual(['child-a']);
+  });
+
   it('groups multiple parents across isolated workspaces and matches tasks by workspace identity', () => {
     const parentA1 = makeCard({
       sessionId: 'p-a1',

@@ -931,7 +931,7 @@ describe('SubSessionsOverview', () => {
     );
   });
 
-  it('disables follow-up for missing capability and locked workspaces with a visible reason', async () => {
+  it('disables follow-up for missing capability and hides cross-workspace rows when locked', async () => {
     cardsState = [
       makeCard({ sessionId: 'parent-1', workspaceCwd: '/ws/a' }),
       makeCard({
@@ -970,17 +970,40 @@ describe('SubSessionsOverview', () => {
       workspaceCwd: '/ws/a',
       workspaces: [{ cwd: '/ws/a', primary: true, trusted: true }],
     };
+    cardsState = [
+      makeCard({ sessionId: 'parent-1', workspaceCwd: '/ws/a' }),
+      makeCard({
+        sessionId: 'child-a',
+        workspaceCwd: '/ws/a',
+        label: 'Locked workspace child',
+        parentSessionId: 'parent-1',
+        status: 'running',
+      }),
+      makeCard({
+        sessionId: 'child-b',
+        workspaceCwd: '/ws/b',
+        label: 'Cross workspace child',
+        parentSessionId: 'parent-1',
+        status: 'running',
+      }),
+    ];
+    tasksByParent.set('parent-1', [
+      makeTask({
+        sessionId: 'child-a',
+        workspaceCwd: '/ws/a',
+        status: 'running',
+      }),
+      makeTask({
+        sessionId: 'child-b',
+        workspaceCwd: '/ws/b',
+        status: 'running',
+      }),
+    ]);
     workspaceCwdState = '/ws/a';
     renderOverview();
     await flushAsync();
-    const lockedFollowUp = container!.querySelector(
-      '[data-web-shell-subsession-batch-follow-up]',
-    ) as HTMLButtonElement;
-    expect(lockedFollowUp.disabled).toBe(true);
-    expect(
-      container!.querySelector('[data-web-shell-subsession-blocked-note]')
-        ?.textContent,
-    ).toContain('only follow up sub-sessions in its workspace');
+    expect(rowBySessionId('child-a')).not.toBeNull();
+    expect(rowBySessionId('child-b')).toBeNull();
   });
 
   it('renders degraded tracking, interrupted tasks, and lost contact as unknown', async () => {
