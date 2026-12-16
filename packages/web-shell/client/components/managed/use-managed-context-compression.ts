@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ContextCompressionControls } from '../../hooks/useContextUsageControls';
+import type { ContextCompressionFeedbackResult } from '../ContextCompressionFeedback';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type {
   ManagedAgentProvider,
@@ -48,6 +49,11 @@ function persist(key: string, intent?: CompressionIntent): boolean {
   }
 }
 
+export type ManagedContextCompressionControls = Omit<
+  ContextCompressionControls,
+  'result'
+> & { result?: ContextCompressionFeedbackResult };
+
 function pause(signal: AbortSignal, ms: number): Promise<void> {
   return new Promise((resolve) => {
     const done = () => {
@@ -78,7 +84,7 @@ export function useManagedContextCompression(
     busy: boolean;
     errorCode?: string;
     errorDetail?: string;
-    result?: ContextCompressionControls['result'];
+    result?: ContextCompressionFeedbackResult;
     invalidatedRevision?: number;
   }>({ key, pending: readIntent(key, sessionId), busy: false });
   const pendingRef = useRef(state.pending);
@@ -330,7 +336,7 @@ export function useManagedContextCompression(
   const blocked = Boolean(
     visible.pending || (remote && remote !== settledOperation.current),
   );
-  const controls: ContextCompressionControls | undefined =
+  const controls: ManagedContextCompressionControls | undefined =
     supported || blocked
       ? {
           canCompress: supported && available && !blocked && !visible.busy,
