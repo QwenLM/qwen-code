@@ -676,6 +676,33 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       expect(deepDirOut.status).toBe(500);
       expect(String(deepDirOut.body['error'])).toContain(deepDirLine);
       expect(String(deepDirOut.body['error']).length).toBeLessThanOrEqual(512);
+
+      // Cutting `headBudget` inside a surrogate pair drops the dangling high
+      // surrogate rather than emitting malformed UTF-16.
+      const headBudget = 512 - '\n...\n'.length - trailingFatal.length;
+      const surrogateSplit = `${'x'.repeat(headBudget - 1)}\uD83D\uDE00${'y'.repeat(20)}\n${trailingFatal}`;
+      const surrogateOut = await classify(surrogateSplit);
+      expect(surrogateOut.status).toBe(409);
+      expect(surrogateOut.body['error']).toBe('diverged');
+      const surrogateMessage = String(surrogateOut.body['message']);
+      expect(surrogateMessage).toContain(trailingFatal);
+      expect(surrogateMessage.length).toBe(511);
+      expect(surrogateMessage).not.toContain('\uD83D');
+      expect(
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/.test(
+          surrogateMessage,
+        ),
+      ).toBe(false);
+
+      // When dropping a lone leading high surrogate leaves `head` empty,
+      // omit the leading ellipsis separator and return only the bounded tail.
+      const tightTail = `fatal: ${'z'.repeat(499)}`;
+      const emptyHeadAfterDrop = `\uD83D\uDE00${'y'.repeat(10)}\n${tightTail}`;
+      const emptyHeadOut = await classify(emptyHeadAfterDrop);
+      expect(emptyHeadOut.status).toBe(500);
+      const emptyHeadMessage = String(emptyHeadOut.body['error']);
+      expect(emptyHeadMessage).toBe(tightTail);
+      expect(emptyHeadMessage.startsWith('\n...\n')).toBe(false);
     });
 
     it('bounds the loose keyword branches to the capped slice', async () => {

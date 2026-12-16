@@ -396,6 +396,7 @@ function boundGitFailureForClient(full: string): string {
   if (last >= 0xd800 && last <= 0xdbff) {
     head = head.slice(0, -1);
   }
+  if (!head) return boundForClient(tail);
   return `${head}${ellipsis}${tail}`;
 }
 
