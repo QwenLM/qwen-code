@@ -14,7 +14,7 @@ it.each([
     'chat(openai)',
     'chat(openai)',
     'https://user:secret@gateway.example/v1?token=query#fragment',
-    { baseUrl: 'https://gateway.example/v1' },
+    'https://gateway.example/v1',
   ],
   [
     'the provider default for another route',
@@ -24,7 +24,7 @@ it.each([
     'other(openai)',
     'chat(openai)',
     'https://user:secret@gateway.example/v1?token=current#fragment',
-    { baseUrl: 'https://api.example/v1' },
+    'https://api.example/v1',
   ],
   [
     'the provider endpoint when the effective address is blank',
@@ -32,24 +32,61 @@ it.each([
     'chat(openai)',
     'chat(openai)',
     '   ',
-    { baseUrl: 'https://api.example/v1' },
+    'https://api.example/v1',
   ],
 ])(
-  'publishes only the public endpoint for %s',
-  (_label, model, modelId, currentModelId, currentBaseUrl, expected) => {
-    expect(meta(model, modelId, currentModelId, currentBaseUrl)).toEqual(
-      expected,
-    );
+  'publishes the public endpoint and opaque channel digest for %s',
+  (_label, model, modelId, currentModelId, currentBaseUrl, expectedBaseUrl) => {
+    const result = meta(model, modelId, currentModelId, currentBaseUrl);
+    expect(result.baseUrl).toBe(expectedBaseUrl);
+    expect(result.channelBaseUrlDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(JSON.stringify(result)).not.toMatch(/secret|token=|fragment/i);
   },
 );
 
-it('omits an endpoint that cannot be made public', () => {
+it('keeps query-separated channels distinct behind the same public endpoint', () => {
+  const a = meta(
+    { baseUrl: 'https://gw.example/v1?tenant=a' },
+    'chat(openai)',
+    'chat(openai)',
+    undefined,
+  );
+  const b = meta(
+    { baseUrl: 'https://gw.example/v1?tenant=b' },
+    'chat(openai)',
+    'chat(openai)',
+    undefined,
+  );
+  expect(a.baseUrl).toBe('https://gw.example/v1');
+  expect(b.baseUrl).toBe('https://gw.example/v1');
+  expect(a.channelBaseUrlDigest).not.toBe(b.channelBaseUrlDigest);
+});
+
+it('publishes an opaque marker for an endpoint that cannot be made public', () => {
+  const invalidA = meta(
+    { baseUrl: 'ftp://user:secret@api.example/v1?token=query' },
+    'other(openai)',
+    'chat(openai)',
+    undefined,
+  );
+  const invalidB = meta(
+    {
+      baseUrl:
+        'https://gw.example/v1/https:%2F%2Fuser:sk-secret@other.example/v1',
+    },
+    'other(openai)',
+    'chat(openai)',
+    undefined,
+  );
+  expect(invalidA.baseUrl).toBeUndefined();
+  expect(invalidB.baseUrl).toBeUndefined();
+  expect(invalidA.channelBaseUrlDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
+  expect(invalidB.channelBaseUrlDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
+  expect(invalidA.channelBaseUrlDigest).not.toBe(invalidB.channelBaseUrlDigest);
+  expect(JSON.stringify([invalidA, invalidB])).not.toMatch(
+    /secret|token=|sk-secret/i,
+  );
   expect(
-    meta(
-      { baseUrl: 'ftp://user:secret@api.example/v1' },
-      'other(openai)',
-      'chat(openai)',
-      'https://user:secret@gateway.example/v1?token=query',
-    ),
+    meta({ baseUrl: '   ' }, 'other(openai)', 'chat(openai)', undefined),
   ).toEqual({});
 });

@@ -5,7 +5,10 @@
  */
 
 import type { ModelBaseUrlOverrideLayers } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
-import { publicProviderBaseUrl } from '@qwen-code/serve/support/utils/acpModelUtils.js';
+import {
+  channelEndpointDigest,
+  publicProviderBaseUrl,
+} from '@qwen-code/serve/support/utils/acpModelUtils.js';
 import { buildModelBaseUrlOverrideLayers } from '../utils/modelConfigUtils.js';
 
 type SettingsForLayers = Parameters<typeof buildModelBaseUrlOverrideLayers>[0];
@@ -61,14 +64,18 @@ export function meta(
   modelId: string,
   currentModelId: string,
   currentBaseUrl: unknown,
-): { baseUrl?: string } {
+): { baseUrl?: string; channelBaseUrlDigest?: string } {
   const baseUrl =
     modelId === currentModelId &&
     typeof currentBaseUrl === 'string' &&
     currentBaseUrl.trim() !== ''
       ? currentBaseUrl
       : model.baseUrl;
-  const publicBaseUrl =
-    baseUrl === undefined ? undefined : publicProviderBaseUrl(baseUrl);
-  return publicBaseUrl === undefined ? {} : { baseUrl: publicBaseUrl };
+  if (baseUrl === undefined) return {};
+  const publicBaseUrl = publicProviderBaseUrl(baseUrl);
+  const channelBaseUrlDigest = channelEndpointDigest(baseUrl);
+  return {
+    ...(publicBaseUrl === undefined ? {} : { baseUrl: publicBaseUrl }),
+    ...(channelBaseUrlDigest === undefined ? {} : { channelBaseUrlDigest }),
+  };
 }

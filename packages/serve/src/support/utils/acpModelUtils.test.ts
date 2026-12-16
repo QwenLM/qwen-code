@@ -11,6 +11,7 @@ import {
   buildAcpModelOptions,
   getCurrentAcpModelId,
   isInlineModelOverrideAllowed,
+  channelEndpointDigest,
   parseAcpBaseModelId,
   parseAcpModelOption,
   publicProviderBaseUrl,
@@ -435,6 +436,61 @@ describe('acpModelUtils', () => {
         expect(publicProviderBaseUrl(input)).toBeUndefined();
       },
     );
+
+    it.each([
+      [
+        'percent-encoded scheme',
+        'https://gw.example/v1/https:%2F%2Fuser:sk-secret@other.example/v1',
+      ],
+      [
+        'double-encoded scheme',
+        'https://gw.example/v1/https:%253A%252F%252Fuser:sk-secret@other.example/v1',
+      ],
+      ['backslash authority', 'https://host\\user:sk-secret@other.example/v1'],
+    ])('refuses %s smuggling credentials in the path', (_label, input) => {
+      expect(publicProviderBaseUrl(input)).toBeUndefined();
+    });
+  });
+
+  describe('channelEndpointDigest', () => {
+    it('binds the full sanitized endpoint without exposing it', () => {
+      const digest = channelEndpointDigest(
+        'https://user:secret@api.example/v1?tenant=a#fragment',
+      );
+      expect(digest).toMatch(/^sha256:[a-f0-9]{64}$/);
+      expect(digest).not.toContain('secret');
+      expect(
+        channelEndpointDigest(
+          'https://other:password@api.example/v1?tenant=a#fragment',
+        ),
+      ).toBe(digest);
+      expect(channelEndpointDigest('https://api.example/v1?tenant=b')).not.toBe(
+        digest,
+      );
+    });
+
+    it('treats a missing or blank endpoint as absent', () => {
+      expect(channelEndpointDigest(undefined)).toBeUndefined();
+      expect(channelEndpointDigest('   ')).toBeUndefined();
+    });
+
+    it('keeps unpublicizable endpoints opaque and distinct', () => {
+      const invalidA = channelEndpointDigest(
+        'ftp://user:secret@a.example/v1?token=query',
+      );
+      const invalidB = channelEndpointDigest(
+        'ftp://user:secret@b.example/v1?token=query',
+      );
+      const nested = channelEndpointDigest(
+        'https://gw.example/v1/https://user:secret@other.example/v1',
+      );
+      expect(invalidA).toMatch(/^sha256:[a-f0-9]{64}$/);
+      expect(invalidB).toMatch(/^sha256:[a-f0-9]{64}$/);
+      expect(nested).toMatch(/^sha256:[a-f0-9]{64}$/);
+      expect(new Set([invalidA, invalidB, nested]).size).toBe(3);
+      expect(invalidA).not.toContain('secret');
+      expect(channelEndpointDigest(invalidA)).toBe(invalidA);
+    });
   });
 
   describe('isInlineModelOverrideAllowed', () => {

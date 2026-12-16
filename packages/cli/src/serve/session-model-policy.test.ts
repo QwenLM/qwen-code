@@ -354,10 +354,16 @@ describe('workspace session model policy', () => {
     const b = channelFor({ OPENAI_BASE_URL: 'https://b.example/v1' });
     expect(a).toBeTypeOf('string');
     expect(a).not.toBe(b);
-    expect(
-      channelFor({ OPENAI_BASE_URL: 'https://a.example/v1?token=query#frag' }),
-    ).toBe(a);
-    expect(
+    const queryA = channelFor({
+      OPENAI_BASE_URL: 'https://a.example/v1?tenant=a#frag',
+    });
+    const queryB = channelFor({
+      OPENAI_BASE_URL: 'https://a.example/v1?tenant=b',
+    });
+    expect(queryA).not.toBe(a);
+    expect(queryB).not.toBe(a);
+    expect(queryA).not.toBe(queryB);
+    const confirmedChannelFor = (baseUrl: string | undefined) =>
       confirmedModelChannel({
         ...models,
         availableModels: [
@@ -365,13 +371,32 @@ describe('workspace session model policy', () => {
             modelId: models.currentModelId,
             _meta: {
               ...models.availableModels[0]!._meta,
-              baseUrl:
-                'https://user:secret@gateway.example/v1?token=query#frag',
+              ...(baseUrl === undefined ? {} : { baseUrl }),
             },
           },
         ],
-      }),
-    ).toBe(pin);
+      });
+    expect(confirmedChannelFor('https://user:secret@gateway.example/v1')).toBe(
+      pin,
+    );
+    expect(
+      confirmedChannelFor('https://gateway.example/v1?token=query'),
+    ).not.toBe(pin);
+    expect(confirmedChannelFor('https://a.example/v1?tenant=a#frag')).toBe(
+      queryA,
+    );
+    const malformedA = confirmedChannelFor('ftp://user:secret@a.example/v1');
+    const malformedB = confirmedChannelFor('ftp://user:secret@b.example/v1');
+    const missingBaseUrl = confirmedChannelFor(undefined);
+    expect(typeof malformedA).toBe('string');
+    expect(malformedA).not.toBe(malformedB);
+    expect(malformedA).not.toBe(missingBaseUrl);
+    expect(
+      channelFor({ OPENAI_BASE_URL: 'ftp://user:secret@a.example/v1' }),
+    ).toBe(malformedA);
+    expect(
+      channelFor({ OPENAI_BASE_URL: 'ftp://user:secret@b.example/v1' }),
+    ).not.toBe(malformedA);
     const explicit = {
       merged: {
         security: { auth: { selectedType: 'openai' } },

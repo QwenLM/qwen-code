@@ -13,9 +13,12 @@ import { sortModelEntriesForDisplay } from './model-display-order.js';
 export const ACP_ROUTE_ID_PREFIX = 'qwen-route:v1:';
 
 export function publicProviderBaseUrl(baseUrl: string): string | undefined {
-  if (!/^https?:\/\//i.test(baseUrl.trim())) return undefined;
+  const trimmed = baseUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed) || trimmed.includes('\\')) {
+    return undefined;
+  }
   try {
-    const url = new URL(baseUrl);
+    const url = new URL(trimmed);
     // Clearing the four fields below does not touch `pathname`, so a second
     // authority folded into the path survives all of them and `url.href`
     // re-emits it verbatim: `https://gw/v1/https://user:sk@other/v1` reads
@@ -25,7 +28,7 @@ export function publicProviderBaseUrl(baseUrl: string): string | undefined {
     // differently only by accident of percent-encoding — so reject the shape
     // rather than list it. A legitimate provider endpoint never carries a
     // second scheme in its path.
-    if (/:\/\//.test(url.pathname)) return undefined;
+    if (!isPublicBaseUrlPath(url.pathname)) return undefined;
     url.username = '';
     url.password = '';
     url.search = '';
@@ -34,6 +37,37 @@ export function publicProviderBaseUrl(baseUrl: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function isPublicBaseUrlPath(pathname: string): boolean {
+  let decoded = pathname;
+  for (let pass = 0; pass < 3; pass += 1) {
+    if (/:\/\//.test(decoded) || decoded.includes('\\')) return false;
+    try {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) break;
+      decoded = next;
+    } catch {
+      return false;
+    }
+  }
+  if (/:\/\//.test(decoded) || decoded.includes('\\')) return false;
+  return !/(?:^|\/)[^/]*:[^/]*@/.test(decoded);
+}
+
+const OPAQUE_CHANNEL_ENDPOINT = /^sha256:[a-f0-9]{64}$/;
+
+export function channelEndpointDigest(
+  baseUrl: string | undefined,
+): string | undefined {
+  if (baseUrl === undefined) return undefined;
+  const trimmed = baseUrl.trim();
+  if (trimmed === '') return undefined;
+  if (OPAQUE_CHANNEL_ENDPOINT.test(trimmed)) return trimmed;
+  const digest = createHash('sha256')
+    .update(sanitizeProviderBaseUrl(trimmed))
+    .digest('hex');
+  return `sha256:${digest}`;
 }
 
 function getRouteEndpointIdentity(baseUrl: string | undefined): string | null {
