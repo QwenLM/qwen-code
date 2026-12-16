@@ -112,8 +112,8 @@ import { applyOpenWithAuth } from './open-with-auth.js';
 import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
 import * as environmentRuntime from '@qwen-code/settings/config/environment.js';
 import * as trustedFoldersRuntime from '@qwen-code/settings/config/trustedFolders.js';
-import * as trustPolicyRuntime from '../config/daemon-trust-policy.js';
-import * as trustPolicyMonitorRuntime from '../config/daemon-trust-policy-monitor.js';
+import * as trustPolicyRuntime from '@qwen-code/serve/support/config/daemon-trust-policy.js';
+import * as trustPolicyMonitorRuntime from '@qwen-code/serve/support/config/daemon-trust-policy-monitor.js';
 import * as workspaceServiceRuntime from './workspace-service/index.js';
 import type { QueryWorkspaceStatusFn } from './workspace-service/types.js';
 import {
