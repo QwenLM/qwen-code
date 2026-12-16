@@ -46,6 +46,7 @@ import type {
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
@@ -1098,9 +1099,16 @@ export class DaemonSessionClient {
     });
   }
 
-  async cancel(): Promise<void> {
+  async cancel(options?: { cancelReason?: 'user' }): Promise<void> {
+    // Preserve the empty request body for zero-argument callers while allowing
+    // UI surfaces to pass an explicit user cancellation origin.
     const cancelling =
-      this.cancelling ?? this.client.cancel(this.sessionId, this.clientId);
+      this.cancelling ??
+      (options?.cancelReason
+        ? this.client.cancel(this.sessionId, this.clientId, {
+            cancelReason: options.cancelReason,
+          })
+        : this.client.cancel(this.sessionId, this.clientId));
     this.cancelling = cancelling;
     try {
       await cancelling;
@@ -1376,6 +1384,20 @@ export class DaemonSessionClient {
     return this.client.sendMidTurnMessagesNow(this.sessionId, {
       ...(this.clientId ? { clientId: this.clientId } : {}),
     });
+  }
+
+  reorderMidTurnMessages(
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
+  ): Promise<DaemonReorderMidTurnMessagesResult> {
+    return this.client.reorderMidTurnMessages(
+      this.sessionId,
+      messageId,
+      targetId,
+      position,
+      this.clientId ? { clientId: this.clientId } : {},
+    );
   }
 
   removeMidTurnMessage(

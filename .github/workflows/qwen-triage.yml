@@ -4408,54 +4408,19 @@ jobs:
           POSIXLY_CORRECT: '1'
         run: |-
           set -euo pipefail
-          # Startup-channel scrub, part zero: POSIX mode resolves special
-          # builtins BEFORE functions, so the `exec` below — and every
-          # later `exit` — cannot be shadowed by a BASH_FUNC_* import the
-          # way bare builtins can. A shadowed `exec` would skip the env -i
-          # re-exec and let the poisoned parent continue with every import
-          # alive; a shadowed `exit` would let it fall through after.
-          # `set` itself is a builtin and shadowable, so verify with a
-          # reserved word that the mode took, and refuse if not (the kill
-          # is the stop of last resort when `exit` is shadowed too).
+          # Startup-channel scrub (see qwen-triage.flakiness.md): POSIX mode
+          # keeps a BASH_FUNC_* import from shadowing exec/exit before the
+          # re-exec below.
           set -o posix
           if [[ ! -o posix ]]; then
             /usr/bin/printf '::error::flake-gate record: startup-channel scrub unavailable — refusing to record in a poisoned environment\n'
             exit 1
             /usr/bin/kill -9 $$
           fi
-          # Startup-channel scrub, part two: BASH_FUNC_<name>%% env
-          # entries are imported as shell functions BEFORE this body
-          # runs, are invisible to ${!BASH_FUNC_@}/`set`, and shadow
-          # every later resolution — including the PATH pin below,
-          # because function lookup precedes PATH. An import can even be
-          # NAMED `[` (bash accepts BASH_FUNC_[%%), and function lookup
-          # precedes builtins — so every decision up to and including
-          # the re-exec is a reserved word (`[[`, `case`), recognized
-          # at parse time: through a `[`-shaped guard the poison skips
-          # the re-exec that is the whole defense. No in-script purge
-          # is safe (an import can shadow the purge builtin itself).
-          # The child marker is a POSITIONAL argument, never an env
-          # entry — the poisoned file-command channel this block
-          # defends against can plant any env variable, so an env-borne
-          # "already re-executed" sentinel would be forgeable; argv is
-          # set by exec, and the runner wrapper passes no arguments
-          # after the script path. Mirrors the autofix lane's env -i
-          # bootstrap; only builtins and expansions resolve before this
-          # guard. The bash operand is absolute-pathed too: env applies
-          # the forwarded environment FIRST, then resolves the operand
-          # via execvp against its PATH — the inherited one, which may
-          # already be attacker-chosen. The child runs the body the
-          # PARENT snapshots into a variable — never the path again:
-          # the runner wrote this script node-owned and 644 inside the
-          # uid-1000-writable $RUNNER_TEMP, so a second open by the
-          # child is a deterministic window a kill-race survivor can
-          # rename-plant into.
-          # Identity comes from the kernel (/usr/bin/id -u), never $EUID:
-          # bash imports EUID from the process environment, overriding
-          # the native readonly variable, so one planted EUID line could
-          # silently skip every root-gated defence below in this step and
-          # in every later step (probe-verified; the runner's set-env
-          # blocklist does not cover EUID).
+          # BASH_FUNC_* imports can shadow PATH lookups and even `[`, so every
+          # pre-exec decision uses reserved words and kernel identity
+          # (/usr/bin/id -u), never $EUID; the child marker is positional and
+          # the child runs this parent-snapshotted body (never by path).
           if [[ $(/usr/bin/id -u) -eq 0 ]] && [[ -n ${BASH_ENV:-} || -n ${LD_PRELOAD:-} || -n ${LD_AUDIT:-} || -n ${LD_LIBRARY_PATH:-} ]]; then
             /usr/bin/printf '::error::flake-gate record: step-env scrub lost — refusing to run in a poisoned environment\n'
             exit 1
@@ -4529,35 +4494,9 @@ jobs:
           if [[ ${EUID:-1} -eq 0 ]]; then
             export PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
           fi
-          # Root-only home for every gate working file. $RUNNER_TEMP itself
-          # is uid 1000 mode 755 on this pool, and `node` in the job's
-          # container is uid 1000 — so PR-controlled code (lifecycle
-          # scripts during install/build, the agent era afterwards) has
-          # OWNER WRITE on the directory that used to hold the gate's
-          # root-owned files. It could unlink them and replant symlinks
-          # that every root-side consumer would follow: the recorded list
-          # swapped for /proc/<pid>/environ (NUL-framed KEY=VALUE is
-          # exactly the gate's intake framing, so ACTIONS_RUNTIME_TOKEN
-          # lands verbatim in the published log), the round output or the
-          # staged log swapped for any root-readable file.
-          #
-          # The home lives at the CONTAINER ROOT, not under $RUNNER_TEMP.
-          # That is the whole defence, and it is a property of the PARENT:
-          # rename(2) and unlink(2) need write permission on the directory
-          # holding the entry, never on the entry itself — so a 0700
-          # root:root home inside the uid-1000-writable $RUNNER_TEMP could
-          # always be renamed away wholesale and replaced with a
-          # node-owned lookalike, no matter how the gate validated it
-          # afterwards. Every re-validation we added there (ownership,
-          # mode, inode anchor, run-id marker) only narrowed the window;
-          # each one left the next TOCTOU gap, including the inter-step
-          # window before a `uses:` upload that cannot run shell at all.
-          # `/` is root:root 755 in this container: node can neither
-          # create, unlink, nor rename entries in it, so /flake-gate's
-          # entry — and therefore everything reached through it — is
-          # outside PR-controlled reach by construction, with no window to
-          # re-check. rm -rf first: the container is fresh per job, but a
-          # retried job on a warm image must not adopt an earlier tree.
+          # Root-only home at the container root: $RUNNER_TEMP is uid-1000
+          # writable, so rename(2)/unlink(2) there could swap gate files.
+          # See qwen-triage.flakiness.md.
           GATE_HOME=/flake-gate
           rm -rf -- "$GATE_HOME"
           install -d -m 0700 -o root -g root "$GATE_HOME"
@@ -4640,6 +4579,101 @@ jobs:
           path: '${{ runner.temp }}/verify-maven-repo'
           key: "verify-maven-repo-${{ hashFiles('packages/sdk-java/*/pom.xml', 'packages/managed-agent-server/**/pom.xml') }}"
           restore-keys: 'verify-maven-repo-'
+
+      - name: 'Prepare the trusted flakiness gate corepack seed'
+        if: "steps.pr.outputs.decision == 'run'"
+        # A registry outage must fail open into the gate's error verdict,
+        # not take down the verify lane; pinned-version is written only
+        # after the download and ledger checks succeed.
+        continue-on-error: true
+        # Startup-channel scrub (see [qwen-triage.flakiness.md](./qwen-triage.flakiness.md)):
+        # blank the startup channels at the step boundary, keep credentials
+        # out, and re-exec clean before touching the seed or base manifest.
+        env:
+          GITHUB_TOKEN: ''
+          GH_TOKEN: ''
+          BASH_ENV: ''
+          LD_PRELOAD: ''
+          LD_AUDIT: ''
+          LD_LIBRARY_PATH: ''
+          POSIXLY_CORRECT: '1'
+        run: |-
+          set -euo pipefail
+          set -o posix
+          if [[ ! -o posix ]]; then
+            /usr/bin/printf '::error::flake-gate seed: startup-channel scrub unavailable — refusing to seed in a poisoned environment\n'
+            exit 1
+            /usr/bin/kill -9 $$
+          fi
+          if [[ $(/usr/bin/id -u) -eq 0 ]] && [[ -n ${BASH_ENV:-} || -n ${LD_PRELOAD:-} || -n ${LD_AUDIT:-} || -n ${LD_LIBRARY_PATH:-} ]]; then
+            /usr/bin/printf '::error::flake-gate seed: step-env scrub lost — refusing to seed in a poisoned environment\n'
+            exit 1
+          fi
+          if [[ $(/usr/bin/id -u) -eq 0 ]]; then
+            /usr/bin/pkill -KILL -u node 2>/dev/null || true
+            for _ in 1 2 3; do
+              [[ -n $(/usr/bin/ps -o pid=,stat= -u node 2>/dev/null | /usr/bin/awk '$2 !~ /^Z/') ]] || break
+              /usr/bin/sleep 1
+              /usr/bin/pkill -KILL -u node 2>/dev/null || true
+            done
+            survivors="$(/usr/bin/ps -o pid=,stat= -u node 2>/dev/null | /usr/bin/awk '$2 !~ /^Z/')" || true
+            if [[ -n $survivors ]]; then
+              /usr/bin/printf '::error::flake-gate seed: node-owned processes survived SIGKILL — refusing to seed through a contested environment\n'
+              exit 1
+            fi
+          fi
+          case "${1:-}" in
+            --flake-seed-clean-child) ;;
+            *)
+              [[ -x /usr/bin/env ]] || { /usr/bin/printf '::error::flake-gate seed: clean re-exec unavailable\n'; exit 1; }
+              _flake_self_id="$(/usr/bin/stat -L -c '%d:%i' "/proc/$$/fd/255" 2>/dev/null)" || _flake_self_id=''
+              _flake_body="$(<"${BASH_SOURCE[0]}")"
+              [[ -n $_flake_body ]] || { /usr/bin/printf '::error::flake-gate seed: clean re-exec snapshot empty\n'; exit 1; }
+              if [[ -z $_flake_self_id ]] ||
+                 [[ "$(/usr/bin/stat -L -c '%d:%i' "${BASH_SOURCE[0]}" 2>/dev/null)" != "$_flake_self_id" ]]; then
+                /usr/bin/printf '::error::flake-gate seed: step script changed between open and re-exec snapshot — refusing to seed\n'
+                exit 1
+              fi
+              # The base manifest is read before env -i strips HOME (git trust config).
+              /usr/bin/rm -f -- "${RUNNER_TEMP:?}/flake-seed-package.json"
+              /usr/bin/git show 'HEAD^1:package.json' > "${RUNNER_TEMP:?}/flake-seed-package.json"
+              LD_PRELOAD= LD_AUDIT= LD_LIBRARY_PATH= exec /usr/bin/env -i \
+                PATH="$PATH" RUNNER_TEMP="${RUNNER_TEMP:-}" \
+                GITHUB_OUTPUT="${GITHUB_OUTPUT:-}" GITHUB_STEP_SUMMARY="${GITHUB_STEP_SUMMARY:-}" \
+                GITHUB_RUN_ID="${GITHUB_RUN_ID:-}" GITHUB_RUN_ATTEMPT="${GITHUB_RUN_ATTEMPT:-}" \
+                /usr/bin/bash --noprofile --norc -e -o pipefail -c "$_flake_body" flake-seed --flake-seed-clean-child
+              ;;
+          esac
+          if [[ ${EUID:-1} -eq 0 ]]; then
+            export PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+          fi
+          seed=/flake-gate/corepack-seed
+          manifest="$(mktemp -d)"
+          trap 'rm -rf -- "$manifest"' EXIT
+          cp "${RUNNER_TEMP:?}/flake-seed-package.json" "$manifest/package.json"
+          rm -rf -- "$seed"
+          mkdir -p "$seed"
+          chmod 700 "$seed"
+          cp "$manifest/package.json" "$seed/package.json"
+          (
+            cd "$manifest"
+            COREPACK_HOME="$seed" corepack pnpm --version
+          )
+          SEED="$seed" node --input-type=commonjs -e '
+            const assert = require("node:assert/strict");
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const seed = process.env.SEED;
+            const manifest = JSON.parse(fs.readFileSync(path.join(seed, "package.json"), "utf8"));
+            const match = manifest.packageManager.match(/^pnpm@([^+]+)\+(sha512\..+)$/);
+            assert(match, "the base packageManager must pin pnpm and its integrity hash");
+            const [, version, integrity] = match;
+            const ledger = JSON.parse(fs.readFileSync(path.join(seed, "v1", "pnpm", version, ".corepack"), "utf8"));
+            assert.equal(ledger.hash, integrity);
+            assert.equal(ledger.locator.reference, `${version}+${integrity}`);
+            fs.writeFileSync(path.join(seed, "pinned-version"), `${version}\n`, { mode: 0o400 });
+            console.log(`Trusted corepack seed: pnpm ${version} (${integrity})`);
+          '
 
       - name: 'Install and build PR app'
         id: 'prepare'
@@ -4791,24 +4825,8 @@ jobs:
           fi
           echo "Install/build completed before verification." >> "$GITHUB_STEP_SUMMARY"
 
-      # Deterministic flakiness gate (#9125): re-run the PR's changed test
-      # files N times through the same entry points CI uses and compare the
-      # outcomes per FILE. A single execution has no power against
-      # non-deterministic failures — a ~50% flake passes half of all CI runs
-      # (PR #9086's mtime assertion was certified exactly that way) — while
-      # N=5 identical re-runs catch it with ~94% probability (all-pass and
-      # all-fail rounds both miss: 1 - 2*(1/2)^5). Only run-to-run DIVERGENCE
-      # is a gate signal: a test that fails identically every round is
-      # deterministic, CI already owns that, and an environment-sensitive
-      # suite must not false-positive here. Granularity is one runner
-      # invocation per changed file, so a consistently failing file cannot
-      # mask another file's divergence behind a shared exit bit.
-      #
-      # Authority is one-way by construction: `flaky` demotes the published
-      # headline, and no gate value can raise or soften one. The test code
-      # under execution is the PR's own, so a PR can always neuter its gate —
-      # but a gate that can only demote is not worth forging, which is what
-      # keeps its evidence meaningful.
+      # Deterministic flakiness gate (#9125): sampling, isolation, and verdict
+      # rationale are in [qwen-triage.flakiness.md](./qwen-triage.flakiness.md).
       - name: 'Flakiness gate: re-run changed test files'
         id: 'flake'
         if: "steps.pr.outputs.decision == 'run' && steps.prepare.outputs.verdict == ''"
@@ -4816,37 +4834,16 @@ jobs:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
           FLAKE_ROUNDS: '${{ vars.QWEN_VERIFY_FLAKE_ROUNDS }}'
-          # Startup-channel scrub (see the re-exec below): BASH_ENV and
-          # the LD_* loader channels are consumed at shell/loader
-          # startup, before any in-script defence — blank them where the
-          # step env is assembled. Step env outranks the poisoned job
-          # env a PR step wrote to the uid-1000 file-command backing
-          # files; all four are defensive blanks, never secrets.
-          # POSIXLY_CORRECT enters POSIX mode at INVOCATION, so a
-          # BASH_FUNC_* import named after a special builtin (set, exit,
-          # exec ...) is refused at import — bash aborts red (exit 2)
-          # before the body's first command — instead of the import
-          # running attacker code as root on the first shadowable `set`,
-          # one command before the in-script POSIX switch can take
-          # effect. A poisoned startup therefore fails the step red
-          # rather than landing the fail-open error verdict: the abort
-          # IS the refusal.
+          # Startup-channel scrub: see [qwen-triage.flakiness.md](./qwen-triage.flakiness.md).
+          # These blanks are defensive values, never secrets.
           BASH_ENV: ''
           LD_PRELOAD: ''
           LD_AUDIT: ''
           LD_LIBRARY_PATH: ''
           POSIXLY_CORRECT: '1'
         run: |-
-          # Fail OPEN by contract: the gate is advisory-and-demoting only, so
-          # a bug in it must degrade to the fixed `error` verdict — never
-          # take down the verify lane.
-          #
-          # `set +e` is load-bearing, not style: the runner wraps every run:
-          # block in `bash -e -o pipefail`, and `set -uo pipefail` alone does
-          # NOT clear that inherited -e. Without the explicit +e the first
-          # failing test invocation kills the step, inverting fail-open into
-          # fail-closed for exactly the flaky/consistent-fail populations the
-          # gate exists to classify (round-1 sandboxed verify, cells C/D).
+          # Fail OPEN by contract. +e prevents the runner's inherited -e from
+          # changing it to fail-closed; companion note: qwen-triage.flakiness.md.
           set -uo pipefail
           set +e
           # Startup-channel scrub, part zero: POSIX mode resolves special
@@ -5355,6 +5352,17 @@ jobs:
               # path in the uid-1000-writable $RUNNER_TEMP must not turn
               # the chown into an ownership takeover of its target.
               chown -h node:node "$inv_tmp"
+              pinned_version="$(cat "$GATE_DIR/corepack-seed/pinned-version" 2>/dev/null || true)"
+              case "$pinned_version" in
+                ''|.|..|*[!0-9A-Za-z.+-]*) finish error 'the trusted pinned corepack seed is missing' ;;
+              esac
+              seed_dir="$GATE_DIR/corepack-seed/v1/pnpm/$pinned_version"
+              if [ ! -d "$seed_dir" ]; then
+                finish error 'the trusted pinned corepack seed is missing'
+              fi
+              mkdir -p "$inv_tmp/.cache/node/corepack/v1/pnpm"
+              cp -a -- "$seed_dir" "$inv_tmp/.cache/node/corepack/v1/pnpm/"
+              chown -R node:node "$inv_tmp"
               # Unique per invocation: if the redirect below fails to
               # OPEN (ENOSPC), bash never runs the subshell and reports
               # 1 — a reused path would leave the PREVIOUS invocation's
@@ -5366,6 +5374,7 @@ jobs:
                   env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
                   -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_SHALLOW_FILE -u GIT_EXEC_PATH -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS -u GIT_ALLOW_PROTOCOL -u GIT_PROXY_COMMAND -u GIT_SSL_NO_VERIFY -u GIT_SSL_CAINFO -u GIT_ASKPASS -u GIT_SSH -u GIT_SSH_COMMAND \
                   NODE_OPTIONS='--max-old-space-size=3072' CI=true HOME="$inv_tmp" TMPDIR="$inv_tmp" \
+                  COREPACK_HOME="$inv_tmp/.cache/node/corepack" COREPACK_ENABLE_NETWORK=0 \
                   bash -c "${group_cmds[$i]}"
               ) > "$out" 2>&1
               status=$?

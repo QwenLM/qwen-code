@@ -129,3 +129,64 @@ export interface DaemonSessionPrDismissReviewResult {
   /** Refreshed binding snapshot when post-action refresh succeeded. */
   pr?: DaemonSessionPrInfo;
 }
+
+export type DaemonSessionPrMergeMethod = 'merge' | 'squash' | 'rebase';
+
+export interface DaemonSessionPrAutoMergeRequest {
+  enabledAt?: string;
+  mergeMethod?: DaemonSessionPrMergeMethod;
+  enabledBy?: string;
+}
+
+export interface DaemonSessionPrMergeInfo {
+  state: 'open' | 'merged' | 'closed';
+  isDraft: boolean;
+  title?: string;
+  headSha?: string;
+  headRefName?: string;
+  baseRefName?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  mergeStateStatus?: DaemonSessionPrMergeStateStatus;
+  allowedMergeMethods: DaemonSessionPrMergeMethod[];
+  autoMergeAllowed: boolean;
+  autoMergeRequest: DaemonSessionPrAutoMergeRequest | null;
+  viewerCanMergeAsAdmin?: boolean;
+  viewerLogin?: string;
+}
+
+export interface DaemonSessionPrMergeOptions {
+  method: DaemonSessionPrMergeMethod;
+  expectedHeadSha: string;
+  commitTitle?: string;
+  commitMessage?: string;
+}
+
+export interface DaemonSessionPrMergeResult {
+  merged: boolean;
+  method: DaemonSessionPrMergeMethod;
+  sha?: string;
+  message: string;
+  /** Refreshed binding snapshot when post-action refresh succeeded. */
+  pr?: DaemonSessionPrInfo;
+}
+
+export interface DaemonSessionPrEnableAutoMergeOptions {
+  method: DaemonSessionPrMergeMethod;
+  expectedHeadSha: string;
+  commitTitle?: string;
+  commitMessage?: string;
+}
+
+export interface DaemonSessionPrEnableAutoMergeResult {
+  autoMergeEnabled: boolean;
+  method: DaemonSessionPrMergeMethod;
+  enabledAt?: string;
+  /** Refreshed binding snapshot when post-action refresh succeeded. */
+  pr?: DaemonSessionPrInfo;
+}
+
+export interface DaemonSessionPrDisableAutoMergeResult {
+  autoMergeDisabled: boolean;
+  /** Refreshed binding snapshot when post-action refresh succeeded. */
+  pr?: DaemonSessionPrInfo;
+}
