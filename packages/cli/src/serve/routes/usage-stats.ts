@@ -35,7 +35,7 @@ import {
   type UsageDashboard,
   type UsageDashboardSources,
 } from '@qwen-code/qwen-code-core/services/usage-dashboard-service.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 const DEFAULT_HEATMAP_DAYS = 183;
 const MIN_HEATMAP_DAYS = 1;

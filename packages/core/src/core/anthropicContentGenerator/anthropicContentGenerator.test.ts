@@ -909,6 +909,19 @@ describe('AnthropicContentGenerator', () => {
       );
     });
 
+    it('marks no message when the request asks for system-only caching', async () => {
+      const { req } = await send(base({ reasoning: false }), {
+        ...sysAndTools(),
+        promptCacheSystemOnly: true,
+      });
+      expect(
+        (req.system as Array<{ cache_control?: unknown }>)[0],
+      ).toHaveProperty('cache_control');
+      expect(req.tools?.[0]).toHaveProperty('cache_control');
+      expect(req.messages[0].content[0]).not.toHaveProperty('cache_control');
+      expect(req).not.toHaveProperty('promptCacheSystemOnly');
+    });
+
     it('suppresses the cache-scope beta when the body has no scope field (empty system + no tools)', async () => {
       // The gate body-scans system/tools for a scope:'global' entry instead
       // of re-reading `useGlobalCacheScope()`, which is true here.

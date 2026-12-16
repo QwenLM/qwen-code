@@ -47,6 +47,8 @@ import { isDiscontinuedModel } from './utils/discontinuedModel.js';
 
 const SESSION_SWITCH_TIMEOUT_MS = 15_000;
 const SESSION_SWITCH_MIN_VISIBLE_MS = 120;
+const TRANSCRIPT_LIST_SELECTOR = '[data-web-shell-message-list][tabindex]';
+const CHAT_PANE_SELECTOR = '[data-web-shell-chat-pane]';
 
 /** Longest an edit submit waits for the rewind to land in the transcript. */
 const REWIND_APPLIED_TIMEOUT_MS = 2_000;
@@ -938,9 +940,8 @@ export function EmbeddedApp() {
         return;
       }
       const focusTarget =
-        target.closest<HTMLElement>(
-          '[data-web-shell-message-list][tabindex]',
-        ) ?? appRootRef.current;
+        target.closest<HTMLElement>(TRANSCRIPT_LIST_SELECTOR) ??
+        appRootRef.current;
       focusTarget?.focus({ preventScroll: true });
     };
     document.addEventListener('pointerdown', keepSelectionFocus, true);
@@ -974,21 +975,41 @@ export function EmbeddedApp() {
       }
       const appRoot = appRootRef.current;
       if (!appRoot) return;
-      const list = appRoot.querySelector<HTMLElement>(
-        '[data-web-shell-message-list]',
-      );
-      if (!list || list.scrollHeight <= list.clientHeight) return;
 
       const active = document.activeElement;
-      if (active && list.contains(active)) return;
+      if (
+        active instanceof Element &&
+        active.closest(TRANSCRIPT_LIST_SELECTOR)
+      ) {
+        return;
+      }
+      const activePane =
+        active instanceof HTMLElement &&
+        appRoot.contains(active) &&
+        active.matches(CHAT_PANE_SELECTOR)
+          ? active
+          : null;
       const isStrandedOuterFocus =
         active === null ||
         active === document.body ||
         active === document.documentElement ||
         active === appRoot ||
-        (active instanceof HTMLElement &&
-          active.matches('[data-testid="chat-pane-container"]'));
+        activePane !== null;
       if (!isStrandedOuterFocus) return;
+
+      const searchRoot =
+        activePane?.querySelector<HTMLElement>(
+          `${CHAT_PANE_SELECTOR}[data-pane-active]`,
+        ) ??
+        activePane ??
+        appRoot.querySelector<HTMLElement>(
+          `${CHAT_PANE_SELECTOR}[data-pane-active]`,
+        ) ??
+        appRoot;
+      const list = searchRoot.querySelector<HTMLElement>(
+        TRANSCRIPT_LIST_SELECTOR,
+      );
+      if (!list || list.scrollHeight <= list.clientHeight) return;
 
       if (
         document.querySelector(
