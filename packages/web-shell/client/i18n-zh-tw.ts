@@ -13,6 +13,7 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH_TW } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
@@ -2821,13 +2822,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.overview.hooksDisabled': (v) => `${v?.count ?? 0} 個 hook（已禁用）`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} 個 hook，${v?.untrusted ?? 0} 個未載入（目錄未受信任）。請啟用 security.folderTrust.enabled 並信任該目錄，或在互動式終端中執行 qwen 審查。`,
+  'sidebar.overview.hooksBroken': (v) =>
+    `${v?.count ?? 0} 個 hook，${v?.broken ?? 0} 個失效。開啟 Hooks 管理以停用或修復。`,
   'sidebar.overview.openFacet': (v) =>
     `管理 ${v?.workspace ?? ''} 的${v?.facet ?? ''}：${v?.detail ?? ''}`,
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': '正在載入 hooks…',
-  'workspaceHooks.empty': '此工作區尚未配置任何 hook。',
-  'workspaceHooks.enabled': '已啟用',
-  'workspaceHooks.disabled': '已禁用',
   'sidebar.forceRemoveWorkspace': '強制移除',
   'sidebar.removeWorkspaceTitle': '移除工作區',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -2838,6 +2836,12 @@ export const ZH_TW: Record<string, MessageValue> = {
     '請先切換到其他工作區或關閉當前會話，再執行強制移除。',
   'sidebar.removeWorkspaceInProgress':
     '另一個客戶端正在移除此工作區，請在操作完成後重新整理。',
+  'sidebar.removeWorkspacePrimaryDisabled': '主工作區無法移除',
+  'sidebar.removeWorkspaceStaticDisabled': '此工作區無法在執行時移除',
+  'sidebar.removeWorkspaceStartupNotice':
+    '此工作區透過啟動參數 --workspace 傳入。移除後會立即卸載且不再由 qwen daemon restart 恢復；若外部指令碼或服務固定傳入了 --workspace，重啟前請同步更新。',
+  'sidebar.removeWorkspaceDiscoveryRecordWarning':
+    '工作區已移除，但 daemon 未能更新它的發現記錄。在記錄可寫之前，qwen daemon restart 仍可能恢復它。',
   'sidebar.removeWorkspaceError': '移除工作區失敗',
   'sidebar.removeWorkspaceSessions': (v) => `會話：${v?.count ?? 0}`,
   'sidebar.removeWorkspacePrompts': (v) => `活動提示：${v?.count ?? 0}`,
@@ -3516,6 +3520,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.recap': '生成會話摘要',
   'recap.label': '回顧',
   'recap.title': '上輪回顧',
+  'recap.lastTurn': '最近一輪開始時間',
   'recap.dismiss': '關閉回顧',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
@@ -4448,6 +4453,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.bar.cacheHit': (v) => `快取命中 ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `總計 ${v?.total ?? 0} · 輸入 ${v?.input ?? 0}（快取 ${v?.cached ?? 0}） · 輸出 ${v?.output ?? 0}`,
+  'tokenUsage.bar.speedRecentEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} 次主對話有效速度（含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedRecentGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} 次主對話生成速度（不含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}該模型累計有效速度（含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}該模型累計生成速度（不含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedGenDetail': (v) => `純生成 ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvg': (v) => `會話均值 ${v?.speed ?? ''}`,
   'channelEvents.title': '頻道事件',
   'channelEvents.subtitle':
     '每個頻道做了什麼：接收或跳過了什麼、發表了什麼、入站任務如何流轉、輪詢是否正常。',
@@ -7322,6 +7337,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  'hooks.source.user': '使用者',
+  'hooks.source.project': '專案',
+  'hooks.source.system': '系統',
+  'hooks.source.extensions': '擴充功能',
+  'hooks.source.session': '工作階段',
+  'hooks.source.unknown': '未知來源',
+  ...WORKSPACE_HOOKS_MESSAGES_ZH_TW,
   ...SPREADSHEET_MESSAGES_ZH_TW,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,

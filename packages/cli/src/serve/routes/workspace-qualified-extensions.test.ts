@@ -820,6 +820,7 @@ describe('extension management v2 REST', () => {
       });
       expect(loadSettings).toHaveBeenCalledWith(h.secondary.workspaceCwd, {
         consumeCorruptionEnvVars: false,
+        preserveInvalidWorkspaceSettings: true,
         skipLoadEnvironment: true,
         skipWorkspaceSettings: false,
         workspaceTrusted: true,

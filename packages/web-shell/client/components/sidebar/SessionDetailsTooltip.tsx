@@ -72,6 +72,7 @@ import {
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import { Button } from '../ui/button';
+import { SessionProgress } from '../SessionProgress';
 import { useSessionPrRowActions } from './SessionPrActionControls';
 import type { SessionPrActionHandlers } from './session-pr-actions';
 import styles from './WebShellSidebar.module.css';
@@ -664,6 +665,7 @@ export function SessionDetailsContent({
           )}
         </div>
       )}
+      {!readOnly && <SessionProgress session={session} />}
       {splitTimeBasis ? (
         <div
           className={styles.sessionDetailsRow}
