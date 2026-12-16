@@ -6,9 +6,11 @@ const HIDDEN_CHARACTER =
 const HIDDEN_CHARACTERS =
   /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\u{E0000}-\u{E0FFF}]/gu;
 const MAX_PROMPT_LINK_LENGTH = 8000;
-const TAG_LETTER_MIN = 0xe0061;
-const TAG_LETTER_MAX = 0xe007a;
-const TAG_CANCEL = 0xe007f;
+const TAG_END = 0xe007f;
+const RGI_TAG_SEQUENCES = ['🏴󠁧󠁢󠁥󠁮󠁧󠁿', '🏴󠁧󠁢󠁳󠁣󠁴󠁿', '🏴󠁧󠁢󠁷󠁬󠁳󠁿'];
+const MAX_RGI_TAG_SEQUENCE_LENGTH = Math.max(
+  ...RGI_TAG_SEQUENCES.map((sequence) => sequence.length),
+);
 
 export interface ParsedPromptLink {
   readonly sessionId?: string;
@@ -60,11 +62,7 @@ function isAllowedScriptJoiner(
 }
 
 function isTagCode(code: number): boolean {
-  return code >= 0xe0020 && code <= TAG_CANCEL;
-}
-
-function codePointAtWidth(code: number): number {
-  return code > 0xffff ? 2 : 1;
+  return code >= 0xe0020 && code <= TAG_END;
 }
 
 function codePointBefore(
@@ -88,26 +86,18 @@ function codePointBefore(
 function isAllowedTagSequenceOffset(offset: number, source: string): boolean {
   let start = offset;
   for (;;) {
+    if (offset - start >= MAX_RGI_TAG_SEQUENCE_LENGTH) return false;
     const previous = codePointBefore(source, start);
     if (!previous || !isTagCode(previous.code)) break;
     start = previous.start;
   }
-  if (codePointBefore(source, start)?.code !== 0x1f3f4) return false;
-  let cursor = start;
-  let letters = 0;
-  while (cursor < source.length) {
-    const code = source.codePointAt(cursor);
-    if (code === undefined || code < TAG_LETTER_MIN || code > TAG_LETTER_MAX) {
-      break;
-    }
-    letters += 1;
-    cursor += codePointAtWidth(code);
-  }
-  return (
-    letters > 0 &&
-    source.codePointAt(cursor) === TAG_CANCEL &&
-    offset >= start &&
-    offset <= cursor
+  const flag = codePointBefore(source, start);
+  if (flag?.code !== 0x1f3f4) return false;
+  return RGI_TAG_SEQUENCES.some(
+    (sequence) =>
+      source.startsWith(sequence, flag.start) &&
+      offset >= start &&
+      offset < flag.start + sequence.length,
   );
 }
 
@@ -138,7 +128,7 @@ export function parsePromptLink(url: URL): ParsedPromptLink | undefined {
               const code = char.codePointAt(0) ?? 0;
               if (
                 code >= 0xe0020 &&
-                code <= TAG_CANCEL &&
+                code <= TAG_END &&
                 isAllowedTagSequenceOffset(offset, source)
               ) {
                 return char;

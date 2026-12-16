@@ -45,11 +45,15 @@ describe('parsePromptLink', () => {
     }
   });
 
-  it('still strips malformed tag sequences and non-script joiners', () => {
+  it('still strips malformed or non-RGI tag sequences and non-script joiners', () => {
     expect(parse('🏴\u{E0061}')).toMatchObject({ text: '🏴', removed: 1 });
+    expect(parse('🏴\u{E0061}\u{E0062}\u{E007F}')).toMatchObject({
+      text: '🏴',
+      removed: 3,
+    });
     expect(parse('🏴\u{E0061}\u{E007F}\u{E0062}')).toMatchObject({
-      text: '🏴\u{E0061}\u{E007F}',
-      removed: 1,
+      text: '🏴',
+      removed: 3,
     });
     expect(parse('x\u{E0061}\u{E007F}')).toMatchObject({
       text: 'x',
