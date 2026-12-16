@@ -26,7 +26,7 @@ import {
   type LoadedSettings,
 } from '@qwen-code/settings/config/settings.js';
 import { getPersistScopeForModelSelection } from '@qwen-code/settings/config/modelProvidersScope.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import {
   createBuildWorkspaceCtx,
