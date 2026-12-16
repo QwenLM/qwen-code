@@ -334,6 +334,17 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
   });
 
+  it('keeps the popover status dot slot 14px wide without clipping its pulse halo', () => {
+    const dotSlot = declsOf('.sessionDetailsStatusDot');
+    expect(dotSlot.get('flex')).toBe('0 0 14px');
+    expect(dotSlot.get('width')).toBe('14px');
+    expect(dotSlot.get('height')).toBe('14px');
+    expect(declsOf('.sessionDetailsRow span').get('overflow')).toBe('hidden');
+    expect(
+      declsOf('.sessionDetailsRow .sessionDetailsStatusDot').get('overflow'),
+    ).toBe('visible');
+  });
+
   it('aligns top-level session text to the 30px workspace-name axis, indents depth-1 children with an ::after rail, and aligns trailing More buttons on touch', () => {
     // Top-level sessions share the 30px text axis with workspace folder names
     // (8px padding + 16px folder icon + 6px gap), with the status dot centered
@@ -442,13 +453,13 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     ).toBe('20px');
     for (const marker of ['sessionAttention', 'sessionContinuation']) {
       expect({
-        [marker]: declsOf(`.sessionSecondaryMeta .${marker}`).get('height'),
+        [marker]: declsOf(`.sessionSecondaryMeta .${marker}`).get('min-height'),
       }).toEqual({ [marker]: 'var(--session-secondary-meta-height)' });
     }
     expect(
       declsOf('.sessionSecondaryMeta .sessionSourceIcon').get('height'),
     ).toBe('var(--session-secondary-meta-height)');
-    expect(declsOf('.sessionWorktreeBadge').get('height')).toBe(
+    expect(declsOf('.sessionWorktreeBadge').get('min-height')).toBe(
       'var(--session-secondary-meta-height)',
     );
     expect(declsOf('.sessionSecondaryMetaPlaceholder').get('height')).toBe(
@@ -483,7 +494,7 @@ describe('WebShellSidebar more-menu stylesheet', () => {
     expect(sidebarCss).not.toMatch(/\.moreMenu\s*\{[^}]*[^-\w]width:\s*240px;/);
   });
 
-  it('keeps more-menu rows a uniform height with left-aligned, unwrapped labels', () => {
+  it('keeps more-menu rows a uniform minimum height with left-aligned, unwrapped labels', () => {
     for (const selector of [
       '.moreMenu .footerButton',
       '.moreMenu .collapseButton',
@@ -491,10 +502,10 @@ describe('WebShellSidebar more-menu stylesheet', () => {
       const decls = declsOf(selector);
       expect({
         [selector]: {
-          height: decls.get('height'),
+          minHeight: decls.get('min-height'),
           textAlign: decls.get('text-align'),
         },
-      }).toEqual({ [selector]: { height: '36px', textAlign: 'start' } });
+      }).toEqual({ [selector]: { minHeight: '36px', textAlign: 'start' } });
     }
     expect(sidebarCss).toMatch(
       /\.moreMenu \.footerButtonLabel,\s*\.moreMenu \.collapseButton > span\s*\{[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;[^}]*text-align:\s*start;/,
@@ -594,8 +605,8 @@ describe('session tree toggle cascade', () => {
 
   // Attribute combinations measured on the running app (Chromium + WebKit) at
   // 1024/820 coarse docked, 430/390/320 coarse drawer, 1280 fine docked, 390
-  // fine drawer, and a 260px ultra-narrow host. `undefined` means no sizing rule
-  // applies and the toggle keeps its base 20px height.
+  // fine drawer, and a 260px ultra-narrow host. `undefined` means no band rule
+  // overrides the base toggle's own 20px min-height.
   const states: Array<[string, ToggleState, string | undefined]> = [
     [
       'coarse docked tablet',
@@ -691,15 +702,18 @@ describe('session tree toggle cascade', () => {
     const resolved: Record<string, string | undefined> = {};
     for (const [name, state, expected] of states) {
       const matched = sizingRulesFor(state);
-      // More than one match means the winner is decided by specificity and
-      // document order, which is how a narrow-band rule gets shadowed.
-      expect({ [name]: matched.length }).toEqual({
-        [name]: expected === undefined ? 0 : 1,
+      // The base .sessionTreeToggle rule declares min-height: 20px, so every
+      // reachable state carries it; a band-specific rule adds exactly one
+      // override when it applies and none when the state falls back to base.
+      expect({ [name]: matched }).toEqual({
+        [name]: expected === undefined ? ['20px'] : ['20px', expected],
       });
-      resolved[name] = matched[0];
+      resolved[name] = matched[matched.length - 1];
     }
     expect(resolved).toEqual(
-      Object.fromEntries(states.map(([name, , expected]) => [name, expected])),
+      Object.fromEntries(
+        states.map(([name, , expected]) => [name, expected ?? '20px']),
+      ),
     );
     // Both bands must actually be exercised, or the table proves nothing.
     expect(Object.values(resolved)).toContain('24px');
@@ -764,12 +778,29 @@ describe('detailed row branch badge truncation', () => {
     );
   });
 
-  it('centers the touch status slot on the raised title and guards PR hover tint', () => {
+  it('keeps action-sheet detailed rows and the status dot tied to the scaled title', () => {
+    const actionText = declsOf(
+      '.sidebar[data-action-sheet] .detailedRow:not(:has(.sessionTreeToggle)) .sessionText',
+    );
+    expect(actionText.get('line-height')).toBe('1.23077');
     expect(
-      declsOf(
-        '.sidebar[data-action-sheet] .detailedRow .sessionStatusSlot',
-      ).get('top'),
-    ).toBe('12px');
+      declsOf('.sidebar[data-action-sheet] .sessionRow.detailedRow')
+        .get('grid-template-rows')
+        ?.replace(/\s+/g, ' '),
+    ).toBe('minmax(20px, auto) minmax(36px, auto)');
+    expect(
+      declsOf('.detailedRow .sessionStatusSlot')
+        .get('top')
+        ?.replace(/\s+/g, ' '),
+    ).toBe('calc(6px + var(--web-shell-text-sm, 13px) * 1.38462 / 2)');
+  });
+
+  it('centers the touch status slot on the raised title and guards PR hover tint', () => {
+    const touchStatusTop = declsOf(
+      '.sidebar[data-action-sheet] .detailedRow .sessionStatusSlot',
+    ).get('top');
+    expect(touchStatusTop).toContain('var(--web-shell-text-sm, 13px)');
+    expect(touchStatusTop).not.toBe('12px');
     const prHoverSelector =
       '.detailedRow .sessionSecondaryMeta [data-web-shell-pr-badge]:hover';
     const prHover = declsOf(prHoverSelector);

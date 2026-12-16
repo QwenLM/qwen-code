@@ -7,6 +7,12 @@
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
 import type { WebShellTheme } from '../../themeContext';
+import {
+  TERMINAL_BASE_FONT_SIZE,
+  computeTerminalFontSize,
+  readElementFontScale,
+  subscribeFontScaleDomApplied,
+} from '../../typography/font-scale';
 import { CONTROL_FRAME_PREFIX, xtermTheme } from './terminal-protocol';
 
 type TranslateFn = (
@@ -63,7 +69,10 @@ export class TerminalSurface {
   private fitAddon: FitAddon | null = null;
   private input: { dispose(): void };
   private readonly resizeObserver: ResizeObserver;
+  private readonly fontScaleObserver: MutationObserver | null;
+  private readonly unsubscribeFontScale: () => void;
   private resizeTimeout: ReturnType<typeof setTimeout> | undefined;
+  private fontSize: number;
   private noticeWritten = false;
   private awaitingSnapshot = true;
   private snapshot: { replay: boolean; handlesPrimaryDa: boolean } | undefined;
@@ -75,6 +84,10 @@ export class TerminalSurface {
     this.opts = opts;
     this.container = opts.container;
     this.theme = opts.theme;
+    this.fontSize = computeTerminalFontSize(
+      readElementFontScale(this.container),
+      TERMINAL_BASE_FONT_SIZE,
+    );
     const created = this.createTerminal();
     this.term = created.term;
     this.fitAddon = created.fit;
@@ -93,6 +106,10 @@ export class TerminalSurface {
       }, 100);
     });
     this.resizeObserver.observe(this.container);
+    this.fontScaleObserver = this.observeFontScaleTargets();
+    this.unsubscribeFontScale = subscribeFontScaleDomApplied(() => {
+      this.syncFontScale();
+    });
   }
 
   get terminal(): Terminal | null {
@@ -108,12 +125,53 @@ export class TerminalSurface {
     this.endedFlag = true;
   }
 
+  private observeFontScaleTargets(): MutationObserver | null {
+    if (typeof MutationObserver === 'undefined') return null;
+    const observer = new MutationObserver(() => {
+      this.syncFontScale();
+    });
+    const targets = new Set<HTMLElement>([this.container]);
+    const shellRoot = this.container.closest<HTMLElement>(
+      '[data-web-shell-root], [data-web-shell-portal-root]',
+    );
+    if (shellRoot) targets.add(shellRoot);
+    for (const target of targets) {
+      observer.observe(target, {
+        attributes: true,
+        attributeFilter: ['style', 'data-web-shell-font-scale'],
+      });
+    }
+    return observer;
+  }
+
+  /** Re-reads `--web-shell-font-scale` and resizes xterm when font size changes. */
+  syncFontScale(): void {
+    if (this.disposed) return;
+    const nextFontSize = computeTerminalFontSize(
+      readElementFontScale(this.container),
+      TERMINAL_BASE_FONT_SIZE,
+    );
+    if (nextFontSize === this.fontSize) return;
+    this.fontSize = nextFontSize;
+    if (this.restoring) {
+      this.restoring.term.options.fontSize = nextFontSize;
+    }
+    if (!this.term) return;
+    this.term.options.fontSize = nextFontSize;
+    try {
+      this.fitAddon?.fit();
+      this.sendResize();
+    } catch {
+      // Fit can throw if the terminal is detached or disposed.
+    }
+  }
+
   private createTerminal(handlesPrimaryDa = false): TerminalHost {
     const { Terminal, FitAddon } = this.opts.runtime;
     const term = new Terminal({
       allowProposedApi: true,
       cursorBlink: true,
-      fontSize: 13,
+      fontSize: this.fontSize,
       fontFamily: 'Menlo, Monaco, "Courier New", monospace',
       theme: this.term?.options.theme ?? xtermTheme(this.theme),
     });
@@ -318,6 +376,8 @@ export class TerminalSurface {
     this.disposed = true;
     clearTimeout(this.resizeTimeout);
     this.resizeObserver.disconnect();
+    this.fontScaleObserver?.disconnect();
+    this.unsubscribeFontScale();
     this.input.dispose();
     this.restoring?.term.dispose();
     this.term?.dispose();

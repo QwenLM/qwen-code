@@ -93,6 +93,9 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   const row = list.locator('[data-model-id]').first();
   await expect(row).toBeVisible();
   expect((await row.boundingBox())!.height).toBeLessThan(44);
+  const star = list.locator('[data-model-favorite]:visible').first();
+  await expect(star).toBeVisible();
+  expect((await star.boundingBox())!.height).toBeLessThan(44);
 
   const search = list.getByRole('searchbox', { name: 'Search models' });
   await expect(search).toBeVisible();
@@ -122,8 +125,8 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   // mutation that zeroes it.
   expect(Math.abs(pad)).toBe(8);
 
-  const lastModel = list.locator('[data-model-id="qwen-8"]');
-  await lastModel.press('Enter');
+  const selectedModel = list.locator('[data-model-id="qwen-8"]');
+  await selectedModel.press('Enter');
   await expect.poll(() => daemon.modelRequests().length).toBe(1);
   await expect(
     sheet.locator('[data-web-shell-model-sheet-footer]'),
@@ -135,6 +138,14 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   await expect(effort).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(thinking).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  const lastModel = list.locator('[data-model-id]:visible').last();
+  const lastModelStar = lastModel
+    .locator('xpath=..')
+    .locator('[data-model-favorite]');
+  await expect(lastModelStar).toHaveCount(1);
+  await expect(lastModel).not.toHaveAttribute('data-model-id', 'qwen-8');
+  await expect(lastModelStar).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(lastModel).toBeFocused();
   await effort.press('Enter');
