@@ -172,6 +172,7 @@ import {
 import {
   SessionTreeToggleButton,
   buildSessionTreeSection,
+  resolveParentNavigationWorkspaceFacts,
   useParentSessionDetails,
   useSessionStackDetails,
   useSidebarSessionTree,
@@ -357,11 +358,13 @@ import {
   type ArchivedWorkspaceOption,
 } from './ArchivedSessionsPanel';
 import {
+  ARCHIVED_TIMESTAMP_LABEL_KEYS,
   compareArchivedSessions,
   formatArchivedTimestamp,
   matchesArchivedSearch,
-  readArchivedSessionSort,
+  readStoredArchivedSessionSort,
   resolveArchivedSessionTimestamp,
+  resolveEffectiveArchivedSort,
   toServerArchivedSortBy,
   writeArchivedSessionSort,
   type ArchivedConversationType,
@@ -804,6 +807,7 @@ interface WebShellSidebarProps {
   onOpenGitDiff?: (workspaceCwd: string) => void;
   /** Commit entry for the same picker; the row still opens without it. */
   onOpenCommit?: (workspaceCwd: string) => void;
+  onOpenGitPrs?: (workspaceCwd: string) => void;
   /**
    * Opens the shared App-owned Add Workspace dialog. Omit this callback when
    * registration is unavailable; locked workspaces hide the action separately.
@@ -1307,6 +1311,7 @@ export function WebShellSidebar({
   onSelectWorkspace,
   onOpenGitDiff,
   onOpenCommit,
+  onOpenGitPrs,
   onOpenAddWorkspace,
   workspaces: providedWorkspaces,
   lockedWorkspaceCwd,
@@ -1635,18 +1640,24 @@ export function WebShellSidebar({
       : 'default'
     : undefined;
   const daemonAvailable = useDaemonAvailability() === 'available';
+  const archivedAtSortSupported = Boolean(
+    connection.capabilities?.features?.includes('session_archived_at_sort'),
+  );
+  const createdAtSortSupported = Boolean(
+    connection.capabilities?.features?.includes('session_created_at_sort'),
+  );
   const [archivedSortPreference, setArchivedSortPreference] = useState(() => ({
     host: sortHost,
-    value: readArchivedSessionSort(sortHost),
+    value: readStoredArchivedSessionSort(sortHost),
   }));
-  const rawArchivedSort =
+  const storedArchivedSort =
     archivedSortPreference.host === sortHost
       ? archivedSortPreference.value
-      : readArchivedSessionSort(sortHost);
-  const effectiveArchivedSort: ArchivedSessionSort =
-    !questionSortSupported && rawArchivedSort === 'lastUserPromptAt'
-      ? 'updatedAt'
-      : rawArchivedSort;
+      : readStoredArchivedSessionSort(sortHost);
+  const effectiveArchivedSort = resolveEffectiveArchivedSort(
+    storedArchivedSort,
+    { archivedAtSortSupported, questionSortSupported },
+  );
   const changeArchivedSort = useCallback(
     (value: ArchivedSessionSort) => {
       writeArchivedSessionSort(sortHost, value);
@@ -1685,10 +1696,11 @@ export function WebShellSidebar({
   const showCloudArchived =
     hasArchivedOriginOptions &&
     (effectiveArchiveType === 'all' || effectiveArchiveType === 'cloud');
-  const archivedServerSortBy = toServerArchivedSortBy(
-    effectiveArchivedSort,
+  const archivedServerSortBy = toServerArchivedSortBy(effectiveArchivedSort, {
+    archivedAtSortSupported,
+    createdAtSortSupported,
     questionSortSupported,
-  );
+  });
   const channelManagementEnabled = Boolean(
     workspace.capabilities?.features.includes('channel_management'),
   );
@@ -1766,6 +1778,12 @@ export function WebShellSidebar({
   );
   const workspaceFeatures =
     workspace.capabilities?.features ?? connection.capabilities?.features;
+  const workspaceGitPrs =
+    projectFeaturesEnabled &&
+    (workspaceFeatures?.includes('workspace_github_prs') ||
+      connection.capabilities?.features?.includes('workspace_github_prs'))
+      ? onOpenGitPrs
+      : undefined;
   const registeredPrimaryWorkspace = workspaces.find((entry) => entry.primary);
   const branchWorkspaceCwd =
     registeredPrimaryWorkspace?.trusted &&
@@ -1774,10 +1792,13 @@ export function WebShellSidebar({
     sessionActionItems.has('branch')
       ? registeredPrimaryWorkspace.cwd
       : undefined;
-  const primaryWorkspaceCwd =
-    registeredPrimaryWorkspace?.cwd ??
-    workspace.capabilities?.workspaceCwd ??
-    connection.workspaceCwd;
+  const { workspaceCatalogAdvertised, primaryWorkspaceCwd } =
+    resolveParentNavigationWorkspaceFacts({
+      workspaces,
+      workspaceCapabilities: workspace.capabilities,
+      connectionCapabilities: connection.capabilities,
+      connectionWorkspaceCwd: connection.workspaceCwd,
+    });
   const {
     order: workspaceOrder,
     canReorder,
@@ -1794,10 +1815,6 @@ export function WebShellSidebar({
       ),
   });
   const canReorderWorkspaces = workspaceFeatures !== undefined && canReorder;
-  const workspaceCatalogAdvertised =
-    workspaces.length > 0 ||
-    workspace.capabilities?.workspaces !== undefined ||
-    connection.capabilities?.workspaces !== undefined;
   const primaryWorkspaceExpansionId = `primary:${
     primaryWorkspaceCwd ?? 'default'
   }`;
@@ -7219,6 +7236,12 @@ export function WebShellSidebar({
         const archivedTime = archivedTimestamp
           ? formatArchivedTimestamp(archivedTimestamp.iso, language)
           : '';
+        const archivedTimeDisplay =
+          archivedTimestamp && archivedTime
+            ? t(ARCHIVED_TIMESTAMP_LABEL_KEYS[archivedTimestamp.kind], {
+                time: archivedTime,
+              })
+            : '';
         return withDetails(
           <div
             className={cx(
@@ -7249,13 +7272,18 @@ export function WebShellSidebar({
                 <span className={styles.sessionGitIcon}>{gitIcon}</span>
               )}
             </div>
-            {archivedTimestamp && archivedTime && (
+            {archivedTimestamp && archivedTimeDisplay && (
               <time
                 className={styles.archivedCardTime}
                 dateTime={archivedTimestamp.iso}
-                title={formatDateTime(archivedTimestamp.iso)}
+                title={t(
+                  ARCHIVED_TIMESTAMP_LABEL_KEYS[archivedTimestamp.kind],
+                  {
+                    time: formatDateTime(archivedTimestamp.iso),
+                  },
+                )}
               >
-                {archivedTime}
+                {archivedTimeDisplay}
               </time>
             )}
             {archivedActionCount > 0 && (
@@ -8461,8 +8489,8 @@ export function WebShellSidebar({
       return [];
     }
     const needsClientSort =
-      effectiveArchivedSort === 'createdAt' ||
-      effectiveArchivedSort === 'alphabetical';
+      (effectiveArchivedSort === 'createdAt' && !createdAtSortSupported) ||
+      (effectiveArchivedSort === 'alphabetical' && !archivedAtSortSupported);
     const groups: ArchivedWorkspaceGroup[] = [];
     for (const group of unfilteredArchivedWorkspaceGroups) {
       if (
@@ -8484,8 +8512,10 @@ export function WebShellSidebar({
     }
     return groups;
   }, [
+    archivedAtSortSupported,
     archivedSearchQuery,
     archivedWorkspaceFilter,
+    createdAtSortSupported,
     effectiveArchivedSort,
     showLocalArchived,
     unfilteredArchivedWorkspaceGroups,
@@ -8516,6 +8546,9 @@ export function WebShellSidebar({
   );
   const archivedSortOptions = useMemo<ArchivedSortOption[]>(
     () => [
+      ...(archivedAtSortSupported
+        ? [{ value: 'archivedAt' as const, label: t('sidebar.sortArchived') }]
+        : []),
       { value: 'updatedAt', label: t('sidebar.sortUpdated') },
       ...(questionSortSupported
         ? [
@@ -8528,7 +8561,7 @@ export function WebShellSidebar({
       { value: 'createdAt', label: t('sidebar.sortCreated') },
       { value: 'alphabetical', label: t('sidebar.sortAlphabetical') },
     ],
-    [questionSortSupported, t],
+    [archivedAtSortSupported, questionSortSupported, t],
   );
   const archivedWorkspaceOptions = useMemo<ArchivedWorkspaceOption[]>(() => {
     const options: ArchivedWorkspaceOption[] = [];
@@ -8632,8 +8665,9 @@ export function WebShellSidebar({
       filteredArchivedWorkspaceGroups.some((group) => group.hasMore) ||
       (showStandaloneInArchived && Boolean(standaloneArchivedStatus.hasMore));
     const showPaginationSortHint =
-      (effectiveArchivedSort === 'createdAt' ||
-        effectiveArchivedSort === 'alphabetical') &&
+      ((effectiveArchivedSort === 'createdAt' && !createdAtSortSupported) ||
+        (effectiveArchivedSort === 'alphabetical' &&
+          !archivedAtSortSupported)) &&
       hasMoreArchivedSessions;
 
     let emptyState: ArchivedEmptyState = 'none';
@@ -8746,6 +8780,7 @@ export function WebShellSidebar({
       archivedSessionsTarget,
     );
   }, [
+    archivedAtSortSupported,
     archivedIncludePrimaryWorkspaceSessions,
     archivedSearchQuery,
     archivedSecondaryWorkspaceCwds,
@@ -8762,6 +8797,7 @@ export function WebShellSidebar({
     connection.loadingTranscript,
     connection.sessionId,
     connection.status,
+    createdAtSortSupported,
     effectiveArchiveType,
     effectiveArchivedError,
     effectiveArchivedLoading,
@@ -10779,6 +10815,7 @@ export function WebShellSidebar({
                             onOpenCommit={
                               projectFeaturesEnabled ? onOpenCommit : undefined
                             }
+                            onOpenGitPrs={workspaceGitPrs}
                             expanded={ws.primary ? projectExpanded : undefined}
                             autoExpandKey={
                               autoExpandWorkspace?.id === ws.id
@@ -11033,6 +11070,17 @@ export function WebShellSidebar({
                                         ? {
                                             newWorktreeSession: () =>
                                               handleNewWorktreeSession(wsCwd),
+                                          }
+                                        : {}),
+                                      ...(workspaceGitPrs &&
+                                      ws.trusted &&
+                                      realPath &&
+                                      !ws.ssh
+                                        ? {
+                                            openPullRequests: () => {
+                                              onMobileClose?.();
+                                              workspaceGitPrs(ws.cwd);
+                                            },
                                           }
                                         : {}),
                                       ...(ws.trusted &&

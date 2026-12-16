@@ -144,13 +144,14 @@ describe('workspace GitHub PR routes', () => {
       workspaceCwd: '/work/secondary',
       available: true,
       pullRequests: [PR],
+      fetchedAt: expect.any(Number),
       truncated: false,
       limit: 30,
     });
     expect(fetchGitHubPullRequestsMock).toHaveBeenCalledWith(
       '/work/secondary',
       undefined,
-      { state: 'open', limit: 30 },
+      { state: 'open', limit: 30, signal: expect.any(AbortSignal) },
     );
   });
 
