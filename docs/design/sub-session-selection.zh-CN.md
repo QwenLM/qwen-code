@@ -2,7 +2,7 @@
 
 [English](sub-session-selection.md) | [简体中文](sub-session-selection.zh-CN.md)
 
-状态：已于 PR #20909（`22f85d3929f5`）实现。
+状态：已在 PR #20909（`22f85d3929f5`）实现，评审跟进见 PR #20949。
 
 ## 问题与范围
 

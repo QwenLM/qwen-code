@@ -2,7 +2,7 @@
 
 [English](sub-session-selection.md) | [简体中文](sub-session-selection.zh-CN.md)
 
-Status: Implemented in PR #20909 (`22f85d3929f5`).
+Status: Implemented in PR #20909 (`22f85d3929f5`), with review follow-ups in PR #20949.
 
 ## Problem and scope
 

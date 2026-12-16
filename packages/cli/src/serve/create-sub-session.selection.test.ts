@@ -123,6 +123,7 @@ describe('sub-session model inheritance', () => {
       [{ id: 'reasoning_effort', currentValue: 'high' }],
     ],
     ['blank model currentValue', [{ id: 'model', currentValue: '   ' }]],
+    ['null model currentValue', [{ id: 'model', currentValue: null }]],
   ])(
     'falls back to workspace defaults when the caller has %s',
     async (_label, configOptions) => {
@@ -153,10 +154,45 @@ describe('sub-session model inheritance', () => {
           }),
         ).resolves.toEqual({ sessionId: 'sub-1' });
         expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
+        expect(fake.spawns[0]).not.toHaveProperty('modelServiceId');
         expect(fake.prompts).toHaveLength(1);
       } finally {
         launcher.stop();
       }
     },
   );
+
+  it('rejects a non-blank invalid caller model instead of falling back', async () => {
+    const fake = makeFakeBridge();
+    const getStatus = fake.bridge.getSessionContextStatus;
+    vi.spyOn(fake.bridge, 'getSessionContextStatus').mockImplementation(
+      async (id) => {
+        const status = await getStatus(id);
+        return {
+          ...status,
+          state: {
+            ...status.state,
+            configOptions: [{ id: 'model', currentValue: 'x'.repeat(300) }],
+          },
+        };
+      },
+    );
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+    try {
+      await expect(
+        launcher.launch({
+          prompt: 'work',
+          completion: 'sent',
+          callerSessionId: 'caller-1',
+        }),
+      ).rejects.toThrow(/startupConfig requires modelServiceId/);
+      expect(fake.spawns).toEqual([]);
+      expect(fake.prompts).toEqual([]);
+    } finally {
+      launcher.stop();
+    }
+  });
 });
