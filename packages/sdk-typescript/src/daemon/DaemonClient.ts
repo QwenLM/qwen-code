@@ -9782,7 +9782,7 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       qs ? `/github/prs?${qs}` : '/github/prs',
       'GET /workspaces/:workspace/github/prs',
-      { mode: 'rest' },
+      { mode: 'rest', ...(query?.signal ? { signal: query.signal } : {}) },
     );
   }
 
