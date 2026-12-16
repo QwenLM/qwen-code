@@ -159,7 +159,7 @@ export function ComposerCompressionStrip({
           {t('composerCompression.elapsed', { seconds: elapsedSeconds })}
         </span>
         <div className={styles.actions}>
-          {onCancelCompress && (
+          {onCancelCompress && controls.canCancel !== false && (
             <button
               type="button"
               className={styles.action}

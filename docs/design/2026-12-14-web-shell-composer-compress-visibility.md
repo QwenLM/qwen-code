@@ -50,7 +50,7 @@ Before this slice:
 
 ## Non-goals
 
-- Changing the compression hook, popover, popover deduplication, or desktop ring
+- Redesigning the popover, popover deduplication, or desktop ring
   click-to-open-panel behavior (S1/S3).
 - Supporting one-off model selection for manual compression.
 - Changing slash command parsing or managed backend contracts.
@@ -121,7 +121,15 @@ commands or prompt take-back. Typed `/compress` input routes through the same
 compression controls when the backend supplies a `compressContext` capability
 or the controls can compress right now; otherwise it keeps the existing
 fall-through to prompt dispatch or mid-turn queueing so backends configured
-with `contextUsage: false` and busy sessions retain the base behavior.
+with `contextUsage: false` and busy sessions retain the base behavior. The
+strip renders Cancel only while `controls.canCancel` is not false: the hook
+clears its cancellation handles before the post-compression usage refresh
+settles, so the strip hides Cancel instead of leaving a dead control. Typed
+`/compress` rejects attached images, files, and input annotations with a
+localized error and returns false so the draft is preserved. ChatPane mounts
+the strip from its available controls even when the host omits the optional
+`onOpenContextUsage` View callback, while ChatEditor's `contextUsageControls`
+prop keeps its existing host gate.
 
 ### High-watermark memory
 

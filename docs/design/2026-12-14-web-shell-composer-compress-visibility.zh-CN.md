@@ -27,7 +27,7 @@ Web Shell 输入框的手动上下文压缩是一次同步 LLM 调用，但输�
 
 ## 非目标
 
-- 不修改压缩 hook、浮层、浮层去重，也不改变桌面端点击圆环打开右侧面板的行为（切片 1/3）。
+- 不重构浮层、不修改浮层去重，也不改变桌面端点击圆环打开右侧面板的行为（切片 1/3）。
 - 不支持手动压缩时一次性选择模型。
 - 不修改斜杠命令解析或 Managed 后端契约。
 
@@ -52,7 +52,7 @@ Web Shell 输入框的手动上下文压缩是一次同步 LLM 调用，但输�
    - `failed` / `cancelled` / `interrupted` / `refreshFailed`：常驻直到用户关闭或再次发起压缩。`failed` 附带就地「重试」按钮，仅在 `controls.canCompress` 为真时可用。`refreshFailed` 在提供 `onOpenContextUsage` 时附带「查看详情」按钮。所有结果状态都有关闭按钮。
 3. **高水位**：仅在非压缩中、没有未关闭的结果条、`controls.canCompress` 为真、用量已知且百分比不低于 80% 时显示。展示当前百分比、「立即压缩」按钮和「忽略」控件。
 
-压缩条在压缩开始时用 ref 记住压缩前的 `tokenCount` 与 `contextWindow`，因此完成前后对比不依赖切片 1。对于 `completed` 结果且携带有效 daemon 用量时，压缩后读数取自结果的 usage，并要求会话一致；否则在 props 读数已知时回退到当前 props 读数。释放的 token 数使用现有上下文 token 格式化器（小写 `k` / `M`，保留一位小数）。`cancelCompress()` 钩子同时负责两条路径的取消：能力路径中止进行中的 `compressContext` 请求，daemon prompt 路径则调用会话动作的 `cancel()`，作用于当前压缩 prompt，不触发宿主 turn 取消对排队 shell 命令或 prompt 取回的影响。手动输入 `/compress` 在后端提供 `compressContext` 能力或当前 controls 可压缩时路由到与压缩条、浮层相同的压缩 controls；否则保留既有回退，继续按普通 prompt 转发或回合中排队，从而让 `contextUsage: false` 配置和忙碌会话保持基线行为。
+压缩条在压缩开始时用 ref 记住压缩前的 `tokenCount` 与 `contextWindow`，因此完成前后对比不依赖切片 1。对于 `completed` 结果且携带有效 daemon 用量时，压缩后读数取自结果的 usage，并要求会话一致；否则在 props 读数已知时回退到当前 props 读数。释放的 token 数使用现有上下文 token 格式化器（小写 `k` / `M`，保留一位小数）。`cancelCompress()` 钩子同时负责两条路径的取消：能力路径中止进行中的 `compressContext` 请求，daemon prompt 路径则调用会话动作的 `cancel()`，作用于当前压缩 prompt，不触发宿主 turn 取消对排队 shell 命令或 prompt 取回的影响。手动输入 `/compress` 在后端提供 `compressContext` 能力或当前 controls 可压缩时路由到与压缩条、浮层相同的压缩 controls；否则保留既有回退，继续按普通 prompt 转发或回合中排队，从而让 `contextUsage: false` 配置和忙碌会话保持基线行为。压缩条仅在 `controls.canCancel` 不为 false 时显示取消按钮：钩子在压缩后用量刷新开始前清空取消句柄，因此刷新期间隐藏取消按钮而不是留下无效控件。手动输入 `/compress` 附带图片、文件或输入注解时会以本地化错误拒绝并返回 false 以保留草稿。ChatPane 即使宿主未提供可选的 `onOpenContextUsage` 查看回调也会用现有 controls 挂载压缩条，而 ChatEditor 的 `contextUsageControls` 属性仍保持既有宿主门控。
 
 ### 高水位记忆
 

@@ -20,6 +20,7 @@ type CompressionResult =
 export interface ContextCompressionControls {
   canCompress: boolean;
   compressing: boolean;
+  canCancel?: boolean;
   result?: CompressionResult | { kind: 'compressed' | 'noop' };
   compress(): Promise<void>;
   cancelCompress?(): boolean;
@@ -92,6 +93,8 @@ export function useContextUsageControls({
   const pending = useRef<typeof scope | undefined>(undefined);
   const activeBackendAbort = useRef<AbortController | undefined>(undefined);
   const activePromptCompression = useRef<typeof scope | undefined>(undefined);
+  const activePromptDispatch = useRef<typeof scope | undefined>(undefined);
+  const [cancelableScope, setCancelableScope] = useState<typeof scope>();
   const [operation, setOperation] = useState<{
     scope: typeof scope;
     result?: CompressionResult;
@@ -123,6 +126,7 @@ export function useContextUsageControls({
       if (backendCompressContext && sessionId) {
         const abort = new AbortController();
         activeBackendAbort.current = abort;
+        setCancelableScope(scope);
         const aborted = new Promise<never>((_, reject) => {
           abort.signal.addEventListener(
             'abort',
@@ -146,6 +150,9 @@ export function useContextUsageControls({
           if (activeBackendAbort.current === abort) {
             activeBackendAbort.current = undefined;
           }
+          setCancelableScope((current) =>
+            current === scope ? undefined : current,
+          );
         }
         if (!isCurrent()) return;
         if (abort.signal.aborted) {
@@ -165,6 +172,8 @@ export function useContextUsageControls({
         }
       } else {
         activePromptCompression.current = scope;
+        activePromptDispatch.current = scope;
+        setCancelableScope(scope);
         try {
           const result = await actions.sendPrompt('/compress', {
             suppressInputHistory: true,
@@ -179,9 +188,15 @@ export function useContextUsageControls({
             return;
           }
         } finally {
+          if (activePromptDispatch.current === scope) {
+            activePromptDispatch.current = undefined;
+          }
           if (activePromptCompression.current === scope) {
             activePromptCompression.current = undefined;
           }
+          setCancelableScope((current) =>
+            current === scope ? undefined : current,
+          );
         }
       }
       try {
@@ -203,6 +218,12 @@ export function useContextUsageControls({
       settle({ kind: 'failed' });
     } finally {
       if (pending.current === scope) pending.current = undefined;
+      if (activePromptDispatch.current === scope) {
+        activePromptDispatch.current = undefined;
+      }
+      setCancelableScope((current) =>
+        current === scope ? undefined : current,
+      );
     }
   }, [
     actions,
@@ -218,6 +239,7 @@ export function useContextUsageControls({
     if (abort) {
       if (abort.signal.aborted) return false;
       abort.abort();
+      setCancelableScope(undefined);
       return true;
     }
     const activeScope = activePromptCompression.current;
@@ -229,19 +251,22 @@ export function useContextUsageControls({
       return false;
     }
     activePromptCompression.current = undefined;
+    setCancelableScope(undefined);
     void actions.cancel().catch(() => {
       if (
         mounted.current &&
-        pending.current === activeScope &&
+        activePromptDispatch.current === activeScope &&
         latest.current.scope === activeScope
       ) {
         activePromptCompression.current = activeScope;
+        setCancelableScope(activeScope);
       }
     });
     return true;
   }, [actions]);
 
   const compressing = Boolean(currentOperation && !currentOperation.result);
+  const canCancel = compressing && cancelableScope === scope;
   const result = currentOperation?.result;
   return useMemo(
     () =>
@@ -250,6 +275,7 @@ export function useContextUsageControls({
             sessionId,
             canCompress: available && !compressing,
             compressing,
+            canCancel,
             result,
             compress,
             cancelCompress,
@@ -262,6 +288,7 @@ export function useContextUsageControls({
       sessionId,
       available,
       compressing,
+      canCancel,
       result,
       compress,
       cancelCompress,

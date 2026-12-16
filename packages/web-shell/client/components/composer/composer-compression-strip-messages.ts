@@ -36,6 +36,8 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_EN: Record<
     `Context usage is ${v?.percent ?? '0.0'}%. Compress manually to keep responses responsive.`,
   'composerCompression.compressNow': 'Compress now',
   'composerCompression.ignore': 'Ignore',
+  'composerCompression.attachmentsUnsupported':
+    'Remove attachments before /compress.',
 };
 
 export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH: Record<
@@ -65,6 +67,8 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH: Record<
     `上下文已用 ${v?.percent ?? '0.0'}%，建议手动压缩以保持响应质量`,
   'composerCompression.compressNow': '立即压缩',
   'composerCompression.ignore': '忽略',
+  'composerCompression.attachmentsUnsupported':
+    '请先移除附件再使用 /compress。',
 };
 
 export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW: Record<
@@ -94,6 +98,8 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW: Record<
     `上下文已用 ${v?.percent ?? '0.0'}%，建議手動壓縮以保持回應品質`,
   'composerCompression.compressNow': '立即壓縮',
   'composerCompression.ignore': '忽略',
+  'composerCompression.attachmentsUnsupported':
+    '請先移除附件再使用 /compress。',
 };
 
 export const COMPOSER_COMPRESSION_STRIP_MESSAGES_RU: Record<
@@ -124,6 +130,8 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_RU: Record<
     `Использовано ${v?.percent ?? '0.0'}% контекста. Сожмите вручную, чтобы ответы оставались быстрыми.`,
   'composerCompression.compressNow': 'Сжать сейчас',
   'composerCompression.ignore': 'Игнорировать',
+  'composerCompression.attachmentsUnsupported':
+    'Удалите вложения перед /compress.',
 };
 
 export const COMPOSER_COMPRESSION_STRIP_MESSAGES_AR: Record<
@@ -154,4 +162,6 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_AR: Record<
     `تم استخدام ${v?.percent ?? '0.0'}% من السياق. اضغط السياق يدويًا للحفاظ على سرعة الاستجابات.`,
   'composerCompression.compressNow': 'ضغط الآن',
   'composerCompression.ignore': 'تجاهل',
+  'composerCompression.attachmentsUnsupported':
+    'أزل المرفقات قبل استخدام /compress.',
 };

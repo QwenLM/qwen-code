@@ -62,6 +62,18 @@ export function isComposerCompressionHighWatermarkCandidate({
   );
 }
 
+export function hasComposerSubmissionAttachments(
+  images: readonly unknown[] | undefined,
+  files: readonly unknown[] | undefined,
+  metadata: { inputAnnotations?: readonly unknown[] } | undefined,
+): boolean {
+  return (
+    (images?.length ?? 0) > 0 ||
+    (files?.length ?? 0) > 0 ||
+    (metadata?.inputAnnotations?.length ?? 0) > 0
+  );
+}
+
 export function buildComposerCompressionStripProps(
   controls: ContextCompressionControls | undefined,
   tokenCount: number | undefined,

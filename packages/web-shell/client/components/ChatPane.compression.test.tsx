@@ -31,9 +31,35 @@ const sendPrompt = vi.fn(async () => ({}) as any);
 const cancel = vi.fn(async () => {});
 const editorFocus = vi.fn();
 const enqueuePrompt = vi.fn(() => true);
-const getContextUsage = vi.fn(async () => ({
-  usage: { totalTokens: 1200, contextWindowSize: 8192 },
-}));
+function contextUsageFixture() {
+  return {
+    v: 1,
+    sessionId: 'sess-1',
+    workspaceCwd: '/w',
+    formattedText: '',
+    usage: {
+      modelName: 'qwen',
+      totalTokens: 1200,
+      contextWindowSize: 8192,
+      breakdown: {
+        systemPrompt: 0,
+        builtinTools: 0,
+        mcpTools: 0,
+        memoryFiles: 0,
+        skills: 0,
+        messages: 1200,
+        freeSpace: 6992,
+        autocompactBuffer: 0,
+      },
+      builtinTools: [],
+      mcpTools: [],
+      memoryFiles: [],
+      skills: [],
+      isEstimated: false,
+    },
+  };
+}
+const getContextUsage = vi.fn(async () => contextUsageFixture());
 const catalogController = {
   invalidateWorkspace: vi.fn(),
   refreshWorkspace: vi.fn(),
@@ -318,9 +344,7 @@ beforeEach(() => {
   enqueuePrompt.mockClear();
   enqueuePrompt.mockReturnValue(true);
   getContextUsage.mockClear();
-  getContextUsage.mockResolvedValue({
-    usage: { totalTokens: 1200, contextWindowSize: 8192 },
-  });
+  getContextUsage.mockResolvedValue(contextUsageFixture());
   transcriptScrollToBottom.mockClear();
 });
 
@@ -330,6 +354,31 @@ afterEach(() => {
   root = null;
   container = null;
 });
+
+function stubCoarsePointer(): () => void {
+  const original = window.matchMedia;
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(hover: none) and (pointer: coarse)',
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })),
+  });
+  return () => {
+    if (original === undefined) {
+      delete (window as unknown as { matchMedia?: unknown }).matchMedia;
+    } else {
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: original,
+      });
+    }
+  };
+}
 
 function render(
   props: Record<string, unknown> = {},
@@ -381,6 +430,139 @@ describe('ChatPane compression controls', () => {
     expect(editorFocus).toHaveBeenCalled();
     expect(document.activeElement).toBe(editor);
   });
+
+  it('mounts the compression strip for typed /compress without a context usage opener', async () => {
+    connectionState.commands = [
+      { name: 'compress', source: 'builtin-command' },
+    ];
+    sendPrompt.mockReturnValueOnce(new Promise(() => {}));
+    render();
+    await act(async () => {
+      expect(latestOnSubmit!('/compress')).toBe(true);
+      await Promise.resolve();
+    });
+    const strip = container!.querySelector<HTMLElement>(
+      '[data-web-shell-composer-compression]',
+    );
+    expect(strip?.dataset['state']).toBe('compressing');
+    expect(
+      Array.from(strip!.querySelectorAll('button')).some(
+        (button) => button.textContent === 'Cancel',
+      ),
+    ).toBe(true);
+  });
+
+  it('settles typed /compress on the completed reading when the refresh matches the session', async () => {
+    connectionState.commands = [
+      { name: 'compress', source: 'builtin-command' },
+    ];
+    let resolveSend!: (value: unknown) => void;
+    sendPrompt.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveSend = resolve;
+      }),
+    );
+    render({ onOpenContextUsage: vi.fn() });
+    act(() => {
+      expect(latestOnSubmit!('/compress')).toBe(true);
+    });
+    await act(async () => {
+      resolveSend({ stopReason: 'end_turn' });
+      for (let index = 0; index < 5; index += 1) {
+        await Promise.resolve();
+      }
+    });
+    const strip = container!.querySelector<HTMLElement>(
+      '[data-web-shell-composer-compression]',
+    );
+    expect(strip?.dataset['state']).toBe('result');
+    expect(strip?.dataset['result']).toBe('completed');
+    expect(strip?.textContent).not.toContain('could not be refreshed');
+  });
+
+  it('does not refocus the editor after a strip action on coarse pointers', async () => {
+    connectionState.commands = [
+      { name: 'compress', source: 'builtin-command' },
+    ];
+    sendPrompt.mockReturnValueOnce(new Promise(() => {}));
+    const restore = stubCoarsePointer();
+    try {
+      render({ onOpenContextUsage: vi.fn() });
+      await act(async () => {
+        expect(latestOnSubmit!('/compress')).toBe(true);
+        await Promise.resolve();
+      });
+      const strip = container!.querySelector<HTMLElement>(
+        '[data-web-shell-composer-compression]',
+      );
+      const cancelButton = Array.from(strip!.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Cancel',
+      )!;
+      const editor = container!.querySelector<HTMLElement>(
+        '[data-testid="pane-editor-focus-target"]',
+      )!;
+      await act(async () => {
+        cancelButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await Promise.resolve();
+      });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(editorFocus).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(editor);
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([
+    [
+      'images',
+      [{ data: 'image-data', media_type: 'image/png' }],
+      undefined,
+      undefined,
+    ],
+    ['files', undefined, [{ name: 'notes.txt' }], undefined],
+    [
+      'input annotations',
+      undefined,
+      undefined,
+      {
+        inputAnnotations: [
+          {
+            start: 0,
+            end: 9,
+            text: '/compress',
+            type: 'file',
+            data: { path: 'notes.txt' },
+          },
+        ],
+      },
+    ],
+  ])(
+    'rejects /compress with %s and preserves the draft',
+    async (_kind, images, files, metadata) => {
+      connectionState.commands = [
+        { name: 'compress', source: 'builtin-command' },
+      ];
+      const onError = vi.fn();
+      render({ onError });
+      let returned: boolean | undefined;
+      act(() => {
+        returned = latestOnSubmit!(
+          '/compress',
+          images,
+          files,
+          undefined,
+          metadata,
+        );
+      });
+      expect(returned).toBe(false);
+      expect(onError).toHaveBeenCalledWith(
+        expect.any(Error),
+        'Remove attachments before /compress.',
+      );
+      expect(sendPrompt).not.toHaveBeenCalled();
+    },
+  );
 
   it('forwards /compress when context usage is disabled instead of swallowing it', async () => {
     const onError = vi.fn();

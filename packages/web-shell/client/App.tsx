@@ -337,7 +337,10 @@ import {
 } from './components/ComposerTaskChips';
 import { ComposerUsageStats } from './components/ComposerUsageStats';
 import { ComposerStatusStack } from './components/ComposerStatusStack';
-import { buildComposerCompressionStripProps } from './components/composer/composer-compression-strip-policy';
+import {
+  buildComposerCompressionStripProps,
+  hasComposerSubmissionAttachments,
+} from './components/composer/composer-compression-strip-policy';
 import { SessionRecoveryBanner } from './components/SessionRecoveryBanner';
 import { withModelRetry } from './components/TurnModelSwitch';
 import { buildRecoveryModels } from './components/recoveryModels';
@@ -23411,6 +23414,13 @@ export function App({
           if (cmd === 'compress') {
             const controls = primaryContextControlsRef.current;
             if (backendCompressContext || controls?.canCompress) {
+              if (hasComposerSubmissionAttachments(images, files, metadata)) {
+                pushToast(
+                  'error',
+                  t('composerCompression.attachmentsUnsupported'),
+                );
+                return false;
+              }
               runBackendCompressSlashCommand(controls, (key) =>
                 pushToast('info', t(key)),
               );

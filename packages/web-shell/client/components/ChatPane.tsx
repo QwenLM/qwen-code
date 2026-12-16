@@ -182,7 +182,10 @@ import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { SessionRecoveryBanner } from './SessionRecoveryBanner';
 import { buildRecoveryModels } from './recoveryModels';
 import { ComposerStatusStack } from './ComposerStatusStack';
-import { buildComposerCompressionStripProps } from './composer/composer-compression-strip-policy';
+import {
+  buildComposerCompressionStripProps,
+  hasComposerSubmissionAttachments,
+} from './composer/composer-compression-strip-policy';
 import { GoalEditDialog } from './dialogs/GoalEditDialog';
 import { nextApprovalMode, parsePlanCommand } from '../utils/planMode';
 import { useApprovalModes } from '../hooks/useApprovalModes';
@@ -1300,6 +1303,11 @@ export function ChatPane({
       if (slashCommand === 'compress') {
         const controls = contextUsageControlsRef.current;
         if (backendCompressContext || controls?.canCompress) {
+          if (hasComposerSubmissionAttachments(images, files, metadata)) {
+            const message = t('composerCompression.attachmentsUnsupported');
+            reportError(new Error(message), message);
+            return false;
+          }
           runBackendCompressSlashCommand(controls, (key) =>
             reportError(new Error(t(key)), t('messageDelete.commandFailed')),
           );
@@ -2503,7 +2511,7 @@ export function ChatPane({
         ? styles.paneStatusApproval
         : styles.paneStatusRunning;
   const compression = buildComposerCompressionStripProps(
-    onOpenContextUsage ? contextUsageControls : undefined,
+    contextUsageControls,
     observedContextUsageAvailable ? (connection.tokenCount ?? 0) : 0,
     observedContextUsageAvailable ? (connection.contextWindow ?? 0) : 0,
     connection.sessionId,
@@ -3017,7 +3025,9 @@ export function ChatPane({
                       onShowContextUsage: contextUsageAvailable
                         ? handleShowContextUsage
                         : undefined,
-                      contextUsageControls: compression.controls,
+                      contextUsageControls: onOpenContextUsage
+                        ? compression.controls
+                        : undefined,
                       onOpenContextUsage:
                         contextUsageAvailable && onOpenContextUsage
                           ? handleOpenContextUsage

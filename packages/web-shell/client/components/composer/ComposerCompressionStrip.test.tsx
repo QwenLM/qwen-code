@@ -219,6 +219,16 @@ describe('ComposerCompressionStrip', () => {
     expect(h.strip()?.querySelectorAll('button')).toHaveLength(0);
   });
 
+  it('hides Cancel once the compression request can no longer be cancelled', async () => {
+    const h = await mount({
+      controls: controls({ compressing: true, canCancel: false }),
+      tokenCount: 84_200,
+      contextWindow: 100_000,
+      onCancelCompress: vi.fn(),
+    });
+    expect(h.strip()?.querySelectorAll('button')).toHaveLength(0);
+  });
+
   it('compares usage before and after completion and auto-hides after 5s', async () => {
     vi.useFakeTimers();
     const compress = vi.fn().mockResolvedValue(undefined);
@@ -411,6 +421,7 @@ describe('ComposerCompressionStrip', () => {
     });
     const text = h.strip()?.textContent ?? '';
     expect(text).toContain('Context compressed: 84.2% → 90.0%');
+    expect(text).not.toContain('released');
     expect(text).not.toContain('20.0%');
   });
 
@@ -780,14 +791,34 @@ describe('ComposerCompressionStrip', () => {
       released: '62.7k',
       percent: '84.2',
     };
+    const parameterized: Record<string, string[]> = {
+      'composerCompression.elapsed': ['6'],
+      'composerCompression.completedComparison': ['84.2', '21.5', '62.7k'],
+      'composerCompression.completedComparisonNoRelease': ['84.2', '21.5'],
+      'composerCompression.highWatermark': ['84.2'],
+    };
+    expect(
+      Object.keys(COMPOSER_COMPRESSION_STRIP_MESSAGES_EN)
+        .filter(
+          (key) =>
+            typeof COMPOSER_COMPRESSION_STRIP_MESSAGES_EN[key] === 'function',
+        )
+        .sort(),
+    ).toEqual(Object.keys(parameterized).sort());
     for (const key of Object.keys(COMPOSER_COMPRESSION_STRIP_MESSAGES_EN)) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
+      for (const fragment of parameterized[key] ?? []) {
+        expect(en).toContain(fragment);
+      }
       for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(`${language}:${key}`).not.toBe(`${language}:${translated}`);
         expect(translated).not.toBe(en);
+        for (const fragment of parameterized[key] ?? []) {
+          expect(translated).toContain(fragment);
+        }
         if (language === 'zh-TW') {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
