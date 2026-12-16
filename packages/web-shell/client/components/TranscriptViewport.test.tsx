@@ -409,6 +409,42 @@ describe('TranscriptViewport', () => {
     ).toContain('pt-9');
   });
 
+  it('reads the centered turn before the rail updates and jumps through the viewport ref', async () => {
+    const { store, ref, props, getTranscriptPage } = await setup();
+    act(() => {
+      store.observeLiveBlocks([
+        {
+          id: 'live',
+          kind: 'user',
+          text: 'live',
+          sourceRecordIds: ['turn-2'],
+          createdAt: 1,
+          updatedAt: 1,
+          clientReceivedAt: 1,
+        },
+      ]);
+      root!.render(
+        <TranscriptViewport
+          {...props}
+          messages={[{ ...live[0], sourceBlockIds: ['live'] }]}
+          ref={ref}
+        />,
+      );
+    });
+    const list = container!.querySelector('[data-web-shell-message-list]')!;
+    const row = list.querySelector('[data-source-block-ids="live"]')!;
+    vi.spyOn(list, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 0, 300, 200),
+    );
+    vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 80, 300, 40),
+    );
+    expect(ref.current?.getCurrentTurnOrdinal?.()).toBe(2);
+    await act(async () => ref.current?.scrollToTurnOrdinal?.(0));
+    expect(getTranscriptPage).toHaveBeenCalledOnce();
+    expect(store.getSnapshot().selected?.ordinal).toBe(0);
+  });
+
   it.each([0, 3, 4])(
     'requires at least four indexed turns (count=%i)',
     async (count) => {

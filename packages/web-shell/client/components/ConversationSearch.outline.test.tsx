@@ -166,7 +166,13 @@ it('shows the unified search-and-outline entry at four indexed turns without a t
           turnId: `turn-${ordinal}`,
           kind: 'prompt' as const,
           label: `Prompt ${ordinal + 1}`,
-          timestamp: new Date(2026, 2, 9, 10, ordinal).toISOString(),
+          timestamp: new Date(
+            2026,
+            2,
+            ordinal < 3 ? 8 : 9,
+            10,
+            ordinal,
+          ).toISOString(),
         })),
       },
     ],
@@ -191,6 +197,16 @@ it('shows the unified search-and-outline entry at four indexed turns without a t
   const outline = document.querySelector('[data-turn-outline]')!;
   expect(outline).not.toBeNull();
   expect(outline.querySelectorAll('[data-outline-ordinal]')).toHaveLength(6);
+  const days = outline.querySelectorAll('[aria-hidden="true"]');
+  expect(days).toHaveLength(2);
+  for (const ordinal of [1, 4]) {
+    const option = outline.querySelector(
+      `[data-outline-ordinal="${ordinal}"]`,
+    )!;
+    expect(option.textContent).toContain(
+      days[ordinal === 4 ? 0 : 1].textContent,
+    );
+  }
   expect(
     outline
       .querySelector('[data-outline-ordinal="4"]')
@@ -257,6 +273,18 @@ it('supports keyboard navigation, pagination, and provisional turns in outline m
       ?.getAttribute('aria-current'),
   ).toBe('location');
 
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const press = (key: string) =>
+    act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+    });
+  await press('ArrowDown');
+  expect(input.getAttribute('aria-activedescendant')).toBe(
+    document.querySelector('[data-outline-ordinal="5"]')!.id,
+  );
+
   // Navigate to newer page containing provisional turn 30.
   await act(async () =>
     document
@@ -268,26 +296,27 @@ it('supports keyboard navigation, pagination, and provisional turns in outline m
     document.querySelector('[data-outline-ordinal="30"]')?.textContent,
   ).toContain('Pending turn');
 
-  // ArrowDown selects the first visible outline item (provisional turn 30), Enter jumps to it.
-  const input = document.querySelector<HTMLInputElement>(
-    'input[type="search"]',
-  )!;
-  await act(async () =>
-    input.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
-    ),
-  );
+  expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+  await press('Enter');
+  expect(scrollToTurnOrdinal).not.toHaveBeenCalled();
+  await press('ArrowUp');
+  const lastOption = document.querySelector('[data-outline-ordinal="6"]')!;
+  expect(input.getAttribute('aria-activedescendant')).toBe(lastOption.id);
+  await press('ArrowDown');
   const firstOption = document.querySelector<HTMLButtonElement>(
     '[data-outline-ordinal="30"]',
   )!;
   expect(input.getAttribute('aria-activedescendant')).toBe(firstOption.id);
+  await press('ArrowUp');
+  expect(input.getAttribute('aria-activedescendant')).toBe(lastOption.id);
+  await press('ArrowDown');
+
+  mocks.viewport = { revision: 0, connected: false };
+  await render();
+  expect(input.getAttribute('aria-activedescendant')).toBe(firstOption.id);
   expect(firstOption.getAttribute('aria-selected')).toBe('true');
 
-  await act(async () =>
-    input.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-    ),
-  );
+  await press('Enter');
   expect(scrollToTurnOrdinal).toHaveBeenCalledWith(30);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });

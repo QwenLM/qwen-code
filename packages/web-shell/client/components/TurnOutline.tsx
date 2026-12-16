@@ -202,6 +202,7 @@ export function TurnOutlineList({
             <li key={ordinal} role="none">
               {heading && (
                 <div
+                  aria-hidden="true"
                   className={`${
                     isFirstGroup
                       ? 'pt-0.5'
@@ -251,6 +252,7 @@ export function TurnOutlineList({
                 </span>
                 {day && (
                   <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+                    <span className="sr-only">{day} </span>
                     {time.format(stamp)}
                   </span>
                 )}

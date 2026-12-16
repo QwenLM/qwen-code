@@ -217,7 +217,6 @@ export function ConversationSearch({
     setLocating(false);
     setLocateError(false);
     setSelectedKey(undefined);
-    setSelectedOutlineOrdinal(undefined);
     setPersisted(undefined);
     setError(false);
     if (
@@ -417,7 +416,10 @@ export function ConversationSearch({
                   : 'chat.searchConversationPlaceholder',
               )}
               className="min-h-11 shrink-0"
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setSelectedOutlineOrdinal(undefined);
+              }}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229)
                   return;
