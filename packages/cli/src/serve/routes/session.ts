@@ -92,7 +92,10 @@ import type {
   WorktreeSession,
 } from '@qwen-code/qwen-code-core';
 import { MAX_SUB_SESSION_PROMPT_CHARS } from '@qwen-code/acp-bridge/bridgeOptions';
-import type { SubSessionLauncher } from '../create-sub-session.js';
+import {
+  SubSessionLaunchRefusal,
+  type SubSessionLauncher,
+} from '../create-sub-session.js';
 import { DaemonLinkError } from '../daemon-link-client.js';
 import {
   normalizeSessionArtifactListFilter,
@@ -7483,6 +7486,7 @@ export function registerSessionRoutes(
         } catch (error) {
           if (
             !(error instanceof DaemonLinkError) &&
+            !(error instanceof SubSessionLaunchRefusal) &&
             (!(error instanceof Error) || error.constructor !== Error)
           ) {
             throw error;

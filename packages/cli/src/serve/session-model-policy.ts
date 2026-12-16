@@ -166,6 +166,7 @@ function catalog(
     providerProtocolConfig: merged.providerProtocol,
   });
   const currentAuth = currentAuthType(loaded, environment);
+  const enforcedType = merged.security?.auth?.enforcedType;
   const discovered = config.getSubscriptionModelIds();
   return filterModelEntriesForDisplay(
     buildAcpModelOptions(config.getAllConfiguredModels()),
@@ -174,6 +175,7 @@ function catalog(
       ({ model }) =>
         !model.isRuntimeModel &&
         !model.visionOnly &&
+        (!enforcedType || model.authType === enforcedType) &&
         (model.authType !== AuthType.QWEN_OAUTH ||
           currentAuth === AuthType.QWEN_OAUTH) &&
         (model.authType !== AuthType.QWEN_SUBSCRIPTION ||

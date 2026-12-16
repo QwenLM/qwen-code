@@ -543,7 +543,6 @@ import {
   prepareSubscriptionModelPersistence,
 } from '../../config/subscription-model-persistence.js';
 import { resolveModelSelectionAuthType } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
-import { modelSwitchBaseUrlOverride } from './model-switch-base-url.js';
 import {
   deleteNestedPropertySafe,
   settingExistsInScope,
@@ -15940,22 +15939,12 @@ export class Session implements SessionContext {
     const requireCachedCredentials =
       selectedAuthType !== previousAuthType &&
       selectedAuthType === AuthType.QWEN_OAUTH;
-    const baseUrlOverride =
-      resolvedRoute?.baseUrl === undefined
-        ? modelSwitchBaseUrlOverride(
-            this.settings.merged.security?.auth,
-            selectedAuthType,
-          )
-        : undefined;
     const switchOptions =
-      resolvedRoute?.baseUrl !== undefined ||
-      requireCachedCredentials ||
-      baseUrlOverride
+      resolvedRoute?.baseUrl !== undefined || requireCachedCredentials
         ? {
             ...(resolvedRoute?.baseUrl !== undefined
               ? { baseUrl: resolvedRoute.baseUrl }
               : {}),
-            ...(baseUrlOverride ? { baseUrlOverride } : {}),
             ...(requireCachedCredentials
               ? { requireCachedCredentials: true }
               : {}),

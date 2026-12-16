@@ -65,6 +65,59 @@ function isOpenAiCompatibleAuthType(authType: AuthType): boolean {
   );
 }
 
+function compatibleAuthScope(selected: string, authType: AuthType): boolean {
+  return (
+    selected === authType ||
+    ((selected === AuthType.USE_OPENAI ||
+      selected === AuthType.USE_OPENAI_RESPONSES) &&
+      isOpenAiCompatibleAuthType(authType))
+  );
+}
+
+export interface ModelBaseUrlOverrideLayers {
+  cli?: string;
+  envBaseUrls?: Readonly<Record<string, string>>;
+  settings?: { selectedType?: string; baseUrl?: string };
+}
+
+function resolveAmbientSwitchBaseUrl(
+  layers: ModelBaseUrlOverrideLayers | undefined,
+  authType: AuthType,
+  environment: Readonly<NodeJS.ProcessEnv>,
+): { value: string; source: ConfigSource } | undefined {
+  if (
+    authType === AuthType.QWEN_OAUTH ||
+    authType === AuthType.QWEN_SUBSCRIPTION
+  ) {
+    return undefined;
+  }
+  if (layers?.cli?.trim()) {
+    return {
+      value: layers.cli,
+      source: { kind: 'cli', detail: '--openaiBaseUrl' },
+    };
+  }
+  const envSource = layers ? (layers.envBaseUrls ?? {}) : environment;
+  for (const envKey of AUTH_ENV_MAPPINGS[authType].baseUrl) {
+    const value = envSource[envKey];
+    if (value?.trim()) {
+      return { value, source: { kind: 'env', envKey } };
+    }
+  }
+  const settings = layers?.settings;
+  if (
+    settings?.baseUrl?.trim() &&
+    settings.selectedType &&
+    compatibleAuthScope(settings.selectedType, authType)
+  ) {
+    return {
+      value: settings.baseUrl,
+      source: { kind: 'settings', settingsPath: 'security.auth.baseUrl' },
+    };
+  }
+  return undefined;
+}
+
 function preservedSwitchBaseUrl(
   source: ConfigSource | undefined,
   value: string | undefined,
@@ -91,14 +144,7 @@ function preservedSwitchBaseUrl(
       : undefined;
   if (previous?.source.kind === 'cli') return previous;
   if (override?.value.trim()) return override;
-  if (previous) return previous;
-  for (const envKey of AUTH_ENV_MAPPINGS[authType].baseUrl) {
-    const envValue = process.env[envKey];
-    if (envValue?.trim()) {
-      return { value: envValue, source: { kind: 'env', envKey } };
-    }
-  }
-  return undefined;
+  return previous;
 }
 
 /**
@@ -114,8 +160,6 @@ export type OnModelChangeCallback = (
 export interface ModelSwitchOptions {
   requireCachedCredentials?: boolean;
   baseUrl?: string;
-  /** Session-level base URL override when the target model has no provider URL. */
-  baseUrlOverride?: { value: string; source: ConfigSource };
   initializeIfNeeded?: boolean;
 }
 
@@ -135,6 +179,7 @@ export interface ModelsConfigOptions {
   generationConfigSources?: ContentGeneratorConfigSources;
   /** Exact initial registry baseUrl; null selects an implicit route. */
   initialRegistryBaseUrl?: string | null;
+  baseUrlOverrideLayers?: ModelBaseUrlOverrideLayers;
   /** Callback when model changes require refresh */
   onModelChange?: OnModelChangeCallback;
 }
@@ -152,6 +197,7 @@ export interface ModelsConfigOptions {
  */
 export class ModelsConfig {
   private readonly modelRegistry: ModelRegistry;
+  private readonly baseUrlOverrideLayers?: ModelBaseUrlOverrideLayers;
   private subscriptionCatalogIdentity?: string;
   private subscriptionModelsRevision = 0;
   private subscriptionScenesRevision = 0;
@@ -235,6 +281,7 @@ export class ModelsConfig {
       options.providerProtocolConfig,
     );
     this.onModelChange = options.onModelChange;
+    this.baseUrlOverrideLayers = options.baseUrlOverrideLayers;
 
     // Initialize generation config
     // Note: generationConfig.model should already be fully resolved by ModelConfigResolver
@@ -822,7 +869,11 @@ export class ModelsConfig {
         previousAuthType,
         authType,
         model.registryBaseUrl !== undefined,
-        options?.baseUrlOverride,
+        resolveAmbientSwitchBaseUrl(
+          this.baseUrlOverrideLayers,
+          authType,
+          process.env,
+        ),
       );
 
       // Apply model defaults

@@ -455,6 +455,30 @@ describe('workspace session model policy', () => {
     expect(
       duplicateOptions.filter((option) => option.value === duplicate!.value),
     ).toHaveLength(1);
+    const enforcedRoutes = {
+      merged: {
+        security: {
+          auth: { selectedType: 'openai', enforcedType: 'openai' },
+        },
+        modelProviders: {
+          openai: [
+            {
+              id: 'chat',
+              name: 'Chat',
+              baseUrl: 'https://gateway.example/v1',
+              envKey: 'LOCAL_KEY',
+            },
+          ],
+          gemini: [{ id: 'gem', name: 'Gem', envKey: 'GEM_KEY' }],
+        },
+      },
+      workspace: { settings: {} },
+    } as never;
+    expect(
+      policyOptions(enforcedRoutes, primary, {}).some((option) =>
+        option.label.includes('gemini'),
+      ),
+    ).toBe(false);
     vi.mocked(loadSettings).mockReturnValue({
       merged: {
         security: { auth: { selectedType: 'openai' } },

@@ -6,7 +6,10 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AuthType } from '../core/contentGenerator.js';
-import { ModelsConfig } from './modelsConfig.js';
+import {
+  ModelsConfig,
+  type ModelBaseUrlOverrideLayers,
+} from './modelsConfig.js';
 import { resolveModelConfig } from './modelConfigResolver.js';
 
 const gateway = 'https://gateway.example/v1';
@@ -19,6 +22,7 @@ function configFor(
   providers: Array<{ id: string; baseUrl?: string; envKey?: string }>,
   initialModel: string,
   env: Record<string, string | undefined> = {},
+  baseUrlOverrideLayers?: ModelBaseUrlOverrideLayers,
 ) {
   const modelProvider = providers.find((entry) => entry.id === initialModel);
   const resolved = resolveModelConfig({
@@ -32,6 +36,7 @@ function configFor(
     modelProvidersConfig: { openai: providers },
     generationConfig: resolved.config,
     generationConfigSources: resolved.sources,
+    baseUrlOverrideLayers,
   });
 }
 
@@ -91,23 +96,45 @@ describe('ModelsConfig.switchModel baseUrl overrides', () => {
     );
   });
 
-  it('uses a session override after an explicit provider baseUrl', async () => {
+  it('applies settings layers after an explicit provider baseUrl', async () => {
     const models = configFor(
       [{ id: 'alpha', baseUrl: 'https://fixed.example/v1' }, { id: 'beta' }],
       'alpha',
       {},
+      { settings: { selectedType: 'openai', baseUrl: gateway } },
     );
-    await models.switchModel(AuthType.USE_OPENAI, 'beta', {
-      baseUrlOverride: {
-        value: gateway,
-        source: { kind: 'settings', settingsPath: 'security.auth.baseUrl' },
-      },
-    });
+    await models.switchModel(AuthType.USE_OPENAI, 'beta');
     expect(models.getGenerationConfig().baseUrl).toBe(gateway);
     expect(models.getGenerationConfigSources()['baseUrl']).toEqual({
       kind: 'settings',
       settingsPath: 'security.auth.baseUrl',
     });
+  });
+
+  it('restores CLI and env layers after an explicit provider baseUrl', async () => {
+    const cliBaseUrl = 'https://cli.example/v1';
+    const layers: ModelBaseUrlOverrideLayers = {
+      cli: cliBaseUrl,
+      envBaseUrls: { OPENAI_BASE_URL: gateway },
+      settings: { selectedType: 'openai', baseUrl: 'https://settings.example' },
+    };
+    const models = configFor(
+      [
+        { id: 'alpha' },
+        { id: 'beta' },
+        { id: 'gamma', baseUrl: 'https://fixed.example/v1' },
+      ],
+      'alpha',
+      {},
+      layers,
+    );
+    await models.switchModel(AuthType.USE_OPENAI, 'gamma');
+    expect(models.getGenerationConfig().baseUrl).toBe(
+      'https://fixed.example/v1',
+    );
+    await models.switchModel(AuthType.USE_OPENAI, 'beta');
+    expect(models.getGenerationConfig().baseUrl).toBe(cliBaseUrl);
+    expect(models.getGenerationConfigSources()['baseUrl']?.kind).toBe('cli');
   });
 
   it('uses an env override when switching away from an explicit provider', async () => {
