@@ -5,7 +5,9 @@
  */
 
 import { createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { constants as zlibConstants, gzipSync } from 'node:zlib';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { Application } from 'express';
 import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
@@ -100,6 +102,7 @@ export function registerCapabilitiesRoutes(
       ? configuredPollIntervalMs
       : 5_000;
   let cached: CachedCapabilitiesResponse | undefined;
+  let checkFirstTask = !deps.hostedHarness;
 
   app.get('/capabilities', (req, res) => {
     const entries = deps.workspaceRegistry
@@ -147,7 +150,29 @@ export function registerCapabilitiesRoutes(
     });
 
     const shell = getShellConfiguration().shell;
+    let firstTaskAvailable = false;
+    if (
+      checkFirstTask &&
+      activePrimary?.trusted &&
+      !activePrimary.routeFileSystemFactory.sshWorkspace &&
+      activePrimary.sessionRuntimeBaseDir === Storage.getGlobalQwenDir() &&
+      activePrimary.sessionRuntimeBaseDir === Storage.getRuntimeBaseDir() &&
+      workspaceSnapshots.every(
+        ({ entry, kind }) => entry.primary || kind === 'live',
+      )
+    ) {
+      try {
+        firstTaskAvailable = !lstatSync(Storage.getProjectsDir(), {
+          throwIfNoEntry: false,
+        });
+      } catch {
+        // An inaccessible store is not a fresh home.
+      }
+      checkFirstTask = firstTaskAvailable;
+    }
+
     const cacheKey = JSON.stringify([
+      firstTaskAvailable,
       deps.workspaceRegistry.revision ?? null,
       features,
       permissionPolicy ?? null,
@@ -170,6 +195,7 @@ export function registerCapabilitiesRoutes(
     if (!cached || cached.cacheKey !== cacheKey) {
       const envelope: CapabilitiesEnvelope = {
         v: CAPABILITIES_SCHEMA_VERSION,
+        ...(firstTaskAvailable && { firstTaskAvailable: true }),
         ...(deps.hostedHarness ? { hostedHarness: deps.hostedHarness } : {}),
         protocolVersions: getServeProtocolVersions(),
         ...(deps.qwenCodeVersion

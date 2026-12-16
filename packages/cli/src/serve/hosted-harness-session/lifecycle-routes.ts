@@ -650,6 +650,7 @@ export function registerHostedFileAndTitleRoutes({
       promptId: requestId,
       digest: '',
       abort: new AbortController(),
+      nonAbortable: 'file_rewind',
     };
     void (async () => {
       const saved = await readHostedFileHistory(session.managed);
@@ -750,8 +751,12 @@ export function registerHostedFileAndTitleRoutes({
     })()
       .catch((cause: unknown) => {
         session.blocked = true;
+        const detail =
+          cause instanceof HostedWorkspaceBrokerRejection && cause.reason
+            ? `${String(cause)} ${cause.reason}`
+            : String(cause);
         writeStderrLineSafe(
-          `qwen serve: Hosted file undo requires recovery: ${sanitizeDaemonLogLine(String(cause))}`,
+          `qwen serve: Hosted file undo requires recovery: ${sanitizeDaemonLogLine(detail)}`,
         );
         error(
           res,

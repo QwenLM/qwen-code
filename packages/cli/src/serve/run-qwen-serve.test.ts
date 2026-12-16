@@ -103,7 +103,7 @@ import * as loopLag from '@qwen-code/qwen-code-core/telemetry/event-loop-lag.js'
 import * as serverModule from './server.js';
 import * as daemonLoggerModule from './daemon-logger.js';
 import { expectWorkflowRuntimeLoggerPropagation } from './workflow-runtime-log.test-helpers.js';
-import * as sharedEnvKeysModule from '../config/shared-env-keys.js';
+import * as sharedEnvKeysModule from '@qwen-code/settings/config/shared-env-keys.js';
 import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import * as pemCertificateBlocks from './pem-certificate-blocks.js';
