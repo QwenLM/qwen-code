@@ -440,6 +440,19 @@ function plannedFor(
     : isDeepStrictEqual(semanticInput(planInput), semanticInput(fields));
 }
 
+function isFieldRecordList(
+  value: Record<string, unknown> | ReadonlyArray<Record<string, unknown>>,
+): value is ReadonlyArray<Record<string, unknown>> {
+  return Array.isArray(value);
+}
+
+function earlierFieldCandidates(
+  earlier?: Record<string, unknown> | ReadonlyArray<Record<string, unknown>>,
+): ReadonlyArray<Record<string, unknown>> {
+  if (!earlier) return [];
+  return isFieldRecordList(earlier) ? earlier : [earlier];
+}
+
 function cancelledResult(): ManagedHookResult {
   return {
     success: false,
@@ -1199,7 +1212,7 @@ export class HostedHookSession {
     fields: Record<string, unknown>,
     signal: AbortSignal,
     prompt?: HostedPromptHookRunner,
-    earlier?: Record<string, unknown>,
+    earlier?: Record<string, unknown> | ReadonlyArray<Record<string, unknown>>,
     toolInputOrder?: HostedToolInputOrder,
   ): Promise<HookOutput | undefined> {
     const key = hostedHookOccurrenceId(event, occurrenceId);
@@ -1242,7 +1255,7 @@ export class HostedHookSession {
     fields: Record<string, unknown>,
     signal: AbortSignal,
     prompt?: HostedPromptHookRunner,
-    earlier?: Record<string, unknown>,
+    earlier?: Record<string, unknown> | ReadonlyArray<Record<string, unknown>>,
     toolInputOrder?: HostedToolInputOrder,
   ): Promise<HookOutput | undefined> {
     await this.ensureReady(signal);
@@ -1259,7 +1272,9 @@ export class HostedHookSession {
       planInput = await readHostedHookPlanInput(this.session.resources, plan);
       if (
         (!plannedFor(plan, planInput, fields) &&
-          !(earlier && plannedFor(plan, planInput, earlier))) ||
+          !earlierFieldCandidates(earlier).some((candidate) =>
+            plannedFor(plan, planInput, candidate),
+          )) ||
         plan.toolInputOrder !== toolInputOrder
       )
         throw new HostedHookInputConflictError();
