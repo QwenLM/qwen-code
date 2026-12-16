@@ -521,14 +521,11 @@ function listItemContentIndent(line: string): number | null {
   if (!match) return null;
   const [, lead, marker, gap, rest] = match;
   const leadCols = indentColumns(lead!);
-  let gapCols = 0;
-  for (const ch of gap!) {
-    if (ch === '\t') {
-      gapCols += 4 - ((leadCols + marker!.length + gapCols) % 4);
-    } else {
-      gapCols += 1;
-    }
-  }
+  const gapCols = [...gap!].reduce(
+    (cols, ch) =>
+      cols + (ch === '\t' ? 4 - ((leadCols + marker!.length + cols) % 4) : 1),
+    0,
+  );
   const spacing = gapCols > 4 || rest!.trim() === '' ? 1 : gapCols;
   return leadCols + marker!.length + spacing;
 }
@@ -553,11 +550,8 @@ function updateFenceState(
     }
     return { next: current, isFenceLine: false };
   }
-  if (listIndent === null) {
-    if (indent >= 4) {
-      return { next: null, isFenceLine: false };
-    }
-  } else if (indent - listIndent > 3) {
+  const maxOpenIndent = (listIndent ?? 0) + 3;
+  if (indent > maxOpenIndent) {
     return { next: null, isFenceLine: false };
   }
   const openMatch = /^(`{3,}|~{3,})/.exec(trimmed);
