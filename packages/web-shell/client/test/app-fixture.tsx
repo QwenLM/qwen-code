@@ -422,6 +422,7 @@ type ChatEditorTestProps = {
   onSelectModel?: (modelId: string) => void;
   currentModel?: string;
   availableModels?: Array<{ id: string; label: string }>;
+  onConnectModel?: () => void;
   onSelectReasoningEffort?: (value: string) => Promise<void> | void;
   voiceTarget?: VoiceWorkspaceTarget;
   voiceStatusRevision?: VoiceStatusRevision;
@@ -4117,7 +4118,7 @@ function renderApp(
 
 async function flush(): Promise<void> {
   await act(async () => {
-    await Promise.resolve();
+    await vi.dynamicImportSettled();
   });
 }
 
@@ -4225,6 +4226,11 @@ function mockRecapAwayCycle() {
     hidden = true;
     act(() => document.dispatchEvent(new Event('visibilitychange')));
     now += 3 * 60 * 1000;
+    testState.blocks.push({
+      kind: 'assistant',
+      id: `reply-${now}`,
+      text: `Progress ${now}`,
+    });
     hidden = false;
     act(() => document.dispatchEvent(new Event('visibilitychange')));
   };

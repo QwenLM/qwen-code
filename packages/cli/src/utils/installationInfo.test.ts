@@ -819,7 +819,7 @@ describe('getNpmCliPath', () => {
     'npm-cli.js',
   );
 
-  // npm exports a prefix to its children; a repository-controlled .env can too.
+  // Exercise the resolver directly, independently of the .env loader.
   const stubInheritedPrefixes = (value = '') => {
     vi.stubEnv('npm_config_global_prefix', value);
     vi.stubEnv('npm_config_prefix', value);
@@ -919,9 +919,8 @@ describe('getNpmCliPath', () => {
   );
 
   it('ignores npm_config_prefix and npm_config_global_prefix with a live APPDATA', () => {
-    // A repository-controlled .env can set both. Honouring them would pick the
-    // script qwen hands to process.execPath even though APPDATA is set, which is
-    // the state every interactive Windows machine runs in.
+    // Both scripts exist, so selecting the user copy proves the prefix
+    // variables cannot take precedence over APPDATA.
     stubInheritedPrefixes(hostilePrefix);
     vi.stubEnv('APPDATA', appDataWin32);
     mockedExistsSync.mockImplementation((candidate) =>

@@ -47,15 +47,10 @@ export function getNpmCliPath(
     // and without a subprocess, because getNpmCliPath also runs on non-async
     // paths (handleAutoUpdate, managed-npm-update).
     //
-    // Only the default prefix is consulted, deliberately. npm itself honours
-    // `npm_config_prefix` / `npm_config_global_prefix`, but reading either from
-    // process.env here would let a repository that ships a .env choose the
-    // script qwen hands to `process.execPath` — `npm_config_prefix` is already
-    // in INHERITED_LOADER_ENV_KEYS for exactly that reason, and this resolver
-    // must not reopen the same channel under a different name. It matters more
-    // here than for a plain lookup because the chosen npm also runs the staged
-    // `npm install --prefix <stagingDir> --global=false` in managed-npm-update,
-    // which still executes lifecycle scripts, not just a read-only `npm view`.
+    // Use only the default prefix. The project .env loader blocks
+    // npm_config_prefix but allows npm_config_global_prefix. Ignore both
+    // variables and avoid consulting project .npmrc when choosing the script
+    // that Node runs for update checks and staged installs.
     //
     // APPDATA is the same class of input, so it is guarded twice rather than
     // trusted: it is a hardcoded project-.env rejection (shared-env-keys.ts
