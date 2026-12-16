@@ -43,6 +43,21 @@ describe('GET /usage/dashboard by local date', () => {
     await request(app).get('/usage/dashboard?date=2024-02-29').expect(400);
   });
 
+  it('does not reuse a load that started before midnight for the next day', async () => {
+    const app = express();
+    const loadSources = vi.fn(async () => {
+      vi.setSystemTime(new Date(2025, 2, 1));
+      return { records: [], ledgerDaily: new Map() };
+    });
+    registerUsageStatsRoutes(app, { loadSources });
+    const result = await request(app)
+      .get('/usage/dashboard?date=yesterday')
+      .expect(200);
+    expect(result.body.date).toBe('2025-02-28');
+    await request(app).get('/usage/dashboard?range=today').expect(200);
+    expect(loadSources).toHaveBeenCalledTimes(2);
+  });
+
   it('uses calendar days when the target day skips 23:30 in America/Nuuk', async () => {
     const app = express();
     registerUsageStatsRoutes(app, {
@@ -84,7 +99,7 @@ describe('GET /usage/dashboard by local date', () => {
     const next = await get('range=today&date=2025-02-28');
     expect(next.body.date).toBe('2025-02-28');
     expect(next.body.recentDaily.at(-1).date).toBe('2025-03-01');
-    expect(loadSources).toHaveBeenCalledTimes(1);
+    expect(loadSources).toHaveBeenCalledTimes(2);
   });
 
   it('keeps ledger day details separate across the 30-day window', async ({
@@ -107,34 +122,36 @@ describe('GET /usage/dashboard by local date', () => {
       { date: '2025-02-27', model: 'yesterday', tokens: 420, sessions: 2 },
       { date: '2025-02-28', model: 'today', tokens: 310, sessions: 1 },
     ];
-    Storage.runWithResolvedRuntimeBaseDir(runtime, () => {
-      for (const { date, model, tokens, sessions } of days) {
-        const localMonth = date.slice(0, 7);
-        const file = getTokenUsageFilePath(localMonth);
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        for (let i = 0; i < sessions; i++) {
-          const row: TokenUsageRecord = {
-            schemaVersion: 1,
-            id: `${model}-${i}`,
-            sessionId: `${model}-${i}`,
-            timestamp: new Date(`${date}T12:00:00`).toISOString(),
-            localDate: date,
-            localMonth,
-            model,
-            authType: 'openai',
-            source: 'main',
-            inputTokens: tokens / sessions - 10,
-            outputTokens: 10,
-            totalTokens: tokens / sessions,
-            cachedTokens: 0,
-            thoughtsTokens: 0,
-            apiDurationMs: 50,
-          };
-          fs.appendFileSync(file, JSON.stringify(row) + '\n');
+    const append = (entries: typeof days) =>
+      Storage.runWithResolvedRuntimeBaseDir(runtime, () => {
+        for (const { date, model, tokens, sessions } of entries) {
+          const localMonth = date.slice(0, 7);
+          const file = getTokenUsageFilePath(localMonth);
+          fs.mkdirSync(path.dirname(file), { recursive: true });
+          for (let i = 0; i < sessions; i++) {
+            const row: TokenUsageRecord = {
+              schemaVersion: 1,
+              id: `${model}-${i}`,
+              sessionId: `${model}-${i}`,
+              timestamp: new Date(`${date}T12:00:00`).toISOString(),
+              localDate: date,
+              localMonth,
+              model,
+              authType: 'openai',
+              source: 'main',
+              inputTokens: tokens / sessions - 10,
+              outputTokens: 10,
+              totalTokens: tokens / sessions,
+              cachedTokens: 0,
+              thoughtsTokens: 0,
+              apiDurationMs: 50,
+            };
+            fs.appendFileSync(file, JSON.stringify(row) + '\n');
+          }
         }
-      }
-    });
+      });
 
+    append(days);
     const app = express();
     registerUsageStatsRoutes(app, {
       getLedgerRuntimeBaseDirs: () => [runtime],
@@ -160,6 +177,12 @@ describe('GET /usage/dashboard by local date', () => {
         recentDaily: body.recentDaily,
       });
     }
+    append([{ date: '2025-02-28', model: 'late', tokens: 77, sessions: 1 }]);
+    expect((await get('range=today')).body.summary.totalTokens).toBe(310);
+    vi.setSystemTime(new Date(2025, 2, 1));
+    const yesterday = await get('date=yesterday');
+    expect(yesterday.body.summary.totalTokens).toBe(387);
+    expect(yesterday.body.recentDaily.at(-2).tokens).toBe(387);
   });
 
   it.each([

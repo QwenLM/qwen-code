@@ -190,7 +190,8 @@ export function registerUsageStatsRoutes(
 
   const getSourcesEntry = (forceRefresh: boolean): Promise<SettledSources> => {
     const roots = deps.getLedgerRuntimeBaseDirs?.();
-    const rootsKey = serializeRootsKey(roots);
+    // The ledger window moves at local midnight, even while a load is in flight.
+    const rootsKey = `${localDateKey(Date.now())}:${serializeRootsKey(roots)}`;
     if (forceRefresh) {
       return startRefresh(false, roots, rootsKey);
     }
@@ -230,7 +231,11 @@ export function registerUsageStatsRoutes(
     const heatmapDays = parseHeatmapDays(req.query['heatmapDays']);
     const forceRefresh = parseRefresh(req.query['refresh']);
     try {
-      const entry = await getSourcesEntry(forceRefresh);
+      const startedDay = localDateKey(Date.now());
+      let entry = await getSourcesEntry(forceRefresh);
+      if (startedDay !== localDateKey(Date.now())) {
+        entry = await getSourcesEntry(false);
+      }
       const now = new Date();
       if (
         requested &&
