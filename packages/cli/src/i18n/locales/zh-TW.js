@@ -1044,6 +1044,34 @@ export default {
   'Release tag:': '發佈標籤：',
   'Enabled (User):': '已啟用（用戶）：',
   'Enabled (Workspace):': '已啟用（工作區）：',
+  'Workspaces:': '工作區：',
+  'Include versioned extensions bound only to other workspaces.':
+    '包含僅綁定到其他工作區的版本化擴充功能。',
+  'No extensions active in this workspace. Use --all to see all installed versions.':
+    '目前工作區沒有啟用的擴充功能。使用 --all 查看所有已安裝的版本。',
+  'Removes unreferenced versioned extensions.':
+    '清理未被任何工作區引用的版本化擴充功能。',
+  'Show what would be pruned without modifying disk or store state.':
+    '僅預覽將被清理的內容，不修改磁碟或儲存狀態。',
+  'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
+    '清理前先移除工作區目錄已不存在的版本綁定。',
+  'No unused extension versions to prune.': '沒有可清理的未使用擴充功能版本。',
+  'Would prune {{count}} stale workspace reference(s).':
+    '將清理 {{count}} 條失效的工作區引用。',
+  'Pruned {{count}} stale workspace reference(s).':
+    '已清理 {{count}} 條失效的工作區引用。',
+  'Would prune {{name}} ({{slot}}) at {{directory}}':
+    '將清理位於 {{directory}} 的 {{name}} ({{slot}})',
+  'Pruned {{name}} ({{slot}}) at {{directory}}':
+    '已清理位於 {{directory}} 的 {{name}} ({{slot}})',
+  'Version slot shown by extensions list --all, or "primary" for the global install.':
+    'extensions list --all 顯示的版本槽位，或用 "primary" 指定全域主安裝。',
+  'Extension "{{name}}" matching slot "{{slot}}" not found.':
+    '找不到符合槽位 "{{slot}}" 的擴充功能 "{{name}}"。',
+  'Multiple extensions match "{{name}}" and slot "{{slot}}". Use the extension name.':
+    '有多個擴充功能符合 "{{name}}" 與槽位 "{{slot}}"。請改用擴充功能名稱。',
+  'Install a new version of "{{name}}" with --scope workspace to switch this workspace to it.':
+    '請使用 --scope workspace 安裝新版本的 "{{name}}"，以將目前工作區切換至該版本。',
   'Context files:': '上下文檔案：',
   'Skills:': '技能：',
   'Agents:': '智能體：',

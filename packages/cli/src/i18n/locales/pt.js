@@ -2059,6 +2059,35 @@ export default {
   'Release tag:': 'Tag de lançamento:',
   'Enabled (User):': 'Ativado (usuário):',
   'Enabled (Workspace):': 'Ativado (workspace):',
+  'Workspaces:': 'Workspaces:',
+  'Include versioned extensions bound only to other workspaces.':
+    'Incluir extensões versionadas vinculadas apenas a outros workspaces.',
+  'No extensions active in this workspace. Use --all to see all installed versions.':
+    'Nenhuma extensão ativa neste workspace. Use --all para ver todas as versões instaladas.',
+  'Removes unreferenced versioned extensions.':
+    'Remove extensões versionadas sem referências.',
+  'Show what would be pruned without modifying disk or store state.':
+    'Mostrar o que seria removido sem modificar o disco nem o estado do armazenamento.',
+  'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
+    'Remover antes da limpeza os vínculos de versão cujo diretório de workspace não existe mais no disco.',
+  'No unused extension versions to prune.':
+    'Nenhuma versão de extensão não utilizada para limpar.',
+  'Would prune {{count}} stale workspace reference(s).':
+    'Removeria {{count}} referência(s) obsoleta(s) de workspace.',
+  'Pruned {{count}} stale workspace reference(s).':
+    '{{count}} referência(s) obsoleta(s) de workspace removida(s).',
+  'Would prune {{name}} ({{slot}}) at {{directory}}':
+    'Removeria {{name}} ({{slot}}) em {{directory}}',
+  'Pruned {{name}} ({{slot}}) at {{directory}}':
+    'Removido {{name}} ({{slot}}) em {{directory}}',
+  'Version slot shown by extensions list --all, or "primary" for the global install.':
+    'Slot de versão exibido por extensions list --all, ou "primary" para a instalação global.',
+  'Extension "{{name}}" matching slot "{{slot}}" not found.':
+    'Extensão "{{name}}" correspondente ao slot "{{slot}}" não encontrada.',
+  'Multiple extensions match "{{name}}" and slot "{{slot}}". Use the extension name.':
+    'Várias extensões correspondem a "{{name}}" e ao slot "{{slot}}". Use o nome da extensão.',
+  'Install a new version of "{{name}}" with --scope workspace to switch this workspace to it.':
+    'Instale uma nova versão de "{{name}}" com --scope workspace para alternar este workspace para ela.',
   'Context files:': 'Arquivos de contexto:',
   'Skills:': 'Habilidades:',
   'Agents:': 'Agentes:',

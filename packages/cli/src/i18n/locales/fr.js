@@ -761,6 +761,35 @@ export default {
   'Release tag:': 'Tag de version :',
   'Enabled (User):': 'Activé (Utilisateur) :',
   'Enabled (Workspace):': 'Activé (Espace de travail) :',
+  'Workspaces:': 'Espaces de travail :',
+  'Include versioned extensions bound only to other workspaces.':
+    "Inclure les extensions versionnées liées uniquement à d'autres espaces de travail.",
+  'No extensions active in this workspace. Use --all to see all installed versions.':
+    'Aucune extension active dans cet espace de travail. Utilisez --all pour voir toutes les versions installées.',
+  'Removes unreferenced versioned extensions.':
+    'Supprime les extensions versionnées non référencées.',
+  'Show what would be pruned without modifying disk or store state.':
+    "Afficher ce qui serait nettoyé sans modifier le disque ni l'état du magasin.",
+  'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
+    "Supprimer avant le nettoyage les liaisons de version dont le répertoire d'espace de travail n'existe plus sur le disque.",
+  'No unused extension versions to prune.':
+    "Aucune version d'extension inutilisée à nettoyer.",
+  'Would prune {{count}} stale workspace reference(s).':
+    "Nettoierait {{count}} référence(s) d'espace de travail obsolète(s).",
+  'Pruned {{count}} stale workspace reference(s).':
+    "{{count}} référence(s) d'espace de travail obsolète(s) nettoyée(s).",
+  'Would prune {{name}} ({{slot}}) at {{directory}}':
+    'Nettoierait {{name}} ({{slot}}) dans {{directory}}',
+  'Pruned {{name}} ({{slot}}) at {{directory}}':
+    '{{name}} ({{slot}}) nettoyé dans {{directory}}',
+  'Version slot shown by extensions list --all, or "primary" for the global install.':
+    'Emplacement de version affiché par extensions list --all, ou "primary" pour l\'installation globale.',
+  'Extension "{{name}}" matching slot "{{slot}}" not found.':
+    "Extension « {{name}} » correspondant à l'emplacement « {{slot}} » introuvable.",
+  'Multiple extensions match "{{name}}" and slot "{{slot}}". Use the extension name.':
+    "Plusieurs extensions correspondent à « {{name}} » et à l'emplacement « {{slot}} ». Utilisez le nom de l'extension.",
+  'Install a new version of "{{name}}" with --scope workspace to switch this workspace to it.':
+    'Installez une nouvelle version de « {{name}} » avec --scope workspace pour y basculer cet espace de travail.',
   'Context files:': 'Fichiers de contexte :',
   'Skills:': 'Compétences :',
   'Agents:': 'Agents :',

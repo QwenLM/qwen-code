@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { getExtensionManager, extensionToOutputString } from './utils.js';
 import type { Extension, ExtensionManager } from '@qwen-code/qwen-code-core';
 
@@ -13,6 +13,9 @@ const mockExtensionManagerInstance = {
   refreshCache: mockRefreshCache,
 };
 const mockLoadSettings = vi.hoisted(() => vi.fn());
+const mockIsWorkspaceTrusted = vi.hoisted(() =>
+  vi.fn<() => { isTrusted: boolean | undefined }>(() => ({ isTrusted: true })),
+);
 
 vi.mock(
   '@qwen-code/qwen-code-core/extension/extensionManager.js',
@@ -41,7 +44,7 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
 }));
 
 vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
-  isWorkspaceTrusted: vi.fn().mockReturnValue({ isTrusted: true }),
+  isWorkspaceTrusted: mockIsWorkspaceTrusted,
 }));
 
 vi.mock('./consent.js', () => ({
@@ -53,8 +56,14 @@ vi.mock('./consent.js', () => ({
 describe('getExtensionManager', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.stubEnv('QWEN_CODE_LANG', 'en');
     mockRefreshCache.mockResolvedValue(undefined);
     mockLoadSettings.mockReturnValue({ merged: {} });
+    mockIsWorkspaceTrusted.mockReturnValue({ isTrusted: true });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it('should return an ExtensionManager instance', async () => {
@@ -160,6 +169,19 @@ describe('getExtensionManager', () => {
         else process.env[key] = value;
       }
     }
+  });
+
+  it('fails closed on undecided folder trust', async () => {
+    const { ExtensionManager } = await import('@qwen-code/qwen-code-core');
+    mockIsWorkspaceTrusted.mockReturnValueOnce({ isTrusted: undefined });
+
+    await getExtensionManager();
+
+    expect(ExtensionManager).toHaveBeenCalledWith(
+      expect.objectContaining({
+        isWorkspaceTrusted: false,
+      }),
+    );
   });
 });
 
@@ -331,5 +353,27 @@ describe('extensionToOutputString', () => {
     );
 
     expect(result).toContain('Origin: AgentPlugins');
+  });
+
+  it('renders the version slot tag, user enablement, and bound workspaces for versioned installs', () => {
+    const extension = createMockExtension({
+      version: '2.0.0',
+      versionSlot: '2.0.0-a1b2c3d4',
+      isActive: true,
+      config: { name: 'test-extension', version: '2.0.0' },
+    });
+
+    const result = extensionToOutputString(
+      extension,
+      mockExtensionManager,
+      '/workspace/a',
+      false,
+      ['/workspace/a', '/workspace/b'],
+    );
+
+    expect(result).toContain('test-extension (2.0.0) [slot: 2.0.0-a1b2c3d4]');
+    expect(result).toContain('Enabled (User): false');
+    expect(result).toContain('Enabled (Workspace): true');
+    expect(result).toContain('Workspaces: /workspace/a, /workspace/b');
   });
 });
