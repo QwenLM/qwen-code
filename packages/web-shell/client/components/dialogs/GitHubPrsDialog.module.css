@@ -4,6 +4,87 @@
   min-height: 50vh;
 }
 
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.newPrBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid
+    color-mix(in srgb, var(--primary, #3b82f6) 45%, var(--border));
+  background: color-mix(in srgb, var(--primary, #3b82f6) 10%, transparent);
+  color: var(--primary, #3b82f6);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease;
+}
+
+.newPrBtn:hover {
+  background: color-mix(in srgb, var(--primary, #3b82f6) 18%, transparent);
+}
+
+.newPrBtn:focus-visible {
+  outline: 2px solid var(--agent-blue-500);
+  outline-offset: 2px;
+}
+
+.prRowActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.externalLinkBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  text-decoration: none;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.externalLinkBtn:hover {
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.12));
+  color: var(--primary, #3b82f6);
+}
+
+.externalLinkBtn:focus-visible {
+  outline: 2px solid var(--agent-blue-500);
+  outline-offset: 2px;
+}
+
+@media (max-width: 520px) {
+  .newPrBtn {
+    min-height: 44px;
+  }
+
+  .externalLinkBtn {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 .placeholder {
   padding: 24px 12px;
   text-align: center;
@@ -261,4 +342,20 @@
 
 .resetFiltersBtn:hover {
   background: var(--subtle-bg, rgba(128, 128, 128, 0.1));
+}
+
+@media (max-width: 520px) {
+  .prRow {
+    flex-wrap: wrap;
+  }
+
+  .prMain {
+    flex: 1 1 100%;
+  }
+
+  .prRowActions {
+    width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
 }
