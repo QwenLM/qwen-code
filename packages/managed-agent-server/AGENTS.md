@@ -194,15 +194,21 @@ adding modules.
   RocketMQ soft-degrade and bounded producer retries — never rely on
   single-node in-memory authority); preserve retryable HTTP 503
   `tenant_guard_contended` semantics under contention.
-- Server and Broker share the
-  [V1 schema baseline](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql).
-  Until the first formal Managed Agent release, edit V1 in place (no V2+
-  migrations or schema version bumps) and recreate development catalogs. Keep
-  DDL conventions (no foreign keys, `is_*` unsigned boolean columns, unsigned
-  nonnegative counters/versions, `pk_`/`uk_`/`idx_` naming, strict MySQL
-  `sql_mode`) and `ManagedSchemaContract` validation synchronized across Server
-  and Broker. Preserve refusal of legacy, partial, and foreign catalogs without
-  Flyway repair/history workarounds.
+- Server and Broker share the frozen
+  [V1 schema baseline](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql)
+  (`ManagedSchema.FROZEN_V1_SHA256`, enforced at migration discovery before fresh
+  initialization or Flyway baseline) and fold ordered `V2+` Flyway SQL migrations
+  on top of it. Do not edit `V1__managed_schema.sql` in place — modifying an
+  already-applied baseline breaks local H2 dogfooding catalogs with Flyway
+  checksum mismatches; add an incremental `V2__<description>.sql` migration under
+  `persistence/src/main/resources/db/managed-schema/` instead, and verify H2
+  upgrade continuity from the frozen V1 snapshot. Keep DDL conventions (no foreign
+  keys, `is_*` unsigned boolean columns, unsigned nonnegative counters/versions,
+  `pk_`/`uk_`/`idx_` naming, strict MySQL `sql_mode`) and `ManagedSchemaContract`
+  validation synchronized across Server and Broker. Preserve fail-closed refusal
+  of legacy, partial, foreign, history-only, tampered-V1, and unsupported future
+  catalogs; do not revive archived migrations or use Flyway repair/history edits
+  to bypass that refusal.
 - Public, WebShell, and ACP API changes must keep the
   [OpenAPI contract](contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json),
   mapped HTTP/WebSocket routes, `SurfaceRegistry`, `capability-parity` fixtures
