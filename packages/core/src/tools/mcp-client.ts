@@ -41,6 +41,7 @@ import {
 import {
   MCPServerStatus,
   recordMCPServerLastError,
+  redactMcpServerError,
   setMCPServerExpandedSecrets,
   updateMCPServerStatus,
 } from './mcp-status.js';
@@ -665,7 +666,7 @@ export class McpClient {
         // a bare "fetch failed". Critical for diagnosing local-server /
         // proxy connectivity issues.
         debugLogger.error(
-          `MCP ERROR (${this.serverName}): ${enriched.message}`,
+          `MCP ERROR (${this.serverName}): ${redactMcpServerError(this.serverName, enriched.message)}`,
         );
         this.updateStatus(MCPServerStatus.DISCONNECTED);
       };
@@ -1727,7 +1728,10 @@ export async function connectAndDiscover(
       ).message;
       recordMCPServerLastError(mcpServerName, message);
       onErrorRecordedCause = true;
-      debugLogger.error(`MCP ERROR (${mcpServerName}):`, message);
+      debugLogger.error(
+        `MCP ERROR (${mcpServerName}):`,
+        redactMcpServerError(mcpServerName, message),
+      );
       updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
     };
 
@@ -1796,7 +1800,7 @@ export async function connectAndDiscover(
       recordMCPServerLastError(mcpServerName, message);
     }
     debugLogger.error(
-      `Error connecting to MCP server '${mcpServerName}': ${message}`,
+      `Error connecting to MCP server '${mcpServerName}': ${redactMcpServerError(mcpServerName, message)}`,
     );
     updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
   }

@@ -77,6 +77,16 @@ function redactExpandedSecrets(
 }
 
 /**
+ * Scrubs values expanded into a server's config from an error message.
+ */
+export function redactMcpServerError(
+  serverName: string,
+  message: string,
+): string {
+  return redactExpandedSecrets(message, serverExpandedSecrets.get(serverName));
+}
+
+/**
  * Record the most recent connect/discovery failure message for a server,
  * scrubbing values expanded into its config.
  */
@@ -84,10 +94,7 @@ export function recordMCPServerLastError(
   serverName: string,
   message: string,
 ): void {
-  serverLastErrors.set(
-    serverName,
-    redactExpandedSecrets(message, serverExpandedSecrets.get(serverName)),
-  );
+  serverLastErrors.set(serverName, redactMcpServerError(serverName, message));
 }
 
 /**
