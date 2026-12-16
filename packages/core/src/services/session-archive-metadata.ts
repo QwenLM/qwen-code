@@ -310,7 +310,18 @@ async function readLedgerState(archiveChatsDir: string, signal?: AbortSignal) {
         throw error;
       }
     }
-    if (!rotatedDuringRead) {
+    if (rotatedDuringRead) continue;
+    // Opening every listed file does not prove the listing stayed current:
+    // compaction unlinks the generations it supersedes, and a displaced stale
+    // holder can recreate one of those names from an older snapshot.
+    const current = await listLedgerFiles(archiveChatsDir);
+    signal?.throwIfAborted();
+    if (
+      current.length === files.length &&
+      current.every(
+        (file, index) => file.generation === files[index]!.generation,
+      )
+    ) {
       return {
         files,
         latestFile: files[files.length - 1]!,
