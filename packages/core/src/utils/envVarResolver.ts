@@ -79,6 +79,36 @@ export function resolveEnvVarsInString(
   });
 }
 
+export const HOOK_ORIGINAL_VALUES = '__qwenOriginalValues';
+
+/**
+ * Internal, display-only metadata produced by the settings resolver. Callers
+ * must not trust it until untrusted input has removed this field.
+ */
+export function getHookOriginalText(
+  value: unknown,
+  field: string,
+): string | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const originals = (value as Record<string, unknown>)[HOOK_ORIGINAL_VALUES];
+  if (typeof originals !== 'object' || originals === null) return undefined;
+  const text = (originals as Record<string, unknown>)[field];
+  return typeof text === 'string' ? text : undefined;
+}
+
+export function getHookOriginalStringArray(
+  value: unknown,
+  field: string,
+): string[] | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const originals = (value as Record<string, unknown>)[HOOK_ORIGINAL_VALUES];
+  if (typeof originals !== 'object' || originals === null) return undefined;
+  const text = (originals as Record<string, unknown>)[field];
+  return Array.isArray(text) && text.every((item) => typeof item === 'string')
+    ? text
+    : undefined;
+}
+
 /**
  * Recursively resolves environment variables in an object of any type.
  * Handles strings, arrays, nested objects, and preserves other primitive types.
@@ -174,6 +204,9 @@ function resolveEnvVarsInObjectInternal<T>(
     visited.add(obj as object);
     const newObj = { ...obj } as T;
     const raw = obj as Record<string, unknown>;
+    if (options.resolveCommandHooks) {
+      delete (newObj as Record<string, unknown>)[HOOK_ORIGINAL_VALUES];
+    }
     const args = raw['args'];
     const isCommandHook =
       options.resolveCommandHooks &&
@@ -192,6 +225,10 @@ function resolveEnvVarsInObjectInternal<T>(
     }
     if (isCommandHook) {
       const hook = newObj as Record<string, unknown>;
+      // Never trust caller-supplied display fields from settings.json; they
+      // are synthesized only from the literal command/args below.
+      delete hook['commandForDisplay'];
+      delete hook['argsForDisplay'];
       const commandEnv = options.preserveQoderPluginRoot
         ? { ...customEnv, QODER_PLUGIN_ROOT: '${QODER_PLUGIN_ROOT}' }
         : customEnv;
@@ -212,6 +249,77 @@ function resolveEnvVarsInObjectInternal<T>(
           resolveEnvVarsInString(value, commandEnv, options, true);
         hook['args'] = args.map(expand);
         hook['argsForDisplay'] = [...args];
+      }
+    }
+    if (options.resolveCommandHooks) {
+      const resolvedType =
+        typeof raw['type'] === 'string'
+          ? resolveEnvVarsInString(raw['type'], customEnv, options)
+          : undefined;
+      for (const [type, field, displayField] of [
+        ['http', 'url', 'urlForDisplay'],
+        ['prompt', 'prompt', 'promptForDisplay'],
+      ] as const) {
+        if (resolvedType !== type) continue;
+        const hook = newObj as Record<string, unknown>;
+        delete hook[displayField];
+        const literal = raw[field];
+        if (typeof literal !== 'string') continue;
+        const resolved = resolveEnvVarsInString(literal, customEnv, options);
+        hook[field] = resolved;
+        if (resolved !== literal) hook[displayField] = literal;
+      }
+      const isHook = ['command', 'http', 'prompt', 'function'].includes(
+        resolvedType ?? '',
+      );
+      // A definition may also carry a sibling `type` key: the loader treats any
+      // object with a `hooks` array as a definition, so the matcher literal has
+      // to reach the nested hooks regardless of that key.
+      const isDefinition = Array.isArray(raw['hooks']);
+      if (isHook || isDefinition) {
+        const originals: Record<string, string | string[]> = {};
+        for (const [field, resolved] of Object.entries(
+          newObj as Record<string, unknown>,
+        )) {
+          if (
+            field === 'type' ||
+            field === 'hooks' ||
+            field === HOOK_ORIGINAL_VALUES ||
+            field.endsWith('ForDisplay')
+          ) {
+            continue;
+          }
+          const literal = raw[field];
+          if (typeof literal === 'string' && resolved !== literal) {
+            originals[field] = literal;
+          } else if (
+            Array.isArray(literal) &&
+            literal.every((item) => typeof item === 'string') &&
+            Array.isArray(resolved) &&
+            (literal.length !== resolved.length ||
+              literal.some((item, index) => item !== resolved[index]))
+          ) {
+            originals[field] = [...literal];
+          }
+        }
+        if (Object.keys(originals).length > 0) {
+          (newObj as Record<string, unknown>)[HOOK_ORIGINAL_VALUES] = originals;
+        }
+        const matcher = originals['matcher'];
+        if (isDefinition && typeof matcher === 'string') {
+          const hook = newObj as Record<string, unknown>;
+          for (const entry of hook['hooks'] as unknown[]) {
+            if (typeof entry !== 'object' || entry === null) continue;
+            const config = entry as Record<string, unknown>;
+            const existing = config[HOOK_ORIGINAL_VALUES];
+            config[HOOK_ORIGINAL_VALUES] = {
+              ...(typeof existing === 'object' && existing !== null
+                ? existing
+                : {}),
+              matcher,
+            };
+          }
+        }
       }
     }
     visited.delete(obj as object);
