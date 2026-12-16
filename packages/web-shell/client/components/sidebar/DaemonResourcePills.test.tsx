@@ -122,6 +122,9 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
     expect(loadBtn.getAttribute('aria-label')).toBe(
       copy.loadTooltip(headroom.load!),
     );
+    expect(loadBtn.getAttribute('title')).toContain(
+      'Load admission: 0.60x / 2.0x · p99 10ms — open Metrics charts',
+    );
     expect(memBtn.getAttribute('title')).toBe(
       copy.memoryTooltip(headroom.memory!),
     );
@@ -137,6 +140,9 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
     expect(diskBtn.getAttribute('aria-label')).toBe(
       copy.diskTooltip(headroom.disk!),
     );
+    expect(diskBtn.getAttribute('title')).toContain(
+      'Lowest monitored disk headroom: 250G / 1000G (25%) · inodes 50% used',
+    );
 
     act(() => loadBtn.click());
     act(() => memBtn.click());
@@ -146,6 +152,50 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
       ['overview'],
       ['overview'],
     ]);
+  });
+
+  it('wires non-English localized group label and pill tooltips without echoing copy helpers', () => {
+    const headroom = buildDaemonResourceHeadroom(healthySnapshots);
+    const el = renderNode(
+      <DaemonResourcePills
+        headroom={headroom}
+        language="zh-CN"
+        variant="toolbar"
+        onInspect={vi.fn()}
+      />,
+    );
+
+    const loadBtn = el.querySelector<HTMLButtonElement>(
+      '[data-daemon-resource-pill="load"]',
+    )!;
+    const memBtn = el.querySelector<HTMLButtonElement>(
+      '[data-daemon-resource-pill="memory"]',
+    )!;
+    const diskBtn = el.querySelector<HTMLButtonElement>(
+      '[data-daemon-resource-pill="disk"]',
+    )!;
+
+    expect(el.querySelector('[role="group"]')?.getAttribute('aria-label')).toBe(
+      'Daemon 资源余量',
+    );
+    expect(loadBtn.getAttribute('title')).toBe(
+      '负载准入：0.60x / 2.0x · p99 10ms — 打开指标图表',
+    );
+    expect(loadBtn.getAttribute('aria-label')).toBe(
+      '负载准入：0.60x / 2.0x · p99 10ms — 打开指标图表',
+    );
+    expect(memBtn.getAttribute('title')).toBe(
+      '宿主机内存：50%（32G / 64G，剩余 32G） — 打开 Daemon 状态',
+    );
+    expect(memBtn.getAttribute('aria-label')).toBe(
+      '宿主机内存：50%（32G / 64G，剩余 32G） — 打开 Daemon 状态',
+    );
+    expect(diskBtn.getAttribute('title')).toBe(
+      '最紧挂载点磁盘余量：250G / 1000G（剩余 25%） · inode 已用 50% — 打开 Daemon 状态',
+    );
+    expect(diskBtn.getAttribute('aria-label')).toBe(
+      '最紧挂载点磁盘余量：250G / 1000G（剩余 25%） · inode 已用 50% — 打开 Daemon 状态',
+    );
   });
 
   it('keeps SidebarHealthStrips empty when healthy and showResourceStrip is off, and pins pills when on', () => {

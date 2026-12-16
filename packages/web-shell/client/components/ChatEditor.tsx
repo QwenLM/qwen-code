@@ -216,8 +216,8 @@ import {
 } from '../hooks/useMobileComposerTier';
 import {
   filterToolbarDropdownItems,
-  getToolbarExpansionBudget,
   getToolbarItemVisibilityWithHysteresis,
+  measureMobileLiveToolbarBudget,
   resolveMobileComposerRows,
   resolveToolbarModelLabel,
   type ToolbarDropdownItem,
@@ -2950,6 +2950,7 @@ export const ChatEditor = memo(
     const toolbarMeasurementsRef = useRef<HTMLDivElement>(null);
     const widthToggleRef = useRef<HTMLButtonElement>(null);
     const [widthToggleFits, setWidthToggleFits] = useState(false);
+    const [mobileLiveTriggerFits, setMobileLiveTriggerFits] = useState(false);
     const [toolbarLabelVisibility, setToolbarLabelVisibility] = useState({
       workspaceSelect: false,
       workspace: false,
@@ -3868,21 +3869,22 @@ export const ChatEditor = memo(
         const toolbarWidth = Math.floor(toolbar.getBoundingClientRect().width);
         const rightGap =
           Number.parseFloat(getComputedStyle(toolbarRight).columnGap) || 0;
-        const toggle = widthToggleRef.current;
-        const toggleSpace = toggle
-          ? toggle.getBoundingClientRect().width + rightGap
-          : 0;
-        const availableWidth = getToolbarExpansionBudget({
-          toolbarWidth,
-          leadingWidth: currentLeadingWidth,
-          rightWidth: Math.ceil(
-            toolbarRight.getBoundingClientRect().width - toggleSpace,
-          ),
-          currentExpansionWidth,
-          gap,
-        });
+        const { labelBudget, mobileLiveTriggerFits: nextMobileLiveFits } =
+          measureMobileLiveToolbarBudget({
+            toolbarWidth,
+            leadingWidth: currentLeadingWidth,
+            currentExpansionWidth,
+            gap,
+            toolbarRight,
+            rightGap,
+            toggle: widthToggleRef.current,
+            isMobile,
+            showAddMenuAction: Boolean(showAddMenuAction),
+            mobileVoiceActive,
+            liveVoiceSupported: voiceBridge.liveVoiceSupported,
+          });
         const itemVisibility = getToolbarItemVisibilityWithHysteresis({
-          availableWidth,
+          availableWidth: labelBudget,
           items,
           currentVisibility,
           // Aggregate scrollWidth can differ from the sum of individually
@@ -3890,13 +3892,15 @@ export const ChatEditor = memo(
           // expanding so a collapsed/expanded pair cannot form a two-cycle.
           expansionMargin: items.length,
         });
-        // Give labels first use of the space so the toggle cannot evict them.
+        // Give labels first use of the remaining space so the desktop width
+        // toggle cannot evict them.
         const nextExpansionWidth = items.reduce(
           (total, item) =>
             total + (itemVisibility[item.id] ? item.expansionWidth : 0),
           0,
         );
-        setWidthToggleFits(availableWidth - nextExpansionWidth >= 50);
+        setWidthToggleFits(labelBudget - nextExpansionWidth >= 50);
+        setMobileLiveTriggerFits(nextMobileLiveFits);
         const next = {
           workspaceSelect: itemVisibility.workspaceSelect ?? false,
           workspace: itemVisibility.workspace ?? false,
@@ -3965,6 +3969,11 @@ export const ChatEditor = memo(
       gitWorktreeRoot,
       gitStatus,
       isRunning,
+      core.hasContent,
+      voiceActive,
+      mobileVoiceActive,
+      voiceBridge.liveVoiceSupported,
+      voiceBridge.liveVoiceActive,
       modelLabelReady,
       isSimple,
       isMobile,
@@ -4866,7 +4875,11 @@ export const ChatEditor = memo(
                   liveVoicePortalContainer={liveVoicePortalContainer}
                   liveVoicePortalVariant={collapsedVoice?.livePortalVariant}
                   hideInactiveLiveTrigger={
-                    isSimple || (isMobile && Boolean(showAddMenuAction))
+                    isSimple ||
+                    (isMobile &&
+                      Boolean(showAddMenuAction) &&
+                      (mobileVoiceActive ||
+                        (!showMobileControlsRow && !mobileLiveTriggerFits)))
                   }
                   liveVoiceOpen={voiceBridge.liveVoiceOpen}
                   onLiveVoiceOpenChange={voiceBridge.setLiveVoiceOpen}
