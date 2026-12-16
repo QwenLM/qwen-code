@@ -14,6 +14,7 @@ import {
   loadGitIgnoredChangePaths,
   workspaceRelativeChangePath,
 } from './components/artifacts/workspace-file-changes';
+import { ClientVersionBanner } from './components/ClientVersionBanner';
 import { DaemonConnectionBanner } from './components/DaemonConnectionBanner.js';
 import { ProjectHooksApprovalCard } from './components/ProjectHooksApprovalCard.js';
 import { useDaemonAvailability } from './daemon/availability-context.js';
@@ -28768,7 +28769,15 @@ export function App({
               {!artifactPanelFullscreen &&
                 (managedMode ||
                   !(artifactPanelOpen && useFloatingArtifactPanel)) && (
-                  <DaemonConnectionBanner />
+                  <>
+                    <DaemonConnectionBanner />
+                    <ClientVersionBanner
+                      managedMode={managedMode}
+                      fallbackDaemonVersion={
+                        connection.capabilities?.qwenCodeVersion
+                      }
+                    />
+                  </>
                 )}
               {chatActive && <SubSessionFleetBanner {...subSessions.banner} />}
               <div

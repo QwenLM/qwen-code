@@ -244,6 +244,7 @@ export function DaemonWorkspaceProvider({
     Promise<DaemonCapabilities> | undefined
   >(undefined);
   const capabilitiesGenerationRef = useRef(0);
+  const lastCapabilitiesSyncedAtRef = useRef(0);
   const resolvedCwdRef = useRef<string | undefined>(workspaceCwd);
 
   const [capabilitiesSnapshot, setCapabilitiesSnapshot] = useState<
@@ -312,6 +313,7 @@ export function DaemonWorkspaceProvider({
         ? Promise.resolve(seededCapabilities)
         : undefined;
       capabilitiesGenerationRef.current++;
+      lastCapabilitiesSyncedAtRef.current = 0;
     }
     if (!capabilitiesPromiseRef.current) {
       const promise = client.capabilities().catch((error: unknown) => {
@@ -364,6 +366,7 @@ export function DaemonWorkspaceProvider({
         ) {
           return followAcceptedSuccessor();
         }
+        lastCapabilitiesSyncedAtRef.current = Date.now();
         setCapabilitiesSnapshot({ client, capabilities: caps });
         setStatus('connected');
         setError(undefined);
@@ -420,6 +423,7 @@ export function DaemonWorkspaceProvider({
         capabilitiesPromiseRef.current = Promise.resolve(seededCapabilities);
         capabilitiesGenerationRef.current++;
       }
+      lastCapabilitiesSyncedAtRef.current = Date.now();
       return disposeClient;
     }
 
@@ -438,6 +442,7 @@ export function DaemonWorkspaceProvider({
           capabilitiesClientRef.current === client &&
           capabilitiesPromiseRef.current === initialPromise
         ) {
+          lastCapabilitiesSyncedAtRef.current = Date.now();
           setCapabilitiesSnapshot({ client, capabilities: caps });
           setStatus('connected');
         }
@@ -599,6 +604,7 @@ export function DaemonWorkspaceProvider({
         capabilitiesClientRef.current = client;
         capabilitiesGenerationRef.current++;
         capabilitiesPromiseRef.current = Promise.resolve(caps);
+        lastCapabilitiesSyncedAtRef.current = Date.now();
         setCapabilitiesSnapshot({ client, capabilities: caps });
         setStatus('connected');
         setError(undefined);
@@ -607,17 +613,68 @@ export function DaemonWorkspaceProvider({
     };
     const unsubscribe = availability.subscribe(update);
     update();
+    let effectDisposed = false;
+    let hiddenObserved = document.visibilityState === 'hidden';
+    let foregroundSyncInFlight = false;
+    let lastForegroundAttemptAt = 0;
+    const CAPABILITIES_FOREGROUND_REFRESH_MIN_INTERVAL_MS = 30_000;
     const foreground = () => {
-      const snapshot = availability.getSnapshot();
-      if (
-        document.visibilityState === 'visible' &&
-        (snapshot === 'unavailable' || snapshot === 'auth-required')
-      ) {
-        void availability.check(true);
+      if (document.visibilityState === 'hidden') {
+        hiddenObserved = true;
+        return;
       }
+      if (document.visibilityState !== 'visible') return;
+      const snapshot = availability.getSnapshot();
+      if (snapshot === 'unavailable' || snapshot === 'auth-required') {
+        hiddenObserved = false;
+        void availability.check(true);
+        return;
+      }
+      const now = Date.now();
+      const lastActivity = Math.max(
+        lastCapabilitiesSyncedAtRef.current,
+        lastForegroundAttemptAt,
+      );
+      if (
+        !hiddenObserved ||
+        foregroundSyncInFlight ||
+        statusRef.current !== 'connected' ||
+        now - lastActivity < CAPABILITIES_FOREGROUND_REFRESH_MIN_INTERVAL_MS
+      ) {
+        return;
+      }
+      hiddenObserved = false;
+      foregroundSyncInFlight = true;
+      lastForegroundAttemptAt = now;
+      const generation = capabilitiesGenerationRef.current;
+      void client
+        .capabilities()
+        .then(
+          (caps) => {
+            if (
+              effectDisposed ||
+              capabilitiesClientRef.current !== client ||
+              capabilitiesGenerationRef.current !== generation
+            ) {
+              return;
+            }
+            capabilitiesGenerationRef.current++;
+            capabilitiesPromiseRef.current = Promise.resolve(caps);
+            lastCapabilitiesSyncedAtRef.current = Date.now();
+            setCapabilitiesSnapshot({ client, capabilities: caps });
+          },
+          () => {
+            // Passive wake-up check must not flip a healthy workspace to error;
+            // real outages are already reported by availability's transport wrap.
+          },
+        )
+        .finally(() => {
+          foregroundSyncInFlight = false;
+        });
     };
     document.addEventListener('visibilitychange', foreground);
     return () => {
+      effectDisposed = true;
       unsubscribe();
       queueMicrotask(unregister);
       document.removeEventListener('visibilitychange', foreground);
