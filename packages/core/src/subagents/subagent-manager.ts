@@ -90,8 +90,19 @@ import {
 } from '../tools/agent/agent.js';
 import { toolConfigAllowsSkill } from '../agents/runtime/subagent-plan-tool-policy.js';
 import { ToolMode } from '../tools/code-mode.js';
+import { filterMcpConfig } from '../extension/extension-manager-helpers.js';
 
 const AGENT_CONFIG_DIR = 'agents';
+
+function filterExtensionAgentMcpServers(
+  mcpServers: Record<string, unknown>,
+): Record<string, unknown> {
+  const filtered = Object.create(null) as Record<string, unknown>;
+  for (const [name, spec] of Object.entries(mcpServers)) {
+    filtered[name] = filterMcpConfig(spec as MCPServerConfig);
+  }
+  return filtered;
+}
 
 /**
  * Whether `mode` is valid on a subagent definition's `approvalMode`: any
@@ -2266,12 +2277,16 @@ function parseSubagentContent(
     // mcpServers: record-of-records shape (CC `gS8` shallow validation).
     // Strict per-spec union is deferred to the runtime MCP loader.
     const mcpServersRaw = frontmatter['mcpServers'];
-    const mcpServers = parseAgentMcpServers(mcpServersRaw);
-    if (mcpServersRaw !== undefined && mcpServers === undefined) {
+    const parsedMcpServers = parseAgentMcpServers(mcpServersRaw);
+    if (mcpServersRaw !== undefined && parsedMcpServers === undefined) {
       debugLogger.warn(
         `Agent file ${filePath} has invalid mcpServers (expected an object of server-name → spec). Dropping field.`,
       );
     }
+    const mcpServers =
+      parsedMcpServers && level === 'extension'
+        ? filterExtensionAgentMcpServers(parsedMcpServers)
+        : parsedMcpServers;
 
     // hooks: record-of-arrays shape (CC `TKO` shallow validation).
     // Strict per-matcher union is deferred to the runtime hook subsystem.
