@@ -820,7 +820,7 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     )!;
     expect(trigger.disabled).toBe(true);
     expect(trigger.title).toBe(
-      'This controlled pane list cannot accept new panes.',
+      'Split View already shows 6 sessions — close a pane to add another',
     );
     act(() => {
       trigger.disabled = false;
@@ -1081,6 +1081,20 @@ describe('SplitView slice 2 in-split new-session creation and trust boundaries',
     expect(untrustedTrigger.disabled).toBe(true);
     expect(untrustedTrigger.title).toBe(
       'No trusted workspace is available for a new pane.',
+    );
+  });
+
+  it('uses the capacity title rather than the controlled-readonly reason when six panes are open', () => {
+    renderSplit({
+      sessionIds: ['s1', 's2', 's3', 's4', 's5', 's6'],
+      onPanesChange: vi.fn(),
+    });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.title).toBe(
+      'Split View already shows 6 sessions — close a pane to add another',
     );
   });
 

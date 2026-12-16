@@ -107,6 +107,50 @@ describe('useSplitViewBridge', () => {
     expect(onSplitSessionIdsChange).toHaveBeenCalledWith(['a']);
   });
 
+  it('rolls back controlled intent when the host notification throws', () => {
+    const writerRef: {
+      current: ((ids: string[]) => void) | undefined;
+    } = {
+      current: vi.fn(() => {
+        throw new Error('host rejected');
+      }),
+    };
+    const { latest } = mount({
+      externalSplitControlled: true,
+      externalSplitRequestedIds: ['a', 'b', 'c'],
+      splitSessionIdsRef: { current: ['a', 'b', 'c'] },
+      onSplitSessionIdsChangeRef: writerRef,
+    });
+    const intentRef = latest().paneProps.pendingIntentIdsRef;
+    const listener = vi.fn();
+    intentRef?.subscribe?.(listener);
+    let thrown: unknown;
+    act(() => {
+      try {
+        latest().onPanesChange(['a', 'c', 'd']);
+      } catch (error) {
+        thrown = error;
+      }
+    });
+    expect(thrown).toBeInstanceOf(Error);
+    expect(intentRef?.current).toEqual(['a', 'b', 'c']);
+    expect(listener).not.toHaveBeenCalled();
+    expect(closeUsageTabs).not.toHaveBeenCalled();
+    expect(latest().paneProps.externallyAcceptedPaneIds).toEqual([
+      'a',
+      'b',
+      'c',
+    ]);
+
+    const working = vi.fn();
+    writerRef.current = working;
+    act(() => latest().onPanesChange(['a', 'c']));
+    expect(working).toHaveBeenCalledExactlyOnceWith(['a', 'c']);
+    expect(listener).toHaveBeenCalledOnce();
+    expect(intentRef?.current).toEqual(['a', 'c']);
+    expect(closeUsageTabs).toHaveBeenCalledExactlyOnceWith(['b'], true);
+  });
+
   it('does not offer creation to a read-only externally controlled host', () => {
     const readOnly = mount({
       externalSplitControlled: true,

@@ -2110,13 +2110,15 @@ export function SplitView({
             disabledTitle={
               hasSessionAdapter
                 ? t('splitView.newSessionUnsupportedHost')
-                : readOnlyPaneList || !canAdd
+                : readOnlyPaneList
                   ? t('splitView.newSessionControlledReadonly')
-                  : overloadPaused
-                    ? t('splitView.newSessionOverloadPaused')
-                    : !canCreateInTrustedWorkspace
-                      ? t('splitView.newSessionUntrustedWorkspace')
-                      : undefined
+                  : !canAdd
+                    ? t('sidebar.splitAtCapacity', { max: MAX_PANES })
+                    : overloadPaused
+                      ? t('splitView.newSessionOverloadPaused')
+                      : !canCreateInTrustedWorkspace
+                        ? t('splitView.newSessionUntrustedWorkspace')
+                        : undefined
             }
             onCreateSession={createNewPaneSession}
           />

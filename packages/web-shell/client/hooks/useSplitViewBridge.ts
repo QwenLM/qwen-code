@@ -170,14 +170,14 @@ export function useSplitViewBridge({
   const onPanesChange = useCallback(
     (sessionIds: string[]) => {
       const nextIds = new Set(sessionIds);
-      closeUsageTabsRef.current(
-        splitSessionIdsRef.current.filter((id) => !nextIds.has(id)),
-        true,
-      );
       if (!externalSplitControlled) {
         // A failed notification must roll back creation before committing
         // pane state; otherwise cleanup detaches a pane that then mounts.
         onSplitSessionIdsChangeRef.current?.(sessionIds);
+        closeUsageTabsRef.current(
+          splitSessionIdsRef.current.filter((id) => !nextIds.has(id)),
+          true,
+        );
         setSplitSessionIds(sessionIds);
         return;
       }
@@ -223,17 +223,23 @@ export function useSplitViewBridge({
       // Reject append-only overflow without silently dropping the newly acted
       // pane or an older pending pane. Admission guards must reject the create.
       if (next.length > MAX_SPLIT_PANES) return;
+      // Notify the host before publishing the tentative intent: a synchronous
+      // throw must not cancel an in-flight creation through intent listeners.
+      onSplitSessionIdsChangeRef.current?.(next);
       for (const id of reselected) {
         externalIntentChangesRef.current.delete(id);
         abandonedIntentIdsRef.current.delete(id);
       }
-      if (reselected.length > 0) {
-        setAcceptedPaneRevision((previous) => previous + 1);
-      }
       for (const id of removed) externalIntentChangesRef.current.set(id, false);
       for (const id of added) externalIntentChangesRef.current.set(id, true);
       updateExternalIntentIds(next);
-      onSplitSessionIdsChangeRef.current?.(next);
+      if (reselected.length > 0) {
+        setAcceptedPaneRevision((previous) => previous + 1);
+      }
+      closeUsageTabsRef.current(
+        splitSessionIdsRef.current.filter((id) => !nextIds.has(id)),
+        true,
+      );
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the ref wrapper is deliberately not an input; invoke its current function at call time instead of re-publishing the pane list on identity changes
     [
