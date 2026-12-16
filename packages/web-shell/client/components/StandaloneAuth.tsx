@@ -30,6 +30,7 @@ import {
 } from '../config/workspace-hosts';
 import type { WebShellLanguage } from '../i18n';
 import { WebShellThemeId, type WebShellTheme } from '../themeContext';
+import { buildOAuthLoginUrlForHref } from '../utils/oauth-login-url.js';
 import { Button } from './ui/button';
 import {
   Card,
@@ -386,19 +387,8 @@ function resolveOAuthErrorCopy(copy: AuthCopy, code: string): string {
 }
 
 function buildOAuthLoginUrl(baseUrl: string, providerId: string): string {
-  let returnTo = '/';
-  try {
-    const url = new URL(window.location.href);
-    url.searchParams.delete('oauth_error');
-    const candidate = `${url.pathname}${url.search}`;
-    if (candidate.startsWith('/') && !candidate.startsWith('//')) {
-      returnTo = candidate;
-    }
-  } catch {
-    returnTo = '/';
-  }
-  const root = baseUrl.replace(/\/+$/, '');
-  return `${root}/auth/oauth/login/${encodeURIComponent(providerId)}?returnTo=${encodeURIComponent(returnTo)}`;
+  const href = typeof window === 'undefined' ? '' : window.location.href;
+  return buildOAuthLoginUrlForHref(baseUrl, providerId, href);
 }
 
 /** `Retry-After` in milliseconds (delta-seconds or HTTP-date), or undefined. */
