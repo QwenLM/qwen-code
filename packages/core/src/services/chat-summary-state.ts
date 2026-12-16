@@ -5,7 +5,7 @@
  */
 
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
-import { CompressionStatus } from '../core/turn.js';
+import { CompressionStatus } from '../core/compression-status.js';
 import type {
   ChatCompressionRecordPayload,
   ChatRecord,
