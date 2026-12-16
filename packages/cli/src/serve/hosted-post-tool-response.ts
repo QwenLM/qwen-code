@@ -72,3 +72,50 @@ export function hostedPostToolResponse(
     returnDisplay: 'returnDisplay' in response ? response['returnDisplay'] : '',
   };
 }
+
+export function buildHostedPostToolHookInputs(options: {
+  toolName: string;
+  toolInput: Record<string, unknown>;
+  earlierToolInput?: Record<string, unknown>;
+  toolUseId: string;
+  promptId: string;
+  permissionMode: string;
+  failed: boolean;
+  errorText: string;
+  response: Record<string, unknown> | undefined;
+  mediaParts?: readonly FunctionResponsePart[];
+}): {
+  fields: Record<string, unknown>;
+  earlier: Array<Record<string, unknown>>;
+} {
+  const build = (
+    args: Record<string, unknown>,
+    toolResponse: Record<string, unknown> | undefined,
+  ): Record<string, unknown> => ({
+    tool_name: options.toolName,
+    tool_input: args,
+    tool_use_id: options.toolUseId,
+    ...(options.failed
+      ? {
+          error: options.errorText,
+          is_interrupt: options.response?.['executionStatus'] === 'cancelled',
+        }
+      : { tool_response: toolResponse }),
+    permission_mode: options.permissionMode,
+    prompt_id: options.promptId,
+  });
+  const normalized = options.failed
+    ? options.response
+    : hostedPostToolResponse(options.response, options.mediaParts);
+  const fields = build(options.toolInput, normalized);
+  const earlier: Array<Record<string, unknown>> = [];
+  if (options.failed) {
+    if (options.earlierToolInput)
+      earlier.push(build(options.earlierToolInput, options.response));
+  } else {
+    earlier.push(build(options.toolInput, options.response));
+    if (options.earlierToolInput)
+      earlier.push(build(options.earlierToolInput, options.response));
+  }
+  return { fields, earlier };
+}

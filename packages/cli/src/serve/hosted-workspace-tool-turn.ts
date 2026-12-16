@@ -133,8 +133,8 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { FunctionDeclaration, Part } from '@google/genai';
 import {
+  buildHostedPostToolHookInputs,
   earlierFieldCandidates,
-  hostedPostToolResponse,
   type HostedHookEarlierFields,
 } from './hosted-post-tool-response.js';
 import {
@@ -3438,35 +3438,23 @@ export class HostedWorkspaceToolTurn {
       if (!dispatched) continue;
       if (response?.['executionStatus'] === 'not_started') continue;
       const failed = physicalToolStatus(response) !== 'success';
-      const fields = (
-        args: Record<string, unknown>,
-        toolResponse = response,
-      ) => ({
-        tool_name: call.name,
-        tool_input: args,
-        tool_use_id: call.callId,
-        ...(failed
-          ? {
-              error: String(
-                response?.['error'] ??
-                  response?.['executionStatus'] ??
-                  'Tool failed',
-              ),
-              is_interrupt: response?.['executionStatus'] === 'cancelled',
-            }
-          : { tool_response: toolResponse }),
-        permission_mode: this.approval?.settings.mode ?? 'yolo',
-        prompt_id: this.promptId,
-      });
-      const currentFields = fields(
-        call.args,
-        failed
-          ? response
-          : hostedPostToolResponse(response, functionResponse?.parts),
-      );
-      const earlierFields = failed
-        ? [fields(earlier.args)]
-        : [fields(call.args), fields(earlier.args)];
+      const { fields: currentFields, earlier: earlierFields } =
+        buildHostedPostToolHookInputs({
+          toolName: call.name,
+          toolInput: call.args,
+          earlierToolInput: earlier.args,
+          toolUseId: call.callId,
+          promptId: this.promptId,
+          permissionMode: this.approval?.settings.mode ?? 'yolo',
+          failed,
+          errorText: String(
+            response?.['error'] ??
+              response?.['executionStatus'] ??
+              'Tool failed',
+          ),
+          response,
+          mediaParts: functionResponse?.parts,
+        });
       const event = failed
         ? HookEventName.PostToolUseFailure
         : HookEventName.PostToolUse;
@@ -10111,28 +10099,18 @@ export class HostedWorkspaceToolTurn {
           const event = failed
             ? HookEventName.PostToolUseFailure
             : HookEventName.PostToolUse;
-          const legacyFields = {
-            tool_name: name === 'shell' ? 'run_shell_command' : name,
-            tool_input: input,
-            tool_use_id: id,
-            prompt_id: this.promptId,
-            permission_mode: this.approval?.settings.mode ?? 'yolo',
-            ...(failed
-              ? {
-                  error: String(
-                    result['error'] ?? 'Command preprocessing failed',
-                  ),
-                  is_interrupt: result['executionStatus'] === 'cancelled',
-                }
-              : { tool_response: result }),
-          };
-          const fields = failed
-            ? legacyFields
-            : {
-                ...legacyFields,
-                tool_response: hostedPostToolResponse(result),
-              };
-          const earlier = failed ? undefined : legacyFields;
+          const { fields, earlier } = buildHostedPostToolHookInputs({
+            toolName: name === 'shell' ? 'run_shell_command' : name,
+            toolInput: input,
+            toolUseId: id,
+            promptId: this.promptId,
+            permissionMode: this.approval?.settings.mode ?? 'yolo',
+            failed,
+            errorText: String(
+              result['error'] ?? 'Command preprocessing failed',
+            ),
+            response: result,
+          });
           const current = await this.toolHookFields(event, id, fields, earlier);
           const output = await this.hooks?.fire(
             event,
@@ -10140,10 +10118,10 @@ export class HostedWorkspaceToolTurn {
             current,
             signal,
             this.promptHookRunner,
-            earlier && {
-              ...earlier,
+            earlier.map((c) => ({
+              ...c,
               permission_mode: current['permission_mode'],
-            },
+            })),
           );
           if (
             output &&
