@@ -433,3 +433,22 @@ export function overviewDetail(
       return '';
   }
 }
+
+/**
+ * Which management entries a workspace row offers. Kept beside the target type
+ * rather than in the menu component so consumers can import it without pulling
+ * in the component module (which tests mock).
+ */
+export function resolveWorkspaceManagementTargets(
+  primary: boolean,
+  options: { splitSkillsEnabled: boolean; channelManagementEnabled: boolean },
+): WorkspaceMenuManagementTarget[] {
+  if (primary) return ['mcp', 'skills', 'extensions', 'channels', 'settings'];
+  return [
+    'mcp',
+    ...(options.splitSkillsEnabled ? (['skills'] as const) : []),
+    'extensions',
+    ...(options.channelManagementEnabled ? (['channels'] as const) : []),
+    'settings',
+  ];
+}
