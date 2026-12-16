@@ -9,7 +9,7 @@ import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
 import { WorkspaceTrustGrantIneffectiveError } from '../workspace-service/types.js';
 import { MAX_TRUST_REASON_LENGTH } from '../validation-limits.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   resolveWorkspaceEntryFromParam,
   resolveWorkspaceRuntimeFromParam,

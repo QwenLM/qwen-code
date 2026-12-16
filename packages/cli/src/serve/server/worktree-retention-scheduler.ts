@@ -9,7 +9,7 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import type { SessionArchiveCoordinator } from './session-archive.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { safeLogValue } from './request-helpers.js';
 import {
   computeCoordinatedSharedRoots,

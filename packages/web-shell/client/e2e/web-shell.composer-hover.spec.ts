@@ -68,8 +68,8 @@ async function setup(page: Page, testInfo: TestInfo, withClock = true) {
     daemon,
     reloads: () => reloads,
     model,
-    effort: page.locator('[data-web-shell-effort-button]'),
     picker: page.locator('[data-web-shell-model-picker]'),
+    hoverCard: page.locator('[data-web-shell-model-hover-card]'),
     popup: page.locator('[data-web-shell-toolbar-popover][data-state="open"]'),
   };
 }
@@ -113,17 +113,10 @@ test('previews the current model without focus or side effects across the portal
   expect(daemon.configOptionRequests()).toHaveLength(0);
 });
 
-test('switches previews and pins the model preview on explicit click until Escape', async ({
+test('pins the model preview on explicit click until Escape', async ({
   page,
 }, testInfo) => {
-  const { model, effort, popup, picker, reloads } = await setup(page, testInfo);
-  await model.hover();
-  await page.clock.runFor(180);
-  await expect(picker).toBeVisible();
-  await effort.hover();
-  await page.clock.runFor(180);
-  await expect(popup.locator('[data-web-shell-model-reasoning]')).toBeVisible();
-  await expect(popup.locator('[data-model-id]')).toHaveCount(0);
+  const { model, popup, picker, reloads } = await setup(page, testInfo);
   await model.hover();
   await page.clock.runFor(180);
   await expect(picker).toBeVisible();
@@ -139,7 +132,7 @@ test('switches previews and pins the model preview on explicit click until Escap
   await expect(popup).toHaveCount(0);
 });
 
-test('continues to effort after selecting a model from the preview', async ({
+test('selects a model directly from the preview', async ({
   page,
 }, testInfo) => {
   const { model, picker, daemon } = await setup(page, testInfo);
@@ -147,33 +140,49 @@ test('continues to effort after selecting a model from the preview', async ({
   await page.clock.runFor(230);
   await picker.locator('[data-model-id="qwen-test-alt"]').click();
   await expect.poll(() => daemon.modelRequests().length).toBe(1);
-  await page.mouse.move(1, 1);
-  await page.clock.runFor(350);
-  await picker.locator('[data-web-shell-effort="medium"]').click();
-  await expect(model).toHaveAccessibleName(/Medium/);
   await expect(picker).toBeHidden();
 });
 
-test('cancels pending hover and applies effort with one click without a reload', async ({
+test('keeps the preview open into the side hover card and applies effort with zero reloads', async ({
   page,
 }, testInfo) => {
-  const { model, effort, popup, daemon, reloads } = await setup(page, testInfo);
+  const { model, picker, hoverCard, daemon, reloads } = await setup(
+    page,
+    testInfo,
+  );
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  await editor.click();
+  await model.hover();
+  await page.clock.runFor(180);
+  await expect(picker).toBeVisible();
+  await picker.locator('[data-model-id="qwen3.8-max"]').hover();
+  await page.clock.runFor(150);
+  await expect(hoverCard).toBeVisible();
+  const medium = hoverCard.locator('[data-web-shell-effort="medium"]');
+  await medium.hover();
+  await page.clock.runFor(350);
+  await expect(picker).toBeVisible();
+  await expect(hoverCard).toBeVisible();
+  await expect(editor).toBeFocused();
+  await medium.click();
+  await expect(model).toHaveAccessibleName(/Medium/);
+  await expect(picker).toBeHidden();
+  expect(daemon.configOptionRequests()).toHaveLength(1);
+  expect(daemon.modelRequests()).toHaveLength(0);
+  expect(reloads()).toBe(0);
+});
+
+test('cancels pending hover on Escape and pins preview via keyboard Enter', async ({
+  page,
+}, testInfo) => {
+  const { model, popup, reloads } = await setup(page, testInfo);
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
   await editor.click();
   await model.hover();
   await page.keyboard.press('Escape');
   await page.clock.runFor(400);
   await expect(popup).toHaveCount(0);
-  await effort.hover();
-  await page.clock.runFor(300);
-  await expect(popup).toBeVisible();
-  await expect(editor).toBeFocused();
-  await popup.locator('[data-web-shell-effort="medium"]').click();
-  await expect(effort).toContainText('Medium');
-  await expect(popup).toHaveCount(0);
-  expect(daemon.configOptionRequests()).toHaveLength(1);
-  expect(daemon.modelRequests()).toHaveLength(0);
-  expect(reloads()).toBe(0);
+  await page.mouse.move(1, 1);
   await model.focus();
   await model.hover();
   await page.clock.runFor(300);
@@ -192,30 +201,4 @@ test('ignores mouse hover on a narrow viewport', async ({ page }, testInfo) => {
   await page.clock.runFor(350);
   await expect(popup).toHaveCount(0);
   await expect(page.locator('[data-web-shell-model-sheet]')).toHaveCount(0);
-});
-
-test('pins the effort preview and restores its trigger focus after a cross-menu handoff', async ({
-  page,
-}, testInfo) => {
-  const { model, effort, popup, reloads } = await setup(page, testInfo, false);
-  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
-  await editor.click();
-  await effort.hover();
-  await expect(popup).toBeVisible();
-  await model.click();
-  await expect(popup.getByRole('searchbox')).toBeVisible();
-  await expect.poll(reloads).toBe(1);
-  await page.keyboard.press('Escape');
-  await expect(popup).toHaveCount(0);
-  await page.mouse.move(1, 1);
-  await effort.hover();
-  await expect(popup).toBeVisible();
-  await effort.click();
-  await expect(popup).toBeVisible();
-  await page.mouse.move(1, 1);
-  await page.waitForTimeout(400);
-  await expect(popup).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(popup).toHaveCount(0);
-  await expect(effort).toBeFocused();
 });
