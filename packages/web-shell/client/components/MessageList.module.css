@@ -16,6 +16,7 @@
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
   min-height: 0;
+  outline: none;
 }
 
 .list::highlight(qwen-conversation-search) {
