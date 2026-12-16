@@ -1,11 +1,13 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import org.aopalliance.intercept.MethodInterceptor;
+import org.aopalliance.intercept.MethodInvocation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.aop.ProxyMethodInvocation;
-import org.springframework.aop.TargetSource;
 import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.aop.support.AopUtils;
+import org.springframework.aop.target.EmptyTargetSource;
 import org.springframework.beans.factory.FactoryBean;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.config.AbstractFactoryBean;
@@ -43,8 +45,8 @@ public final class EmbeddedManagedAgentBootstrap implements AutoCloseable, Smart
             proxy.setTargetClass(service);
             proxy.setProxyTargetClass(true);
         }
-        proxy.setTargetSource(new ManagedTargetSource<>(this, service));
-        proxy.addAdvice(new BridgeAdvice(service));
+        proxy.setTargetSource(EmptyTargetSource.forClass(service));
+        proxy.addAdvice(new BridgeAdvice(this, service));
         return service.cast(proxy.getProxy(host.getClassLoader()));
     }
 
@@ -114,30 +116,9 @@ public final class EmbeddedManagedAgentBootstrap implements AutoCloseable, Smart
         }
     }
 
-    private record ManagedTargetSource<T>(EmbeddedManagedAgentBootstrap owner, Class<T> service) implements TargetSource {
+    private record BridgeAdvice(EmbeddedManagedAgentBootstrap owner, Class<?> service) implements MethodInterceptor {
         @Override
-        public Class<T> getTargetClass() {
-            return service;
-        }
-
-        @Override
-        public boolean isStatic() {
-            return false;
-        }
-
-        @Override
-        public Object getTarget() {
-            return owner.resolve(service);
-        }
-
-        @Override
-        public void releaseTarget(Object target) {
-        }
-    }
-
-    private record BridgeAdvice(Class<?> service) implements MethodInterceptor {
-        @Override
-        public Object invoke(org.aopalliance.intercept.MethodInvocation invocation) throws Throwable {
+        public Object invoke(MethodInvocation invocation) throws Throwable {
             if (invocation.getMethod().getDeclaringClass() == Object.class) {
                 Object proxy = ((ProxyMethodInvocation) invocation).getProxy();
                 return switch (invocation.getMethod().getName()) {
@@ -146,7 +127,8 @@ public final class EmbeddedManagedAgentBootstrap implements AutoCloseable, Smart
                     default -> System.identityHashCode(proxy);
                 };
             }
-            return invocation.proceed();
+            return AopUtils.invokeJoinpointUsingReflection(
+                    owner.resolve(service), invocation.getMethod(), invocation.getArguments());
         }
     }
 }

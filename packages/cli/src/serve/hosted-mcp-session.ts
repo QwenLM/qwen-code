@@ -151,6 +151,7 @@ export class HostedMcpSession {
     string,
     { configuration: McpConfiguration; catalog: ManagedMcpCatalog }
   >();
+  private readonly inputSchemaDigests = new WeakMap<object, string>();
   private extensionServers?: readonly HostedMcpServerPin[];
 
   constructor(
@@ -948,6 +949,12 @@ export class HostedMcpSession {
       return undefined;
     const matches = catalog.tools.filter((tool) => tool.name === operationName);
     if (matches.length !== 1) return undefined;
+    const inputSchema = matches[0]!.inputSchema;
+    let inputSchemaDigest = this.inputSchemaDigests.get(inputSchema);
+    if (inputSchemaDigest === undefined) {
+      inputSchemaDigest = managedSessionJsonDigest(inputSchema);
+      this.inputSchemaDigests.set(inputSchema, inputSchemaDigest);
+    }
     return {
       alias: this.toolName(catalog, operationName),
       configurationRefDigest: row.recordRef.digest,
@@ -956,7 +963,7 @@ export class HostedMcpSession {
         serverName,
         operationName,
         definitionDigest,
-        inputSchemaDigest: managedSessionJsonDigest(matches[0]!.inputSchema),
+        inputSchemaDigest,
         catalogRef: configuration.catalogRef,
       },
     };

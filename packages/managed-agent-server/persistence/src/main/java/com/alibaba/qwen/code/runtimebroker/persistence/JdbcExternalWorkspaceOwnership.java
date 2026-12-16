@@ -65,7 +65,7 @@ public final class JdbcExternalWorkspaceOwnership {
             JdbcRepositorySupport.setIdentity(statement, 2, storage);
             try (var row = statement.executeQuery()) {
                 if (!row.next() || !tenant.equals(row.getString("tenant_id")) || !storage.equals(row.getString("storage_id"))
-                        || !java.util.Set.of("EXTERNAL", "EPHEMERAL")
+                        || !Set.of("EXTERNAL", "EPHEMERAL")
                                 .contains(row.getString("storage_kind"))
                         || !"REGISTERED".equals(row.getString("registration_state"))) {
                     throw unavailable();
@@ -129,13 +129,13 @@ public final class JdbcExternalWorkspaceOwnership {
             throw unavailable();
         }
         Map<String, Object> extensions = null;
-        if (com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+        if (ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
                 .equals(binding.getRequest().getScope().getCapabilityDigest())) {
             if (!(handle.getValue().get("managedExtensions") instanceof Map<?, ?> config)
                     || !(config.get("cacheDirectory") instanceof String directory)) {
                 throw unavailable();
             }
-            extensions = com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.configuration(
+            extensions = ManagedExtensionExecutionProfile.configuration(
                     binding.getRequest().getScope().getCapabilityDigest(), directory, null);
             if (!extensions.equals(config)) {
                 throw unavailable();
@@ -457,7 +457,7 @@ public final class JdbcExternalWorkspaceOwnership {
 
     private static void requireSoleMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
             String runtimeSessionId) throws SQLException {
-        // 同一共享 binding 可持有多个成员；非共享 binding 仍只允许单个成员。
+        // A shared binding may hold multiple members; a non-shared binding allows only one.
         try (var statement = connection.prepareStatement("SELECT binding_id, runtime_generation, runtime_session_id"
                 + " FROM ma_runtime_session WHERE execution_storage_id = ? FOR UPDATE")) {
             JdbcRepositorySupport.setIdentity(statement, 1, owner.registration().ownerKey());
@@ -683,6 +683,7 @@ public final class JdbcExternalWorkspaceOwnership {
                 throw unavailable();
             }
             held(connection, owner, binding, session, false);
+            return;
         }
         try (var statement = connection.prepareStatement("SELECT binding_id, runtime_generation, runtime_session_id"
                 + " FROM ma_runtime_session WHERE execution_storage_id = ? FOR UPDATE")) {

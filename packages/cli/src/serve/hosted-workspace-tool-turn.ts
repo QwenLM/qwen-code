@@ -2157,7 +2157,7 @@ export class HostedWorkspaceToolTurn {
                 createHostedDeliverableTrackingState(true),
             ),
             canReadWorkspace: () =>
-              (this.acquired || this.hooks !== undefined) &&
+              (this.acquired || this.broker.acquired) &&
               !this.confined &&
               !this.memoryOnly,
           },
@@ -6510,11 +6510,12 @@ export class HostedWorkspaceToolTurn {
           continue;
         }
         const startResponses = responses.length;
+        let pendingDeliverables: readonly ToolArtifact[] | undefined;
         await this.toolSpans.runExecution(
           request.call,
           signal,
-          () =>
-            this.executeNativeToolCall(
+          async () => {
+            pendingDeliverables = await this.executeNativeToolCall(
               index,
               request,
               model,
@@ -6527,10 +6528,23 @@ export class HostedWorkspaceToolTurn {
               shellBindings,
               renewGrants,
               loopState,
-            ),
+            );
+          },
           () => responses.slice(startResponses),
           resolveHostedToolSpanMeta(request),
         );
+        if (pendingDeliverables && pendingDeliverables.length > 0) {
+          await this.publishDeliverables(
+            {
+              promptId: this.promptId,
+              toolCallId: request.call.callId,
+              toolName: request.call.name,
+              source: 'tool',
+            },
+            pendingDeliverables,
+            signal,
+          );
+        }
       }
       if (paths.length) {
         const state = await this.broker.fileHistory({
@@ -6859,7 +6873,7 @@ export class HostedWorkspaceToolTurn {
         failure: HostedWorkspaceBrokerRejection,
       ) => void;
     },
-  ): Promise<void> {
+  ): Promise<readonly ToolArtifact[] | undefined> {
     if (request.agent) {
       responses.push(
         ...(await this.acceptChildAgent(request, model, signal, messageId)),
@@ -7490,23 +7504,12 @@ export class HostedWorkspaceToolTurn {
     await this.commit('tool_result', converted, model);
     await this.harness.resolveAwaitRuntime(executionCallId, outcomeRef);
     if (receipt) await this.broker.acknowledge(executionCallId, receipt);
-    if (
-      result.executionStatus === 'success' &&
+    responses.push(...converted);
+    return result.executionStatus === 'success' &&
       Array.isArray(result.artifacts) &&
       result.artifacts.length > 0
-    ) {
-      await this.publishDeliverables(
-        {
-          promptId: this.promptId,
-          toolCallId: request.call.callId,
-          toolName: request.call.name,
-          source: 'tool',
-        },
-        result.artifacts,
-        signal,
-      );
-    }
-    responses.push(...converted);
+      ? result.artifacts
+      : undefined;
   }
 
   /**
@@ -8383,7 +8386,7 @@ export class HostedWorkspaceToolTurn {
       const seenMcpGrants = new Set<string>();
       for (const name of new Set(extensionAgent.tools)) {
         const match =
-          /^mcp__([A-Za-z0-9_.:-]{1,160}?)__([A-Za-z0-9_.-]{1,128})$/u.exec(
+          /^mcp__([A-Za-z0-9_.:-]{1,169}?)__([A-Za-z0-9_.-]{1,128})$/u.exec(
             name,
           );
         const rawServer = match?.[1];

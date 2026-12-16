@@ -360,7 +360,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             if (cacheKey != null) {
                 CachedAttestation cached = attestationCache.get(cacheKey);
                 if (cached != null) {
-                    if (System.nanoTime() < cached.expiresAtNanos()) {
+                    if (cached.expiresAtNanos() - System.nanoTime() > 0L) {
                         return CompletableFuture.completedFuture(cached.attestation());
                     }
                     attestationCache.remove(cacheKey, cached);
@@ -394,11 +394,16 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                                 seed.getEpoch(), request.getScope(),
                                 seed.getProvisionRequestId(), request.getStorageId());
                         if (cacheKey != null) {
+                            long nowNanos = System.nanoTime();
                             if (attestationCache.size() >= MAX_ATTESTATION_CACHE_ENTRIES) {
-                                attestationCache.clear();
+                                attestationCache.entrySet().removeIf(
+                                        entry -> entry.getValue().expiresAtNanos() - nowNanos <= 0L);
+                                if (attestationCache.size() >= MAX_ATTESTATION_CACHE_ENTRIES) {
+                                    attestationCache.clear();
+                                }
                             }
                             attestationCache.put(cacheKey, new CachedAttestation(
-                                    lease.getLeaseId(), result, System.nanoTime() + cacheTtl.toNanos()));
+                                    lease.getLeaseId(), result, nowNanos + cacheTtl.toNanos()));
                         }
                         return result;
                     });
@@ -1769,14 +1774,24 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             payload.put("prematerialize", true);
         }
         byte[] body = encodeToolRequest(payload, 64 * 1024);
-        var request = extensionPackageRequest(runtime.getLease(), "probe")
-                .timeout(prematerialize ? Duration.ofMinutes(2) : requestTimeout)
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofByteArray(body))
-                .build();
-        return adapter.sendAsync(request, 64 * 1024, WorkerHttpAdapter.PhaseObserver.NOOP)
-                .orTimeout((prematerialize ? Duration.ofMinutes(2) : requestTimeout).toMillis(), TimeUnit.MILLISECONDS)
-                .thenApply(response -> {
+        Duration timeout = prematerialize ? Duration.ofMinutes(2) : requestTimeout;
+        var builder = extensionPackageRequest(runtime.getLease(), "probe")
+                .timeout(timeout)
+                .header("Content-Type", "application/json");
+        tracer.inject(builder::header);
+        var request = builder.POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+        CompletableFuture<HttpResponse<BoundedBody>> exchange = Objects.requireNonNull(
+                adapter.sendAsync(request, 64 * 1024, WorkerHttpAdapter.PhaseObserver.NOOP),
+                "HTTP adapter returned no exchange future");
+        var result = exchange.orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS)
+                .handle((response, error) -> {
+                    if (error != null) {
+                        Throwable cause = unwrap(error);
+                        if (cause instanceof RuntimeBrokerException failure) {
+                            throw failure;
+                        }
+                        throw unavailable(cause);
+                    }
                     int status = response.statusCode();
                     if (status == 404 || status == 405) {
                         return Set.<String>of();
@@ -1800,6 +1815,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                     }
                     return Collections.unmodifiableSet(present);
                 });
+        result.whenCompleteAsync((value, error) -> {
+            if (error != null || result.isCancelled()) {
+                exchange.cancel(true);
+            }
+        });
+        return result;
     }
 
     private String attestationCacheKey(RuntimeLease lease, RuntimeProvisionRequest request,
@@ -1807,15 +1828,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         return endpoint(lease) + "|" + lease.getLeaseId() + "|" + lease.getEpoch() + "|"
                 + seed.getProvisionalRuntimeId() + "|" + seed.getGatewayIncarnation() + "|"
                 + seed.getProvisionRequestId() + "|" + request.getStorageId() + "|"
-                + Base64.getEncoder().encodeToString(sha256(encoded));
-    }
-
-    private static byte[] sha256(byte[] bytes) {
-        try {
-            return java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
-        } catch (java.security.NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException(impossible);
-        }
+                + Base64.getEncoder().encodeToString(DigestUtils.sha256(encoded));
     }
 
     @Override
@@ -1823,8 +1836,18 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         var builder = extensionPackageRequest(runtime.getLease(), "fetch-capability").timeout(requestTimeout);
         tracer.inject(builder::header);
         var request = builder.method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
-        return adapter.sendAsync(request, BODY_LIMIT_BYTES, WorkerHttpAdapter.PhaseObserver.NOOP)
-                .orTimeout(requestTimeout.toMillis(), TimeUnit.MILLISECONDS).thenApply(response -> {
+        CompletableFuture<HttpResponse<BoundedBody>> exchange = Objects.requireNonNull(
+                adapter.sendAsync(request, BODY_LIMIT_BYTES, WorkerHttpAdapter.PhaseObserver.NOOP),
+                "HTTP adapter returned no exchange future");
+        var result = exchange.orTimeout(requestTimeout.toMillis(), TimeUnit.MILLISECONDS)
+                .handle((response, error) -> {
+                    if (error != null) {
+                        Throwable cause = unwrap(error);
+                        if (cause instanceof RuntimeBrokerException failure) {
+                            throw failure;
+                        }
+                        throw unavailable(cause);
+                    }
                     int status = response.statusCode();
                     if (status == 404 || status == 405) {
                         return false;
@@ -1838,6 +1861,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                     }
                     return true;
                 });
+        result.whenCompleteAsync((value, error) -> {
+            if (error != null || result.isCancelled()) {
+                exchange.cancel(true);
+            }
+        });
+        return result;
     }
 
     @Override

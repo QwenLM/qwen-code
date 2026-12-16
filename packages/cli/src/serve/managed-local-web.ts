@@ -246,10 +246,32 @@ const ACP_REQUEST_HEADERS = [
   'last-event-id',
 ];
 const ARTIFACT_CONTENT =
-  /^\/v1\/agents\/sessions\/[^/?]+\/artifacts\/[^/?]+\/content$/u;
+  /^\/v1\/agents\/sessions\/(?!\.\.?\/)[^/?]+\/artifacts\/(?!\.\.?\/)[^/?]+\/content$/u;
 const DELIVERABLE_CONTENT =
-  /^\/v1\/agents\/sessions\/[^/?]+\/deliverables\/[^/?]+\/content$/u;
-const HOOK_CATALOG = /^\/v1\/agents\/sessions\/[^/?]+\/hook-catalog$/u;
+  /^\/v1\/agents\/sessions\/(?!\.\.?\/)[^/?]+\/deliverables\/(?!\.\.?\/)[^/?]+\/content$/u;
+const HOOK_CATALOG =
+  /^\/v1\/agents\/sessions\/(?!\.\.?\/)[^/?]+\/hook-catalog$/u;
+
+function hasSafePathSegments(rawPath: string): boolean {
+  for (const segment of rawPath.split('/')) {
+    if (!segment) continue;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return false;
+    }
+    if (
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      decoded.includes('\\')
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function parseManagedLocalJavaUrl(javaUrl: string): URL {
   const java = new URL(javaUrl);
@@ -305,6 +327,7 @@ export function mountManagedLocalWeb(
           req.method === 'GET' ||
           req.method === 'DELETE');
       if (
+        !hasSafePathSegments(rawPath) ||
         !(
           isAcp ||
           /^\/api\/agent\/web-shell\/v1\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)*\/?$/iu.test(

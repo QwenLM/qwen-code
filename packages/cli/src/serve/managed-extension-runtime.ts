@@ -31,6 +31,7 @@ import {
 } from './managed-runtime-attestation-contract.js';
 import { ManagedExtensionCache } from './managed-extension-cache.js';
 import {
+  InvalidExtensionFetchRequestError,
   fetchManagedExtensionPackage,
   managedExtensionFetchCli,
 } from './managed-extension-fetch.js';
@@ -1064,8 +1065,12 @@ export function registerManagedExtensionRuntimeRoutes(
           req.body,
         );
         res.json({ protocolVersion: 1, packageDigest: digest });
-      } catch {
-        res.status(400).json({ code: 'managed_extension_package_invalid' });
+      } catch (error) {
+        if (error instanceof InvalidExtensionFetchRequestError) {
+          res.status(400).json({ code: 'managed_extension_package_invalid' });
+          return;
+        }
+        res.status(503).json({ code: 'managed_extension_fetch_failed' });
       }
     },
   );

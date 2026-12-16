@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import static com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable;
 
@@ -69,6 +70,7 @@ public final class WorkspaceAttachmentAuthorizer {
                     + " AND b.workspace_id=? AND b.storage_id=? AND b.workspace_generation=?"
                     + " AND " + SHARED_PACKAGE_OWNER
                     + " AND b.binding_state='READY' AND b.is_drain_requested=FALSE";
+    private static final Pattern MCP_SERVER_NAME = Pattern.compile("[A-Za-z0-9_.-]{1,128}");
     private static final Set<String> PROOF_FIELDS = Set.of(
             "version", "bindingId", "runtimeGeneration", "workspaceGeneration",
             "installerRuntimeSessionId", "pin", "mcpServers");
@@ -393,7 +395,7 @@ public final class WorkspaceAttachmentAuthorizer {
                 Set<String> seen = new HashSet<>();
                 for (JsonNode entry : serversNode) {
                     String server = nonBlankText(entry);
-                    if (server == null || !server.matches("[A-Za-z0-9_.-]{1,128}")
+                    if (server == null || !MCP_SERVER_NAME.matcher(server).matches()
                             || server.contains("__") || !seen.add(server)) {
                         return null;
                     }

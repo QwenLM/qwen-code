@@ -13,6 +13,17 @@ import type { ManagedExtensionCache } from './managed-extension-cache.js';
 
 const MAX_FETCH_BYTES = 32 * 1024 * 1024;
 const runFile = promisify(execFile);
+const inFlightFetches = new WeakMap<
+  ManagedExtensionCache,
+  Map<string, Promise<void>>
+>();
+
+export class InvalidExtensionFetchRequestError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'InvalidExtensionFetchRequestError';
+  }
+}
 
 interface FetchCli {
   executable: string;
@@ -98,7 +109,9 @@ export async function fetchManagedExtensionPackage(
     !body ||
     Object.keys(body).sort().join(',') !== 'expectedBytes,signedGetUrl'
   )
-    throw new Error('Invalid package fetch request.');
+    throw new InvalidExtensionFetchRequestError(
+      'Invalid package fetch request.',
+    );
   const { signedGetUrl, expectedBytes } = body;
   if (
     !/^[a-f0-9]{64}$/u.test(digest) ||
@@ -108,9 +121,11 @@ export async function fetchManagedExtensionPackage(
     expectedBytes > MAX_FETCH_BYTES ||
     typeof signedGetUrl !== 'string'
   )
-    throw new Error('Invalid package fetch request.');
+    throw new InvalidExtensionFetchRequestError(
+      'Invalid package fetch request.',
+    );
   if (!URL.canParse(signedGetUrl))
-    throw new Error('Invalid package fetch URL.');
+    throw new InvalidExtensionFetchRequestError('Invalid package fetch URL.');
   const source = new URL(signedGetUrl);
   if (
     source.protocol !== 'https:' ||
@@ -121,8 +136,48 @@ export async function fetchManagedExtensionPackage(
     source.password ||
     source.hash
   )
-    throw new Error('Invalid package fetch URL.');
+    throw new InvalidExtensionFetchRequestError('Invalid package fetch URL.');
 
+  if (await cache.hasArchive(digest)) return;
+
+  let active = inFlightFetches.get(cache);
+  if (!active) {
+    active = new Map();
+    inFlightFetches.set(cache, active);
+  }
+  const existing = active.get(digest);
+  if (existing) {
+    try {
+      await existing;
+      return;
+    } catch {
+      // Fall through so a caller with a fresh signed URL can retry.
+    }
+    if (await cache.hasArchive(digest)) return;
+  }
+
+  const run = runManagedExtensionFetch(
+    cache,
+    cli,
+    digest,
+    signedGetUrl,
+    expectedBytes,
+  );
+  active.set(digest, run);
+  try {
+    await run;
+  } finally {
+    if (active.get(digest) === run) active.delete(digest);
+  }
+}
+
+async function runManagedExtensionFetch(
+  cache: ManagedExtensionCache,
+  cli: FetchCli,
+  digest: string,
+  signedGetUrl: string,
+  expectedBytes: number,
+): Promise<void> {
   await fs.mkdir(cache.directory, { recursive: true, mode: 0o700 });
   const cwd = await fs.mkdtemp(
     path.join(await fs.realpath(cache.directory), '.fetch-'),
@@ -144,10 +199,14 @@ export async function fetchManagedExtensionPackage(
       info.size !== expectedBytes ||
       (await fs.realpath(archive)) !== archive
     )
-      throw new Error('Invalid fetched archive.');
+      throw new InvalidExtensionFetchRequestError('Invalid fetched archive.');
     const sourceStream = createReadStream(archive, { end: expectedBytes - 1 });
     try {
       await cache.upload(digest, sourceStream);
+    } catch (error) {
+      throw new InvalidExtensionFetchRequestError('Invalid fetched archive.', {
+        cause: error,
+      });
     } finally {
       sourceStream.destroy();
     }

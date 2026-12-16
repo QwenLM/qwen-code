@@ -357,6 +357,17 @@ describe('Managed local front door', () => {
     expect(calls[1]).toMatchObject({ method: 'HEAD', url: target });
     expect((await get(target, { method: 'POST' })).status).toBe(404);
     expect((await get(`${target}/extra`)).status).toBe(404);
+    expect(
+      (await get('/v1/agents/sessions/%2e%2e/deliverables/dlv_1/content'))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await get(
+          '/v1/agents/sessions/6f1c7d7e-3a4b-4c2d-9e8f-0123456789ab/deliverables/%2e%2e/content',
+        )
+      ).status,
+    ).toBe(404);
     expect(calls).toHaveLength(2);
   });
 

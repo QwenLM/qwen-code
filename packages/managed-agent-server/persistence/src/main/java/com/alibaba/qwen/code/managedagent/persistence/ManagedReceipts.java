@@ -13,6 +13,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Set;
 
 final class ManagedReceipts {
     record Receipt(String tenantId, String scopeId, String idempotencyKey,
@@ -129,13 +130,34 @@ final class ManagedReceipts {
             String previousStatus,
             Boolean workspaceBound,
             long now) {
+        insert(jdbc, namespace, tenant, scopeKind, scopeId, key, digest, operation, actor, session,
+                turn, state, previousStatus, workspaceBound, null, now);
+    }
+
+    private static void insert(
+            JdbcTemplate jdbc,
+            ReceiptNamespace namespace,
+            String tenant,
+            ReceiptScope scopeKind,
+            String scopeId,
+            String key,
+            String digest,
+            String operation,
+            byte[] actor,
+            String session,
+            String turn,
+            String state,
+            String previousStatus,
+            Boolean workspaceBound,
+            String resultJson,
+            long now) {
         BrokerValues.requireIdempotencyKey(key, "idempotencyKey");
         jdbc.update(
                 "INSERT INTO ma_request_receipt (receipt_key, namespace, tenant_id,"
                     + " scope_kind, scope_ref, scope_id, idempotency_key, idempotency_digest,"
                     + " request_digest, operation, actor_id, session_id, turn_id, state,"
-                    + " session_status_before, is_workspace_bound, gmt_create, gmt_modified) VALUES (?,"
-                    + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    + " session_status_before, is_workspace_bound, result_json, gmt_create, gmt_modified) VALUES (?,"
+                    + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 ManagedSchemaKeys.receiptKey(namespace, tenant, scopeKind, scopeId, key),
                 namespace.name(),
                 tenant,
@@ -152,6 +174,7 @@ final class ManagedReceipts {
                 state,
                 previousStatus,
                 workspaceBound,
+                resultJson,
                 now,
                 now);
     }
@@ -197,6 +220,23 @@ final class ManagedReceipts {
             String previousStatus,
             byte[] actor,
             long now) {
+        insertCommand(jdbc, tenant, operation, key, digest, session, turn, state, previousStatus,
+                actor, null, now);
+    }
+
+    static void insertCommand(
+            JdbcTemplate jdbc,
+            String tenant,
+            String operation,
+            String key,
+            String digest,
+            String session,
+            String turn,
+            String state,
+            String previousStatus,
+            byte[] actor,
+            String resultJson,
+            long now) {
         insert(
                 jdbc,
                 ReceiptNamespace.SESSION_COMMAND,
@@ -212,6 +252,7 @@ final class ManagedReceipts {
                 state,
                 previousStatus,
                 null,
+                resultJson,
                 now);
     }
 
@@ -267,6 +308,16 @@ final class ManagedReceipts {
         return Boolean.TRUE.equals(jdbc.queryForObject("SELECT COUNT(*)=1 FROM ma_request_receipt"
                         + " WHERE namespace='SESSION_CREATE_ACTOR' AND tenant_id=? AND session_id=?"
                         + " AND state='COMPLETED' AND operation=?", Boolean.class, tenant, session,
+                SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION));
+    }
+
+    static Set<String> externalPackageChildAdmissions(
+            JdbcTemplate jdbc, String tenant, String firstSession, String secondSession) {
+        return Set.copyOf(jdbc.queryForList(
+                "SELECT DISTINCT session_id FROM ma_request_receipt"
+                        + " WHERE namespace='SESSION_CREATE_ACTOR' AND tenant_id=? AND session_id IN (?, ?)"
+                        + " AND state='COMPLETED' AND operation=?",
+                String.class, tenant, firstSession, secondSession,
                 SessionQueryStore.EXTERNAL_PACKAGE_SESSION_CREATION));
     }
 

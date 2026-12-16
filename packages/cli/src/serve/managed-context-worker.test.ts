@@ -665,29 +665,38 @@ if (args[1] === 'fetch') {
       const failFetch = path.join(directory, 'fail-fetch');
       fs.writeFileSync(failFetch, '');
       const failed = await post(origin, route, body);
-      expect(failed.status).toBe(400);
+      expect(failed.status).toBe(503);
       expect(await failed.json()).toEqual({
-        code: 'managed_extension_package_invalid',
+        code: 'managed_extension_fetch_failed',
       });
       fs.unlinkSync(failFetch);
-      const fetched = await post(origin, route, body);
-      expect(fetched.status).toBe(200);
-      expect(await fetched.json()).toEqual({
-        protocolVersion: 1,
-        packageDigest: digest,
-      });
-      fs.writeFileSync(path.join(directory, 'skip-cleanup'), '');
+      const skipCleanup = path.join(directory, 'skip-cleanup');
+      fs.writeFileSync(skipCleanup, '');
       const incomplete = await post(origin, route, body);
-      expect(incomplete.status).toBe(400);
+      expect(incomplete.status).toBe(503);
       expect(await incomplete.json()).toEqual({
-        code: 'managed_extension_package_invalid',
+        code: 'managed_extension_fetch_failed',
       });
       const lastStage = fs.readFileSync(
         path.join(directory, 'last-stage'),
         'utf8',
       );
       expect(fs.existsSync(lastStage)).toBe(false);
-      expect(fs.readFileSync(calls, 'utf8')).toBe('fetch\ncleanup\n'.repeat(5));
+      fs.unlinkSync(skipCleanup);
+      const fetched = await post(origin, route, body);
+      expect(fetched.status).toBe(200);
+      expect(await fetched.json()).toEqual({
+        protocolVersion: 1,
+        packageDigest: digest,
+      });
+      // Re-fetching an already-cached archive short-circuits without invoking the helper again.
+      const cachedHit = await post(origin, route, body);
+      expect(cachedHit.status).toBe(200);
+      expect(await cachedHit.json()).toEqual({
+        protocolVersion: 1,
+        packageDigest: digest,
+      });
+      expect(fs.readFileSync(calls, 'utf8')).toBe('fetch\ncleanup\n'.repeat(4));
     },
   );
 

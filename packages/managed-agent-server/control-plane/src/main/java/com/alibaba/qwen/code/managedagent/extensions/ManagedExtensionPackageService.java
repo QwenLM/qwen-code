@@ -33,13 +33,15 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.SequenceInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -51,9 +53,12 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 @Service
@@ -68,8 +73,12 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
     private Map<String, ManagedExtensionSource> sources = Map.of();
     private List<ManagedSkillCatalogSource> skillSources = List.of();
     private final Semaphore sourceStaging = new Semaphore(16);
-    private final ConcurrentHashMap<CompiledSourceKey, CompiledSourceArtifact> compiledSourceCache = new ConcurrentHashMap<>();
-    private final AtomicLong compiledSourceCacheBytes = new AtomicLong();
+    private final Object compiledSourceCacheLock = new Object();
+    private final Map<CompiledSourceKey, CompiledSourceArtifact> compiledSourceCache =
+            new LinkedHashMap<>(MAX_COMPILED_CACHE_ENTRIES, 0.75f, true);
+    private long compiledSourceCacheBytes;
+    private final ConcurrentHashMap<CompiledSourceKey, CompletableFuture<CompiledSourceArtifact>> compiledSourceInFlight =
+            new ConcurrentHashMap<>();
     private static final int MAX_COMPILED_CACHE_ENTRIES = 64;
     private static final long MAX_COMPILED_CACHE_TOTAL_BYTES = 64L * 1024 * 1024;
     private static final long MAX_COMPILED_CACHE_ENTRY_BYTES = 16L * 1024 * 1024;
@@ -79,6 +88,9 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
     }
 
     private record CompiledSourceArtifact(byte[] descriptorJson, byte[] archiveBytes) {
+        long totalBytes() {
+            return (long) descriptorJson.length + archiveBytes.length;
+        }
     }
 
     @Autowired
@@ -340,88 +352,196 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         CompiledSourceKey cacheKey = resolved.expectedDigest() == null ? null : new CompiledSourceKey(
                 resolved.reference().providerId(), resolved.reference().kind(), resolved.expectedDigest(),
                 command.target().platform(), command.target().arch(), capabilityDigest);
-        CompiledSourceArtifact cached = cacheKey == null ? null : compiledSourceCache.get(cacheKey);
+        CompiledSourceArtifact cached = cachedCompiledArtifact(cacheKey);
         if (cached != null) {
-            try {
-                JsonNode descriptor = json.readTree(cached.descriptorJson());
-                return publishPreparedSource(tenant, actor, workspace, operationId, requestDigest, command,
-                        resolved.reference(), resolved.expectedDigest(), descriptor, sessionDefault,
-                        () -> archives.put(tenant, workspace, descriptor.path("packageDigest").asText(),
-                                new ByteArrayInputStream(cached.archiveBytes())));
-            } catch (ManagedExtensionSource.Failure error) {
-                throw sourceFailure(error);
+            return publishCachedSource(tenant, actor, workspace, operationId, requestDigest, command,
+                    resolved.reference(), resolved.expectedDigest(), cached, sessionDefault);
+        }
+        CompletableFuture<CompiledSourceArtifact> leader = null;
+        if (cacheKey != null) {
+            var candidate = new CompletableFuture<CompiledSourceArtifact>();
+            var existing = compiledSourceInFlight.putIfAbsent(cacheKey, candidate);
+            if (existing != null) {
+                CompiledSourceArtifact shared = awaitCompiledArtifact(existing, deadline);
+                if (shared == null) {
+                    shared = cachedCompiledArtifact(cacheKey);
+                }
+                if (shared != null) {
+                    return publishCachedSource(tenant, actor, workspace, operationId, requestDigest, command,
+                            resolved.reference(), resolved.expectedDigest(), shared, sessionDefault);
+                }
+            } else {
+                leader = candidate;
             }
         }
-        if (!sourceStaging.tryAcquire()) {
-            throw new ManagedAgentException(503, "extension_staging_busy", "Extension source staging is busy.");
-        }
-        Path temporary = null;
+        CompiledSourceArtifact producedArtifact = null;
         try {
-            temporary = Files.createTempFile("managed-extension-source-", ".archive");
-            var hash = DigestUtils.getSha256Digest();
-            long length = 0;
-            try (var source = sources.get(resolved.reference().providerId()).open(context, resolved);
-                    var output = Files.newOutputStream(temporary)) {
-                byte[] buffer = new byte[64 * 1024];
-                int count;
-                while ((count = source.read(buffer)) != -1) {
+            if (!sourceStaging.tryAcquire()) {
+                throw new ManagedAgentException(503, "extension_staging_busy", "Extension source staging is busy.");
+            }
+            Path temporary = null;
+            try {
+                temporary = Files.createTempFile("managed-extension-source-", ".archive");
+                var hash = DigestUtils.getSha256Digest();
+                long length = 0;
+                try (var source = sources.get(resolved.reference().providerId()).open(context, resolved);
+                        var output = Files.newOutputStream(temporary)) {
+                    byte[] buffer = new byte[64 * 1024];
+                    int count;
+                    while ((count = source.read(buffer)) != -1) {
+                        checkImportDeadline(deadline);
+                        context.checkDeadline();
+                        length += count;
+                        if (length > ManagedExtensionPackages.MAX_ARCHIVE_BYTES) {
+                            throw new ManagedAgentException(413, "extension_package_too_large", "Extension source exceeds 100 MiB.");
+                        }
+                        hash.update(buffer, 0, count);
+                        output.write(buffer, 0, count);
+                    }
                     checkImportDeadline(deadline);
                     context.checkDeadline();
-                    length += count;
-                    if (length > ManagedExtensionPackages.MAX_ARCHIVE_BYTES) {
-                        throw new ManagedAgentException(413, "extension_package_too_large", "Extension source exceeds 100 MiB.");
-                    }
-                    hash.update(buffer, 0, count);
-                    output.write(buffer, 0, count);
+                } catch (IOException error) {
+                    checkImportDeadline(deadline);
+                    throw new ManagedAgentException(503, "extension_source_unavailable", "The extension source archive cannot be read.", error);
                 }
+                String sourceDigest = Hex.encodeHexString(hash.digest());
+                if (length == 0 || resolved.expectedDigest() != null && !resolved.expectedDigest().equals(sourceDigest)) {
+                    throw new ManagedAgentException(409, "extension_source_changed", "The source archive does not match its revision.");
+                }
+                var input = decodeImportMetadata(encode(new ManagedExtensionPackages.ImportMetadata(
+                        resolved.reference().kind(), command.target(), sourceDigest, 1, null)));
                 checkImportDeadline(deadline);
-                context.checkDeadline();
-            } catch (IOException error) {
-                checkImportDeadline(deadline);
-                throw new ManagedAgentException(503, "extension_source_unavailable", "The extension source archive cannot be read.", error);
-            }
-            String sourceDigest = Hex.encodeHexString(hash.digest());
-            if (length == 0 || resolved.expectedDigest() != null && !resolved.expectedDigest().equals(sourceDigest)) {
-                throw new ManagedAgentException(409, "extension_source_changed", "The source archive does not match its revision.");
-            }
-            var input = decodeImportMetadata(encode(new ManagedExtensionPackages.ImportMetadata(
-                    resolved.reference().kind(), command.target(), sourceDigest, 1, null)));
-            checkImportDeadline(deadline);
-            try (var source = Files.newInputStream(temporary);
-                    var prepared = prepareCall(() -> deadline == null
-                            ? harness.preparePackage(envelope(tenant, actor, workspace, input), source)
-                            : harness.preparePackage(envelope(tenant, actor, workspace, input), source, deadline))) {
-                JsonNode descriptor = json.valueToTree(prepared.descriptor());
-                byte[] cacheableArchive = null;
-                InputStream uploadStream = prepared.archive();
-                if (cacheKey != null) {
-                    byte[] probe = uploadStream.readNBytes((int) MAX_COMPILED_CACHE_ENTRY_BYTES + 1);
-                    if (probe.length > 0 && probe.length <= MAX_COMPILED_CACHE_ENTRY_BYTES) {
-                        cacheableArchive = probe;
-                        uploadStream = new ByteArrayInputStream(probe);
-                    } else {
-                        uploadStream = new SequenceInputStream(new ByteArrayInputStream(probe), uploadStream);
+                try (var source = Files.newInputStream(temporary);
+                        var prepared = prepareCall(() -> deadline == null
+                                ? harness.preparePackage(envelope(tenant, actor, workspace, input), source)
+                                : harness.preparePackage(envelope(tenant, actor, workspace, input), source, deadline))) {
+                    JsonNode descriptor = json.valueToTree(prepared.descriptor());
+                    byte[][] capturedArchive = new byte[1][];
+                    var result = publishPreparedSource(tenant, actor, workspace, operationId, requestDigest, command,
+                            resolved.reference(), sourceDigest, descriptor, sessionDefault,
+                            () -> uploadPreparedArchive(tenant, workspace, descriptor.path("packageDigest").asText(),
+                                    prepared.archive(), cacheKey != null, capturedArchive));
+                    if (cacheKey != null && capturedArchive[0] != null) {
+                        producedArtifact = cacheCompiledArtifact(cacheKey, descriptor, capturedArchive[0]);
                     }
+                    return result;
                 }
-                final InputStream archiveToUpload = uploadStream;
-                var result = publishPreparedSource(tenant, actor, workspace, operationId, requestDigest, command,
-                        resolved.reference(), sourceDigest, descriptor, sessionDefault,
-                        () -> archives.put(tenant, workspace, descriptor.path("packageDigest").asText(), archiveToUpload));
-                if (cacheKey != null && cacheableArchive != null) {
-                    cacheCompiledArtifact(cacheKey, descriptor, cacheableArchive);
-                }
-                return result;
-            }
-        } catch (ManagedExtensionSource.Failure error) {
-            throw sourceFailure(error);
-        } finally {
-            try {
-                if (temporary != null) {
-                    Files.deleteIfExists(temporary);
-                }
+            } catch (ManagedExtensionSource.Failure error) {
+                throw sourceFailure(error);
             } finally {
-                sourceStaging.release();
+                try {
+                    if (temporary != null) {
+                        Files.deleteIfExists(temporary);
+                    }
+                } finally {
+                    sourceStaging.release();
+                }
             }
+        } finally {
+            if (leader != null) {
+                compiledSourceInFlight.remove(cacheKey, leader);
+                leader.complete(producedArtifact);
+            }
+        }
+    }
+
+    private ManagedExtensionPackages.SourceImportResult publishCachedSource(
+            String tenant, String actor, String workspace, String operationId, String requestDigest,
+            ManagedExtensionPackages.SourceImport command, ManagedExtensionSource.Reference reference,
+            String sourceDigest, CompiledSourceArtifact cached, boolean sessionDefault) throws IOException {
+        JsonNode descriptor = json.readTree(cached.descriptorJson());
+        return publishPreparedSource(tenant, actor, workspace, operationId, requestDigest, command,
+                reference, sourceDigest, descriptor, sessionDefault,
+                () -> archives.put(tenant, workspace, descriptor.path("packageDigest").asText(),
+                        new ByteArrayInputStream(cached.archiveBytes())));
+    }
+
+    private CompiledSourceArtifact cachedCompiledArtifact(CompiledSourceKey key) {
+        if (key == null) {
+            return null;
+        }
+        synchronized (compiledSourceCacheLock) {
+            return compiledSourceCache.get(key);
+        }
+    }
+
+    private CompiledSourceArtifact awaitCompiledArtifact(
+            CompletableFuture<CompiledSourceArtifact> inFlight, Instant deadline) {
+        try {
+            if (deadline == null) {
+                return inFlight.get();
+            }
+            long remainingNanos = Duration.between(Instant.now(), deadline).toNanos();
+            if (remainingNanos <= 0L) {
+                checkImportDeadline(deadline);
+                return null;
+            }
+            return inFlight.get(remainingNanos, TimeUnit.NANOSECONDS);
+        } catch (TimeoutException error) {
+            checkImportDeadline(deadline);
+            return null;
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new ManagedAgentException(503, "extension_source_unavailable",
+                    "Extension source import was interrupted.", error);
+        } catch (ExecutionException error) {
+            return null;
+        }
+    }
+
+    private long uploadPreparedArchive(String tenant, String workspace, String digest, InputStream source,
+            boolean captureForCache, byte[][] capturedArchive) throws IOException {
+        if (!captureForCache) {
+            return archives.put(tenant, workspace, digest, source);
+        }
+        var tee = new BoundedTeeInputStream(source, (int) MAX_COMPILED_CACHE_ENTRY_BYTES);
+        long uploaded = archives.put(tenant, workspace, digest, tee);
+        capturedArchive[0] = tee.capturedBytes();
+        return uploaded;
+    }
+
+    private static final class BoundedTeeInputStream extends FilterInputStream {
+        private final int maxBytes;
+        private ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        private boolean eof;
+
+        private BoundedTeeInputStream(InputStream in, int maxBytes) {
+            super(in);
+            this.maxBytes = maxBytes;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = super.read();
+            if (value == -1) {
+                eof = true;
+            } else if (captured != null) {
+                if (captured.size() < maxBytes) {
+                    captured.write(value);
+                } else {
+                    captured = null;
+                }
+            }
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int count = super.read(buffer, offset, length);
+            if (count == -1) {
+                eof = true;
+            } else if (count > 0 && captured != null) {
+                if ((long) captured.size() + count <= maxBytes) {
+                    captured.write(buffer, offset, count);
+                } else {
+                    captured = null;
+                }
+            }
+            return count;
+        }
+
+        private byte[] capturedBytes() {
+            return eof && captured != null && captured.size() > 0 ? captured.toByteArray() : null;
         }
     }
 
@@ -466,23 +586,37 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         return sourceResult(tenant, workspace, operation);
     }
 
-    private void cacheCompiledArtifact(CompiledSourceKey key, JsonNode descriptor, byte[] archiveBytes) {
+    private CompiledSourceArtifact cacheCompiledArtifact(
+            CompiledSourceKey key, JsonNode descriptor, byte[] archiveBytes) {
         try {
-            long size = archiveBytes.length;
-            if (size <= 0 || size > MAX_COMPILED_CACHE_ENTRY_BYTES) {
-                return;
-            }
-            if (compiledSourceCache.size() >= MAX_COMPILED_CACHE_ENTRIES
-                    || compiledSourceCacheBytes.get() + size > MAX_COMPILED_CACHE_TOTAL_BYTES) {
-                compiledSourceCache.clear();
-                compiledSourceCacheBytes.set(0L);
+            if (archiveBytes.length == 0) {
+                return null;
             }
             byte[] descriptorBytes = json.writeValueAsBytes(descriptor);
-            if (compiledSourceCache.putIfAbsent(key, new CompiledSourceArtifact(descriptorBytes, archiveBytes)) == null) {
-                compiledSourceCacheBytes.addAndGet(archiveBytes.length);
+            var artifact = new CompiledSourceArtifact(descriptorBytes, archiveBytes);
+            long size = artifact.totalBytes();
+            if (size > MAX_COMPILED_CACHE_ENTRY_BYTES) {
+                return null;
             }
+            synchronized (compiledSourceCacheLock) {
+                var existing = compiledSourceCache.get(key);
+                if (existing != null) {
+                    return existing;
+                }
+                var entries = compiledSourceCache.entrySet().iterator();
+                while (entries.hasNext() && (compiledSourceCache.size() >= MAX_COMPILED_CACHE_ENTRIES
+                        || compiledSourceCacheBytes + size > MAX_COMPILED_CACHE_TOTAL_BYTES)) {
+                    var eldest = entries.next();
+                    entries.remove();
+                    compiledSourceCacheBytes -= eldest.getValue().totalBytes();
+                }
+                compiledSourceCache.put(key, artifact);
+                compiledSourceCacheBytes += size;
+            }
+            return artifact;
         } catch (IOException ignored) {
             // Best-effort in-memory cache; never fail an already settled import.
+            return null;
         }
     }
 

@@ -10,11 +10,22 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /** Binds a delegated MCP operation to the catalog the parent's own runtime member published. */
 final class ExternalPackageMcpGrants {
+    private static final Pattern MCP_NAME = Pattern.compile("[A-Za-z0-9_.-]{1,128}");
+    private static final Pattern SHA256_HEX = Pattern.compile("[a-f0-9]{64}");
+    private static final Pattern CONFIGURATION_ID = Pattern.compile("[A-Za-z0-9._:-]{1,160}");
+    private static final Set<String> GRANT_FIELDS = Set.of(
+            "serverName", "operationName", "definitionDigest", "inputSchemaDigest",
+            "configurationId", "catalogRef");
+    private static final Set<String> CATALOG_FIELDS = Set.of(
+            "serverId", "serverRevision", "configRevision", "catalogRevision",
+            "connectionGeneration");
+
     private ExternalPackageMcpGrants() { }
 
     private record CatalogKey(String configurationId, JsonNode ref) { }
@@ -25,25 +36,26 @@ final class ExternalPackageMcpGrants {
         if (!grants.isArray() || grants.isEmpty() || grants.size() > 256) {
             throw invalid();
         }
+        String extensionId = agent.path("pin").required("extensionId").asText();
+        List<String> normalizedDenied = denied.isEmpty()
+                ? List.of() : denied.stream().map(ExternalPackageMcpGrants::normalizeMcpSpelling).toList();
         var seen = new HashSet<String>();
         var catalogs = new HashMap<CatalogKey, JsonNode>();
         for (JsonNode grant : grants) {
-            ManagedExtensionRecords.closed(grant, Set.of("serverName", "operationName", "definitionDigest",
-                    "inputSchemaDigest", "configurationId", "catalogRef"), "Package MCP operation grant");
+            ManagedExtensionRecords.closed(grant, GRANT_FIELDS, "Package MCP operation grant");
             String server = grant.path("serverName").asText("");
             String operation = grant.path("operationName").asText("");
-            String extensionId = agent.path("pin").required("extensionId").asText();
             String serverId = extensionId + ":" + server;
             String localSelector = "mcp__" + server + "__" + operation;
             String qualifiedSelector = "mcp__" + serverId + "__" + operation;
-            if (!grant.path("serverName").isTextual() || !server.matches("[A-Za-z0-9_.-]{1,128}") || server.contains("__")
-                    || !grant.path("operationName").isTextual() || !operation.matches("[A-Za-z0-9_.-]{1,128}")
+            if (!grant.path("serverName").isTextual() || !MCP_NAME.matcher(server).matches() || server.contains("__")
+                    || !grant.path("operationName").isTextual() || !MCP_NAME.matcher(operation).matches()
                     || !seen.add(localSelector)
                     || (!allowed.contains(qualifiedSelector) && !allowed.contains(localSelector))
-                    || isDenied(denied, server, operation) || isDenied(denied, serverId, operation)
+                    || isDenied(normalizedDenied, server, operation) || isDenied(normalizedDenied, serverId, operation)
                     || !contributions.path("mcpServers").path(server).isObject()
-                    || !grant.path("definitionDigest").asText("").matches("[a-f0-9]{64}")
-                    || !grant.path("inputSchemaDigest").asText("").matches("[a-f0-9]{64}")) {
+                    || !SHA256_HEX.matcher(grant.path("definitionDigest").asText("")).matches()
+                    || !SHA256_HEX.matcher(grant.path("inputSchemaDigest").asText("")).matches()) {
                 throw invalid();
             }
             JsonNode pin = unique(bundle.path("mcpServers"), "serverId", serverId);
@@ -51,7 +63,7 @@ final class ExternalPackageMcpGrants {
                 throw invalid();
             }
             String configurationId = grant.path("configurationId").textValue();
-            if (configurationId == null || !configurationId.matches("[A-Za-z0-9._:-]{1,160}")) {
+            if (configurationId == null || !CONFIGURATION_ID.matcher(configurationId).matches()) {
                 throw invalid();
             }
             var ref = grant.get("catalogRef");
@@ -72,7 +84,7 @@ final class ExternalPackageMcpGrants {
                 // The package installer and the MCP catalog use distinct members of the same parent Session.
                 ManagedExtensionAgentLaunch.requireRuntimeOwner(jdbc, parent, owner, config.required("runtimeSessionId").textValue());
                 JsonNode saved = records.readRecordResource(parent.tenantId(), parent.sessionId(), ref);
-                for (String field : Set.of("serverId", "serverRevision", "configRevision", "catalogRevision", "connectionGeneration")) {
+                for (String field : CATALOG_FIELDS) {
                     if (!config.required(field).equals(saved.path(field))) {
                         throw invalid();
                     }
@@ -107,11 +119,13 @@ final class ExternalPackageMcpGrants {
         return match;
     }
 
-    private static boolean isDenied(Set<String> denied, String server, String operation) {
+    private static boolean isDenied(List<String> normalizedDenied, String server, String operation) {
+        if (normalizedDenied.isEmpty()) {
+            return false;
+        }
         String selector = normalizeMcpSpelling("mcp__" + server + "__" + operation);
         String prefix = normalizeMcpSpelling("mcp__" + server);
-        for (String rule : denied) {
-            String normalized = normalizeMcpSpelling(rule);
+        for (String normalized : normalizedDenied) {
             if (normalized.equals(selector) || normalized.equals(prefix)
                     || normalized.equals("mcp__*") || normalized.equals("mcp__*__*")
                     || (normalized.endsWith("*") && selector.startsWith(normalized.substring(0, normalized.length() - 1)))) {

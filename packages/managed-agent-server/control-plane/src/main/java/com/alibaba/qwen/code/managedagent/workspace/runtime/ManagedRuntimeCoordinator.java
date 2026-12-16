@@ -245,14 +245,18 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                     } else {
                         try {
                             var rawCap = extensionTransport.supportsExtensionFetch(requireExtensionBinding(tenant, sessionId, binding));
-                            capability = (rawCap == null ? CompletableFuture.completedFuture(false) : rawCap)
-                                    .whenComplete((supported, error) -> {
-                                        if (error == null && supported != null && bindingKey != null) {
+                            capability = (rawCap == null ? CompletableFuture.<Boolean>completedFuture(false) : rawCap)
+                                    .handle((supported, error) -> {
+                                        if (error != null || supported == null) {
+                                            return false;
+                                        }
+                                        if (bindingKey != null) {
                                             if (cachedFetchCapabilities.size() >= MAX_CONFIRMED_BINDINGS) {
                                                 cachedFetchCapabilities.clear();
                                             }
                                             cachedFetchCapabilities.put(bindingKey, supported);
                                         }
+                                        return supported;
                                     });
                         } catch (RuntimeException error) {
                             return CompletableFuture.failedFuture(error);

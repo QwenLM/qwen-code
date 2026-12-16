@@ -361,6 +361,10 @@ public class ManagedDeliverableService {
                             sent += count;
                             count = input.read(buffer);
                         }
+                        if (sent != size) {
+                            throw new IOException(
+                                    "Deliverable stream length mismatch: sent " + sent + " of " + size + " bytes");
+                        }
                     }
                 }
             } catch (RuntimeException error) {

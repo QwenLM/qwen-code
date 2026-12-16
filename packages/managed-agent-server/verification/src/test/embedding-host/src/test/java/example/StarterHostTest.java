@@ -47,8 +47,11 @@ class StarterHostTest {
     void failuresAreDeferredInsteadOfStoppingTheHost() {
         try (var context = start()) {
             var service = context.getBean(ManagedAgentService.class);
+            var definitions = context.getBean(ManagedAgentDefinitionPreparation.class);
+            assertThat(service.toString()).contains(ManagedAgentService.class.getName());
+            assertThat(definitions.toString()).contains(ManagedAgentDefinitionPreparation.class.getName());
             assertUnavailable(service).hasStackTraceContaining("qwen.managed-agent.datasource.url");
-            assertThatThrownBy(() -> context.getBean(ManagedAgentDefinitionPreparation.class).prepare(null))
+            assertThatThrownBy(() -> definitions.prepare(null))
                     .isInstanceOf(IllegalStateException.class)
                     .hasStackTraceContaining("qwen.managed-agent.datasource.url");
             assertThat(context.getBean(EmbeddedManagedAgentBootstrap.class).isAvailable()).isFalse();

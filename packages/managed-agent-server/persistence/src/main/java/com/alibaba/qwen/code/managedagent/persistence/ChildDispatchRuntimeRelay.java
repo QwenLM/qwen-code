@@ -2,11 +2,15 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.DispatchRuntime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /** The child-dispatch Runtime receipt pair: the write guarded by the submitted
  * Turn's Workspace row, and the read the warm fallback uses to recover the
@@ -27,6 +31,9 @@ final class ChildDispatchRuntimeRelay {
 
     void recordDispatchRuntime(String tenant, String child, String promptId, String workspaceId,
             long workspaceGeneration, DispatchRuntime runtime) {
+        if (runtime == null || StringUtils.isBlank(runtime.bindingId()) || runtime.generation() <= 0) {
+            throw new IllegalArgumentException("Invalid child dispatch Runtime");
+        }
         String key = ManagedSchemaKeys.key(child, promptId);
         transactions.executeWithoutResult(transaction -> {
             var turns = jdbc.query("SELECT t.turn_id, t.completed_at, t.is_submission_attempted, t.harness_event_epoch FROM ma_turn t JOIN ma_session s"
@@ -49,11 +56,12 @@ final class ChildDispatchRuntimeRelay {
             if (!turns.getFirst().submitted() || turns.getFirst().completedAt() != null) {
                 throw new IllegalStateException("Child Turn is not awaiting a dispatch acknowledgement");
             }
-            String result = MAPPER.valueToTree(runtime).toString();
+            Map<String, Object> wire = new LinkedHashMap<>();
+            wire.put("bindingId", runtime.bindingId());
+            wire.put("generation", runtime.generation());
+            String result = MAPPER.valueToTree(wire).toString();
             ManagedReceipts.insertCommand(jdbc, tenant, CHILD_DISPATCH, key, ManagedSchemaKeys.key(result),
-                    child, turns.getFirst().id(), "COMPLETED", null, System.currentTimeMillis());
-            jdbc.update("UPDATE ma_request_receipt SET result_json=? WHERE receipt_key=?", result,
-                    ManagedReceipts.commandKey(tenant, CHILD_DISPATCH, key));
+                    child, turns.getFirst().id(), "COMPLETED", null, null, result, System.currentTimeMillis());
         });
     }
 
@@ -66,7 +74,15 @@ final class ChildDispatchRuntimeRelay {
             throw new IllegalStateException("Invalid child dispatch receipt");
         }
         try {
-            return MAPPER.readValue(receipt.resultJson(), DispatchRuntime.class);
+            JsonNode node = MAPPER.readTree(receipt.resultJson());
+            if (node == null || !node.isObject() || node.size() != 2
+                    || !node.path("bindingId").isTextual() || StringUtils.isBlank(node.path("bindingId").asText())
+                    || !node.path("generation").isIntegralNumber()
+                    || !node.path("generation").canConvertToLong()
+                    || node.path("generation").asLong() <= 0) {
+                throw new IllegalStateException("Invalid child dispatch Runtime");
+            }
+            return new DispatchRuntime(node.path("bindingId").asText(), node.path("generation").asLong());
         } catch (IOException error) {
             throw new IllegalStateException("Invalid child dispatch Runtime", error);
         }

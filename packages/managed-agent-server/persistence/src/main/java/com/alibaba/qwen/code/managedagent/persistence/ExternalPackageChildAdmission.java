@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -37,7 +38,7 @@ final class ExternalPackageChildAdmission {
         if (proof == null || packages.size() != 1) {
             throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "The child needs its original shared binding and package");
         }
-        Map<String, Object> pin = objectMapper.convertValue(proof.pin(), new com.fasterxml.jackson.core.type.TypeReference<>() { });
+        Map<String, Object> pin = objectMapper.convertValue(proof.pin(), new TypeReference<>() { });
         if (!BrokerValues.sameJsonMap(pin, packages.getFirst())) {
             throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "The child package conflicts with its launch snapshot");
         }
@@ -63,7 +64,8 @@ final class ExternalPackageChildAdmission {
         if (configRecords == null) {
             throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Package agent validation is unavailable");
         }
-        var run = configRecords.findRecord(child.tenantId(), lineage.parentSessionId(), "child_run", lineage.parentChildRunId()).orElseThrow();
+        var run = configRecords.findRecord(child.tenantId(), lineage.parentSessionId(), "child_run", lineage.parentChildRunId())
+                .orElseThrow(() -> new ManagedAgentException(409, "child_launch_snapshot_invalid", "Child launch record is missing"));
         var envelope = configRecords.readRecordResource(child.tenantId(), lineage.parentSessionId(), run.required("inputRef"));
         var launch = envelope.path("publicLaunch");
         if (launch.path("version").asInt() != 2) {

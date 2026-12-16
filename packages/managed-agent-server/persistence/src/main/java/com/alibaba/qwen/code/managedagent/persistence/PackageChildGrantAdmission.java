@@ -23,6 +23,9 @@ final class PackageChildGrantAdmission {
         this.records = records;
     }
 
+    record LockedPackageChild(SessionLineage lineage, boolean bothAdmitted) {
+    }
+
     Optional<PackageChildGrant> packageChildGrant(String tenantId, String actorId, String parent, String child) {
         if (tenantId == null || actorId == null || actorId.isBlank()) {
             return Optional.empty();
@@ -31,33 +34,41 @@ final class PackageChildGrantAdmission {
         if (lineage == null || !parent.equals(lineage.parentSessionId()) || !parent.equals(lineage.rootSessionId()) || lineage.depth() != 1) {
             return Optional.empty();
         }
+        var admitted = ManagedReceipts.externalPackageChildAdmissions(jdbc, tenantId, parent, child);
+        if (!admitted.contains(parent) || !admitted.contains(child)) {
+            return Optional.empty();
+        }
         return packageChildGrant(tenantId, actorId, parent, child, lineage.parentChildRunId(), false);
     }
 
-    SessionLineage lockPackageChildParent(String tenantId, String sessionId) {
+    LockedPackageChild lockPackageChildParent(String tenantId, String sessionId) {
         var lineage = sessions.findChildLineage(tenantId, sessionId);
-        if (lineage != null && (ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenantId, sessionId)
-                || ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenantId, lineage.parentSessionId()))) {
-            // The parent owns the launch and always locks before its child, as in child admission.
-            jdbc.queryForList("SELECT session_id FROM ma_session WHERE tenant_id=? AND session_id=? FOR UPDATE",
-                    String.class, tenantId, lineage.parentSessionId());
-            return lineage;
+        if (lineage != null) {
+            var admitted = ManagedReceipts.externalPackageChildAdmissions(
+                    jdbc, tenantId, sessionId, lineage.parentSessionId());
+            if (!admitted.isEmpty()) {
+                // The parent owns the launch and always locks before its child, as in child admission.
+                jdbc.queryForList("SELECT session_id FROM ma_session WHERE tenant_id=? AND session_id=? FOR UPDATE",
+                        String.class, tenantId, lineage.parentSessionId());
+                return new LockedPackageChild(lineage,
+                        admitted.contains(sessionId) && admitted.contains(lineage.parentSessionId()));
+            }
         }
         return null;
     }
 
-    PackageChildGrant packageChildGrantLocked(String tenantId, String sessionId, String actorId, SessionLineage lineage) {
-        var grant = actorId == null || actorId.isBlank() || lineage.depth() != 1
+    PackageChildGrant packageChildGrantLocked(String tenantId, String sessionId, String actorId, LockedPackageChild locked) {
+        var lineage = locked.lineage();
+        var grant = !locked.bothAdmitted() || actorId == null || actorId.isBlank() || lineage.depth() != 1
                 || !lineage.parentSessionId().equals(lineage.rootSessionId()) ? Optional.<PackageChildGrant>empty()
                 : packageChildGrant(tenantId, actorId, lineage.parentSessionId(), sessionId, lineage.parentChildRunId(), true);
         return grant.orElseThrow(() -> new ManagedAgentException(409, "child_action_unavailable",
                 "The parent Turn cannot authorize this child Action."));
     }
 
-    Optional<PackageChildGrant> packageChildGrant(String tenant, String actorId, String parent, String child, String runId, boolean lock) {
-        if (!ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenant, parent)
-                || !ManagedReceipts.hasExternalPackageChildAdmission(jdbc, tenant, child)
-                || !ActionAdmissionGuards.ownerIdentityAdmits(ActionAdmissionGuards.ownerRow(jdbc, tenant, parent), actorId)) {
+    private Optional<PackageChildGrant> packageChildGrant(
+            String tenant, String actorId, String parent, String child, String runId, boolean lock) {
+        if (!ActionAdmissionGuards.ownerIdentityAdmits(ActionAdmissionGuards.ownerRow(jdbc, tenant, parent), actorId)) {
             return Optional.empty();
         }
         String suffix = lock ? " FOR UPDATE" : "";

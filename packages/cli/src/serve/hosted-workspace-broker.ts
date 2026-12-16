@@ -1530,16 +1530,8 @@ export class HostedWorkspaceBroker {
   private harnessRequest(
     path: string,
     body: Record<string, unknown>,
-    requestSignal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
-    return this.request(
-      path,
-      body,
-      true,
-      undefined,
-      requestSignal,
-      requestSignal,
-    );
+    return this.request(path, body, true);
   }
 
   private async pollExecution(path: string): Promise<Record<string, unknown>> {
