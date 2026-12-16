@@ -802,18 +802,28 @@ export class ManagedHookRuntime {
     };
     this.operations.set(key, entry);
     if (!atRunningLimit) {
-      const done = this.execute(entry, definition, control, directory);
-      entry.done = done;
-      // Allow fast hooks to settle within a single HTTP RTT instead of forcing
-      // the Harness into a 100ms sleep + hook-status poll round-trip.
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 250);
-        timer.unref?.();
-        void done.finally(() => {
-          clearTimeout(timer);
-          resolve();
-        });
+      let answer!: () => void;
+      const answered = new Promise<void>((resolve) => {
+        answer = resolve;
       });
+      // Allow fast hooks to settle within a single HTTP RTT instead of forcing
+      // the Harness into a 100ms sleep + hook-status poll round-trip. The
+      // Harness lets an async command's caller go on its first `running`, so
+      // an async command run by an extension process owner is answered as
+      // soon as that owner has started.
+      const timer = setTimeout(answer, 250);
+      timer.unref?.();
+      const done = this.execute(
+        entry,
+        definition,
+        control,
+        directory,
+        definition.async ? answer : undefined,
+      );
+      entry.done = done;
+      void done.finally(answer);
+      await answered;
+      clearTimeout(timer);
     }
     return structuredClone(entry.view);
   }
@@ -980,6 +990,7 @@ export class ManagedHookRuntime {
     definition: ManagedHookDefinition,
     control: ManagedHookExecute,
     directory: string,
+    onStarted?: () => void,
   ): Promise<void> {
     let dispatched = false;
     let functionCompletion: Promise<boolean> | undefined;
@@ -1137,6 +1148,7 @@ export class ManagedHookRuntime {
                     },
                     entry.controller.signal,
                     managedExtensionEnvironment(process.env, directory),
+                    onStarted,
                   )
                 : runner.executeHook(
                     config,
