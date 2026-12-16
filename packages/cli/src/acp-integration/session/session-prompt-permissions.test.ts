@@ -26,7 +26,6 @@ import {
   runExitPlanModeApprovalPrompt,
   enableSessionWorkflowRevisionContext,
   setTestSession,
-  pinLegacyLoop,
   hookBus,
   allowOutput,
 } from './__tests__/session-test-fixture.js';
@@ -3502,9 +3501,6 @@ describe('Session', () => {
     );
 
     it('rechecks a revision-bound plan exit after the invocation guard', async () => {
-      // The shared loop rechecks the revision before the invocation guard,
-      // not after it (#20918).
-      pinLegacyLoop();
       enableSessionWorkflowRevisionContext();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
       let resolveGuard!: (decision: { allowed: boolean }) => void;
@@ -3559,6 +3555,7 @@ describe('Session', () => {
           executionStatus: 'not_started',
         }),
       );
+      expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
     });
 
     it('clears the captured revision when enter_plan_mode execution enters plan mode', async () => {
