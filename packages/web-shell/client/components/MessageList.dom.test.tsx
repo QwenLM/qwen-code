@@ -6732,9 +6732,10 @@ describe('MessageList — turn collapse (DOM)', () => {
       '[data-web-shell-message-list]',
     )!;
     let scrollTop = 600;
-    const readHeight = vi.fn(() => 1500);
+    let scrollHeight = 1500;
+    const readHeight = vi.fn(() => scrollHeight);
     const writeScrollTop = vi.fn((top: number) => {
-      scrollTop = Math.min(top, 900);
+      scrollTop = Math.min(top, scrollHeight - 600);
     });
     Object.defineProperties(list, {
       scrollHeight: { get: readHeight },
@@ -6746,6 +6747,9 @@ describe('MessageList — turn collapse (DOM)', () => {
     readHeight.mockClear();
     writeScrollTop.mockClear();
 
+    // The initial settle already parked the viewport at the bottom, so the
+    // transcript has to grow for the passive follow to have work left to do.
+    scrollHeight = 1800;
     rerenderMessages(
       container,
       [user, { ...asstMsg('a1'), content: 'a longer reply' }],
@@ -6758,7 +6762,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     act(triggerResizeObservers);
     await nextFrame();
 
-    expect(scrollTop).toBe(900);
+    expect(scrollTop).toBe(1200);
     expect(writeScrollTop).toHaveBeenCalledTimes(1);
   });
 

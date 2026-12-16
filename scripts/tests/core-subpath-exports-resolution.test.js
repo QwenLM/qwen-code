@@ -316,6 +316,8 @@ const expectedServeSrcTargets = {
     'packages/core/src/qwen/subscription-session.ts',
   '@qwen-code/qwen-code-core/services/cronTasksFile.js':
     'packages/core/src/services/cronTasksFile.ts',
+  '@qwen-code/qwen-code-core/skills/types.js':
+    'packages/core/src/skills/types.ts',
   '@qwen-code/qwen-code-core/utils/auth-type.js':
     'packages/core/src/utils/auth-type.ts',
   '@qwen-code/qwen-code-core/utils/debugLogger.js':
@@ -422,3 +424,38 @@ describe.each([
     }
   });
 });
+
+// packages/cli/tsconfig.json and packages/serve/tsconfig.json both map the
+// settings package to its source. Without that entry esbuild resolves it
+// through the package's `exports` to packages/settings/dist, and the bundle
+// holds a second copy of the settings layer.
+describe.each(['cli', 'serve'])(
+  '%s-routed settings modules bundle from the settings src tree',
+  (pkg) => {
+    it('resolves the settings layer under packages/settings/src', () => {
+      const result = buildSync({
+        absWorkingDir: root,
+        stdin: {
+          contents: "import '@qwen-code/settings/config/settings.js';",
+          resolveDir: join(root, 'packages', pkg, 'src'),
+          sourcefile: `settings-bundle-probe-${pkg}.ts`,
+          loader: 'ts',
+        },
+        bundle: true,
+        write: false,
+        metafile: true,
+        platform: 'node',
+        format: 'esm',
+        logLevel: 'silent',
+        loader: { '.wasm': 'binary' },
+      });
+      const inputs = Object.keys(result.metafile.inputs).map((input) =>
+        input.replace(/\\/g, '/'),
+      );
+      expect(
+        inputs.filter((input) => input.includes('packages/settings/dist/')),
+      ).toEqual([]);
+      expect(inputs).toContain('packages/settings/src/config/settings.ts');
+    });
+  },
+);
