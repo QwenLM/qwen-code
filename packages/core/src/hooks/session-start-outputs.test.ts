@@ -76,7 +76,11 @@ describe('applySessionStartOutputs', () => {
   it('reloads skills once when any hook asks for it', async () => {
     await applySessionStartOutputs(
       config,
-      [output({ reloadSkills: true }), output({ reloadSkills: 'yes' })],
+      [
+        output({ reloadSkills: true }),
+        output({ reloadSkills: 'yes' }),
+        output({ reloadSkills: true }),
+      ],
       SessionStartSource.Compact,
     );
 
