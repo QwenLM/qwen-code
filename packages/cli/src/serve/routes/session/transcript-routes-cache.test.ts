@@ -218,6 +218,33 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
     expect(readSpy).not.toHaveBeenCalled();
   });
 
+  it('invalidates transcript responses on sidecar-only changes', async () => {
+    const { sessionId, app } = setup();
+    const file = await writeSessionTranscript(workspaceCwd, sessionId);
+    const sidecar = path.join(
+      path.dirname(file),
+      `${sessionId}.telemetry.json`,
+    );
+    const url = `/session/${sessionId}/transcript`;
+    const first = await request(app).get(url).expect(200);
+    const read = vi.spyOn(SessionTranscriptReader.prototype, 'readPage');
+    await fs.writeFile(sidecar, '\n');
+    const second = await request(app)
+      .get(url)
+      .set('If-None-Match', first.headers['etag'])
+      .expect(200);
+    expect(second.headers['etag']).not.toBe(first.headers['etag']);
+    await fs.appendFile(sidecar, '\n');
+    const third = await request(app).get(url).expect(200);
+    expect(third.headers['etag']).not.toBe(second.headers['etag']);
+    expect(read).toHaveBeenCalledTimes(2);
+    await fs.unlink(sidecar);
+    await request(app)
+      .get(url)
+      .set('If-None-Match', third.headers['etag'])
+      .expect(200);
+  });
+
   it('invalidates the ETag when the transcript changes and varies by query', async () => {
     const { sessionId, app } = setup();
     const filePath = await writeSessionTranscript(workspaceCwd, sessionId);

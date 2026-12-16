@@ -13,6 +13,7 @@ import {
   SessionTranscriptSnapshotUnavailableError,
   encodeSessionTranscriptCursor,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { sessionTelemetrySidecarPathForTranscript } from '@qwen-code/qwen-code-core/services/session-telemetry-sidecar.js';
 import type { SessionArchiveState } from '@qwen-code/qwen-code-core';
 import {
   SessionArchivedError,
@@ -271,7 +272,7 @@ export function registerSessionTranscriptRoutes(
 
   const readTranscriptFileStamp = async (
     filePath: string,
-  ): Promise<TranscriptFileStamp | undefined> => {
+  ): Promise<TranscriptFileStamp | null | undefined> => {
     try {
       const stats = await fsp.stat(filePath, { bigint: true });
       return {
@@ -281,8 +282,10 @@ export function registerSessionTranscriptRoutes(
         mtimeNs: stats.mtimeNs.toString(),
         ctimeNs: stats.ctimeNs.toString(),
       };
-    } catch {
-      return undefined;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT'
+        ? null
+        : undefined;
     }
   };
 
@@ -721,26 +724,33 @@ export function registerSessionTranscriptRoutes(
                 liveStateAfterFlush = readLiveSummaryState(runtime, sessionId);
               }
               const filePath = reader.getSessionFilePath(sessionId);
-              const stamp = await readTranscriptFileStamp(filePath);
+              const [stamp, telemetryStamp] = await Promise.all([
+                readTranscriptFileStamp(filePath),
+                readTranscriptFileStamp(
+                  sessionTelemetrySidecarPathForTranscript(filePath),
+                ),
+              ]);
               signal.throwIfAborted();
-              const material = stamp
-                ? buildTranscriptEtagMaterial({
-                    routeKind,
-                    runtime,
-                    sessionId,
-                    query: [
-                      limit ?? null,
-                      cursor ?? null,
-                      direction ?? null,
-                      beforeRecordId ?? null,
-                      atRecordId ?? null,
-                      snapshot ?? null,
-                      compactedReplayMode ?? null,
-                    ],
-                    stamp,
-                    liveStates: [liveStateBefore, liveStateAfterFlush],
-                  })
-                : undefined;
+              const material =
+                stamp && telemetryStamp !== undefined
+                  ? buildTranscriptEtagMaterial({
+                      routeKind,
+                      runtime,
+                      sessionId,
+                      query: [
+                        telemetryStamp,
+                        limit ?? null,
+                        cursor ?? null,
+                        direction ?? null,
+                        beforeRecordId ?? null,
+                        atRecordId ?? null,
+                        snapshot ?? null,
+                        compactedReplayMode ?? null,
+                      ],
+                      stamp,
+                      liveStates: [liveStateBefore, liveStateAfterFlush],
+                    })
+                  : undefined;
               const etag = material
                 ? createStrongTranscriptEtag(material)
                 : undefined;
