@@ -11,6 +11,7 @@ import type {
 } from '../workspace-registry.js';
 import {
   AutofixConcurrencyGate,
+  type AutofixFleetCollisionGroupSummary,
   type AutofixGateEnqueueResult,
   type AutofixGateLease,
 } from './autofix-concurrency-gate.js';
@@ -27,6 +28,8 @@ import {
   type AuditSessionRunner,
   type AutofixAuditEvent,
   type AutofixAuditPipelineSnapshot,
+  type AutofixAuditScheduleTarget,
+  type ObserveAuditOutcome,
 } from './autofix-post-fix-audit.js';
 import {
   DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
@@ -419,6 +422,11 @@ export class AutofixCentralDriver {
     Promise<AutofixPostMergeCloseoutReport | undefined>
   >();
   private readonly goneSessions = new Map<string, number>();
+  private readonly lastObserved = new Map<
+    string,
+    { state: PrWatchState; recipient: AutofixPrWatchStateRecipient }
+  >();
+  private collisionGroupByPrKey = new Map<string, string>();
 
   constructor(deps: AutofixCentralDriverDeps) {
     this.deps = deps;
@@ -514,6 +522,31 @@ export class AutofixCentralDriver {
     return this.auditPipeline.getSnapshot();
   }
 
+  /** Latest observed watch state + recipient for a canonical `prKey`. */
+  getObservedPrWatch(
+    prKey: string,
+  ):
+    | { state: PrWatchState; recipient: AutofixPrWatchStateRecipient }
+    | undefined {
+    return this.lastObserved.get(prKey);
+  }
+
+  /** Updates detected hotspot collision clusters on both driver and gate. */
+  updateHotspotCollisions(
+    groupKeyByPrKey: ReadonlyMap<string, string>,
+    collisionGroups: readonly AutofixFleetCollisionGroupSummary[],
+  ): void {
+    this.collisionGroupByPrKey = new Map(groupKeyByPrKey);
+    this.gate.setCollisionGroups(collisionGroups);
+  }
+
+  /** Requests an on-demand post-fix audit via the underlying audit pipeline. */
+  triggerManualAudit(
+    input: AutofixAuditScheduleTarget & { readonly force: boolean },
+  ): ObserveAuditOutcome {
+    return this.auditPipeline.triggerManualAudit(input);
+  }
+
   /** Waits until all active/queued audits and persistence writes settle. */
   waitForAuditIdle(): Promise<void> {
     return this.auditPipeline.waitForIdle();
@@ -561,12 +594,14 @@ export class AutofixCentralDriver {
     },
     runner: (lease: AutofixGateLease) => Promise<void>,
   ): AutofixCentralSubmitResult {
+    const collisionGroupKey = this.collisionGroupByPrKey.get(request.prKey);
     const gateResult = this.gate.enqueue(
       {
         prKey: request.prKey,
         sessionId: request.sessionId,
         workspaceCwd: request.workspaceCwd,
         reason: request.reason,
+        ...(collisionGroupKey ? { collisionGroupKey } : {}),
       },
       runner,
     );
@@ -933,6 +968,7 @@ export class AutofixCentralDriver {
 
     if (mergedState || hasMergedTransition) {
       this.auditPipeline.cancelForPr(prKey, 'pr_merged');
+      this.lastObserved.delete(prKey);
       this.fireCloseout(state, recipient, prKey);
       this.reviewCursors.delete(prKey);
       if (!this.config.centralDriver) {
@@ -1006,6 +1042,7 @@ export class AutofixCentralDriver {
 
     if (state.state === 'closed') {
       this.auditPipeline.cancelForPr(prKey, 'pr_closed');
+      this.lastObserved.delete(prKey);
       if (this.config.centralDriver) {
         for (const entry of pending) {
           suppressedPendingKeys.add(entry.key);
@@ -1019,6 +1056,13 @@ export class AutofixCentralDriver {
         reviewTriggered,
       };
     }
+
+    rememberBounded(
+      this.lastObserved,
+      prKey,
+      { state, recipient },
+      MAX_REVIEW_CURSORS,
+    );
 
     if (!this.config.centralDriver) {
       return {
