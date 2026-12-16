@@ -16619,6 +16619,9 @@ class QwenAgent implements Agent {
         );
 
         const changed = diffSettingsKeys(oldMerged, newMerged);
+        const authBaseUrlChanged =
+          oldMerged.security?.auth?.baseUrl !==
+          newMerged.security?.auth?.baseUrl;
         if (
           !isDeepStrictEqual(
             oldMerged.model?.preferences,
@@ -16795,7 +16798,10 @@ class QwenAgent implements Agent {
                   `reload: switchModel failed for session ${id}: ${err}`,
                 );
               }
-            } else if ((sessionProvidersChanged || envChanged) && authType) {
+            } else if (
+              (sessionProvidersChanged || envChanged || authBaseUrlChanged) &&
+              authType
+            ) {
               try {
                 await this.refreshAuthWithPersistedReasoning(
                   config,
