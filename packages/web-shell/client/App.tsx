@@ -861,6 +861,7 @@ import {
   type FloatingTodosState,
 } from './utils/todos';
 import { ThemeProvider } from './themeContext';
+import { applySettingsResetEffects } from './settings-reset-effects';
 import {
   BrandProvider,
   EMPTY_BRAND,
@@ -17299,6 +17300,33 @@ export function App({
     ],
   );
 
+  const handleSettingsSettingReset = (
+    key: string,
+    scope: 'user' | 'workspace',
+    effective: unknown,
+    isSecondaryPanel: boolean,
+  ) => {
+    applySettingsResetEffects({
+      key,
+      scope,
+      effective,
+      isSecondaryPanel,
+      providedTheme,
+      providedLanguage,
+      handleThemeChange,
+      handleLanguageChange,
+      setSelectedTheme,
+      setSelectedLanguage,
+      onThemeResolvedRef,
+      onLanguageResolvedRef,
+      connectionRef,
+      sessionActions,
+      reloadWorkspaceSettings,
+      reportError,
+      sessionOwnerGuard,
+    });
+  };
+
   const handleSettingsOutputLanguageChange = useCallback(
     async (language: string): Promise<boolean> => {
       if (sessionWriteBlocked) return false;
@@ -29046,6 +29074,8 @@ export function App({
                             }
                             workspaceSettingsWritable={!sessionIsStandalone}
                             onThemeChange={handleThemeChange}
+                            onSettingReset={handleSettingsSettingReset}
+                            isSecondaryWorkspace={Boolean(secondarySettingsWorkspaceCwd)}
                             chatWidthMode={chatWidthMode}
                             onChatWidthModeChange={handleChatWidthModeChange}
                             connections={

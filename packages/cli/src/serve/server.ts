@@ -3625,6 +3625,7 @@ export function createServeApp(
       boundWorkspace: primaryBoundWorkspace,
       env: primaryRuntimeEffectiveEnv,
       isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+      workspaceRegistry,
       captureGenerationAssertion: capturePrimaryGenerationAssertion,
       mutate,
       safeBody,

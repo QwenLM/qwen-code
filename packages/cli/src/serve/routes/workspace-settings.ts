@@ -61,6 +61,11 @@ import {
   parseAcpModelOption,
   resolveAcpFastModelSelector,
 } from '@qwen-code/serve/support/utils/acpModelUtils.js';
+import {
+  readEffectiveUiLanguage,
+  syncUserLanguage,
+  syncWorkspaceRuntimeLanguage,
+} from './language-sync.js';
 
 const TUI_ONLY_SETTINGS = new Set([
   'general.vimMode',
@@ -732,6 +737,7 @@ export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
   env: Readonly<NodeJS.ProcessEnv>;
   isWorkspaceTrusted?: () => boolean;
+  workspaceRegistry: WorkspaceRegistry;
   captureGenerationAssertion?: () => (() => void) | undefined;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
   safeBody: (req: Request) => Record<string, unknown>;
@@ -1139,6 +1145,37 @@ export function registerWorkspaceSettingsRoutes(
     }
     if (writeOutcome !== 'ok') return;
 
+    if (key === 'general.language' && effectiveMode === 'unset') {
+      const effectiveLanguage = readEffectiveUiLanguage(
+        boundWorkspace,
+        deps.isWorkspaceTrusted?.() ?? true,
+      );
+      if (effectiveLanguage !== undefined) {
+        if (settingScope === SettingScope.User) {
+          await syncUserLanguage({
+            workspaceRegistry: deps.workspaceRegistry,
+            language: effectiveLanguage,
+            syncOutputLanguage: false,
+            clientId,
+            logLabel: routeLabel,
+          });
+        } else {
+          await syncWorkspaceRuntimeLanguage({
+            runtime: deps.workspaceRegistry.primary,
+            language: effectiveLanguage,
+            clientId,
+            logLabel: routeLabel,
+          });
+        }
+        try {
+          assertGenerationOpen();
+        } catch (error) {
+          if (sendGenerationClosedError(res, error)) return;
+          throw error;
+        }
+      }
+    }
+
     let imageSyncFailed = false;
     if (key === 'imageModel') {
       try {
@@ -1487,6 +1524,26 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       ...(clientId ? { originatorClientId: clientId } : {}),
     });
     if (writeOutcome !== 'ok') return;
+    if (key === 'general.language' && effectiveMode === 'unset') {
+      const effectiveLanguage = readEffectiveUiLanguage(
+        runtime.workspaceCwd,
+        runtime.trusted,
+      );
+      if (effectiveLanguage !== undefined) {
+        await syncWorkspaceRuntimeLanguage({
+          runtime,
+          language: effectiveLanguage,
+          clientId,
+          logLabel: routeLabel,
+        });
+        try {
+          assertGenerationOpen();
+        } catch (error) {
+          if (sendGenerationClosedError(res, error)) return;
+          throw error;
+        }
+      }
+    }
     let imageSyncFailed = false;
     if (key === 'imageModel') {
       try {

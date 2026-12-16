@@ -227,6 +227,13 @@ export function renderPanel(
       scope: 'workspace' | 'user',
     ) => void;
     onThemeChange: (theme: 'dark' | 'light') => void;
+    onSettingReset: (
+      key: string,
+      scope: 'workspace' | 'user',
+      effective: unknown,
+      isSecondaryWorkspace: boolean,
+    ) => void;
+    isSecondaryWorkspace: boolean;
     onOutputLanguageChange: (language: string) => void;
     modelManagementSectionProps: ModelManagementProps;
     initialCategory: string;
@@ -258,6 +265,8 @@ export function renderPanel(
         onLanguageChange={overrides.onLanguageChange ?? noop}
         onOutputLanguageChange={overrides.onOutputLanguageChange ?? noop}
         onThemeChange={overrides.onThemeChange ?? noop}
+        onSettingReset={overrides.onSettingReset}
+        isSecondaryWorkspace={overrides.isSecondaryWorkspace}
         onSubDialog={overrides.onSubDialog ?? noop}
         chatWidthMode="1000"
         onChatWidthModeChange={noop}

@@ -90,6 +90,24 @@ export function makeApp(
   const updateSessionWorkflow = vi.fn().mockResolvedValue(undefined);
   const broadcastSettingsChanged = vi.fn();
   const updateSiblingSessionWorkflows = vi.fn().mockResolvedValue(undefined);
+  const setUserLanguage = vi.fn(
+    async (params: { language: string; syncOutputLanguage: boolean }) => ({
+      language: params.language,
+      sessions: 0,
+      failed: 0,
+    }),
+  );
+  const publishWorkspaceEvent = vi.fn();
+  const primaryRuntime = {
+    workspaceCwd: '/workspace',
+    trusted: true,
+    generationGuard: undefined,
+    bridge: { setUserLanguage, publishWorkspaceEvent },
+  };
+  const workspaceRegistry = {
+    primary: primaryRuntime,
+    list: () => [primaryRuntime],
+  };
 
   const strictMutateHits: string[] = [];
   const baseMutate =
@@ -127,6 +145,7 @@ export function makeApp(
     boundWorkspace: '/workspace',
     env: {},
     isWorkspaceTrusted: overrides.isWorkspaceTrusted,
+    workspaceRegistry: workspaceRegistry as never,
     mutate,
     safeBody: (req) =>
       req.body && typeof req.body === 'object' ? req.body : {},
@@ -150,6 +169,9 @@ export function makeApp(
     updateSessionWorkflow,
     updateSiblingSessionWorkflows,
     broadcastSettingsChanged,
+    setUserLanguage,
+    publishWorkspaceEvent,
+    workspaceRegistry,
   };
 }
 
@@ -177,6 +199,13 @@ export function makeQualifiedApp(
     overrides.invokeWorkspaceCommand ?? vi.fn().mockResolvedValue(undefined);
   const publishWorkspaceEvent = vi.fn();
   const invalidateServeFeaturesCache = vi.fn();
+  const setUserLanguage = vi.fn(
+    async (params: { language: string; syncOutputLanguage: boolean }) => ({
+      language: params.language,
+      sessions: 0,
+      failed: 0,
+    }),
+  );
   const entryFor = (workspaceCwd: string, ssh: boolean, sessionCount = 1) => ({
     state: 'active',
     current: {
@@ -193,6 +222,7 @@ export function makeQualifiedApp(
           sessionCount,
           invokeWorkspaceCommand,
           publishWorkspaceEvent,
+          setUserLanguage,
         },
         workspaceService: { reloadModelProviders },
         generationGuard: undefined,
@@ -251,6 +281,7 @@ export function makeQualifiedApp(
     persistSettings,
     invokeWorkspaceCommand,
     publishWorkspaceEvent,
+    setUserLanguage,
     invalidateServeFeaturesCache,
   };
 }

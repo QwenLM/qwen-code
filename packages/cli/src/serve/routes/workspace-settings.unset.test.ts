@@ -12,6 +12,7 @@ import {
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
+import { getCurrentLanguage, setLanguageAsync } from '../../i18n/index.js';
 import { needsMcpServerMutationLock } from './workspace-settings.js';
 import {
   makeApp,
@@ -27,6 +28,15 @@ vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   return { ...actual, loadSettings, readSettingsSnapshot: loadSettings };
 });
 
+vi.mock('../../i18n/index.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../i18n/index.js')>();
+  return {
+    ...actual,
+    setLanguageAsync: vi.fn(async () => undefined),
+    getCurrentLanguage: vi.fn(() => 'zh'),
+  };
+});
+
 beforeEach(() => {
   vi.mocked(loadSettings).mockReturnValue({
     merged: {},
@@ -34,6 +44,8 @@ beforeEach(() => {
     workspace: { settings: {} },
     forScope: vi.fn().mockReturnValue({ settings: {} }),
   } as never);
+  vi.mocked(setLanguageAsync).mockReset().mockResolvedValue(undefined);
+  vi.mocked(getCurrentLanguage).mockReturnValue('zh');
 });
 
 describe('needsMcpServerMutationLock', () => {
@@ -524,6 +536,107 @@ describe('DELETE /workspace/settings', () => {
     );
   });
 
+  it('syncs the daemon process i18n and trusted runtimes when a user-scope general.language reset falls back to auto', async () => {
+    const {
+      app,
+      persistSetting,
+      setUserLanguage,
+      publishWorkspaceEvent,
+      broadcastSettingsChanged,
+    } = makeApp({ clientId: 'client-1' });
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=user&key=general.language',
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      key: 'general.language',
+      scope: 'user',
+      unset: true,
+      requiresRestart: true,
+    });
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      'general.language',
+      undefined,
+    );
+    expect(setLanguageAsync).toHaveBeenCalledWith('auto');
+    expect(setUserLanguage).toHaveBeenCalledWith({
+      language: 'auto',
+      syncOutputLanguage: false,
+    });
+    expect(publishWorkspaceEvent).toHaveBeenCalledWith({
+      type: 'language_changed',
+      data: { language: 'zh', outputLanguage: null, userLevel: true },
+      originatorClientId: 'client-1',
+    });
+    expect(broadcastSettingsChanged).toHaveBeenCalledWith(
+      'general.language',
+      undefined,
+      'user',
+      'client-1',
+    );
+  });
+
+  it('ignores untrusted workspace settings when resolving a user-scope language reset', async () => {
+    const { app, setUserLanguage } = makeApp({
+      isWorkspaceTrusted: () => false,
+    });
+    vi.mocked(loadSettings).mockReturnValue({
+      merged: {},
+      user: { settings: {} },
+      workspace: { settings: {} },
+      forScope: vi.fn().mockReturnValue({ settings: {} }),
+    } as never);
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=user&key=general.language',
+    );
+
+    expect(res.status).toBe(200);
+    expect(vi.mocked(loadSettings)).toHaveBeenCalledWith(
+      '/workspace',
+      expect.objectContaining({
+        workspaceTrusted: false,
+        skipWorkspaceSettings: true,
+      }),
+    );
+    expect(setUserLanguage).toHaveBeenCalledWith({
+      language: 'auto',
+      syncOutputLanguage: false,
+    });
+  });
+
+  it('falls back to the inherited user language when a workspace-scope general.language reset leaves one', async () => {
+    const { app, setUserLanguage, publishWorkspaceEvent } = makeApp();
+    vi.mocked(loadSettings).mockReturnValue({
+      merged: { general: { language: 'en' } },
+      user: { settings: { general: { language: 'en' } } },
+      workspace: { settings: {} },
+      forScope: vi.fn().mockReturnValue({ settings: {} }),
+    } as never);
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=workspace&key=general.language',
+    );
+
+    expect(res.status).toBe(200);
+    expect(setLanguageAsync).not.toHaveBeenCalled();
+    expect(setUserLanguage).toHaveBeenCalledWith({
+      language: 'en',
+      syncOutputLanguage: false,
+      scope: 'workspace',
+    });
+    expect(publishWorkspaceEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'language_changed',
+        data: { language: 'en', outputLanguage: null },
+      }),
+    );
+  });
+
   it('returns 503 without broadcasting when generation closes during unset', async () => {
     const { app, broadcastSettingsChanged } = makeApp({
       captureGenerationAssertion: () => () => {
@@ -571,6 +684,42 @@ describe('DELETE /workspaces/:workspace/settings', () => {
     expect(publishWorkspaceEvent).toHaveBeenCalledWith({
       type: 'settings_changed',
       data: { key: 'ui.theme', value: undefined, scope: 'workspace' },
+    });
+  });
+
+  it('syncs the selected runtime only when a qualified workspace general.language reset removes the override', async () => {
+    const { app, setUserLanguage, publishWorkspaceEvent } = makeQualifiedApp();
+    vi.mocked(loadSettings).mockReturnValue({
+      merged: { general: { language: 'zh' } },
+      user: { settings: { general: { language: 'zh' } } },
+      workspace: { settings: {} },
+      forScope: vi.fn().mockReturnValue({ settings: {} }),
+    } as never);
+
+    const res = await request(app).delete(
+      '/workspaces/secondary/settings?scope=workspace&key=general.language',
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      key: 'general.language',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: true,
+    });
+    expect(setLanguageAsync).not.toHaveBeenCalled();
+    expect(setUserLanguage).toHaveBeenCalledWith({
+      language: 'zh',
+      syncOutputLanguage: false,
+      scope: 'workspace',
+    });
+    expect(publishWorkspaceEvent).toHaveBeenCalledWith({
+      type: 'settings_changed',
+      data: { key: 'general.language', value: undefined, scope: 'workspace' },
+    });
+    expect(publishWorkspaceEvent).toHaveBeenCalledWith({
+      type: 'language_changed',
+      data: { language: 'zh', outputLanguage: null },
     });
   });
 

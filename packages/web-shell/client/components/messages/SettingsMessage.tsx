@@ -139,6 +139,19 @@ interface SettingsMessageProps {
   onOutputLanguageChange: (language: string) => Promise<boolean> | boolean;
   onSubDialog: (settingKey: string, scope: Scope) => void;
   onThemeChange: (theme: WebShellTheme) => void;
+  /**
+   * Invoked after a reset removes `key` from `scope`, with the post-reset
+   * effective value from the reloaded settings. The host applies live side
+   * effects (theme, language, slash commands) for the active workspace here.
+   */
+  onSettingReset?: (
+    key: string,
+    scope: Scope,
+    effective: unknown,
+    isSecondaryWorkspace: boolean,
+  ) => void;
+  /** True when the panel edits another workspace through the secondary bridge. */
+  isSecondaryWorkspace?: boolean;
   chatWidthMode: ChatWidthMode;
   onChatWidthModeChange: (mode: ChatWidthMode) => void;
   /** Model list/add/delete/select, rendered inside the Model category. */
@@ -640,6 +653,8 @@ export function SettingsMessage({
   onOutputLanguageChange,
   onSubDialog,
   onThemeChange,
+  onSettingReset,
+  isSecondaryWorkspace = false,
   chatWidthMode,
   onChatWidthModeChange,
   modelManagementSectionProps,
@@ -1245,13 +1260,10 @@ export function SettingsMessage({
           } catch {
             // reload failure is non-fatal — the override was already removed
           }
-          if (key === THEME_SETTING_KEY && scope === 'user') {
-            const effective = refreshed?.settings.find(
-              (setting) => setting.key === THEME_SETTING_KEY,
-            )?.values.effective;
-            const nextTheme = themeSettingToWebShellTheme(effective);
-            if (nextTheme) onThemeChange(nextTheme);
-          }
+          const effective = refreshed?.settings.find(
+            (setting) => setting.key === key,
+          )?.values.effective;
+          onSettingReset?.(key, scope, effective, isSecondaryWorkspace);
           updateRestartPending(key, result);
         })
         .catch((err: unknown) => {
@@ -1267,7 +1279,8 @@ export function SettingsMessage({
     [
       clearFieldError,
       finishKeyWork,
-      onThemeChange,
+      isSecondaryWorkspace,
+      onSettingReset,
       reload,
       scope,
       setFieldError,
@@ -1875,6 +1888,7 @@ export function SettingsMessage({
       isSettingHonoredInScope(setting, scope) && scopeHasValue(setting, scope);
     const otherScope: Scope = scope === 'workspace' ? 'user' : 'workspace';
     const otherScopeHasValue =
+      !isUserOnlySetting(setting) &&
       setting.key !== 'general.displayLanguage' &&
       isSettingHonoredInScope(setting, otherScope) &&
       scopeHasValue(setting, otherScope);
