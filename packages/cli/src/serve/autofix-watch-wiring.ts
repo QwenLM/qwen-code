@@ -98,16 +98,17 @@ export function createAutofixWatchWiring(options: AutofixWatchWiringOptions) {
       runtimeReady: Promise<void>;
       addAppDrain: (drain: () => Promise<void>) => void;
     }) {
-      const [
-        { createAutofixWatchReconciler },
-        { resolveSessionPrRefreshIntervalMs },
-      ] = await Promise.all([
-        import('./server/autofix-watch-reconciler.js'),
-        import('./server/session-pr-refresh.js'),
-      ]);
-      const configuredNativeIntervalMs = options.hostedHarness
-        ? undefined
-        : resolveSessionPrRefreshIntervalMs(options.runtimeBaseEnv);
+      const [{ createAutofixWatchReconciler }, sessionPrRefresh] =
+        await Promise.all([
+          import('./server/autofix-watch-reconciler.js'),
+          import('./server/session-pr-refresh.js').catch(() => undefined),
+        ]);
+      const configuredNativeIntervalMs =
+        options.hostedHarness || !sessionPrRefresh
+          ? undefined
+          : sessionPrRefresh.resolveSessionPrRefreshIntervalMs(
+              options.runtimeBaseEnv,
+            );
       const reconciler = createAutofixWatchReconciler(
         workspaceRegistry,
         fleet,
