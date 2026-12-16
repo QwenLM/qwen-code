@@ -111,7 +111,29 @@ it('opens the first failure from a closed group and restores all 30 calls in ord
           ? 'tail -n 10 build.log'
           : `sleep ${i + 1}`
         : 'echo ok >>build.log',
-      i === 19 || i === 28 ? { status: 'failed' } : {},
+      i === 19
+        ? {
+            status: 'failed',
+            rawOutput: {
+              ...result,
+              text: 'result-19',
+              output: 'result-19',
+              exitCode: 2,
+              outcome: 'failed',
+            },
+          }
+        : i === 28
+          ? {
+              status: 'failed',
+              rawOutput: {
+                ...result,
+                text: 'result-28',
+                output: 'result-28',
+                exitCode: 1,
+                outcome: 'failed',
+              },
+            }
+          : {},
     ),
   );
   const original = structuredClone(tools);
@@ -143,12 +165,30 @@ it('opens the first failure from a closed group and restores all 30 calls in ord
   frames.forEach((cb) => cb(0));
   expect(first.scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
   expect(first.contains(document.activeElement)).toBe(true);
-  expect(first.querySelector('[data-shell-command-card]')).not.toBeNull();
+  const preview = first.querySelector<HTMLElement>('[data-shell-preview]')!;
+  expect(preview).not.toBeNull();
+  expect(preview.textContent).toContain('退出码 2');
+  expect(preview.textContent).toContain('result-19');
+  expect(preview.textContent).not.toContain('result-28');
+  expect(preview.textContent).not.toContain('echo ok >>build.log');
+  expect(first.querySelector('[data-shell-command-card]')).toBeNull();
+  expect(
+    div.querySelector(
+      '[data-transcript-tool-call-id="28"] [data-shell-preview]',
+    ),
+  ).toBeNull();
   expect(
     div.querySelector(
       '[data-transcript-tool-call-id="28"] [data-shell-command-card]',
     ),
   ).toBeNull();
+  click(preview.querySelector<HTMLButtonElement>('button')!);
+  const card = first.querySelector<HTMLElement>('[data-shell-command-card]')!;
+  expect(card).not.toBeNull();
+  expect(card.textContent).toContain('echo ok >>build.log');
+  expect(card.querySelector('[class*="shellDetails"] > pre')?.textContent).toBe(
+    'result-19',
+  );
   expect(rows()).toEqual(tools.slice(18).map((t) => t.callId));
   const fold = Array.from(div.querySelectorAll('button')).find((b) =>
     b.textContent?.includes('等待 9 次 · 检查 9 次'),
