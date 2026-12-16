@@ -192,6 +192,27 @@ describe('sessions compact command', () => {
     );
   });
 
+  it('rejects an invalid --min-mb instead of selecting every transcript', async () => {
+    const filePath = await writeCompactable(SESSION_ID);
+    const before = await fs.readFile(filePath, 'utf8');
+    await run({ allLarge: true, minMb: Number.NaN });
+    expect(process.exitCode).toBe(1);
+    expect(mockWriteStderrLine).toHaveBeenCalledWith(
+      expect.stringContaining('--min-mb'),
+    );
+    expect(mockWriteStdoutLine).not.toHaveBeenCalled();
+    expect(await fs.readFile(filePath, 'utf8')).toBe(before);
+
+    process.exitCode = 0;
+    mockWriteStderrLine.mockClear();
+    await run({ allLarge: true, minMb: -1 });
+    expect(process.exitCode).toBe(1);
+    expect(mockWriteStderrLine).toHaveBeenCalledWith(
+      expect.stringContaining('--min-mb'),
+    );
+    expect(await fs.readFile(filePath, 'utf8')).toBe(before);
+  });
+
   it('exits 1 for an unknown session id', async () => {
     await run({ sessionId: OTHER_ID });
     expect(process.exitCode).toBe(1);

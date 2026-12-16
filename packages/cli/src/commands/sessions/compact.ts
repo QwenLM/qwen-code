@@ -133,6 +133,12 @@ export async function handleCompact(argv: CompactArgs): Promise<void> {
     process.exitCode = 1;
     return;
   }
+  const minMb = argv.minMb ?? DEFAULT_COMPACT_MIN_MB;
+  if (!Number.isFinite(minMb) || minMb < 0) {
+    writeStderrLine('Error: --min-mb must be a non-negative number.');
+    process.exitCode = 1;
+    return;
+  }
   let svc: SessionService;
   try {
     svc = initSessionService();
