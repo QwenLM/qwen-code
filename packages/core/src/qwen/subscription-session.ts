@@ -498,6 +498,8 @@ export class QwenSubscriptionSession {
             entry.description = model.description;
           if (model.thinking_strength !== undefined)
             entry.thinkingStrength = model.thinking_strength;
+          if (model.default_effort !== undefined)
+            entry.defaultEffort = model.default_effort;
           if (Object.keys(entry).length > 1) modelMetadata.push(entry);
         }
         return {
