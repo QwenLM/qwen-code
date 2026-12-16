@@ -199,6 +199,10 @@ import {
   type TimerRef,
 } from '../timing.js';
 import {
+  clearSidechannelFollowupSuggestion,
+  followupGroup,
+  followupOwner,
+  invalidateFollowupOnPrompt,
   parseSidechannelFollowupSuggestion,
   publishSidechannelFollowupSuggestion,
 } from '../followupSidechannel.js';
@@ -3097,6 +3101,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             activeProductSessionContext,
           );
           turnNotifications.activate(activeSession);
+          const followupScope = followupOwner(
+            resolvedBaseUrl,
+            resolvedToken,
+            sessionContextKey(activeProductSessionContext),
+            activeSession.sessionId,
+          );
           const activeWorkspaceScoped =
             activeProductSessionContext.kind === 'workspace';
           if (activeWorkspaceScoped) {
@@ -3180,6 +3190,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           let restoredActivePrompt =
             activeSession.hasActivePrompt === true &&
             !restoredActivePromptSettled;
+          if (
+            restoredActivePrompt &&
+            !activeSession.backgroundTurn &&
+            followupGroup(followupScope)
+          ) {
+            clearSidechannelFollowupSuggestion(followupScope);
+          }
           const settleRestoredActivePrompt = () => {
             // `hasActivePrompt` is a load/resume snapshot on this session client.
             // Once a terminal event consumes it, keep it consumed across SSE
@@ -3445,10 +3462,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 if (isNewRepairEvent) {
                   const followupSuggestion =
                     parseSidechannelFollowupSuggestion(replayEvent);
-                  if (followupSuggestion) {
+                  if (
+                    followupSuggestion?.sessionId === activeSession.sessionId
+                  ) {
                     publishSidechannelFollowupSuggestion(
                       followupSuggestion,
                       true,
+                      followupScope,
                     );
                   }
                   const midTurnInjected =
@@ -3755,6 +3775,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             workflowModePending: false,
             status: 'connected',
             sessionId: activeSession.sessionId,
+            followupScope,
             sessionContext: activeProductSessionContext,
             ...(activeSession.clientId
               ? { clientId: activeSession.clientId }
@@ -4363,15 +4384,18 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               }
               if (event.type === 'session_rewound') {
                 invalidateGeneratedUi(activeSession, 'rewound');
+                clearSidechannelFollowupSuggestion(followupScope);
               }
 
               const followupSuggestion =
                 parseSidechannelFollowupSuggestion(event);
               if (followupSuggestion) {
-                publishSidechannelFollowupSuggestion(
-                  followupSuggestion,
-                  replayingEvents,
-                );
+                if (followupSuggestion.sessionId === activeSession.sessionId)
+                  publishSidechannelFollowupSuggestion(
+                    followupSuggestion,
+                    replayingEvents,
+                    followupScope,
+                  );
                 continue;
               }
               const midTurnInjected = parseSidechannelMidTurnInjected(event);
@@ -4445,6 +4469,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               // A `/send` message is recorded here without a turn here, so it
               // never says this session is working.
               const turnEvents = uiEvents.filter((e) => !isSentMessageEvent(e));
+              if (!replayingEvents)
+                invalidateFollowupOnPrompt(followupScope, turnEvents);
               if (
                 event.originatorClientId !== activeSession.clientId &&
                 uiEvents.some((item) => item.type === 'user.text.delta')
