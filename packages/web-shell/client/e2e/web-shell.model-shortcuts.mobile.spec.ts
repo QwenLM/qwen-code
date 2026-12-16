@@ -70,6 +70,13 @@ test('pins and selects models in the touch bottom sheet while keeping the draft 
   await expect(modelButton).toBeFocused();
   await expect(textarea).toHaveValue('Keep this mobile draft');
   await expect(page.locator('[data-model-shortcuts]')).toHaveCount(0);
+  const recentAfterSwitch = await page.evaluate(() =>
+    Object.entries(localStorage)
+      .filter(([key]) => key.startsWith('qwen:model-shortcuts:'))
+      .flatMap(([, value]) => JSON.parse(value).recent),
+  );
+  expect(recentAfterSwitch).toHaveLength(1);
+  expect(recentAfterSwitch[0]).toMatch(/^[a-f0-9]{64}$/);
   await page.screenshot({
     path: testInfo.outputPath('mobile-model-shortcuts-draft.png'),
   });

@@ -115,11 +115,14 @@ describe('model shortcuts', () => {
     act(() => stars()[1].click());
     act(() => stars()[1].click());
     expect(select).not.toHaveBeenCalled();
-    expect(stars()[0].getAttribute('aria-label')).toBe('取消收藏: Same');
+    expect(stars()[0].getAttribute('aria-label')).toBe(
+      `取消收藏: ${models[1].id}`,
+    );
     expect(ids().slice(0, 2)).toEqual([models[1].id, models[0].id]);
     act(() => root.unmount());
     root = createRoot(container);
     render(key, [...models].reverse());
+    expect(shortcuts()[0].getAttribute('aria-label')).toBe(models[1].id);
     act(() => shortcuts()[0].click());
     expect(select).toHaveBeenCalledExactlyOnceWith(models[1].id);
     const saved = key + localStorage.getItem(key);
@@ -153,6 +156,23 @@ describe('model shortcuts', () => {
     expect(ids().at(-1)).toBe('offline');
     expect(stars()).toHaveLength(6);
     expect(container.textContent).toContain('最近使用');
+  });
+  it('moves a repeated recent switch to the front without duplicating it', () => {
+    const routes = modelRouteKeys(models);
+    render(key, models, false, routes);
+    act(() => {
+      recordModelSwitch(key, models[0].id, routes);
+      recordModelSwitch(key, models[1].id, routes);
+      recordModelSwitch(key, models[0].id, routes);
+    });
+    expect(JSON.parse(localStorage.getItem(key)!).recent).toEqual([
+      routes.get(models[0].id),
+      routes.get(models[1].id),
+    ]);
+    expect(shortcuts().map((button) => button.title)).toEqual([
+      models[0].id,
+      models[1].id,
+    ]);
   });
   it('isolates services, workspaces and providers and drops controls without scope', () => {
     expect(key).toMatch(/^qwen:model-shortcuts:daemon:[a-f0-9]{64}$/);
@@ -354,7 +374,7 @@ describe('model shortcuts', () => {
     act(() => stars()[1].click());
     expect(container.textContent).toContain('المفضلة');
     expect(stars()[0].getAttribute('aria-label')).toBe(
-      'إزالة من المفضلة: Same',
+      `إزالة من المفضلة: ${models[1].id}`,
     );
     expect(
       container

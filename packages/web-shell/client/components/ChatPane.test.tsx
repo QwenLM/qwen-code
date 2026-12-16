@@ -40,7 +40,7 @@ import {
   type AutofixPrContextValue,
 } from './autofixPr/AutofixPrContext';
 import { indexAutofixPrWatches } from '../utils/autofixPrWatches';
-import { modelShortcutKey } from './model-shortcuts';
+import { modelRouteKeys, modelShortcutKey } from './model-shortcuts';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -4507,18 +4507,19 @@ describe('ChatPane', () => {
   });
 
   it("records only this pane's acknowledged model choices", async () => {
+    connectionState.models = [{ id: 'model-b' }];
     const key = modelShortcutKey({
       daemonBaseUrl: 'https://pane.example/daemon/proxy',
       workspaceCwd: '/pane-workspace',
     })!;
-    localStorage.removeItem(key);
+    const route = modelRouteKeys(connectionState.models).get('model-b');
     render({ workspaceCwd: '/pane-workspace' });
     expect(latestChatEditorProps.modelShortcutsKey).toBe(key);
     setModel.mockResolvedValueOnce({} as never);
     await act(async () => {
       expect(await latestChatEditorProps.onSelectModel('model-b')).toBe(true);
     });
-    expect(JSON.parse(localStorage.getItem(key)!).recent).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem(key)!).recent).toEqual([route]);
     localStorage.removeItem(key);
     setModel.mockRejectedValueOnce(new Error('switch failed'));
     await act(async () => {
@@ -4534,7 +4535,6 @@ describe('ChatPane', () => {
     });
     expect(localStorage.getItem(key)).toBeNull();
   });
-
   it("reflects the pane session's current mode and model", () => {
     connectionState.currentMode = 'auto-edit';
     connectionState.currentModel = 'qwen-max';

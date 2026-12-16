@@ -1113,6 +1113,7 @@ function ToolbarPopover({
   const visibleItems = searchable
     ? filterToolbarDropdownItems(items, searchQuery)
     : items;
+  const touchSizing = mobileSheet && isCoarsePointerDevice();
 
   useEffect(() => {
     if (!open || !searchable) setSearchQuery('');
@@ -1140,7 +1141,7 @@ function ToolbarPopover({
       key={JSON.stringify([scopeKey, item.id])}
       item={item}
       previous={previous}
-      mobile={mobileSheet}
+      mobile={touchSizing}
     >
       <ToolbarDropdownRow
         item={item}
@@ -1217,7 +1218,7 @@ function ToolbarPopover({
   // text-sm, so the touch field holds text-base at every breakpoint. The
   // sheet doubles as the popover in narrow desktop windows, where a mouse
   // wants the compact field and its spell-check, so gate on the pointer too.
-  const touchSearchField = mobileSheet && isCoarsePointerDevice();
+  const touchSearchField = touchSizing;
   const list = (
     <>
       {searchable && (

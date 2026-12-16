@@ -93,6 +93,9 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   const row = list.locator('[data-model-id]').first();
   await expect(row).toBeVisible();
   expect((await row.boundingBox())!.height).toBeLessThan(44);
+  const star = list.locator('[data-model-favorite]:visible').first();
+  await expect(star).toBeVisible();
+  expect((await star.boundingBox())!.height).toBeLessThan(44);
 
   const search = list.getByRole('searchbox', { name: 'Search models' });
   await expect(search).toBeVisible();

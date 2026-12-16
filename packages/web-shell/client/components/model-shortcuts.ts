@@ -123,6 +123,7 @@ function subscribe(refresh: () => void) {
 export interface ModelShortcutItem {
   id: string;
   label: string;
+  accessibleName?: string;
   section?: 'model.favorites' | 'model.recent' | 'model.section';
   toggleFavorite?: () => void;
 }
@@ -165,6 +166,12 @@ export function useModelShortcuts(
     );
     const items: (ModelShortcutItem & (typeof catalog)[number])[] = [];
     if (!key) return { items: catalog, shortcuts: [] };
+    const seenLabels = new Set<string>();
+    const duplicateLabels = new Set<string>();
+    for (const item of catalog) {
+      if (seenLabels.has(item.label)) duplicateLabels.add(item.label);
+      seenLabels.add(item.label);
+    }
     const remaining = new Map(
       catalog.map((item) => [routes?.get(item.id) ?? digest(item.id), item]),
     );
@@ -175,6 +182,7 @@ export function useModelShortcuts(
       items.push({
         ...item,
         section,
+        accessibleName: duplicateLabels.has(item.label) ? item.id : undefined,
         toggleFavorite: item.disabled ? undefined : () => update(key, id, true),
       });
     };

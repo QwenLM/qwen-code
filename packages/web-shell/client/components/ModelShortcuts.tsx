@@ -19,7 +19,8 @@ export function ModelShortcutRow({
   const { t } = useI18n();
   if (!item.section) return children;
   const pinned = item.section === 'model.favorites';
-  const label = `${t(pinned ? 'model.unpin' : 'model.pin')}: ${item.label}`;
+  const name = item.accessibleName ?? item.label;
+  const label = `${t(pinned ? 'model.unpin' : 'model.pin')}: ${name}`;
   return (
     <>
       {previous?.section !== item.section && (
@@ -124,6 +125,7 @@ export function ModelShortcuts({
       {items.map((item) => {
         const pinned = item.section === 'model.favorites';
         const active = item.id === activeId;
+        const name = item.accessibleName ?? item.label;
         return (
           <Button
             key={item.id}
@@ -131,9 +133,10 @@ export function ModelShortcuts({
             variant={active ? 'secondary' : 'ghost'}
             size="sm"
             className="min-w-0 shrink max-w-[25%]"
+            aria-label={name}
             aria-pressed={active}
             disabled={disabled}
-            title={item.label}
+            title={name}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => onSelect(item.id)}
           >
