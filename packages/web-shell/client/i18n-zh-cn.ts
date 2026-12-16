@@ -3499,6 +3499,7 @@ export const ZH: Messages = {
   'recap.title': '上轮回顾',
   'recap.lastTurn': '最近一轮开始时间',
   'recap.dismiss': '关闭回顾',
+  'recap.regenerate': '重新生成回顾',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '对话内容还不够，暂时无法生成摘要。',
   'recap.failed': '生成摘要失败',

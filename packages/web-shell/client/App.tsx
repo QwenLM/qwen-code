@@ -27414,6 +27414,14 @@ export function App({
     sessionWorkflowEnabled,
   };
 
+  const composerDisabled =
+    (collaborationAvailable && agentChatEntry.pending) ||
+    composerInputDisabled ||
+    isStartingNewSessionSuggestion ||
+    interactionBlocked ||
+    approvalOverlayActive;
+  const regenerateDisabled = isDisabled || composerDisabled;
+
   // BrandProvider sits above I18nProvider so portals and every pane see it. The
   // prettier-ignore keeps adding it from re-indenting the whole subtree, the
   // same reason WebShellPortalRootContext below carries one.
@@ -30497,6 +30505,8 @@ export function App({
                       <AutoRecapHint
                         recap={autoRecapEnabled ? autoRecap : null}
                         onDismiss={dismissAutoRecap}
+                        onRegenerate={runVisibleRecap}
+                        regenerateDisabled={regenerateDisabled}
                       />
                       {effectiveComposerCollapsed && (
                         <CollapsedComposerBar
@@ -30985,13 +30995,7 @@ export function App({
                           isPreparing:
                             isPreparingPrompt || isStartingNewSessionSuggestion,
                           cancelArmed,
-                          disabled:
-                            (collaborationAvailable &&
-                              agentChatEntry.pending) ||
-                            composerInputDisabled ||
-                            isStartingNewSessionSuggestion ||
-                            interactionBlocked ||
-                            approvalOverlayActive,
+                          disabled: composerDisabled,
                           skills: composerSkills,
                           onSkillsOpenChange: workspaceContextActive
                             ? setComposerSkillsOpen

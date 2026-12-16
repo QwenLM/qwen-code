@@ -3673,6 +3673,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'recap.title': 'Last turn recap',
   'recap.lastTurn': 'Latest turn started',
   'recap.dismiss': 'Dismiss recap',
+  'recap.regenerate': 'Regenerate recap',
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
   'recap.failed': 'Failed to generate recap',
