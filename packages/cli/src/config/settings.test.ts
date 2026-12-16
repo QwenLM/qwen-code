@@ -28,7 +28,7 @@ vi.mock('node:os', async (importOriginal) => {
 });
 
 // Mock trustedFolders
-vi.mock('./trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi
     .fn()
     .mockReturnValue({ isTrusted: true, source: 'file' }),
@@ -48,10 +48,10 @@ import {
 } from 'vitest';
 import * as fs from 'node:fs'; // fs will be mocked separately
 import stripJsonComments from 'strip-json-comments'; // Will be mocked separately
-import { isWorkspaceTrusted } from './trustedFolders.js';
+import { isWorkspaceTrusted } from '@qwen-code/settings/config/trustedFolders.js';
 import * as jsoncEditor from '@qwen-code/settings/utils/jsonc-editor.js';
 
-// These imports will get the versions from the vi.mock('./settings.js', ...) factory.
+// These imports will get the versions from the vi.mock('@qwen-code/settings/config/settings.js', ...) factory.
 import {
   getSettingsWarnings,
   loadSettings,
@@ -70,13 +70,13 @@ import {
   resetEnvironmentTrackingForTesting,
   ENV_CORRUPTED_PATH,
   ENV_WAS_RECOVERED,
-} from './settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import {
   WORKSPACE_RESTRICTED_SETTINGS,
   WORKSPACE_RESTRICTED_SETTING_KEYS,
-} from './settingsUtils.js';
-import { getModelProvidersOwnerScope } from './modelProvidersScope.js';
-import { needsMigration } from './migration/index.js';
+} from '@qwen-code/settings/config/settingsUtils.js';
+import { getModelProvidersOwnerScope } from '@qwen-code/settings/config/modelProvidersScope.js';
+import { needsMigration } from '@qwen-code/settings/config/migration/index.js';
 import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
@@ -3963,8 +3963,8 @@ describe('Settings Loading and Merging', () => {
       // `loadCliConfig` re-runs the real resolver against the merged
       // settings; the phase-1 argument must yield the same decision.
       const { isWorkspaceTrusted: resolveTrust } = await vi.importActual<
-        typeof import('./trustedFolders.js')
-      >('./trustedFolders.js');
+        typeof import('@qwen-code/settings/config/trustedFolders.js')
+      >('@qwen-code/settings/config/trustedFolders.js');
       const phase1Settings = vi.mocked(isWorkspaceTrusted).mock.calls[0][0];
       expect(resolveTrust(phase1Settings).isTrusted).toBe(
         resolveTrust(settings.merged).isTrusted,

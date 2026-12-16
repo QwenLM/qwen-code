@@ -4634,8 +4634,33 @@ describe('extension tests', () => {
             PreToolUse: [
               { hooks: [{ type: 'command', command, args: [arg] }] },
             ],
+            Notification: [
+              {
+                hooks: [
+                  {
+                    type: 'http',
+                    url: 'https://${EXTENSION_HOOK_TEST_ARG}@example.invalid',
+                  },
+                  {
+                    type: 'prompt',
+                    prompt: 'Inspect ${EXTENSION_HOOK_TEST_ARG}',
+                  },
+                ],
+              },
+            ],
           },
         });
+
+        expect(extensions[0].hooks?.['Notification']?.[0].hooks).toEqual([
+          expect.objectContaining({
+            url: 'https://fixture-value@example.invalid',
+            urlForDisplay: 'https://${EXTENSION_HOOK_TEST_ARG}@example.invalid',
+          }),
+          expect.objectContaining({
+            prompt: 'Inspect fixture-value',
+            promptForDisplay: 'Inspect ${EXTENSION_HOOK_TEST_ARG}',
+          }),
+        ]);
 
         expect(extensions[0].hooks?.['PreToolUse']?.[0].hooks[0]).toMatchObject(
           {

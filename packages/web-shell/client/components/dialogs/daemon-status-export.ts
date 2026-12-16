@@ -679,7 +679,7 @@ export function formatDaemonDiagnosticsSummary({
         // since boot still reports its attempts, so it cannot read like a fresh one.
         lines.push(
           state.attempt
-            ? `  Level: not yet sampled (last attempt ${state.attempt})`
+            ? `  Level: not yet sampled (${ENGLISH_FRESHNESS_LABELS.lastAttempt(state.attempt)})`
             : '  Level: not yet sampled',
         );
       } else {

@@ -12,7 +12,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
-import { readSettingsSnapshot } from '../../config/settings.js';
+import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { parseJsoncObject } from '@qwen-code/settings/utils/jsonc-editor.js';
 import * as stdio from '../../utils/stdioHelpers.js';

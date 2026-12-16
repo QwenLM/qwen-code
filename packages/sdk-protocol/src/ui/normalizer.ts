@@ -326,6 +326,7 @@ export function normalizeDaemonEvent(
     case 'mid_turn_message_injected':
       return normalizeMidTurnMessageInjected(event, base);
 
+    case 'mid_turn_messages_reordered':
     case 'pending_prompt_added':
     case 'pending_prompt_started':
     case 'pending_prompt_completed':
