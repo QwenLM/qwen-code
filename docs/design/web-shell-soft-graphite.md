@@ -15,7 +15,7 @@ The light canvas and composer are both white. Selection, messages and code share
 
 ## Second batch review
 
-Re-reviewed the light theme on real desktop (1280x800) and phone (390x844) renders of a sanitized mock-daemon conversation: model picker and phone model sheet, model dialog, slash menu, approval cards with an edit diff, expanded tool cards, settings, session overview, workspace sidebar, artifact detail and the environment panel. A computed-style sweep of every visible text-bearing element found no foreground/background pair below 4.5:1, and the surfaces above already separate cleanly on the cool canvas.
+Re-reviewed the light theme on real desktop (1280x800) and phone (390x844) renders of a sanitized mock-daemon conversation: model picker and phone model sheet, model dialog, slash menu, approval cards with an edit diff, expanded tool cards, settings, session overview, workspace sidebar, artifact detail and the environment panel. A computed-style sweep of every visible text-bearing element found no foreground/background pair below 4.5:1, and the other surfaces above already separate cleanly on the cool canvas.
 
 One real defect remained: an expanded tool card fills with `--secondary`, the same token as the payload code block nested inside it, so the nested surface had a hairline border but no fill of its own (measured: card and inner `pre` both `#eef1f5`).
 
