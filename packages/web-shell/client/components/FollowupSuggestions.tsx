@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ArrowUpRightIcon } from 'lucide-react';
 import {
   memo,
   useCallback,
@@ -17,8 +16,10 @@ import {
 import { useI18n } from '../i18n';
 import { followupKey } from '../daemon/useDaemonFollowupSuggestion';
 import type { EditorHandle } from '../hooks/useComposerCore';
-import { Button } from './ui/button';
-import { FollowupEditor } from './FollowupEditor';
+import {
+  FollowupSuggestionList,
+  type FollowupSuggestionListEntry,
+} from './FollowupSuggestionList';
 
 export interface FollowupSuggestionsProps {
   readonly suggestions:
@@ -48,16 +49,18 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
 
   const items = useMemo(() => {
     const seen = new Set<string>();
-    const out: Array<{ key: string; text: string; prompt: string }> = [];
+    const out: FollowupSuggestionListEntry[] = [];
     for (const item of suggestions) {
       const text = typeof item === 'string' ? item : item.label;
       const key = followupKey(text);
       if (!key || seen.has(key)) continue;
       seen.add(key);
+      const prompt = typeof item === 'string' ? item : item.prompt;
       out.push({
         key,
         text,
-        prompt: typeof item === 'string' ? item : item.prompt,
+        prompt,
+        editorSource: typeof item === 'string' ? suggestions : prompt,
       });
     }
     return out;
@@ -87,41 +90,13 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
       role="group"
       aria-label={t('chat.followupSuggestions')}
     >
-      <ul role="list" className="m-0 flex list-none flex-col gap-0.5 p-0">
-        {items.map(({ key, text, prompt }) => (
-          <li key={key} className="flex min-w-0 items-center">
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={disabled}
-              title={text}
-              data-web-shell-followup-chip
-              className="h-auto min-w-0 shrink cursor-pointer gap-1.5 rounded-[20px] border-0 px-3 py-1 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:bg-[#f3f4f6] hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:bg-accent dark:hover:text-foreground"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                event.stopPropagation();
-                select(text);
-              }}
-            >
-              <span className="line-clamp-2 min-w-0 break-words">{text}</span>
-              <ArrowUpRightIcon
-                size={16}
-                strokeWidth={1.8}
-                aria-hidden="true"
-                className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-(--agent-gray-500) rtl:-scale-x-100 dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
-              />
-            </Button>
-            <FollowupEditor
-              key={prompt}
-              label={text}
-              prompt={prompt}
-              disabled={disabled}
-              source={typeof suggestions[0] === 'string' ? suggestions : prompt}
-              onSend={(edited) => select(text, edited)}
-            />
-          </li>
-        ))}
-      </ul>
+      <FollowupSuggestionList
+        items={items}
+        source={suggestions}
+        collapsible={typeof suggestions[0] === 'string'}
+        disabled={disabled}
+        onSelect={select}
+      />
     </div>
   );
 });

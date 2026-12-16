@@ -22,27 +22,54 @@ import {
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
+let matchMediaSpy: { mockRestore: () => void } | null = null;
+
+function mockCoarsePointer() {
+  matchMediaSpy = vi.spyOn(window, 'matchMedia').mockImplementation(
+    (query: string) =>
+      ({
+        matches: query === '(pointer: coarse)',
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }) as MediaQueryList,
+  );
+}
 
 function renderSuggestions(props: {
-  suggestions: readonly string[];
+  suggestions: readonly string[] | readonly { label: string; prompt: string }[];
   disabled?: boolean;
-  onSelect?: (text: string) => void;
+  onSelect?: (text: string, edited?: string) => boolean | void;
 }) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => {
-    root!.render(
-      <I18nProvider language="en">
-        <FollowupSuggestions
-          suggestions={props.suggestions}
-          disabled={props.disabled}
-          onSelect={props.onSelect ?? vi.fn()}
-        />
-      </I18nProvider>,
-    );
+  const draw = (
+    suggestions:
+      | readonly string[]
+      | readonly { label: string; prompt: string }[],
+  ) =>
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <FollowupSuggestions
+            suggestions={suggestions}
+            disabled={props.disabled}
+            onSelect={props.onSelect ?? vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+  draw(props.suggestions);
+  return Object.assign(container, {
+    rerender(suggestions: typeof props.suggestions) {
+      draw(suggestions);
+    },
   });
-  return container;
 }
 
 afterEach(() => {
@@ -52,6 +79,8 @@ afterEach(() => {
   }
   container?.remove();
   container = null;
+  matchMediaSpy?.mockRestore();
+  matchMediaSpy = null;
 });
 
 describe('FollowupSuggestions', () => {
@@ -165,6 +194,64 @@ describe('FollowupSuggestions', () => {
     expect(arrow).toBe(chip.lastElementChild);
     expect(arrow?.getAttribute('aria-hidden')).toBe('true');
     expect(arrow?.classList.contains('rtl:-scale-x-100')).toBe(true);
+  });
+
+  it('collapses multiple model suggestions on touch and expands them together', () => {
+    mockCoarsePointer();
+    const onSelect = vi.fn();
+    const el = renderSuggestions({
+      suggestions: ['First', 'Second', 'Third'],
+      onSelect,
+    });
+    const chips = () =>
+      el.querySelectorAll<HTMLButtonElement>('[data-web-shell-followup-chip]');
+    const expand = () =>
+      el.querySelector<HTMLButtonElement>('[data-web-shell-followup-expand]')!;
+    expect(chips()).toHaveLength(1);
+    expect(expand().getAttribute('aria-expanded')).toBe('false');
+    act(() => expand().click());
+    expect(Array.from(chips(), (chip) => chip.textContent)).toEqual([
+      'First',
+      'Second',
+      'Third',
+    ]);
+    expect(expand().getAttribute('aria-expanded')).toBe('true');
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('resets touch expansion when the suggestions array is replaced', () => {
+    mockCoarsePointer();
+    const el = renderSuggestions({
+      suggestions: ['First', 'Second'],
+    });
+    const chips = () => el.querySelectorAll('[data-web-shell-followup-chip]');
+    act(() =>
+      el
+        .querySelector<HTMLButtonElement>('[data-web-shell-followup-expand]')!
+        .click(),
+    );
+    expect(chips()).toHaveLength(2);
+    act(() => el.rerender(['First', 'Second']));
+    expect(chips()).toHaveLength(1);
+  });
+
+  it('keeps PR action suggestions fully visible on touch', () => {
+    mockCoarsePointer();
+    const onSelect = vi.fn();
+    const el = renderSuggestions({
+      suggestions: [
+        { label: 'PR #1: Fix CI', prompt: 'Investigate failing CI' },
+        { label: 'PR #1: Analyze', prompt: 'Analyze the pull request' },
+      ],
+      onSelect,
+    });
+    const chips = el.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-followup-chip]',
+    );
+    expect(chips).toHaveLength(2);
+    expect(el.querySelector('[data-web-shell-followup-expand]')).toBeNull();
+    act(() => chips[1]!.click());
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('PR #1: Analyze');
   });
 });
 
