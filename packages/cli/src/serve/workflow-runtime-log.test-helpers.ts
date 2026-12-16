@@ -33,7 +33,7 @@ export async function expectWorkflowRuntimeLoggerPropagation(deps: {
     paired: boolean,
   ) => Promise<{ options: RuntimeBridgeOptions[]; scratchCwd: string }>;
   canonicalizeWorkspace: (workspace: string) => string;
-  trustedFoldersRuntime: typeof import('../config/trustedFolders.js');
+  trustedFoldersRuntime: typeof import('@qwen-code/settings/config/trustedFolders.js');
   qwenCore: typeof import('@qwen-code/qwen-code-core');
   daemonLoggerModule: typeof import('./daemon-logger.js');
 }): Promise<void> {

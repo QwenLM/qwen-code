@@ -24,8 +24,11 @@ import {
 import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
 import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import type { Request, Response } from 'express';
-import { loadSettings, type Settings } from '../../config/settings.js';
-import { getWorkspaceTrustStatus } from '../../config/trustedFolders.js';
+import {
+  loadSettings,
+  type Settings,
+} from '@qwen-code/settings/config/settings.js';
+import { getWorkspaceTrustStatus } from '@qwen-code/settings/config/trustedFolders.js';
 import {
   detectSystemLanguage,
   resolveLanguageSetting,

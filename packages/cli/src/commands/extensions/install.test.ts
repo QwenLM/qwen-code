@@ -51,11 +51,11 @@ vi.mock('./consent.js', () => ({
   requestChoicePluginNonInteractive: vi.fn(),
 }));
 
-vi.mock('../../config/trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: mockIsWorkspaceTrusted,
 }));
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mockLoadSettings,
   SettingScope: {
     User: 'User',
