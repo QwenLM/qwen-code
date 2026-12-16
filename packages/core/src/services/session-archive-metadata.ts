@@ -264,22 +264,22 @@ function shouldCompactLedger(
   liveEntries: number,
   byteLength: number,
 ): boolean {
+  const deadLines = totalLines - liveEntries;
+  if (deadLines <= 0) return false;
   return (
     (totalLines > ARCHIVE_METADATA_COMPACT_MIN_LINES &&
       totalLines > liveEntries * ARCHIVE_METADATA_COMPACT_LINE_MULTIPLIER) ||
-    byteLength > ARCHIVE_METADATA_COMPACT_MAX_BYTES
+    (byteLength > ARCHIVE_METADATA_COMPACT_MAX_BYTES &&
+      deadLines >= ARCHIVE_METADATA_COMPACT_MIN_LINES)
   );
 }
 
 async function compactLedgerUnderLock(
   archiveChatsDir: string,
   filePath: string,
+  entries: ReadonlyMap<string, string>,
   assertCanCommit: () => void,
 ): Promise<void> {
-  const ledger = await readLedger(filePath);
-  if (!ledger) return;
-  const { entries } = ledger;
-
   const existingSessionIds = new Set<string>();
   try {
     const fileNames = await fs.readdir(archiveChatsDir);
@@ -374,6 +374,7 @@ export async function recordSessionArchived(
         await compactLedgerUnderLock(
           archiveChatsDir,
           filePath,
+          parsed.entries,
           assertCanCommit,
         );
       }
@@ -422,6 +423,7 @@ export async function clearSessionArchived(
         await compactLedgerUnderLock(
           archiveChatsDir,
           filePath,
+          parsed.entries,
           assertCanCommit,
         );
       }

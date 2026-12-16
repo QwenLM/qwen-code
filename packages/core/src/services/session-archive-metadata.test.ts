@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import lockfile from 'proper-lockfile';
 import {
+  ARCHIVE_METADATA_COMPACT_MAX_BYTES,
   ARCHIVE_METADATA_COMPACT_MIN_LINES,
   ARCHIVE_METADATA_FILENAME,
   ARCHIVE_METADATA_MAX_READ_BYTES,
@@ -392,6 +393,66 @@ describe('session-archive-metadata', () => {
     const map = await readArchiveMetadataMap(archiveDir);
     expect(map.get(liveId)).toBe('2026-11-25T10:00:00.000Z');
     expect(map.has(orphanId)).toBe(false);
+  });
+
+  it('skips size-based compaction until enough dead lines accumulate', async () => {
+    const archiveDir = path.join(tmpDir, 'archive-all-live');
+    fs.mkdirSync(archiveDir, { recursive: true });
+    const archivedAt = '2026-11-20T00:00:00.000Z';
+    const lines: string[] = [];
+    let bytes = 0;
+    let count = 0;
+    while (bytes <= ARCHIVE_METADATA_COMPACT_MAX_BYTES + 4096) {
+      const line = JSON.stringify({
+        v: 1,
+        op: 'archive',
+        sessionId: makeUuid(String(count++)),
+        archivedAt,
+      });
+      lines.push(line);
+      bytes += Buffer.byteLength(`${line}\n`, 'utf8');
+    }
+    const ledgerPath = archiveMetadataPath(archiveDir);
+    fs.writeFileSync(ledgerPath, `${lines.join('\n')}\n`, 'utf8');
+
+    // No transcript files exist in archiveDir, so compaction would drop every
+    // entry. Leaving all entries intact proves the append did not compact.
+    const newId = makeUuid('999999');
+    await recordSessionArchived(archiveDir, newId, {
+      archivedAt: '2026-11-25T10:00:00.000Z',
+    });
+
+    const entries = await readArchiveMetadataMap(archiveDir);
+    expect(entries.size).toBe(count + 1);
+    expect(entries.get(newId)).toBe('2026-11-25T10:00:00.000Z');
+
+    // Once at least ARCHIVE_METADATA_COMPACT_MIN_LINES dead lines accumulate
+    // on top of the 256 KiB threshold, compaction runs and reclaims them.
+    const keptId = makeUuid('888888');
+    fs.writeFileSync(path.join(archiveDir, `${keptId}.jsonl`), '{}\n', 'utf8');
+    const deadLines = Array.from(
+      { length: ARCHIVE_METADATA_COMPACT_MIN_LINES },
+      (_, i) =>
+        JSON.stringify({
+          v: 1,
+          op: 'clear',
+          sessionId: makeUuid(String(500000 + i)),
+        }),
+    );
+    fs.appendFileSync(ledgerPath, `${deadLines.join('\n')}\n`, 'utf8');
+
+    await recordSessionArchived(archiveDir, keptId, {
+      archivedAt: '2026-11-26T10:00:00.000Z',
+    });
+
+    const compactedLines = fs
+      .readFileSync(ledgerPath, 'utf8')
+      .trim()
+      .split('\n');
+    expect(compactedLines).toHaveLength(1);
+    const compacted = await readArchiveMetadataMap(archiveDir);
+    expect(compacted.size).toBe(1);
+    expect(compacted.get(keptId)).toBe('2026-11-26T10:00:00.000Z');
   });
 
   it('enforces assertCanCommit before mutating the ledger', async () => {
