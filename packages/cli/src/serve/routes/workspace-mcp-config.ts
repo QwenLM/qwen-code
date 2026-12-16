@@ -66,6 +66,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 function buildMcpConfigStatus(workspaceCwd: string) {
   const settings = loadSettings(workspaceCwd, {
     skipLoadEnvironment: true,
+    preserveInvalidWorkspaceSettings: true,
   });
   const effective = asRecord(settings.merged.mcpServers);
   const user = asRecord(settings.user.settings.mcpServers);
@@ -328,6 +329,7 @@ function registerFor(
               async () => {
                 const settings = loadSettings(target.workspaceCwd, {
                   skipLoadEnvironment: true,
+                  preserveInvalidWorkspaceSettings: true,
                 });
                 const existing =
                   settings.forScope(settingScope).settings.mcp?.excluded ?? [];

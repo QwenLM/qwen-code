@@ -743,6 +743,12 @@ export interface NotificationRecordPayload {
 
 export interface BackgroundNotificationDeliveryRecordPayload {
   taskId: string;
+  /**
+   * `true` when this delivery record marks a notification whose automatic turn
+   * committed to sending to the model (as opposed to clearing the
+   * pending-compression set on restore or on a pre-send cancellation).
+   */
+  deliveredTurn?: true;
 }
 
 export interface AgentBootstrapRecordPayload {
@@ -4034,11 +4040,17 @@ export class ChatRecordingService {
     await this.appendRecordStrict(record);
   }
 
-  recordBackgroundNotificationDelivery(taskId: string): void {
+  recordBackgroundNotificationDelivery(
+    taskId: string,
+    deliveredTurn?: boolean,
+  ): void {
     this.appendRecord({
       ...this.createBaseRecord('system'),
       subtype: 'background_notification_delivery',
-      systemPayload: { taskId },
+      systemPayload: {
+        taskId,
+        ...(deliveredTurn ? { deliveredTurn: true } : {}),
+      },
     });
   }
 

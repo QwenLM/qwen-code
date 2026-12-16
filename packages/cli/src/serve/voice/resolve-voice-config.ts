@@ -87,6 +87,7 @@ export function loadDaemonVoiceContext(
           skipLoadEnvironment: true,
           skipWorkspaceSettings: options.workspaceTrusted === false,
           workspaceTrusted: options.workspaceTrusted,
+          preserveInvalidWorkspaceSettings: true,
         }
       : options.workspaceTrusted === false
         ? {
@@ -94,10 +95,17 @@ export function loadDaemonVoiceContext(
             skipLoadEnvironment: true,
             skipWorkspaceSettings: true,
             workspaceTrusted: false,
+            preserveInvalidWorkspaceSettings: true,
           }
         : options.workspaceTrusted === true
-          ? { workspaceTrusted: true }
-          : true,
+          ? {
+              workspaceTrusted: true,
+              preserveInvalidWorkspaceSettings: true,
+            }
+          : {
+              consumeCorruptionEnvVars: true,
+              preserveInvalidWorkspaceSettings: true,
+            },
   );
   const voiceModel = readVoiceModel(settings);
   if (!voiceModel) {
