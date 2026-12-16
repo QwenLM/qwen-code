@@ -145,9 +145,15 @@ describe('DaemonCleanupSection status display', () => {
     ).toBeNull();
   });
 
-  it('renders nothing when older daemons omit runtime.cleanup', () => {
-    mount(<DaemonCleanupSection />);
+  it('renders nothing and skips the status request when older daemons omit runtime.cleanup', () => {
+    const getDaemonCleanupStatus = vi.fn();
+    mount(
+      <DaemonCleanupSection
+        client={{ getDaemonCleanupStatus, runDaemonCleanup: vi.fn() }}
+      />,
+    );
     expect(container!.textContent).toBe('');
+    expect(getDaemonCleanupStatus).not.toHaveBeenCalled();
   });
 
   it('shows never-run state when cleanup has no last run', () => {
@@ -253,6 +259,11 @@ describe('DaemonCleanupSection manual controls', () => {
     expect(text).toContain('5 removed · 5.0 MB reclaimed · 0 errors');
     expect(
       container!.querySelector('[data-daemon-cleanup-confirm]'),
+    ).toBeNull();
+    expect(
+      container!.querySelector(
+        '[data-daemon-cleanup-report][data-dry-run="true"]',
+      ),
     ).toBeNull();
   });
 
@@ -369,6 +380,27 @@ describe('DaemonCleanupSection manual controls', () => {
     ).toBe(
       'Cleanup requires the primary daemon connection and its runtime credential.',
     );
+  });
+
+  it('does not mislabel an unrelated 403 error as a primary-connection cleanup error', async () => {
+    const status: DaemonCleanupStatusResponse = {
+      categories: [...allCategories],
+      cleanupStatus: baseCleanup,
+    };
+    const { client, runDaemonCleanup } = makeClient(status);
+    runDaemonCleanup.mockRejectedValueOnce(
+      Object.assign(new Error('forbidden'), {
+        status: 403,
+        body: { code: 'auth_required' },
+      }),
+    );
+    mount(<DaemonCleanupSection cleanup={baseCleanup} client={client} />);
+    await flush();
+    act(() => button('[data-daemon-cleanup-dry-run]').click());
+    await flush();
+    expect(
+      container!.querySelector('[data-daemon-cleanup-error]')?.textContent,
+    ).toBe('Cleanup failed: forbidden');
   });
 
   it.each([

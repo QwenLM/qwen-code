@@ -237,21 +237,19 @@ export function DaemonCleanupSection({
     setLatestStatus(undefined);
   }, [cleanup]);
 
+  const hasCleanup = cleanup !== undefined;
+
   useEffect(() => {
-    if (!client?.getDaemonCleanupStatus) return undefined;
+    if (!hasCleanup || !client?.getDaemonCleanupStatus) return undefined;
     const controller = new AbortController();
     let active = true;
     void client
       .getDaemonCleanupStatus(controller.signal)
       .then((response) => {
         if (!active) return;
-        const categories =
-          response.categories.length > 0
-            ? response.categories
-            : DEFAULT_CATEGORIES;
-        setServerCategories(categories);
+        setServerCategories(response.categories);
         if (!userEditedSelectionRef.current) {
-          setSelected(new Set(categories));
+          setSelected(new Set(response.categories));
         }
         setLatestStatus(response.cleanupStatus);
       })
@@ -259,7 +257,10 @@ export function DaemonCleanupSection({
         if (!active || controller.signal.aborted) return;
         const code = cleanupErrorCode(error);
         const status = cleanupErrorStatus(error);
-        if (code === 'cleanup_connection_unsupported' || status === 403) {
+        if (
+          code === 'cleanup_connection_unsupported' ||
+          (code === undefined && status === 403)
+        ) {
           setErrorMessage(t('daemon.cleanup.errorPermission'));
         }
       });
@@ -267,7 +268,7 @@ export function DaemonCleanupSection({
       active = false;
       controller.abort();
     };
-  }, [client, t]);
+  }, [hasCleanup, client, t]);
 
   const effectiveCleanup = latestStatus ?? cleanup;
   const categories = serverCategories ?? DEFAULT_CATEGORIES;
@@ -300,10 +301,16 @@ export function DaemonCleanupSection({
     (error: unknown): string => {
       const code = cleanupErrorCode(error);
       const status = cleanupErrorStatus(error);
-      if (code === 'cleanup_connection_unsupported' || status === 403) {
+      if (
+        code === 'cleanup_connection_unsupported' ||
+        (code === undefined && status === 403)
+      ) {
         return t('daemon.cleanup.errorPermission');
       }
-      if (code === 'cleanup_in_progress' || status === 409) {
+      if (
+        code === 'cleanup_in_progress' ||
+        (code === undefined && status === 409)
+      ) {
         return t('daemon.cleanup.errorInProgress');
       }
       return t('daemon.cleanup.errorGeneric', {
@@ -333,6 +340,7 @@ export function DaemonCleanupSection({
       if (dryRun) {
         setPreviewReport(response.cleanup);
       } else {
+        setPreviewReport(null);
         setResultReport(response.cleanup);
         onCleanupComplete?.();
       }

@@ -42,7 +42,7 @@ Daemon 已提供自动清理控制器与手动清理路由（`GET /daemon/cleanu
   - **状态展示**：展示启用/停用、运行中/空闲、格式化后的 `intervalMs`，以及最近一次 `lastRun`（本地化的触发原因、完成时间、删除数、释放字节数与错误数）。`runtime.cleanup` 不存在时该区块不渲染。
   - **手动操作**：挂载时调用 `GET /daemon/cleanup` 读取后端声明的分类并默认全选。请求进行中或 daemon 快照报告 `running: true` 时，分类勾选框、模拟运行按钮与执行按钮全部禁用；同步的在途标志避免 React 重渲染前重复提交。
   - **二次确认**：点击「执行清理」先打开明确的确认条。确认条展示破坏性操作提示，并在当前选择已有模拟运行结果时优先展示最近一次预计释放的字节数与条目数，之后「确认清理」按钮才真正发起 POST。
-  - **结果明细**：模拟运行与真实清理均展示总计摘要以及按分类的明细（删除数、释放字节数、错误数，以及跳过时的 `Skipped: <skipReason>`）。真实清理成功后调用 `onCleanupComplete`（由对话框接到 `refreshAll()`）；更改分类会清除过期的预览与确认状态。
+  - **结果明细**：模拟运行与真实清理均展示总计摘要以及按分类的明细（删除数、释放字节数、错误数，以及跳过时的 `Skipped: <skipReason>`）。真实清理成功后会清除过期的模拟运行预览、只保留结果，并调用 `onCleanupComplete`（由对话框接到 `refreshAll()`）；更改分类会清除过期的预览与确认状态。
   - **错误提示**：`cleanup_connection_unsupported`（或 HTTP 403）提示需要主 Daemon 连接与运行时凭据；`cleanup_in_progress`（或 HTTP 409）提示已有清理任务正在执行；其余失败展示通用错误文案与错误信息。
 - `DiskSpaceDiagnosticsCard` 在传入 `cleanup` 时渲染紧凑清理状态块；仅在父层提供 `onOpenWorktrees` 回调时渲染「清理工作树」快捷按钮（由 `App.tsx` 现有工作树弹窗入口接线）。
 - 本地化：所有新增文案位于 `daemon-cleanup-messages.ts` 的 `EN`/`ZH`/`ZH_TW`/`RU`/`AR` 五个文案包，并由 `daemon-cleanup-messages.transcript-stub.ts` 同名空导出镜像、登记进 `TRANSCRIPT_STUBS`，避免交互文案进入导出的会话 HTML。
