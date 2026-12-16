@@ -1,9 +1,30 @@
-import { expect, test } from '@playwright/test';
+import { expect, type Locator, test } from '@playwright/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
+
+async function expectCompactWatch(summary: Locator, rtl = false) {
+  const dot = summary.locator('[data-pr-attention-dot]');
+  const pr = summary.locator(':scope > svg');
+  const watch = summary.locator('[data-autofix-pr-badge-state] svg');
+  await expect(dot).toBeVisible();
+  await expect(pr).toBeVisible();
+  await expect(watch).toBeVisible();
+  const button = (await summary.boundingBox())!;
+  expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(43.9);
+  const first = (await pr.boundingBox())!;
+  const second = (await watch.boundingBox())!;
+  const point = (await dot.boundingBox())!;
+  expect(Math.abs(first.y - second.y)).toBeLessThan(1);
+  const [left, right] = rtl ? [second, first] : [first, second];
+  expect(left.x + left.width).toBeLessThan(right.x);
+  expect(point.y + point.height).toBeLessThan(Math.min(first.y, second.y));
+  const dotCenter = point.x + point.width / 2;
+  expect(dotCenter).toBeGreaterThan(first.x);
+  expect(dotCenter).toBeLessThan(first.x + first.width);
+}
 
 for (const mobile of [false, true]) {
   test.describe(mobile ? 'narrow touch' : 'desktop', () => {
@@ -117,8 +138,7 @@ for (const mobile of [false, true]) {
       await expect(summary.locator(`${marker} svg`)).toBeVisible();
       await expect(summary).toHaveAccessibleName(/Human 2/);
       await expect(summary).toHaveAccessibleName(/CI/i);
-      if (mobile)
-        await expect(summary.locator('[data-pr-attention-dot]')).toBeVisible();
+      if (mobile) await expectCompactWatch(summary);
       for (const target of [
         summary,
         summary.locator(`${marker} span`),
@@ -264,14 +284,10 @@ test.describe('narrow touch multi-state and locale fit', () => {
       const summary = page.locator('[data-web-shell-session-pr-summary]');
       const marker = `[data-autofix-pr-badge-state="${variant.status}"]`;
       await expect(summary.locator(marker)).toHaveText(variant.expectedText);
-      await expect(summary.locator(`${marker} svg`)).toBeVisible();
-      await expect(summary.locator('[data-pr-attention-dot]')).toBeVisible();
+      await expect(summary.locator(`${marker} span`)).toBeHidden();
       await expect(summary).toHaveAccessibleName(variant.expectedAria);
-      for (const target of [
-        summary,
-        summary.locator(`${marker} span`),
-        page.getByTestId('chat-context-header'),
-      ]) {
+      await expectCompactWatch(summary, variant.lang === 'ar');
+      for (const target of [summary, page.getByTestId('chat-context-header')]) {
         await expect(target).toBeInViewport({ ratio: 1 });
         expect(
           await target.evaluate((el) => el.scrollWidth - el.clientWidth),

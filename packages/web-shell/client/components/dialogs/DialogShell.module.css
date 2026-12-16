@@ -29,13 +29,13 @@
 }
 
 .themeLight {
-  --background: #ffffff;
-  --foreground: #0a0a0b;
-  --muted: #f3f3f5;
-  --muted-foreground: #595b63;
-  --secondary: #f3f3f5;
-  --secondary-foreground: #484b52;
-  --border: #e3e4e6;
+  --background: #f8f9fb;
+  --foreground: #24272e;
+  --muted: #eef1f5;
+  --muted-foreground: #595e69;
+  --secondary: #eef1f5;
+  --secondary-foreground: #505765;
+  --border: #e0e4ea;
   --agent-blue-500: #0033ff;
   /* Chart series colors — mirror App.module.css .themeLight (see .themeDark). */
   --agent-blue-400: #335cff;

@@ -311,6 +311,7 @@ import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-compo
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
 import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
+import { useAppManagedWorkspaceImport } from './components/managed/LocalWorkspaceManagedImportDialog';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
@@ -4750,6 +4751,9 @@ export function App({
   const hidePrWatchesEntry = sidebarEntryOff('ui.sidebar.showPrWatches');
   const hideGoalsEntry = sidebarEntryOff('ui.sidebar.showGoals');
   const hideArtifactsEntry = sidebarEntryOff('ui.sidebar.showArtifacts');
+  const showSidebarResourceStrip =
+    workspaceSettings.find((s) => s.key === 'ui.sidebar.showResourceStrip')
+      ?.values.effective === true;
   const sidebarPrimaryNav = useMemo(() => {
     const hiddenItems = new Set<WebShellSidebarPrimaryNavItem>();
     if (hidePrWatchesEntry) hiddenItems.add('prWatches');
@@ -11597,7 +11601,10 @@ export function App({
     overloadDetail,
     overloadHintSource,
     overloadLiveAnnouncement,
+    activeLoadAdmission,
+    activeHostMemory,
     activeDiskSpace,
+    activeResourceHealth,
     daemonHealthStatus,
     daemonIssueCount,
     syncDaemonSummary,
@@ -19159,6 +19166,18 @@ export function App({
     },
     [closeMobileDrawer, returnToChat],
   );
+  const managedImport = useAppManagedWorkspaceImport({
+    managedAgentProvider,
+    managedWorkspaceCatalog,
+    managedProviderKey,
+    managedWorkspaceId,
+    localWorkspaces: workspaces,
+    onSelectManagedWorkspace: handleSelectManagedWorkspace,
+    pushToast,
+    t,
+    daemonBaseUrl: workspace.baseUrl,
+    daemonToken: workspace.token,
+  });
   const handleSelectComposerStandalone = useCallback(async () => {
     if (connectionRef.current.sessionId) {
       void createNewSession({ kind: 'global' });
@@ -26433,7 +26452,20 @@ export function App({
     recoveryLock,
     () => sessionActions.refreshModels(undefined, { reloadProviders: false }),
   );
-  const leadingTail = useStatusTail({
+  const { leadingTail, prDetails } = useStatusTail({
+    prOptions:
+      sessionIsStandalone ||
+      hasQueuedPrompts ||
+      !canStartAutofixInWorkspace(activeWorkspaceCwd)
+        ? undefined
+        : {
+            language: selectedLanguage,
+            watch: autofixPrContextValue,
+            compact: compactShell,
+            submit: (prompt, commit) =>
+              editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
+            clear: clearFollowup,
+          },
     leading: sessionAgentTail,
     blocked: tailDisabled || !connected || sessionHasActivePrompt,
     idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
@@ -26466,6 +26498,7 @@ export function App({
         handleRetry,
       ),
       leadingTailKey: 'session-agent-runs',
+      hidden: !!prDetails,
       suggestions: followupSuggestions,
       disabled: tailDisabled,
       editorRef,
@@ -28224,7 +28257,10 @@ export function App({
                     }));
                     openPanel('status');
                   }}
+                  loadAdmission={activeLoadAdmission}
+                  hostMemory={activeHostMemory}
                   diskSpace={activeDiskSpace}
+                  showResourceStrip={showSidebarResourceStrip}
                   onInspectDiskSpace={() => {
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({
@@ -28265,6 +28301,7 @@ export function App({
                       <div ref={setManagedNavigationTarget} />
                     ) : undefined
                   }
+                  managedWorkspaceImport={managedImport.sidebarActions}
                   managedSidebarSnapshot={
                     managedAgentProvider ? managedSidebarSnapshot : undefined
                   }
@@ -28646,6 +28683,7 @@ export function App({
                             hidePrSummary={!headerPrSession}
                             onOpen={refreshCurrentSessionStatus}
                             onRefreshPr={headerPrRefreshAction}
+                            prDetails={prDetails}
                             onSendSyncFollowUp={sendStackSyncFollowUp}
                           />
                         ) : undefined
@@ -28742,11 +28780,21 @@ export function App({
                           : undefined
                       }
                       {...artifactsHeaderEntry}
+                      renderMobileAccess={
+                        hasLeadingQrAction
+                          ? (className, menu) => (
+                              <LocalControlQrButton
+                                key={menu ? 'menu' : 'inline'}
+                                className={className}
+                                onOpenSettings={handleOpenLocalControlSettings}
+                                menu={menu}
+                              />
+                            )
+                          : undefined
+                      }
                       renderLeadingAction={
-                        (compactShell && headerPrSession) || hasLeadingQrAction
+                        compactShell && headerPrSession
                           ? (actionClassName) => (
-                              <>
-                                {compactShell && headerPrSession ? (
                                   <SessionPrHeaderStatus
                                     key={headerPrSession.sessionId}
                                     session={headerPrSession}
@@ -28757,18 +28805,9 @@ export function App({
                                     actionClassName={actionClassName}
                                     onOpen={refreshCurrentSessionStatus}
                                     onRefreshPr={headerPrRefreshAction}
+                                    prDetails={prDetails}
                                     onSendSyncFollowUp={sendStackSyncFollowUp}
                                   />
-                                ) : null}
-                                {hasLeadingQrAction ? (
-                                  <LocalControlQrButton
-                                    onOpenSettings={
-                                      handleOpenLocalControlSettings
-                                    }
-                                    className={actionClassName}
-                                  />
-                                ) : null}
-                              </>
                             )
                           : undefined
                       }
@@ -29447,6 +29486,14 @@ export function App({
                               }
                             : undefined
                         }
+                        resourceHealth={activeResourceHealth}
+                        onInspectDaemonResource={(tab) => {
+                          setDaemonStatusTabRequest((p) => ({
+                            tab,
+                            key: p.key + 1,
+                          }));
+                          openPanel('status');
+                        }}
                       />
                     )}
                     </ShadowDomBoundary>
@@ -30107,6 +30154,7 @@ export function App({
                       sidebarHostFilters={managedSidebarHostFilters}
                       onSidebarSnapshotChange={setManagedSidebarSnapshot}
                     />
+                    {managedImport.dialog}
                   </WebShellCustomizationProvider>
                 </div>
               )}
