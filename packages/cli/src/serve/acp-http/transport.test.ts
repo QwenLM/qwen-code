@@ -12027,9 +12027,15 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         await expect(list(84, 'active')).resolves.toMatchObject({
           result: { sessions: [] },
         });
-        await expect(list(85, 'archived')).resolves.toMatchObject({
-          result: { sessions: [] },
-        });
+        // The legacy archived row is never deleted, so it is the only row left
+        // and it still carries no archivedAt.
+        const finalFrame = (await list(85, 'archived')) as {
+          result: { sessions: Array<Record<string, unknown>> };
+        };
+        expect(finalFrame.result.sessions).toMatchObject([
+          { sessionId: legacyId },
+        ]);
+        expect(finalFrame.result.sessions[0]).not.toHaveProperty('archivedAt');
         reader.close();
       });
     });

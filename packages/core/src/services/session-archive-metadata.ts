@@ -581,6 +581,8 @@ async function publishGenerationFile(
       ) {
         assertCanCommit();
         try {
+          // No temp file + fsync here: on filesystems without hard links this
+          // keeps the exclusive create but not the crash-durability guarantee.
           await fs.writeFile(targetPath, content, {
             encoding: 'utf8',
             flag: 'wx',

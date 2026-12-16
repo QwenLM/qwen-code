@@ -89,7 +89,14 @@ describe('session-archive-metadata stale-lock takeover', () => {
     nodeFs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('preserves the peer write when the displaced holder resumes before the stale lock is removed', async () => {
+  it('preserves the peer write when the displaced holder resumes before the stale lock is removed', async (ctx) => {
+    // Aging the lock means back-dating its mtime, which on APFS also rewrites
+    // birthtime. The holder's identity fence compares birthtimeNs, so on macOS
+    // it rejects before reaching link() and this handoff cannot be staged.
+    if (process.platform === 'darwin') {
+      ctx.skip();
+      return;
+    }
     const holderId = makeUuid('1001');
     const peerId = makeUuid('1002');
     const holderTs = '2026-11-25T10:00:00.000Z';
