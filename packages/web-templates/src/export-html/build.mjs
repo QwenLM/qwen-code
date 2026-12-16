@@ -407,7 +407,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // (component CSS 1,993,022, separate). The Split View slice 2 interactive
 // catalogs remain transcript-stubbed, third-party inputs are unchanged and
 // FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_661;
+// Merging latest main 7ee86c378e30 adds 14 bytes from the archived-sessions
+// Arabic transcript stub (#20938), measuring 2,159,675 injected JS bytes
+// (component CSS 1,994,617, separate). Third-party inputs are unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes; re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_675;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
