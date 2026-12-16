@@ -427,10 +427,6 @@ export class ToolRegistry {
     }));
   }
 
-  /**
-   * Registers a tool definition.
-   * @param tool - The tool object containing schema and execution logic.
-   */
   private mcpToolsVersion = 0;
 
   /**
@@ -443,6 +439,10 @@ export class ToolRegistry {
     return this.mcpToolsVersion;
   }
 
+  /**
+   * Registers a tool definition.
+   * @param tool - The tool object containing schema and execution logic.
+   */
   registerTool(tool: AnyDeclarativeTool): void {
     if (this.refusesHostTool(tool.name)) return;
     if (

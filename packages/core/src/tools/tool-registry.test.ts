@@ -1304,8 +1304,16 @@ describe('ToolRegistry', () => {
         'discoverAllMcpTools',
       ).mockResolvedValue();
       const source = new ToolRegistry(config);
-      source.registerTool(mcp('slack', 'send_message'));
+      const command = new DiscoveredTool(config, 'command', 'A command', {});
+      source.registerTool(command);
       let seen = toolRegistry.getMcpToolsVersion();
+      toolRegistry.copyDiscoveredToolsFrom(source);
+      expect(toolRegistry.getTool(command.name)).toBe(command);
+      expect(toolRegistry.getMcpToolsVersion()).toBe(seen);
+      await toolRegistry.discoverMcpTools();
+      expect(toolRegistry.getMcpToolsVersion()).toBe(seen);
+
+      source.registerTool(mcp('slack', 'send_message'));
       toolRegistry.copyDiscoveredToolsFrom(source);
       expect(toolRegistry.getMcpToolsVersion()).toBeGreaterThan(seen);
 
