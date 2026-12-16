@@ -14,7 +14,7 @@ import {
   type ManagedSessionDurableRef,
   type ManagedSessionKey,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { HostedChildRunSession } from './hosted-child-run-session.js';
 import {
   HostedWorkspaceBroker,

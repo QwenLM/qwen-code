@@ -444,7 +444,18 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // plus this PR's restart-recovery dismissal keys measures 2,159,098 injected
 // JS bytes on both Node 22.23.4 and 26.12.1 (component CSS 1,989,262), +2,535
 // over the 2,156,563 row above. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_098;
+// Merging the model-hover-effort branch on top of that baseline measures
+// 2,159,505 injected JS bytes (+1,918 bytes from the added reasoning.effort.*
+// keys in the EN/ZH-CN/AR i18n catalogs inlined into transcript; third-party
+// inputs unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Re-track with the
+// same 713 / 1,713 margins.
+// Merging main 775bbd39b7e7 (the 2,159,505 model-hover-effort row) on top of
+// the 2,159,098 row plus this PR's restart-recovery dismissal keys measures
+// 2,160,152 injected JS bytes on both Node 22.23.4 and 26.12.1 (component CSS
+// 1,994,617), +647 over the 2,159,505 row above. The four dismissal keys
+// remain this PR's catalog delta in the document entry and
+// FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_152;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
