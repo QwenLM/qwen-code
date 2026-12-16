@@ -26,6 +26,7 @@ import type {
   DaemonExtensionDetails,
 } from './extension-status-types.js';
 import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
+import type { DaemonHostMemorySnapshot } from './host-memory-types.js';
 import type { DaemonWorkspaceRemovalActivity } from './workspace-removal-types.js';
 
 export type {
@@ -675,6 +676,7 @@ export interface DaemonGitHubPullRequestsQuery {
   search?: string;
   limit?: number;
   refresh?: boolean;
+  signal?: AbortSignal;
 }
 
 /** Response from `GET /workspaces/:workspace/github/prs`. */
@@ -684,6 +686,8 @@ export interface DaemonGitHubPullRequestList {
   /** `false` when the workspace is not a git repository. */
   available: boolean;
   pullRequests: DaemonGitHubPullRequest[];
+  /** Epoch milliseconds when the list was fetched from GitHub. */
+  fetchedAt?: number;
   truncated?: boolean;
   limit?: number;
 }
@@ -1242,6 +1246,7 @@ export interface DaemonStatusReport {
       };
     };
     diskSpace?: DaemonDiskSpaceSnapshot;
+    hostMemory?: DaemonHostMemorySnapshot;
     channel: DaemonStatusChannelSnapshot;
     // Mirrors the daemon's ChannelWorkerSnapshot. `state` and `signal` are
     // widened to string to avoid coupling the wire type to the daemon's unions.
@@ -3537,6 +3542,7 @@ export interface DaemonWorkspaceToolsStatus {
 
 export interface DaemonSessionContextStatus {
   v: 1;
+  modelSwitchGuard?: { workspaceCwd: string; token: string };
   sessionId: string;
   workspaceCwd: string;
   state: DaemonSessionState;
