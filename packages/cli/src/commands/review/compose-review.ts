@@ -766,7 +766,7 @@ export function renderDeferredEntry(entry: DeferredEntry): string {
  * model-written with no length cap — one such entry stalled a measured
  * probe for seconds at 80k characters.
  */
-function collapseToLine(text: string): string {
+export function collapseToLine(text: string): string {
   return text
     .split(/\r\n?|\n/)
     .map((seg) => seg.trim())

@@ -73,6 +73,7 @@ import {
 } from './lib/receipt.js';
 import {
   ENTRY_FENCE_DELIMITER_RE,
+  collapseToLine,
   composeReview,
   normalizeSeverityFloor,
   tryIngestBodyCriticals,
@@ -125,6 +126,7 @@ import {
   SUGGESTION_PREFIX,
   carriedClaimLine,
   countInlineFindings,
+  markerStrippedBody,
   readClaimHead,
   severityOf,
 } from './lib/inline-counts.js';
@@ -235,16 +237,57 @@ function isDiffLine(n: unknown): n is number {
   return typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
 }
 
+/** A line that is nothing but a label introducing the block beneath it. */
+const BARE_LABEL_RE = /^.{1,40}[:：]$/;
+
 /**
- * The body-Critical entry an Aone-unanchorable comment relocates as:
- * `path:line — <claim>` — the attribution the inline anchor carried, kept.
- * Single-line by construction (the claim is one line, and the path guard
- * below keeps the prefix one), so compose-review's one-line entry
- * ingestion carries it as-is.
+ * A comment body's prose with every fenced code block dropped — the shape
+ * the 422 recovery's body-Critical entry carries. `ingestEntryList` refuses
+ * an entry holding a fence delimiter, and the fenced witness output and
+ * suggestion code are not a body entry's to carry; the prose around them is
+ * exactly what posting.md requires the entry to keep. A bare label line
+ * introducing a dropped block (`Witness:`) goes with it, or it dangles in
+ * front of the prose that follows. An unclosed fence drops the rest of the
+ * body — the safe direction, since no code reaches the posted line.
  */
-function relocatedAoneCriticalEntry(
+function withoutFencedBlocks(text: string): string {
+  const kept: string[] = [];
+  let fenced = false;
+  for (const line of text.split(/\r\n?|\n/)) {
+    // `.trim()` mirrors the fence refusal this exists to satisfy.
+    if (!ENTRY_FENCE_DELIMITER_RE.test(line.trim())) {
+      if (!fenced) kept.push(line);
+      continue;
+    }
+    if (!fenced && BARE_LABEL_RE.test(kept.at(-1)?.trim() ?? '')) {
+      kept.pop();
+    }
+    fenced = !fenced;
+  }
+  return kept.join('\n');
+}
+
+/**
+ * The body-Critical entry an unanchorable comment relocates as:
+ * `<claim> — path:line` — the attribution the inline anchor carried, kept.
+ * Single-line by construction (the path guard below keeps the attribution
+ * one, and the recovery prose is folded), so compose-review's one-line
+ * entry ingestion carries it as-is.
+ *
+ * Two channels, which posting.md separates. An Aone target performs no
+ * server-side anchor validation, so `submit` validates the anchors itself
+ * and rebuilds the entry from the claim line alone — a channel structurally
+ * too narrow for the finding's fix-side sentences. The 422 recovery
+ * (`recovered422`) re-composes a GitHub post whose inline anchor GitHub
+ * refused, and there this entry is the finding's SOLE published copy, so it
+ * carries the whole marker-stripped prose instead: the description
+ * continuation and the fix-constraint and fix-witness sentences survive.
+ * bodyCriticals is the one entry channel compose quotes as-is and leaves
+ * unbounded, so the length needs no cap of its own.
+ */
+function relocatedCriticalEntry(
   c: ReviewComment,
-  includeRangeAndSide = false,
+  recovered422 = false,
 ): string {
   // The body arrives footer-appended — strip the canonical footer FIRST,
   // or an empty claim line lets the extraction fall THROUGH into the
@@ -268,6 +311,18 @@ function relocatedAoneCriticalEntry(
   // instead of posting dangling or raw.
   const visible =
     claim !== null && !ENTRY_FENCE_DELIMITER_RE.test(claim) ? claim : null;
+  // The recovery channel's fuller copy of the finding, folded onto the same
+  // one line. `claim === ''` is a body opening as an indented code block —
+  // prose the fold would flatten into a meaningless run, so that shape keeps
+  // the placeholder fallback it has always had. The footer strip runs again
+  // AFTER the fold: the folded line is the shape that posts, and a fold can
+  // expose a trailing footer the multi-line strip kept.
+  const prose =
+    body === null || !recovered422 || claim === ''
+      ? ''
+      : stripReviewFooterLine(
+          collapseToLine(withoutFencedBlocks(markerStrippedBody(body) ?? '')),
+        );
   // The shape gate admits ANY non-empty string path, and the one-line
   // channel cannot carry a hostile one: a newline collapses into a
   // garbled attribution, a line-leading fence delimiter trips compose's
@@ -288,14 +343,14 @@ function relocatedAoneCriticalEntry(
   // a `path:line — ` prefix there would silently strip the id and
   // renumber a carried finding as new. The attribution rides behind the
   // claim instead.
-  const location = includeRangeAndSide
+  const location = recovered422
     ? `${path}:${
         c.start_line !== undefined && c.start_line !== c.line
           ? `${c.start_line}-${c.line}`
           : c.line
       }${c.side === 'LEFT' ? ' (old side)' : ''}`
     : `${path}:${c.line}`;
-  let entry = `${visible || 'finding'} — ${location}`;
+  let entry = `${prose || visible || 'finding'} — ${location}`;
   // The guards above enumerate the hostile shapes this builder knows, but
   // the entrance space is unbounded model text. Compose's own ingestion
   // is the AUTHORITY on what the one-line channel carries — validate the
@@ -1594,7 +1649,7 @@ function submit(
         }
         const at = `${c.path}:${c.line}`;
         if (sev === 'critical') {
-          relocated.push(relocatedAoneCriticalEntry(c));
+          relocated.push(relocatedCriticalEntry(c));
           disclosures.push(
             `  relocated into the summary body: ${at} — ` +
               `${verdicts[i]?.reason ?? 'unanchorable'}`,
@@ -2559,7 +2614,7 @@ function submit(
       if (preIndex === undefined || comment === undefined) continue;
       invalidPreIndices.add(preIndex);
       if (severityOf(comment) === 'critical') {
-        relocatedCriticals.push(relocatedAoneCriticalEntry(comment, true));
+        relocatedCriticals.push(relocatedCriticalEntry(comment, true));
       } else {
         discardedSuggestions++;
       }

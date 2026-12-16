@@ -328,6 +328,94 @@ describe('COMMENT-only HTTP 422 anchor recovery and carried-ID accounting', () =
     },
   );
 
+  it('keeps the description and fix-side sentences of a relocated Critical', () => {
+    const reviewedCommit = 'a'.repeat(40);
+    const baseCommit = 'b'.repeat(40);
+    const snapshot = {
+      state: 'open',
+      base: { sha: baseCommit },
+      head: { sha: reviewedCommit },
+      changed_files: 1,
+      additions: 1,
+      deletions: 1,
+    };
+    const diff = [
+      'diff --git a/dropdown.tsx b/dropdown.tsx',
+      '--- a/dropdown.tsx',
+      '+++ b/dropdown.tsx',
+      '@@ -40 +40 @@',
+      '-old',
+      '+replacement',
+    ].join('\n');
+    ghApiMock.mockReturnValueOnce(snapshot).mockReturnValueOnce(snapshot);
+    ghRawMock.mockReturnValueOnce(diff);
+    ghMock
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('422'), {
+          stderr: 'gh: Unprocessable Entity (HTTP 422)\n',
+        });
+      })
+      .mockReturnValueOnce(JSON.stringify({ id: 503 }));
+
+    runSubmit(
+      submitArgs({
+        review: writeFixture(
+          `review-${seq++}.json`,
+          forkDraft({
+            commit_id: reviewedCommit,
+            comments: [
+              {
+                path: 'dropdown.tsx',
+                line: 211,
+                body: [
+                  '**[Critical]** Selection state leaks across rows.',
+                  'Closing the menu keeps the old row selected.',
+                  '',
+                  'Witness:',
+                  '```',
+                  'FAIL selection.test.tsx',
+                  '```',
+                  '',
+                  '```suggestion',
+                  'SECRET_SUGGESTION_CODE_XYZ',
+                  '```',
+                  '',
+                  'Fix constraint: keep `MAX_ROWS = 50` at `dropdown.tsx:12`.',
+                  'Fix witness: remove the guard and `dropdown` reds.',
+                  '',
+                  '_— qwen3.7-max via Qwen Code /review_',
+                ].join('\n'),
+              },
+            ],
+            state: { suggestionsDiscarded: 0, modelId: 'qwen3.7-max' },
+          }),
+        ),
+      }),
+      '0.29.6',
+      { attribution: true },
+    );
+
+    expect(ghMock).toHaveBeenCalledTimes(2);
+    const sent = JSON.parse(ghMock.mock.calls[1][0] as string);
+    expect(sent.comments).toEqual([]);
+    // The relocated entry is the finding's sole published copy, so the
+    // description continuation survives beside the claim, and the fix
+    // witness still closes the entry ahead of the attribution — with the
+    // constraint before it, as posting.md orders the two.
+    expect(sent.body).toContain(
+      'Selection state leaks across rows. ' +
+        'Closing the menu keeps the old row selected. ' +
+        'Fix constraint: keep `MAX_ROWS = 50` at `dropdown.tsx:12`. ' +
+        'Fix witness: remove the guard and `dropdown` reds. ' +
+        '— dropdown.tsx:211',
+    );
+    // The fenced blocks the one-line channel cannot carry stay out of the
+    // body, and so does the label that introduced the dropped witness.
+    expect(sent.body).not.toContain('SECRET_SUGGESTION_CODE_XYZ');
+    expect(sent.body).not.toContain('FAIL selection.test.tsx');
+    expect(sent.body).not.toContain('Witness: Fix constraint');
+  });
+
   it('recovers moved anchors even in salvage mode when PR head has moved past commit_id', () => {
     const reviewedCommit = 'a'.repeat(40);
     const newerHead = 'c'.repeat(40);
