@@ -114,6 +114,7 @@ describe('loadDaemonVoiceContext', () => {
       skipLoadEnvironment: true,
       skipWorkspaceSettings: false,
       workspaceTrusted: true,
+      preserveInvalidWorkspaceSettings: true,
     });
   });
 
@@ -181,6 +182,7 @@ describe('loadDaemonVoiceContext', () => {
       skipLoadEnvironment: true,
       skipWorkspaceSettings: true,
       workspaceTrusted: false,
+      preserveInvalidWorkspaceSettings: true,
     });
   });
 });

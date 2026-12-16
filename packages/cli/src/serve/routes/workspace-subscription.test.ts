@@ -341,6 +341,7 @@ it('selects the account model using global settings only', async () => {
     skipLoadEnvironment: true,
     skipWorkspaceSettings: true,
     workspaceTrusted: true,
+    preserveInvalidWorkspaceSettings: true,
   });
   expect(persistSettings).not.toHaveBeenCalled();
   expect(reloadModelProviders).not.toHaveBeenCalled();

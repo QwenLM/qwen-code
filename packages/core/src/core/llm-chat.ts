@@ -248,6 +248,7 @@ import { isAgentEnvelopeContent } from '../agents/session-agents/envelope.js';
 import {
   clearApiHistoryDirectoryContext,
   isApiHistoryDirectoryContext,
+  markApiHistoryDeliveredNotificationTurn,
 } from '../utils/api-history-metadata.js';
 
 export { InvalidStreamError };
@@ -746,6 +747,12 @@ export interface LlmChatSendOptions {
   ledgerTurnKey?: string;
   /** Internal identity for the user prompt added to model history. */
   promptId?: string;
+  /**
+   * Marks the pushed user entry as an admitted notification turn that was
+   * actually sent to the model, so live recovery does not trim it as a cold
+   * pre-admission notification record.
+   */
+  deliveredNotificationTurn?: boolean;
   /**
    * The consumer retracts already-delivered output when a retry restarts, so
    * a cut that already delivered content replays the original request instead
@@ -4181,6 +4188,9 @@ export class LlmChat {
 
         // Compression derives prompt ids before the user content is pushed.
         markApiHistoryPrompt(userContent, options?.promptId);
+        if (options?.deliveredNotificationTurn) {
+          markApiHistoryDeliveredNotificationTurn(userContent);
+        }
         if (exactRoute || (isHardTier && !shouldForceFromHard)) {
           compressionInfo = {
             originalTokenCount: effectiveTokens,
