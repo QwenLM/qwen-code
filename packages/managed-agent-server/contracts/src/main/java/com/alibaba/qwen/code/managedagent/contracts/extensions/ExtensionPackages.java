@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionP
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -33,9 +34,16 @@ public interface ExtensionPackages {
             return new PinMetadata(resolved.descriptor(), resolved.settings());
         }
     }
-    default boolean supportsSignedDownload() { return false; }
-    default PreparedPackage resolveExternalPin(String tenant, String workspace, Pin pin) throws IOException {
-        return resolvePin(tenant, workspace, pin);
+    default Map<String, PinMetadata> resolvePinMetadataBatch(
+            String tenant, String workspace, List<Pin> pins) throws IOException {
+        Map<String, PinMetadata> result = new LinkedHashMap<>();
+        for (Pin pin : pins) {
+            PinMetadata meta = resolvePinMetadata(tenant, workspace, pin);
+            if (meta != null) {
+                result.put(pin.extensionId(), meta);
+            }
+        }
+        return result;
     }
 
     record PinMetadata(Package descriptor, Map<String, String> settings) {
@@ -45,20 +53,8 @@ public interface ExtensionPackages {
         }
     }
 
-    sealed interface PreparedPackage extends AutoCloseable permits ResolvedPackage, SignedPackage {
-        Package descriptor();
-        Map<String, String> settings();
-        @Override void close();
-    }
-
-    record SignedPackage(Package descriptor, ExtensionArchives.SignedDownload download, Map<String, String> settings)
-            implements PreparedPackage {
-        @Override public void close() { }
-        @Override public String toString() { return "SignedPackage[descriptor=" + descriptor + ", settings=redacted]"; }
-    }
-
     public record ResolvedPackage(Package descriptor, ExtensionArchives.Archive archiveLease, Map<String, String> settings)
-            implements PreparedPackage {
+            implements AutoCloseable {
         public Path archive() { return archiveLease.path(); }
         @Override public void close() { archiveLease.close(); }
         @Override

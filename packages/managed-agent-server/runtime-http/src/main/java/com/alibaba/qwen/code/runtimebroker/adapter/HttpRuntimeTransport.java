@@ -3,7 +3,6 @@ package com.alibaba.qwen.code.runtimebroker.adapter;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONReader;
 import com.alibaba.fastjson2.JSONWriter;
-import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives.SignedDownload;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
@@ -421,7 +420,13 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                                 attestationCache.entrySet().removeIf(
                                         entry -> entry.getValue().expiresAtNanos() - nowNanos <= 0L);
                                 if (attestationCache.size() >= MAX_ATTESTATION_CACHE_ENTRIES) {
-                                    attestationCache.clear();
+                                    int toRemove = MAX_ATTESTATION_CACHE_ENTRIES / 4;
+                                    var keys = attestationCache.keySet().iterator();
+                                    while (toRemove > 0 && keys.hasNext()) {
+                                        keys.next();
+                                        keys.remove();
+                                        toRemove--;
+                                    }
                                 }
                             }
                             attestationCache.put(cacheKey, new CachedAttestation(
@@ -1770,7 +1775,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             return CompletableFuture.failedFuture(unavailable(error));
         }
         return sendExtensionPackage(request.header("Content-Type", "application/gzip").PUT(body),
-                runtime.getLease(), digest, "PUT");
+                runtime.getLease(), digest);
     }
 
     @Override
@@ -1853,54 +1858,6 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 + Base64.getEncoder().encodeToString(DigestUtils.sha256(encoded));
     }
 
-    @Override
-    public CompletionStage<Boolean> supportsExtensionFetch(RuntimeBindingRecord runtime) {
-        var builder = extensionPackageRequest(runtime.getLease(), "fetch-capability").timeout(requestTimeout);
-        tracer.inject(builder::header);
-        var request = builder.method("HEAD", HttpRequest.BodyPublishers.noBody()).build();
-        CompletableFuture<HttpResponse<BoundedBody>> exchange = Objects.requireNonNull(
-                adapter.sendAsync(request, BODY_LIMIT_BYTES, WorkerHttpAdapter.PhaseObserver.NOOP),
-                "HTTP adapter returned no exchange future");
-        var result = exchange.orTimeout(requestTimeout.toMillis(), TimeUnit.MILLISECONDS)
-                .handle((response, error) -> {
-                    if (error != null) {
-                        Throwable cause = unwrap(error);
-                        if (cause instanceof RuntimeBrokerException failure) {
-                            throw failure;
-                        }
-                        throw unavailable(cause);
-                    }
-                    int status = response.statusCode();
-                    if (status == 404 || status == 405) {
-                        return false;
-                    }
-                    if (status != 204) {
-                        throw failure(status);
-                    }
-                    if (response.body().overflow() || response.body().bytes().length != 0
-                            || !response.headers().allValues("X-Qwen-Managed-Extension-Fetch").equals(List.of("1"))) {
-                        throw protocol("Invalid extension fetch capability response.");
-                    }
-                    return true;
-                });
-        result.whenCompleteAsync((value, error) -> {
-            if (error != null || result.isCancelled()) {
-                exchange.cancel(true);
-            }
-        });
-        return result;
-    }
-
-    @Override
-    public CompletionStage<Map<String, Object>> fetchExtensionPackage(RuntimeBindingRecord runtime,
-            String digest, SignedDownload download) {
-        var request = extensionPackageRequest(runtime, digest, "/fetch");
-        byte[] descriptor = encodeToolRequest(Map.of("signedGetUrl", download.signedGetUrl().toASCIIString(),
-                "expectedBytes", download.expectedBytes()), 16 * 1024);
-        return sendExtensionPackage(request.header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofByteArray(descriptor)), runtime.getLease(), digest, "POST");
-    }
-
     private HttpRequest.Builder extensionPackageRequest(RuntimeBindingRecord runtime, String digest, String suffix) {
         if (runtime == null || runtime.getLease() == null || digest == null
                 || !EXTENSION_DIGEST_PATTERN.matcher(digest).matches()) {
@@ -1921,13 +1878,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     }
 
     private CompletionStage<Map<String, Object>> sendExtensionPackage(HttpRequest.Builder requestBuilder,
-            RuntimeLease lease, String digest, String method) {
+            RuntimeLease lease, String digest) {
         Executor inCaller = tracer.inCurrentContext();
         ManagedTracer.SpanHandle span = tracer.spanBuilder("managed_agent.runtime.worker_call")
                 .kind(ManagedTracer.SpanKind.CLIENT)
-                .attribute("http.request.method", method)
-                .attribute("http.route", ManagedExtensionProtocol.PATH + "/packages/{digest}"
-                        + ("POST".equals(method) ? "/fetch" : ""))
+                .attribute("http.request.method", "PUT")
+                .attribute("http.route", ManagedExtensionProtocol.PATH + "/packages/{digest}")
                 .attribute("managed_agent.runtime.lease_id", lease.getLeaseId())
                 .startDetached();
         CompletableFuture<HttpResponse<BoundedBody>> exchange;

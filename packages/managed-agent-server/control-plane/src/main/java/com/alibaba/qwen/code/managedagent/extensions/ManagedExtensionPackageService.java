@@ -32,7 +32,6 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
@@ -452,8 +451,8 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         JsonNode descriptor = json.readTree(cached.descriptorJson());
         return publishPreparedSource(tenant, actor, workspace, operationId, requestDigest, command,
                 reference, sourceDigest, descriptor, sessionDefault,
-                () -> archives.put(tenant, workspace, descriptor.path("packageDigest").asText(),
-                        new ByteArrayInputStream(cached.archiveBytes())));
+                () -> archives.putVerified(tenant, workspace, descriptor.path("packageDigest").asText(),
+                        cached.archiveBytes()));
     }
 
     private CompiledSourceArtifact cachedCompiledArtifact(CompiledSourceKey key) {
@@ -998,16 +997,24 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
     }
 
     @Override
-    public boolean supportsSignedDownload() { return archives.supportsSignedDownload(); }
-
-    @Override
-    public PreparedPackage resolveExternalPin(String tenant, String workspace, Pin pin) throws IOException {
-        Package saved = repository.get(tenant, workspace, pin);
-        var download = archives.signedDownload(tenant, workspace, pin.packageDigest(), saved.byteLength());
-        if (download.isPresent()) {
-            return new SignedPackage(saved, download.get(), pinSettings(tenant, workspace, pin));
+    public Map<String, PinMetadata> resolvePinMetadataBatch(
+            String tenant, String workspace, List<Pin> pins) {
+        if (pins.isEmpty()) {
+            return Map.of();
         }
-        return stagedPin(tenant, workspace, pin, saved);
+        if (pins.size() == 1) {
+            Pin only = pins.getFirst();
+            return Map.of(only.extensionId(), resolvePinMetadata(tenant, workspace, only));
+        }
+        Map<String, Package> descriptors = repository.getAll(tenant, workspace, pins);
+        Map<String, Map<String, String>> settings = repository.settingsValuesBatch(tenant, workspace, pins);
+        Map<String, PinMetadata> result = new LinkedHashMap<>();
+        for (Pin pin : pins) {
+            result.put(pin.extensionId(), new PinMetadata(
+                    descriptors.get(pin.extensionId()),
+                    settings.getOrDefault(pin.extensionId(), Map.of())));
+        }
+        return result;
     }
 
     private ResolvedPackage stagedPin(String tenant, String workspace, Pin pin, Package saved) throws IOException {

@@ -53,6 +53,14 @@ function makeMockConfig(sidecarPath: string): Config {
   } as unknown as Config;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 const sample: WorktreeSession = {
   slug: 'my-feature',
   worktreePath: '/repo/.qwen/worktrees/my-feature',
@@ -173,81 +181,55 @@ describe('useWorktreeSession', () => {
   it('does not let a late older read publish an active worktree over a retained binding', async () => {
     await writeWorktreeSession(sidecarPath, sample);
     const readActual = WorktreeSessionService.readWorktreeSession;
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
-    // Only the mount read is held. Every read issued after the retained
-    // binding exists must publish immediately: holding those too makes the
-    // outcome depend on when the directory watcher happens to deliver the
-    // retained write (macOS coalesces such events), not on the older-read
-    // guard this case is about.
-    const read = vi
-      .spyOn(WorktreeSessionService, 'readWorktreeSession')
-      .mockImplementation(async (filePath, options) => {
-        const invocation = read.mock.calls.length;
-        const observed = await readActual(filePath, options);
-        if (invocation === 1) {
-          await firstGate;
-        }
-        return observed;
-      });
-
-    let notifyWatcherBlocked!: () => void;
-    let releaseWatcher!: () => void;
-    const watcherBlocked = new Promise<void>((resolve) => {
-      notifyWatcherBlocked = resolve;
-    });
-    const watcherReleased = new Promise<void>((resolve) => {
-      releaseWatcher = resolve;
-    });
+    const firstRead = deferred<WorktreeSession | null>();
+    const releaseFirst = deferred<void>();
+    const watcherBlocked = deferred<void>();
+    const releaseWatcher = deferred<void>();
     watcherGate.active = {
       directory: path.dirname(sidecarPath),
-      started: notifyWatcherBlocked,
-      release: watcherReleased,
+      started: watcherBlocked.resolve,
+      release: releaseWatcher.promise,
     };
-
-    try {
-      const config = makeMockConfig(sidecarPath);
-      const { result } = renderHook(() => useWorktreeSession(config));
-      await vi.waitFor(() => {
-        expect(read).toHaveBeenCalledOnce();
+    const read = vi
+      .spyOn(WorktreeSessionService, 'readWorktreeSession')
+      .mockImplementationOnce(async (filePath, options) => {
+        const observed = await readActual(filePath, options);
+        firstRead.resolve(observed);
+        await releaseFirst.promise;
+        return observed;
       });
-      await watcherBlocked;
+    const { result, unmount } = renderHook(() =>
+      useWorktreeSession(makeMockConfig(sidecarPath)),
+    );
+    try {
+      await watcherBlocked.promise;
+      expect(await firstRead.promise).toEqual(sample);
 
-      // Release watcher setup only now, so its read observes the retained
-      // binding and publishes the null state the older read must not beat.
+      const retained = {
+        archiveKey: 'session.1.1.worktree-snapshot.tar.gz',
+      };
       await writeWorktreeSession(sidecarPath, {
         ...sample,
-        worktreeRemoved: {
-          archiveKey: 'session.1.1.worktree-snapshot.tar.gz',
-        },
+        worktreeRemoved: retained,
       });
-      releaseWatcher();
-      await vi.waitFor(() => {
-        expect(read.mock.calls.length).toBeGreaterThanOrEqual(2);
-      });
-      const laterReads = await Promise.all(
-        read.mock.results.slice(1).map((entry) => entry.value),
-      );
-      expect(
-        laterReads[laterReads.length - 1]?.worktreeRemoved?.archiveKey,
-      ).toBe('session.1.1.worktree-snapshot.tar.gz');
-      await vi.waitFor(() => {
-        expect(result.current).toBeNull();
-      });
-
-      releaseFirst();
       await act(async () => {
+        releaseWatcher.resolve();
+        await vi.waitFor(() => {
+          expect(read.mock.calls.length).toBeGreaterThanOrEqual(2);
+        });
+        const refreshed = await read.mock.results[1]!.value;
+        expect(refreshed?.worktreeRemoved).toEqual(retained);
+      });
+      expect(result.current).toBeNull();
+      await act(async () => {
+        releaseFirst.resolve();
         await read.mock.results[0]!.value;
       });
       expect(result.current).toBeNull();
-      await expect(fs.readFile(sidecarPath, 'utf8')).resolves.toContain(
-        'session.1.1.worktree-snapshot.tar.gz',
-      );
     } finally {
-      releaseFirst();
-      releaseWatcher();
+      unmount();
+      releaseWatcher.resolve();
+      releaseFirst.resolve();
       watcherGate.active = undefined;
       read.mockRestore();
     }

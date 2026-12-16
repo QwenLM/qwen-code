@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.runtimebroker;
 
-import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives.SignedDownload;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 
 import java.nio.file.Path;
@@ -21,13 +20,6 @@ public interface WorkspacePhysicalTransport extends RuntimeTransport {
     default CompletionStage<Set<String>> probeExtensionPackages(
             RuntimeBindingRecord runtime, Collection<String> digests, boolean prematerialize) {
         return CompletableFuture.completedFuture(Set.of());
-    }
-    default CompletionStage<Boolean> supportsExtensionFetch(RuntimeBindingRecord runtime) {
-        return CompletableFuture.completedFuture(false);
-    }
-    default CompletionStage<Map<String, Object>> fetchExtensionPackage(RuntimeBindingRecord runtime, String digest, SignedDownload download) {
-        return CompletableFuture.failedFuture(new RuntimeBrokerException(501, "extension_package_fetch_unsupported",
-                "Runtime transport does not support extension archive fetch.", false));
     }
 
     public CompletionStage<Map<String, Object>> extensionControl(RuntimeBindingRecord runtime, String harnessSessionId,

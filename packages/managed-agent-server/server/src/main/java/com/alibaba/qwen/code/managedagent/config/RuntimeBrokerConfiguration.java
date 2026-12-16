@@ -165,7 +165,7 @@ public class RuntimeBrokerConfiguration {
     // The composer command surface is servlet-only: UserShellController is the
     // sole consumer and the terminal relay it shells through is published by
     // TerminalWebSocketConfig, which only the servlet configuration imports.
-    // Non-web embeds (EmbeddedManagedAgentBootstrap, control-plane contexts)
+    // Non-web embeds (starter imports, control-plane contexts)
     // must keep booting with the Broker on but no terminal endpoint.
     @Bean
     @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",

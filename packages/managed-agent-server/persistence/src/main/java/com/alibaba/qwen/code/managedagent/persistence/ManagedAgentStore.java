@@ -216,7 +216,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
-    @Transactional(readOnly = true)
     public Optional<List<String>> externalPackageChildMcpServers(SessionRecord session, RuntimeBindingRecord binding,
             List<Map<String, Object>> packages) {
         return sessionPolicies.externalPackageChildMcpServers(session, binding, packages);

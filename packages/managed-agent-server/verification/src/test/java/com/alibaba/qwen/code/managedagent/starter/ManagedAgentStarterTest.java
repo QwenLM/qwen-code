@@ -1,12 +1,15 @@
 package com.alibaba.qwen.code.managedagent.starter;
 
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentConfiguration;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration;
 import org.springframework.boot.autoconfigure.task.TaskSchedulingAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.web.bind.annotation.RestController;
 
 import javax.sql.DataSource;
@@ -14,7 +17,6 @@ import javax.sql.DataSource;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ManagedAgentStarterTest {
     private ApplicationContextRunner runner() {
@@ -50,17 +52,32 @@ class ManagedAgentStarterTest {
     }
 
     @Test
-    void validationOnlyDefersAnEmptyCatalogFailureWithoutCreatingTables() {
+    void coexistsWithExplicitManagedAgentConfigurationImport() {
+        runner().withUserConfiguration(ExplicitHostImport.class)
+                .withPropertyValues(
+                        "qwen.managed-agent.enabled=true",
+                        "qwen.managed-agent.datasource.url=" + url())
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean(ManagedAgentService.class)).isNotNull();
+                });
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @Import(ManagedAgentConfiguration.class)
+    static class ExplicitHostImport {
+    }
+
+    @Test
+    void validationOnlyRejectsAnEmptyCatalogWithoutCreatingTables() {
         String url = url();
         runner().withPropertyValues(
                 "qwen.managed-agent.enabled=true",
                 "qwen.managed-agent.schema.initialize-enabled=false",
                 "qwen.managed-agent.datasource.url=" + url)
                 .run(context -> {
-                    assertThat(context).hasNotFailed();
-                    assertThatThrownBy(() -> context.getBean(ManagedAgentService.class)
-                            .getPublicSession("tenant", "owner", "missing"))
-                            .isInstanceOf(IllegalStateException.class)
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
                             .hasStackTraceContaining("Managed schema validation failed");
                 });
         try (var connection = java.sql.DriverManager.getConnection(url, "", "");

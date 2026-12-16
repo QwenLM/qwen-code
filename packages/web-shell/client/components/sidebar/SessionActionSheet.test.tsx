@@ -447,10 +447,11 @@ describe('SessionActionSheet', () => {
     expect(sheet).not.toBeNull();
     expect(sheet.style.touchAction).toBe('pan-y');
 
-    act(() => {
+    await act(async () => {
       sheet.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
       );
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     expect(

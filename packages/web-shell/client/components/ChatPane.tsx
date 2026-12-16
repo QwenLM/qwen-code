@@ -438,8 +438,8 @@ export function ChatPane({
     askUserFreeTextLabel,
     onRefreshModels,
     allowedApprovalModes,
-    artifactsProvider,
     backendCapabilities,
+    artifactsProvider,
   } = useWebShellCustomization();
   const backendCaps = useMemo(
     () => resolveWebShellBackendCapabilities(backendCapabilities),

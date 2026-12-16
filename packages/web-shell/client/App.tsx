@@ -1532,10 +1532,10 @@ export interface WebShellProps {
    */
   messageTurnOutputs?: readonly TurnOutputKind[];
   filterArtifact?: ArtifactFilter;
-  /** Optional transport-agnostic artifact provider replacing daemon `actions.loadArtifacts()`. */
-  artifactsProvider?: WebShellCustomization['artifactsProvider'];
   /** Optional backend capability gates and compression override for custom session adapters. */
   backendCapabilities?: WebShellCustomization['backendCapabilities'];
+  /** Optional transport-agnostic artifact provider replacing daemon `actions.loadArtifacts()`. */
+  artifactsProvider?: WebShellCustomization['artifactsProvider'];
   /** Imperative handle for externally opening WebShell surfaces. */
   shellRef?: React.Ref<WebShellApi>;
   /**
@@ -3764,8 +3764,8 @@ export function App({
   onContextUsageOpen,
   messageTurnOutputs,
   filterArtifact,
-  artifactsProvider,
   backendCapabilities,
+  artifactsProvider,
   shellRef,
   composerToolbarActions,
   hostOwnsAddMenu = false,
@@ -4143,8 +4143,8 @@ export function App({
       modelPicker,
       allowedApprovalModes,
       artifact,
-      artifactsProvider,
       backendCapabilities,
+      artifactsProvider,
       filterArtifact,
       hostOwnsArtifactPreview,
       askUserFreeTextLabel,
@@ -4189,8 +4189,8 @@ export function App({
       modelPicker,
       allowedApprovalModes,
       artifact,
-      artifactsProvider,
       backendCapabilities,
+      artifactsProvider,
       filterArtifact,
       hostOwnsArtifactPreview,
       askUserFreeTextLabel,

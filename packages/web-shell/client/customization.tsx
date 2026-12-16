@@ -891,10 +891,10 @@ export interface WebShellCustomization {
   allowedApprovalModes?: readonly WebShellApprovalMode[];
   filterArtifact?: ArtifactFilter;
   artifact?: WebShellArtifactCustomization;
-  /** Optional transport-agnostic artifact provider replacing daemon `actions.loadArtifacts()`. */
-  artifactsProvider?: WebShellArtifactsProvider;
   /** Optional backend capability gates and compression override for custom session adapters. */
   backendCapabilities?: WebShellBackendCapabilities;
+  /** Optional transport-agnostic artifact provider replacing daemon `actions.loadArtifacts()`. */
+  artifactsProvider?: WebShellArtifactsProvider;
   /** Host-specific label for the Ask User Question free-text choice. */
   askUserFreeTextLabel?: string;
   renderToolHeaderExtra?: ToolHeaderExtraRenderer;

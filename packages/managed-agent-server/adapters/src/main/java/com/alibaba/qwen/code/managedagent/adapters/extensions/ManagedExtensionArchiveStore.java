@@ -10,6 +10,7 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -17,13 +18,13 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Instant;
-import java.util.Optional;
 import java.util.concurrent.Semaphore;
 
 @Component
 public class ManagedExtensionArchiveStore implements ExtensionArchives {
+    public static final int DEFAULT_MAX_STAGING_PERMITS = 32;
     private final ExtensionArchiveStorage storage;
-    private final Semaphore staging = new Semaphore(4);
+    private final Semaphore staging = new Semaphore(DEFAULT_MAX_STAGING_PERMITS);
 
     @Autowired
     public ManagedExtensionArchiveStore(ExtensionArchiveStorage storage) {
@@ -54,6 +55,23 @@ public class ManagedExtensionArchiveStore implements ExtensionArchives {
         }
     }
 
+    @Override
+    public long putVerified(String tenant, String workspace, String digest, byte[] archive) {
+        requireConfigured(digest);
+        if (archive == null || archive.length == 0) {
+            throw new ManagedAgentException(400, "extension_package_digest_mismatch", "Extension archive digest does not match its contents.");
+        }
+        if (archive.length > ManagedExtensionPackages.MAX_ARCHIVE_BYTES) {
+            throw new ManagedAgentException(413, "extension_package_too_large", "Extension archive exceeds 100 MiB.");
+        }
+        try (InputStream input = new ByteArrayInputStream(archive)) {
+            storage.putIfAbsent(new ExtensionArchiveStorage.Key(tenant, workspace, digest), archive.length, input);
+            return archive.length;
+        } catch (IOException error) {
+            throw new ManagedAgentException(503, "extension_package_unavailable", "The extension archive write outcome is unknown.", error);
+        }
+    }
+
     public Archive verify(String tenant, String workspace, String digest, long length) throws IOException {
         requireConfigured(digest);
         if (length < 1 || length > ManagedExtensionPackages.MAX_ARCHIVE_BYTES) {
@@ -72,31 +90,6 @@ public class ManagedExtensionArchiveStore implements ExtensionArchives {
             throw error;
         }
         return staged;
-    }
-
-    @Override
-    public boolean supportsSignedDownload() { return storage.signedGetProvider().isPresent(); }
-
-    @Override
-    public Optional<SignedDownload> signedDownload(String tenant, String workspace, String digest, long expectedLength) {
-        var provider = storage.signedGetProvider();
-        if (provider.isEmpty()) {
-            return Optional.empty();
-        }
-        requireConfigured(digest);
-        if (expectedLength > ExtensionArchiveStorage.MAX_FETCH_BYTES) {
-            throw new ManagedAgentException(413, "extension_package_too_large", "Extension archive exceeds 32 MiB for Worker fetch.");
-        }
-        var key = new ExtensionArchiveStorage.Key(tenant, workspace, digest);
-        try {
-            if (expectedLength < 1 || storage.stat(key).map(ExtensionArchiveStorage.Info::byteLength).orElse(-1L) != expectedLength) {
-                throw unavailable();
-            }
-            return Optional.of(new SignedDownload(provider.get().sign(key, expectedLength), expectedLength));
-        } catch (IOException | RuntimeException failure) {
-            // Signing and storage exceptions may contain credentials or a signed object URL.
-            throw unavailable();
-        }
     }
 
     private Archive stage(InputStream input, String digest, long expectedLength) throws IOException {

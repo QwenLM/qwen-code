@@ -2,8 +2,6 @@ package com.alibaba.qwen.code.managedagent.extensions;
 
 import com.alibaba.qwen.code.managedagent.adapters.extensions.ManagedExtensionArchiveStore;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
-import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives.SignedDownload;
-import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages.SignedPackage;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.ImportMetadata;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Manifest;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
@@ -36,7 +34,6 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,7 +41,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -241,25 +237,6 @@ class ManagedExtensionPackageServiceTest {
         sourceProvider();
         assertThat(service.importSource("tenant", "operator", "workspace", "source", command)).isEqualTo(imported);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_extension_package", Integer.class)).isEqualTo(1);
-    }
-
-    @Test
-    void externalFetchResolvesThePublishedArchiveOfAnImportedSource() throws Exception {
-        sourceProvider();
-        var command = new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "skill_1", "1"), manifest.target());
-        var imported = service.importSource("tenant", "operator", "workspace", "source", command);
-        archives = mock(ManagedExtensionArchiveStore.class);
-        var download = new SignedDownload(URI.create("https://storage.example/archive?signature=test"), bytes.length);
-        when(archives.signedDownload("tenant", "workspace", DigestUtils.sha256Hex(bytes), bytes.length)).thenReturn(Optional.of(download));
-        service = service();
-
-        try (var prepared = service.resolveExternalPin("tenant", "workspace", imported.pin())) {
-            assertThat(prepared).isInstanceOfSatisfying(SignedPackage.class, signed -> {
-                assertThat(signed.download()).isEqualTo(download);
-                assertThat(signed.descriptor().pin()).isEqualTo(imported.pin());
-                assertThat(signed.descriptor().source().sourceDigest()).isEqualTo(DigestUtils.sha256Hex("source-1"));
-            });
-        }
     }
 
     @Test
@@ -755,6 +732,45 @@ class ManagedExtensionPackageServiceTest {
                 .resolve(digest + ".tar.gz"), "changed archive");
         assertThatThrownBy(() -> service.resolvePin("tenant", "workspace", pin)).isInstanceOfSatisfying(ManagedAgentException.class,
                 error -> assertThat(error.getCode()).isEqualTo("extension_package_unavailable"));
+    }
+
+    @Test
+    void resolvePinMetadataBatchFetchesExactRevisionsAndSettings() throws Exception {
+        String digestA1 = DigestUtils.sha256Hex(bytes);
+        byte[] bytesA2 = "archive-a-v2".getBytes(StandardCharsets.UTF_8);
+        String digestA2 = DigestUtils.sha256Hex(bytesA2);
+        byte[] bytesB = "archive-b-v1".getBytes(StandardCharsets.UTF_8);
+        String digestB = DigestUtils.sha256Hex(bytesB);
+
+        var firstA = service.publish("tenant", "operator", "workspace", null, digestA1,
+                "a-1", manifest, new ByteArrayInputStream(bytes));
+        service.publish("tenant", "operator", "workspace", firstA.extensionId(), digestA2,
+                "a-2", new Manifest(1, 1, manifest.name(), "2.0.0", manifest.target(), manifest.components()),
+                new ByteArrayInputStream(bytesA2));
+        var firstB = service.publish("tenant", "operator", "workspace", null, digestB,
+                "b-1", new Manifest(1, 1, "Other", "1.0.0", manifest.target(), manifest.components()),
+                new ByteArrayInputStream(bytesB));
+
+        service.saveSettings("tenant", "operator", "workspace", firstA.extensionId(), "a-s1",
+                new SettingsCommand(0, Map.of("KEY", "v1")));
+        service.saveSettings("tenant", "operator", "workspace", firstA.extensionId(), "a-s2",
+                new SettingsCommand(1, Map.of("KEY", "v2")));
+        service.saveSettings("tenant", "operator", "workspace", firstB.extensionId(), "b-s1",
+                new SettingsCommand(0, Map.of("TOKEN", "t1")));
+
+        var pinA = new Pin(firstA.extensionId(), 1, digestA1, 1L);
+        var pinB = new Pin(firstB.extensionId(), 1, digestB, 1L);
+        var resolved = service.resolvePinMetadataBatch("tenant", "workspace", List.of(pinA, pinB));
+        assertThat(resolved).containsOnlyKeys(firstA.extensionId(), firstB.extensionId());
+        assertThat(resolved.get(firstA.extensionId()).descriptor().manifest().version()).isEqualTo("1.0.0");
+        assertThat(resolved.get(firstA.extensionId()).settings()).containsExactlyEntriesOf(Map.of("KEY", "v1"));
+        assertThat(resolved.get(firstB.extensionId()).descriptor().manifest().name()).isEqualTo("Other");
+        assertThat(resolved.get(firstB.extensionId()).settings()).containsExactlyEntriesOf(Map.of("TOKEN", "t1"));
+
+        var missingPin = new Pin(firstA.extensionId(), 99, digestA1, null);
+        assertThatThrownBy(() -> service.resolvePinMetadataBatch("tenant", "workspace", List.of(pinB, missingPin)))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("extension_package_not_found"));
     }
 
     private Pin insertPackage(String tenant, String workspace, String id, long revision, String state, boolean listed) throws Exception {

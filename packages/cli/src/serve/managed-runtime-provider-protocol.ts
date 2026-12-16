@@ -434,7 +434,9 @@ export function parseManagedRuntimeProviderResult(
   value: unknown,
   session: ManagedRuntimeProviderSession,
 ): unknown {
-  managedToolDigest(value, managedRuntimeProviderLimit(operation.kind));
+  if (operation.kind !== 'deliverable-file-chunk') {
+    managedToolDigest(value, managedRuntimeProviderLimit(operation.kind));
+  }
   if (operation.kind === 'begin-turn' || operation.kind === 'confirm') {
     if (value !== null) throw new ManagedRuntimeProviderProtocolError();
     return null;

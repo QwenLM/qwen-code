@@ -145,31 +145,29 @@ public final class ExternalWorkspaceMaterializationStore {
 
     public Optional<Receipt> findByPhysicalKey(String tenant, String providerId, String physicalKey) {
         String owner = new ExternalStorageIdentity(providerId, physicalKey, 1).ownerKey();
-        return transaction.execute(status -> {
-            List<String> records = jdbc.queryForList("SELECT r.result_json FROM ma_workspace w"
-                    + " JOIN ma_request_receipt r ON r.receipt_key = w.materialization_receipt_key"
-                    + " AND r.tenant_id = w.tenant_id AND r.namespace = ? AND r.scope_kind = ?"
-                    + " JOIN ma_storage s ON s.tenant_id = w.tenant_id"
-                    + " AND s.storage_id = w.storage_id AND s.physical_id = ?"
-                    + " AND s.registration_state = 'REGISTERED'"
-                    + " JOIN ma_storage_owner o ON o.tenant_id = s.tenant_id"
-                    + " AND o.physical_id = s.physical_id AND o.storage_kind = s.storage_kind"
-                    + " WHERE w.tenant_id = ? AND w.state = 'ACTIVE' AND w.workspace_kind = 'ROOT'",
-                    String.class, NAMESPACE.name(), ReceiptScope.TENANT.name(), ManagedSchemaKeys.identity(owner), tenant);
-            if (records.isEmpty()) {
-                return Optional.empty();
-            }
-            if (records.size() != 1) {
-                throw new RuntimeBrokerException(409, "external_workspace_conflict",
-                        "External Workspace storage ownership is ambiguous.", false);
-            }
-            Receipt receipt = decode(records.getFirst(), Receipt.class);
-            if (!receipt.storageId().equals(receipt.workspaceId())) {
-                throw new RuntimeBrokerException(409, "external_workspace_conflict",
-                        "External Workspace receipt does not match its registered alias.", false);
-            }
-            return Optional.of(receipt);
-        });
+        List<String> records = jdbc.queryForList("SELECT r.result_json FROM ma_workspace w"
+                + " JOIN ma_request_receipt r ON r.receipt_key = w.materialization_receipt_key"
+                + " AND r.tenant_id = w.tenant_id AND r.namespace = ? AND r.scope_kind = ?"
+                + " JOIN ma_storage s ON s.tenant_id = w.tenant_id"
+                + " AND s.storage_id = w.storage_id AND s.physical_id = ?"
+                + " AND s.registration_state = 'REGISTERED'"
+                + " JOIN ma_storage_owner o ON o.tenant_id = s.tenant_id"
+                + " AND o.physical_id = s.physical_id AND o.storage_kind = s.storage_kind"
+                + " WHERE w.tenant_id = ? AND w.state = 'ACTIVE' AND w.workspace_kind = 'ROOT'",
+                String.class, NAMESPACE.name(), ReceiptScope.TENANT.name(), ManagedSchemaKeys.identity(owner), tenant);
+        if (records.isEmpty()) {
+            return Optional.empty();
+        }
+        if (records.size() != 1) {
+            throw new RuntimeBrokerException(409, "external_workspace_conflict",
+                    "External Workspace storage ownership is ambiguous.", false);
+        }
+        Receipt receipt = decode(records.getFirst(), Receipt.class);
+        if (!receipt.storageId().equals(receipt.workspaceId())) {
+            throw new RuntimeBrokerException(409, "external_workspace_conflict",
+                    "External Workspace receipt does not match its registered alias.", false);
+        }
+        return Optional.of(receipt);
     }
 
     private String encode(Object value) {
