@@ -9,6 +9,7 @@ import type { DaemonAutofixPrWatchList } from '@qwen-code/web-shell/daemon-react
 import type { AutofixPrWatchesReloadOptions } from '../../hooks/useAutofixPrWatches';
 import type { IndexedAutofixPrWatch } from '../../utils/autofixPrWatches';
 import type {
+  AutofixFleetAuditTriggerResponse,
   AutofixPrFleetSnapshot,
   WatchFleetMode,
   WatchFleetPreferences,
@@ -62,6 +63,14 @@ export interface AutofixPrBatchStartSummary {
   failed: Array<{ prNumber: number; prUrl: string; error: string }>;
 }
 
+export interface AutofixPrFleetAuditRequest {
+  sessionId: string;
+  prKey: string;
+  workspaceId?: string;
+  workspaceCwd?: string;
+  force?: boolean;
+}
+
 export type AutofixPrFleetNotice =
   | { kind: 'batch_started'; started: number; queued: number }
   | { kind: 'batch_degraded'; started: number; total: number }
@@ -75,6 +84,11 @@ export type AutofixPrFleetNotice =
   | { kind: 'paused' }
   | { kind: 'resumed' }
   | { kind: 'control_unsupported' }
+  | {
+      kind: 'audit_triggered';
+      status: AutofixFleetAuditTriggerResponse['status'];
+      prKey: string;
+    }
   | { kind: 'error'; message: string };
 
 export interface AutofixPrFleetContextValue {
@@ -84,12 +98,16 @@ export interface AutofixPrFleetContextValue {
   snapshot: AutofixPrFleetSnapshot | null;
   fleetApiAvailable: boolean;
   fleetMutationAvailable: boolean;
+  /** Whether `POST /autofix-pr/fleet/audit` is available on this daemon. */
+  auditMutationAvailable?: boolean;
   /** Whether the Slice 1 direct-start REST route is usable on this daemon. */
   directStartAvailable: boolean;
   pendingPrKeys: ReadonlySet<string>;
   /** Targets admitted to a running batch but not yet dispatched. */
   admittedPrKeys: ReadonlySet<string>;
   queuedPrKeys: ReadonlySet<string>;
+  /** PR keys with an in-flight `POST /autofix-pr/fleet/audit` request. */
+  pendingAuditPrKeys?: ReadonlySet<string>;
   busyAction: 'pause' | 'resume' | 'batch' | null;
   batchProgress: { completed: number; total: number } | null;
   lastNotice: AutofixPrFleetNotice | null;
@@ -103,6 +121,7 @@ export interface AutofixPrFleetContextValue {
   pauseFleet: () => Promise<void>;
   resumeFleet: () => Promise<void>;
   reloadFleet: () => Promise<void>;
+  triggerAudit?: (request: AutofixPrFleetAuditRequest) => Promise<void>;
 }
 
 export interface AutofixPrContextValue {

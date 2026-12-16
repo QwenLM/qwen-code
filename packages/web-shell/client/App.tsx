@@ -432,7 +432,10 @@ import type {
 } from './components/managed/managed-agent-provider';
 import type { WorkspaceSelectorOption } from './components/WorkspaceSelector';
 import { MobileNewSessionHeaderContext } from './components/MobileNewSessionHeaderContext';
-import { composerWorkspaceSelectorProps } from './composerWorkspaceSelector';
+import {
+  composerWorkspaceSelectorProps,
+  resolveComposerWorkspaceTarget,
+} from './composerWorkspaceSelector';
 import {
   managedSelectionFromRoute,
   managedSelectionFromUrl,
@@ -4674,6 +4677,7 @@ export function App({
   const workspaceSwitchTokenRef = useRef<symbol | null>(null);
   // Changes before async session clearing updates connection state.
   const composerSourceVersionRef = useRef(0);
+  const explicitWelcomeSelection = useRef<string | undefined>(undefined);
   type ScratchOutcomeState = 'clear' | 'refreshing' | 'awaiting-ack';
   const scratchOutcomeUnknownRef = useRef<ScratchOutcomeState>('clear');
   const committedScratchCwdRef = useRef<string | undefined>(undefined);
@@ -4894,6 +4898,7 @@ export function App({
     const primaryCwd = ordinaryWorkspaces.find(
       (entry) => entry.primary && entry.trusted !== false,
     )?.cwd;
+    explicitWelcomeSelection.current = undefined;
     composerSourceVersionRef.current += 1;
     selectedWorkspaceCwdRef.current = undefined;
     setSelectedWorkspaceCwd(undefined);
@@ -13347,6 +13352,7 @@ export function App({
             : undefined,
       );
       setPendingModel(modelId);
+      explicitWelcomeSelection.current = modelId;
     },
     [setPendingModel, setPendingReasoningIntent],
   );
@@ -13809,10 +13815,20 @@ export function App({
           draftProviders?.workspaceCwd === catalogWorkspaceCwd &&
           draftProviders?.current?.modelId === modelId;
         try {
+          // An explicit pick can equal the agent default but differ from the
+          // new-thread policy. Do not collapse that choice into an omission.
+          const explicitDefault =
+            useWorkspaceDefault &&
+            catalogWorkspaceCwd &&
+            explicitWelcomeSelection.current === modelId &&
+            connectionRef.current.capabilities?.features?.includes(
+              'session_startup_config',
+            );
+          const startupModel =
+            subscriptionDraftModel ?? (explicitDefault ? modelId : undefined);
           const startupConfig =
-            subscriptionDraftModel &&
-            creationSessionContext?.kind !== 'standalone'
-              ? { modelServiceId: subscriptionDraftModel }
+            startupModel && creationSessionContext?.kind !== 'standalone'
+              ? { modelServiceId: startupModel }
               : undefined;
           preparedSession = await createAndAttachSessionForPrompt({
             sessionActions,
@@ -17824,6 +17840,7 @@ export function App({
     const wasLateHydration =
       prevConnectionModelRef.current === undefined && next !== undefined;
     prevConnectionModelRef.current = next;
+    if (connection.sessionId) explicitWelcomeSelection.current = undefined;
     const draft = subscriptionDraftModelRef.current;
     if (
       !connection.sessionId &&
@@ -17841,6 +17858,7 @@ export function App({
       );
     } else if (!isDesktopShell() && subscriptionDraftModelRef.current) {
       setPendingModel(connectionRef.current.currentModel ?? '');
+      explicitWelcomeSelection.current = undefined;
     }
   }, [subscriptionDraft, selectSubscriptionDraftModel, setPendingModel]);
 
@@ -18545,6 +18563,7 @@ export function App({
         navigationRef.current?.beginSessionNavigation();
       setPendingSessionContext(nextContext);
       setSidebarSwitchingSessionId(null);
+      explicitWelcomeSelection.current = undefined;
       composerSourceVersionRef.current += 1;
       selectedWorkspaceCwdRef.current = targetWorkspaceCwd;
       setSelectedWorkspaceCwd(targetWorkspaceCwd);
@@ -18747,10 +18766,11 @@ export function App({
       const token = Symbol('workspace-switch');
       workspaceSwitchTokenRef.current = token;
       try {
-        const primaryCwd = acceptedWorkspaces.find(
-          (entry) => entry.primary,
-        )?.cwd;
-        const targetCwd = workspaceCwd ?? primaryCwd;
+        const { targetCwd, sameTarget } = resolveComposerWorkspaceTarget(
+          selectedWorkspaceCwdRef.current,
+          workspaceCwd,
+          acceptedWorkspaces,
+        );
         if (workspaceCwd) {
           const target = acceptedWorkspaces.find(
             (entry) => entry.cwd === workspaceCwd,
@@ -18766,13 +18786,12 @@ export function App({
         }
         // The composer picker fires for its checked row too; re-selecting
         // the draft's own workspace changes nothing and must keep an armed
-        // intent. Compared before the ref is overwritten below. `undefined`
-        // is the primary selection on both sides.
-        const sameTarget = workspaceCwd === selectedWorkspaceCwdRef.current;
+        // intent.
         const changingTarget =
           !sameTarget ||
           pendingSessionContextRef.current?.kind === 'standalone';
         if (!sameTarget) pendingManualTitleRef.current = undefined;
+        if (changingTarget) explicitWelcomeSelection.current = undefined;
         if (changingTarget && targetCwd) {
           await editorRef.current?.carryDraftToWorkspace?.(targetCwd);
         }
@@ -19220,6 +19239,7 @@ export function App({
     const sameTarget = pendingSessionContextRef.current?.kind === 'standalone';
     if (!sameTarget) {
       pendingManualTitleRef.current = undefined;
+      explicitWelcomeSelection.current = undefined;
       await editorRef.current?.carryDraftToWorkspace?.('standalone');
     }
     composerSourceVersionRef.current += 1;
@@ -27750,8 +27770,10 @@ export function App({
                 isDesktopShell() ? selectSubscriptionDraftModel : selectWelcomeModel
               }
               onChatProviderConfigured={() => {
-                if (subscriptionDraftModelRef.current)
+                if (subscriptionDraftModelRef.current) {
                   setPendingModel(connectionRef.current.currentModel ?? '');
+                  explicitWelcomeSelection.current = undefined;
+                }
               }}
               activateSessionSubscriptionModel={activateSessionSubscriptionModel}
               onMessage={(text, type = 'status') => {
@@ -28355,14 +28377,18 @@ export function App({
                   selectedWorkspaceCwd={selectedWorkspaceCwd}
                   onSelectWorkspace={(workspaceCwd) => {
                     splitClassificationGenerationRef.current += 1;
-                    const targetWorkspaceCwd =
-                      workspaceCwd ??
-                      workspacesRef.current.find(
-                        (entry) =>
-                          entry.primary && entry.trusted !== false,
-                      )?.cwd;
-                    const sameTarget =
-                      workspaceCwd === selectedWorkspaceCwdRef.current;
+                    const { targetCwd: targetWorkspaceCwd, sameTarget } =
+                      resolveComposerWorkspaceTarget(
+                        selectedWorkspaceCwdRef.current,
+                        workspaceCwd,
+                        workspacesRef.current,
+                      );
+                    const changingTarget =
+                      !sameTarget ||
+                      pendingSessionContextRef.current?.kind === 'standalone';
+                    if (changingTarget) {
+                      explicitWelcomeSelection.current = undefined;
+                    }
                     composerSourceVersionRef.current += 1;
                     selectedWorkspaceCwdRef.current = workspaceCwd;
                     setSelectedWorkspaceCwd(workspaceCwd);
