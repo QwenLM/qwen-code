@@ -157,9 +157,9 @@ describe('PersistedSessionListCache healthy-watcher soft revalidation and idle e
     // Jump past watchedTtlMs (30s) repeatedly while staying below idle eviction (300s).
     for (const stepMs of [31_000, 62_000, 95_000]) {
       now += stepMs;
-      // Before lookup advances lastRevalidatedAt, peekFreshVersion returns undefined
-      // so one lookup runs soft revalidation.
-      expect(await cache.peekFreshVersion(SCOPE, dir)).toBeUndefined();
+      // Past watchedTtlMs the servable snapshot stays available during the
+      // background soft revalidation instead of dropping to undefined.
+      expect(await cache.peekFreshVersion(SCOPE, dir)).toBeDefined();
 
       const hit = await cache.lookup(SCOPE, loader, {
         watchDir: dir,
@@ -261,6 +261,79 @@ describe('PersistedSessionListCache healthy-watcher soft revalidation and idle e
     expect(loader).toHaveBeenCalledTimes(1);
     expect(refreshFiles).toHaveBeenCalledTimes(1);
     expect([...refreshFiles.mock.calls[0]![0]]).toEqual([`${idB}.jsonl`]);
+    cache.clear();
+  });
+
+  it('keeps the servable version during a background soft revalidation and applies drift afterward', async () => {
+    const idA = '550e8400-e29b-41d4-a716-446655440251';
+    const baseMtime = now - 60_000;
+    const nextMtime = baseMtime + 20_000;
+    await writeTranscriptFile(idA, baseMtime);
+
+    const watcher = makeFakeWatcher();
+    const cache = new PersistedSessionListCache(2_000, 50_000, {
+      watchedTtlMs: 30_000,
+      watchedIdleEvictMs: 300_000,
+      watchDirectory: watcher.watchDirectory,
+    });
+    const loader = vi.fn(async () =>
+      buildSnapshot([{ id: idA, mtimeMs: baseMtime }]),
+    );
+    const refreshFiles = vi.fn(
+      async (
+        dirtyFilenames: ReadonlySet<string>,
+        prev: PersistedSessionListSnapshot,
+      ) => {
+        const nextSessions = prev.sessions.map((session) =>
+          dirtyFilenames.has(`${session.sessionId}.jsonl`)
+            ? makeSummary(idA, nextMtime)
+            : session,
+        );
+        const nextMeta = new Map(prev.storageMetaById);
+        nextMeta.set(idA, { fileName: `${idA}.jsonl`, mtimeMs: nextMtime });
+        return {
+          snapshot: {
+            ...prev,
+            sessions: nextSessions,
+            storageMetaById: nextMeta,
+          },
+        };
+      },
+    );
+    const first = await cache.lookup(SCOPE, loader, {
+      watchDir: dir,
+      trustHealthyWatcher: true,
+      refreshFiles,
+    });
+    await first.promise;
+
+    // Silently overwrite the existing transcript in place (directory mtime
+    // stays unchanged), then cross the soft TTL.
+    now += 31_000;
+    await writeTranscriptFile(idA, nextMtime, 'changed\n');
+
+    // The first conditional request past the TTL still sees a servable version
+    // and only kicks off the dir probe in the background.
+    expect(await cache.peekFreshVersion(SCOPE, dir)).toBeDefined();
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    await vi.waitFor(async () => {
+      expect(await cache.peekFreshVersion(SCOPE, dir)).toBeUndefined();
+    });
+
+    const hit = await cache.lookup(SCOPE, loader, {
+      watchDir: dir,
+      trustHealthyWatcher: true,
+      refreshFiles,
+    });
+    expect(hit.status).toBe('cache_hit');
+    const updated = await hit.promise;
+    expect(updated.sessions[0]!.updatedAt).toBe(
+      new Date(nextMtime).toISOString(),
+    );
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(refreshFiles).toHaveBeenCalledTimes(1);
+    expect([...refreshFiles.mock.calls[0]![0]]).toEqual([`${idA}.jsonl`]);
     cache.clear();
   });
 
