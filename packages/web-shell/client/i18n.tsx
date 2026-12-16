@@ -34,6 +34,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markd
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_EN } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
+import { WORKSPACE_PRS_S1_MESSAGES_EN } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_EN } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
@@ -44,6 +45,7 @@ import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observab
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
+import { OAUTH_SESSION_MESSAGES_EN } from './components/oauth-session-messages.js';
 import {
   createContext,
   useContext,
@@ -208,21 +210,6 @@ const EN: Messages = {
   'remoteAccess.copied': 'Copied.',
   'remoteAccess.copyFailed':
     'Could not copy. Reveal and select the value to copy it manually.',
-
-  'oauthSession.title': 'OAuth login sessions',
-  'oauthSession.description':
-    'Signed-in browser sessions issued through third-party OAuth.',
-  'oauthSession.signedInAs': 'Signed in as',
-  'oauthSession.viaBearer':
-    'This tab is authenticated with a bearer token. Active OAuth browser sessions are listed below.',
-  'oauthSession.currentDevice': 'Current session',
-  'oauthSession.signOut': 'Sign out',
-  'oauthSession.signOutOthers': 'Sign out other sessions',
-  'oauthSession.revoke': 'Revoke',
-  'oauthSession.noSessions': 'No active OAuth browser sessions.',
-  'oauthSession.actionFailed': 'Could not update OAuth sessions.',
-  'oauthSession.provider': 'Provider',
-  'oauthSession.expiresAt': 'Expires',
 
   'capacityChoice.persistenceUnconfirmed':
     'Saving the last interrupted turn could not be confirmed.',
@@ -2755,6 +2742,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
       : 'Local files need to be reconnected. Open Local files to grant access again.',
   ...FILES_MESSAGES_EN,
   ...ACTIVITY_MESSAGES_EN,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'runningCommands.history.succeeded': (v) => `${v?.count} succeeded`,
+        'runningCommands.history.failed': (v) => `${v?.count} failed`,
+        'runningCommands.history.cancelled': (v) => `${v?.count} cancelled`,
+        'runningCommands.history.unknown': (v) => `${v?.count} unknown`,
+        'runningCommands.history.first': 'Go to first failed command',
+        'runningCommands.history.poll': (v) =>
+          `${v?.waits} ${v?.waits === 1 ? 'wait' : 'waits'} · ${v?.checks} ${v?.checks === 1 ? 'check' : 'checks'}`,
+      } satisfies Messages)),
   'rightPanel.add': 'Add panel',
   'attachment.showPreview': 'Preview',
   'attachment.showSource': 'Source',
@@ -3278,6 +3276,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.sendNowTip':
     'Send queued messages now. May interrupt the current response or tools. Eligible shell commands continue in the background.',
   'queue.sendNowFailed': 'Failed to send queued messages now',
+  'queue.dragToReorder': 'Drag to reorder',
+  'queue.reorderFailed': 'Failed to reorder queued messages',
   'queue.footer':
     'Press ↑ to edit the latest queued message · Esc to clear queue',
   'queue.imageCount': (v) => `(+${v?.count ?? 0} images)`,
@@ -3682,6 +3682,21 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
   'recap.failed': 'Failed to generate recap',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'recap.unavailable': 'No recap available.',
+        'recap.goal': 'Goal (request)',
+        'recap.done': 'Completed',
+        'recap.blocked': 'Blockers',
+        'recap.next': 'Next step',
+        'recap.request': 'Show request',
+        'recap.answer': 'Show answer',
+        'recap.draft': 'Draft next step',
+        'recap.sourceMissing': 'Source no longer available. Run /recap again.',
+        'recap.draftBlocked':
+          'Draft unchanged. Check the source and use an empty message box.',
+      }),
   'rewind.action': 'Rewind',
   'rewind.confirm': 'Confirm rewind',
   'rewind.empty': 'No rewind snapshots are available for this session.',
@@ -4928,6 +4943,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'turn.stopped': 'You cancelled this request',
   'turn.stoppedAfter': (v) =>
     `You cancelled this request after ${v?.duration ?? '0s'}`,
+  'turn.stoppedNeutral': 'Request stopped',
+  'turn.stoppedNeutralAfter': (v) =>
+    `Request stopped after ${v?.duration ?? '0s'}`,
+  'turn.stoppedPermissionTimeout':
+    'Timed out waiting for approval; request stopped',
+  'turn.stoppedPermissionTimeoutAfter': (v) =>
+    `Timed out waiting for approval; request stopped after ${v?.duration ?? '0s'}`,
+  'turn.stoppedQuestionTimeout':
+    'Timed out waiting for your answer; request stopped',
+  'turn.stoppedQuestionTimeoutAfter': (v) =>
+    `Timed out waiting for your answer; request stopped after ${v?.duration ?? '0s'}`,
   'message.renderError': 'This message could not be displayed.',
   'tasks.title': 'Background tasks',
   'tasks.empty': 'No tasks currently running',
@@ -5944,6 +5970,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...SESSION_STACK_MESSAGES_EN,
   ...WORKSPACE_PAGINATION_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
+  ...OAUTH_SESSION_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
   ...FONT_SCALE_MESSAGES_EN,
   ...WORKSPACE_HOOKS_MESSAGES_EN,
@@ -5953,6 +5980,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...OVERVIEW_MESSAGES_EN,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_EN,
   ...DAEMON_OPS_MESSAGES_EN,
+  ...WORKSPACE_PRS_S1_MESSAGES_EN,
   ...WORKSPACE_PRS_S2_MESSAGES_EN,
   ...WORKSPACE_PRS_S3_MESSAGES_EN,
   ...WATCH_FLEET_MESSAGES_EN,

@@ -121,6 +121,7 @@ export {
   asKnownDaemonEvent,
   DAEMON_KNOWN_EVENT_TYPE_VALUES,
   MID_TURN_MESSAGE_INJECTED_EVENT,
+  MID_TURN_MESSAGES_REORDERED_EVENT,
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
@@ -389,6 +390,7 @@ export type {
   DaemonSessionRecordingDegradedEvent,
   DaemonMidTurnMessageInjectedData,
   DaemonMidTurnMessageInjectedEvent,
+  DaemonMidTurnMessagesReorderedEvent,
   DaemonPendingPromptAddedData,
   DaemonPendingPromptAddedEvent,
   DaemonPendingPromptStartedData,
@@ -526,6 +528,7 @@ export type {
   DaemonMidTurnMessageSummary,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptSummary,
   DaemonPendingPromptsResult,
@@ -1090,6 +1093,8 @@ export {
   parseQwenAgentMessageMeta,
 } from './session-agents.js';
 export type {
+  AgentMentionRemoteTarget,
+  AgentMessageTokenUsage,
   QwenAgentMessageMeta,
   SessionAgentAuthor,
   SessionMessageTarget,
@@ -1164,9 +1169,17 @@ export type {
 } from './capabilities.js';
 
 export type {
+  DaemonDiskHeadroomSummary,
   DaemonDiskSpaceLevel,
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
 } from './disk-space-types.js';
+
+export type {
+  DaemonHostMemoryLevel,
+  DaemonHostMemoryScope,
+  DaemonHostMemorySnapshot,
+  DaemonHostMemorySource,
+} from './host-memory-types.js';
 
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';

@@ -2,6 +2,7 @@ import { WORKSPACE_HOOKS_MESSAGES_AR } from '../components/dialogs/workspace-hoo
 import { arPlural } from '../utils/plural.js';
 import type { ArMessageValue } from './ar-transcript.js';
 import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
+import { OAUTH_SESSION_MESSAGES_AR } from '../components/oauth-session-messages.js';
 
 /**
  * Arabic translations for interactive Web Shell surfaces (composers, panels,
@@ -11,6 +12,14 @@ import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
  * `--mode transcript` builds so read-only `/export html` bundles stay lean.
  */
 export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
+  ...OAUTH_SESSION_MESSAGES_AR,
+  'runningCommands.history.succeeded': (v) => `نجح: ${v?.count}`,
+  'runningCommands.history.failed': (v) => `فشل: ${v?.count}`,
+  'runningCommands.history.cancelled': (v) => `أُلغي: ${v?.count}`,
+  'runningCommands.history.unknown': (v) => `غير معروف: ${v?.count}`,
+  'runningCommands.history.first': 'الانتقال إلى أول أمر فشل',
+  'runningCommands.history.poll': (v) =>
+    `مرات الانتظار: ${v?.waits} · عمليات الفحص: ${v?.checks}`,
   'subscription.entryTitle': 'حساب Qwen مع اشتراك',
   'subscription.entryDescription':
     'افتح Qwen Code + Agent مع باقة Plus/Pro عبر chat.qwen.ai',
@@ -112,20 +121,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'remoteAccess.apply': 'تطبيق المصادر',
   'remoteAccess.copied': 'تم النسخ.',
   'remoteAccess.copyFailed': 'تعذر النسخ. أظهر القيمة وحددها لنسخها يدويًا.',
-  'oauthSession.title': 'جلسات تسجيل الدخول عبر OAuth',
-  'oauthSession.description':
-    'جلسات المتصفح المصادق عليها عبر مزوّد OAuth خارجي.',
-  'oauthSession.signedInAs': 'مسجّل الدخول باسم',
-  'oauthSession.viaBearer':
-    'تستخدم علامة التبويب هذه bearer token. فيما يلي جلسات متصفح OAuth النشطة.',
-  'oauthSession.currentDevice': 'الجلسة الحالية',
-  'oauthSession.signOut': 'تسجيل الخروج',
-  'oauthSession.signOutOthers': 'إنهاء الجلسات الأخرى',
-  'oauthSession.revoke': 'إلغاء',
-  'oauthSession.noSessions': 'لا توجد جلسات متصفح OAuth نشطة.',
-  'oauthSession.actionFailed': 'تعذر تحديث جلسات OAuth.',
-  'oauthSession.provider': 'المزوّد',
-  'oauthSession.expiresAt': 'تنتهي في',
   'capacityChoice.persistenceUnconfirmed':
     'تعذر تأكيد حفظ الدور المتقطع الأخير.',
   'capacityChoice.title': 'اختر مساحة عمل لإيقافها',
@@ -2838,6 +2833,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'queue.sendNowTip':
     'أرسِل الرسائل المنتظرة الآن مع إيقاف رد النموذج الحالي ما لم يبدأ استدعاء أداة؛ تنتهي الأدوات الجارية أولًا',
   'queue.sendNowFailed': 'فشل إرسال الرسائل المنتظرة الآن',
+  'queue.dragToReorder': 'اسحب لتغيير الترتيب',
+  'queue.reorderFailed': 'تعذّر تغيير ترتيب الرسائل في قائمة الانتظار',
   'queue.footer': 'اضغط ↑ لتعديل أحدث رسالة منتظرة · Esc لمسح قائمة الانتظار',
   'queue.imageCount': (v) => `(+${v?.['count'] ?? 0} صور)`,
   'queue.fileCount': (v) => `(+${v?.['count'] ?? 0} ملفات)`,
@@ -3136,6 +3133,17 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'recap.loading': 'جارٍ توليد الملخص...',
   'recap.empty': 'لا يوجد سياق محادثة كافٍ لتوليد ملخص بعد.',
   'recap.failed': 'فشل توليد الملخص',
+  'recap.unavailable': 'لا يتوفر ملخص.',
+  'recap.goal': 'الهدف (الطلب)',
+  'recap.done': 'تم إنجازه',
+  'recap.blocked': 'العوائق',
+  'recap.next': 'الخطوة التالية',
+  'recap.request': 'عرض الطلب',
+  'recap.answer': 'عرض الرد',
+  'recap.draft': 'إضافة الخطوة التالية إلى المسودة',
+  'recap.sourceMissing': 'المصدر لم يعد متاحًا. أعد تشغيل ‎/recap.',
+  'recap.draftBlocked':
+    'لم تتغير المسودة. تحقق من المصدر واستخدم حقل رسالة فارغًا.',
   'rewind.action': 'إرجاع',
   'rewind.confirm': 'تأكيد الإرجاع',
   'rewind.empty': 'لا تتوفر لقطات إرجاع لهذه الجلسة.',

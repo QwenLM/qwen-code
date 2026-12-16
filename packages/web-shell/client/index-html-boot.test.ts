@@ -18,6 +18,7 @@ import { readIndexHtml } from './test/indexHtmlTestUtils';
 function bootDocument(
   userAgent?: string,
   unsupportedFeature?: [string, string?],
+  theme?: 'light' | 'dark',
 ): JSDOM {
   // Drop only the module script's src: jsdom would try to fetch /main.tsx,
   // and the app never mounting is precisely the state under test.
@@ -25,7 +26,9 @@ function bootDocument(
 
   return new JSDOM(html, {
     runScripts: 'dangerously',
-    url: 'http://localhost:5173/',
+    url: theme
+      ? `http://localhost:5173/?theme=${theme}`
+      : 'http://localhost:5173/',
     beforeParse(window) {
       Object.defineProperty(window, 'CSS', {
         value: {
@@ -141,6 +144,18 @@ describe('boot watchdog in a really parsed document', () => {
     );
 
     expect(fallback(dom)?.textContent).toContain('504 (Outdated Optimize Dep)');
+    dom.window.close();
+  });
+
+  it('paints the fallback with the light canvas and foreground palette', () => {
+    const dom = bootDocument(undefined, undefined, 'light');
+    failResource(dom, 'http://localhost:5173/main.tsx', 'network failed');
+    const box = fallback(dom) as HTMLElement;
+    expect(box.style.backgroundColor).toBe('rgb(248, 249, 251)');
+    expect(box.style.color).toBe('rgb(36, 39, 46)');
+    const button = box.querySelector('button') as HTMLButtonElement;
+    expect(button.style.borderTopColor).toBe('rgb(185, 195, 208)');
+    expect(button.style.backgroundColor).toBe('rgb(238, 241, 245)');
     dom.window.close();
   });
 
