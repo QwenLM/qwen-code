@@ -5,6 +5,9 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import type { AutofixFleetCollisionGroupSummary } from './autofix-hotspot-conflict.js';
+
+export type { AutofixFleetCollisionGroupSummary };
 
 export const AUTOFIX_PR_DEFAULT_MAX_CONCURRENT_ROUNDS = 2;
 export const AUTOFIX_PR_MIN_CONCURRENT_ROUNDS = 1;
@@ -15,6 +18,7 @@ export interface AutofixFleetRunningEntry {
   sessionId: string;
   workspaceCwd: string;
   startedAt: string;
+  collisionGroupKey?: string;
 }
 
 export interface AutofixFleetQueuedEntry {
@@ -23,6 +27,7 @@ export interface AutofixFleetQueuedEntry {
   workspaceCwd: string;
   enqueuedAt: string;
   reason: string;
+  collisionGroupKey?: string;
 }
 
 export interface AutofixFleetSnapshot {
@@ -32,6 +37,7 @@ export interface AutofixFleetSnapshot {
   centralDriverEnabled: boolean;
   running: AutofixFleetRunningEntry[];
   queued: AutofixFleetQueuedEntry[];
+  collisionGroups?: AutofixFleetCollisionGroupSummary[];
 }
 
 export interface AutofixPrFleetController {
@@ -45,6 +51,8 @@ export interface AutofixGateRequest {
   sessionId: string;
   workspaceCwd: string;
   reason: string;
+  /** Optional hotspot collision cluster key; at most 1 running lease per non-empty key. */
+  collisionGroupKey?: string;
 }
 
 export interface AutofixGateLease {
@@ -112,6 +120,7 @@ export const AUTOFIX_DEFAULT_LEASE_TIMEOUT_MS = 30 * 60 * 1000;
 
 interface ActiveLeaseRecord {
   entry: AutofixFleetRunningEntry;
+  collisionGroupKey?: string;
   leaseToken: string;
   released: boolean;
   timer?: NodeJS.Timeout;
@@ -121,9 +130,18 @@ interface ActiveLeaseRecord {
 
 interface QueuedTaskRecord {
   entry: AutofixFleetQueuedEntry;
+  collisionGroupKey?: string;
   runner: AutofixGateRunner;
   resolveDone: () => void;
   done: Promise<void>;
+}
+
+function normalizeCollisionGroupKey(
+  value: string | undefined,
+): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 function validateMaxConcurrentRounds(value: number | undefined): number {
@@ -143,10 +161,12 @@ function validateMaxConcurrentRounds(value: number | undefined): number {
 /**
  * Daemon process-global concurrency gate for autofix PR repair rounds.
  *
- * Enforces a bounded concurrency limit (`maxConcurrentRounds`), deduplicates
- * concurrent or queued requests for the same canonical `prKey`, supports
- * pause/resume draining, and guarantees exception- and timeout-safe idempotent
- * lease release.
+ * Enforces a bounded concurrency limit (`maxConcurrentRounds`), serializes PRs
+ * sharing a non-empty hotspot `collisionGroupKey` (at most 1 active lease per
+ * collision group) while scanning past blocked queue heads to avoid
+ * head-of-line blocking, deduplicates concurrent or queued requests for the
+ * same canonical `prKey`, supports pause/resume draining, and guarantees
+ * exception- and timeout-safe idempotent lease release.
  */
 export class AutofixConcurrencyGate implements AutofixPrFleetController {
   private readonly maxConcurrentRounds: number;
@@ -162,6 +182,8 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
   private paused = false;
   private disposed = false;
   private readonly running = new Map<string, ActiveLeaseRecord>();
+  private readonly activeCollisionGroups = new Map<string, ActiveLeaseRecord>();
+  private configuredCollisionGroups: AutofixFleetCollisionGroupSummary[] = [];
   /**
    * Runners still executing after their safety lease expired are released
    * from slot accounting so the queue can recover, but they keep a per-prKey
@@ -209,6 +231,63 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
     );
   }
 
+  /**
+   * Replaces the latest detected hotspot collision group metadata surfaced in
+   * `getSnapshot().collisionGroups` (with `activePrKey` resolved live from
+   * currently running leases), refreshes `collisionGroupKey` on queued entries
+   * that belong to a group in this latest detection, and lets busy-group checks
+   * consult this membership. Callers must apply the latest detection result
+   * before enqueueing PRs whose collision-cluster key may have changed since an
+   * earlier tick.
+   */
+  setCollisionGroups(
+    groups: readonly AutofixFleetCollisionGroupSummary[],
+  ): void {
+    const next: AutofixFleetCollisionGroupSummary[] = [];
+    const seen = new Set<string>();
+    for (const group of groups) {
+      const groupKey = normalizeCollisionGroupKey(group.groupKey);
+      if (!groupKey || seen.has(groupKey)) continue;
+      seen.add(groupKey);
+      const cleanedPrKeys: string[] = [];
+      const seenPrKeys = new Set<string>();
+      for (const rawPrKey of group.prKeys) {
+        const prKey = rawPrKey.trim();
+        if (!prKey || seenPrKeys.has(prKey)) continue;
+        seenPrKeys.add(prKey);
+        cleanedPrKeys.push(prKey);
+      }
+      next.push({
+        groupKey,
+        prKeys: cleanedPrKeys,
+        sharedFiles: [...group.sharedFiles],
+        activePrKey: group.activePrKey ?? null,
+      });
+    }
+    this.configuredCollisionGroups = next;
+    const groupByPrKey = new Map<string, string>();
+    for (const group of next) {
+      for (const prKey of group.prKeys) {
+        if (!groupByPrKey.has(prKey)) groupByPrKey.set(prKey, group.groupKey);
+      }
+    }
+    for (const record of this.queuedByKey.values()) {
+      const latestGroupKey = groupByPrKey.get(record.entry.prKey);
+      if (
+        latestGroupKey === undefined ||
+        record.collisionGroupKey === latestGroupKey
+      ) {
+        continue;
+      }
+      record.collisionGroupKey = latestGroupKey;
+      record.entry = {
+        ...record.entry,
+        collisionGroupKey: latestGroupKey,
+      };
+    }
+    this.pump();
+  }
+
   isPaused(): boolean {
     return this.paused;
   }
@@ -240,6 +319,7 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
         queued.push({ ...record.entry });
       }
     }
+    const collisionGroups = this.buildCollisionGroupsSnapshot();
     return {
       v: 1,
       paused: this.paused,
@@ -247,6 +327,7 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
       centralDriverEnabled: this.centralDriverEnabled,
       running,
       queued,
+      ...(collisionGroups !== undefined ? { collisionGroups } : {}),
     };
   }
 
@@ -255,7 +336,8 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
    *
    * - If `prKey` is already running or queued, coalesces in place without
    *   enqueueing a duplicate entry.
-   * - If unpaused and a slot is free, starts immediately.
+   * - If unpaused, a global slot is free, and `request.collisionGroupKey` is
+   *   absent or idle, starts immediately.
    * - Otherwise places the request at the tail of the FIFO wait queue.
    */
   enqueue(
@@ -291,28 +373,55 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
       };
     }
 
+    const hasCollisionKeyField = Object.prototype.hasOwnProperty.call(
+      request,
+      'collisionGroupKey',
+    );
+    const collisionGroupKey = normalizeCollisionGroupKey(
+      request.collisionGroupKey,
+    );
+
     const existingQueued = this.queuedByKey.get(prKey);
     if (existingQueued) {
-      existingQueued.entry = {
-        ...existingQueued.entry,
+      const nextCollisionGroupKey = hasCollisionKeyField
+        ? collisionGroupKey
+        : existingQueued.collisionGroupKey;
+      const collisionKeyChanged =
+        nextCollisionGroupKey !== existingQueued.collisionGroupKey;
+      existingQueued.collisionGroupKey = nextCollisionGroupKey;
+      const updatedEntry: AutofixFleetQueuedEntry = {
+        prKey: existingQueued.entry.prKey,
         sessionId: request.sessionId,
         workspaceCwd: request.workspaceCwd,
+        enqueuedAt: existingQueued.entry.enqueuedAt,
         reason: request.reason || existingQueued.entry.reason,
+        ...(nextCollisionGroupKey !== undefined
+          ? { collisionGroupKey: nextCollisionGroupKey }
+          : {}),
       };
+      existingQueued.entry = updatedEntry;
       existingQueued.runner = runner;
+      if (collisionKeyChanged) {
+        this.pump();
+      }
       return {
         status: 'deduplicated',
-        location: 'queued',
+        location: this.running.has(prKey) ? 'running' : 'queued',
         done: existingQueued.done,
       };
     }
 
-    if (!this.paused && this.running.size < this.maxConcurrentRounds) {
+    if (
+      !this.paused &&
+      this.running.size < this.maxConcurrentRounds &&
+      !this.isCollisionGroupBusy(collisionGroupKey)
+    ) {
       const started = this.startImmediately(
         {
           prKey,
           sessionId: request.sessionId,
           workspaceCwd: request.workspaceCwd,
+          collisionGroupKey,
         },
         runner,
       );
@@ -334,7 +443,9 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
         workspaceCwd: request.workspaceCwd,
         enqueuedAt: new Date(this.now()).toISOString(),
         reason: request.reason,
+        ...(collisionGroupKey !== undefined ? { collisionGroupKey } : {}),
       },
+      collisionGroupKey,
       runner,
       resolveDone,
       done,
@@ -372,12 +483,89 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
     for (const active of [...this.running.values()]) {
       this.finalizeActiveLease(active);
     }
+    this.activeCollisionGroups.clear();
     this.liveRunners.clear();
     for (const prKey of this.queuedOrder.splice(0)) {
       const queued = this.queuedByKey.get(prKey);
       this.queuedByKey.delete(prKey);
       queued?.resolveDone();
     }
+  }
+
+  private isCollisionGroupBusy(groupKey: string | undefined): boolean {
+    if (groupKey === undefined) return false;
+    if (this.activeCollisionGroups.has(groupKey)) return true;
+    // A cluster's canonical shared-file set can change when other PRs arrive
+    // or finish, producing a fresh collisionGroupKey while a member still
+    // holds a lease under an older key. Treat the cluster as busy whenever any
+    // of its configured member PRs is currently running.
+    for (const group of this.configuredCollisionGroups) {
+      if (group.groupKey !== groupKey) continue;
+      for (const prKey of group.prKeys) {
+        if (this.running.has(prKey)) return true;
+      }
+    }
+    return false;
+  }
+
+  private buildCollisionGroupsSnapshot():
+    | AutofixFleetCollisionGroupSummary[]
+    | undefined {
+    const byGroup = new Map<
+      string,
+      { prKeys: Set<string>; sharedFiles: string[]; activePrKey: string | null }
+    >();
+    for (const group of this.configuredCollisionGroups) {
+      const prKeys = new Set(group.prKeys);
+      let activePrKey: string | null =
+        this.activeCollisionGroups.get(group.groupKey)?.entry.prKey ?? null;
+      if (activePrKey === null) {
+        for (const prKey of prKeys) {
+          if (this.running.has(prKey)) {
+            activePrKey = prKey;
+            break;
+          }
+        }
+      }
+      byGroup.set(group.groupKey, {
+        prKeys,
+        sharedFiles: [...group.sharedFiles],
+        activePrKey,
+      });
+    }
+    for (const record of this.running.values()) {
+      const groupKey = record.collisionGroupKey;
+      if (!groupKey) continue;
+      let existing = byGroup.get(groupKey);
+      if (!existing) {
+        existing = { prKeys: new Set(), sharedFiles: [], activePrKey: null };
+        byGroup.set(groupKey, existing);
+      }
+      existing.prKeys.add(record.entry.prKey);
+      existing.activePrKey = record.entry.prKey;
+    }
+    for (const prKey of this.queuedOrder) {
+      const record = this.queuedByKey.get(prKey);
+      const groupKey = record?.collisionGroupKey;
+      if (!record || !groupKey) continue;
+      let existing = byGroup.get(groupKey);
+      if (!existing) {
+        existing = { prKeys: new Set(), sharedFiles: [], activePrKey: null };
+        byGroup.set(groupKey, existing);
+      }
+      existing.prKeys.add(record.entry.prKey);
+    }
+    if (byGroup.size === 0) return undefined;
+    const out: AutofixFleetCollisionGroupSummary[] = [];
+    for (const [groupKey, group] of byGroup) {
+      out.push({
+        groupKey,
+        prKeys: [...group.prKeys],
+        sharedFiles: [...group.sharedFiles],
+        activePrKey: group.activePrKey,
+      });
+    }
+    return out;
   }
 
   private finalizeActiveLease(active: ActiveLeaseRecord): void {
@@ -391,11 +579,22 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
     if (current === active) {
       this.running.delete(active.entry.prKey);
     }
+    if (
+      active.collisionGroupKey !== undefined &&
+      this.activeCollisionGroups.get(active.collisionGroupKey) === active
+    ) {
+      this.activeCollisionGroups.delete(active.collisionGroupKey);
+    }
     active.resolveDone();
   }
 
   private startImmediately(
-    target: { prKey: string; sessionId: string; workspaceCwd: string },
+    target: {
+      prKey: string;
+      sessionId: string;
+      workspaceCwd: string;
+      collisionGroupKey?: string;
+    },
     runner: AutofixGateRunner,
     existingCompletion?: { done: Promise<void>; resolveDone: () => void },
   ): ActiveLeaseRecord {
@@ -405,6 +604,9 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
       sessionId: target.sessionId,
       workspaceCwd: target.workspaceCwd,
       startedAt: new Date(this.now()).toISOString(),
+      ...(target.collisionGroupKey !== undefined
+        ? { collisionGroupKey: target.collisionGroupKey }
+        : {}),
     };
 
     let resolveDone: () => void;
@@ -421,6 +623,7 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
 
     const active: ActiveLeaseRecord = {
       entry,
+      collisionGroupKey: target.collisionGroupKey,
       leaseToken,
       released: false,
       resolveDone,
@@ -439,6 +642,9 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
     }
 
     this.running.set(target.prKey, active);
+    if (target.collisionGroupKey !== undefined) {
+      this.activeCollisionGroups.set(target.collisionGroupKey, active);
+    }
 
     const lease: AutofixGateLease = {
       prKey: target.prKey,
@@ -472,26 +678,37 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
 
   private pump(): void {
     if (this.disposed || this.paused) return;
+    let index = 0;
     while (
       !this.disposed &&
       !this.paused &&
       this.running.size < this.maxConcurrentRounds &&
-      this.queuedOrder.length > 0
+      index < this.queuedOrder.length
     ) {
-      const nextKey = this.queuedOrder.shift();
-      if (!nextKey) break;
+      const nextKey = this.queuedOrder[index]!;
       const queued = this.queuedByKey.get(nextKey);
-      if (!queued) continue;
-      this.queuedByKey.delete(nextKey);
+      if (!queued) {
+        this.queuedOrder.splice(index, 1);
+        continue;
+      }
       if (this.running.has(nextKey)) {
+        this.queuedOrder.splice(index, 1);
+        this.queuedByKey.delete(nextKey);
         queued.resolveDone();
         continue;
       }
+      if (this.isCollisionGroupBusy(queued.collisionGroupKey)) {
+        index += 1;
+        continue;
+      }
+      this.queuedOrder.splice(index, 1);
+      this.queuedByKey.delete(nextKey);
       this.startImmediately(
         {
           prKey: queued.entry.prKey,
           sessionId: queued.entry.sessionId,
           workspaceCwd: queued.entry.workspaceCwd,
+          collisionGroupKey: queued.collisionGroupKey,
         },
         queued.runner,
         { done: queued.done, resolveDone: queued.resolveDone },
