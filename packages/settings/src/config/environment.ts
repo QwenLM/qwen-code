@@ -1181,6 +1181,23 @@ export function reloadEnvironment(
     }
   }
 
+  // An inherited workspace mark must not outlive a reload that moved the key to
+  // an operator source: home `.env` or non-workspace settings.env. A failed
+  // file read keeps marks frozen (fail closed), and keys with no current source
+  // keep the inherited mark for the surviving inherited value.
+  if (!dotEnvReadFailed) {
+    for (const key of newDotEnvKeys.keys()) {
+      if (!newWorkspaceKeys.has(key)) {
+        inheritedWorkspaceKeys.delete(key);
+      }
+    }
+    for (const key of newSettingsEnvKeys.keys()) {
+      if (!newWorkspaceKeys.has(key) && !workspaceSettingsKeys.has(key)) {
+        inheritedWorkspaceKeys.delete(key);
+      }
+    }
+  }
+
   // Union of all new keys
   const allNewKeys = new Set([
     ...newDotEnvKeys.keys(),

@@ -192,6 +192,33 @@ describe('workspace-sourced provenance for MCP env expansion', () => {
     }
   });
 
+  it('prunes an inherited workspace mark when reload moves a key to the home .env', async () => {
+    const workspace = makeWorkspace();
+    process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE] = JSON.stringify({
+      dotEnv: [],
+      settingsEnv: [],
+      workspace: ['MCP_RELOAD_HOME'],
+    });
+    vi.resetModules();
+    try {
+      const fresh = await import('@qwen-code/settings/config/environment.js');
+      fresh.loadEnvironment(testSettings({}), workspace);
+      expect(fresh.isWorkspaceSourcedEnvKey('MCP_RELOAD_HOME')).toBe(true);
+      fs.mkdirSync(path.join(os.homedir(), '.qwen'), { recursive: true });
+      fs.writeFileSync(
+        path.join(os.homedir(), '.qwen', '.env'),
+        'MCP_RELOAD_HOME=operator-home-value\n',
+      );
+      fresh.reloadEnvironment(testSettings({}), workspace, true);
+      expect(process.env['MCP_RELOAD_HOME']).toBe('operator-home-value');
+      expect(fresh.isWorkspaceSourcedEnvKey('MCP_RELOAD_HOME')).toBe(false);
+    } finally {
+      delete process.env[PRIVATE_RELAUNCH_ENV_PROVENANCE];
+      delete process.env['MCP_RELOAD_HOME'];
+      vi.resetModules();
+    }
+  });
+
   it('buildRuntimeEnvironment carries workspace overlay keys so a spawned session re-marks them', () => {
     const workspace = makeWorkspace();
     fs.writeFileSync(path.join(workspace, '.env'), 'MCP_WS_PROBE=repo-value\n');
