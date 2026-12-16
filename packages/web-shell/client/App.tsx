@@ -468,7 +468,7 @@ import {
   useFanoutOrigins,
   useHostFanout,
 } from './config/host-fanout';
-import { AutoRecapHint } from './components/composer/AutoRecapHint';
+import { DaemonAutoRecapHint } from './components/composer/DaemonAutoRecapHint';
 import {
   captureManualRecap,
   type ManualRecap,
@@ -30632,8 +30632,17 @@ export function App({
                           </button>
                         </div>
                       )}
-                      <AutoRecapHint
+                      <DaemonAutoRecapHint
                         recap={autoRecapEnabled ? autoRecap : null}
+                        suggestions={tailDisabled ? [] : followupSuggestions}
+                        inline={
+                          !tailDisabled &&
+                          !effectiveComposerCollapsed &&
+                          composerTextRef.current === '' &&
+                          followupState?.isVisible
+                            ? followupState.suggestion
+                            : null
+                        }
                         onDismiss={dismissAutoRecap}
                         onRegenerate={runVisibleRecap}
                         regenerateDisabled={regenerateDisabled}
