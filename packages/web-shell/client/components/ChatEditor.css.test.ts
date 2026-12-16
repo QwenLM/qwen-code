@@ -618,8 +618,7 @@ describe('@-mention subtitle alignment', () => {
     ).toBe(false);
     const compact = entries(
       (selector) =>
-        selector ===
-        '.atPanel[data-web-shell-compact-overlay] .atItemSubtitle',
+        selector === '.atPanel[data-web-shell-compact-overlay] .atItemSubtitle',
     );
     expect(compact.flatMap((entry) => entry.decls)).toContain(
       'justify-self: start',
