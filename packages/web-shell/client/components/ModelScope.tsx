@@ -23,6 +23,16 @@ export function isQueuedModelSwitch(result: unknown): boolean {
       typeof (boundary as { id?: unknown }).id === 'string',
   );
 }
+
+export function guardModelItems<T extends { disabled?: boolean }>(
+  items: T[],
+  disabled: boolean,
+): T[] {
+  if (!disabled) return items;
+  return items.map((item) =>
+    item.disabled ? item : ({ ...item, disabled: true } as T),
+  );
+}
 export interface ModelScopeState {
   defaultScope?: ModelSelection['defaultScope'];
   busy: boolean;

@@ -186,11 +186,8 @@ import {
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import { Input } from './ui/input';
 import { Button } from './ui/button';
-import {
-  useModelScope,
-  type ModelSelection,
-  type ModelScopeState,
-} from './ModelScope';
+import { guardModelItems, useModelScope } from './ModelScope';
+import type { ModelSelection, ModelScopeState } from './ModelScope';
 import { Switch } from './ui/switch';
 import {
   Dialog,
@@ -2838,14 +2835,7 @@ export const ChatEditor = memo(
       unavailableModels,
       modelRoutes,
     );
-    const modelItems = useMemo<DropdownItem[]>(
-      () =>
-        shortcutItems.map((m) => ({
-          ...m,
-          disabled: m.disabled || modelSelectionDisabled,
-        })),
-      [shortcutItems, modelSelectionDisabled],
-    );
+    const modelItems = guardModelItems(shortcutItems, modelSelectionDisabled);
     const { scopeControl, selectModel, pendingModel } = useModelScope(
       modelScope,
       modelPickerScope,
