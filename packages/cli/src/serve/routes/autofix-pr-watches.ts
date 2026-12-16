@@ -43,7 +43,7 @@ import {
   sendUntrustedWorkspaceResponse,
   type BatchMemberFailure,
 } from '../workspace-route-runtime.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { applyReadHeaders } from './workspace-file-read.js';
 
 const execFileAsync = promisify(execFile);

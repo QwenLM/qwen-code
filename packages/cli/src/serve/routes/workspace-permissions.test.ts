@@ -19,7 +19,7 @@ import {
 import {
   MAX_PERMISSION_RULES_COUNT,
   MAX_PERMISSION_RULE_LENGTH,
-} from '../../config/permission-settings.js';
+} from '@qwen-code/serve/support/config/permission-settings.js';
 import {
   resetTrustedFoldersForTesting,
   TRUSTED_FOLDERS_FILENAME,

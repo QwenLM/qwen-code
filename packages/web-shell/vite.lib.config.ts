@@ -485,6 +485,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-ops-messages.transcript-stub.ts',
     ],
     [
+      './client/components/managed/local-workspace-managed-import-messages.ts',
+      './client/components/managed/local-workspace-managed-import-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/workspace-prs-s2-messages.ts',
       './client/components/dialogs/workspace-prs-s2-messages.transcript-stub.ts',
     ],
@@ -501,12 +505,20 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/managed/managed-local-ops-messages.transcript-stub.ts',
     ],
     [
+      './client/components/dialogs/workspace-prs-s1-messages.ts',
+      './client/components/dialogs/workspace-prs-s1-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/monitor/monitor-messages.ts',
       './client/components/monitor/monitor-messages.transcript-stub.ts',
     ],
     [
       './client/components/dialogs/worktree-lock-messages.ts',
       './client/components/dialogs/worktree-lock-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/live-command-messages.ts',
+      './client/components/messages/live-command-messages.transcript-stub.ts',
     ],
     [
       './client/components/tasks/task-observability-messages.ts',
