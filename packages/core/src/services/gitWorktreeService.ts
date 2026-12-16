@@ -2060,11 +2060,12 @@ export class GitWorktreeService {
     if (!this.repoLayoutPromise) {
       const pending = this.computeRepoLayout();
       this.repoLayoutPromise = pending;
-      void pending.then((layout) => {
+      const clearIfUnusable = (layout: RepoLayout | null): void => {
         if (!layout && this.repoLayoutPromise === pending) {
           this.repoLayoutPromise = undefined;
         }
-      });
+      };
+      void pending.then(clearIfUnusable, () => clearIfUnusable(null));
     }
     return this.repoLayoutPromise;
   }
