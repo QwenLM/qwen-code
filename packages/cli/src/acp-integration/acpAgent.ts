@@ -12,7 +12,7 @@ import {
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
-import { buildModelBaseUrlOverrideLayers } from '../utils/modelConfigUtils.js';
+import * as baseUrlLayers from './base-url-layers.js';
 import { handleChapterTitle } from './chapter-title.js';
 import {
   proposeMemoryImport,
@@ -10951,12 +10951,7 @@ class QwenAgent implements Agent {
           settings: adapter,
           reloadModelProviders: (modelProviders) => {
             this.config.reloadModelProvidersConfig(modelProviders);
-            this.config.setBaseUrlOverrideLayers?.(
-              buildModelBaseUrlOverrideLayers(
-                this.settings.merged,
-                this.argv.openaiBaseUrl,
-              ),
-            );
+            baseUrlLayers.syncHost(this);
           },
           syncAuthState: (authType, modelId, baseUrl) =>
             this.config.syncModelSelection(authType, modelId, baseUrl),
@@ -16431,22 +16426,11 @@ class QwenAgent implements Agent {
         }
         const reloadRevision = ++this.modelProviderReloadRevision;
         const merged = this.settings.merged;
-        const reloadedBaseUrlOverrideLayers = buildModelBaseUrlOverrideLayers(
-          merged,
-          this.argv.openaiBaseUrl,
-        );
+        const reloadedLayers = baseUrlLayers.syncHost(this);
         if (params['subscriptionSignedOut'] === true) {
           let configsRefreshed = 0;
           let configsFailed = 0;
-          this.config.setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
-          for (const config of this.initializingConfigs) {
-            config.setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
-          }
-          for (const session of this.sessions.values()) {
-            session
-              .getConfig()
-              .setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
-          }
+          baseUrlLayers.syncAgent(this, reloadedLayers);
           if (
             this.config.getAuthType() === AuthType.QWEN_SUBSCRIPTION ||
             merged.security?.auth?.selectedType === AuthType.QWEN_SUBSCRIPTION
@@ -16542,7 +16526,7 @@ class QwenAgent implements Agent {
               merged.modelProviders,
               providerProtocol,
             );
-            config.setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
+            config.setBaseUrlOverrideLayers?.(reloadedLayers);
             if (config !== this.config) updateSubscriptionCatalog(config);
             await config.setImageModel(merged.imageModel);
             configsRefreshed += 1;
@@ -16582,9 +16566,7 @@ class QwenAgent implements Agent {
         for (const [id, session] of this.sessions) {
           try {
             await session.reloadModelProvidersFromDisk();
-            session
-              .getConfig()
-              .setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
+            session.getConfig().setBaseUrlOverrideLayers?.(reloadedLayers);
             updateSubscriptionCatalog(session.getConfig());
             configsRefreshed += 1;
           } catch {
@@ -16649,14 +16631,7 @@ class QwenAgent implements Agent {
           (merged as { experimental?: { sessionWorkflow?: unknown } })
             .experimental?.sessionWorkflow === true;
         const reloadedSessionWorkflow = readSessionWorkflow(newMerged);
-        const reloadedBaseUrlOverrideLayers = buildModelBaseUrlOverrideLayers(
-          newMerged,
-          this.argv.openaiBaseUrl,
-        );
-        this.config.setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
-        for (const config of this.initializingConfigs) {
-          config.setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
-        }
+        const reloadedLayers = baseUrlLayers.syncHost(this);
         // Apply the reloaded gate to live sessions unconditionally. A
         // merged↔merged diff against `oldMerged` is unreliable here:
         // `this.settings` is a replaceable "latest loaded" cache that many
@@ -16698,7 +16673,7 @@ class QwenAgent implements Agent {
         const results = await Promise.allSettled(
           sessions.map(async ([id, session]) => {
             const config = session.getConfig();
-            config.setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
+            config.setBaseUrlOverrideLayers?.(reloadedLayers);
             if (hookFailures.has(config)) {
               skipped.push(id);
               return;
@@ -18834,12 +18809,7 @@ class QwenAgent implements Agent {
           settings.merged.modelProviders,
           settings.merged.providerProtocol ?? {},
         );
-        config.setBaseUrlOverrideLayers?.(
-          buildModelBaseUrlOverrideLayers(
-            settings.merged,
-            this.argv.openaiBaseUrl,
-          ),
-        );
+        baseUrlLayers.syncHostConfig(this, config, settings.merged);
         await config.setImageModel(settings.merged.imageModel);
         if (options.deferWorkspaceActivation !== true) {
           const envReload = reloadWorkspaceEnvironment(
@@ -19058,37 +19028,27 @@ class QwenAgent implements Agent {
         : config.getCurrentModelRegistryBaseUrl?.(),
     );
 
-    const effectiveBaseUrl = config.getContentGeneratorConfig?.()?.baseUrl;
+    const currentBaseUrl = config.getContentGeneratorConfig?.()?.baseUrl;
     const mappedAvailableModels = filterModelEntriesForDisplay(
       modelOptions,
-    ).map(({ model, modelId }) => {
-      const baseUrl =
-        modelId === currentModelId &&
-        typeof effectiveBaseUrl === 'string' &&
-        effectiveBaseUrl.trim() !== ''
-          ? effectiveBaseUrl
-          : model.baseUrl;
-      return {
-        modelId,
-        name: model.label,
-        description: model.description ?? null,
-        _meta: {
-          contextLimit:
-            model.contextWindowSize ??
-            tokenLimit(model.id, 'input', { baseUrl: model.baseUrl }),
-          authType: model.authType,
-          baseModelId: model.id,
-          ...(model.modalities !== undefined
-            ? { modalities: model.modalities }
-            : {}),
-          ...(baseUrl !== undefined
-            ? { baseUrl: sanitizeProviderBaseUrl(baseUrl) }
-            : {}),
-          ...(model.envKey !== undefined ? { envKey: model.envKey } : {}),
-          isRuntime: model.isRuntimeModel === true,
-        },
-      };
-    });
+    ).map(({ model, modelId }) => ({
+      modelId,
+      name: model.label,
+      description: model.description ?? null,
+      _meta: {
+        contextLimit:
+          model.contextWindowSize ??
+          tokenLimit(model.id, 'input', { baseUrl: model.baseUrl }),
+        authType: model.authType,
+        baseModelId: model.id,
+        ...(model.modalities !== undefined
+          ? { modalities: model.modalities }
+          : {}),
+        ...baseUrlLayers.meta(model, modelId, currentModelId, currentBaseUrl),
+        ...(model.envKey !== undefined ? { envKey: model.envKey } : {}),
+        isRuntime: model.isRuntimeModel === true,
+      },
+    }));
 
     return {
       currentModelId,

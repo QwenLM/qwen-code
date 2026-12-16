@@ -6,6 +6,7 @@
 
 import {
   createsThreadSession,
+  isWebShellSessionSource,
   resolveSessionModelPolicy,
 } from '../session-model-policy.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
@@ -2524,11 +2525,10 @@ export function registerSessionRoutes(
       typeof body['modelServiceId'] === 'string'
         ? (body['modelServiceId'] as string)
         : undefined;
-    const explicitModelServiceId =
-      modelServiceId !== undefined && modelServiceId.trim().length > 0
-        ? modelServiceId
-        : undefined;
-    if (explicitModelServiceId === undefined) modelServiceId = undefined;
+    const explicitModelServiceId = modelServiceId?.trim()
+      ? modelServiceId
+      : undefined;
+    if (!explicitModelServiceId) modelServiceId = undefined;
     // Per-request `sessionScope` override. Validate at the route
     // boundary so a 400 surfaces before touching the bridge.
     const rawSessionScope = body['sessionScope'];
@@ -2655,9 +2655,7 @@ export function registerSessionRoutes(
         !startupConfig &&
         !explicitModelServiceId &&
         createsThreadSession(sessionScope, body, requestedSessionId) &&
-        (!source.sourceType ||
-          source.sourceType === 'default' ||
-          source.sourceType === 'vscode') &&
+        isWebShellSessionSource(source.sourceType) &&
         runtime.trusted &&
         !runtime.routeFileSystemFactory.sshWorkspace &&
         modelPolicyEnv

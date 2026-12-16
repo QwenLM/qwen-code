@@ -176,6 +176,10 @@ function catalog(
     });
 }
 
+export function isWebShellSessionSource(sourceType?: string): boolean {
+  return !sourceType || sourceType === 'default' || sourceType === 'vscode';
+}
+
 export function createsThreadSession(
   sessionScope: 'single' | 'thread' | undefined,
   body: Record<string, unknown>,
