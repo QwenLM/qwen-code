@@ -77,6 +77,7 @@ function isUsageDate(date: unknown, now: number): date is string {
     return false;
   }
   const earliest = new Date(now);
+  earliest.setHours(12, 0, 0, 0);
   earliest.setDate(earliest.getDate() - (MAX_HEATMAP_DAYS - 1));
   return (
     date >= localDateKey(earliest.getTime()) &&
@@ -243,6 +244,7 @@ export function registerUsageStatsRoutes(
         return;
       }
       const yesterday = new Date(now);
+      yesterday.setHours(12, 0, 0, 0);
       const date =
         requested === 'yesterday'
           ? localDateKey(yesterday.setDate(now.getDate() - 1))

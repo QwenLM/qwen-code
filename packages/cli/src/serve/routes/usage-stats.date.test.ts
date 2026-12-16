@@ -43,6 +43,20 @@ describe('GET /usage/dashboard by local date', () => {
     await request(app).get('/usage/dashboard?date=2024-02-29').expect(400);
   });
 
+  it('uses calendar days when the target day skips 23:30 in America/Nuuk', async () => {
+    const app = express();
+    registerUsageStatsRoutes(app, {
+      loadSources: async () => ({ records: [], ledgerDaily: new Map() }),
+    });
+    vi.setSystemTime(new Date(2026, 2, 29, 23, 30));
+    const res = await request(app)
+      .get('/usage/dashboard?date=yesterday')
+      .expect(200);
+    expect(res.body.date).toBe('2026-03-28');
+    vi.setSystemTime(new Date(2027, 2, 28, 23, 30));
+    await request(app).get('/usage/dashboard?date=2026-03-28').expect(200);
+  });
+
   it('isolates selected days and rolls recent history over at local midnight', async () => {
     const app = express();
     const loadSources = vi.fn(async () => ({
