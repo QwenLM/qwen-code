@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createDaemonTranscriptState,
   daemonUiEventToTerminalText,
+  estimateDaemonTranscriptBlockBytes,
   normalizeDaemonEvent,
   reduceDaemonTranscriptEvents,
   transcriptBlockToTerminalText,
@@ -323,6 +324,62 @@ describe('user shell transcript projection', () => {
       status: 'completed',
       exitCode: 0,
     });
+  });
+
+  it('keeps retainedBytes equal to the settled and truncated block estimates', () => {
+    const expectedBytes = (
+      state: ReturnType<typeof createDaemonTranscriptState>,
+    ) =>
+      state.blocks.reduce(
+        (total, block) => total + estimateDaemonTranscriptBlockBytes(block),
+        0,
+      );
+    let state = createDaemonTranscriptState({ now: 10 });
+    state = reduceDaemonTranscriptEvents(
+      state,
+      [
+        ...commandEvents(1, 'cmd-A', {
+          executionId: 'exec-A',
+          timestamp: 1000,
+        }),
+        ...commandEvents(2, 'cmd-B', {
+          executionId: 'exec-B',
+          timestamp: 1010,
+        }),
+        ...outputEvents(3, 'A-out\n', 'exec-A'),
+        ...outputEvents(4, 'B-out\n', 'exec-B'),
+        ...resultEvents(5, {
+          exitCode: 0,
+          executionId: 'exec-A',
+          _meta: { serverTimestamp: 1200 },
+        }),
+      ],
+      { now: 20 },
+    );
+    expect(state.blocks[0]).toMatchObject({
+      kind: 'user_shell',
+      status: 'completed',
+    });
+    expect(state.blocks[1]).toMatchObject({
+      kind: 'user_shell',
+      status: 'running',
+    });
+    expect(state.retainedBytes).toBe(expectedBytes(state));
+
+    let truncated = createDaemonTranscriptState({ now: 10 });
+    truncated = reduceDaemonTranscriptEvents(
+      truncated,
+      [
+        ...commandEvents(6, 'seq 1 100000', { timestamp: 1000 }),
+        ...outputEvents(7, 'x'.repeat(100_005)),
+      ],
+      { now: 20 },
+    );
+    expect(truncated.blocks[0]).toMatchObject({
+      kind: 'user_shell',
+      truncated: true,
+    });
+    expect(truncated.retainedBytes).toBe(expectedBytes(truncated));
   });
 
   it('settles the earlier command when its execution id result arrives first', () => {

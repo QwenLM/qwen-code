@@ -279,6 +279,16 @@ describe('useComposerCore cross-device input history sync', () => {
     expect(latest!.searchState.searchMatches).toContain('unsent shell');
   });
 
+  it('prefixes an edited shell command when shell mode is disabled', async () => {
+    await mount({ shellModeEnabled: false });
+    await act(async () => {
+      latest!.handle.editShellCommand('make test');
+      await Promise.resolve();
+    });
+    expect(latest!.shellMode).toBe(false);
+    expect(latest!.handle.getText()).toBe('!make test');
+  });
+
   it('clears prompt tags and saves the prompt draft when editing a command in prompt mode', async () => {
     const recordInputHistory = vi.fn().mockResolvedValue(undefined);
     currentWorkspace = {

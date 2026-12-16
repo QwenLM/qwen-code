@@ -215,4 +215,136 @@ describe('MessageItem user_shell integration', () => {
     ).not.toBeNull();
     expect(container.textContent).toContain('exit 2');
   });
+
+  it('re-renders the same shell message for every compared field', () => {
+    const actions = { clientId: 'client-1', onCancelCommand: vi.fn() };
+    const base = shellMessage({
+      command: 'make test',
+      output: 'out',
+      status: 'failed',
+      exitCode: 1,
+    });
+    const cases: Array<{
+      from: Partial<DaemonUserShellMessage>;
+      to: Partial<DaemonUserShellMessage>;
+      text: string;
+    }> = [
+      {
+        from: { command: 'old-cmd' },
+        to: { command: 'new-cmd' },
+        text: 'new-cmd',
+      },
+      {
+        from: { output: 'old-out' },
+        to: { output: 'new-out' },
+        text: 'new-out',
+      },
+      {
+        from: { cwd: '/w/old-dir' },
+        to: { cwd: '/w/new-dir' },
+        text: 'new-dir',
+      },
+      {
+        from: { status: 'failed', exitCode: null },
+        to: { status: 'aborted', exitCode: null },
+        text: 'Aborted',
+      },
+      {
+        from: { status: 'failed', exitCode: 1 },
+        to: { status: 'failed', exitCode: 2 },
+        text: 'exit 2',
+      },
+      {
+        from: { status: 'failed', exitCode: null, signal: 9 },
+        to: { status: 'failed', exitCode: null, signal: 10 },
+        text: 'Signal 10',
+      },
+      {
+        from: { status: undefined, exitCode: null, aborted: false },
+        to: { status: undefined, exitCode: null, aborted: true },
+        text: 'Aborted',
+      },
+      {
+        from: { status: undefined, exitCode: null, timedOut: false },
+        to: { status: undefined, exitCode: null, timedOut: true },
+        text: 'Timed out',
+      },
+      {
+        from: { status: 'completed', exitCode: 0, truncated: false },
+        to: { status: 'completed', exitCode: 0, truncated: true },
+        text: 'Output preview truncated',
+      },
+      {
+        from: { status: 'completed', exitCode: 0, durationMs: 1000 },
+        to: { status: 'completed', exitCode: 0, durationMs: 2500 },
+        text: '2.5s',
+      },
+      {
+        from: {
+          status: 'running',
+          exitCode: undefined,
+          originatorClientId: 'client-2',
+        },
+        to: {
+          status: 'running',
+          exitCode: undefined,
+          originatorClientId: 'client-1',
+        },
+        text: 'Stop',
+      },
+      {
+        from: { status: 'failed', exitCode: null, error: 'old error' },
+        to: { status: 'failed', exitCode: null, error: 'new error' },
+        text: 'new error',
+      },
+    ];
+    for (const entry of cases) {
+      const { root, container } = render(
+        <I18nProvider language="en">
+          <MessageItem
+            message={{ ...base, ...entry.from }}
+            userShellActions={actions}
+          />
+        </I18nProvider>,
+      );
+      expect(container.textContent).not.toContain(entry.text);
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <MessageItem
+              message={{ ...base, ...entry.to }}
+              userShellActions={actions}
+            />
+          </I18nProvider>,
+        ),
+      );
+      expect(container.textContent).toContain(entry.text);
+    }
+
+    const message = shellMessage({
+      status: 'running',
+      originatorClientId: 'client-1',
+      executionId: 'exec-1',
+    });
+    const { root, container } = render(
+      <I18nProvider language="en">
+        <MessageItem message={message} userShellActions={actions} />
+      </I18nProvider>,
+    );
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <MessageItem
+            message={{ ...message, executionId: 'exec-2' }}
+            userShellActions={actions}
+          />
+        </I18nProvider>,
+      ),
+    );
+    act(() => buttonByText(container, 'Stop').click());
+    expect(actions.onCancelCommand).toHaveBeenLastCalledWith(
+      'make test',
+      'exec-2',
+    );
+  });
 });

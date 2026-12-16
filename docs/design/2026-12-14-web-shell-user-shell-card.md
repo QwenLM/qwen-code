@@ -66,7 +66,9 @@ cards could not render the same status presentation.
 - **Compatibility and downstream consumers**: legacy `user_shell` blocks without
   `status`/`exitCode` remain renderable; standalone `user.shell.output` events
   without an execution id still create compatible blocks. Trajectory search
-  indexes status and exit code, trajectory labels/detail render them, terminal
+  indexes status (including the displayed `timed out` label) and exit code,
+  settled and truncated shell block mutations keep `retainedBytes` aligned with
+  the block estimate, trajectory labels/detail render them, terminal
   event projection prints the command and result outcome, copied transcripts
   append the same outcome line, and turn splitting, message deletion,
   transcript export, and assistant feedback attribution stay intact.
@@ -115,9 +117,10 @@ cards could not render the same status presentation.
   shell submission path instead of consuming the composer, so drafts and
   staged attachments survive. Edit calls the composer handle's
   `editShellCommand`: it saves the current draft to the prompt or shell history
-  bucket, clears staged top tags, enters shell mode when available, and
-  replaces the text with the command, so shell intent is carried by state and
-  the `!` never falls behind a tag block. ManagedSessionsPage runs shell
+  bucket, clears staged top tags plus staged images/files, exits history-browse
+  state, enters shell mode when available (falling back to a `!command` prefix
+  when shell mode is disabled), and replaces the text with the command, so
+  shell intent is carried by state and the `!` never falls behind a tag block. ManagedSessionsPage runs shell
   commands directly for rerun, edits through the same handle, exposes
   `onOpenTerminal` only when both the terminal capability and provider exist,
   and gates shell card actions on `composerVisible`. ChatPane panes

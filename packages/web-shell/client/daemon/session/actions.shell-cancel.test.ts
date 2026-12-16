@@ -3,6 +3,8 @@ import {
   createActionsHarness,
   createMockSession,
 } from '../../test/daemon-session-actions';
+import { hasLocallySubmittedPrompt } from './actions';
+import type { ActivePrompt } from './types';
 
 function createPendingShellSession(
   sessionId: string,
@@ -215,6 +217,29 @@ describe('user shell cancellation', () => {
       aborted: true,
       timedOut: false,
     });
+  });
+
+  it('reports locally submitted prompts for per-command shell slots and base keys', async () => {
+    const session = createPendingShellSession('local-prompt-session');
+    const activePrompts = new Map<string, ActivePrompt>();
+    const { actions } = createActionsHarness({ session, activePrompts });
+    const pending = actions.sendShellCommand('sleep 100');
+    await vi.waitFor(() => expect(activePrompts.size).toBe(1));
+    expect(
+      [...activePrompts.keys()].every((key) => key !== 'local-prompt-session'),
+    ).toBe(true);
+    expect(
+      hasLocallySubmittedPrompt(activePrompts, 'local-prompt-session'),
+    ).toBe(true);
+    expect(hasLocallySubmittedPrompt(activePrompts, 'other-session')).toBe(
+      false,
+    );
+    const baseOnly = new Map<string, ActivePrompt>([
+      ['base-session:shell', { controller: new AbortController() }],
+    ]);
+    expect(hasLocallySubmittedPrompt(baseOnly, 'base-session')).toBe(true);
+    actions.cancelShellCommand?.();
+    await expect(pending).resolves.toMatchObject({ aborted: true });
   });
 
   it('ignores cancellation when no shell command is running', () => {

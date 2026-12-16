@@ -183,6 +183,78 @@ describe('executeShellCommand timedOut flag', () => {
     await bridge.shutdown();
   });
 
+  it('publishes an error result with the failed execution identity', async () => {
+    let rejectA!: (error: Error) => void;
+    const resultA = new Promise<never>((_resolve, reject) => {
+      rejectA = reject;
+    });
+    let finishB!: (value: ReturnType<typeof result>) => void;
+    const resultB = new Promise<ReturnType<typeof result>>((resolve) => {
+      finishB = resolve;
+    });
+    const executeSpy = vi
+      .spyOn(ShellExecutionService, 'execute')
+      .mockImplementation(async (command) => ({
+        pid: command === 'fail' ? 124 : 125,
+        result: command === 'fail' ? resultA : resultB,
+      }));
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      sessionShellCommandEnabled: true,
+      channelFactory: async () => handle.channel,
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const eventsAbort = new AbortController();
+    const { events, done } = collectEvents(
+      bridge,
+      session.sessionId,
+      eventsAbort,
+    );
+
+    const pendingA = bridge.executeShellCommand(
+      session.sessionId,
+      'fail',
+      undefined,
+      { clientId: session.clientId, shellExecutionId: 'exec-A' },
+    );
+    const pendingB = bridge.executeShellCommand(
+      session.sessionId,
+      'stay',
+      undefined,
+      { clientId: session.clientId, shellExecutionId: 'exec-B' },
+    );
+    await vi.waitFor(() => expect(executeSpy).toHaveBeenCalledTimes(2));
+    rejectA(new Error('spawn failed'));
+    await expect(pendingA).rejects.toThrow('spawn failed');
+    const resultEvents = () =>
+      events.filter((event) => event.type === 'user_shell_result');
+    await vi.waitFor(() => expect(resultEvents()).toHaveLength(1));
+    expect(resultEvents()[0]?.data).toMatchObject({
+      executionId: 'exec-A',
+      error: 'spawn failed',
+      exitCode: null,
+      aborted: false,
+      timedOut: false,
+    });
+
+    finishB(result('ok\n'));
+    await expect(pendingB).resolves.toEqual({
+      exitCode: 0,
+      output: 'ok\n',
+      aborted: false,
+      timedOut: false,
+    });
+    eventsAbort.abort();
+    await done;
+    expect(resultEvents()).toHaveLength(2);
+    expect(resultEvents()[1]?.data).toMatchObject({
+      executionId: 'exec-B',
+      exitCode: 0,
+      timedOut: false,
+    });
+    await bridge.shutdown();
+  });
+
   it('publishes timedOut false when the caller aborts the running command', async () => {
     let finish!: (value: ReturnType<typeof result>) => void;
     const resultPromise = new Promise<ReturnType<typeof result>>((resolve) => {

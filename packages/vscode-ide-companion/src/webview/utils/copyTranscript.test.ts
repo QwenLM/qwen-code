@@ -168,6 +168,51 @@ describe('user shell copy status', () => {
     expect(getBlockCopyText(aborted)).toBe(
       'sleep 100\nShell command was aborted',
     );
+
+    const running: DaemonTranscriptBlock = {
+      ...userShellBlock('us-4', 'make test', 'running out'),
+      status: 'running',
+      exitCode: 7,
+    };
+    expect(getBlockCopyText(running)).toBe('make test\nrunning out');
+
+    const completed: DaemonTranscriptBlock = {
+      ...userShellBlock('us-5', 'make test', 'ok'),
+      status: 'completed',
+      exitCode: 0,
+    };
+    expect(getBlockCopyText(completed)).toBe(
+      'make test\nok\nShell command exited with code 0',
+    );
+
+    const signalled: DaemonTranscriptBlock = {
+      ...userShellBlock('us-6', 'make test', 'out'),
+      status: 'failed',
+      exitCode: null,
+      signal: 9,
+    };
+    expect(getBlockCopyText(signalled)).toBe(
+      'make test\nout\nShell command killed by signal 9',
+    );
+
+    const errored: DaemonTranscriptBlock = {
+      ...userShellBlock('us-7', 'make test', 'out'),
+      status: 'failed',
+      exitCode: null,
+      error: 'spawn failed',
+    };
+    expect(getBlockCopyText(errored)).toBe(
+      'make test\nout\nShell command failed: spawn failed',
+    );
+
+    const bareFailed: DaemonTranscriptBlock = {
+      ...userShellBlock('us-8', 'make test', 'out'),
+      status: 'failed',
+      exitCode: null,
+    };
+    expect(getBlockCopyText(bareFailed)).toBe(
+      'make test\nout\nShell command failed',
+    );
   });
 });
 

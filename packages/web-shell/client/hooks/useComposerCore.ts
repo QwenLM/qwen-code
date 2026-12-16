@@ -7133,14 +7133,13 @@ export function useComposerCore(
   );
   const editShellCommand = useCallback(
     (command: string) => {
-      const shellMode = shellModeEnabledRef.current;
       saveDraftToHistory(shellModeRef.current ? 'shell' : 'prompt');
-      composerTagsRef.current = [];
-      setComposerTags([]);
+      clear();
+      const shellMode = shellModeEnabledRef.current;
       if (shellMode) setShellMode(true);
       setText(shellMode ? command : `!${command}`);
     },
-    [saveDraftToHistory, setComposerTags, setShellMode, setText],
+    [clear, saveDraftToHistory, setShellMode, setText],
   );
 
   const handle = useMemo<EditorHandle>(() => {

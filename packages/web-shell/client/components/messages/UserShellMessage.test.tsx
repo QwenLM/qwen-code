@@ -450,6 +450,75 @@ describe('UserShellMessage', () => {
     expect(actions.onOpenTerminal).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    {
+      label: 'failed',
+      status: 'failed' as const,
+      exitCode: 1,
+      aborted: false,
+      timedOut: false,
+      expected: true,
+    },
+    {
+      label: 'timed out',
+      status: 'timed_out' as const,
+      exitCode: 0,
+      aborted: false,
+      timedOut: true,
+      expected: true,
+    },
+    {
+      label: 'completed',
+      status: 'completed' as const,
+      exitCode: 0,
+      aborted: false,
+      timedOut: false,
+      expected: false,
+    },
+    {
+      label: 'aborted',
+      status: 'aborted' as const,
+      exitCode: 0,
+      aborted: false,
+      timedOut: false,
+      expected: false,
+    },
+    {
+      label: 'running',
+      status: 'running' as const,
+      exitCode: null,
+      aborted: false,
+      timedOut: false,
+      expected: false,
+    },
+  ])(
+    'offers Open in terminal only for failed or timed-out cards ($label)',
+    ({ status, exitCode, aborted, timedOut, expected }) => {
+      const onOpenTerminal = vi.fn();
+      const container = render(
+        <UserShellMessage
+          command="make test"
+          output="out"
+          status={status}
+          exitCode={exitCode}
+          aborted={aborted}
+          timedOut={timedOut}
+          actions={{ onOpenTerminal }}
+        />,
+      );
+      const button = Array.from(container.querySelectorAll('button')).find(
+        (candidate) => candidate.textContent?.trim() === 'Open in terminal',
+      );
+      expect(Boolean(button)).toBe(expected);
+      if (button) {
+        act(() => button.click());
+        expect(onOpenTerminal).toHaveBeenCalledTimes(1);
+      } else {
+        expect(onOpenTerminal).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('surfaces clipboard failures and hides copy-output when there is no output', async () => {
     vi.mocked(writeClipboardText).mockRejectedValueOnce(new Error('denied'));
     const container = render(

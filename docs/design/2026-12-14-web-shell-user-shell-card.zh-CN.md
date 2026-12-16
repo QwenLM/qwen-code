@@ -53,7 +53,9 @@ Managed 会话把 `Timed out` / `Exit code: N` / 截断标签硬拼到输出文�
   提供这些操作，避免把字面量 `!cmd` 发给模型。
 - **兼容性与下游消费者**：缺少 `status`/`exitCode` 的历史 `user_shell` 块仍可
   渲染；没有执行标识的 `user.shell.output` 边界事件仍能创建兼容块。轨迹搜索
-  索引状态与退出码，轨迹标签/详情渲染它们，终端事件投影打印命令与结果结局，
+  索引状态（含界面显示的 `timed out` 文案）与退出码，已结算与截断 shell 块的
+  变更会让 `retainedBytes` 与块估算保持一致，轨迹标签/详情渲染它们，终端事件
+  投影打印命令与结果结局，
   复制 transcript 追加同样的结果行；轮次分割、消息删除、导出文档与反馈归属
   保持不变。
 
@@ -89,8 +91,9 @@ Managed 会话把 `Timed out` / `Exit code: N` / 截断标签硬拼到输出文�
   对象（`clientId`、`onRerunCommand`、`onEditCommand`、`onCancelCommand`、
   `onOpenTerminal`）。App 的重新运行直接调用既有 shell 提交路径而不消费输入框，
   草稿与暂存附件得以保留。编辑调用 composer handle 的 `editShellCommand`：
-  先把当前草稿存入 prompt 或 shell 历史桶，清空暂存的顶部标签，在可用时进入
-  shell 模式并用命令替换文本，使 shell 意图由状态承载，`!` 永远不会落到标签块
+  先把当前草稿存入 prompt 或 shell 历史桶，清空暂存的顶部标签以及暂存图片/
+  附件，退出历史浏览状态，在可用时进入 shell 模式（禁用时回退为 `!command`
+  前缀）并用命令替换文本，使 shell 意图由状态承载，`!` 永远不会落到标签块
   后面。ManagedSessionsPage 的重新运行直接执行 shell，编辑复用同一 handle，
   仅在终端能力与 provider 同时存在时暴露 `onOpenTerminal`，并在
   `composerVisible` 不满足时隐藏卡片操作。ChatPane 分屏面板没有 shell 下发

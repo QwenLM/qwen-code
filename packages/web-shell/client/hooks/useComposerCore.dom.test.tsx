@@ -1651,6 +1651,26 @@ describe('useComposerCore history and drafts', () => {
       configurable: true,
     });
   });
+
+  it('clears history browsing when editShellCommand replaces a recalled entry', async () => {
+    const workspaceCwd = '/workspace/shell-edit-browse';
+    localStorage.setItem(
+      getPromptHistoryStorageKey(workspaceCwd),
+      JSON.stringify(['recalled']),
+    );
+    await mount({
+      sessionId: 'shell-edit-browse',
+      atWorkspaceCwd: workspaceCwd,
+    });
+    act(() => latest!.searchState.openHistorySearch());
+    act(() => latest!.searchState.restoreSearchMatch!('recalled'));
+    act(() => latest!.searchState.closeSearch(false));
+    act(() => latest!.handle.editShellCommand('make test'));
+    act(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+    expect(localStorage.getItem(getSessionDraftKey('shell-edit-browse'))).toBe(
+      'make test',
+    );
+  });
 });
 
 describe('useComposerCore paste', () => {

@@ -448,4 +448,24 @@ describe('useComposerCore issue #10794 attachment deletion', () => {
       expect(latest!.pastedImages).toHaveLength(1);
     },
   );
+
+  it('clears staged images and files before editing a shell command', async () => {
+    await mount();
+    await pasteImages([new File(['png'], 'photo.png', { type: 'image/png' })]);
+    act(() =>
+      latest!.handle.restoreFiles([
+        { name: 'notes.txt', media_type: 'text/plain', text: 'hi' },
+      ]),
+    );
+    expect(latest!.hasAttachments).toBe(true);
+    expect(latest!.pastedFiles).toHaveLength(1);
+
+    act(() => latest!.handle.editShellCommand('make test'));
+
+    expect(latest!.pastedImages).toEqual([]);
+    expect(latest!.pastedFiles).toEqual([]);
+    expect(latest!.hasAttachments).toBe(false);
+    expect(latest!.handle.getText()).toBe('make test');
+    expect(latest!.shellMode).toBe(true);
+  });
 });

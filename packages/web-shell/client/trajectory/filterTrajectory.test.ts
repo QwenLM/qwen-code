@@ -318,7 +318,10 @@ describe('filterTrajectory', () => {
   });
 
   it('indexes user_shell status and exit code', () => {
-    const row = (status: 'failed' | 'completed', exitCode: number) => ({
+    const row = (
+      status: 'failed' | 'completed' | 'timed_out',
+      exitCode: number | null,
+    ) => ({
       key: 's',
       kind: 'other' as const,
       turnIndex: 1,
@@ -337,6 +340,12 @@ describe('filterTrajectory', () => {
     expect(matches([row('failed', 7)], { query: '7' })).toEqual(['s']);
     expect(matches([row('failed', 7)], { query: 'exit 7' })).toEqual(['s']);
     expect(matches([row('completed', 0)], { query: 'failed' })).toEqual([]);
+    expect(matches([row('timed_out', null)], { query: 'timed out' })).toEqual([
+      's',
+    ]);
+    expect(matches([row('timed_out', null)], { query: 'timed_out' })).toEqual([
+      's',
+    ]);
   });
 });
 

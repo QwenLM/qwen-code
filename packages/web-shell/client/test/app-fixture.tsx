@@ -1977,6 +1977,8 @@ vi.mock('../components/ChatEditor', async () => {
                 bucket.push(draft);
               }
               testState.chatEditorTags = [];
+              testState.promptImages = undefined;
+              testState.inputAnnotations = undefined;
               testState.chatEditorShellMode = true;
               testState.prompt = command;
               latestPropsRef.current.onInputTextChange?.(command);

@@ -1697,6 +1697,7 @@ function settleUserShellBlock(
     break;
   }
   if (!target) return;
+  const bytesBefore = estimateBlockBytes(target);
   const writable = getWritableBlockById(state, target.id);
   if (writable?.kind !== 'user_shell') return;
   const status: DaemonUserShellStatus = event.timedOut
@@ -1719,16 +1720,23 @@ function settleUserShellBlock(
   }
   writable.updatedAt = state.now;
   if (event.eventId !== undefined) writable.eventId = event.eventId;
+  state.retainedBytes += estimateBlockBytes(writable) - bytesBefore;
 }
 function appendUserShellText(
   state: DaemonTranscriptState,
   block: DaemonUserShellTranscriptBlock,
   text: string,
 ): void {
+  const bytesBefore = estimateBlockBytes(block);
+  const textBefore = block.text;
   if (block.text.length + text.length > MAX_TEXT_BLOCK_LENGTH) {
     block.truncated = true;
   }
   block.text = appendBoundedText(state, block, text);
+  state.retainedBytes +=
+    estimateBlockBytes(block) -
+    bytesBefore -
+    (block.text.length - textBefore.length) * 2;
 }
 
 function appendUserShellBlock(

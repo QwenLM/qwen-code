@@ -1154,6 +1154,7 @@ it.each([
       aborted,
       truncated: true,
       durationMs: 1234,
+      executionId: 'exec-managed-1',
     });
     const [message] = managedEventsToMessages([userShell], '[truncated]');
     expect(message).toMatchObject({
@@ -1163,6 +1164,7 @@ it.each([
       status: expectedStatus,
       exitCode,
       truncated: true,
+      executionId: 'exec-managed-1',
       ...(timedOut ? { timedOut: true } : {}),
       ...(aborted ? { aborted: true } : {}),
     });

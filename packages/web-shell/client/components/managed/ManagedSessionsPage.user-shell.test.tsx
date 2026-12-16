@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   clearEditor: vi.fn(),
   editShellCommand: vi.fn(),
   focusEditor: vi.fn(),
+  stagedImages: [] as Array<{ data: string; media_type: string }>,
   editorProps: undefined as
     | ComponentProps<(typeof import('../ChatEditor'))['ChatEditor']>
     | undefined,
@@ -165,6 +166,7 @@ vi.mock('../ChatEditor', async () => {
       const [value, setValue] = useState(
         () => props.composerInput?.text ?? mocks.restoreEditorDraft(),
       );
+      const [editorShellMode, setEditorShellMode] = useState(false);
       const input = useRef<HTMLTextAreaElement>(null);
       const update = (text: string) => {
         setValue(text);
@@ -183,7 +185,10 @@ vi.mock('../ChatEditor', async () => {
             getText: () => input.current?.value ?? '',
             editShellCommand: (command: string) => {
               mocks.editShellCommand(command);
-              update(command);
+              mocks.stagedImages = [];
+              const shellMode = props.shellModeEnabled !== false;
+              setEditorShellMode(shellMode);
+              update(shellMode ? command : `!${command}`);
             },
             focus: () => {
               mocks.focusEditor();
@@ -199,10 +204,15 @@ vi.mock('../ChatEditor', async () => {
             // Matches the real editor: a submit-disabled composer keeps the
             // draft and never reaches the page's submit path.
             if (props.submitDisabled) return;
-            const accepted = props.onSubmit(value, undefined, undefined, () => {
-              mocks.commitAccepted();
-              update('');
-            });
+            const accepted = props.onSubmit(
+              editorShellMode ? `!${value}` : value,
+              mocks.stagedImages.length ? mocks.stagedImages : undefined,
+              undefined,
+              () => {
+                mocks.commitAccepted();
+                update('');
+              },
+            );
             if (accepted !== false) update('');
           }}
         >
@@ -284,6 +294,7 @@ describe('ManagedSessionsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.messageListProps = undefined;
+    mocks.stagedImages = [];
     mocks.restoreEditorDraft.mockReturnValue('');
     provider = {
       storageKey: 'http://managed-test',
@@ -446,6 +457,10 @@ describe('ManagedSessionsPage', () => {
   });
 
   it('edits a shell card command into the managed composer', async () => {
+    provider = {
+      ...provider,
+      runUserShell: vi.fn().mockResolvedValue(undefined),
+    };
     mocks.client.getSession.mockResolvedValue(
       summary('s1', {
         activeTurnId: undefined,
@@ -464,6 +479,56 @@ describe('ManagedSessionsPage', () => {
     expect(
       container.querySelector<HTMLTextAreaElement>('textarea')?.value,
     ).toBe('make test');
+  });
+
+  it('prefixes an edited command when managed shell mode is disabled', async () => {
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    await render('s1');
+    await act(async () => {
+      mocks.messageListProps?.userShellActions?.onEditCommand?.('make test');
+      await flush();
+    });
+    expect(
+      container.querySelector<HTMLTextAreaElement>('textarea')?.value,
+    ).toBe('!make test');
+  });
+
+  it('clears staged attachments before editing a command and runs it', async () => {
+    const runUserShell = vi.fn().mockResolvedValue(undefined);
+    provider = { ...provider, runUserShell };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    await render('s1');
+    mocks.stagedImages = [
+      { data: 'data:image/png;base64,AA==', media_type: 'image/png' },
+    ];
+    await act(async () => {
+      mocks.messageListProps?.userShellActions?.onEditCommand?.('make test');
+      await flush();
+    });
+    expect(mocks.stagedImages).toEqual([]);
+    await act(async () => {
+      container
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+      await flush();
+    });
+    expect(runUserShell).toHaveBeenCalledWith(
+      's1',
+      'make test',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
   });
 
   it.each([

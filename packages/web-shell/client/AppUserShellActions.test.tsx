@@ -72,7 +72,7 @@ describe('App user shell card actions', () => {
     expect(testState.promptDraftHistory).toEqual(['unsent prompt']);
     expect(testState.prompt).toBe('make test');
     expect(testState.chatEditorShellMode).toBe(true);
-    expect(testState.promptImages).toHaveLength(1);
+    expect(testState.promptImages).toBeUndefined();
     expect(editorFocus).toHaveBeenCalledOnce();
     expect(editorCommit).not.toHaveBeenCalled();
   });
@@ -175,5 +175,12 @@ describe('App user shell card actions', () => {
       actions?.onOpenTerminal?.();
     });
     expect(container.querySelector('[data-terminal-id]')).not.toBeNull();
+  });
+
+  it('omits terminal opening when the web terminal is unavailable', async () => {
+    mockConnection.capabilities.features = [];
+    renderApp({ rightPanel: { items: ['terminal'] } });
+    await flush();
+    expect(latestShellActions()?.onOpenTerminal).toBeUndefined();
   });
 });

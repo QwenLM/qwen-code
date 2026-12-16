@@ -107,7 +107,11 @@ function body(row: TrajectoryRow): unknown[] {
       return [row.block.text];
     case 'user_shell': {
       const fields = [row.block.command, row.block.text];
-      if (row.block.status) fields.push(row.block.status);
+      if (row.block.status) {
+        fields.push(row.block.status);
+        const label = row.block.status.replaceAll('_', ' ');
+        if (label !== row.block.status) fields.push(label);
+      }
       if (typeof row.block.exitCode === 'number') {
         fields.push(`exit ${row.block.exitCode}`);
       }
