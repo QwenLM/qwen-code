@@ -41,6 +41,24 @@ describe('TaskNotificationLeakFilter', () => {
     });
   });
 
+  it('strips orphaned tails starting at any in-tree child tag', () => {
+    const samples = [
+      'Done.\n<command>npm test</command>\n<cwd>/repo</cwd>\n</task-notification>',
+      'Done.\n</kind>\n<status>completed</status>\n<summary>Done.</summary>\n</task-notification>',
+      'Done.\n<output-tail error="unreadable" />\n</task-notification>',
+      'Done.\n<remaining>0</remaining>\n<all-terminal>true</all-terminal>\n</task-notification>',
+      'Done.\n</event-count>\n<summary>Tick.</summary>\n</task-notification>',
+      'Done.\n<usage><total_tokens>10</total_tokens></usage>\n</task-notification>',
+      'Done.\n<session-link>qwen-session://1</session-link>\n</task-notification>',
+      'Done.\n<teammate>builder</teammate>\n<workspace>/repo</workspace>\n</task-notification>',
+      'Done.\n<agent-id>explore</agent-id>\n</task-notification>',
+    ];
+    for (const sample of samples) {
+      expect(run([sample])).toEqual({ output: 'Done.', stripped: true });
+      expect(run(byChar(sample))).toEqual({ output: 'Done.', stripped: true });
+    }
+  });
+
   it('strips full envelopes from all in-tree notification producers across any framing', () => {
     const producers = [
       // harness buildTaskNotificationXml with <agent-id>
