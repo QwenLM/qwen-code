@@ -32,7 +32,6 @@ import express, {
   type Response,
 } from 'express';
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
-import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
 import { installStderrTraceDecorator } from './stderr-trace-decorator.js';
 import {
@@ -55,6 +54,7 @@ import { loadServingTlsFiles } from './serving-tls-options.js';
 import {
   assertServeHostnameNotPortSyntax,
   normalizeServeListenHostname,
+  validateDistinctNonNestedWorkspaces,
   validateServeConnectionCaps,
   validateServeTuningBounds,
 } from './serve-option-validation.js';
@@ -3591,37 +3591,9 @@ async function runQwenServeImpl(
 
   // Keep duplicate/nested rejection after realpath canonicalization so symlink
   // aliases cannot create two runtimes for one physical workspace.
-  const seenCanonicalWorkspaces = new Set<string>();
-  for (const workspace of workspaceInputs) {
-    if (seenCanonicalWorkspaces.has(workspace.cwd)) {
-      throw new Error(
-        `Duplicate --workspace value resolves to ${JSON.stringify(
-          workspace.cwd,
-        )}.`,
-      );
-    }
-    seenCanonicalWorkspaces.add(workspace.cwd);
-  }
-  for (let i = 0; i < workspaceInputs.length; i++) {
-    for (let j = i + 1; j < workspaceInputs.length; j++) {
-      const first = workspaceInputs[i]!.cwd;
-      const second = workspaceInputs[j]!.cwd;
-      const firstRel = path.relative(first, second);
-      const secondRel = path.relative(second, first);
-      if (firstRel && isContainedRelative(firstRel)) {
-        throw new Error(
-          `Nested --workspace values are not supported: ` +
-            `${JSON.stringify(second)} is inside ${JSON.stringify(first)}.`,
-        );
-      }
-      if (secondRel && isContainedRelative(secondRel)) {
-        throw new Error(
-          `Nested --workspace values are not supported: ` +
-            `${JSON.stringify(first)} is inside ${JSON.stringify(second)}.`,
-        );
-      }
-    }
-  }
+  validateDistinctNonNestedWorkspaces(
+    workspaceInputs.map((workspace) => workspace.cwd),
+  );
   if (workspaceInputs.length > opts.maxRegisteredWorkspaces!) {
     throw new Error(
       `At most ${opts.maxRegisteredWorkspaces} --workspace values may be registered.`,

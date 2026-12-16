@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import path from 'node:path';
 import {
   isValidMemoryBudgetMb,
   memoryBudgetRangeError,
@@ -16,6 +17,7 @@ import {
   normalizeMaxJournalEvents,
 } from '@qwen-code/acp-bridge/replayWindowLimits';
 import { resolveSessionRestoreTimeoutMs } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 
 const MAX_EVENT_RING_SIZE = 1_000_000;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -359,6 +361,42 @@ export function validateServeTuningBounds(options: ServeTuningOptions): void {
       throw new TypeError(
         `Invalid permissionResponseTimeoutMs: ${options.permissionResponseTimeoutMs}. Must be a non-negative integer (milliseconds, 0 = disabled / wait forever).`,
       );
+    }
+  }
+}
+
+// Callers must canonicalize paths first (e.g. via realpath) so symlink aliases
+// resolve to one physical directory before duplicate/nesting checks.
+export function validateDistinctNonNestedWorkspaces(
+  canonicalWorkspaces: readonly string[],
+): void {
+  const seenCanonicalWorkspaces = new Set<string>();
+  for (const cwd of canonicalWorkspaces) {
+    if (seenCanonicalWorkspaces.has(cwd)) {
+      throw new Error(
+        `Duplicate --workspace value resolves to ${JSON.stringify(cwd)}.`,
+      );
+    }
+    seenCanonicalWorkspaces.add(cwd);
+  }
+  for (let i = 0; i < canonicalWorkspaces.length; i++) {
+    for (let j = i + 1; j < canonicalWorkspaces.length; j++) {
+      const first = canonicalWorkspaces[i]!;
+      const second = canonicalWorkspaces[j]!;
+      const firstRel = path.relative(first, second);
+      const secondRel = path.relative(second, first);
+      if (firstRel && isContainedRelative(firstRel)) {
+        throw new Error(
+          `Nested --workspace values are not supported: ` +
+            `${JSON.stringify(second)} is inside ${JSON.stringify(first)}.`,
+        );
+      }
+      if (secondRel && isContainedRelative(secondRel)) {
+        throw new Error(
+          `Nested --workspace values are not supported: ` +
+            `${JSON.stringify(first)} is inside ${JSON.stringify(second)}.`,
+        );
+      }
     }
   }
 }
