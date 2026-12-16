@@ -2398,6 +2398,14 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'بدّل إلى مساحة عمل أخرى أو أغلق الجلسة الحالية قبل الإزالة القسرية.',
   'sidebar.removeWorkspaceInProgress':
     'يقوم عميل آخر بإزالة مساحة العمل هذه بالفعل. حدّث بعد انتهاء تلك العملية.',
+  'sidebar.removeWorkspacePrimaryDisabled':
+    'لا يمكن إزالة مساحة العمل الأساسية',
+  'sidebar.removeWorkspaceStaticDisabled':
+    'لا يمكن إزالة مساحة العمل هذه أثناء التشغيل',
+  'sidebar.removeWorkspaceStartupNotice':
+    'تم تمرير مساحة العمل هذه عبر --workspace عند بدء التشغيل. ستؤدي إزالتها إلى إلغاء تحميلها فورًا واستبعادها من qwen daemon restart؛ إذا كان سكربت التشغيل الخارجي يمرر --workspace فحدّثه قبل إعادة التشغيل.',
+  'sidebar.removeWorkspaceDiscoveryRecordWarning':
+    'تمت إزالة مساحة العمل، لكن تعذّر على الخادم تحديث سجل الاكتشاف. قد تعيدها الأمر qwen daemon restart حتى يصبح السجل قابلاً للكتابة.',
   'sidebar.removeWorkspaceError': 'فشلت إزالة مساحة العمل',
   'sidebar.removeWorkspaceSessions': (v) => `الجلسات: ${v?.['count'] ?? 0}`,
   'sidebar.removeWorkspacePrompts': (v) =>
