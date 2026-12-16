@@ -722,6 +722,51 @@ describe('managed-local-fork extractor', () => {
     expect(result.handoffPrompt).toContain('SECOND_TAIL_TURN');
   });
 
+  it('does not double-count stats when head and tail windows overlap', async () => {
+    const sessionId = 'session-window-overlap';
+    const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
+    const content = [
+      `${JSON.stringify({
+        type: 'system',
+        subtype: 'custom_title',
+        systemPayload: { title: 'Overlap Stats' },
+        gitBranch: 'main',
+      })}\n`,
+      `${JSON.stringify({
+        type: 'tool_result',
+        message: { parts: [{ text: 'F'.repeat(4_000) }] },
+      })}\n`,
+      `${JSON.stringify({
+        type: 'user',
+        message: {
+          parts: [
+            {
+              text: 'Overlap user token=ghp_0123456789abcdefghijklmnopqr',
+            },
+          ],
+        },
+      })}\n`,
+      '{"type":"user",\n',
+    ].join('');
+    await writeFile(filePath, content, 'utf8');
+    const fileStat = await stat(filePath);
+    expect(fileStat.size).toBeGreaterThan(4096);
+    expect(fileStat.size).toBeLessThanOrEqual(4096 + 32 * 1024);
+
+    const result = await extractLocalSessionForkSummary({
+      chatsDir,
+      sessionId,
+      maxSourceReadBytes: 4096,
+    });
+
+    expect(result.stats.sourceWindowed).toBe(true);
+    expect(result.stats.scannedBytes).toBe(fileStat.size);
+    expect(result.stats.redactedCount).toBe(1);
+    expect(result.stats.skippedMalformedLines).toBe(1);
+    expect(result.handoffPrompt).toContain('Overlap user');
+    expect(result.handoffPrompt).toContain('1 secrets redacted');
+  });
+
   it('preserves UTF-16 surrogate boundaries when truncating emoji-heavy text', () => {
     const emojis = '🚀🔥✅'.repeat(80);
     const { text, truncated } = truncateToSerializedBudget(emojis, 96);

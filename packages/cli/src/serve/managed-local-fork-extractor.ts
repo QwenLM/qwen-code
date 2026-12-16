@@ -1222,7 +1222,8 @@ export async function extractLocalSessionForkSummary(
       });
     } else {
       sourceWindowed = true;
-      const headEnd = Math.min(HEAD_METADATA_READ_BYTES, fileSize);
+      const tailStart = Math.max(0, fileSize - maxSourceReadBytes);
+      const headEnd = Math.min(HEAD_METADATA_READ_BYTES, tailStart);
       const headRead = await scanHandleRange(handle, 0, headEnd, {
         maxLineBytes,
         skipFirstPartialLine: false,
@@ -1232,7 +1233,6 @@ export async function extractLocalSessionForkSummary(
           acc.skippedOversizedLines += 1;
         },
       });
-      const tailStart = Math.max(0, fileSize - maxSourceReadBytes);
       const tailStartsAtLineBoundary =
         tailStart === 0 || (await isPrecededByNewline(handle, tailStart));
       const tailRead = await scanHandleRange(handle, tailStart, fileSize, {

@@ -83,8 +83,10 @@ Local JSONL 转录全量转换为 Managed 日志格式，既脆弱又容易丢�
   - 若 `fileSize <= MAX_SOURCE_READ_BYTES`：从偏移 `0` 按 `64 KiB` 分块顺序读取。
   - 若 `fileSize > MAX_SOURCE_READ_BYTES`：先读取前 `32 KiB` 头部元信息窗口（提取
     `custom_title`、`gitBranch`、`cwd` 与首条用户目标），再跳转到
-    `fileSize - MAX_SOURCE_READ_BYTES`（丢弃至首个 `\n` 之前的残缺首行）提取近期轮次，
-    并标记 `sourceWindowed = true`、`truncated = true`。
+    `fileSize - MAX_SOURCE_READ_BYTES`（丢弃至首个 `\n` 之前的残缺首行）提取近期轮次。
+    头部窗口会被钳制到尾窗起始偏移，确保两段区间不重叠、统计不重复计数（文件仅略大于
+    扫描预算时，整个文件按两段不相交区间各读一次），并标记
+    `sourceWindowed = true`、`truncated = true`。
   - 由于大文件中部区间刻意为不读取区域，仅写在该区间的元数据（例如会话中途更新的
     `custom_title`）不会被恢复；本摘要明确是有界的近期上下文摘要。
 - **单行字节上限**：`MAX_LINE_BYTES = 256 KiB`。单行若超过上限（如内嵌数 MB 的

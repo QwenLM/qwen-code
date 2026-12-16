@@ -102,7 +102,10 @@ The extractor never loads an entire JSONL file with `fs.readFile`.
     recover early metadata such as `custom_title`, `gitBranch`, `cwd`, and the
     opening user objective), then jumps to `fileSize - MAX_SOURCE_READ_BYTES`
     (discarding the partial leading line up to the first `\n`) to extract the
-    most recent turns. Sets `sourceWindowed = true` and `truncated = true`.
+    most recent turns. The head window is capped at the tail start offset so
+    the two ranges never overlap and stats are never double-counted (for files
+    just above the scan budget, the whole file is scanned once as two disjoint
+    ranges). Sets `sourceWindowed = true` and `truncated = true`.
   - Because the middle of a larger file is intentionally unread, metadata
     written only there (for example a mid-session `custom_title` update) is not
     recovered; the summary is explicitly a bounded recent-context digest.
