@@ -1348,6 +1348,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'session.recovery.interrupted_turn': '上次任務已中斷，部分工具結果未儲存。',
   'session.recovery.degraded_history': '會話歷史不完整，無法繼續中斷的任務。',
   'session.recovery.continue': '繼續執行',
+  'session.recovery.switchRetry': '換模型重試',
+  'session.recovery.switchContinue': '換模型繼續',
+  'session.recovery.switchConfirm': (v) =>
+    `僅本會話切換到 ${v?.model}？操作可能重複。`,
   'session.recovery.confirmContinue': '確認並繼續',
   'session.recovery.continuing': '正在繼續…',
   'session.recovery.failed': '無法繼續此會話。',

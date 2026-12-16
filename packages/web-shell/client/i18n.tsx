@@ -1476,6 +1476,10 @@ const EN: Messages = {
   'session.recovery.degraded_history':
     'Conversation history is incomplete. The interrupted task cannot be continued.',
   'session.recovery.continue': 'Continue execution',
+  'session.recovery.switchRetry': 'Switch model and retry',
+  'session.recovery.switchContinue': 'Switch model and continue',
+  'session.recovery.switchConfirm': (v) =>
+    `Switch to ${v?.model} for this session only? Actions may repeat.`,
   'session.recovery.confirmContinue': 'Confirm and continue',
   'session.recovery.continuing': 'Continuing…',
   'session.recovery.failed': 'Could not continue the conversation.',

@@ -67,6 +67,13 @@ export function getRetryableTurnError(
     if (block?.kind === 'error' && block.source === 'turn_error') {
       return block;
     }
+    if (
+      block?.kind === 'status' &&
+      (block.source === 'model_switch_summary' ||
+        (block.source === undefined &&
+          block.text.startsWith('Model switched: ')))
+    )
+      continue;
     if (block?.kind !== 'debug') break;
   }
   return undefined;
