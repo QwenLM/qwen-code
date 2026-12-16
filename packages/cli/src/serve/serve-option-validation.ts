@@ -365,19 +365,21 @@ export function validateServeTuningBounds(options: ServeTuningOptions): void {
   }
 }
 
+export type WorkspaceConflict =
+  | { kind: 'duplicate'; workspace: string }
+  | { kind: 'nested'; parent: string; child: string };
+
 // Callers must canonicalize paths first (e.g. via realpath) so symlink aliases
 // resolve to one physical directory before duplicate/nesting checks.
-export function validateDistinctNonNestedWorkspaces(
+export function findWorkspaceConflict(
   canonicalWorkspaces: readonly string[],
-): void {
+): WorkspaceConflict | undefined {
   const seenCanonicalWorkspaces = new Set<string>();
-  for (const cwd of canonicalWorkspaces) {
-    if (seenCanonicalWorkspaces.has(cwd)) {
-      throw new Error(
-        `Duplicate --workspace value resolves to ${JSON.stringify(cwd)}.`,
-      );
+  for (const workspace of canonicalWorkspaces) {
+    if (seenCanonicalWorkspaces.has(workspace)) {
+      return { kind: 'duplicate', workspace };
     }
-    seenCanonicalWorkspaces.add(cwd);
+    seenCanonicalWorkspaces.add(workspace);
   }
   for (let i = 0; i < canonicalWorkspaces.length; i++) {
     for (let j = i + 1; j < canonicalWorkspaces.length; j++) {
@@ -385,18 +387,29 @@ export function validateDistinctNonNestedWorkspaces(
       const second = canonicalWorkspaces[j]!;
       const firstRel = path.relative(first, second);
       const secondRel = path.relative(second, first);
-      if (firstRel && isContainedRelative(firstRel)) {
-        throw new Error(
-          `Nested --workspace values are not supported: ` +
-            `${JSON.stringify(second)} is inside ${JSON.stringify(first)}.`,
-        );
+      if (isContainedRelative(firstRel)) {
+        return { kind: 'nested', parent: first, child: second };
       }
-      if (secondRel && isContainedRelative(secondRel)) {
-        throw new Error(
-          `Nested --workspace values are not supported: ` +
-            `${JSON.stringify(first)} is inside ${JSON.stringify(second)}.`,
-        );
+      if (isContainedRelative(secondRel)) {
+        return { kind: 'nested', parent: second, child: first };
       }
     }
   }
+  return undefined;
+}
+
+export function validateDistinctNonNestedWorkspaces(
+  canonicalWorkspaces: readonly string[],
+): void {
+  const conflict = findWorkspaceConflict(canonicalWorkspaces);
+  if (!conflict) return;
+  if (conflict.kind === 'duplicate') {
+    throw new Error(
+      `Duplicate --workspace value resolves to ${JSON.stringify(conflict.workspace)}.`,
+    );
+  }
+  throw new Error(
+    `Nested --workspace values are not supported: ` +
+      `${JSON.stringify(conflict.child)} is inside ${JSON.stringify(conflict.parent)}.`,
+  );
 }

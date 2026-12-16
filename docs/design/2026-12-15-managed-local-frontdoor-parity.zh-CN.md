@@ -117,7 +117,7 @@
 ## 合入后交付状态与遗留跟踪
 
 - **主体落地**：融合前门参数对齐、规范化 Java 环境清理、共享校验抽取、HTTPS/WSS 传输覆盖与双语文档已通过 PR #20609（`2dc76b6b826d83ffcd59e7357445aed8b4125a49`）合入 `main`。
-- **启动前多工作区冲突快速失败**：重复（含符号链接别名）与父子嵌套 `--workspace` 校验抽取为 `packages/cli/src/serve/serve-option-validation.ts` 中的共享 helper `validateDistinctNonNestedWorkspaces`，并在解析运行时、锁定状态目录与启动私有子进程之前执行。
+- **启动前多工作区冲突快速失败**：重复（含符号链接别名）与父子嵌套 `--workspace` 检测抽取为 `packages/cli/src/serve/serve-option-validation.ts` 中的共享函数 `findWorkspaceConflict`，由早期 `workspace-inputs` 解析器与规范化后的 `runQwenServe` 守卫共同复用，并保留两条路径各自既有的报错文案。`validateDistinctNonNestedWorkspaces` 在 Managed 解析运行时、锁定状态目录与启动私有子进程之前调用该检测。
 - **已记录的非阻断项**：
   - `buildManagedLocalServeOptionsFromArgv(argv, env = {})` 刻意保留 `{}` 作为默认 `env`，以保持单元测试调用方与宿主环境隔离；唯一生产调用方（`packages/cli/src/commands/serve.ts`）显式传入 `process.env`。
   - `packages/cli/src/serve/server-default-bridge-wiring.test.ts` 在多文件并行集跑下的偶发 Vitest 超时由既有 issue #20748 持续跟踪。

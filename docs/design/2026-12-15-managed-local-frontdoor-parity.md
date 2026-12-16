@@ -117,7 +117,7 @@ Therefore:
 ## Post-merge status and follow-ups
 
 - **Delivered**: Core front-door parity, normalized Java environment scrubbing, shared option validation, HTTPS/WSS transport coverage, and bilingual docs landed in PR #20609 (`2dc76b6b826d83ffcd59e7357445aed8b4125a49`).
-- **Pre-boot workspace conflict parity**: Duplicate (including symlink alias) and parent/child nested `--workspace` rejection is shared via `validateDistinctNonNestedWorkspaces` in `packages/cli/src/serve/serve-option-validation.ts` and invoked before runtime resolution, state locking, and child spawns.
+- **Pre-boot workspace conflict parity**: Duplicate (including symlink alias) and parent/child nested `--workspace` detection is shared via `findWorkspaceConflict` in `packages/cli/src/serve/serve-option-validation.ts`, used by both the early `workspace-inputs` resolver and the post-canonicalization `runQwenServe` guard while preserving each path's existing error wording. `validateDistinctNonNestedWorkspaces` invokes it before Managed runtime resolution, state locking, and child spawns.
 - **Tracked non-blocking notes**:
   - `buildManagedLocalServeOptionsFromArgv(argv, env = {})` keeps `{}` as its default `env` so unit callers stay isolated from ambient process env; the sole production caller (`packages/cli/src/commands/serve.ts`) passes `process.env`.
   - Intermittent combined-suite Vitest timeouts in `packages/cli/src/serve/server-default-bridge-wiring.test.ts` are tracked under existing issue #20748.
