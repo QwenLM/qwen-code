@@ -25,6 +25,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
     'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off applies to running sessions at once; a session that started with it off must be recreated to turn it on.',
+  'settings.description.general.showSessionRecap':
+    'Auto-show an expandable two-line "where you left off" recap above the composer after returning from time away. Off by default. Use /recap to trigger manually regardless of this setting.',
 
   'settings.models.editWindow': 'Provider window limit',
   'settings.modelPreferences.contextWindow': 'Context window',
@@ -459,7 +461,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.description.general.enableAutoUpdate': '启动时自动检查并安装更新。',
   'settings.label.general.showSessionRecap': '显示会话回顾',
   'settings.description.general.showSessionRecap':
-    '离开终端一段时间后返回时，自动显示一行“上次停在这里”的回顾。默认关闭。也可以随时使用 /recap 手动触发。',
+    '离开一段时间后返回时，在输入区上方自动显示可展开的两行“上次停在这里”的回顾。默认关闭。也可以随时使用 /recap 手动触发。',
   'settings.label.general.sessionRecapAwayThresholdMinutes':
     '会话回顾离开阈值（分钟）',
   'settings.description.general.sessionRecapAwayThresholdMinutes':
@@ -996,7 +998,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'При запуске автоматически проверять и устанавливать обновления.',
   'settings.label.general.showSessionRecap': 'Показывать обзор сессии',
   'settings.description.general.showSessionRecap':
-    'После возвращения в терминал спустя некоторое время автоматически показать строку «на чём остановились». По умолчанию выключено. В любой момент можно вызвать вручную через /recap.',
+    'После возвращения спустя некоторое время автоматически показывать раскрываемую карточку в две строки «на чём остановились» над полем ввода. По умолчанию выключено. В любой момент можно вызвать вручную через /recap.',
   'settings.label.general.sessionRecapAwayThresholdMinutes':
     'Порог отсутствия для обзора сессии (минуты)',
   'settings.description.general.sessionRecapAwayThresholdMinutes':
@@ -1482,7 +1484,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'التحقق التلقائي من التحديثات وتثبيتها عند بدء التشغيل.',
   'settings.label.general.showSessionRecap': 'إظهار ملخص الجلسة',
   'settings.description.general.showSessionRecap':
-    'إظهار ملخص موجز عند العودة بعد الابتعاد لفترة. معطّل افتراضياً. ويمكن تشغيله يدوياً في أي وقت عبر /recap.',
+    'إظهار ملخص قابل للتوسيع من سطرين حول «أين توقفت» أعلى حقل الإدخال عند العودة بعد الابتعاد لفترة. معطّل افتراضياً. ويمكن تشغيله يدوياً في أي وقت عبر /recap.',
   'settings.label.general.sessionRecapAwayThresholdMinutes':
     'عتبة الغياب لملخص الجلسة (بالدقائق)',
   'settings.description.general.sessionRecapAwayThresholdMinutes':

@@ -17,6 +17,7 @@ import {
 export type SettingsScope = 'workspace' | 'user';
 export type LocalSettingKey =
   | 'chatWidth'
+  | 'fontSize'
   | 'careMode'
   | 'arrowKeyHistory'
   | 'browserNotifications'
@@ -211,6 +212,24 @@ export function matchesLocalSettingQuery(
       t('settings.description.ui.chatWidth'),
       t('settings.option.ui.chatWidth.1000'),
       t('settings.option.ui.chatWidth.wide'),
+    ];
+    return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+  }
+  if (localKey === 'fontSize') {
+    const terms = [
+      'ui.fontSize',
+      'font size',
+      'font scale',
+      'text size',
+      '字号',
+      '字体',
+      t('settings.label.ui.fontSize'),
+      t('settings.description.ui.fontSize'),
+      t('fontScale.option.system'),
+      t('fontScale.option.standard'),
+      t('fontScale.option.large'),
+      t('fontScale.option.xlarge'),
+      t('fontScale.option.xxlarge'),
     ];
     return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
   }

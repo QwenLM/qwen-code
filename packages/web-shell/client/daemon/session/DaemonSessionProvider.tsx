@@ -130,6 +130,10 @@ import {
   isWorkspaceChangedHttpError,
 } from './httpErrors.js';
 import {
+  parseTranscriptTooLargeError,
+  retainTranscriptTooLarge,
+} from './transcript-too-large.js';
+import {
   McpAppToolsContext,
   McpAppGeneratedUiContext,
   McpAppGeneratedUiOwnerContext,
@@ -2028,6 +2032,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         ...current,
         status: 'error',
         error: sessionContextResolutionError,
+        transcriptTooLarge: undefined,
       }));
       return undefined;
     }
@@ -2689,6 +2694,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 errorStatus: undefined,
                 missingSession: false,
                 sessionArchived: undefined,
+                transcriptTooLarge: retainTranscriptTooLarge(
+                  current.transcriptTooLarge,
+                  targetSessionId,
+                ),
                 loadingTranscript: true,
               }));
             }
@@ -3786,6 +3795,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             restoredArtifactsSessionId: activeSession.sessionId,
             artifactCountHint: undefined,
             artifactCountHintSessionId: undefined,
+            // The session is open here; the metadata refresh below may lag.
+            transcriptTooLarge: undefined,
             loadingTranscript: undefined,
             catchingUp: replayInjected
               ? current.catchingUp
@@ -5036,6 +5047,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               errorStatus: undefined,
               missingSession: false,
               sessionArchived: undefined,
+              transcriptTooLarge: undefined,
             }));
             return;
           }
@@ -5231,6 +5243,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             session?.sessionId ??
             reconnectSessionId ??
             epochResetSessionIdRef.current;
+          const recoverySessionId = restoreSessionId ?? reconnectSessionId;
           const isAuthFailure = isAuthFailureHttpError(error);
           const isRetryable413 = isRetryablePayloadTooLargeHttpError(error);
           if (isRetryable413) {
@@ -5293,7 +5306,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               activeSessionContextRef.current !== undefined &&
               isDaemonErrorExplicitlyNonRetryable(error))
           ) {
-            const recoverySessionId = restoreSessionId ?? reconnectSessionId;
             setConnection((current) => ({
               ...current,
               status: 'error',
@@ -5311,6 +5323,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 errorStatus,
                 current.errorStatus,
               ),
+              transcriptTooLarge: parseTranscriptTooLargeError(error),
               standaloneSession:
                 activeSessionContextRef.current?.kind === 'standalone'
                   ? {
@@ -5369,6 +5382,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   errorStatus,
                   current.errorStatus,
                 ),
+                transcriptTooLarge: undefined,
                 missingSession: false,
                 capabilities: capabilities ?? current.capabilities,
                 loadingTranscript: undefined,
@@ -5410,6 +5424,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               missingSession:
                 missingLoadedSession || current.missingSession === true,
               sessionArchived: isSessionArchivedHttpError(error) || undefined,
+              transcriptTooLarge: parseTranscriptTooLargeError(error),
               capabilities: capabilities ?? current.capabilities,
               loadingTranscript: undefined,
               catchingUp: undefined,
@@ -5437,6 +5452,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               errorStatus: resolveConnectionErrorStatus(
                 errorStatus,
                 current.errorStatus,
+              ),
+              transcriptTooLarge: retainTranscriptTooLarge(
+                current.transcriptTooLarge,
+                recoverySessionId,
               ),
               missingSession: false,
               loadingTranscript: undefined,
@@ -5473,6 +5492,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 errorStatus,
                 current.errorStatus,
               ),
+              transcriptTooLarge:
+                parseTranscriptTooLargeError(error) ??
+                retainTranscriptTooLarge(
+                  current.transcriptTooLarge,
+                  recoverySessionId,
+                ),
               missingSession: false,
             }));
             return;
@@ -5486,6 +5511,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             ),
             missingSession: false,
             sessionArchived: undefined,
+            transcriptTooLarge: retainTranscriptTooLarge(
+              current.transcriptTooLarge,
+              recoverySessionId,
+            ),
             loadingTranscript: undefined,
           }));
         }
@@ -5785,6 +5814,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     errorStatus,
                     current.errorStatus,
                   ),
+                  transcriptTooLarge: undefined,
                   missingSession,
                   ...(authFailure || missingSession
                     ? {
