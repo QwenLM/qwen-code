@@ -382,7 +382,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Reconciling this branch (+1,750 measured bytes from parseQwenAgentMessageMeta
 // validators) onto main's 2,155,837 baseline yields 2,157,587; re-track with
 // the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_157_587;
+// Merging main 34a1c49a609e on the quick-recap popover branch adds five
+// quickRecap.* keys to the three inlined catalogs (EN, ZH-CN and AR) and picks
+// up main's drift since 1c293b1b4210. Measures 2,159,699 injected JS bytes on
+// Node 22.23.4 x64 (component CSS 1,992,867); main alone was not re-measured.
+// Main's 2,157,587 pin put the hard ceiling at 2,159,300 and the merged build
+// FAILED with exit 1 ("expected <= 2159300"); re-track to the merged
+// measurement with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_699;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
