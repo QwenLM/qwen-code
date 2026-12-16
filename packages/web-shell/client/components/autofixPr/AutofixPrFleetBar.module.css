@@ -117,6 +117,20 @@
   color: var(--warning-color);
 }
 
+.selectionRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.selectionCount {
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .controlsRow {
   display: flex;
   flex-wrap: wrap;

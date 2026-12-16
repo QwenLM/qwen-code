@@ -49,14 +49,51 @@ export interface AutofixPrWatchesReloadOptions {
   skipIfHidden?: boolean;
 }
 
+export interface AutofixPrWatchesRefreshResult {
+  /** True only when every workspace's list request succeeded. */
+  ok: boolean;
+  /** The first workspace or request error of this attempt, else null. */
+  error: string | null;
+}
+
 export interface AutofixPrWatchesState {
   /** Each workspace's watches, by `autofixPrWatchesKey`; missing while it
-   * loads or when it failed. */
+   * loads or when it never succeeded. Failed workspaces keep their previous
+   * list. */
   lists: ReadonlyMap<string, DaemonAutofixPrWatchList>;
   /** The first workspace that failed, if any. */
   error: string | null;
   loaded: boolean;
+  /** True while a list request for the current workspace set is in flight. */
+  refreshing: boolean;
+  /** Epoch ms of the last list sync where every workspace succeeded for the
+   * current workspace set; independent of PR updates, watch checks, and
+   * session activity. */
+  lastSyncedAt: number | null;
   reload: (options?: AutofixPrWatchesReloadOptions) => Promise<void>;
+  /** Manual refresh; joins an in-flight list load for the same workspace set
+   * instead of issuing a duplicate request. */
+  refresh: () => Promise<AutofixPrWatchesRefreshResult>;
+}
+
+interface AutofixPrWatchesLoadState {
+  key: string;
+  lists: ReadonlyMap<string, DaemonAutofixPrWatchList>;
+  error: string | null;
+  loaded: boolean;
+  refreshing: boolean;
+  lastSyncedAt: number | null;
+}
+
+function emptyLoadState(key: string): AutofixPrWatchesLoadState {
+  return {
+    key,
+    lists: new Map(),
+    error: null,
+    loaded: false,
+    refreshing: false,
+    lastSyncedAt: null,
+  };
 }
 
 function isDocumentHidden(): boolean {
@@ -74,18 +111,6 @@ export function useAutofixPrWatches(
   options?: UseAutofixPrWatchesOptions,
 ): AutofixPrWatchesState {
   const actions = useWorkspaceActions();
-  const [lists, setLists] = useState<
-    ReadonlyMap<string, DaemonAutofixPrWatchList>
-  >(() => new Map());
-  const [error, setError] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false);
-  const seqRef = useRef(0);
-  const activeRef = useRef(false);
-  const inFlightRef = useRef(false);
-  const lastCompletedAtRef = useRef(0);
-  const pendingOnVisibleRef = useRef(false);
-  const timerRef = useRef(0);
-
   const activeView = options?.activeView ?? true;
   const batchAvailable = options?.batchAvailable === true;
   const primaryWorkspaceId = options?.primaryWorkspaceId;
@@ -98,6 +123,24 @@ export function useAutofixPrWatches(
   // Stable across renders that pass an equal list.
   const key = JSON.stringify(workspaceIds.map(autofixPrWatchesKey));
 
+  const [loadState, setLoadState] = useState<AutofixPrWatchesLoadState>(() =>
+    emptyLoadState(key),
+  );
+  const state = useMemo(
+    () => (loadState.key === key ? loadState : emptyLoadState(key)),
+    [key, loadState],
+  );
+  const seqRef = useRef(0);
+  const activeRef = useRef(false);
+  const loadRef = useRef<{
+    key: string;
+    seq: number;
+    promise: Promise<AutofixPrWatchesRefreshResult>;
+  } | null>(null);
+  const lastCompletedAtRef = useRef(0);
+  const pendingOnVisibleRef = useRef(false);
+  const timerRef = useRef(0);
+
   const clearTimer = useCallback(() => {
     if (timerRef.current !== 0) {
       window.clearTimeout(timerRef.current);
@@ -105,12 +148,16 @@ export function useAutofixPrWatches(
     }
   }, []);
 
-  const reloadRef = useRef<() => Promise<void>>(async () => undefined);
+  const reloadRef = useRef<() => Promise<unknown>>(async () => undefined);
 
   const scheduleNext = useCallback(
     (delayMs?: number) => {
       clearTimer();
-      if (!activeRef.current || isDocumentHidden() || inFlightRef.current) {
+      if (
+        !activeRef.current ||
+        isDocumentHidden() ||
+        loadRef.current !== null
+      ) {
         return;
       }
       const elapsed = Math.max(0, Date.now() - lastCompletedAtRef.current);
@@ -133,18 +180,12 @@ export function useAutofixPrWatches(
     [clearTimer],
   );
 
-  const reload = useCallback(
-    async (reloadOptions?: AutofixPrWatchesReloadOptions) => {
-      if (!enabled) return;
-      if (reloadOptions?.skipIfHidden && isDocumentHidden()) {
-        pendingOnVisibleRef.current = true;
-        return;
-      }
-      pendingOnVisibleRef.current = false;
-      const seq = ++seqRef.current;
-      clearTimer();
-      inFlightRef.current = true;
-      const ids = JSON.parse(key) as string[];
+  const startLoad = useCallback(
+    (ids: string[], seq: number): Promise<AutofixPrWatchesRefreshResult> => {
+      setLoadState((prev) => {
+        const base = prev.key === key ? prev : emptyLoadState(key);
+        return { ...base, refreshing: true };
+      });
       let firstError: string | null = null;
       let requestLevelBatchFailure = false;
       const nextLists = new Map<string, DaemonAutofixPrWatchList>();
@@ -158,80 +199,132 @@ export function useAutofixPrWatches(
       const canUseBatch =
         batchSelectors !== null && batchSelectors.every((s) => s.length > 0);
 
-      try {
-        if (canUseBatch) {
-          try {
-            const batch =
-              await actions.listAutofixPrWatchesBatch!(batchSelectors);
-            ids.forEach((id, idx) => {
-              const entry = batch.get(batchSelectors[idx]!);
-              if (!entry) {
-                firstError ??=
-                  'Missing workspace in autofix-pr watches batch response';
-                return;
+      const run = async (): Promise<AutofixPrWatchesRefreshResult> => {
+        try {
+          if (canUseBatch) {
+            try {
+              const batch =
+                await actions.listAutofixPrWatchesBatch!(batchSelectors);
+              ids.forEach((id, idx) => {
+                const entry = batch.get(batchSelectors[idx]!);
+                if (!entry) {
+                  firstError ??=
+                    'Missing workspace in autofix-pr watches batch response';
+                  return;
+                }
+                if (entry.ok) {
+                  nextLists.set(id, entry.list);
+                } else {
+                  firstError ??= entry.error;
+                }
+              });
+            } catch (err) {
+              requestLevelBatchFailure = true;
+              firstError = err instanceof Error ? err.message : String(err);
+            }
+          } else {
+            const results = await Promise.all(
+              ids.map(async (id) => {
+                try {
+                  return [
+                    id,
+                    await actions.listAutofixPrWatches(
+                      id === '' ? undefined : id,
+                    ),
+                  ] as const;
+                } catch (err) {
+                  firstError ??=
+                    err instanceof Error ? err.message : String(err);
+                  return null;
+                }
+              }),
+            );
+            for (const entry of results) {
+              if (entry !== null) {
+                nextLists.set(entry[0], entry[1]);
               }
-              if (entry.ok) {
-                nextLists.set(id, entry.list);
-              } else {
-                firstError ??= entry.error;
-              }
-            });
-          } catch (err) {
-            requestLevelBatchFailure = true;
-            firstError = err instanceof Error ? err.message : String(err);
+            }
           }
-        } else {
-          const results = await Promise.all(
-            ids.map(async (id) => {
-              try {
-                return [
-                  id,
-                  await actions.listAutofixPrWatches(
-                    id === '' ? undefined : id,
-                  ),
-                ] as const;
-              } catch (err) {
-                firstError ??= err instanceof Error ? err.message : String(err);
-                return null;
+          if (seq !== seqRef.current) {
+            return { ok: false, error: firstError };
+          }
+          const now = Date.now();
+          const ok = firstError === null && !requestLevelBatchFailure;
+          setLoadState((prev) => {
+            if (seq !== seqRef.current) return prev;
+            const base = prev.key === key ? prev : emptyLoadState(key);
+            // On a request-level batch failure (network/503/timeout before any
+            // member succeeded), preserve previously loaded lists so badges
+            // and the page do not flash empty. On a per-workspace failure, keep
+            // that workspace's previous list and replace only the ones that
+            // succeeded.
+            let lists = base.lists;
+            if (!requestLevelBatchFailure) {
+              const merged = new Map<string, DaemonAutofixPrWatchList>();
+              for (const id of ids) {
+                const resolved = nextLists.get(id) ?? base.lists.get(id);
+                if (resolved !== undefined) merged.set(id, resolved);
               }
-            }),
-          );
-          for (const entry of results) {
-            if (entry !== null) {
-              nextLists.set(entry[0], entry[1]);
+              lists = merged;
+            }
+            return {
+              key,
+              lists,
+              error: firstError,
+              loaded: true,
+              refreshing: false,
+              lastSyncedAt: ok ? now : base.lastSyncedAt,
+            };
+          });
+          return { ok, error: firstError };
+        } finally {
+          if (seq === seqRef.current) {
+            if (loadRef.current?.seq === seq) {
+              loadRef.current = null;
+            }
+            lastCompletedAtRef.current = Date.now();
+            if (activeRef.current) {
+              scheduleNext(pollMsRef.current);
             }
           }
         }
-        if (seq !== seqRef.current) return;
-        // On a request-level batch failure (network/503/timeout before any
-        // member succeeded), preserve previously loaded lists so badges and the
-        // page do not flash empty while surfacing the error.
-        if (!requestLevelBatchFailure) {
-          setLists(nextLists);
-        }
-        setError(firstError);
-        setLoaded(true);
-      } finally {
-        if (seq === seqRef.current) {
-          inFlightRef.current = false;
-          lastCompletedAtRef.current = Date.now();
-          if (activeRef.current) {
-            scheduleNext(pollMsRef.current);
-          }
-        }
-      }
+      };
+      const promise = run();
+      loadRef.current = { key, seq, promise };
+      return promise;
     },
-    [
-      actions,
-      batchAvailable,
-      clearTimer,
-      enabled,
-      key,
-      primaryWorkspaceId,
-      scheduleNext,
-    ],
+    [actions, batchAvailable, key, primaryWorkspaceId, scheduleNext],
+  );
+
+  const reload = useCallback(
+    async (reloadOptions?: AutofixPrWatchesReloadOptions) => {
+      if (!enabled) return;
+      if (reloadOptions?.skipIfHidden && isDocumentHidden()) {
+        pendingOnVisibleRef.current = true;
+        return;
+      }
+      pendingOnVisibleRef.current = false;
+      const seq = ++seqRef.current;
+      clearTimer();
+      const ids = JSON.parse(key) as string[];
+      await startLoad(ids, seq);
+    },
+    [clearTimer, enabled, key, startLoad],
   );
   reloadRef.current = reload;
+
+  const refresh = useCallback((): Promise<AutofixPrWatchesRefreshResult> => {
+    if (!enabled) return Promise.resolve({ ok: false, error: null });
+    const existing = loadRef.current;
+    if (existing && existing.key === key) {
+      return existing.promise;
+    }
+    pendingOnVisibleRef.current = false;
+    const seq = ++seqRef.current;
+    clearTimer();
+    const ids = JSON.parse(key) as string[];
+    return startLoad(ids, seq);
+  }, [clearTimer, enabled, key, startLoad]);
 
   useEffect(() => {
     if (!enabled) {
@@ -249,7 +342,7 @@ export function useAutofixPrWatches(
         clearTimer();
         return;
       }
-      if (inFlightRef.current) return;
+      if (loadRef.current !== null) return;
       if (lastCompletedAtRef.current === 0 || pendingOnVisibleRef.current) {
         pendingOnVisibleRef.current = false;
         void reloadRef.current();
@@ -261,13 +354,13 @@ export function useAutofixPrWatches(
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange);
     }
-    if (!isDocumentHidden() && !inFlightRef.current) {
+    if (!isDocumentHidden() && loadRef.current === null) {
       void reload();
     }
 
     return () => {
       activeRef.current = false;
-      inFlightRef.current = false;
+      loadRef.current = null;
       pendingOnVisibleRef.current = false;
       // A load in flight answers no one now.
       seqRef.current += 1;
@@ -282,13 +375,21 @@ export function useAutofixPrWatches(
   // or relax the pending timer without aborting an in-flight load.
   useEffect(() => {
     if (!enabled || !activeRef.current) return;
-    if (isDocumentHidden() || inFlightRef.current) return;
+    if (isDocumentHidden() || loadRef.current !== null) return;
     if (lastCompletedAtRef.current > 0) {
       scheduleNext();
     }
   }, [enabled, pollMs, scheduleNext]);
 
-  return { lists, error, loaded, reload };
+  return {
+    lists: state.lists,
+    error: state.error,
+    loaded: state.loaded,
+    refreshing: state.refreshing,
+    lastSyncedAt: state.lastSyncedAt,
+    reload,
+    refresh,
+  };
 }
 
 export interface SharedAutofixPrWatchesResult {

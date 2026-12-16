@@ -54,12 +54,30 @@ export interface AutofixPrStartOutcome {
   error?: string;
 }
 
+export type AutofixPrBatchStartItemResult =
+  | {
+      prKey: string;
+      prNumber: number;
+      prUrl: string;
+      status: 'started';
+      queued: boolean;
+      degraded: boolean;
+    }
+  | {
+      prKey: string;
+      prNumber: number;
+      prUrl: string;
+      status: 'failed';
+      error: string;
+    };
+
 export interface AutofixPrBatchStartSummary {
   total: number;
   started: number;
   queued: number;
   degradedCount: number;
   failed: Array<{ prNumber: number; prUrl: string; error: string }>;
+  results?: AutofixPrBatchStartItemResult[];
 }
 
 export type AutofixPrFleetNotice =
