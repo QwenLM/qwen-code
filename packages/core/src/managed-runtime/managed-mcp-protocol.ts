@@ -25,6 +25,7 @@ export interface ManagedMcpCatalog {
   readonly configRevision: number;
   readonly connectionGeneration: number;
   readonly catalogRevision: number;
+  readonly description?: string;
   readonly tools: ReadonlyArray<{
     readonly name: string;
     readonly description?: string;

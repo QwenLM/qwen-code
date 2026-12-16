@@ -20,6 +20,41 @@ const routes = [
   ['release-chrome-extension', 'publish'],
   ['build-and-publish-image', 'build-and-push-to-ghcr'],
 ];
+// OSS sync/publish jobs execute the pinned linux-amd64 ossutil binary, so they
+// opt in to the reserved x64 release slot rather than the arch-free label.
+const x64Routes = [
+  ['sync-release-to-oss', 'sync'],
+  ['sync-desktop-to-oss', 'sync'],
+  ['sync-live-host-to-oss', 'sync'],
+  ['release-managed-runtime', 'publish'],
+];
+const canonicalPreflightBootstrap = `set -euo pipefail
+bootstrap=$(mktemp -d "\${RUNNER_TEMP:?}/release-bootstrap.XXXXXX")
+trap 'rm -rf -- "$bootstrap"' EXIT
+export GH_CONFIG_DIR="$bootstrap/gh"
+mkdir -p "$GH_CONFIG_DIR"
+for script in prepare-release-runner.sh check-disk-floor.sh; do
+  for attempt in 1 2 3; do
+    if gh api "repos/\${GITHUB_REPOSITORY}/contents/.github/scripts/\${script}?ref=\${WORKFLOW_SHA}" --jq .content | base64 --decode > "$bootstrap/$script" && [ -s "$bootstrap/$script" ]; then
+      break
+    fi
+    [ "$attempt" -lt 3 ] || exit 1
+    sleep 2
+  done
+done
+bash "$bootstrap/prepare-release-runner.sh"
+node -e 'if (Number(process.versions.node.split(".")[0]) !== 22) throw new Error("Release hosts require Node 22")'
+bash "$bootstrap/check-disk-floor.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"`;
+
+const isInlinePreflight = (step) =>
+  step?.uses === undefined &&
+  step?.if === "${{ runner.environment == 'self-hosted' }}" &&
+  step?.['working-directory'] === '${{ runner.temp }}' &&
+  step?.shell === 'bash' &&
+  step?.env?.GH_TOKEN === '${{ github.token }}' &&
+  step?.env?.WORKFLOW_SHA === '${{ github.workflow_sha }}' &&
+  step?.run === canonicalPreflightBootstrap;
+
 // The VSCode build is a matrix: only the universal leg is architecture-free.
 const matrixLeg = (file, id) =>
   file === 'release-vscode-companion' && id === 'build';
@@ -71,9 +106,7 @@ describe('downstream release pool', () => {
           }),
         ).toBe('ubuntu-latest');
       }
-      const init = job.steps.findIndex(
-        (s) => s.uses === '$/.github/actions/prepare-release-runner',
-      );
+      const init = job.steps.findIndex(isInlinePreflight);
       expect(init).toBe(id === 'build-and-push-to-ghcr' ? 1 : 0);
       for (const setup of job.steps.filter((s) =>
         s.uses?.startsWith('actions/setup-node@'),
@@ -83,41 +116,94 @@ describe('downstream release pool', () => {
     },
   );
 
-  // The preflight wipes the workspace before actions/checkout, so it must use
-  // the '$/' self-repository reference: a './' local action resolves against
-  // GITHUB_WORKSPACE and would need a checkout first (and on a persistent
-  // machine would execute whatever tree the previous job left behind).
-  it('runs the shared preflight from the running commit, before checkout', () => {
-    const action = parse(
-      readFileSync('.github/actions/prepare-release-runner/action.yml', 'utf8'),
-    );
-    const [step] = action.runs.steps;
-    expect(action.runs.using).toBe('composite');
-    expect(step.if).toContain("runner.environment == 'self-hosted'");
-    expect(step['working-directory']).toBe('${{ runner.temp }}');
-    expect(step.env.WORKFLOW_SHA).toBe('${{ github.workflow_sha }}');
-    expect(step.run).toContain('set -euo pipefail');
-    expect(step.run).toContain('export GH_CONFIG_DIR="$bootstrap/gh"');
-    expect(step.run).toContain('?ref=${WORKFLOW_SHA}');
-    expect(step.run).toContain('bash "$bootstrap/prepare-release-runner.sh"');
-    expect(step.run).toContain('Release hosts require Node 22');
-    expect(step.run).toContain('bash "$bootstrap/check-disk-floor.sh"');
+  it.each(x64Routes)(
+    '%s / %s opts in to the reserved x64 release slot with job-local ossutil and a hosted fallback',
+    (file, id) => {
+      const text = readFileSync(`.github/workflows/${file}.yml`, 'utf8');
+      expect(text).toContain('linux-amd64.zip');
+      const job = workflow(file).jobs[id];
+      const route = (enabled, repository = 'QwenLM/qwen-code') =>
+        Function(
+          'github',
+          'vars',
+          'fromJSON',
+          `return (${job['runs-on'].slice(3, -2)})`,
+        )(
+          { repository },
+          { ECS_RELEASE_HOST_RUNNER_ENABLED: enabled },
+          JSON.parse,
+        );
+      expect(route('true')).toEqual([
+        'self-hosted',
+        'linux',
+        'x64',
+        'ecs-qwen-release-host',
+      ]);
+      expect([route(''), route('false'), route('true', 'fork/repo')]).toEqual([
+        ['ubuntu-latest'],
+        ['ubuntu-latest'],
+        ['ubuntu-latest'],
+      ]);
+      expect(job.steps.findIndex(isInlinePreflight)).toBe(0);
+      const install = job.steps.find(
+        (s) =>
+          typeof s.run === 'string' &&
+          s.run.includes('ossutil') &&
+          s.run.includes('install -m 0755'),
+      );
+      expect(install, `${file}/${id} ossutil install`).toBeDefined();
+      expect(install.run).toMatch(/\$\{?RUNNER_TEMP\}?\/ossutil-bin\/ossutil/);
+      expect(install.run).toMatch(
+        /\$\{?RUNNER_TEMP\}?\/ossutil-bin['"]?\s*>>\s*['"]?\$\{?GITHUB_PATH\}?/,
+      );
+      expect(install.run).not.toMatch(/\$\{?HOME\}?\/\.local\/bin/);
+      for (const setup of job.steps.filter((s) =>
+        s.uses?.startsWith('actions/setup-node@'),
+      )) {
+        expect(setup.if).toContain("runner.environment != 'self-hosted'");
+      }
+    },
+  );
 
-    for (const [file, id] of routes) {
+  // The preflight wipes the workspace before actions/checkout, so it cannot
+  // use a './' local action (which resolves against GITHUB_WORKSPACE and would
+  // need a checkout first) and must not use a '$/' self-repository action
+  // (which downloads the entire ~100 MB repository archive during Set up job).
+  // Instead, every routed job runs the exact same inline bootstrap in
+  // runner.temp to fetch the pinned scripts at github.workflow_sha via gh api.
+  it('runs the shared inline preflight from the running commit, before checkout', () => {
+    for (const [file, id] of [
+      ...routes,
+      ...x64Routes,
+      ['sync-release-to-oss', 'prepare'],
+      ['release-sdk', 'build-sdk'],
+      ['audio-capture-prebuilds', 'build'],
+      ['audio-capture-prebuilds', 'collect'],
+    ]) {
       const steps = workflow(file).jobs[id].steps;
-      const uses = steps.map((s) => s.uses);
-      const preflight = uses.indexOf(
-        '$/.github/actions/prepare-release-runner',
+      const preflight = steps.findIndex(isInlinePreflight);
+      const checkout = steps.findIndex((s) =>
+        s.uses?.startsWith('actions/checkout@'),
       );
-      const checkout = uses.findIndex((u) =>
-        u?.startsWith('actions/checkout@'),
-      );
-      expect(preflight).toBeGreaterThanOrEqual(0);
-      if (checkout !== -1) expect(preflight).toBeLessThan(checkout);
+      expect(preflight, `${file}/${id}`).toBeGreaterThanOrEqual(0);
+      if (checkout !== -1)
+        expect(preflight, `${file}/${id}`).toBeLessThan(checkout);
+      for (const step of steps) {
+        expect(String(step.uses ?? ''), `${file}/${id}`).not.toMatch(/^\$\//);
+      }
+    }
+    const prepareSetupNodes = workflow(
+      'sync-release-to-oss',
+    ).jobs.prepare.steps.filter((s) =>
+      s.uses?.startsWith('actions/setup-node@'),
+    );
+    expect(prepareSetupNodes.length).toBeGreaterThan(0);
+    for (const setup of prepareSetupNodes) {
+      expect(setup.if).toContain("runner.environment != 'self-hosted'");
     }
   });
 
-  it('keeps incompatible native builds and npm provenance publishers hosted', () => {
+  it('keeps incompatible native builds, Maven/Python/GPG release lanes, and npm provenance publishers hosted', () => {
     expect(workflow('desktop-release').jobs.build['runs-on']).toBe(
       '${{ matrix.os }}',
     );
@@ -127,19 +213,15 @@ describe('downstream release pool', () => {
     expect(workflow('live-host-release').jobs.publish['runs-on']).toBe(
       'ubuntu-latest',
     );
-    // These execute a hardcoded linux-amd64 ossutil, so they cannot ride the
-    // architecture-free routes. Their migration to the reserved x64 slot is
-    // separate from this change.
-    for (const [file, id] of [
-      ['sync-release-to-oss', 'sync'],
-      ['sync-desktop-to-oss', 'sync'],
-      ['sync-live-host-to-oss', 'sync'],
-      ['release-managed-runtime', 'release'],
-    ]) {
-      const text = readFileSync(`.github/workflows/${file}.yml`, 'utf8');
-      expect(text).toContain('linux-amd64.zip');
-      expect(workflow(file).jobs[id]['runs-on']).toBe('ubuntu-latest');
-    }
+    expect(workflow('release-managed-runtime').jobs.release['runs-on']).toBe(
+      'ubuntu-latest',
+    );
+    expect(workflow('release-sdk-java').jobs.release['runs-on']).toBe(
+      'ubuntu-latest',
+    );
+    expect(
+      workflow('release-sdk-python').jobs['release-sdk-python']['runs-on'],
+    ).toBe('ubuntu-latest');
   });
 
   it('isolates persistent tool and credential state', () => {
@@ -277,9 +359,7 @@ describe('audio release slots', () => {
       ).with.ref,
     ).toBe('${{ inputs.ref || github.sha }}');
     for (const job of [audio.jobs.build, audio.jobs.collect]) {
-      expect(job.steps[0].uses).toBe(
-        '$/.github/actions/prepare-release-runner',
-      );
+      expect(isInlinePreflight(job.steps[0])).toBe(true);
     }
   });
 

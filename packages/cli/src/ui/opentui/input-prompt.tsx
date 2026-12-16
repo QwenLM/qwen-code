@@ -55,7 +55,9 @@ import {
 } from './input-prompt-key.js';
 import type { KeyEvent, PasteEvent, TextareaRenderable } from '@opentui/core';
 import { decodePasteBytes } from '@opentui/core';
-import { ApprovalMode, Storage, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   clipboardHasImage,
   saveClipboardImage,
@@ -348,6 +350,17 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
   const shellModeRef = useRef(shellModeActive);
   shellModeRef.current = shellModeActive;
   const editorRef = useRef<TextareaRenderable | null>(null);
+  useLayoutEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    if (focus) {
+      editor.focusable = true;
+      editor.focus();
+    } else {
+      editor.blur();
+      editor.focusable = false;
+    }
+  }, [focus]);
   const scrollCursorBefore = useRef<number | null>(null);
   const vimModeEnabled = props.vim?.enabled ?? false;
   const userMessagesRef = useRef(userMessages);

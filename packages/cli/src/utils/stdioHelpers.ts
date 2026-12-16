@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
+import { stripVTControlCharacters } from 'node:util';
 
 /**
  * Utility functions for writing to stdout/stderr in CLI commands.
@@ -18,6 +18,7 @@ import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.j
 
 // Control characters are intentionally stripped from daemon log lines.
 /* eslint-disable no-control-regex */
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 export const LOG_LINE_UNSAFE_RE =
   /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g;
 /* eslint-enable no-control-regex */
@@ -81,9 +82,31 @@ export const writeStdoutLineSafe = (message: string): void => {
  * would destroy something real: a diagnostic emitted mid-way through replaying
  * a transcript, say, where a throw would abandon the remaining records.
  */
+let stderrLineDecorator: ((line: string) => string) | undefined;
+
+/**
+ * Registers an optional decorator invoked by {@link writeStderrLineSafe}
+ * (for example, to attach active OpenTelemetry `trace_id`/`span_id` fields to
+ * daemon / Hosted Harness diagnostic lines without coupling this helper to
+ * `@qwen-code/qwen-code-core`).
+ */
+export function setStderrLineDecorator(
+  decorator: ((line: string) => string) | undefined,
+): void {
+  stderrLineDecorator = decorator;
+}
+
 export const writeStderrLineSafe = (message: string): void => {
+  let decorated = message;
+  if (stderrLineDecorator) {
+    try {
+      decorated = stderrLineDecorator(message);
+    } catch {
+      decorated = message;
+    }
+  }
   try {
-    writeStderrLine(message);
+    writeStderrLine(decorated);
   } catch {
     // stderr is gone. There is, definitionally, nowhere to report that.
   }
@@ -120,3 +143,17 @@ export const ignoreBrokenPipe = (): void => {
     if (err.code === 'EPIPE') process.stderr.destroy();
   });
 };
+
+/**
+ * Removes terminal escape sequences and residual C0/C1 control characters
+ * from untrusted text. Mirrors `stripAnsiAndControl` exported from
+ * `@qwen-code/qwen-code-core`: this file must stay resolvable from
+ * `scripts/tests` (the e2e runner suite reaches it through
+ * hosted-harness-profile), and that lane runs without a core build, so the
+ * `./*` probed core subpath does not exist there. `stdioHelpers.test.ts`
+ * asserts the copy against core's on a shared corpus that includes core's
+ * OSC-8 case, so a core-side hardening or a local weakening reds that suite.
+ */
+export function stripAnsiAndControl(text: string): string {
+  return stripVTControlCharacters(text).replace(CONTROL_CHARS_RE, '');
+}

@@ -323,7 +323,7 @@ export function SkillInstallDialog({
       }}
     >
       <DialogContent
-        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
+        className="max-h-[calc(100dvh_-_2rem_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-lg"
         showCloseButton={false}
         onPointerDownOutside={(event) => event.preventDefault()}
       >

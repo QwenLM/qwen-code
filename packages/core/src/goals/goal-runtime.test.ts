@@ -1729,6 +1729,22 @@ describe('goal runtime', () => {
     expect(observed[0]?.activity).toBe('running');
   });
 
+  it('keeps verifier feedback until a continuation carrying it is delivered', async () => {
+    const { host, runtime, verdict, finishing } = await verifyingGoal();
+    expect(runtime.beginTurn('user-turn')).toBeUndefined();
+    verdict.resolve({ decision: 'reject', reason: 'retry' });
+    await finishing;
+
+    // The user's turn, promoted after the rejection, sent the user's text.
+    await runtime.finishTurn(runtime.permitForTurn('user-turn')!);
+    expect(host.inputs[1]?.verifierFeedback).toBe('retry');
+    // Another turn, such as a background result, took this continuation.
+    await runtime.finishTurn(host.started[1]!);
+    expect(host.inputs[2]?.verifierFeedback).toBe('retry');
+    await finishDelivered(runtime, host.started[2]!);
+    expect(host.inputs[3]).not.toHaveProperty('verifierFeedback');
+  });
+
   it('continues beyond the former fixed continuation limit', async () => {
     const { journal, host, runtime } = await startGoal({
       objective: 'loop forever',

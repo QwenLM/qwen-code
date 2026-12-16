@@ -9,13 +9,14 @@ import type {
   InitializeRequest,
   InitializeResponse,
 } from '@agentclientprotocol/sdk';
-import { PRIVATE_PARENT_CAPABILITY_META_KEY } from '@qwen-code/qwen-code-core';
+import { PRIVATE_PARENT_CAPABILITY_META_KEY } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import {
   ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   ACTIVE_WORK_HEARTBEAT_VERSION,
   ACTIVE_WORK_HOLD_CATEGORIES,
   CHANNEL_LIVENESS_META_KEY,
+  SESSION_RETIREMENT_RECEIPT_META_KEY,
   CHANNEL_LIVENESS_VERSION,
   CHANNEL_STARTUP_PROFILE_META_KEY,
   CHANNEL_STARTUP_PROFILE_VERSION,
@@ -30,6 +31,10 @@ import {
   MOD_ROWS_CLIENT_CAPABILITY,
   WEB_SHELL_MOD_ROW_SITES,
 } from './status.js';
+import {
+  SAME_HOST_STAGING_CAPABILITY_META_KEY,
+  type SameHostStagingCapability,
+} from './same-host-staging.js';
 
 interface NegotiatedChannelCapabilities {
   activeWork?: {
@@ -37,6 +42,7 @@ interface NegotiatedChannelCapabilities {
     categories: readonly ActiveWorkHoldCategory[];
   };
   channelLiveness: boolean;
+  retirementReceipts: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -46,10 +52,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function createChannelInitializeRequest(
   privateParentCapability: string,
   delegateReadTextFileToClient: boolean,
+  sameHostStaging?: SameHostStagingCapability,
 ): InitializeRequest {
   return {
     protocolVersion: PROTOCOL_VERSION,
     _meta: {
+      [SESSION_RETIREMENT_RECEIPT_META_KEY]: 1,
       [ACTIVE_WORK_HEARTBEAT_META_KEY]: {
         v: ACTIVE_WORK_HEARTBEAT_VERSION,
         intervalMs: ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
@@ -66,8 +74,12 @@ export function createChannelInitializeRequest(
     clientCapabilities: {
       _meta: {
         'qwen.goalProposals': true,
+        'qwen.asyncUserQuestions': true,
         'qwen.mcpAppHost': true,
         [MOD_ROWS_CLIENT_CAPABILITY]: WEB_SHELL_MOD_ROW_SITES,
+        ...(sameHostStaging
+          ? { [SAME_HOST_STAGING_CAPABILITY_META_KEY]: sameHostStaging }
+          : {}),
       },
       fs: {
         readTextFile: delegateReadTextFileToClient,
@@ -116,6 +128,8 @@ export function negotiateChannelCapabilities(
     : undefined;
   return {
     activeWork,
+    retirementReceipts:
+      response._meta?.[SESSION_RETIREMENT_RECEIPT_META_KEY] === 1,
     channelLiveness:
       isRecord(channelLivenessCapability) &&
       channelLivenessCapability['v'] === CHANNEL_LIVENESS_VERSION,

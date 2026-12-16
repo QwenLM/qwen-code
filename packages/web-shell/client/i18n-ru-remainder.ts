@@ -91,7 +91,7 @@ export const RU_REMAINDER: Record<
   'hooks.status.success': 'Успешно',
   'hooks.status.blocked': 'Заблокировано',
   'hooks.status.error': 'Ошибка',
-  'hooks.status.timeout': 'Таймаут',
+  'hooks.status.timeout': 'Тайм-аут',
   'hooks.status.cancelled': 'Отменено',
   'hooks.source.system': 'Система',
   'hooks.source.user': 'Пользователь',

@@ -1,0 +1,425 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type {
+  DaemonClient,
+  DaemonSessionGroupCatalog,
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
+import type { SessionTreeRenderOptions } from './sessionTree';
+import { useSidebarSessionTree } from './SessionTreeControls';
+
+const { pickerWorkspaceClient } = vi.hoisted(() => ({
+  pickerWorkspaceClient: {
+    workspaceByCwd: () => ({
+      workspaceGit: vi.fn(),
+      workspaceGitBranches: vi.fn(),
+      workspaceGitCheckout: vi.fn(),
+      workspaceGitCreateBranch: vi.fn().mockResolvedValue(undefined),
+      workspaceGitPush: vi
+        .fn()
+        .mockResolvedValue({ success: true, output: '' }),
+      workspaceGitPull: vi
+        .fn()
+        .mockResolvedValue({ success: true, output: '' }),
+      listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions: [] }),
+    }),
+  },
+}));
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/web-shell/daemon-react-sdk')
+    >();
+  return {
+    ...actual,
+    useWorkspace: () => ({
+      client: pickerWorkspaceClient,
+      capabilities: { features: [] },
+    }),
+  };
+});
+
+const { I18nProvider } = await import('../../i18n');
+const { WorkspaceSection } = await import('./WorkspaceSection');
+const { writeSessionTreeExpanded } = await import('./sessionTree');
+
+const secondaryWorkspace: DaemonWorkspaceCapability = {
+  id: 'secondary',
+  cwd: '/tmp/secondary',
+  primary: false,
+  trusted: true,
+  removable: true,
+};
+
+function makeClient(
+  sessions: DaemonSessionSummary[],
+  groups: DaemonSessionGroupCatalog['groups'] = [],
+): DaemonClient {
+  const page = { sessions, hasMore: false, total: sessions.length };
+  const handle = {
+    listWorkspaceSessionsPage: vi.fn().mockResolvedValue(page),
+    listSessionGroups: vi.fn().mockResolvedValue({
+      groups,
+      colorOptions: ['red', 'orange', 'yellow', 'green', 'blue', 'purple'],
+    }),
+  };
+  return {
+    listWorkspaceSessionsPage: vi.fn().mockResolvedValue(page),
+    workspaceByCwd: vi.fn(() => handle),
+  } as unknown as DaemonClient;
+}
+
+function makeTreeRow(
+  session: DaemonSessionSummary,
+  options?: { tree?: SessionTreeRenderOptions },
+) {
+  const tree = options?.tree;
+  return (
+    <div
+      key={session.sessionId}
+      data-session-id={session.sessionId}
+      data-tree-depth={tree?.depth ?? 0}
+      data-child-status={tree?.childStatus ?? ''}
+    >
+      <span>{session.displayName ?? session.sessionId}</span>
+      {tree && tree.childCount > 0 && (
+        <button
+          type="button"
+          aria-label={`toggle ${session.sessionId}`}
+          aria-expanded={tree.expanded}
+          onClick={tree.onToggle}
+        >
+          toggle
+        </button>
+      )}
+    </div>
+  );
+}
+
+let root: Root;
+let container: HTMLDivElement;
+
+async function flush() {
+  for (let i = 0; i < 6; i += 1) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  window.localStorage.clear();
+  vi.clearAllMocks();
+});
+
+describe('WorkspaceSection session tree enhancements', () => {
+  it('reveals children of the 5th root without clipping and counts Show more by remaining roots', async () => {
+    const roots = Array.from({ length: 4 }, (_, index) => ({
+      sessionId: `r-${index}`,
+      workspaceCwd: secondaryWorkspace.cwd,
+      displayName: `Root ${index}`,
+      sourceType: 'default',
+      updatedAt: `2026-01-1${index}T00:00:00.000Z`,
+    })) as DaemonSessionSummary[];
+    const fifthParent = {
+      sessionId: 'r-4',
+      workspaceCwd: secondaryWorkspace.cwd,
+      displayName: 'Fifth Parent',
+      sourceType: 'default',
+      updatedAt: '2026-01-05T00:00:00.000Z',
+    } as DaemonSessionSummary;
+    const fifthChildren = [
+      {
+        sessionId: 'c-4a',
+        workspaceCwd: secondaryWorkspace.cwd,
+        displayName: 'Fifth Child A',
+        parentSessionId: 'r-4',
+        sourceType: 'default',
+        updatedAt: '2026-01-06T00:00:00.000Z',
+      },
+      {
+        sessionId: 'c-4b',
+        workspaceCwd: secondaryWorkspace.cwd,
+        displayName: 'Fifth Child B',
+        parentSessionId: 'r-4',
+        sourceType: 'default',
+        updatedAt: '2026-01-07T00:00:00.000Z',
+      },
+    ] as DaemonSessionSummary[];
+    const sixthRoot = {
+      sessionId: 'r-5',
+      workspaceCwd: secondaryWorkspace.cwd,
+      displayName: 'Sixth Root',
+      sourceType: 'default',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    } as DaemonSessionSummary;
+
+    const client = makeClient([
+      ...roots,
+      fifthParent,
+      ...fifthChildren,
+      sixthRoot,
+    ]);
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceSection
+            workspace={secondaryWorkspace}
+            client={client}
+            reloadToken={0}
+            expanded
+            sourceType="default"
+            renderSession={makeTreeRow}
+            onError={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    expect(container.textContent).toContain('Show 1 more');
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="toggle r-4"]')!
+        .click();
+    });
+    await flush();
+
+    expect(container.textContent).toContain('Fifth Child A');
+    expect(container.textContent).toContain('Fifth Child B');
+    expect(container.textContent).toContain('Show 1 more');
+    expect(container.textContent).not.toContain('Sixth Root');
+  });
+
+  it('widens preview root limit in flat and grouped views when activeSessionId is a child under the 6th root', async () => {
+    const group = {
+      id: 'g1',
+      name: 'Backend',
+      color: 'green',
+      order: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const sessions = [
+      ...Array.from({ length: 5 }, (_, i) => ({
+        sessionId: `r-${i}`,
+        workspaceCwd: secondaryWorkspace.cwd,
+        displayName: `Root ${i}`,
+        groupId: 'g1',
+        sourceType: 'default',
+        updatedAt: `2026-01-2${5 - i}T00:00:00.000Z`,
+      })),
+      {
+        sessionId: 'r-5',
+        workspaceCwd: secondaryWorkspace.cwd,
+        displayName: 'Sixth Parent',
+        groupId: 'g1',
+        sourceType: 'default',
+        updatedAt: '2026-01-10T00:00:00.000Z',
+      },
+      {
+        sessionId: 'c-5',
+        workspaceCwd: secondaryWorkspace.cwd,
+        displayName: 'Deep Active Child',
+        parentSessionId: 'r-5',
+        groupId: 'g1',
+        sourceType: 'default',
+        updatedAt: '2026-01-11T00:00:00.000Z',
+      },
+      {
+        sessionId: 'r-6',
+        workspaceCwd: secondaryWorkspace.cwd,
+        displayName: 'Seventh Hidden Root',
+        groupId: 'g1',
+        sourceType: 'default',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ] as DaemonSessionSummary[];
+
+    // Flat view
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceSection
+            workspace={secondaryWorkspace}
+            client={makeClient(sessions)}
+            reloadToken={0}
+            expanded
+            sourceType="default"
+            activeSessionId="c-5"
+            renderSession={makeTreeRow}
+            onError={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    expect(container.querySelector('[data-session-id="c-5"]')).not.toBeNull();
+    expect(container.textContent).not.toContain('Seventh Hidden Root');
+    expect(container.textContent).toContain('Show 1 more');
+
+    // Organized group view
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceSection
+            workspace={secondaryWorkspace}
+            client={makeClient(sessions, [group])}
+            reloadToken={1}
+            expanded
+            organizationEnabled
+            sourceType="default"
+            activeSessionId="c-5"
+            renderSession={makeTreeRow}
+            onError={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    const section = container.querySelector('section[aria-label="Backend"]');
+    expect(section?.querySelector('[data-session-id="c-5"]')).not.toBeNull();
+    expect(section?.textContent).toContain('· 7');
+    expect(section?.textContent).not.toContain('Seventh Hidden Root');
+    expect(section?.textContent).toContain('Show 1 more');
+  });
+
+  it('scopes secondary workspace auto-expansion via useSidebarSessionTree to the matching workspace only', async () => {
+    const sessions = [
+      {
+        sessionId: 'sec-parent',
+        workspaceCwd: secondaryWorkspace.cwd,
+        displayName: 'Secondary Parent',
+        sourceType: 'default',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      },
+      {
+        sessionId: 'sec-child',
+        workspaceCwd: secondaryWorkspace.cwd,
+        displayName: 'Secondary Child',
+        parentSessionId: 'sec-parent',
+        sourceType: 'default',
+        updatedAt: '2026-01-03T00:00:00.000Z',
+      },
+    ] as DaemonSessionSummary[];
+    const client = makeClient(sessions);
+
+    function WiringHarness({
+      connection,
+    }: {
+      connection: { sessionId?: string; workspaceCwd?: string };
+    }) {
+      const { activeSessionIdFor } = useSidebarSessionTree({
+        storageId: 'primary:/tmp/primary',
+        sessions: [],
+        connection,
+        primaryWorkspaceCwd: '/tmp/primary',
+        isSessionUnread: () => false,
+      });
+      return (
+        <WorkspaceSection
+          workspace={secondaryWorkspace}
+          client={client}
+          reloadToken={0}
+          expanded
+          sourceType="default"
+          activeSessionId={activeSessionIdFor(secondaryWorkspace.cwd)}
+          renderSession={makeTreeRow}
+          onError={() => {}}
+        />
+      );
+    }
+
+    // Active child in another workspace must NOT expand the secondary workspace.
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WiringHarness
+            connection={{ sessionId: 'sec-child', workspaceCwd: '/tmp/other' }}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    expect(container.querySelector('[data-session-id="sec-child"]')).toBeNull();
+
+    // Active child in the secondary workspace itself auto-expands its parent.
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WiringHarness
+            connection={{
+              sessionId: 'sec-child',
+              workspaceCwd: secondaryWorkspace.cwd,
+            }}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    expect(
+      container
+        .querySelector('[data-session-id="sec-child"]')
+        ?.getAttribute('data-tree-depth'),
+    ).toBe('1');
+  });
+
+  it('measures editingSessionId reveal in root space when an expanded root pushes the edited row index past 5', async () => {
+    // Root 0 is pre-expanded with 5 children, so Root 2 has flattened row
+    // index 7 (>= 5) while its root index is only 2 (< 5). Editing Root 2 must
+    // NOT blow open the preview limit to show Root 5.
+    writeSessionTreeExpanded(secondaryWorkspace.cwd, new Set(['r-0']));
+    const children = Array.from({ length: 5 }, (_, i) => ({
+      sessionId: `c-0-${i}`,
+      workspaceCwd: secondaryWorkspace.cwd,
+      displayName: `Expanded Child ${i}`,
+      parentSessionId: 'r-0',
+      sourceType: 'default',
+      updatedAt: `2026-01-1${5 - i}T00:00:00.000Z`,
+    })) as DaemonSessionSummary[];
+    const roots = Array.from({ length: 6 }, (_, i) => ({
+      sessionId: `r-${i}`,
+      workspaceCwd: secondaryWorkspace.cwd,
+      displayName: `Root ${i}`,
+      sourceType: 'default',
+      updatedAt: `2026-01-2${6 - i}T00:00:00.000Z`,
+    })) as DaemonSessionSummary[];
+    const client = makeClient([roots[0]!, ...children, ...roots.slice(1)]);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceSection
+            workspace={secondaryWorkspace}
+            client={client}
+            reloadToken={0}
+            expanded
+            sourceType="default"
+            editingSessionId="r-2"
+            renderSession={makeTreeRow}
+            onError={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    // Root 2 is already within root limit 5, so Root 5 stays hidden behind Show 1 more.
+    expect(container.querySelector('[data-session-id="r-2"]')).not.toBeNull();
+    expect(container.querySelector('[data-session-id="r-5"]')).toBeNull();
+    expect(container.textContent).toContain('Show 1 more');
+  });
+});

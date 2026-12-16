@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { skillRestrictionNames } from '@qwen-code/qwen-code-core';
+import { skillRestrictionNames } from '@qwen-code/qwen-code-core/skills/types.js';
 import { SettingScope, type LoadedSettings } from './settings.js';
 
 export interface SkillDisablement {

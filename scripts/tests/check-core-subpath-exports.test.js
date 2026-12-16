@@ -34,6 +34,10 @@ const INTACT_EXPORTS = {
     types: './dist/src/goals/goal-wire.d.ts',
     import: './dist/src/goals/goal-wire.js',
   },
+  './serveOnly': {
+    types: './dist/src/serve-only.d.ts',
+    import: './dist/src/serve-only.js',
+  },
   './package.json': './package.json',
   './*': './dist/src/*',
   './src/*': './src/*',
@@ -52,6 +56,7 @@ describe('scripts/check-core-subpath-exports.mjs', () => {
   function createFixture({
     coreExports = INTACT_EXPORTS,
     cliSpecifiers = ['@qwen-code/qwen-code-core/config/storage.js'],
+    serveSpecifiers = ['@qwen-code/qwen-code-core/serveOnly'],
     acpBridgeSpecifiers = ['@qwen-code/qwen-code-core/goalWire'],
     sdkSpecifiers = ['@qwen-code/qwen-code-core/version.js'],
     distOverrides = {},
@@ -78,6 +83,7 @@ describe('scripts/check-core-subpath-exports.mjs', () => {
         'export function openSyncNoFollow() {}',
       // Named-entry and catch-all targets named only by fixture sources.
       'dist/src/goals/goal-wire.js': 'export const goalWire = {};',
+      'dist/src/serve-only.js': 'export const serveOnly = {};',
       'dist/src/version.js': "export const version = 'fixture';",
       // Entries here replace the defaults above (e.g. a probe target that
       // exists but lacks the export the script probes for).
@@ -111,6 +117,7 @@ describe('scripts/check-core-subpath-exports.mjs', () => {
 
     const sources = {
       cli: cliSpecifiers,
+      serve: serveSpecifiers,
       'acp-bridge': acpBridgeSpecifiers,
       'sdk-typescript': sdkSpecifiers,
     };
@@ -158,6 +165,7 @@ describe('scripts/check-core-subpath-exports.mjs', () => {
     createFixture();
     const { status, stdout } = await runCheck();
     expect(status).toBe(0);
+    expect(stdout).toContain('✓ @qwen-code/qwen-code-core/serveOnly');
     expect(stdout).toContain('✓ @qwen-code/qwen-code-core/goalWire');
     expect(stdout).toContain('✓ @qwen-code/qwen-code-core/version.js');
     expect(stdout).toContain(

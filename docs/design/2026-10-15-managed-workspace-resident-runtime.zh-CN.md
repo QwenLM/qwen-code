@@ -5,7 +5,7 @@
 状态：4.1 节已由 PR1（[#14254](https://github.com/QwenLM/qwen-code/pull/14254)）实现，
 4.2 节由 PR2（[#14339](https://github.com/QwenLM/qwen-code/pull/14339)）实现，
 4.3 节由 PR3（[#14435](https://github.com/QwenLM/qwen-code/pull/14435)）实现，
-4.4 节（Session 创建时 warm）由 PR4 实现。4.5 节仍是提案。跟踪 issue：
+4.4 节（Session 创建时 warm）由 PR4 实现，后已由修订 6 移除。4.5 节仍是提案。跟踪 issue：
 [#14211](https://github.com/QwenLM/qwen-code/issues/14211)。属于 Managed Agent 提案
 [#12380](https://github.com/QwenLM/qwen-code/issues/12380)。代码引用基于 PR2 之前的
 `main` @ `c3012a523f`。
@@ -44,6 +44,12 @@
     Session 各占一个 worker，而且它建出的 session 隔离 binding 会让该 Session 失去 v2 的
     never-initialized 回执（见 4.4 节）；
   - 只有不带输入的创建才 warm：带输入的创建会立刻 dispatch 第一个 Turn，那个 Turn 本来就会 warm。
+- 修订 6（移除 Session 创建时 warm）：
+  - 移除 `session-create-warm` 及其启动检查。workspace 隔离下的 worker 按 storage 共享，
+    且不会空闲回收，所以这次 warm 只能省掉某个 storage 上还没有存活 binding 时第一个
+    Session 的冷启动；每个 Workspace Turn 仍会在加载 Harness Session 之前准备 Runtime
+    （[准备重试](2026-11-16-managed-workspace-provisioning-retry.zh-CN.md)）；
+  - 仍设置该配置项的部署照常启动，因为未知配置项会被忽略，其第一个 Turn 会启动 worker（见 4.4 节）。
 
 ## 1. 问题
 
@@ -243,7 +249,9 @@ archive、delete 和 unarchive 继承该 Session 隔离方式所提供的 close 
 之后的下一次放置会开始一个新的 generation；是否把它开放成运维操作，由 PR3 决定。
 4.5 节的预算之后会限制这种增长。
 
-### 4.4 Session 创建时 warm（PR4）
+### 4.4 Session 创建时 warm（PR4，已移除）
+
+修订 6 已移除该配置；本节其余内容记录 PR4 的设计。
 
 `session-create-warm=true` 时，绑定 Workspace 的 Session 以不带输入的方式创建并提交后，
 控制面通过现有 resolver 异步调用现有的 `warm(sessionId)`。与 Turn 时的 warm 一样，Runtime
@@ -297,7 +305,6 @@ actor 授权仍在 acquire 时检查。
 | 配置项（`qwen.managed-agent.runtime-broker.`）                                              | 默认值    | 切片 |
 | ------------------------------------------------------------------------------------------- | --------- | ---- |
 | `bound-session-isolation-class`（仅绑定 Workspace 的 Session；全局 `isolation-class` 不变） | `session` | PR3  |
-| `session-create-warm`（要求 `bound-session-isolation-class=workspace` 且未配置 SSH 节点）   | `false`   | PR4  |
 
 时长遵循现有的单位规则，必须写后缀。
 
@@ -315,19 +322,19 @@ actor 授权仍在 acquire 时检查。
 | 以 activation release 确认作为 workspace isolation 的 close 证据（已决定） | holder 释放已经信任这一证据；对逃逸的子孙进程，进程死亡并不是更强的证据。                                        | 每个 Session 都要求进程死亡：与共享不兼容。                                                   |
 | 第一次交付接受 worker 按 turn 的增长                                       | 每条都很小，退役该 storage 的 binding 即可重置。                                                                 | 先交付预算：它依赖被推后的退役机制。                                                          |
 | 排除 child Workspaces                                                      | 它们的 merge 需要已关闭的 child 停止自己的 worker，relay 也按 child 自己的 binding 定位它。                      | 在本工作中一并泛化 child close：那是另一项设计。                                              |
-| 推后 keep-warm                                                             | Session 创建时 warm 已解决用户可见的冷启动；keep-warm 需要测量数据。                                             | 现在交付 keep-warm：在测量数据就绪之前增加常驻成本。                                          |
-| Session 创建时 warm 只在 workspace 隔离下做                                | 每个 storage 最多启动一个 worker，且 close 不变。                                                                | session 隔离下也做：每个未用的 Session 常驻一个 worker，其关闭失去 never-initialized 回执。   |
+| 推后 keep-warm                                                             | 共享 worker 本来就比使用它的 Session 活得久；keep-warm 需要测量数据。                                            | 现在交付 keep-warm：在测量数据就绪之前增加常驻成本。                                          |
+| 移除 Session 创建时 warm（修订 6）                                         | 它只省掉某个 storage 上还没有存活 worker 时第一个 Session 的冷启动，代价是一个要在三处检查的配置项。             | 保留为可选项：它是与第一个 Turn 启动同一个 worker 的第二条路径，且失败只进日志。              |
 
 ## 6. 交付切片
 
-| PR   | 范围                                                                                                                | 依赖     | 行为变化   |
-| ---- | ------------------------------------------------------------------------------------------------------------------- | -------- | ---------- |
-| PR0  | 中英文设计文档（#14214）                                                                                            | —        | 无         |
-| PR1  | Kind 身份与隔离策略（4.1，#14254）                                                                                  | —        | 无         |
-| PR2  | 共享 binding 上的 Harness 归属（4.2）                                                                               | PR1      | 无         |
-| PR3  | 绑定 Workspace 的 Session 使用 workspace isolation（4.3，[#14435](https://github.com/QwenLM/qwen-code/pull/14435)） | PR2      | 需显式开启 |
-| PR4  | Session 创建时 warm（4.4）                                                                                          | —        | 需显式开启 |
-| 之后 | 空闲回收与 generation 预算（4.5）、keep-warm                                                                        | 测量数据 | 需显式开启 |
+| PR   | 范围                                                                                                                | 依赖     | 行为变化         |
+| ---- | ------------------------------------------------------------------------------------------------------------------- | -------- | ---------------- |
+| PR0  | 中英文设计文档（#14214）                                                                                            | —        | 无               |
+| PR1  | Kind 身份与隔离策略（4.1，#14254）                                                                                  | —        | 无               |
+| PR2  | 共享 binding 上的 Harness 归属（4.2）                                                                               | PR1      | 无               |
+| PR3  | 绑定 Workspace 的 Session 使用 workspace isolation（4.3，[#14435](https://github.com/QwenLM/qwen-code/pull/14435)） | PR2      | 需显式开启       |
+| PR4  | Session 创建时 warm（4.4）                                                                                          | —        | 已移除（修订 6） |
+| 之后 | 空闲回收与 generation 预算（4.5）、keep-warm                                                                        | 测量数据 | 需显式开启       |
 
 PR3 如果超过约 1000 行生产代码，就拆成"provisioning 与放置"和"close 拆分与证据"两部分。
 每个切片都要同时更新本文档的中英文版本。由于 `sdk-java.yml` 不在 pull request 上运行，
@@ -388,10 +395,10 @@ PR3 如果超过约 1000 行生产代码，就拆成"provisioning 与放置"和"
   - storage 退役带 drain 回执停掉共享 worker；
   - session isolation 的 close 行为不变；
   - unbound Session 保持原有隔离。
-- **PR4**：单元测试钉住配置闸门（要求 workspace 隔离且未配置 SSH 节点）、warm 的闸门
-  （配置开启、Runtime warmer 已启用、Workspace files 可用）、投递到 dispatch executor、
-  只有不带输入的创建才 warm，以及 warm 失败既不让创建失败也不发事件；每一项在定向变异下
-  都会失败。真实进程场景并入 #14211 中 PR3 的后续：
+- **PR4（已由修订 6 连同其测试一并移除）**：单元测试曾钉住配置闸门（要求 workspace 隔离
+  且未配置 SSH 节点）、warm 的闸门（配置开启、Runtime warmer 已启用、Workspace files 可用）、
+  投递到 dispatch executor、只有不带输入的创建才 warm，以及 warm 失败既不让创建失败也不
+  发事件；每一项在定向变异下都会失败。真实进程场景并入 #14211 中 PR3 的后续：
   - 空 Session 的共享 worker 在第一次工具调用之前达到 `READY`；
   - 同一 storage 上的第二个空 Session 不启动任何进程。
 - **全部**：build、typecheck、bundle、一次 dispatch 的 `SDK Java` 运行，以及连续两遍干净的全 diff 自审。
@@ -430,5 +437,4 @@ PR3 如果超过约 1000 行生产代码，就拆成"provisioning 与放置"和"
 
 - workspace 隔离下的 close 证据：原 worker 的 activation release 确认加上 holder 释放（维护者，2026-10-16）。
 - 空闲回收与 generation 预算：推后（维护者，2026-10-16）。
-- 预热：只做 Session 创建时 warm；keep-warm 推后。
-- Session 创建时 warm 的范围：只在 workspace 隔离下、只对不带输入的创建（PR4）。
+- 预热：第一个 Turn 之前不做预热；Session 创建时 warm 已由修订 6 移除，keep-warm 推后。

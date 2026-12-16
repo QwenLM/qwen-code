@@ -1,0 +1,286 @@
+// @vitest-environment jsdom
+import { act, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../i18n';
+import { installSidebarDomShims } from '../test/sidebarHarness';
+import styles from '../components/sidebar/WebShellSidebar.module.css';
+import {
+  SidebarRail,
+  SidebarPrimaryNav,
+  type SidebarRailProps,
+} from './SidebarRail';
+import type { SidebarNavEntry } from './contract';
+
+installSidebarDomShims();
+
+function makeEntries(count: number): SidebarNavEntry[] {
+  return Array.from({ length: count }, (_, index) => ({
+    key: `nav-${index}`,
+    label: `Nav ${index}`,
+    active: index === 0,
+    icon: <i data-testid={`icon-${index}`} />,
+    onClick: () => {},
+  }));
+}
+
+let root: Root | undefined;
+let host: HTMLDivElement | undefined;
+
+function mount(props: Partial<SidebarRailProps> = {}) {
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const resolved: SidebarRailProps = {
+    entries: makeEntries(2),
+    settingsActive: false,
+    home: {
+      active: true,
+      expanded: true,
+      previewAvailable: false,
+      triggerRef: null,
+      onClick: () => {},
+      onPointerEnter: () => {},
+    },
+    overloadInRail: false,
+    diskInRail: false,
+    hasBaseMoreContent: false,
+    moreOpen: false,
+    onMoreOpenChange: () => {},
+    settingsVisible: false,
+    onSettingsClick: () => {},
+    ...props,
+  };
+  act(() => {
+    root!.render(
+      <I18nProvider language="en">
+        <SidebarRail {...resolved} />
+      </I18nProvider>,
+    );
+  });
+  return host!;
+}
+
+function click(element: Element) {
+  act(() => {
+    (element as HTMLElement).click();
+  });
+}
+
+function stubRailHeight(value: number) {
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.hasAttribute('data-web-shell-navigation-rail') ? value : 0;
+    },
+  });
+}
+
+afterEach(() => {
+  if (root) act(() => root!.unmount());
+  root = undefined;
+  host?.remove();
+  host = undefined;
+  delete (HTMLElement.prototype as { clientHeight?: unknown }).clientHeight;
+});
+
+describe('SidebarRail', () => {
+  it('renders the Home entry with status badge and accessible suffix', () => {
+    const onClick = vi.fn();
+    mount({
+      home: {
+        statusLabel: 'Waiting for approval',
+        active: true,
+        expanded: false,
+        previewAvailable: true,
+        badge: <span data-testid="home-badge" />,
+        triggerRef: null,
+        onClick,
+        onPointerEnter: () => {},
+      },
+    });
+    const home = host!.querySelector('[data-web-shell-home-trigger]')!;
+    expect(home.getAttribute('aria-label')).toBe('Home: Waiting for approval');
+    expect(home.getAttribute('aria-current')).toBe('page');
+    expect(home.getAttribute('aria-expanded')).toBe('false');
+    expect(home.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(home.querySelector('[data-testid="home-badge"]')).not.toBeNull();
+    click(home);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the rail settings entry with page activity', () => {
+    const onSettingsClick = vi.fn();
+    mount({ settingsVisible: true, settingsActive: true, onSettingsClick });
+    const settings = host!.querySelector('[data-web-shell-rail-settings]')!;
+    expect(settings.getAttribute('aria-current')).toBe('page');
+    click(settings);
+    expect(onSettingsClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves overflowing entries into the More popover', () => {
+    stubRailHeight(200);
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    function StatefulRail() {
+      const [moreOpen, setMoreOpen] = useState(false);
+      return (
+        <SidebarRail
+          entries={makeEntries(6)}
+          settingsActive={false}
+          home={{
+            active: true,
+            expanded: true,
+            previewAvailable: false,
+            triggerRef: null,
+            onClick: () => {},
+            onPointerEnter: () => {},
+          }}
+          overloadInRail={false}
+          diskInRail={false}
+          hasBaseMoreContent
+          moreOpen={moreOpen}
+          onMoreOpenChange={setMoreOpen}
+          settingsVisible={false}
+          onSettingsClick={() => {}}
+          moreContent={<div data-testid="more-content" />}
+        />
+      );
+    }
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <StatefulRail />
+        </I18nProvider>,
+      );
+    });
+    const rail = host!.querySelector('[data-web-shell-navigation-rail]')!;
+    const visible = rail.querySelectorAll(
+      `.${styles.railPrimary} .${styles.primaryNav} button`,
+    );
+    expect(visible.length).toBe(1);
+    const trigger = host!.querySelector('[data-web-shell-rail-more-trigger]')!;
+    expect(trigger.getAttribute('data-has-overflow')).toBe('true');
+    click(trigger);
+    const overflow = document.body.querySelector(
+      '[data-web-shell-rail-overflow-nav]',
+    )!;
+    expect(overflow.querySelectorAll('button').length).toBe(5);
+    expect(
+      document.body.querySelector('[data-testid="more-content"]'),
+    ).not.toBeNull();
+    expect(document.body.querySelector('[role="separator"]')).not.toBeNull();
+  });
+
+  it('keeps every entry visible when the rail is tall enough', () => {
+    stubRailHeight(1000);
+    mount({ entries: makeEntries(6), hasBaseMoreContent: true });
+    const rail = host!.querySelector('[data-web-shell-navigation-rail]')!;
+    expect(
+      rail.querySelectorAll(
+        `.${styles.railPrimary} .${styles.primaryNav} button`,
+      ).length,
+    ).toBe(6);
+    expect(
+      host!
+        .querySelector('[data-web-shell-rail-more-trigger]')!
+        .hasAttribute('data-has-overflow'),
+    ).toBe(false);
+  });
+
+  it('shows a navigation hint on mouse pointerover but not in the mobile drawer', () => {
+    mount();
+    const button = host!
+      .querySelector(`[data-testid="icon-1"]`)!
+      .closest('button')!;
+    act(() => {
+      button.dispatchEvent(
+        new PointerEvent('pointerover', {
+          bubbles: true,
+          pointerType: 'mouse',
+        }),
+      );
+    });
+    const tooltip = document.body.querySelector('[role="tooltip"]');
+    expect(tooltip?.textContent).toBe('Nav 1');
+    act(() => root!.unmount());
+    host!.remove();
+    mount({ mobileOpen: true });
+    const mobileButton = host!
+      .querySelector(`[data-testid="icon-1"]`)!
+      .closest('button')!;
+    act(() => {
+      mobileButton.dispatchEvent(
+        new PointerEvent('pointerover', {
+          bubbles: true,
+          pointerType: 'mouse',
+        }),
+      );
+    });
+    expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+  });
+
+  it('renders the collapse control in the rail footer', () => {
+    mount({ collapseControl: <button data-testid="collapse" /> });
+    expect(
+      host!.querySelector(
+        `[data-web-shell-rail-footer] [data-testid="collapse"]`,
+      ),
+    ).not.toBeNull();
+  });
+});
+
+describe('SidebarPrimaryNav', () => {
+  function mountNav(collapsed: boolean) {
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    const entries: SidebarNavEntry[] = [
+      {
+        key: 'plugins',
+        label: 'Plugins',
+        active: true,
+        icon: <i />,
+        iconOverlay: <b data-testid="overlay" />,
+        trailingBadge: <em data-testid="badge" />,
+        onClick: () => {},
+      },
+      {
+        key: 'custom:x',
+        label: 'Custom',
+        active: true,
+        customId: 'x',
+        icon: <i />,
+        onClick: () => {},
+      },
+    ];
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <SidebarPrimaryNav entries={entries} collapsed={collapsed}>
+            <div data-testid="extra" />
+          </SidebarPrimaryNav>
+        </I18nProvider>,
+      );
+    });
+  }
+
+  it('shows labels and badges expanded, overlays collapsed', () => {
+    mountNav(false);
+    expect(host!.textContent).toContain('Plugins');
+    expect(host!.querySelector('[data-testid="badge"]')).not.toBeNull();
+    expect(host!.querySelector('[data-testid="overlay"]')).toBeNull();
+    expect(host!.querySelector('[data-testid="extra"]')).not.toBeNull();
+    // Built-in entries never claim aria-current; custom ones do.
+    const buttons = host!.querySelectorAll('button');
+    expect(buttons[0]!.hasAttribute('aria-current')).toBe(false);
+    expect(buttons[1]!.getAttribute('aria-current')).toBe('page');
+    act(() => root!.unmount());
+    host!.remove();
+    mountNav(true);
+    expect(host!.textContent).not.toContain('Plugins');
+    expect(host!.querySelector('[data-testid="overlay"]')).not.toBeNull();
+    expect(host!.querySelector('[data-testid="badge"]')).toBeNull();
+  });
+});

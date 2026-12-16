@@ -4,9 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ModelsConfig } from '@qwen-code/qwen-code-core';
-import { loadSettings } from '../../config/settings.js';
-import type { LoadedSettings } from '../../config/settings.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,
@@ -87,6 +87,7 @@ export function loadDaemonVoiceContext(
           skipLoadEnvironment: true,
           skipWorkspaceSettings: options.workspaceTrusted === false,
           workspaceTrusted: options.workspaceTrusted,
+          preserveInvalidWorkspaceSettings: true,
         }
       : options.workspaceTrusted === false
         ? {
@@ -94,10 +95,17 @@ export function loadDaemonVoiceContext(
             skipLoadEnvironment: true,
             skipWorkspaceSettings: true,
             workspaceTrusted: false,
+            preserveInvalidWorkspaceSettings: true,
           }
         : options.workspaceTrusted === true
-          ? { workspaceTrusted: true }
-          : true,
+          ? {
+              workspaceTrusted: true,
+              preserveInvalidWorkspaceSettings: true,
+            }
+          : {
+              consumeCorruptionEnvVars: true,
+              preserveInvalidWorkspaceSettings: true,
+            },
   );
   const voiceModel = readVoiceModel(settings);
   if (!voiceModel) {

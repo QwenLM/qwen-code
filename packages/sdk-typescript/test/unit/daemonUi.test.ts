@@ -1570,6 +1570,104 @@ describe('daemon UI normalizer and transcript reducer', () => {
     ]);
   });
 
+  it('preserves option.recommended in ask_user_question previews and renders it cleanly in markdown', async () => {
+    const events = normalizeDaemonEvent({
+      id: 4,
+      v: 1,
+      type: 'session_update',
+      data: {
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'ask-rec-1',
+          name: 'AskUserQuestion',
+          title: 'Choose database',
+          status: 'completed',
+          rawInput: {
+            questions: [
+              {
+                header: 'DB',
+                question: 'Which DB?',
+                options: [
+                  {
+                    label: 'PostgreSQL',
+                    description: 'Relational',
+                    recommended: true,
+                  },
+                  {
+                    label: 'MySQL (Recommended) ',
+                    description: 'Legacy suffix',
+                    recommended: true,
+                  },
+                  {
+                    label: '(Recommended)',
+                    description: 'Marker only',
+                    recommended: true,
+                  },
+                  {
+                    label: 'SQLite',
+                    description: 'Embedded',
+                    recommended: false,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    const state = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState({ now: 10 }),
+      events,
+      { now: 10 },
+    );
+    const block = state.blocks[0];
+    expect(block?.kind).toBe('tool');
+    if (block?.kind === 'tool') {
+      expect(block.preview).toMatchObject({
+        kind: 'ask_user_question',
+        questions: [
+          {
+            options: [
+              {
+                label: 'PostgreSQL',
+                description: 'Relational',
+                recommended: true,
+              },
+              {
+                label: 'MySQL (Recommended) ',
+                description: 'Legacy suffix',
+                recommended: true,
+              },
+              {
+                label: '(Recommended)',
+                description: 'Marker only',
+                recommended: true,
+              },
+              { label: 'SQLite', description: 'Embedded' },
+            ],
+          },
+        ],
+      });
+      // A subset matcher cannot see `recommended: false`; assert key absence.
+      const previewOptions =
+        block.preview.kind === 'ask_user_question'
+          ? block.preview.questions[0]?.options
+          : undefined;
+      expect(previewOptions?.[3]).not.toHaveProperty('recommended');
+      const { daemonToolPreviewToMarkdown } = await import(
+        '../../src/daemon/ui/render.js'
+      );
+      const md = daemonToolPreviewToMarkdown(block.preview);
+      expect(md).toContain('- PostgreSQL \\(Recommended\\) - Relational');
+      expect(md).toContain('- MySQL \\(Recommended\\) - Legacy suffix');
+      expect(md).toContain('- \\(Recommended\\) - Marker only');
+      expect(md).not.toContain('Recommended\\) \\(Recommended');
+      expect(md).toContain('- SQLite - Embedded');
+      expect(md).not.toContain('SQLite \\(Recommended\\)');
+    }
+  });
+
   it('tracks pending and resolved permissions', () => {
     let state = createDaemonTranscriptState({ now: 1 });
     state = reduceDaemonTranscriptEvents(
@@ -2731,7 +2829,7 @@ describe('daemon UI normalizer and transcript reducer', () => {
     ]);
   });
 
-  it('keeps a loop type without numbers and drops malformed ones', () => {
+  it('keeps a legacy loop type and drops a malformed call count', () => {
     const [event] = normalizeDaemonEvent({
       id: 49,
       v: 1,

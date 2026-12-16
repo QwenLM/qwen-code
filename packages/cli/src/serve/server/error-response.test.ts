@@ -14,17 +14,17 @@ import {
   McpAuthenticationInProgressError,
   RequestedSessionIdRejectedError,
   SessionNotFoundError,
+  SystemOverloadedError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
 import { SessionExecutionEngineError } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
+import { SessionSourceError } from '@qwen-code/qwen-code-core/services/session-sources.js';
+import { InvalidSessionTranscriptTurnAnchorError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
-  InvalidSessionTranscriptTurnAnchorError,
-  SessionIdCaseConflictError,
-  SessionSourceError,
   SessionTranscriptChangedError,
   SessionWriterConflictError,
   SessionWriterLostError,
   SessionWriterUnavailableError,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import { SessionAttachmentUploadError } from '@qwen-code/acp-bridge/sessionAttachments';
 import {
@@ -35,6 +35,7 @@ import { sendBridgeError } from './error-response.js';
 import {
   SessionArtifactLibraryError,
   SessionStorageEntryError,
+  SessionIdCaseConflictError,
 } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { DaemonDrainingError } from './session-archive.js';
 import {
@@ -1208,4 +1209,38 @@ describe('standalone telemetry fidelity', () => {
       }
     },
   );
+
+  it('logs the stamped sessionId fallback for SystemOverloadedError without leaking workspaceCwd', () => {
+    const { response, set, status, json } = responseMock();
+    const warn = vi.fn();
+    const daemonLog = { warn } as unknown as DaemonLogger;
+    const err = Object.assign(new SystemOverloadedError('cpu_load', 3, 5), {
+      operation: 'spawn',
+      workspaceCwd: '/work/a',
+      sessionId: 'sess-caller-supplied',
+    });
+
+    sendBridgeError(response, err, { route: 'POST /session' }, daemonLog);
+
+    expect(set).toHaveBeenCalledWith('Retry-After', '15');
+    expect(status).toHaveBeenCalledWith(503);
+    const body = json.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(body).toMatchObject({
+      code: 'system_overloaded',
+      reason: 'cpu_load',
+      loadRatio: 3,
+      eventLoopLagP99Ms: 5,
+    });
+    expect(body).not.toHaveProperty('workspaceCwd');
+    expect(warn).toHaveBeenCalledWith(
+      'load admission rejected',
+      expect.objectContaining({
+        route: 'POST /session',
+        sessionId: 'sess-caller-supplied',
+        operation: 'spawn',
+        workspaceCwd: '/work/a',
+        reason: 'cpu_load',
+      }),
+    );
+  });
 });

@@ -78,7 +78,7 @@ import {
 } from './lib/audit-layers.js';
 import { REVERSE_AUDIT_IDENTITY } from './lib/layer-audit-gate.js';
 import { isolateHostGitConfig } from './lib/test-utils.js';
-import { REVIEW_BUILTIN_SUBAGENT_TYPE } from '@qwen-code/qwen-code-core';
+import { REVIEW_BUILTIN_SUBAGENT_TYPE } from '@qwen-code/qwen-code-core/subagents/builtin-agents.js';
 import {
   readRecordedPrompts,
   briefPath,
@@ -3905,6 +3905,12 @@ describe('buildRoleBrief — every agent, not just the territory ones', () => {
     expect(p).toContain(
       `--out ${join(absTmp, 'qwen-review-pr-6766-build-test.json')}`,
     );
+    // The attribution measurement runs as its own process; under tiered it
+    // cannot classify the PR without the same plan the build-test call used.
+    expect(p).toContain(
+      'qwen review test-delta --plan <the --plan path the build-test command above used>',
+    );
+    expect(p).toContain('refuses fail-closed and attributes nothing');
   });
 
   it('never emits a literal "undefined" in the build-test --out filename', () => {

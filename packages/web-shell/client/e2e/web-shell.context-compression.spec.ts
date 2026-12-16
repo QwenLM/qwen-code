@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { DaemonSessionContextUsageStatus } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -213,7 +213,7 @@ for (const theme of ['light', 'dark']) {
     ).toHaveCount(1);
     const panel = page.locator('[class*="panel"][aria-busy]');
     const feedbackColor =
-      theme === 'dark' ? 'rgb(160, 160, 160)' : 'rgb(95, 98, 89)';
+      theme === 'dark' ? 'rgb(188, 192, 202)' : 'rgb(76, 79, 71)';
     const errorColor =
       theme === 'dark' ? 'rgb(252, 129, 129)' : 'rgb(192, 54, 44)';
     const compress = panel.getByRole('button', {
@@ -293,7 +293,7 @@ for (const theme of ['light', 'dark']) {
     await expect(hover).toContainText(
       'Compression completed. Context usage refreshed.',
     );
-    await expect(panel).toContainText('Remaining 80.0k');
+    await expect(panel).toContainText('Until auto-compression 70.0k');
     await expect(historical.locator('[class*="percentage"]')).toHaveText(
       '64.0%',
     );
@@ -356,7 +356,7 @@ for (const theme of ['light', 'dark']) {
     readFails = false;
     await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
     await expect(ring).toHaveAttribute('aria-label', '15.0% context used');
-    await expect(panel).toContainText('Remaining 85.0k');
+    await expect(panel).toContainText('Until auto-compression 75.0k');
     expect(submitted).toHaveLength(3);
     await expect(historical.locator('[class*="percentage"]')).toHaveText(
       '64.0%',
@@ -512,8 +512,8 @@ test('@smoke a compression outcome replaces the daemon sentence and refreshes th
     meta: Record<string, unknown>,
   ) => ({
     id,
-    v: 1,
-    type: 'session_update',
+    v: 1 as const,
+    type: 'session_update' as const,
     data: {
       update: {
         sessionUpdate: 'agent_message_chunk',

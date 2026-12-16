@@ -6,9 +6,9 @@
 
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { reconnectCommand } from './reconnect.js';
-import { loadSettings } from '../../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
-import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
+import { isWorkspaceTrusted } from '@qwen-code/settings/config/trustedFolders.js';
 import { Config, ExtensionManager } from '@qwen-code/qwen-code-core';
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
@@ -23,7 +23,7 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
 }));
 
-vi.mock('../../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: vi.fn(),
 }));
 
@@ -31,7 +31,7 @@ vi.mock('../../config/mcpServers.js', () => ({
   assembleMcpServers: mockAssembleMcpServers,
 }));
 
-vi.mock('../../config/trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: mockIsWorkspaceTrusted,
 }));
 
@@ -42,7 +42,12 @@ vi.mock('../../config/mcpApprovals.js', () => ({
 const mockGetMCPServerStatus = vi.hoisted(() => vi.fn());
 const mockGetMCPServerLastError = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core', async () => ({
+  // The reconnect message folds the recorded cause through the same summary
+  // helper `mcp list` uses, so the real sanitizer/truncator must be present.
+  ...(await vi.importActual<
+    typeof import('@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js')
+  >('@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js')),
   Config: vi.fn(),
   FileDiscoveryService: vi.fn(),
   ExtensionManager: vi.fn(),
@@ -577,6 +582,37 @@ describe('mcp reconnect command', () => {
       expect(mockProcessExit).toHaveBeenCalledWith(1);
     });
 
+    it('folds a multi-line recorded cause into the single-line status sentence', async () => {
+      // The recorded cause can carry a stderr block. Interpolating it raw would
+      // leave the "Failed to reconnect" prefix covering only the first line and
+      // the remaining lines flush as if they were separate output.
+      mockedLoadSettings.mockReturnValue({
+        merged: {
+          mcpServers: {
+            'test-server': { command: 'node', args: ['srv.js'] },
+          },
+        },
+      });
+      mockGetMCPServerStatus.mockReturnValue('disconnected');
+      mockGetMCPServerLastError.mockReturnValue(
+        'Connection closed\nstderr:\nFatal: missing DATABASE_URL\nat main.js:3',
+      );
+
+      const handler = reconnectCommand.handler as (
+        argv: Record<string, unknown>,
+      ) => Promise<void>;
+      await handler({ 'server-name': 'test-server', all: false });
+
+      const line = mockWriteStderrLine.mock.calls
+        .map(([text]) => String(text))
+        .find((text) => text.startsWith('Failed to reconnect'));
+      expect(line).toBeDefined();
+      expect(line).not.toContain('\n');
+      expect(line).toContain('Fatal: missing DATABASE_URL');
+      expect(line).toContain('at main.js:3');
+      expect(mockProcessExit).toHaveBeenCalledWith(1);
+    });
+
     it('--all surfaces the recorded failure cause per server', async () => {
       mockedLoadSettings.mockReturnValue({
         merged: {
@@ -872,7 +908,7 @@ describe('mcp reconnect command', () => {
       );
     });
 
-    it('defaults to trusted when workspace trust is undecided', async () => {
+    it('stays untrusted when workspace trust is undecided', async () => {
       mockedLoadSettings.mockReturnValue({
         merged: {
           mcpServers: {
@@ -892,7 +928,7 @@ describe('mcp reconnect command', () => {
 
       expect(MockedConfig).toHaveBeenCalledWith(
         expect.objectContaining({
-          trustedFolder: true,
+          trustedFolder: false,
         }),
       );
     });

@@ -35,6 +35,24 @@
   [data-web-shell-root]:where([data-web-shell-shadcn]),
   [data-web-shell-portal-root]:where([data-web-shell-shadcn])
 ) {
+  --web-shell-font-scale: 1;
+  --web-shell-text-3xs: calc(10px * var(--web-shell-font-scale, 1));
+  --web-shell-text-2xs: calc(11px * var(--web-shell-font-scale, 1));
+  --web-shell-text-xs: calc(12px * var(--web-shell-font-scale, 1));
+  --web-shell-text-sm: calc(13px * var(--web-shell-font-scale, 1));
+  --web-shell-text-base: calc(14px * var(--web-shell-font-scale, 1));
+  --web-shell-text-md: calc(15px * var(--web-shell-font-scale, 1));
+  --web-shell-text-lg: calc(16px * var(--web-shell-font-scale, 1));
+  --web-shell-text-code: calc(13px * var(--web-shell-font-scale, 1));
+  --web-shell-leading-body: 1.6;
+  --web-shell-leading-scale: 1;
+  --text-xs: var(--web-shell-text-xs, 12px);
+  --text-sm: var(--web-shell-text-base, 14px);
+  --text-base: var(--web-shell-text-lg, 16px);
+  --text-lg: calc(var(--web-shell-text-lg, 16px) * 1.125);
+  --text-xl: calc(var(--web-shell-text-lg, 16px) * 1.25);
+  --text-2xl: calc(var(--web-shell-text-lg, 16px) * 1.5);
+  --text-3xl: calc(var(--web-shell-text-lg, 16px) * 1.875);
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
@@ -153,4 +171,56 @@
  */
 [data-user-selectable] ::selection {
   background: hsl(210 100% 50% / 30%);
+}
+
+/*
+ * iOS Safari zooms when a text field below 16px receives focus. Apply the
+ * floor in the shared stylesheet: dialogs can portal outside the app root,
+ * including into a ShadowRoot, and embedded shells do not load standalone.css.
+ * Keep this unlayered and more specific than the responsive input utilities
+ * and the CodeMirror editor's generated font rules.
+ */
+@supports (-webkit-touch-callout: none) {
+  @media (hover: none) and (pointer: coarse) {
+    :is(
+        [data-web-shell-root]:where([data-web-shell-shadcn]),
+        [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+      )
+      :is(
+        input:is(
+          :not([type]),
+          [type='text'],
+          [type='search'],
+          [type='password'],
+          [type='email'],
+          [type='url'],
+          [type='tel'],
+          [type='number']
+        ),
+        textarea,
+        [contenteditable='true'],
+        [data-composer] .cm-content,
+        [data-composer] .cm-line
+      ) {
+      font-size: max(16px, var(--web-shell-text-base, 14px));
+    }
+  }
+}
+
+/*
+ * vaul injects unlayered 500ms slide/fade animations on [data-vaul-drawer] and
+ * [data-vaul-overlay] without a prefers-reduced-motion media query. Honor
+ * reduced motion inside the Web Shell root and portal root so drawers snap
+ * open/closed and Radix Presence unmounts immediately instead of suspending on
+ * animationend.
+ */
+@media (prefers-reduced-motion: reduce) {
+  :is(
+      [data-web-shell-root]:where([data-web-shell-shadcn]),
+      [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+    )
+    :is([data-vaul-drawer], [data-vaul-overlay]) {
+    animation: none !important;
+    transition: none !important;
+  }
 }

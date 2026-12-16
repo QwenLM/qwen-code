@@ -480,6 +480,7 @@ export default {
   'Debug Keystroke Logging': 'Log de Depuração de Teclas',
   'Language: UI': 'Idioma: Interface',
   'Language: Model': 'Idioma: Modelo',
+  'Language: Display Translation': 'Idioma: Tradução da exibição',
   'Output Format': 'Formato de Saída',
   'Hide Window Title': 'Ocultar Título da Janela',
   'Show Status in Title': 'Mostrar Status no Título',
@@ -499,7 +500,6 @@ export default {
   'Screen Reader Mode': 'Modo de Leitor de Tela',
   'Max Session Turns': 'Máximo de Turnos da Sessão',
   'Skip Next Speaker Check': 'Pular Verificação do Próximo Falante',
-  'Skip Loop Detection': 'Pular Detecção de Loop',
   'Skip Startup Context': 'Pular Contexto de Inicialização',
   'Enable OpenAI Logging': 'Ativar Log do OpenAI',
   'OpenAI Logging Directory': 'Diretório de Log do OpenAI',
@@ -774,6 +774,8 @@ export default {
   'List all configured hooks': 'Listar todos os hooks configurados',
   // Hooks - Dialog
   Hooks: 'Hooks',
+  'A hook stopped the turn: {{reason}}':
+    'Um hook interrompeu o turno: {{reason}}',
   'Loading hooks...': 'Carregando hooks...',
   'Error loading hooks:': 'Erro ao carregar hooks:',
   'Press Escape to close': 'Pressione Escape para fechar',
@@ -786,8 +788,6 @@ export default {
   'No hook events found.': 'Nenhum evento de hook encontrado.',
   '{{count}} hook configured': '{{count}} hook configurado',
   '{{count}} hooks configured': '{{count}} hooks configurados',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'Este menu é somente leitura. Para adicionar ou modificar hooks, edite settings.json diretamente ou pergunte ao Qwen Code.',
   'Reopen this menu to reload hook definitions.':
     'Reabra este menu para recarregar as definições dos hooks.',
   'Hook controls and HTTP security settings require a restart.':
@@ -1363,10 +1363,6 @@ export default {
     'Pressione qualquer tecla para retornar à seleção do tipo de autenticação.',
   'Waiting for Qwen OAuth authentication...':
     'Aguardando autenticação Qwen OAuth...',
-  'Authentication timed out. Please try again.':
-    'A autenticação expirou. Tente novamente.',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    'Aguardando autenticação... (Pressione ESC ou CTRL+C para cancelar)',
   'Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the {{envKeyHint}} environment variable.':
     'API Key ausente para autenticação compatível com OpenAI. Defina settings.security.auth.apiKey ou a variável de ambiente {{envKeyHint}}.',
   '{{envKeyHint}} environment variable not found. Please set it in your .env file or environment variables.':
@@ -1704,135 +1700,6 @@ export default {
   // Loading Phrases
   // ============================================================================
   'Waiting for user confirmation...': 'Aguardando confirmação do usuário...',
-  WITTY_LOADING_PHRASES: [
-    'Estou com sorte',
-    'Enviando maravilhas...',
-    'Pintando os serifos de volta...',
-    'Navegando pelo mofo limoso...',
-    'Consultando os espíritos digitais...',
-    'Reticulando splines...',
-    'Aquecendo os hamsters da IA...',
-    'Perguntando à concha mágica...',
-    'Gerando réplica espirituosa...',
-    'Polindo os algoritmos...',
-    'Não apresse a perfeição (ou meu código)...',
-    'Preparando bytes frescos...',
-    'Contando elétrons...',
-    'Engajando processadores cognitivos...',
-    'Verificando erros de sintaxe no universo...',
-    'Um momento, otimizando o humor...',
-    'Embaralhando piadas...',
-    'Desembaraçando redes neurais...',
-    'Compilando brilhantismo...',
-    'Carregando humor.exe...',
-    'Invocando a nuvem da sabedoria...',
-    'Preparando uma resposta espirituosa...',
-    'Só um segundo, estou depurando a realidade...',
-    'Confundindo as opções...',
-    'Sintonizando as frequências cósmicas...',
-    'Criando uma resposta digna da sua paciência...',
-    'Compilando os 1s e 0s...',
-    'Resolvendo dependências... e crises existenciais...',
-    'Desfragmentando memórias... tanto RAM quanto pessoais...',
-    'Reiniciando o módulo de humor...',
-    'Fazendo cache do essencial (principalmente memes de gatos)...',
-    'Otimizando para velocidade absurda',
-    'Trocando bits... não conte para os bytes...',
-    'Coletando lixo... volto já...',
-    'Montando a internet...',
-    'Convertendo café em código...',
-    'Atualizando a sintaxe da realidade...',
-    'Reconectando as sinapses...',
-    'Procurando um ponto e vírgula perdido...',
-    'Lubrificando as engrenagens da máquina...',
-    'Pré-aquecendo os servidores...',
-    'Calibrando o capacitor de fluxo...',
-    'Engajando o motor de improbabilidade...',
-    'Canalizando a Força...',
-    'Alinhando as estrelas para uma resposta ideal...',
-    'Assim dizemos todos...',
-    'Carregando a próxima grande ideia...',
-    'Só um momento, estou na zona...',
-    'Preparando para deslumbrá-lo com brilhantismo...',
-    'Só um tique, estou polindo minha inteligência...',
-    'Segure firme, estou criando uma obra-prima...',
-    'Só um instante, estou depurando o universo...',
-    'Só um momento, estou alinhando os pixels...',
-    'Só um segundo, estou otimizando o humor...',
-    'Só um momento, estou ajustando os algoritmos...',
-    'Velocidade de dobra engajada...',
-    'Minerando mais cristais de Dilithium...',
-    'Não entre em pânico...',
-    'Seguindo o coelho branco...',
-    'A verdade está lá fora... em algum lugar...',
-    'Soprando o cartucho...',
-    'Carregando... Faça um barrel roll!',
-    'Aguardando o respawn...',
-    'Terminando a Kessel Run em menos de 12 parsecs...',
-    'O bolo não é uma mentira, só ainda está carregando...',
-    'Mexendo na tela de criação de personagem...',
-    'Só um momento, estou encontrando o meme certo...',
-    "Pressionando 'A' para continuar...",
-    'Pastoreando gatos digitais...',
-    'Polindo os pixels...',
-    'Encontrando um trocadilho adequado para a tela de carregamento...',
-    'Distraindo você com esta frase espirituosa...',
-    'Quase lá... provavelmente...',
-    'Nossos hamsters estão trabalhando o mais rápido que podem...',
-    'Dando um tapinha na cabeça do Cloudy...',
-    'Acariciando o gato...',
-    'Dando um Rickroll no meu chefe...',
-    'Never gonna give you up, never gonna let you down...',
-    'Tocando o baixo...',
-    'Provando as amoras...',
-    'Estou indo longe, estou indo pela velocidade...',
-    'Isso é vida real? Ou é apenas fantasia?...',
-    'Tenho um bom pressentimento sobre isso...',
-    'Cutucando o urso...',
-    'Fazendo pesquisa sobre os últimos memes...',
-    'Descobrindo como tornar isso mais espirituoso...',
-    'Hmmm... deixe-me pensar...',
-    'O que você chama de um peixe sem olhos? Um pxe...',
-    'Por que o computador foi à terapia? Porque tinha muitos bytes...',
-    'Por que programadores não gostam da natureza? Porque tem muitos bugs...',
-    'Por que programadores preferem o modo escuro? Porque a luz atrai bugs...',
-    'Por que o desenvolvedor faliu? Porque usou todo o seu cache...',
-    'O que você pode fazer com um lápis quebrado? Nada, ele não tem ponta...',
-    'Aplicando manutenção percussiva...',
-    'Procurando a orientação correta do USB...',
-    'Garantindo que a fumaça mágica permaneça dentro dos fios...',
-    'Tentando sair do Vim...',
-    'Girando a roda do hamster...',
-    'Isso não é um bug, é um recurso não documentado...',
-    'Engajar.',
-    'Eu voltarei... com uma resposta.',
-    'Meu outro processo é uma TARDIS...',
-    'Comungando com o espírito da máquina...',
-    'Deixando os pensamentos marinarem...',
-    'Lembrei agora onde coloquei minhas chaves...',
-    'Ponderando a orbe...',
-    'Eu vi coisas que vocês não acreditariam... como um usuário que lê mensagens de carregamento.',
-    'Iniciando olhar pensativo...',
-    'Qual é o lanche favorito de um computador? Microchips.',
-    'Por que desenvolvedores Java usam óculos? Porque eles não C#.',
-    'Carregando o laser... pew pew!',
-    'Dividindo por zero... só brincando!',
-    'Procurando por um supervisor adulto... digo, processando.',
-    'Fazendo bip boop.',
-    'Buffering... porque até as IAs precisam de um momento.',
-    'Entrelaçando partículas quânticas para uma resposta mais rápida...',
-    'Polindo o cromo... nos algoritmos.',
-    'Você não está entretido? (Trabalhando nisso!)',
-    'Invocando os gremlins do código... para ajudar, é claro.',
-    'Só esperando o som da conexão discada terminar...',
-    'Recalibrando o humorômetro.',
-    'Minha outra tela de carregamento é ainda mais engraçada.',
-    'Tenho quase certeza que tem um gato andando no teclado em algum lugar...',
-    'Aumentando... Aumentando... Ainda carregando.',
-    'Não é um bug, é um recurso... desta tela de carregamento.',
-    'Você já tentou desligar e ligar de novo? (A tela de carregamento, não eu.)',
-    'Construindo pilares adicionais...',
-  ],
 
   // ============================================================================
   // Extension Settings Input
@@ -1969,9 +1836,16 @@ export default {
   Cancel: 'Cancelar',
   'Your answers:': 'Suas respostas:',
   '(not answered)': '(não respondido)',
+  '(Recommended)': '(Recomendado)',
   'Ready to submit your answers?': 'Pronto para enviar suas respostas?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Navegar | ←/→: Alternar abas | Enter: Selecionar',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navegar | ←/→: Alternar abas | Space: Alternar | Enter: Confirmar | Esc: Cancelar',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Navegar | ←/→: Alternar abas | Enter: Selecionar | Esc: Cancelar',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navegar | Space: Alternar | Enter: Confirmar | Esc: Cancelar',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Navegar | Enter: Selecionar | Esc: Cancelar',
   'Authenticate using Qwen OAuth': 'Autenticar usando Qwen OAuth',
@@ -2237,6 +2111,7 @@ export default {
 
   // === Same-as-English optimization ===
   '(workspace)': '(espaço de trabalho)',
+  '(workspace default)': '(padrão do espaço de trabalho)',
   'Ref:': 'Referência:',
   Runtime: 'Tempo de execução',
   Status: 'Estado',
@@ -2303,6 +2178,8 @@ export default {
     'Não foi possível verificar atualizações: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Atualização bem-sucedida! A nova versão será usada na próxima execução.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'Uma atualização já está em andamento. Reinicie o Qwen Code quando ela terminar.',
   'Update downloaded. It will be applied after you exit this session.':
     'Atualização baixada. Será aplicada após você sair desta sessão.',
   'Update failed: {{error}}': 'Falha na atualização: {{error}}',
@@ -2441,4 +2318,111 @@ export default {
   'Auto-skill curator changes are only available in trusted workspaces. Trust this folder via `/trust` and try again.':
     'As alterações do gerenciador de habilidades automáticas estão disponíveis apenas em espaços de trabalho confiáveis. Marque esta pasta como confiável usando `/trust` e tente novamente.',
   'Kept model as {{model}}': 'Modelo mantido como {{model}}',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
+    'Uso: /hooks [list | doctor | disable <alvo|--broken|--all> | enable <alvo|--all> | remove <alvo> [--scope <escopo>]]',
+  'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':
+    'Não há um sistema de hooks ativo para recarregar. As alterações nas configurações de hooks entram em vigor após reiniciar esta sessão.',
+  'The all-hooks switch is saved, but its value is read when a session is initialized; restart this session to apply it.':
+    'O interruptor de todos os hooks foi salvo, mas seu valor é lido quando uma sessão é inicializada; reinicie esta sessão para aplicá-lo.',
+  'Settings could not be read; the previous hooks are still active.':
+    'Não foi possível ler as configurações; os hooks anteriores continuam ativos.',
+  'System settings could not be read ({{paths}}); hooks from them are unchanged, and other hook edits were applied.':
+    'Não foi possível ler as configurações do sistema ({{paths}}); os hooks delas permanecem inalterados e as demais edições de hooks foram aplicadas.',
+  'Settings written to {{scope}} could not be reloaded.':
+    'As configurações gravadas em {{scope}} não puderam ser recarregadas.',
+  'Workspace settings are not active here; use --scope user.':
+    'As configurações do workspace não estão ativas aqui; use --scope user.',
+  'No {{event}} hooks are configured in {{scope}} settings.':
+    'Nenhum hook de {{event}} está configurado nas configurações de {{scope}}.',
+  'The {{event}} definition no longer exists.':
+    'A definição de {{event}} não existe mais.',
+  'Already disabled in user settings: {{key}}.':
+    'Já desativado nas configurações do usuário: {{key}}.',
+  'All {{count}} broken hook(s) are already disabled in user settings.':
+    'Todos os {{count}} hooks com defeito já estão desativados nas configurações do usuário.',
+  'No matching entry for {{key}} was found in hooks.disabled.':
+    'Nenhuma entrada correspondente para {{key}} foi encontrada em hooks.disabled.',
+  'Kept the name entry {{name}} in hooks.disabled: another hook still uses it.':
+    'A entrada de nome {{name}} em hooks.disabled foi mantida: outro hook ainda a utiliza.',
+  'The same hook is still defined in system settings and keeps running; that file is administrator-owned.':
+    'O mesmo hook continua definido nas configurações do sistema e segue em execução; esse arquivo pertence ao administrador.',
+  'Remove: /hooks remove {{target}}': 'Remover: /hooks remove {{target}}',
+  'Per-hook switches persist settings; they do not guarantee an immediate live-session change.':
+    'Os interruptores por hook salvam as configurações; não garantem uma mudança imediata na sessão ativa.',
+  'A target is required.': 'É necessário um alvo.',
+  'System hooks live in an administrator-owned settings file and cannot be removed here.':
+    'Os hooks de sistema residem num ficheiro de configurações propriedade do administrador e não podem ser removidos aqui.',
+  'The full key matches multiple hook definitions in this scope. Remove by a unique hook name or edit settings.json.':
+    'A chave completa corresponde a várias definições de hook neste âmbito. Remova por um nome de hook único ou edite settings.json.',
+  'The full key matches different hook definitions across scopes. Specify --scope user or --scope workspace, or remove by a unique hook name.':
+    'A chave completa corresponde a definições de hook diferentes entre âmbitos. Especifique --scope user ou --scope workspace, ou remova por um nome de hook único.',
+  'Removed {{key}} from {{scope}} settings.':
+    '{{key}} removido das configurações de {{scope}}.',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" corresponde a mais de um hook: {{candidates}}',
+  'No hook matches "{{target}}".': 'Nenhum hook corresponde a "{{target}}".',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning(s).':
+    'Estado dos hooks: {{total}} configurados, {{broken}} quebrados, {{warning}} avisos.',
+  'No hook problems found.': 'Nenhum problema de hook encontrado.',
+  'Disable: /hooks disable {{key}}': 'Desativar: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    'Desativar todos os hooks quebrados: /hooks disable --broken',
+  'No broken hooks found.': 'Nenhum hook quebrado encontrado.',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    '{{count}} hooks quebrados desativados nas configurações do usuário.',
+  'A target is required, or use --broken or --all.':
+    'Um alvo é necessário, ou use --broken ou --all.',
+  'Added {{key}} to hooks.disabled in user settings.':
+    '{{key}} adicionado a hooks.disabled nas configurações do usuário.',
+  'disableAllHooks set to false in user settings.':
+    'disableAllHooks definido como false nas configurações do usuário.',
+  'Another scope overrides disableAllHooks with false.':
+    'Outro escopo substitui disableAllHooks por false.',
+  'disableAllHooks set to true in user settings.':
+    'disableAllHooks definido como true nas configurações do usuário.',
+  'Another scope still sets disableAllHooks: true.':
+    'Outro escopo ainda define disableAllHooks: true.',
+  'A target is required, or use --all.': 'Um alvo é necessário, ou use --all.',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    'Ainda desativado por hooks.disabled em: {{scopes}}.',
+  'Failed to update hooks: {{error}}': 'Falha ao atualizar os hooks: {{error}}',
+  'Hook definitions reloaded.': 'Definições de hooks recarregadas.',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'Os hooks foram salvos, mas o recarregamento falhou: {{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'Os hooks de sessão não podem ser alternados: são registrados apenas para esta sessão.',
+  'Hook enabled in {{scopes}} settings.':
+    'Hook ativado nas configurações de {{scopes}}.',
+  'Hook disabled in {{scopes}} settings.':
+    'Hook desativado nas configurações de {{scopes}}.',
+  'Changed hooks.disabled in {{scopes}} settings.':
+    'hooks.disabled alterado nas configurações de {{scopes}}.',
+  'All hooks are disabled by disableAllHooks.':
+    'Todos os hooks estão desativados por disableAllHooks.',
+  'Workspace is untrusted: its hooks are listed but do not run.':
+    'O espaço de trabalho não é confiável: os seus hooks são listados mas não executados.',
+  'All hooks are still disabled by disableAllHooks: true.':
+    'Todos os hooks continuam desativados por disableAllHooks: true.',
+  'Failed to toggle hook: {{error}}': 'Falha ao alternar o hook: {{error}}',
+  'disabled (hooks.disabled)': 'desativado (hooks.disabled)',
+  'disabled (enabled: false)': 'desativado (enabled: false)',
+  'Project hook settings are not available in this session.':
+    'As configurações de hooks do projeto não estão disponíveis nesta sessão.',
+  'This hook is disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'Este hook está desativado por "enabled": false na definição da extensão; edite o ficheiro de hooks da extensão para o reativar.',
+  'This hook is disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Este hook está desativado por "enabled": false na sua definição; edite settings.json para o reativar.',
+  'Still disabled by "enabled": false in its extension definition; edit the extension hooks file to re-enable it.':
+    'Continua desativado por "enabled": false na definição da extensão; edite o ficheiro de hooks da extensão para o reativar.',
+  'Still disabled by "enabled": false in its definition; edit settings.json to re-enable it.':
+    'Continua desativado por "enabled": false na sua definição; edite settings.json para o reativar.',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'Espaço ou d para alternar · Enter para selecionar · Esc para voltar',
+  'Health:': 'Estado:',
+  'Press Space or d to toggle this hook.':
+    'Pressione Espaço ou d para alternar este hook.',
+  'Space or d to toggle · Esc to go back':
+    'Espaço ou d para alternar · Esc para voltar',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'Para adicionar ou modificar hooks, edite settings.json diretamente ou pergunte ao Qwen Code.',
 };

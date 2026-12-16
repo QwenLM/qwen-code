@@ -436,6 +436,7 @@ const RESTORE_RETRY_MS = 30_000;
 const RESTORE_WATCH_MS = 5_000;
 
 export interface AgentHostRestoreRuntime {
+  workspaceId?: string;
   bridge: AcpSessionBridge;
   workspaceCwd: string;
   generationGuard?: WorkspaceGenerationGuard;
@@ -504,6 +505,7 @@ export async function restoreAgentHostConnections(
           await startAgentHostConnection({
             ...record,
             bridge: runtime.bridge,
+            localWorkspaceId: runtime.workspaceId,
             workspaceCwd: runtime.workspaceCwd,
             ...(runtime.generationGuard
               ? { generationGuard: runtime.generationGuard }

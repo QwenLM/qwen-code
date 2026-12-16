@@ -141,6 +141,26 @@ describe('updateBeforeRelaunch', () => {
     );
   });
 
+  it('reports a busy updater without relaunching the old version', async () => {
+    getInstallationInfo.mockReturnValue({
+      isStandalone: true,
+      standaloneDir: '/qwen',
+    });
+    performStandaloneUpdate.mockRejectedValue(
+      Object.assign(new Error('Another update is already in progress'), {
+        code: 'QWEN_UPDATE_IN_PROGRESS',
+      }),
+    );
+
+    await expect(updateBeforeRelaunch(settings, '/repo', true)).resolves.toBe(
+      false,
+    );
+    expect(writeStderrLine.mock.calls).toEqual([
+      ['Update available'],
+      ['An update is already in progress. Restart Qwen Code when it finishes.'],
+    ]);
+  });
+
   it('surfaces the real error when a standalone update throws', async () => {
     const pendingSwapMessage =
       'A previous update left a pending swap at /qwen.new. ' +

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { test, expect } from '@playwright/test';
+import { test, expect } from './utils/test';
 import { installMockDaemon } from './utils/mockDaemon';
 import { createGitWorkspaceScenario } from './utils/gitScenario';
 
@@ -13,7 +13,7 @@ test('connected composer context background', async ({ page }, testInfo) => {
   const scenario = createGitWorkspaceScenario({
     gitStatus: { v: 2, workspaceCwd: '/tmp/qwen-web-shell-e2e', branch },
   });
-  scenario.capabilities.workspaces.push({
+  (scenario.capabilities.workspaces ??= []).push({
     id: 'secondary',
     cwd: '/tmp/another-project',
     trusted: true,

@@ -9,7 +9,7 @@ import { lstat, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
-import { SessionService } from '@qwen-code/qwen-code-core';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSubSessionLauncher } from '../create-sub-session.js';
 import { ConversationWorkspace } from '../conversations/conversation-workspace.js';
@@ -89,6 +89,8 @@ function createBridge(options: {
     },
     updateSessionMetadata: () => undefined,
     getSessionLastEventId: () => 0,
+    getSessionPendingPermissionIds: () => [],
+    publishWorkspaceEvent: () => undefined,
     sendPrompt: (
       sessionId: string,
       _request: unknown,

@@ -149,7 +149,8 @@ dispositions, changed files, checks actually run, and remaining blocker.
   a new finding in a later round. Record each probe and its result in your
   summary alongside the verification commands.
 - Regenerate committed generated artifacts when you change their source. If you
-  edit `packages/cli/src/config/settingsSchema.ts` (or `settings.ts`), run
+  edit `packages/settings/src/config/settingsSchema.ts` (or
+  `packages/cli/src/config/settings.ts`), run
   `npm run generate:settings-schema` and commit the regenerated
   `packages/vscode-ide-companion/schemas/settings.schema.json` in the same
   commit. CI has a "Check settings schema is up-to-date" step that fails when

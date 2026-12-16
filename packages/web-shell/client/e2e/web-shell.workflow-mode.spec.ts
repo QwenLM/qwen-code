@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -148,7 +148,10 @@ test('toggles only session Workflow, remains usable while busy, and preserves ef
   await page.locator('[data-web-shell-model-button]').click();
   await page.locator('[data-web-shell-effort="low"]').click();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(2);
-  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-web-shell-model-reasoning]')).toBeHidden();
+  await expect(
+    page.locator('[data-web-shell-composer-editor] .cm-content'),
+  ).toBeFocused();
   await expect(page.getByTestId('composer-add-menu-workflow')).toBeHidden();
   await expect(await modeSwitch(page)).toBeChecked();
   await page.keyboard.press('Escape');
@@ -156,7 +159,7 @@ test('toggles only session Workflow, remains usable while busy, and preserves ef
   expect(daemon.configOptionRequests()[1]?.body).toEqual({
     configId: 'reasoning_effort',
     value: 'low',
-    persist: true,
+    persistIfUnset: true,
   });
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
   await editor.fill('DW04B busy fixture');
