@@ -756,6 +756,7 @@ import {
 } from './i18n';
 import { CapacityRecoveryDialog } from './components/workspaces/CapacityRecoveryDialog';
 import { useCapacityRecovery } from './hooks/useCapacityRecovery';
+import { useCapacityRecoveryDraftRestore } from './hooks/use-capacity-recovery-draft-restore';
 import {
   getWorktreeGitLockedError,
   getWorktreeRestoreIntegrityError,
@@ -825,6 +826,7 @@ import {
   shouldShowPendingWelcomePrompt,
   type PendingWelcomePrompt,
 } from './utils/pending-welcome-prompt';
+import { createEarlyPromptCommit } from './utils/early-prompt-commit';
 import { titleFromPrompt } from './utils/sessionTitleFromPrompt';
 import {
   getComposerPlaceholderKey,
@@ -4568,12 +4570,15 @@ export function App({
   const {
     intent: capacityRecovery,
     offer: offerCapacityRecovery,
-    dismiss: dismissCapacityRecovery,
+    dismiss: dismissCapacityRecoveryDialog,
   } = useCapacityRecovery(
     workspace.client,
     workspace.capabilities?.features,
     connection,
     sessionActions,
+  );
+  const capacityRecoveryDraft = useCapacityRecoveryDraftRestore(
+    dismissCapacityRecoveryDialog,
   );
   const reloadTranscript = useCallback(
     async (signal: AbortSignal) => {
@@ -22589,6 +22594,23 @@ export function App({
         let submittedExtraBlocks: PromptContentBlock[] | undefined;
         let admitted = false;
         let admissionStarted = false;
+        const earlyCommit = createEarlyPromptCommit({
+          startedWithoutSession,
+          deferred: deferComposerCommit,
+          commit: commitComposerAccepted,
+          optimisticUserMessage: opts?.optimisticUserMessage,
+          retry: opts?.retry,
+          overloadPaused: overloadPausedRef.current && !managedModeRef.current,
+          managedMode: managedModeRef.current,
+          text: promptText,
+          images: promptImages,
+          files: promptFiles,
+          getText: () => submittedPromptText,
+          getInputAnnotations: () => submittedInputAnnotations,
+          getEditor: () => editorRef.current,
+          ownerIsCurrent: () =>
+            composerSourceVersionRef.current === admissionOwner.sourceVersion,
+        });
         const submissionIdempotencyKey = createPromptIdempotencyKey();
         const releaseUnusedImages = () =>
           discardSubmittedPastedImages(promptImages);
@@ -22606,7 +22628,10 @@ export function App({
               ...sendOptions,
               idempotencyKey: submissionIdempotencyKey,
               clearComposerOnPromptStart:
-                !recovering && clearComposerOnPromptStart,
+                !recovering &&
+                clearComposerOnPromptStart &&
+                !earlyCommit.committed,
+              onCancelledBeforeAdmission: earlyCommit.restoreIfCommitted,
               ...(recovering
                 ? {
                     ...(submittedExtraBlocks
@@ -22639,7 +22664,9 @@ export function App({
                   extraBlocks.length > 0 ? [...extraBlocks] : undefined;
               },
               commitComposerAccepted:
-                !recovering && clearComposerOnPromptStart
+                !recovering &&
+                clearComposerOnPromptStart &&
+                !earlyCommit.committed
                   ? commitComposerAccepted
                   : undefined,
               onAdmissionStarted: () => {
@@ -22647,7 +22674,8 @@ export function App({
               },
               onAdmitted: () => {
                 admitted = true;
-                if (recovering) commitComposerAccepted?.();
+                if (recovering && !earlyCommit.committed)
+                  commitComposerAccepted?.();
               },
               ...(trackSendFailure
                 ? {
@@ -22682,8 +22710,10 @@ export function App({
                     : retry();
                 },
               })
-            )
+            ) {
+              capacityRecoveryDraft.schedule(earlyCommit.restore);
               return;
+            }
             const failedMessage = optimisticUserMessage;
             const definitelyRejected =
               isDefinitelyRejectedPromptAdmission(error);
@@ -22735,15 +22765,7 @@ export function App({
               !admissionStarted &&
               (startedWithoutSession || !failedMessage)
             ) {
-              const editor = editorRef.current;
-              if (editor && !editor.hasInput()) {
-                editor.setText(submittedPromptText);
-                if (promptImages?.length) editor.restoreImages(promptImages);
-                if (promptFiles?.length) editor.restoreFiles(promptFiles);
-                if (submittedInputAnnotations?.length) {
-                  editor.restoreInputAnnotations?.(submittedInputAnnotations);
-                }
-              }
+              earlyCommit.restore();
             }
             reportError(error, errorMessage);
           });
@@ -24074,6 +24096,7 @@ export function App({
     },
     [
       offerCapacityRecovery,
+      capacityRecoveryDraft,
       beginPromptPreparation,
       refuseModelSetup,
       sendPrompt,
@@ -27478,7 +27501,7 @@ export function App({
         >
           <GeneratedUiRuntimeProvider>
           {mcpAppMessages.review}
-          {capacityRecovery && <CapacityRecoveryDialog intent={capacityRecovery} onClose={dismissCapacityRecovery} />}
+          {capacityRecovery && <CapacityRecoveryDialog intent={capacityRecovery} onClose={capacityRecoveryDraft.onClose} onCancel={capacityRecoveryDraft.onCancel} />}
           {!onToast && (
             <ToastHost
               toasts={toasts}
