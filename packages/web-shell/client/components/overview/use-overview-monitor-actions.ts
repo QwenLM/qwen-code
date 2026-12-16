@@ -6,7 +6,10 @@
 
 import { useCallback } from 'react';
 import type { DaemonProductSessionContext } from '@qwen-code/web-shell/daemon-react-sdk';
-import { openSessionContext, type SessionCard } from './overview-model';
+import {
+  sessionCardMatchesMonitorCard,
+  type SessionCard,
+} from './overview-model';
 import type { LiveMonitorCard } from '../monitor/live-monitor-model';
 
 type MonitorCancelClient = {
@@ -52,15 +55,7 @@ export function useOverviewMonitorActions({
 }: OverviewMonitorActionsOptions) {
   const findSessionCard = useCallback(
     (monitorCard: LiveMonitorCard): SessionCard | undefined =>
-      cards.find((card) => {
-        if (card.sessionId !== monitorCard.sessionId) return false;
-        const standalone = openSessionContext(card) !== undefined;
-        if (standalone !== monitorCard.isStandalone) return false;
-        return (
-          standalone ||
-          (card.workspaceCwd || '') === (monitorCard.workspaceCwd || '')
-        );
-      }),
+      cards.find((card) => sessionCardMatchesMonitorCard(card, monitorCard)),
     [cards],
   );
 

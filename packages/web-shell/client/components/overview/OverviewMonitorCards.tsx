@@ -5,6 +5,7 @@
  */
 
 import { useMemo } from 'react';
+import type { ReactNode } from 'react';
 import type {
   DaemonSessionSummary,
   DaemonStandaloneSessionSummary,
@@ -16,6 +17,10 @@ import {
   deriveLiveMonitorCards,
   type LiveMonitorCard,
 } from '../monitor/live-monitor-model';
+import {
+  sessionCardMatchesMonitorCard,
+  type SessionCard,
+} from './overview-model';
 
 export interface OverviewMonitorCardsProps {
   sessions: readonly DaemonSessionSummary[];
@@ -27,12 +32,14 @@ export interface OverviewMonitorCardsProps {
   error?: Error | null;
   notReadyCwds: readonly string[];
   searchQuery: string;
-  excludedWorkspaceCwds: ReadonlySet<string>;
+  searchedCards: readonly SessionCard[];
   compact?: boolean;
+  headerAction?: ReactNode;
   onOpenCard: (card: LiveMonitorCard) => void;
   onStopCard?: (card: LiveMonitorCard) => Promise<void>;
   canStopCard?: (card: LiveMonitorCard) => boolean;
   onOpenSplit?: (sessionIds: string[]) => void;
+  onVisibleCardsChange?: (cards: readonly LiveMonitorCard[]) => void;
 }
 
 export function OverviewMonitorCards({
@@ -45,26 +52,21 @@ export function OverviewMonitorCards({
   error,
   notReadyCwds,
   searchQuery,
-  excludedWorkspaceCwds,
+  searchedCards,
   compact,
+  headerAction,
   onOpenCard,
   onStopCard,
   canStopCard,
   onOpenSplit,
+  onVisibleCardsChange,
 }: OverviewMonitorCardsProps) {
   const { t } = useI18n();
-  const workspaceSessions = useMemo(() => {
-    let list = sessions.filter(
-      (session) => session.sourceType !== 'standalone',
-    );
-    if (excludedWorkspaceCwds.size > 0) {
-      list = list.filter(
-        (session) => !excludedWorkspaceCwds.has(session.workspaceCwd),
-      );
-    }
-    return list;
-  }, [excludedWorkspaceCwds, sessions]);
-  const cards = useMemo(
+  const workspaceSessions = useMemo(
+    () => sessions.filter((session) => session.sourceType !== 'standalone'),
+    [sessions],
+  );
+  const allCards = useMemo(
     () =>
       deriveLiveMonitorCards(workspaceSessions, {
         standaloneSessions,
@@ -82,6 +84,19 @@ export function OverviewMonitorCards({
       workspaces,
     ],
   );
+  const cards = useMemo(() => {
+    const searchedBySessionId = new Map<string, SessionCard[]>();
+    for (const card of searchedCards) {
+      const list = searchedBySessionId.get(card.sessionId);
+      if (list) list.push(card);
+      else searchedBySessionId.set(card.sessionId, [card]);
+    }
+    return allCards.filter((monitorCard) =>
+      searchedBySessionId
+        .get(monitorCard.sessionId)
+        ?.some((card) => sessionCardMatchesMonitorCard(card, monitorCard)),
+    );
+  }, [allCards, searchedCards]);
 
   return (
     <LiveMonitorGrid
@@ -91,10 +106,12 @@ export function OverviewMonitorCards({
       notReadyCwds={notReadyCwds}
       searchQuery={searchQuery}
       compact={compact}
+      headerAction={headerAction}
       onOpenCard={onOpenCard}
       onStopCard={onStopCard}
       canStopCard={canStopCard}
       onOpenSplit={onOpenSplit}
+      onVisibleCardsChange={onVisibleCardsChange}
     />
   );
 }

@@ -86,13 +86,18 @@ catalog.
   to `list`; storage read/write failures fall back without throwing.
 - In monitor cards view, list-only controls (status filter pills and group by
   parent) are hidden instead of becoming dead switches; the side session toggle
-  moves into the top toolbar so it remains available without a second row. The
-  overview search input becomes the single search control and filters monitor
-  cards through the existing monitor matcher.
+  moves into the embedded monitor grid header in a compact form (44px icon-only
+  below `sm`). The view switch likewise collapses to 44px icons below `sm`
+  (keeping labels at wider widths plus `aria-label`/`title`), so the 390px top
+  toolbar stays on two rows even with the workspace filter present. The overview
+  search input is the single search control and the monitor cards are restricted
+  to the overview-searched session cards, so local header counts, provider tab
+  counts, the grid, and side navigation agree for every query.
 - In `all` provider mode, the local section header count reflects the searched
-  local cards when cards view is active. Side-pane navigation rows ignore the
-  hidden list status filter while cards view is active so prev/next navigation
-  matches the visible card universe.
+  local cards when cards view is active. Side-pane navigation rows follow the
+  monitor grid's reported visible cards (respecting view tabs and the idle
+  toggle) instead of the hidden list status filter, so prev/next navigation
+  matches the rendered card universe.
 
 ### 3. Managed-Only Boundary
 
@@ -100,23 +105,29 @@ catalog.
   view is forced to `list`: the Managed section renders normally, never an empty
   monitor grid or a wrong route.
 - The view switch renders disabled with `title` and accessible-label text from
-  `sessionsOverview.viewCardsManagedHint`. The persisted preference is left
-  intact, so switching back to All or Local restores cards view when it was
+  `sessionsOverview.viewCardsManagedHint`, and the same translated hint renders
+  as visible inline text in the existing control row so touch users without
+  hover still understand why cards are unavailable. The persisted preference is
+  left intact, so switching back to All or Local restores cards view when it was
   selected.
 
 ### 4. Embedded Monitor Grid and Shared Data
 
 - `LiveMonitorGrid` becomes a controlled presentation component: it accepts
   `cards`, `loading`, `error`, `notReadyCwds`, a host-owned `searchQuery`,
-  `compact`, and action callbacks (`onOpenCard`, `onStopCard`, `canStopCard`,
-  `onOpenSplit`). Its former self-fetching hooks, standalone pagination,
-  refresh button, and internal search input are removed.
+  `compact`, `headerAction`, action callbacks (`onOpenCard`, `onStopCard`,
+  `canStopCard`, `onOpenSplit`), and `onVisibleCardsChange`. Its former
+  self-fetching hooks,
+  standalone pagination, refresh button, and internal search input are removed.
+  Visible-card notifications are signature-deduped so parent re-renders cannot
+  feed back into update loops.
 - `OverviewMonitorCards` derives cards from the same `mergedSessions`,
-  `standaloneSessions`, visible/registered workspaces, current session context,
-  and excluded workspace filter that Session Overview already owns. It forwards
-  Session Overview's aggregated loading state (`scoped || other`),
-  `notReadyCwds`, error, and search query to the grid. No new data hook or
-  request is introduced; switching views reuses the same loaded state.
+  `standaloneSessions`, visible/registered workspaces, and current session
+  context that Session Overview already owns, then keeps only the cards matching
+  the overview-searched session cards. It forwards Session Overview's aggregated
+  loading state (`scoped || other`), `notReadyCwds`, error, and search query to
+  the grid. No new data hook or request is introduced; switching views reuses the
+  same loaded state.
 - `useOverviewMonitorActions` adapts monitor cards back to Session Overview's
   existing session cards:
   - Opening a card calls the same `openSession(card)` used by table rows. Wide
@@ -166,12 +177,15 @@ catalog.
   parent are removed from the DOM while cards view is active; overview search
   and refresh remain wired to the embedded grid and shared reload.
 - **Stale side-pane navigation order**: cards view computes side-pane navigation
-  rows from searched local cards without the hidden status filter.
+  rows from the grid's signature-deduped visible-card report, so hidden status
+  filters, view tabs, and the idle toggle stay consistent with the rendered
+  cards.
 - **Storage access failures**: both read and write are wrapped in `try/catch`,
   defaulting to list and still allowing in-memory switching.
 - **Test file size gates**: new coverage lives in focused sibling suites
   (`overview-monitor-view.test.tsx`, `overview-view-mode.test.ts`,
-  `overview-monitor-actions` behavior inside the suite), and the rewritten
+  `use-overview-monitor-actions.test.tsx`, and a bounded addition to
+  `overview-side-session.test.tsx`), and the rewritten
   `LiveMonitorGrid.test.tsx` remains under 1,000 lines; the existing
   `SessionOverviewPanel.test.tsx` is not grown.
 - **Production size advisory**: monitor view logic is extracted into
@@ -189,16 +203,22 @@ catalog.
      mount, and survives throwing `localStorage`.
    - Switching to cards reuses loaded local, other-workspace, and standalone
      sessions with unchanged reload/standalone-list call counts and zero
-     `subscribeEvents` calls; overview search filters the cards.
+     `subscribeEvents` calls; overview search filters the cards with the same
+     predicate as counts, tabs, and side navigation.
+   - Cards-mode side-pane prev/next tracks the grid's visible cards: hidden
+     list status filters are ignored, hidden idle cards are skipped, and the
+     idle toggle extends the sequence; the stop hook still rejects stale
+     `canCancelCard` races without calling cancel or reload.
    - Clicking a card on a wide desktop opens the #20576 side pane in split mode
      without calling full-page navigation; narrow width uses overlay mode;
      removed worktrees invoke the restore path.
    - Card stop calls workspace cancel or current-session `actions.cancel` and
      refreshes data; SplitView selection hands up to six ids to `onOpenSplit`.
-   - Managed-only disables the switch with the translated hint and renders the
-     managed list; leaving Managed-only restores persisted cards view.
-   - zh-CN labels and monitor card copy render, and switch items keep the
-     44px-class touch target.
+   - Managed-only disables the switch, shows the visible translated hint in the
+     control row, and renders the managed list; leaving Managed-only restores
+     persisted cards view.
+   - zh-CN labels and monitor card copy render, and the switch items keep the
+     44px-class touch target on 390px while the cards toolbar stays on two rows.
    - `i18n.test.ts`, `monitor-messages.test.ts`, `overview-i18n.test.ts`,
      `AppLiveMonitorPanel.test.tsx`, and the live-state predicate test pass.
 2. **Build, typecheck, and repository gates**:

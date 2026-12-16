@@ -93,6 +93,22 @@ export function getSessionIdentity(session: SessionIdentity): string {
   return `${session.workspaceCwd}\0${session.sessionId}`;
 }
 
+export function sessionCardMatchesMonitorCard(
+  card: SessionCard,
+  monitorCard: {
+    sessionId: string;
+    workspaceCwd: string;
+    isStandalone: boolean;
+  },
+): boolean {
+  if (card.sessionId !== monitorCard.sessionId) return false;
+  const standalone = openSessionContext(card) !== undefined;
+  if (standalone !== monitorCard.isStandalone) return false;
+  return (
+    standalone || (card.workspaceCwd || '') === (monitorCard.workspaceCwd || '')
+  );
+}
+
 export function getWorkspaceScopeKey(
   card: Pick<SessionCard, 'workspaceCwd' | 'sourceType'>,
 ): string {

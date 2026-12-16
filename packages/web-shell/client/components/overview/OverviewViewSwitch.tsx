@@ -23,6 +23,8 @@ export function OverviewViewSwitch({
   disabledHint,
 }: OverviewViewSwitchProps) {
   const { t } = useI18n();
+  const listLabel = t('sessionsOverview.viewList');
+  const cardsLabel = t('sessionsOverview.viewCards');
   const itemClassName = 'min-h-11 min-w-11 px-2 sm:min-h-7 sm:min-w-7';
   return (
     <ToggleGroup
@@ -42,29 +44,30 @@ export function OverviewViewSwitch({
       <ToggleGroupItem
         value="list"
         disabled={disabled}
-        title={disabled ? disabledHint : undefined}
+        title={disabled ? disabledHint : listLabel}
+        aria-label={listLabel}
         className={itemClassName}
         data-testid="overview-view-list"
         data-web-shell-overview-view="list"
       >
         <ListIcon aria-hidden="true" />
-        <span>{t('sessionsOverview.viewList')}</span>
+        <span className="hidden sm:inline">{listLabel}</span>
       </ToggleGroupItem>
       <ToggleGroupItem
         value="cards"
         disabled={disabled}
-        title={disabled ? disabledHint : undefined}
+        title={disabled ? disabledHint : cardsLabel}
         aria-label={
           disabled && disabledHint
-            ? `${t('sessionsOverview.viewCards')}: ${disabledHint}`
-            : undefined
+            ? `${cardsLabel}: ${disabledHint}`
+            : cardsLabel
         }
         className={itemClassName}
         data-testid="overview-view-cards"
         data-web-shell-overview-view="cards"
       >
         <LayoutGridIcon aria-hidden="true" />
-        <span>{t('sessionsOverview.viewCards')}</span>
+        <span className="hidden sm:inline">{cardsLabel}</span>
       </ToggleGroupItem>
     </ToggleGroup>
   );

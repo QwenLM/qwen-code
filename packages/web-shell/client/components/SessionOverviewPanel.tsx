@@ -137,6 +137,7 @@ import {
   matchesOverviewFilter,
   openSessionContext,
   readGroupByParentPreference,
+  sessionCardMatchesMonitorCard,
   STATUS_FILTERS,
   writeGroupByParentPreference,
   type OverviewDisplayRow,
@@ -145,6 +146,7 @@ import {
   type SessionIdentity,
   type SessionOverviewFilter,
 } from './overview/overview-model';
+import type { LiveMonitorCard } from './monitor/live-monitor-model';
 import {
   OverviewGroupBadges,
   OverviewMobileProgressStrip,
@@ -691,6 +693,13 @@ function SessionOverviewPanelInner({
     setViewMode(next);
     writeOverviewViewMode(next);
   }, []);
+  const [visibleMonitorCards, setVisibleMonitorCards] = useState<
+    readonly LiveMonitorCard[] | null
+  >(null);
+  const handleVisibleMonitorCardsChange = useCallback(
+    (next: readonly LiveMonitorCard[]) => setVisibleMonitorCards(next),
+    [],
+  );
   const [statusFilter, setStatusFilter] =
     useState<SessionOverviewFilter>('all');
   const [groupByParent, setGroupByParent] = useState<boolean>(() =>
@@ -1911,17 +1920,32 @@ function SessionOverviewPanelInner({
     [expandedParentIds, filteredCards, groupByParent, sortByTime],
   );
 
-  const sideDisplayRows = useMemo(
-    () =>
-      effectiveViewMode === 'cards'
-        ? buildOverviewDisplayRows(searchedCards, {
-            groupByParent: false,
-            expandedParentIds: new Set<string>(),
-            sortByTime,
-          })
-        : displayRows,
-    [displayRows, effectiveViewMode, searchedCards, sortByTime],
-  );
+  const sideDisplayRows = useMemo(() => {
+    if (effectiveViewMode !== 'cards') return displayRows;
+    const visible =
+      visibleMonitorCards === null
+        ? searchedCards
+        : searchedCards.filter((card) =>
+            visibleMonitorCards.some((monitorCard) =>
+              sessionCardMatchesMonitorCard(card, monitorCard),
+            ),
+          );
+    return buildOverviewDisplayRows(visible, {
+      groupByParent: false,
+      expandedParentIds: new Set<string>(),
+      sortByTime,
+    });
+  }, [
+    displayRows,
+    effectiveViewMode,
+    searchedCards,
+    sortByTime,
+    visibleMonitorCards,
+  ]);
+
+  useEffect(() => {
+    if (effectiveViewMode !== 'cards') setVisibleMonitorCards(null);
+  }, [effectiveViewMode]);
 
   // User-driven filters reset the view; live status/catalog updates keep the
   // current page and any selections whose session ids still exist.
@@ -2712,7 +2736,7 @@ function SessionOverviewPanelInner({
         });
 
   const toolbar = (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
       <div className="relative w-full max-w-[300px]">
         <SearchIcon className="pointer-events-none absolute top-1/2 start-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
@@ -2817,12 +2841,6 @@ function SessionOverviewPanelInner({
           managedOnly ? t('sessionsOverview.viewCardsManagedHint') : undefined
         }
       />
-      {effectiveViewMode === 'cards' && sideSession.supported && (
-        <OverviewSidePanelToggle
-          enabled={sideSession.sidePanelEnabled}
-          onToggle={sideSession.toggleSidePanelEnabled}
-        />
-      )}
       <Button
         type="button"
         size="sm"
@@ -2905,28 +2923,38 @@ function SessionOverviewPanelInner({
               </Button>
             ))}
           </div>
-          {managed.providerFilter !== 'managed' && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                type="button"
-                size="sm"
-                variant={groupByParent ? 'secondary' : 'outline'}
-                aria-pressed={groupByParent}
-                title={t('sessionsOverview.groupByParentHint')}
-                data-web-shell-overview-group-toggle
-                onClick={toggleGroupByParent}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {managedOnly && (
+              <span
+                className="text-xs text-muted-foreground"
+                data-testid="overview-view-managed-hint"
               >
-                <LayersIcon data-icon="inline-start" />
-                {t('sessionsOverview.groupByParent')}
-              </Button>
-              {sideSession.supported && (
-                <OverviewSidePanelToggle
-                  enabled={sideSession.sidePanelEnabled}
-                  onToggle={sideSession.toggleSidePanelEnabled}
-                />
-              )}
-            </div>
-          )}
+                {t('sessionsOverview.viewCardsManagedHint')}
+              </span>
+            )}
+            {managed.providerFilter !== 'managed' && (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={groupByParent ? 'secondary' : 'outline'}
+                  aria-pressed={groupByParent}
+                  title={t('sessionsOverview.groupByParentHint')}
+                  data-web-shell-overview-group-toggle
+                  onClick={toggleGroupByParent}
+                >
+                  <LayersIcon data-icon="inline-start" />
+                  {t('sessionsOverview.groupByParent')}
+                </Button>
+                {sideSession.supported && (
+                  <OverviewSidePanelToggle
+                    enabled={sideSession.sidePanelEnabled}
+                    onToggle={sideSession.toggleSidePanelEnabled}
+                  />
+                )}
+              </>
+            )}
+          </div>
         </div>
       )}
 
@@ -2976,12 +3004,22 @@ function SessionOverviewPanelInner({
               error={error}
               notReadyCwds={otherNotReadyCwds}
               searchQuery={searchQuery}
-              excludedWorkspaceCwds={excludedWorkspaceCwds}
+              searchedCards={searchedCards}
               compact={sideSession.sideBySideActive}
+              headerAction={
+                sideSession.supported ? (
+                  <OverviewSidePanelToggle
+                    compact
+                    enabled={sideSession.sidePanelEnabled}
+                    onToggle={sideSession.toggleSidePanelEnabled}
+                  />
+                ) : undefined
+              }
               onOpenCard={openMonitorCard}
               onStopCard={stopMonitorCard}
               canStopCard={canStopMonitorCard}
               onOpenSplit={onOpenSplit}
+              onVisibleCardsChange={handleVisibleMonitorCardsChange}
             />
           ) : (
             <>

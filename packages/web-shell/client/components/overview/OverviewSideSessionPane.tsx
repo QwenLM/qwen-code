@@ -156,23 +156,30 @@ function shouldIgnoreSidePaneShortcut(
 export function OverviewSidePanelToggle({
   enabled,
   onToggle,
+  compact = false,
 }: {
   enabled: boolean;
   onToggle: () => void;
+  compact?: boolean;
 }) {
   const { t } = useI18n();
+  const label = t('sessionsOverview.sidePanelToggle');
   return (
     <Button
       type="button"
       size="sm"
       variant={enabled ? 'secondary' : 'outline'}
       aria-pressed={enabled}
+      aria-label={label}
       title={t('sessionsOverview.sidePanelToggleHint')}
+      className={
+        compact ? 'min-h-11 min-w-11 px-2 sm:min-h-7 sm:min-w-7' : undefined
+      }
       data-web-shell-overview-side-toggle
       onClick={onToggle}
     >
       <PanelRightIcon data-icon="inline-start" />
-      {t('sessionsOverview.sidePanelToggle')}
+      {compact ? <span className="hidden sm:inline">{label}</span> : label}
     </Button>
   );
 }

@@ -1270,4 +1270,83 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       container!.querySelector('[data-web-shell-overview-side-pane]'),
     ).toBeNull();
   });
+
+  it('keeps cards-mode side navigation on the visible monitor cards', async () => {
+    sessionsState = {
+      sessions: [
+        makeSession('s-approval', {
+          displayName: 'Approval task',
+          hasActivePrompt: true,
+          isWaitingForPermission: true,
+          updatedAt: '2026-12-14T10:03:00.000Z',
+        }),
+        makeSession('s-running', {
+          displayName: 'Running task',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:02:00.000Z',
+        }),
+        makeSession('s-idle', {
+          displayName: 'Idle task',
+          hasActivePrompt: false,
+          updatedAt: '2026-12-14T10:01:00.000Z',
+        }),
+      ],
+      loading: false,
+    };
+    await renderPanel();
+
+    // A hidden list status filter must not constrain cards-mode side navigation.
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-overview-filter="idle"]')!,
+      ),
+    );
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    expect(
+      container!.querySelectorAll('[data-testid="live-monitor-card"]'),
+    ).toHaveLength(2);
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-approval"] [data-testid="live-monitor-card-open"]',
+        )!,
+      ),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-approval');
+
+    act(() =>
+      click(container!.querySelector('[data-web-shell-overview-side-next]')!),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-running');
+    expect(
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-side-next]',
+      )!.disabled,
+    ).toBe(true);
+
+    await act(async () => {
+      click(container!.querySelector('[data-testid="monitor-toggle-idle"]')!);
+      await Promise.resolve();
+    });
+    const next = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-next]',
+    )!;
+    expect(next.disabled).toBe(false);
+    act(() => click(next));
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-idle');
+  });
 });

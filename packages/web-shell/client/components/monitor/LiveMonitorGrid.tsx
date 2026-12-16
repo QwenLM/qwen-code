@@ -5,6 +5,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
   Columns2Icon,
   FolderClosedIcon,
@@ -42,6 +43,8 @@ export interface LiveMonitorGridProps {
   canStopCard?: (card: LiveMonitorCard) => boolean;
   onOpenSplit?: (sessionIds: string[]) => void;
   compact?: boolean;
+  headerAction?: ReactNode;
+  onVisibleCardsChange?: (cards: readonly LiveMonitorCard[]) => void;
 }
 
 export function LiveMonitorGrid({
@@ -55,6 +58,8 @@ export function LiveMonitorGrid({
   canStopCard,
   onOpenSplit,
   compact = false,
+  headerAction,
+  onVisibleCardsChange,
 }: LiveMonitorGridProps) {
   const { t } = useI18n();
 
@@ -93,6 +98,25 @@ export function LiveMonitorGrid({
       }),
     [cards, includeIdle, searchQuery, viewMode],
   );
+
+  const visibleCardSignature = useMemo(
+    () =>
+      visibleCards
+        .map(
+          (card) =>
+            `${card.isStandalone ? 'standalone' : 'workspace'}\0${card.workspaceCwd}\0${card.sessionId}`,
+        )
+        .join('\n'),
+    [visibleCards],
+  );
+  const onVisibleCardsChangeRef = useRef(onVisibleCardsChange);
+  onVisibleCardsChangeRef.current = onVisibleCardsChange;
+  const reportedVisibleSignatureRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (reportedVisibleSignatureRef.current === visibleCardSignature) return;
+    reportedVisibleSignatureRef.current = visibleCardSignature;
+    onVisibleCardsChangeRef.current?.(visibleCards);
+  }, [visibleCardSignature, visibleCards]);
 
   const workspaceGroups = useMemo(
     () =>
@@ -252,8 +276,9 @@ export function LiveMonitorGrid({
             )}
           </div>
 
-          {viewMode !== 'attention' && (
-            <div className="ms-auto flex flex-wrap items-center gap-1.5">
+          <div className="ms-auto flex flex-wrap items-center gap-1.5">
+            {headerAction}
+            {viewMode !== 'attention' && (
               <Button
                 type="button"
                 size="xs"
@@ -265,8 +290,8 @@ export function LiveMonitorGrid({
               >
                 {includeIdle ? t('monitor.hideIdle') : t('monitor.showIdle')}
               </Button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

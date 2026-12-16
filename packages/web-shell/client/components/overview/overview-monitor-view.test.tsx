@@ -600,6 +600,11 @@ describe('SessionOverviewPanel list / monitor cards view', () => {
     expect(
       container.querySelectorAll('[data-web-shell-overview-side-toggle]'),
     ).toHaveLength(1);
+    const sideToggle = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-toggle]',
+    )!;
+    expect(sideToggle.getAttribute('aria-label')).toBe('Side panel');
+    expect(sideToggle.className).toContain('min-h-11');
     expect({
       standalone: standaloneListPage.mock.calls.length,
       otherReload: otherReload.mock.calls.length,
@@ -614,6 +619,11 @@ describe('SessionOverviewPanel list / monitor cards view', () => {
     act(() => setInputValue(search, 'Other'));
     await flushAsync();
     expect(cardIds()).toEqual(['s-other']);
+    // The cards grid shares the overview's search predicate: a workspace name
+    // that the overview session search does not match shows no cards either.
+    act(() => setInputValue(search, 'Secondary'));
+    await flushAsync();
+    expect(cardIds()).toEqual([]);
     act(() => setInputValue(search, ''));
     await flushAsync();
 
@@ -911,6 +921,14 @@ describe('SessionOverviewPanel list / monitor cards view', () => {
     expect(viewSwitchButton('cards').getAttribute('aria-label')).toContain(
       'Managed-only view',
     );
+    expect(
+      container.querySelector('[data-testid="overview-view-managed-hint"]')
+        ?.textContent,
+    ).toContain('Managed-only view');
+    expect(
+      container.querySelector('[data-testid="overview-view-managed-hint"]')
+        ?.textContent,
+    ).toContain('local sessions only');
 
     act(() => click(viewSwitchButton('cards')));
     await flushAsync();
@@ -926,6 +944,9 @@ describe('SessionOverviewPanel list / monitor cards view', () => {
     expect(
       container.querySelector('[data-testid="live-monitor-grid"]'),
     ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="overview-view-managed-hint"]'),
+    ).toBeNull();
     expect(viewSwitchButton('cards').disabled).toBe(false);
   });
 

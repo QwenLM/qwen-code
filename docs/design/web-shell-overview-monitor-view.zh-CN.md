@@ -68,29 +68,35 @@
   `qwen-web-shell-session-overview-view-mode`。缺失或未知值默认 `list`；读写异常
   安全退化且不抛错。
 - 监控卡片视图下隐藏仅属于列表的状态筛选与按父子分组（避免出现点了无反应的失效
-  控件）；右侧会话开关移入顶部工具栏，因此无需增加第二行。总览搜索框成为唯一搜索
-  入口，并通过既有监控匹配函数过滤卡片。
+  控件）；右侧会话开关以紧凑形态移入嵌入监控网格头部（`sm` 以下为 44px 纯图标）。
+  视图切换在 `sm` 以下同样收成 44px 图标按钮（更宽视口保留文字标签，并始终保留
+  `aria-label`/`title`），使 390px 顶部工具栏即使带工作区筛选也保持两行。总览搜索框
+  成为唯一搜索入口，监控卡片被限定为通过总览搜索谓词的会话卡片，使本地分区计数、
+  提供方标签计数、网格与侧栏导航对任意查询保持一致。
 - 提供方为 `all` 时，本地分区头部计数在卡片视图下使用搜索后的本地卡片数；卡片视图
-  下右侧会话窗的上/下一项导航忽略已隐藏的列表状态筛选，保证导航序列与可见卡片一致。
+  下右侧会话窗的上/下一项导航跟随监控网格上报的可见卡片（含视角标签与空闲开关），
+  忽略已隐藏的列表状态筛选，保证导航序列与渲染出的卡片一致。
 
 ### 3. Managed-only 边界
 
 - 当 `managed.enabled && managed.providerFilter === 'managed'` 时，有效视图强制为
   `list`：托管分区正常渲染，不会出现空监控网格或错路由。
 - 视图切换以禁用态呈现，并通过 `sessionsOverview.viewCardsManagedHint` 提供
-  `title` 与可访问名称提示。持久化偏好保持不变，切回 All 或 Local 后若此前选择过
-  卡片视图则自动恢复。
+  `title` 与可访问名称提示；同一译文同时作为可见行内提示渲染在既有控制行中，让无法
+  悬停的触屏用户也能理解卡片不可用的原因。持久化偏好保持不变，切回 All 或 Local
+  后若此前选择过卡片视图则自动恢复。
 
 ### 4. 嵌入监控网格与共享数据
 
 - `LiveMonitorGrid` 变为受控展示组件：接收 `cards`、`loading`、`error`、
-  `notReadyCwds`、宿主持有的 `searchQuery`、`compact` 与动作回调
-  （`onOpenCard`、`onStopCard`、`canStopCard`、`onOpenSplit`）。原先的自行取数
-  hook、独立会话分页、刷新按钮与内置搜索框全部移除。
+  `notReadyCwds`、宿主持有的 `searchQuery`、`compact`、`headerAction` 与动作回调
+  （`onOpenCard`、`onStopCard`、`canStopCard`、`onOpenSplit`），以及
+  `onVisibleCardsChange`。原先的自行取数 hook、独立会话分页、刷新按钮与内置搜索框
+  全部移除；可见卡片通知按身份序列签名去重，避免宿主重渲染造成更新回环。
 - `OverviewMonitorCards` 复用会话总览已持有的 `mergedSessions`、
-  `standaloneSessions`、可见/已注册工作区、当前会话上下文与工作区排除过滤来派生
-  卡片，并把总览聚合后的加载态（`scoped || other`）、`notReadyCwds`、错误与搜索词
-  透传给网格。整个切换过程不新增数据 hook 或请求。
+  `standaloneSessions`、可见/已注册工作区与当前会话上下文来派生卡片，并只保留与
+  总览搜索后会话卡片匹配的卡片；同时把总览聚合后的加载态（`scoped || other`）、
+  `notReadyCwds`、错误与搜索词透传给网格。整个切换过程不新增数据 hook 或请求。
 - `useOverviewMonitorActions` 将监控卡片适配回总览既有会话卡片：
   - 打开卡片调用与列表行相同的 `openSession(card)`：桌面宽屏联动 #20576
     `OverviewSideSessionPane` 分栏就地打开；窄屏沿用覆盖层；已移除工作树走既有
@@ -127,11 +133,13 @@
 
 - **卡片视图下的隐藏失效控件**：卡片视图期间列表状态筛选与按父子分组直接从 DOM
   移除；总览搜索与刷新保持对嵌入网格有效并共用重载。
-- **侧栏会话导航序列陈旧**：卡片视图以搜索后的本地卡片（忽略隐藏状态筛选）计算
-  侧栏导航行。
+- **侧栏会话导航序列陈旧**：卡片视图以监控网格签名去重上报的可见卡片计算侧栏导航
+  行，使隐藏状态筛选、视角标签与空闲开关都与渲染卡片一致。
 - **存储访问异常**：读写均包在 `try/catch` 中，读取失败默认列表，写入失败仍允许
   本次会话内切换。
-- **测试文件体积门**：新用例落在聚焦的兄弟套件中；重写后的
+- **测试文件体积门**：新用例落在聚焦的兄弟套件中（`overview-monitor-view.test.tsx`、
+  `overview-view-mode.test.ts`、`use-overview-monitor-actions.test.tsx`，以及
+  `overview-side-session.test.tsx` 的有界追加）；重写后的
   `LiveMonitorGrid.test.tsx` 保持在 1000 行以内，未向既有
   `SessionOverviewPanel.test.tsx` 追加用例。
 - **生产文件体积告警**：监控视图逻辑外提到 `OverviewMonitorCards`、
@@ -146,14 +154,19 @@
    - 会话总览默认列表并带工具栏紧凑切换，可切到监控卡片、持久化并在重新挂载后恢复，
      且 `localStorage` 抛错时安全退化。
    - 切卡片复用已加载的本地、跨工作区与独立会话，重载/独立会话分页调用次数不变，
-     `subscribeEvents` 零调用；总览搜索框可过滤卡片。
+     `subscribeEvents` 零调用；总览搜索框以与计数、标签、侧栏导航一致的谓词过滤
+     卡片。
+   - 卡片模式侧栏上/下一项跟随网格可见卡片：忽略隐藏列表状态筛选，跳过默认隐藏的
+     空闲卡片，打开空闲开关后扩展序列；停止 hook 在 `canCancelCard` 竞态下拒绝且
+     不调用取消/重载。
    - 宽屏点击卡片以分栏模式打开 #20576 右侧会话窗且不触发整页跳转；窄屏进入覆盖层；
      已移除工作树调用恢复流程。
    - 卡片停止调用工作区取消或当前会话 `actions.cancel` 并刷新数据；SplitView 选择
      将最多 6 个 id 交给 `onOpenSplit`。
-   - Managed-only 禁用切换并给出翻译提示，正常显示托管列表；离开后恢复持久化卡片
-     视图。
-   - `zh-CN` 文案与卡片渲染正常，切换项保持 44px 级触屏热区类。
+   - Managed-only 禁用切换并在控制行显示可见译文提示，正常显示托管列表；离开后恢复
+     持久化卡片视图。
+   - `zh-CN` 文案与卡片渲染正常，切换项保持 44px 级触屏热区，卡片视图 390px 工具栏
+     保持两行。
    - `i18n.test.ts`、`monitor-messages.test.ts`、`overview-i18n.test.ts`、
      `AppLiveMonitorPanel.test.tsx` 与 live-state 判定测试通过。
 2. **构建、类型检查与仓库门禁**：
