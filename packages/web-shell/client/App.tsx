@@ -421,7 +421,10 @@ import type {
 } from './components/managed/managed-agent-provider';
 import type { WorkspaceSelectorOption } from './components/WorkspaceSelector';
 import { MobileNewSessionHeaderContext } from './components/MobileNewSessionHeaderContext';
-import { composerWorkspaceSelectorProps } from './composerWorkspaceSelector';
+import {
+  composerWorkspaceSelectorProps,
+  resolveComposerWorkspaceTarget,
+} from './composerWorkspaceSelector';
 import {
   managedSelectionFromRoute,
   managedSelectionFromUrl,
@@ -18728,10 +18731,11 @@ export function App({
       const token = Symbol('workspace-switch');
       workspaceSwitchTokenRef.current = token;
       try {
-        const primaryCwd = acceptedWorkspaces.find(
-          (entry) => entry.primary,
-        )?.cwd;
-        const targetCwd = workspaceCwd ?? primaryCwd;
+        const { targetCwd, sameTarget } = resolveComposerWorkspaceTarget(
+          selectedWorkspaceCwdRef.current,
+          workspaceCwd,
+          acceptedWorkspaces,
+        );
         if (workspaceCwd) {
           const target = acceptedWorkspaces.find(
             (entry) => entry.cwd === workspaceCwd,
@@ -18747,14 +18751,7 @@ export function App({
         }
         // The composer picker fires for its checked row too; re-selecting
         // the draft's own workspace changes nothing and must keep an armed
-        // intent. Compared before the ref is overwritten below; `undefined`
-        // and the primary cwd identify the same primary selection.
-        const selectedCwd = selectedWorkspaceCwdRef.current;
-        const currentTargetCwd =
-          selectedCwd === undefined || selectedCwd === primaryCwd
-            ? primaryCwd
-            : selectedCwd;
-        const sameTarget = targetCwd === currentTargetCwd;
+        // intent.
         const changingTarget =
           !sameTarget ||
           pendingSessionContextRef.current?.kind === 'standalone';
@@ -28403,19 +28400,12 @@ export function App({
                   selectedWorkspaceCwd={selectedWorkspaceCwd}
                   onSelectWorkspace={(workspaceCwd) => {
                     splitClassificationGenerationRef.current += 1;
-                    const primaryWorkspaceCwd = workspacesRef.current.find(
-                      (entry) => entry.primary && entry.trusted !== false,
-                    )?.cwd;
-                    const targetWorkspaceCwd =
-                      workspaceCwd ?? primaryWorkspaceCwd;
-                    const selectedCwd = selectedWorkspaceCwdRef.current;
-                    const currentTargetCwd =
-                      selectedCwd === undefined ||
-                      selectedCwd === primaryWorkspaceCwd
-                        ? primaryWorkspaceCwd
-                        : selectedCwd;
-                    const sameTarget =
-                      targetWorkspaceCwd === currentTargetCwd;
+                    const { targetCwd: targetWorkspaceCwd, sameTarget } =
+                      resolveComposerWorkspaceTarget(
+                        selectedWorkspaceCwdRef.current,
+                        workspaceCwd,
+                        workspacesRef.current,
+                      );
                     const changingTarget =
                       !sameTarget ||
                       pendingSessionContextRef.current?.kind === 'standalone';
