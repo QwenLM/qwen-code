@@ -3160,6 +3160,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'queue.sendNowTip':
     '立即傳送排隊的訊息。可能中斷目前的回覆或工具呼叫。可轉到背景的 shell 命令會繼續執行。',
   'queue.sendNowFailed': '立即傳送排隊訊息失敗',
+  'queue.moveUp': '上移',
+  'queue.moveDown': '下移',
+  'queue.reorderFailed': '調整排隊訊息順序失敗',
   'queue.footer': '按 ↑ 編輯最後一條排隊訊息 · Esc 清空佇列',
   'queue.imageCount': (v) => `（+${v?.count ?? 0} 張圖片）`,
   'queue.fileCount': (v) => `（+${v?.count ?? 0} 個檔案）`,

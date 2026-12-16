@@ -322,6 +322,7 @@ import type {
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
@@ -6032,6 +6033,23 @@ export class DaemonClient {
         }
         return (await res.json()) as DaemonSendMidTurnMessagesNowResult;
       },
+    );
+  }
+
+  /**
+   * Swap two queued messages if they are still adjacent in the given order.
+   * Requires the daemon's `session_mid_turn_reorder` capability.
+   */
+  async reorderMidTurnMessages(
+    sessionId: string,
+    firstId: string,
+    secondId: string,
+    opts?: { clientId?: string },
+  ): Promise<DaemonReorderMidTurnMessagesResult> {
+    return await this.jsonRequest<DaemonReorderMidTurnMessagesResult>(
+      `/session/${urlEncode(sessionId)}/mid-turn-messages/reorder`,
+      'POST /session/:id/mid-turn-messages/reorder',
+      { method: 'POST', clientId: opts?.clientId, body: { firstId, secondId } },
     );
   }
 

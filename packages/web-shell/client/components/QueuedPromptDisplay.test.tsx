@@ -401,6 +401,55 @@ describe('QueuedPromptDisplay', () => {
     expect(send[0].disabled).toBe(false);
   });
 
+  it('moves adjacent confirmed messages in either direction and locks the queue during a move', async () => {
+    let finish!: () => void;
+    const onReorder = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const prompts: QueuedPrompt[] = [
+      { id: 1, text: 'same', midTurnState: 'queued', midTurnMessageId: 'a' },
+      { id: 2, text: 'pending', serverState: 'queued', serverPromptId: 'p' },
+      { id: 3, text: 'same', midTurnState: 'queued', midTurnMessageId: 'b' },
+      {
+        id: 4,
+        text: 'upload',
+        midTurnState: 'submitting',
+        midTurnMessageId: 'c',
+      },
+    ];
+    const { container } = setup({
+      prompts,
+      onReorder,
+      canSendMidTurnNow: true,
+      onSendNow: vi.fn(),
+    });
+    const buttons = (label: string) => [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        `[aria-label="${label}"]`,
+      ),
+    ];
+    const up = buttons(t('queue.moveUp'));
+    const down = buttons(t('queue.moveDown'));
+    expect(up.map((b) => b.disabled)).toEqual([true, false]);
+    expect(down.map((b) => b.disabled)).toEqual([false, true]);
+    act(() => up[1]!.click());
+    expect(onReorder).toHaveBeenCalledWith('a', 'b');
+    expect(buttons(t('queue.sendAll'))[0]!.disabled).toBe(true);
+    act(() => down[0]!.click());
+    expect(onReorder).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    act(() => down[0]!.click());
+    expect(onReorder).toHaveBeenNthCalledWith(2, 'a', 'b');
+    await act(async () => finish());
+    const legacy = setup({ prompts });
+    expect(
+      legacy.container.querySelector(`[aria-label="${t('queue.moveUp')}"]`),
+    ).toBeNull();
+  });
+
   it('offers send-now on a queued mid-turn row when the daemon supports it', async () => {
     const onSendNow = vi.fn();
     const { container } = setup({

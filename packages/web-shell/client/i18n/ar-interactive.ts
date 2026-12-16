@@ -2787,6 +2787,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'queue.sendNowTip':
     'أرسِل الرسائل المنتظرة الآن مع إيقاف رد النموذج الحالي ما لم يبدأ استدعاء أداة؛ تنتهي الأدوات الجارية أولًا',
   'queue.sendNowFailed': 'فشل إرسال الرسائل المنتظرة الآن',
+  'queue.moveUp': 'تحريك لأعلى',
+  'queue.moveDown': 'تحريك لأسفل',
+  'queue.reorderFailed': 'تعذّر تغيير ترتيب الرسائل في قائمة الانتظار',
   'queue.footer': 'اضغط ↑ لتعديل أحدث رسالة منتظرة · Esc لمسح قائمة الانتظار',
   'queue.imageCount': (v) => `(+${v?.['count'] ?? 0} صور)`,
   'queue.fileCount': (v) => `(+${v?.['count'] ?? 0} ملفات)`,

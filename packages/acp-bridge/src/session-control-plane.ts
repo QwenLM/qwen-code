@@ -114,6 +114,7 @@ import {
   type EventBus,
   type LiveReplayMode,
 } from './eventBus.js';
+import { MID_TURN_MESSAGES_REORDERED_EVENT } from './daemonEventTypes.js';
 import {
   JOURNAL_GROWTH_HARD_CAP_BYTES,
   normalizeCompactedReplayMaxBytes,
@@ -1734,6 +1735,7 @@ export function extractErrorCode(err: unknown): string | undefined {
  * `session_info_update`), plus Hook lifecycle diagnostics.
  */
 const REFRESH_APPEND_BOOKKEEPING_EVENT_TYPES = new Set([
+  MID_TURN_MESSAGES_REORDERED_EVENT,
   'pending_prompt_added',
   'pending_prompt_completed',
   'prompt_cancelled',
@@ -16561,6 +16563,31 @@ export function createSessionControlPlane(
         request();
       }
       return { requested: true };
+    },
+
+    reorderMidTurnMessages(sessionId, firstId, secondId, context) {
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      resolveTrustedClientId(entry, context?.clientId);
+      const queue = entry.midTurnMessageQueue;
+      let previous = -1;
+      for (const [index, message] of queue.entries()) {
+        if (message.originatorClientId === undefined || message.queueOnly)
+          continue;
+        if (
+          message.messageId === secondId &&
+          queue[previous]?.messageId === firstId
+        ) {
+          [queue[previous], queue[index]] = [message, queue[previous]];
+          entry.events.publish({
+            type: MID_TURN_MESSAGES_REORDERED_EVENT,
+            data: { sessionId },
+          });
+          return { reordered: true };
+        }
+        previous = index;
+      }
+      return { reordered: false };
     },
 
     removeMidTurnMessage(sessionId, messageId, context) {

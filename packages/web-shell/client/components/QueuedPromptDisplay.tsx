@@ -7,6 +7,7 @@
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
+import { ChevronDownIcon, ChevronUpIcon } from 'lucide-react';
 import { Fragment, useState } from 'react';
 import deleteIconUrl from '../assets/icons/delete.svg';
 import editIconUrl from '../assets/icons/edit.svg';
@@ -171,6 +172,7 @@ export function QueuedPromptDisplay({
   onDelete,
   onInsert,
   onSendNow,
+  onReorder,
   onEdit,
   onImagePreview,
   onAttachmentPreview,
@@ -184,6 +186,7 @@ export function QueuedPromptDisplay({
   onDelete: (id: number) => void;
   onInsert: (id: number) => void;
   onSendNow?: (id: number) => void | Promise<void>;
+  onReorder?: (firstId: string, secondId: string) => Promise<void>;
   onEdit: (id: number) => void;
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
@@ -195,15 +198,17 @@ export function QueuedPromptDisplay({
     renderComposerTagTooltip,
     onComposerTagClick,
   } = useWebShellCustomization();
-  const [sending, setSending] = useState<QueuedPrompt | null>(null);
+  const [pendingAction, setPendingAction] = useState<QueuedPrompt | null>(null);
   if (prompts.length === 0) return null;
   const queued = prompts.filter(
     (prompt) => prompt.midTurnState === 'queued' && prompt.midTurnMessageId,
   );
   const first = queued[0];
   const sendAll = queued.length > 1;
-  const sendDisabled =
-    (sending !== null && sending.sessionId === first?.sessionId) ||
+  const queueBusy =
+    pendingAction !== null && pendingAction.sessionId === first?.sessionId;
+  const actionDisabled =
+    queueBusy ||
     queued.some(
       (prompt) =>
         prompt.isEditing ||
@@ -212,23 +217,27 @@ export function QueuedPromptDisplay({
         prompt.serverState === 'submitting' ||
         prompt.serverState === 'running',
     );
+  const runAction = async (
+    prompt: QueuedPrompt,
+    action: () => void | Promise<void>,
+  ) => {
+    setPendingAction(prompt);
+    try {
+      await action();
+    } finally {
+      setPendingAction((current) => (current === prompt ? null : current));
+    }
+  };
   const sendButton =
     canMutateMidTurn && canSendMidTurnNow && onSendNow && first ? (
       <button
         type="button"
         className={styles.queuedPromptAction}
-        onClick={async () => {
-          setSending(first);
-          try {
-            await onSendNow(first.id);
-          } finally {
-            setSending((current) => (current === first ? null : current));
-          }
-        }}
-        disabled={sendDisabled}
+        onClick={() => runAction(first, () => onSendNow(first.id))}
+        disabled={actionDisabled}
         aria-label={t(sendAll ? 'queue.sendAll' : 'queue.sendNow')}
         title={
-          sendDisabled ? t('queue.submittingDisabled') : t('queue.sendNowTip')
+          actionDisabled ? t('queue.submittingDisabled') : t('queue.sendNowTip')
         }
       >
         <span
@@ -313,8 +322,11 @@ export function QueuedPromptDisplay({
           prompt.isEditing === true ||
           isRemoving ||
           isInserting;
-        const isEditDisabled = isBusy || isSummaryOnly;
+        const queueIndex = queued.indexOf(prompt);
+        const isEditDisabled =
+          isBusy || isSummaryOnly || (queueBusy && isMidTurnPending);
         const isDeleteDisabled =
+          (queueBusy && isMidTurnPending) ||
           isRunning ||
           isMidTurnLocked ||
           prompt.isEditing === true ||
@@ -496,6 +508,37 @@ export function QueuedPromptDisplay({
                     </button>
                   )}
                   {!sendAll && prompt === first && sendButton}
+                  {onReorder &&
+                    sendAll &&
+                    queueIndex >= 0 &&
+                    ([-1, 1] as const).map((direction) => {
+                      const up = direction === -1;
+                      const Icon = up ? ChevronUpIcon : ChevronDownIcon;
+                      const label = t(up ? 'queue.moveUp' : 'queue.moveDown');
+                      const neighbor =
+                        queued[queueIndex + direction]?.midTurnMessageId;
+                      const id = prompt.midTurnMessageId;
+                      return (
+                        <button
+                          key={direction}
+                          type="button"
+                          className={styles.queuedPromptAction}
+                          disabled={actionDisabled || !neighbor}
+                          aria-label={label}
+                          title={label}
+                          onClick={() => {
+                            if (!neighbor || !id) return;
+                            return runAction(prompt, () =>
+                              up
+                                ? onReorder(neighbor, id)
+                                : onReorder(id, neighbor),
+                            );
+                          }}
+                        >
+                          <Icon size={16} aria-hidden="true" />
+                        </button>
+                      );
+                    })}
                   <button
                     type="button"
                     className={styles.queuedPromptAction}

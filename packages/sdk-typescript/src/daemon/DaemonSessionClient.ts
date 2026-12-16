@@ -46,6 +46,7 @@ import type {
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
@@ -1366,6 +1367,18 @@ export class DaemonSessionClient {
     return this.client.sendMidTurnMessagesNow(this.sessionId, {
       ...(this.clientId ? { clientId: this.clientId } : {}),
     });
+  }
+
+  reorderMidTurnMessages(
+    firstId: string,
+    secondId: string,
+  ): Promise<DaemonReorderMidTurnMessagesResult> {
+    return this.client.reorderMidTurnMessages(
+      this.sessionId,
+      firstId,
+      secondId,
+      this.clientId ? { clientId: this.clientId } : {},
+    );
   }
 
   removeMidTurnMessage(

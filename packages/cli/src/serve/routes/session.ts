@@ -13608,6 +13608,8 @@ export function registerSessionRoutes(
   // mid-turn push can pin in memory; queue depth is bounded separately in
   // `enqueueMidTurnMessage`.
   const MID_TURN_MESSAGE_MAX_LENGTH = 16 * 1024;
+  const isMidTurnMessageId = (value: unknown): value is string =>
+    typeof value === 'string' && value.length > 0 && value.length <= 128;
   app.post(
     '/session/:id/mid-turn-message',
     mutate(),
@@ -13668,12 +13670,7 @@ export function registerSessionRoutes(
           });
           return;
         }
-        if (
-          messageId !== undefined &&
-          (typeof messageId !== 'string' ||
-            messageId.length === 0 ||
-            messageId.length > 128)
-        ) {
+        if (messageId !== undefined && !isMidTurnMessageId(messageId)) {
           res.status(400).json({
             error:
               '`messageId` must be a non-empty string of at most 128 characters',
@@ -13743,6 +13740,39 @@ export function registerSessionRoutes(
         if (clientId === null) return;
         const result = runtime.bridge.sendMidTurnMessagesNow(
           sessionId,
+          clientId !== undefined ? { clientId } : undefined,
+        );
+        res.status(200).json(result);
+      },
+    ),
+  );
+
+  app.post(
+    '/session/:id/mid-turn-messages/reorder',
+    mutate(),
+    withOwnerMutableSession(
+      'POST /session/:id/mid-turn-messages/reorder',
+      (req, res, sessionId, runtime) => {
+        const clientId = parseClientIdHeader(req, res);
+        if (clientId === null) return;
+        const body = safeBody(req);
+        const firstId = body['firstId'];
+        const secondId = body['secondId'];
+        if (
+          !isMidTurnMessageId(firstId) ||
+          !isMidTurnMessageId(secondId) ||
+          firstId === secondId
+        ) {
+          res.status(400).json({
+            error:
+              '`firstId` and `secondId` must be distinct non-empty strings of at most 128 characters',
+          });
+          return;
+        }
+        const result = runtime.bridge.reorderMidTurnMessages(
+          sessionId,
+          firstId,
+          secondId,
           clientId !== undefined ? { clientId } : undefined,
         );
         res.status(200).json(result);

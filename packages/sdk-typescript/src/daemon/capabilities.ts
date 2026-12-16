@@ -105,6 +105,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // started a tool call, or whose tools run, ends and the queued messages
   // follow the prompt FIFO.
   session_mid_turn_send_now: { since: 'v1' },
+  session_mid_turn_reorder: { since: 'v1' },
   // An attached client can opt in to non-blocking question cards per prompt.
   session_async_user_questions: { since: 'v1' },
   session_cancel: { since: 'v1' },
