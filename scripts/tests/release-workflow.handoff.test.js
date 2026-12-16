@@ -193,6 +193,16 @@ describe('export renderer handoff gate', () => {
     { name: 'skipped build', build: 'skipped', expected: false },
     { name: 'failed tests', quality: 'failure', expected: false },
     {
+      name: 'failed no-sandbox integration',
+      integrationNone: 'failure',
+      expected: false,
+    },
+    {
+      name: 'failed docker integration',
+      integrationDocker: 'failure',
+      expected: false,
+    },
+    {
       name: 'failed tests with force_skip_tests',
       quality: 'failure',
       skip: 'true',
@@ -209,8 +219,8 @@ describe('export renderer handoff gate', () => {
         outputs: { renderer_id: scenario.rendererId ?? '456' },
       },
       quality: { result: scenario.quality ?? 'success' },
-      integration_none: { result: 'success' },
-      integration_docker: { result: 'success' },
+      integration_none: { result: scenario.integrationNone ?? 'success' },
+      integration_docker: { result: scenario.integrationDocker ?? 'success' },
     };
     const github = {
       repository: 'QwenLM/qwen-code',

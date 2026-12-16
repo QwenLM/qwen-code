@@ -397,6 +397,9 @@ process.exit(n < 2 ? 1 : 0);
       "needs.prepare.outputs.is_dry_run == 'false'",
     );
     expect(renderer.environment.name).toBe('production-release');
+    // 30 minutes has to cover both the 1800s STS session and the ~26-minute
+    // worst upload path (download, probes, three retries, verification).
+    expect(renderer['timeout-minutes']).toBe(30);
     expect(renderer.permissions).toEqual({
       contents: 'read',
       actions: 'read',
@@ -462,6 +465,11 @@ process.exit(n < 2 ? 1 : 0);
     // The attempt timeout and the STS session are the whole point of the
     // budget widening: a silent revert reintroduces the v0.30.2 failure.
     expect(UPLOAD_ATTEMPT_TIMEOUT_MS).toBe(180_000);
+    // The exported constant is not the budget: a call site reverted to a
+    // literal keeps it green while restoring the 60s race this PR removes.
+    expect(
+      readFileSync('scripts/publish-export-renderer-oss.js', 'utf8'),
+    ).toContain('attemptTimeoutMs: UPLOAD_ATTEMPT_TIMEOUT_MS');
     const authStep = releaseYml.jobs.publish.steps.find(
       (step) =>
         step.name === 'Authenticate to Aliyun via OIDC for export renderer',
@@ -474,13 +482,19 @@ process.exit(n < 2 ? 1 : 0);
     const stageStep = releaseYml.jobs.build_release.steps.find(
       (step) => step.name === 'Stage export renderer',
     );
+    // The handoff output above resolves this step id, so renaming the step
+    // empties renderer_id and silently skips the ECS publisher.
+    expect(stageStep.id).toBe('renderer');
     const uploadStep = releaseYml.jobs.publish_renderer.steps.find(
       (step) => step.name === 'Publish export renderer to Aliyun OSS',
     );
     const reverifyStep = releaseYml.jobs.publish.steps.find(
       (step) => step.name === 'Verify export renderer before npm',
     );
-    const enabled = (step, { job, build = 'success', dryRun = 'false' }) =>
+    const enabled = (
+      step,
+      { job, build = 'success', dryRun = 'false', hasPublisher = true },
+    ) =>
       new Function(
         'needs',
         'github',
@@ -492,7 +506,7 @@ process.exit(n < 2 ? 1 : 0);
           build_release: { result: build },
         },
         { job },
-        () => 'present',
+        () => (hasPublisher ? 'present' : ''),
       );
 
     // One anchored condition serves both jobs: the ECS job always uploads,
@@ -509,6 +523,31 @@ process.exit(n < 2 ? 1 : 0);
     );
     expect(enabled(stageStep, { job: 'build_release' })).toBe(true);
     expect(enabled(stageStep, { job: 'build_release', dryRun: 'true' })).toBe(
+      false,
+    );
+    // A legacy ref without the publisher and a dry run must both skip every
+    // publication path, in either job.
+    expect(
+      enabled(stageStep, { job: 'build_release', hasPublisher: false }),
+    ).toBe(false);
+    expect(
+      enabled(uploadStep, {
+        job: 'publish',
+        build: 'skipped',
+        hasPublisher: false,
+      }),
+    ).toBe(false);
+    expect(enabled(reverifyStep, { job: 'publish', hasPublisher: false })).toBe(
+      false,
+    );
+    expect(
+      enabled(uploadStep, {
+        job: 'publish',
+        build: 'skipped',
+        dryRun: 'true',
+      }),
+    ).toBe(false);
+    expect(enabled(reverifyStep, { job: 'publish', dryRun: 'true' })).toBe(
       false,
     );
   });
