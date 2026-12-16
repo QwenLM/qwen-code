@@ -1703,9 +1703,14 @@ const ARCHIVED_PANEL_KEYS = [
   'sidebar.archiveTypeAll',
   'sidebar.archiveTypeLocal',
   'sidebar.archiveTypeCloud',
+  'sidebar.sortArchived',
   'sidebar.sortUpdated',
   'sidebar.sortCreated',
   'sidebar.sortAlphabetical',
+  'sidebar.archivedAtLabel',
+  'sidebar.updatedAtLabel',
+  'sidebar.createdAtLabel',
+  'sidebar.lastQuestionAtLabel',
   'sidebar.allWorkspaces',
   'sidebar.archivedCount',
   'sidebar.archivedCountMore',
@@ -1752,6 +1757,17 @@ describe('archived conversations catalog parity', () => {
         if (language === 'zh-TW') {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
+      }
+    }
+    for (const key of [
+      'sidebar.archivedAtLabel',
+      'sidebar.updatedAtLabel',
+      'sidebar.createdAtLabel',
+      'sidebar.lastQuestionAtLabel',
+    ] as const) {
+      for (const language of ['en', 'zh-CN', 'zh-TW', 'ru'] as const) {
+        const rendered = getTranslator(language)(key, { time: '2026-11-25' });
+        expect(rendered).toContain('2026-11-25');
       }
     }
   });

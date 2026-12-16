@@ -10120,6 +10120,8 @@ it.each([false, true])(
       ]);
       expect(seenExecuteInputs[0].input['tool_response']).toEqual({
         output: skills.response({ skill: 'large-skill' }),
+        llmContent: skills.response({ skill: 'large-skill' }),
+        returnDisplay: '',
       });
       expect(
         (

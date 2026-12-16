@@ -23,6 +23,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { isFocusUnclaimed } from '../../utils/dom';
+import { formatPromptCancelledText } from '../../utils/promptCancellation';
 import { formatDuration } from '../messages/StatsMessage';
 import {
   useTrajectoryWindow,
@@ -341,7 +342,7 @@ function otherLabel(
       return {
         badge: t('trajectory.badge.cancelled'),
         badgeTone: styles.toneMuted,
-        text: block.reason ?? t('trajectory.cancelled'),
+        text: formatPromptCancelledText(block.reason, block.elapsedMs, t),
         faint: true,
       };
     default:

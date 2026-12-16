@@ -147,6 +147,11 @@ import {
 import type { ToolArtifact } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { FunctionDeclaration, Part } from '@google/genai';
 import {
+  buildHostedPostToolHookInputs,
+  earlierFieldCandidates,
+  type HostedHookEarlierFields,
+} from './hosted-post-tool-response.js';
+import {
   HOSTED_PUBLIC_PLAN_TOOL,
   HOSTED_PUBLIC_PLAN_READS,
   HOSTED_PUBLIC_PLAN_REFUSAL,
@@ -3520,9 +3525,10 @@ export class HostedWorkspaceToolTurn {
       }),
     );
     for (const [ordinal, { call, earlier }] of effective.entries()) {
-      const response = responses.find(
+      const functionResponse = responses.find(
         (part) => part.functionResponse?.id === call.callId,
-      )?.functionResponse?.response;
+      )?.functionResponse;
+      const response = functionResponse?.response;
       const dispatched =
         this.agentDispatched.has(call.callId) ||
         // A resumed committed result never re-drives the launch, so the
@@ -3588,23 +3594,23 @@ export class HostedWorkspaceToolTurn {
       if (!dispatched) continue;
       if (response?.['executionStatus'] === 'not_started') continue;
       const failed = physicalToolStatus(response) !== 'success';
-      const fields = (args: Record<string, unknown>) => ({
-        tool_name: call.name,
-        tool_input: args,
-        tool_use_id: call.callId,
-        ...(failed
-          ? {
-              error: String(
-                response?.['error'] ??
-                  response?.['executionStatus'] ??
-                  'Tool failed',
-              ),
-              is_interrupt: response?.['executionStatus'] === 'cancelled',
-            }
-          : { tool_response: response }),
-        permission_mode: this.approval?.settings.mode ?? 'yolo',
-        prompt_id: this.promptId,
-      });
+      const { fields: currentFields, earlier: earlierFields } =
+        buildHostedPostToolHookInputs({
+          toolName: call.name,
+          toolInput: call.args,
+          earlierToolInput: earlier.args,
+          toolUseId: call.callId,
+          promptId: this.promptId,
+          permissionMode: this.approval?.settings.mode ?? 'yolo',
+          failed,
+          errorText: String(
+            response?.['error'] ??
+              response?.['executionStatus'] ??
+              'Tool failed',
+          ),
+          response,
+          mediaParts: functionResponse?.parts,
+        });
       const event = failed
         ? HookEventName.PostToolUseFailure
         : HookEventName.PostToolUse;
@@ -3612,8 +3618,8 @@ export class HostedWorkspaceToolTurn {
       const current = await this.toolHookFields(
         event,
         occurrence,
-        fields(call.args),
-        fields(earlier.args),
+        currentFields,
+        earlierFields,
       );
       const result = await this.hooks.fire(
         event,
@@ -3621,10 +3627,10 @@ export class HostedWorkspaceToolTurn {
         current,
         signal,
         this.promptHookRunner,
-        {
-          ...fields(earlier.args),
+        earlierFields.map((c) => ({
+          ...c,
           permission_mode: current['permission_mode'],
-        },
+        })),
       );
       const output =
         result &&
@@ -3859,7 +3865,7 @@ export class HostedWorkspaceToolTurn {
     event: HookEventName,
     occurrence: string,
     fields: Record<string, unknown>,
-    earlier?: Record<string, unknown>,
+    earlier?: HostedHookEarlierFields,
   ): Promise<Record<string, unknown>> {
     const saved = await this.recordedHook(event, occurrence);
     if (!saved) {
@@ -3871,7 +3877,9 @@ export class HostedWorkspaceToolTurn {
     }
     const matched =
       recordedToolHookFields(saved, fields) ??
-      (earlier && recordedToolHookFields(saved, earlier));
+      earlierFieldCandidates(earlier)
+        .map((candidate) => recordedToolHookFields(saved, candidate))
+        .find((candidate) => candidate !== undefined);
     if (!matched) throw new HostedHookInputConflictError();
     return { ...fields, permission_mode: matched['permission_mode'] };
   }
@@ -10392,27 +10400,29 @@ export class HostedWorkspaceToolTurn {
           const event = failed
             ? HookEventName.PostToolUseFailure
             : HookEventName.PostToolUse;
-          const fields = {
-            tool_name: name === 'shell' ? 'run_shell_command' : name,
-            tool_input: input,
-            tool_use_id: id,
-            prompt_id: this.promptId,
-            permission_mode: this.approval?.settings.mode ?? 'yolo',
-            ...(failed
-              ? {
-                  error: String(
-                    result['error'] ?? 'Command preprocessing failed',
-                  ),
-                  is_interrupt: result['executionStatus'] === 'cancelled',
-                }
-              : { tool_response: result }),
-          };
+          const { fields, earlier } = buildHostedPostToolHookInputs({
+            toolName: name === 'shell' ? 'run_shell_command' : name,
+            toolInput: input,
+            toolUseId: id,
+            promptId: this.promptId,
+            permissionMode: this.approval?.settings.mode ?? 'yolo',
+            failed,
+            errorText: String(
+              result['error'] ?? 'Command preprocessing failed',
+            ),
+            response: result,
+          });
+          const current = await this.toolHookFields(event, id, fields, earlier);
           const output = await this.hooks?.fire(
             event,
             id,
-            await this.toolHookFields(event, id, fields),
+            current,
             signal,
             this.promptHookRunner,
+            earlier.map((c) => ({
+              ...c,
+              permission_mode: current['permission_mode'],
+            })),
           );
           const hookOutput = output
             ? createHookOutput(

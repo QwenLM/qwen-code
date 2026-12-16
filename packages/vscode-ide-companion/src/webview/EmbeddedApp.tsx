@@ -921,10 +921,11 @@ export function EmbeddedApp() {
   // context-menu Copy). The last focused element here is the composer's
   // contenteditable, and focusing an editable collapses the document text
   // selection, so the copy runs on an empty selection and lands nothing in
-  // the clipboard. Keep the app root (a non-editable element) focused while
-  // the pointer presses into a non-interactive area: focusing a
-  // non-editable div preserves the selection, and an activeElement that is
-  // not <body> makes the guest script skip the refocus.
+  // the clipboard. Prefer focusing the scrollable transcript container when
+  // the pointer presses inside it (falling back to the app root outside it):
+  // both are non-editable divs that preserve the selection and keep
+  // activeElement off <body> so the guest script skips the refocus, while
+  // keeping keyboard scroll focus on the scroller itself.
   useEffect(() => {
     const keepSelectionFocus = (event: PointerEvent) => {
       const target = event.target instanceof Element ? event.target : null;
@@ -936,11 +937,88 @@ export function EmbeddedApp() {
       ) {
         return;
       }
-      appRootRef.current?.focus({ preventScroll: true });
+      const focusTarget =
+        target.closest<HTMLElement>(
+          '[data-web-shell-message-list][tabindex]',
+        ) ?? appRootRef.current;
+      focusTarget?.focus({ preventScroll: true });
     };
     document.addEventListener('pointerdown', keepSelectionFocus, true);
     return () =>
       document.removeEventListener('pointerdown', keepSelectionFocus, true);
+  }, []);
+
+  // When keyboard focus lands on an outer non-scrollable container (e.g. the
+  // app root, chat pane wrapper, or body after clicking chrome whitespace or
+  // scrolling with the wheel), route bare vertical scroll keys to the
+  // transcript scroller and hand focus to it for subsequent native scrolling.
+  useEffect(() => {
+    const scrollTranscriptFromOuterFocus = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      if (
+        event.key !== 'ArrowUp' &&
+        event.key !== 'ArrowDown' &&
+        event.key !== 'PageUp' &&
+        event.key !== 'PageDown'
+      ) {
+        return;
+      }
+      const appRoot = appRootRef.current;
+      if (!appRoot) return;
+      const list = appRoot.querySelector<HTMLElement>(
+        '[data-web-shell-message-list]',
+      );
+      if (!list || list.scrollHeight <= list.clientHeight) return;
+
+      const active = document.activeElement;
+      if (active && list.contains(active)) return;
+      const isStrandedOuterFocus =
+        active === null ||
+        active === document.body ||
+        active === document.documentElement ||
+        active === appRoot ||
+        (active instanceof HTMLElement &&
+          active.matches('[data-testid="chat-pane-container"]'));
+      if (!isStrandedOuterFocus) return;
+
+      if (
+        document.querySelector(
+          '[aria-modal="true"], [role="menu"], [role="listbox"], [data-slot="dialog-content"][data-state="open"], [data-slot="alert-dialog-content"][data-state="open"], [data-slot="drawer-content"][data-state="open"], [data-slot="popover-content"][data-state="open"], [data-slot="dropdown-menu-content"][data-state="open"]',
+        )
+      ) {
+        return;
+      }
+
+      event.preventDefault();
+      const lineStep = 40;
+      const pageStep = Math.max(lineStep, list.clientHeight - lineStep);
+      const delta =
+        event.key === 'ArrowUp'
+          ? -lineStep
+          : event.key === 'ArrowDown'
+            ? lineStep
+            : event.key === 'PageUp'
+              ? -pageStep
+              : pageStep;
+      list.focus({ preventScroll: true });
+      const maxScrollTop = Math.max(0, list.scrollHeight - list.clientHeight);
+      list.scrollTop = Math.max(
+        0,
+        Math.min(maxScrollTop, list.scrollTop + delta),
+      );
+    };
+    window.addEventListener('keydown', scrollTranscriptFromOuterFocus);
+    return () =>
+      window.removeEventListener('keydown', scrollTranscriptFromOuterFocus);
   }, []);
 
   useEffect(() => {
