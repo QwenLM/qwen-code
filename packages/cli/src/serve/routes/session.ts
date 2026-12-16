@@ -2655,7 +2655,9 @@ export function registerSessionRoutes(
         !startupConfig &&
         !explicitModelServiceId &&
         createsThreadSession(sessionScope, body, requestedSessionId) &&
-        (!source.sourceType || source.sourceType === 'default') &&
+        (!source.sourceType ||
+          source.sourceType === 'default' ||
+          source.sourceType === 'vscode') &&
         runtime.trusted &&
         !runtime.routeFileSystemFactory.sshWorkspace &&
         modelPolicyEnv

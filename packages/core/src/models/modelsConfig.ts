@@ -1468,6 +1468,7 @@ export class ModelsConfig {
         : undefined;
       const baseUrlSource = this.generationConfigSources['baseUrl'];
       const shouldPreserveResolvedBaseUrl =
+        this.baseUrlOverrideLayers === undefined &&
         isUnchanged &&
         !!this._generationConfig.baseUrl &&
         (baseUrlSource?.kind === 'cli' ||
@@ -1496,6 +1497,21 @@ export class ModelsConfig {
         this._generationConfig.baseUrl = savedBaseUrl;
         if (savedBaseUrlSource) {
           this.generationConfigSources['baseUrl'] = savedBaseUrlSource;
+        }
+      } else if (
+        this.baseUrlOverrideLayers !== undefined &&
+        resolved.registryBaseUrl === undefined
+      ) {
+        const ambientBaseUrl = resolveAmbientSwitchBaseUrl(
+          this.baseUrlOverrideLayers,
+          authType,
+          process.env,
+        );
+        if (ambientBaseUrl?.value.trim()) {
+          this._generationConfig.baseUrl = ambientBaseUrl.value;
+          this.generationConfigSources['baseUrl'] = ModelsConfig.deepClone(
+            ambientBaseUrl.source,
+          );
         }
       }
 

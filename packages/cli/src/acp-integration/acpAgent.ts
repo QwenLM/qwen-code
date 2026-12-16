@@ -10949,8 +10949,15 @@ class QwenAgent implements Agent {
         );
         await applyProviderInstallPlan(plan, {
           settings: adapter,
-          reloadModelProviders: (modelProviders) =>
-            this.config.reloadModelProvidersConfig(modelProviders),
+          reloadModelProviders: (modelProviders) => {
+            this.config.reloadModelProvidersConfig(modelProviders);
+            this.config.setBaseUrlOverrideLayers?.(
+              buildModelBaseUrlOverrideLayers(
+                this.settings.merged,
+                this.argv.openaiBaseUrl,
+              ),
+            );
+          },
           syncAuthState: (authType, modelId, baseUrl) =>
             this.config.syncModelSelection(authType, modelId, baseUrl),
           refreshAuth: (authType) =>
@@ -16431,6 +16438,15 @@ class QwenAgent implements Agent {
         if (params['subscriptionSignedOut'] === true) {
           let configsRefreshed = 0;
           let configsFailed = 0;
+          this.config.setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
+          for (const config of this.initializingConfigs) {
+            config.setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
+          }
+          for (const session of this.sessions.values()) {
+            session
+              .getConfig()
+              .setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
+          }
           if (
             this.config.getAuthType() === AuthType.QWEN_SUBSCRIPTION ||
             merged.security?.auth?.selectedType === AuthType.QWEN_SUBSCRIPTION
@@ -16635,6 +16651,9 @@ class QwenAgent implements Agent {
           this.argv.openaiBaseUrl,
         );
         this.config.setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
+        for (const config of this.initializingConfigs) {
+          config.setBaseUrlOverrideLayers?.(reloadedBaseUrlOverrideLayers);
+        }
         // Apply the reloaded gate to live sessions unconditionally. A
         // merged↔merged diff against `oldMerged` is unreliable here:
         // `this.settings` is a replaceable "latest loaded" cache that many
@@ -18808,6 +18827,12 @@ class QwenAgent implements Agent {
         config.reloadModelProvidersConfig?.(
           settings.merged.modelProviders,
           settings.merged.providerProtocol ?? {},
+        );
+        config.setBaseUrlOverrideLayers?.(
+          buildModelBaseUrlOverrideLayers(
+            settings.merged,
+            this.argv.openaiBaseUrl,
+          ),
         );
         await config.setImageModel(settings.merged.imageModel);
         if (options.deferWorkspaceActivation !== true) {

@@ -131,6 +131,27 @@ describe('ModelsConfig.switchModel baseUrl overrides', () => {
     expect(models.getGenerationConfig().baseUrl).toBe(gateway);
   });
 
+  it('refreshes live env overrides on syncAfterAuthRefresh', () => {
+    vi.stubEnv('OPENAI_BASE_URL', gateway);
+    const models = configFor(
+      [{ id: 'alpha' }],
+      'alpha',
+      { OPENAI_BASE_URL: gateway },
+      {},
+    );
+    vi.stubEnv('OPENAI_BASE_URL', '');
+    models.syncAfterAuthRefresh(AuthType.USE_OPENAI, 'alpha');
+    expect(models.getGenerationConfig().baseUrl).not.toBe(gateway);
+    const updated = 'https://new.example/v1';
+    vi.stubEnv('OPENAI_BASE_URL', updated);
+    models.syncAfterAuthRefresh(AuthType.USE_OPENAI, 'alpha');
+    expect(models.getGenerationConfig().baseUrl).toBe(updated);
+    expect(models.getGenerationConfigSources()['baseUrl']).toEqual({
+      kind: 'env',
+      envKey: 'OPENAI_BASE_URL',
+    });
+  });
+
   it('drops removed ambient overrides instead of keeping a stale value', async () => {
     const models = new ModelsConfig({
       initialAuthType: AuthType.USE_OPENAI,
