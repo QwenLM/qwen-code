@@ -33,7 +33,10 @@ import express, {
 } from 'express';
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
-import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
+import {
+  writeStderrLine,
+  writeStdoutLine,
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { installStderrTraceDecorator } from './stderr-trace-decorator.js';
 import {
   isHostedHarnessPullMode,
@@ -1501,7 +1504,7 @@ function sessionArtifactsPersistenceAvailableFromSettings(
 }
 
 /**
- * Reads the optional `serve.maxConcurrentSubSessions*` overrides. Only
+ * Reads the optional sub-session concurrency and depth limits. Only
  * positive integers are honored; anything else falls back to the launcher's
  * built-in defaults. A present-but-invalid value is reported through
  * `onWarning` (matching the other settings-load fallback sites in this file)
@@ -1514,23 +1517,43 @@ export function subSessionConcurrencyCapsFromSettings(
   serve: {
     maxConcurrentSubSessionsPerCaller?: unknown;
     maxConcurrentSubSessionsTotal?: unknown;
+    maxSubSessionDepth?: unknown;
   },
   onWarning: (message: string) => void = writeStderrLine,
 ): {
   maxConcurrentPerCaller?: number;
   maxConcurrentTotal?: number;
+  maxSubSessionDepth?: number;
 } {
-  const asCap = (key: string, value: unknown): number | undefined => {
+  const asCap = (
+    key: string,
+    value: unknown,
+    maximum = Infinity,
+  ): number | undefined => {
     if (value === undefined) return undefined;
-    if (typeof value === 'number' && Number.isInteger(value) && value >= 1) {
+    if (
+      typeof value === 'number' &&
+      Number.isInteger(value) &&
+      value >= 1 &&
+      value <= maximum
+    ) {
       return value;
     }
+    const range =
+      maximum === Infinity
+        ? 'a positive integer'
+        : `an integer between 1 and ${maximum}`;
     onWarning(
       `qwen serve: ignoring invalid ${key} (${JSON.stringify(value)}); ` +
-        `expected a positive integer, falling back to the built-in default.`,
+        `expected ${range}, falling back to the built-in default.`,
     );
     return undefined;
   };
+  const maxSubSessionDepth = asCap(
+    'maxSubSessionDepth',
+    serve.maxSubSessionDepth,
+    100,
+  );
   const maxConcurrentPerCaller = asCap(
     'maxConcurrentSubSessionsPerCaller',
     serve.maxConcurrentSubSessionsPerCaller,
@@ -1540,6 +1563,7 @@ export function subSessionConcurrencyCapsFromSettings(
     serve.maxConcurrentSubSessionsTotal,
   );
   return {
+    ...(maxSubSessionDepth !== undefined ? { maxSubSessionDepth } : {}),
     ...(maxConcurrentPerCaller !== undefined ? { maxConcurrentPerCaller } : {}),
     ...(maxConcurrentTotal !== undefined ? { maxConcurrentTotal } : {}),
   };

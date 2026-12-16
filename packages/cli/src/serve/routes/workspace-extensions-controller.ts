@@ -34,7 +34,7 @@ import {
   resolveLanguageSetting,
 } from '../../i18n/index.js';
 import { resolveSupportedLanguage } from '@qwen-code/settings/i18n/languages.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import {

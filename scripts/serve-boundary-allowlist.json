@@ -31,7 +31,6 @@
     "packages/cli/src/ui/utils/updateCheck.ts",
     "packages/cli/src/utils/installationInfo.ts",
     "packages/cli/src/utils/managed-npm-update.ts",
-    "packages/cli/src/utils/stdioHelpers.ts",
     "packages/cli/src/utils/version.ts"
   ]
 }

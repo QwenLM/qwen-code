@@ -7,7 +7,7 @@
 import express from 'express';
 import type { Application, Request, Router } from 'express';
 import type { RawData } from 'ws';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { resolveHostedHarnessWorkUrl } from '../hosted-harness-work-poll.js';
 import type {
   createWorkspaceSkillsStatusProvider,

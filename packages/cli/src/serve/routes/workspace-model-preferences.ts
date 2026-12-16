@@ -23,7 +23,7 @@ import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-l
 import {
   sanitizeDaemonLogLine,
   writeStderrLine,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import type {
