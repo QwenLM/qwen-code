@@ -425,7 +425,7 @@ type AutofixGateParse =
   | { kind: 'snapshot'; pr: number; session?: string; task?: string };
 
 // Only for detecting competing gates. Authorization requires the exact schedule.
-function parseAutofixGate(gate: string): AutofixGateParse {
+export function parseAutofixGate(gate: string): AutofixGateParse {
   const words = shellWords(gate.replace('"${QWEN_CODE_CLI:-qwen}"', 'qwen'));
   if (!words) {
     return gate.includes('autofix-pr') ? { kind: 'unknown' } : { kind: 'none' };

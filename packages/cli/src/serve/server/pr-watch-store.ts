@@ -67,8 +67,19 @@ export interface PrWatchPendingEntry {
   headSha?: string;
 }
 
+export interface AutofixWatchOwner {
+  workspaceId: string;
+  sessionId: string;
+  boundAt: string;
+  task: string;
+  autonomous: boolean;
+  disabled: boolean;
+  promptDigest: string;
+}
+
 export interface PrWatchState {
   pr: PrWatchIdentity;
+  autofix?: AutofixWatchOwner;
   lastBoundAt?: string;
   observedAt?: string;
   detailObservedAt?: string;
@@ -316,6 +327,22 @@ export function parsePrWatchState(
   const state = value as Partial<PrWatchState>;
   if (!isIdentity(state.pr)) return null;
   if (expected && !sameIdentity(state.pr, expected)) return null;
+  const owner = state.autofix;
+  if (
+    owner !== undefined &&
+    (!owner ||
+      !isTimestamp(state.lastBoundAt) ||
+      !isSafeText(owner.workspaceId, 512) ||
+      !isSafeText(owner.sessionId, 128) ||
+      !isTimestamp(owner.boundAt) ||
+      typeof owner.task !== 'string' ||
+      !/^[0-9a-f]{12}$/.test(owner.task) ||
+      typeof owner.promptDigest !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(owner.promptDigest) ||
+      typeof owner.autonomous !== 'boolean' ||
+      typeof owner.disabled !== 'boolean')
+  )
+    return null;
   if (state.lastBoundAt !== undefined && !isTimestamp(state.lastBoundAt)) {
     return null;
   }
@@ -513,6 +540,7 @@ export function parsePrWatchState(
       repo: state.pr.repo,
       number: state.pr.number,
     },
+    ...(owner ? { autofix: owner } : {}),
     ...(state.lastBoundAt !== undefined
       ? { lastBoundAt: state.lastBoundAt }
       : {}),
@@ -623,7 +651,13 @@ export async function readPrWatchState(
   watchDir: string,
   identity: PrWatchIdentity,
 ): Promise<PrWatchReadResult> {
-  const filePath = prWatchFilePath(watchDir, identity);
+  return readPrWatchFile(prWatchFilePath(watchDir, identity), identity);
+}
+
+export async function readPrWatchFile(
+  filePath: string,
+  identity?: PrWatchIdentity,
+): Promise<PrWatchReadResult> {
   let stats;
   try {
     stats = await fsPromises.lstat(filePath);

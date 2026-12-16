@@ -697,6 +697,11 @@ interface LinkedObservation {
 }
 
 export interface PrWatchObservationDeps {
+  onAutofixObservation?: (
+    url: string,
+    observation: PrWatchObservation,
+    startedAt: number,
+  ) => Promise<void>;
   linked?: LinkedObservation;
   /** Daemon-private watch directory; also the view's working directory. */
   watchDir: string;
@@ -1220,10 +1225,15 @@ export async function observeWorkspacePrBindings(
           options.suppressTransitionFiles,
           stem,
         );
+        const observation = observationFromView(
+          viewData,
+          commentActivity,
+          verifiedCiFailure,
+        );
         const detection = detectPrTransitions(
           target.identity,
           previous,
-          observationFromView(viewData, commentActivity, verifiedCiFailure),
+          observation,
           detectedAt,
           suppressed ? new Set() : target.events,
           deps.language,
@@ -1265,6 +1275,16 @@ export async function observeWorkspacePrBindings(
         options.suppressTransitionFiles?.delete(stem);
         options.viewedThisTick?.add(target.key);
         observed += 1;
+        if (
+          !options.signal?.aborted &&
+          lifecyclePrKey(target.url) === lifecyclePrKey(viewData.url)
+        ) {
+          await deps
+            .onAutofixObservation?.(target.url, observation, startedAt)
+            .catch((error) =>
+              log(`Native watch unavailable: ${String(error)}`),
+            );
+        }
         if (
           !suppressed &&
           !options.signal?.aborted &&
@@ -1510,6 +1530,12 @@ export async function observeWorkspacePrBindings(
 }
 
 export interface PrWatchObservationTickDeps {
+  observeAutofix?: (
+    runtime: WorkspaceRuntime,
+    url: string,
+    observation: PrWatchObservation,
+    startedAt: number,
+  ) => Promise<void>;
   lifecycle?: (
     runtime: WorkspaceRuntime,
     bindings: SessionPrBindingSummary[],
@@ -1649,6 +1675,9 @@ export async function runPrWatchObservationTick(
       bindings,
       {
         linked,
+        onAutofixObservation: runtime.trusted
+          ? deps.observeAutofix?.bind(undefined, runtime)
+          : undefined,
         watchDir: deps.watchDir,
         locks: deps.locks,
         allowedHosts: deps.allowedHosts,

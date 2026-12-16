@@ -14,6 +14,10 @@ import {
   linkedTasks,
 } from '../routes/pr-link-lifecycle.js';
 import { resolvePrRecipients } from './pr-watch-drain.js';
+import {
+  observeAutofixWatch,
+  readAutofixWatch,
+} from './autofix-watch-ownership.js';
 import { resolveGithubWebOrigin } from '@qwen-code/channel-github/web-origin';
 import { defaultPrWatchDir, defaultPrWatchUiDir } from './pr-watch-store.js';
 import { readGhConfiguredHosts } from './pr-watch-gh-hosts.js';
@@ -473,6 +477,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     sessionId: string,
     promptText: string,
     idempotencyKey: string,
+    guard?: () => Promise<void>,
   ): Promise<{ deduplicated: boolean; settled?: Promise<void> }> => {
     const deps = admissionDeps();
     if (!deps) throw new Error('PR watch: no archive coordinator');
@@ -487,6 +492,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
           runtime.bridge,
           sessionId,
         );
+        if (guard) await guard();
         runtime.generationGuard?.assertOpen();
         // Synchronous, so no await separates the assert from the call.
         const admission = withPrimedTranscriptTailUuid(
@@ -553,7 +559,25 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
         })
       : undefined);
 
+  const gate = centralDriver?.gate ?? sources.autofixGate;
+  if (gate) {
+    watch.observeAutofix = (runtime, url, observation, startedAt) =>
+      observeAutofixWatch(
+        {
+          registry: sources.workspaceRegistry,
+          gate,
+          wake: sources.wakeDormant ? wakeSessionForRuntime : undefined,
+          admit: admitPromptWithSettlement,
+        },
+        runtime,
+        url,
+        observation,
+        startedAt,
+      );
+  }
+
   const drain: PrWatchDrainDeps = {
+    hasAutofixOwner: async (pr) => (await readAutofixWatch(pr)) !== undefined,
     watchDir,
     locks,
     // The explicit setting keeps the legacy single winner when it carries no
