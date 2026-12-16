@@ -1509,9 +1509,11 @@ describe('worktree retention startup initialDelayMs backoff', () => {
       await vi.advanceTimersByTimeAsync(499);
       expect(sweepB).not.toHaveBeenCalled();
 
-      // Once B's 500ms backoff elapses, B sweeps on schedule.
+      // Once B's 500ms backoff elapses, B sweeps on schedule; the already
+      // swept dynamic registration is not swept again by the startup cycle.
       await vi.advanceTimersByTimeAsync(1);
       expect(sweepB).toHaveBeenCalledTimes(1);
+      expect(sweepC).toHaveBeenCalledTimes(1);
     } finally {
       await regB.stop();
       await regC.stop();
@@ -1686,9 +1688,9 @@ describe('worktree retention startup initialDelayMs backoff', () => {
 
       await vi.advanceTimersByTimeAsync(400);
       expect(sweepB).toHaveBeenCalledTimes(1);
-      // B's deadline fires a shared cycle and A is eligible by then, so A is
-      // swept a second time in the same pass.
-      expect(sweepA).toHaveBeenCalledTimes(2);
+      // B's deadline fires a cycle for B only; A's startup sweep is consumed
+      // and is not repeated until its recurring interval elapses.
+      expect(sweepA).toHaveBeenCalledTimes(1);
     } finally {
       await regA.stop();
       await regB.stop();
@@ -1750,7 +1752,81 @@ describe('worktree retention startup initialDelayMs backoff', () => {
 
       await vi.advanceTimersByTimeAsync(400);
       expect(sweepA).toHaveBeenCalledTimes(1);
-      expect(sweepB).toHaveBeenCalledTimes(2);
+      expect(sweepB).toHaveBeenCalledTimes(1);
+    } finally {
+      await regA.stop();
+      await regB.stop();
+    }
+  });
+
+  it('sweeps staggered startup deadlines once even when the next deadline coalesces into an in-flight cycle', async () => {
+    vi.useFakeTimers();
+    const runtimeA = makeFakeRuntime('/tmp/backoff-stagger-a', true);
+    const runtimeB = makeFakeRuntime('/tmp/backoff-stagger-b', false);
+    const registry = createWorkspaceRegistry([runtimeA, runtimeB]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [makeScope(runtimeA), makeScope(runtimeB)],
+      logSignature: 'backoff',
+    }));
+    let releaseA: (() => void) | undefined;
+    const sweepA = vi.fn(
+      () =>
+        new Promise<{
+          skipped: string[];
+          issues: string[];
+          prunedSnapshots: boolean;
+        }>((resolve) => {
+          releaseA = () =>
+            resolve({ skipped: [], issues: [], prunedSnapshots: false });
+        }),
+    );
+    const sweepB = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const registration = (
+      runtime: ReturnType<typeof makeFakeRuntime>,
+      runSweep: typeof sweepA | typeof sweepB,
+    ) => ({
+      runtime,
+      coordinator,
+      intervalMs: 60_000,
+      failureBackoff: new Map(),
+      stopped: false,
+      activePromise: undefined,
+      lastSnapshotPruneAt: 0,
+      isEnabled: () => true,
+      runSweep,
+    });
+    const regA = registerWorkspaceRetention(
+      registry,
+      registration(runtimeA, sweepA),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 200 },
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    const regB = registerWorkspaceRetention(
+      registry,
+      registration(runtimeB, sweepB),
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 200 },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(199);
+      expect(discoverScopes).toHaveBeenCalledTimes(1);
+      expect(sweepA).toHaveBeenCalledTimes(1);
+      expect(sweepB).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sweepB).not.toHaveBeenCalled();
+
+      releaseA?.();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sweepA).toHaveBeenCalledTimes(1);
+      expect(sweepB).toHaveBeenCalledTimes(1);
     } finally {
       await regA.stop();
       await regB.stop();

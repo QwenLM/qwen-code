@@ -73,6 +73,7 @@ interface SharedRetentionScheduler<
     RetentionRegistration<TScope, TBackoff>,
     number
   >;
+  readonly startupSweptRegs: Set<RetentionRegistration<TScope, TBackoff>>;
   readonly discoveringRegs: Set<RetentionRegistration<TScope, TBackoff>>;
   discoverPromise: Promise<void> | undefined;
   readonly hooks: SharedSchedulerHooks<TScope>;
@@ -186,6 +187,7 @@ function reconcileSchedulerTimer<
 >(scheduler: SharedRetentionScheduler<TScope, TBackoff>): void {
   if (scheduler.registrations.size === 0) {
     clearInitialDelayTimer(scheduler);
+    scheduler.startupSweptRegs.clear();
     if (scheduler.timer !== undefined) {
       clearInterval(scheduler.timer);
       scheduler.timer = undefined;
@@ -220,6 +222,9 @@ function reconcileSchedulerTimer<
     }
     scheduler.effectiveIntervalMs = minInterval;
     scheduler.timer = setInterval(() => {
+      if (scheduler.inFlightCycle === undefined) {
+        scheduler.startupSweptRegs.clear();
+      }
       scheduleSchedulerCycle(scheduler, { coalesceIfBusy: false });
     }, minInterval);
     scheduler.timer.unref();
@@ -318,7 +323,10 @@ async function runSchedulerCycle<
 ): Promise<void> {
   const cycleNow = Date.now();
   const initialRegs = [...scheduler.registrations].filter(
-    (r) => !r.stopped && (scheduler.notBeforeByReg.get(r) ?? 0) <= cycleNow,
+    (r) =>
+      !r.stopped &&
+      (scheduler.notBeforeByReg.get(r) ?? 0) <= cycleNow &&
+      !scheduler.startupSweptRegs.has(r),
   );
   if (initialRegs.length === 0) return;
 
@@ -401,6 +409,9 @@ async function runSchedulerCycle<
   );
   for (const reg of targets) {
     if (reg.stopped) continue;
+    if (!scheduler.freshDiscoveryRequested) {
+      scheduler.startupSweptRegs.add(reg);
+    }
     const now = Date.now();
     const shouldPruneSnapshots =
       now - reg.lastSnapshotPruneAt >= scheduler.hooks.snapshotPruneIntervalMs;
@@ -457,6 +468,7 @@ export function registerWorkspaceRetention<
       registry,
       registrations: new Set(),
       notBeforeByReg: new WeakMap(),
+      startupSweptRegs: new Set(),
       discoveringRegs: new Set(),
       discoverPromise: undefined,
       hooks,
@@ -513,6 +525,7 @@ export function registerWorkspaceRetention<
       registration.stopped = true;
       scheduler.registrations.delete(registration);
       scheduler.notBeforeByReg.delete(registration);
+      scheduler.startupSweptRegs.delete(registration);
       scheduler.discoveringRegs.delete(registration);
       detachCoordinatorRegistryIfUnused(scheduler, registration.coordinator);
       reconcileSchedulerTimer(scheduler);
@@ -538,6 +551,7 @@ export function triggerWorktreeRetentionSweep(
   for (const reg of scheduler.registrations) {
     scheduler.notBeforeByReg.delete(reg);
   }
+  scheduler.startupSweptRegs.clear();
   if (scheduler.initialDelayTimer !== undefined) {
     clearInitialDelayTimer(scheduler);
   }
