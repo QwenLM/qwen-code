@@ -293,6 +293,28 @@ describe('UsageDashboardTab', () => {
     expect(lastUsageOpts?.range).toBe('week');
   });
 
+  it('distinguishes the summary window from the visible rows', () => {
+    const daily = Array.from({ length: 8 }, (_, i) => ({
+      date: `2026-06-${23 + i}`,
+      tokens: i === 0 ? 100 : 0,
+      sessions: i === 0 ? 1 : 0,
+    }));
+    mockState = {
+      dashboard: makeDashboard({ range: 'week', daily, recentDaily: daily }),
+      loading: false,
+      error: null,
+      reload,
+    };
+    renderTab();
+    expect(container!.querySelector('header')?.textContent).toContain(
+      '06-23 – 06-30',
+    );
+    expect(
+      container!.querySelector('section[aria-label="Daily usage"]')
+        ?.textContent,
+    ).toContain('06-24 – 06-30');
+  });
+
   it('shows newest days first, including zeros, and reuses the selected day details', () => {
     const recentDaily = Array.from({ length: 30 }, (_, i) => ({
       date: `2026-06-${String(i + 1).padStart(2, '0')}`,
@@ -322,6 +344,7 @@ describe('UsageDashboardTab', () => {
     mockState.dashboard = {
       ...dashboard,
       date: '2026-06-01',
+      daily: [recentDaily[0]!],
       summary: { ...dashboard.summary, totalTokens: 321 },
       models: [{ ...dashboard.models[0], model: 'selected-model' }],
       skills: [{ name: 'selected-skill', count: 2 }],

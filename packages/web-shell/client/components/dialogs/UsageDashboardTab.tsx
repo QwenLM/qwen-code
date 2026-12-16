@@ -338,13 +338,16 @@ export function UsageDashboardTab() {
     <section className={styles.section} aria-label={labels.history}>
       <div className={styles.historyHeading}>
         <h4 className={styles.sectionTitle}>{labels.history}</h4>
+        <span dir="ltr" className={styles.sectionSub}>
+          {rows.at(-1)!.date.slice(5)} – {rows[0]!.date.slice(5)}
+        </span>
         <button
           type="button"
           className={styles.refresh}
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
         >
-          {t(expanded ? 'daemon.usage.rangeWeek' : 'daemon.usage.rangeMonth')}
+          {t(expanded ? 'common.collapse' : 'common.expand')}
         </button>
       </div>
       <div className={styles.dayRow}>
@@ -414,6 +417,12 @@ export function UsageDashboardTab() {
               stays consistent with the totals during an in-flight switch. */}
           <div className={styles.heroLabel}>
             {dashboard.date ?? t(HERO_LABEL_KEY[dashboard.range])}
+            {daily.length > 1 && (
+              <span dir="ltr">
+                {' '}
+                · {daily[0]!.date.slice(5)} – {daily.at(-1)!.date.slice(5)}
+              </span>
+            )}
           </div>
           <div className={styles.heroNumber}>
             {formatMegaTokens(summary.totalTokens)}
