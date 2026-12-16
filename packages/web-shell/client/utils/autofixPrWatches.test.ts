@@ -1012,4 +1012,61 @@ describe('indexAutofixPrWatches and helpers', () => {
       }),
     ).toMatchObject({ kind: 'open', entry: { watch: activeA } });
   });
+
+  it('gates health resume on task, identity, and fleet pause and never marks paused health overdue', () => {
+    const url = 'https://github.com/o/r/pull/12';
+    const stalled = watch({
+      session: 'sess-own',
+      health: 'stalled',
+      checkedRecently: false,
+    });
+    const resolve = (target: DaemonAutofixPrWatch, fleetPaused = false) => {
+      const list = { available: true, watches: [target] };
+      return resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        watchIndex: indexAutofixPrWatches(new Map([['', list]])),
+        sessionWatchList: list,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+        fleetPaused,
+      });
+    };
+    expect(resolve(stalled)).toMatchObject({
+      kind: 'resume',
+      prompt: '/autofix-pr resume 12',
+    });
+    expect(
+      resolve(
+        watch({
+          ...stalled,
+          watch: { every: 2, reply: true, instructions: '' },
+        }),
+      ),
+    ).toBeNull();
+    expect(resolve({ ...stalled, host: 'other.example' })).toBeNull();
+    expect(resolve({ ...stalled, pr: 99 })).toBeNull();
+    expect(resolve(stalled, true)).toBeNull();
+    expect(resolve({ ...stalled, health: 'paused' })).toBeNull();
+    expect(
+      resolve({
+        ...stalled,
+        health: 'degraded',
+        fix: { attempt: null, startedAt: null, fresh: false },
+      }),
+    ).toMatchObject({ kind: 'resume' });
+
+    for (const health of ['paused', 'stalled', 'degraded'] as const) {
+      const paused = watch({ health, checkedRecently: false });
+      const list = { available: true, watches: [paused] };
+      expect(getWatchActiveStatus(paused)).toBeNull();
+      expect(
+        summarizeSessionPrWatchStatus(
+          indexAutofixPrWatches(new Map([['', list]])),
+          [{ url, state: 'open' }],
+        ),
+      ).toBeNull();
+    }
+  });
 });

@@ -1217,7 +1217,7 @@ export function AutofixPrWatchesDialog({
                         canStartInCwd(resumeCwd, true) &&
                         watchStateReadyFor(resumeCwd) &&
                         classified !== undefined &&
-                        row.watch.watch?.task &&
+                        (!health || row.watch.watch?.task) &&
                         rowPrKey === `${host}/${repo}#${pr}`.toLowerCase() &&
                         !row.watch.fix?.fresh &&
                         !fleet.snapshot?.paused &&
@@ -1238,7 +1238,8 @@ export function AutofixPrWatchesDialog({
                                 busy: isPrimaryBusy || rowFleetBusy,
                                 onClick: () => resumeOrRestart(row, 'resume'),
                               }
-                            : phase === 'ended' || phase === 'unscheduled'
+                            : !health &&
+                                (phase === 'ended' || phase === 'unscheduled')
                               ? {
                                   label: t('autofixPrWatches.restart'),
                                   hint: t('autofixPrWatches.restartHint', {

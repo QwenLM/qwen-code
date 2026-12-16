@@ -367,6 +367,10 @@ export function AutofixPrFleetBar({
 export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
   const { t } = useI18n();
   const fleetReason = item.fleetItem?.reason;
+  const health = item.watchEntry?.watch.health;
+  const healthLabel = health
+    ? t(`autofixPrWatches.health.${health}`)
+    : undefined;
   return (
     <div
       className={styles.badgeRow}
@@ -393,7 +397,7 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
               ? t('watchFleet.badge.needsHumanCount', {
                   count: item.needsHumanCount,
                 })
-              : t('watchFleet.badge.needsHuman')}
+              : (healthLabel ?? t('watchFleet.badge.needsHuman'))}
           </span>
         </span>
       )}
@@ -459,13 +463,13 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
           </span>
         </span>
       )}
-      {item.bucket === 'watching' && !item.watchEntry?.watch.health && (
+      {item.bucket === 'watching' && (
         <span
           className={`${styles.statusBadge} ${styles.badgeReady}`}
           data-fleet-badge="watching"
         >
           <EyeIcon size={12} aria-hidden="true" />
-          <span>{t('watchFleet.badge.watching')}</span>
+          <span>{healthLabel ?? t('watchFleet.badge.watching')}</span>
         </span>
       )}
       {item.bucket === 'unwatched' && (

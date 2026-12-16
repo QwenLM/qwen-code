@@ -83,6 +83,51 @@ function prLeaseDir(pr: PrWatchIdentity) {
   );
 }
 
+function localWatchMatchesOwner(
+  owner: AutofixWatchOwner,
+  pr: PrWatchIdentity,
+): boolean {
+  if (!owner.watchRoot) return true;
+  try {
+    const paths = autofixPrPaths(owner.watchRoot, pr.number);
+    const state = readState(paths.statePath);
+    return Boolean(
+      state &&
+        state.prNumber === pr.number &&
+        state.sessionId === owner.sessionId &&
+        state.watch?.task === owner.task &&
+        !state.ended &&
+        !readGateCursor(paths.gatePath)?.stopped,
+    );
+  } catch {
+    return true;
+  }
+}
+
+function autofixRoundDigest(state: PrWatchState): string {
+  const keys = new Set(state.pending?.map((entry) => entry.key));
+  const comments = state.commentsChangedAt;
+  const commentKeys = state.commentSignalKeys ?? [];
+  return createHash('sha256')
+    .update(
+      JSON.stringify([[...keys].sort(), comments, [...commentKeys].sort()]),
+    )
+    .digest('hex');
+}
+
+async function disableIntent(pr: PrWatchIdentity, state: PrWatchState) {
+  if (!state.autofix) return;
+  state.autofix.disabled = true;
+  delete state.pending;
+  delete state.commentsChangedAt;
+  delete state.commentSignalKeys;
+  delete state.autofixRetry;
+  delete state.autofixBlockedDigest;
+  const dir = intentDir();
+  await writePrWatchState(dir, pr, state);
+  cacheOwner(dir, pr, state.autofix);
+}
+
 // Keyed by `${intentDir()}\0${prKey}` so tests that rotate QWEN_HOME never
 // leak cached owners into another fixture.
 const nativeOwnerCache = new Map<string, AutofixWatchOwner>();
@@ -345,7 +390,8 @@ export async function confirmsAutofixOwner(
   const bound = await binding(runtime, owner.sessionId, state.pr);
   if (
     bound?.createdAt !== owner.boundAt ||
-    (bound.state && bound.state !== 'open')
+    (bound.state && bound.state !== 'open') ||
+    !localWatchMatchesOwner(owner, state.pr)
   )
     return false;
   assertRuntime(registry, runtime, owner.workspaceId);
@@ -787,14 +833,11 @@ export async function observeAutofixWatch(
     )
       return;
     const bound = await binding(runtime, sessionId, pr);
-    if (bound?.createdAt !== owner.boundAt) {
-      previous.autofix.disabled = true;
-      delete previous.pending;
-      delete previous.commentsChangedAt;
-      delete previous.commentSignalKeys;
-      const dir = intentDir();
-      await writePrWatchState(dir, pr, previous);
-      cacheOwner(dir, pr, previous.autofix);
+    if (
+      bound?.createdAt !== owner.boundAt ||
+      !localWatchMatchesOwner(previous.autofix, pr)
+    ) {
+      await disableIntent(pr, previous);
       return;
     }
     assertRuntime(driver.registry, runtime, owner.workspaceId);
@@ -806,15 +849,7 @@ export async function observeAutofixWatch(
     );
     state.autofix = owner;
     if (state.state !== 'open') {
-      owner.disabled = true;
-      delete state.pending;
-      delete state.commentsChangedAt;
-      delete state.commentSignalKeys;
-      delete state.autofixRetry;
-      delete state.autofixBlockedDigest;
-      const dir = intentDir();
-      await writePrWatchState(dir, pr, state);
-      cacheOwner(dir, pr, owner);
+      await disableIntent(pr, state);
       return;
     }
     state.commentsChangedAt = previous.commentsChangedAt;
@@ -878,6 +913,32 @@ export async function observeAutofixWatch(
             lease.isReleased()
           )
             return;
+          const preflight = await locked(pr, async () => {
+            const current = await readIntent(pr);
+            if (
+              !current ||
+              current.autofix.disabled ||
+              current.autofix.task !== task ||
+              (!current.pending?.length && !current.commentsChangedAt)
+            ) {
+              return false;
+            }
+            if (!localWatchMatchesOwner(current.autofix, pr)) {
+              await disableIntent(pr, current);
+              return false;
+            }
+            const digest = autofixRoundDigest(current);
+            if (current.autofixBlockedDigest === digest) return false;
+            const retry = current.autofixRetry;
+            if (
+              retry?.digest === digest &&
+              Date.parse(retry.nextAt) > Date.now()
+            ) {
+              return false;
+            }
+            return true;
+          });
+          if (!preflight) return;
           // Cross-process per-PR lease so two daemons sharing HOME never
           // deliver concurrent rounds for the same PR. Retry any prior
           // transient release failure for this process before claiming.
@@ -952,15 +1013,7 @@ export async function observeAutofixWatch(
                 );
               const keys = new Set(current.pending?.map((p) => p.key));
               const comments = current.commentsChangedAt;
-              const digest = createHash('sha256')
-                .update(
-                  JSON.stringify([
-                    [...keys].sort(),
-                    comments,
-                    [...commentKeys].sort(),
-                  ]),
-                )
-                .digest('hex');
+              const digest = autofixRoundDigest(current);
               if (current.autofixBlockedDigest === digest)
                 return { blocked: true as const };
               const retry = current.autofixRetry;

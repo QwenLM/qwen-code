@@ -1277,13 +1277,6 @@ export class AutofixCentralDriver {
         prUrl: event.prUrl,
       });
 
-      rememberBounded(
-        this.deliveredFingerprints,
-        dedupeKey,
-        this.now(),
-        MAX_DELIVERED_FINGERPRINTS,
-      );
-
       if (
         event.reason === 'ci_failure' ||
         event.reason === 'merge_conflict' ||
@@ -1310,11 +1303,15 @@ export class AutofixCentralDriver {
 
       await delivery.settled;
       if (delivery.failed?.()) {
-        if (delivery.cancelled?.() !== true) {
-          this.deliveredFingerprints.delete(dedupeKey);
-        }
+        this.deliveredFingerprints.delete(dedupeKey);
         return;
       }
+      rememberBounded(
+        this.deliveredFingerprints,
+        dedupeKey,
+        this.now(),
+        MAX_DELIVERED_FINGERPRINTS,
+      );
       for (const key of event.batchKeys ?? [event.fingerprint]) {
         rememberBounded(
           this.deliveredFingerprints,

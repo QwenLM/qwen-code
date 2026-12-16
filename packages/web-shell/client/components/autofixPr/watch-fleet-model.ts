@@ -316,7 +316,6 @@ export function indexFleetItemsByPrKey(
 }
 
 export type WatchFleetDecisionBucket =
-  | 'inactive'
   | 'ready_to_merge'
   | 'needs_human'
   | 'fixing'
@@ -510,7 +509,7 @@ export function classifyPrDecisionBucket(input: {
   }
 
   if (phase === 'paused' || phase === 'degraded' || phase === 'stalled')
-    return 'inactive';
+    return 'needs_human';
 
   if (phase === 'completed') return 'unwatched';
 
@@ -532,8 +531,7 @@ const BUCKET_SORT_ORDER: Record<WatchFleetDecisionBucket, number> = {
   fixing: 2,
   queued: 3,
   watching: 4,
-  inactive: 5,
-  unwatched: 6,
+  unwatched: 5,
 };
 
 export function classifyOpenPrFleet(
@@ -660,9 +658,6 @@ export function summarizeWatchFleetBuckets(
 
   for (const item of items) {
     switch (item.bucket) {
-      case 'inactive':
-        unwatched += 1;
-        break;
       case 'ready_to_merge':
         readyToMerge += 1;
         break;
@@ -712,7 +707,7 @@ export function matchesWatchFleetFilter(
         bucket === 'fixing' || bucket === 'queued' || bucket === 'watching'
       );
     case 'unwatched':
-      return bucket === 'unwatched' || bucket === 'inactive';
+      return bucket === 'unwatched';
   }
 }
 

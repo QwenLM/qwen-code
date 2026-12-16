@@ -157,6 +157,7 @@ export function AutofixPrActionButton({
       sessionWatchList: getAutofixWatchListForWorkspace(ctx, surfaceCwd),
       watchStateReady: isAutofixWatchStateReady(ctx, surfaceCwd),
       canStartInWorkspace: ctx.canStartInWorkspace(surfaceCwd),
+      fleetPaused: fleet?.snapshot?.paused === true,
     });
     if (!resolved || !targetSessionId) return null;
     if (resolved.kind === 'open') {
@@ -293,6 +294,7 @@ export function AutofixPrActionButton({
     );
     const isFleetProblem =
       fleetItem?.state === 'blocked' || fleetItem?.state === 'failed';
+    const health = entry.watch.health;
     let toneClass = styles.watching;
     let label = t('autofixPr.action.watching');
     let Icon = EyeIcon;
@@ -302,6 +304,16 @@ export function AutofixPrActionButton({
       label = t('autofixPr.action.needsHuman', { count: needsHumanCount });
       Icon = AlertCircleIcon;
       stateAttr = 'needsHuman';
+    } else if (
+      health === 'stalled' ||
+      health === 'degraded' ||
+      health === 'paused' ||
+      health === 'needs_human'
+    ) {
+      toneClass = styles.attention;
+      label = t(`autofixPrWatches.health.${health}`);
+      Icon = AlertCircleIcon;
+      stateAttr = health === 'needs_human' ? 'needsHuman' : health;
     } else if (isFleetProblem) {
       toneClass = styles.attention;
       label = t('watchFleet.badge.needsHuman');
@@ -315,6 +327,9 @@ export function AutofixPrActionButton({
       toneClass = styles.attention;
       label = t('autofixPr.action.retrying');
       Icon = RotateCwIcon;
+    } else if (health === 'initializing') {
+      label = t('autofixPrWatches.health.initializing');
+      stateAttr = health;
     }
     const hint = t('autofixPr.action.openWatchHint', { number: prNumber });
     const trigger = (

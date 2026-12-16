@@ -152,11 +152,7 @@ export function AutofixPrWatchDetails({
             : undefined
         }
         primaryAction={
-          canRun &&
-          (activeWatch.health !== undefined
-            ? activeWatch.health === 'stalled' ||
-              activeWatch.health === 'degraded'
-            : activePhase === 'abandonedFix')
+          canRun && activePhase === 'abandonedFix'
             ? {
                 label: t('autofixPrWatches.resume'),
                 onClick: () =>

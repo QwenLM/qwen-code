@@ -20,6 +20,7 @@ import {
   AutofixPrContext,
   type AutofixPrContextValue,
 } from './AutofixPrContext';
+import { AutofixPrWatchSummary } from './AutofixPrWatchSummary';
 
 vi.mock('../../daemon/workspace/DaemonWorkspaceProvider', () => ({
   useWorkspaceActions: () => ({}),
@@ -456,5 +457,28 @@ describe('AutofixPrWatchDetails', () => {
     expect(
       document.querySelector('[data-web-shell-session-details-content]'),
     ).toBeNull();
+  });
+
+  it('keeps merged and ended terminal evidence when health is completed', () => {
+    mount(
+      <>
+        <AutofixPrWatchSummary
+          watch={makeWatch({ health: 'completed', stopped: 'merged' })}
+        />
+        <AutofixPrWatchSummary
+          watch={makeWatch({
+            health: 'completed',
+            ended: { at: '2026-10-27T09:00:00.000Z', reason: 'stopped' },
+          })}
+        />
+      </>,
+    );
+    const phases = Array.from(container!.querySelectorAll('[data-phase]')).map(
+      (el) => el.textContent,
+    );
+    expect(phases).toEqual([
+      'PR merged — the watch can be stopped',
+      'Stopped: stopped',
+    ]);
   });
 });

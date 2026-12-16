@@ -263,8 +263,13 @@ describe('AutofixPrActionButton', () => {
     });
   });
 
-  it('never spawns a new session for resume when health protocol marks a watch stalled or degraded', async () => {
-    for (const health of ['stalled', 'degraded'] as const) {
+  it('surfaces attention health states without spawning a new session', async () => {
+    for (const [health, label, state] of [
+      ['stalled', 'Interrupted', 'stalled'],
+      ['degraded', 'Degraded', 'degraded'],
+      ['paused', 'Paused', 'paused'],
+      ['needs_human', 'Needs your decision', 'needsHuman'],
+    ] as const) {
       const ctx = makeContext([
         makeWatch({
           health,
@@ -274,6 +279,8 @@ describe('AutofixPrActionButton', () => {
       ]);
       const btn = renderButton(ctx);
       expect(btn).not.toBeNull();
+      expect(btn!.textContent).toContain(label);
+      expect(btn!.dataset.autofixPrState).toBe(state);
       await act(async () => {
         btn!.click();
         await Promise.resolve();

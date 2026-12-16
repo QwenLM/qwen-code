@@ -739,3 +739,36 @@ it('does not clobber existing review sidecars or commit on late prompt cancellat
   ).rejects.toThrow('late cancel');
   expect(await readAutofixWatch(pr)).toBeUndefined();
 });
+
+it('tombstones an active native intent when its local watch state disappears', async () => {
+  const { input, tick, admit } = await fixture();
+  await registerAutofixWatch(input);
+  await rm(autofixPrPaths(join(dir, 'child'), 42).statePath, { force: true });
+  await tick('b');
+  expect((await readAutofixWatch(pr))?.disabled).toBe(true);
+  expect(peekRegisteredAutofixOwner(prWatchFileKey(pr))).toBeUndefined();
+  expect(admit).not.toHaveBeenCalled();
+});
+
+it('does not wake a dormant owner for a retry-backoff native watch', async () => {
+  const { input, tick, admit, idle, driver, gate } = await fixture();
+  await registerAutofixWatch(input);
+  admit.mockResolvedValueOnce({ failed: () => true });
+  await tick('b');
+  await idle();
+  expect(admit).toHaveBeenCalledTimes(1);
+  const wake = vi.fn(async () => ({
+    kind: 'restored' as const,
+    release: vi.fn(async () => undefined),
+  }));
+  (driver as { wake?: typeof wake }).wake = wake;
+  (
+    input.workspaceRegistry as unknown as {
+      resolveLiveSessionOwner: () => { kind: 'not_found' };
+    }
+  ).resolveLiveSessionOwner = () => ({ kind: 'not_found' });
+  await tick('b');
+  await vi.waitFor(() => expect(gate.getSnapshot().running).toHaveLength(0));
+  expect(admit).toHaveBeenCalledTimes(1);
+  expect(wake).not.toHaveBeenCalled();
+});

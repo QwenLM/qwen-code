@@ -663,6 +663,72 @@ describe('AutofixPrWatchesDialog', () => {
     expect(occurrences).toBe(1);
   });
 
+  it('keeps legacy task-less idle watches resumable', async () => {
+    actions.listAutofixPrWatches.mockResolvedValue({
+      available: true,
+      root: '/w/main',
+      watches: [
+        watch({
+          checkedRecently: false,
+          watch: { every: 2, reply: true, instructions: '' },
+        }),
+      ],
+    });
+    actions.listScheduledTasks.mockResolvedValue([
+      task({ prompt: 'Run /autofix-pr tick o/r#12' }),
+    ]);
+    const onRunPrompt = vi.fn().mockResolvedValue(undefined);
+    await mount({
+      onRunPrompt,
+      defaultWorkspaceCwd: '/w/main',
+      workspaces: [
+        {
+          id: 'main',
+          cwd: '/w/main',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    });
+    const resume = button('Resume watch');
+    expect(resume).toBeDefined();
+    await act(async () => resume!.click());
+    expect(onRunPrompt).toHaveBeenCalledWith(
+      '/autofix-pr resume 12',
+      SESSION,
+      '/w/main',
+    );
+  });
+
+  it('does not offer restart for a health-completed watch', async () => {
+    actions.listAutofixPrWatches.mockResolvedValue({
+      available: true,
+      root: '/w/main',
+      watches: [
+        watch({ health: 'completed', stopped: null, checkedRecently: false }),
+      ],
+    });
+    actions.listScheduledTasks.mockResolvedValue([
+      task({ prompt: 'Run /autofix-pr tick o/r#12 --task feedc0ffee12' }),
+    ]);
+    await mount({
+      defaultWorkspaceCwd: '/w/main',
+      workspaces: [
+        {
+          id: 'main',
+          cwd: '/w/main',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    });
+    expect(button('Resume watch')).toBeUndefined();
+    expect(button('Restart watch')).toBeUndefined();
+    expect(button('Clean up')).toBeDefined();
+  });
+
   it('allows explicit restart and cleanup but never resumes in a new session', async () => {
     actions.listAutofixPrWatches.mockResolvedValue({
       available: true,

@@ -605,7 +605,7 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
     expect(targets.map((item) => item.prNumber)).toEqual([15, 12, 11]);
   });
 
-  it('keeps inactive health watches non-active even when fleet state says watching or paused and preserves ready_to_merge', () => {
+  it('maps non-active health watches to attention without marking them unwatched and preserves ready_to_merge', () => {
     const pausedReady = makeWatchEntry({
       health: 'paused',
       checkedRecently: false,
@@ -656,13 +656,16 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
       isActivelyWatched: false,
     });
     expect(fleet.find((i) => i.prNumber === 43)).toMatchObject({
-      bucket: 'inactive',
+      bucket: 'needs_human',
       isActivelyWatched: false,
     });
     expect(summarizeWatchFleetBuckets(fleet)).toMatchObject({
       all: 2,
       readyToMerge: 1,
-      unwatched: 1,
+      needsHuman: 1,
+      unwatched: 0,
     });
+    expect(matchesWatchFleetFilter('needs_human', 'needs_human')).toBe(true);
+    expect(matchesWatchFleetFilter('needs_human', 'unwatched')).toBe(false);
   });
 });

@@ -479,4 +479,75 @@ describe('AutofixPrFleetBar', () => {
     act(() => bRoot.unmount());
     badgeRoot.remove();
   });
+
+  it('renders health labels on watching and attention fleet badges', () => {
+    const watchEntry = (pr: number, health: 'watching' | 'paused') =>
+      ({
+        watch: {
+          pr,
+          repo: 'acme/widgets',
+          host: 'github.com',
+          url: `https://github.com/acme/widgets/pull/${pr}`,
+          headRefName: 'feat',
+          headSha: 'a'.repeat(40),
+          pushes: 0,
+          maxPushes: 10,
+          session: 'sess',
+          preparedAt: null,
+          lastCheck: null,
+          checkedRecently: false,
+          lastRound: null,
+          stopped: null,
+          watch: {
+            every: 2,
+            reply: true,
+            instructions: '',
+            task: 'feedc0ffee12',
+          },
+          ended: null,
+          needsHuman: [],
+          worktreeExists: true,
+          fix: null,
+          health,
+        },
+        phase: health === 'watching' ? 'watching' : 'idle',
+        workspaceKey: '',
+        needsHumanCount: 0,
+        activeCloneCount: 1,
+      }) as never;
+    const classified = classifyOpenPrFleet([
+      {
+        prNumber: 601,
+        prUrl: 'https://github.com/acme/widgets/pull/601',
+        prState: 'open',
+        watchEntry: watchEntry(601, 'watching'),
+      },
+      {
+        prNumber: 602,
+        prUrl: 'https://github.com/acme/widgets/pull/602',
+        prState: 'open',
+        watchEntry: watchEntry(602, 'paused'),
+      },
+    ]);
+    const badgeRoot = document.createElement('div');
+    document.body.appendChild(badgeRoot);
+    const bRoot = createRoot(badgeRoot);
+    act(() => {
+      bRoot.render(
+        <I18nProvider language="en">
+          {classified.map((item) => (
+            <WatchFleetPrBadges key={item.prKey} item={item} />
+          ))}
+        </I18nProvider>,
+      );
+    });
+    expect(
+      badgeRoot.querySelector('[data-fleet-badge="watching"]')?.textContent,
+    ).toContain('Watching');
+    expect(
+      badgeRoot.querySelector('[data-fleet-badge="needs-human"]')?.textContent,
+    ).toContain('Paused');
+    act(() => bRoot.unmount());
+    badgeRoot.remove();
+  });
 });

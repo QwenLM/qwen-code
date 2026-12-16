@@ -6634,6 +6634,7 @@ export function WebShellSidebar({
           sessionWatchList,
           watchStateReady,
           canStartInWorkspace: canStart,
+          fleetPaused: autofixPrCtx.fleet?.snapshot?.paused === true,
         });
         if (!decision) return [];
         if (decision.kind === 'open') {

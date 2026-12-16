@@ -524,6 +524,8 @@ export interface ResolveSessionAutofixPrActionInput {
   sessionWatchList: DaemonAutofixPrWatchList | undefined;
   watchStateReady: boolean;
   canStartInWorkspace: boolean;
+  /** Global fleet pause blocks targeted resume dispatch as well. */
+  fleetPaused?: boolean;
 }
 
 function isSameWatchOwnerSession(
@@ -568,6 +570,7 @@ export function resolveSessionAutofixPrAction({
   sessionWatchList,
   watchStateReady,
   canStartInWorkspace,
+  fleetPaused = false,
 }: ResolveSessionAutofixPrActionInput): SessionAutofixPrActionDecision | null {
   if (!isPrOpenForAutofix(prState)) return null;
   const parsedPrUrl = parseAutofixPrInput(prUrl);
@@ -615,9 +618,21 @@ export function resolveSessionAutofixPrAction({
   }
   if (!canStartInWorkspace) return null;
   if (ownEntry && ownEntry.phase === 'idle') {
+    if (fleetPaused) return null;
     const ownHealth = ownEntry.watch.health;
-    if (ownHealth && ownHealth !== 'stalled' && ownHealth !== 'degraded') {
-      return null;
+    if (ownHealth) {
+      if (ownHealth !== 'stalled' && ownHealth !== 'degraded') return null;
+      const watchKey = normalizePrUrlKey(ownEntry.watch.url);
+      const identity =
+        `${ownEntry.watch.host}/${ownEntry.watch.repo}#${ownEntry.watch.pr}`.toLowerCase();
+      if (
+        !ownEntry.watch.watch?.task ||
+        !watchKey ||
+        watchKey !== normalizePrUrlKey(canonicalPrUrl) ||
+        watchKey !== identity
+      ) {
+        return null;
+      }
     }
     return {
       kind: 'resume',
@@ -725,7 +740,7 @@ export function summarizeSessionPrWatchStatus(
       entry.phase,
       entry.needsHumanCount,
     );
-    if (!info && entry.phase === 'idle') {
+    if (!info && entry.phase === 'idle' && entry.watch.health === undefined) {
       info = {
         status: entry.idleCheckedOnce ? 'overdue' : 'pending',
         needsHumanCount: 0,
