@@ -166,6 +166,11 @@ function renderViewport(props: Partial<MessageListProps> = {}, pinned = true) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  updateViewport(props, pinned);
+  flushFrame();
+}
+
+function updateViewport(props: Partial<MessageListProps> = {}, pinned = true) {
   act(() =>
     root!.render(
       <TranscriptViewport
@@ -177,7 +182,6 @@ function renderViewport(props: Partial<MessageListProps> = {}, pinned = true) {
       />,
     ),
   );
-  flushFrame();
 }
 const pinnedText = () =>
   container!.querySelector('[data-pinned-turn-prompt]')?.textContent ??
@@ -205,6 +209,51 @@ describe('TranscriptViewport pinned prompt', () => {
         .querySelector('[data-web-shell-message-list]')
         ?.querySelector('[data-pinned-turn-prompt]'),
     ).toBeNull();
+  });
+
+  it('pins the same turn when only its prompt leaves the viewport', () => {
+    observed.rows = [
+      { id: 'prompt-1', top: -20, bottom: 10 },
+      { id: 'output-1a', top: 10, bottom: 320 },
+    ];
+    renderViewport();
+    expect(pinnedText()).toBeUndefined();
+    const list = container!.querySelector('[data-web-shell-message-list]')!;
+    const [prompt, output] = list.querySelectorAll<HTMLElement>(
+      '[data-source-block-ids]',
+    );
+    prompt!.dataset.bottom = '0';
+    output!.dataset.top = '0';
+    act(() => {
+      list.dispatchEvent(new Event('scroll'));
+    });
+    flushFrame();
+    expect(pinnedText()).toBe('Second prompt');
+  });
+
+  it('uses the latest turn index in a queued resize frame without replacing the observer', () => {
+    let resize: () => void;
+    const observe = vi.fn();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resize = callback;
+        }
+        observe = observe;
+        disconnect = vi.fn();
+      },
+    );
+    observed.navigation = navigation({ locations: new Map() });
+    observed.rows = [{ id: 'output-1a', top: -10, bottom: 300 }];
+    renderViewport();
+    expect(pinnedText()).toBeUndefined();
+    resize!();
+    observed.navigation = navigation();
+    updateViewport();
+    flushFrame();
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(pinnedText()).toBe('Second prompt');
   });
 
   it('keeps the label across an agent @-mention inside a known turn', () => {
