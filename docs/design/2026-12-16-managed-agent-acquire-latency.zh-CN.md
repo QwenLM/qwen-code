@@ -33,6 +33,7 @@ DataAgent 会话的预发 Trace 显示，每次 Harness 请求和每次工具会
 
 - `HolderWaits` 的 tick 从 50 ms 改为 10 ms。没有调用方等待时，tick 不读数据库；一次批量主键查询服务所有等待中的调用方，所以新增的查询量只与调用方实际等待的时长相关。
 - `HarnessWorkPoll` 的 tick 改为 10 ms。每个 tick 执行待处理请求查询（`findPendingBoots`，走 `idx_ma_harness_request_delivery` 索引）。认领需求计数和未寻址预备探测每 25 个 tick（250 ms）执行一次，保持现有间隔，因为认领远少于请求，且需求计数扫描的 `ma_session` 范围更大。
+- 所有 work-poll 检查（包括轮询的首次检查、回执触发的预备刷新以及被跳过检查的重跑）都在 attempt 执行器上运行。tick 所在的单线程只执行 tick，因此某次检查阻塞在存储读取上时，既不会拖慢 tick，也不会拖慢其他轮询。
 - 安全复查（5 s）、存活检查（500 ms）和所有进程内唤醒保持不变。
 
 预期效果：每跳跨实例的平均等待降到约 5 ms；Trace 所测 50 ms tick 下约为 25 ms（按目前 250 ms 的 work-poll tick，请求投递约为 125 ms）。一次 Harness 请求有投递和回执两跳，两跳都跨实例时，相对 Trace 约节省 40 ms。
@@ -70,7 +71,7 @@ provider `observe()` 中 3 次读取 Worker 实例发生在 DataAgent provider�
 ## 验证
 
 - `ManagedJdbcTracingFilterTest`：连接池等待、insert、update、select、commit、rollback 的 span 都是活动 span 的子 span，属性符合预期且不含 SQL 文本；`EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(6))` 这类函数内 `FROM` 不会误判表名；失败的语句标记为错误；没有活动 span 时不记录任何 span；未被追踪的批量语句不会拼接批量 SQL，被追踪的批量语句照常记录；`ManagedTelemetryConfiguration` 仅在开启 telemetry 时将 filter 挂载到 `managedAgentDataSource`。
-- `HarnessWorkPollCadenceTest`：轮询保持打开期间，待处理请求查询每个 tick 都执行，需求查询和预备查询每十个 tick 最多执行一次。
+- `HarnessWorkPollCadenceTest`：轮询保持打开期间，待处理请求查询每个 tick 都执行，需求查询和预备查询每十个 tick 最多执行一次；轮询的首次检查阻塞在存储读取上时，tick 仍持续运行。
 - 现有 `HarnessWorkPoll*Test`、`HarnessPoolConnectorTest`、`ManagedTelemetryIntegrationTest` 在新的 tick 和 filter 下通过。
 - 预发：在两个及以上副本下，对比改动前后 `/load` 和 prompt 的「入队 → 投递」与「回执 → 返回」间隔，并确认 SQL span 出现在 `tool-sessions:acquire` 和 `transactions:commit` 之下。
 

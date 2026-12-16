@@ -16,10 +16,16 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 // A request queued on another instance reaches a held poll only through this instance's tick, so the tick reads
@@ -84,5 +90,24 @@ class HarnessWorkPollCadenceTest {
         assertThat(demand).isPositive().isLessThanOrEqualTo(pending / 10);
         assertThat(preparations).isPositive().isLessThanOrEqualTo(pending / 10);
         assertThat(held).isNotDone();
+    }
+
+    @Test
+    void aCheckBlockedInTheStoreDoesNotHoldUpTheTick() throws Exception {
+        when(harness.acceptsWorkPullReoffers("pod-b", "boot-b")).thenReturn(true);
+        var release = new CountDownLatch(1);
+        when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenAnswer(call -> {
+            if (!release.await(5, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("store release timed out");
+            }
+            return List.of();
+        });
+        work.poll("test-token", new HarnessWorkPoll.Poll("pod-b", "boot-b", DIGEST, FEATURES, 1, 20_000, CAPABILITIES));
+
+        try {
+            verify(requests, timeout(2_000).atLeast(20)).findPendingBoots(Set.of("boot-b"), Set.of());
+        } finally {
+            release.countDown();
+        }
     }
 }

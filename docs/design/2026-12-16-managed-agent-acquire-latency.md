@@ -60,6 +60,10 @@ notification channel, and DataAgent-side changes.
   demand count and the unaddressed-preparation probe run every 25th tick
   (250 ms), keeping their current interval, because claims are rarer than
   requests and the demand count scans more of `ma_session`.
+- Every work-poll check, including a poll's first check, the reply-driven
+  preparation refresh, and the rerun of a skipped check, runs on the attempt
+  executor. The tick's single thread only runs the tick, so a store read that
+  blocks one check delays neither the tick nor another poll.
 - The safety rechecks (5 s), the liveness check (500 ms), and every in-process
   wake are unchanged.
 
@@ -144,7 +148,8 @@ there.
   `managedAgentDataSource` only when telemetry is enabled.
 - `HarnessWorkPollCadenceTest`: while a poll is held, the pending-request read
   runs every tick, and the demand and preparation reads run at most once every
-  ten ticks.
+  ten ticks; the tick keeps running while a poll's first check is blocked in
+  the store.
 - Existing `HarnessWorkPoll*Test`, `HarnessPoolConnectorTest`, and
   `ManagedTelemetryIntegrationTest` pass with the new ticks and filter.
 - Pre-production: with two or more replicas, compare the `/load` and prompt
