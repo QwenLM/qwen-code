@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { extractBareModelId } from '../../utils/modelEncoding';
+
 export interface SessionUsageTokens {
   readonly prompt: number;
   readonly candidates: number;
@@ -228,6 +230,12 @@ export function formatCompact(n: number): string {
   return String(n);
 }
 
+/** Whole numbers from 10 tok/s up, one decimal below. */
+export function formatSpeed(speed: number): string {
+  const rounded = speed.toFixed(1);
+  return Number(rounded) >= 10 ? String(Math.round(speed)) : rounded;
+}
+
 function trimZeros(value: string): string {
   return value.replace(/\.?0+$/, '');
 }
@@ -252,6 +260,321 @@ export function outputSpeed(
         generation.totalOutputSpeedTokens ?? 0,
         generation.totalOutputSpeedDurationMs ?? 0,
       );
+}
+
+/** Recent main-conversation timed requests included in the headline speed. */
+export const RECENT_SPEED_SAMPLE_COUNT = 10;
+
+export const LEGACY_MIN_GENERATION_WINDOW_MS = 100;
+
+export interface OutputSpeedReading {
+  /** Headline output speed (tok/s). */
+  speed: number;
+  /** Pure generation-window speed (tok/s, excluding TTFT) over the same recent window. */
+  generationSpeed?: number;
+  /** Session-wide cumulative average speed (tok/s) across all models. */
+  sessionAverageSpeed?: number;
+  /** Average time to first token (ms) over the same population as `speed`. */
+  firstTokenMs?: number;
+  /** Display label of the model that produced `speed`, when scoped to one model. */
+  modelLabel?: string;
+  /** Number of recent main-conversation samples in the window. */
+  sampleCount?: number;
+  /** True when computed from recent main-conversation timingSamples. */
+  isRecent: boolean;
+  /** True when computed from generation-only timing (excludes TTFT). */
+  legacy: boolean;
+}
+
+interface ActiveModelBucket {
+  key: string;
+  label: string;
+  metrics: SessionUsageModelMetrics;
+  legacy: boolean;
+}
+
+function normalizeModelCandidates(currentModel: string | undefined): string[] {
+  const trimmed = currentModel?.trim();
+  if (!trimmed) return [];
+  const base = extractBareModelId(trimmed).trim();
+  return base && base !== trimmed ? [trimmed, base] : [trimmed];
+}
+
+function matchActiveModels(
+  entries: ActiveModelBucket[],
+  currentModel: string | undefined,
+): ActiveModelBucket[] {
+  const candidates = normalizeModelCandidates(currentModel);
+  if (candidates.length === 0) return [];
+  for (const candidate of candidates) {
+    const exact = entries.filter(
+      (entry) => entry.key === candidate || entry.label === candidate,
+    );
+    if (exact.length > 0) return exact;
+  }
+  const base = candidates[candidates.length - 1]!;
+  return entries.filter((entry) => entry.key.startsWith(`${base}::`));
+}
+
+function validMainSamples(
+  samples: readonly SessionUsageTimingSample[] | undefined,
+  legacy: boolean,
+): SessionUsageTimingSample[] {
+  if (!samples || samples.length === 0) return [];
+  return samples.filter((sample) => {
+    if (sample.source || sample.outputTokens <= 0) return false;
+    if (legacy) return sample.generationMs >= LEGACY_MIN_GENERATION_WINDOW_MS;
+    return sample.ttftMs + sample.generationMs > 0;
+  });
+}
+
+function computeRecentWindowReading(
+  samples: readonly SessionUsageTimingSample[],
+  legacy: boolean,
+  modelLabel: string | undefined,
+  sessionAverageSpeed: number | undefined,
+): OutputSpeedReading | undefined {
+  if (samples.length === 0) return undefined;
+  const recent = [...samples]
+    .sort((a, b) => a.at - b.at)
+    .slice(-RECENT_SPEED_SAMPLE_COUNT);
+  let outputSum = 0;
+  let durationMs = 0;
+  let genOutputSum = 0;
+  let genDurationMs = 0;
+  let ttftSumMs = 0;
+  for (const sample of recent) {
+    outputSum += sample.outputTokens;
+    ttftSumMs += sample.ttftMs;
+    durationMs += legacy
+      ? sample.generationMs
+      : sample.ttftMs + sample.generationMs;
+    if (
+      !legacy &&
+      sample.generationMs >= LEGACY_MIN_GENERATION_WINDOW_MS &&
+      sample.outputTokens > 0
+    ) {
+      genOutputSum += sample.outputTokens;
+      genDurationMs += sample.generationMs;
+    }
+  }
+  const speed = tokensPerSecond(outputSum, durationMs);
+  if (speed === undefined) return undefined;
+  const generationSpeed = !legacy
+    ? tokensPerSecond(genOutputSum, genDurationMs)
+    : undefined;
+  return {
+    speed,
+    ...(generationSpeed !== undefined ? { generationSpeed } : {}),
+    ...(sessionAverageSpeed !== undefined ? { sessionAverageSpeed } : {}),
+    firstTokenMs: ttftSumMs / recent.length,
+    ...(modelLabel ? { modelLabel } : {}),
+    sampleCount: recent.length,
+    isRecent: true,
+    legacy,
+  };
+}
+
+function combinedModelGenerationSpeed(
+  buckets: ActiveModelBucket[],
+): { speed: number; legacy: boolean; firstTokenMs?: number } | undefined {
+  let legacy = false;
+  let timedRequests = 0;
+  let totalTtftMs = 0;
+  let totalGenerationDurationMs = 0;
+  let totalThroughputOutputTokens = 0;
+  let totalOutputSpeedTokens = 0;
+  let totalOutputSpeedDurationMs = 0;
+  for (const bucket of buckets) {
+    const g = bucket.metrics.generation;
+    if (!g) continue;
+    if (bucket.legacy) legacy = true;
+    timedRequests += g.timedRequests;
+    totalTtftMs += g.totalTtftMs;
+    totalGenerationDurationMs += g.totalGenerationDurationMs;
+    totalThroughputOutputTokens += g.totalThroughputOutputTokens;
+    totalOutputSpeedTokens += g.totalOutputSpeedTokens ?? 0;
+    totalOutputSpeedDurationMs += g.totalOutputSpeedDurationMs ?? 0;
+  }
+  if (timedRequests <= 0) return undefined;
+  const speed = outputSpeed(
+    {
+      timedRequests,
+      totalTtftMs,
+      totalGenerationDurationMs,
+      totalThroughputOutputTokens,
+      totalOutputSpeedTokens,
+      totalOutputSpeedDurationMs,
+    },
+    legacy,
+  );
+  return speed !== undefined
+    ? { speed, legacy, firstTokenMs: totalTtftMs / timedRequests }
+    : undefined;
+}
+
+/**
+ * Resolves the headline output speed shared by ComposerUsageStats and
+ * TokenUsagePanel:
+ *   1. Recent main-conversation samples (last 10) for the active model.
+ *   2. Cumulative generation speed for the active model when no samples exist.
+ *   3. Recent main-conversation samples for the most recently active main model.
+ *   4. Session-wide cumulative output speed fallback.
+ */
+export function resolvePrimaryOutputSpeed(
+  status: SessionUsageStatsSnapshot,
+  totals: SessionUsageTotals,
+  currentModel?: string,
+): OutputSpeedReading | undefined {
+  const sessionAverageSpeed = outputSpeed(
+    totals.generation,
+    totals.legacySpeed,
+  );
+  const activeEntries: ActiveModelBucket[] = Object.entries(status.models)
+    .filter(([, metrics]) => metrics.api.totalRequests > 0)
+    .map(([key, metrics]) => ({
+      key,
+      label: metrics.label ?? key,
+      metrics,
+      legacy: metrics.generation
+        ? isLegacySpeed(metrics.generation)
+        : totals.legacySpeed,
+    }));
+
+  const matched = matchActiveModels(activeEntries, currentModel);
+  if (matched.length > 0) {
+    const matchedLegacy = matched.some((entry) => entry.legacy);
+    const matchedSamples = matched.flatMap((entry) =>
+      validMainSamples(entry.metrics.timingSamples, matchedLegacy),
+    );
+    const label =
+      matched.length === 1
+        ? matched[0]!.label
+        : (normalizeModelCandidates(currentModel).at(-1) ?? matched[0]!.label);
+    const recentReading = computeRecentWindowReading(
+      matchedSamples,
+      matchedLegacy,
+      label,
+      sessionAverageSpeed,
+    );
+    if (recentReading) return recentReading;
+
+    const cumulative = combinedModelGenerationSpeed(matched);
+    if (cumulative) {
+      return {
+        speed: cumulative.speed,
+        ...(sessionAverageSpeed !== undefined ? { sessionAverageSpeed } : {}),
+        ...(cumulative.firstTokenMs !== undefined
+          ? { firstTokenMs: cumulative.firstTokenMs }
+          : {}),
+        modelLabel: label,
+        isRecent: false,
+        legacy: cumulative.legacy,
+      };
+    }
+  }
+
+  const latestMainModel = activeEntries
+    .map((entry) => {
+      const samples = validMainSamples(
+        entry.metrics.timingSamples,
+        entry.legacy,
+      );
+      if (samples.length === 0) return undefined;
+      const latestAt = samples.reduce(
+        (max, sample) => (sample.at > max ? sample.at : max),
+        samples[0]!.at,
+      );
+      return { entry, samples, latestAt };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== undefined)
+    .sort(
+      (a, b) =>
+        b.latestAt - a.latestAt ||
+        totalTokens(b.entry.metrics.tokens) -
+          totalTokens(a.entry.metrics.tokens) ||
+        a.entry.key.localeCompare(b.entry.key),
+    )[0];
+
+  if (latestMainModel) {
+    const syntheticBucket =
+      latestMainModel.entry.label === latestMainModel.entry.key &&
+      (latestMainModel.entry.key === 'totals' ||
+        latestMainModel.entry.key === 'overflow');
+    const recentReading = computeRecentWindowReading(
+      latestMainModel.samples,
+      latestMainModel.entry.legacy,
+      syntheticBucket ? undefined : latestMainModel.entry.label,
+      sessionAverageSpeed,
+    );
+    if (recentReading) return recentReading;
+  }
+
+  if (sessionAverageSpeed === undefined) return undefined;
+  return {
+    speed: sessionAverageSpeed,
+    sessionAverageSpeed,
+    ...(totals.generation.timedRequests > 0
+      ? {
+          firstTokenMs:
+            totals.generation.totalTtftMs / totals.generation.timedRequests,
+        }
+      : {}),
+    isRecent: false,
+    legacy: totals.legacySpeed,
+  };
+}
+
+export function formatOutputSpeedTooltip(
+  reading: OutputSpeedReading | undefined,
+  formatRate: (rate: number) => string,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string | undefined {
+  if (!reading) return undefined;
+  if (!reading.isRecent && !reading.modelLabel) return undefined;
+  const formattedSpeed = t('tokenUsage.tokensPerSecond', {
+    rate: formatRate(reading.speed),
+  });
+  const headline = reading.isRecent
+    ? t(
+        reading.legacy
+          ? 'tokenUsage.bar.speedRecentGeneration'
+          : 'tokenUsage.bar.speedRecentEffective',
+        {
+          model: reading.modelLabel ?? '',
+          count: reading.sampleCount ?? 0,
+          speed: formattedSpeed,
+        },
+      )
+    : t(
+        reading.legacy
+          ? 'tokenUsage.bar.speedModelGeneration'
+          : 'tokenUsage.bar.speedModelEffective',
+        {
+          model: reading.modelLabel ?? '',
+          speed: formattedSpeed,
+        },
+      );
+  const extras: string[] = [];
+  if (!reading.legacy && reading.generationSpeed !== undefined) {
+    extras.push(
+      t('tokenUsage.bar.speedGenDetail', {
+        speed: t('tokenUsage.tokensPerSecond', {
+          rate: formatRate(reading.generationSpeed),
+        }),
+      }),
+    );
+  }
+  if (reading.sessionAverageSpeed !== undefined) {
+    extras.push(
+      t('tokenUsage.bar.speedSessionAvg', {
+        speed: t('tokenUsage.tokensPerSecond', {
+          rate: formatRate(reading.sessionAverageSpeed),
+        }),
+      }),
+    );
+  }
+  return extras.length > 0 ? `${headline} · ${extras.join(' · ')}` : headline;
 }
 
 export interface SessionUsageTotals {

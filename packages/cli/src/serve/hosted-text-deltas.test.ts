@@ -825,4 +825,84 @@ describe('HostedTextDeltaStream ephemeral buffer mode', () => {
       await session.close();
     }
   });
+
+  it('streams ephemeral thought and text chunks separately, wakes on each first chunk, and retracts thought-only messages', async () => {
+    const session = await openSession(root);
+    try {
+      const onFirstDelta = vi.fn();
+      const buffer = new HostedPromptDeltaBuffer();
+      const stream = new HostedTextDeltaStream(
+        session,
+        'turn-1',
+        onFirstDelta,
+        buffer,
+      );
+
+      await stream.thought('Plan: ');
+      expect(onFirstDelta).toHaveBeenCalledTimes(1);
+
+      // Buffered continuation thought chunk does not merge into the subsequent text chunk.
+      await stream.thought('step 2');
+      await stream.delta('Answer!');
+      expect(onFirstDelta).toHaveBeenCalledTimes(2);
+      const messageId = await stream.takeMessageId();
+      expect(messageId).toBeDefined();
+      expect(buffer.hasStreamedMessage(messageId!)).toBe(true);
+
+      const items = buffer.unacknowledged(0, 0);
+      expect(
+        items.map((item) => ({
+          kind: item.kind,
+          text: item.text,
+          messageId: item.messageId,
+        })),
+      ).toEqual([
+        { kind: 'thought', text: 'Plan: ', messageId },
+        { kind: 'thought', text: 'step 2', messageId },
+        { kind: 'text', text: 'Answer!', messageId },
+      ]);
+
+      // A thought-only message does not mark visible text as streamed, and retracts cleanly.
+      await stream.thought('orphaned reasoning');
+      expect(onFirstDelta).toHaveBeenCalledTimes(3);
+      const pending = buffer.unacknowledged(items.at(-1)!.deltaSeq, 0);
+      expect(pending).toHaveLength(1);
+      const orphanId = pending[0]!.messageId;
+      expect(orphanId).not.toBe(messageId);
+      expect(buffer.hasStreamedMessage(orphanId)).toBe(false);
+
+      await stream.retract();
+      expect(buffer.unacknowledged(items.at(-1)!.deltaSeq, 0)).toEqual([]);
+      const retractions = session.authority
+        .eventsInSequenceRange(1, session.authority.committedSequence)
+        .filter((event) => event.kind === 'message.retracted');
+      expect(retractions).toHaveLength(1);
+      expect(retractions[0]!.payload['messageId']).toBe(orphanId);
+
+      // Zero durable message.delta records were committed.
+      expect(
+        session.authority
+          .eventsInSequenceRange(1, session.authority.committedSequence)
+          .filter((event) => event.kind === 'message.delta'),
+      ).toHaveLength(0);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('skips thought chunks without writing durable message.delta when ephemeral buffering is disabled', async () => {
+    const session = await openSession(root);
+    try {
+      const stream = new HostedTextDeltaStream(session, 'turn-1');
+      await stream.thought('private reasoning');
+      expect(await stream.takeMessageId()).toBeUndefined();
+      expect(
+        session.authority
+          .eventsInSequenceRange(1, session.authority.committedSequence)
+          .filter((event) => event.kind === 'message.delta'),
+      ).toHaveLength(0);
+    } finally {
+      await session.close();
+    }
+  });
 });

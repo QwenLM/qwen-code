@@ -8,7 +8,10 @@ import yargs from 'yargs';
 import type { Argv } from 'yargs';
 import { addCommand } from './add.js';
 import { runCliEntry } from '../../cli.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import type { Mock } from 'vitest';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -43,8 +46,10 @@ vi.mock('os', async (importOriginal) => {
   };
 });
 
-vi.mock('../../config/settings.js', async () => {
-  const actual = await vi.importActual('../../config/settings.js');
+vi.mock('@qwen-code/settings/config/settings.js', async () => {
+  const actual = await vi.importActual(
+    '@qwen-code/settings/config/settings.js',
+  );
   return {
     ...actual,
     loadSettings: vi.fn(),

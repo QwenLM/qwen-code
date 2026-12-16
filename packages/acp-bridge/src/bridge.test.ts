@@ -5451,13 +5451,16 @@ describe('createAcpSessionBridge', () => {
     await expect(
       bridge.getSessionTasksStatus(session.sessionId, {
         includeWorkflows: true,
+        includeMonitorEvents: true,
       }),
     ).resolves.toMatchObject({
       sessionId: session.sessionId,
       tasks: [],
     });
     await expect(
-      bridge.getSessionTaskRuntime(session.sessionId, 'bg_1'),
+      bridge.getSessionTaskRuntime(session.sessionId, 'bg_1', {
+        tailBytes: 65536,
+      }),
     ).resolves.toMatchObject({
       sessionId: session.sessionId,
       taskId: 'bg_1',
@@ -5510,6 +5513,12 @@ describe('createAcpSessionBridge', () => {
     expect(handles[0]?.agent.extMethodCalls[2]?.params).toMatchObject({
       sessionId: session.sessionId,
       includeWorkflows: true,
+      includeMonitorEvents: true,
+    });
+    expect(handles[0]?.agent.extMethodCalls[3]?.params).toMatchObject({
+      sessionId: session.sessionId,
+      taskId: 'bg_1',
+      tailBytes: 65536,
     });
 
     await bridge.shutdown();
@@ -15705,40 +15714,57 @@ describe('createAcpSessionBridge', () => {
       }
     });
 
-    it('broadcasts prompt_cancelled with originator attribution on cancelSession', async () => {
-      // Cross-client sync: a cancel must surface as a first-class event
-      // so peer subscribers don't have to infer it from the absence of
-      // further agent chunks.
-      const factory: ChannelFactory = async () =>
-        makeChannel({ promptImpl: () => ({ stopReason: 'end_turn' }) }).channel;
-      const bridge = makeBridge({ channelFactory: factory });
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    it.each([undefined, 'interrupted', 'user'])(
+      'broadcasts prompt_cancelled with originator attribution on cancelSession (%s)',
+      async (reason) => {
+        // Cross-client sync: a cancel must surface as a first-class event
+        // so peer subscribers don't have to infer it from the absence of
+        // further agent chunks.
+        const factory: ChannelFactory = async () =>
+          makeChannel({ promptImpl: () => ({ stopReason: 'end_turn' }) })
+            .channel;
+        const bridge = makeBridge({ channelFactory: factory });
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
 
-      const abort = new AbortController();
-      const iter = bridge.subscribeEvents(session.sessionId, {
-        signal: abort.signal,
-      });
-      const firstCancel = (async () => {
-        for await (const e of iter) {
-          if (e.type === 'prompt_cancelled') return e;
-        }
-        throw new Error('no prompt_cancelled observed');
-      })();
+        const abort = new AbortController();
+        const iter = bridge.subscribeEvents(session.sessionId, {
+          signal: abort.signal,
+        });
+        const firstCancel = (async () => {
+          for await (const e of iter) {
+            if (e.type === 'prompt_cancelled') return e;
+          }
+          throw new Error('no prompt_cancelled observed');
+        })();
 
-      await bridge.cancelSession(session.sessionId, undefined, {
-        clientId: session.clientId,
-      });
+        await bridge.cancelSession(
+          session.sessionId,
+          reason
+            ? {
+                sessionId: session.sessionId,
+                _meta: { 'qwen.cancelReason': reason },
+              }
+            : undefined,
+          {
+            clientId: session.clientId,
+          },
+        );
 
-      const evt = await firstCancel;
-      expect(evt.type).toBe('prompt_cancelled');
-      expect((evt.data as { sessionId: string }).sessionId).toBe(
-        session.sessionId,
-      );
-      expect(evt.originatorClientId).toBe(session.clientId);
+        const evt = await firstCancel;
+        expect(evt.type).toBe('prompt_cancelled');
+        expect((evt.data as { sessionId: string }).sessionId).toBe(
+          session.sessionId,
+        );
+        expect(evt.data).toEqual({
+          sessionId: session.sessionId,
+          ...(reason === 'user' ? { reason } : {}),
+        });
+        expect(evt.originatorClientId).toBe(session.clientId);
 
-      abort.abort();
-      await bridge.shutdown();
-    });
+        abort.abort();
+        await bridge.shutdown();
+      },
+    );
 
     it('deduplicates repeated cancellation broadcasts while idle', async () => {
       const events: BridgeEvent[] = [];
@@ -17604,6 +17630,11 @@ describe('createAcpSessionBridge', () => {
 
   describe('turn_complete promptCancelled', () => {
     it.each([
+      [
+        'cancelled',
+        { cancelledAt: 4_500, elapsedMs: 3_500, reason: 'user' },
+        true,
+      ],
       ['cancelled', { cancelledAt: 4_500, elapsedMs: 3_500 }, true],
       ['end_turn', { cancelledAt: 4_500, elapsedMs: 3_500 }, false],
       ['cancelled', { cancelledAt: NaN, elapsedMs: 3_500 }, false],
@@ -18536,6 +18567,10 @@ describe('createAcpSessionBridge', () => {
 
       // Cancel was forwarded to the agent.
       expect(handle.agent.cancelCalls.length).toBeGreaterThanOrEqual(1);
+      expect(events.find((e) => e.type === 'prompt_cancelled')?.data).toEqual({
+        sessionId: session.sessionId,
+        reason: 'user',
+      });
 
       // A pending_prompt_completed event with state 'removed' was published.
       const completedEvents = events.filter(

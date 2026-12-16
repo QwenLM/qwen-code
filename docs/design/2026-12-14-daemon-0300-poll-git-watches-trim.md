@@ -2,7 +2,7 @@
 
 [English](2026-12-14-daemon-0300-poll-git-watches-trim.md) | [简体中文](2026-12-14-daemon-0300-poll-git-watches-trim.zh-CN.md)
 
-Status: Proposed (implemented in this PR)
+Status: Implemented and merged in [#20495](https://github.com/QwenLM/qwen-code/pull/20495) (`ef1ea8aed4ac`).
 Date: 2026-12-14
 Baseline: `d5c5d3df46279bb0c850eea74b6e5ce154845d1e`
 

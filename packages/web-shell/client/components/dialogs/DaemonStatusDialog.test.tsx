@@ -375,7 +375,10 @@ describe('DaemonStatusDialog', () => {
     // Fired in the background on open (range-independent server-side), before
     // the operator ever clicks the Usage tab.
     expect(usagePrefetch).toHaveBeenCalledTimes(1);
-    expect(usagePrefetch).toHaveBeenCalledWith({ range: 'today' });
+    expect(usagePrefetch).toHaveBeenCalledWith({
+      range: 'today',
+      heatmapDays: 365,
+    });
 
     // A real re-render (switching tabs) must not re-fire it: the effect deps
     // are stable for the life of the connection target.
@@ -2037,12 +2040,23 @@ describe('DaemonStatusDialog', () => {
       '[data-overload-metric="event-loop-lag"]',
     );
     expect(loadRatioTile?.textContent).toContain('0.39');
-    expect(loadRatioTile?.textContent).toContain('≥ 3.5');
-    expect(loadRatioTile?.textContent).toContain('< 1.5 或 p99 < 120 ms');
-    expect(loadRatioTile?.textContent).toContain('连续 4 次采样（约 8 秒）');
     expect(eventLoopTile?.textContent).toContain('1102 ms');
-    expect(eventLoopTile?.textContent).toContain('≥ 1500 ms');
-    expect(eventLoopTile?.textContent).toContain('连续 4 次采样（约 8 秒）');
+    for (const [tile, expected] of [
+      [
+        loadRatioTile,
+        '触发 ≥ 3.5 (p99 ≥ 300 ms) · 恢复 < 1.5 或 p99 < 120 ms · 需连续 4 次采样（约 8 秒）',
+      ],
+      [
+        eventLoopTile,
+        '触发 ≥ 1500 ms · 恢复 < 300 ms · 需连续 4 次采样（约 8 秒）',
+      ],
+    ] as const) {
+      const lines = Array.from(
+        tile!.querySelectorAll('span'),
+        (line) => line.textContent,
+      );
+      expect(lines.filter((line) => line === expected)).toEqual([expected]);
+    }
     expect(cardText).toContain('GET /workspaces/:workspace/autofix-pr/watches');
     expect(cardText).toContain('2271 ms');
     expect(cardText).toContain('825 ms');

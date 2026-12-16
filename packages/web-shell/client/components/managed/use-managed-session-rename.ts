@@ -31,11 +31,7 @@ export function useManagedSessionRename(
   const currentTarget =
     target.current?.sessionId === sessionId ? summary : target.current;
   const supportsRename = (session: ManagedAgentSessionSummary | undefined) =>
-    Boolean(
-      interactive &&
-        provider.renameSession &&
-        session?.capabilities.canRename === true,
-    );
+    Boolean(provider.renameSession && session?.capabilities.canRename === true);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -47,7 +43,11 @@ export function useManagedSessionRename(
   }, [provider, clientId, sessionId]);
 
   return {
-    supported: summary?.sessionId === sessionId && supportsRename(summary),
+    supported:
+      interactive &&
+      summary?.sessionId === sessionId &&
+      supportsRename(summary),
+    canRename: supportsRename,
     editor: supportsRename(currentTarget) ? editor : undefined,
     open(session = summary) {
       if (supportsRename(session) && session && !intent.current?.busy) {

@@ -77,6 +77,93 @@ export const TRAJECTORY_TRANSCRIPT = {
   hasMore: false,
 };
 
+const STATS_MODEL_KEY = 'managed-trajectory-model';
+
+function statsBucket(requestsTotal: number) {
+  const empty = requestsTotal === 0;
+  return {
+    requests: {
+      total: requestsTotal,
+      success: requestsTotal,
+      error: 0,
+      cancelled: 0,
+      interrupted: 0,
+    },
+    tokens: empty
+      ? { prompt: 0, candidates: 0, total: 0, cached: 0, thoughts: 0 }
+      : { prompt: 120, candidates: 30, total: 150, cached: 0, thoughts: 0 },
+    usageKnown: empty
+      ? { prompt: 0, candidates: 0, total: 0, cached: 0, thoughts: 0 }
+      : { prompt: 1, candidates: 1, total: 1, cached: 0, thoughts: 0 },
+    latencyMs: empty ? 0 : 700,
+    timing: empty
+      ? {
+          ttftCount: 0,
+          totalTtftMs: 0,
+          generationCount: 0,
+          totalGenerationMs: 0,
+          throughputOutputTokens: 0,
+        }
+      : {
+          ttftCount: 1,
+          totalTtftMs: 200,
+          generationCount: 1,
+          totalGenerationMs: 500,
+          throughputOutputTokens: 30,
+        },
+    failures: { http: 0, transport: 0, timeout: 0, other: 0 },
+    backoffRetries: 0,
+  };
+}
+
+const STATS_MAIN = statsBucket(1);
+const STATS_EMPTY = statsBucket(0);
+
+export const TRAJECTORY_STATS = {
+  schemaVersion: 1,
+  sessionId: 's1',
+  availability: 'available',
+  statistics: {
+    version: 1,
+    snapshotRevision: 1,
+    observedAt: BASE + 5200,
+    coverage: { gaps: [] },
+    totals: STATS_MAIN,
+    sources: {
+      main: STATS_MAIN,
+      hook: STATS_EMPTY,
+      compression: STATS_EMPTY,
+    },
+    models: [
+      {
+        key: STATS_MODEL_KEY,
+        name: 'qwen-test-model',
+        nameTruncated: false,
+        metrics: STATS_MAIN,
+      },
+    ],
+    overflow: STATS_EMPTY,
+    modelBreakdownOmitted: false,
+    recent: [
+      {
+        executionId: 'req-1',
+        source: 'main',
+        modelKey: STATS_MODEL_KEY,
+        at: BASE + 1800,
+        outcome: 'success',
+        durationMs: 700,
+        ttftMs: 200,
+        generationMs: 500,
+        outputTokens: 30,
+        failureKind: null,
+        statusCode: null,
+        backoffRetryOrdinal: 0,
+      },
+    ],
+    samplesTruncated: false,
+  },
+};
+
 function measuredInvocation(callId: string, toolName: string): Invocation {
   return {
     invocationId: `inv-${callId}`,
@@ -154,6 +241,8 @@ export async function routeManagedTrajectoryApi(page: Page) {
       return route.fulfill({ json: TRAJECTORY_TRANSCRIPT });
     if (path.endsWith('/session-activity/query'))
       return route.fulfill({ json: TRAJECTORY_ACTIVITY });
+    if (path.endsWith('/session-stats/query'))
+      return route.fulfill({ json: TRAJECTORY_STATS });
     if (path.endsWith('/events/stream'))
       return route.fulfill({
         contentType: 'text/event-stream',

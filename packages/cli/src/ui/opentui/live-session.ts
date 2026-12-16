@@ -1605,6 +1605,9 @@ async function* runLivePromptEvents(
             id: callId,
             tool: c.request.name,
             title: c.confirmationDetails.title,
+            ...(c.confirmationDetails.type !== undefined
+              ? { confirmType: c.confirmationDetails.type }
+              : {}),
           });
           options?.onWaitingCall?.({
             callId,
