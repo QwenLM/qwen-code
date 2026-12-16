@@ -181,7 +181,7 @@ if (existsSync(typesDir)) {
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/\/\/.*$/gm, '');
     for (const [, specifier] of source.matchAll(
-      /(?:from|import)\s*\(?\s*['"]([^'"]+)['"]/g,
+      /(?<!['"\w])(?:(?:from|import)\s+|import\s*\(\s*)['"]([^'"]+)['"]/g,
     )) {
       if (specifier.startsWith('.') || isBuiltin(specifier)) continue;
       const dependency = specifier.startsWith('@')

@@ -120,6 +120,24 @@ describe('web-shell publish artifact verifier', () => {
     });
     expect(result.status).toBe(0);
   });
+
+  it('ignores string literal union members such as import and from', () => {
+    const result = runVerifier((fixture) => {
+      declarePackage(fixture, { '.': './dist/index.js' });
+      write(fixture, 'dist/index.js', 'export {};');
+      write(
+        fixture,
+        'dist/types/index.d.ts',
+        `export type LocalWorkspaceManagedActionState =
+           | 'open'
+           | 'import'
+           | 'importing';
+         export type TransferDirection = 'to' | 'from';`,
+      );
+    });
+    expect(result.status).toBe(0);
+  });
+
   it('refuses bundled dependency notices excluded from the npm package', () => {
     const result = runVerifier((fixture) => {
       write(fixture, 'NOTICES.txt', 'Bundled dependency licenses');
