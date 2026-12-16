@@ -3154,6 +3154,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Delete "${v?.['name'] ?? ''}"? This cannot be undone.`,
   'sidebar.clients': (v) => `${v?.count ?? 0} client(s)`,
   'sidebar.running': 'Running',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `Retrying (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': 'Active work',
   'sidebar.activityUnknown': 'Background activity unknown',
   'sidebar.waitingForApproval': 'Waiting for approval',

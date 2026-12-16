@@ -7,6 +7,7 @@
 import type {
   DaemonSessionGroupPresetColor,
   DaemonSessionPrInfo,
+  DaemonSessionRetryStatus,
   DaemonSessionSummary,
   DaemonStatusReportSession,
 } from '@qwen-code/sdk/daemon';
@@ -82,9 +83,17 @@ export interface SessionCard {
   pendingPromptCount: number;
   /** True when the session is loaded in daemon memory (holds RAM / ACP slot). */
   isLive: boolean;
+  /** Live model-retry backoff state; present only while waiting to retry. */
+  retryStatus?: DaemonSessionRetryStatus;
   prSummary?: OverviewPrSummary;
   hasPrNeedsAction: boolean;
   hasPrMergedPendingCleanup: boolean;
+}
+
+export function isRetryingCard(
+  card: Pick<SessionCard, 'status' | 'retryStatus'>,
+): boolean {
+  return card.status === 'running' && card.retryStatus !== undefined;
 }
 
 export type SessionIdentity = Pick<SessionCard, 'sessionId' | 'workspaceCwd'>;
@@ -427,6 +436,7 @@ export function deriveSessionCards(
       hasRunningBackgroundTasks: session.hasRunningBackgroundTasks === true,
       pendingPromptCount,
       isLive: isSessionLive(session, statusSession),
+      ...(session.retryStatus ? { retryStatus: session.retryStatus } : {}),
       ...prDerived,
     };
   });

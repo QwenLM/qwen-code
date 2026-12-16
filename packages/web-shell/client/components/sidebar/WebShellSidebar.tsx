@@ -254,6 +254,7 @@ import {
   SessionDetailsContent,
   SessionDetailsTooltip,
 } from './SessionDetailsTooltip';
+import { formatRetryStatusLabel } from './retry-status-label';
 import {
   isNarrowSidebarColumn,
   isUltraNarrowSidebarHost,
@@ -7505,11 +7506,6 @@ export function WebShellSidebar({
       // dot. The busy marker must not be: it is the only place left that can
       // still say this row is running background work.
       const backgroundTasks = session.hasRunningBackgroundTasks === true;
-      const busyLabel = backgroundRunning
-        ? t('background.running')
-        : sessionWorkActive
-          ? t('sidebar.activeWork')
-          : t('sidebar.running');
       const needsUserInput =
         !session.isWaitingForPermission && session.isWaitingForUserQuestion;
       const attention = session.isWaitingForPermission
@@ -7523,6 +7519,22 @@ export function WebShellSidebar({
               short: t('sidebar.userInputNeededShort'),
             }
           : null;
+      const retryLabel = session.retryStatus
+        ? formatRetryStatusLabel(session.retryStatus, t)
+        : undefined;
+      const retrying =
+        Boolean(session.retryStatus) &&
+        session.hasActivePrompt &&
+        !completedUnread &&
+        !attention;
+      const busyLabel =
+        retrying && retryLabel
+          ? retryLabel
+          : backgroundRunning
+            ? t('background.running')
+            : sessionWorkActive
+              ? t('sidebar.activeWork')
+              : t('sidebar.running');
       // Persisted cut-off hint: only while nothing live owns the turn, so a
       // running or attention session never shows it. backgroundTurn is
       // checked alongside backgroundRunning because a notification turn can
@@ -7697,7 +7709,23 @@ export function WebShellSidebar({
                   title={t('background.running')}
                 />
               )}
-              {!liveStarting && session.hasActivePrompt && !completedUnread ? (
+              {!liveStarting && retrying && retryLabel ? (
+                <span
+                  className={cx(
+                    styles.sessionStatusDot,
+                    styles.sessionStatusDotRetrying,
+                  )}
+                  data-web-shell-session-retrying
+                  data-status="retrying"
+                  role="img"
+                  aria-label={retryLabel}
+                  title={retryLabel}
+                />
+              ) : null}
+              {!liveStarting &&
+              session.hasActivePrompt &&
+              !completedUnread &&
+              !retrying ? (
                 <span
                   className={cx(
                     styles.sessionStatusDot,

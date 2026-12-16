@@ -2960,6 +2960,10 @@ export const ZH_TW: Record<string, MessageValue> = {
     `確定刪除“${v?.name ?? ''}”嗎？刪除後不可恢復。`,
   'sidebar.clients': (v) => `${v?.count ?? 0} 個客戶端`,
   'sidebar.running': '執行中',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `重試中 (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': '有活動任務',
   'sidebar.activityUnknown': '後臺活動狀態未知',
   'sidebar.waitingForApproval': '等待批准',

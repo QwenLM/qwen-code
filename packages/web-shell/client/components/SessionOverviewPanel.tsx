@@ -43,18 +43,15 @@ import {
   type SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
 import {
-  AlertCircleIcon,
   ArchiveIcon,
   ArrowUpDownIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  CircleHelpIcon,
   CornerDownRightIcon,
   GitPullRequestIcon,
   InfoIcon,
   LayersIcon,
   PowerOffIcon,
-  ShieldQuestionIcon,
   DownloadIcon,
   FunnelIcon,
   PencilIcon,
@@ -156,6 +153,7 @@ import {
 import {
   OverviewGroupBadges,
   OverviewMobileProgressStrip,
+  OverviewRowStatusCue,
   OverviewStatusCell,
 } from './overview/OverviewProgressBadges';
 import { OverviewSidePanelToggle } from './overview/OverviewSideSessionPane';
@@ -910,6 +908,7 @@ function SessionOverviewPanelInner({
           hasTurnError: card.status === 'error',
           isWaitingForPermission: card.status === 'needsApproval',
           isWaitingForUserQuestion: card.status === 'askUserQuestion',
+          ...(card.retryStatus ? { retryStatus: card.retryStatus } : {}),
         },
         // A standalone row's cwd is the daemon's internal Conversations root,
         // a routing detail that must not be shown as a project — the sidebar
@@ -2100,38 +2099,7 @@ function SessionOverviewPanelInner({
                   </form>
                 ) : (
                   <div className="flex min-w-0 flex-1 items-center gap-1 px-1 font-semibold text-current">
-                    {card.status !== 'idle' && (
-                      <span
-                        className={cx(
-                          'inline-flex shrink-0',
-                          card.status === 'error'
-                            ? styles.errorText
-                            : styles.attention,
-                        )}
-                        data-web-shell-session-status-cue={card.status}
-                        aria-hidden="true"
-                        title={t(`sessionsOverview.status.${card.status}`)}
-                      >
-                        {card.status === 'running' ? (
-                          <span className={styles.loading} aria-hidden="true" />
-                        ) : card.status === 'needsApproval' ? (
-                          <ShieldQuestionIcon
-                            className="size-3.5"
-                            aria-hidden="true"
-                          />
-                        ) : card.status === 'error' ? (
-                          <AlertCircleIcon
-                            className="size-3.5"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <CircleHelpIcon
-                            className="size-3.5"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </span>
-                    )}
+                    <OverviewRowStatusCue card={card} t={t} />
                     <SessionDetailsTooltip {...sessionDetailsProps(card)}>
                       <button
                         type="button"

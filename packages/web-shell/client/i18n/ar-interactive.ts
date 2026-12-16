@@ -2555,6 +2555,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
       `${v?.['count']} عميل`,
     ),
   'sidebar.running': 'قيد التشغيل',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `إعادة المحاولة (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': 'عمل نشط',
   'sidebar.activityUnknown': 'نشاط الخلفية غير معروف',
   'sidebar.waitingForApproval': 'في انتظار الموافقة',
