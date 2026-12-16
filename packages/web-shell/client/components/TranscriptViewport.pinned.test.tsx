@@ -120,6 +120,13 @@ function navigation(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const frames = new Map<number, FrameRequestCallback>();
+function flushFrame() {
+  const pending = [...frames.values()];
+  frames.clear();
+  act(() => pending.forEach((callback) => callback(0)));
+}
+
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 
@@ -131,10 +138,12 @@ beforeEach(() => {
   observed.railFollow = undefined;
   observed.retry = vi.fn();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  let frameId = 0;
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-    callback(0);
-    return 1;
+    frames.set(++frameId, callback);
+    return frameId;
   });
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
     function (this: HTMLElement) {
       return {
@@ -146,6 +155,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root?.unmount());
+  frames.clear();
   root = undefined;
   container?.remove();
   vi.restoreAllMocks();
@@ -167,6 +177,7 @@ function renderViewport(props: Partial<MessageListProps> = {}, pinned = true) {
       />,
     ),
   );
+  flushFrame();
 }
 const pinnedText = () =>
   container!.querySelector('[data-pinned-turn-prompt]')?.textContent ??
@@ -309,16 +320,42 @@ describe('TranscriptViewport pinned prompt', () => {
     expect(pinnedText()).toBeUndefined();
   });
 
-  it('does not take the collapse row of a turn for its prompt row', () => {
+  it.each(['tc', 'outputs'])(
+    'does not take a %s row for the prompt row',
+    (kind) => {
+      observed.rows = [
+        { id: 'prompt-1', top: -50, bottom: -10 },
+        { id: 'prompt-1', key: `${kind}:prompt-1`, top: -10, bottom: 30 },
+        { id: 'output-1b', top: 30, bottom: 300 },
+      ];
+      renderViewport();
+      expect(
+        container!.querySelectorAll(
+          `[data-message-row-key="${kind}:prompt-1"]`,
+        ),
+      ).toHaveLength(1);
+      expect(pinnedText()).toBe('Second prompt');
+    },
+  );
+
+  it('updates after another scroll frame while the index is loading', () => {
+    observed.navigation = navigation({ mode: 'loading' });
     observed.rows = [
-      { id: 'prompt-1', top: -50, bottom: -10 },
-      { id: 'prompt-1', key: 'tc:prompt-1', top: -10, bottom: 30 },
-      { id: 'output-1b', top: 30, bottom: 300 },
+      { id: 'output-0b', top: -10, bottom: 200 },
+      { id: 'output-1a', top: 200, bottom: 300 },
     ];
     renderViewport();
-    expect(
-      container!.querySelectorAll('[data-message-row-key="tc:prompt-1"]'),
-    ).toHaveLength(1);
+    expect(pinnedText()).toBe('First prompt');
+    const list = container!.querySelector('[data-web-shell-message-list]')!;
+    const [first, second] = list.querySelectorAll<HTMLElement>(
+      '[data-source-block-ids]',
+    );
+    first!.dataset.bottom = '50';
+    second!.dataset.top = '50';
+    act(() => {
+      list.dispatchEvent(new Event('scroll'));
+    });
+    flushFrame();
     expect(pinnedText()).toBe('Second prompt');
   });
 

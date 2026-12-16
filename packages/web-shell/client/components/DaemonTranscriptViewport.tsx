@@ -350,16 +350,18 @@ const DaemonSessionTranscriptViewport = forwardRef<
         : next,
     );
   }, [readFollow, navigationVisible, pinnedPrompt]);
+  const updateFollowRef = useRef(updateFollow);
+  updateFollowRef.current = updateFollow;
   const scheduleFollow = useCallback(() => {
     if (followFrame.current !== undefined) return;
     followFrame.current = requestAnimationFrame(() => {
       followFrame.current = undefined;
-      if (!restoring.current) updateFollow();
+      if (!restoring.current) updateFollowRef.current();
     });
-  }, [updateFollow]);
+  }, []);
   useLayoutEffect(() => {
     scheduleFollow();
-  }, [scheduleFollow, messages, blockOrdinal]);
+  }, [scheduleFollow, updateFollow]);
   useLayoutEffect(() => {
     const scroll = scroller();
     if (!scroll || typeof ResizeObserver === 'undefined') return;
@@ -367,8 +369,6 @@ const DaemonSessionTranscriptViewport = forwardRef<
     observer.observe(scroll);
     return () => observer.disconnect();
   }, [scheduleFollow, scroller, viewKey]);
-  const updateFollowRef = useRef(updateFollow);
-  updateFollowRef.current = updateFollow;
   useLayoutEffect(
     () => () => {
       if (followFrame.current !== undefined)

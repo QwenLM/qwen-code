@@ -44,7 +44,7 @@ These constraints come from the defects listed in #15426 for the earlier `Sticky
 
 Click-to-jump is a follow-up, although `viewport.selectOrdinal` would make the click itself small. The overlay is not inside the scroller, so a clickable overlay would catch wheel and touch input that must scroll the transcript. Forwarding that input is more than a small addition.
 
-The overlay is an opt-in prop on `TranscriptViewport`, set by the main transcript in `App.tsx`. `ChatPane` also passes `hideSessionTimeline`, so that prop cannot separate Split View panes from full-width mode.
+The overlay is an opt-in prop on `TranscriptViewport`, set by the main transcript in `LiveTranscriptSections.tsx`. `ChatPane` also passes `hideSessionTimeline`, so that prop cannot separate Split View panes from full-width mode.
 
 ## Limits
 

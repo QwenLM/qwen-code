@@ -35,15 +35,33 @@ export function fulfillTurnIndex(route: Route, url: URL, mock: TurnIndexMock) {
       json: { error: `\`limit\` must be between 1 and ${MAX_LIMIT}` },
     });
   }
-  if (url.searchParams.has('start') && !url.searchParams.has('snapshot')) {
+  const starts = url.searchParams.getAll('start');
+  const rawStart = starts[0];
+  if (
+    starts.length > 1 ||
+    (rawStart !== undefined && !/^\d+$/.test(rawStart))
+  ) {
+    return route.fulfill({
+      status: 400,
+      json: { error: '`start` must be a non-negative integer' },
+    });
+  }
+  const start =
+    rawStart === undefined
+      ? Math.max(0, mock.totalTurns - limit)
+      : Number(rawStart);
+  if (!Number.isSafeInteger(start)) {
+    return route.fulfill({
+      status: 400,
+      json: { error: '`start` must be a non-negative safe integer' },
+    });
+  }
+  if (rawStart !== undefined && !url.searchParams.has('snapshot')) {
     return route.fulfill({
       status: 400,
       json: { error: '`start` requires `snapshot`' },
     });
   }
-  const start = Number(
-    url.searchParams.get('start') ?? Math.max(0, mock.totalTurns - limit),
-  );
   return route.fulfill({
     json: {
       v: 1,

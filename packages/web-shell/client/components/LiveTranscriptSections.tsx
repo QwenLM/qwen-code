@@ -151,7 +151,7 @@ export const LiveMessageList = memo(
           sessionViewportComponent={DaemonTranscriptViewport}
           messages={displayMessages}
           transcriptBlockCount={live.blocks.length}
-          pinnedPrompt
+          pinnedPrompt={props.pinnedPrompt ?? true}
         />
       </TodoContextsProvider>
     );
