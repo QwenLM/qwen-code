@@ -15,10 +15,12 @@ import {
   assertStartupPlanModeApplied,
   confirmStartupAutomaticMemory,
   extractAutomaticMemoryMeta,
+  modelIdFromConfigOptionResponse,
   parseStartupOptions,
   stripInternalAutomaticMemoryMeta,
   type SessionStartupConfig,
 } from './session-startup-config.js';
+import { readConfirmedSessionContextStatus } from './session-model-status.js';
 import {
   hasControlCharacter,
   validateSessionDisplayName,
@@ -15002,6 +15004,21 @@ export function createSessionControlPlane(
       );
     },
 
+    async getConfirmedSessionContextStatus(sessionId) {
+      return readConfirmedSessionContextStatus(sessionId, {
+        getEntry: (id) => byId.get(id),
+        readContext: (id) =>
+          statusCache.read<ServeSessionContextStatus>(id, 'context', () =>
+            requestSessionStatus<ServeSessionContextStatus>(
+              id,
+              SERVE_STATUS_EXT_METHODS.sessionContext,
+            ),
+          ),
+        invalidateContext: (entry) =>
+          statusCache.invalidate(entry.events, 'context'),
+      });
+    },
+
     captureSessionApprovalModeGuard(sessionId) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
@@ -15786,26 +15803,38 @@ export function createSessionControlPlane(
       assertCurrentOwner();
       const normalized: SetSessionConfigOptionRequest = { ...req, sessionId };
       const transportClosed = getTransportClosedReject(entry);
+      const isModelChange = normalized.configId === 'model';
       const work = entry.modelChangeQueue.then(async () => {
         assertCurrentOwner();
-        const response = await statusCache.withInvalidation(
-          entry.events,
-          'context',
-          () =>
-            raceLongLived(
-              withTimeout(
-                entry.connection.setSessionConfigOption(normalized),
-                initTimeoutMs,
-                'setSessionConfigOption',
+        if (isModelChange) entry.modelRoundtripInFlight = true;
+        try {
+          const response = await statusCache.withInvalidation(
+            entry.events,
+            'context',
+            () =>
+              raceLongLived(
+                withTimeout(
+                  entry.connection.setSessionConfigOption(normalized),
+                  initTimeoutMs,
+                  'setSessionConfigOption',
+                ),
+                transportClosed,
               ),
-              transportClosed,
-            ),
-        );
-        assertCurrentOwner();
-        if (entry.restoreState) {
-          entry.restoreState.configOptions = response.configOptions;
+          );
+          assertCurrentOwner();
+          if (entry.restoreState) {
+            entry.restoreState.configOptions = response.configOptions;
+          }
+          if (isModelChange) {
+            const currentModel = modelIdFromConfigOptionResponse(response);
+            if (currentModel) {
+              publishModelSwitched(entry, currentModel, undefined);
+            }
+          }
+          return response;
+        } finally {
+          if (isModelChange) entry.modelRoundtripInFlight = false;
         }
-        return response;
       });
       entry.modelChangeQueue = work.then(
         () => undefined,
