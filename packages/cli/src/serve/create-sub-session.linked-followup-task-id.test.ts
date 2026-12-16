@@ -11,7 +11,7 @@ import type { DaemonLink } from './daemon-links.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
 import { makeFakeBridge } from './__tests__/create-sub-session-fakes.js';
 
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: () => {},
 }));
 
@@ -144,7 +144,13 @@ describe('linked follow-up task ids', () => {
         signal,
       ),
     ).resolves.toEqual({
-      tasks: [{ taskId: 'child-1', status: 'unavailable' }],
+      tasks: [
+        {
+          taskId: 'child-1',
+          status: 'unavailable',
+          unavailableReason: 'unknown',
+        },
+      ],
       timedOut: false,
     });
     launcherA.stop();

@@ -1002,6 +1002,7 @@ export class PoolEntry {
       // and the HTTP restart-route handler never returned. The
       // timeout falls through to the existing catch (which sweeps
       // descendants and transitions to `'failed'`).
+      const discoveryStartedAt = Date.now();
       const timeoutMs = discoveryTimeoutFor(this.cfg);
       snap = await runWithTimeout(
         (async () => {
@@ -1012,6 +1013,7 @@ export class PoolEntry {
           // pool spawn path in mcp-transport-pool.ts).
           return this.client.discoverAndReturn(this.cliConfig, {
             applyConfigFilters: false,
+            discoveryStartedAt,
           });
         })(),
         timeoutMs,

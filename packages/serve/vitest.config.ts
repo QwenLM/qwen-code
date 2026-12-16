@@ -9,7 +9,7 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   resolve: {
-    // Core and the bridge are read from source, as in
+    // Core, the bridge and settings are read from source, as in
     // packages/cli/vitest.config.ts, so these tests need no build. A named
     // core subpath comes before the wildcard, which would otherwise claim it.
     alias: [
@@ -27,9 +27,28 @@ export default defineConfig({
           '../core/src/utils/atomicFileWrite.ts',
         ),
       },
+      // Named subpaths the settings layer imports.
+      {
+        find: '@qwen-code/qwen-code-core/envVarResolver',
+        replacement: path.resolve(
+          __dirname,
+          '../core/src/utils/envVarResolver.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/qwen-code-core/conversationsRuntimeMarker',
+        replacement: path.resolve(
+          __dirname,
+          '../core/src/utils/conversations-runtime-marker.ts',
+        ),
+      },
       {
         find: /^@qwen-code\/qwen-code-core\/(.*)$/,
         replacement: `${path.resolve(__dirname, '../core/src')}/$1`,
+      },
+      {
+        find: /^@qwen-code\/settings\/(.*)$/,
+        replacement: `${path.resolve(__dirname, '../settings/src')}/$1`,
       },
       {
         find: '@qwen-code/network-policy',

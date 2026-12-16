@@ -26,7 +26,7 @@ import {
   ENV_WAS_RECOVERED,
   getUserSettingsPath,
   loadSettings,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import {
   createExtensionsController,
   redactExtensionDisplaySource,
@@ -44,12 +44,14 @@ vi.mock('../../i18n/index.js', async (importOriginal) => {
 // afterEach restoreAllMocks clears vi.fn implementations, so the describe
 // beforeEach re-installs the real one.
 const actualLoadSettings = vi.hoisted(() => ({
-  fn: undefined as unknown as typeof import('../../config/settings.js').loadSettings,
+  fn: undefined as unknown as typeof import('@qwen-code/settings/config/settings.js').loadSettings,
 }));
 
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   actualLoadSettings.fn = actual.loadSettings;
   return {
     ...actual,

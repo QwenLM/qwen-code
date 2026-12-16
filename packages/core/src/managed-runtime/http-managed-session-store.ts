@@ -4058,6 +4058,7 @@ class ManagedSessionStoreHttpClient {
     method: 'GET' | 'POST',
     body?: Readonly<Record<string, unknown>>,
     contentionDeadline?: number,
+    budgetMs?: number,
   ): Promise<unknown> {
     return this.withRetry(
       method === 'GET' || path === '/writers:renew',
@@ -4083,6 +4084,7 @@ class ManagedSessionStoreHttpClient {
         }
       },
       contentionDeadline,
+      budgetMs,
     );
   }
 
@@ -4107,8 +4109,9 @@ class ManagedSessionStoreHttpClient {
     path: string,
     run: (timeoutMs: number) => Promise<T>,
     contentionDeadline?: number,
+    budgetMs = this.requestTimeoutMs,
   ): Promise<T> {
-    const deadline = Date.now() + this.requestTimeoutMs;
+    const deadline = Date.now() + Math.min(budgetMs, this.requestTimeoutMs);
     // A caller that retries this helper itself passes one contention
     // deadline for all of its calls, so their guard retries share a single
     // budget instead of each restarting a fresh requestTimeoutMs (#13800).

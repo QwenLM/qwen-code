@@ -60,6 +60,8 @@ export interface RecoveryImageClient {
     path: string,
     method: 'GET' | 'POST',
     body?: Readonly<Record<string, unknown>>,
+    contentionDeadline?: number,
+    budgetMs?: number,
   ): Promise<unknown>;
   replayJournal(
     head: RestoreHead,
@@ -283,7 +285,7 @@ export class RecoveryImageTracker {
         );
         return;
       }
-      await client.json('/recovery-images:publish', 'POST', {
+      const body = {
         workspaceId: this.sessionKey.workspaceId,
         writerId: client.writerId,
         writerGeneration: grant.writerGeneration,
@@ -298,7 +300,15 @@ export class RecoveryImageTracker {
         byteLength: bytes.byteLength,
         sha256: sha256(bytes),
         bytesBase64: bytes.toString('base64'),
-      });
+      };
+      await client.json(
+        '/recovery-images:publish',
+        'POST',
+        body,
+        undefined,
+        RECOVERY_IMAGE_PUBLISH_BUDGET_MS +
+          Math.ceil(bytes.byteLength / RECOVERY_IMAGE_PUBLISH_BYTES_PER_MS),
+      );
       this.coverage = revision;
     } catch (error) {
       debugLogger.warn(
@@ -311,6 +321,15 @@ export class RecoveryImageTracker {
 /** Recovery images are published at seal after this many transactions. */
 const RECOVERY_IMAGE_MIN_TAIL_TRANSACTIONS = 64;
 const RECOVERY_IMAGE_FOLD_TRANSACTIONS = 1_024;
+/**
+ * The seal waits for publication, so publication gives up long before the
+ * Store request timeout: 2 s plus 1 ms per 2 KiB, about a third of the
+ * throughput measured at P95, which gives an image at the 8 MiB cap about
+ * 6 s. A publication the Store still commits after that covers the head the
+ * seal closes; one it reads after the seal is refused.
+ */
+const RECOVERY_IMAGE_PUBLISH_BUDGET_MS = 2_000;
+const RECOVERY_IMAGE_PUBLISH_BYTES_PER_MS = 2_048;
 
 interface RecoveryImageAppend {
   readonly events: readonly ManagedSessionEvent[];

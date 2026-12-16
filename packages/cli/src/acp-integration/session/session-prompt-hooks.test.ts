@@ -25,6 +25,8 @@ import {
   agentMessageChunks,
   channelWorkflowOrigin,
   pinLegacyLoop,
+  hookBus,
+  allowOutput,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -1691,38 +1693,6 @@ describe('Session', () => {
             return { tool, executed, confirmed };
           }
 
-          /**
-           * Answers hook requests with raw hook outputs by event name, as the
-           * hook runner does, and lists the inputs each event was fired with.
-           */
-          function hookBus(outputs: Record<string, object> = {}) {
-            const request = vi.fn(async (req: core.HookExecutionRequest) => ({
-              success: true,
-              output: outputs[req.eventName] ?? {},
-            }));
-            mockConfig.getMessageBus = vi.fn().mockReturnValue({ request });
-            const calls = (eventName: string) =>
-              request.mock.calls
-                .map(([req], index) => ({
-                  input: req.input,
-                  order: request.mock.invocationCallOrder[index],
-                  eventName: req.eventName,
-                }))
-                .filter((call) => call.eventName === eventName);
-            return {
-              inputs: (eventName: string) =>
-                calls(eventName).map((call) => call.input),
-              order: (eventName: string) => calls(eventName)[0]?.order,
-            };
-          }
-
-          /** A PermissionRequest hook output that allows the call. */
-          const allowOutput = (decision: object = {}) => ({
-            hookSpecificOutput: {
-              decision: { behavior: 'allow', ...decision },
-            },
-          });
-
           async function promptWith(
             args: Record<string, unknown>,
             approvalMode = ApprovalMode.DEFAULT,
@@ -1941,17 +1911,30 @@ describe('Session', () => {
               recordedError('Write(/tmp/c.txt)');
             });
 
-            it('rejects a replacement that needs a user decision', async () => {
-              pinLegacyLoop();
-              const { executed, confirmed } = writeTool((params) => ({
-                requiresUserInteraction: () => params['path'] === '/tmp/c.txt',
-              }));
-              await promptWith({ path: '/tmp/a.txt' });
+            it.each([
+              [core.ToolConfirmationOutcome.ProceedOnce, ['/tmp/c.txt']],
+              [core.ToolConfirmationOutcome.Cancel, []],
+            ])(
+              'asks the client about a replacement that needs a user decision (%s)',
+              async (optionId, expectedExecuted) => {
+                mockClient.requestPermission = vi.fn().mockResolvedValue({
+                  outcome: { outcome: 'selected', optionId },
+                });
+                const { executed } = writeTool((params) => ({
+                  requiresUserInteraction: () =>
+                    params['path'] === '/tmp/c.txt',
+                }));
+                await promptWith({ path: '/tmp/a.txt' });
 
-              expect(executed).toEqual([]);
-              expect(confirmed).toEqual([]);
-              recordedError('needs a user decision');
-            });
+                expect(hooks.inputs('PermissionRequest')).toHaveLength(1);
+                expect(mockClient.requestPermission).toHaveBeenCalledOnce();
+                expect(
+                  vi.mocked(mockClient.requestPermission).mock.calls[0][0]
+                    .toolCall.rawInput,
+                ).toEqual({ path: '/tmp/c.txt' });
+                expect(executed).toEqual(expectedExecuted);
+              },
+            );
 
             it.each([
               ['blocked', { shouldBlock: true, unavailable: false }, [], 0],
@@ -2628,7 +2611,6 @@ describe('Session', () => {
 
       describe('Managed Runtime outcome', () => {
         it('fails the turn, reporting no result, when a call outcome is unknown', async () => {
-          pinLegacyLoop();
           mockConfig.getApprovalMode = vi
             .fn()
             .mockReturnValue(ApprovalMode.YOLO);
@@ -2748,6 +2730,8 @@ describe('Session', () => {
             // Not a cancellation: the session is blocked.
             expect(await outcome).toMatchObject({
               code: -32603,
+              // No cause: the message is not suffixed with "(undefined)".
+              message: unknown.message,
               data: { errorKind: 'managed_runtime_outcome_unknown' },
             });
             expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
@@ -2857,6 +2841,27 @@ describe('Session', () => {
           expect(
             tool.build.mock.results[0]!.value.execute,
           ).not.toHaveBeenCalled();
+        });
+
+        it('keeps the error kind of a raw unknown outcome that carries a cause', async () => {
+          // A raw error can reach the prompt catch by a route that bypasses
+          // the tool batch, such as a cancelled turn's settlement.
+          const unknown = new ManagedRuntimeOutcomeUnknownError(
+            'The Runtime worker stopped answering for a tool call.',
+            { cause: new Error('read ECONNRESET') },
+          );
+          mockChat.sendMessageStream = vi.fn().mockRejectedValue(unknown);
+
+          await expect(
+            session.prompt({
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'continue' }],
+            }),
+          ).rejects.toMatchObject({
+            code: -32603,
+            message: `${unknown.message} (read ECONNRESET)`,
+            data: { errorKind: 'managed_runtime_outcome_unknown' },
+          });
         });
 
         it('refuses a turn in a session that is blocked', async () => {
@@ -3128,7 +3133,6 @@ describe('Session', () => {
         });
 
         it('delivers Pre and failure context when the tool returns an error', async () => {
-          pinLegacyLoop();
           const execute = vi.fn().mockResolvedValue({
             llmContent: 'Error: disk gone',
             returnDisplay: 'disk gone',
@@ -3147,11 +3151,13 @@ describe('Session', () => {
 
           expect(count(message, 'P02A_PRE')).toBe(1);
           expect(count(message, 'P02A_FAIL')).toBe(1);
-          const text = JSON.stringify(response);
-          expect(text.indexOf('P02A_PRE')).toBeLessThan(
-            text.indexOf('P02A_FAIL'),
-          );
-          expect(uiUpdates()).not.toContain('P02A_FAIL');
+          // Failure context is part of the error, so the client shows it as
+          // well; PreToolUse context is not shown there.
+          expect(response).toEqual({
+            error: 'disk gone\n\nP02A_FAIL\n\nP02A_PRE &lt;x&gt;',
+          });
+          expect(uiUpdates()).toContain('disk gone\\n\\nP02A_FAIL');
+          expect(uiUpdates()).not.toContain('P02A_PRE');
           expect(
             mockChatRecordingService.recordToolResult,
           ).toHaveBeenCalledWith(
@@ -3159,13 +3165,12 @@ describe('Session', () => {
             expect.objectContaining({
               callId: 'call-ctx',
               status: 'error',
-              error: new Error('disk gone'),
+              error: new Error('disk gone\n\nP02A_FAIL'),
             }),
           );
         });
 
         it('delivers Pre and failure context when the tool throws', async () => {
-          pinLegacyLoop();
           const execute = vi.fn().mockRejectedValue(new Error('Tool failed'));
           const { message, response } = await runReadFile(
             contextBus({
@@ -3176,10 +3181,11 @@ describe('Session', () => {
           );
 
           expect(response).toEqual({
-            error: 'Tool failed\n\nP02A_PRE &lt;x&gt;\n\nP02A_FAIL',
+            error: 'Tool failed\n\nP02A_FAIL\n\nP02A_PRE &lt;x&gt;',
           });
           expect(count(message, 'P02A_FAIL')).toBe(1);
-          expect(uiUpdates()).not.toContain('P02A_FAIL');
+          expect(uiUpdates()).toContain('Tool failed\\n\\nP02A_FAIL');
+          expect(uiUpdates()).not.toContain('P02A_PRE');
           expect(
             mockChatRecordingService.recordToolResult,
           ).toHaveBeenCalledWith(
@@ -3188,7 +3194,7 @@ describe('Session', () => {
               callId: 'call-ctx',
               status: 'error',
               errorType: core.ToolErrorType.UNHANDLED_EXCEPTION,
-              error: new Error('Tool failed'),
+              error: new Error('Tool failed\n\nP02A_FAIL'),
             }),
           );
         });

@@ -298,12 +298,15 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
    * @param reattachBlockCount - Number of trailing blocks in the last message that
    *   belong to the regenerated reattach region; the conversation cache breakpoint
    *   is placed before them. Defaults to 0 (last block of the last message).
+   * @param promptCacheSystemOnly - Mark only the system message even when
+   *   streaming, for a request whose conversation no later request resends.
    * @returns Configured request with DashScope-specific parameters applied
    */
   override buildRequest(
     request: OpenAI.Chat.ChatCompletionCreateParams,
     userPromptId: string,
     reattachBlockCount = 0,
+    promptCacheSystemOnly = false,
   ): OpenAI.Chat.ChatCompletionCreateParams {
     let messages = request.messages;
     const tools = request.tools;
@@ -328,7 +331,7 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
       // Apply DashScope cache control if enabled (default is enabled).
       messages = this.addDashScopeCacheControl(
         request,
-        request.stream ? 'all' : 'system_only',
+        request.stream && !promptCacheSystemOnly ? 'all' : 'system_only',
         reattachBlockCount,
       );
     }
