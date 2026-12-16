@@ -21,7 +21,7 @@ import {
   enrichWorkspaceHooksStatus,
   sanitizeChildHooksStatus,
 } from './workspace-hooks-status.js';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,

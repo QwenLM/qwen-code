@@ -3673,10 +3673,8 @@ export class LlmChat {
           params.config?.maxOutputTokens ?? outputCeiling,
           budget,
         );
-      if (maxOutputTokens !== undefined) {
-        this.lastRequestMaxOutputTokens = maxOutputTokens;
-        params = { ...params, config: { ...params.config, maxOutputTokens } };
-      }
+      this.lastRequestMaxOutputTokens = maxOutputTokens;
+      params = { ...params, config: { ...params.config, maxOutputTokens } };
       return buildRequestContents(startupContextLengthToSkip);
     };
     const callerParams = params;

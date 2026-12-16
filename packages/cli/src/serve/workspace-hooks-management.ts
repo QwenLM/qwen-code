@@ -14,7 +14,10 @@
 
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { isCommandHookArgs } from '@qwen-code/qwen-code-core/utils/exec-hook-config.js';
-import { SettingScope, type LoadedSettings } from '../config/settings.js';
+import {
+  SettingScope,
+  type LoadedSettings,
+} from '@qwen-code/settings/config/settings.js';
 import type { WorkspaceSettingsWrite } from './workspace-service/types.js';
 import { computeHookKey } from './hooks-management-contract.js';
 import type { HookContractConfig } from './hooks-management-contract.js';

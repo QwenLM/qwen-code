@@ -16,7 +16,7 @@ const state = vi.hoisted(() => ({
   config: undefined as unknown as Record<string, unknown>,
 }));
 
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({
     merged: {},
     getSystemHooks: () => undefined,

@@ -258,14 +258,41 @@ describe('the request sent after a compaction', () => {
       compactedTokens: 28_000,
       sendsStartupContext: true,
     },
+    {
+      trigger: 'context-overflow retry with no room for startup context',
+      providerError: 'prompt is too long: 35000 tokens > 32768 maximum',
+      compactedTokens: 30_500,
+      sendsStartupContext: false,
+      fillsWindow: true,
+    },
+    {
+      trigger: 'context-overflow retry without startup context',
+      providerError: 'prompt is too long: 35000 tokens > 32768 maximum',
+      compactedTokens: 30_000,
+      sendsStartupContext: false,
+      restoresStartupContext: false,
+      fillsWindow: true,
+    },
+    {
+      trigger:
+        'context-overflow retry with a smaller reported total window and no room for startup context',
+      providerError:
+        "This model's maximum context length is 32768 tokens. However, you requested 38060 tokens.",
+      configuredWindow: 65_536,
+      compactedTokens: 30_500,
+      sendsStartupContext: false,
+      fillsWindow: true,
+    },
   ])(
-    'fits the $trigger request into the provider window after restoring startup context',
+    'fits the $trigger request into the provider window',
     async ({
       providerError,
       configuredWindow,
       compactedTokens,
       sendsStartupContext,
       systemTokens,
+      restoresStartupContext = true,
+      fillsWindow = false,
     }) => {
       const contextWindowSize = 32_768;
       const reactive = providerError !== undefined;
@@ -293,6 +320,7 @@ describe('the request sent after a compaction', () => {
         };
       });
       const generateContentStream = vi.fn();
+      let sentTokens = 0;
       if (reactive) {
         generateContentStream.mockRejectedValueOnce(new Error(providerError));
       }
@@ -306,7 +334,8 @@ describe('the request sent after a compaction', () => {
             user(request.config.systemInstruction ?? ''),
           ]);
           const output = request.config.maxOutputTokens;
-          expect(input + output).toBeLessThanOrEqual(contextWindowSize);
+          sentTokens = input + output;
+          expect(sentTokens).toBeLessThanOrEqual(contextWindowSize);
           return answer();
         },
       );
@@ -329,7 +358,10 @@ describe('the request sent after a compaction', () => {
         'prompt-id',
       );
       for await (const event of stream) {
-        if (event.type === StreamEventType.COMPRESSED) {
+        if (
+          event.type === StreamEventType.COMPRESSED &&
+          restoresStartupContext
+        ) {
           chat.setHistory([startupContext, ...chat.getHistoryShallow()]);
         }
       }
@@ -341,7 +373,11 @@ describe('the request sent after a compaction', () => {
           'skills ',
         ),
       ).toBe(sendsStartupContext);
-      expect(getStartupContextLength(chat.getHistoryShallow())).toBe(1);
+      expect(getStartupContextLength(chat.getHistoryShallow())).toBe(
+        restoresStartupContext ? 1 : 0,
+      );
+      // The output cap is sized to the prompt sent, not to a larger one.
+      if (fillsWindow) expect(sentTokens).toBe(contextWindowSize);
     },
   );
 

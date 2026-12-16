@@ -13,8 +13,11 @@ import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { gzipJsonResponses } from '../gzip-response.js';
-import { resetHomeEnvBootstrapForTesting } from '../../config/environment.js';
-import { loadSettings, SETTINGS_VERSION } from '../../config/settings.js';
+import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/environment.js';
+import {
+  loadSettings,
+  SETTINGS_VERSION,
+} from '@qwen-code/settings/config/settings.js';
 import { createAgentCollaborationSettingsReader } from '../server/agent-collaboration-settings.js';
 import {
   createWorkspaceRegistry,

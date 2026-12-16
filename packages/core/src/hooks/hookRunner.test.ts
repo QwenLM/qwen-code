@@ -798,6 +798,39 @@ describe('HookRunner', () => {
       ).toEqual({ path: 'a', keep: true });
     });
 
+    it('passes a PostToolUse updatedToolOutput to the next hook as its llmContent', async () => {
+      const next = async (updatedToolOutput: unknown) => {
+        const secondProcess = createMockProcess(0, '{}');
+        mockSpawn
+          .mockImplementationOnce(() =>
+            createMockProcess(
+              0,
+              JSON.stringify({ hookSpecificOutput: { updatedToolOutput } }),
+            ),
+          )
+          .mockImplementationOnce(() => secondProcess);
+        await hookRunner.executeHooksSequential(
+          [cmd('echo first'), cmd('echo second')],
+          HookEventName.PostToolUse,
+          createMockInput({
+            hook_event_name: HookEventName.PostToolUse,
+            tool_response: { llmContent: 'secret', returnDisplay: 'shown' },
+          } as Partial<HookInput>),
+        );
+        return JSON.parse(
+          secondProcess.stdin.write.mock.calls[0]?.[0] as string,
+        ).tool_response;
+      };
+      expect(await next({ llmContent: '' })).toEqual({
+        llmContent: '',
+        returnDisplay: 'shown',
+      });
+      expect(await next({ llmContent: 1 })).toEqual({
+        llmContent: 'secret',
+        returnDisplay: 'shown',
+      });
+    });
+
     it('gives each PreToolUse function hook its own input copy', async () => {
       const seen: unknown[] = [];
       const input = createMockInput({

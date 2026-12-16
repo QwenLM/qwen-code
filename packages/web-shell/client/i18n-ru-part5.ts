@@ -209,6 +209,11 @@ export const RU_PART5: Record<
     'Модели недоступны; будет использована модель демона по умолчанию.',
   'model.none': 'Нет доступных моделей',
   'model.select': 'Выбрать модель',
+  'model.favorites': 'Избранное',
+  'model.recent': 'Недавние',
+  'model.pin': 'Добавить в избранное',
+  'model.unpin': 'Удалить из избранного',
+  'model.shortcuts': 'Быстрый выбор модели',
   'model.section': 'Модель',
   'model.alias': 'Локальный псевдоним',
   'model.samples': 'Мало данных',
@@ -885,6 +890,17 @@ export const RU_PART5: Record<
   'turn.stopped': 'Вы отменили этот запрос',
   'turn.stoppedAfter': (v) =>
     `Вы отменили этот запрос спустя ${v?.duration ?? '0s'}`,
+  'turn.stoppedNeutral': 'Запрос остановлен',
+  'turn.stoppedNeutralAfter': (v) =>
+    `Запрос остановлен спустя ${v?.duration ?? '0s'}`,
+  'turn.stoppedPermissionTimeout':
+    'Истекло время ожидания подтверждения; запрос остановлен',
+  'turn.stoppedPermissionTimeoutAfter': (v) =>
+    `Истекло время ожидания подтверждения; запрос остановлен спустя ${v?.duration ?? '0s'}`,
+  'turn.stoppedQuestionTimeout':
+    'Истекло время ожидания ответа; запрос остановлен',
+  'turn.stoppedQuestionTimeoutAfter': (v) =>
+    `Истекло время ожидания ответа; запрос остановлен спустя ${v?.duration ?? '0s'}`,
   'message.renderError': 'Это сообщение не удалось показать.',
   'tasks.title': 'Фоновые задачи',
 };
