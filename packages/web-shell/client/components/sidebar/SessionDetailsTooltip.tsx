@@ -35,6 +35,7 @@ import {
 import { useI18n } from '../../i18n';
 import type { SessionStackDetails } from './SessionTreeControls';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
+import { formatDateTime } from '../../utils/formatDateTime';
 import { writeClipboardText } from '../../utils/clipboard';
 import { isExternalOpenUrl } from '../../utils/externalOpen';
 import {
@@ -93,6 +94,7 @@ export interface SessionDetailsContentProps {
   time: string;
   completedUnread: boolean;
   statusLabel?: string;
+  suppressStatusDot?: boolean;
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
@@ -429,6 +431,7 @@ export function SessionDetailsContent({
   time,
   completedUnread,
   statusLabel,
+  suppressStatusDot = false,
   workspaceLabel,
   parentSession,
   childSessionCount,
@@ -625,8 +628,16 @@ export function SessionDetailsContent({
   const backgroundOnly =
     !session.hasActivePrompt && session.hasRunningBackgroundTasks;
   const runningDot =
-    !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
-  const backgroundDot = !waiting && backgroundOnly;
+    !suppressStatusDot &&
+    !waiting &&
+    !backgroundOnly &&
+    !completedUnread &&
+    session.hasActivePrompt;
+  const backgroundDot = !suppressStatusDot && !waiting && backgroundOnly;
+  const archivedAtText =
+    session.archivedAt && Number.isFinite(Date.parse(session.archivedAt))
+      ? formatDateTime(session.archivedAt)
+      : '';
   const isSheet = variant === 'sheet';
   const renderPrGroup = ({
     catalogPr,
@@ -677,14 +688,29 @@ export function SessionDetailsContent({
           >
             {label}
           </span>
-          {time && <span className={styles.sessionDetailsTime}>{time}</span>}
+          {time && (
+            <span className={styles.sessionDetailsTime}>
+              {archivedAtText ? t('sidebar.updatedAtLabel', { time }) : time}
+            </span>
+          )}
+        </div>
+      )}
+      {archivedAtText && (
+        <div
+          className={styles.sessionDetailsRow}
+          data-web-shell-session-details-archived-at=""
+        >
+          <Clock3Icon aria-hidden="true" />
+          <span>{t('sidebar.archivedAtLabel', { time: archivedAtText })}</span>
         </div>
       )}
       {!readOnly && <SessionProgress session={session} />}
       {isSheet && time && (
         <div className={styles.sessionDetailsRow}>
           <Clock3Icon aria-hidden="true" />
-          <span>{time}</span>
+          <span>
+            {archivedAtText ? t('sidebar.updatedAtLabel', { time }) : time}
+          </span>
         </div>
       )}
       <div className={styles.sessionDetailsRow}>
@@ -993,6 +1019,7 @@ interface SessionDetailsTooltipProps {
   time: string;
   completedUnread: boolean;
   statusLabel?: string;
+  suppressStatusDot?: boolean;
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
@@ -1015,6 +1042,7 @@ export function SessionDetailsTooltip({
   time,
   completedUnread,
   statusLabel,
+  suppressStatusDot,
   workspaceLabel,
   parentSession,
   childSessionCount,
@@ -1386,6 +1414,7 @@ export function SessionDetailsTooltip({
           time={time}
           completedUnread={completedUnread}
           statusLabel={statusLabel}
+          suppressStatusDot={suppressStatusDot}
           workspaceLabel={workspaceLabel}
           parentSession={parentSession}
           childSessionCount={childSessionCount}

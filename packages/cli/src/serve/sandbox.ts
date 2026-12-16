@@ -12,7 +12,7 @@ import { quote, parse } from 'shell-quote';
 import {
   getUserSettingsDir,
   SETTINGS_DIRECTORY_NAME,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { promisify } from 'node:util';
 import type {
   Config,

@@ -3237,7 +3237,9 @@
                   "updatedAt",
                   "lastUserPromptAt",
                   "recencyAt",
-                  "createdAt"
+                  "createdAt",
+                  "archivedAt",
+                  "alphabetical"
                 ]
               },
               "parentSessionId": {
@@ -3450,6 +3452,11 @@
           },
           "isArchived": {
             "type": "boolean"
+          },
+          "archivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO 8601 timestamp when the session was archived. Absent for active sessions and pre-upgrade legacy archives."
           },
           "isPinned": {
             "type": "boolean"

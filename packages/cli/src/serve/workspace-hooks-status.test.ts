@@ -12,7 +12,7 @@ import {
   HOOK_PUBLIC_PROJECTION,
   type ServeWorkspaceHooksStatus,
 } from '@qwen-code/acp-bridge/status';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { computeHookKey } from './hooks-management-contract.js';
 import {
   enrichWorkspaceHooksStatus,

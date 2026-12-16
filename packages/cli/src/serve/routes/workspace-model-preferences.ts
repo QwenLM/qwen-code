@@ -18,7 +18,7 @@ import {
   readSettingsSnapshot,
   SettingScope,
   type LoadedSettings,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 import {
   sanitizeDaemonLogLine,
