@@ -63,6 +63,36 @@ export function watchOfTask(
   };
 }
 
+export function findWatchCronOwners(
+  taskLists: ReadonlyArray<{
+    cwd?: string;
+    tasks?: ReadonlyArray<{
+      enabled?: boolean;
+      prompt: string;
+      sessionId?: string | null;
+    }> | null;
+  } | null>,
+  watch: DaemonAutofixPrWatch,
+): Array<{ sessionId: string; cwd?: string }> {
+  const owners: Array<{ sessionId: string; cwd?: string }> = [];
+  for (const list of taskLists) {
+    if (!list || !Array.isArray(list.tasks)) continue;
+    for (const task of list.tasks) {
+      if (task.enabled === false) continue;
+      const match = watchOfTask(task.prompt, [watch]);
+      if (
+        match &&
+        !match.stale &&
+        task.sessionId &&
+        task.sessionId === watch.session
+      ) {
+        owners.push({ sessionId: task.sessionId, cwd: list.cwd });
+      }
+    }
+  }
+  return owners;
+}
+
 /** Where a watch is, the first that holds in this order. */
 export type AutofixPrWatchPhase =
   /** The gate saw the PR merged or closed: only a cleanup is left. */

@@ -564,9 +564,9 @@ import {
   useSharedAutofixPrWatches,
 } from './hooks/useAutofixPrWatches';
 import {
+  findWatchCronOwners,
   nonEmptyCwd,
   resolveConfirmedNativeWatchOwnerCwd,
-  watchOfTask,
   type IndexedAutofixPrWatch,
 } from './utils/autofixPrWatches';
 import { WorkflowRunsPage } from './components/workflows/WorkflowRunsPage';
@@ -21381,23 +21381,7 @@ export function App({
         return;
       }
       closeMobileDrawer();
-      const cronOwners: Array<{ sessionId: string; cwd?: string }> = [];
-      for (const list of taskLists) {
-        if (!list || !Array.isArray(list.tasks)) continue;
-        const { cwd, tasks } = list;
-        for (const task of tasks) {
-          if (task.enabled === false) continue;
-          const match = watchOfTask(task.prompt, [entry.watch]);
-          if (
-            match &&
-            !match.stale &&
-            task.sessionId &&
-            task.sessionId === entry.watch.session
-          ) {
-            cronOwners.push({ sessionId: task.sessionId, cwd });
-          }
-        }
-      }
+      const cronOwners = findWatchCronOwners(taskLists, entry.watch);
       if (cronOwners.length === 1) {
         showChat();
         await loadSidebarSession(
