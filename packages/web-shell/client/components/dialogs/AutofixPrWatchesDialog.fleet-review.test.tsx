@@ -934,7 +934,11 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
         { fleet: makeFleet() },
       ),
     );
-    expect(container.textContent).toContain('original session');
+    if (reason === 'paused') {
+      expect(container.textContent).toContain('Paused');
+    } else {
+      expect(container.textContent).toContain('original session');
+    }
     expect(container.textContent).not.toMatch(/Resume watch|Restart watch/);
   });
 

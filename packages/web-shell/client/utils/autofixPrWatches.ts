@@ -85,6 +85,25 @@ export type AutofixPrWatchPhase =
 export function watchPhase(watch: DaemonAutofixPrWatch): AutofixPrWatchPhase {
   if (watch.stopped) return watch.stopped;
   if (watch.ended) return 'ended';
+  if (watch.health === 'completed') return 'ended';
+  if (watch.health === 'fixing') {
+    return watch.fix?.fresh ? 'fixing' : 'abandonedFix';
+  }
+  if (watch.health === 'initializing' || watch.health === 'watching') {
+    return watch.fix?.fresh
+      ? 'fixing'
+      : watch.fix
+        ? 'abandonedFix'
+        : 'watching';
+  }
+  if (
+    watch.health === 'paused' ||
+    watch.health === 'degraded' ||
+    watch.health === 'stalled' ||
+    watch.health === 'needs_human'
+  ) {
+    return watch.fix?.fresh ? 'fixing' : watch.fix ? 'abandonedFix' : 'idle';
+  }
   if (!watch.watch) return 'unscheduled';
   if (watch.fix?.fresh) return 'fixing';
   if (watch.fix) return 'abandonedFix';
@@ -544,6 +563,10 @@ export function resolveSessionAutofixPrAction({
   }
   if (!canStartInWorkspace) return null;
   if (ownEntry && ownEntry.phase === 'idle') {
+    const ownHealth = ownEntry.watch.health;
+    if (ownHealth && ownHealth !== 'stalled' && ownHealth !== 'degraded') {
+      return null;
+    }
     return {
       kind: 'resume',
       watch: ownEntry.watch,
@@ -607,6 +630,18 @@ export function getWatchActiveStatus(
     needsHumanCountOverride ?? watchPendingNeedsHumanCount(watch);
   if (pendingNeedsHuman > 0) {
     return { status: 'needsHuman', needsHumanCount: pendingNeedsHuman };
+  }
+  if (
+    watch.health === 'paused' ||
+    watch.health === 'degraded' ||
+    watch.health === 'stalled' ||
+    watch.health === 'completed' ||
+    watch.health === 'initializing'
+  ) {
+    return null;
+  }
+  if (watch.health === 'needs_human') {
+    return { status: 'needsHuman', needsHumanCount: 1 };
   }
   if (phase === 'fixing') return { status: 'fixing', needsHumanCount: 0 };
   if (phase === 'abandonedFix') {

@@ -78,7 +78,7 @@ describe('watch health', () => {
       ],
       true,
     );
-    expect(items).toHaveLength(health === 'completed' ? 0 : 1);
+    expect(items).toHaveLength(1);
     expect(selectBatchWatchTargets(items)).toEqual([]);
     if (health && items.length) expect(items[0]?.isAutonomous).toBe(false);
   });

@@ -309,7 +309,7 @@ export interface SessionPromptAdmissionInput {
   skillPromptHash?: string;
   extensionGeneration?: number;
   onPromptAdmitted?: () => void;
-  onTurnFailed?: () => void;
+  onTurnFailed?: (outcome?: 'cancelled' | 'failed') => void;
 }
 
 export type SessionPromptAdmission = {
@@ -569,20 +569,20 @@ export function admitSessionPrompt(
     }
   }
 
-  const failTurn = () => {
+  const failTurn = (outcome?: 'cancelled' | 'failed') => {
     if (
       idempotencyKey !== undefined &&
       (!promptAdmitted || input.onTurnFailed)
     ) {
       forgetPromptIdempotencyKey(receiptScope, idempotencyKey, promptId);
     }
-    input.onTurnFailed?.();
+    input.onTurnFailed?.(outcome);
   };
   const settled = promptPromise
     .then(
       (result) => {
         if (input.onTurnFailed && result?.stopReason === 'cancelled')
-          failTurn();
+          failTurn('cancelled');
         if (daemonLog) {
           daemonLog.info('prompt turn completed', {
             sessionId,
@@ -606,7 +606,7 @@ export function admitSessionPrompt(
         // still rejects deferred, where the CURRENT delivery is
         // already consumed by the caller and only subsequent retries
         // can be protected.
-        failTurn();
+        failTurn('failed');
         if (daemonLog) {
           daemonLog.warn(
             `prompt turn failed: ${describePromptTurnFailure(err)}`,

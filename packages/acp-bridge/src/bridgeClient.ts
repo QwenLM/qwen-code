@@ -859,6 +859,8 @@ export interface BridgeClientSessionEntry {
    * change that tightened permissions: permission requests are refused.
    */
   workspaceChangeFence?: number;
+  /** Prompt id whose cancellation has already been broadcast. */
+  cancelBroadcastPromptId?: string;
   closing?: boolean;
   cwdChangeEpoch?: number;
 }
@@ -906,6 +908,9 @@ function ownsActivePrompt(
   entry: BridgeClientSessionEntry,
   promptId: string,
 ): boolean {
+  if (entry.workspaceChangeFence !== undefined) return false;
+  if (entry.cancelBroadcastPromptId === promptId) return false;
+  if (entry.closing === true) return false;
   return (
     entry.backgroundTurn?.turnId === promptId ||
     (entry.promptActive === true && entry.activePromptId === promptId)

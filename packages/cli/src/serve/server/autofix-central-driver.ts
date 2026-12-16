@@ -73,6 +73,7 @@ export interface CentralDriverPromptDeliveryResult {
   /** Resolves once the admitted turn settles so the gate bounds full rounds. */
   settled?: Promise<void>;
   failed?: () => boolean;
+  cancelled?: () => boolean;
 }
 
 export interface AutofixCentralDriverDeps {

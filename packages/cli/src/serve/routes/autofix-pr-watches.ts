@@ -641,7 +641,10 @@ function withHealth(
       const age = lastCheck ? now - Date.parse(lastCheck) : NaN;
       const schedule =
         w.watch && evidence.intervalMs
-          ? { ...w.watch, every: evidence.intervalMs / 60_000 }
+          ? {
+              ...w.watch,
+              every: Math.round((evidence.intervalMs / 60_000) * 100) / 100,
+            }
           : w.watch;
       const watch = {
         ...w,

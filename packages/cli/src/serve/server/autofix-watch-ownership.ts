@@ -5,11 +5,14 @@
  */
 
 import { createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { realpathSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { isWorkspaceSubSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { readSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  readSessionPrs,
+  upsertSessionPr,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import {
@@ -68,6 +71,13 @@ function locked<T>(pr: PrWatchIdentity, run: () => Promise<T>) {
   });
 }
 
+export function withAutofixWatchIdentityLock<T>(
+  pr: PrWatchIdentity,
+  run: () => Promise<T>,
+) {
+  return locked(pr, run);
+}
+
 async function readIntent(pr: PrWatchIdentity) {
   const result = await readPrWatchState(intentDir(), pr);
   if (result.kind === 'absent') return undefined;
@@ -86,12 +96,14 @@ export async function listAutofixWatchIntents(signal: AbortSignal) {
   for (const name of await listPrWatchStateFiles(dir)) {
     signal.throwIfAborted();
     const path = join(dir, name);
-    const result = await readPrWatchFile(path);
+    const result = await readPrWatchFile(path).catch(() => ({
+      kind: 'error' as const,
+    }));
     if (result.kind === 'absent') continue;
-    if (result.kind === 'error') throw result.error;
-    requireMatch(result.kind === 'state');
+    if (result.kind === 'error') continue;
+    if (result.kind !== 'state') continue;
     const { state } = result;
-    requireMatch(state.autofix && prWatchFilePath(dir, state.pr) === path);
+    if (!state.autofix || prWatchFilePath(dir, state.pr) !== path) continue;
     rows.push(state);
   }
   return rows;
@@ -102,14 +114,59 @@ function assertRuntime(
   runtime: WorkspaceRuntime,
   workspaceId: string,
 ) {
+  runtime.generationGuard?.assertOpen();
   const current = resolveStrictWorkspaceRuntime(registry, runtime.workspaceCwd);
   requireMatch(
     current.kind === 'ok' &&
       current.runtime === runtime &&
       runtime.workspaceId === workspaceId &&
+      runtime.trusted &&
       !isInternalWorkspaceRuntime(runtime) &&
       !runtime.routeFileSystemFactory.sshWorkspace,
   );
+}
+
+function isEligibleSessionSource(
+  registry: WorkspaceRegistry,
+  summary: {
+    sessionId: string;
+    parentSessionId?: string;
+    sourceType?: string;
+    sourceId?: string;
+  },
+  seen = new Set<string>(),
+): boolean {
+  if (summary.sourceId !== undefined) return false;
+  const ordinary =
+    summary.sourceType === undefined || summary.sourceType === 'default';
+  if (ordinary && summary.parentSessionId === undefined) return true;
+  if (!isWorkspaceSubSessionSourceType(summary.sourceType)) return false;
+  const parentId = summary.parentSessionId;
+  if (!parentId || seen.has(parentId) || seen.size >= 16) return false;
+  seen.add(parentId);
+  const resolved = registry.resolveLiveSessionOwner(parentId);
+  if (
+    resolved.kind !== 'found' ||
+    !resolved.runtime.trusted ||
+    isInternalWorkspaceRuntime(resolved.runtime)
+  )
+    return false;
+  const parent = resolved.runtime.bridge.getSessionSummary(parentId);
+  return isEligibleSessionSource(registry, parent, seen);
+}
+
+function sessionWatchRoot(dir: string): string {
+  let current = realpathSync(dir);
+  for (;;) {
+    try {
+      statSync(join(current, '.git'));
+      return current;
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) return realpathSync(dir);
+      current = parent;
+    }
+  }
 }
 
 function liveOwner(
@@ -124,11 +181,12 @@ function liveOwner(
   requireMatch(
     summary.sessionId === sessionId &&
       summary.workspaceCwd === runtime.workspaceCwd &&
-      (summary.sourceType === undefined ||
-        summary.sourceType === 'default' ||
-        isWorkspaceSubSessionSourceType(summary.sourceType)),
+      isEligibleSessionSource(registry, summary),
   );
-  return summary.worktree?.path ?? runtime.workspaceCwd;
+  const worktree = summary.worktree?.path;
+  return worktree
+    ? realpathSync(worktree)
+    : sessionWatchRoot(runtime.workspaceCwd);
 }
 
 async function binding(
@@ -208,18 +266,56 @@ function watchPrompt(
   };
 }
 
-async function checkCron(runtime: WorkspaceRuntime, pr: PrWatchIdentity) {
-  const tasks = await Storage.runWithResolvedRuntimeBaseDir(
-    runtime.sessionRuntimeBaseDir,
-    () => readCronTasks(runtime.workspaceCwd),
-  );
-  for (const task of tasks) {
-    if (!task.gate) continue;
-    const gate = parseAutofixGate(task.gate);
-    requireMatch(
-      gate.kind !== 'unknown' &&
-        !(gate.kind === 'snapshot' && gate.pr === pr.number),
-    );
+function sameCronPr(
+  gate: Extract<ReturnType<typeof parseAutofixGate>, { kind: 'snapshot' }>,
+  pr: PrWatchIdentity,
+): boolean {
+  if (gate.pr !== pr.number) return false;
+  if (gate.repo && gate.repo.toLowerCase() !== `${pr.repo}`.toLowerCase())
+    return false;
+  if (
+    gate.host &&
+    gate.host
+      .toLowerCase()
+      .replace(/\.$/, '')
+      .replace(/^www\.github\.com$/, 'github.com') !==
+      pr.host
+        .toLowerCase()
+        .replace(/\.$/, '')
+        .replace(/^www\.github\.com$/, 'github.com')
+  )
+    return false;
+  return true;
+}
+
+async function checkCron(
+  registry: WorkspaceRegistry,
+  runtime: WorkspaceRuntime,
+  pr: PrWatchIdentity,
+) {
+  const runtimes = new Map<string, WorkspaceRuntime>();
+  runtimes.set(runtime.workspaceId, runtime);
+  for (const candidate of registry.list?.() ?? []) {
+    if (candidate.trusted && !isInternalWorkspaceRuntime(candidate)) {
+      runtimes.set(candidate.workspaceId, candidate);
+    }
+  }
+  for (const target of runtimes.values()) {
+    const tasks = await Storage.runWithResolvedRuntimeBaseDir(
+      target.sessionRuntimeBaseDir,
+      () => readCronTasks(target.workspaceCwd),
+    ).catch(() => []);
+    for (const task of tasks) {
+      if (!task.gate) continue;
+      if (task.enabled === false || task.disabledByArchive === true) continue;
+      const gate = parseAutofixGate(task.gate);
+      if (gate.kind === 'none') continue;
+      if (gate.kind === 'snapshot' && sameCronPr(gate, pr)) {
+        throw new AutofixOwnershipConflict(
+          'Watch conflicts with an active legacy schedule for this PR',
+        );
+      }
+    }
   }
 }
 
@@ -250,10 +346,15 @@ export async function registerAutofixWatch(input: Registration) {
   );
   liveOwner(workspaceRegistry, runtime, sessionId);
   await locked(pr, async () => {
-    const previous = await readAutofixWatch(pr);
-    const bound = await binding(runtime, sessionId, pr);
-    requireMatch(bound && (!bound.state || bound.state === 'open'));
-    await checkCron(runtime, pr);
+    const previousResult = await readPrWatchState(intentDir(), pr);
+    if (previousResult.kind === 'error') throw previousResult.error;
+    const previousState =
+      previousResult.kind === 'state' ? previousResult.state : undefined;
+    const previous = previousState?.autofix;
+    let bound = await binding(runtime, sessionId, pr);
+    if (bound?.state && bound.state !== 'open') {
+      throw new AutofixOwnershipConflict('PR binding is no longer open');
+    }
     const root = liveOwner(workspaceRegistry, runtime, sessionId);
     const { digest, headSha } = watchPrompt(
       root,
@@ -263,22 +364,81 @@ export async function registerAutofixWatch(input: Registration) {
       autonomous,
     );
     input.assertCallerPromptActive?.();
+    if (!bound) {
+      // A freshly started session (or SubSession) has no PR sidecar yet. The
+      // prepared watch state and live prompt above prove the binding; record
+      // it now so observation, attribution and cleanup all see the same owner.
+      const sidecar = createWorkspaceRuntimeSessionService(
+        runtime,
+      ).getPrSessionPathForArchiveState(sessionId, 'active');
+      await upsertSessionPr(sidecar, {
+        number: pr.number,
+        url: `https://${pr.host}/${pr.repo}/pull/${pr.number}`,
+        role: 'fix',
+      });
+      bound = await binding(runtime, sessionId, pr);
+      requireMatch(bound && (!bound.state || bound.state === 'open'));
+    }
+    await checkCron(workspaceRegistry, runtime, pr);
     if (previous) {
-      requireMatch(
-        previous.workspaceId === runtime.workspaceId &&
-          previous.sessionId === sessionId,
-      );
       if (previous.task === task) {
         requireMatch(
           !previous.disabled &&
+            previous.workspaceId === runtime.workspaceId &&
+            previous.sessionId === sessionId &&
             previous.boundAt === bound.createdAt &&
             previous.promptDigest === digest &&
             previous.autonomous === autonomous,
         );
         return;
       }
+      requireMatch(!previous.retiredTasks?.includes(task));
     }
+    const retiredTasks = previous
+      ? [...(previous.retiredTasks ?? []), previous.task].slice(-32)
+      : undefined;
+    const carry =
+      previousState && !previous?.disabled ? previousState : undefined;
+    const watchDirRead = await readPrWatchState(defaultPrWatchDir(), pr);
+    const snapshot =
+      watchDirRead.kind === 'state' ? watchDirRead.state : undefined;
+    const sameHead = snapshot?.headSha === headSha;
     await writePrWatchState(intentDir(), pr, {
+      ...(sameHead
+        ? {
+            state: snapshot.state,
+            title: snapshot.title,
+            checks: snapshot.checks,
+            failingChecks: snapshot.failingChecks,
+            mergeable: snapshot.mergeable,
+            latestComment: snapshot.latestComment,
+            unresolvedReviewThreads: snapshot.unresolvedReviewThreads,
+            reviewDecision: snapshot.reviewDecision,
+            observedAt: snapshot.observedAt,
+            detailObservedAt: snapshot.detailObservedAt,
+            commentsObservedAt: snapshot.commentsObservedAt,
+            ciFired: snapshot.ciFired,
+          }
+        : {}),
+      ...(carry
+        ? {
+            pending: carry.pending,
+            commentsChangedAt: carry.commentsChangedAt,
+            commentSignalKeys: carry.commentSignalKeys,
+            state: carry.state,
+            title: carry.title,
+            checks: carry.checks,
+            failingChecks: carry.failingChecks,
+            mergeable: carry.mergeable,
+            latestComment: carry.latestComment,
+            unresolvedReviewThreads: carry.unresolvedReviewThreads,
+            reviewDecision: carry.reviewDecision,
+            observedAt: carry.observedAt,
+            detailObservedAt: carry.detailObservedAt,
+            commentsObservedAt: carry.commentsObservedAt,
+            ciFired: carry.ciFired,
+          }
+        : {}),
       pr,
       headSha,
       lastBoundAt: new Date().toISOString(),
@@ -290,6 +450,7 @@ export async function registerAutofixWatch(input: Registration) {
         disabled: false,
         boundAt: bound.createdAt,
         promptDigest: digest,
+        ...(retiredTasks ? { retiredTasks } : {}),
       },
     });
   });
@@ -300,16 +461,30 @@ export async function disableAutofixWatch(input: Registration) {
   const pr = prWatchIdentityFromUrl(prUrl);
   requireMatch(pr && lifecyclePrKey(prUrl) === prWatchFileKey(pr));
   await locked(pr, async () => {
-    const state = await readIntent(pr);
     liveOwner(workspaceRegistry, runtime, sessionId);
-    requireMatch(
-      state &&
-        state.autofix.workspaceId === runtime.workspaceId &&
-        state.autofix.sessionId === sessionId &&
-        state.autofix.task === task,
-    );
     input.assertCallerPromptActive?.();
-    state.autofix.disabled = true;
+    const result = await readPrWatchState(intentDir(), pr);
+    if (result.kind === 'absent') return;
+    if (result.kind === 'error') throw result.error;
+    if (result.kind !== 'state' || !result.state.autofix) {
+      throw new AutofixOwnershipConflict('Watch ownership is unreadable');
+    }
+    const state = result.state;
+    const autofix = state.autofix;
+    if (!autofix) {
+      throw new AutofixOwnershipConflict('Watch ownership is unreadable');
+    }
+    requireMatch(
+      autofix.workspaceId === runtime.workspaceId &&
+        autofix.sessionId === sessionId &&
+        autofix.task === task,
+    );
+    autofix.disabled = true;
+    delete state.pending;
+    delete state.commentsChangedAt;
+    delete state.commentSignalKeys;
+    delete state.autofixRetry;
+    delete state.autofixBlockedDigest;
     await writePrWatchState(intentDir(), pr, state);
   });
 }
@@ -324,7 +499,12 @@ interface Driver {
     prompt: string,
     key: string,
     guard: () => Promise<void>,
-  ) => Promise<{ settled?: Promise<void>; failed?: () => boolean }>;
+  ) => Promise<{
+    settled?: Promise<void>;
+    failed?: () => boolean;
+    cancelled?: () => boolean;
+    deduplicated?: boolean;
+  }>;
 }
 
 export async function observeAutofixWatch(
@@ -341,6 +521,7 @@ export async function observeAutofixWatch(
     return;
   assertRuntime(driver.registry, runtime, owner.workspaceId);
   const { sessionId, task } = owner;
+  let shouldRunRound = false;
   await locked(pr, async () => {
     const previous = await readIntent(pr);
     if (
@@ -353,6 +534,9 @@ export async function observeAutofixWatch(
     const bound = await binding(runtime, sessionId, pr);
     if (bound?.createdAt !== owner.boundAt) {
       previous.autofix.disabled = true;
+      delete previous.pending;
+      delete previous.commentsChangedAt;
+      delete previous.commentSignalKeys;
       await writePrWatchState(intentDir(), pr, previous);
       return;
     }
@@ -368,130 +552,248 @@ export async function observeAutofixWatch(
       owner.disabled = true;
       delete state.pending;
       delete state.commentsChangedAt;
+      delete state.commentSignalKeys;
+      delete state.autofixRetry;
+      delete state.autofixBlockedDigest;
       await writePrWatchState(intentDir(), pr, state);
       return;
     }
     state.commentsChangedAt = previous.commentsChangedAt;
-    if (
-      previous.headSha &&
-      ((state.latestComment &&
-        state.latestComment.id !== previous.latestComment?.id) ||
+    state.commentSignalKeys = previous.commentSignalKeys;
+    state.autofixRetry = previous.autofixRetry;
+    state.autofixBlockedDigest = previous.autofixBlockedDigest;
+    if (previous.observedAt !== undefined && previous.headSha) {
+      const signalKeys = new Set(
+        previous.commentsChangedAt ? (previous.commentSignalKeys ?? []) : [],
+      );
+      let commentEdge = false;
+      if (
+        state.latestComment &&
+        state.latestComment.id !== previous.latestComment?.id
+      ) {
+        commentEdge = true;
+        signalKeys.add(`comment:${state.latestComment.id}`);
+      }
+      if (
         (state.unresolvedReviewThreads ?? 0) >
-          (previous.unresolvedReviewThreads ?? 0) ||
-        (state.reviewDecision === 'changes_requested' &&
-          previous.reviewDecision !== state.reviewDecision))
-    )
-      state.commentsChangedAt = state.observedAt;
+        (previous.unresolvedReviewThreads ?? 0)
+      ) {
+        commentEdge = true;
+        signalKeys.add(`threads:${state.observedAt}`);
+      }
+      if (
+        state.reviewDecision === 'changes_requested' &&
+        previous.reviewDecision !== state.reviewDecision
+      ) {
+        commentEdge = true;
+        signalKeys.add(`review:${state.observedAt}`);
+      }
+      if (commentEdge) {
+        state.commentsChangedAt = state.observedAt;
+        state.commentSignalKeys = [...signalKeys].slice(-32);
+      }
+    }
     await writePrWatchState(intentDir(), pr, state);
-    if (!state.pending?.length && !state.commentsChangedAt) return;
-    driver.gate.enqueue(
-      {
-        prKey: prWatchFileKey(pr),
-        sessionId,
-        workspaceCwd: runtime.workspaceCwd,
-        reason: 'autofix-watch',
-      },
-      async (lease) => {
-        assertRuntime(driver.registry, runtime, owner.workspaceId);
-        const active = await readAutofixWatch(pr);
-        if (
-          !active ||
-          active.disabled ||
-          active.task !== task ||
-          lease.isReleased()
-        )
-          return;
-        const live = driver.registry.resolveLiveSessionOwner(sessionId);
-        const wake =
-          live.kind === 'not_found'
-            ? await driver.wake?.(runtime, sessionId)
-            : undefined;
-        if (live.kind === 'not_found' && wake?.kind !== 'restored') return;
-        try {
-          const batch = await locked(pr, async () => {
-            const current = await readIntent(pr);
-            if (
-              !current ||
-              current.autofix.disabled ||
-              current.autofix.task !== task ||
-              (!current.pending?.length && !current.commentsChangedAt)
-            )
-              return;
-            await checkCron(runtime, pr);
-            requireMatch(
-              (await binding(runtime, sessionId, pr))?.createdAt ===
-                owner.boundAt,
-            );
-            const validate = () => {
-              requireMatch(!lease.isReleased());
-              const root = liveOwner(driver.registry, runtime, sessionId);
-              const candidate = watchPrompt(
-                root,
-                pr,
-                sessionId,
-                task,
-                owner.autonomous,
-              );
-              requireMatch(candidate.digest === owner.promptDigest);
-              return candidate;
-            };
-            const { prompt, pushed, posted } = validate();
-            const actionable =
-              (current.commentsChangedAt &&
-                (!current.latestComment ||
-                  !posted.includes(current.latestComment.id))) ||
-              current.pending?.some(
-                (entry) =>
-                  entry.type !== 'head_change' ||
-                  !entry.headSha ||
-                  !pushed.includes(entry.headSha),
-              );
-            const keys = new Set(current.pending?.map((p) => p.key));
-            const comments = current.commentsChangedAt;
-            const digest = createHash('sha256')
-              .update(JSON.stringify([[...keys], comments]))
-              .digest('hex');
-            const receipt = actionable
-              ? await driver.admit(
-                  runtime,
-                  sessionId,
-                  prompt,
-                  `autofix:${task}:${digest}`,
-                  async () => {
-                    requireMatch(
-                      (await binding(runtime, sessionId, pr))?.createdAt ===
-                        owner.boundAt,
-                    );
-                    validate();
-                  },
-                )
-              : undefined;
-            return { keys, comments, receipt };
-          });
-          if (!batch) return;
-          // Release the file lock during the turn so new observations can accumulate.
-          await batch.receipt?.settled;
-          if (batch.receipt?.failed?.()) return;
-          await locked(pr, async () => {
-            const latest = await readIntent(pr);
-            if (
-              !latest ||
-              latest.autofix.disabled ||
-              latest.autofix.task !== task
-            )
-              return;
-            latest.pending = latest.pending?.filter(
-              (p) => !batch.keys.has(p.key),
-            );
-            if (!latest.pending?.length) delete latest.pending;
-            if (latest.commentsChangedAt === batch.comments)
-              delete latest.commentsChangedAt;
-            await writePrWatchState(intentDir(), pr, latest);
-          });
-        } finally {
-          if (wake?.kind === 'restored') await wake.release();
-        }
-      },
-    );
+    shouldRunRound = Boolean(state.pending?.length || state.commentsChangedAt);
   });
+  if (shouldRunRound) {
+    const enqueueRound = () =>
+      driver.gate.enqueue(
+        {
+          prKey: prWatchFileKey(pr),
+          sessionId,
+          workspaceCwd: runtime.workspaceCwd,
+          reason: 'autofix-watch',
+        },
+        async (lease) => {
+          assertRuntime(driver.registry, runtime, owner.workspaceId);
+          const active = await readAutofixWatch(pr);
+          if (
+            !active ||
+            active.disabled ||
+            active.task !== task ||
+            lease.isReleased()
+          )
+            return;
+          const live = driver.registry.resolveLiveSessionOwner(sessionId);
+          const wake =
+            live.kind === 'not_found'
+              ? await driver.wake?.(runtime, sessionId)
+              : undefined;
+          if (live.kind === 'not_found' && wake?.kind !== 'restored') return;
+          try {
+            const prepared = await locked(pr, async () => {
+              const current = await readIntent(pr);
+              if (
+                !current ||
+                current.autofix.disabled ||
+                current.autofix.task !== task ||
+                (!current.pending?.length && !current.commentsChangedAt)
+              )
+                return;
+              await checkCron(driver.registry, runtime, pr);
+              requireMatch(
+                (await binding(runtime, sessionId, pr))?.createdAt ===
+                  owner.boundAt,
+              );
+              const validate = () => {
+                requireMatch(!lease.isReleased());
+                const root = liveOwner(driver.registry, runtime, sessionId);
+                const candidate = watchPrompt(
+                  root,
+                  pr,
+                  sessionId,
+                  task,
+                  owner.autonomous,
+                );
+                requireMatch(candidate.digest === owner.promptDigest);
+                return candidate;
+              };
+              const { prompt, pushed, posted } = validate();
+              const commentKeys = current.commentSignalKeys ?? [];
+              const commentActionable =
+                (current.commentsChangedAt &&
+                  (!current.latestComment ||
+                    !posted.includes(current.latestComment.id))) ||
+                commentKeys.some(
+                  (entry) =>
+                    !entry.startsWith('comment:') ||
+                    !posted.includes(entry.slice('comment:'.length)),
+                );
+              const actionable =
+                commentActionable ||
+                current.pending?.some(
+                  (entry) =>
+                    entry.type !== 'head_change' ||
+                    !entry.headSha ||
+                    !pushed.includes(entry.headSha),
+                );
+              const keys = new Set(current.pending?.map((p) => p.key));
+              const comments = current.commentsChangedAt;
+              const digest = createHash('sha256')
+                .update(
+                  JSON.stringify([
+                    [...keys].sort(),
+                    comments,
+                    [...commentKeys].sort(),
+                  ]),
+                )
+                .digest('hex');
+              if (current.autofixBlockedDigest === digest)
+                return { blocked: true as const };
+              const retry = current.autofixRetry;
+              if (
+                retry?.digest === digest &&
+                Date.parse(retry.nextAt) > Date.now()
+              )
+                return { blocked: true as const };
+              return {
+                prompt,
+                actionable: Boolean(actionable),
+                keys,
+                comments,
+                commentKeys,
+                digest,
+                validate,
+              };
+            });
+            if (!prepared || 'blocked' in prepared) return;
+            let receipt: Awaited<ReturnType<Driver['admit']>> | undefined;
+            if (prepared.actionable) {
+              receipt = await driver.admit(
+                runtime,
+                sessionId,
+                prepared.prompt,
+                `autofix:${task}:${prepared.digest}`,
+                async () => {
+                  requireMatch(!lease.isReleased());
+                  const current = await readAutofixWatch(pr);
+                  requireMatch(
+                    current &&
+                      !current.disabled &&
+                      current.task === task &&
+                      current.workspaceId === owner.workspaceId &&
+                      current.sessionId === sessionId,
+                  );
+                  requireMatch(
+                    (await binding(runtime, sessionId, pr))?.createdAt ===
+                      owner.boundAt,
+                  );
+                  prepared.validate();
+                },
+              );
+              if (receipt.deduplicated) return;
+              await receipt.settled;
+              if (receipt.failed?.()) {
+                const cancelled = receipt.cancelled?.() === true;
+                await locked(pr, async () => {
+                  const latest = await readIntent(pr);
+                  if (
+                    !latest ||
+                    latest.autofix.disabled ||
+                    latest.autofix.task !== task
+                  )
+                    return;
+                  if (cancelled) {
+                    latest.autofixBlockedDigest = prepared.digest;
+                    delete latest.autofixRetry;
+                  } else {
+                    const attempts =
+                      (latest.autofixRetry?.digest === prepared.digest
+                        ? latest.autofixRetry.attempts
+                        : 0) + 1;
+                    if (attempts >= 3) {
+                      latest.autofixBlockedDigest = prepared.digest;
+                      delete latest.autofixRetry;
+                    } else {
+                      latest.autofixRetry = {
+                        digest: prepared.digest,
+                        attempts,
+                        nextAt: new Date(
+                          Date.now() + 60_000 * 2 ** (attempts - 1),
+                        ).toISOString(),
+                      };
+                    }
+                  }
+                  await writePrWatchState(intentDir(), pr, latest);
+                });
+                return;
+              }
+            }
+            // Release the file lock while the turn runs so new signals can accumulate.
+            let more = false;
+            await locked(pr, async () => {
+              const latest = await readIntent(pr);
+              if (
+                !latest ||
+                latest.autofix.disabled ||
+                latest.autofix.task !== task
+              )
+                return;
+              latest.pending = latest.pending?.filter(
+                (p) => !prepared.keys.has(p.key),
+              );
+              if (!latest.pending?.length) delete latest.pending;
+              if (latest.commentsChangedAt === prepared.comments) {
+                delete latest.commentsChangedAt;
+                delete latest.commentSignalKeys;
+              }
+              delete latest.autofixRetry;
+              delete latest.autofixBlockedDigest;
+              more = Boolean(
+                latest.pending?.length || latest.commentsChangedAt,
+              );
+              await writePrWatchState(intentDir(), pr, latest);
+            });
+            if (more) {
+              const timer = setTimeout(() => enqueueRound(), 0);
+              timer.unref?.();
+            }
+          } finally {
+            if (wake?.kind === 'restored') await wake.release();
+          }
+        },
+      );
+    enqueueRound();
+  }
 }

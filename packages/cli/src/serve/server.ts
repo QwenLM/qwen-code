@@ -146,7 +146,6 @@ import {
 } from './workspace-remember.js';
 import { registerDaemonControlRoutes } from './daemon-maintenance.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
-import { registerAutofixWatchOwnershipRoute } from './routes/autofix-watch-ownership.js';
 import { createHealthRoutes } from './routes/health.js';
 import { registerWorkspaceAuthRoutes } from './routes/workspace-auth.js';
 import { registerWorkspaceSubscriptionRoutes } from './routes/workspace-subscription.js';
@@ -3899,12 +3898,6 @@ export function createServeApp(
   const liveConversationWorkspaceForRoutes = deps.liveConversationWorkspace;
 
   registerSessionCatalogRoutes(app, workspaceRegistry);
-  registerAutofixWatchOwnershipRoute(app, {
-    workspaceRegistry,
-    archiveCoordinator,
-    mutate,
-    sendBridgeError,
-  });
   registerAutofixPrSessionStartRoutes(app, {
     gate: deps.autofixFleet,
     workspaceRegistry,

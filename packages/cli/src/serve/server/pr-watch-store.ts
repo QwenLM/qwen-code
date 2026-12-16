@@ -75,6 +75,7 @@ export interface AutofixWatchOwner {
   autonomous: boolean;
   disabled: boolean;
   promptDigest: string;
+  retiredTasks?: string[];
 }
 
 export interface PrWatchState {
@@ -85,6 +86,9 @@ export interface PrWatchState {
   detailObservedAt?: string;
   commentsObservedAt?: string;
   commentsChangedAt?: string;
+  commentSignalKeys?: string[];
+  autofixRetry?: { digest: string; attempts: number; nextAt: string };
+  autofixBlockedDigest?: string;
   state?: 'open' | 'merged' | 'closed';
   title?: string;
   headSha?: string;
@@ -340,7 +344,14 @@ export function parsePrWatchState(
       typeof owner.promptDigest !== 'string' ||
       !/^[0-9a-f]{64}$/.test(owner.promptDigest) ||
       typeof owner.autonomous !== 'boolean' ||
-      typeof owner.disabled !== 'boolean')
+      typeof owner.disabled !== 'boolean' ||
+      (owner.retiredTasks !== undefined &&
+        (!Array.isArray(owner.retiredTasks) ||
+          owner.retiredTasks.length > 32 ||
+          !owner.retiredTasks.every(
+            (entry) =>
+              typeof entry === 'string' && /^[0-9a-f]{12}$/.test(entry),
+          ))))
   )
     return null;
   if (state.lastBoundAt !== undefined && !isTimestamp(state.lastBoundAt)) {
@@ -360,6 +371,34 @@ export function parsePrWatchState(
       !isTimestamp(state.commentsObservedAt)) ||
     (state.commentsChangedAt !== undefined &&
       !isTimestamp(state.commentsChangedAt))
+  ) {
+    return null;
+  }
+  if (
+    state.commentSignalKeys !== undefined &&
+    (!Array.isArray(state.commentSignalKeys) ||
+      state.commentSignalKeys.length > 32 ||
+      !state.commentSignalKeys.every((entry) => isSafeText(entry, 512)))
+  ) {
+    return null;
+  }
+  if (
+    state.autofixBlockedDigest !== undefined &&
+    (typeof state.autofixBlockedDigest !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(state.autofixBlockedDigest))
+  ) {
+    return null;
+  }
+  if (
+    state.autofixRetry !== undefined &&
+    (typeof state.autofixRetry !== 'object' ||
+      state.autofixRetry === null ||
+      typeof state.autofixRetry.digest !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(state.autofixRetry.digest) ||
+      !Number.isInteger(state.autofixRetry.attempts) ||
+      state.autofixRetry.attempts < 1 ||
+      state.autofixRetry.attempts > 10 ||
+      !isTimestamp(state.autofixRetry.nextAt))
   ) {
     return null;
   }
@@ -553,6 +592,15 @@ export function parsePrWatchState(
       : {}),
     ...(state.commentsChangedAt !== undefined
       ? { commentsChangedAt: state.commentsChangedAt }
+      : {}),
+    ...(state.commentSignalKeys !== undefined
+      ? { commentSignalKeys: [...state.commentSignalKeys] }
+      : {}),
+    ...(state.autofixRetry !== undefined
+      ? { autofixRetry: { ...state.autofixRetry } }
+      : {}),
+    ...(state.autofixBlockedDigest !== undefined
+      ? { autofixBlockedDigest: state.autofixBlockedDigest }
       : {}),
     ...(state.state !== undefined ? { state: state.state } : {}),
     ...(state.title !== undefined ? { title: state.title } : {}),

@@ -113,6 +113,8 @@ export interface PrWatchViewFailureStreak {
   warned: boolean;
   lastSeenAt?: number;
   nextRetryAt?: number;
+  /** Credential scope (rate-limit domain) the streak belongs to. */
+  scope?: string;
 }
 
 const PR_WATCH_VIEW_FAILURE_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -300,9 +302,25 @@ export function detectPrTransitions(
   const summaryCopy = PR_WATCH_SUMMARY_COPY[language ?? 'en'];
   const transitions: DetectedPrTransition[] = [];
   const prevHead = previous?.headSha;
-  // Once a file has a headSha it is baselined; a slim-only file (state and
-  // observedAt only) initialises silently on its first full view.
-  const baselined = previous !== undefined && prevHead !== undefined;
+  // A headSha alone is a registration seed: it can detect a new head, but
+  // "failing"/"conflicting" need a prior full observation to be an edge.
+  const primed = previous !== undefined && prevHead !== undefined;
+  const baselined = primed && previous?.observedAt !== undefined;
+
+  if (primed && prevHead !== observation.headSha) {
+    transitions.push({
+      type: 'head_change',
+      key: transitionKey(
+        identity,
+        'head_change',
+        `${prevHead}→${observation.headSha}`,
+        detectedAt,
+      ),
+      summary: summaryCopy.headChange(prevHead, observation.headSha),
+      detectedAt,
+      headSha: observation.headSha,
+    });
+  }
 
   // UNKNOWN never overwrites the last known mergeability.
   const mergeable = observation.mergeable ?? previous?.mergeable;
@@ -310,21 +328,6 @@ export function detectPrTransitions(
   let ciFired = previous?.ciFired ? [...previous.ciFired] : [];
 
   if (baselined) {
-    if (prevHead !== observation.headSha) {
-      transitions.push({
-        type: 'head_change',
-        key: transitionKey(
-          identity,
-          'head_change',
-          `${prevHead}→${observation.headSha}`,
-          detectedAt,
-        ),
-        summary: summaryCopy.headChange(prevHead, observation.headSha),
-        detectedAt,
-        headSha: observation.headSha,
-      });
-    }
-
     // Once per head: a head already in ciFired never fires again, and a head
     // that was already failing at the previous observation is not a new edge.
     // A new head resets the comparison (its first failing observation fires).
@@ -904,6 +907,16 @@ export async function observeWorkspacePrBindings(
       ? fetchGitHubPullRequestCommentActivitiesBatch
       : undefined);
   const rateLimitedScopes = options.rateLimitedScopes ?? new Set<string>();
+  const failureScope = (target: ViewTarget) =>
+    rateLimitScopeKey(target.identity.host, deps.env);
+  const failureRecord = (target: ViewTarget) => {
+    const record = deps.viewFailures?.get(target.key);
+    if (!record) return undefined;
+    const scope = failureScope(target);
+    return record.scope === undefined || record.scope === scope
+      ? record
+      : undefined;
+  };
   const recordViewFailure = (
     target: ViewTarget,
     detail: string,
@@ -911,10 +924,11 @@ export async function observeWorkspacePrBindings(
     failureKind: PrWatchViewFailureKind,
   ): void => {
     const failedAt = now();
-    const streak = deps.viewFailures?.get(target.key) ?? {
+    const streak = failureRecord(target) ?? {
       count: 0,
       warned: false,
     };
+    streak.scope = failureScope(target);
     streak.count += 1;
     const backoffMs =
       deps.viewFailures !== undefined
@@ -978,9 +992,11 @@ export async function observeWorkspacePrBindings(
       }
       const effectiveState =
         existing.kind === 'state' ? existing.state.state : entry.state;
-      if (!linked && effectiveState === 'merged') continue;
+      const nativeTracked = deps.nativeKeys?.has(key) ?? false;
+      if (!linked && !nativeTracked && effectiveState === 'merged') continue;
       if (
         !linked &&
+        !nativeTracked &&
         effectiveState === 'closed' &&
         options.listedKeys?.has(key)
       ) {
@@ -1343,7 +1359,7 @@ export async function observeWorkspacePrBindings(
     let chunkKey: string | undefined;
     let slots = PR_WATCH_VIEW_CAP - dispatched;
     for (const target of remaining) {
-      const retry = deps.viewFailures?.get(target.key)?.nextRetryAt;
+      const retry = failureRecord(target)?.nextRetryAt;
       if (
         (options.viewedThisTick?.has(target.key) &&
           !deps.nativeKeys?.has(target.key) &&

@@ -56,16 +56,22 @@ afterEach(async () => {
 async function fixture(child = true, autonomous = false) {
   const root = child ? join(dir, 'child') : dir;
   await mkdir(join(root, '.qwen', 'tmp'), { recursive: true });
+  const parentSessionId = randomUUID();
   const summary = {
     workspaceCwd: dir,
     sessionId,
     ...(child
       ? {
-          parentSessionId: randomUUID(),
+          parentSessionId,
           sourceType: 'sub_session',
           worktree: { path: root },
         }
       : { sourceType: 'default' }),
+  };
+  const parentSummary = {
+    workspaceCwd: dir,
+    sessionId: parentSessionId,
+    sourceType: 'default',
   };
   const runtime = {
     workspaceCwd: dir,
@@ -74,7 +80,10 @@ async function fixture(child = true, autonomous = false) {
     trusted: true,
     routeFileSystemFactory: {},
     sessionRuntimeBaseDir: join(dir, 'home'),
-    bridge: { getSessionSummary: () => summary },
+    bridge: {
+      getSessionSummary: (id: string) =>
+        id === parentSessionId ? parentSummary : summary,
+    },
   } as unknown as WorkspaceRuntime;
   const registry = {
     getEntryByWorkspaceCwd: () => ({
@@ -242,11 +251,17 @@ it('reconstructs native ownership after restart without cron, respects the lease
     },
     async () => {},
   );
-  expect(evidence()).toBe('fixing');
+  expect(evidence()).toMatchObject({
+    status: 'fixing',
+    nativeWorkspaceId: 'ws',
+  });
   await lease.done;
   await disableAutofixWatch(input);
   await service.reconcile();
-  expect(evidence()).toBe('completed');
+  expect(evidence()).toMatchObject({
+    status: 'completed',
+    nativeWorkspaceId: 'ws',
+  });
   await service.stop();
 });
 
@@ -297,15 +312,23 @@ it('retries a failed native turn and does not acknowledge signals arriving durin
   await tick('b');
   await idle();
   await tick('b');
-  await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2));
-  expect(admit.mock.calls[1][3]).toBe(admit.mock.calls[0][3]);
-  await tick('c', 'c1');
-  finish();
-  await idle();
-  await tick('c', 'c1');
-  await idle();
-  expect(admit).toHaveBeenCalledTimes(3);
-  expect(admit.mock.calls[2][3]).not.toBe(admit.mock.calls[1][3]);
+  expect(admit).toHaveBeenCalledTimes(1);
+  const realNow = Date.now();
+  const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(realNow + 120_000);
+  try {
+    await tick('b');
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2));
+    expect(admit.mock.calls[1][3]).toBe(admit.mock.calls[0][3]);
+    await tick('c', 'c1');
+    finish();
+    await idle();
+    await tick('c', 'c1');
+    await idle();
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(3));
+    expect(admit.mock.calls[2][3]).not.toBe(admit.mock.calls[1][3]);
+  } finally {
+    nowSpy.mockRestore();
+  }
 });
 
 it('does not consume a pending edge when the owner is busy at admission', async () => {

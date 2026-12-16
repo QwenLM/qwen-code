@@ -191,7 +191,7 @@ it('honors retry-after and bounds retries including thrown errors', async () => 
 
 it('never guesses authorization, generation, owner, missing job or open state', async () => {
   const { service, snapshot, ensure, fleet, registry } = setup();
-  const patches: Partial<WatchObservation>[] = [
+  const patches: Array<Partial<WatchObservation>> = [
     { authorized: false },
     { ownerConfirmed: false },
     { sessionId: 'other' },
@@ -241,7 +241,7 @@ it('does not scan or restore untrusted and closed generations', async () => {
 
 it('does not restore when disk contradicts the authorized snapshot', async () => {
   const { service, ensure } = setup();
-  const patches: Partial<AutofixPrWatchView>[] = [
+  const patches: Array<Partial<AutofixPrWatchView>> = [
     { ended: { at: new Date().toISOString(), reason: 'stop' } },
     { stopped: 'closed' },
     { worktreeExists: false },
@@ -304,7 +304,7 @@ it('observes real legacy gate syntax, not the cron id, and forgets unreadable ta
   expect(legacy.evidence(watch, root)).toBe('present');
   expect(legacy.evidence(watch, '/other')).toBe('unknown');
   await legacy.reconcile();
-  expect(legacy.evidence(watch, root)).toBe('paused');
+  expect(legacy.evidence(watch, root)).toBe('unknown');
   await legacy.reconcile();
   expect(legacy.evidence(watch, root)).toBe('unknown');
 });

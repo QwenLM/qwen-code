@@ -509,6 +509,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
         }
         // Synchronous, so no await separates the assert from the call.
         let failed = false;
+        let cancelled = false;
         const admission = withPrimedTranscriptTailUuid(
           runtime.bridge,
           sessionId,
@@ -528,8 +529,9 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
               idempotencyKey,
               onTurnFailed:
                 assertCurrent || guard
-                  ? () => {
+                  ? (outcome) => {
                       failed = true;
+                      cancelled = outcome === 'cancelled';
                     }
                   : undefined,
             }),
@@ -537,6 +539,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
         return {
           deduplicated: admission.deduplicated,
           failed: () => failed,
+          cancelled: () => cancelled,
           ...(!admission.deduplicated ? { settled: admission.settled } : {}),
         };
       }),
@@ -595,7 +598,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
         {
           registry: sources.workspaceRegistry,
           gate,
-          wake: sources.wakeDormant ? wakeSessionForRuntime : undefined,
+          wake: wakeSessionForRuntime,
           admit: (target, id, prompt, key, guard) =>
             admitPromptWithSettlement(
               target,
@@ -614,7 +617,10 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
   }
 
   const drain: PrWatchDrainDeps = {
-    hasAutofixOwner: async (pr) => (await readAutofixWatch(pr)) !== undefined,
+    hasAutofixOwner: async (pr) => {
+      const owner = await readAutofixWatch(pr);
+      return owner !== undefined && !owner.disabled;
+    },
     watchDir,
     locks,
     // The explicit setting keeps the legacy single winner when it carries no

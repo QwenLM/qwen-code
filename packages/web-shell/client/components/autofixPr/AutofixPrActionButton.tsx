@@ -209,6 +209,14 @@ export function AutofixPrActionButton({
       // cached PR state is stale or absent.
       return null;
     } else if (entry && entry.phase === 'idle') {
+      const entryHealth = entry.watch.health;
+      if (
+        entryHealth &&
+        entryHealth !== 'stalled' &&
+        entryHealth !== 'degraded'
+      ) {
+        return null;
+      }
       const resumeCwd = watchCwd ?? surfaceCwd;
       if (!ctx.canStartInWorkspace(resumeCwd)) return null;
       decision = {

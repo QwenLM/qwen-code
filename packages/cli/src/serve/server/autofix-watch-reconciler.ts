@@ -11,6 +11,7 @@ import {
   scanReconciliationWatches,
   type AutofixPrWatchesView,
   type ReadWatchEvidence,
+  type WatchEvidence,
 } from '../routes/autofix-pr-watches.js';
 import { prTaskIdentity } from '../routes/pr-link-lifecycle.js';
 import type {
@@ -90,6 +91,7 @@ async function legacySnapshot(
       if (!trusted(registry, runtime)) return;
       for (const task of tasks) {
         if (!task.gate?.includes('autofix-pr')) continue;
+        if (task.enabled === false || task.disabledByArchive === true) continue;
         const match = prTaskIdentity(task);
         if (match?.role !== 'fix') continue;
         const state = task.prLink?.state;
@@ -99,8 +101,7 @@ async function legacySnapshot(
           sessionId: task.sessionId!,
           authorized: false,
           ownerConfirmed: false,
-          intent:
-            task.enabled === false || state === 'paused' ? 'paused' : 'active',
+          intent: state === 'paused' ? 'paused' : 'active',
           prState: state === 'closed' || state === 'merged' ? state : 'unknown',
           job: 'present',
           round: 'unknown',
@@ -138,7 +139,7 @@ async function watchSnapshot(registry: WorkspaceRegistry, signal: AbortSignal) {
       prState: state.state ?? 'unknown',
       job: confirmed ? 'present' : 'unknown',
       round: 'unknown',
-      nativeLastCheck: state.observedAt ?? null,
+      nativeLastCheck: state.observedAt ?? state.lastBoundAt ?? null,
     });
   }
   return rows;
@@ -177,42 +178,43 @@ export function createAutofixWatchReconciler(
     )
       return 'unknown';
     const { row } = item;
+    let status: WatchEvidence;
     if (
       row.intent === 'stopped' ||
       row.prState === 'merged' ||
       row.prState === 'closed'
     )
-      return 'completed';
-    if (snapshot.paused || row.intent === 'paused') return 'paused';
-    if (row.intent !== 'active') return 'unknown';
-    if (
+      status = 'completed';
+    else if (snapshot.paused || row.intent === 'paused') status = 'paused';
+    else if (row.intent !== 'active') status = 'unknown';
+    else if (
       row.round === 'fixing' ||
       row.round === 'needs_human' ||
       row.round === 'initializing'
     )
-      return row.round;
-    if (
+      status = row.round;
+    else if (
       snapshot.running.some(
         (r) =>
           r.prKey === key(row) &&
           r.sessionId === row.sessionId &&
           r.workspaceCwd === item.runtime.workspaceCwd,
-      )
+      ) ||
+      (fleet as { hasLiveRunner?: (prKey: string) => boolean }).hasLiveRunner?.(
+        key(row),
+      ) === true
     )
-      return 'fixing';
-    if (
-      row.nativeLastCheck !== undefined &&
-      row.ownerConfirmed &&
-      row.authorized
-    ) {
+      status = 'fixing';
+    else status = row.job;
+    if (row.nativeLastCheck !== undefined) {
       return {
-        status: row.job,
+        status,
         nativeWorkspaceId: row.workspaceId,
         lastCheck: row.nativeLastCheck,
         intervalMs: nativeIntervalMs?.(),
       };
     }
-    return row.job;
+    return status;
   };
 
   async function sweep() {
@@ -221,7 +223,17 @@ export function createAutofixWatchReconciler(
     const unique = new Map<string, WatchObservation | null>();
     for (const row of rows) {
       const id = key(row);
-      unique.set(id, unique.has(id) ? null : { ...row });
+      if (!unique.has(id)) {
+        unique.set(id, { ...row });
+        continue;
+      }
+      const prior = unique.get(id);
+      // A legacy tombstone or stopped record shares the PR id without owning
+      // it; keep the active scheduler's row, else report the ambiguity.
+      const priorActive = prior?.intent === 'active';
+      const currentActive = row.intent === 'active';
+      if (priorActive && currentActive) unique.set(id, null);
+      else if (currentActive) unique.set(id, { ...row });
     }
     const next = new Map<string, Observation>();
     const listings = new Map<WorkspaceRuntime, AutofixPrWatchesView>();
@@ -237,12 +249,7 @@ export function createAutofixWatchReconciler(
           listings.get(runtime) ??
           (await scanReconciliationWatches(runtime.workspaceCwd));
         listings.set(runtime, listing);
-        if (
-          !listing.root ||
-          listing.unreadable?.length ||
-          signal.aborted ||
-          !trusted(registry, runtime)
-        )
+        if (!listing.root || signal.aborted || !trusted(registry, runtime))
           continue;
         const w = listing.watches.find((candidate) => key(candidate) === id);
         if (!w || w.session !== row.sessionId || w.watch?.task !== row.task)
@@ -278,6 +285,9 @@ export function createAutofixWatchReconciler(
           const s = fleet.getSnapshot();
           return (
             !s.paused &&
+            (
+              fleet as { hasLiveRunner?: (prKey: string) => boolean }
+            ).hasLiveRunner?.(id) !== true &&
             ![...s.running, ...s.queued].some((r) => r.prKey === id)
           );
         };

@@ -423,7 +423,14 @@ export interface LinkRequest {
 type AutofixGateParse =
   | { kind: 'none' }
   | { kind: 'unknown' }
-  | { kind: 'snapshot'; pr: number; session?: string; task?: string };
+  | {
+      kind: 'snapshot';
+      pr: number;
+      session?: string;
+      task?: string;
+      repo?: string;
+      host?: string;
+    };
 
 // Only for detecting competing gates. Authorization requires the exact schedule.
 export function parseAutofixGate(gate: string): AutofixGateParse {
@@ -508,6 +515,8 @@ export function parseAutofixGate(gate: string): AutofixGateParse {
     pr,
     session: options.get('session'),
     task: options.get('task'),
+    repo: options.get('repo'),
+    host: options.get('host'),
   };
 }
 

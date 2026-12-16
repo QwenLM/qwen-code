@@ -478,9 +478,6 @@ export function classifyPrDecisionBucket(input: {
     return 'needs_human';
   }
 
-  if (phase === 'paused' || phase === 'degraded' || phase === 'stalled')
-    return 'inactive';
-
   if (
     phase === 'fixing' ||
     fleetState === 'fixing' ||
@@ -511,6 +508,9 @@ export function classifyPrDecisionBucket(input: {
   ) {
     return 'ready_to_merge';
   }
+
+  if (phase === 'paused' || phase === 'degraded' || phase === 'stalled')
+    return 'inactive';
 
   if (
     phase === 'initializing' ||
@@ -548,12 +548,7 @@ export function classifyOpenPrFleet(
 
     const watchPhaseValue = input.watchEntry?.phase;
     const health = input.watchEntry?.watch.health;
-    if (
-      watchPhaseValue === 'merged' ||
-      watchPhaseValue === 'closed' ||
-      health === 'completed'
-    )
-      continue;
+    if (watchPhaseValue === 'merged' || watchPhaseValue === 'closed') continue;
 
     const fleetState = input.fleetItem?.state;
     const needsHumanCount = Math.max(
@@ -658,6 +653,7 @@ export function summarizeWatchFleetBuckets(
   for (const item of items) {
     switch (item.bucket) {
       case 'inactive':
+        unwatched += 1;
         break;
       case 'ready_to_merge':
         readyToMerge += 1;
@@ -708,7 +704,7 @@ export function matchesWatchFleetFilter(
         bucket === 'fixing' || bucket === 'queued' || bucket === 'watching'
       );
     case 'unwatched':
-      return bucket === 'unwatched';
+      return bucket === 'unwatched' || bucket === 'inactive';
   }
 }
 

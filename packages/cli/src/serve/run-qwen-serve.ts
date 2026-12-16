@@ -6284,22 +6284,21 @@ async function runQwenServeImpl(
         autonomous,
         assertCallerPromptActive,
       }) => {
+        if (optsIn.profile === 'hosted-harness') {
+          throw new Error('Watch and Fix is unavailable in hosted-harness');
+        }
         if (
           action === 'register' &&
-          (optsIn.profile === 'hosted-harness' ||
-            !isSessionPrRefreshEnabledByEnv(daemonRuntimeBaseEnv))
+          !isSessionPrRefreshEnabledByEnv(daemonRuntimeBaseEnv)
         ) {
           throw new Error('Watch and Fix requires daemon PR refresh');
         }
         const workspaceRegistry = workspaceRegistryForPersistence.current;
         const archive = getSubSessionArchiveCoordinator();
-        const { parseAutofixPrUrl } = await import(
-          './routes/autofix-pr-session-start.js'
+        const { registerAutofixWatch, disableAutofixWatch } = await import(
+          './server/autofix-watch-ownership.js'
         );
-        const { registerAutofixWatch, disableAutofixWatch, readAutofixWatch } =
-          await import('./server/autofix-watch-ownership.js');
-        const pr = parseAutofixPrUrl(prUrl);
-        if (!workspaceRegistry || !archive || !pr)
+        if (!workspaceRegistry || !archive)
           throw new Error('Watch and Fix unavailable');
         await archive.runSharedMany([sessionId], async () => {
           assertGenerationOpen();
@@ -6320,16 +6319,6 @@ async function runQwenServeImpl(
             autonomous,
             assertCallerPromptActive,
           };
-          // Cleanup also ends legacy watches with no native registration.
-          if (
-            action === 'disable' &&
-            !(await readAutofixWatch({
-              host: pr.host,
-              repo: `${pr.owner}/${pr.repo}`,
-              number: pr.prNumber,
-            }))
-          )
-            return;
           assertGenerationOpen();
           assertCallerPromptActive();
           await (

@@ -213,6 +213,10 @@ export class AutofixConcurrencyGate implements AutofixPrFleetController {
     return this.paused;
   }
 
+  hasLiveRunner(prKey: string): boolean {
+    return this.liveRunners.has(prKey);
+  }
+
   pause(): { ok: true; paused: true } {
     this.paused = true;
     return { ok: true, paused: true };
