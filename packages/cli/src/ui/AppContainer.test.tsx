@@ -3855,6 +3855,35 @@ describe('AppContainer State Management', () => {
       );
     });
 
+    it('uses displayText for one-shot reminders when provenance is unavailable', () => {
+      const queue = vi.fn();
+      vi.spyOn(
+        mockConfig,
+        'consumePendingRecoveredAgentsNotice',
+      ).mockReturnValueOnce('Notice.');
+      mockedUseMessageQueue.mockReturnValue({
+        ...mockedUseMessageQueue(),
+        addMessage: queue,
+      });
+      render(
+        <AppContainer
+          config={mockConfig}
+          settings={mockSettings}
+          version="1.0.0"
+          initializationResult={mockInitResult}
+        />,
+      );
+      capturedUIActions.invalidateSubmittedPromptProvenance();
+      capturedUIActions.handleFinalSubmit('go', { submittedPrompt: 'go' });
+      expect(queue).toHaveBeenCalledWith(
+        '<system-reminder>\nNotice.\n</system-reminder>\n\ngo',
+        false,
+        undefined,
+        false,
+        { displayText: 'go', humanInput: undefined },
+      );
+    });
+
     it.each([
       ['a shell-mode submission', true, false],
       ['an ordinary prompt', false, true],
