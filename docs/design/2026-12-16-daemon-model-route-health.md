@@ -25,7 +25,7 @@ Users running multiple concurrent sessions on a Qwen Code daemon frequently conf
   - `POST /daemon/model-health/provider` (daemon-authenticated push API for providers/gateways/probes), and
   - optional per-model `healthUrl` on-demand fetching (policy-checked via `fetchWithPolicy`, cached with TTL, never polling blindly in the background).
 - Merge provider-supplied and local data cleanly: when fresh provider data exists, top-level speed/TTFT/error-rate/status come from the provider (`source: 'provider'`), while recent local hard failures (HTTP `401`/`402`/`403`, auth/quota/billing failures, or `>= 2` consecutive local failures newer than the last local success) still raise a local fault warning so account-specific outages are never masked.
-- Expose `GET /daemon/model-health` (`process-global` route) and SDK helpers (`DaemonClient.getModelHealth`, `DaemonClient.reportProviderModelHealth`).
+- Expose `GET /daemon/model-health` (`process-global` route) and SDK helpers (`DaemonClient.daemonModelHealth`, `DaemonClient.reportProviderModelHealth`).
 - Surface compact health badges (speed, TTFT, error code/count, active sessions, source-aware tooltips), a subtle trigger dot only when the current model is degraded/unhealthy, and an opt-in "Sort by health & speed" toggle in the Web Shell model picker (desktop popover + mobile sheet), preserving zero daemon runtime imports in managed-host bundles.
 
 ### Non-goals (deferred to follow-up slices)
@@ -52,7 +52,7 @@ Users running multiple concurrent sessions on a Qwen Code daemon frequently conf
 ### 3.2 ACP child → bridge → daemon transport (`packages/acp-bridge`, `packages/cli`)
 
 - `packages/acp-bridge/src/status.ts` defines `MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD = 'qwen/notify/daemon/model-route-health'` and runtime validation.
-- `acpAgent.ts` subscribes to `subscribeModelRouteHealth` on child initialization and forwards each event via fire-and-forget `connection.extNotification(...)`, unsubscribing on dispose.
+- `acpAgent.ts` subscribes to `subscribeModelRouteHealth` only when the initialize `_meta[MODEL_ROUTE_HEALTH_META_KEY]` (`qwen.daemon.modelRouteHealth`) capability is announced by the daemon, forwards each event via fire-and-forget `connection.extNotification(...)`, and unsubscribes on dispose/re-init.
 - `BridgeClient.extNotification` forwards validated payloads to `onModelRouteHealth`, wired through `SessionControlPlane` into `BridgeTelemetry.metrics.modelRouteHealth`.
 - `run-qwen-serve.ts` creates one process-global `ModelRouteHealthTracker` and feeds events from both the primary workspace runtime and all secondary workspace runtimes via `createRuntimeBridgeTelemetry`.
 
@@ -78,11 +78,11 @@ Users running multiple concurrent sessions on a Qwen Code daemon frequently conf
 
 ### 3.4 SDK and Web Shell UI (`packages/sdk-typescript`, `packages/web-shell`)
 
-- `packages/sdk-typescript/src/daemon/model-health.ts` + `DaemonClient`: exposes `getModelHealth({ refresh })` and `reportProviderModelHealth(payload)`.
+- `packages/sdk-typescript/src/daemon/model-health-types.ts` + `DaemonClient`: exposes `daemonModelHealth({ refresh, signal })` and `reportProviderModelHealth(payload)`.
 - **Managed-host isolation**:
   - `packages/web-shell/client/components/model-health.ts` and `model-health-messages.ts` are pure, daemon-free modules defining `WebShellModelRouteHealth`, compact display formatters, source-aware tooltips, and health/speed sorting.
   - `packages/web-shell/client/daemon/session/mappers.ts` propagates `preferenceKey`, `registryRouteKey`, and `endpointHost` onto `DaemonModelInfo`.
-  - `packages/web-shell/client/daemon/hooks/useDaemonModelHealth.ts` fetches `/daemon/model-health` on demand (when opening the picker, with deduplication) and maps routes to `availableModels[i].id` via exact `preferenceKey` / `registryRouteKey` match first, falling back to `(authType, baseModelId)` only when unambiguous across configured models.
+  - `packages/web-shell/client/daemon/workspace/hooks/useDaemonModelHealth.ts` fetches `/daemon/model-health` on demand (when opening the picker, with deduplication) and maps routes to `availableModels[i].id` via exact `preferenceKey` / `registryRouteKey` match first, falling back to `(authType, baseModelId)` only when unambiguous across configured models.
 - **Model picker UX (`ChatEditor.tsx`, desktop popover + mobile sheet)**:
   - Trigger button keeps zero extra width; shows a compact 6px status dot only when the currently selected model is `degraded` or `unhealthy`.
   - Opening the picker refreshes health once and displays compact per-item indicators (`● 72 tok/s · 1.1s`, `▲ 429×3 · 24 tok/s`, `● 403 · 2m`) with hover/accessible details clearly labeling whether the source is **Model Provider** or **Local 15m observation**.

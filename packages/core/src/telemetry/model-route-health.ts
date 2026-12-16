@@ -282,6 +282,7 @@ export function parseProviderModelHealthEntry(
     authType?: string;
     baseUrl?: string;
     modelId?: string;
+    routeKey?: string;
     now?: number;
   },
 ): ProviderModelHealthReport | undefined {
@@ -294,10 +295,15 @@ export function parseProviderModelHealthEntry(
   const source = nestedHealth ? { ...outer, ...nestedHealth } : outer;
 
   const now = defaults?.now ?? Date.now();
-  const routeKey = readTrimmedString(
-    source['routeKey'] ?? source['route_key'] ?? source['preferenceKey'],
-    512,
-  );
+  const defaultRouteKey = defaults?.routeKey?.trim();
+  const routeKey =
+    readTrimmedString(
+      source['routeKey'] ?? source['route_key'] ?? source['preferenceKey'],
+      MAX_ROUTE_KEY_LENGTH,
+    ) ??
+    (defaultRouteKey && defaultRouteKey.length <= MAX_ROUTE_KEY_LENGTH
+      ? defaultRouteKey
+      : undefined);
   const authType =
     readTrimmedString(source['authType'] ?? source['auth_type'], 128) ??
     defaults?.authType;
@@ -387,6 +393,7 @@ export function parseProviderModelHealthEntry(
     errorRate !== undefined ||
     requests !== undefined ||
     errors !== undefined ||
+    consecutiveErrors !== undefined ||
     lastError !== undefined;
   if (!hasSignal) {
     return undefined;
@@ -447,15 +454,9 @@ export function parseProviderModelHealthPayload(
     const parsed = parseProviderModelHealthEntry(item, {
       ...defaults,
       ...(entryDefaults?.modelId ? { modelId: entryDefaults.modelId } : {}),
+      ...(entryDefaults?.routeKey ? { routeKey: entryDefaults.routeKey } : {}),
     });
     if (!parsed) return;
-    if (
-      entryDefaults?.routeKey &&
-      !parsed.routeKey &&
-      entryDefaults.routeKey.length <= MAX_ROUTE_KEY_LENGTH
-    ) {
-      parsed.routeKey = entryDefaults.routeKey;
-    }
     results.push(parsed);
   };
 

@@ -626,7 +626,6 @@ import {
   LOAD_REPLAY_PAGE_SIZE_META_KEY,
   LOAD_REPLAY_VERSION,
   MID_TURN_SEND_NOW_METHOD,
-  MODEL_ROUTE_HEALTH_META_KEY,
   PROMPT_CANCEL_METHOD,
   PROMPT_CANCEL_REASON_META_KEY,
   getPromptCancelAbortReason,
@@ -641,6 +640,7 @@ import {
   type BridgeConversationDirectoryExpectation,
   type BridgeLoadReplayEnvelope,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { isModelRouteHealthRequested } from './model-route-health-capability.js';
 import {
   buildLoadReplayMetaWithStaging,
   buildSessionTasksStatusForAgent,
@@ -6035,9 +6035,7 @@ class QwenAgent implements Agent {
         activeWorkCategories ?? [],
       );
     }
-    const routeHealthRequested =
-      args._meta?.[MODEL_ROUTE_HEALTH_META_KEY] === 1 ||
-      args._meta?.[MODEL_ROUTE_HEALTH_META_KEY] === true;
+    const routeHealthRequested = isModelRouteHealthRequested(args._meta);
     this.unsubscribeModelRouteHealth?.();
     this.unsubscribeModelRouteHealth = routeHealthRequested
       ? subscribeModelRouteHealth((event) => {

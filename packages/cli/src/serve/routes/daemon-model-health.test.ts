@@ -86,6 +86,48 @@ describe('daemon model-health routes', () => {
     });
   });
 
+  it('accepts route-key map and consecutiveErrors-only provider pushes', async () => {
+    const { app, tracker } = makeApp();
+    await request(app)
+      .post('/daemon/model-health/provider')
+      .send({
+        routes: {
+          'openai/deepseek-v4.1-flash#mapkey': {
+            status: 'healthy',
+            outputTokensPerSec: 100,
+          },
+        },
+      })
+      .expect(200);
+    await request(app)
+      .post('/daemon/model-health/provider')
+      .send({
+        routes: [
+          {
+            authType: 'openai',
+            modelId: 'deepseek-v4.1-flash',
+            consecutiveErrors: 2,
+          },
+        ],
+      })
+      .expect(200);
+
+    const snapshot = tracker.snapshot();
+    expect(
+      snapshot.routes.find(
+        (route) => route.routeKey === 'openai/deepseek-v4.1-flash#mapkey',
+      ),
+    ).toMatchObject({ status: 'healthy', outputTokensPerSec: 100 });
+    expect(
+      snapshot.routes.find(
+        (route) =>
+          route.authType === 'openai' &&
+          route.modelId === 'deepseek-v4.1-flash' &&
+          route.status === 'unhealthy',
+      ),
+    ).toMatchObject({ consecutiveErrors: 2 });
+  });
+
   it('rejects empty or invalid POST /daemon/model-health/provider payloads with 400', async () => {
     const { app } = makeApp();
     await request(app)

@@ -138,6 +138,9 @@ export function useDaemonModelHealth({
   const inFlightRef = useRef<Promise<void> | undefined>(undefined);
   const lastFetchedAtRef = useRef(0);
   const mountedRef = useRef(true);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+  const requestEpochRef = useRef(0);
   const loadRef = useRef(loadDaemonModelHealth);
   loadRef.current = loadDaemonModelHealth;
 
@@ -156,12 +159,19 @@ export function useDaemonModelHealth({
       if (!force && now - lastFetchedAtRef.current < MIN_REFRESH_INTERVAL_MS) {
         return;
       }
+      const epoch = requestEpochRef.current;
       const run = (async () => {
         try {
           const next = await loadRef.current?.(
             force ? { refresh: true } : undefined,
           );
-          if (mountedRef.current && next && Array.isArray(next.routes)) {
+          if (
+            mountedRef.current &&
+            enabledRef.current &&
+            epoch === requestEpochRef.current &&
+            next &&
+            Array.isArray(next.routes)
+          ) {
             setSnapshot(next);
             lastFetchedAtRef.current = Date.now();
           }
@@ -169,7 +179,9 @@ export function useDaemonModelHealth({
           // Graceful degradation when connected to an older daemon without
           // /daemon/model-health or during transient network blips.
         } finally {
-          inFlightRef.current = undefined;
+          if (epoch === requestEpochRef.current) {
+            inFlightRef.current = undefined;
+          }
         }
       })();
       inFlightRef.current = run;
@@ -182,6 +194,9 @@ export function useDaemonModelHealth({
   // subtle warning dot if the currently selected model is already unhealthy.
   useEffect(() => {
     if (!enabled) {
+      requestEpochRef.current += 1;
+      inFlightRef.current = undefined;
+      lastFetchedAtRef.current = 0;
       setSnapshot(undefined);
       return;
     }

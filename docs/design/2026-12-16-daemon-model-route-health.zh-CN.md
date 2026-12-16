@@ -25,7 +25,7 @@
   - `POST /daemon/model-health/provider`（受 Daemon 鉴权保护的推送接口，供 Model Provider/本地网关/监控探针上报）；
   - 可选的模型级 `healthUrl` 按需拉取（经 `fetchWithPolicy` 校验、带 TTL 缓存、绝不在后台盲目高频轮询）。
 - 清晰的双源融合规则：存在未过期的 Provider 直供数据时，顶层速度/TTFT/错误率/状态直接采用 Provider 数据（`source: 'provider'`，不走本地估算）；但若本机近期刚发生硬性本地故障（HTTP `401`/`402`/`403`、鉴权/配额/计费失败，或晚于最近一次本地成功的连续 `>= 2` 次失败），顶层仍将状态置为 `unhealthy` 并透出本地错误，避免全局绿灯掩盖本机账号欠费/封禁。
-- 暴露 `GET /daemon/model-health`（`process-global` 路由）及 SDK 方法（`DaemonClient.getModelHealth`、`DaemonClient.reportProviderModelHealth`）。
+- 暴露 `GET /daemon/model-health`（`process-global` 路由）及 SDK 方法（`DaemonClient.daemonModelHealth`、`DaemonClient.reportProviderModelHealth`）。
 - 在 Web Shell 模型选择器（桌面 Popover + 移动端 Bottom Sheet）中内联紧凑的速度、TTFT、报错码与并发会话指标、明确区分来源的 tooltip、当前模型异常时的极小状态点，以及可选的「按状态与速度」排序切换，并严格保证 `managed-host` 产物零 daemon 运行时依赖。
 
 ### 非目标（留待后续切片）
@@ -52,7 +52,7 @@
 ### 3.2 ACP 子进程 → Bridge → Daemon 通道（`packages/acp-bridge`、`packages/cli`）
 
 - `packages/acp-bridge/src/status.ts` 定义 `MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD = 'qwen/notify/daemon/model-route-health'` 与运行时校验器。
-- `acpAgent.ts` 在子进程初始化时订阅 `subscribeModelRouteHealth`，收到事件后以 fire-and-forget 方式发送 `connection.extNotification(...)`，销毁时取消订阅。
+- `acpAgent.ts` 仅在 Daemon 于初始化 `_meta[MODEL_ROUTE_HEALTH_META_KEY]`（`qwen.daemon.modelRouteHealth`）声明能力时订阅 `subscribeModelRouteHealth`，收到事件后以 fire-and-forget 方式发送 `connection.extNotification(...)`，销毁或重新初始化时取消订阅。
 - `BridgeClient.extNotification` 校验并转发至 `onModelRouteHealth`，经 `SessionControlPlane` 汇入 `BridgeTelemetry.metrics.modelRouteHealth`。
 - `run-qwen-serve.ts` 持有单一 Daemon 进程级 `ModelRouteHealthTracker`，通过 `createRuntimeBridgeTelemetry` 统一汇集主 workspace 与全部次级 workspace 的运行态观测。
 
@@ -78,11 +78,11 @@
 
 ### 3.4 SDK 与 Web Shell 交互（`packages/sdk-typescript`、`packages/web-shell`）
 
-- `packages/sdk-typescript/src/daemon/model-health.ts` + `DaemonClient`：暴露 `getModelHealth({ refresh })` 与 `reportProviderModelHealth(payload)`。
+- `packages/sdk-typescript/src/daemon/model-health-types.ts` + `DaemonClient`：暴露 `daemonModelHealth({ refresh, signal })` 与 `reportProviderModelHealth(payload)`。
 - **Managed-host 产物隔离**：
   - `packages/web-shell/client/components/model-health.ts` 与 `model-health-messages.ts` 为纯前端无 daemon 依赖模块，负责类型定义、紧凑指标格式化、区分来源的 tooltip 以及健康/速度排序。
   - `packages/web-shell/client/daemon/session/mappers.ts` 将 `preferenceKey`、`registryRouteKey` 与 `endpointHost` 透传至 `DaemonModelInfo`。
-  - `packages/web-shell/client/daemon/hooks/useDaemonModelHealth.ts` 按需拉取 `/daemon/model-health`（展开选择器时触发并做并发去重），优先按 `preferenceKey`/`registryRouteKey` 精确映射至 `availableModels[i].id`，仅当 `(authType, baseModelId)` 在配置中唯一时兜底，杜绝同名多提供方串台。
+  - `packages/web-shell/client/daemon/workspace/hooks/useDaemonModelHealth.ts` 按需拉取 `/daemon/model-health`（展开选择器时触发并做并发去重），优先按 `preferenceKey`/`registryRouteKey` 精确映射至 `availableModels[i].id`，仅当 `(authType, baseModelId)` 在配置中唯一时兜底，杜绝同名多提供方串台。
 - **选择器 UI（`ChatEditor.tsx`，桌面 Popover + 移动端 Sheet）**：
   - 输入框触发按钮默认零宽度增量；仅当当前选中模型处于 `degraded` 或 `unhealthy` 时显示 6px 状态点与悬浮提示。
   - 展开选择器时自动刷新健康度，每行紧凑展示状态点与速度/报错指标（如 `● 72 tok/s · 1.1s`、`▲ 429×3 · 24 tok/s`、`● 403 · 2m前`），详情提示明确标出数据来源是 **Model Provider 提供** 还是 **本机近 15 分钟观测**。

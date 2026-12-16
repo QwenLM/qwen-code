@@ -171,6 +171,50 @@ describe('useDaemonModelHealth hook', () => {
     expect(state.modelHealthById.size).toBe(0);
   });
 
+  it('discards an in-flight response after disabling and fetches fresh on re-enable', async () => {
+    let state!: ReturnType<typeof useDaemonModelHealth>;
+    const first = createDeferred<DaemonModelHealthResponse>();
+    const second = createDeferred<DaemonModelHealthResponse>();
+    const load = vi
+      .fn<() => Promise<DaemonModelHealthResponse>>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    function Host({ enabled }: { enabled: boolean }) {
+      state = useDaemonModelHealth({
+        enabled,
+        models: MODELS,
+        providers: undefined,
+        loadDaemonModelHealth: load,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Host enabled={true} />);
+    });
+    expect(load).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.render(<Host enabled={false} />);
+    });
+    await act(async () => {
+      first.resolve(makeSnapshot());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(state.modelHealthById.size).toBe(0);
+
+    await act(async () => {
+      root.render(<Host enabled={true} />);
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      second.resolve(makeSnapshot());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(state.modelHealthById.size).toBe(2);
+  });
+
   it('keeps modelHealthById referentially stable when equivalent lists re-render', async () => {
     let state!: ReturnType<typeof useDaemonModelHealth>;
     const deferred = createDeferred<DaemonModelHealthResponse>();

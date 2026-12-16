@@ -273,6 +273,17 @@ describe('ChatEditor model route health UI', () => {
       'provider',
     );
 
+    // The accessible name must stay the plain model label even when the health
+    // subline is rendered, so role-based pickers and smoke tests keep matching.
+    const slowRow = host.querySelector<HTMLButtonElement>(
+      'button[data-model-id="ds-slow-403"]',
+    );
+    expect(slowRow).not.toBeNull();
+    expect(slowRow?.getAttribute('aria-label')).toBe(
+      '[IdeaLab] deepseek-v4.1-flash',
+    );
+    expect(slowRow?.textContent).toContain('403×3');
+
     // Toggle sort to Health & speed -> healthy provider-fast moves to top, unhealthy 403 moves to bottom.
     const sortBtn = host.querySelector<HTMLButtonElement>(
       '[data-web-shell-model-health-sort]',

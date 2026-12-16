@@ -193,6 +193,43 @@ describe('model-route-health', () => {
       outputTokensPerSec: 110,
       ttftP50Ms: 350,
     });
+
+    const fromRouteMap = parseProviderModelHealthPayload(
+      {
+        routes: {
+          'openai/deepseek-v4.1-flash#mapkey': {
+            status: 'healthy',
+            outputTokensPerSec: 100,
+          },
+        },
+      },
+      { now: 1_700_000_000_000 },
+    );
+    expect(fromRouteMap).toHaveLength(1);
+    expect(fromRouteMap[0]).toMatchObject({
+      routeKey: 'openai/deepseek-v4.1-flash#mapkey',
+      status: 'healthy',
+      outputTokensPerSec: 100,
+    });
+
+    const fromConsecutiveErrors = parseProviderModelHealthPayload(
+      {
+        routes: [
+          {
+            authType: 'openai',
+            modelId: 'deepseek-v4.1-flash',
+            consecutiveErrors: 2,
+          },
+        ],
+      },
+      { now: 1_700_000_000_000 },
+    );
+    expect(fromConsecutiveErrors).toHaveLength(1);
+    expect(fromConsecutiveErrors[0]).toMatchObject({
+      authType: 'openai',
+      modelId: 'deepseek-v4.1-flash',
+      consecutiveErrors: 2,
+    });
   });
 
   it('rejects entries without identity or health signals and sanitizes unknown failure reasons', () => {
@@ -250,5 +287,12 @@ describe('model-route-health', () => {
     });
     expect(longKeyPayload).toHaveLength(1);
     expect(longKeyPayload[0]?.routeKey).toBeUndefined();
+
+    const blankMapKeyPayload = parseProviderModelHealthPayload({
+      routes: {
+        '   ': { status: 'healthy' },
+      },
+    });
+    expect(blankMapKeyPayload).toEqual([]);
   });
 });
