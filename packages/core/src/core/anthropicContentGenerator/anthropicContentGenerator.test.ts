@@ -783,20 +783,21 @@ describe('AnthropicContentGenerator', () => {
       const generator = await newGenerator(cfg());
       createImpl.mockResolvedValueOnce(reply('claude-test'));
       await retryContext.run(context, () => generator.generateContent(hello()));
-      createImpl.mockResolvedValueOnce(streamOf(messageDelta('end_turn', 1)));
+      createImpl
+        .mockResolvedValueOnce(streamOf(messageDelta('end_turn', 1)))
+        .mockResolvedValueOnce(streamOf({ type: 'message_stop' }))
+        .mockResolvedValueOnce(reply('claude-test'));
       await retryContext.run(context, async () => {
         await drain(await generator.generateContentStream(hello()));
       });
-      expect(createImpl).toHaveBeenNthCalledWith(
-        1,
-        expect.any(Object),
-        expect.objectContaining({ maxRetries: 0 }),
-      );
-      expect(createImpl).toHaveBeenNthCalledWith(
-        2,
-        expect.any(Object),
-        expect.objectContaining({ maxRetries: 0 }),
-      );
+      await retryContext.run(context, async () => {
+        await drain(await generator.generateContentStream(hello()));
+      });
+      expect(
+        createImpl.mock.calls.map(
+          ([, options]) => (options as { maxRetries?: number })?.maxRetries,
+        ),
+      ).toEqual([0, 0, 0, 0]);
     });
 
     it('does not retry an unrelated proxy 400', async () => {

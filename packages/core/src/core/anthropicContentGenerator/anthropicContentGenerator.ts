@@ -1911,6 +1911,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
       response = (await this.client.messages.create(fallbackRequest, {
         signal: probeAc.signal,
         ...(headers ? { headers } : {}),
+        ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
       })) as Message;
       reportAnthropicResponse(fallbackAttempt, response);
       yield this.converter.convertAnthropicResponseToLlm(response);
