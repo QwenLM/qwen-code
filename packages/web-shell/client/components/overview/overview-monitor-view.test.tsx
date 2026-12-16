@@ -817,6 +817,9 @@ describe('SessionOverviewPanel list / monitor cards view', () => {
     expect(workspaceClient.cancel).toHaveBeenCalledWith('s-run', undefined, {
       cancelReason: 'user',
     });
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+      '/ws-primary',
+    );
 
     await act(async () => {
       container
@@ -827,6 +830,7 @@ describe('SessionOverviewPanel list / monitor cards view', () => {
         .click();
     });
     expect(workspaceActions.cancel).toHaveBeenCalledTimes(1);
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledTimes(2);
     expect(sessionsReload.mock.calls.length).toBeGreaterThanOrEqual(2);
 
     act(() => {
@@ -841,6 +845,33 @@ describe('SessionOverviewPanel list / monitor cards view', () => {
     expect(openSplit).not.toBeNull();
     act(() => openSplit!.click());
     expect(onOpenSplit).toHaveBeenCalledWith(['s-run']);
+  });
+
+  it('stops a standalone card without workspace catalog invalidation', async () => {
+    standaloneSessions = [
+      makeStandalone('solo-run', {
+        displayName: 'Standalone task',
+        hasActivePrompt: true,
+      }),
+    ];
+    renderPanel();
+    await flushAsync();
+    act(() => click(viewSwitchButton('cards')));
+    await flushAsync();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLElement>('[data-session-id="solo-run"]')!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="live-monitor-card-stop"]',
+        )!
+        .click();
+    });
+
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('solo-run', undefined, {
+      cancelReason: 'user',
+    });
+    expect(sessionCatalogController.refreshWorkspace).not.toHaveBeenCalled();
   });
 
   it('disables monitor cards in Managed-only view, auto-falls back to the managed list, and restores cards when leaving it', async () => {

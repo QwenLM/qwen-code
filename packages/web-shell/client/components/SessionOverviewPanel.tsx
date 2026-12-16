@@ -1456,6 +1456,8 @@ function SessionOverviewPanelInner({
       cancelCurrentSession: actions.cancel,
       client: workspace.client,
       clientId: connectionRef.current.clientId,
+      refreshWorkspace: sessionCatalogController.refreshWorkspace,
+      fallbackWorkspaceCwd: primaryCwd,
       reloadData,
       actionUnavailableMessage: t('sessionsOverview.actionUnavailable'),
     });

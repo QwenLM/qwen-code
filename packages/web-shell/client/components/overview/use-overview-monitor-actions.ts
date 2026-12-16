@@ -30,6 +30,8 @@ export interface OverviewMonitorActionsOptions {
   cancelCurrentSession?: () => Promise<void>;
   client?: MonitorCancelClient;
   clientId?: string;
+  refreshWorkspace?: (workspaceCwd: string) => void;
+  fallbackWorkspaceCwd?: string;
   reloadData: () => Promise<unknown>;
   actionUnavailableMessage: string;
 }
@@ -43,6 +45,8 @@ export function useOverviewMonitorActions({
   cancelCurrentSession,
   client,
   clientId,
+  refreshWorkspace,
+  fallbackWorkspaceCwd,
   reloadData,
   actionUnavailableMessage,
 }: OverviewMonitorActionsOptions) {
@@ -102,6 +106,10 @@ export function useOverviewMonitorActions({
       } else {
         throw new Error(actionUnavailableMessage);
       }
+      if (!monitorCard.isStandalone) {
+        const workspaceCwd = card.workspaceCwd || fallbackWorkspaceCwd;
+        if (workspaceCwd) refreshWorkspace?.(workspaceCwd);
+      }
       await reloadData();
     },
     [
@@ -110,8 +118,10 @@ export function useOverviewMonitorActions({
       cancelCurrentSession,
       client,
       clientId,
+      fallbackWorkspaceCwd,
       findSessionCard,
       isCurrentCard,
+      refreshWorkspace,
       reloadData,
     ],
   );
