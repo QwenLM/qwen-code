@@ -41,18 +41,20 @@ export function publicProviderBaseUrl(baseUrl: string): string | undefined {
 
 function isPublicBaseUrlPath(pathname: string): boolean {
   let decoded = pathname;
-  for (let pass = 0; pass < 3; pass += 1) {
+  for (let pass = 0; pass < 16; pass += 1) {
     if (/:\/\//.test(decoded) || decoded.includes('\\')) return false;
+    let next: string;
     try {
-      const next = decodeURIComponent(decoded);
-      if (next === decoded) break;
-      decoded = next;
+      next = decodeURIComponent(decoded);
     } catch {
       return false;
     }
+    if (next === decoded) {
+      return !/(?:^|\/)[^/]*:[^/]*@/.test(decoded);
+    }
+    decoded = next;
   }
-  if (/:\/\//.test(decoded) || decoded.includes('\\')) return false;
-  return !/(?:^|\/)[^/]*:[^/]*@/.test(decoded);
+  return false;
 }
 
 export function channelEndpointDigest(

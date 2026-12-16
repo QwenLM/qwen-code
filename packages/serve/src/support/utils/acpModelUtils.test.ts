@@ -446,6 +446,10 @@ describe('acpModelUtils', () => {
         'double-encoded scheme',
         'https://gw.example/v1/https:%253A%252F%252Fuser:sk-secret@other.example/v1',
       ],
+      [
+        'quadruple-encoded scheme',
+        'https://gw.example/v1/https%2525253A%2525252F%2525252Fuser%2525253Ask-secret%25252540other.example%2525252Fv1',
+      ],
       ['backslash authority', 'https://host\\user:sk-secret@other.example/v1'],
     ])('refuses %s smuggling credentials in the path', (_label, input) => {
       expect(publicProviderBaseUrl(input)).toBeUndefined();
