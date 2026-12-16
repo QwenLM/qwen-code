@@ -143,6 +143,7 @@ public class JdbcManagedSessionStore
         lifecycleAuthorization.authorizeOrdinary(tenantId, sessionId, writerToken, request);
     }
 
+    @Override
     public void authorizeOrdinaryReadOnly(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
         lifecycleAuthorization.authorizeOrdinaryReadOnly(tenantId, sessionId, writerToken, request);

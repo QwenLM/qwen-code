@@ -141,14 +141,19 @@ describe('ManagedExtensionCache', () => {
     const cache = new ManagedExtensionCache(cachePath);
     await cache.upload(digest, Readable.from(bytes));
 
+    const reportedTemplates = new Map<string, string>();
     const probed = await cache.probe([digest, missingDigest], {
       prematerialize: true,
+      onTemplate: (id, dir) => {
+        reportedTemplates.set(id, dir);
+      },
     });
     expect(probed).toEqual({
       present: [digest],
       missing: [missingDigest],
     });
     const templateDir = path.join(cachePath, 'materialized', digest);
+    expect(reportedTemplates.get(digest)).toBe(templateDir);
     expect((await fs.lstat(templateDir)).isDirectory()).toBe(true);
 
     // Mutating a materialized session copy must never corrupt the shared template or sibling copies.

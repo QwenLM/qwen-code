@@ -927,9 +927,6 @@ export class ManagedToolExecutor {
       const code = (error as NodeJS.ErrnoException)?.code;
       if (code === 'ENOENT') return { status: 'not_found' };
       if (code === 'ELOOP') return { status: 'outside_workspace' };
-      if (code === 'EISDIR' || code === 'ENXIO') {
-        return { status: 'not_regular_file' };
-      }
       return { status: 'not_regular_file' };
     }
     try {
@@ -3114,17 +3111,21 @@ export class ManagedToolExecutor {
         typeof params['file_path'] === 'string' &&
         (!result.artifacts || result.artifacts.length === 0)
       ) {
-        let sizeBytes: number | undefined;
+        const filePath = params['file_path'];
+        let resolvedRoot = directory;
+        let resolvedFile = filePath;
         try {
-          const stat = await fs.stat(params['file_path']);
-          if (stat.isFile()) sizeBytes = stat.size;
+          [resolvedRoot, resolvedFile] = await Promise.all([
+            fs.realpath(directory),
+            fs.realpath(filePath),
+          ]);
         } catch {
-          // Keep candidate without sizeBytes if stat races with a deletion.
+          // Keep both paths lexical together if either cannot be resolved.
         }
         const candidate = buildWorkspaceArtifactCandidateForDir(
-          directory,
-          params['file_path'],
-          { sizeBytes },
+          resolvedRoot,
+          resolvedFile,
+          { skipRealpath: true },
         );
         if (candidate) {
           result = { ...result, artifacts: [candidate] };

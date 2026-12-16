@@ -541,7 +541,7 @@ public class ManagedDeliverableService {
             throw new ManagedAgentException(503, "session_store_unavailable",
                     "Internal session store is not available.");
         }
-        internalSessions.authorizeOrdinary(tenantId, sessionId, writerToken,
+        internalSessions.authorizeOrdinaryReadOnly(tenantId, sessionId, writerToken,
                 new AuthorizeLifecycleRequest(workspaceId, writerId,
                         writerGeneration));
     }

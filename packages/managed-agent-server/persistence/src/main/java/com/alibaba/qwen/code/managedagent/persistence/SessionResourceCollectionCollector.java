@@ -535,19 +535,24 @@ public final class SessionResourceCollectionCollector {
     }
 
     private boolean deleteDeliverableTurnBatch(String tenant, String session) {
-        var rows = jdbc.query(
-                "SELECT deliverable_id, turn_id FROM ma_session_deliverable_turn"
+        List<Long> ids = jdbc.queryForList(
+                "SELECT id FROM ma_session_deliverable_turn"
                         + " WHERE tenant_id = ? AND session_id = ?"
-                        + " ORDER BY deliverable_id, turn_id LIMIT ?",
-                (row, index) -> new DeliverableTurnKey(row.getString(1), row.getString(2)),
-                tenant, session, PAGE_ROWS);
-        for (DeliverableTurnKey item : rows) {
-            jdbc.update(
-                    "DELETE FROM ma_session_deliverable_turn WHERE tenant_id = ?"
-                            + " AND session_id = ? AND deliverable_id = ? AND turn_id = ?",
-                    tenant, session, item.deliverableId(), item.turnId());
+                        + " ORDER BY id LIMIT ?",
+                Long.class, tenant, session, PAGE_ROWS);
+        if (ids.isEmpty()) {
+            return false;
         }
-        return !rows.isEmpty();
+        String placeholders = String.join(", ", Collections.nCopies(ids.size(), "?"));
+        List<Object> args = new ArrayList<>(ids.size() + 2);
+        args.add(tenant);
+        args.add(session);
+        args.addAll(ids);
+        jdbc.update(
+                "DELETE FROM ma_session_deliverable_turn WHERE tenant_id = ?"
+                        + " AND session_id = ? AND id IN (" + placeholders + ")",
+                args.toArray());
+        return true;
     }
 
     private DeliverableBatch prepareDeliverableBatch(String tenant, String session) {
@@ -560,23 +565,31 @@ public final class SessionResourceCollectionCollector {
         if (rows.isEmpty()) {
             return new DeliverableBatch(false, false, List.of());
         }
+        var inlineIds = new ArrayList<String>();
         var withObjects = new ArrayList<DeliverableObject>();
-        boolean deletedInline = false;
         for (DeliverableObject item : rows) {
             if (item.objectKey() == null) {
-                jdbc.update(
-                        "DELETE FROM ma_session_deliverable WHERE tenant_id = ?"
-                                + " AND session_id = ? AND deliverable_id = ? AND object_key IS NULL",
-                        tenant, session, item.deliverableId());
-                deletedInline = true;
+                inlineIds.add(item.deliverableId());
             } else {
                 withObjects.add(item);
             }
         }
+        if (!inlineIds.isEmpty()) {
+            String placeholders = String.join(", ", Collections.nCopies(inlineIds.size(), "?"));
+            List<Object> args = new ArrayList<>(inlineIds.size() + 2);
+            args.add(tenant);
+            args.add(session);
+            args.addAll(inlineIds);
+            jdbc.update(
+                    "DELETE FROM ma_session_deliverable WHERE tenant_id = ?"
+                            + " AND session_id = ? AND deliverable_id IN (" + placeholders + ")"
+                            + " AND object_key IS NULL",
+                    args.toArray());
+        }
         if (!withObjects.isEmpty() && objects == null) {
             return new DeliverableBatch(true, true, List.of());
         }
-        return new DeliverableBatch(deletedInline || !withObjects.isEmpty(),
+        return new DeliverableBatch(!inlineIds.isEmpty() || !withObjects.isEmpty(),
                 false, List.copyOf(withObjects));
     }
 
@@ -660,8 +673,6 @@ public final class SessionResourceCollectionCollector {
     }
 
     record Claim(String scope, String tenant, String session, long generation, String cursor) {}
-
-    private record DeliverableTurnKey(String deliverableId, String turnId) {}
 
     private record DeliverableObject(String deliverableId, String objectKey) {}
 

@@ -202,16 +202,26 @@ export class ManagedExtensionRuntime {
     await this.skillSources?.close();
   }
 
-  async warmCompiledPackages(digests: readonly string[]): Promise<void> {
+  async warmCompiledPackages(
+    digests: readonly string[],
+    templateDirs?: ReadonlyMap<string, string>,
+  ): Promise<void> {
     const warmCompile = this.dependencies.warmCompile;
     if (!warmCompile || digests.length === 0) return;
+    let next = 0;
+    const workerCount = Math.min(PREPARE_CONCURRENCY, digests.length);
     await Promise.all(
-      digests.map(async (digest) => {
-        try {
-          const templateDir = await this.cache.prematerialize(digest);
-          await warmCompile(templateDir, digest);
-        } catch {
-          // Best-effort warmup; real prepare() still compiles and validates on demand.
+      Array.from({ length: workerCount }, async () => {
+        while (next < digests.length) {
+          const digest = digests[next++]!;
+          try {
+            const templateDir =
+              templateDirs?.get(digest) ??
+              (await this.cache.prematerialize(digest));
+            await warmCompile(templateDir, digest);
+          } catch {
+            // Best-effort warmup; real prepare() still compiles and validates on demand.
+          }
         }
       }),
     );
@@ -1010,11 +1020,20 @@ export function registerManagedExtensionRuntimeRoutes(
           }
           digests.push(item);
         }
+        const prematerialize = body['prematerialize'] === true;
+        const templateDirs = prematerialize
+          ? new Map<string, string>()
+          : undefined;
         const result = await runtime.cache.probe(digests, {
-          prematerialize: body['prematerialize'] === true,
+          prematerialize,
+          onTemplate: templateDirs
+            ? (digest, dir) => {
+                templateDirs.set(digest, dir);
+              }
+            : undefined,
         });
-        if (body['prematerialize'] === true && result.present.length > 0) {
-          await runtime.warmCompiledPackages(result.present);
+        if (prematerialize && result.present.length > 0) {
+          await runtime.warmCompiledPackages(result.present, templateDirs);
         }
         res.json({
           protocolVersion: 1,

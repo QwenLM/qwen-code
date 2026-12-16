@@ -172,13 +172,11 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
         if (turnIds != null && !turnIds.isEmpty()) {
             String placeholders = String.join(", ",
                     Collections.nCopies(turnIds.size(), "?"));
-            sql.append(" AND (d.latest_turn_id IN (").append(placeholders)
-                    .append(") OR EXISTS (SELECT 1 FROM ma_session_deliverable_turn t")
+            sql.append(" AND EXISTS (SELECT 1 FROM ma_session_deliverable_turn t")
                     .append(" WHERE t.tenant_id = d.tenant_id")
                     .append(" AND t.session_id = d.session_id")
                     .append(" AND t.deliverable_id = d.deliverable_id")
-                    .append(" AND t.turn_id IN (").append(placeholders).append(")))");
-            args.addAll(turnIds);
+                    .append(" AND t.turn_id IN (").append(placeholders).append("))");
             args.addAll(turnIds);
         }
         if (beforeUpdatedAt != null && beforeDeliverableId != null) {
@@ -288,8 +286,8 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                     && Objects.equals(existing.sizeBytes(), command.sizeBytes())
                     && (command.mimeType() == null
                             || Objects.equals(existing.mimeType(), command.mimeType()))) {
-                DeliverableRecord record = loadSingle(tenantId, sessionId,
-                        deliverableId);
+                DeliverableRecord record = withLoadedAttributions(tenantId,
+                        sessionId, existing);
                 return new AttachContentOutcome(record, true, null);
             }
             long now = clock.millis();
@@ -375,14 +373,29 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                     command.mimeType(), command.sizeBytes(), metadataJson, turnId,
                     command.toolName(), command.toolCallId(),
                     command.hookEventName(), now, now);
+            List<TurnAttributionRecord> attributions = List.of();
             if (turnId != null) {
-                upsertTurnAttribution(tenantId, sessionId, command.deliverableId(),
+                insertTurnAttribution(tenantId, sessionId, command.deliverableId(),
                         turnId, "created", 1L, command.source(),
                         command.toolName(), command.toolCallId(),
                         command.hookEventName(), now);
+                attributions = List.of(new TurnAttributionRecord(
+                        turnId, "created", 1L, now, command.source(),
+                        command.toolName(), command.toolCallId(),
+                        command.hookEventName()));
             }
-            DeliverableRecord created = loadSingle(tenantId, sessionId,
-                    command.deliverableId());
+            Map<String, Object> storedMetadata = metadataJson == null
+                    ? null : new LinkedHashMap<>(command.metadata());
+            DeliverableRecord created = new DeliverableRecord(
+                    tenantId, sessionId, command.deliverableId(),
+                    command.dedupeKey(), command.kind(), command.storage(),
+                    command.source(), "available", command.contentStatus(),
+                    command.title(), command.description(),
+                    command.workspacePath(), command.managedId(), command.url(),
+                    command.mimeType(), command.sizeBytes(), null, null,
+                    storedMetadata, 1L, turnId, command.toolName(),
+                    command.toolCallId(), command.hookEventName(), now, now, 0L,
+                    attributions);
             String sourceKey = "deliverable:" + created.deliverableId()
                     + ":rev:1:created";
             events.appendPublicEventIfAbsent(tenantId, sessionId, turnId,
@@ -462,15 +475,15 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
 
         if (!materialChanged) {
             if (turnId == null) {
-                DeliverableRecord unchanged = loadSingle(tenantId, sessionId,
-                        existing.deliverableId());
+                DeliverableRecord unchanged = withLoadedAttributions(tenantId,
+                        sessionId, existing);
                 return new UpsertResult(unchanged, null, null);
             }
             boolean alreadyAttributed = hasTurnAttribution(tenantId, sessionId,
                     existing.deliverableId(), turnId);
             if (alreadyAttributed && Objects.equals(existing.latestTurnId(), turnId)) {
-                DeliverableRecord unchanged = loadSingle(tenantId, sessionId,
-                        existing.deliverableId());
+                DeliverableRecord unchanged = withLoadedAttributions(tenantId,
+                        sessionId, existing);
                 return new UpsertResult(unchanged, null, null);
             }
             int updated = jdbc.update(
@@ -553,15 +566,9 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                         + " AND deliverable_id = ? AND turn_id = ?",
                 String.class, tenantId, sessionId, deliverableId, turnId);
         if (existingActions.isEmpty()) {
-            jdbc.update(
-                    "INSERT INTO ma_session_deliverable_turn"
-                            + " (tenant_id, session_id, deliverable_id, turn_id,"
-                            + " action, revision, source, tool_name, tool_call_id,"
-                            + " hook_event_name, occurred_at)"
-                            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    tenantId, sessionId, deliverableId, turnId, incomingAction,
-                    revision, source, toolName, toolCallId, hookEventName,
-                    occurredAt);
+            insertTurnAttribution(tenantId, sessionId, deliverableId, turnId,
+                    incomingAction, revision, source, toolName, toolCallId,
+                    hookEventName, occurredAt);
             return;
         }
         String mergedAction = mergeTurnAction(existingActions.getFirst(),
@@ -702,14 +709,34 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
     }
 
+    private void insertTurnAttribution(String tenantId, String sessionId,
+            String deliverableId, String turnId, String action,
+            long revision, String source, String toolName, String toolCallId,
+            String hookEventName, long occurredAt) {
+        jdbc.update(
+                "INSERT INTO ma_session_deliverable_turn"
+                        + " (tenant_id, session_id, deliverable_id, turn_id,"
+                        + " action, revision, source, tool_name, tool_call_id,"
+                        + " hook_event_name, occurred_at)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                tenantId, sessionId, deliverableId, turnId, action,
+                revision, source, toolName, toolCallId, hookEventName,
+                occurredAt);
+    }
+
+    private DeliverableRecord withLoadedAttributions(String tenantId,
+            String sessionId, RawDeliverable row) {
+        Map<String, List<TurnAttributionRecord>> attributions = loadAttributions(
+                tenantId, sessionId, List.of(row.deliverableId()));
+        return row.withAttributions(
+                attributions.getOrDefault(row.deliverableId(), List.of()));
+    }
+
     private DeliverableRecord loadSingle(String tenantId, String sessionId,
             String deliverableId) {
         RawDeliverable row = findById(tenantId, sessionId, deliverableId)
                 .orElseThrow(DeliverableRowMappers::notFound);
-        Map<String, List<TurnAttributionRecord>> attributions = loadAttributions(
-                tenantId, sessionId, List.of(deliverableId));
-        return row.withAttributions(
-                attributions.getOrDefault(deliverableId, List.of()));
+        return withLoadedAttributions(tenantId, sessionId, row);
     }
 
     private Map<String, List<TurnAttributionRecord>> loadAttributions(

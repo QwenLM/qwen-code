@@ -1109,7 +1109,7 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     }
     const bytes = await this.client.readResource(validated);
     this.cached.set(validated, bytes);
-    return Buffer.from(bytes);
+    return bytes;
   }
 
   async readMessageBodies(
@@ -1121,29 +1121,74 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
         'resource',
       ),
     );
-    if (
-      this.client &&
-      validated.length > 1 &&
-      validated.length <= MANAGED_MESSAGE_READ_BATCH_SIZE &&
-      validated.every(
-        (ref) =>
-          ref.kind === MANAGED_MESSAGE_KIND &&
-          ref.byteLength <= MANAGED_MESSAGE_INLINE_BYTES &&
-          !this.staged.has(ref.resourceId),
-      ) &&
-      new Set(validated.map((ref) => ref.resourceId)).size === validated.length
-    ) {
-      const bodies = await this.client.readMessageBatch(validated);
-      if (bodies) {
-        for (let i = 0; i < validated.length; i++) {
-          this.cached.set(validated[i]!, bodies[i]!);
+    const results = new Array<Buffer | undefined>(validated.length);
+    const missingById = new Map<
+      string,
+      { ref: ManagedSessionDurableRef; indices: number[] }
+    >();
+    let allMissingBatchable = Boolean(this.client);
+    for (let i = 0; i < validated.length; i++) {
+      const ref = validated[i]!;
+      const staged = this.staged.get(ref.resourceId);
+      if (staged !== undefined) {
+        requireSameRef(staged.ref, ref);
+        results[i] = Buffer.from(staged.bytes);
+        continue;
+      }
+      const cached = this.cached.get(ref.resourceId);
+      if (cached !== undefined) {
+        requireSameRef(cached.ref, ref);
+        results[i] = Buffer.from(cached.bytes);
+        continue;
+      }
+      const existing = missingById.get(ref.resourceId);
+      if (existing !== undefined) {
+        requireSameRef(existing.ref, ref);
+        existing.indices.push(i);
+      } else {
+        missingById.set(ref.resourceId, { ref, indices: [i] });
+        if (
+          ref.kind !== MANAGED_MESSAGE_KIND ||
+          ref.byteLength > MANAGED_MESSAGE_INLINE_BYTES
+        ) {
+          allMissingBatchable = false;
         }
-        return bodies.map((body) => Buffer.from(body));
       }
     }
-    const bodies: Buffer[] = [];
-    for (const ref of validated) bodies.push(await this.read(ref));
-    return bodies;
+    if (missingById.size === 0) {
+      return results as Buffer[];
+    }
+    if (
+      allMissingBatchable &&
+      this.client &&
+      missingById.size > 1 &&
+      missingById.size <= MANAGED_MESSAGE_READ_BATCH_SIZE
+    ) {
+      const entries = [...missingById.values()];
+      const bodies = await this.client.readMessageBatch(
+        entries.map((entry) => entry.ref),
+      );
+      if (bodies) {
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i]!;
+          const body = bodies[i]!;
+          this.cached.set(entry.ref, body);
+          results[entry.indices[0]!] = body;
+          for (let j = 1; j < entry.indices.length; j++) {
+            results[entry.indices[j]!] = Buffer.from(body);
+          }
+        }
+        return results as Buffer[];
+      }
+    }
+    for (const entry of missingById.values()) {
+      const body = await this.read(entry.ref);
+      results[entry.indices[0]!] = body;
+      for (let j = 1; j < entry.indices.length; j++) {
+        results[entry.indices[j]!] = Buffer.from(body);
+      }
+    }
+    return results as Buffer[];
   }
 
   // Existence probe for the commit-side closure walk: a staged or cached

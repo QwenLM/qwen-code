@@ -977,14 +977,6 @@ export function registerManagedContextRoutes(
           !isDeepStrictEqual(raw.manifest, publishedManifest)
         )
           throw new Error('Extension published manifest conflicts.');
-        const resolvedContributions = hydrateManagedPackageContributions(
-          raw.contributions,
-          {
-            extensionPath: directory,
-            workspaceDirectory,
-            environment,
-          },
-        );
         const project = (contributions: ManagedPackageContributions) => {
           if (!childMcpServers) return contributions;
           const mcpServers = Object.fromEntries(
@@ -1006,7 +998,15 @@ export function registerManagedContextRoutes(
             mcpServers,
           };
         };
-        const hydratedContributions = project(resolvedContributions);
+        const projectedContributions = project(raw.contributions);
+        const hydratedContributions = hydrateManagedPackageContributions(
+          projectedContributions,
+          {
+            extensionPath: directory,
+            workspaceDirectory,
+            environment,
+          },
+        );
         await preflightManagedExtensionPackage(
           hydratedContributions,
           directory,

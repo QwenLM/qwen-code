@@ -25,6 +25,26 @@ import {
 export const MANAGED_EXTENSION_ARCHIVE_MAX_BYTES = 100 * 1024 * 1024;
 const DIGEST = /^[0-9a-f]{64}$/u;
 const MATERIALIZED_DIR = 'materialized';
+const PROBE_CONCURRENCY = 6;
+const CLONE_CONCURRENCY = 16;
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let next = 0;
+  const workerCount = Math.min(limit, items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (next < items.length) {
+        const index = next++;
+        await worker(items[index]!);
+      }
+    }),
+  );
+}
 
 interface ArchiveFingerprint {
   readonly size: bigint;
@@ -111,28 +131,30 @@ export class ManagedExtensionCache {
 
   async probe(
     digests: readonly string[],
-    options: { readonly prematerialize?: boolean } = {},
+    options: {
+      readonly prematerialize?: boolean;
+      readonly onTemplate?: (digest: string, templateDir: string) => void;
+    } = {},
   ): Promise<{ present: string[]; missing: string[] }> {
     const unique = [...new Set(digests)];
     const present: string[] = [];
     const missing: string[] = [];
-    await Promise.all(
-      unique.map(async (digest) => {
-        if (await this.hasArchive(digest)) {
-          if (options.prematerialize) {
-            try {
-              await this.ensureTemplate(digest);
-            } catch {
-              missing.push(digest);
-              return;
-            }
+    await runWithConcurrency(unique, PROBE_CONCURRENCY, async (digest) => {
+      if (await this.hasArchive(digest)) {
+        if (options.prematerialize) {
+          try {
+            const template = await this.ensureTemplate(digest);
+            options.onTemplate?.(digest, template.dir);
+          } catch {
+            missing.push(digest);
+            return;
           }
-          present.push(digest);
-        } else {
-          missing.push(digest);
         }
-      }),
-    );
+        present.push(digest);
+      } else {
+        missing.push(digest);
+      }
+    });
     present.sort();
     missing.sort();
     return { present, missing };
@@ -329,21 +351,26 @@ export class ManagedExtensionCache {
     source: string,
     destination: string,
   ): Promise<void> {
-    const entries = await fs.readdir(source, { withFileTypes: true });
-    await Promise.all(
-      entries.map(async (entry) => {
-        const src = path.join(source, entry.name);
-        const dst = path.join(destination, entry.name);
+    const files: Array<{ src: string; dst: string }> = [];
+    const walk = async (srcDir: string, dstDir: string): Promise<void> => {
+      const entries = await fs.readdir(srcDir, { withFileTypes: true });
+      for (const entry of entries) {
+        const src = path.join(srcDir, entry.name);
+        const dst = path.join(dstDir, entry.name);
         if (entry.isDirectory()) {
           await fs.mkdir(dst, { mode: 0o700 });
-          await this.cloneDirectory(src, dst);
+          await walk(src, dst);
         } else if (entry.isFile()) {
-          await fs.copyFile(src, dst, fsConstants.COPYFILE_FICLONE);
+          files.push({ src, dst });
         } else {
           throw new Error('Extension assets contain an unsafe entry.');
         }
-      }),
-    );
+      }
+    };
+    await walk(source, destination);
+    await runWithConcurrency(files, CLONE_CONCURRENCY, async ({ src, dst }) => {
+      await fs.copyFile(src, dst, fsConstants.COPYFILE_FICLONE);
+    });
   }
 
   async restoreMaterialized(digest: string, directory: string): Promise<void> {

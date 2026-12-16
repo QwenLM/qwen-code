@@ -402,20 +402,10 @@ export class HostedExtensionSession {
           throw new HostedExtensionRecoveryRequired();
       } else if (
         status['state'] !== 'active' ||
-        status['revision'] !== current.configRevision
+        status['revision'] !== current.configRevision ||
+        status['executionMode'] !== this.executionMode(broker)
       ) {
         throw new HostedExtensionRecoveryRequired();
-      } else {
-        const enabled = await broker.extensionControl({
-          kind: 'extension-status',
-          operationId: phaseOperationId,
-        });
-        if (
-          enabled['state'] !== 'active' ||
-          enabled['revision'] !== current.configRevision ||
-          enabled['executionMode'] !== this.executionMode(broker)
-        )
-          throw new HostedExtensionRecoveryRequired();
       }
       const bundle = preparedBundle ?? (await this.bundle(current.bundleRef!));
       await this.callbacks.enable(
