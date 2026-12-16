@@ -77,6 +77,9 @@ function DaemonUpdateStatusRowInner({
   const mountedRef = useRef(true);
   const generationRef = useRef(0);
   const inFlightRef = useRef(false);
+  const startedClientRef = useRef<Required<DaemonUpdateStatusClient> | null>(
+    null,
+  );
   const [state, setState] = useState<UpdateRowState>(INITIAL_STATE);
   const [preparing, setPreparing] = useState(false);
 
@@ -87,38 +90,45 @@ function DaemonUpdateStatusRowInner({
     };
   }, []);
 
-  const runCheck = useCallback(async () => {
-    if (inFlightRef.current) return;
-    inFlightRef.current = true;
-    const generation = generationRef.current;
-    setState((prev) => ({ ...prev, phase: 'checking', checkFailed: false }));
-    try {
-      const next = await client.daemonUpdateStatus();
-      if (!mountedRef.current || generationRef.current !== generation) return;
-      setState({
-        phase: isUnsupportedState(next) ? 'unavailable' : 'ready',
-        status: next,
-        checkFailed: false,
-      });
-    } catch {
-      if (!mountedRef.current || generationRef.current !== generation) return;
-      setState({ phase: 'unavailable', status: null, checkFailed: true });
-    } finally {
-      if (generationRef.current === generation) {
-        inFlightRef.current = false;
+  const runCheck = useCallback(
+    async (refresh = false) => {
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      const generation = generationRef.current;
+      setState((prev) => ({ ...prev, phase: 'checking', checkFailed: false }));
+      try {
+        const next = await client.daemonUpdateStatus(refresh);
+        if (!mountedRef.current || generationRef.current !== generation) {
+          return;
+        }
+        setState({
+          phase: isUnsupportedState(next) ? 'unavailable' : 'ready',
+          status: next,
+          checkFailed: false,
+        });
+      } catch {
+        if (!mountedRef.current || generationRef.current !== generation) {
+          return;
+        }
+        setState({ phase: 'unavailable', status: null, checkFailed: true });
+      } finally {
+        if (generationRef.current === generation) {
+          inFlightRef.current = false;
+        }
       }
-    }
-  }, [client]);
+    },
+    [client],
+  );
 
   useEffect(() => {
+    // Guard so StrictMode's mount replay does not issue a duplicate check.
+    if (startedClientRef.current === client) return;
+    startedClientRef.current = client;
     generationRef.current += 1;
     inFlightRef.current = false;
     setPreparing(false);
     setState(INITIAL_STATE);
-    void runCheck();
-    return () => {
-      generationRef.current += 1;
-    };
+    void runCheck(false);
   }, [client, runCheck]);
 
   const prepareUpdate = useCallback(async () => {
@@ -215,7 +225,7 @@ function DaemonUpdateStatusRowInner({
           className={styles.updateStatusAction}
           disabled={phase === 'checking' || preparing}
           data-daemon-update-check=""
-          onClick={() => void runCheck()}
+          onClick={() => void runCheck(true)}
         >
           {t('daemon.update.check')}
         </button>

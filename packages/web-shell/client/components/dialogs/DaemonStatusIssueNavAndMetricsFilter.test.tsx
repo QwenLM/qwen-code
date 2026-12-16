@@ -190,7 +190,7 @@ const workspaceState: {
   baseUrl: string;
   status: 'idle' | 'connecting' | 'connected' | 'error';
   client?: {
-    daemonUpdateStatus?: () => Promise<unknown>;
+    daemonUpdateStatus?: (refresh?: boolean) => Promise<unknown>;
     prepareDaemonUpdate?: () => Promise<unknown>;
   };
 } = {
@@ -527,9 +527,83 @@ describe('DaemonStatusDialog issue navigation and metrics grouping', () => {
       await Promise.resolve();
     });
     expect(daemonUpdateStatus).toHaveBeenCalledTimes(1);
+    expect(daemonUpdateStatus).toHaveBeenCalledWith(false);
     expect(
       container!.querySelector('[data-daemon-update-status="up-to-date"]')
         ?.textContent,
     ).toContain('Up to date (v0.9.0)');
+  });
+
+  it('lets a manual session filter choice survive remounting diagnostics after an issue jump', () => {
+    mount();
+    click(
+      container!.querySelector('[data-daemon-issue-nav="pending_permissions"]'),
+    );
+    expect(
+      container!
+        .querySelector('[data-testid="diagnostics-session-filter-all"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('false');
+
+    click(
+      container!.querySelector(
+        '[data-testid="diagnostics-session-filter-all"]',
+      ),
+    );
+    expect(
+      container!
+        .querySelector('[data-testid="diagnostics-session-filter-all"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    click(container!.querySelector('#daemon-tab-overview'));
+    click(container!.querySelector('#daemon-tab-diagnostics'));
+    expect(
+      container!
+        .querySelector('[data-testid="diagnostics-session-filter-all"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(
+      container!
+        .querySelector(
+          '[data-testid="diagnostics-session-filter-pending_permissions"]',
+        )
+        ?.getAttribute('aria-pressed'),
+    ).toBe('false');
+  });
+
+  it('lets a manual metrics group choice survive remounting metrics after an issue jump', () => {
+    mount();
+    click(
+      container!.querySelector(
+        '[data-daemon-issue-nav="connection_capacity_high"]',
+      ),
+    );
+    expect(
+      container!
+        .querySelector('[data-metrics-group="connections"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    click(container!.querySelector('[data-metrics-group="all"]'));
+    expect(
+      container!
+        .querySelector('[data-metrics-group="all"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
+
+    click(container!.querySelector('#daemon-tab-overview'));
+    click(container!.querySelector('#daemon-tab-metrics'));
+    expect(
+      container!
+        .querySelector('[data-metrics-group="all"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(
+      container!
+        .querySelector('[data-metrics-group="connections"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('false');
+    expect(chartSvgs()).toHaveLength(12);
   });
 });

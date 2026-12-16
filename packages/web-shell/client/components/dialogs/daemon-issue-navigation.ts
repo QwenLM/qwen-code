@@ -141,5 +141,10 @@ const NAVIGATION_BY_ISSUE_CODE: Readonly<
 export function resolveDaemonIssueNavigation(issue: {
   code: string;
 }): DaemonIssueNavigation | null {
+  if (
+    !Object.prototype.hasOwnProperty.call(NAVIGATION_BY_ISSUE_CODE, issue.code)
+  ) {
+    return null;
+  }
   return NAVIGATION_BY_ISSUE_CODE[issue.code] ?? null;
 }

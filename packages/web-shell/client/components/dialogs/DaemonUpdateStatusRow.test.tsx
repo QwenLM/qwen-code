@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { StrictMode, act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
@@ -37,7 +37,8 @@ const manual: DaemonUpdateStatus = {
 
 function makeClient() {
   return {
-    daemonUpdateStatus: vi.fn<() => Promise<DaemonUpdateStatus>>(),
+    daemonUpdateStatus:
+      vi.fn<(refresh?: boolean) => Promise<DaemonUpdateStatus>>(),
     prepareDaemonUpdate: vi.fn<() => Promise<DaemonUpdateStatus>>(),
   };
 }
@@ -71,6 +72,7 @@ describe('DaemonUpdateStatusRow', () => {
     await flushReact();
 
     expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(1);
+    expect(client.daemonUpdateStatus).toHaveBeenNthCalledWith(1, false);
     expect(container.textContent).toContain('Up to date (v0.30.3)');
     expect(
       container.querySelector('[data-daemon-update-status="up-to-date"]'),
@@ -90,6 +92,23 @@ describe('DaemonUpdateStatusRow', () => {
     });
     await flushReact();
     expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(2);
+    expect(client.daemonUpdateStatus).toHaveBeenNthCalledWith(2, true);
+  });
+
+  it('checks once on mount under StrictMode', async () => {
+    const client = makeClient();
+    client.daemonUpdateStatus.mockResolvedValue(upToDate);
+    const container = mountReact(
+      <StrictMode>
+        <I18nProvider language="en">
+          <DaemonUpdateStatusRow client={client} currentVersion="0.30.3" />
+        </I18nProvider>
+      </StrictMode>,
+    );
+    await flushReact();
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(1);
+    expect(client.daemonUpdateStatus).toHaveBeenCalledWith(false);
+    expect(container.textContent).toContain('Up to date (v0.30.3)');
   });
 
   it('prepares an installable update once even if clicked repeatedly, then shows ready', async () => {

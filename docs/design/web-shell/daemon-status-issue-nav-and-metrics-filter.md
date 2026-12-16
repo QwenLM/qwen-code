@@ -49,12 +49,12 @@ To avoid overlapping concurrent Daemon Status work:
   - Unknown codes render no action, keeping forward compatibility with newer daemons.
 - Extend the shared card primitive with an optional section anchor attribute and place anchors on the Runtime, Memory, Logs & startup, Sessions, Workspace diagnostics, and Metrics surfaces.
 - Add the `pending_permissions` diagnostics session filter (`pendingPermissionCount > 0`) with counts and a localized chip label. `DiagnosticsSessionControls` accepts a keyed external filter request prop so an issue jump can preselect a filter without breaking manual chip clicks.
-- When an issue action is clicked, switch tabs, queue any filter/group request, then after the target tab commits locate the anchor and call `scrollIntoView` smoothly. If a diagnostics card is still waiting on the full report, the pending scroll waits for that load to settle before locating the anchor; a confirmed missing anchor drops the pending scroll silently.
+- When an issue action is clicked, switch tabs, queue any filter/group request, then after the target tab commits locate the anchor and call `scrollIntoView` smoothly. If a diagnostics card is still waiting on the full report, the pending scroll waits for that load to settle before locating the anchor; a confirmed missing anchor drops the pending scroll silently. Once the pending scroll finishes or is dropped, the consumed filter/group request is cleared so a later remount of the panel starts from the user's manual choice instead of replaying the jump.
 
 ### 2. Overview Update Status Row
 
 - Add a standalone row component rendered under the Overview Daemon version row. It is enabled only when not in `connectionsOnly` mode and the workspace client exposes `daemonUpdateStatus` and `prepareDaemonUpdate`.
-- Query once on mount and on explicit "Check now" clicks; never install an interval or background poll.
+- Query once on mount (using the daemon's cached status) and on explicit "Check now" clicks (passing `refresh=true` to bypass the route cache); never install an interval or background poll, and guard the mount check against StrictMode's effect replay.
 - Render localized compact states: checking, up-to-date (with version), available (with version; installable states offer "Prepare update"), manual update required, installing/preparing, ready (hint to restart from the sidebar), restarting, unavailable, and check-failed.
 - Calling `prepareDaemonUpdate` is guarded against concurrent clicks and stale generation results. A rejected check or unsupported daemon degrades to muted status text instead of escalating into a page-level alert.
 - Guard every async completion against unmount and client changes so no state update lands after the component is gone.
@@ -64,7 +64,7 @@ To avoid overlapping concurrent Daemon Status work:
 - Add a pure group configuration module with four groups: `all` (12 charts), `latency` (concurrency, event-loop lag, API latency, prompt latency, LLM API latency), `resources` (CPU, memory, token burn), and `connections` (requests, model API health, connections, IPC pipe).
 - Render a compact, horizontally scrollable chip bar with per-group chart counts next to the synchronized timeline bar. Chips do not wrap; coarse-pointer targets use a 44px minimum height.
 - Filter only the chart cards currently rendered. The underlying bucket timestamps, `series` memoization, shared synced index, tooltip source, and touch-pin timestamp logic remain untouched.
-- When switching groups hides the chart that owns the active selection (`sourceId`), clear the selection through the existing `clearSelection` path. When the source chart remains visible, preserve the current hover comparison or touch pin.
+- When switching groups hides the chart that owns the active selection (`sourceId`), clear the selection through the existing `clearSelection` path. When the source chart remains visible, preserve the current hover comparison or touch pin; the group chip bar is inside the outside-tap exemption surface so tapping a chip does not drop a touch pin.
 
 ## Design Decisions and Rationale
 

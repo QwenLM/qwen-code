@@ -303,12 +303,13 @@ function MetricsCharts({
     isPinned,
     (target) =>
       target instanceof Element &&
-      // Keep the comparison bar and chart help triggers/popovers inside the
-      // interactive surface so tapping Clear or checking a chart's ⓘ info
-      // popover does not drop the pinned crosshair before its click runs.
+      // Keep the comparison bar, group chips, and chart help triggers/popovers
+      // inside the interactive surface so tapping Clear, a group filter, or a
+      // chart's ⓘ info popover does not drop the pinned crosshair before its
+      // click runs.
       Boolean(
         target.closest(
-          '[data-chart-interactive],[data-metrics-sync-bar],[data-info-hint-trigger],[data-info-hint-popover]',
+          '[data-chart-interactive],[data-metrics-sync-bar],[data-metrics-group-bar],[data-info-hint-trigger],[data-info-hint-popover]',
         ),
       ),
     clearSelection,
@@ -1367,13 +1368,20 @@ function DaemonStatusDialogInner({
   const fullDiagnosticsLoading = full.loading;
   useEffect(() => {
     if (!pendingSectionScroll) return;
-    if (pendingSectionScroll.tab !== activeTab) {
+    const finishNavigation = () => {
       setPendingSectionScroll(null);
+      // Drop the consumed filter/group request so a remount after manual
+      // changes starts from the user's choice instead of replaying the jump.
+      setSessionFilterRequest(undefined);
+      setMetricsGroupRequest(undefined);
+    };
+    if (pendingSectionScroll.tab !== activeTab) {
+      finishNavigation();
       return;
     }
     const root = dialogRef.current;
     if (!root) {
-      setPendingSectionScroll(null);
+      finishNavigation();
       return;
     }
     const target = root.querySelector<HTMLElement>(
@@ -1387,13 +1395,13 @@ function DaemonStatusDialogInner({
       ) {
         return;
       }
-      setPendingSectionScroll(null);
+      finishNavigation();
       return;
     }
     if (typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-    setPendingSectionScroll(null);
+    finishNavigation();
   }, [
     activeTab,
     fullDiagnosticsLoading,

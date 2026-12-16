@@ -122,6 +122,9 @@ describe('daemon-issue-navigation', () => {
       'daemon_disk_low',
       'daemon_disk_critical',
       'unknown_future_code',
+      'toString',
+      'constructor',
+      '__proto__',
     ]) {
       expect(resolveDaemonIssueNavigation({ code })).toBeNull();
     }
