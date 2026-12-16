@@ -106,6 +106,10 @@ describe('sub-session launcher', () => {
         sessionScope: 'thread',
         parentSessionId: 'caller-1',
         sourceType: 'sub_session',
+        startupConfig: {
+          modelServiceId: 'parent(openai)',
+          reasoningEffort: 'high',
+        },
       },
     ]);
     expect(fake.prompts[0]!.text).toBe('do the thing');
@@ -703,6 +707,15 @@ describe('sub-session launcher', () => {
       stopReason: 'end_turn',
       parentSessionPersisted: true,
     });
+    expect(createChildWithInitialPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        startupConfig: {
+          modelServiceId: 'parent(openai)',
+          reasoningEffort: 'high',
+        },
+      }),
+      'standalone first turn',
+    );
     // The tool's wait and the caller's list both read from the managed cursor.
     expect(fake.subscriptions).toEqual([
       { sessionId: result.sessionId, lastEventId: 19 },
@@ -2684,6 +2697,7 @@ describe('sub-sessions in another workspace', () => {
         parentSessionId: 'caller',
       }),
     ]);
+    expect(b.spawns[0]).not.toHaveProperty('startupConfig');
     // B defaults to yolo. The caller and child modes come from the ACP sessions.
     expect(a.bridge.getSessionContextStatus).toHaveBeenCalledWith('caller');
     expect(b.bridge.getSessionContextStatus).toHaveBeenCalledWith('sub-1');
