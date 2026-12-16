@@ -338,6 +338,28 @@ describe('Managed local front door', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('forwards Session Deliverable content GET and HEAD with the front-door identity', async () => {
+    const target =
+      '/v1/agents/sessions/6f1c7d7e-3a4b-4c2d-9e8f-0123456789ab/deliverables/dlv_1/content';
+    handler = (request, response) => {
+      response.setHeader('content-type', 'text/plain');
+      response.end(request.method === 'HEAD' ? '' : 'deliverable-body');
+    };
+    const response = await get(`${target}?revision=1`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('deliverable-body');
+    expect((await get(target, { method: 'HEAD' })).status).toBe(200);
+    expect(calls[0]).toMatchObject({
+      method: 'GET',
+      url: `${target}?revision=1`,
+      headers: { 'x-qwen-tenant-id': 'local', 'x-qwen-actor-id': 'owner' },
+    });
+    expect(calls[1]).toMatchObject({ method: 'HEAD', url: target });
+    expect((await get(target, { method: 'POST' })).status).toBe(404);
+    expect((await get(`${target}/extra`)).status).toBe(404);
+    expect(calls).toHaveLength(2);
+  });
+
   it('rejects foreign browser origins and DNS-rebinding Host values', async () => {
     expect(
       (

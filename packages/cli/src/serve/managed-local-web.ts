@@ -247,6 +247,8 @@ const ACP_REQUEST_HEADERS = [
 ];
 const ARTIFACT_CONTENT =
   /^\/v1\/agents\/sessions\/[^/?]+\/artifacts\/[^/?]+\/content$/u;
+const DELIVERABLE_CONTENT =
+  /^\/v1\/agents\/sessions\/[^/?]+\/deliverables\/[^/?]+\/content$/u;
 const HOOK_CATALOG = /^\/v1\/agents\/sessions\/[^/?]+\/hook-catalog$/u;
 
 export function parseManagedLocalJavaUrl(javaUrl: string): URL {
@@ -284,7 +286,13 @@ export function mountManagedLocalWeb(
   // keeps `/acp` for the local daemon and exposes Managed ACP at `/managed/acp`.
   const acpMountPath = options.managedOnly ? '/acp' : '/managed/acp';
   app.use(
-    [acpMountPath, '/api/agent/web-shell/v1', ARTIFACT_CONTENT, HOOK_CATALOG],
+    [
+      acpMountPath,
+      '/api/agent/web-shell/v1',
+      ARTIFACT_CONTENT,
+      DELIVERABLE_CONTENT,
+      HOOK_CATALOG,
+    ],
     express.raw({ type: () => true, limit: 10 * 1024 * 1024, inflate: false }),
     (req, res) => {
       const queryIndex = req.originalUrl.indexOf('?');
@@ -303,7 +311,8 @@ export function mountManagedLocalWeb(
             rawPath,
           ) ||
           ((req.method === 'GET' || req.method === 'HEAD') &&
-            ARTIFACT_CONTENT.test(rawPath)) ||
+            (ARTIFACT_CONTENT.test(rawPath) ||
+              DELIVERABLE_CONTENT.test(rawPath))) ||
           (req.method === 'GET' && HOOK_CATALOG.test(rawPath))
         )
       ) {

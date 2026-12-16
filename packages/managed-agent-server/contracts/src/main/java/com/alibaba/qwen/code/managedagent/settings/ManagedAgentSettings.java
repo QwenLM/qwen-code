@@ -75,9 +75,6 @@ public interface ManagedAgentSettings {
     public interface Harness {
         public Duration getApprovalTimeout();
         public boolean isEnabled();
-        public default boolean isRequireRemoteTls() {
-            return true;
-        }
         public boolean isWorkspaceFilesEnabled();
         public boolean isWorkspaceChildAgentsEnabled();
         public default boolean isExternalWorkspacePackageChildAgentsEnabled() { return false; }

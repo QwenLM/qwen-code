@@ -1210,9 +1210,6 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
             if (relative.endsWith("/extensions/control")) {
                 return ROUTE_PREFIX + "/harness-sessions/{id}/extensions/control";
             }
-            if (relative.endsWith("/host-actions/execute")) {
-                return ROUTE_PREFIX + "/harness-sessions/{id}/host-actions/execute";
-            }
             if (relative.endsWith("/staged-deliveries/list")) {
                 return ROUTE_PREFIX + "/harness-sessions/{id}/staged-deliveries/list";
             }

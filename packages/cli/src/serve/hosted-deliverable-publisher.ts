@@ -472,7 +472,6 @@ function inferArtifactStorage(artifact: ToolArtifact): string | undefined {
 
 export class HostedDeliverablePublisher {
   private readonly maxContentBytes: number;
-  private hasTrackedDeliverable = false;
 
   constructor(
     private readonly store: ManagedDeliverableStoreClient,
@@ -799,9 +798,6 @@ export class HostedDeliverablePublisher {
           if (chunk.byteLength > 0) {
             controller.enqueue(chunk);
           }
-          if (first.eof) {
-            controller.close();
-          }
           return;
         }
         const next = await readChunk(
@@ -850,10 +846,7 @@ export class HostedDeliverablePublisher {
     if (!this.options.skipUpdateOnlyWhenUntracked) {
       return false;
     }
-    if (this.options.trackedWorkspacePaths) {
-      return true;
-    }
-    return !this.hasTrackedDeliverable;
+    return Boolean(this.options.trackedWorkspacePaths);
   }
 
   private markTracked(
@@ -861,7 +854,6 @@ export class HostedDeliverablePublisher {
     ...fallbackWorkspacePaths: Array<string | undefined>
   ): void {
     if (deliverables.length === 0) return;
-    this.hasTrackedDeliverable = true;
     const tracked = this.options.trackedWorkspacePaths;
     const untracked = this.options.untrackedWorkspacePaths;
     for (const candidate of fallbackWorkspacePaths) {

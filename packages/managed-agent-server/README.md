@@ -550,8 +550,8 @@ owns lifecycle state and tenant/idempotency checks, the public SQL row is the
 Session title's display authority, and the Runtime Broker owns execution
 bindings.
 
-For embedded Java callers, `SessionLifecycleService.getPublicCloseProof(principal,
-sessionId, operationId)` reads the authorized original operation and, once a close
+For embedded Java callers, `SessionLifecycleService.getPublicCloseProof(tenantId,
+actorId, sessionId, operationId)` reads the authorized original operation and, once a close
 or delete has completed, returns its matching `RuntimeDrainReceipt` items. For
 session-isolated bindings, every binding must be RELEASED and every receipt must
 match its original binding; it never selects a latest binding and a
@@ -2131,7 +2131,7 @@ The source adapter implements `id()`, `resolve(Context, Reference)` and `open(Co
 
 A source can also implement `ManagedSkillCatalogSource.catalog(Context)`. Each entry supplies an authorized exact Skill reference, compilation target, display name, description and `preinstall` flag. A Workspace Session with omitted or empty static skills and omitted `extensionPins` imports the defaults under the caller's existing extension permissions. Supplying `extensionPins: []` disables defaults. Failed default resolution refuses creation. Replaying an admitted request preserves its original pins. Only explicit package publication updates the Workspace catalog. The slash-command catalog shows the initial pins throughout first installation and follows the installed bundle after activation. See the [Skill defaults design](../../docs/design/2026-11-18-managed-skill-defaults.md).
 
-`ExtensionArchiveStorage` implements `validateConfiguration()`, `putIfAbsent(Key, byteLength, InputStream)`, `stat(Key)` and `open(Key)`. Bind it to a private deployment-specific prefix separate from raw business packages. Include the tenant, Workspace and digest in object identity. Writes must be atomic, immutable and readable on success; identical writes may be replayed. A timeout has an unknown outcome, so adapters must not blindly retry writes. Return streams rather than signed URLs or local paths. `stat` reports the saved byte length for the new bootstrap preparation path and does not replace the existing whole-content verification on application; no background garbage collection is introduced. Managed stages and verifies packages with bounded temporary files, and retains their leases through actual HTTP streaming or asynchronous Runtime upload completion. Existing execution packages remain retained; no automatic GC is added.
+`ExtensionArchiveStorage` implements `validateConfiguration()`, `putIfAbsent(Key, byteLength, InputStream)`, `stat(Key)` and `open(Key)`. Bind it to a private deployment-specific prefix separate from raw business packages. Include the tenant, Workspace and digest in object identity. Writes must be atomic, immutable and readable on success; identical writes may be replayed. A timeout has an unknown outcome, so adapters must not blindly retry writes. Return streams rather than signed URLs or local paths. `stat` reports the saved byte length for signed extension download verification and does not replace the existing whole-content verification on application; no background garbage collection is introduced. Managed stages and verifies packages with bounded temporary files, and retains their leases through actual HTTP streaming or asynchronous Runtime upload completion. Existing execution packages remain retained; no automatic GC is added.
 
 After enabling existing extension/self-service permissions and preparation capability, a trusted business service can import its selected resource:
 

@@ -55,7 +55,9 @@ public final class ManagedDefinitionPreparationService implements ManagedAgentDe
                     previous.definition());
         }
         requireDeadline(command.deadline());
-        var result = definitions.create(command.tenantId(), command.operationKey(),
+        String definitionKey = "prep-" + ManagedSchemaKeys.key(
+                "definition-preparation", command.tenantId(), scope, command.operationKey());
+        var result = definitions.create(command.tenantId(), definitionKey,
                 command.definition());
         return complete(command, scope, commandDigest, result.definition());
     }

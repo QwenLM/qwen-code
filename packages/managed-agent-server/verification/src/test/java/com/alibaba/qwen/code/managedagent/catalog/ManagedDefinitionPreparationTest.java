@@ -97,6 +97,19 @@ class ManagedDefinitionPreparationTest {
     }
 
     @Test
+    void isolatesSameOperationKeyAcrossDifferentActorsInOneTenant() {
+        when(workspaces.accessOf(TENANT, "actor-2", "workspace")).thenReturn(WorkspaceAccess.OPERATOR);
+        var first = service.prepare(command("operation-1",
+                definitionRequest("qwen-test", "Actor 1 prompt.", "default")));
+        var second = service.prepare(new Command(TENANT, "actor-2", "workspace", "workspace", "operation-1",
+                definitionRequest("qwen-test", "Actor 2 prompt.", "default"), DEADLINE));
+
+        assertThat(second.operation().replayed()).isFalse();
+        assertThat(second.definition().id()).isNotEqualTo(first.definition().id());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_agent_definition", Integer.class)).isEqualTo(2);
+    }
+
+    @Test
     void requiresWorkspaceOperatorAccess() {
         when(workspaces.accessOf(TENANT, "actor", "workspace")).thenReturn(WorkspaceAccess.READER);
 
