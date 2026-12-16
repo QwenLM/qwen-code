@@ -2091,6 +2091,9 @@ importers:
       '@qwen-code/qwen-code-core':
         specifier: workspace:*
         version: link:../core
+      '@qwen-code/settings':
+        specifier: workspace:*
+        version: link:../settings
       ansi-regex:
         specifier: 6.2.2
         version: 6.2.2

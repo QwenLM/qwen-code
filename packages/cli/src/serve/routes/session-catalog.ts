@@ -60,6 +60,8 @@ export const SESSION_CATALOG_SORT_KEYS = [
   'lastUserPromptAt',
   'recencyAt',
   'createdAt',
+  'archivedAt',
+  'alphabetical',
 ] as const;
 
 const catalogRequestSchema = z
@@ -265,14 +267,18 @@ export function registerSessionCatalogRoutes(
     if (
       'error' in source ||
       (options.group !== undefined && options.view !== 'organized') ||
-      (options.parentSessionId !== undefined && options.view === 'organized')
+      (options.parentSessionId !== undefined && options.view === 'organized') ||
+      (options.sortBy === 'archivedAt' && options.archiveState !== 'archived')
     ) {
       res.status(400).json({
         code: 'invalid_session_catalog_request',
         error:
           'error' in source
             ? source.error
-            : 'Group filters require organized view; parent filters cannot use it.',
+            : options.sortBy === 'archivedAt' &&
+                options.archiveState !== 'archived'
+              ? '`sortBy="archivedAt"` requires `archiveState="archived"`.'
+              : 'Group filters require organized view; parent filters cannot use it.',
       });
       return;
     }

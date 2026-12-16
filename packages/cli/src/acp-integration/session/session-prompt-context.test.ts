@@ -1031,6 +1031,7 @@ describe('Session', () => {
               cancelReason: 'user',
             });
             expect(result._meta?.['qwen.promptCancelled']).toMatchObject({
+              reason: 'user',
               cancelledAt: expect.any(Number),
             });
           } else {
