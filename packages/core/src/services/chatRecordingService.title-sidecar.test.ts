@@ -364,13 +364,19 @@ describe('ChatRecordingService - list title sidecar', () => {
     },
     {
       expansion: sessionReference,
-      suffix: '',
+      suffix: ' What changed?',
       reference: {
         id: sessionReference,
         kind: 'session',
         value: 'Earlier session',
         serialized: sessionReference,
       },
+      label: 'Earlier session What changed?',
+    },
+    {
+      expansion: sessionReference,
+      suffix: '',
+      reference: { id: sessionReference, kind: 'session' },
       label: sessionReference,
     },
   ])(

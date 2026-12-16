@@ -1,3 +1,5 @@
+import './styles/globals.css';
+import './care-mode/care-mode.css';
 import { randomUUID } from './utils/random-uuid.js';
 import {
   extractVisionTimeout,
@@ -37,8 +39,6 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from './unavailableModels';
 import type { WebShellModelPickerOptions } from './model-picker';
-import './styles/globals.css';
-import './care-mode/care-mode.css';
 import { CareModeQuickToggle, useCareMode } from './care-mode';
 import {
   useMessageNavigation,
@@ -76,11 +76,8 @@ import {
   type WebPreviewState,
 } from './components/preview/web-preview';
 import { visualViewportBottomInset } from './utils/visualViewportInset';
-import {
-  countUserTurns,
-  getLatestUserBlock,
-  getLatestUserBlockId,
-} from './utils/userBlocks';
+import { countUserTurns, getLatestUserBlock } from './utils/userBlocks';
+import { useAutomaticRecap } from './hooks/use-automatic-recap';
 import { useFollowupTranscriptTail } from './components/FollowupSuggestions';
 import { useStatusTail } from './components/status-actions/StatusTail';
 import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
@@ -288,6 +285,11 @@ import type {
 import { ChatSurface } from './chat-core/ChatSurface';
 import { useDaemonChatControllerFromState } from './daemon/useDaemonChatController';
 import type { ComposerToolbarAction } from './components/ChatEditor';
+import {
+  modelRouteKeys,
+  modelShortcutKey,
+  recordModelSwitch,
+} from './components/model-shortcuts';
 import { reasoningPreviewSupports } from './components/use-composer-effort';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-composer-integrations';
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
@@ -389,6 +391,7 @@ import {
 } from './components/dialogs/ModelDialog';
 import { ModelFallbacksDialog } from './components/dialogs/ModelFallbacksDialog';
 import { WorkspaceHooksDialog } from './components/dialogs/WorkspaceHooksDialog';
+import { registerHooksManageDialog } from './components/messages/hook-manage-dialog';
 import type { ManagedArchivedSessionsStatus } from './components/managed/ManagedArchivedSessions';
 import type {
   ManagedSidebarHostFilters,
@@ -898,6 +901,11 @@ import {
   CompactModeContext,
 } from './WebShellContexts';
 import styles from './App.module.css';
+
+// The daemon app is the only entry that can open the hooks manage dialog;
+// registering it here keeps the shared message renderer free of the dialog's
+// daemon-SDK import graph.
+registerHooksManageDialog(WorkspaceHooksDialog);
 
 const DEFAULT_REVIEW_PANEL_WIDTH = 500;
 const MIN_ARTIFACT_PANEL_WIDTH = 320;
@@ -5126,6 +5134,14 @@ export function App({
       activeWorkspaceCwd,
       workspace.baseUrl,
     ],
+  );
+  const modelRoutes = useMemo(
+    () => modelRouteKeys(connection.models),
+    [connection.models],
+  );
+  const modelShortcutsKey = useMemo(
+    () => modelShortcutKey(modelPickerScope),
+    [modelPickerScope],
   );
   // The chat header always answers "which workspace is this session in?": the
   // workspace's name when there is one, and nothing when the session lives
@@ -15446,6 +15462,7 @@ export function App({
   ].every((feature) => workspace.capabilities?.features?.includes(feature));
   const {
     descriptor: qualifiedVoiceSetting,
+    loading: qualifiedSettingsLoading,
     status: qualifiedWorkspaceSettings,
     reload: reloadQualifiedWorkspaceSettings,
   } = useVoiceWorkspaceSettings(
@@ -16480,7 +16497,9 @@ export function App({
     }
     if (
       hooksDialogWorkspaceCwd &&
-      !isKnownTrustedWorkspace(hooksDialogWorkspaceCwd)
+      (ordinaryWorkspaces.length > 0 ||
+        hooksDialogWorkspaceCwd !== workspace.workspaceCwd) &&
+      !ordinaryWorkspaces.some((entry) => entry.cwd === hooksDialogWorkspaceCwd)
     ) {
       setHooksDialogWorkspaceCwd(undefined);
     }
@@ -17340,7 +17359,6 @@ export function App({
     // A pending manual recap also belongs to the cleared transcript.
     recapRequestRef.current += 1;
     setRecapMessage(null);
-    lastRecapBlockCountRef.current = 0;
     store.reset();
   }, [dismissAutoRecap, store, t]);
 
@@ -17991,94 +18009,33 @@ export function App({
   const liveGoalSnapshot =
     goalSnapshot?.goal?.status === 'complete' ? null : goalSnapshot;
 
-  // Auto-recap: fire when the user returns after being away ≥ 3 minutes
-  const hiddenAtRef = useRef<number | null>(null);
-  const lastRecapBlockCountRef = useRef(0);
   const autoRecapEnabled =
     connection.capabilities?.features.includes('session_recap') === true &&
     recapPreference === true;
-  useLayoutEffect(() => {
-    lastRecapBlockCountRef.current = 0;
-    hiddenAtRef.current = null;
-    dismissAutoRecap();
-  }, [dismissAutoRecap, logicalSessionKey]);
-  useEffect(() => {
-    if (!autoRecapEnabled) {
-      hiddenAtRef.current = null;
-      dismissAutoRecap();
-      return;
-    }
-    const AWAY_THRESHOLD_MS = 3 * 60 * 1000;
-    const MIN_NEW_BLOCKS = 4;
-    function onVisibilityChange() {
-      if (document.hidden) {
-        if (hiddenAtRef.current === null) hiddenAtRef.current = Date.now();
-        return;
-      }
-      const hiddenAt = hiddenAtRef.current;
-      hiddenAtRef.current = null;
-      if (hiddenAt === null) return;
-      if (Date.now() - hiddenAt < AWAY_THRESHOLD_MS) return;
-      if (sessionWriteBlocked) return;
-      if (streamingStateRef.current !== 'idle') return;
-      if (!connection.sessionId) return;
-      const currentCount = store.getSnapshot().blocks.length;
-      if (currentCount - lastRecapBlockCountRef.current < MIN_NEW_BLOCKS)
-        return;
-      lastRecapBlockCountRef.current = currentCount;
-      const sessionId = connection.sessionId;
-      const version = ++autoRecapVersionRef.current;
-      const owner = sessionOwnerGuard.capture();
-      // Local-only commands also append user blocks. Treat any new visible user
-      // activity as invalidating the recap rather than risk placing it too late.
-      const userBlockId = getLatestUserBlockId(store.getSnapshot().blocks);
-      sessionActions.recapSession().then(
-        (result) => {
-          const currentUserBlockId = getLatestUserBlockId(
-            store.getSnapshot().blocks,
-          );
-          // result.sessionId only pins the daemon wire contract (the daemon
-          // echoes the id back), not a real race; the epoch/connection checks
-          // catch those. Kept so it is not simplified away as redundant.
-          if (
-            autoRecapVersionRef.current !== version ||
-            !owner.isCurrent() ||
-            connectionRef.current.sessionId !== sessionId ||
-            result.sessionId !== sessionId ||
-            currentUserBlockId !== userBlockId ||
-            streamingStateRef.current !== 'idle'
-          ) {
-            console.warn('[auto-recap] discarding stale recap', {
-              captured: { sessionId, version, userBlockId },
-              current: {
-                sessionId: connectionRef.current.sessionId,
-                version: autoRecapVersionRef.current,
-                userBlockId: currentUserBlockId,
-                streamingState: streamingStateRef.current,
-              },
-              result: result.sessionId,
-            });
-            return;
-          }
-          if (result.recap) setAutoRecap(result.recap);
-        },
-        (error: unknown) => {
-          console.error('[auto-recap] failed:', error);
-        },
-      );
-    }
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    return () =>
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, [
-    autoRecapEnabled,
-    connection.sessionId,
-    dismissAutoRecap,
-    sessionActions,
-    sessionOwnerGuard,
-    sessionWriteBlocked,
+  useAutomaticRecap({
+    sessionKey:
+      !managedMode && mainView === 'chat' ? logicalSessionKey : undefined,
+    sessionId: connection.sessionId,
+    enabled: qualifiedSettingsLoading ? undefined : autoRecapEnabled,
+    cached:
+      connection.capabilities?.features.includes('session_recap_cached') ===
+      true,
+    ready:
+      connection.status === 'connected' &&
+      !connection.runtimeStopped &&
+      !connection.catchingUp &&
+      !sessionWriteBlocked,
+    busy:
+      streamingState !== 'idle' ||
+      sessionHasActivePrompt ||
+      connection.localPrompt?.sessionId === connection.sessionId,
     store,
-  ]);
+    ownerGuard: sessionOwnerGuard,
+    request: sessionActions.recapSession,
+    version: autoRecapVersionRef,
+    dismiss: dismissAutoRecap,
+    show: setAutoRecap,
+  });
 
   const handleCycleMode = useCallback(() => {
     const next = nextApprovalMode(availableApprovalModes, executionMode);
@@ -19305,6 +19262,7 @@ export function App({
 
   const handleComposerTextChange = useCallback(
     (text: string) => {
+      if (text !== composerTextRef.current) dismissAutoRecap();
       composerTextRef.current = text;
       if (mobileComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
@@ -19312,7 +19270,11 @@ export function App({
       updateNewSessionSuggestionInput(text);
       trackSendCompletionTarget(text);
     },
-    [trackSendCompletionTarget, updateNewSessionSuggestionInput],
+    [
+      dismissAutoRecap,
+      trackSendCompletionTarget,
+      updateNewSessionSuggestionInput,
+    ],
   );
 
   const flushPendingNewSessionSuggestionSubmit = useCallback(
@@ -23191,6 +23153,7 @@ export function App({
                 .setModel(modelArg)
                 .then(() => {
                   if (!owner.isCurrent()) return;
+                  recordModelSwitch(modelShortcutsKey, modelArg, modelRoutes);
                   setPendingModel(modelArg);
                 })
                 .catch((error: unknown) => {
@@ -24087,6 +24050,8 @@ export function App({
       reconcileCatalogRename,
       requireActiveSessionForLocalCommand,
       selectedLanguage,
+      modelShortcutsKey,
+      modelRoutes,
       setPendingModel,
       selectWelcomeModel,
       openVoiceModelPicker,
@@ -25098,6 +25063,7 @@ export function App({
           ) {
             return false;
           }
+          recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
           setPendingModel(modelId);
           return true;
         })
@@ -25117,6 +25083,8 @@ export function App({
       sessionOwnerGuard,
       setPendingModel,
       selectWelcomeModel,
+      modelShortcutsKey,
+      modelRoutes,
       t,
     ],
   );
@@ -28311,6 +28279,7 @@ export function App({
                     });
                   }}
                   onError={reportError}
+                  onWarning={(message) => pushToast('warning', message)}
                   mobileOpen={mobileDrawerOpen}
                   onMobileClose={closeMobileDrawer}
                   selectedWorkspaceCwd={selectedWorkspaceCwd}
@@ -29287,6 +29256,7 @@ export function App({
                             : undefined
                         }
                         onError={reportError}
+                        onWarning={(message) => pushToast('warning', message)}
                         initialFocusRef={panelHeadingRef}
                       />
                     ) : activeCustomPanel?.renderContent ? (
@@ -30222,6 +30192,7 @@ export function App({
                                 loadingTranscript={connection.loadingTranscript}
                                 catchingUp={connection.catchingUp}
                                 hasOlderHistory={transcriptHistory.hasMore}
+                                historyBoundary={transcriptHistory.boundary}
                                 loadingOlderHistory={transcriptHistory.loading}
                                 historyCapacityReached={
                                   transcriptHistory.capacityReached
@@ -31127,6 +31098,7 @@ export function App({
                               ? () => setShowAuthDialog(true)
                               : undefined,
                           modelPickerScope,
+                          modelShortcutsKey, modelRoutes,
                           unavailableModels,
                           mountUnavailableModelTooltip,
                           onSelectMode: handleSetMode,

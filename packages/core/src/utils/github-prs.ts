@@ -3403,6 +3403,7 @@ export interface CreateGitHubPullRequestOptions {
   body?: string;
   base?: string;
   head?: string;
+  draft?: boolean;
 }
 
 export type CreateGitHubPullRequestResult =
@@ -3429,8 +3430,15 @@ function runGhPrCreate(
   args.push('--body', opts.body ?? '');
   if (opts.base) args.push('--base', opts.base);
   if (opts.head) args.push('--head', opts.head);
+  if (opts.draft === true) args.push('--draft');
   return runGh(args, gitRoot, env, GH_CREATE_TIMEOUT_MS);
 }
+
+export {
+  GITHUB_PR_TEMPLATE_CANDIDATES,
+  GITHUB_PR_TEMPLATE_MAX_BYTES,
+  readGitHubPullRequestTemplate,
+} from './github-pr-template.js';
 
 /**
  * Create a pull request via `gh pr create`. Returns the PR URL on success.
