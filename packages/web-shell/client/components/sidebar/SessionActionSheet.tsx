@@ -3,7 +3,7 @@ import type {
   DaemonSessionGroupPresetColor,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import { CheckIcon, PlusIcon } from 'lucide-react';
+import { CheckIcon, EyeIcon, PlusIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
   SidebarActionSheet,
@@ -81,6 +81,7 @@ export interface SessionActionSheetProps {
   time: string;
   completedUnread: boolean;
   statusLabel?: string;
+  watchStatus?: string;
   suppressStatusDot?: boolean;
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
@@ -104,6 +105,7 @@ export function SessionActionSheet({
   time,
   completedUnread,
   statusLabel,
+  watchStatus,
   suppressStatusDot,
   workspaceLabel,
   parentSession,
@@ -305,6 +307,25 @@ export function SessionActionSheet({
     };
   }
 
+  const watchStatusNode = watchStatus ? (
+    <div
+      className={styles.sessionDetailsRow}
+      data-web-shell-session-watch-status=""
+    >
+      <EyeIcon aria-hidden="true" />
+      <span className="!whitespace-normal break-words">{watchStatus}</span>
+    </div>
+  ) : null;
+  const combinedDetails =
+    watchStatusNode && details != null && details !== false ? (
+      <>
+        {watchStatusNode}
+        {details}
+      </>
+    ) : (
+      (watchStatusNode ?? details)
+    );
+
   return (
     <SidebarActionSheet
       open={open && session !== null}
@@ -332,7 +353,7 @@ export function SessionActionSheet({
             readOnly={readOnly}
             onRefreshPr={onRefreshPr}
             prActions={prActions}
-            details={details}
+            details={combinedDetails}
             variant="sheet"
             resetSignal={open}
             onActionTriggered={() => onOpenChange(false)}
