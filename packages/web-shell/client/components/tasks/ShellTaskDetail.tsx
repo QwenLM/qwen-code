@@ -4,8 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { ShellHealthContext } from './RunningShellHealth';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   DaemonSessionShellTaskRuntime,
   DaemonSessionShellTaskStatus,
@@ -64,7 +63,6 @@ export function ShellTaskDetail({
   actions?: DaemonSessionActions;
 }) {
   const { t, language } = useI18n();
-  const shellHealth = useContext(ShellHealthContext);
   const contextActions = useActions();
   const actions = providedActions ?? contextActions;
   const available = useDaemonAvailability() === 'available';
@@ -258,12 +256,6 @@ export function ShellTaskDetail({
               })
             : await actions.getTaskRuntime(currentTask.id);
         if (cancelled) return;
-        if (
-          currentTask.status === 'running' &&
-          result.taskId === currentTask.id
-        ) {
-          shellHealth?.publish(result);
-        }
         applyRuntimeSample(currentTask.id, result.runtime);
       } catch (error: unknown) {
         if (cancelled) return;
@@ -302,7 +294,6 @@ export function ShellTaskDetail({
     currentTask.id,
     currentTask.status,
     runtimeRefreshKey,
-    shellHealth,
     stopRequested,
   ]);
 

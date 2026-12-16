@@ -666,11 +666,6 @@ import {
 import { mergeCommands } from './hooks/daemonSessionMappers';
 import { useBackgroundTasks } from './hooks/useBackgroundTasks';
 import {
-  RunningShellHealth,
-  ShellHealthContext,
-  createShellHealthChannel,
-} from './components/tasks/RunningShellHealth';
-import {
   useSessionScheduledTasks,
   type SessionScheduledTask,
 } from './hooks/useSessionScheduledTasks';
@@ -9746,10 +9741,6 @@ export function App({
     ],
   );
   const [taskSnapshotAt, setTaskSnapshotAt] = useState(0);
-  const shellHealth = useMemo(
-    () => createShellHealthChannel(connection.sessionId),
-    [connection.sessionId],
-  );
   const sessionTasks = useBackgroundTasks(
     connection.sessionId,
     taskActivityKey,
@@ -27454,7 +27445,6 @@ export function App({
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
-          <ShellHealthContext.Provider value={shellHealth}>
           <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
             value={DAEMON_STATUS_CARD_RENDERERS}
@@ -30749,13 +30739,6 @@ export function App({
                             contextWindow={connection.contextWindow}
                           />
                         )}
-                        {!CustomFooter && connection.status === 'connected' && (
-                          <RunningShellHealth
-                            key={logicalSessionKey}
-                            tasks={sessionTasks}
-                            receivedAt={taskSnapshotAt}
-                          />
-                        )}
                         <div
                           ref={composerTaskListSlotRef}
                           className={styles.composerTaskListSlot}
@@ -30852,6 +30835,9 @@ export function App({
                             <ComposerTaskChips
                               ref={composerTaskChipsRef}
                               tasks={composerChipTasks}
+                              taskSnapshotAt={
+                                connection.status === 'connected' ? taskSnapshotAt : 0
+                              }
                               // Headerless embeds have no environment panel to
                               // list background agents, and keep them out of
                               // their task surfaces.
@@ -31603,7 +31589,6 @@ export function App({
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
-        </ShellHealthContext.Provider>
         </WorkspaceRuntimeContext.Provider>
         </AutofixPrContext.Provider>
         </CompactModeContext.Provider>

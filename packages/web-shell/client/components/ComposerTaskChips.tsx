@@ -35,6 +35,8 @@ import {
   type ComposerTaskChipKind,
 } from '../utils/composerTasks';
 import { formatRuntime } from '../utils/formatRuntime';
+import { sanitizeControlChars } from './messages/toolFormatting';
+import { useLiveRuntimeMs } from './tasks/task-runtime-format';
 import styles from './ComposerTaskChips.module.css';
 
 export interface ComposerTaskChipsHandle {
@@ -44,6 +46,7 @@ export interface ComposerTaskChipsHandle {
 
 export interface ComposerTaskChipsProps {
   tasks: readonly ComposerChipTask[];
+  taskSnapshotAt?: number;
   /** Whether background agents get a chip (hosts without agent surfaces opt out). */
   includeAgents: boolean;
   /** Select a task; direct single-chip activation also allows collapsing it. */
@@ -132,6 +135,36 @@ function isMoving(task: ComposerChipTask): boolean {
   return task.status === 'running' || task.status === 'pausing';
 }
 
+function ShellChipLabel({
+  task,
+  receivedAt,
+  count,
+}: {
+  task: Extract<ComposerChipTask, { kind: 'shell' }>;
+  receivedAt: number;
+  count: string;
+}) {
+  const { liveRuntimeMs, now } = useLiveRuntimeMs(
+    task.id,
+    true,
+    task.runtimeMs,
+  );
+  if (now - receivedAt >= 10_000)
+    return <span className={styles.chipLabel}>{count}</span>;
+  const name = sanitizeControlChars(
+    explainDisplayLabel(
+      task.description?.trim() || task.command.trim() || task.id,
+    ),
+  );
+  return (
+    <>
+      <span className="sr-only">{count}: </span>
+      <bdi className={styles.chipLabel}>{name}</bdi>
+      <bdi className={styles.elapsed}> · {formatRuntime(liveRuntimeMs)}</bdi>
+    </>
+  );
+}
+
 function TaskStatus({ task, now }: { task: ComposerChipTask; now: number }) {
   const { t } = useI18n();
   if (task.kind === 'remote-run') {
@@ -166,6 +199,7 @@ export const ComposerTaskChips = forwardRef<
 >(function ComposerTaskChips(
   {
     tasks,
+    taskSnapshotAt,
     includeAgents,
     onSelectTask,
     isTaskOpen,
@@ -570,7 +604,17 @@ export const ComposerTaskChips = forwardRef<
                   <CirclePauseIcon />
                 )}
               </span>
-              <span className={styles.chipLabel}>{groupLabel(group)}</span>
+              {single?.kind === 'shell' &&
+              single.status === 'running' &&
+              taskSnapshotAt ? (
+                <ShellChipLabel
+                  task={single}
+                  receivedAt={taskSnapshotAt}
+                  count={groupLabel(group)}
+                />
+              ) : (
+                <span className={styles.chipLabel}>{groupLabel(group)}</span>
+              )}
             </button>
           );
           // The wrapper is unconditional so the chip node keeps its identity

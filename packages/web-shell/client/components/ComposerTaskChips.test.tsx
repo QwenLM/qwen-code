@@ -136,6 +136,39 @@ describe('ComposerTaskChips', () => {
     expect(ref.current?.focus()).toBe(false);
   });
 
+  it('keeps the shell name and live time in one button across cached polls', () => {
+    vi.useFakeTimers();
+    try {
+      const task = { ...shell('s'), description: '  Build\u0007packages  ' };
+      const refresh = () => render([task], { taskSnapshotAt: Date.now() });
+      refresh();
+      const button = chips()[0];
+      expect(button.textContent).toBe('1 shell: Build\\u0007packages · 1s');
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      refresh();
+      expect(chips()[0]).toBe(button);
+      expect(button.textContent).toBe('1 shell: Build\\u0007packages · 4s');
+      act(() => {
+        vi.advanceTimersByTime(10000);
+      });
+      expect(button.textContent).toBe('1 shell');
+      refresh();
+      expect(button.textContent).toBe('1 shell: Build\\u0007packages · 14s');
+      render([task, shell('other')], { taskSnapshotAt: Date.now() });
+      expect(chips()[0]).toBe(button);
+      expect(button.textContent).toBe('2 shells');
+      render([{ ...shell('other'), description: ' ' }], {
+        taskSnapshotAt: Date.now(),
+      });
+      expect(button.textContent).toBe('1 shell: npm run dev · 1s');
+    } finally {
+      render([]);
+      vi.useRealTimers();
+    }
+  });
+
   it('shows one chip per kind of unfinished work', () => {
     render([
       shell('shell-1'),
