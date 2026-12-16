@@ -8,7 +8,7 @@
 
 ## 设计
 
-在 `packages/web-shell/client/components/composer` 保留可空包装和 DOM 标记。提取 `RecapCard`，接收纯文本 `recap`、`onDismiss`、可选的 `onRegenerate` 和 `regenerateDisabled`。组件不访问存储或传输层，Managed 可传自己的回调。文本更换时在不重新挂载卡片的前提下重置展示状态（展开态、复制反馈和滚动位置）。原生按钮控制最多两行的预览；展开后按可视视口限制高度，支持鼠标、触摸或 Arrow/Page/Home/End 键滚动。在按钮外保留 live region，用于播报回顾文本和复制结果。操作按钮分离，使用共享剪贴板工具复制原文，不切换展开状态或发起生成；重复复制会重启反馈计时并忽略陈旧结果。所有语言目录提供操作名称。`App.tsx` 传入 `runVisibleRecap`，并在会话写入受阻时禁用重新生成：仅在用户主动请求时以原有本地手动结果替代提示。
+在 `packages/web-shell/client/components/composer` 保留可空包装和 DOM 标记。提取 `RecapCard`，接收纯文本 `recap`、`onDismiss`、可选的 `onRegenerate` 和 `regenerateDisabled`。组件不访问存储或传输层，Managed 可传自己的回调。文本更换时在不重新挂载卡片的前提下重置展示状态（展开态、复制反馈和滚动位置）。原生按钮控制最多两行的预览；展开后按可视视口限制高度，为页头与输入区预留空间并保留 2rem 最小可读下限，支持鼠标、触摸或 Arrow/Page/Home/End 键滚动。在按钮外保留 live region，用于播报回顾文本和复制结果。操作按钮分离，使用共享剪贴板工具复制原文，不切换展开状态或发起生成；重复复制会重启反馈计时并忽略陈旧结果。所有语言目录提供操作名称。`App.tsx` 传入 `runVisibleRecap`，并在会话写入受阻时禁用重新生成：仅在用户主动请求时以原有本地手动结果替代提示。
 
 ## 验收与风险
 

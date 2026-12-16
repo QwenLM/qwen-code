@@ -206,6 +206,25 @@ it('restarts the copy feedback window on repeated copies', async () => {
   }
 });
 
+it('caps the expanded body height with a 2rem floor for small visual viewports', () => {
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <RecapCard recap="Line" onDismiss={vi.fn()} />
+      </I18nProvider>,
+    ),
+  );
+  const toggle = getToggle();
+  const body = toggle.querySelector<HTMLSpanElement>(
+    'span[aria-hidden="true"]',
+  )!;
+  expect(body.className).not.toContain('max-h-[');
+  act(() => toggle.click());
+  expect(body.className).toContain(
+    'max-h-[min(25dvh,12rem,max(2rem,calc(100dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px)_-_14rem)))]',
+  );
+});
+
 it('scrolls the expanded body with keyboard keys', () => {
   act(() =>
     root.render(

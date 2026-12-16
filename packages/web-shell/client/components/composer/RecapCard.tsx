@@ -144,7 +144,7 @@ export function RecapCard({
         <span
           ref={bodyRef}
           aria-hidden="true"
-          className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${expanded ? 'max-h-[min(25dvh,12rem,calc(100dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px)_-_14rem))] overflow-y-auto overscroll-contain whitespace-pre-wrap' : 'line-clamp-2'}`}
+          className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${expanded ? 'max-h-[min(25dvh,12rem,max(2rem,calc(100dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px)_-_14rem)))] overflow-y-auto overscroll-contain whitespace-pre-wrap' : 'line-clamp-2'}`}
         >
           <strong>{t('recap.label')}:</strong> {recap}
         </span>
