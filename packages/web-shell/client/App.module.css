@@ -58,7 +58,7 @@
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   line-height: 1.5;
   overflow: hidden;
 }
@@ -461,8 +461,17 @@
 /* iOS overlays its software keyboard without resizing the layout viewport.
    Keep both the centered welcome composer and the bottom-anchored session
    composer inside the visible viewport reported by visualViewport. */
-.app[data-compact-sidebar] .chatPane {
+.app[data-compact-sidebar] .chatPane,
+.app[data-visual-viewport-occluded] .chatPane {
   padding-bottom: var(--web-shell-visual-viewport-inset-bottom, 0px);
+}
+
+/* ManagedSessionsPage renders an inner .chatPane inside App's outer .chatPane
+   in the unified shell. Clear the inset on nested .chatPane descendants so the
+   keyboard occlusion height is only subtracted once. */
+.app[data-compact-sidebar] .chatPane .chatPane,
+.app[data-visual-viewport-occluded] .chatPane .chatPane {
+  padding-bottom: 0;
 }
 
 /* The reservation above shrinks the box that vertically centres the welcome
@@ -1469,6 +1478,40 @@
 
 .queuedPrompt + .queuedPrompt {
   border-top: 0;
+}
+
+.queuedPrompt[data-queue-index] {
+  position: relative;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.queuedPrompts:has([data-dragging]),
+.queuedPrompts:has([data-dragging]) .queuedPrompt {
+  cursor: grabbing;
+}
+
+.queuedPrompt[data-dragging] {
+  opacity: 0.5;
+}
+
+.queuedPrompt[data-drop]::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--primary);
+  pointer-events: none;
+}
+
+.queuedPrompt[data-drop='before']::after {
+  top: -6px;
+}
+
+.queuedPrompt[data-drop='after']::after {
+  bottom: -6px;
 }
 
 .queuedPromptIcon {

@@ -18,8 +18,8 @@ import * as qwenCore from '@qwen-code/qwen-code-core';
 import { runQwenServe } from './run-qwen-serve.js';
 import * as createSubSessionModule from './create-sub-session.js';
 import type { SubSessionLauncher } from './create-sub-session.js';
-import * as settingsRuntime from '../config/settings.js';
-import * as trustedFoldersRuntime from '../config/trustedFolders.js';
+import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
+import * as trustedFoldersRuntime from '@qwen-code/settings/config/trustedFolders.js';
 import { resetServeFastPathHomeEnvBootstrapForTesting } from './fast-path-settings.js';
 
 // Topic sibling of run-qwen-serve.test.ts: pins all three onQuerySubSessions

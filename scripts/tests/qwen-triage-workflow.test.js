@@ -9105,7 +9105,11 @@ describe('qwen-triage verify hardening round 2', () => {
       'utf8',
     );
     expect(globalsCss).toContain('@supports (-webkit-touch-callout: none)');
-    expect(globalsCss).toContain('font-size: 16px;');
+    // The auto-zoom floor is scale-aware: still 16px at the standard font
+    // scale, and never capped back down to 16px at the larger presets.
+    expect(globalsCss).toContain(
+      'font-size: max(16px, var(--web-shell-text-base, 14px));',
+    );
 
     const serveCommand = readFileSync(
       'packages/cli/src/commands/serve.ts',
