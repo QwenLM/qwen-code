@@ -305,10 +305,17 @@ export function createLiveStateCatalogReconciler(): (
   };
 }
 
+interface InFlightCatalogBatch {
+  controller: AbortController;
+  promise: Promise<CatalogMember[]>;
+  waiters: number;
+}
+
 export function registerSessionCatalogRoutes(
   app: Application,
   workspaceRegistry: WorkspaceRegistry,
 ): void {
+  const inFlightCatalogBatches = new Map<string, InFlightCatalogBatch>();
   app.post('/sessions/catalog', async (req, res) => {
     // Member-level 304 lives inside a 200 envelope, so no HTTP cache may store
     // the batch: a stored envelope would replay stale per-workspace metadata.
@@ -357,17 +364,23 @@ export function registerSessionCatalogRoutes(
       return;
     }
 
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    const onClose = () => {
-      if (!res.writableEnded) abort();
-    };
-    req.once('aborted', abort);
-    res.once('close', onClose);
-    if (req.aborted || res.destroyed) abort();
+    const registryKey =
+      workspaceRegistry.revision !== undefined
+        ? workspaceRegistry.revision
+        : workspaceRegistry
+            .listEntries()
+            .map((entry) => [
+              entry.workspaceId,
+              entry.workspaceCwd,
+              entry.state,
+              entry.current?.generationId ?? null,
+            ]);
+    const batchKey = JSON.stringify([registryKey, selections, parsed.data]);
+    if (req.aborted || res.destroyed) return;
 
     const readMember = async (
       selection: (typeof selections)[number],
+      signal: AbortSignal,
     ): Promise<CatalogMember> => {
       const { workspace, cursor } = selection;
       const entry = resolveWorkspaceEntryBySelector(
@@ -439,7 +452,7 @@ export function registerSessionCatalogRoutes(
                   paginateMerged: true,
                   includeGroups,
                   options: { ...options, cursor },
-                  signal: controller.signal,
+                  signal,
                 };
                 const conditionalEtag =
                   selection.etag && selection.etag.trim() !== '*'
@@ -473,7 +486,7 @@ export function registerSessionCatalogRoutes(
                     includeGroups,
                     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
                     worktreeRoot,
-                    signal: controller.signal,
+                    signal,
                     onLiveSessionsObserved: (sessions) => {
                       observedLiveSessions = sessions;
                     },
@@ -482,7 +495,7 @@ export function registerSessionCatalogRoutes(
                     },
                   },
                 );
-                controller.signal.throwIfAborted();
+                signal.throwIfAborted();
                 if (!isCurrent()) return unavailable();
                 const groups = includeGroups
                   ? (page.groups ??
@@ -490,7 +503,7 @@ export function registerSessionCatalogRoutes(
                       runtime.workspaceCwd,
                     ).listGroups()))
                   : undefined;
-                controller.signal.throwIfAborted();
+                signal.throwIfAborted();
                 if (!isCurrent()) return unavailable();
                 // Hash the selector-independent canonical member so requests
                 // addressing the same workspace by id or cwd share one ETag and
@@ -572,38 +585,84 @@ export function registerSessionCatalogRoutes(
       }
     };
 
-    const workspaces: CatalogMember[] = new Array(selections.length);
-    let nextIndex = 0;
-    try {
-      await Promise.all(
-        Array.from(
-          { length: Math.min(READ_CONCURRENCY, selections.length) },
-          async () => {
-            while (
-              !controller.signal.aborted &&
-              nextIndex < selections.length
-            ) {
-              const index = nextIndex++;
-              workspaces[index] = await readMember(selections[index]!);
-            }
-          },
-        ),
-      );
-      if (!controller.signal.aborted) {
-        addDaemonRequestAttribute(
-          'qwen-code.daemon.session_catalog.members',
-          workspaces.length,
-        );
-        addDaemonRequestAttribute(
-          'qwen-code.daemon.session_catalog.truncated',
-          workspaces.some(
-            (member) => 'truncated' in member && member.truncated === true,
+    let batch = inFlightCatalogBatches.get(batchKey);
+    if (batch !== undefined) {
+      batch.waiters += 1;
+    } else {
+      const controller = new AbortController();
+      const created: InFlightCatalogBatch = {
+        controller,
+        promise: Promise.resolve([]),
+        waiters: 1,
+      };
+      created.promise = (async () => {
+        const workspaces: CatalogMember[] = new Array(selections.length);
+        let nextIndex = 0;
+        await Promise.all(
+          Array.from(
+            { length: Math.min(READ_CONCURRENCY, selections.length) },
+            async () => {
+              while (
+                !controller.signal.aborted &&
+                nextIndex < selections.length
+              ) {
+                const index = nextIndex++;
+                workspaces[index] = await readMember(
+                  selections[index]!,
+                  controller.signal,
+                );
+              }
+            },
           ),
         );
-        res.status(200).json({ workspaces });
+        return workspaces;
+      })().finally(() => {
+        if (inFlightCatalogBatches.get(batchKey) === created) {
+          inFlightCatalogBatches.delete(batchKey);
+        }
+      });
+      inFlightCatalogBatches.set(batchKey, created);
+      batch = created;
+    }
+
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      batch.waiters -= 1;
+      if (batch.waiters === 0 && !batch.controller.signal.aborted) {
+        if (inFlightCatalogBatches.get(batchKey) === batch) {
+          inFlightCatalogBatches.delete(batchKey);
+        }
+        batch.controller.abort();
       }
+    };
+    const onAbort = () => release();
+    const onClose = () => {
+      if (!res.writableEnded) release();
+    };
+    req.once('aborted', onAbort);
+    res.once('close', onClose);
+    if (req.aborted || res.destroyed) {
+      release();
+      return;
+    }
+    try {
+      const workspaces = await batch.promise;
+      if (released || batch.controller.signal.aborted) return;
+      addDaemonRequestAttribute(
+        'qwen-code.daemon.session_catalog.members',
+        workspaces.length,
+      );
+      addDaemonRequestAttribute(
+        'qwen-code.daemon.session_catalog.truncated',
+        workspaces.some(
+          (member) => 'truncated' in member && member.truncated === true,
+        ),
+      );
+      res.status(200).json({ workspaces });
     } finally {
-      req.off('aborted', abort);
+      req.off('aborted', onAbort);
       res.off('close', onClose);
     }
   });

@@ -745,4 +745,39 @@ describe('POST /sessions/catalog', () => {
       );
     }
   });
+
+  it('coalesces concurrent same-parameter batch requests into one in-flight read', async () => {
+    const h = setup(1);
+    const waiters: Array<() => void> = [];
+    const release = () => {
+      for (const resolve of waiters.splice(0)) resolve();
+    };
+    list.mockImplementation(async () => {
+      await new Promise<void>((resolve) => waiters.push(resolve));
+      return { sessions: [] };
+    });
+    const body = { workspaces: 'all', options: { size: 2 } };
+    const p1 = request(h.app).post('/sessions/catalog').send(body);
+    const p2 = request(h.app).post('/sessions/catalog').send(body);
+    const both = Promise.all([p1, p2]);
+    await vi.waitFor(() => {
+      expect(waiters.length).toBeGreaterThanOrEqual(1);
+    });
+    // Give the second request time to join the same in-flight batch.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(list).toHaveBeenCalledTimes(1);
+    release();
+    const [r1, r2] = await both;
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    expect(r1.body).toEqual(r2.body);
+    expect(list).toHaveBeenCalledTimes(1);
+
+    list.mockResolvedValue({ sessions: [] });
+    const r3 = await request(h.app)
+      .post('/sessions/catalog')
+      .send({ ...body, options: { size: 3 } });
+    expect(r3.status).toBe(200);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
 });
