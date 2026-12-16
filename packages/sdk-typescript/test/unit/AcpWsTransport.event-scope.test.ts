@@ -177,58 +177,39 @@ describe('ACP notification envelope session scope', () => {
     }
   });
 
-  it('delivers approval-mode fanout once to each addressed session and preserves its origin', async () => {
+  it('shares only the persisted setting with peers', async () => {
     vi.stubGlobal('WebSocket', FakeWebSocket);
     const transport = new AcpWsTransport('ws://daemon/acp');
     const abort = new AbortController();
-    const iterators = ['origin', 'peer', 'foreign'].map((sessionId) =>
+    const iterators = ['origin', 'peer'].map((sessionId) =>
       transport.subscribeEvents(sessionId, { signal: abort.signal }),
     );
     const pending = iterators.map((iterator) => iterator.next());
     await new Promise<void>((resolve) => setImmediate(resolve));
     try {
-      for (const sessionId of ['origin', 'peer']) {
-        FakeWebSocket.latest.receive({
-          jsonrpc: '2.0',
-          method: '_qwen/notify',
-          params: {
-            sessionId,
-            kind: 'approval_mode_changed',
-            data: {
-              sessionId: 'origin',
-              originSessionId: 'origin',
-              previous: 'default',
-              next: 'yolo',
-              persisted: true,
-            },
-          },
-        });
-      }
       FakeWebSocket.latest.receive({
         jsonrpc: '2.0',
-        method: 'workspace_changed',
-        params: { marker: 'sentinel' },
+        method: '_qwen/notify',
+        params: {
+          sessionId: 'origin',
+          kind: 'approval_mode_changed',
+          data: { sessionId: 'origin', next: 'yolo', persisted: true },
+        },
       });
-      const [origin, peer, foreign] = await Promise.all(pending);
-      for (const [sessionId, received] of [
-        ['origin', origin],
-        ['peer', peer],
-      ] as const) {
-        expect(received!.value).toMatchObject({
-          type: 'approval_mode_changed',
-          data: {
-            sessionId,
-            originSessionId: 'origin',
-            previous: 'default',
-            next: 'yolo',
-            persisted: true,
-          },
-        });
-      }
-      expect(foreign!.value?.type).toBe('workspace_changed');
-      for (const iterator of iterators.slice(0, 2)) {
-        expect((await iterator.next()).value?.type).toBe('workspace_changed');
-      }
+      const data = { key: 'tools.approvalMode', value: 'yolo' };
+      FakeWebSocket.latest.receive({
+        jsonrpc: '2.0',
+        method: '_qwen/notify',
+        params: { kind: 'settings_changed', data },
+      });
+      const [origin, peer] = await Promise.all(pending);
+      expect(origin!.value).toMatchObject({
+        type: 'approval_mode_changed',
+        data: { sessionId: 'origin', next: 'yolo', persisted: true },
+      });
+      const update = { type: 'settings_changed', data };
+      expect(peer!.value).toMatchObject(update);
+      expect((await iterators[0]!.next()).value).toMatchObject(update);
     } finally {
       abort.abort();
       await Promise.all(

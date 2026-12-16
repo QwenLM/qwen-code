@@ -131,10 +131,7 @@ export function denormalizeAcpNotification(
       isRecord(params['data']) &&
       typeof params['sessionId'] === 'string' &&
       params['sessionId'].length > 0 &&
-      // Approval changes carry the initiating session separately from the recipient.
-      (typeof params['data']['sessionId'] !== 'string' ||
-        (type === 'approval_mode_changed' &&
-          typeof params['data']['originSessionId'] === 'string'))
+      typeof params['data']['sessionId'] !== 'string'
     ) {
       data = { ...params['data'], sessionId: params['sessionId'] };
     }

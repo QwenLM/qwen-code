@@ -156,7 +156,7 @@ describe('real dispatch notification session scope', () => {
   });
 
   it.each([true, false])(
-    'routes real approval-mode publications with persist=%s to their recipients and retains the origin',
+    'keeps approval changes local and broadcasts settings only with persist=%s',
     async (persist) => {
       let channelIndex = 0;
       const bridge = makeBridge({
@@ -180,10 +180,15 @@ describe('real dispatch notification session scope', () => {
         expect(sessions[1]!.sessionId).not.toBe(origin);
         const received = sessions.map(async ({ sessionId }) => {
           const changes: BridgeEvent[] = [];
+          const settings: unknown[] = [];
           for await (const event of bridge.subscribeEvents(sessionId, {
             signal: abort.signal,
           })) {
-            if (event.type === 'settings_changed') return changes;
+            if (event.type === 'settings_changed') {
+              const data = event.data as { marker?: string };
+              if (data.marker === 'sentinel') return { changes, settings };
+              settings.push(event.data);
+            }
             if (event.type === 'approval_mode_changed') changes.push(event);
           }
           throw new Error('workspace sentinel was not received');
@@ -197,10 +202,13 @@ describe('real dispatch notification session scope', () => {
           data: { marker: 'sentinel' },
         });
 
-        for (const [index, events] of (await Promise.all(received)).entries()) {
-          // Persisted changes reach each bus once; ephemeral changes stay local.
-          expect(events).toHaveLength(persist || index === 0 ? 1 : 0);
-          for (const event of events) {
+        const results = await Promise.all(received);
+        for (const [index, { changes, settings }] of results.entries()) {
+          expect(settings).toEqual(
+            persist ? [{ key: 'tools.approvalMode', value: 'yolo' }] : [],
+          );
+          expect(changes).toHaveLength(index === 0 ? 1 : 0);
+          for (const event of changes) {
             const data = {
               sessionId: origin,
               previous: 'default',
@@ -225,7 +233,7 @@ describe('real dispatch notification session scope', () => {
             expect(sendSession.mock.calls[0]![1].params).toEqual({
               sessionId: sessions[index]!.sessionId,
               kind: 'approval_mode_changed',
-              data: { ...data, originSessionId: origin },
+              data,
             });
             expect(event.data).toEqual(data);
           }
