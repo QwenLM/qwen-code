@@ -9,44 +9,32 @@ import {
 
 import type { WebShellModelPickerContext } from '../model-picker';
 
-type Picker = 'model' | 'effort';
-
 export function useComposerHover(
   blocked: boolean,
   scope: Omit<WebShellModelPickerContext, 'overlayContainer'>,
 ) {
-  const [pinned, setPinned] = useState<Picker>();
-  const [preview, setPreview] = useState<Picker>();
+  const [pinned, setPinned] = useState(false);
+  const [preview, setPreview] = useState(false);
   const timer = useRef<number | undefined>(undefined);
-  const passive = useRef({ model: false, effort: false });
+  const passive = useRef(false);
   const cancel = useCallback(() => window.clearTimeout(timer.current), []);
   const dismiss = useCallback(() => {
     cancel();
-    setPreview(undefined);
+    setPreview(false);
   }, [cancel]);
-  const setOpen = useCallback(
-    (name: Picker, open: boolean) => {
+  const setModelDropdownOpen = useCallback(
+    (open: boolean) => {
       cancel();
-      if (open) passive.current[name] = false;
-      setPreview((current) => (open || current === name ? undefined : current));
-      setPinned((current) =>
-        open ? name : current === name ? undefined : current,
-      );
+      if (open) passive.current = false;
+      setPreview(false);
+      setPinned(open);
     },
     [cancel],
   );
   const closePickers = useCallback(() => {
     dismiss();
-    setPinned(undefined);
+    setPinned(false);
   }, [dismiss]);
-  const setModelDropdownOpen = useCallback(
-    (open: boolean) => setOpen('model', open),
-    [setOpen],
-  );
-  const setEffortOpen = useCallback(
-    (open: boolean) => setOpen('effort', open),
-    [setOpen],
-  );
 
   useLayoutEffect(() => {
     dismiss();
@@ -72,92 +60,90 @@ export function useComposerHover(
     dismiss,
   ]);
 
-  function picker(name: Picker) {
-    const active = preview === name && !blocked;
-    function leave() {
-      cancel();
-      if (preview) timer.current = window.setTimeout(dismiss, 300);
-    }
-    function keep() {
-      if (active) setOpen(name, true);
-    }
-    return {
-      active,
-      open: active || pinned === name,
-      trigger: {
-        onPointerEnter(event: PointerEvent<HTMLButtonElement>) {
-          if (
-            blocked ||
-            pinned ||
-            event.pointerType !== 'mouse' ||
-            event.buttons ||
-            !window.matchMedia('(hover: hover) and (pointer: fine)').matches
-          )
-            return;
-          cancel();
-          if (!active) {
-            const button = event.currentTarget;
-            timer.current = window.setTimeout(() => {
-              if (
-                !button.isConnected ||
-                button.disabled ||
-                !button.getClientRects().length
-              ) {
-                dismiss();
-                return;
-              }
-              passive.current[name] = true;
-              setPreview(name);
-            }, 180);
-          }
-        },
-        onPointerLeave: leave,
-        onPointerDownCapture: cancel,
-      },
-      pinOnClick(event: MouseEvent<HTMLButtonElement>) {
-        if (!active) return false;
-        event.preventDefault();
-        event.stopPropagation();
-        keep();
-        // Pinning an already mounted preview skips Radix's open autofocus.
-        const trigger = event.currentTarget;
-        const id = trigger.getAttribute('aria-controls');
-        const panel =
-          id &&
-          (trigger.getRootNode() as Document | ShadowRoot).getElementById(id);
-        if (panel) {
-          const target = panel.querySelector<HTMLElement>(
-            name === 'model' ? 'input[type="search"]' : 'button:not(:disabled)',
-          );
-          (target ?? panel).focus({ preventScroll: true });
-        }
-        return true;
-      },
-      content: {
-        onPointerEnter: active ? cancel : undefined,
-        onPointerLeave: active ? leave : undefined,
-        onPointerDownCapture: keep,
-        onFocusCapture: keep,
-      },
-      // Radix restores focus after the exit animation, when preview has already cleared.
-      passiveClose(event: Event) {
-        if (!passive.current[name]) return false;
-        event.preventDefault();
-        return true;
-      },
-    };
+  const active = preview && !blocked;
+  function leave() {
+    cancel();
+    if (preview) timer.current = window.setTimeout(dismiss, 300);
   }
-  const model = picker('model');
-  const effort = picker('effort');
+  function keep() {
+    if (active) setModelDropdownOpen(true);
+  }
+
+  const model = {
+    active,
+    open: active || pinned,
+    trigger: {
+      onPointerEnter(event: PointerEvent<HTMLButtonElement>) {
+        if (
+          blocked ||
+          pinned ||
+          event.pointerType !== 'mouse' ||
+          event.buttons ||
+          !window.matchMedia('(hover: hover) and (pointer: fine)').matches
+        )
+          return;
+        cancel();
+        if (!active) {
+          const button = event.currentTarget;
+          timer.current = window.setTimeout(() => {
+            if (
+              !button.isConnected ||
+              button.disabled ||
+              !button.getClientRects().length
+            ) {
+              dismiss();
+              return;
+            }
+            passive.current = true;
+            setPreview(true);
+          }, 180);
+        }
+      },
+      onPointerLeave: leave,
+      onPointerDownCapture: cancel,
+    },
+    pinOnClick(event: MouseEvent<HTMLButtonElement>) {
+      if (!active) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      keep();
+      // Pinning an already mounted preview skips Radix's open autofocus.
+      const trigger = event.currentTarget;
+      const id = trigger.getAttribute('aria-controls');
+      const panel =
+        id &&
+        (trigger.getRootNode() as Document | ShadowRoot).getElementById(id);
+      if (panel) {
+        const target = panel.querySelector<HTMLElement>('input[type="search"]');
+        (target ?? panel).focus({ preventScroll: true });
+      }
+      return true;
+    },
+    content: {
+      onPointerEnter: active ? cancel : undefined,
+      onPointerLeave: active ? leave : undefined,
+      onPointerDownCapture: keep,
+      onFocusCapture: keep,
+    },
+    // Radix restores focus after the exit animation, when preview has already cleared.
+    passiveClose(event: Event) {
+      if (!passive.current) return false;
+      event.preventDefault();
+      return true;
+    },
+  };
+
   return {
-    hover: { model, effort },
+    hover: { model },
     modelDropdownOpen: model.open,
-    effortOpen: effort.open,
     closePickers,
     setModelDropdownOpen,
-    setEffortOpen,
   };
 }
+
+export type ComposerHoverContent = ReturnType<
+  typeof useComposerHover
+>['hover']['model']['content'];
 
 export function revealDesktopModel(panel: HTMLElement) {
   const list = panel.querySelector<HTMLElement>('[data-desktop-model-list]');
