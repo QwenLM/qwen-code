@@ -2,6 +2,11 @@ package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.MigrationInfo;
+import org.flywaydb.core.api.MigrationInfoService;
+import org.flywaydb.core.api.MigrationState;
+import org.flywaydb.core.api.output.ValidateResult;
 import org.springframework.boot.autoconfigure.flyway.FlywayMigrationStrategy;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -11,6 +16,9 @@ import javax.sql.DataSource;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Configuration
 public class ManagedSchemaConfiguration {
@@ -21,6 +29,23 @@ public class ManagedSchemaConfiguration {
 
     @Bean
     public FlywayMigrationStrategy freshManagedSchema(DataSource source) {
+        return freshManagedSchema(source, ManagedSchema.migrations());
+    }
+
+    FlywayMigrationStrategy freshManagedSchema(
+            DataSource source, List<ManagedSchema.MigrationScript> scripts) {
+        return migrationStrategy(source, scripts, ManagedSchema.canonicalTargetTables(scripts));
+    }
+
+    public FlywayMigrationStrategy migrationStrategy(
+            DataSource source,
+            List<ManagedSchema.MigrationScript> scripts,
+            Set<String> expectedTables) {
+        String latestVersion = ManagedSchema.latestVersion(scripts);
+        Set<String> knownVersions =
+                scripts.stream()
+                        .map(ManagedSchema.MigrationScript::normalizedVersion)
+                        .collect(Collectors.toSet());
         return flyway -> {
             boolean populated;
             boolean history;
@@ -55,19 +80,96 @@ public class ManagedSchemaConfiguration {
                 throw new IllegalStateException(
                         "A history-only catalog is not a fresh Managed database");
             }
-            // Broker may have initialized the same canonical baseline first.
-            if (populated) {
-                ManagedSchema.validate(source);
-                if (!history) {
-                    org.flywaydb.core.Flyway.configure()
-                            .configuration(flyway.getConfiguration())
-                            .baselineVersion("1")
-                            .load()
-                            .baseline();
+            // Broker may have initialized the same canonical schema first without Flyway history.
+            if (populated && !history) {
+                ManagedSchema.validate(source, scripts, expectedTables);
+                Flyway.configure()
+                        .configuration(flyway.getConfiguration())
+                        .baselineVersion(latestVersion)
+                        .load()
+                        .baseline();
+            } else if (populated) {
+                validatePreMigrationCatalog(source, expectedTables, knownVersions, latestVersion);
+                MigrationInfoService info = flyway.info();
+                if (info != null) {
+                    String maxApplied = requireSupportedAppliedVersions(info.applied(), knownVersions, latestVersion);
+                    MigrationInfo[] pending = info.pending();
+                    if (pending != null && pending.length > 0) {
+                        ValidateResult validation =
+                                Flyway.configure()
+                                        .configuration(flyway.getConfiguration())
+                                        .ignoreMigrationPatterns("*:pending")
+                                        .load()
+                                        .validateWithResult();
+                        if (!validation.validationSuccessful) {
+                            throw new IllegalStateException(
+                                    "Flyway migration validation failed before incremental upgrade: "
+                                            + validation.getAllErrorMessages());
+                        }
+                        if (maxApplied != null) {
+                            List<ManagedSchema.MigrationScript> appliedPrefix =
+                                    scripts.stream()
+                                            .filter(
+                                                    script ->
+                                                            ManagedSchema.compareVersionStrings(
+                                                                            script.normalizedVersion(),
+                                                                            maxApplied)
+                                                                    <= 0)
+                                            .toList();
+                            if (!appliedPrefix.isEmpty()) {
+                                ManagedSchema.validate(
+                                        source,
+                                        appliedPrefix,
+                                        ManagedSchema.targetTables(appliedPrefix));
+                            }
+                        }
+                    }
                 }
             }
             flyway.migrate();
-            ManagedSchema.validate(source);
+            ManagedSchema.validate(source, scripts, expectedTables);
         };
+    }
+
+    private static void validatePreMigrationCatalog(
+            DataSource source,
+            Set<String> allowedTables,
+            Set<String> knownVersions,
+            String latestVersion) {
+        try (Connection connection = source.getConnection()) {
+            ManagedSchema.validatePreMigrationCatalog(
+                    connection, allowedTables, knownVersions, latestVersion);
+        } catch (SQLException error) {
+            throw new IllegalStateException("Managed schema validation failed", error);
+        }
+    }
+
+    private static String requireSupportedAppliedVersions(
+            MigrationInfo[] applied, Set<String> knownVersions, String latestVersion) {
+        if (applied == null) {
+            return null;
+        }
+        String maxApplied = null;
+        for (MigrationInfo item : applied) {
+            if (item.getVersion() == null) {
+                continue;
+            }
+            String version = ManagedSchema.normalizeVersion(item.getVersion().getVersion());
+            if (item.getState() == MigrationState.FUTURE_SUCCESS
+                    || item.getState() == MigrationState.MISSING_SUCCESS
+                    || !knownVersions.contains(version)) {
+                throw new IllegalStateException(
+                        "Database schema version "
+                                + version
+                                + " is newer than or unsupported by this server distribution"
+                                + " (latest supported: "
+                                + latestVersion
+                                + ")");
+            }
+            if (maxApplied == null || ManagedSchema.compareVersionStrings(version, maxApplied) > 0) {
+                maxApplied = version;
+            }
+        }
+        return maxApplied;
     }
 }

@@ -13,9 +13,12 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.Filter;
 import jakarta.servlet.http.HttpServletRequest;
@@ -29,13 +32,30 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.ReflectionUtils;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
+import java.net.BindException;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.Principal;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -46,20 +66,148 @@ import static org.assertj.core.api.Assertions.assertThat;
 // choreography — stay in the letters; only the byte-identical machinery
 // lives here.
 public final class HostedGateTestSupport {
+    static final String PULL_BINDING_KEY = "0123456789abcdef0123456789abcdef";
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    static List<JsonNode> comparablePublicEvents(List<JsonNode> events) {
+        var ids = new HashMap<String, Integer>();
+        return events.stream().map(event -> {
+            var copy = (ObjectNode) event.deepCopy();
+            copy.remove(List.of("sequence", "created_at", "event_id"));
+            normalizeEventIds(copy, List.of("session_id", "turn_id", "item_id", "content_part_id"), ids);
+            if (copy.get("data") instanceof ObjectNode data) {
+                data.remove("sourceSequence");
+                normalizeEventIds(data, List.of("sessionId", "turnId", "itemId", "contentPartId", "actionId", "operationId"), ids);
+            }
+            return (JsonNode) copy;
+        }).toList();
+    }
+
+    private static void normalizeEventIds(ObjectNode event, List<String> keys, Map<String, Integer> ids) {
+        for (String key : keys) {
+            if (event.path(key).isTextual()) {
+                event.put(key, ids.computeIfAbsent(event.path(key).textValue(), id -> ids.size() + 1));
+            }
+        }
+    }
+
+    // Bounds of reservePort's window: below the default ephemeral ranges of
+    // Linux (32768-60999) and macOS (49152-65535).
+    static final int PORT_FLOOR = 20_000;
+    static final int PORT_CEILING = 28_000;
+
+    // Every consumer binds this address, so the probes do too.
+    private static final String LOOPBACK = "127.0.0.1";
+
+    // One counter for the fork. Two forks on one host can walk overlapping
+    // numbers; the random start makes it unlikely that both hand out the same
+    // one at the same moment, and the probe skips one already listening.
+    private static final AtomicInteger NEXT_PORT = new AtomicInteger(PORT_FLOOR
+            + ThreadLocalRandom.current().nextInt(PORT_CEILING - PORT_FLOOR));
+
+    // The window helps only while it lies below the host's ephemeral range.
+    // Linux publishes that range; a host tuned to start it lower falls back
+    // to kernel-chosen ports.
+    private static final boolean WINDOW_BELOW_EPHEMERAL = windowBelow(ephemeralFloor(
+            Path.of("/proc/sys/net/ipv4/ip_local_port_range")));
+    private static final AtomicBoolean FALLBACK_REPORTED = new AtomicBoolean();
+    private static final Set<Integer> KERNEL_PORTS = ConcurrentHashMap.newKeySet();
 
     private HostedGateTestSupport() {
     }
 
-    // A Hosted IT advertises ports it probed by binding an ephemeral port
-    // and closing it again. Anything that binds in between -- a MySQL
-    // connection's local port, a worker left by an earlier test in the same
-    // fork, a neighbour process on a shared host -- can take the number back,
-    // and the application's own bind then fails with "Address already in
-    // use". That is the boot failure recorded on the Hook reload, extensions
-    // and MCP restart gates across nightly runs. Probe again and retry a
-    // bounded number of times instead of trusting a port the OS may already
-    // have handed out; a bind conflict is the only retried failure.
+    // A Hosted IT advertises ports before the process that binds them is up:
+    // Spring and the Harness each need the other's address at boot. Probing
+    // with port 0 and closing the socket leaves the number in the kernel's
+    // ephemeral range, where the kernel can hand it straight back out -- to
+    // the local end of an outgoing connection, or to anyone else binding
+    // port 0 -- before its owner binds it. The boot then fails with "Address
+    // already in use". Below the ephemeral range the kernel never picks a
+    // port on its own, so only a bind by number can take one, and the counter
+    // gives no number to two reservations in the fork until it wraps after
+    // 8000. The probe skips a number some process already listens on at
+    // 127.0.0.1, where consumers bind, or on Linux at the wildcard address.
+    // On a host whose ephemeral range starts below the window's ceiling, the
+    // numbers come from the kernel as they used to, still never one handed
+    // out before in the fork.
+    static int reservePort() {
+        if (WINDOW_BELOW_EPHEMERAL) {
+            return reservePort(NEXT_PORT);
+        }
+        if (FALLBACK_REPORTED.compareAndSet(false, true)) {
+            System.err.println("reservePort: this host's ephemeral port range"
+                    + " starts below " + PORT_CEILING + ", so reserved ports"
+                    + " come from the kernel and can be taken before their"
+                    + " owner binds them");
+        }
+        return kernelPort(KERNEL_PORTS, HostedGateTestSupport::kernelChosenPort);
+    }
+
+    static int reservePort(AtomicInteger next) {
+        BindException last = null;
+        for (int attempt = 0; attempt < PORT_CEILING - PORT_FLOOR; attempt++) {
+            int candidate = next.getAndUpdate(HostedGateTestSupport::followingPort);
+            try (ServerSocket probe = new ServerSocket()) {
+                probe.bind(new InetSocketAddress(LOOPBACK, candidate));
+                return candidate;
+            } catch (BindException occupied) {
+                // Bound by a process outside this counter; try the next one.
+                last = occupied;
+            } catch (IOException error) {
+                throw new UncheckedIOException(error);
+            }
+        }
+        throw new IllegalStateException("No free loopback port in ["
+                + PORT_FLOOR + ", " + PORT_CEILING + ")", last);
+    }
+
+    static int followingPort(int port) {
+        return port + 1 >= PORT_CEILING ? PORT_FLOOR : port + 1;
+    }
+
+    // The kernel can return a number it returned a moment ago once that
+    // probe has closed; skip any number already handed out in the fork.
+    static int kernelPort(Set<Integer> handedOut, IntSupplier kernel) {
+        for (int attempt = 0; attempt < 1000; attempt++) {
+            int port = kernel.getAsInt();
+            if (handedOut.add(port)) {
+                return port;
+            }
+        }
+        throw new IllegalStateException("The kernel kept returning reserved ports");
+    }
+
+    private static int kernelChosenPort() {
+        try (ServerSocket probe = new ServerSocket()) {
+            probe.bind(new InetSocketAddress(LOOPBACK, 0));
+            return probe.getLocalPort();
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        }
+    }
+
+    static boolean windowBelow(int ephemeralFloor) {
+        return ephemeralFloor >= PORT_CEILING;
+    }
+
+    // The low bound of a Linux ip_local_port_range file, or MAX_VALUE where
+    // there is none to read. Integer sysctls answer only a read at offset 0,
+    // and Files.readString starts a size-0 file with a one-byte read, so read
+    // with a buffer that takes the whole line at once.
+    static int ephemeralFloor(Path range) {
+        try (InputStream in = Files.newInputStream(range)) {
+            String text = new String(in.readAllBytes(), StandardCharsets.US_ASCII);
+            return Integer.parseInt(text.trim().split("\\s+")[0]);
+        } catch (IOException | NumberFormatException unreadable) {
+            return Integer.MAX_VALUE;
+        }
+    }
+
+    // Something can still bind a reserved number between the probe and the
+    // application's own bind: a process outside the fork, or, on a host that
+    // takes the kernel fallback, anything binding port 0 or connecting out.
+    // Retry such a boot with fresh ports a bounded number of times; a bind
+    // conflict is the only retried failure.
     static ConfigurableApplicationContext bootWithFreshPorts(Runnable probe,
             java.util.function.Supplier<ConfigurableApplicationContext> boot) {
         for (int attempt = 1; ; attempt++) {
@@ -332,28 +480,24 @@ public final class HostedGateTestSupport {
                 .registerSingleton("toolPublicationOss", new AliyunObjectStoreClient(oss)));
     }
 
-    // The extension-record JDBC read, led by the Session's scope key: the
+    // The extension-record JDBC read, led by the Session's (tenant_id, session_id): the
     // unindexed tenant+session-only form scans every byte the lane has
     // written so far, so the record read leads with the same key.
     static List<JsonNode> extensionRecords(JdbcTemplate jdbc, String tenant,
             String sessionId, String domain) {
         try {
-            String scope = com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey(tenant,
-                    sessionId);
             var rows = jdbc.queryForList(
                     "SELECT record_id, record_resource_id FROM"
-                            + " ma_session_record WHERE session_scope_key = ?"
-                            + " AND tenant_id = ? AND session_id = ? AND"
+                            + " ma_session_record WHERE tenant_id = ? AND session_id = ? AND"
                             + " domain = ? ORDER BY gmt_create, record_id",
-                    scope, tenant, sessionId, domain);
+                    tenant, sessionId, domain);
             var records = new ArrayList<JsonNode>();
             for (var row : rows) {
                 var resources = jdbc.queryForList(
                         "SELECT CONVERT(inline_bytes USING utf8mb4) AS body"
-                                + " FROM ma_resource WHERE session_scope_key"
-                                + " = ? AND resource_id = ? AND tenant_id = ?"
-                                + " AND session_id = ?", scope,
-                        row.get("record_resource_id"), tenant, sessionId);
+                                + " FROM ma_resource WHERE tenant_id = ?"
+                                + " AND session_id = ? AND resource_id = ?",
+                        tenant, sessionId, row.get("record_resource_id"));
                 assertThat(resources).as(domain + " record body").hasSize(1);
                 records.add(JSON.readTree(
                         resources.getFirst().get("body").toString()));
@@ -377,26 +521,150 @@ public final class HostedGateTestSupport {
     // Spring holds no attachment to it.
     static HarnessSessionRef attachment(HarnessConnector connector,
             String sessionId) {
-        for (Object value : attachmentsOf(connector).values()) {
-            if (value instanceof HarnessSessionRef ref
-                    && sessionId.equals(ref.getHarnessSessionId())) {
-                return ref;
+        return attachment(connector, sessionId, null);
+    }
+
+    static HarnessSessionRef attachment(HarnessConnector connector,
+            String sessionId, String requiredBootId) {
+        for (Map<?, ?> map : attachmentMapsOf(connector)) {
+            for (Object value : map.values()) {
+                if (value instanceof HarnessSessionRef ref
+                        && sessionId.equals(ref.getHarnessSessionId())
+                        && (requiredBootId == null || requiredBootId.equals(ref.getHarnessBootId()))) {
+                    return ref;
+                }
             }
         }
         return null;
     }
 
+    static HarnessConnector connectorHolding(HarnessConnector connector,
+            String sessionId) {
+        HarnessConnector owner = connectorOwning(connector);
+        if (declaredField(owner, "attachments", Map.class) != null) {
+            return owner;
+        }
+        if (declaredField(owner, "channels", Map.class) != null) {
+            Map<?, ?> channels = (Map<?, ?>) ReflectionTestUtils.getField(owner, "channels");
+            if (channels != null) {
+                for (Object channel : channels.values()) {
+                    HarnessConnector leaf = (HarnessConnector) ReflectionTestUtils.getField(channel, "connector");
+                    Map<?, ?> map = (Map<?, ?>) ReflectionTestUtils.getField(leaf, "attachments");
+                    if (map != null) {
+                        for (Object value : map.values()) {
+                            if (value instanceof HarnessSessionRef ref
+                                    && sessionId.equals(ref.getHarnessSessionId())) {
+                                return leaf;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return owner;
+    }
+
+    static void clearAttachments(HarnessConnector connector) {
+        for (Map<?, ?> map : attachmentMapsOf(connector)) {
+            map.clear();
+        }
+    }
+
+    static JsonNode readHarnessHealth(Path healthFile) {
+        if (healthFile == null || !Files.isRegularFile(healthFile)) {
+            return null;
+        }
+        try {
+            JsonNode health = JSON.readTree(Files.readString(healthFile));
+            return "qwen-hosted-harness-health/1".equals(health.path("format").asText())
+                    ? health : null;
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    static JsonNode awaitHarnessHealth(Process harness, Path healthFile, Path log)
+            throws Exception {
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (System.nanoTime() < deadline) {
+            if (!harness.isAlive()) {
+                String output = log != null && Files.exists(log) ? Files.readString(log) : "";
+                throw new AssertionError("Hosted Harness exited before writing health file: " + output);
+            }
+            JsonNode health = readHarnessHealth(healthFile);
+            if (health != null
+                    && health.path("pid").asLong(-1L) == harness.pid()
+                    && !health.path("bootId").asText("").isBlank()) {
+                return health;
+            }
+            Thread.sleep(50);
+        }
+        String output = log != null && Files.exists(log) ? Files.readString(log) : "";
+        throw new AssertionError("Hosted Harness did not write health file " + healthFile
+                + " within 30s: " + output);
+    }
+
+    static HarnessRequestStore.Reply sendPullSessionRequest(
+            ConfigurableApplicationContext spring, String tenant, String sessionId,
+            String requiredBootId, String method, String path,
+            Map<String, String> headers, byte[] body, Duration timeout) throws Exception {
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        var requests = spring.getBean(HarnessRequestStore.class);
+        var placement = placements.get(tenant, sessionId);
+        if (placement == null || placement.bootId() == null) {
+            return null;
+        }
+        if (requiredBootId != null && !requiredBootId.equals(placement.bootId())) {
+            return null;
+        }
+        String requestId = UUID.randomUUID().toString();
+        requests.enqueue(placement, requestId,
+                new HarnessRequestStore.Exchange(method, path, headers, body), timeout.toMillis());
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (System.nanoTime() < deadline) {
+            var outcome = requests.find(tenant, requestId);
+            if (outcome == null || outcome.state() == HarnessRequestStore.State.EXPIRED) {
+                return null;
+            }
+            if (outcome.state() == HarnessRequestStore.State.ANSWERED) {
+                return outcome.reply();
+            }
+            Thread.sleep(50);
+        }
+        var closed = requests.close(tenant, requestId);
+        return closed != null && closed.state() == HarnessRequestStore.State.ANSWERED
+                ? closed.reply() : null;
+    }
+
+    static void awaitHarnessContract(ConfigurableApplicationContext spring) {
+        var harness = spring.getBean(HarnessConnector.class);
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (harness.awaitsContract()) {
+            if (System.nanoTime() >= deadline) {
+                throw new AssertionError("Hosted Harness did not negotiate a pull contract within 30s");
+            }
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(interrupted);
+            }
+        }
+    }
+
     // The bean Spring hands out can be a decorator around the connector that
     // owns the private state these gates read, so resolve the owner once and
-    // let every read share it. A chain that owns no attachment map stops at
-    // its last connector, so the caller's getField still names the missing
-    // field instead of failing somewhere less obvious. A delegate that is
-    // itself null falls back to the connector we started from, for the same
-    // reason: getField(null, …) complains about the missing target instead of
-    // naming the field the caller asked for.
+    // let every read share it. A chain that owns neither attachments nor
+    // channels stops at its last connector, so the caller's getField still
+    // names the missing field instead of failing somewhere less obvious. A
+    // delegate that is itself null falls back to the connector we started
+    // from, for the same reason: getField(null, …) complains about the
+    // missing target instead of naming the field the caller asked for.
     public static HarnessConnector connectorOwning(HarnessConnector connector) {
         HarnessConnector owner = connector;
-        while (owner != null && declaredField(owner, "attachments", Map.class) == null) {
+        while (owner != null
+                && declaredField(owner, "attachments", Map.class) == null
+                && declaredField(owner, "channels", Map.class) == null) {
             Field delegate = declaredField(owner, "delegate", HarnessConnector.class);
             if (delegate == null) {
                 break;
@@ -410,6 +678,27 @@ public final class HostedGateTestSupport {
     static Map<?, ?> attachmentsOf(HarnessConnector connector) {
         return (Map<?, ?>) ReflectionTestUtils.getField(
                 connectorOwning(connector), "attachments");
+    }
+
+    private static List<Map<?, ?>> attachmentMapsOf(HarnessConnector connector) {
+        HarnessConnector owner = connectorOwning(connector);
+        if (declaredField(owner, "channels", Map.class) != null) {
+            Map<?, ?> channels = (Map<?, ?>) ReflectionTestUtils.getField(owner, "channels");
+            var maps = new ArrayList<Map<?, ?>>();
+            if (channels != null) {
+                for (Object channel : channels.values()) {
+                    Object leaf = ReflectionTestUtils.getField(channel, "connector");
+                    if (leaf != null) {
+                        Map<?, ?> map = (Map<?, ?>) ReflectionTestUtils.getField(leaf, "attachments");
+                        if (map != null) {
+                            maps.add(map);
+                        }
+                    }
+                }
+            }
+            return maps;
+        }
+        return List.of(attachmentsOf(connector));
     }
 
     // findField's type argument matches the declared type exactly, not by

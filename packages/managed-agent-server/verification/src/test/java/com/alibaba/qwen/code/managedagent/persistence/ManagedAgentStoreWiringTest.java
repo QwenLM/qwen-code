@@ -4,6 +4,8 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -47,17 +49,20 @@ class ManagedAgentStoreWiringTest {
                 .withBean("managedAgentObjectMapper", ObjectMapper.class, ObjectMapper::new)
                 .withBean("managedAgentClock", Clock.class, Clock::systemUTC)
                 .withBean(CommittedEventPublisher.class, () -> events -> {})
-                .withBean(ManagedWorkspaceRegistry.class, () -> mock(ManagedWorkspaceRegistry.class))
+                .withBean(JdbcManagedWorkspaceRegistry.class, () -> mock(JdbcManagedWorkspaceRegistry.class))
                 .withBean(ManagedAgentSettings.class, ManagedAgentProperties::new)
                 .withBean(HarnessRules.class, () -> mock(HarnessRules.class));
         if (!"worktreeFiles".equals(missing)) {
             runner = runner.withBean(WorktreeFiles.class, () -> mock(WorktreeFiles.class));
         }
         if (!"creationSkills".equals(missing)) {
-            runner = runner.withBean(ManagedSessionSkills.class, () -> mock(ManagedSessionSkills.class));
+            runner = runner.withBean(JdbcManagedSessionSkills.class, () -> mock(JdbcManagedSessionSkills.class));
         }
         if (!"extensionPackages".equals(missing)) {
             runner = runner.withBean(ExtensionPackages.class, () -> mock(ExtensionPackages.class));
+        }
+        if (!"modelConfigs".equals(missing)) {
+            runner = runner.withBean(ManagedSessionModelConfigs.class, () -> mock(ManagedSessionModelConfigs.class));
         }
         return runner;
     }
@@ -69,28 +74,54 @@ class ManagedAgentStoreWiringTest {
             var store = context.getBean(ManagedAgentStore.class);
             assertThat(AopUtils.isAopProxy(store)).isTrue();
             Object target = AopTestUtils.getUltimateTargetObject(store);
-            assertThat(ReflectionTestUtils.getField(target, "creationSkills"))
-                    .isSameAs(context.getBean(ManagedSessionSkills.class));
-            assertThat(ReflectionTestUtils.getField(target, "worktreeFiles"))
+            assertThat(com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, "creationSkills"))
+                    .isSameAs(context.getBean(JdbcManagedSessionSkills.class));
+            assertThat(com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, "worktreeFiles"))
                     .isSameAs(context.getBean(WorktreeFiles.class));
-            assertThat(ReflectionTestUtils.getField(target, "extensionPackages"))
+            assertThat(com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, "extensionPackages"))
                     .isSameAs(context.getBean(ExtensionPackages.class));
-            for (String name : List.of("lifecycle", "definitions", "sessionWorktrees", "journalEventTransport")) {
-                assertThat(ReflectionTestUtils.getField(target, name)).as(name).isNull();
+            assertThat(com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, "modelConfigs"))
+                    .isSameAs(context.getBean(ManagedSessionModelConfigs.class));
+            for (String name : List.of("lifecycle", "definitions", "sessionWorktrees")) {
+                assertThat(com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, name)).as(name).isNull();
             }
-            assertThat(AopUtils.isAopProxy(ReflectionTestUtils.getField(target, "configRecords"))).isTrue();
+            assertThat(AopUtils.isAopProxy(com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, "configRecords"))).isTrue();
+        });
+    }
+
+    @Test
+    void autowiredConstructorHandsTheTracerToTheSharedRows() {
+        runner("").withBean(ManagedTracer.class, () -> mock(ManagedTracer.class)).run(context -> {
+            Object target = AopTestUtils.getUltimateTargetObject(context.getBean(ManagedAgentStore.class));
+            Object rows = com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, "storeRows");
+            assertThat(ReflectionTestUtils.getField(rows, "tracer")).isSameAs(context.getBean(ManagedTracer.class));
+        });
+    }
+
+    @Test
+    void optionalActionParkingMetricsReachesProxiedManagedAgentStore() {
+        ActionParkingMetrics sink = new ActionParkingMetrics() {};
+        runner("").withBean(ActionParkingMetrics.class, () -> sink).run(context -> {
+            ManagedAgentStore store = context.getBean(ManagedAgentStore.class);
+            assertThat(store).isInstanceOf(ManagedAgentReadEntries.class);
+            assertThat(store.actionParkingMetrics()).isSameAs(sink);
+        });
+        runner("").run(context -> {
+            ManagedAgentStore store = context.getBean(ManagedAgentStore.class);
+            assertThat(store.actionParkingMetrics()).isSameAs(ActionParkingMetrics.NOOP);
         });
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"worktreeFiles", "creationSkills", "extensionPackages"})
+    @ValueSource(strings = {"worktreeFiles", "creationSkills", "extensionPackages", "modelConfigs"})
     void missingRequiredCollaboratorsStillFailSpringStartup(String missing) {
         runner(missing).run(context -> {
             assertThat(context).hasFailed();
             assertThat(context.getStartupFailure()).hasStackTraceContaining("No qualifying bean of type");
             String type = switch (missing) {
                 case "worktreeFiles" -> WorktreeFiles.class.getName();
-                case "creationSkills" -> ManagedSessionSkills.class.getName();
+                case "creationSkills" -> JdbcManagedSessionSkills.class.getName();
+                case "modelConfigs" -> ManagedSessionModelConfigs.class.getName();
                 default -> ExtensionPackages.class.getName();
             };
             assertThat(context.getStartupFailure()).hasStackTraceContaining(type);
@@ -103,11 +134,11 @@ class ManagedAgentStoreWiringTest {
             assertThat(context).hasNotFailed();
             var store = context.getBean(ManagedAgentStore.class);
             Object target = AopTestUtils.getUltimateTargetObject(store);
-            var records = (Advised) ReflectionTestUtils.getField(target, "configRecords");
+            var records = (Advised) com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreField(target, "configRecords");
             assertThat(context.getBeanFactory().containsSingleton("recordStore")).isFalse();
             Object resolved = records.getTargetSource().getTarget();
             assertThat(context.getBeanFactory().containsSingleton("recordStore")).isTrue();
-            assertThat(resolved).isSameAs(context.getBean(ManagedExtensionRecordStore.class));
+            assertThat(resolved).isSameAs(context.getBean(JdbcManagedExtensionRecordStore.class));
             assertThat(ReflectionTestUtils.getField(resolved, "sessions")).isSameAs(store);
             assertThat(AopUtils.isAopProxy(store)).isTrue();
         });
@@ -115,14 +146,26 @@ class ManagedAgentStoreWiringTest {
 
     @Test
     void dependencyReferencesAreFinalAndHaveNoPostConstructionInjection() throws Exception {
+        var store = new ManagedAgentStore(new JdbcTemplate(mock(DataSource.class)), new ObjectMapper(),
+                Clock.systemUTC(), events -> {}, mock(JdbcManagedWorkspaceRegistry.class),
+                new ManagedAgentProperties(), mock(HarnessRules.class));
         for (String name : List.of("worktreeFiles", "creationSkills", "extensionPackages", "lifecycle",
-                "definitions", "sessionWorktrees", "journalEventTransport", "configRecords")) {
-            var field = ManagedAgentStore.class.getDeclaredField(name);
-            assertThat(Modifier.isFinal(field.getModifiers())).as(name).isTrue();
-            assertThat(field.isAnnotationPresent(Autowired.class)).as(name).isFalse();
+                "definitions", "sessionWorktrees", "configRecords", "modelConfigs")) {
+            for (Object owner : com.alibaba.qwen.code.managedagent.VerificationFixtures.agentStoreOwners(store, name)) {
+                var field = owner.getClass().getDeclaredField(name);
+                assertThat(Modifier.isFinal(field.getModifiers())).as(name).isTrue();
+                assertThat(field.isAnnotationPresent(Autowired.class)).as(name).isFalse();
+            }
         }
-        assertThat(Arrays.stream(ManagedAgentStore.class.getDeclaredMethods())
-                .filter(method -> method.isAnnotationPresent(Autowired.class))).isEmpty();
+        var autowiredMethods = new java.util.ArrayList<String>();
+        for (Class<?> type = ManagedAgentStore.class; type != Object.class; type = type.getSuperclass()) {
+            for (var method : type.getDeclaredMethods()) {
+                if (!method.isSynthetic() && method.isAnnotationPresent(Autowired.class)) {
+                    autowiredMethods.add(method.getName());
+                }
+            }
+        }
+        assertThat(autowiredMethods).isEmpty();
         assertThat(Arrays.stream(ManagedAgentStore.class.getDeclaredMethods()).map(java.lang.reflect.Method::getName))
                 .doesNotContain("configureWorktreeFiles", "setWorkspaceLifecycleStore", "setManagedAgentDefinitionStore",
                         "setSessionWorktrees", "setExtensionPackages", "setManagedSessionSkills", "setJournalEventTransport");
@@ -144,8 +187,8 @@ class ManagedAgentStoreWiringTest {
     static class RecordConfiguration {
         @Bean
         @Lazy
-        ManagedExtensionRecordStore recordStore(JdbcTemplate jdbc, AgentStateStore sessions) {
-            return new ManagedExtensionRecordStore(jdbc, sessions, new ManagedTaskEventStore(jdbc));
+        JdbcManagedExtensionRecordStore recordStore(JdbcTemplate jdbc, AgentStateStore sessions) {
+            return new JdbcManagedExtensionRecordStore(jdbc, sessions, new JdbcManagedTaskEventStore(jdbc));
         }
     }
 }

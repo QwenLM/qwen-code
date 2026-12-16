@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  // Test files are excluded from tsconfig.json and vitest strips types, so an
+  // `expectTypeOf` drift guard only ever fails in a project that compiles it.
+  "include": [
+    "client/**/*.d.ts",
+    "client/utils/inputHistoryTypes.test.ts",
+    "client/components/dialogs/daemon-status-export.freshness.test.ts"
+  ],
+  "exclude": ["node_modules", "dist"]
+}

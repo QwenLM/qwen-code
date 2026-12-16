@@ -3,23 +3,29 @@ package com.alibaba.qwen.code.managedagent.adapters.event;
 import com.alibaba.qwen.code.managedagent.contracts.event.EventTransport;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelope;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelopes;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.rocketmq.client.apis.ClientServiceProvider;
-import org.apache.rocketmq.client.apis.message.Message;
 import org.apache.rocketmq.client.apis.producer.Producer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.Closeable;
-import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
+import java.util.function.Supplier;
 
 /**
  * Publishes the public {@code managed_agent_event} stream as
@@ -45,17 +51,16 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
     private static final int QUEUE_CAPACITY = 1024;
     private static final int WORKSPACE_CACHE_SIZE = 4096;
 
-    private final Producer producer;
-    private final ClientServiceProvider provider;
-    private final String topic;
+    private final ProducerRetryBuffer buffer;
     private final ObjectMapper mapper;
     private final BiFunction<String, String, Optional<String>> workspaces;
     private final Executor executor;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     // Found workspaces only, which never change; a Session without one yet is
     // looked up again, since its journal may appear later. Read and written
     // only by the executor's single thread.
     private final Map<String, String> workspaceCache = new LinkedHashMap<>(
-            16, 0.75f, true) {
+            16, 0.75F, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
             return size() > WORKSPACE_CACHE_SIZE;
@@ -65,11 +70,25 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
     public LiteTopicPublicEventTransport(Producer producer,
             ClientServiceProvider provider, String topic, ObjectMapper mapper,
             BiFunction<String, String, Optional<String>> workspaces) {
-        this(producer, provider, topic, mapper, workspaces,
-                new java.util.concurrent.ThreadPoolExecutor(1, 1, 0, java.util.concurrent.TimeUnit.MILLISECONDS,
-                        new java.util.concurrent.ArrayBlockingQueue<>(QUEUE_CAPACITY),
+        this(() -> producer, provider, topic, mapper, workspaces);
+    }
+
+    LiteTopicPublicEventTransport(Supplier<Producer> producer,
+            ClientServiceProvider provider, String topic, ObjectMapper mapper,
+            BiFunction<String, String, Optional<String>> workspaces) {
+        this(new ProducerRetryBuffer(producer, provider, topic, 0,
+                System::nanoTime, Duration.ofSeconds(1), Duration.ofSeconds(15)),
+                mapper, workspaces);
+    }
+
+    LiteTopicPublicEventTransport(ProducerRetryBuffer buffer,
+            ObjectMapper mapper,
+            BiFunction<String, String, Optional<String>> workspaces) {
+        this(buffer, mapper, workspaces,
+                new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+                        new ArrayBlockingQueue<>(QUEUE_CAPACITY),
                         Thread.ofPlatform().daemon().name("event-transport-public").factory(),
-                        new java.util.concurrent.ThreadPoolExecutor.AbortPolicy()));
+                        new ThreadPoolExecutor.AbortPolicy()));
     }
 
     // The executor is injectable so a test can distribute synchronously.
@@ -77,21 +96,39 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
             ClientServiceProvider provider, String topic, ObjectMapper mapper,
             BiFunction<String, String, Optional<String>> workspaces,
             Executor executor) {
-        this.producer = producer;
-        this.provider = provider;
-        this.topic = topic;
+        this(() -> producer, provider, topic, mapper, workspaces, executor);
+    }
+
+    LiteTopicPublicEventTransport(Supplier<Producer> producer,
+            ClientServiceProvider provider, String topic, ObjectMapper mapper,
+            BiFunction<String, String, Optional<String>> workspaces,
+            Executor executor) {
+        this(new ProducerRetryBuffer(producer, provider, topic, 0,
+                System::nanoTime, Duration.ofSeconds(1), Duration.ofSeconds(15)),
+                mapper, workspaces, executor);
+    }
+
+    LiteTopicPublicEventTransport(ProducerRetryBuffer buffer,
+            ObjectMapper mapper,
+            BiFunction<String, String, Optional<String>> workspaces,
+            Executor executor) {
+        this.buffer = Objects.requireNonNull(buffer, "buffer");
         this.mapper = mapper;
         this.workspaces = workspaces;
         this.executor = executor;
     }
 
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
     /** Stops the distribution thread; the shared producer is the config's. */
     @Override
     public void close() {
-        if (executor instanceof java.util.concurrent.ExecutorService service) {
+        if (executor instanceof ExecutorService service) {
             service.shutdown();
             try {
-                service.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS);
+                service.awaitTermination(2, TimeUnit.SECONDS);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             }
@@ -106,7 +143,7 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
         // The seam lends the list for the duration of the call only.
         List<EventRecord> batch = List.copyOf(events);
         try {
-            executor.execute(() -> distribute(batch));
+            executor.execute(tracer.wrap(() -> distribute(batch)));
         } catch (RejectedExecutionException full) {
             EventRecord first = batch.getFirst();
             LOG.warn("public_event distribution refused the batch (queue"
@@ -153,27 +190,6 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
     }
 
     private void send(ManagedEventEnvelope envelope) {
-        try {
-            Message message = provider.newMessageBuilder()
-                    .setTopic(topic)
-                    .setLiteTopic(envelope.sessionId())
-                    .setKeys(envelope.eventId())
-                    .setBody(ManagedEventEnvelopes.toJson(envelope)
-                            .getBytes(StandardCharsets.UTF_8))
-                    .build();
-            producer.sendAsync(message).whenComplete((receipt, failure) -> {
-                if (failure != null) {
-                    dropped(envelope, failure);
-                }
-            });
-        } catch (RuntimeException failure) {
-            dropped(envelope, failure);
-        }
-    }
-
-    private static void dropped(ManagedEventEnvelope envelope,
-            Throwable failure) {
-        LOG.warn("dropped public_event envelope eventId={} sessionId={}",
-                envelope.eventId(), envelope.sessionId(), failure);
+        buffer.publish(envelope.sessionId(), envelope, tracer);
     }
 }

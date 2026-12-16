@@ -6,7 +6,7 @@
   display: none;
   position: absolute;
   top: 0;
-  right: 12px;
+  inset-inline-end: 12px;
   z-index: 4;
   background: var(--background);
   border-radius: 4px;
@@ -18,14 +18,32 @@
   }
 }
 
+.headerAction {
+  display: inline-flex;
+}
+
+.headerAction > button {
+  width: 32px;
+  height: 32px;
+  margin-inline-start: 0;
+  margin-top: 0;
+  border-radius: 6px;
+}
+
+.headerAction > button > svg {
+  width: 16px;
+  height: 16px;
+}
+
 .navigation {
   display: none;
   position: absolute;
-  inset: 0 auto 0 0;
+  inset-block: 0;
+  inset-inline: 0 auto;
   z-index: 4;
   width: clamp(
     20px,
-    calc((100% - var(--chat-content-width, 1000px)) / 2),
+    calc((100% - var(--chat-responsive-content-width, 1000px)) / 2),
     64px
   );
 }

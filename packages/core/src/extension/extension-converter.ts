@@ -25,6 +25,7 @@ import type {
 } from '../config/config.js';
 import {
   AGENT_PLUGIN_MANIFEST,
+  AGENT_PLUGIN_DRAFT_SCHEMA,
   AGENT_PLUGIN_SCHEMA,
   getAgentPluginSchemaStatus,
 } from './agent-plugins-v1/manifest.js';
@@ -46,11 +47,13 @@ export async function convertCompatibleExtension(
   extensionDir: string;
   originSource: ExtensionOriginSource;
   externalContent: boolean;
+  contentSourceDir?: string;
 }> {
   signal?.throwIfAborted();
   let newExtensionDir = extensionDir;
   let originSource: ExtensionOriginSource = 'QwenCode';
   let externalContent = false;
+  let contentSourceDir: string | undefined;
   const agentPluginStatus = pluginName
     ? 'unrelated'
     : getAgentPluginSchemaStatus(extensionDir);
@@ -60,7 +63,7 @@ export async function convertCompatibleExtension(
   );
   if (agentPluginStatus === 'unsupported') {
     throw new Error(
-      `Unsupported Agent Plugins schema. Supported schema: "${AGENT_PLUGIN_SCHEMA}".`,
+      `Unsupported Agent Plugins schema. Expected "${AGENT_PLUGIN_SCHEMA}" or "${AGENT_PLUGIN_DRAFT_SCHEMA}".`,
     );
   } else if (agentPluginStatus === 'supported') {
     originSource = 'AgentPlugins';
@@ -89,6 +92,7 @@ export async function convertCompatibleExtension(
     }
     originSource = 'Claude';
     externalContent = converted.externalContent;
+    contentSourceDir = converted.contentSourceDir;
   } else if (fs.existsSync(path.join(extensionDir, QODER_PLUGIN_MANIFEST))) {
     newExtensionDir = (await convertQoderPlugin(extensionDir)).convertedDir;
     originSource = 'Qoder';
@@ -100,5 +104,10 @@ export async function convertCompatibleExtension(
     originSource = 'Claude';
   }
   signal?.throwIfAborted();
-  return { extensionDir: newExtensionDir, originSource, externalContent };
+  return {
+    extensionDir: newExtensionDir,
+    originSource,
+    externalContent,
+    ...(contentSourceDir ? { contentSourceDir } : {}),
+  };
 }

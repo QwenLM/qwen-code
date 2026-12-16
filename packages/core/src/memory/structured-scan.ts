@@ -5,6 +5,7 @@
  */
 
 import * as fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isMap, isScalar, isSeq, parseDocument } from 'yaml';
@@ -25,6 +26,7 @@ import {
   getMemoryRootTrustedAnchor,
   getTeamAutoMemoryRoot,
   getUserAutoMemoryRoot,
+  type ProjectMemoryOwner,
 } from './paths.js';
 import {
   listTrustedMemoryMarkdownFiles,
@@ -33,7 +35,7 @@ import {
 
 const debugLogger = createDebugLogger('AUTO_MEMORY_SCAN');
 
-const MAX_SCANNED_MEMORY_FILES = 200;
+export const MAX_SCANNED_MEMORY_FILES = 200;
 const MAX_MEMORY_KEYWORDS = 8;
 const MAX_MEMORY_KEYWORD_CHARS = 64;
 const MAX_MEMORY_KEYWORDS_TOTAL_CHARS = 512;
@@ -85,6 +87,18 @@ export interface AutoMemoryDocumentCacheEntry {
   size: number;
   ino: number;
   document: ScannedAutoMemoryDocument | null;
+  skipIssue?: AutoMemoryTopicFrontmatterIssue;
+}
+
+export type AutoMemoryTopicFrontmatterIssue =
+  | { kind: 'frontmatter-missing' }
+  | { kind: 'frontmatter-malformed' }
+  | { kind: 'type-missing' }
+  | { kind: 'type-invalid'; rawType: string; isCategory: boolean };
+
+export interface SkippedAutoMemoryDocument {
+  relativePath: string;
+  issue: AutoMemoryTopicFrontmatterIssue;
 }
 
 export type AutoMemoryDocumentCache = Map<string, AutoMemoryDocumentCacheEntry>;
@@ -102,6 +116,7 @@ export interface ScannedAutoMemoryDocument {
   usageScenarios: string[];
   body: string;
   mtimeMs: number;
+  sourceHash?: string;
 }
 
 export interface StructuredAutoMemoryValidation {
@@ -378,6 +393,73 @@ export function validateStructuredAutoMemoryDocument(
   return { valid: invalid.length === 0, missingOrInvalidFields: invalid };
 }
 
+const VALID_AUTO_MEMORY_TYPES_LIST = AUTO_MEMORY_TYPES.join(', ');
+
+// Must not clip the longest category name the message tells callers to reuse.
+const MAX_ERROR_TYPE_CHARS = 64;
+
+export function diagnoseAutoMemoryTopicFrontmatter(
+  content: string,
+): AutoMemoryTopicFrontmatterIssue | null {
+  const normalized = content.replace(/\r\n/g, '\n');
+  const frontmatterMatch = normalized.match(
+    /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/,
+  );
+  if (!frontmatterMatch) {
+    return /^[\s\uFEFF]*---[^\S\r\n]*(?:\r\n?|\n|$)/.test(normalized)
+      ? { kind: 'frontmatter-malformed' }
+      : { kind: 'frontmatter-missing' };
+  }
+
+  const [, frontmatter] = frontmatterMatch;
+  const parsedFrontmatter = rescueUnquotedHashFields(
+    frontmatter,
+    parseYaml(frontmatter),
+  );
+  const rawType = stringValue(parsedFrontmatter['type']);
+  if (!rawType) {
+    const document = parseDocument(frontmatter, { schema: 'core' });
+    if (document.errors.length > 0 || !isMap(document.contents)) {
+      return { kind: 'frontmatter-malformed' };
+    }
+    return { kind: 'type-missing' };
+  }
+  if (!AUTO_MEMORY_TYPES.includes(rawType as AutoMemoryType)) {
+    return {
+      kind: 'type-invalid',
+      rawType,
+      isCategory: AUTO_MEMORY_TREE_CATEGORIES.includes(
+        rawType as AutoMemoryTreeCategory,
+      ),
+    };
+  }
+  return null;
+}
+
+export function formatAutoMemoryTopicFrontmatterError(
+  issue: AutoMemoryTopicFrontmatterIssue,
+): string {
+  if (issue.kind === 'frontmatter-missing') {
+    return `Memory topic files must start with YAML frontmatter delimited by \`---\` containing a valid \`type\` (${VALID_AUTO_MEMORY_TYPES_LIST}), or they will not be indexed in MEMORY.md.`;
+  }
+  if (issue.kind === 'frontmatter-malformed') {
+    // Names no single culprit: this kind covers an opener that is not on the
+    // first line (a leading blank line, a BOM) as well as a missing closing
+    // delimiter, and pointing at only one of them sends the repair astray.
+    return `Memory topic frontmatter is malformed, so it will not be indexed in MEMORY.md. The file must open on its first line with \`---\`, close the block with \`---\`, and set \`type\` to one of: ${VALID_AUTO_MEMORY_TYPES_LIST}.`;
+  }
+  if (issue.kind === 'type-missing') {
+    return `Memory topic frontmatter is missing required \`type\`, so it will not be indexed in MEMORY.md. Set \`type\` to one of: ${VALID_AUTO_MEMORY_TYPES_LIST}.`;
+  }
+  const displayType = sanitizeAutoMemoryPromptField(
+    issue.rawType,
+    MAX_ERROR_TYPE_CHARS,
+  );
+  return issue.isCategory
+    ? `Invalid memory frontmatter \`type\`: "${displayType}" is a memory category, not a type, so this file will not be indexed in MEMORY.md. Set \`type\` to one of: ${VALID_AUTO_MEMORY_TYPES_LIST} (and set \`category: ${displayType}\`).`
+    : `Invalid memory frontmatter \`type\`: "${displayType}" is not a valid memory type, so this file will not be indexed in MEMORY.md. Set \`type\` to one of: ${VALID_AUTO_MEMORY_TYPES_LIST}.`;
+}
+
 export function parseAutoMemoryTopicDocument(
   filePath: string,
   content: string,
@@ -427,6 +509,9 @@ export function parseAutoMemoryTopicDocument(
     ),
     body: bodyContent.trim(),
     mtimeMs,
+    ...(scope === 'project'
+      ? { sourceHash: createHash('sha256').update(content).digest('hex') }
+      : {}),
   };
 }
 
@@ -434,10 +519,11 @@ async function listMarkdownFiles(
   root: string,
   scope: AutoMemoryScope,
   onUnreadableDir?: (relativeDir: string) => void,
+  owner?: ProjectMemoryOwner,
 ) {
   return listTrustedMemoryMarkdownFiles(
     root,
-    getMemoryRootTrustedAnchor(root),
+    getMemoryRootTrustedAnchor(root, owner),
     AUTO_MEMORY_INDEX_FILENAME,
     // Only the user-owned root may itself be a symlink (dotfiles layout).
     // Project and team roots can live INSIDE the repository
@@ -489,9 +575,11 @@ async function scanAutoMemoryDocumentsFromRootWithStatus(
     deterministic?: boolean;
     uncapped?: boolean;
     documentCache?: AutoMemoryDocumentCache;
+    projectMemoryOwner?: ProjectMemoryOwner;
   },
 ): Promise<{
   docs: ScannedAutoMemoryDocument[];
+  skipped: SkippedAutoMemoryDocument[];
   incompleteScopes: AutoMemoryIncompleteScope[];
   rootError?: unknown;
 }> {
@@ -500,13 +588,19 @@ async function scanAutoMemoryDocumentsFromRootWithStatus(
   // count them here: a partially scanned root must not report complete.
   let unreadableDirs = 0;
   try {
-    files = await listMarkdownFiles(root, opts.scope, () => {
-      unreadableDirs += 1;
-    });
+    files = await listMarkdownFiles(
+      root,
+      opts.scope,
+      () => {
+        unreadableDirs += 1;
+      },
+      opts.projectMemoryOwner,
+    );
   } catch (error) {
     debugLogger.debug(`failed to list memory root ${root}`, error);
     return {
       docs: [],
+      skipped: [],
       rootError: error,
       incompleteScopes: [
         {
@@ -519,6 +613,7 @@ async function scanAutoMemoryDocumentsFromRootWithStatus(
   }
 
   const docs: ScannedAutoMemoryDocument[] = [];
+  const skipped: SkippedAutoMemoryDocument[] = [];
   let fileReadFailures = 0;
   await Promise.all(
     files.map(async ({ relativePath, resolvedPath: trustedFile }) => {
@@ -533,7 +628,11 @@ async function scanAutoMemoryDocumentsFromRootWithStatus(
           cached.size === stats.size &&
           cached.ino === stats.ino
         ) {
-          if (cached.document) docs.push(cached.document);
+          if (cached.document) {
+            docs.push(cached.document);
+          } else if (cached.skipIssue) {
+            skipped.push({ relativePath, issue: cached.skipIssue });
+          }
           return;
         }
         const content = await fs.readFile(trustedFile, 'utf-8');
@@ -544,15 +643,23 @@ async function scanAutoMemoryDocumentsFromRootWithStatus(
           relativePath,
           opts.scope,
         );
+        const skipIssue = parsed
+          ? undefined
+          : (diagnoseAutoMemoryTopicFrontmatter(content) ?? {
+              kind: 'frontmatter-malformed',
+            });
         opts.documentCache?.set(cacheKey, {
           mtimeMs: stats.mtimeMs,
           ctimeMs: stats.ctimeMs,
           size: stats.size,
           ino: stats.ino,
           document: parsed,
+          skipIssue,
         });
         if (parsed) {
           docs.push(parsed);
+        } else if (skipIssue) {
+          skipped.push({ relativePath, issue: skipIssue });
         }
       } catch (error) {
         fileReadFailures += 1;
@@ -565,6 +672,13 @@ async function scanAutoMemoryDocumentsFromRootWithStatus(
   );
 
   const ordered = sortScannedDocuments(docs, opts.deterministic);
+  skipped.sort((a, b) =>
+    a.relativePath < b.relativePath
+      ? -1
+      : a.relativePath > b.relativePath
+        ? 1
+        : 0,
+  );
   const returnedDocs = opts.uncapped
     ? ordered
     : ordered.slice(0, MAX_SCANNED_MEMORY_FILES);
@@ -593,18 +707,25 @@ async function scanAutoMemoryDocumentsFromRootWithStatus(
     });
   }
 
-  return { docs: returnedDocs, incompleteScopes };
+  return { docs: returnedDocs, skipped, incompleteScopes };
 }
 
-async function scanAutoMemoryDocumentsFromRoot(
+export class UnreadableProjectMemoryTopicError extends Error {}
+
+async function scanAutoMemoryDocumentsFromRootDetailed(
   root: string,
   opts: {
     scope: AutoMemoryScope;
     deterministic?: boolean;
     uncapped?: boolean;
     documentCache?: AutoMemoryDocumentCache;
+    requireComplete?: boolean;
+    projectMemoryOwner?: ProjectMemoryOwner;
   },
-): Promise<ScannedAutoMemoryDocument[]> {
+): Promise<{
+  docs: ScannedAutoMemoryDocument[];
+  skipped: SkippedAutoMemoryDocument[];
+}> {
   const result = await scanAutoMemoryDocumentsFromRootWithStatus(root, opts);
   for (const incomplete of result.incompleteScopes) {
     if (incomplete.reason === 'root_read_failed') {
@@ -619,8 +740,27 @@ async function scanAutoMemoryDocumentsFromRoot(
         `memory scan of ${root} is incomplete: a subdirectory could not be read`,
       );
     }
+    if (opts.requireComplete && incomplete.reason === 'file_read_failed') {
+      throw new UnreadableProjectMemoryTopicError(
+        `memory scan of ${root} is incomplete: a topic file could not be read`,
+      );
+    }
   }
-  return result.docs;
+  return { docs: result.docs, skipped: result.skipped };
+}
+
+async function scanAutoMemoryDocumentsFromRoot(
+  root: string,
+  opts: {
+    scope: AutoMemoryScope;
+    deterministic?: boolean;
+    uncapped?: boolean;
+    documentCache?: AutoMemoryDocumentCache;
+    requireComplete?: boolean;
+    projectMemoryOwner?: ProjectMemoryOwner;
+  },
+): Promise<ScannedAutoMemoryDocument[]> {
+  return (await scanAutoMemoryDocumentsFromRootDetailed(root, opts)).docs;
 }
 
 export async function scanAllAutoMemoryTopicDocumentsFromRoot(
@@ -634,18 +774,26 @@ export async function scanAutoMemoryIndexDocumentsFromRoot(
   root: string,
   scope: AutoMemoryScope,
   deterministic = scope === 'team',
+  owner?: ProjectMemoryOwner,
 ): Promise<{
   docs: ScannedAutoMemoryDocument[];
   omitted: ScannedAutoMemoryDocument[];
+  skipped: SkippedAutoMemoryDocument[];
 }> {
-  const docs = await scanAutoMemoryDocumentsFromRoot(root, {
-    scope,
-    deterministic,
-    uncapped: true,
-  });
+  const { docs, skipped } = await scanAutoMemoryDocumentsFromRootDetailed(
+    root,
+    {
+      scope,
+      deterministic,
+      uncapped: true,
+      requireComplete: scope === 'project',
+      projectMemoryOwner: owner,
+    },
+  );
   return {
     docs: docs.slice(0, MAX_SCANNED_MEMORY_FILES),
     omitted: docs.slice(MAX_SCANNED_MEMORY_FILES),
+    skipped,
   };
 }
 
@@ -670,17 +818,19 @@ async function scanProjectAutoMemoryWithStatus(
   trustedProject: boolean,
   uncapped = false,
   documentCache?: AutoMemoryDocumentCache,
+  owner?: ProjectMemoryOwner,
 ): Promise<{
   docs: ScannedAutoMemoryDocument[];
   incompleteScopes: AutoMemoryIncompleteScope[];
 }> {
-  const roots = getProjectAutoMemoryRoots(projectRoot, trustedProject);
+  const roots = getProjectAutoMemoryRoots(projectRoot, trustedProject, owner);
   const results = await Promise.all(
     roots.map((root) =>
       scanAutoMemoryDocumentsFromRootWithStatus(root, {
         scope: 'project',
         uncapped: true,
         documentCache,
+        projectMemoryOwner: owner,
       }),
     ),
   );
@@ -720,6 +870,7 @@ export async function scanAutoMemorySnapshot(
     trustedProject?: boolean;
     uncapped?: boolean;
     documentCache?: AutoMemoryDocumentCache;
+    projectMemoryOwner?: ProjectMemoryOwner;
   } = {},
 ): Promise<AutoMemoryScanSnapshot> {
   const requestedScopes = [...(options.scopes ?? ['project', 'user'])];
@@ -737,6 +888,7 @@ export async function scanAutoMemorySnapshot(
       const projectRoots = getProjectAutoMemoryRoots(
         projectRoot,
         options.trustedProject !== false,
+        options.projectMemoryOwner,
       );
       if (projectRoots.length === 0) {
         unavailableScopes.push({ scope, reason: 'untrusted' });
@@ -749,6 +901,7 @@ export async function scanAutoMemorySnapshot(
           options.trustedProject !== false,
           options.uncapped,
           options.documentCache,
+          options.projectMemoryOwner,
         ),
       );
     } else if (scope === 'user') {
@@ -798,10 +951,15 @@ export async function scanAutoMemorySnapshot(
 
 export async function scanAutoMemoryTopicDocuments(
   projectRoot: string,
+  owner?: ProjectMemoryOwner,
 ): Promise<ScannedAutoMemoryDocument[]> {
-  return scanAutoMemoryDocumentsFromRoot(getAutoMemoryRoot(projectRoot), {
-    scope: 'project',
-  });
+  return scanAutoMemoryDocumentsFromRoot(
+    getAutoMemoryRoot(projectRoot, owner),
+    {
+      scope: 'project',
+      projectMemoryOwner: owner,
+    },
+  );
 }
 
 export async function scanAllAutoMemoryTopicDocuments(
@@ -809,6 +967,7 @@ export async function scanAllAutoMemoryTopicDocuments(
   documentCache?: AutoMemoryDocumentCache,
   trustedProject = true,
   bestEffort = false,
+  owner?: ProjectMemoryOwner,
 ): Promise<ScannedAutoMemoryDocument[]> {
   // ponytail: reuse the existing O(n) parsed scan; add a catalog only if
   // measured topic counts make recall scanning too slow.
@@ -820,7 +979,7 @@ export async function scanAllAutoMemoryTopicDocuments(
   // repo-local document injectable by recall yet impossible to forget.
   // Dedupe on the same scope:relativePath key the snapshot uses so two
   // files sharing one relative path collapse to a single candidate id.
-  const roots = getProjectAutoMemoryRoots(projectRoot, trustedProject);
+  const roots = getProjectAutoMemoryRoots(projectRoot, trustedProject, owner);
   // An untrusted project in local-memory mode has no trusted root at all —
   // getProjectAutoMemoryRoots already excluded the repo-local root, and
   // falling back to it here would re-admit exactly what the gate removed,
@@ -837,6 +996,7 @@ export async function scanAllAutoMemoryTopicDocuments(
           scope: 'project',
           uncapped: true,
           documentCache,
+          projectMemoryOwner: owner,
         }),
       ),
     );
@@ -850,6 +1010,7 @@ export async function scanAllAutoMemoryTopicDocuments(
         scope: 'project',
         uncapped: true,
         documentCache,
+        projectMemoryOwner: owner,
       }),
     ),
   );
@@ -896,6 +1057,7 @@ export async function scanTeamAutoMemoryTopicDocuments(
 
 export async function rereadAutoMemoryDocument(
   doc: ScannedAutoMemoryDocument,
+  owner?: ProjectMemoryOwner,
 ): Promise<ScannedAutoMemoryDocument | null> {
   try {
     const root = doc.relativePath
@@ -903,7 +1065,7 @@ export async function rereadAutoMemoryDocument(
       .reduce((current) => path.dirname(current), doc.filePath);
     const trustedFile = await resolveTrustedMemoryFile(
       root,
-      getMemoryRootTrustedAnchor(root),
+      getMemoryRootTrustedAnchor(root, owner),
       doc.relativePath,
       { followRootSymlink: doc.scope === 'user' },
     );

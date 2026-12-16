@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,11 +18,23 @@ import {
   AutofixPrTool,
   autofixPrArgs,
   resetAutofixPrLaunchForTests,
+  codedRefusal,
+  STDERR_CAP_CHARS,
   resolveAutofixPrLaunch,
   runAutofixPrHelper,
   validateAutofixPrParams,
   type AutofixPrParams,
 } from './autofix-pr.js';
+import { resetHooksConfigCacheForTests } from './autofix-pr-watch-check.js';
+import {
+  PREPARED_AT,
+  createWatchFixture,
+  gitIn,
+  statusJsonIn,
+  watchConfigFor,
+  writeWatchAnchorIn,
+  writeWatchStateIn,
+} from './autofix-pr.test-helpers.js';
 import {
   backgroundFixHolding,
   backgroundFixOf,
@@ -38,6 +50,7 @@ import {
   markUnattendedFixConfig,
   BackgroundFix,
   openBackgroundFix,
+  recordConfirmedWatch,
   resetUnattendedFixGrantsForTests,
   watchTask,
 } from './autofix-pr-grants.js';
@@ -54,53 +67,66 @@ if (sub !== 'autofix-pr') { process.stderr.write('not autofix-pr'); process.exit
 if (mode === 'hang') setInterval(() => {}, 1000);
 else if (mode === 'refuse') { process.stderr.write('another session watches PR #12\\n'); process.exit(1); }
 else if (mode === 'lost' && command === 'fix-end') { process.stdout.write(JSON.stringify({ attempt: 'x', lostSnapshot: true }) + '\\n'); }
+else if (mode === 'crash-after-coded') { process.stderr.write(JSON.stringify({ refused: 'busy', next: 'retry', message: 'printed by a hook' }) + '\\n'); process.exit(2); }
+else if (mode === 'warn-after-coded') { process.stderr.write(JSON.stringify({ refused: 'not_prepared', next: 'end_task', message: 'PR #12 is not prepared here' }) + '\\n'); process.emitWarning('disk quota low: prune.\\n run: git gc --prune=now'); process.exitCode = 1; }
+else if (mode === 'refuse-code') { process.stderr.write(JSON.stringify({ refused: process.env.FAKE_REFUSE_CODE, next: 'end_task', message: 'refused ' + process.env.FAKE_REFUSE_CODE }) + '\\n'); process.exit(1); }
+else if (mode === 'refuse-coded') { process.stderr.write('Error: gh said something first\\n' + JSON.stringify({ refused: 'busy', next: 'retry', message: 'another autofix-pr helper is working on PR #12' }) + '\\n'); process.exit(1); }
 else if (mode === 'refuse-stack') { process.stderr.write('Error: gh said something first\\nAn unexpected critical error occurred:\\nError: no round of PR #12 has a fix to start\\n    at runFixStart (fix.js:1:1)\\n    at handler (fix.js:2:2)\\n'); process.exit(1); }
-else if (command === 'prepare') process.stdout.write(JSON.stringify({ worktreePath: process.env.FAKE_WORKTREE, preparedAt: process.env.FAKE_PREPARED_AT, host: process.env.FAKE_HOST || undefined, authorCanPush: process.env.FAKE_CAN_PUSH === '1', tookOver: process.env.FAKE_TOOK_OVER === '1', inPlace: process.env.FAKE_IN_PLACE === '1' }) + '\\n');
+else if (command === 'prepare') process.stdout.write(JSON.stringify({ worktreePath: process.env.FAKE_WORKTREE, preparedAt: process.env.FAKE_PREPARED_AT, host: process.env.FAKE_HOST || undefined, authorCanPush: process.env.FAKE_CAN_PUSH === '1', tookOver: process.env.FAKE_TOOK_OVER === '1', inPlace: process.env.FAKE_IN_PLACE === '1', ...(process.env.FAKE_IN_PLACE_WATCH === '1' ? { inPlaceWatch: true } : {}) }) + '\\n');
 else if (command === 'status') process.stdout.write(process.env.FAKE_STATUS + '\\n');
+else if (command === 'round-begin' && process.env.FAKE_ROUND_BEGIN) process.stdout.write(process.env.FAKE_ROUND_BEGIN + '\\n');
 else if (command === 'fix-start') process.stdout.write(JSON.stringify({ attempt: (rest.find((a) => a.startsWith('--attempt=')) || '').slice(10), task: process.env.FAKE_TASK || 'feedc0ffee12' }) + '\\n');
 else if (command === 'fix-end') process.stdout.write(JSON.stringify({ attempt: (rest.find((a) => a.startsWith('--attempt=')) || '').slice(10), snapshot: 'snap.json', brief: 'brief.md', head: 'abc' }) + '\\n');
-else if (command === 'schedule') process.stdout.write(JSON.stringify({ task: process.env.FAKE_TASK || 'feedc0ffee12', reply: process.env.FAKE_REPLY !== '0', instructions: process.env.FAKE_INSTRUCTIONS || '' }) + '\\n');
+else if (command === 'schedule') process.stdout.write(JSON.stringify({ task: process.env.FAKE_TASK || 'feedc0ffee12', reply: process.env.FAKE_REPLY !== '0', resolve: process.env.FAKE_RESOLVE !== '0', instructions: process.env.FAKE_INSTRUCTIONS || '' }) + '\\n');
 else process.stdout.write(JSON.stringify({ command, rest, session: process.env.QWEN_CODE_SESSION_ID, cwd: process.cwd() }) + '\\n');
 `;
 
-const PREPARED_AT = '2026-10-25T10:00:00.000Z';
+let tmpRoot: string;
 let dir: string;
+let anchorDir: string;
 let worktree: string;
 const signal = () => new AbortController().signal;
+const fixture = () => ({ tmpRoot, dir, anchorDir, worktree });
 
-function makeConfig(overrides: Partial<Record<string, unknown>> = {}): Config {
-  return {
-    getTargetDir: () => dir,
-    getSessionId: () => 'session-a',
-    getShellExecutionConfig: () => ({}),
-    getApprovalMode: () => ApprovalMode.DEFAULT,
-    isTrustedFolder: () => true,
-    isSessionAgentSession: () => false,
-    isInteractive: () => true,
-    getExperimentalZedIntegration: () => false,
-    getInputFormat: () => 'text',
-    ...overrides,
-  } as unknown as Config;
+const git = gitIn;
+
+function writeWatchState(
+  overrides: Record<string, unknown> = {},
+  root = dir,
+  pr = 12,
+): string {
+  return writeWatchStateIn(fixture(), overrides, root, pr);
 }
 
+function writeWatchAnchor(
+  overrides: Parameters<typeof writeWatchAnchorIn>[1] = {},
+): string {
+  return writeWatchAnchorIn(fixture(), overrides);
+}
+
+/** The CLI's `status` JSON the fake CLI echoes through FAKE_STATUS. */
 function status(watch: Record<string, unknown> = {}): string {
-  return JSON.stringify({
-    now: new Date().toISOString(),
-    watches: [
-      {
-        pr: 12,
-        repo: 'o/r',
-        host: 'github.com',
-        preparedAt: PREPARED_AT,
-        thisSession: true,
-        ended: null,
-        worktreePath: worktree,
-        worktreeExists: true,
-        gitTrusted: true,
-        ...watch,
+  return statusJsonIn(
+    {
+      get worktree() {
+        return worktree;
       },
-    ],
-  });
+    },
+    watch,
+  );
+}
+
+function makeConfig(overrides: Partial<Record<string, unknown>> = {}): Config {
+  // A live view, not a snapshot: `it.each` builds its Configs at collection
+  // time, before any beforeEach has created this test's clone.
+  return watchConfigFor(
+    {
+      get dir() {
+        return dir;
+      },
+    },
+    overrides,
+  );
 }
 
 function invocation(params: AutofixPrParams, config = makeConfig()) {
@@ -117,20 +143,38 @@ async function prepare(config = makeConfig()) {
 }
 
 beforeEach(() => {
-  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'autofix-pr-')));
-  worktree = path.join(dir, '.qwen', 'tmp', 'autofix-pr-12');
-  fs.mkdirSync(worktree, { recursive: true });
-  // A repository of its own, with git's sample hooks only, and none of this
-  // machine's global settings.
+  // A real git repository and linked PR worktree, isolated from the host's
+  // global git settings and anchor store.
   vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
-  execFileSync('git', ['init', '-q', worktree], {
-    env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' },
-  });
-  const cli = path.join(dir, 'fake-cli.cjs');
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  ({ tmpRoot, dir, anchorDir, worktree } = createWatchFixture());
+  vi.stubEnv('QWEN_AUTOFIX_ANCHOR_DIR', anchorDir);
+  writeWatchState();
+  writeWatchAnchor();
+
+  const cli = path.join(tmpRoot, 'fake-cli.cjs');
   fs.writeFileSync(cli, FAKE_CLI);
   vi.stubEnv('QWEN_CODE_CLI', cli);
   resetAutofixPrLaunchForTests();
-  vi.stubEnv('FAKE_STATUS', status());
+  vi.stubEnv(
+    'FAKE_STATUS',
+    JSON.stringify({
+      now: new Date().toISOString(),
+      watches: [
+        {
+          pr: 12,
+          repo: 'o/r',
+          host: 'github.com',
+          preparedAt: PREPARED_AT,
+          thisSession: true,
+          ended: null,
+          worktreePath: worktree,
+          worktreeExists: true,
+          gitTrusted: true,
+        },
+      ],
+    }),
+  );
   vi.stubEnv('FAKE_WORKTREE', worktree);
   vi.stubEnv('FAKE_CAN_PUSH', '1');
   vi.stubEnv('FAKE_PREPARED_AT', PREPARED_AT);
@@ -140,7 +184,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   resetUnattendedFixGrantsForTests();
-  fs.rmSync(dir, { recursive: true, force: true });
+  resetHooksConfigCacheForTests();
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
 describe('validateAutofixPrParams', () => {
@@ -161,6 +206,33 @@ describe('validateAutofixPrParams', () => {
     [{ command: 'sync', pr: 1, discard: 'yes' as never }, /must be a boolean/],
     [{ command: 'schedule', pr: 1, every: 2.5 }, /positive integer/],
     [{ command: 'push', pr: 1, in_place: true }, /does not take "in_place"/],
+    [{ command: 'push', pr: 1, watch: true }, /does not take "watch"/],
+    [{ command: 'push', pr: 1, job_ids: [101] }, /does not take "job_ids"/],
+    [
+      { command: 'ci-log', pr: 1, run_id: '9', job_ids: '101' as never },
+      /must be an array/,
+    ],
+    [
+      { command: 'ci-log', pr: 1, run_id: '9', job_ids: [0] },
+      /positive integers/,
+    ],
+    [
+      { command: 'ci-log', pr: 1, run_id: '9', job_ids: [1.5] },
+      /positive integers/,
+    ],
+    [
+      {
+        command: 'ci-log',
+        pr: 1,
+        run_id: '9',
+        job_ids: Array.from({ length: 101 }, (_, i) => i + 1),
+      },
+      /at most 100/,
+    ],
+    [
+      { command: 'prepare', pr: 1, repo: 'o/r', watch: true },
+      /needs "in_place"/,
+    ],
     // The plan is the one the skill writes beside the worktree, never a file
     // of another PR, a relative path, or one the PR's own tree carries.
     [
@@ -209,6 +281,7 @@ describe('validateAutofixPrParams', () => {
     for (const params of [
       { command: 'prepare', pr: 1, repo: 'o/r', host: 'github.com' },
       { command: 'prepare', pr: 1, repo: 'o/r', in_place: true },
+      { command: 'prepare', pr: 1, repo: 'o/r', in_place: true, watch: true },
       { command: 'snapshot', pr: 1, task: '0123456789ab' },
       { command: 'reply', pr: 1, plan, task: 't1' },
       { command: 'status' },
@@ -231,6 +304,10 @@ describe('autofixPrArgs', () => {
       ['prepare', '5', '--repo=o/r', '--in-place'],
     ],
     [
+      { command: 'prepare', pr: 5, repo: 'o/r', in_place: true, watch: true },
+      ['prepare', '5', '--repo=o/r', '--in-place', '--watch'],
+    ],
+    [
       { command: 'ci-log', pr: 5, run_id: '99', lines: 300, task: 't1' },
       ['ci-log', '5', '99', '--lines=300', '--task=t1'],
     ],
@@ -240,8 +317,15 @@ describe('autofixPrArgs', () => {
         pr: 5,
         plan: '/x/.qwen/tmp/autofix-pr-5-plan.json',
         no_post: true,
+        no_resolve: true,
       },
-      ['reply', '5', '/x/.qwen/tmp/autofix-pr-5-plan.json', '--no-post'],
+      [
+        'reply',
+        '5',
+        '/x/.qwen/tmp/autofix-pr-5-plan.json',
+        '--no-post',
+        '--no-resolve',
+      ],
     ],
     [
       { command: 'sync', pr: 5, discard: true, task: 't1' },
@@ -253,11 +337,23 @@ describe('autofixPrArgs', () => {
         pr: 5,
         every: 5,
         no_reply: true,
+        no_resolve: true,
         instructions: true,
       },
-      ['schedule', '5', '--every=5', '--no-reply', '--instructions'],
+      [
+        'schedule',
+        '5',
+        '--every=5',
+        '--no-reply',
+        '--no-resolve',
+        '--instructions',
+      ],
     ],
     [{ command: 'schedule', pr: 5, again: true }, ['schedule', '5', '--again']],
+    [
+      { command: 'push', pr: 5, task: 't1', snapshot_round: 'round-abc-123' },
+      ['push', '5', '--task=t1', '--snapshot-round=round-abc-123'],
+    ],
     [{ command: 'sync', pr: 5, discard: false }, ['sync', '5']],
     [{ command: 'status' }, ['status']],
   ])('builds %j', (params, args) => {
@@ -273,6 +369,20 @@ describe('autofixPrArgs', () => {
       expect(validateAutofixPrParams(params)).not.toBeNull();
       expect(() => autofixPrArgs(params)).toThrow(/would read as an option/);
     }
+    expect(
+      validateAutofixPrParams({
+        command: 'push',
+        pr: 5,
+        snapshot_round: '-bad',
+      }),
+    ).not.toBeNull();
+    expect(
+      validateAutofixPrParams({
+        command: 'push',
+        pr: 5,
+        snapshot_round: 'round-abc-123',
+      }),
+    ).toBeNull();
   });
 });
 
@@ -354,7 +464,7 @@ describe('permission rules', () => {
     expect((await presented({ command: 'reply', pr: 12, plan }))['watch']).toBe(
       'confirmed',
     );
-    vi.stubEnv('FAKE_STATUS', status({ host: 'ghe.corp' }));
+    writeWatchState({ host: 'ghe.corp' });
     expect((await presented({ command: 'reply', pr: 12, plan }))['watch']).toBe(
       'unconfirmed',
     );
@@ -379,14 +489,14 @@ describe('permission rules', () => {
 
   it('treat a prepared watch the state file now names otherwise as unconfirmed', async () => {
     await prepare();
-    for (const watch of [
-      { repo: 'fork/r' },
+    for (const overrides of [
+      { owner: 'fork', repo: 'r' },
       { preparedAt: '2026-10-25T11:00:00.000Z' },
-      { thisSession: false },
+      { sessionId: 'session-other' },
       { ended: { at: 'x', reason: 'stop' } },
       { worktreePath: path.join(os.tmpdir(), 'elsewhere') },
     ]) {
-      vi.stubEnv('FAKE_STATUS', status(watch));
+      writeWatchState(overrides);
       expect(
         (
           await presented({
@@ -397,6 +507,7 @@ describe('permission rules', () => {
         )['watch'],
       ).toBe('unconfirmed');
     }
+    writeWatchState();
   });
 
   it('asks for a push, not for status, offering a rule only for a helper of a watch prepared here', async () => {
@@ -433,29 +544,38 @@ describe('permission rules', () => {
     ).toBe('unconfirmed');
   });
 
-  it('checks ownership without the git scan, and not at all in YOLO or plan mode', async () => {
+  it('checks ownership in-process without spawning a status CLI subprocess, and skips in YOLO or plan mode', async () => {
     await prepare();
-    const log = path.join(dir, 'calls.log');
+    const log = path.join(tmpRoot, 'calls.log');
     vi.stubEnv('FAKE_LOG', log);
-    await presented({ command: 'push', pr: 12 });
-    expect(fs.readFileSync(log, 'utf8')).toContain('status 12 --no-work');
-    fs.rmSync(log);
+    for (const params of [
+      { command: 'push', pr: 12 },
+      { command: 'sync', pr: 12 },
+      { command: 'snapshot', pr: 12 },
+      { command: 'ci-log', pr: 12, run_id: '99', job_ids: [101, 102] },
+    ] as AutofixPrParams[]) {
+      expect((await presented(params))['watch']).toBe('confirmed');
+    }
+    // Zero `qwen autofix-pr status` subprocess cold starts during permission checks.
+    expect(fs.existsSync(log)).toBe(false);
     for (const mode of [ApprovalMode.YOLO, ApprovalMode.PLAN]) {
-      await presented(
-        { command: 'push', pr: 12 },
-        makeConfig({ getApprovalMode: () => mode }),
-      );
+      // The mode arm skips the in-process check entirely, so it must not
+      // report a confirmed watch either — asserting only "no spawn" would
+      // stay green if the guard were deleted.
+      expect(
+        (
+          await presented(
+            { command: 'push', pr: 12 },
+            makeConfig({ getApprovalMode: () => mode }),
+          )
+        )['watch'],
+      ).toBe('unconfirmed');
     }
     expect(fs.existsSync(log)).toBe(false);
   });
 
   it("asks for a push or sync that would run the PR's own git hooks, unless its fixes run unattended", async () => {
-    const repo = path.join(dir, 'clone');
-    fs.mkdirSync(repo);
-    execFileSync('git', ['init', '-q', repo]);
-    execFileSync('git', ['-C', repo, 'config', 'core.hooksPath', '.githooks']);
-    vi.stubEnv('FAKE_WORKTREE', repo);
-    vi.stubEnv('FAKE_STATUS', status({ worktreePath: repo }));
+    git(worktree, 'config', 'core.hooksPath', '.githooks');
     await prepare();
     for (const command of ['push', 'sync'] as const) {
       expect((await presented({ command, pr: 12 }))['watch']).toBe(
@@ -481,9 +601,9 @@ describe('permission rules', () => {
     // A hooks directory outside the worktree with no hook a push or sync
     // runs asks nothing; one with a pre-push hook asks, as it may dispatch
     // to a config file in the tree.
-    const hooks = path.join(dir, 'hooks');
+    const hooks = path.join(tmpRoot, 'hooks');
     fs.mkdirSync(hooks);
-    execFileSync('git', ['-C', repo, 'config', 'core.hooksPath', hooks]);
+    git(worktree, 'config', 'core.hooksPath', hooks);
     resetUnattendedFixGrantsForTests();
     await prepare();
     expect((await presented({ command: 'push', pr: 12 }))['watch']).toBe(
@@ -496,9 +616,9 @@ describe('permission rules', () => {
       'unconfirmed',
     );
     fs.rmSync(path.join(hooks, 'pre-push'));
-    execFileSync('git', ['-C', repo, 'config', '--unset', 'core.hooksPath']);
+    git(worktree, 'config', '--unset', 'core.hooksPath');
     fs.writeFileSync(
-      path.join(repo, '.git', 'hooks', 'post-merge'),
+      path.join(dir, '.git', 'hooks', 'post-merge'),
       '#!/bin/sh\n',
       {
         mode: 0o755,
@@ -511,7 +631,9 @@ describe('permission rules', () => {
 
   it('treats a watch whose worktree hands git a config the tree controls as unconfirmed', async () => {
     await prepare();
-    vi.stubEnv('FAKE_STATUS', status({ gitTrusted: false }));
+    const rogue = path.join(tmpRoot, 'rogue-gitdir');
+    fs.mkdirSync(rogue, { recursive: true });
+    fs.writeFileSync(path.join(worktree, '.git'), `gitdir: ${rogue}\n`);
     expect((await presented({ command: 'sync', pr: 12 }))['watch']).toBe(
       'unconfirmed',
     );
@@ -642,15 +764,25 @@ describe('permission rules', () => {
     ).toMatch(/Takes the watch of PR #12 over/);
   });
 
-  it('says what an in-place start does', async () => {
-    const details = await invocation({
+  it('says what an in-place start and take-over do', async () => {
+    const start = await invocation({
       command: 'prepare',
       pr: 12,
       repo: 'o/r',
       in_place: true,
     }).getConfirmationDetails(signal());
-    expect((details as { warnings?: string[] }).warnings?.join(' ')).toMatch(
+    expect((start as { warnings?: string[] }).warnings?.join(' ')).toMatch(
       /Starts an in-place watch of PR #12: the fix agent works in your own checkout/,
+    );
+    const takeOver = await invocation({
+      command: 'prepare',
+      pr: 12,
+      repo: 'o/r',
+      in_place: true,
+      take_over: true,
+    }).getConfirmationDetails(signal());
+    expect((takeOver as { warnings?: string[] }).warnings?.join(' ')).toMatch(
+      /Takes the in-place watch of PR #12 over/,
     );
   });
 
@@ -838,6 +970,121 @@ describe('running a helper', () => {
     expect(moved.stdout.trim()).toBe('other');
   });
 
+  it('reads a coded refusal only from a last line that carries a code and a step', () => {
+    const line = JSON.stringify({
+      refused: 'busy',
+      next: 'retry',
+      message: 'm',
+    });
+    expect(codedRefusal(`git said this\n${line}\n`)).toEqual({
+      line,
+      before: 'git said this',
+    });
+    expect(codedRefusal(line)).toEqual({ line, before: '' });
+    // A warning Node printed as the helper exited comes after it.
+    expect(
+      codedRefusal(
+        `git said this\n${line}\n(node:1) Warning: late\n(Use \`node --trace-warnings ...\` to show where the warning was created)\n`,
+      ),
+    ).toEqual({
+      line,
+      before:
+        'git said this\n(node:1) Warning: late\n(Use `node --trace-warnings ...` to show where the warning was created)',
+    });
+    // `--trace-warnings` (a user's NODE_OPTIONS) adds the warning's frames.
+    expect(
+      codedRefusal(
+        `${line}\n(node:1) Warning: late\n    at emitWarning (node:internal/process/warning:1:1)\n    at process.<anonymous> (x.js:2:2)\n`,
+      )?.line,
+    ).toBe(line);
+    // A line a hook printed before the helper crashed is not its refusal.
+    expect(
+      codedRefusal(
+        `${JSON.stringify({ refused: 'pr_closed', next: 'stop', message: 'hook' })}\nAn unexpected critical error occurred:\nError: boom\n    at x (y.js:1:1)\n`,
+      ),
+    ).toBeNull();
+    // A code with no step, a step with no code, other JSON, or a stack:
+    // the old form, reported.
+    for (const stderr of [
+      JSON.stringify({ refused: 'busy' }),
+      JSON.stringify({ next: 'retry' }),
+      JSON.stringify({ refused: 1, next: 'retry' }),
+      'null',
+      '[1]',
+      'Error: no round of PR #12 has a fix to start\n    at runFixStart (fix.js:1:1)',
+      '',
+    ]) {
+      expect(codedRefusal(stderr)).toBeNull();
+    }
+  });
+
+  it('reads the longest coded line a helper prints from the stderr tail it keeps', () => {
+    // packages/cli/src/commands/autofix-pr/refusal.ts keeps a message to
+    // 8,000 characters as JSON (MAX_REFUSAL_MESSAGE): its line, with the keys.
+    const line = JSON.stringify({
+      refused: 'push_failed',
+      next: 'needs_human',
+      message: 'x'.repeat(8000 - 2),
+    });
+    const stderr = `${'remote: progress\n'.repeat(4000)}${line}\n`;
+    expect(stderr.length).toBeGreaterThan(STDERR_CAP_CHARS);
+    // What the runner keeps of it.
+    expect(codedRefusal(stderr.slice(-STDERR_CAP_CHARS))?.line).toBe(line);
+    expect(line.length).toBeLessThan(STDERR_CAP_CHARS / 2);
+  });
+
+  it('reads no coded line from a helper that did not exit 1', async () => {
+    vi.stubEnv('FAKE_AUTOFIX_MODE', 'crash-after-coded');
+    const result = await invocation({ command: 'sync', pr: 12 }).execute(
+      signal(),
+    );
+    expect(result.error?.message).toMatch(
+      /^autofix-pr sync refused \(exit 2\)\./,
+    );
+  });
+
+  // Node flushes a warning raised as the helper refuses after its coded
+  // line, and a warning's text may run over several lines: the helper runs
+  // with Node's warnings off, whatever this process has.
+  it('reads the coded line of a helper that raised a warning as it refused', async () => {
+    vi.stubEnv('FAKE_AUTOFIX_MODE', 'warn-after-coded');
+    vi.stubEnv('NODE_NO_WARNINGS', '0');
+    const line = JSON.stringify({
+      refused: 'not_prepared',
+      next: 'end_task',
+      message: 'PR #12 is not prepared here',
+    });
+    // The fake, run with warnings on, prints the warning after the line.
+    const direct = spawnSync(
+      process.execPath,
+      [process.env['QWEN_CODE_CLI']!, 'autofix-pr', 'sync'],
+      { env: process.env, encoding: 'utf8' },
+    );
+    expect(direct.status).toBe(1);
+    expect(direct.stderr).toMatch(
+      /^\{.*\}\n\(node:\d+\) Warning: disk quota low: prune\.\n run: git gc/,
+    );
+    expect(codedRefusal(direct.stderr)).toBeNull();
+    const result = await invocation({ command: 'sync', pr: 12 }).execute(
+      signal(),
+    );
+    expect(result.error?.message).toBe(`autofix-pr sync refused: ${line}`);
+  });
+
+  it('puts a coded refusal first, verbatim, with what the helper printed before it', async () => {
+    vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse-coded');
+    const result = await invocation({ command: 'sync', pr: 12 }).execute(
+      signal(),
+    );
+    expect(result.error?.message).toBe(
+      [
+        `autofix-pr sync refused: ${JSON.stringify({ refused: 'busy', next: 'retry', message: 'another autofix-pr helper is working on PR #12' })}`,
+        'Error: gh said something first',
+      ].join('\n'),
+    );
+    expect(result.llmContent).toBe(result.error?.message);
+  });
+
   it("returns a refusal with the helper's message", async () => {
     vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse');
     const result = await invocation({ command: 'sync', pr: 12 }).execute(
@@ -882,6 +1129,126 @@ describe('running a helper', () => {
     expect(confirmedWatch('session-b', 12)).toBeUndefined();
     await invocation({ command: 'cleanup', pr: 12 }).execute(signal());
     expect(confirmedWatch('session-a', 12)).toBeUndefined();
+  });
+
+  it('forgets a confirmed watch when status or a helper shows it is gone', async () => {
+    await prepare();
+    expect(confirmedWatch('session-a', 12)).toBeDefined();
+
+    // `status` sees the watch taken over by another session.
+    vi.stubEnv('FAKE_STATUS', status({ thisSession: false }));
+    const taken = JSON.parse(
+      String(
+        (await invocation({ command: 'status' }).execute(signal())).llmContent,
+      ),
+    );
+    expect(taken.watches[0].preparedHere).toBe(false);
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+
+    // `status` sees an empty watch list with no unreadable entries.
+    await prepare();
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        now: new Date().toISOString(),
+        watches: [],
+        unreadable: [],
+      }),
+    );
+    await invocation({ command: 'status', pr: 12 }).execute(signal());
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+
+    // Unreadable entries prevent clearing on a transient I/O failure.
+    await prepare();
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        now: new Date().toISOString(),
+        watches: [],
+        unreadable: [{ file: 'autofix-pr-12-state.json', error: 'EACCES' }],
+      }),
+    );
+    await invocation({ command: 'status', pr: 12 }).execute(signal());
+    expect(confirmedWatch('session-a', 12)).toBeDefined();
+
+    // A bare `status` (no `pr`) sweeps every confirmed watch of this root.
+    await prepare();
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        now: new Date().toISOString(),
+        watches: [],
+        unreadable: [],
+      }),
+    );
+    await invocation({ command: 'status' }).execute(signal());
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+
+    // An ended watch is dropped even while it still lists as this session's.
+    await prepare();
+    vi.stubEnv(
+      'FAKE_STATUS',
+      status({ ended: { at: new Date().toISOString(), reason: 'merged' } }),
+    );
+    const endedReport = JSON.parse(
+      String(
+        (await invocation({ command: 'status', pr: 12 }).execute(signal()))
+          .llmContent,
+      ),
+    );
+    expect(endedReport.watches[0].preparedHere).toBe(false);
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+
+    // Codes that do NOT prove loss keep the grant: `pr_closed` so cleanup can
+    // still run confirmed, `task_replaced` so an ordinary same-session
+    // reschedule does not revoke the watch mid-round.
+    for (const code of ['pr_closed', 'task_replaced'] as const) {
+      vi.stubEnv('FAKE_AUTOFIX_MODE', '');
+      await prepare();
+      vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse-code');
+      vi.stubEnv('FAKE_REFUSE_CODE', code);
+      await invocation({ command: 'snapshot', pr: 12 }).execute(signal());
+      expect(confirmedWatch('session-a', 12)).toBeDefined();
+    }
+
+    for (const code of [
+      'not_prepared',
+      'watch_stopped',
+      'watched_elsewhere',
+    ] as const) {
+      vi.stubEnv('FAKE_AUTOFIX_MODE', '');
+      await prepare();
+      vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse-code');
+      vi.stubEnv('FAKE_REFUSE_CODE', code);
+      await invocation({ command: 'snapshot', pr: 12 }).execute(signal());
+      expect(confirmedWatch('session-a', 12)).toBeUndefined();
+    }
+  });
+
+  it('keeps another PR of the same root when a scoped status lists no watches', async () => {
+    await prepare();
+    recordConfirmedWatch('session-a', {
+      pr: 13,
+      repo: 'o/r',
+      host: null,
+      targetDir: dir,
+      preparedAt: PREPARED_AT,
+      worktree: path.join(dir, '.qwen', 'tmp', 'autofix-pr-13'),
+      authorCanPush: true,
+    });
+    vi.stubEnv(
+      'FAKE_STATUS',
+      JSON.stringify({
+        now: new Date().toISOString(),
+        watches: [],
+        unreadable: [],
+      }),
+    );
+
+    await invocation({ command: 'status', pr: 12 }).execute(signal());
+
+    expect(confirmedWatch('session-a', 12)).toBeUndefined();
+    expect(confirmedWatch('session-a', 13)).toBeDefined();
   });
 
   it('marks in status the watches this session prepared here', async () => {
@@ -948,20 +1315,24 @@ describe('unattended', () => {
 
   it("grants the prepared watch's worktree once the user confirms, checked again at launch", async () => {
     await prepare();
+    const log = path.join(tmpRoot, 'unattended-calls.log');
+    vi.stubEnv('FAKE_LOG', log);
     const result = await confirmAndRun();
     expect(result.error).toBeUndefined();
     expect(await granted()).toBe(true);
     expect(await granted('session-b')).toBe(false);
+    // Neither `unattended` nor launch-time grant re-checks spawn a status CLI.
+    expect(fs.existsSync(log)).toBe(false);
     // Taken over meanwhile: the next launch asks, and so do the ones after.
-    vi.stubEnv('FAKE_STATUS', status({ thisSession: false }));
+    writeWatchState({ sessionId: 'session-other' });
     expect(await granted()).toBe(false);
-    vi.stubEnv('FAKE_STATUS', status());
+    writeWatchState();
     expect(await granted()).toBe(false);
   });
 
   it('compares the repository without case', async () => {
     await prepare();
-    vi.stubEnv('FAKE_STATUS', status({ repo: 'O/R' }));
+    writeWatchState({ owner: 'O', repo: 'R' });
     expect((await confirmAndRun()).error).toBeUndefined();
   });
 
@@ -994,17 +1365,14 @@ describe('unattended', () => {
   it('ends when the watch was prepared again in another process', async () => {
     await prepare();
     await confirmAndRun();
-    vi.stubEnv(
-      'FAKE_STATUS',
-      status({ preparedAt: '2026-10-25T11:00:00.000Z' }),
-    );
+    writeWatchState({ preparedAt: '2026-10-25T11:00:00.000Z' });
     expect(await granted()).toBe(false);
   });
 
   it('matches the worktree by its real path', async () => {
     await prepare();
     await confirmAndRun();
-    const link = path.join(dir, 'link');
+    const link = path.join(tmpRoot, 'link');
     fs.symlinkSync(worktree, link, 'dir');
     expect(await granted('session-a', link)).toBe(true);
     expect(canonicalWorktreePath(link)).toBe(worktree);
@@ -1023,12 +1391,9 @@ describe('unattended', () => {
     expect(await granted()).toBe(true);
     // Recreated: another watch, which asks again.
     vi.stubEnv('FAKE_PREPARED_AT', '2026-10-25T11:00:00.000Z');
-    vi.stubEnv(
-      'FAKE_STATUS',
-      status({ preparedAt: '2026-10-25T11:00:00.000Z' }),
-    );
+    writeWatchState({ preparedAt: '2026-10-25T11:00:00.000Z' });
     await prepare();
-    // Revoked by the prepare itself, though status now lists the new watch.
+    // Revoked by the prepare itself, though disk state now lists the new watch.
     expect(await granted()).toBe(false);
     await confirmAndRun();
     expect(await granted()).toBe(true);
@@ -1062,9 +1427,18 @@ describe('unattended', () => {
     expect(await granted()).toBe(false);
   });
 
-  it('refuses an in-place watch: its fixes always run attended', async () => {
+  it('refuses an in-place watch: its fixes always run attended, even when scheduled', async () => {
+    vi.stubEnv('FAKE_IN_PLACE', '1');
+    vi.stubEnv('FAKE_WORKTREE', dir);
+    writeWatchState({ inPlace: true, worktreePath: dir });
     await prepare();
-    vi.stubEnv('FAKE_STATUS', status({ inPlace: true }));
+    const scheduled = await invocation({
+      command: 'schedule',
+      pr: 12,
+      every: 5,
+    }).execute(signal());
+    expect(scheduled.error).toBeUndefined();
+    expect(watchTask('session-a', 12)).toMatchObject({ task: 'feedc0ffee12' });
     const result = await confirmAndRun();
     expect(result.error?.message).toMatch(/in-place watch/);
     expect(await granted()).toBe(false);
@@ -1077,20 +1451,41 @@ describe('unattended', () => {
     expect(result.error?.message).toMatch(/cannot push/);
   });
 
-  it.each<[string, Record<string, unknown>, RegExp]>([
-    ['another session owns it', { thisSession: false }, /another session/],
-    ['it was ended', { ended: { at: 'x', reason: 'stop' } }, /was ended/],
-    ['its worktree is gone', { worktreeExists: false }, /not the one prepared/],
+  it.each<[string, () => void, RegExp]>([
     [
-      'its worktree moved',
-      { worktreePath: path.join(os.tmpdir(), 'elsewhere') },
+      'another session owns it',
+      () => writeWatchState({ sessionId: 'session-other' }),
+      /another session/,
+    ],
+    [
+      'it was ended',
+      () => writeWatchState({ ended: { at: 'x', reason: 'stop' } }),
+      /was ended/,
+    ],
+    [
+      'its worktree is gone',
+      () => fs.rmSync(worktree, { recursive: true, force: true }),
       /not the one prepared/,
     ],
-    ['it is another PR', { pr: 13 }, /has no watch/],
-    ['it is a PR of another repository', { repo: 'fork/r' }, /has no watch/],
-  ])('refuses when %s', async (_, watch, reason) => {
+    [
+      'its worktree moved',
+      () =>
+        writeWatchState({ worktreePath: path.join(os.tmpdir(), 'elsewhere') }),
+      /not the one prepared/,
+    ],
+    [
+      'it is another PR',
+      () => writeWatchState({ prNumber: 13 }),
+      /another PR|invalid/,
+    ],
+    [
+      'it is a PR of another repository',
+      () => writeWatchState({ owner: 'fork', repo: 'r' }),
+      /has no watch/,
+    ],
+  ])('refuses when %s', async (_, mutate, reason) => {
     await prepare();
-    vi.stubEnv('FAKE_STATUS', status(watch));
+    mutate();
     const result = await confirmAndRun();
     expect(result.error?.message).toMatch(reason);
     expect(await granted()).toBe(false);
@@ -1229,6 +1624,37 @@ describe('background fixes', () => {
     expect(watchTask('session-a', 12)).toEqual({
       task: 'feedc0ffee12',
       reply: false,
+      resolve: true,
+      instructions: 'keep the API',
+    });
+  });
+
+  it('propagates resolve: false from schedule through recordTask, followUp, and fix-end', async () => {
+    vi.stubEnv('FAKE_RESOLVE', '0');
+    await granted();
+    expect(watchTask('session-a', 12)).toEqual({
+      task: 'feedc0ffee12',
+      reply: false,
+      resolve: false,
+      instructions: 'keep the API',
+    });
+    const fix = await launched();
+    expect(fix.followUp()?.split('\n').at(-1)).toBe(
+      `after-fix o/r#12 --task feedc0ffee12 --attempt ${fix.attempt} --no-reply --no-resolve -- keep the API`,
+    );
+    fix.end({ status: 'completed', report: '{"verified":true}' });
+    const claiming = run({
+      command: 'fix-end',
+      pr: 12,
+      task: 'feedc0ffee12',
+      attempt: fix.attempt,
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    const ended = JSON.parse((await claiming).llmContent as string);
+    expect(ended.watch).toEqual({
+      task: 'feedc0ffee12',
+      reply: false,
+      resolve: false,
       instructions: 'keep the API',
     });
   });
@@ -1259,6 +1685,16 @@ describe('background fixes', () => {
     ).rejects.toThrow(
       // The last line naming an error: what `gh` printed first is not it.
       /^autofix-pr fix-start refused: no round of PR #12 has a fix to start$/,
+    );
+  });
+
+  it("names a helper's coded refusal when the background launch is refused", async () => {
+    await granted();
+    vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse-coded');
+    await expect(
+      openBackgroundFix('session-a', worktree, signal()),
+    ).rejects.toThrow(
+      `autofix-pr fix-start refused: ${JSON.stringify({ refused: 'busy', next: 'retry', message: 'another autofix-pr helper is working on PR #12' })}`,
     );
   });
 
@@ -1331,11 +1767,12 @@ describe('background fixes', () => {
       watch: {
         task: 'feedc0ffee12',
         reply: false,
+        resolve: true,
         instructions: 'keep the API',
       },
     });
     expect(log().at(-1)).toBe(
-      `fix-end 12 --task=feedc0ffee12 --attempt=${fix.attempt}`,
+      `fix-end 12 --task=feedc0ffee12 --attempt=${fix.attempt} --outcome=completed`,
     );
     expect(backgroundFixOf('session-a', 12)).toBeUndefined();
     expect((await run(claim)).error?.message).toMatch(
@@ -1562,7 +1999,7 @@ describe('background fixes', () => {
   it('claims under the task this session scheduled, whatever the turn copied', async () => {
     await granted();
     const fix = await launched();
-    fix.end({ status: 'completed', report: '' });
+    fix.end({ status: 'failed', report: 'private failure details' });
     fix.bodySettled();
     expect(
       (
@@ -1575,7 +2012,7 @@ describe('background fixes', () => {
       ).error,
     ).toBeUndefined();
     expect(log().at(-1)).toBe(
-      `fix-end 12 --task=feedc0ffee12 --attempt=${fix.attempt}`,
+      `fix-end 12 --task=feedc0ffee12 --attempt=${fix.attempt} --outcome=failed`,
     );
   });
 
@@ -1832,7 +2269,7 @@ describe('background fixes', () => {
       expect(fix.done).toBe(false);
     });
 
-    it('waits for a claim until 40 minutes after it opened, however late the agent ended', async () => {
+    it('waits for a claim until 250 minutes after it opened, however late the agent ended', async () => {
       writeMarker(fix.attempt);
       await vi.advanceTimersByTimeAsync(FIX_CLAIM_DEADLINE_MS - 60_000);
       fix.end({ status: 'completed', report: 'done' });
@@ -1965,6 +2402,80 @@ describe('background fixes', () => {
       expect(argsOf(instructed)).toBe(
         `after-fix o/r#12 --task feedc0ffee12 --attempt ${instructed.attempt} -- keep the API`,
       );
+      const noResolve = new BackgroundFix(
+        'session-c',
+        12,
+        'o/r',
+        worktree,
+        {
+          task: 'feedc0ffee12',
+          reply: true,
+          resolve: false,
+          instructions: 'keep the API',
+        },
+        {
+          pr: 12,
+          worktree,
+          check: async () => true,
+          open: async () => ({ task: 'feedc0ffee12' }),
+          close: async () => {},
+        },
+      );
+      expect(argsOf(noResolve)).toBe(
+        `after-fix o/r#12 --task feedc0ffee12 --attempt ${noResolve.attempt} --no-resolve -- keep the API`,
+      );
     });
+  });
+});
+
+describe('autofixPrArgs job_ids', () => {
+  it('dedupes job_ids in order into --job-ids, omits empty arrays, and rejects invalid entries', () => {
+    expect(
+      autofixPrArgs({
+        command: 'ci-log',
+        pr: 12,
+        run_id: '456',
+        job_ids: [101, 202, 101, 303],
+      }),
+    ).toEqual(['ci-log', '12', '456', '--job-ids=101,202,303']);
+    expect(
+      autofixPrArgs({
+        command: 'ci-log',
+        pr: 12,
+        run_id: '456',
+        job_ids: [],
+      }),
+    ).toEqual(['ci-log', '12', '456']);
+    expect(() =>
+      autofixPrArgs({
+        command: 'ci-log',
+        pr: 12,
+        run_id: '456',
+        job_ids: ['--evil' as never],
+      }),
+    ).toThrow(/invalid job_id/);
+  });
+
+  it('caps distinct ids, so repeats of one job do not refuse a set the CLI accepts', () => {
+    // 60 failed checks over 55 jobs: 101 entries, one fetch set.
+    const entries = Array.from({ length: 101 }, (_, i) => (i % 55) + 1);
+    const params: AutofixPrParams = {
+      command: 'ci-log',
+      pr: 12,
+      run_id: '456',
+      job_ids: entries,
+    };
+    expect(validateAutofixPrParams(params)).toBeNull();
+    const serialized = autofixPrArgs(params).at(-1)!;
+    expect(serialized.startsWith('--job-ids=')).toBe(true);
+    expect(serialized.slice('--job-ids='.length).split(',')).toHaveLength(55);
+
+    // 101 distinct jobs are still refused by both layers.
+    expect(
+      validateAutofixPrParams({
+        ...params,
+        job_ids: Array.from({ length: 101 }, (_, i) => i + 1),
+      }),
+    ).toMatch(/at most 100/);
   });
 });

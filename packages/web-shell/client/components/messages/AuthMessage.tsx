@@ -8,6 +8,8 @@ import {
 } from 'react';
 import {
   useDaemonSessionOwnerGuard,
+  useActions,
+  useConnection,
   useWorkspaceActions,
   type DaemonAuthProviderBaseUrlOption,
   type DaemonAuthProviderCatalog,
@@ -16,6 +18,9 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
+import { isDesktopShell, openExternalUrl } from '../../utils/externalOpen';
+import { QwenSubscriptionFlow } from './QwenSubscriptionPanel';
+import { DialogShell } from '../dialogs/DialogShell';
 import { Checkbox } from '../ui/checkbox';
 import {
   Field,
@@ -35,6 +40,7 @@ import {
 import { isVoiceModelId } from '../../voice/voiceModels';
 import { Switch } from '../ui/switch';
 import styles from './AuthMessage.module.css';
+import { QwenSubscriptionEntry } from './QwenSubscriptionEntry';
 
 const TOS_PRIVACY_URL =
   'https://qwenlm.github.io/qwen-code-docs/en/users/support/tos-privacy/';
@@ -54,8 +60,18 @@ type AuthStep =
   | 'advancedConfig';
 
 interface AuthMessageProps {
+  dialog?: boolean;
+  standalone?: boolean;
   allowAdd?: boolean;
   onMessage: (text: string, type?: 'status' | 'error') => void;
+  onModelActivated?: (modelId: string) => void;
+  onChatProviderConfigured?: () => void;
+  getWorkspaceCwd?: () => string | undefined;
+  activateSessionSubscriptionModel: (
+    workspaceCwd: string | undefined,
+    sessionId: string,
+    modelId: string,
+  ) => Promise<void>;
   onClose: () => void;
 }
 
@@ -146,8 +162,14 @@ function normalizeModelIds(value: string): string[] {
 
 export function AuthMessage({
   onMessage,
+  onModelActivated,
+  onChatProviderConfigured,
+  getWorkspaceCwd,
+  activateSessionSubscriptionModel,
   onClose,
   allowAdd = true,
+  dialog = false,
+  standalone = false,
 }: AuthMessageProps) {
   const allowAddRef = useRef(allowAdd);
   allowAddRef.current = allowAdd;
@@ -155,17 +177,77 @@ export function AuthMessage({
   const fieldId = useId();
   const openExternalLink = useExternalLinkOpener();
   const workspaceActions = useWorkspaceActions();
+  const sessionActions = useActions();
+  const connection = useConnection();
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
+  const connectionRef = useRef(connection);
+  connectionRef.current = connection;
   const ownerRef = useRef(sessionOwnerGuard.capture());
   const ownerChanged = !ownerRef.current.isCurrent();
   if (ownerChanged) ownerRef.current = sessionOwnerGuard.capture();
   const saveOperationRef = useRef(0);
+  const [catalog, setCatalog] = useState<DaemonAuthProviderCatalog>();
+  const [subscriptionTarget, setSubscriptionTarget] = useState<{
+    workspaceCwd: string | undefined;
+    sessionId: string | undefined;
+    sessionWorkspaceCwd: string | undefined;
+    standalone: boolean;
+  }>();
+  const getSubscriptionContext = useCallback(() => {
+    const current = connectionRef.current;
+    const workspaceCwd = standalone
+      ? undefined
+      : getWorkspaceCwd
+        ? getWorkspaceCwd()
+        : current.workspaceCwd;
+    const sessionId =
+      (standalone && current.sessionContext?.kind === 'standalone') ||
+      (!standalone && workspaceCwd === current.workspaceCwd)
+        ? current.sessionId
+        : undefined;
+    return {
+      workspaceCwd,
+      sessionId,
+      sessionWorkspaceCwd: sessionId ? current.workspaceCwd : undefined,
+      standalone,
+    };
+  }, [getWorkspaceCwd, standalone]);
+  const {
+    workspaceCwd: subscriptionWorkspace,
+    sessionId: subscriptionSession,
+    sessionWorkspaceCwd: subscriptionSessionWorkspace,
+  } = getSubscriptionContext();
+  const subscriptionTargetChanged =
+    subscriptionTarget !== undefined &&
+    (subscriptionTarget.workspaceCwd !== subscriptionWorkspace ||
+      subscriptionTarget.sessionId !== subscriptionSession ||
+      subscriptionTarget.sessionWorkspaceCwd !== subscriptionSessionWorkspace ||
+      subscriptionTarget.standalone !== standalone);
+  useEffect(() => {
+    if (subscriptionTargetChanged) setSubscriptionTarget(undefined);
+  }, [subscriptionTargetChanged]);
+  const startSubscription = useCallback(() => {
+    setSubscriptionTarget(getSubscriptionContext());
+  }, [getSubscriptionContext]);
+  const [subscriptionEnabled, setSubscriptionEnabled] = useState(false);
+  useEffect(() => {
+    const abort = new AbortController();
+    const owner = sessionOwnerGuard.capture();
+    setSubscriptionEnabled(false);
+    void workspaceActions
+      .getSubscriptionConfig({ signal: abort.signal })
+      .then((config) => {
+        if (!abort.signal.aborted && owner.isCurrent())
+          setSubscriptionEnabled(config.enabled);
+      })
+      .catch(() => undefined);
+    return () => abort.abort();
+  }, [workspaceActions, sessionOwnerGuard, ownerChanged]);
   const [view, setView] = useState<AuthView>('groups');
   const [groupIndex, setGroupIndex] = useState(0);
   const [providerIndex, setProviderIndex] = useState(0);
   const [setupBackView, setSetupBackView] = useState<AuthView>('providers');
   const [stepIndex, setStepIndex] = useState(0);
-  const [catalog, setCatalog] = useState<DaemonAuthProviderCatalog>();
   const [groupId, setGroupId] = useState<AuthGroupId>('qwencloud');
   const [provider, setProvider] = useState<DaemonAuthProviderDescriptor | null>(
     null,
@@ -186,7 +268,10 @@ export function AuthMessage({
   const [maxTokens, setMaxTokens] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<
+    string | { field: string; message: string } | null
+  >(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     workspaceActions
@@ -202,6 +287,8 @@ export function AuthMessage({
   }, [workspaceActions]);
 
   const groups = useMemo(() => catalog?.groups ?? [], [catalog]);
+  const hasSubscriptionEntry = allowAdd && subscriptionEnabled;
+  const groupOffset = hasSubscriptionEntry ? 1 : 0;
   const providers = useMemo(() => {
     const ids =
       groups.find((group: AuthGroup) => group.id === groupId)?.providerIds ??
@@ -240,13 +327,51 @@ export function AuthMessage({
     { value: 'responses', label: t('auth.api.responses') },
   ];
   const currentStep = steps[stepIndex] as AuthStep | undefined;
-  const shouldReview = provider?.showAdvancedConfig === true;
+  const customForm =
+    setupBackView === 'groups' &&
+    steps.includes('baseUrl') &&
+    !Array.isArray(provider?.baseUrl) &&
+    steps.includes('apiKey') &&
+    steps.includes('models');
+  const [expanded, setExpanded] = useState(false);
+  const formats = protocolOptions.flatMap(({ value, label }) =>
+    value === 'openai' && provider?.steps.includes('wireApi')
+      ? apiOptions.map((api) => ({
+          value: api.value,
+          label: `${label} · ${api.label}`,
+        }))
+      : [{ value, label }],
+  );
+  const format =
+    protocol === 'openai' && steps.includes('wireApi') ? wireApi : protocol;
+  const shouldReview = customForm || provider?.showAdvancedConfig === true;
   const isInputStep =
     currentStep === 'apiKey' ||
     currentStep === 'models' ||
     (currentStep === 'baseUrl' && !Array.isArray(provider?.baseUrl));
 
   const [optionIndex, setOptionIndex] = useState(0);
+
+  useEffect(() => {
+    const index =
+      view === 'groups'
+        ? groupIndex
+        : view === 'providers'
+          ? providerIndex
+          : optionIndex;
+    bodyRef.current
+      ?.querySelectorAll<HTMLButtonElement>('[data-web-shell-auth-option]')
+      [index]?.focus({ preventScroll: true });
+  }, [
+    view,
+    groupIndex,
+    providerIndex,
+    optionIndex,
+    currentStep,
+    loading,
+    hasSubscriptionEntry,
+    subscriptionTarget,
+  ]);
 
   useEffect(() => {
     if (currentStep === 'wireApi') {
@@ -266,6 +391,7 @@ export function AuthMessage({
       nextProvider: DaemonAuthProviderDescriptor,
       backView: AuthView = 'providers',
     ) => {
+      setExpanded(false);
       setProvider(nextProvider);
       setSetupBackView(backView);
       const nextProtocol =
@@ -318,7 +444,7 @@ export function AuthMessage({
         return;
       }
       setView('step');
-      setStepIndex(Math.max(0, steps.length - 1));
+      if (!customForm) setStepIndex(steps.length - 1);
       return;
     }
     if (stepIndex > 0) {
@@ -326,8 +452,12 @@ export function AuthMessage({
       setOptionIndex(0);
       return;
     }
+    if (customForm) {
+      setApiKey('');
+      setProvider(null);
+    }
     setView(setupBackView);
-  }, [onClose, setupBackView, stepIndex, steps.length, view]);
+  }, [customForm, onClose, setupBackView, stepIndex, steps.length, view]);
 
   const advancedConfig = useMemo<
     DaemonAuthProviderInstallRequest['advancedConfig']
@@ -372,6 +502,32 @@ export function AuthMessage({
     maxTokens,
   ]);
 
+  useEffect(() => {
+    if (!customForm) return;
+    const heading = document.getElementById(`${fieldId}-heading`);
+    heading?.scrollIntoView?.({ block: 'start' });
+    const target =
+      view === 'step'
+        ? bodyRef.current?.querySelector<HTMLElement>('[role="combobox"]')
+        : heading;
+    target?.focus();
+  }, [customForm, fieldId, view]);
+
+  const fail = useCallback(
+    (field: string, message: string) => {
+      if (customForm && !['baseUrl', 'apiKey', 'models'].includes(field))
+        setExpanded(true);
+      setError({ field, message });
+      return false;
+    },
+    [customForm],
+  );
+  useEffect(() => {
+    if (customForm && error && typeof error !== 'string') {
+      document.getElementById(`${fieldId}-${error.field}`)?.focus();
+    }
+  }, [customForm, error, fieldId]);
+
   const validateAdvanced = useCallback(() => {
     if (!steps.includes('advancedConfig')) return true;
     if (
@@ -380,8 +536,7 @@ export function AuthMessage({
         wireApi === 'responses' ||
         !normalizeModelIds(models).every(isVoiceModelId))
     ) {
-      setError(t('auth.purpose.voiceHint'));
-      return false;
+      return fail('purpose', t('auth.purpose.voiceHint'));
     }
     if (purpose === 'image') {
       try {
@@ -389,17 +544,22 @@ export function AuthMessage({
         if (url.protocol !== 'https:' || url.search || url.hash)
           throw new Error();
       } catch {
-        setError(t('auth.purpose.imageHint'));
-        return false;
+        return fail('purpose', t('auth.purpose.imageHint'));
       }
     }
-    for (const [value, label] of [
-      [contextWindow, 'auth.advanced.contextWindow'],
-      [purpose === 'chat' ? maxTokens : '', 'auth.advanced.maxTokens'],
+    for (const [key, value, label] of [
+      ['context', contextWindow, 'auth.advanced.contextWindow'],
+      [
+        'output',
+        purpose === 'chat' ? maxTokens : '',
+        'auth.advanced.maxTokens',
+      ],
     ]) {
       if (invalidTokenLimit(value)) {
-        setError(t('auth.advanced.tokenLimitInvalid', { field: t(label) }));
-        return false;
+        return fail(
+          key,
+          t('auth.advanced.tokenLimitInvalid', { field: t(label) }),
+        );
       }
     }
     if (
@@ -410,11 +570,11 @@ export function AuthMessage({
       !modalityAudio &&
       !modalityPdf
     ) {
-      setError(t('auth.advanced.modalitiesRequired'));
-      return false;
+      return fail('modality', t('auth.advanced.modalitiesRequired'));
     }
     return true;
   }, [
+    fail,
     purpose,
     protocol,
     wireApi,
@@ -452,12 +612,25 @@ export function AuthMessage({
         modelIds: normalizeModelIds(models),
         advancedConfig,
       })
-      .then((result) => {
+      .then(async (result) => {
         if (!isCurrent()) return;
+        let syncFailed = result.runtimeSync?.status === 'failed';
+        if (!syncFailed) {
+          try {
+            await sessionActions.refreshModels(undefined, {
+              reloadProviders: false,
+            });
+          } catch {
+            syncFailed = true;
+          }
+        }
+        if (!isCurrent()) return;
+        if (!syncFailed && purpose === 'chat') onChatProviderConfigured?.();
+        const message = purpose === 'chat' ? t('auth.saved') : result.message;
         onMessage(
-          result.runtimeSync?.status === 'failed'
-            ? `${result.message}\n\n${t('settings.models.runtimeSyncFailed')}`
-            : result.message,
+          syncFailed
+            ? `${message}\n\n${t('settings.models.runtimeSyncFailed')}`
+            : message,
         );
         onClose();
       })
@@ -477,40 +650,48 @@ export function AuthMessage({
     advancedConfig,
     validateAdvanced,
     models,
+    onChatProviderConfigured,
     onClose,
     onMessage,
     protocol,
     provider,
+    purpose,
     saving,
+    sessionActions,
     t,
     workspaceActions,
   ]);
 
   const goNext = useCallback(() => {
     if (!provider || saving) return;
-    if (currentStep === 'baseUrl') {
-      const effective = baseUrl.trim() || defaultBaseUrl(protocol, wireApi);
-      if (!effective) {
-        setError(t('auth.baseUrlRequired'));
-        return;
-      }
-      if (!/^https?:\/\//i.test(effective)) {
-        setError(t('auth.baseUrlInvalid'));
-        return;
+    if (customForm || currentStep === 'baseUrl') {
+      const effective =
+        baseUrl.trim() || (customForm ? '' : defaultBaseUrl(protocol, wireApi));
+      if (!effective) return fail('baseUrl', t('auth.baseUrlRequired'));
+      try {
+        if (!/^https?:\/\//i.test(effective)) throw new Error();
+        if (customForm) {
+          const url = new URL(effective);
+          if (url.username || url.password) throw new Error();
+        }
+      } catch {
+        return fail('baseUrl', t('auth.baseUrlInvalid'));
       }
       if (!baseUrl.trim()) setBaseUrl(effective);
     }
-    if (currentStep === 'apiKey' && apiKey.trim().length === 0) {
-      setError(t('auth.apiKeyRequired'));
-      return;
+    if ((customForm || currentStep === 'apiKey') && !apiKey.trim()) {
+      return fail('apiKey', t('auth.apiKeyRequired'));
     }
-    if (currentStep === 'models' && normalizeModelIds(models).length === 0) {
-      setError(t('auth.modelsRequired'));
-      return;
+    if (
+      (customForm || currentStep === 'models') &&
+      !normalizeModelIds(models).length
+    ) {
+      return fail('models', t('auth.modelsRequired'));
     }
-    if (currentStep === 'advancedConfig' && !validateAdvanced()) return;
+    if ((customForm || currentStep === 'advancedConfig') && !validateAdvanced())
+      return;
     setError(null);
-    if (stepIndex >= steps.length - 1) {
+    if (customForm || stepIndex >= steps.length - 1) {
       if (shouldReview) {
         setView('review');
       } else {
@@ -525,6 +706,8 @@ export function AuthMessage({
     apiKey,
     baseUrl,
     currentStep,
+    customForm,
+    fail,
     models,
     saving,
     validateAdvanced,
@@ -539,7 +722,11 @@ export function AuthMessage({
 
   const activate = useCallback(() => {
     if (view === 'groups') {
-      const group = groups[groupIndex];
+      if (hasSubscriptionEntry && groupIndex === 0) {
+        startSubscription();
+        return;
+      }
+      const group = groups[groupIndex - groupOffset];
       if (!group) return;
       if (group.id === 'custom') {
         const customProvider = group.providerIds
@@ -610,6 +797,9 @@ export function AuthMessage({
     currentStep,
     catalog,
     goNext,
+    hasSubscriptionEntry,
+    startSubscription,
+    groupOffset,
     groupIndex,
     groups,
     optionIndex,
@@ -715,8 +905,10 @@ export function AuthMessage({
         <button
           type="button"
           key={option.value}
+          data-web-shell-auth-option
           disabled={saving}
           className={`${styles.option} ${selected === index ? styles.optionActive : ''}`}
+          onFocus={() => onSelect(index)}
           onClick={() => {
             onSelect(index);
             activateAtIndex(index);
@@ -733,15 +925,15 @@ export function AuthMessage({
     </div>
   );
 
-  const renderStep = () => {
-    if (!provider || !currentStep) return null;
-    if (currentStep === 'protocol') {
+  const renderStep = (step: AuthStep | undefined) => {
+    if (!provider || !step) return null;
+    if (step === 'protocol') {
       return renderOptions(protocolOptions, optionIndex, setOptionIndex);
     }
-    if (currentStep === 'wireApi') {
+    if (step === 'wireApi') {
       return renderOptions(apiOptions, optionIndex, setOptionIndex);
     }
-    if (currentStep === 'baseUrl') {
+    if (step === 'baseUrl') {
       if (Array.isArray(provider.baseUrl)) {
         return renderOptions(
           provider.baseUrl.map((option: DaemonAuthProviderBaseUrlOption) => ({
@@ -755,8 +947,12 @@ export function AuthMessage({
       }
       return (
         <>
-          <div className={styles.text}>{t('auth.baseUrlPrompt')}</div>
+          {!customForm && (
+            <div className={styles.text}>{t('auth.baseUrlPrompt')}</div>
+          )}
           <input
+            id={`${fieldId}-${step}`}
+            aria-invalid={typeof error === 'object' && error?.field === step}
             className={styles.input}
             value={baseUrl}
             aria-label={t('auth.step.baseUrl')}
@@ -773,7 +969,7 @@ export function AuthMessage({
                 goNext();
               }
             }}
-            autoFocus
+            autoFocus={!customForm}
           />
           {provider.documentationUrl && (
             <a
@@ -791,7 +987,7 @@ export function AuthMessage({
         </>
       );
     }
-    if (currentStep === 'apiKey') {
+    if (step === 'apiKey') {
       return (
         <>
           {provider.documentationUrl && (
@@ -808,6 +1004,8 @@ export function AuthMessage({
             </a>
           )}
           <input
+            id={`${fieldId}-${step}`}
+            aria-invalid={typeof error === 'object' && error?.field === step}
             className={styles.input}
             type="password"
             value={apiKey}
@@ -828,12 +1026,12 @@ export function AuthMessage({
                 goNext();
               }
             }}
-            autoFocus
+            autoFocus={!customForm}
           />
         </>
       );
     }
-    if (currentStep === 'models') {
+    if (step === 'models') {
       const defaultIds = modelIds(provider);
       return (
         <>
@@ -843,6 +1041,8 @@ export function AuthMessage({
             </div>
           )}
           <input
+            id={`${fieldId}-${step}`}
+            aria-invalid={typeof error === 'object' && error?.field === step}
             className={styles.input}
             value={models}
             aria-label={t('auth.step.models')}
@@ -859,7 +1059,7 @@ export function AuthMessage({
                 goNext();
               }
             }}
-            autoFocus
+            autoFocus={!customForm}
           />
         </>
       );
@@ -1134,14 +1334,24 @@ export function AuthMessage({
     if (view === 'groups') {
       return (
         <>
+          {hasSubscriptionEntry && (
+            <QwenSubscriptionEntry
+              selected={groupIndex === 0}
+              onFocus={() => setGroupIndex(0)}
+              onClick={() => {
+                setGroupIndex(0);
+                startSubscription();
+              }}
+            />
+          )}
           {renderOptions(
             groups.map((group: AuthGroup) => ({
               value: group.id,
               label: t(group.label),
               description: t(group.description),
             })),
-            groupIndex,
-            setGroupIndex,
+            groupIndex - groupOffset,
+            (index) => setGroupIndex(index + groupOffset),
           )}
           <div className={styles.terms}>
             <div>{t('auth.termsTitle')}:</div>
@@ -1169,7 +1379,65 @@ export function AuthMessage({
         setProviderIndex,
       );
     }
-    if (view === 'step') return renderStep();
+    if (view === 'step') {
+      if (!customForm || !provider) return renderStep(currentStep);
+      return (
+        <div className="grid min-w-0 gap-3 font-sans">
+          <Select
+            value={format}
+            onValueChange={(value) => {
+              const api = apiOptions.find((option) => option.value === value);
+              const nextProtocol = api ? 'openai' : value;
+              if (
+                !provider.baseUrl &&
+                baseUrl === defaultBaseUrl(protocol, wireApi)
+              ) {
+                setBaseUrl(defaultBaseUrl(nextProtocol, api?.value));
+              }
+              setProtocol(nextProtocol);
+              setWireApi(api?.value ?? 'chat-completions');
+              setError(null);
+            }}
+          >
+            <SelectTrigger
+              className="w-full min-w-0 min-h-10"
+              aria-label={t('auth.format')}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {formats.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {(['baseUrl', 'apiKey', 'models'] as const).map((step) => (
+            <div key={step} className="min-w-0">
+              <FieldLabel htmlFor={`${fieldId}-${step}`}>
+                {titleForStep(step, provider, t)}
+              </FieldLabel>
+              {renderStep(step)}
+            </div>
+          ))}
+          {steps.includes('advancedConfig') && (
+            <>
+              <button
+                type="button"
+                className="min-h-10 text-start text-muted-foreground"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(!expanded)}
+              >
+                <span aria-hidden="true">{expanded ? '▾' : '▸'} </span>
+                {t('auth.optionalAdvanced')}
+              </button>
+              {expanded && renderStep('advancedConfig')}
+            </>
+          )}
+        </div>
+      );
+    }
     return (
       <>
         <div className={styles.text}>{t('auth.reviewText')}</div>
@@ -1198,35 +1466,220 @@ export function AuthMessage({
       save();
       return;
     }
-    if (isInputStep || currentStep === 'advancedConfig') {
+    if (
+      view === 'step' &&
+      (customForm || isInputStep || currentStep === 'advancedConfig')
+    ) {
       goNext();
       return;
     }
     activate();
   };
 
-  return (
-    <div className={styles.panel}>
-      <div className={styles.steps}>
-        {stepItems.map((label, index) => {
-          const stepNumber = index + 1;
-          return (
-            <div
-              key={`${stepNumber}:${label}`}
-              className={`${styles.stepPill} ${
-                stepNumber === activeStep ? styles.stepPillActive : ''
-              } ${stepNumber < activeStep ? styles.stepPillDone : ''}`}
-            >
-              <span className={styles.stepNumber}>{stepNumber}</span>
-              <span className={styles.stepLabel}>{label}</span>
-            </div>
+  if (subscriptionTarget && !subscriptionTargetChanged)
+    return (
+      <QwenSubscriptionFlow
+        dialog={dialog}
+        desktopSuccess={dialog && isDesktopShell()}
+        transport={workspaceActions}
+        onActivate={async (signal, onSettingsSaved) => {
+          const { workspaceCwd, sessionId, sessionWorkspaceCwd, standalone } =
+            subscriptionTarget;
+          const assertTarget = () => {
+            signal.throwIfAborted();
+            const current = getSubscriptionContext();
+            if (
+              current.workspaceCwd !== workspaceCwd ||
+              current.sessionId !== sessionId ||
+              current.sessionWorkspaceCwd !== sessionWorkspaceCwd ||
+              current.standalone !== standalone
+            )
+              throw new DOMException(
+                'Subscription target changed.',
+                'AbortError',
+              );
+          };
+          assertTarget();
+          const desktop = isDesktopShell();
+          if (standalone) {
+            const { modelId, runtimeSync } =
+              await workspaceActions.getSubscriptionDefaultModel({
+                signal,
+                ...(desktop ? { settingsScope: 'provider' } : {}),
+              });
+            assertTarget();
+            if (desktop) {
+              onSettingsSaved();
+              if (runtimeSync?.status === 'failed')
+                throw new Error('Subscription runtime activation failed.');
+            }
+            const selector = `${modelId}(qwen-subscription)`;
+            if (sessionId) {
+              await activateSessionSubscriptionModel(
+                sessionWorkspaceCwd,
+                sessionId,
+                selector,
+              );
+              assertTarget();
+            } else {
+              onModelActivated?.(selector);
+            }
+            return modelId;
+          }
+          if (!workspaceCwd)
+            throw new Error('Subscription activation requires a workspace.');
+          const result = await workspaceActions.activateSubscription({
+            workspaceCwd,
+            signal,
+            ...(desktop ? { settingsScope: 'provider' } : {}),
+          });
+          assertTarget();
+          onSettingsSaved();
+          if (result.runtimeSync.status === 'failed')
+            throw new Error('Subscription runtime activation failed.');
+          const modelId = `${result.modelId}(qwen-subscription)`;
+          if (sessionId) {
+            await activateSessionSubscriptionModel(
+              sessionWorkspaceCwd,
+              sessionId,
+              modelId,
+            );
+            assertTarget();
+            return result.modelId;
+          }
+          if (
+            connectionRef.current.status === 'connected' &&
+            connectionRef.current.workspaceCwd === workspaceCwd
+          ) {
+            await sessionActions.refreshModels(
+              (target) => {
+                if (target.sessionId || target.workspaceCwd !== workspaceCwd)
+                  throw new Error('Workspace changed.');
+              },
+              { reloadProviders: false },
+            );
+            assertTarget();
+          }
+          onModelActivated?.(modelId);
+          return result.modelId;
+        }}
+        onActivated={(message) => {
+          if (message) onMessage(message);
+          onClose();
+        }}
+        onModelsUnavailable={onClose}
+        onClose={() => setSubscriptionTarget(undefined)}
+        onOtherProviders={() => {
+          setSubscriptionTarget(undefined);
+          setView('groups');
+        }}
+        onOpenExternal={(url) => {
+          if (isDesktopShell()) {
+            return openExternalUrl(url);
+          } else {
+            window.open(url, '_blank', 'noopener,noreferrer');
+          }
+        }}
+      />
+    );
+
+  const content = (
+    <div
+      className={styles.panel}
+      onKeyDown={(event) => {
+        if (
+          loading ||
+          saving ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.nativeEvent.keyCode === 229 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.shiftKey
+        )
+          return;
+        const options = Array.from(
+          bodyRef.current?.querySelectorAll<HTMLButtonElement>(
+            '[data-web-shell-auth-option]',
+          ) ?? [],
+        );
+        if (options.length === 0) return;
+        const target = event.target as HTMLElement;
+        const focusedOption = target.closest<HTMLButtonElement>(
+          '[data-web-shell-auth-option]',
+        );
+        if (
+          !focusedOption &&
+          target.closest('button, a, input, textarea, select')
+        )
+          return;
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          event.stopPropagation();
+          if (focusedOption) focusedOption.click();
+          else activate();
+        } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          event.stopPropagation();
+          const current =
+            view === 'groups'
+              ? groupIndex
+              : view === 'providers'
+                ? providerIndex
+                : optionIndex;
+          const index = Math.max(
+            0,
+            Math.min(
+              options.length - 1,
+              current + (event.key === 'ArrowDown' ? 1 : -1),
+            ),
           );
-        })}
+          if (view === 'groups') setGroupIndex(index);
+          else if (view === 'providers') setProviderIndex(index);
+          else setOptionIndex(index);
+          options[index]?.focus({ preventScroll: true });
+          options[index]?.scrollIntoView({ block: 'nearest' });
+        }
+      }}
+    >
+      <div className={styles.steps}>
+        {customForm && provider ? (
+          <div
+            id={`${fieldId}-heading`}
+            tabIndex={-1}
+            className="flex w-full justify-between font-sans outline-none"
+          >
+            <strong>
+              {view === 'review' ? t('auth.reviewConfig') : t(provider.label)}
+            </strong>
+            <span className="text-muted-foreground" dir="ltr">
+              {view === 'review' ? 3 : 2} / 3
+            </span>
+          </div>
+        ) : (
+          stepItems.map((label, index) => {
+            const stepNumber = index + 1;
+            return (
+              <div
+                key={`${stepNumber}:${label}`}
+                className={`${styles.stepPill} ${
+                  stepNumber === activeStep ? styles.stepPillActive : ''
+                } ${stepNumber < activeStep ? styles.stepPillDone : ''}`}
+              >
+                <span className={styles.stepNumber}>{stepNumber}</span>
+                <span className={styles.stepLabel}>{label}</span>
+              </div>
+            );
+          })
+        )}
       </div>
-      <div className={styles.body}>{body}</div>
+      <div ref={bodyRef} className={styles.body}>
+        {body}
+      </div>
       {error && (
         <div className={styles.error} role="alert">
-          {error}
+          {typeof error === 'string' ? error : error.message}
         </div>
       )}
       <div className={styles.actions}>
@@ -1242,15 +1695,29 @@ export function AuthMessage({
           type="button"
           className={styles.actionButton}
           onClick={primaryAction}
-          disabled={loading || saving}
+          disabled={
+            loading ||
+            saving ||
+            (customForm &&
+              (!allowAdd || !formats.some((item) => item.value === format)))
+          }
         >
           {view === 'review'
             ? saving
               ? t('auth.saving')
               : t('auth.save')
-            : t('common.next')}
+            : customForm
+              ? t('auth.reviewConfig')
+              : t('common.next')}
         </button>
       </div>
     </div>
+  );
+  return dialog ? (
+    <DialogShell title={t('auth.title')} size="lg" onClose={onClose}>
+      {content}
+    </DialogShell>
+  ) : (
+    content
   );
 }

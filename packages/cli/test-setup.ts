@@ -5,8 +5,8 @@
  */
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { pinQwenHome } from './vitest-global-setup.js';
 
 // Unset NO_COLOR environment variable to ensure consistent theme behavior between local and CI test runs
 if (process.env['NO_COLOR'] !== undefined) {
@@ -43,6 +43,7 @@ delete process.env['SANDBOX_SET_UID_GID'];
 // ambient runtime root instead of its own temp dir. Deleting rather than
 // pinning: tests that want the variable set it in-body.
 delete process.env['QWEN_RUNTIME_DIR'];
+delete process.env['QWEN_CONVERSATIONS_DIR'];
 
 import { EXTRACT_NOOP_SKIP_TURNS_ENV } from '@qwen-code/qwen-code-core/memory/extract-cadence.js';
 
@@ -71,57 +72,9 @@ delete process.env['QWEN_SERVE_MAX_WORKSPACES'];
 // home reopens the mass-failure mode above and lets settings-writing tests
 // write into the agent's live home (both measured on this suite). Tests that
 // exercise QWEN_HOME set, stub, or delete it themselves.
-const QWEN_HOME_PIN_PREFIX = 'qwen-cli-test-';
-// A live pin is seconds old — one per test-file worker — so anything older
-// than an hour is a leak from a terminated run, never a directory a live
-// suite is using.
-const QWEN_HOME_PIN_MAX_AGE_MS = 60 * 60 * 1000;
-
-export function pinQwenHome(env: NodeJS.ProcessEnv): string {
-  // The pinned value must stay non-empty: every production reader gates on
-  // truthiness (Storage.getGlobalQwenDir does `if (envDir)`), so an ambient
-  // empty string must be pinned over rather than falling through to
-  // $HOME/.qwen.
-  const qwenHome = fs.mkdtempSync(path.join(os.tmpdir(), QWEN_HOME_PIN_PREFIX));
-  env['QWEN_HOME'] = qwenHome;
-  return qwenHome;
-}
-
-// Reclaim pins leaked by earlier runs. Vitest workers are terminated, not
-// exited, so a `process.on('exit')` cleanup never runs; and the pin must NOT
-// be deleted at teardown either — an afterAll sweep of the live pin raced
-// un-awaited extension-store work still reading it (the required ubuntu check
-// went red on ENOENT in extension-store/transactions). So the pin stays alive
-// for the process lifetime and reaping happens here, by age, before the new
-// pin is created. Best-effort: a reaper failure must never fail setup.
-export function reapStaleQwenHomePins(now: number = Date.now()): void {
-  let names: string[];
-  try {
-    names = fs
-      .readdirSync(os.tmpdir(), { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name);
-  } catch {
-    return;
-  }
-  for (const name of names) {
-    if (!name.startsWith(QWEN_HOME_PIN_PREFIX)) continue;
-    try {
-      const pin = path.join(os.tmpdir(), name);
-      if (now - fs.statSync(pin).mtimeMs < QWEN_HOME_PIN_MAX_AGE_MS) continue;
-      fs.rmSync(pin, { recursive: true, force: true });
-    } catch {
-      // A sibling run may hold or have just removed the directory; reaping
-      // leaked pins is hygiene and must not fail the suite's setup.
-    }
-  }
-}
-
-reapStaleQwenHomePins();
 const suiteQwenHome: string = pinQwenHome(process.env);
 
-import { configure } from '@testing-library/react';
-import { afterAll, afterEach, beforeEach } from 'vitest';
+import { afterAll, afterEach, beforeEach, expect } from 'vitest';
 
 import './src/test-utils/customMatchers.js';
 
@@ -143,22 +96,22 @@ afterAll(() => {
   }
 });
 
-// Give every test its own autofix anchor dir so anchors never leak between
-// tests or onto the host's real ~/.qwen; a test confirms an anchor for its
-// clone via writeAnchor in its own beforeEach. Capture the base root at module
-// load, BEFORE any suite repoints TMPDIR/TEMP/TMP (script-lint-isolation does,
-// to exercise a fail-closed path): os.tmpdir() inside a beforeEach would then
-// throw ENOENT before the test body runs.
-const autofixAnchorBase = fs.mkdtempSync(
-  path.join(os.tmpdir(), 'autofix-anchor-base-'),
-);
+// Give every test its own autofix anchor dir path inside suiteQwenHome (the
+// pinned QWEN_HOME) so anchors never leak between tests or onto the host's
+// real ~/.qwen without
+// creating/deleting an empty temp directory on disk for every single test case.
+// `writeAnchor` creates the directory lazily via mkdirSync(..., { recursive: true })
+// only for tests that actually write anchors; `suiteQwenHome` is already
+// captured at module load so repointing TMPDIR inside a suite cannot break it.
+const autofixAnchorBase = path.join(suiteQwenHome, 'autofix-anchors');
+let autofixAnchorSeq = 0;
 let autofixAnchorDir: string | undefined;
 beforeEach(() => {
-  autofixAnchorDir = fs.mkdtempSync(path.join(autofixAnchorBase, 'case-'));
+  autofixAnchorDir = path.join(autofixAnchorBase, `case-${++autofixAnchorSeq}`);
   process.env['QWEN_AUTOFIX_ANCHOR_DIR'] = autofixAnchorDir;
 });
 afterEach(() => {
-  if (autofixAnchorDir) {
+  if (autofixAnchorDir && fs.existsSync(autofixAnchorDir)) {
     fs.rmSync(autofixAnchorDir, { recursive: true, force: true });
   }
   autofixAnchorDir = undefined;
@@ -169,32 +122,47 @@ afterEach(() => {
 const realSetTimeout = setTimeout;
 beforeEach(() => new Promise<void>((resolve) => realSetTimeout(resolve, 0)));
 
+const currentTestPath = expect.getState().testPath ?? '';
+
 // CI and the autofix verification gate run this suite on a shared,
 // oversubscribed host, where the testing-library default 1s async budget is
 // spent on neighbour load rather than on the code under test (the gate's
 // 60s testTimeout cannot help: waitFor has its own default). Give async
 // queries room there only — locally the 1s default keeps failures fast.
-// Assertions are untouched: a condition that never holds still fails.
-if (process.env['CI']) {
+// Load `@testing-library/react` only for DOM or `.tsx` suites (fail open if
+// Vitest omits testPath) so pure-Node `.test.ts` files do not pay ~140ms to
+// import React and testing-library on every isolated file.
+if (
+  process.env['CI'] &&
+  (typeof document !== 'undefined' ||
+    currentTestPath === '' ||
+    currentTestPath.endsWith('.tsx'))
+) {
+  const { configure } = await import('@testing-library/react');
   configure({ asyncUtilTimeout: 10_000 });
 }
 
 // Lowlight is loaded asynchronously in production to keep it out of the
 // startup-critical bundle chunk. Snapshot tests render synchronously via
 // `lastFrame()` and would otherwise capture the plain-text fallback before
-// the dynamic import resolves. Prime the cache once here so every test sees
-// the fully-highlighted output. The loader is intentionally a tiny standalone
-// module (no transitive imports of themeManager / settings / core) so this
-// prime does not perturb any other test's module graph.
-import { loadLowlight } from './src/ui/utils/lowlightLoader.js';
-try {
-  await loadLowlight();
-} catch (err) {
-  // Don't crash the entire test run if lowlight fails to import; snapshot
-  // tests that hit a code block will then render the plain-text fallback.
-  console.warn(
-    '[test-setup] Failed to prime lowlight cache, snapshot tests may ' +
-      'show plain-text fallback:',
-    String(err),
-  );
+// the dynamic import resolves. Prime the cache only for UI test files (fail
+// open if Vitest omits testPath) so non-UI suites skip loading ~1.5 MB of
+// highlight.js grammars on every isolated file.
+if (
+  currentTestPath === '' ||
+  currentTestPath.endsWith('.tsx') ||
+  /[\\/]src[\\/]ui[\\/]/.test(currentTestPath)
+) {
+  const { loadLowlight } = await import('./src/ui/utils/lowlightLoader.js');
+  try {
+    await loadLowlight();
+  } catch (err) {
+    // Don't crash the entire test run if lowlight fails to import; snapshot
+    // tests that hit a code block will then render the plain-text fallback.
+    console.warn(
+      '[test-setup] Failed to prime lowlight cache, snapshot tests may ' +
+        'show plain-text fallback:',
+      String(err),
+    );
+  }
 }

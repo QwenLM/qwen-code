@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionContextUsageStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
@@ -10,6 +10,7 @@ import {
   parseContextUsageMessage,
   serializeContextUsageMessage,
 } from './ContextUsageMessage';
+import { createContextUsageMessageHarness } from './context-usage-message.test-helpers';
 import {
   createDaemonTranscriptState,
   reduceDaemonTranscriptEvents,
@@ -17,16 +18,9 @@ import {
 import { transcriptBlocksToDaemonMessages } from '../../adapters/transcriptToMessages';
 import { SystemMessage } from './SystemMessage';
 
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const { mounted, render, cleanup } = createContextUsageMessageHarness();
 
-const mounted: Array<{ root: Root; container: HTMLElement }> = [];
-
-afterEach(() => {
-  for (const { root, container } of mounted.splice(0)) {
-    act(() => root.unmount());
-    container.remove();
-  }
-});
+afterEach(cleanup);
 
 function makeStatus(
   totalTokens: number,
@@ -58,30 +52,6 @@ function makeStatus(
       isEstimated,
     },
   };
-}
-
-function render(
-  status: DaemonSessionContextUsageStatus,
-  compact?: boolean,
-  onShowDetail?: () => void,
-  language: 'en' | 'zh-CN' = 'en',
-): HTMLElement {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  act(() => {
-    root.render(
-      <I18nProvider language={language}>
-        <ContextUsageMessage
-          status={status}
-          onShowDetail={onShowDetail}
-          {...(compact === undefined ? {} : { compact })}
-        />
-      </I18nProvider>,
-    );
-  });
-  mounted.push({ root, container });
-  return container;
 }
 
 describe('instruction and memory categories', () => {
@@ -252,9 +222,8 @@ describe('ContextUsageMessage', () => {
     },
   );
 
-  it('shows the cached prefix, startup context and unattributed rows only when present (#12235)', () => {
+  it('shows cached prefix and startup context while ignoring legacy residuals', () => {
     const status = makeStatus(60, false);
-    // Rows still sum to the total: 20 + 10 + 5 + 5 + 12 + 8 = 60.
     Object.assign(status.usage.breakdown, {
       messages: 0,
       startupContext: 12,
@@ -264,13 +233,30 @@ describe('ContextUsageMessage', () => {
     const text = render(status).textContent;
     expect(text).toContain('Cached prefix 30 (30.0%)');
     expect(text).toContain('Startup context 12 (12.0%)');
-    expect(text).toContain('Unattributed 8 (8.0%)');
+    expect(text).not.toContain('Unattributed');
 
     const plain = render(makeStatus(60, false)).textContent;
     expect(plain).not.toContain('Cached prefix');
     expect(plain).not.toContain('Startup context');
     expect(plain).not.toContain('Unattributed');
   });
+
+  it.each(['en', 'zh-CN'] as const)(
+    'preserves category estimates above the total and hides legacy residuals (%s)',
+    (language) => {
+      const status = makeStatus(7, false);
+      Object.assign(status.usage.breakdown, { messages: 193, unattributed: 8 });
+      const container = render(status, false, undefined, language);
+      const text = container.textContent;
+      expect(text).toContain(language === 'en' ? 'Messages 193' : '消息 193');
+      expect(text).not.toContain('Unattributed');
+      expect(text).not.toContain('未归因');
+      expect(text).not.toContain('NaN');
+      expect(
+        parseContextUsageMessage(serializeContextUsageMessage(status)),
+      ).toEqual(status);
+    },
+  );
 
   it('shows an estimated history as messages when the provider total is gone (#12235)', () => {
     const status = makeStatus(0, true);
@@ -328,13 +314,57 @@ describe('ContextUsageMessage', () => {
     status.usage.builtinTools = [{ name: 'read_file', tokens: 10 }];
     const container = render(status, true);
     const advanced = container.querySelector('details')!;
-    expect(advanced.open).toBe(false);
+    expect(advanced.open).toBe(true);
     const category = advanced.querySelector('details')!;
+    expect(category.open).toBe(false);
     expect(category.querySelector('summary')?.textContent).toContain(
-      '10 (10.0%)',
+      '10 (16.7%)',
     );
     expect(category.textContent).toContain('read_file');
     expect(container.textContent?.match(/Built-in tools/g)).toHaveLength(1);
+  });
+
+  it('sorts estimates without normalizing them or counting cached tokens twice', () => {
+    const status = makeStatus(95, false);
+    status.usage.breakdown.cachedTokens = 70;
+    status.usage.breakdown.messages = 100;
+    const panel = render(status, true);
+    expect(panel.textContent).toContain('Until auto-compression 0');
+    expect(panel.textContent).toContain('Cached prefix 70');
+    expect(
+      panel.querySelector('details [class*="row"]')?.textContent?.trim(),
+    ).toBe('Messages 100');
+    expect(panel.querySelector('details')?.textContent).not.toContain('%');
+    expect(
+      panel.querySelectorAll<HTMLElement>('[class*="bar"]')[1].style.width,
+    ).toBe('20%');
+    expect(
+      panel.querySelector<HTMLElement>('[class*="bar"]')?.style.width,
+    ).toBe('100%');
+    expect(
+      panel.querySelector<HTMLElement>('[class*="threshold"]')?.style
+        .insetInlineEnd,
+    ).toBe('10%');
+  });
+
+  it('only groups unambiguous server__name MCP names in the panel', () => {
+    const status = makeStatus(60, false);
+    status.usage.showDetails = true;
+    status.usage.breakdown.mcpTools = 8;
+    status.usage.mcpTools = [
+      'git__list',
+      'git__read',
+      'mcp__x__list',
+      'mcp_search',
+    ].map((name) => ({ name, tokens: 2 }));
+    const neutral = { usage: status.usage };
+    const panel = render(neutral, true);
+    expect(
+      panel.querySelector('details details details summary')?.textContent,
+    ).toContain('git · 4');
+    expect(panel.textContent).toContain('mcp__x__list');
+    expect(panel.textContent).toContain('mcp_search');
+    expect(render(neutral).textContent).toContain('git__list');
   });
 
   it('labels historical readings and lets a detailed snapshot request current context', () => {
@@ -382,6 +412,13 @@ describe('ContextUsageMessage', () => {
       expect(buffer.style.width).toBe('10%');
       expect(buffer.style.background).toBe('var(--warning-color)');
 
+      if (compact) {
+        expect(container.textContent).toContain('Until auto-compression 30');
+        expect(container.textContent).not.toContain('Remaining');
+        expect(container.textContent).not.toContain('Autocompact buffer');
+        expect(container.textContent?.match(/60\.0%/g)).toHaveLength(1);
+        return;
+      }
       // The meter order and the legend order must agree.
       const labels = Array.from(
         container.querySelectorAll('[class*="row"] [class*="label"]'),
@@ -487,7 +524,7 @@ describe('ContextUsageMessage', () => {
       const group = container.querySelector('details details')!;
       expect(group.open).toBe(!compact);
       expect(group.querySelector('summary')?.textContent).toBe(
-        'Built-in tools 10 (10.0%)',
+        compact ? 'Built-in tools 10 (16.7%)' : 'Built-in tools 10 (10.0%)',
       );
       expect(container.querySelector('[title]')?.getAttribute('title')).toBe(
         longName,
@@ -584,6 +621,42 @@ describe('ContextUsageMessage', () => {
     expect(onOpenMemoryFile).toHaveBeenCalledWith(
       status.usage.instructionFiles![0],
     );
+  });
+
+  it('splits directories and filenames for POSIX and Windows paths', () => {
+    const status = makeStatus(60, false);
+    status.usage.showDetails = true;
+    status.usage.breakdown.memoryFiles = 6;
+    status.usage.memoryFiles = [
+      {
+        path: '/workspace/docs/QWEN.md',
+        tokens: 3,
+        absolutePath: '/workspace/docs/QWEN.md',
+      },
+      {
+        path: 'C:\\Users\\x\\QWEN.md',
+        tokens: 3,
+        absolutePath: 'C:\\Users\\x\\QWEN.md',
+      },
+    ];
+    const container = render(status, true, undefined, 'en', vi.fn());
+    for (const [path, directory] of [
+      ['/workspace/docs/QWEN.md', '/workspace/docs/'],
+      ['C:\\Users\\x\\QWEN.md', 'C:\\Users\\x\\'],
+    ] as const) {
+      const button = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((candidate) => candidate.title === path);
+      expect(button).toBeDefined();
+      expect(button!.getAttribute('title')).toBe(path);
+      expect(button!.getAttribute('aria-label')).toBe(path);
+      expect(button!.querySelector('[class*="directory"]')?.textContent).toBe(
+        directory,
+      );
+      expect(button!.querySelector('[class*="filename"]')?.textContent).toBe(
+        'QWEN.md',
+      );
+    }
   });
 
   it('keeps context file rows non-interactive when no opener is provided', () => {

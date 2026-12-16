@@ -6,22 +6,18 @@
 
 import type { ExportSessionData } from '../types.js';
 
-/**
- * Converts ExportSessionData to JSONL (JSON Lines) format.
- * Each message is output as a separate JSON object on its own line.
- */
-export function toJsonl(sessionData: ExportSessionData): string {
-  const lines: string[] = [];
-  const sourceMetadata = sessionData.metadata;
+const JSONL_CHUNK_TARGET_CHARS = 64 * 1024;
 
-  // Add session metadata as the first line
+function buildJsonlMetadataRecord(
+  sessionData: ExportSessionData,
+): Record<string, unknown> {
+  const sourceMetadata = sessionData.metadata;
   const metadata: Record<string, unknown> = {
     type: 'session_metadata',
     sessionId: sessionData.sessionId,
     startTime: sessionData.startTime,
   };
 
-  // Add all metadata fields if available
   if (sourceMetadata?.exportTime) {
     metadata['exportTime'] = sourceMetadata.exportTime;
   }
@@ -64,13 +60,39 @@ export function toJsonl(sessionData: ExportSessionData): string {
   if (sourceMetadata?.uniqueFiles && sourceMetadata.uniqueFiles.length > 0) {
     metadata['uniqueFiles'] = sourceMetadata.uniqueFiles;
   }
+  return metadata;
+}
 
-  lines.push(JSON.stringify(metadata));
+/**
+ * Streams JSONL export in bounded chunks without allocating the entire output
+ * string in V8 heap. Byte-for-byte identical to {@link toJsonl}.
+ */
+export function* iterateJsonlChunks(
+  sessionData: ExportSessionData,
+): Generator<string> {
+  let buffer = JSON.stringify(buildJsonlMetadataRecord(sessionData));
+  for (const message of sessionData.messages) {
+    buffer += `\n${JSON.stringify(message)}`;
+    if (buffer.length >= JSONL_CHUNK_TARGET_CHARS) {
+      yield buffer;
+      buffer = '';
+    }
+  }
+  if (buffer.length > 0) {
+    yield buffer;
+  }
+}
 
-  // Add each message as a separate line
+/**
+ * Converts ExportSessionData to JSONL (JSON Lines) format.
+ * Each message is output as a separate JSON object on its own line.
+ */
+export function toJsonl(sessionData: ExportSessionData): string {
+  const lines: string[] = [
+    JSON.stringify(buildJsonlMetadataRecord(sessionData)),
+  ];
   for (const message of sessionData.messages) {
     lines.push(JSON.stringify(message));
   }
-
   return lines.join('\n');
 }

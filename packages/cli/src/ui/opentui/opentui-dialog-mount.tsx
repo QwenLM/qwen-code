@@ -39,7 +39,9 @@ import type {
 import type { LoadedSettings, SettingScope } from '../../config/settings.js';
 import type { ExtensionRefreshState } from '../../config/extension-refresh-state.js';
 import { reloadPluginsRuntime } from '../../config/extension-runtime-reload.js';
-import type { StatusLineState } from '../hooks/useStatusLine.js';
+import type { StatusLinePresetConfig } from '../statusLinePresets.js';
+import { useSubscriptionSignedIn } from '../hooks/use-subscription-command-visibility.js';
+import { refreshSubscriptionCatalog } from '../../utils/refresh-subscription-catalog.js';
 import type { SlashCommand } from '../commands/types.js';
 import type { OpenTuiDialogRequest } from './commands-registry.js';
 import type { OpenTuiAppHost } from './opentui-host.js';
@@ -126,6 +128,14 @@ import {
 import { OpentuiRewindSelector, type RestoreOption } from './session-rewind.js';
 import type { RewindTurn } from './session-rewind-model.js';
 import { OpenTuiHooksDialog } from './dialogs-hooks.js';
+import type { HooksListingRow } from '@qwen-code/qwen-code-core/hooks/hooks-listing.js';
+import { HooksConfigSource } from '@qwen-code/qwen-code-core/hooks/types.js';
+import {
+  collectManagedHooks,
+  computeHookKey,
+  findManagedHookForRuntimeRow,
+} from '../../config/hook-management.js';
+import { toggleHookFromDialog } from '../components/hooks/hook-toggle.js';
 
 export interface OpenTuiDialogMountProps {
   request: OpenTuiDialogRequest;
@@ -144,7 +154,9 @@ export interface OpenTuiDialogMountProps {
   onRestartRequest?: () => void;
   /** Notifies the shell that the approval mode changed (spinner/prompt sync). */
   onApprovalModeChanged?: (mode: ApprovalMode) => void;
-  statusLineState?: StatusLineState;
+  onStatusLinePreviewChange?: (
+    config: StatusLinePresetConfig | undefined,
+  ) => void;
   rewindTurns?: readonly RewindTurn[];
   onRewind?: (turn: RewindTurn, option: RestoreOption) => Promise<void>;
   /** Row budget of the popup region, handed to every dialog leg — the legs
@@ -174,11 +186,16 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
     rawCommand: string | null,
     text: string,
     level: 'info' | 'error' = 'info',
+    presentation?: HistoryItemInfo['presentation'],
   ) => {
     const item: HistoryItemInfo | HistoryItemError =
       level === 'error'
         ? { type: MessageType.ERROR, text }
-        : { type: MessageType.INFO, text };
+        : {
+            type: MessageType.INFO,
+            text,
+            ...(presentation ? { presentation } : {}),
+          };
     host.addItem(item, Date.now());
     if (!rawCommand) return;
     config.getChatRecordingService?.()?.recordSlashCommand({
@@ -306,6 +323,32 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
 
   // --- model dialog error (kept open on failed selection) -----------------
   const [modelError, setModelError] = useState<string | null>(null);
+  const subscriptionSignedIn = useSubscriptionSignedIn();
+  const modelMode = request.dialog === 'model' ? request.mode : undefined;
+  const [catalogLoading, setCatalogLoading] = useState(
+    modelMode !== undefined && subscriptionSignedIn,
+  );
+  useEffect(() => {
+    if (!modelMode || !subscriptionSignedIn) {
+      setCatalogLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setCatalogLoading(true);
+    void refreshSubscriptionCatalog(
+      config,
+      modelMode !== 'primary' && modelMode !== 'advisor',
+      controller.signal,
+    )
+      .then((warning) => {
+        if (!controller.signal.aborted) setModelError(warning ?? null);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!controller.signal.aborted) setCatalogLoading(false);
+      });
+    return () => controller.abort();
+  }, [config, modelMode, subscriptionSignedIn]);
   // ink ModelDialog's three guards: `committed` keeps a successful pick from
   // also announcing the model that survived, and from starting a second switch,
   // while the latch plus in-flight flag keep a second Escape — or a second
@@ -326,6 +369,44 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
     setHelpTabState(next);
   };
   const [helpScroll, setHelpScroll] = useState(0);
+  const [hooksNotice, setHooksNotice] = useState<string | null>(null);
+  const [hooksVersion, setHooksVersion] = useState(0);
+  const hooksToggleGenerationRef = useRef(0);
+  const toggleHookInDialog = async (
+    row: HooksListingRow,
+    resolvedIdentity?: { key: string; name?: string; configDisabled?: boolean },
+  ) => {
+    const generation = ++hooksToggleGenerationRef.current;
+    let key = resolvedIdentity?.key;
+    let effectiveName = resolvedIdentity?.name;
+    let configDisabled = resolvedIdentity?.configDisabled;
+    if (key === undefined) {
+      const managedHooks =
+        typeof settings.forScope === 'function' &&
+        typeof settings.getSystemHooks === 'function' &&
+        typeof settings.getUserHooks === 'function'
+          ? collectManagedHooks(settings).hooks
+          : [];
+      const matched = findManagedHookForRuntimeRow(managedHooks, row);
+      key =
+        matched?.key ?? computeHookKey(row.config, row.eventName, row.matcher);
+      effectiveName = matched !== undefined ? matched.name : row.name;
+      configDisabled =
+        matched?.disabledByConfig === true ||
+        ('enabled' in row.config &&
+          (row.config as { enabled?: unknown }).enabled === false);
+    }
+    const notice = await toggleHookFromDialog(config, settings, {
+      key,
+      ...(effectiveName !== undefined ? { name: effectiveName } : {}),
+      source: row.source,
+      session: row.source === HooksConfigSource.Session,
+      ...(configDisabled ? { configDisabled: true } : {}),
+    });
+    setHooksVersion((version) => version + 1);
+    if (generation !== hooksToggleGenerationRef.current) return;
+    setHooksNotice(notice);
+  };
   const dialogWidth = dialogAreaWidth(dimensions.width);
   const helpBodyRows = computeHelpBodyRows(props.availableTerminalHeight);
   const helpWindowRows = helpCommandWindowRows(helpBodyRows);
@@ -430,7 +511,7 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
         <OpenTuiStatusLineDialog
           settings={settings}
           config={config}
-          state={props.statusLineState}
+          onPreviewChange={props.onStatusLinePreviewChange}
           addItem={host.addItem}
           onClose={onClose}
           availableTerminalHeight={props.availableTerminalHeight}
@@ -442,6 +523,7 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
         <OpenTuiMemoryDialog
           config={config}
           settings={settings}
+          host={host}
           onClose={onClose}
           availableTerminalHeight={props.availableTerminalHeight}
         />
@@ -453,10 +535,16 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
           config={config}
           settings={settings}
           initialError={request.initialError}
+          openedViaCommand={request.openedViaCommand}
           onClose={onClose}
-          notify={(text) =>
-            reportResult(request.openedViaCommand ? '/auth' : null, text)
-          }
+          notify={(text, presentation) => {
+            reportResult(
+              request.openedViaCommand ? '/auth' : null,
+              text,
+              'info',
+              presentation,
+            );
+          }}
           availableTerminalHeight={props.availableTerminalHeight}
         />
       );
@@ -619,15 +707,18 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
           config={config}
           settings={settings}
           availableTerminalHeight={props.availableTerminalHeight}
+          refreshToken={hooksVersion}
+          onToggleHook={toggleHookInDialog}
           notice={
-            config?.getHookSystem()
+            hooksNotice ??
+            (config?.getHookSystem()
               ? [
                   t('Reopen this menu to reload hook definitions.'),
                   t(
                     'Hook controls and HTTP security settings require a restart.',
                   ),
                 ].join('\n')
-              : undefined
+              : undefined)
           }
           onClose={onClose}
         />
@@ -737,7 +828,11 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
       );
 
     case 'model': {
-      const entries = buildModelEntries(config, request.mode);
+      const entries = buildModelEntries(
+        config,
+        request.mode,
+        subscriptionSignedIn,
+      );
       const initialKey = computeModelDialogInitialKey({
         config,
         settings,
@@ -753,6 +848,7 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
           persistScope={request.persistScope}
           initialKey={initialKey}
           errorMessage={modelError}
+          loading={catalogLoading}
           availableTerminalHeight={props.availableTerminalHeight}
           onClose={() => {
             if (
@@ -784,6 +880,7 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
             // that landed — must not start another, or two switches race and
             // both report.
             if (
+              catalogLoading ||
               modelSelectionInFlightRef.current ||
               modelSelectionCommittedRef.current
             ) {

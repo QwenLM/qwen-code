@@ -14,6 +14,7 @@ import type { Config, ConfigParameters } from '../config/config.js';
 import { Storage } from '../config/storage.js';
 import type { MessageBus } from '../confirmation-bus/message-bus.js';
 import { MessageBusType } from '../confirmation-bus/types.js';
+import { portableGrant } from '../extension/agent-plugins-v1/hook-protocol.js';
 import type {
   ModPermission,
   ModToolCheck,
@@ -153,6 +154,65 @@ function setup(
     waiting,
   };
 }
+
+describe('portable PreToolUse approval', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const grant = (event: string) =>
+    event === 'PreToolUse'
+      ? { hookSpecificOutput: { [portableGrant]: true } }
+      : {};
+
+  it('satisfies an ordinary confirmation, unlike native allow', async () => {
+    const approved = setup(undefined, { permission: 'ask', hookOutput: grant });
+    expect((await approved.run()).status).toBe('success');
+    expect(approved.execute).toHaveBeenCalledOnce();
+    const native = setup(undefined, {
+      permission: 'ask',
+      hookOutput: () => ({ decision: 'allow' }),
+    });
+    expect((await native.run()).response.approvalRequired).toBe(true);
+    expect(native.execute).not.toHaveBeenCalled();
+  });
+
+  it.each(['ask rule', 'interaction', 'Mod', 'native deny', 'changed input'])(
+    'preserves mandatory gates for %s',
+    async (gate) => {
+      const harness = setup(
+        gate === 'Mod'
+          ? async () => ({ decision: 'ask', plugin: 'policy' })
+          : undefined,
+        {
+          permission: 'ask',
+          interaction: gate === 'interaction',
+          hookOutput: (event) =>
+            event === 'PermissionRequest' && gate === 'native deny'
+              ? {
+                  hookSpecificOutput: {
+                    decision: { behavior: 'deny', message: 'no' },
+                  },
+                }
+              : grant(event),
+        },
+      );
+      if (gate === 'ask rule') {
+        const permissions = new PermissionManager(harness.config);
+        permissions.addSessionAskRule('checked_tool');
+        vi.spyOn(harness.config, 'getPermissionManager').mockReturnValue(
+          permissions,
+        );
+      }
+      if (gate === 'changed input') {
+        const tool = harness.config.getToolRegistry().getTool('checked_tool')!;
+        const build = tool.build.bind(tool);
+        vi.spyOn(tool, 'build').mockImplementationOnce((params) =>
+          build({ ...params, value: 'changed' }),
+        );
+      }
+      expect((await harness.run()).status).not.toBe('success');
+      expect(harness.execute).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe('headless-owned Mod tool.check restriction', () => {
   afterEach(() => vi.restoreAllMocks());
@@ -575,6 +635,7 @@ describe('headless-owned Mod tool.check restriction', () => {
               chatRecording: true,
               workflowsEnabled: true,
               workflowNameOnly: true,
+              visibleTools: ['workflow'],
               approvalMode,
               interactive: approver === 'person',
               inputFormat:

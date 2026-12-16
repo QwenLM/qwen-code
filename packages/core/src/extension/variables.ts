@@ -7,11 +7,14 @@
 import { type VariableSchema, VARIABLE_SCHEMA } from './variableSchema.js';
 import path from 'node:path';
 import { QWEN_DIR } from '../config/storage.js';
+import type { ExtensionOriginSource } from '../config/config.js';
+import { isCommandHookArgs } from '../utils/exec-hook-config.js';
 import type { HookDefinition } from '../hooks/types.js';
 import type { HookEventName } from '../hooks/types.js';
 import * as fs from 'node:fs';
 import { glob } from 'glob';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { HOOK_ORIGINAL_VALUES } from '../utils/envVarResolver.js';
 
 const debugLogger = createDebugLogger('Extension:variables');
 
@@ -82,35 +85,63 @@ export function recursivelyHydrateStrings(
 }
 
 /**
- * Substitute variables in hook configurations, particularly ${CLAUDE_PLUGIN_ROOT}
- * @param hooks - The hooks configuration object
- * @param basePath - The path to substitute for ${CLAUDE_PLUGIN_ROOT}
- * @returns A deep cloned hooks object with variables substituted
+ * Only installed hooks have an origin. Conversion can run in a temporary
+ * source directory that disappears before the first hook runs.
  */
 export function substituteHookVariables(
   hooks: { [K in HookEventName]?: HookDefinition[] } | undefined,
   basePath: string,
+  options?: {
+    preserveDisplayFields?: boolean;
+    origin?: ExtensionOriginSource;
+  },
 ): { [K in HookEventName]?: HookDefinition[] } | undefined {
   if (!hooks) return hooks;
 
   // Deep clone the hooks to avoid modifying the original
-  const clonedHooks = JSON.parse(JSON.stringify(hooks));
+  const clonedHooks: typeof hooks = JSON.parse(JSON.stringify(hooks));
 
-  // Replace ${CLAUDE_PLUGIN_ROOT} with the actual extension path in all command hooks
-  for (const eventName in clonedHooks) {
-    const eventHooks = clonedHooks[eventName as HookEventName];
-    if (eventHooks && Array.isArray(eventHooks)) {
-      for (const hookDef of eventHooks) {
-        if (hookDef.hooks && Array.isArray(hookDef.hooks)) {
-          for (const hook of hookDef.hooks) {
-            if (hook.type === 'command' && hook.command) {
-              hook.command = hook.command.replace(
-                /\$\{CLAUDE_PLUGIN_ROOT\}/g,
-                basePath,
-              );
-            }
-          }
+  const expandRoot = (value: string) =>
+    value.replaceAll('${QODER_PLUGIN_ROOT}', () => basePath);
+  for (const eventHooks of Object.values(clonedHooks)) {
+    if (!Array.isArray(eventHooks)) continue;
+    for (const hookDef of eventHooks) {
+      if (
+        hookDef &&
+        typeof hookDef === 'object' &&
+        !options?.preserveDisplayFields
+      ) {
+        delete (hookDef as unknown as Record<string, unknown>)[
+          HOOK_ORIGINAL_VALUES
+        ];
+      }
+      if (!Array.isArray(hookDef.hooks)) continue;
+      for (const hook of hookDef.hooks) {
+        if (!hook || typeof hook !== 'object') continue;
+        if (!options?.preserveDisplayFields) {
+          const record = hook as unknown as Record<string, unknown>;
+          delete record['commandForDisplay'];
+          delete record['argsForDisplay'];
+          delete record['urlForDisplay'];
+          delete record['promptForDisplay'];
+          delete record[HOOK_ORIGINAL_VALUES];
         }
+        if (hook.type !== 'command' || !hook.command) continue;
+        hook.command = hook.command.replace(
+          /\$\{CLAUDE_PLUGIN_ROOT\}/g,
+          basePath,
+        );
+        if (options?.origin !== 'Qoder') continue;
+
+        // Bash expands the variable without parsing the path as shell code.
+        hook.env = { ...hook.env, QODER_PLUGIN_ROOT: basePath };
+        if (!isCommandHookArgs(hook.args)) continue;
+
+        // Persistent disable keys use the original command and arguments.
+        hook.commandForDisplay ??= hook.command;
+        hook.argsForDisplay ??= hook.args;
+        hook.command = expandRoot(hook.command);
+        hook.args = hook.args.map(expandRoot);
       }
     }
   }

@@ -1,11 +1,15 @@
 package com.alibaba.qwen.code.managedagent.contracts.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.runtimebroker.ManagedCheckpointHistory;
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -32,7 +36,7 @@ public final class ManagedHostedRecoveryRecords {
             }
         }
         for (String line : new String(records, StandardCharsets.UTF_8).split("\n")) {
-            JsonNode record = com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.parse(line);
+            JsonNode record = ManagedExtensionRecordStore.parse(line);
             if (record == null) {
                 continue;
             }
@@ -58,13 +62,13 @@ public final class ManagedHostedRecoveryRecords {
         if (!KINDS.contains(stored.kind()) && !"managed-action-options".equals(stored.kind())) {
             return;
         }
-        JsonNode body = com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.parse(new String(stored.bytes(), StandardCharsets.UTF_8));
+        JsonNode body = ManagedExtensionRecordStore.parse(new String(stored.bytes(), StandardCharsets.UTF_8));
         require(body != null && stored.schemaVersion() == 1, "Invalid Hosted recovery resource.");
-        if ("managed-action-options".equals(stored.kind()) && body.path("v").asInt() != 3) {
+        if ("managed-action-options".equals(stored.kind()) && !body.has("continuationRef")) {
             return;
         }
         if (KINDS.contains(stored.kind())) {
-            validateBody(stored.kind(), body, tenant, workspace, session);
+            validateBody(stored.kind(), body, tenant, workspace, session, resources);
         }
         for (JsonNode ref : references(body)) {
             ManagedExtensionRecords.durableRef(ref, "Hosted nested reference");
@@ -148,22 +152,18 @@ public final class ManagedHostedRecoveryRecords {
                 return;
             }
             require(seen.size() <= ManagedSessionStoreModels.MAX_RESOURCES_PER_TRANSACTION, "Hosted reference closure is too large.");
-            StoredResource stored = resources.apply(id);
-            require(stored.kind().equals(node.get("kind").asText())
-                    && stored.schemaVersion() == node.get("schemaVersion").asInt()
-                    && stored.byteLength() == node.get("byteLength").asLong()
-                    && stored.digest().equals(node.get("digest").asText()), "Hosted nested resource conflicts.");
+            StoredResource stored = resolveResource(node, resources);
             if (ManagedCheckpointHistory.KIND.equals(stored.kind()) && resources instanceof HistoricalResources historical) {
                 historical.checkpointHistory(node);
                 return;
             }
             if (KINDS.contains(stored.kind()) || List.of("managed-action-options", "managed-checkpoint", ManagedCheckpointHistory.KIND, "managed-definition",
-                    "managed-hook-plan", "managed-hook-message-chunks", "managed-message-chunks").contains(stored.kind())
+                    "managed-hook-plan", "managed-hook-message-chunks", "managed-hook-input-chunks", "managed-message-chunks").contains(stored.kind())
                     || ManagedExtensionRecords.DOMAINS.stream().anyMatch(domain -> ("managed-" + domain).equals(stored.kind()))) {
-                JsonNode body = com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.parse(new String(stored.bytes(), StandardCharsets.UTF_8));
+                JsonNode body = ManagedExtensionRecordStore.parse(new String(stored.bytes(), StandardCharsets.UTF_8));
                 require(body != null && stored.schemaVersion() == 1, "Invalid Hosted recovery resource.");
                 if (KINDS.contains(stored.kind())) {
-                    validateBody(stored.kind(), body, tenant, workspace, session);
+                    validateBody(stored.kind(), body, tenant, workspace, session, resources);
                 }
                 if (KINDS.contains(stored.kind())) {
                     for (JsonNode ref : references(body)) {
@@ -181,13 +181,52 @@ public final class ManagedHostedRecoveryRecords {
         }
     }
 
+    private static StoredResource resolveResource(JsonNode ref, Function<String, StoredResource> resources) {
+        StoredResource stored = resources.apply(ref.path("resourceId").asText());
+        require(stored != null && stored.kind().equals(ref.path("kind").asText())
+                && stored.schemaVersion() == ref.path("schemaVersion").asInt()
+                && stored.byteLength() == ref.path("byteLength").asLong()
+                && stored.digest().equals(ref.path("digest").asText()), "Hosted nested resource conflicts.");
+        return stored;
+    }
+
+    private enum ShellContinuationLane {
+        CONFINED_FOREGROUND,
+        PUBLIC_FOREGROUND,
+        PUBLIC_CAPTURE
+    }
+
+    private static ShellContinuationLane shellContinuationLane(JsonNode ref, Function<String, StoredResource> resources) {
+        ManagedExtensionRecords.durableRef(ref, "Hosted Shell definition");
+        require("managed-definition".equals(ref.path("kind").asText()) && ref.path("schemaVersion").asInt() == 1,
+                "Invalid Hosted Shell definition reference.");
+        StoredResource stored = resolveResource(ref, resources);
+        JsonNode definition = ManagedExtensionRecordStore.parse(new String(stored.bytes(), StandardCharsets.UTF_8));
+        require(definition != null, "Invalid Hosted Shell definition.");
+        String profile = definition.path("toolProfile").asText();
+        if (WorkspaceToolProfiles.CONFINED_SHELL.equals(profile)) {
+            JsonNode foregroundOnly = definition.path("foregroundOnly");
+            require(foregroundOnly.isBoolean() && foregroundOnly.booleanValue() && !definition.has("captureBytes"),
+                    "Invalid confined Shell definition.");
+            return ShellContinuationLane.CONFINED_FOREGROUND;
+        }
+        require(WorkspaceToolProfiles.isPublicShell(profile),
+                "Native Shell continuation requires a public Shell profile.");
+        if (definition.has("captureBytes")) {
+            ManagedExtensionRecords.count(definition.get("captureBytes"), 1, ToolPublicationContract.MAX_CAPTURE_BYTES,
+                    "Shell publication captureBytes");
+            return ShellContinuationLane.PUBLIC_CAPTURE;
+        }
+        return ShellContinuationLane.PUBLIC_FOREGROUND;
+    }
+
     private static String runtimeSessionId(String promptId) {
         return promptId.matches("[A-Za-z0-9._-]{1,512}") && !".".equals(promptId) && !promptId.contains("..")
                 ? promptId : "wake-" + ToolPublicationContract.sha256(promptId.getBytes(StandardCharsets.UTF_8));
     }
 
     public static List<JsonNode> references(JsonNode body) {
-        var refs = new java.util.ArrayList<JsonNode>();
+        var refs = new ArrayList<JsonNode>();
         for (String field : List.of("definitionRef", "rootSnapshotRef", "assistantRef", "inputRef", "continuationRef")) {
             if (body.hasNonNull(field)) {
                 refs.add(body.get(field));
@@ -205,7 +244,8 @@ public final class ManagedHostedRecoveryRecords {
         return refs;
     }
 
-    private static void validateBody(String kind, JsonNode body, String tenant, String workspace, String session) {
+    private static void validateBody(String kind, JsonNode body, String tenant, String workspace, String session,
+            Function<String, StoredResource> resources) {
         ManagedExtensionRecords.count(body.get("v"), 1, 1, "Hosted recovery version");
         JsonNode key = body.get("sessionKey");
         ManagedExtensionRecords.closed(key, Set.of("tenantId", "workspaceId", "sessionId"), "Hosted recovery Session key");
@@ -313,28 +353,83 @@ public final class ManagedHostedRecoveryRecords {
                 ManagedExtensionRecords.id(body.get(field), field);
             }
             ManagedExtensionRecords.oneOf(body.get("stage"), List.of("approval", "final"), "stage");
-            JsonNode runtime = body.get("runtime");
-            ManagedExtensionRecords.closed(runtime, Set.of("runtimeSessionId", "bindingId", "generation", "workspaceGeneration"), "native Runtime");
-            if (body.has("commandStep")) {
-                ManagedExtensionRecords.id(runtime.get("runtimeSessionId"), "command Runtime owner");
-            } else {
-                require(runtimeSessionId(body.get("promptId").asText()).equals(runtime.path("runtimeSessionId").asText()), "Native Runtime owner conflicts.");
+            JsonNode calls = body.path("calls");
+            require(calls.isArray() && !calls.isEmpty(), "Native batch is empty.");
+            boolean hooksPlan = false;
+            for (JsonNode call : calls) {
+                hooksPlan |= call.has("hookResults");
             }
-            ManagedExtensionRecords.id(runtime.get("bindingId"), "bindingId");
-            generation(runtime.get("generation"));
-            generation(runtime.get("workspaceGeneration"));
-            require(body.path("calls").isArray() && !body.path("calls").isEmpty(), "Native batch is empty.");
-            ManagedExtensionRecords.count(body.get("approvalOrdinal"), 0, body.path("calls").size() - 1, "approvalOrdinal");
-            for (JsonNode call : body.get("calls")) {
+            JsonNode runtime = body.get("runtime");
+            boolean memoryOnly = runtime != null && runtime.isNull();
+            boolean durableOwner = false;
+            String owner = null;
+            if (memoryOnly) {
+                require(!body.has("commandStep") && !body.has("publicChildModel") && !hooksPlan,
+                        "Memory continuation cannot name Runtime work.");
+            } else {
+                Set<String> runtimeFields = new HashSet<>(Set.of("runtimeSessionId", "bindingId", "generation", "workspaceGeneration"));
+                boolean providerPinned = runtime != null && runtime.has("provisionerKind");
+                if (providerPinned) {
+                    runtimeFields.add("provisionerKind");
+                    ManagedExtensionRecords.oneOf(runtime.get("provisionerKind"), List.of("local-process"), "native Runtime provider");
+                    require(!body.has("commandStep") && calls.size() == 1
+                            && "ask_user_question".equals(calls.get(0).path("call").path("name").asText()),
+                            "Native Runtime provider pin requires a single question.");
+                }
+                ManagedExtensionRecords.closed(runtime, runtimeFields, "native Runtime");
+                owner = ManagedExtensionRecords.id(runtime.get("runtimeSessionId"), "native Runtime owner");
+                if (body.has("commandStep")) {
+                    require(!hooksPlan, "Command continuation cannot carry native Hook results.");
+                } else {
+                    boolean turnOwner = !hooksPlan && runtimeSessionId(body.get("promptId").asText()).equals(owner);
+                    // The Harness verifies the exact reattached owner before replay.
+                    durableOwner = !turnOwner && !providerPinned && owner.matches("(?:mcp|extensions-components)-[a-f0-9]{64}");
+                    require(turnOwner || durableOwner, "Native Runtime owner conflicts.");
+                }
+                ManagedExtensionRecords.id(runtime.get("bindingId"), "bindingId");
+                generation(runtime.get("generation"));
+                generation(runtime.get("workspaceGeneration"));
+            }
+            ManagedExtensionRecords.count(body.get("approvalOrdinal"), 0, calls.size() - 1, "approvalOrdinal");
+            ShellContinuationLane shellLane = null;
+            for (JsonNode call : calls) {
+                if (memoryOnly) {
+                    require(Set.of("context_search", "context_remember", "context_get", "context_forget")
+                            .contains(call.path("call").path("name").asText()), "Memory continuation contains another tool.");
+                    String correlation = runtimeSessionId(body.get("promptId").asText());
+                    require(correlation.equals(call.path("prepareReference").path("sessionId").asText())
+                            && (correlation + ":" + call.path("runtimeCallId").asText()).equals(call.path("prepareKey").asText()),
+                            "Memory continuation correlation conflicts.");
+                }
                 require(!body.has("commandStep") || "skill".equals(call.path("call").path("name").asText()), "Command continuation must resume its Skill call.");
                 Set<String> callFields = new HashSet<>(Set.of("call", "runtimeCallId", "inputRef", "definitionRef",
                         "requestDigest", "argsDigest", "prepareKey", "prepareReference", "partIndex", "refusal", "actionId"));
-                if (body.has("publicChildModel") && call.has("publicationId")) {
+                if (hooksPlan) {
+                    callFields.add("hookResults");
+                    validateHookResults(call.get("hookResults"));
+                }
+                if (durableOwner) {
+                    JsonNode reference = call.path("prepareReference");
+                    String callId = ManagedExtensionRecords.id(call.get("runtimeCallId"), "runtimeCallId");
+                    require(owner.equals(reference.path("sessionId").asText())
+                            && body.get("promptId").equals(reference.get("promptId"))
+                            && callId.equals(reference.path("callId").asText())
+                            && call.path("requestDigest").equals(reference.get("argsDigest"))
+                            && (owner + ":" + callId).equals(call.path("prepareKey").asText()),
+                            "Native Runtime correlation conflicts.");
+                }
+                boolean shell = "run_shell_command".equals(call.path("call").path("name").asText());
+                if (shell && shellLane == null) {
+                    shellLane = shellContinuationLane(body.get("definitionRef"), resources);
+                }
+                boolean hasPublicationIdentity = shell && shellLane != ShellContinuationLane.CONFINED_FOREGROUND;
+                require(hasPublicationIdentity == call.has("publicationId"), "Invalid public Shell publication identity.");
+                if (hasPublicationIdentity) {
                     callFields.add("publicationId");
-                    require("run_shell_command".equals(call.path("call").path("name").asText())
-                            && (call.get("publicationId").isNull() || (call.get("publicationId").isTextual()
-                                    && call.get("publicationId").asText().matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"))),
-                            "Invalid public Shell publication identity.");
+                    JsonNode publication = call.get("publicationId");
+                    require(shellLane == ShellContinuationLane.PUBLIC_CAPTURE
+                            ? publication.isTextual() && publication.asText().matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+                            : publication.isNull(), "Invalid public Shell publication identity.");
                 }
                 ManagedExtensionRecords.closed(call, callFields, "native batch member");
                 ManagedExtensionRecords.durableRef(call.get("inputRef"), "inputRef");
@@ -343,9 +438,22 @@ public final class ManagedHostedRecoveryRecords {
         }
     }
 
+    private static void validateHookResults(JsonNode results) {
+        require(results != null && results.isArray(), "Invalid native Hook results.");
+        List<String> events = List.of("PreToolUse", "PermissionRequest");
+        int previous = -1;
+        for (JsonNode result : results) {
+            ManagedExtensionRecords.closed(result, Set.of("event", "resultDigest"), "native Hook result");
+            int event = events.indexOf(result.path("event").asText());
+            require(event > previous, "Invalid native Hook result order.");
+            ManagedExtensionRecords.digest(result.get("resultDigest"), "native Hook result digest");
+            previous = event;
+        }
+    }
+
     private static void generation(JsonNode node) {
         require(node != null && node.isTextual() && node.asText().matches("[1-9][0-9]{0,18}")
-                && new java.math.BigInteger(node.asText()).compareTo(java.math.BigInteger.valueOf(Long.MAX_VALUE)) <= 0,
+                && new BigInteger(node.asText()).compareTo(BigInteger.valueOf(Long.MAX_VALUE)) <= 0,
                 "Invalid Runtime generation.");
     }
 

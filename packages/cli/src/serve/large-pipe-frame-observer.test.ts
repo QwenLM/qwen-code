@@ -540,4 +540,68 @@ describe('large pipe frame observer', () => {
       }),
     ).not.toThrow();
   });
+
+  it('classifies session_transcript_response and summarizes embedded updates', () => {
+    const rawOutput = 'o'.repeat(100 * 1024);
+    const context = classifyLargePipeFrame({
+      direction: 'inbound',
+      bytes: LARGE_PIPE_FRAME_THRESHOLD_BYTES,
+      message: {
+        jsonrpc: '2.0',
+        id: 21,
+        result: {
+          v: 1,
+          sessionId: 'sess-1',
+          hasMore: true,
+          events: [
+            {
+              v: 1,
+              type: 'session_update',
+              data: {
+                sessionUpdate: 'tool_call_update',
+                rawOutput,
+                _meta: { toolName: 'run_shell_command', provenance: 'builtin' },
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    expect(context).toMatchObject({
+      sourceClass: 'session_transcript_response',
+      eventCount: 1,
+      sessionUpdate: 'tool_call_update',
+      toolName: 'run_shell_command',
+      maxRawOutputTextBytes: Buffer.byteLength(rawOutput, 'utf8'),
+    });
+  });
+
+  it('classifies session_tasks_response with workflow task counts', () => {
+    const context = classifyLargePipeFrame({
+      direction: 'inbound',
+      bytes: LARGE_PIPE_FRAME_THRESHOLD_BYTES,
+      message: {
+        jsonrpc: '2.0',
+        id: 22,
+        result: {
+          sessionId: 'sess-1',
+          timestamp: 1234,
+          tasks: [
+            { id: 'sh-1', kind: 'shell' },
+            { id: 'wf-live', kind: 'workflow' },
+            { id: 'wf-h1', kind: 'workflow', isHistorical: true },
+            { id: 'wf-h2', kind: 'workflow', isHistorical: true },
+          ],
+        },
+      },
+    });
+
+    expect(context).toMatchObject({
+      sourceClass: 'session_tasks_response',
+      taskCount: 4,
+      workflowTaskCount: 3,
+      historicalWorkflowTaskCount: 2,
+    });
+  });
 });

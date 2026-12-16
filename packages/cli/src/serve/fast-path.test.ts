@@ -19,7 +19,8 @@ import {
 import * as os from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import * as ts from 'typescript';
-import { QWEN_DIR, Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 
 import {
   bootstrapServeFastPathEnvironment,
@@ -34,20 +35,20 @@ import {
   preResolveServeFastPathHomeEnvOverrides,
   resetServeFastPathHomeEnvBootstrapForTesting,
 } from './fast-path-settings.js';
-import { resetLoaderKeyRejectionReportingForTesting } from '../config/shared-env-keys.js';
+import { resetLoaderKeyRejectionReportingForTesting } from '@qwen-code/settings/config/shared-env-keys.js';
 import {
   getGlobalQwenDirLite,
   SETTINGS_DIRECTORY_NAME,
-} from '../config/storage-paths-lite.js';
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { RUNTIME_STARTUP_CANCELLED_MESSAGE } from './runtime-startup-errors.js';
 import {
   resetTrustedFoldersForTesting,
   TrustLevel,
-} from '../config/trustedFolders.js';
-import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '../utils/headlessSafetyWarnings.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
+import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '@qwen-code/serve/support/utils/headlessSafetyWarnings.js';
 import * as runQwenServeModule from './run-qwen-serve.js';
 import type { ServeFastPathSettings } from './fast-path-settings.js';
-import type { Settings } from '../config/settingsSchema.js';
+import type { Settings } from '@qwen-code/settings/config/settingsSchema.js';
 import { serveCommand } from '../commands/serve.js';
 
 let tempWorkspace: string | undefined;
@@ -59,6 +60,7 @@ const originalQwenHome = process.env['QWEN_HOME'];
 const originalHome = process.env['HOME'];
 const originalUserProfile = process.env['USERPROFILE'];
 const originalQwenRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
+const originalConversationsDir = process.env['QWEN_CONVERSATIONS_DIR'];
 const originalMcpApprovalsPath = process.env['QWEN_CODE_MCP_APPROVALS_PATH'];
 const originalSystemSettingsPath =
   process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'];
@@ -225,8 +227,18 @@ function pickServeFastPathComparable(
   if (settings.env) {
     out.env = settings.env;
   }
-  if (settings.general?.chatRecording !== undefined) {
-    out.general = { chatRecording: settings.general.chatRecording };
+  if (
+    settings.general?.chatRecording !== undefined ||
+    settings.general?.language !== undefined
+  ) {
+    out.general = {
+      ...(settings.general.chatRecording !== undefined
+        ? { chatRecording: settings.general.chatRecording }
+        : {}),
+      ...(settings.general.language !== undefined
+        ? { language: settings.general.language }
+        : {}),
+    };
   }
   if (settings.advanced?.excludedEnvVars !== undefined) {
     out.advanced = {
@@ -367,6 +379,11 @@ afterEach(() => {
   } else {
     process.env['QWEN_RUNTIME_DIR'] = originalQwenRuntimeDir;
   }
+  if (originalConversationsDir === undefined) {
+    delete process.env['QWEN_CONVERSATIONS_DIR'];
+  } else {
+    process.env['QWEN_CONVERSATIONS_DIR'] = originalConversationsDir;
+  }
   if (originalMcpApprovalsPath === undefined) {
     delete process.env['QWEN_CODE_MCP_APPROVALS_PATH'];
   } else {
@@ -405,8 +422,12 @@ describe('CLI entry import boundary', () => {
   it('does not import the full settings loader on the serve fast path', () => {
     const fastPathSource = readFileSync('src/serve/fast-path.ts', 'utf8');
 
-    expect(fastPathSource).not.toContain('../config/settings.js');
-    expect(fastPathSource).not.toContain('../config/environment.js');
+    expect(fastPathSource).not.toContain(
+      '@qwen-code/settings/config/settings.js',
+    );
+    expect(fastPathSource).not.toContain(
+      '@qwen-code/settings/config/environment.js',
+    );
     expect(fastPathSource).not.toContain('@qwen-code/qwen-code-core');
     expect(fastPathSource).toContain('bootSettings: settings');
     expect(fastPathSource).toContain('resolveOnListen: true');
@@ -426,7 +447,7 @@ describe('CLI entry import boundary', () => {
 
   it('keeps headless yolo warning helper free of runtime core imports', () => {
     const helperSource = readFileSync(
-      'src/utils/headlessSafetyWarnings.ts',
+      '../serve/src/support/utils/headlessSafetyWarnings.ts',
       'utf8',
     );
 
@@ -436,7 +457,10 @@ describe('CLI entry import boundary', () => {
   });
 
   it('keeps settings free of UI imports used before serve can listen', () => {
-    const settingsSource = readFileSync('src/config/settings.ts', 'utf8');
+    const settingsSource = readFileSync(
+      '../settings/src/config/settings.ts',
+      'utf8',
+    );
 
     expect(settingsSource).not.toContain('../ui/');
   });
@@ -531,6 +555,27 @@ describe('CLI entry import boundary', () => {
 });
 
 describe('serve fast path argument parsing', () => {
+  it.each([
+    ['--conversations-dir', '/persistent/Qwen Conversations '],
+    ['--conversations-dir=/persistent/Qwen Conversations '],
+  ])('preserves the Conversations root in %j', (...args) => {
+    expect(parseServeFastPathArgs(['serve', ...args])).toMatchObject({
+      kind: 'serve',
+      options: { conversationsDir: '/persistent/Qwen Conversations ' },
+    });
+  });
+
+  it.each([
+    ['--conversations-dir'],
+    ['--conversations-dir='],
+    ['--conversations-dir', ''],
+    ['--conversations-dir=/one', '--conversations-dir=/two'],
+  ])('defers incomplete or repeated Conversations options %j', (...args) => {
+    expect(parseServeFastPathArgs(['serve', ...args])).toEqual({
+      kind: 'fallback',
+    });
+  });
+
   it('parses the common daemon startup flags without loading the full CLI parser', () => {
     const parsed = parseServeFastPathArgs([
       'serve',
@@ -560,6 +605,21 @@ describe('serve fast path argument parsing', () => {
     });
   });
 
+  it('parses --load-admission and its negation on the fast path', () => {
+    expect(
+      parseServeFastPathArgs(['serve', '--no-load-admission']),
+    ).toMatchObject({
+      kind: 'serve',
+      options: { loadAdmission: false },
+    });
+    expect(parseServeFastPathArgs(['serve', '--load-admission'])).toMatchObject(
+      {
+        kind: 'serve',
+        options: { loadAdmission: true },
+      },
+    );
+  });
+
   it('parses --tls-cert and --tls-key on the fast path', () => {
     const parsed = parseServeFastPathArgs([
       'serve',
@@ -576,6 +636,30 @@ describe('serve fast path argument parsing', () => {
         tlsKey: '/tmp/key.pem',
       },
     });
+  });
+
+  it('parses the daemon OpenAI log directory on the fast path', () => {
+    expect(
+      parseServeFastPathArgs([
+        'serve',
+        '--openai-logging-dir',
+        '/tmp/daemon-openai-logs',
+      ]),
+    ).toMatchObject({
+      kind: 'serve',
+      options: { openaiLoggingDir: '/tmp/daemon-openai-logs' },
+    });
+    const cleared = parseServeFastPathArgs([
+      'serve',
+      '--openai-logging-dir',
+      '/tmp/daemon-openai-logs',
+      '--openai-logging-dir',
+      '',
+    ]);
+    expect(cleared.kind).toBe('serve');
+    if (cleared.kind === 'serve') {
+      expect(cleared.options.openaiLoggingDir).toBeUndefined();
+    }
   });
 
   it('parses valid memory project scopes and falls back for invalid values', () => {
@@ -614,26 +698,80 @@ describe('serve fast path argument parsing', () => {
     });
   });
 
-  it('falls back to the full parser for repeatable --workspace values', () => {
-    expect(
-      parseServeFastPathArgs([
-        'serve',
-        '--workspace',
-        '/tmp/primary',
-        '--workspace',
-        '/tmp/secondary',
-      ]),
-    ).toEqual({ kind: 'fallback' });
+  it('accumulates repeatable --workspace values on the fast path in declaration order', () => {
+    const argv = [
+      'serve',
+      '--workspace',
+      '/tmp/primary',
+      '--workspace',
+      '/tmp/secondary',
+      '--workspace=/tmp/tertiary',
+    ];
+    const parsed = parseServeFastPathArgs(argv);
+
+    expect(parsed).toMatchObject({
+      kind: 'serve',
+      options: {
+        workspace: ['/tmp/primary', '/tmp/secondary', '/tmp/tertiary'],
+      },
+    });
+
+    const yargsParsed = buildServeCommandParser().parseSync(argv.slice(1));
+    expect(parsed.kind).toBe('serve');
+    if (parsed.kind === 'serve') {
+      expect(parsed.options.workspace).toEqual(yargsParsed['workspace']);
+    }
   });
 
-  it('falls back to the full parser for empty --workspace values', () => {
-    expect(parseServeFastPathArgs(['serve', '--workspace='])).toEqual({
-      kind: 'fallback',
-    });
-    expect(parseServeFastPathArgs(['serve', '--workspace', ''])).toEqual({
-      kind: 'fallback',
-    });
-  });
+  it.each([
+    [['--workspace', '/tmp/only']],
+    [['--workspace=/tmp/only']],
+    [['--workspace', '/tmp/primary', '--workspace', '/tmp/secondary']],
+    [['--workspace=/tmp/primary', '--workspace=/tmp/secondary']],
+    [
+      [
+        '--workspace',
+        '/tmp/first',
+        '--workspace=/tmp/second',
+        '--workspace',
+        '/tmp/third',
+      ],
+    ],
+  ])(
+    'matches yargs --workspace normalization and primary workspace for %j',
+    (args) => {
+      const fastPathParsed = parseServeFastPathArgs(['serve', ...args]);
+      const yargsParsed = buildServeCommandParser().parseSync(args);
+
+      expect(fastPathParsed.kind).toBe('serve');
+      if (fastPathParsed.kind !== 'serve') return;
+      const fastPathWorkspaces = Array.isArray(fastPathParsed.options.workspace)
+        ? fastPathParsed.options.workspace
+        : [fastPathParsed.options.workspace];
+      expect(fastPathWorkspaces).toEqual(yargsParsed['workspace']);
+      expect(fastPathWorkspaces[0]).toBe(
+        (yargsParsed['workspace'] as string[])[0],
+      );
+    },
+  );
+
+  it.each([
+    [['--workspace=']],
+    [['--workspace', '']],
+    [['--workspace', '   ']],
+    [['--workspace', '/tmp/primary', '--workspace=']],
+    [['--workspace', '/tmp/primary', '--workspace', '']],
+    [['--workspace', '', '--workspace', '/tmp/secondary']],
+    [['--workspace', '/tmp/primary', '--workspace', '   ']],
+    [['--workspace', '/tmp/primary', '--workspace']],
+  ])(
+    'falls back to the full parser for empty or incomplete --workspace values %j',
+    (args) => {
+      expect(parseServeFastPathArgs(['serve', ...args])).toEqual({
+        kind: 'fallback',
+      });
+    },
+  );
 
   it('parses Windows bundled entrypoint argv before serve', () => {
     const parsed = parseServeFastPathArgs([
@@ -688,12 +826,15 @@ describe('serve fast path argument parsing', () => {
       ['token', ['--token', 'token']],
       ['max-sessions', ['--max-sessions', '10']],
       ['max-total-sessions', ['--max-total-sessions', '20']],
+      ['load-admission', ['--no-load-admission']],
       [
         'max-pending-prompts-per-session',
         ['--max-pending-prompts-per-session', '5'],
       ],
       ['max-connections', ['--max-connections', '256']],
+      ['max-sse-connections', ['--max-sse-connections', '204']],
       ['event-ring-size', ['--event-ring-size', '8000']],
+      ['event-ring-max-bytes', ['--event-ring-max-bytes', '1048576']],
       [
         'compacted-replay-max-bytes',
         ['--compacted-replay-max-bytes', '4194304'],
@@ -701,11 +842,20 @@ describe('serve fast path argument parsing', () => {
       ['max-journal-events', ['--max-journal-events', '10000']],
       ['max-journal-bytes', ['--max-journal-bytes', '8388608']],
       ['workspace', ['--workspace', process.cwd()]],
+      [
+        'conversations-dir',
+        ['--conversations-dir', '/persistent/conversations'],
+      ],
       ['memory-project-scope', ['--memory-project-scope', 'workspace']],
+      [
+        'openai-logging-dir',
+        ['--openai-logging-dir', '/tmp/daemon-openai-logs'],
+      ],
       ['require-auth', ['--require-auth']],
       ['enable-session-shell', ['--enable-session-shell']],
       ['tls-cert', ['--tls-cert', '/tmp/cert.pem']],
       ['tls-key', ['--tls-key', '/tmp/key.pem']],
+      ['oauth-config', ['--oauth-config', '/tmp/oauth.json']],
       ['web', ['--no-web']],
       ['open', ['--open']],
       ['open-with-auth', ['--open-with-auth']],
@@ -731,6 +881,7 @@ describe('serve fast path argument parsing', () => {
         'session-prompt-settled-close-grace-ms',
         ['--session-prompt-settled-close-grace-ms', '60000'],
       ],
+      ['max-sessions-per-child', ['--max-sessions-per-child', '8']],
       [
         'permission-response-timeout-ms',
         ['--permission-response-timeout-ms', '1000'],
@@ -856,6 +1007,7 @@ describe('serve fast path argument parsing', () => {
     expect(fastPathParsed).not.toHaveProperty('options.maxTotalSessions');
     expect(fastPathParsed).not.toHaveProperty('options.maxConnections');
     expect(fastPathParsed).not.toHaveProperty('options.eventRingSize');
+    expect(fastPathParsed).not.toHaveProperty('options.eventRingMaxBytes');
     expect(fastPathParsed).not.toHaveProperty(
       'options.compactedReplayMaxBytes',
     );
@@ -922,6 +1074,48 @@ describe('serve fast path argument parsing', () => {
         options: { memoryBudgetMb: 8192 },
       });
     }
+  });
+
+  it('parses --event-ring-max-bytes on both fast-path flag forms', () => {
+    for (const args of [
+      ['--event-ring-max-bytes', '1048576'],
+      ['--event-ring-max-bytes=1048576'],
+    ]) {
+      expect(parseServeFastPathArgs(['serve', ...args])).toMatchObject({
+        kind: 'serve',
+        options: { eventRingMaxBytes: 1024 * 1024 },
+      });
+    }
+    expect(parseServeFastPathArgs(['serve', '--event-ring-max-bytes'])).toEqual(
+      {
+        kind: 'fallback',
+      },
+    );
+  });
+
+  it.each([
+    0,
+    -1,
+    1.5,
+    Infinity,
+    -Infinity,
+    Number.MAX_SAFE_INTEGER + 1,
+    256 * 1024 * 1024 + 1,
+  ])('rejects fast-path eventRingMaxBytes=%s before startup', async (value) => {
+    const stderrWrites: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrWrites.push(String(chunk));
+      return true;
+    });
+    vi.spyOn(process, 'exit').mockImplementation((() => {
+      throw new Error('process.exit(1)');
+    }) as typeof process.exit);
+    const boot = vi.spyOn(runQwenServeModule, 'runQwenServe');
+    await expect(
+      tryRunServeFastPath(['serve', `--event-ring-max-bytes=${value}`]),
+    ).rejects.toThrow('process.exit(1)');
+    expect(stderrWrites.join('')).toContain('eventRingMaxBytes');
+    expect(boot).not.toHaveBeenCalled();
   });
 
   it('parses --compacted-replay-max-bytes on the fast path', () => {
@@ -1127,6 +1321,69 @@ describe('serve fast path argument parsing', () => {
 });
 
 describe('serve fast path environment bootstrap', () => {
+  it.each(['', '/persistent/Qwen Conversations '])(
+    'preserves a user .env Conversations root %j despite a project .env',
+    async (root) => {
+      const qwenHome = useTempQwenHome();
+      delete process.env['QWEN_CONVERSATIONS_DIR'];
+      tempWorkspace = realpathSync(
+        mkdtempSync(join(os.tmpdir(), 'qws-fast-conversations-')),
+      );
+      writeFileSync(
+        join(qwenHome, '.env'),
+        `QWEN_CONVERSATIONS_DIR=${JSON.stringify(root)}\n`,
+      );
+      writeFileSync(
+        join(tempWorkspace, '.env'),
+        'QWEN_CONVERSATIONS_DIR=/project/root\nFAST_PATH_REFERENCED_TOKEN=loaded\n',
+      );
+      delete process.env['FAST_PATH_REFERENCED_TOKEN'];
+      preResolveServeFastPathHomeEnvOverrides();
+      expect(process.env['QWEN_CONVERSATIONS_DIR']).toBe(root);
+      await bootstrapServeFastPathEnvironment(tempWorkspace);
+      expect(process.env['QWEN_CONVERSATIONS_DIR']).toBe(root);
+      expect(process.env['FAST_PATH_REFERENCED_TOKEN']).toBe('loaded');
+    },
+  );
+
+  it('keeps an empty launch root instead of replacing it from home .env', async () => {
+    const qwenHome = useTempQwenHome();
+    process.env['QWEN_CONVERSATIONS_DIR'] = '';
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-conversations-empty-')),
+    );
+    writeFileSync(
+      join(qwenHome, '.env'),
+      'QWEN_CONVERSATIONS_DIR=/home/root\n',
+    );
+    await bootstrapServeFastPathEnvironment(tempWorkspace);
+    expect(process.env['QWEN_CONVERSATIONS_DIR']).toBe('');
+  });
+
+  it.each(['.env', '.qwen/.env'])(
+    'rejects a Conversations root from project %s and settings.env',
+    (file) => {
+      useTempQwenHome();
+      delete process.env['QWEN_CONVERSATIONS_DIR'];
+      tempWorkspace = realpathSync(
+        mkdtempSync(join(os.tmpdir(), 'qws-fast-conversations-project-')),
+      );
+      const envPath = join(tempWorkspace, file);
+      mkdirSync(dirname(envPath), { recursive: true });
+      writeFileSync(
+        envPath,
+        'QWEN_CONVERSATIONS_DIR=/project/root\nFAST_PATH_REFERENCED_TOKEN=loaded\n',
+      );
+      delete process.env['FAST_PATH_REFERENCED_TOKEN'];
+      loadServeFastPathEnvironment(
+        { env: { QWEN_CONVERSATIONS_DIR: '/settings/root' } },
+        tempWorkspace,
+      );
+      expect(process.env['QWEN_CONVERSATIONS_DIR']).toBeUndefined();
+      expect(process.env['FAST_PATH_REFERENCED_TOKEN']).toBe('loaded');
+    },
+  );
+
   it('keeps the lite settings directory name in sync with core QWEN_DIR', () => {
     expect(SETTINGS_DIRECTORY_NAME).toBe(QWEN_DIR);
   });
@@ -1679,7 +1936,7 @@ describe('serve fast path environment bootstrap', () => {
     );
     mkdirSync(join(tempWorkspace, '.qwen'));
     const { SETTINGS_VERSION, loadSettings } = await import(
-      '../config/settings.js'
+      '@qwen-code/settings/config/settings.js'
     );
     const versioned = (settings: Record<string, unknown>) => ({
       $version: SETTINGS_VERSION,
@@ -1717,6 +1974,11 @@ describe('serve fast path environment bootstrap', () => {
           advanced: {
             excludedEnvVars: ['FAST_PATH_USER_EXCLUDED'],
           },
+          // Exercises both general arms of the projection. This fixture's
+          // user scope enables folder trust and the workspace is not trusted,
+          // so the workspace's general is dropped before the merge: both keys
+          // must come from the user scope to reach the compared objects.
+          general: { language: 'zh-CN', chatRecording: false },
           security: { folderTrust: { enabled: true } },
           tools: { approvalMode: 'auto' },
         }),
@@ -1776,6 +2038,131 @@ describe('serve fast path environment bootstrap', () => {
     const settings = loadServeFastPathSettings(tempWorkspace);
 
     expect(settings.advanced?.runtimeOutputDir).toBe('.qwen-runtime');
+  });
+
+  it('carries general.language so the daemon can resolve the prompt locale', () => {
+    const qwenHome = useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-language-')),
+    );
+    writeFileSync(
+      join(qwenHome, 'settings.json'),
+      JSON.stringify({ general: { language: 'zh' } }),
+    );
+
+    const settings = loadServeFastPathSettings(tempWorkspace);
+
+    expect(settings.general?.language).toBe('zh');
+  });
+
+  it('tolerates a non-string general.language without discarding the summary', () => {
+    // Throwing here would take the whole summary down — the permission policy
+    // and the PR-watch subscription with it — so the reader drops the bad value
+    // and resolveChannelLocale reads the absence as English.
+    const qwenHome = useTempQwenHome();
+    const ws = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-language-bad-')),
+    );
+    tempWorkspace = ws;
+    writeFileSync(
+      join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        general: { language: 42 },
+        policy: { permissionStrategy: 'consensus', consensusQuorum: 3 },
+        advanced: { runtimeOutputDir: '.runtime' },
+      }),
+    );
+
+    const settings = loadServeFastPathSettings(ws);
+
+    expect(settings.general?.language).toBeUndefined();
+    expect(settings.policy?.permissionStrategy).toBe('consensus');
+    expect(settings.advanced?.runtimeOutputDir).toBe('.runtime');
+  });
+
+  it('keeps chatRecording when language is also set', () => {
+    const qwenHome = useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-language-both-')),
+    );
+    writeFileSync(
+      join(qwenHome, 'settings.json'),
+      JSON.stringify({ general: { chatRecording: false, language: 'zh-CN' } }),
+    );
+
+    const settings = loadServeFastPathSettings(tempWorkspace);
+
+    expect(settings.general).toEqual({
+      chatRecording: false,
+      language: 'zh-CN',
+    });
+  });
+
+  it('lets a workspace general.language override the user scope while folder trust is off', () => {
+    // The daemon boot reads the bound workspace's merged settings, so this is
+    // the value both PR-watch seams follow — daemon-wide, not per workspace.
+    const qwenHome = useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-language-scope-')),
+    );
+    writeFileSync(
+      join(qwenHome, 'settings.json'),
+      JSON.stringify({ general: { language: 'en' } }),
+    );
+    mkdirSync(join(tempWorkspace, '.qwen'));
+    writeFileSync(
+      join(tempWorkspace, '.qwen', 'settings.json'),
+      JSON.stringify({ general: { language: 'zh' } }),
+    );
+
+    const settings = loadServeFastPathSettings(tempWorkspace);
+
+    expect(settings.general?.language).toBe('zh');
+  });
+
+  it('ignores the workspace general.language when folder trust is on and no rule trusts it', () => {
+    const qwenHome = useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-language-untrusted-')),
+    );
+    writeFileSync(
+      join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        general: { language: 'en' },
+        security: { folderTrust: { enabled: true } },
+      }),
+    );
+    mkdirSync(join(tempWorkspace, '.qwen'));
+    writeFileSync(
+      join(tempWorkspace, '.qwen', 'settings.json'),
+      JSON.stringify({ general: { language: 'zh' } }),
+    );
+
+    const settings = loadServeFastPathSettings(tempWorkspace);
+
+    expect(settings.general?.language).toBe('en');
+  });
+
+  it('merges general per key across the user and workspace scopes', () => {
+    // Folder trust is off, so the workspace participates; each scope sets a
+    // different general key and both must survive the merge.
+    const qwenHome = useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-language-merge-')),
+    );
+    writeFileSync(
+      join(qwenHome, 'settings.json'),
+      JSON.stringify({ general: { language: 'zh' } }),
+    );
+    mkdirSync(join(tempWorkspace, '.qwen'));
+    writeFileSync(
+      join(tempWorkspace, '.qwen', 'settings.json'),
+      JSON.stringify({ general: { chatRecording: false } }),
+    );
+
+    const settings = loadServeFastPathSettings(tempWorkspace);
+
+    expect(settings.general).toEqual({ language: 'zh', chatRecording: false });
   });
 
   it('retains unrelated boot settings when workspace startup channels are malformed', () => {
@@ -1927,6 +2314,115 @@ describe('serve fast path environment bootstrap', () => {
     expect(loadServeFastPathSettings(tempWorkspace).serve?.maxSessions).toBe(
       16,
     );
+  });
+
+  it('loads serve.sessionPrWatch from user scope but never from workspace scope', () => {
+    const qwenHome = useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-pr-watch-')),
+    );
+    mkdirSync(join(tempWorkspace, '.qwen'));
+    // A workspace file must not spend daemon-wide gh budget or inject
+    // prompts into sessions across workspaces.
+    writeFileSync(
+      join(tempWorkspace, '.qwen', 'settings.json'),
+      JSON.stringify({
+        serve: { sessionPrWatch: { events: ['head_change'] } },
+      }),
+    );
+    const workspaceScoped = loadServeFastPathSettings(tempWorkspace);
+    expect(workspaceScoped.serve?.sessionPrWatch).toBeUndefined();
+    expect(workspaceScoped.ignoredWorkspaceKeys).toEqual([
+      'serve.sessionPrWatch',
+    ]);
+
+    writeFileSync(
+      join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        serve: {
+          sessionPrWatch: { events: ['ci_failure'], wakeDormant: false },
+        },
+      }),
+    );
+    const fromUserScope = loadServeFastPathSettings(tempWorkspace);
+    expect(fromUserScope.serve?.sessionPrWatch).toEqual({
+      events: ['ci_failure'],
+      wakeDormant: false,
+    });
+    // A workspace value stays ignored — and reported — even when an
+    // operator scope also sets the key.
+    expect(fromUserScope.ignoredWorkspaceKeys).toEqual([
+      'serve.sessionPrWatch',
+    ]);
+  });
+
+  it('carries serve.sessionPrWatch through every operator scope merge', () => {
+    const qwenHome = useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-pr-watch-merge-')),
+    );
+    // Each step merges one more scope over the previous answer. The merge
+    // copies serve keys explicitly, so a key the picker carries but the
+    // merge does not is dropped here rather than at the pick.
+    writeFileSync(
+      process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH']!,
+      JSON.stringify({
+        serve: { sessionPrWatch: { events: ['state_change'] } },
+      }),
+    );
+    expect(
+      loadServeFastPathSettings(tempWorkspace).serve?.sessionPrWatch,
+    ).toEqual({ events: ['state_change'] });
+
+    writeFileSync(
+      join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        serve: { sessionPrWatch: { events: ['head_change'] } },
+      }),
+    );
+    expect(
+      loadServeFastPathSettings(tempWorkspace).serve?.sessionPrWatch,
+    ).toEqual({ events: ['head_change'] });
+
+    writeFileSync(
+      process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH']!,
+      JSON.stringify({
+        serve: { sessionPrWatch: { events: ['merge_conflict'] } },
+      }),
+    );
+    expect(
+      loadServeFastPathSettings(tempWorkspace).serve?.sessionPrWatch,
+    ).toEqual({ events: ['merge_conflict'] });
+  });
+
+  it('keeps serve.sessionPrWatch beside the other serve keys in one summary', () => {
+    const qwenHome = useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-pr-watch-siblings-')),
+    );
+    mkdirSync(join(tempWorkspace, '.qwen'));
+    writeFileSync(
+      join(tempWorkspace, '.qwen', 'settings.json'),
+      JSON.stringify({ serve: { channels: ['telegram'] } }),
+    );
+    writeFileSync(
+      join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        serve: {
+          maxSessions: 64,
+          sessionPrWatch: { events: ['head_change'], actions: { fix: 'go' } },
+        },
+      }),
+    );
+
+    // The workspace channels and the operator keys reach one summary
+    // together: neither the pick's presence test nor the merge's spread
+    // may clobber a sibling.
+    expect(loadServeFastPathSettings(tempWorkspace).serve).toEqual({
+      channels: ['telegram'],
+      maxSessions: 64,
+      sessionPrWatch: { events: ['head_change'], actions: { fix: 'go' } },
+    });
   });
 
   it('keeps operator settings when the workspace document cannot be read', () => {
@@ -3354,5 +3850,236 @@ describe('serve fast path environment bootstrap', () => {
 
     expect(process.env['QWEN_SERVER_TOKEN']).toBeUndefined();
     expect(process.env['FAST_PATH_REFERENCED_TOKEN']).toBeUndefined();
+  });
+
+  it('bootstraps primary workspace settings and passes all --workspace values to runQwenServe on the fast path', async () => {
+    delete process.env['FAST_PATH_REFERENCED_TOKEN'];
+    useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-multi-ws-primary-')),
+    );
+    const secondaryWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-multi-ws-secondary-')),
+    );
+    mkdirSync(join(tempWorkspace, '.qwen'));
+    mkdirSync(join(secondaryWorkspace, '.qwen'));
+    writeFileSync(
+      join(tempWorkspace, '.env'),
+      'FAST_PATH_REFERENCED_TOKEN=from-primary-workspace\n',
+    );
+    writeFileSync(
+      join(secondaryWorkspace, '.env'),
+      'FAST_PATH_REFERENCED_TOKEN=from-secondary-workspace\n',
+    );
+    writeFileSync(
+      join(tempWorkspace, '.qwen', 'settings.json'),
+      JSON.stringify({ context: { fileName: 'PRIMARY.md' } }),
+    );
+    writeFileSync(
+      join(secondaryWorkspace, '.qwen', 'settings.json'),
+      JSON.stringify({ context: { fileName: 'SECONDARY.md' } }),
+    );
+
+    const stopError = new Error('stop after runQwenServe');
+    const runSpy = vi
+      .spyOn(runQwenServeModule, 'runQwenServe')
+      .mockRejectedValueOnce(stopError);
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.spyOn(process, 'exit').mockImplementation((() => {
+      throw stopError;
+    }) as typeof process.exit);
+
+    try {
+      await expect(
+        tryRunServeFastPath([
+          'serve',
+          '--port',
+          '0',
+          '--no-web',
+          '--workspace',
+          tempWorkspace,
+          '--workspace',
+          secondaryWorkspace,
+        ]),
+      ).rejects.toThrow('stop after runQwenServe');
+
+      expect(process.env['FAST_PATH_REFERENCED_TOKEN']).toBe(
+        'from-primary-workspace',
+      );
+      expect(runSpy).toHaveBeenCalledTimes(1);
+      expect(runSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          port: 0,
+          serveWebShell: false,
+          workspace: [tempWorkspace, secondaryWorkspace],
+        }),
+        expect.objectContaining({
+          resolveOnListen: true,
+          deferRuntimeUntilFirstHealth: true,
+          bootSettings: expect.objectContaining({
+            context: { fileName: 'PRIMARY.md' },
+          }),
+        }),
+      );
+    } finally {
+      rmSync(secondaryWorkspace, { recursive: true, force: true });
+    }
+  });
+
+  // Repeated --workspace is the shape this PR newly routes onto the fast path,
+  // and it takes pre-listen branches (multi-workspace capability gating,
+  // channel workspace grouping) the single-workspace arm never executes.
+  it.each([
+    ['single workspace', false],
+    ['repeated --workspace', true],
+  ])(
+    'does not load core barrel, settings, server, or channel runtime before listen (%s)',
+    async (_label, multiWorkspace) => {
+      const qwenHome = useTempQwenHome();
+      tempWorkspace = realpathSync(
+        mkdtempSync(join(os.tmpdir(), 'qws-fast-path-prelisten-guard-')),
+      );
+      const secondaryWorkspace = multiWorkspace
+        ? realpathSync(
+            mkdtempSync(
+              join(os.tmpdir(), 'qws-fast-path-prelisten-guard-second-'),
+            ),
+          )
+        : undefined;
+      const logBaseDir = join(qwenHome, 'debug');
+      const previousExitCode = process.exitCode;
+      const loadedForbidden: string[] = [];
+      const forbiddenModules = [
+        '@qwen-code/qwen-code-core',
+        '@qwen-code/settings/config/settings.js',
+        './server.js',
+        '../commands/channel/runtime.js',
+      ] as const;
+
+      vi.resetModules();
+      for (const specifier of forbiddenModules) {
+        vi.doMock(specifier, () => {
+          loadedForbidden.push(specifier);
+          throw new Error(
+            `Forbidden pre-listen module imported before listen(): ${specifier}`,
+          );
+        });
+      }
+
+      let handle: runQwenServeModule.RunHandle | undefined;
+      try {
+        const { runQwenServe: freshRunQwenServe } = await import(
+          './run-qwen-serve.js'
+        );
+        handle = await freshRunQwenServe(
+          {
+            port: 0,
+            hostname: '127.0.0.1',
+            mode: 'http-bridge',
+            workspace: secondaryWorkspace
+              ? [tempWorkspace, secondaryWorkspace]
+              : tempWorkspace,
+            maxSessions: 1,
+            serveWebShell: false,
+          },
+          {
+            bootSettings: {},
+            daemonLogBaseDir: logBaseDir,
+            installSignalHandlers: false,
+            resolveOnListen: true,
+            deferRuntimeUntilFirstHealth: true,
+            runtimeStartupTimeoutMs: 0,
+          },
+        );
+        void handle.runtimeReady.catch(() => undefined);
+
+        expect(loadedForbidden).toEqual([]);
+
+        const healthRes = await fetch(`${handle.url}/health`);
+        expect(healthRes.status).toBe(200);
+        expect(await healthRes.json()).toEqual({ status: 'ok' });
+        expect(loadedForbidden).toEqual([]);
+
+        await handle.close();
+        handle = undefined;
+      } finally {
+        if (handle) {
+          await handle.close().catch(() => undefined);
+        }
+        for (const specifier of forbiddenModules) {
+          vi.doUnmock(specifier);
+        }
+        vi.resetModules();
+        process.exitCode = previousExitCode;
+        if (secondaryWorkspace) {
+          rmSync(secondaryWorkspace, { recursive: true, force: true });
+        }
+      }
+    },
+  );
+
+  // A branch only repeated --workspace can reach: the registration-capacity
+  // guard rejects before listen, and must do so without the runtime graph.
+  it('rejects two workspaces over the registration limit before listen without loading the runtime graph', async () => {
+    const qwenHome = useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-prelisten-cap-')),
+    );
+    const secondaryWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-prelisten-cap-second-')),
+    );
+    const previousExitCode = process.exitCode;
+    const loadedForbidden: string[] = [];
+    const forbiddenModules = [
+      '@qwen-code/qwen-code-core',
+      '@qwen-code/settings/config/settings.js',
+      './server.js',
+      '../commands/channel/runtime.js',
+    ] as const;
+
+    vi.resetModules();
+    for (const specifier of forbiddenModules) {
+      vi.doMock(specifier, () => {
+        loadedForbidden.push(specifier);
+        throw new Error(
+          `Forbidden pre-listen module imported before listen(): ${specifier}`,
+        );
+      });
+    }
+
+    try {
+      const { runQwenServe: freshRunQwenServe } = await import(
+        './run-qwen-serve.js'
+      );
+      await expect(
+        freshRunQwenServe(
+          {
+            port: 0,
+            hostname: '127.0.0.1',
+            mode: 'http-bridge',
+            workspace: [tempWorkspace, secondaryWorkspace],
+            maxRegisteredWorkspaces: 1,
+            maxSessions: 1,
+            serveWebShell: false,
+          },
+          {
+            bootSettings: {},
+            daemonLogBaseDir: join(qwenHome, 'debug'),
+            installSignalHandlers: false,
+            resolveOnListen: true,
+            deferRuntimeUntilFirstHealth: true,
+            runtimeStartupTimeoutMs: 0,
+          },
+        ),
+      ).rejects.toThrow(/At most 1 --workspace values may be registered/);
+      expect(loadedForbidden).toEqual([]);
+    } finally {
+      for (const specifier of forbiddenModules) {
+        vi.doUnmock(specifier);
+      }
+      vi.resetModules();
+      process.exitCode = previousExitCode;
+      rmSync(secondaryWorkspace, { recursive: true, force: true });
+    }
   });
 });

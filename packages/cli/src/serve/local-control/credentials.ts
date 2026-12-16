@@ -5,11 +5,24 @@
  */
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { AuthenticatedBrowserSession } from '../remote-oauth/types.js';
 import type { ListenerIdentity } from './listener-identity.js';
 
 export interface DesktopRelayCredentialClaim {
   acpPath: string;
   sessionId: string;
+}
+
+/**
+ * Browser session authenticator supplied by the built-in remote OAuth runtime.
+ * Scoped exclusively to the `primary` listener.
+ */
+export interface BrowserSessionAuthenticator {
+  readonly allowBearer: boolean;
+  readonly trustedBrowserOrigin: string;
+  verifyCookieHeader(
+    cookieHeader: string | undefined,
+  ): AuthenticatedBrowserSession | undefined;
 }
 
 /** A paired Web Shell device, as listed to the operator. */
@@ -28,6 +41,12 @@ const MAX_WEB_SHELL_DEVICES = 128;
 export interface ListenerScopedCredentials {
   isOpen(listener: ListenerIdentity): boolean;
   verify(credentials: string, listener: ListenerIdentity): boolean;
+  allowsBearer?(listener: ListenerIdentity): boolean;
+  trustedBrowserOrigin?(listener: ListenerIdentity): string | undefined;
+  verifyBrowserSession?(
+    cookieHeader: string | undefined,
+    listener: ListenerIdentity,
+  ): AuthenticatedBrowserSession | undefined;
   consumeDesktopRelayCredential?(
     credential: string,
     acpPath: string,
@@ -57,6 +76,8 @@ export interface ListenerScopedCredentials {
  */
 export class CredentialStore implements ListenerScopedCredentials {
   #runtime: Buffer | undefined;
+  #remote: Buffer | undefined;
+  #browserSessionAuth: BrowserSessionAuthenticator | undefined;
   /** Pairing id → sha256 of the pairing secret. */
   readonly #pairing = new Map<string, Buffer>();
   /** Device id → the digest and issuance time of its Web Shell credential. */
@@ -66,8 +87,16 @@ export class CredentialStore implements ListenerScopedCredentials {
     DesktopRelayCredentialClaim & { expiresAt: number }
   >();
 
-  constructor(runtimeToken?: string) {
+  constructor(
+    runtimeToken?: string,
+    browserSessionAuth?: BrowserSessionAuthenticator,
+  ) {
     this.#runtime = hashToken(runtimeToken);
+    this.#browserSessionAuth = browserSessionAuth;
+  }
+
+  setRemoteToken(token: string | undefined): void {
+    this.#remote = hashToken(token);
   }
 
   addPairingToken(id: string, token: string): void {
@@ -145,8 +174,28 @@ export class CredentialStore implements ListenerScopedCredentials {
    * "operator chose the surface area" reasoning that governs `--hostname`.
    */
   isOpen(listener: ListenerIdentity): boolean {
-    if (listener.kind === 'local-control') return false;
-    return this.#runtime === undefined;
+    if (listener.kind !== 'primary') return false;
+    return (
+      this.#runtime === undefined && this.#browserSessionAuth === undefined
+    );
+  }
+
+  allowsBearer(listener: ListenerIdentity): boolean {
+    if (listener.kind !== 'primary') return true;
+    return this.#browserSessionAuth?.allowBearer ?? true;
+  }
+
+  trustedBrowserOrigin(listener: ListenerIdentity): string | undefined {
+    if (listener.kind !== 'primary') return undefined;
+    return this.#browserSessionAuth?.trustedBrowserOrigin;
+  }
+
+  verifyBrowserSession(
+    cookieHeader: string | undefined,
+    listener: ListenerIdentity,
+  ): AuthenticatedBrowserSession | undefined {
+    if (listener.kind !== 'primary') return undefined;
+    return this.#browserSessionAuth?.verifyCookieHeader(cookieHeader);
   }
 
   /**
@@ -158,6 +207,9 @@ export class CredentialStore implements ListenerScopedCredentials {
    */
   verify(credentials: string, listener: ListenerIdentity): boolean {
     const candidate = createHash('sha256').update(credentials, 'utf8').digest();
+    if (listener.kind === 'remote-access') {
+      return this.#remote !== undefined && equalDigest(candidate, this.#remote);
+    }
     let matched = false;
     if (listener.kind === 'local-control') {
       for (const expected of this.#pairing.values()) {
@@ -190,10 +242,9 @@ export function singleTokenCredentials(
 ): ListenerScopedCredentials {
   const expected = hashToken(token);
   return {
-    isOpen: (listener) =>
-      expected === undefined && listener.kind !== 'local-control',
+    isOpen: (listener) => expected === undefined && listener.kind === 'primary',
     verify: (candidate, listener) => {
-      if (expected === undefined || listener.kind === 'local-control') {
+      if (expected === undefined || listener.kind !== 'primary') {
         return false;
       }
       return equalDigest(

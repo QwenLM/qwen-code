@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { globSync } from 'glob';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 
 import integrationConfig from '../../integration-tests/vitest.config.js';
 import { getWorkflowJob, getWorkflowStep } from './workflow-helpers.js';
@@ -32,6 +33,50 @@ const NODE_ACTION_PATH = '.github/actions/self-hosted-node/action.yml';
 const GUARD_STEP = 'Verify checkout includes expected head commit';
 
 describe('no-AK integration CI wiring', () => {
+  it('shares the Linux unit gate but reads the no-AK matrix result', () => {
+    const { jobs } = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
+    const unit = jobs.test_ubuntu.steps[0];
+    const integration = jobs.integration_no_ak_result.steps[0];
+    expect(integration.env.EXPECTED_RESULT).toBe(unit.env.EXPECTED_RESULT);
+    expect(integration.run).toBe(unit.run);
+    for (const step of [unit, integration]) {
+      expect(step.env.BUILD_RESULT).toBe('${{ needs.test_build.result }}');
+    }
+    expect(integration.env.SHARDS_RESULT).toBe(
+      '${{ needs.integration_no_ak.result }}',
+    );
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'requires the build and shards to match the expected outcome',
+    () => {
+      const { jobs } = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
+      const [gate] = jobs.integration_no_ak_result.steps;
+      for (const expected of ['success', 'skipped']) {
+        for (const [build, shards] of [
+          ['success', 'success'],
+          ['skipped', 'skipped'],
+          ['skipped', 'success'],
+          ['success', 'skipped'],
+          ['failure', 'skipped'],
+          ['success', 'failure'],
+          ['success', 'cancelled'],
+        ]) {
+          const result = spawnSync('bash', ['-e', '-c', gate.run], {
+            env: {
+              EXPECTED_RESULT: expected,
+              BUILD_RESULT: build,
+              SHARDS_RESULT: shards,
+            },
+          });
+          expect(result.status).toBe(
+            build === expected && shards === expected ? 0 : 1,
+          );
+        }
+      }
+    },
+  );
+
   it.runIf(process.platform === 'linux')(
     'keeps Linux Unix socket paths short and identity-stable',
     () => {
@@ -201,6 +246,10 @@ describe('no-AK integration CI wiring', () => {
     );
     const expectedFiles = [
       './fake-openai-server.test.ts',
+      './generated-ui-acceptance/fixtures.test.ts',
+      './generated-ui-acceptance/harness.test.ts',
+      './generated-ui-acceptance/live-case.test.ts',
+      './generated-ui-acceptance/live-config.test.ts',
       './test-helper.test.ts',
       './chat-transcript-contract.test.ts',
       './skill-hooks-invocation-parity.test.ts',
@@ -215,6 +264,7 @@ describe('no-AK integration CI wiring', () => {
       './qwen-live-m2-steering.test.ts',
       './cli/_prompt-latency-policy.test.ts',
       './cli/agent-loop-parity.test.ts',
+      './cli/agent-loop-visibility.test.ts',
       './cli/acp-agent-loop-parity.test.ts',
       './cli/hosted-harness-process.test.ts',
       './cli/daemon-invocation-context.test.ts',
@@ -226,20 +276,44 @@ describe('no-AK integration CI wiring', () => {
       './cli/acp-workflow-mode.test.ts',
       './cli/daemon-workflow-intent.test.ts',
       './cli/daemon-workflow-mode.test.ts',
+      './cli/daemon-workflow-background.test.ts',
       './cli/list_directory.test.ts',
       './cli/tool-hook-context.test.ts',
       './cli/tool-hook-updated-input.test.ts',
+      './cli/mods-prompt-submit.test.ts',
+      './cli/mods-claude-332.test.ts',
+      './cli/mods-env-settings-telemetry.test.ts',
+      './cli/mods-session-messages.test.ts',
+      './cli/mods-acp.test.ts',
+      './cli/qwen-serve-conversations-root.test.ts',
       './cli/qwen-serve-routes.test.ts',
+      './cli/qwen-serve-restart-recovery.test.ts',
+      './cli/qwen-serve-liveness-grace.test.ts',
+      './cli/qwen-serve-linked-followup.test.ts',
+      './cli/qwen-serve-scheduled-task-delete.test.ts',
       './cli/qwen-serve-session-cd.test.ts',
+      './cli/qwen-serve-session-scheduled-tasks.test.ts',
+      './cli/qwen-serve-session-scan-worker.test.ts',
+      './cli/qwen-serve-workspace-input-history.test.ts',
+      './cli/qwen-serve-generated-ui-state.test.ts',
+      './cli/qwen-serve-mod-rows.test.ts',
       './cli/qwen-serve-streaming.test.ts',
+      './cli/qwen-serve-feedback.test.ts',
       './cli/qwen-serve-standalone-concurrency.test.ts',
+      './cli/qwen-serve-turn-resources.test.ts',
+      './cli/qwen-serve-tool-timing.test.ts',
+      './helpers/hosted-sse-observer.test.ts',
       './interactive/workflow-completion.test.ts',
       './interactive/workflow-intent.test.ts',
       './interactive/workflow-mode.test.ts',
       './interactive/mods-tool-middleware.test.ts',
+      './interactive/mods-prompt-submit.test.ts',
+      './interactive/mods-assistant-message.test.ts',
+      './interactive/mods-band-claude-332.test.ts',
       './interactive/statusline-parity.test.ts',
       './interactive/tui-editor-parity.test.ts',
       './interactive/tui-input-ownership.test.ts',
+      './interactive/tui-agent-loop-parity.test.ts',
       './sdk-typescript/abort-and-lifecycle.test.ts',
       './sdk-typescript/permission-control.test.ts',
       './sdk-typescript/sdk-mcp-server.test.ts',
@@ -248,6 +322,7 @@ describe('no-AK integration CI wiring', () => {
       './sdk-typescript/tool-control.test.ts',
       './sdk-typescript/workflow-intent.test.ts',
       './sdk-typescript/workflow-mode.test.ts',
+      './sdk-typescript/session-id.test.ts',
     ];
     expect(packageJson.scripts[NO_AK_SCRIPT]).toBe(
       [
@@ -340,6 +415,7 @@ describe('no-AK integration CI wiring', () => {
       'cli/qwen-serve-channel-workers.test.ts': 'Runtime budget',
       'cli/qwen-serve-client-mcp.test.ts': 'Runtime budget',
       'cli/qwen-serve-live-journal-recovery.test.ts': 'Runtime budget',
+      'cli/qwen-serve-transcript-native-select.test.ts': 'Runtime budget',
       'cli/qwen-serve-web-shell-live-journal-recovery.test.ts':
         'Runtime budget',
       'cli/read_many_files.test.ts': 'Real model required',
@@ -357,6 +433,12 @@ describe('no-AK integration CI wiring', () => {
       'cli/utf-bom-encoding.test.ts': 'Runtime budget',
       'cli/write_file.test.ts': 'Real model required',
       'export-artifact-contract.test.ts': 'Runtime budget',
+      'generated-ui-acceptance/cases.test.ts':
+        'Opt-in Chromium evaluator tests',
+      'generated-ui-acceptance/live.test.ts':
+        'Real model and Chromium required',
+      'generated-ui-acceptance/replay.test.ts':
+        'Opt-in Chromium replay; runtime budget',
       'globalSetup.test.ts': 'Runtime budget',
       'helpers/hosted-relay-headers.test.ts': 'Runtime budget',
       'helpers/wire-rows.test.ts': 'Runtime budget',
@@ -376,10 +458,12 @@ describe('no-AK integration CI wiring', () => {
       'interactive/submitted-prompt-provenance.test.ts': 'Runtime budget',
       'interactive/tui-checkpoint-restore.test.ts': 'Dedicated TUI parity gate',
       'interactive/tui-clipboard-source.test.ts': 'Dedicated TUI parity gate',
+      'interactive/tui-dialog-bounds.test.ts': 'Dedicated TUI parity gate',
       'interactive/tui-extension-acquisition.test.ts':
         'Dedicated TUI parity gate',
       'interactive/tui-foreground-shell.test.ts': 'Dedicated TUI parity gate',
       'interactive/tui-dual-output.test.ts': 'Dedicated TUI parity gate',
+      'interactive/tui-memory-manager.test.ts': 'Dedicated TUI parity gate',
       'interactive/tui-migration.test.ts': 'Runtime budget',
       'interactive/tui-session-recovery.test.ts': 'Dedicated TUI parity gate',
       'renderer-matrix.test.ts': 'Runtime budget',
@@ -388,7 +472,6 @@ describe('no-AK integration CI wiring', () => {
       'sdk-typescript/mcp-server.test.ts': 'Real model required',
       'sdk-typescript/message-event-pairing.test.ts': 'Real model required',
       'sdk-typescript/multi-turn.test.ts': 'Real model required',
-      'sdk-typescript/session-id.test.ts': 'Real model required',
       'sdk-typescript/single-turn.test.ts': 'Real model required',
     };
     for (const [file, reason] of Object.entries(exemptions)) {
@@ -435,15 +518,46 @@ describe('no-AK integration CI wiring', () => {
       );
     }
 
+    // The gate runs as two shards over test_build's tree; the aggregate
+    // job carries the required check name and fails when the build or any
+    // shard fails.
     expect(gateJob).toContain(
+      "    name: 'Integration Tests (no-AK, shard ${{ matrix.shard }}/2)'",
+    );
+    expect(gateJob).toContain(
+      "    needs:\n      - 'classify_pr'\n      - 'test_build'\n      - 'lint_and_static'\n",
+    );
+    expect(gateJob).toContain('        shard: [1, 2]');
+    expect(gateJob).toContain(
+      `npm run ${NO_AK_SCRIPT} -- --shard=\${{ matrix.shard }}/2`,
+    );
+    const resultJob = getWorkflowJob(workflow, 'integration_no_ak_result');
+    expect(resultJob).toContain(
       "    name: 'Integration Tests (no-AK, No Sandbox)'",
     );
-    expect(gateJob).toContain("    needs: 'classify_pr'");
-    // Same runner routing as the Ubuntu gate, never a hard-coded pool.
-    expect(gateJob).toContain('needs.classify_pr.outputs.ubuntu_runner');
+    expect(resultJob).toContain(
+      "      - 'lint_and_static'\n      - 'test_build'\n      - 'integration_no_ak'\n",
+    );
+    // Same trust class as lint (PR code on the pool, zero secrets by
+    // construction — 2026-11-02 extension of the 2026-10-31 decision),
+    // never a hard-coded pool. Pin the runs-on line itself: the timeout line
+    // also mentions lint_runner, so a bare substring stays green under a
+    // runs-on-only revert.
+    expect(gateJob).toContain(
+      "runs-on: '${{ fromJSON(needs.classify_pr.outputs.lint_runner",
+    );
     const jobIf = gateJob
       .split('\n')
       .find((line) => line.startsWith('    if:'));
+    expect(jobIf).toBe(
+      resultJob
+        .split('\n')
+        .find((line) => line.startsWith('    if:'))
+        .replace(
+          '}}"',
+          "&& (github.event_name != 'pull_request' || (needs.test_build.result == 'success' && needs.lint_and_static.result == 'success')) }}\"",
+        ),
+    );
     expect(jobIf).toContain("needs.classify_pr.outputs.skip_ci != 'true'");
     expect(jobIf).toContain(
       "(github.event_name == 'pull_request' || github.event_name == 'merge_group')",
@@ -483,7 +597,12 @@ describe('no-AK integration CI wiring', () => {
       "path: 'trusted-ci-classifier'",
     );
     expect(trustedClassifierCheckout).toContain(
-      "sparse-checkout: '.github/scripts/ci'",
+      'sparse-checkout-cone-mode: false',
+    );
+    expect(trustedClassifierCheckout).toContain('/.github/scripts/ci/');
+    expect(trustedClassifierCheckout).toContain('/packages/**/package.json');
+    expect(trustedClassifierCheckout).toContain(
+      '/integrations/**/package.json',
     );
     expect(trustedClassifierCheckout).toContain('persist-credentials: false');
     expect(trustedClassifierCheckout).not.toContain('head.sha');
@@ -495,7 +614,9 @@ describe('no-AK integration CI wiring', () => {
     expect(trustedClassifier).toContain(
       'trusted-ci-classifier/.github/scripts/ci/classify-pr-profile.sh "${GITHUB_REPOSITORY}" "${PR_NUMBER}"',
     );
-    expect(trustedClassifier).toContain('docs_only|github_ci_only|full) ;;');
+    expect(trustedClassifier).toContain(
+      'docs_only|github_ci_only|java_only|full) ;;',
+    );
     expect(trustedClassifier).toContain('profile=full');
     // The classify_pr job output resolves against the step ID: renaming it
     // empties the output and every consumer silently falls back to `full` —
@@ -534,7 +655,12 @@ describe('no-AK integration CI wiring', () => {
       // steps.ci_profile.outputs.ci_profile, so every downstream profile
       // gate mis-compares; dropping the case line lets an unexpected
       // profile value pass through unnormalized.
-      expect(profileStep).toContain('docs_only|github_ci_only|full) ;;');
+      // java_only either passes through (the gate and test skip their
+      // steps on it) or, in lint_and_static, maps to its full payload.
+      expect(profileStep).toMatch(
+        /docs_only\|github_ci_only\|(?:java_only\|)?full\) ;;/,
+      );
+      expect(profileStep).toContain('java_only');
       expect(profileStep).toContain(
         'echo "ci_profile=${profile}" >> "${GITHUB_OUTPUT}"',
       );
@@ -586,25 +712,110 @@ describe('no-AK integration CI wiring', () => {
       gateJob,
       'Run required no-AK integration gate',
     );
+    const cache = getWorkflowStep(gateJob, 'Cache integration typecheck state');
+    const state = 'node_modules/.cache/ci-integration.tsbuildinfo';
+    expect(cache).toContain('continue-on-error: true');
+    expect(cache).toContain(
+      "needs.test_build.result == 'success' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository",
+    );
+    expect(cache).toContain(`path: '${state}'`);
+    const prefix =
+      "integration-ts-v1-${{ runner.os }}-${{ github.event.number }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'tsconfig.json', 'integration-tests/tsconfig.json') }}-";
+    expect(cache).toContain(`restore-keys: "${prefix}"`);
+    expect(cache).toContain(
+      `key: "${prefix}\${{ github.event.pull_request.head.sha }}"`,
+    );
+    expect(cache).not.toContain('runner.arch');
+    expect(gateJob.indexOf(cache)).toBeLessThan(gateJob.indexOf(gateStep));
+    expect(gateStep).toContain(
+      `--noEmit --incremental --tsBuildInfoFile ${state}`,
+    );
+    expect(gateStep).not.toContain('cache-hit');
     const integrationTypecheckCommand = `npm run ${INTEGRATION_TYPECHECK_SCRIPT}`;
+    const batchHarnessCommand =
+      'node docs/verification/batch-api/workflow-e2e.mjs "$PWD/dist/cli.js"';
     expect(gateStep).toContain(integrationTypecheckCommand);
+    expect(gateStep).toContain(batchHarnessCommand);
     expect(gateStep).toContain(`npm run ${NO_AK_SCRIPT}`);
     expect(gateStep.indexOf(integrationTypecheckCommand)).toBeLessThan(
       gateStep.indexOf(`npm run ${NO_AK_SCRIPT}`),
     );
+    // getWorkflowStep returns the whole step, so the toContain above stays
+    // green if the harness moves into the shard-1 arm or above the `if`.
+    expect(gateStep.indexOf('\n          else\n')).toBeLessThan(
+      gateStep.indexOf(batchHarnessCommand),
+    );
+    expect(gateStep.indexOf(batchHarnessCommand)).toBeLessThan(
+      gateStep.indexOf(`npm run ${NO_AK_SCRIPT}`),
+    );
+    // The job's first step publishes the run-unique HOME via GITHUB_ENV
+    // (2026-11-02 round-2: fork code starts at checkout/install, not at the
+    // gate — HOME/USERPROFILE are job-wide, not gate-scoped); the gate keeps
+    // QWEN_HOME + the key scrub.
     expect(gateStep).toContain(
-      "QWEN_HOME: '${{ runner.temp }}/qwen-no-ak-home/.qwen'",
+      "QWEN_HOME: '${{ runner.temp }}/qwen-no-ak-home-${{ github.run_id }}-${{ github.run_attempt }}/.qwen'",
     );
     expect(gateStep).toContain('timeout-minutes: 20');
+    // The typecheck carries no heap cap of its own, unlike the workspace test
+    // scripts, so it inherits Node's default old-space. Node 22 sizes that from
+    // the CONTAINER's cgroup limit, not from the memory it can see: inside these
+    // containers os.totalmem() reports the whole host (245 GB) and is irrelevant
+    // to the heap ceiling. Measured on 2026-11-12 in throwaway containers from
+    // the pool's own runner image (Node v22.23.4, the incident's version), no
+    // NODE_OPTIONS set — `--memory` -> default heap_size_limit:
+    //   2g -> 1048 MB   3g -> 1584 MB   4g -> 2096 MB   6g -> 2096 MB
+    //   8g -> 2096 MB  12g -> 2096 MB  15g -> 4144 MB  16g -> 4144 MB
+    // A tiered table, not an exact halving, hence the measurements over a
+    // formula. On 2026-11-11 the typecheck died at ~2040 MB (job 130506292678)
+    // on a container whose limit was 8 GiB — recovered from the hosts'
+    // timestamped config backups, both snapshots bracketing the incident reading
+    // 8g — which is exactly the 2096 MB row above. So Node's own default was the
+    // cap and no host pressure was involved, but NOT because the container had
+    // 4 GiB: it had 8, and 8 GiB defaults to ~2 GiB. The job log carries no heap
+    // flag and no NODE_OPTIONS.
+    //
+    // With the flag, at --memory=8g the limit measures 4144 MB against that
+    // 2096 MB default, leaving ~4 GiB of the container for the rest of tsc's RSS
+    // (8 GiB − 4144 MiB ≈ 3.95 GiB, with no separate reserve claimed for the
+    // resident set) — a real 2x raise, not a cap that lets old-space reach the
+    // container ceiling and trade a diagnosable V8 abort for a kernel OOM kill.
+    // That arithmetic is also the flag's floor: it is only safe from 8 GiB up.
+    // At 4g the container's own default is 2096 MB, so a 4096 MB cap would take
+    // the whole container and leave nothing for the rest of the process; below
+    // 8 GiB the cap has to follow the container size instead. Do not lower it to
+    // 3072 on the theory that it endangers an 8 GiB container; at or above
+    // 8 GiB the evidence does not support that hazard.
+    //
+    // Both hosts moved to 16 GiB on 2026-11-12, where the default is already
+    // 4144 MB and this cap is a no-op. It is kept because every config snapshot
+    // since the 2026-11-08 scale-up used 8g — both snapshots bracketing the
+    // incident read 8g, and the earlier 4g row predates that scale-up — so the
+    // flag is what stops a future downscale from silently restoring the default
+    // that failed. config.example.json is a template, not the live budget — that
+    // lives in each host's /etc/qwen-ephemeral-runner/config.json. The hosted
+    // lane keeps the default it has always passed with, under the same fleet
+    // predicate as the worker caps.
+    //
+    // Through `env` on that one command, NOT the step's env block: the
+    // zero-secrets contract above requires every value there but QWEN_HOME to
+    // be the empty string, and is enforced by value on purpose so a credential
+    // under an unanticipated name cannot ship green. A heap flag has no
+    // business joining that exemption list.
     expect(gateStep).toContain(
-      "\n          HOME: '${{ runner.temp }}/qwen-no-ak-home'",
+      "ecs-qwen-*) typecheck_heap=('NODE_OPTIONS=--max-old-space-size=4096') ;;",
     );
     expect(gateStep).toContain(
-      "\n          USERPROFILE: '${{ runner.temp }}/qwen-no-ak-home'",
+      'env "${typecheck_heap[@]}" npm run typecheck:integration',
     );
+    expect(gateStep).not.toContain('\n          NODE_OPTIONS: ');
+    // HOME/USERPROFILE are job-wide now (first-step GITHUB_ENV), so the
+    // gate must not re-pin them step-locally.
+    expect(gateStep).not.toContain('\n          HOME: ');
+    expect(gateStep).not.toContain('\n          USERPROFILE: ');
     for (const key of [
       'API_KEY',
       'ANTHROPIC_API_KEY',
+      'ANTHROPIC_AUTH_TOKEN',
       'ANTHROPIC_BASE_URL',
       'ANTHROPIC_MODEL',
       'BAILIAN_CODING_PLAN_API_KEY',
@@ -761,19 +972,13 @@ describe('no-AK integration CI wiring', () => {
     );
     const windowsJob = getWorkflowJob(workflow, 'test_windows');
 
-    // The runs-on expression is the Windows gate's escape hatch and its fork
-    // trust policy: pull requests never reach the pool, because a
-    // pull_request run executes the PR's own YAML and could rewrite runs-on
-    // itself. Pin the whole line so a variable typo, a quoting regression in
-    // the nested ''true'' escapes, or an && / || regrouping fails here
-    // instead of surfacing only when the switch is flipped — or when a fork
-    // PR finds the persistent pool.
+    // Route the Windows gate to hosted windows-2022 while no self-hosted
+    // ecs-win runner is provisioned, so scheduled and merge-queue runs do not
+    // queue for 24 hours waiting on an absent runner label.
     const windowsRunsOn = windowsJob
       .split('\n')
       .find((line) => line.startsWith('    runs-on:'));
-    expect(windowsRunsOn).toBe(
-      `    runs-on: '\${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && github.event_name != ''pull_request'' && fromJSON(''["self-hosted", "Windows", "X64", "ecs-win"]'') || fromJSON(''["windows-2022"]'') }}'`,
-    );
+    expect(windowsRunsOn).toBe("    runs-on: 'windows-2022'");
     expect(windowsJob.split('\n')).toContain('    timeout-minutes: 60');
 
     // The guard must stay wired to the expected head for this job: the
@@ -827,7 +1032,6 @@ describe('no-AK integration CI wiring', () => {
     expect(verifyTemp).toContain(
       'if: "${{ needs.classify_pr.outputs.skip_ci != \'true\' }}"',
     );
-    expect(verifyTemp).toContain('fs.realpathSync(value)');
     // The guard's decisions are asserted by executing it, below; pinning the
     // JS text here only fixes its spelling in place.
     const configureAction = readFileSync(
@@ -1100,6 +1304,15 @@ describe('no-AK integration CI wiring', () => {
         "nested_cli='node_modules/@playwright/test/node_modules/playwright/cli.js'",
       );
       expect(step).toContain('node "${nested_cli}" install chromium webkit');
+      // The disposable pool image bakes Chromium and its system libraries and
+      // is what sets PLAYWRIGHT_BROWSERS_PATH; its root-owned tree cannot even
+      // be verified by a job's own install (playwright writes a lock and a
+      // `.links` entry before it checks what is present), so every install
+      // site skips on that env instead of failing.
+      expect(step).toContain('if [ -n "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then');
+      expect(step).toContain(
+        "echo 'browsers baked into the image, skipping install'",
+      );
     }
   });
 
@@ -1124,13 +1337,6 @@ describe('no-AK integration CI wiring', () => {
   });
 });
 
-// The 8.3 alias this guard exists for (`C:\Users\RUNNER~1` realpathing to
-// `C:\Users\runneradmin`) cannot be reproduced off Windows, but every
-// decision the guard makes is a comparison between an env value and its
-// realpath — and a symlink reproduces each of those on any platform. Run the
-// real script rather than pinning its text: the case-insensitive comparison
-// below is the whole point of the step, and a substring pin cannot tell a
-// working comparison from a reverted one.
 describe('Windows temp short-alias guard', () => {
   const workflow = readFileSync(
     path.join(ROOT, '.github/workflows/ci.yml'),
@@ -1160,6 +1366,28 @@ describe('Windows temp short-alias guard', () => {
   it('extracts a runnable script from the workflow', () => {
     expect(script).toBeTruthy();
   });
+
+  it.each(['TEMP', 'TMP'])(
+    'rejects an alias that only the native resolver expands in %s',
+    (key) => {
+      const canonical = 'C:\\Users\\runneradmin\\temp';
+      const alias = 'C:\\Users\\RUNNER~1\\temp';
+      // Model the resolver results observed for an NTFS short name. A symlink
+      // alone cannot distinguish the two resolvers.
+      const resolvers = `
+        const fixtureFs = require('node:fs');
+        fixtureFs.realpathSync = (value) => value;
+        fixtureFs.realpathSync.native = () => ${JSON.stringify(canonical)};
+      `;
+      const result = spawnSync(process.execPath, ['-e', resolvers + script], {
+        env: { TEMP: canonical, TMP: canonical, [key]: alias },
+        encoding: 'utf8',
+      });
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(`${key} carries a short alias`);
+    },
+  );
 
   it.runIf(process.platform === 'linux')(
     'accepts, warns, or fails on the three ways an env path can meet its realpath',

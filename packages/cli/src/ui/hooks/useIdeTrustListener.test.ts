@@ -11,40 +11,48 @@ import { vi, describe, it, expect, beforeEach } from 'vitest';
 import {
   IdeClient,
   IDEConnectionStatus,
-  ideContextStore,
   type IDEConnectionState,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { useIdeTrustListener } from './useIdeTrustListener.js';
-import * as trustedFolders from '../../config/trustedFolders.js';
+import * as trustedFolders from '@qwen-code/settings/config/trustedFolders.js';
 import { useSettings } from '../contexts/SettingsContext.js';
-import type { LoadedSettings } from '../../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 // Mock dependencies
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  const ideClientInstance = {
-    addTrustChangeListener: vi.fn(),
-    removeTrustChangeListener: vi.fn(),
-    addStatusChangeListener: vi.fn(),
-    removeStatusChangeListener: vi.fn(),
-    getConnectionStatus: vi.fn(() => ({
-      status: IDEConnectionStatus.Disconnected,
-    })),
-  };
-  return {
-    ...original,
-    IdeClient: {
-      getInstance: vi.fn().mockResolvedValue(ideClientInstance),
-    },
-    ideContextStore: {
-      get: vi.fn(),
-      subscribe: vi.fn(),
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/ide/ide-client.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/ide/ide-client.js')
+      >();
+    const ideClientInstance = {
+      addTrustChangeListener: vi.fn(),
+      removeTrustChangeListener: vi.fn(),
+      addStatusChangeListener: vi.fn(),
+      removeStatusChangeListener: vi.fn(),
+      getConnectionStatus: vi.fn(() => ({
+        status: original.IDEConnectionStatus.Disconnected,
+      })),
+    };
+    return {
+      ...original,
+      IdeClient: {
+        getInstance: vi.fn().mockResolvedValue(ideClientInstance),
+      },
+    };
+  },
+);
 
-vi.mock('../../config/trustedFolders.js');
+vi.mock('@qwen-code/qwen-code-core/ide/ideContext.js', () => ({
+  ideContextStore: {
+    get: vi.fn(),
+    subscribe: vi.fn(),
+  },
+}));
+
+vi.mock('@qwen-code/settings/config/trustedFolders.js');
 vi.mock('../contexts/SettingsContext.js');
 
 describe('useIdeTrustListener', () => {

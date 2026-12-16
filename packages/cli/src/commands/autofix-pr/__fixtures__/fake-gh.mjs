@@ -15,9 +15,9 @@
 // missing as it would be. Anything this file does not know — a command, a
 // flag, a path, a jq expression, a `--json` field, a GraphQL field or
 // alias, a host other than the world's — fails the call with exit 2 and is
-// logged as unsupported, and so does a crash while answering. The test
-// checks the log: some helpers take a failed call for "no answer" and go
-// on, so the exit code alone would not show it.
+// logged as unsupported, and so do a world it cannot read and a crash
+// while answering. The test checks the log: some helpers take a failed
+// call for "no answer" and go on, so the exit code alone would not show it.
 
 import { execFileSync } from 'node:child_process';
 import {
@@ -30,8 +30,6 @@ import process from 'node:process';
 
 const ACTIONS_APP = 15368;
 
-const worldPath = process.env['FAKE_GH_WORLD'];
-const world = JSON.parse(readFileSync(worldPath, 'utf8'));
 const args = process.argv.slice(2);
 const stdin = args.includes('--input') ? readFileSync(0, 'utf8') : '';
 const log = (entry) =>
@@ -50,6 +48,20 @@ function unsupported(what) {
   fail(`fake gh: unsupported ${what}: gh ${args.join(' ')}`, 2);
 }
 
+// The world, and the names it gives the repository and the PR: read once
+// the call is logged, so a world that cannot be read is logged too.
+const worldPath = process.env['FAKE_GH_WORLD'];
+let world, slug, repoUrl, pr, prUrl;
+try {
+  world = JSON.parse(readFileSync(worldPath, 'utf8'));
+  slug = `${world.owner}/${world.repo}`;
+  repoUrl = `https://${world.host}/${slug}`;
+  pr = world.pr;
+  prUrl = `${repoUrl}/pull/${pr.number}`;
+} catch (err) {
+  unsupported(`world ${worldPath}: ${err.message}`);
+}
+
 function print(value) {
   process.stdout.write(
     typeof value === 'string' ? `${value}\n` : `${JSON.stringify(value)}\n`,
@@ -58,6 +70,15 @@ function print(value) {
 
 function save() {
   writeFileSync(worldPath, `${JSON.stringify(world, null, 2)}\n`);
+}
+
+// A write is saved, then answered: with `loseNextAnswer`, it reaches GitHub
+// and its answer is lost on the way back.
+function saveWrite(lostMessage) {
+  const lost = world.loseNextAnswer;
+  world.loseNextAnswer = false;
+  save();
+  if (lost) fail(lostMessage);
 }
 
 function git(...gitArgs) {
@@ -75,11 +96,6 @@ function isAncestor(a, b) {
   }
 }
 
-const slug = `${world.owner}/${world.repo}`;
-const repoUrl = `https://${world.host}/${slug}`;
-const pr = world.pr;
-const prUrl = `${repoUrl}/pull/${pr.number}`;
-
 function headSha() {
   return git('rev-parse', `refs/heads/${pr.headRefName}`);
 }
@@ -90,6 +106,12 @@ function nextId() {
 }
 
 // --- checks -----------------------------------------------------------------
+
+// The conclusions of a job that failed: a re-run with `--failed` re-runs
+// them. (It re-runs a cancelled job too, a conclusion this file does not
+// model.)
+const FAILED_JOB = new Set(['FAILURE', 'TIMED_OUT']);
+const JOB_CONCLUSIONS = new Set(['SUCCESS', ...FAILED_JOB]);
 
 // The latest attempt of each job of a run: a re-run appends new jobs to it.
 function latestJobs(run) {
@@ -109,19 +131,28 @@ function runStatus(run) {
 
 function runConclusion(run) {
   if (runStatus(run) !== 'COMPLETED') return null;
-  return latestJobs(run).some((job) => job.conclusion === 'FAILURE')
+  return latestJobs(run).some((job) => FAILED_JOB.has(job.conclusion))
     ? 'FAILURE'
     : 'SUCCESS';
 }
 
-// A run with no job is one GitHub could not start, which this file does
-// not model.
-function runsOn(sha) {
-  const runs = world.runs.filter((run) => run.sha === sha);
+// A run with no job is one GitHub could not start, and a job conclusion
+// it does not list is one the helpers read their own way: this file models
+// neither.
+function modelled(runs) {
   if (runs.some((run) => run.jobs.length === 0)) {
     unsupported('a run with no job');
   }
+  for (const job of runs.flatMap((run) => run.jobs)) {
+    if (job.status === 'COMPLETED' && !JOB_CONCLUSIONS.has(job.conclusion)) {
+      unsupported(`job conclusion ${job.conclusion}`);
+    }
+  }
   return runs;
+}
+
+function runsOn(sha) {
+  return modelled(world.runs.filter((run) => run.sha === sha));
 }
 
 function contextNodes(sha) {
@@ -147,20 +178,43 @@ function contextNodes(sha) {
 
 function rollup(sha) {
   const nodes = contextNodes(sha);
-  return nodes.length === 0
-    ? null
-    : {
-        contexts: {
-          pageInfo: { hasNextPage: false, endCursor: null },
-          nodes,
-        },
-      };
+  if (nodes.length === 0) return null;
+  const counts = new Map();
+  let hasFailed = false;
+  let hasPending = false;
+  for (const node of nodes) {
+    const state =
+      node.status === 'COMPLETED'
+        ? (node.conclusion ?? 'COMPLETED')
+        : node.status;
+    counts.set(state, (counts.get(state) ?? 0) + 1);
+    if (node.status !== 'COMPLETED') hasPending = true;
+    else if (FAILED_JOB.has(node.conclusion)) hasFailed = true;
+  }
+  const checkRunCountsByState = [...counts.entries()].map(([state, count]) => ({
+    state,
+    count,
+  }));
+  return {
+    state: hasFailed ? 'FAILURE' : hasPending ? 'PENDING' : 'SUCCESS',
+    contexts: {
+      totalCount: nodes.length,
+      checkRunCountsByState,
+      statusContextCountsByState: [],
+      pageInfo: { hasNextPage: false, endCursor: null },
+      nodes,
+    },
+  };
 }
 
 function suiteNodes(sha) {
   return runsOn(sha).map((run) => ({
     databaseId: run.id + 1_000_000,
+    status: runStatus(run),
     conclusion: runConclusion(run),
+    updatedAt:
+      run.updatedAt ??
+      `2026-10-25T00:00:00Z#${run.jobs.map((j) => `${j.id}:${j.status}:${j.conclusion ?? ''}`).join(',')}`,
     app: { databaseId: ACTIONS_APP },
     workflowRun: {
       databaseId: run.id,
@@ -172,9 +226,9 @@ function suiteNodes(sha) {
 }
 
 function findRun(id) {
-  return (
-    world.runs.find((run) => run.id === Number(id)) ?? unsupported('run id')
-  );
+  const run =
+    world.runs.find((r) => r.id === Number(id)) ?? unsupported('run id');
+  return modelled([run])[0];
 }
 
 // --- comments ---------------------------------------------------------------
@@ -182,10 +236,15 @@ function findRun(id) {
 function commentNode(comment, anchor) {
   return {
     id: comment.id,
-    author: { __typename: 'User', login: comment.author },
+    author: {
+      __typename: comment.authorType ?? 'User',
+      login: comment.author,
+    },
     authorAssociation: comment.authorAssociation,
     body: comment.body,
     url: `${prUrl}#${anchor}${comment.databaseId}`,
+    updatedAt:
+      comment.updatedAt ?? world.pr.updatedAt ?? '2026-10-25T00:00:00Z',
   };
 }
 
@@ -196,12 +255,13 @@ function reviewNode(review) {
 function threadNode(thread) {
   return {
     id: thread.id,
-    isResolved: false,
+    isResolved: Boolean(thread.isResolved),
     isOutdated: false,
     path: thread.path,
     line: thread.line,
     root: { nodes: [{ databaseId: thread.comments[0].databaseId }] },
     comments: {
+      totalCount: thread.comments.length,
       pageInfo: { hasPreviousPage: false },
       nodes: thread.comments.map((comment) => ({
         ...commentNode(comment, 'discussion_r'),
@@ -267,9 +327,11 @@ function selection(query) {
       const name = aliased ? tokens[at + 2] : key;
       at += aliased ? 3 : 1;
       const argsText = tokens[at] === '(' ? skipArguments() : '';
+      const lastMatch = /^\(last:(\d+)\)$/.exec(argsText);
       fields.push({
         key,
         ...(aliased ? { alias: `${name}${argsText}` } : {}),
+        ...(lastMatch ? { last: Number(lastMatch[1]) } : {}),
         fields: tokens[at] === '{' ? set() : null,
       });
     }
@@ -305,7 +367,14 @@ function project(value, fields, path) {
         `GraphQL alias ${path}${field.key}: ${field.alias ?? 'none'}`,
       );
     }
-    const v = value[field.key] ?? null;
+    const rawValue = value[field.key] ?? null;
+    const v =
+      field.last !== undefined &&
+      rawValue !== null &&
+      typeof rawValue === 'object' &&
+      Array.isArray(rawValue.nodes)
+        ? { ...rawValue, nodes: rawValue.nodes.slice(-field.last) }
+        : rawValue;
     // GitHub refuses an object field without a selection, and a selection
     // on a scalar.
     if (v !== null && (typeof v === 'object') !== Boolean(field.fields)) {
@@ -320,18 +389,100 @@ function project(value, fields, path) {
 
 // `-f` sends a string, `-F` a typed value: GitHub refuses a string for an
 // `Int!` variable.
+function findUnsupportedField(tree, forbidden) {
+  for (const field of tree) {
+    if (forbidden.has(field.key)) return field.key;
+    if (field.fields) {
+      const nested = findUnsupportedField(field.fields, forbidden);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
 function graphql(fields, typed) {
   const query = fields.query ?? '';
+  if (
+    Array.isArray(world.unsupportedFields) &&
+    world.unsupportedFields.length > 0
+  ) {
+    const rejected = findUnsupportedField(
+      selection(query),
+      new Set(world.unsupportedFields),
+    );
+    if (rejected) {
+      const msg = `Field '${rejected}' doesn't exist on type 'SimulatedLegacySchema'`;
+      print({ errors: [{ type: 'FIELD_NOT_FOUND', message: msg }] });
+      fail(`gh: ${msg}`);
+    }
+  }
+  if (query.includes('PullRequestReviewThread') && Array.isArray(fields.ids)) {
+    const tree = selection(query);
+    const errors = [];
+    const nodes = fields.ids.map((id, idx) => {
+      const thread = world.threads.find((t) => t.id === id);
+      if (!thread) {
+        errors.push({
+          type: 'NOT_FOUND',
+          path: ['nodes', idx],
+          message: `Could not resolve to a node with the global id of '${id}'`,
+        });
+        return null;
+      }
+      return {
+        __typename: 'PullRequestReviewThread',
+        ...threadNode(thread),
+        pullRequest: {
+          number: pr.number,
+          state: pr.state,
+          headRefOid: headSha(),
+          author: { login: pr.author },
+          repository: { nameWithOwner: `${world.owner}/${world.repo}` },
+        },
+      };
+    });
+    const projected = project({ nodes }, tree, '');
+    if (errors.length > 0) {
+      print({ data: projected, errors });
+      fail(`gh: ${errors[0].message}`);
+    }
+    return { data: projected };
+  }
+  if (
+    query.includes('PullRequestReviewThread') &&
+    typeof fields.id === 'string'
+  ) {
+    const tree = selection(query);
+    const thread = world.threads.find((t) => t.id === fields.id);
+    const data = {
+      node: thread
+        ? {
+            __typename: 'PullRequestReviewThread',
+            ...threadNode(thread),
+            pullRequest: {
+              number: pr.number,
+              state: pr.state,
+              headRefOid: headSha(),
+              author: { login: pr.author },
+              repository: { nameWithOwner: `${world.owner}/${world.repo}` },
+            },
+          }
+        : null,
+    };
+    return { data: project(data, tree, '') };
+  }
   if (query.includes('$number: Int!') && !typed.has('number')) {
     fail('GraphQL: Variable $number of type Int! was provided invalid value');
   }
   const tree = selection(query);
-  const commit = tree
-    .find((field) => field.key === 'repository')
-    ?.fields?.some((field) => field.key === 'object');
+  const repoField = tree.find((field) => field.key === 'repository');
+  const commit = repoField?.fields?.some((field) => field.key === 'object');
+  const hasPullRequest = repoField?.fields?.some(
+    (field) => field.key === 'pullRequest',
+  );
   // Every list the world holds fits on one page, so no paging query is
   // answered either.
-  if (!commit && !tree.some((field) => field.key === 'viewer')) {
+  if (!commit && !hasPullRequest) {
     unsupported('a query other than the PR query or the commit checks query');
   }
   if (fields.owner !== world.owner || fields.name !== world.repo) {
@@ -346,15 +497,32 @@ function graphql(fields, typed) {
   }
   if (Number(fields.number) !== pr.number) unsupported('another PR');
   const head = headSha();
+  const suites = suiteNodes(head);
   const data = {
     viewer: { login: world.viewer },
     repository: {
+      viewerPermission: world.viewerPermission ?? 'ADMIN',
+      defaultBranchRef: { name: world.defaultBranch },
       pullRequest: {
+        number: pr.number,
         state: pr.state,
-        isDraft: false,
+        isDraft: pr.isDraft ?? false,
         title: pr.title,
         url: prUrl,
+        updatedAt: pr.updatedAt ?? '2026-10-25T00:00:00Z',
+        headRefName: pr.headRefName,
         headRefOid: head,
+        baseRefName: pr.baseRefName,
+        isCrossRepository: pr.isCrossRepository ?? false,
+        maintainerCanModify: pr.maintainerCanModify ?? false,
+        headRepository:
+          pr.headRepository !== undefined
+            ? pr.headRepository
+            : { name: world.repo },
+        headRepositoryOwner:
+          pr.headRepositoryOwner !== undefined
+            ? pr.headRepositoryOwner
+            : { login: world.owner },
         mergeable: pr.mergeable,
         author: { login: pr.author },
         commits: {
@@ -364,22 +532,27 @@ function graphql(fields, typed) {
                 oid: head,
                 statusCheckRollup: rollup(head),
                 checkSuites: {
+                  totalCount: suites.length,
                   pageInfo: { hasPreviousPage: false, startCursor: null },
-                  nodes: suiteNodes(head),
+                  nodes: suites,
                 },
+                status: world.statuses ? { contexts: world.statuses } : null,
               },
             },
           ],
         },
         reviewThreads: {
+          totalCount: world.threads.length,
           pageInfo: { hasNextPage: false, endCursor: null },
           nodes: world.threads.map(threadNode),
         },
         reviews: {
+          totalCount: world.reviews.length,
           pageInfo: { hasPreviousPage: false },
           nodes: world.reviews.map(reviewNode),
         },
         comments: {
+          totalCount: world.comments.length,
           pageInfo: { hasPreviousPage: false },
           nodes: world.comments.map((c) => commentNode(c, 'issuecomment-')),
         },
@@ -482,8 +655,17 @@ function api() {
     if (arg === '-f' || arg === '-F') {
       const pair = rest[(i += 1)];
       const eq = pair.indexOf('=');
-      fields[pair.slice(0, eq)] = pair.slice(eq + 1);
-      if (arg === '-F') typed.add(pair.slice(0, eq));
+      const rawKey = pair.slice(0, eq);
+      const val = pair.slice(eq + 1);
+      if (rawKey.endsWith('[]')) {
+        const key = rawKey.slice(0, -2);
+        if (!Array.isArray(fields[key])) fields[key] = [];
+        fields[key].push(val);
+        if (arg === '-F') typed.add(key);
+      } else {
+        fields[rawKey] = val;
+        if (arg === '-F') typed.add(rawKey);
+      }
     } else if (arg === '--method') {
       method = rest[(i += 1)];
     } else if (arg === '--jq') {
@@ -500,7 +682,36 @@ function api() {
       unsupported('a second path');
     }
   }
-  if (path === 'graphql') return print(graphql(fields, typed));
+  if (path === 'graphql') {
+    if (method === 'POST' && stdin) {
+      const payload = JSON.parse(stdin);
+      const query = String(payload.query ?? '');
+      if (/\bunresolveReviewThread\b/.test(query)) {
+        unsupported('GraphQL mutation unresolveReviewThread');
+      }
+      if (/\bresolveReviewThread\b/.test(query)) {
+        const threadId = payload.variables?.threadId;
+        const thread = world.threads.find((t) => t.id === threadId);
+        if (!thread) {
+          return print({
+            data: { resolveReviewThread: null },
+            errors: [{ message: `thread ${threadId} not found` }],
+          });
+        }
+        thread.isResolved = true;
+        saveWrite('gh: HTTP 502: Bad Gateway');
+        return print({
+          data: {
+            resolveReviewThread: {
+              thread: { id: thread.id, isResolved: true },
+            },
+          },
+        });
+      }
+      unsupported('GraphQL mutation');
+    }
+    return print(graphql(fields, typed));
+  }
   if (path === 'user') return answer({ login: world.viewer }, jq);
 
   const base = `repos/${slug}/`;
@@ -509,13 +720,8 @@ function api() {
   let m;
   if (method === 'POST') {
     const body = JSON.parse(stdin).body;
-    // `loseNextAnswer`: the POST reaches GitHub and its answer is lost on
-    // the way back.
     const answered = (response) => {
-      const lost = world.loseNextAnswer;
-      world.loseNextAnswer = false;
-      save();
-      if (lost) fail('gh: HTTP 502: Bad Gateway');
+      saveWrite('gh: HTTP 502: Bad Gateway');
       print(response);
     };
     if ((m = /^issues\/(\d+)\/comments$/.exec(route))) {
@@ -577,17 +783,20 @@ function api() {
     return answer({ jobs }, jq);
   }
   if ((m = /^actions\/jobs\/(\d+)\/logs$/.exec(route))) {
-    const job =
-      world.runs
-        .flatMap((run) => run.jobs)
-        .find((j) => j.id === Number(m[1])) ?? unsupported('job id');
+    const job = world.runs
+      .flatMap((run) => run.jobs)
+      .find((j) => j.id === Number(m[1]));
+    if (!job || job.status !== 'COMPLETED') {
+      fail('gh: Not Found (HTTP 404)');
+    }
     return process.stdout.write(job.log ?? '');
   }
   unsupported('path');
 }
 
 // `gh run rerun <id> --failed -R <slug>`: a new attempt of each failed job,
-// queued.
+// queued. gh words an answer other than a 403 as "failed to rerun: <the
+// HTTP error>", and an error page that is not JSON by its status line.
 function runRerun() {
   const [, , id, failed, r, repo, ...rest] = args;
   if (failed !== '--failed' || r !== '-R' || rest.length > 0) {
@@ -598,11 +807,14 @@ function runRerun() {
   if (runStatus(run) !== 'COMPLETED') {
     fail(`run ${run.id} cannot be rerun; This workflow is already running`);
   }
-  for (const job of latestJobs(run)) {
-    if (job.conclusion !== 'FAILURE') continue;
+  const jobs = latestJobs(run).filter((job) => FAILED_JOB.has(job.conclusion));
+  if (jobs.length === 0) unsupported('a re-run of a run with no failed job');
+  for (const job of jobs) {
     run.jobs.push({ id: nextId(), name: job.name, status: 'QUEUED' });
   }
-  save();
+  saveWrite(
+    `failed to rerun: HTTP 502: 502 Bad Gateway (https://${world.host}/api/v3/repos/${slug}/actions/runs/${run.id}/rerun-failed-jobs)`,
+  );
 }
 
 // Every call goes to the host the watch was prepared for: one that drops it
@@ -613,7 +825,14 @@ if (process.env['GH_HOST'] !== world.host) {
 try {
   const command = args.slice(0, 2).join(' ');
   if (command === 'auth status' && args.length === 2) process.exit(0);
-  else if (command === 'pr view') prView();
+  else if (
+    command === 'auth token' &&
+    args.length === 4 &&
+    args[2] === '--hostname' &&
+    args[3] === world.host
+  ) {
+    process.exit(0);
+  } else if (command === 'pr view') prView();
   else if (command === 'repo view') repoView();
   else if (command === 'run rerun') runRerun();
   else if (args[0] === 'api') api();

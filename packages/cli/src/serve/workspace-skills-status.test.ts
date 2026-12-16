@@ -14,18 +14,16 @@ vi.mock('../utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
 }));
 
-import {
-  ExtensionManager,
-  ExtensionStore,
-  SkillManager,
-} from '@qwen-code/qwen-code-core';
+import { ExtensionStore } from '@qwen-code/qwen-code-core/extension/extension-store.js';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { SkillManager } from '@qwen-code/qwen-code-core/skills/skill-manager.js';
 import {
   ENV_CORRUPTED_PATH,
   ENV_WAS_RECOVERED,
   getUserSettingsPath,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { createWorkspaceSkillsStatusProvider } from './workspace-skills-status.js';
-import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 describe('createWorkspaceSkillsStatusProvider', () => {
   let qwenHome: string;

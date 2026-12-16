@@ -20,6 +20,8 @@ import {
 import {
   CHANNEL_LIVENESS_INTERVAL_MS,
   CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
+  SHARD_CHANNEL_LIVENESS_INTERVAL_MS,
+  SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
 } from './channel-liveness.js';
 
 const encoder = new TextEncoder();
@@ -78,6 +80,82 @@ async function writeOne(
 }
 
 describe('ndJsonStream', () => {
+  it('rejects malformed ACP params before dispatch and keeps the channel usable', async () => {
+    let inputController!: ReadableStreamDefaultController<Uint8Array>;
+    const input = new ReadableStream<Uint8Array>({
+      start(controller) {
+        inputController = controller;
+      },
+    });
+    const responses: AnyMessage[] = [];
+    const decoder = new TextDecoder();
+    const readTextFile = vi.fn().mockResolvedValue({ content: 'ok' });
+    const stream = ndJsonStream(
+      new WritableStream<Uint8Array>({
+        write(chunk) {
+          responses.push(JSON.parse(decoder.decode(chunk)) as AnyMessage);
+        },
+      }),
+      input,
+    );
+    const connection = new ClientSideConnection(
+      () => ({
+        requestPermission: vi.fn(),
+        sessionUpdate: vi.fn(),
+        readTextFile,
+      }),
+      stream,
+    );
+
+    try {
+      inputController.enqueue(
+        encoder.encode(
+          `${JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'fs/read_text_file',
+            params: { sessionId: 'session', path: 42 },
+          })}\n`,
+        ),
+      );
+      await vi.waitFor(() =>
+        expect(responses).toContainEqual(
+          expect.objectContaining({
+            id: 1,
+            error: expect.objectContaining({ code: -32602 }),
+          }),
+        ),
+      );
+      expect(readTextFile).not.toHaveBeenCalled();
+
+      inputController.enqueue(
+        encoder.encode(
+          `${JSON.stringify({
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'fs/read_text_file',
+            params: { sessionId: 'session', path: '/tmp/valid' },
+          })}\n`,
+        ),
+      );
+      await vi.waitFor(() =>
+        expect(responses).toContainEqual({
+          jsonrpc: '2.0',
+          id: 2,
+          result: { content: 'ok' },
+        }),
+      );
+      expect(readTextFile).toHaveBeenCalledOnce();
+      expect(readTextFile).toHaveBeenCalledWith({
+        sessionId: 'session',
+        path: '/tmp/valid',
+      });
+    } finally {
+      inputController.close();
+      await connection.closed;
+    }
+  });
+
   it('round-trips one message', async () => {
     const sent = message('hello', { n: 1 });
     const line = `${JSON.stringify(sent)}\n`;
@@ -694,7 +772,7 @@ describe('ndJsonStream', () => {
     await stream.readable.cancel();
   });
 
-  it('keeps the default grace window under the liveness probe timeout', () => {
+  it('keeps the default grace window under both liveness cadences', () => {
     // The channel liveness probe's response travels over this same stream, so
     // a pump parked on backpressure cannot answer it. At or above parity a
     // saturation episode burns a probe, and two episodes inside two probe
@@ -705,6 +783,15 @@ describe('ndJsonStream', () => {
     );
     expect(NDJSON_QUEUE_SATURATION_GRACE_MS).toBeLessThan(
       CHANNEL_LIVENESS_INTERVAL_MS,
+    );
+    // Sharded serve installs its own cadence on every child, so the same
+    // relation has to hold there too — a faster shard probe at parity with
+    // the grace would SIGKILL a healthy child hosting up to a full shard.
+    expect(NDJSON_QUEUE_SATURATION_GRACE_MS).toBeLessThan(
+      SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
+    );
+    expect(NDJSON_QUEUE_SATURATION_GRACE_MS).toBeLessThan(
+      SHARD_CHANNEL_LIVENESS_INTERVAL_MS,
     );
   });
 

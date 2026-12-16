@@ -2084,6 +2084,7 @@ describe('ACP Bridge execution engines', () => {
             cwd: WS_A,
             direction: 'backward',
             limit: 1,
+            flushOnly: true,
           },
         },
       ]);
@@ -3972,10 +3973,10 @@ describe('paired quarantine recovery', () => {
     expect(p.bridge.sessionCount).toBe(0);
   });
 
-  it('keeps single-factory quarantine without a drain deadline', async () => {
+  it('bounds single-factory quarantine with the drain deadline while preserving pre-deadline siblings', async () => {
     vi.useFakeTimers();
     const late = deferred<NewSessionResponse>();
-    const channel = makeChannel({
+    const first = makeChannel({
       newSessionImpl: (_request, agent) =>
         agent.newSessionCalls.length === 2
           ? late.promise
@@ -3987,8 +3988,15 @@ describe('paired quarantine recovery', () => {
           params['sessionId'] !== 'late',
       }),
     });
+    const replacement = makeChannel({
+      newSessionImpl: (_request, agent) => ({
+        sessionId: `replacement-${agent.newSessionCalls.length}`,
+      }),
+    });
+    let spawns = 0;
     const bridge = makeBridge({
-      channelFactory: async () => channel.channel,
+      channelFactory: async () =>
+        spawns++ === 0 ? first.channel : replacement.channel,
       sessionScope: 'thread',
       initializeTimeoutMs: 30,
       quarantineDrainTimeoutMs: 1_000,
@@ -4006,14 +4014,29 @@ describe('paired quarantine recovery', () => {
     await expect(
       bridge.spawnOrAttach({ workspaceCwd: WS_A }),
     ).rejects.toMatchObject({ reason: 'new_session_cleanup_failed' });
-    // Existing sessions keep prompting and are neither closed nor terminated.
+    // Before the drain deadline, existing siblings keep prompting and stay live.
     await expect(
       bridge.sendPrompt(idle.sessionId, prompt(idle.sessionId, 'still here')),
     ).resolves.toMatchObject({ stopReason: 'end_turn' });
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(bridge.getSessionSummary(idle.sessionId)).toBeDefined();
-    expect(channel.killed).toBe(false);
-    expect(channel.agent.cancelCalls).toHaveLength(0);
+    expect(first.killed).toBe(false);
+    expect(bridge.getQuarantinedChannels?.()).toEqual([
+      expect.objectContaining({
+        reason: 'new_session_cleanup_failed',
+        exitUnverified: false,
+      }),
+    ]);
+
+    // Once the drain deadline elapses, the quarantined channel is terminated
+    // and fresh session work recovers on a replacement channel.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(first.killed).toBe(true);
+    expect(() => bridge.getSessionSummary(idle.sessionId)).toThrow(
+      SessionNotFoundError,
+    );
+    expect(bridge.getQuarantinedChannels?.()).toEqual([]);
+    await expect(
+      bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+    ).resolves.toMatchObject({ sessionId: 'replacement-1' });
   });
 
   it('rejects an invalid drain deadline', () => {
@@ -4289,39 +4312,111 @@ describe('paired per-engine operations', () => {
       );
     });
 
-    it('sends the remembered language to a Managed channel before its first session', async () => {
-      const log: string[] = [];
+    it.each([undefined, 'workspace'] as const)(
+      'sends the remembered language and scope (%s) before the first Managed session',
+      async (scope) => {
+        const log: string[] = [];
+        const managedLanguage = vi.fn(refreshed(0));
+        const languageRequest = scope
+          ? { ...request, syncOutputLanguage: false, scope }
+          : request;
+        const p = paired(
+          {},
+          answering('legacy', log, refreshed(0)),
+          answering('managed', log, managedLanguage),
+        );
+        await expect(
+          p.bridge.setUserLanguage(languageRequest),
+        ).rejects.toBeInstanceOf(SessionNotFoundError);
+        await p.bridge.preheat();
+        await expect(
+          p.bridge.setUserLanguage(languageRequest),
+        ).resolves.toMatchObject({ sessions: 0 });
+        await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        expect(log).toEqual([
+          'legacy:userLanguage:zh',
+          'managed:userLanguage:zh',
+          'managed:newSession',
+          'managed:newSession',
+        ]);
+        expect(managedLanguage).toHaveBeenCalledExactlyOnceWith(
+          languageRequest,
+        );
+        // A channel that was live for the change is not sent it twice.
+        await p.bridge.setUserLanguage({
+          language: 'en',
+          syncOutputLanguage: false,
+        });
+        await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        expect(log.slice(4)).toEqual([
+          expect.stringMatching(/^(legacy|managed):userLanguage:en$/),
+          expect.stringMatching(/^(legacy|managed):userLanguage:en$/),
+          'managed:newSession',
+        ]);
+      },
+    );
+
+    it.each([false, true])(
+      'keeps a cold workspace locale across user updates with output sync %s',
+      async (syncOutputLanguage) => {
+        const log: string[] = [];
+        const managedLanguage = vi.fn(refreshed(0));
+        const p = paired(
+          {},
+          answering('legacy', log, refreshed(0)),
+          answering('managed', log, managedLanguage),
+        );
+        await expect(
+          p.bridge.setUserLanguage({
+            language: 'zh',
+            syncOutputLanguage: false,
+            scope: 'workspace',
+          }),
+        ).rejects.toBeInstanceOf(SessionNotFoundError);
+        for (const language of ['en', 'ru']) {
+          await expect(
+            p.bridge.setUserLanguage({ language, syncOutputLanguage }),
+          ).rejects.toBeInstanceOf(SessionNotFoundError);
+        }
+        await p.bridge.loadSession({
+          workspaceCwd: WS_A,
+          sessionId: 'persisted',
+        });
+
+        expect(managedLanguage.mock.calls.at(-1)?.[0]).toMatchObject({
+          language: 'zh',
+          scope: 'workspace',
+        });
+        expect(
+          managedLanguage.mock.calls.some(
+            ([params]) => params['syncOutputLanguage'] === true,
+          ),
+        ).toBe(syncOutputLanguage);
+        expect(log.at(-1)).toBe('managed:loadSession:persisted');
+      },
+    );
+
+    it('replays the latest cold user locale when no workspace override exists', async () => {
+      const managedLanguage = vi.fn(refreshed(0));
       const p = paired(
         {},
-        answering('legacy', log, refreshed(0)),
-        answering('managed', log, refreshed(0)),
+        engineChannel('legacy'),
+        answering('managed', [], managedLanguage),
       );
-      await expect(p.bridge.setUserLanguage(request)).rejects.toBeInstanceOf(
-        SessionNotFoundError,
-      );
-      await p.bridge.preheat();
-      await expect(p.bridge.setUserLanguage(request)).resolves.toMatchObject({
-        sessions: 0,
+      for (const language of ['en', 'ru']) {
+        await expect(
+          p.bridge.setUserLanguage({
+            language,
+            syncOutputLanguage: true,
+          }),
+        ).rejects.toBeInstanceOf(SessionNotFoundError);
+      }
+      await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(managedLanguage).toHaveBeenCalledExactlyOnceWith({
+        language: 'ru',
+        syncOutputLanguage: true,
       });
-      await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      expect(log).toEqual([
-        'legacy:userLanguage:zh',
-        'managed:userLanguage:zh',
-        'managed:newSession',
-        'managed:newSession',
-      ]);
-      // A channel that was live for the change is not sent it twice.
-      await p.bridge.setUserLanguage({
-        language: 'en',
-        syncOutputLanguage: false,
-      });
-      await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      expect(log.slice(4)).toEqual([
-        expect.stringMatching(/^(legacy|managed):userLanguage:en$/),
-        expect.stringMatching(/^(legacy|managed):userLanguage:en$/),
-        'managed:newSession',
-      ]);
     });
 
     it('sends the remembered language before a Managed restore and its deadline', async () => {
@@ -4754,6 +4849,67 @@ describe('workspace change propagation', () => {
     ).resolves.toMatchObject({ sessionId: 'managed-2' });
   });
 
+  it.each(['sessionsFailed', 'configsFailed'] as const)(
+    'keeps a channel usable after a partial User skill refresh (%s)',
+    async (failure) => {
+      let failed = true;
+      const quarantine = recordQuarantineEvents();
+      const p = paired(
+        { telemetry: quarantine.telemetry },
+        engineChannel('legacy', {
+          extMethodImpl: () => ({ sessionsFailed: 0, configsFailed: 0 }),
+        }),
+        engineChannel('managed', {
+          extMethodImpl: (method, params) => ({
+            ...acknowledge(method, params),
+            [failure]: failed ? 1 : 0,
+          }),
+        }),
+      );
+      const session = await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await p.bridge.preheat();
+      const refresh = () =>
+        p.bridge.invokeWorkspaceCommand(
+          SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
+          { includeUserSettings: true },
+        );
+
+      const error = await refresh().catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(WorkspaceChangePartiallyAppliedError);
+      expect(error).toMatchObject({
+        message: 'User Skill settings did not reach every session',
+      });
+      expect(quarantine.named('started')).toEqual([]);
+      expect(p.managed.killed).toBe(false);
+      await p.bridge.sendPrompt(
+        session.sessionId,
+        prompt(session.sessionId, 'still usable'),
+      );
+
+      failed = false;
+      await expect(refresh()).resolves.toMatchObject({
+        sessionsFailed: 0,
+        configsFailed: 0,
+      });
+      expect(
+        p.managed.agent.extMethodCalls
+          .filter(
+            (call) => call.method === SERVE_CONTROL_EXT_METHODS.workspaceChange,
+          )
+          .map((call) => ({
+            revision: call.params['revision'],
+            includeUserSettings: call.params['includeUserSettings'],
+          })),
+      ).toEqual([
+        { revision: 1, includeUserSettings: true },
+        { revision: 2, includeUserSettings: true },
+      ]);
+      expect(quarantine.named('started')).toEqual([]);
+      expect(p.managed.killed).toBe(false);
+    },
+  );
+
   it('quarantines an engine that does not acknowledge a permission change and cancels its turn', async () => {
     const running = deferred<void>();
     const quarantine = recordQuarantineEvents();
@@ -5072,6 +5228,38 @@ describe('workspace change propagation', () => {
     },
   );
 
+  it('propagates subscription logout to managed channels as a tightening change', async () => {
+    const p = paired(
+      {},
+      engineChannel('legacy'),
+      engineChannel('managed', {
+        extMethodImpl: (method, params) =>
+          method === SERVE_CONTROL_EXT_METHODS.workspaceChange
+            ? { v: 1, revision: params['revision'], acknowledged: true }
+            : {},
+      }),
+    );
+    await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await p.bridge.preheat();
+    await p.bridge.invokeWorkspaceCommand(
+      SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
+      { cwd: WS_A, subscriptionSignedOut: true },
+    );
+    expect(p.managed.agent.extMethodCalls).toEqual(
+      expect.arrayContaining([
+        {
+          method: SERVE_CONTROL_EXT_METHODS.workspaceChange,
+          params: expect.objectContaining({
+            kind: 'modelProviders',
+            tightening: true,
+            subscriptionSignedOut: true,
+            cwd: WS_A,
+          }),
+        },
+      ]),
+    );
+  });
+
   it('refuses a prompt the quarantine overtakes while its attachments resolve', async () => {
     const resolving = deferred<void>();
     const p = paired(
@@ -5201,6 +5389,10 @@ describe('workspace change propagation', () => {
             context,
           ),
       ],
+      [
+        'title suggestion',
+        () => p.bridge.suggestSessionTitle!(sessionId, undefined, context),
+      ],
     ];
     const refusals: Record<string, unknown> = {};
     for (const [name, start] of starts) {
@@ -5236,6 +5428,7 @@ describe('workspace change propagation', () => {
       SERVE_CONTROL_EXT_METHODS.sessionForkAgent,
       SERVE_CONTROL_EXT_METHODS.sessionGoalControl,
       SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction,
+      SERVE_CONTROL_EXT_METHODS.sessionTitleSuggest,
     ];
     expect(
       p.managed.agent.extMethodCalls
@@ -5251,53 +5444,63 @@ describe('workspace change propagation', () => {
     await expect(side).resolves.toMatchObject({ answer: 'done' });
   });
 
-  it('lets a running turn settle when a change that keeps permissions is not acknowledged', async () => {
-    const running = deferred<void>();
-    const p = paired(
-      {},
-      engineChannel('legacy'),
-      engineChannel('managed', {
-        extMethodImpl: (method, params) =>
-          method === SERVE_CONTROL_EXT_METHODS.workspaceChange
-            ? {
-                v: 1,
-                revision: Number(params['revision']) + 1,
-                acknowledged: true,
-              }
-            : acknowledge(method, params),
-        promptImpl: async () => {
-          await running.promise;
-          return { stopReason: 'end_turn' };
-        },
-      }),
-    );
-    const managed = await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
-    await p.bridge.preheat();
-    const turn = p.bridge.sendPrompt(
-      managed.sessionId,
-      prompt(managed.sessionId, 'running'),
-    );
-    await vi.waitFor(() => expect(p.managed.agent.promptCalls).toHaveLength(1));
+  it.each([false, true])(
+    'lets a running turn settle when a change that keeps permissions is not acknowledged (user=%s)',
+    async (includeUserSettings) => {
+      const running = deferred<void>();
+      const p = paired(
+        {},
+        engineChannel('legacy'),
+        engineChannel('managed', {
+          extMethodImpl: (method, params) =>
+            method === SERVE_CONTROL_EXT_METHODS.workspaceChange
+              ? {
+                  v: 1,
+                  revision: Number(params['revision']) + 1,
+                  acknowledged: true,
+                }
+              : acknowledge(method, params),
+          promptImpl: async () => {
+            await running.promise;
+            return { stopReason: 'end_turn' };
+          },
+        }),
+      );
+      const managed = await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await p.bridge.preheat();
+      const turn = p.bridge.sendPrompt(
+        managed.sessionId,
+        prompt(managed.sessionId, 'running'),
+      );
+      await vi.waitFor(() =>
+        expect(p.managed.agent.promptCalls).toHaveLength(1),
+      );
 
-    // An answer carrying another revision is not an acknowledgement.
-    await expect(
-      p.bridge.invokeWorkspaceCommand(
-        SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
-        { cwd: WS_A, reason: 'content' },
-      ),
-    ).rejects.toMatchObject({ kind: 'skills', revision: 1 });
-    expect(p.managed.agent.extMethodCalls.at(-1)?.params).toMatchObject({
-      kind: 'skills',
-      tightening: false,
-      reason: 'content',
-    });
-    expect(promptRefusal(p.bridge, managed.sessionId, 'x')).toMatchObject({
-      reason: 'workspace_change_unacknowledged',
-    });
-    expect(p.managed.agent.cancelCalls).toEqual([]);
-    running.resolve();
-    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' });
-  });
+      // An answer carrying another revision is not an acknowledgement.
+      await expect(
+        p.bridge.invokeWorkspaceCommand(
+          SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
+          {
+            cwd: WS_A,
+            reason: includeUserSettings ? 'all' : 'content',
+            ...(includeUserSettings ? { includeUserSettings } : {}),
+          },
+        ),
+      ).rejects.toMatchObject({ kind: 'skills', revision: 1 });
+      expect(p.managed.agent.extMethodCalls.at(-1)?.params).toMatchObject({
+        kind: 'skills',
+        tightening: false,
+        reason: includeUserSettings ? 'all' : 'content',
+        ...(includeUserSettings ? { includeUserSettings } : {}),
+      });
+      expect(promptRefusal(p.bridge, managed.sessionId, 'x')).toMatchObject({
+        reason: 'workspace_change_unacknowledged',
+      });
+      expect(p.managed.agent.cancelCalls).toEqual([]);
+      running.resolve();
+      await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' });
+    },
+  );
 
   it.each([
     [true, 'cancels'],
@@ -5820,7 +6023,8 @@ describe('workspace change propagation', () => {
       engineChannel('legacy'),
       engineChannel('managed', { extMethodImpl: acknowledge }),
     );
-    await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const { sessionId } = await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const guard = p.bridge.captureSessionApprovalModeGuard(sessionId);
     await expect(
       p.bridge.invokeWorkspaceCommand(
         SERVE_CONTROL_EXT_METHODS.workspaceReload,
@@ -5829,6 +6033,12 @@ describe('workspace change propagation', () => {
         },
       ),
     ).rejects.toBeInstanceOf(SessionNotFoundError);
+    expect(guard).toThrow(
+      'The session approval mode changed during delegation',
+    );
+    expect(() =>
+      p.bridge.captureSessionApprovalModeGuard(sessionId),
+    ).not.toThrow();
     await expect(
       p.bridge.invokeWorkspaceCommand('qwen/permissions/setRules', denyRule),
     ).rejects.toBeInstanceOf(SessionNotFoundError);

@@ -20,6 +20,16 @@ import path from 'node:path';
 import { createServer } from 'node:net';
 import lockfile from 'proper-lockfile';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { getCliVersion } from '../utils/version.js';
+import {
+  computeRuntimeFileFingerprint,
+  diagnoseManagedLocalStartupFailure,
+  prepareManagedLocalStorageForStartup,
+  recordManagedLocalStorageReady,
+  type ManagedLocalStartupStorageResult,
+  type ManagedLocalStorageDiagnosis,
+  type ManagedLocalStorageMeta,
+} from './managed-local-storage-doctor.js';
 
 export interface ManagedLocalState {
   schemaVersion: 1;
@@ -33,7 +43,6 @@ export interface ManagedLocalState {
   capabilityDigest: string;
   javaPort: number;
   harnessPort: number;
-  brokerPort: number;
 }
 
 const HEX_SECRETS = [
@@ -62,19 +71,20 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
     !/^[A-Za-z0-9+/]{43}=$/u.test(state['runtimeCredentialKey']) ||
     typeof state['capabilityDigest'] !== 'string' ||
     !/^sha256:[0-9a-f]{64}$/u.test(state['capabilityDigest']) ||
-    ['javaPort', 'harnessPort', 'brokerPort'].some(
+    ['javaPort', 'harnessPort'].some(
       (key) =>
         !Number.isInteger(state[key]) ||
         Number(state[key]) < 1 ||
         Number(state[key]) > 65535,
     ) ||
-    new Set([state['javaPort'], state['harnessPort'], state['brokerPort']])
-      .size !== 3
+    new Set([state['javaPort'], state['harnessPort']]).size !== 2
   )
     throw new Error(
       'Invalid local state; restore the original state.json and data together.',
     );
-  return value as ManagedLocalState;
+  const { brokerPort: _legacyBrokerPort, ...current } =
+    value as ManagedLocalState & { brokerPort?: unknown };
+  return current;
 }
 
 async function freePort(): Promise<number> {
@@ -93,13 +103,29 @@ async function freePort(): Promise<number> {
   });
 }
 
-export async function openManagedLocalState(
-  directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
-): Promise<{
+export interface OpenManagedLocalStateOptions {
+  cliVersion?: string;
+  serverJarPath?: string;
+  runtimeFingerprint?: string;
+}
+
+export interface ManagedLocalStateHandle {
   directory: string;
   state: ManagedLocalState;
+  storageBackup: ManagedLocalStartupStorageResult;
+  markStartupReady(): Promise<ManagedLocalStorageMeta>;
+  diagnoseJavaFailure(
+    logPath: string,
+    logStartOffset?: number,
+    originalError?: string,
+  ): Promise<ManagedLocalStorageDiagnosis | undefined>;
   release(): Promise<void>;
-}> {
+}
+
+export async function openManagedLocalState(
+  directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
+  options?: OpenManagedLocalStateOptions,
+): Promise<ManagedLocalStateHandle> {
   const requested = path.resolve(directory);
   await mkdir(requested, { recursive: true, mode: 0o700 });
   if ((await lstat(requested)).isSymbolicLink())
@@ -168,12 +194,8 @@ export async function openManagedLocalState(
         );
       }
       const ports = new Set<number>();
-      while (ports.size < 3) ports.add(await freePort());
-      const [javaPort, harnessPort, brokerPort] = [...ports] as [
-        number,
-        number,
-        number,
-      ];
+      while (ports.size < 2) ports.add(await freePort());
+      const [javaPort, harnessPort] = [...ports] as [number, number];
       const secret = () => randomBytes(32).toString('hex');
       state = {
         schemaVersion: 1,
@@ -187,7 +209,6 @@ export async function openManagedLocalState(
         capabilityDigest: `sha256:${secret()}`,
         javaPort,
         harnessPort,
-        brokerPort,
       };
       const temporary = path.join(canonical, `state-${randomUUID()}.tmp`);
       await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, {
@@ -213,7 +234,44 @@ export async function openManagedLocalState(
       }
       await chmod(target, 0o700);
     }
-    return { directory: canonical, state, release };
+    const cliVersion = options?.cliVersion ?? (await getCliVersion());
+    const runtimeFingerprint =
+      options?.runtimeFingerprint ??
+      (await computeRuntimeFileFingerprint(options?.serverJarPath));
+    const storageBackup = await prepareManagedLocalStorageForStartup(
+      canonical,
+      {
+        cliVersion,
+        runtimeFingerprint,
+      },
+    );
+    return {
+      directory: canonical,
+      state,
+      storageBackup,
+      markStartupReady: () =>
+        recordManagedLocalStorageReady(canonical, {
+          cliVersion,
+          runtimeFingerprint,
+          backupPath: storageBackup.backupPath,
+          backupCreatedAt: storageBackup.backupCreatedAt,
+          backupReason: storageBackup.backupReason,
+        }),
+      diagnoseJavaFailure: (
+        logPath: string,
+        logStartOffset?: number,
+        originalError?: string,
+      ) =>
+        diagnoseManagedLocalStartupFailure({
+          dataDirectory: canonical,
+          logPath,
+          logStartOffset,
+          backupPath:
+            storageBackup.backupPath ?? storageBackup.latestBackupPath,
+          originalError,
+        }),
+      release,
+    };
   } catch (error) {
     await release();
     throw error;

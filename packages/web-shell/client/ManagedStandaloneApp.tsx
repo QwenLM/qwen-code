@@ -7,8 +7,11 @@ import {
   createJavaManagedAgentProvider,
   type JavaManagedAgentProviderOptions,
 } from './components/managed/java-managed-agent-provider';
-import { ManagedAgentWebShell } from './ManagedAgentWebShell';
+import { ManagedAgentWebShell } from './components/LazyPages';
+import { ManagedGatewayContext } from './components/managed/ManagedStandaloneSidebar';
 import { RootErrorFallback } from './components/RootErrorFallback';
+import { StandaloneContext } from './config/standalone';
+import { FontScaleProvider } from './typography/font-scale-context';
 import type { WebShellLanguage } from './i18n';
 import { buildSessionPathname, parseSessionId } from './utils/sessionPath';
 
@@ -27,12 +30,16 @@ export function ManagedStandaloneApp({
 }: {
   daemonToken?: string;
   language?: WebShellLanguage;
-  children: (provider: ManagedAgentProvider) => ReactNode;
+  children: (
+    provider: ManagedAgentProvider,
+    enableDeploymentUpgrade: boolean,
+  ) => ReactNode;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<{
     provider?: ManagedAgentProvider;
     gatewayOptions?: JavaManagedAgentProviderOptions;
+    enableDeploymentUpgrade?: boolean;
     error?: Error;
   }>({});
   useEffect(() => {
@@ -112,11 +119,14 @@ export function ManagedStandaloneApp({
             url.searchParams.delete('context');
             window.history.replaceState(null, '', url);
           }
-          setState(
-            'managedOnly' in boot && boot.managedOnly
+          setState({
+            enableDeploymentUpgrade:
+              'enableDeploymentUpgrade' in boot &&
+              boot.enableDeploymentUpgrade === true,
+            ...('managedOnly' in boot && boot.managedOnly
               ? { gatewayOptions: options }
-              : { provider: createJavaManagedAgentProvider(options) },
-          );
+              : { provider: createJavaManagedAgentProvider(options) }),
+          });
         }
       })
       .catch((error: unknown) => {
@@ -140,20 +150,47 @@ export function ManagedStandaloneApp({
   }
   if (state.gatewayOptions) {
     return (
-      <ManagedGatewaySurface
-        options={state.gatewayOptions}
-        language={language}
-      />
+      <FontScaleProvider standalone>
+        {/* ManagedAgentWebShell mounts its own provider; without this marker
+            standalone resolves false and a stored `system` preference would
+            silently stay at 100%. */}
+        <StandaloneContext.Provider value>
+          <ManagedGatewayContext.Provider value>
+            <ManagedGatewaySurface
+              options={state.gatewayOptions}
+              enableDeploymentUpgrade={state.enableDeploymentUpgrade}
+              language={language}
+            />
+          </ManagedGatewayContext.Provider>
+        </StandaloneContext.Provider>
+      </FontScaleProvider>
     );
   }
   if (!state.provider) {
     return (
-      <div role="status" style={{ padding: '2rem' }}>
-        {language === 'zh-CN' ? '正在连接…' : 'Connecting…'}
+      <div
+        role="status"
+        style={{ padding: '2rem' }}
+        lang={language}
+        dir={language === 'ar' ? 'rtl' : 'ltr'}
+      >
+        {language === 'zh-TW'
+          ? '正在連線…'
+          : language === 'zh-CN'
+            ? '正在连接…'
+            : language === 'ru'
+              ? 'Подключение…'
+              : language === 'ar'
+                ? 'جارٍ الاتصال…'
+                : 'Connecting…'}
       </div>
     );
   }
-  return children(state.provider);
+  return (
+    <FontScaleProvider standalone>
+      {children(state.provider, state.enableDeploymentUpgrade === true)}
+    </FontScaleProvider>
+  );
 }
 
 function selectedGatewaySession(): string | undefined {
@@ -165,9 +202,11 @@ function selectedGatewaySession(): string | undefined {
 
 function ManagedGatewaySurface({
   options,
+  enableDeploymentUpgrade,
   language,
 }: {
   options: JavaManagedAgentProviderOptions;
+  enableDeploymentUpgrade?: boolean;
   language: WebShellLanguage;
 }) {
   const [sessionId, setSessionId] = useState(selectedGatewaySession);
@@ -179,6 +218,7 @@ function ManagedGatewaySurface({
   return (
     <ManagedAgentWebShell
       {...options}
+      enableDeploymentUpgrade={enableDeploymentUpgrade}
       language={language}
       sessionId={sessionId}
       onSessionChange={(next) => {
