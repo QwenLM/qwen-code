@@ -9,7 +9,7 @@
 ## 设计
 
 - `acpAgent.ts` 按会话设置报告可写的 User/Workspace 作用域。`Session.ts` 写入前复核所选作用域。独立会话不提供设置默认值。订阅定义仍可能保存；默认值与已有的 `session_model` 恢复记录分离。
-- `ChatEditor.tsx` 的弹出框和移动面板共用单次授权控件。除非明确选择，否则 `actions.ts` 通过 `DaemonClient.setSessionModel` 传递 `persistDefault: false`。没有轮次边界能力时隐藏默认写入并禁止忙时选择。旧 HTTP 和原生 ACP 各自的省略语义不变。
+- `ChatEditor.tsx` 的弹出框和移动面板共用单次授权控件。除非明确选择，否则 `actions.ts` 通过 `DaemonClient.setSessionModel` 传递 `persistDefault: false`。输入 `/model <名称>` 也发送同样的会话级请求。没有轮次边界能力时隐藏默认写入并禁止忙时选择。旧 HTTP 和原生 ACP 各自的省略语义不变。
 - `session-control-plane.ts` 为每个活会话保留一个可替换的意图。使用新能力的请求在忙时返回待生效，不代表模型确认。撤销匹配意图 ID，绝不取消提示词。轮次结束时通过模型队列开始切换，下一次派发等待切换结束。执行中不可撤销。上下文和有序事件让刷新、重连恢复待生效状态，浏览器不重放写请求。关闭活会话丢弃未派发意图；这不是持久化任务队列。
 - 只有确认的选择标识才能更新当前模型。批量与重试调用方可继续使用 SDK 现有的 false 参数，必须核实目标路由再继续。创建策略独立。
 
