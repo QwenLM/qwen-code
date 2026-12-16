@@ -9,6 +9,7 @@ import {
   isSessionStartupConfigError,
   parseSessionStartupConfig,
   type SessionStartupConfig,
+  SessionStartupConfigError,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import { createHash, randomUUID } from 'node:crypto';
 import fsPromises from 'node:fs/promises';
@@ -3970,6 +3971,18 @@ export class StandaloneSessionService {
                 startupPreparationFailed = isSessionStartupConfigError(error);
                 throw error;
               });
+              if (
+                parentSessionId &&
+                startupConfigApplied.modelServiceId !==
+                  startupConfig.modelServiceId
+              ) {
+                startupPreparationFailed = true;
+                throw new SessionStartupConfigError(
+                  'startup_config_rejected',
+                  'The sub-session did not confirm the inherited model.',
+                  sessionId,
+                );
+              }
               this.assertRuntimeCurrentOrQuarantine(runtime);
               session = {
                 ...session,

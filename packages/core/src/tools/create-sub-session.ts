@@ -697,8 +697,9 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
           model: {
             type: 'string',
             description:
-              'Optional model service id for the sub-session. Omit to use the ' +
-              'default model. Must be a non-empty string of at most ' +
+              'Optional model service id. Omit to inherit the current model and reasoning effort ' +
+              'in this workspace (including worktrees), or use the destination defaults ' +
+              'in another workspace or daemon. Must be a non-empty string of at most ' +
               `${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control ` +
               'characters; the daemon rejects the call otherwise.',
           },

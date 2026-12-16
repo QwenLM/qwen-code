@@ -106,6 +106,10 @@ describe('sub-session launcher', () => {
         sessionScope: 'thread',
         parentSessionId: 'caller-1',
         sourceType: 'sub_session',
+        startupConfig: {
+          modelServiceId: 'parent(openai)',
+          reasoningEffort: 'high',
+        },
       },
     ]);
     expect(fake.prompts[0]!.text).toBe('do the thing');
@@ -117,6 +121,75 @@ describe('sub-session launcher', () => {
     // stays meaningful). The subscription is fire-and-forget — the launch
     // result is already returned before any events are consumed.
     expect(fake.subscribeCalls()).toBe(1);
+  });
+
+  it('rejects a different route before prompting and releases the launch slot', async () => {
+    const fake = makeFakeBridge();
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      maxConcurrentPerCaller: 1,
+    });
+    const spawn = fake.bridge.spawnOrAttach;
+    vi.spyOn(fake.bridge, 'spawnOrAttach').mockImplementationOnce(
+      async (req) => ({
+        ...(await spawn(req)),
+        startupConfigApplied: { modelServiceId: 'other(openai)' },
+      }),
+    );
+    const launch = () =>
+      launcher.launch({
+        prompt: 'work',
+        completion: 'sent',
+        callerSessionId: 'caller-1',
+      });
+    const remove = vi
+      .spyOn(SessionService.prototype, 'removeSession')
+      .mockResolvedValue(true);
+    try {
+      await expect(launch()).rejects.toThrow(/inherited model/);
+      expect(fake.prompts).toEqual([]);
+      expect(fake.closes).toEqual(['sub-1']);
+      expect(remove).toHaveBeenCalledWith('sub-1');
+      await expect(launch()).resolves.toEqual({ sessionId: 'sub-2' });
+    } finally {
+      remove.mockRestore();
+      launcher.stop();
+    }
+  });
+
+  it('cleans up a rejected inherited selection without sending a prompt', async () => {
+    const fake = makeFakeBridge();
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+    vi.spyOn(fake.bridge, 'spawnOrAttach').mockRejectedValueOnce(
+      Object.assign(new Error('unavailable route'), {
+        code: 'startup_config_rejected',
+        sessionId: 'rejected-child',
+      }),
+    );
+    vi.spyOn(fake.bridge, 'hasSessionOrPendingRegistration').mockReturnValue(
+      false,
+    );
+    const remove = vi
+      .spyOn(SessionService.prototype, 'removeSession')
+      .mockResolvedValue(true);
+    try {
+      await expect(
+        launcher.launch({
+          prompt: 'work',
+          completion: 'sent',
+          callerSessionId: 'parent',
+        }),
+      ).rejects.toThrow('unavailable route');
+      expect(remove).toHaveBeenCalledWith('rejected-child');
+      expect(fake.prompts).toEqual([]);
+    } finally {
+      remove.mockRestore();
+      launcher.stop();
+    }
   });
 
   it('passes the caller session id as the sub-session parentSessionId', async () => {
@@ -703,6 +776,15 @@ describe('sub-session launcher', () => {
       stopReason: 'end_turn',
       parentSessionPersisted: true,
     });
+    expect(createChildWithInitialPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        startupConfig: {
+          modelServiceId: 'parent(openai)',
+          reasoningEffort: 'high',
+        },
+      }),
+      'standalone first turn',
+    );
     // The tool's wait and the caller's list both read from the managed cursor.
     expect(fake.subscriptions).toEqual([
       { sessionId: result.sessionId, lastEventId: 19 },
@@ -2673,6 +2755,7 @@ describe('sub-sessions in another workspace', () => {
         parentSessionId: 'caller',
       }),
     ]);
+    expect(b.spawns[0]).not.toHaveProperty('startupConfig');
     // B defaults to yolo. The caller and child modes come from the ACP sessions.
     expect(a.bridge.getSessionContextStatus).toHaveBeenCalledWith('caller');
     expect(b.bridge.getSessionContextStatus).toHaveBeenCalledWith('sub-1');

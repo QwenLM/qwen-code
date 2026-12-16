@@ -81,6 +81,10 @@ import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remot
 import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
+  isSessionStartupConfigError,
+  parseSessionStartupConfig,
+} from '@qwen-code/acp-bridge/sessionStartupConfig';
+import {
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
   DAEMON_INPUT_ANNOTATIONS_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
@@ -644,6 +648,26 @@ function delegatedApprovalMode(
     return ApprovalMode.PLAN;
   }
   return ApprovalMode.DEFAULT;
+}
+
+async function readCallerSelection(
+  bridge: AcpSessionBridge,
+  sessionId: string,
+) {
+  const { state } = await bridge.getSessionContextStatus(sessionId);
+  const selected = (id: string) => {
+    const option = state.configOptions?.find(
+      (item) =>
+        item && typeof item === 'object' && 'id' in item && item.id === id,
+    );
+    return option && typeof option === 'object' && 'currentValue' in option
+      ? option.currentValue
+      : undefined;
+  };
+  return parseSessionStartupConfig({
+    modelServiceId: selected('model'),
+    reasoningEffort: selected('reasoning_effort'),
+  });
 }
 
 async function readApprovalMode(bridge: AcpSessionBridge, sessionId: string) {
@@ -1930,6 +1954,19 @@ export function createSubSessionLauncher(
     let turn!: ReturnType<AcpSessionBridge['sendPrompt']>;
     let promptAdmission: Promise<void> | undefined;
     const prepareAndQueue = async (): Promise<BridgeSession> => {
+      const startupConfig =
+        !remote &&
+        !byPerson &&
+        !reusing &&
+        !info.model &&
+        !isScheduledTaskRunSource(info)
+          ? await readCallerSelection(bridge, info.callerSessionId)
+          : undefined;
+      const selection = info.model
+        ? { modelServiceId: info.model }
+        : startupConfig
+          ? { startupConfig }
+          : {};
       let sub: BridgeSession;
       let assertTargetReady: (() => void) | undefined;
       if (followUpSessionId !== undefined) {
@@ -1955,7 +1992,7 @@ export function createSubSessionLauncher(
             promptId,
             ...(info.sourceType ? { sourceType: info.sourceType } : {}),
             ...(info.sourceId ? { sourceId: info.sourceId } : {}),
-            ...(info.model ? { modelServiceId: info.model } : {}),
+            ...selection,
             ...(inheritedAutomaticMemory
               ? { automaticMemory: inheritedAutomaticMemory }
               : {}),
@@ -2122,7 +2159,7 @@ export function createSubSessionLauncher(
           };
           assertCurrent();
         }
-        sub = await bridge.spawnOrAttach({
+        const spawning = bridge.spawnOrAttach({
           workspaceCwd: boundWorkspace,
           ...(worktree ? { worktree } : {}),
           sessionScope: 'thread', // force a fresh top-level session, never attach
@@ -2133,12 +2170,35 @@ export function createSubSessionLauncher(
             info.sourceType ||
             (byPerson ? WORKSPACE_SEND_SOURCE_TYPE : SUB_SESSION_SOURCE_TYPE),
           ...(info.sourceId ? { sourceId: info.sourceId } : {}),
-          ...(info.model ? { modelServiceId: info.model } : {}),
+          ...selection,
           ...(inheritedAutomaticMemory
             ? { automaticMemory: inheritedAutomaticMemory }
             : {}),
         });
+        sub = await spawning.catch(async (error: unknown) => {
+          if (
+            startupConfig &&
+            isSessionStartupConfigError(error) &&
+            error.sessionId &&
+            !bridge.hasSessionOrPendingRegistration(error.sessionId)
+          ) {
+            await rollbackChildSession(bridge, error.sessionId, {
+              removeUnusedTranscript: true,
+              named,
+            });
+          }
+          throw error;
+        });
         spawnedSession = sub;
+        if (
+          startupConfig &&
+          sub.startupConfigApplied?.modelServiceId !==
+            startupConfig.modelServiceId
+        ) {
+          throw new Error(
+            'The sub-session did not confirm the inherited model.',
+          );
+        }
         if (attachWorktree) {
           assertTargetReady = await attachWorktree(sub.sessionId);
         }

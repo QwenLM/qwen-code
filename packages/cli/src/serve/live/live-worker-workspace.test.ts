@@ -59,11 +59,15 @@ function createBridge(options: {
 
   const bridge = {
     getSessionSummary: (sessionId: string) => ({ sessionId }),
+    getSessionContextStatus: async () => ({
+      state: { configOptions: [{ id: 'model', currentValue: 'worker' }] },
+    }),
     spawnOrAttach: async () => {
       const sessionId = `worker-${++sequence}`;
       operations.push(`spawn:${sessionId}`);
       return {
         sessionId,
+        startupConfigApplied: { modelServiceId: 'worker' },
         workspaceCwd: options.boundWorkspace,
         attached: options.attached === true,
         ...(options.attached ? { clientId: `client-${sessionId}` } : {}),
