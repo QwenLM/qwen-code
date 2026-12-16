@@ -5,7 +5,15 @@
  */
 
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import {
   extractWorktreeFromPath,
   InvalidWorktreeRootError,
@@ -21,10 +29,24 @@ function isMissingPathError(error: unknown): boolean {
 }
 
 function realOrResolved(target: string): string {
+  const resolved = resolve(target);
   try {
-    return realpathSync(target);
-  } catch {
-    return resolve(target);
+    return realpathSync(resolved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const trailing: string[] = [];
+  let cursor = resolved;
+  for (;;) {
+    const parent = dirname(cursor);
+    if (parent === cursor) return resolved;
+    trailing.push(basename(cursor));
+    cursor = parent;
+    try {
+      return join(realpathSync(cursor), ...trailing.reverse());
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
   }
 }
 
@@ -134,21 +156,41 @@ export function classifyRecordedSubSessionCwd(
   let recordedInWorktree = false;
   let invalidWorktreeRoot = false;
   try {
-    let worktreePath: string | undefined;
+    let anchoredWorktreePath: string | undefined;
     try {
-      worktreePath =
-        extractWorktreeFromPath(recordedCwd, worktreeRoot, boundWorkspace)
-          ?.worktreePath ??
-        extractWorktreeFromPath(recordedCwd, undefined, boundWorkspace)
-          ?.worktreePath ??
-        extractWorktreeFromPath(recordedCwd, worktreeRoot)?.worktreePath;
+      anchoredWorktreePath = extractWorktreeFromPath(
+        recordedCwd,
+        worktreeRoot,
+        boundWorkspace,
+      )?.worktreePath;
     } catch (error) {
       if (!(error instanceof InvalidWorktreeRootError)) throw error;
       invalidWorktreeRoot = true;
     }
+    if (!anchoredWorktreePath) {
+      anchoredWorktreePath = extractWorktreeFromPath(
+        recordedCwd,
+        undefined,
+        boundWorkspace,
+      )?.worktreePath;
+    }
+    let unanchoredWorktreePath: string | undefined;
+    if (!anchoredWorktreePath && !invalidWorktreeRoot) {
+      try {
+        unanchoredWorktreePath = extractWorktreeFromPath(
+          recordedCwd,
+          worktreeRoot,
+        )?.worktreePath;
+      } catch (error) {
+        if (!(error instanceof InvalidWorktreeRootError)) throw error;
+        invalidWorktreeRoot = true;
+      }
+    }
     const boundCommonDir = resolveCommonGitDir(boundWorkspace);
     let recordedInSubmodule = false;
-    if (!worktreePath) {
+    let foreignLinkedWorktree = false;
+    let gitWorktreePath: string | undefined;
+    if (!anchoredWorktreePath) {
       let cursor = resolvedRecorded;
       while (true) {
         try {
@@ -157,16 +199,14 @@ export function classifyRecordedSubSessionCwd(
             const gitdir = readGitdirValue(gitEntry);
             if (gitdir && WORKTREE_GITDIR_RE.test(gitdir)) {
               const candidateCommonDir = resolveCommonGitDir(cursor);
-              if (
-                boundCommonDir &&
-                candidateCommonDir &&
-                resolve(candidateCommonDir) !== resolve(boundCommonDir)
-              ) {
-                // A linked worktree owned by another repository is an ordinary
-                // /cd target; keep walking in case an outer bound worktree
-                // encloses it.
+              const isForeignRepository =
+                candidateCommonDir !== null &&
+                (boundCommonDir === null ||
+                  resolve(candidateCommonDir) !== resolve(boundCommonDir));
+              if (isForeignRepository) {
+                foreignLinkedWorktree = true;
               } else {
-                worktreePath = cursor;
+                gitWorktreePath = cursor;
                 break;
               }
             } else if (gitdir && SUBMODULE_GITDIR_RE.test(gitdir)) {
@@ -182,6 +222,10 @@ export function classifyRecordedSubSessionCwd(
         cursor = parent;
       }
     }
+    const worktreePath =
+      anchoredWorktreePath ??
+      gitWorktreePath ??
+      (foreignLinkedWorktree ? undefined : unanchoredWorktreePath);
     if (worktreePath) {
       const resolvedWorktree = resolve(worktreePath);
       const rel = relative(resolvedWorktree, resolvedBound);
@@ -190,7 +234,7 @@ export function classifyRecordedSubSessionCwd(
         (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
       recordedInWorktree =
         resolvedWorktree !== resolvedBound && !boundInsideWorktree;
-    } else if (!recordedInSubmodule) {
+    } else if (!recordedInSubmodule && !foreignLinkedWorktree) {
       if (invalidWorktreeRoot) {
         recordedInWorktree = true;
       } else if (
