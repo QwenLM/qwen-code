@@ -6295,4 +6295,32 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       }
     });
   });
+
+  it('keeps a non-413 pane error visible beside the notice flag', () => {
+    connectionState = {
+      ...connectionState,
+      error: 'restore failed',
+      errorStatus: 500,
+      transcriptTooLarge: { sessionId: 'sess-1', message: 'too large' },
+    };
+    render();
+    expect(container?.textContent).toContain('Connection lost: restore failed');
+  });
+
+  it('swaps the typed 413 banner for the card, keeps an untyped 413 banner', () => {
+    connectionState = {
+      ...connectionState,
+      error: 'too large',
+      errorStatus: 413,
+      transcriptTooLarge: { sessionId: 'sess-1', message: 'too large' },
+    };
+    render();
+    expect(container?.textContent).not.toContain('Connection lost');
+    expect(
+      container?.querySelector('[data-testid="transcript-too-large-notice"]'),
+    ).not.toBeNull();
+    connectionState = { ...connectionState, transcriptTooLarge: undefined };
+    render();
+    expect(container?.textContent).toContain('Connection lost: too large');
+  });
 });

@@ -9,6 +9,7 @@ export {
   DAEMON_APPROVAL_MODES,
   DAEMON_ERROR_KINDS,
   DAEMON_KNOWN_EVENT_TYPE_VALUES,
+  MID_TURN_MESSAGES_REORDERED_EVENT,
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
@@ -176,6 +177,7 @@ export {
   type DaemonClientEvictedEvent,
   type DaemonHistoryTruncatedData,
   type DaemonHistoryTruncatedEvent,
+  type DaemonMidTurnMessagesReorderedEvent,
   type DaemonPendingPromptAddedData,
   type DaemonPendingPromptAddedEvent,
   type DaemonPendingPromptStartedData,
@@ -187,6 +189,7 @@ export {
   type DaemonPendingPromptsResult,
   type DaemonRemovePendingPromptResult,
   type DaemonRemoveMidTurnMessageResult,
+  type DaemonReorderMidTurnMessagesResult,
   type DaemonSendMidTurnMessagesNowResult,
   // Daemon-emitted resync
   // signal for SSE reconnects past the ring eviction boundary.

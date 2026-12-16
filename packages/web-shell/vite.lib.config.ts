@@ -441,6 +441,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-status-controls-messages.transcript-stub.ts',
     ],
     [
+      './client/components/oauth-session-messages.ts',
+      './client/components/oauth-session-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/daemon-status-messages.ts',
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
     ],
@@ -467,6 +471,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/overview/overview-messages.ts',
       './client/components/overview/overview-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/transcript-too-large-messages.ts',
+      './client/components/transcript-too-large-messages.transcript-stub.ts',
     ],
     [
       './client/components/workspaces/workspace-removal-messages.ts',
