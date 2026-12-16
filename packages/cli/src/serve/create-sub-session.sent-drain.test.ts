@@ -484,6 +484,36 @@ describe('sent drain lifecycle', () => {
     launcher.stop();
   });
 
+  it('keeps the remaining no-progress budget across a reconnect', async () => {
+    const { fake, streams } = controlledBridge();
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      sentModeDrainTimeoutMs: 1000,
+      notifySentCompletion: true,
+    });
+    await launcher.launch({
+      prompt: 'stream drops near the budget',
+      completion: 'sent',
+      callerSessionId: 'caller-1',
+    });
+    const promptId = fake.prompts[0]!.promptId ?? '';
+    await waitUntil(() => streams.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    streams[0]!.end();
+    await waitUntil(() => streams.length === 2);
+    await waitUntil(
+      () =>
+        launcher.listOutgoing('caller-1')[0]?.trackingStatus === 'no-progress',
+      500,
+    );
+    streams[1]!.push(turnComplete(promptId));
+    await waitUntil(
+      () => launcher.listOutgoing('caller-1')[0]?.status === 'completed',
+    );
+    launcher.stop();
+  });
+
   it('settles exhausted lost contact once with bounded retries', async () => {
     const { fake, subscriptions, streams } = controlledBridge();
     const launcher = createSubSessionLauncher({

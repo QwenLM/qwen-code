@@ -142,6 +142,60 @@ describe('linked follow-up ownership', () => {
     });
   });
 
+  it('stop waits for an accepted linked sent stream to settle', async () => {
+    const fake = makeFakeBridge({
+      approvalModes: { caller: 'default' },
+      restoredCallerParents: { caller: 'parent' },
+    });
+    const link = {
+      name: 'devbox',
+      url: 'https://devbox.example',
+      secret: 'test',
+      createdAt: '',
+    };
+    const binding = {
+      workspaceId: 'b',
+      workspaceGeneration: 'gen-b',
+      workspaceCwd,
+    };
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: workspaceCwd,
+      isTrusted: () => true,
+      readDaemonLinks: () => [link],
+    });
+    const sessionId = randomUUID();
+    const taskId = sessionId;
+    vi.spyOn(linkClient, 'resolveLinkedWorkspace').mockResolvedValue(binding);
+    let releaseStream!: () => void;
+    vi.spyOn(linkClient, 'streamLinkedLaunch').mockImplementation(
+      async (_link, _request, emit) => {
+        emit({ type: 'accepted', ...binding, sessionId, taskId });
+        await new Promise<void>((resolve) => {
+          releaseStream = resolve;
+        });
+      },
+    );
+    await launcher.launchForPerson({
+      callerSessionId: 'caller',
+      prompt: 'linked work',
+      daemon: link.name,
+      workspace: 'b',
+    });
+    let stopped = false;
+    const stop = Promise.resolve(launcher.stop()).then(() => {
+      stopped = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(stopped).toBe(false);
+    releaseStream();
+    await stop;
+    expect(stopped).toBe(true);
+    expect(launcher.listOutgoing('caller')).toMatchObject([
+      { id: taskId, status: 'failed' },
+    ]);
+  });
+
   it.each([
     ['archived', 'archived', child, child],
     ['ambiguous', 'conflict', child, child],
