@@ -177,6 +177,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/compact',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/compact',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/turn-chapter-title',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/turn-chapter-title',
@@ -432,6 +438,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/prompt',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/prompt',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/external-records',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/external-records',
   },
   {
     method: 'POST',

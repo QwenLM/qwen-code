@@ -104,8 +104,9 @@ final class ChildSessionAdmissions {
         if (existing.isEmpty()) {
             WorkspaceMigrationAdmission.requireSessionOpenForAdmission(jdbc, tenantId, parentSessionId);
         }
-        SessionRecord parent = storeRows.requireSessionForUpdate(tenantId,
+        AgentStoreRows.LockedSessionPolicy lockedParent = storeRows.requireSessionPolicyForUpdate(tenantId,
                 parentSessionId);
+        SessionRecord parent = lockedParent.session();
         if (parent.workspace() == null || !"ACTIVE".equals(parent.status())
                 || WorkspaceToolProfiles.EXTERNAL_FILES.equals(parent.toolProfile())) {
             throw new ManagedAgentException(409,
@@ -137,7 +138,9 @@ final class ChildSessionAdmissions {
                 if (configRecords == null) {
                     throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Package agent validation is unavailable");
                 }
-                ManagedExtensionAgentLaunch.require(jdbc, configRecords, parent, snapshot, extensionPackages);
+                ManagedExtensionAgentLaunch.require(jdbc, configRecords, parent,
+                        lockedParent.effectiveApprovalMode(), lockedParent.approvalRevision(),
+                        snapshot, extensionPackages);
             }
             if (snapshot.path("modelRoute").has("origin")) {
                 var origin = snapshot.path("modelRoute").get("origin");

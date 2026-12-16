@@ -482,6 +482,7 @@ export interface DaemonModelInfo {
   id: string;
   baseModelId?: string;
   label: string;
+  description?: string;
   authType?: string;
   contextWindow?: number;
   modalities?: {
@@ -830,7 +831,9 @@ export interface DaemonSessionActions {
   bindSessionPr(
     pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
   ): Promise<SessionMetadataResult>;
-  recapSession(): Promise<DaemonSessionRecapResult>;
+  recapSession(options?: {
+    trigger?: 'automatic';
+  }): Promise<DaemonSessionRecapResult>;
   /**
    * Report a per-turn satisfied/not-satisfied mark to telemetry.
    * Best-effort: with no live session this is a no-op, and failures are

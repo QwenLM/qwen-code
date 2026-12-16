@@ -50,7 +50,7 @@ const { stderrLines, updateSessionOrganization } = vi.hoisted(() => ({
   stderrLines: [] as string[],
   updateSessionOrganization: vi.fn().mockResolvedValue(undefined),
 }));
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: (line: string) => stderrLines.push(line),
 }));
 vi.mock('./session-organization-helpers.js', () => ({
@@ -106,6 +106,10 @@ describe('sub-session launcher', () => {
         sessionScope: 'thread',
         parentSessionId: 'caller-1',
         sourceType: 'sub_session',
+        startupConfig: {
+          modelServiceId: 'parent(openai)',
+          reasoningEffort: 'high',
+        },
       },
     ]);
     expect(fake.prompts[0]!.text).toBe('do the thing');
@@ -159,6 +163,7 @@ describe('sub-session launcher', () => {
       sourceType: 'default',
       sourceId: 'scheduled_task_run:task-1',
     });
+    expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
     expect(send.mock.calls[0][1]).toMatchObject({
       _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
     });
@@ -703,6 +708,15 @@ describe('sub-session launcher', () => {
       stopReason: 'end_turn',
       parentSessionPersisted: true,
     });
+    expect(createChildWithInitialPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        startupConfig: {
+          modelServiceId: 'parent(openai)',
+          reasoningEffort: 'high',
+        },
+      }),
+      'standalone first turn',
+    );
     // The tool's wait and the caller's list both read from the managed cursor.
     expect(fake.subscriptions).toEqual([
       { sessionId: result.sessionId, lastEventId: 19 },
@@ -1287,6 +1301,7 @@ describe('sub-session launcher', () => {
       prompt: 'research <it>',
     });
     expect(fake.spawns[0]).toMatchObject({ sourceType: 'workspace_send' });
+    expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
     await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
     const target = `session="${launched.sessionId}" workspace="${WS}" task-id="${launched.sessionId}"`;
     expect(fake.externalRecords).toEqual([
@@ -2684,6 +2699,7 @@ describe('sub-sessions in another workspace', () => {
         parentSessionId: 'caller',
       }),
     ]);
+    expect(b.spawns[0]).not.toHaveProperty('startupConfig');
     // B defaults to yolo. The caller and child modes come from the ACP sessions.
     expect(a.bridge.getSessionContextStatus).toHaveBeenCalledWith('caller');
     expect(b.bridge.getSessionContextStatus).toHaveBeenCalledWith('sub-1');

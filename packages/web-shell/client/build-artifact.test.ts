@@ -681,6 +681,51 @@ describe('build artifact — package boundary', () => {
     ).toBe(true);
   });
 
+  it('disables animations, transitions, and smooth scrolling under prefers-reduced-motion inside the Web Shell scope', () => {
+    const matched: Rule[] = [];
+    postcss.parse(readInjectedCss()).walkAtRules('media', (atRule) => {
+      if (!/prefers-reduced-motion:\s*reduce/.test(atRule.params)) return;
+      atRule.walkRules((rule) => {
+        if (
+          hasWebShellScope(enclosingScope(rule)) &&
+          rule.selector.includes(':scope *') &&
+          /:?:before/.test(rule.selector) &&
+          /:?:after/.test(rule.selector)
+        ) {
+          matched.push(rule);
+        }
+      });
+    });
+
+    expect(matched.length).toBeGreaterThan(0);
+    expect(
+      matched.some(
+        (rule) =>
+          rule.nodes.some(
+            (node) =>
+              node.type === 'decl' &&
+              node.prop === 'animation' &&
+              node.value === 'none' &&
+              node.important,
+          ) &&
+          rule.nodes.some(
+            (node) =>
+              node.type === 'decl' &&
+              node.prop === 'transition' &&
+              node.value === 'none' &&
+              node.important,
+          ) &&
+          rule.nodes.some(
+            (node) =>
+              node.type === 'decl' &&
+              node.prop === 'scroll-behavior' &&
+              node.value === 'auto' &&
+              node.important,
+          ),
+      ),
+    ).toBe(true);
+  });
+
   it('ships the ::selection highlight for message content in the lib bundle (#8214)', () => {
     // The defensive ::selection rule must reach embedded deployments -
     // i.e. it must be in the component-scoped CSS injected into dist/index.js,

@@ -11,6 +11,12 @@
 
 import { join } from 'node:path';
 import stripJsonComments from 'strip-json-comments';
+import {
+  MAX_TRUSTED_BOT_REPORT_MARKER_CHARS,
+  MAX_TRUSTED_BOT_REPORT_MARKERS,
+  MIN_TRUSTED_BOT_REPORT_MARKER_CHARS,
+  sanitizeTrustedBotReportMarkers,
+} from '@qwen-code/serve/support/commands/autofix-pr/bot-report-comments.js';
 import { getGlobalQwenDirLite } from '../../config/storage-paths-lite.js';
 import {
   MAX_INSTRUCTIONS_CHARS,
@@ -19,16 +25,19 @@ import {
   type AutofixPrState,
 } from './state.js';
 
+export {
+  MAX_TRUSTED_BOT_REPORT_MARKER_CHARS,
+  MAX_TRUSTED_BOT_REPORT_MARKERS,
+  MIN_TRUSTED_BOT_REPORT_MARKER_CHARS,
+  sanitizeTrustedBotReportMarkers,
+};
+
 export const MIN_MAX_PUSHES = 1;
 export const MAX_MAX_PUSHES = 100;
 
 export const DEFAULT_AUTO_COMPRESS_CONTEXT_RATIO = 0.65;
 export const MIN_AUTO_COMPRESS_CONTEXT_RATIO = 0.2;
 export const MAX_AUTO_COMPRESS_CONTEXT_RATIO = 0.95;
-
-export const MAX_TRUSTED_BOT_REPORT_MARKERS = 32;
-export const MIN_TRUSTED_BOT_REPORT_MARKER_CHARS = 4;
-export const MAX_TRUSTED_BOT_REPORT_MARKER_CHARS = 200;
 
 const MAX_CI_LOG_SCAN_BYTES = 65_536;
 
@@ -153,47 +162,6 @@ function parseBooleanFlag(value: unknown): boolean | undefined {
     return false;
   }
   return undefined;
-}
-
-export function sanitizeTrustedBotReportMarkers(value: unknown): string[] {
-  let rawItems: unknown[];
-  if (Array.isArray(value)) {
-    rawItems = value;
-  } else if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed === '') return [];
-    if (trimmed.startsWith('[')) {
-      try {
-        const parsed: unknown = JSON.parse(trimmed);
-        rawItems = Array.isArray(parsed) ? parsed : [];
-      } catch {
-        rawItems = trimmed.split(/[\n,]+/);
-      }
-    } else {
-      rawItems = trimmed.split(/[\n,]+/);
-    }
-  } else {
-    return [];
-  }
-
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of rawItems) {
-    if (typeof item !== 'string') continue;
-    const marker = item.replace(/[\r\n\p{Cc}\p{Cf}]+/gu, '').trim();
-    if (
-      marker.length < MIN_TRUSTED_BOT_REPORT_MARKER_CHARS ||
-      marker.length > MAX_TRUSTED_BOT_REPORT_MARKER_CHARS
-    ) {
-      continue;
-    }
-    const lower = marker.toLowerCase();
-    if (seen.has(lower)) continue;
-    seen.add(lower);
-    out.push(marker);
-    if (out.length >= MAX_TRUSTED_BOT_REPORT_MARKERS) break;
-  }
-  return out;
 }
 
 export function userWatchProfileSettingsPath(

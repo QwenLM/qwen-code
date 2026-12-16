@@ -1352,17 +1352,17 @@ describe('legacy session telemetry route catalog', () => {
   // streaming search, title suggestion, chapter titles, and Generated UI state
   // and retirement routes resolve ownership in the handler, preserving two
   // pre-resolved routes.
-  it('contains 104 unique routes with the audited 102/2 attribution split', () => {
+  it('contains 106 unique routes with the audited 104/2 attribution split', () => {
     const keys = legacySessionTelemetryRoutes.map(
       ({ method, path }) => `${method} ${path}`,
     );
-    expect(keys).toHaveLength(104);
-    expect(new Set(keys).size).toBe(104);
+    expect(keys).toHaveLength(106);
+    expect(new Set(keys).size).toBe(106);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'handler_resolved',
       ),
-    ).toHaveLength(102);
+    ).toHaveLength(104);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'pre_resolved',
