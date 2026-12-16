@@ -239,14 +239,14 @@ registry. Clients **must** gate UI off `features`, not off `mode` (per design
  'workspace_mcp_manage', 'mcp_guardrail_events',
  'mcp_server_runtime_mutation',
  'workspace_file_read', 'workspace_file_bytes', 'workspace_file_write',
- 'workspace_file_upload', 'workspace_file_delete', 'workspace_directory_create', 'workspace_directory_delete',
+ 'workspace_file_upload', 'session_transcript_compact', 'workspace_file_delete', 'workspace_directory_create', 'workspace_directory_delete',
  'session_approval_mode_control', 'workspace_tool_toggle',
  'workspace_skill_settings_toggle', 'workspace_skill_settings_batch_toggle',
  'workspace_session_refresh',
  'extension_batch_activation_v2', 'extension_activation_explicit_refresh',
  'extension_state',
  'workspace_settings', 'workspace_init', 'workspace_mcp_restart',
- 'session_recap', 'session_mod_rows', 'session_generation', 'session_btw', 'session_btw_stream', 'session_shell_command',
+ 'session_recap', 'session_recap_cached', 'session_mod_rows', 'session_generation', 'session_btw', 'session_btw_stream', 'session_shell_command',
  'standalone_sessions_v1', 'standalone_session_options_v1',
  'mcp_workspace_pool', 'mcp_pool_restart',
  'require_auth', 'allow_origin', 'auth_device_flow',
@@ -3879,11 +3879,11 @@ Response:
 }
 ```
 
-`events` are replay frames only: `{ v: 1, type: "session_update", data: SessionUpdate }`. They do not carry EventBus ids, and the response never includes `lastEventId`. Calling this route does not call `/load`, attach a client, seed the live EventBus, create a live session, or change the current live replay window. Live and inactive active sessions are both reconstructed by a daemon-local read-only replay that shares the workspace-qualified route's reader and index cache, so the index survives ACP child exit instead of rebuilding in a fresh child. The replay passes no full `Config`: it does not load workspace settings or consult the project tool registry, and replayed tool calls fall back to the persisted tool name with `kind: "other"` and empty `locations` — an accepted trade, the same fallback the workspace-qualified route has always used. Ownership is still resolved through live bridge state, and a cursor-less `direction=backward` first page of a live session is flushed through the bridge before reading (forward, `beforeRecordId` and `atRecordId` pages do not flush). Replay does not mutate daemon session state. The `GET /session/:id/turn-index` sibling reads daemon-local the same way, flushes an already-live recorder before a snapshot-less page, and mints its anchor snapshot with the same file-backed per-workspace key this route consumes.
+`events` are replay frames only: `{ v: 1, type: "session_update", data: SessionUpdate }`. They do not carry EventBus ids, and the response never includes `lastEventId`. Calling this route does not call `/load`, attach a client, seed the live EventBus, create a live session, or change the current live replay window. Live and inactive active sessions are both reconstructed by a daemon-local read-only replay that shares the workspace-qualified route's reader and index cache, so the index survives ACP child exit instead of rebuilding in a fresh child. The replay passes no full `Config`: it does not load workspace settings or consult the project tool registry, and replayed tool calls fall back to the persisted tool name with `kind: "other"` and empty `locations` — an accepted trade, the same fallback the workspace-qualified route has always used. Ownership is still resolved through live bridge state, and a cursor-less `direction=backward` first page of a live session is flushed through the bridge before reading (forward, `beforeRecordId` and `atRecordId` pages do not flush). Replay does not mutate daemon session state, with one storage exception: an over-cap snapshot may first be compacted as described below, which rewrites the transcript file and its attribution sidecar and changes the file's inode before the replay runs against the replaced file. The `GET /session/:id/turn-index` sibling reads daemon-local the same way, flushes an already-live recorder before a snapshot-less page, and mints its anchor snapshot with the same file-backed per-workspace key this route consumes.
 
 The first page freezes the current JSONL snapshot size. Later pages read only that byte prefix, so appends after page 1 do not change the result set. If the file disappears, is truncated below the frozen size, is replaced with a different inode, or is moved to archive, the next page returns `409` and the client should restart from page 1 or ask the user to reopen the transcript.
 
-To protect daemon memory and latency, snapshots above the transcript indexing cap fail before the daemon scans the JSONL. Clients receive `413 transcript_too_large` and should fall back to export/offline processing or ask the user to shorten/archive older history.
+To protect daemon memory and latency, snapshots above the transcript indexing cap are healed first when reclaimable redundancy (inline attribution snapshots, redundant re-anchor records) provably brings the transcript back under the cap: the daemon streams the JSONL to plan, rewrite, and verify it, migrates the newest attribution snapshot to the session sidecar, replaces the file (changing its inode and mtime), and retries the read once. The first over-cap read is therefore slow and is not read-only. When the heal is refused (a live writer or busy archive fence, an unsafe rewrite, or a projection that still exceeds the cap) the route returns `413 transcript_too_large` and clients should fall back to export/offline processing or ask the user to shorten/archive older history. Cursors and snapshots issued before a heal describe the replaced file and are rejected with `409`; clients must restart from page 1.
 
 `partial: true` and `replayError` may appear if replay conversion fails after producing some frames. Partial responses never include `nextCursor`, so clients cannot silently paginate past records that were not converted.
 
@@ -3893,7 +3893,7 @@ To protect daemon memory and latency, snapshots above the transcript indexing ca
 - `404` — active persisted session id does not exist on the first page request.
 - `409` — `session_archived`, `session_archiving`, or `session_conflict` from the same loadability checks as `/load`.
 - `409` — transcript snapshot is unavailable because the file was deleted, truncated, replaced, or archived after the cursor was issued; this also applies when preflight can no longer find the active file for a cursor request.
-- `413` — `transcript_too_large` when the frozen transcript snapshot exceeds the daemon indexing cap.
+- `413` — `transcript_too_large` when the frozen transcript snapshot exceeds the daemon indexing cap and read-side compaction was refused (busy writer or archive fence, unsafe rewrite) or could not bring the projection under the cap.
 - `413` — `transcript_page_too_large` when one aggregate record exceeds the workspace-qualified page budget or the serialized page exceeds its response budget.
 
 ### `GET /session/:id/export`
@@ -4205,7 +4205,7 @@ Session summaries may include `lastUserPromptAt`, the ISO 8601 recorded time of 
 
 `session_created_at_sort` enables `sortBy=createdAt` for workspace, standalone and batch catalogs, including live-only workspace lists. Sort by descending creation time before pagination, with zero for missing or invalid values and session ID for ties. Organized lists retain pinned-first order. Activity updates do not change this order. See the [creation time design](../design/session-created-at-sort.md).
 
-`session_archived_at_sort` advertises durable `archivedAt` timestamps on archived session summaries (recorded in `<chatsDir>/archive/archive-meta.jsonl`; omitted for active and pre-upgrade legacy archived sessions without fabricating from file mtime) and enables `sortBy=archivedAt` (archived queries only) and `sortBy=alphabetical` across workspace, standalone, and batch session catalogs. `sortBy=archivedAt` sorts recorded archive times descending before legacy archived sessions (which fall back to `updatedAt`/`createdAt` descending) with `sessionId` ties; `sortBy=alphabetical` sorts titled sessions case-insensitively A–Z ahead of untitled sessions with `sessionId` ties. Requests combining `sortBy=archivedAt` with `archiveState !== 'archived'`, or `sortBy=archivedAt|alphabetical` with `liveOnly=1`, return `400`. Cursors remain bound to the requested `sortBy` and cannot be reused across sorts. See the [archived conversations design](../design/2026-11-25-web-shell-archived-conversations.md).
+`session_archived_at_sort` advertises durable `archivedAt` timestamps on archived session summaries (recorded in `<chatsDir>/archive/archive-meta.jsonl` and compacted generation files `<chatsDir>/archive/archive-meta.gen-<N>.jsonl`, forwarded on REST, batch catalog, standalone, and ACP `session/list` summaries; omitted for active and pre-upgrade legacy archived sessions without fabricating from file mtime) and enables `sortBy=archivedAt` (archived queries only) and `sortBy=alphabetical` across workspace, standalone, and batch session catalogs. `sortBy=archivedAt` sorts recorded archive times descending before legacy archived sessions (which fall back to `updatedAt`/`createdAt` descending) with `sessionId` ties; `sortBy=alphabetical` sorts titled sessions case-insensitively A–Z ahead of untitled sessions with `sessionId` ties. Requests combining `sortBy=archivedAt` with `archiveState !== 'archived'`, or `sortBy=archivedAt|alphabetical` with `liveOnly=1`, return `400`. Cursors remain bound to the requested `sortBy` and cannot be reused across sorts. See the [archived conversations design](../design/2026-11-25-web-shell-archived-conversations.md).
 
 `session_recency_sort` advertises the optional ISO 8601 `recencyAt` field and the explicit `sortBy=recencyAt` query for workspace, standalone, and batch session catalogs. The field records the start of the latest logical turn, rather than the latest mutation. A new user or automatic turn advances it; retries, question/permission continuations, restore, streamed output, tool results, completion, and metadata maintenance do not. Session creation initializes it. See the [recency design](../design/session-recency.md) for turn boundaries and compatibility details.
 
@@ -5175,33 +5175,39 @@ After persistence the session publishes `session_messages_deleted` with data `{s
 
 ### `POST /session/:id/recap`
 
-Capability tag: `session_recap`. Bridge → ACP extMethod `qwen/control/session/recap`.
+Capability tag: `session_recap`; automatic result reuse requires `session_recap_cached`. Bridge → ACP extMethod `qwen/control/session/recap`.
 
-Generate a one-sentence "where did I leave off" summary of the session. Wraps core's `generateSessionRecap` (`packages/core/src/services/sessionRecap.ts`), which runs a side-query against the fast model with tools disabled, `maxOutputTokens: 300`, and a strict `<recap>...</recap>` output format. The side-query reads the session's existing GeminiClient chat history and does **not** add to it.
+Generate a one-sentence "where did I leave off" summary of the session. Wraps core's `SessionRecapGenerator` (`packages/core/src/services/sessionRecap.ts`), which runs a side-query against the fast model with tools disabled, `maxOutputTokens: 300`, and a strict `<recap>...</recap>` output format. The generator filters the session's existing GeminiClient chat history to visible user/model text, keeps at most the 30 most recent messages, and bounds input text to 8192 UTF-8 bytes including instructions and language. It hashes that budgeted dialog into `contentVersion`, coalesces concurrent identical generations, and — only for `trigger: 'automatic'` — reuses the last successful result for the same dialog version and model/provider/language key. The side-query does **not** add to the chat history.
 
-Request body is ignored (send `{}` or empty). Non-strict mutation gate — posture mirrors `/session/:id/prompt` (the call costs tokens but mutates no state). No SSE event is published.
+Request body:
+
+```json
+{
+  "trigger": "automatic"
+}
+```
+
+`trigger` is optional; omit it (or send `{}`) to request a manual refresh, which never reads the completed cache and starts (or joins) a fresh generation. Any value other than `"automatic"` is treated as manual. Non-strict mutation gate — posture mirrors `/session/:id/prompt` (the call costs tokens but mutates no state). No SSE event is published.
 
 Response (200):
 
 ```json
 {
   "sessionId": "sess:42",
-  "recap": "Debugging the auth retry race. Next: add deterministic timing to the integration test."
+  "recap": "Debugging the auth retry race. Next: add deterministic timing to the integration test.",
+  "outcome": "success",
+  "contentVersion": "64-hex-sha256"
 }
 ```
 
-`recap` is `null` (a normal 200, not an error) when:
-
-- the session has fewer than two dialog turns yet,
-- the side-query returned no extractable `<recap>...</recap>` payload,
-- or any underlying model error occurred (the core helper is best-effort and never throws).
+`recap` is `null` (a normal 200, not an error) when the session has fewer than two visible dialog messages after filtering (or instructions exhaust the input budget), the model/provider is unavailable, the side-query returned no extractable `<recap>...</recap>` payload, generation failed, or the request was cancelled. The core helper is best-effort and never throws. Optional `outcome` is one of `success`, `insufficient_context`, `model_unavailable`, `generation_failed`, or `cancelled`; optional `contentVersion` identifies the effective budgeted dialog and is not derived from the model, provider, or generated text. Older daemons omit both fields.
 
 Errors:
 
 - `400 {code: 'invalid_client_id'}` — malformed `X-Qwen-Client-Id` header.
 - `404` — session unknown.
 
-Cancellation: **none in v1**. The route does not listen for HTTP client disconnect, no `AbortSignal` is plumbed into the bridge, and the ACP child runs the side-query to completion regardless of whether the caller has disconnected. The only ceilings are the bridge's 60s backstop timeout (`SESSION_RECAP_TIMEOUT_MS`) and the transport-closed race against ACP channel death. This is acceptable because recap is short (single-attempt, `maxOutputTokens: 300`, ~1–5s typical); a request-id-based cancel ext-method can plumb full end-to-end cancellation in a future release if the bandwidth cost ever justifies it.
+Cancellation: no HTTP-disconnect cancellation is plumbed through the bridge; each call in the child uses a 55s per-call deadline shorter than the bridge's 60s backstop timeout (`SESSION_RECAP_TIMEOUT_MS`), while shared in-flight work stays alive across a creator's deadline as long as another caller is waiting (up to a 110s shared ceiling or until all waiters leave or the live session is disposed). The transport-closed race covers ACP channel death. HTTP disconnect stops waiting on the response but does not cancel shared child work; a request-id-based cancel ext-method can plumb full end-to-end cancellation in a future release if the bandwidth cost ever justifies it.
 
 ### `POST /session/:id/mod-row`
 

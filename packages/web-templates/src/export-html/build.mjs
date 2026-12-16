@@ -389,6 +389,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // over the 2,150,762 row above, all main's own. Main alone was not
 // re-measured. Both sides' ledger rows are kept. FORBIDDEN_DOCUMENT_INPUTS
 // passes. Same 713 / 1,713 margins.
+// Merging main c1712087323fe measures 2,153,108 injected JS bytes (component
+// CSS 1,968,792). This is main's own growth, not this branch's: main's own push
+// run 49473119511 (head c1712087323fe) fails the same gate with the identical
+// 2,153,108 / ceiling 2,152,199, and this branch's unminified
+// web-shell/dist/transcript.js contains none of the PR's identifiers, so it
+// contributes 0 bytes. Re-track to the measurement with the same 713 / 1,713
+// margins; the prior ledger rows are kept.
 // Merging main d987c59ed4c3 on top of that row with the
 // session-external-records branch measures 2,153,436 injected JS bytes
 // (component CSS 1,988,057, byte identical to main's own build of the same
@@ -493,7 +500,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // separate; transcript lib rebuilt on this merged tree): +346 JS over the
 // 2,159,827 row above and +668 over main's 2,159,505 row. Both sides' ledger
 // rows are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_173;
+// Merging main 93a7bbdb7732 (#20818 task-notification XML filter, #20463
+// lossless transcript compaction, #20953 managed-agent lock reduction, #20938
+// archive ledger hardening and Arabic i18n, #20815 recap reuse by dialog
+// version, #19781 defaultMobileComposerCollapsed, and the remaining commits up
+// to 93a7bbdb7732) with this PR's R9 parser fixes measures 2,160,187 injected
+// JS bytes on Node 22.23.4 x64 (component CSS 1,997,944, separate; transcript
+// lib rebuilt on this merged tree): +14 JS over the 2,160,173 row above. Both
+// sides' ledger rows are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 /
+// 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_160_187;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
