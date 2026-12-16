@@ -118,11 +118,11 @@ type Group = (typeof watchGroups)[number];
 function watchGroup(watch: DaemonAutofixPrWatch): Group {
   if (watch.stopped || watch.ended || watch.health === 'completed')
     return 'ended';
-  if (watch.needsHuman.length) return 'attention';
   if (watch.health === 'fixing') return 'fixing';
   if (watch.health === 'watching' || watch.health === 'initializing')
     return 'normal';
   if (watch.health) return 'attention';
+  if (watch.needsHuman.length) return 'attention';
   const phase = watchPhase(watch);
   if (phase === 'fixing') return 'fixing';
   return phase === 'watching' ? 'normal' : 'attention';
@@ -1238,7 +1238,8 @@ export function AutofixPrWatchesDialog({
                                 busy: isPrimaryBusy || rowFleetBusy,
                                 onClick: () => resumeOrRestart(row, 'resume'),
                               }
-                            : (!health || row.watch.ended !== null) &&
+                            : !fleet.snapshot?.paused &&
+                                (!health || row.watch.ended !== null) &&
                                 (phase === 'ended' || phase === 'unscheduled')
                               ? {
                                   label: t('autofixPrWatches.restart'),

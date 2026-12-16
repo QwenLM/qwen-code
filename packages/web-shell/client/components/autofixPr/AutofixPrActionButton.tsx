@@ -158,6 +158,7 @@ export function AutofixPrActionButton({
       watchStateReady: isAutofixWatchStateReady(ctx, surfaceCwd),
       canStartInWorkspace: ctx.canStartInWorkspace(surfaceCwd),
       fleetPaused: fleet?.snapshot?.paused === true,
+      resolveNativeWatchOwnerCwd: ctx.resolveNativeWatchOwnerCwd,
     });
     if (!resolved || !targetSessionId) return null;
     if (resolved.kind === 'open') {
@@ -231,6 +232,7 @@ export function AutofixPrActionButton({
         };
       }
     } else {
+      if (fleet?.snapshot?.paused === true) return null;
       if (entry?.watch.health !== undefined && entry.watch.ended === null)
         return null;
       const startCwd = entry ? (watchCwd ?? surfaceCwd) : surfaceCwd;

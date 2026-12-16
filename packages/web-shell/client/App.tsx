@@ -21465,6 +21465,14 @@ export function App({
             isWatchStateReady: isAutofixWatchStateReadyForWorkspace,
             getWatchListForWorkspace: getAutofixWatchListForWorkspace,
             canStartInWorkspace: canStartAutofixInWorkspace,
+            resolveNativeWatchOwnerCwd: (watch, listRoot) =>
+              resolveConfirmedNativeWatchOwnerCwd(
+                watch,
+                listRoot,
+                sharedAutofixPrWatches.lists,
+                autofixPrOperableWorkspaces,
+                autofixPrWatchesKey,
+              ),
             startInNewSession: startAutofixPrFromAction,
             startInSession: startAutofixPrInSession,
             openWatch: openAutofixPrWatch,
@@ -21475,6 +21483,7 @@ export function App({
     [
       autofixPrEnabled,
       autofixPrFleet,
+      autofixPrOperableWorkspaces,
       autofixPrWatchIndex,
       canStartAutofixInWorkspace,
       getAutofixWatchListForWorkspace,

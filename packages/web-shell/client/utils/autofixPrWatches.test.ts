@@ -1020,17 +1020,25 @@ describe('indexAutofixPrWatches and helpers', () => {
       health: 'stalled',
       checkedRecently: false,
     });
-    const resolve = (target: DaemonAutofixPrWatch, fleetPaused = false) => {
+    const resolve = (
+      target: DaemonAutofixPrWatch,
+      fleetPaused = false,
+      nativeOwnerCwd?: string,
+    ) => {
       const list = { available: true, watches: [target] };
       return resolveSessionAutofixPrAction({
         prUrl: url,
         prState: 'open',
         sessionId: 'sess-own',
+        sessionWorkspaceCwd: '/repo',
         watchIndex: indexAutofixPrWatches(new Map([['', list]])),
         sessionWatchList: list,
         watchStateReady: true,
         canStartInWorkspace: true,
         fleetPaused,
+        resolveNativeWatchOwnerCwd: nativeOwnerCwd
+          ? () => nativeOwnerCwd
+          : undefined,
       });
     };
     expect(resolve(stalled)).toMatchObject({
@@ -1050,6 +1058,12 @@ describe('indexAutofixPrWatches and helpers', () => {
     expect(resolve(stalled, true)).toBeNull();
     expect(resolve({ ...stalled, health: 'paused' })).toBeNull();
     expect(resolve({ ...stalled, health: 'completed' })).toBeNull();
+    const nativeStalled = { ...stalled, nativeWorkspaceId: 'ws-native' };
+    expect(resolve(nativeStalled)).toBeNull();
+    expect(resolve(nativeStalled, false, '/repo')).toMatchObject({
+      kind: 'resume',
+    });
+    expect(resolve(nativeStalled, false, '/elsewhere')).toBeNull();
     expect(
       resolve({
         ...stalled,

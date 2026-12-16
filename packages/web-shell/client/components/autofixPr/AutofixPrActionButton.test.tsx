@@ -313,6 +313,20 @@ describe('AutofixPrActionButton', () => {
     root = null;
     container?.remove();
     container = null;
+    const pausedStart = makeContext([], {
+      fleet: {
+        preferences: { mode: 'auto', auditOnStart: false },
+        snapshot: { paused: true, items: [] },
+        pendingPrKeys: new Set(),
+        admittedPrKeys: new Set(),
+        queuedPrKeys: new Set(),
+      } as never,
+    });
+    expect(renderButton(pausedStart)).toBeNull();
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
     const ended = makeContext([
       makeWatch({
         health: 'completed',

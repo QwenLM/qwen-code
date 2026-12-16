@@ -526,6 +526,10 @@ export interface ResolveSessionAutofixPrActionInput {
   canStartInWorkspace: boolean;
   /** Global fleet pause blocks targeted resume dispatch as well. */
   fleetPaused?: boolean;
+  resolveNativeWatchOwnerCwd?: (
+    watch: DaemonAutofixPrWatch,
+    listRoot?: string,
+  ) => string | undefined;
 }
 
 function isSameWatchOwnerSession(
@@ -571,6 +575,7 @@ export function resolveSessionAutofixPrAction({
   watchStateReady,
   canStartInWorkspace,
   fleetPaused = false,
+  resolveNativeWatchOwnerCwd,
 }: ResolveSessionAutofixPrActionInput): SessionAutofixPrActionDecision | null {
   if (!isPrOpenForAutofix(prState)) return null;
   const parsedPrUrl = parseAutofixPrInput(prUrl);
@@ -633,6 +638,18 @@ export function resolveSessionAutofixPrAction({
       ) {
         return null;
       }
+      if (ownEntry.watch.nativeWorkspaceId !== undefined) {
+        const ownerCwd = resolveNativeWatchOwnerCwd?.(
+          ownEntry.watch,
+          sessionWatchList?.root,
+        );
+        if (
+          !ownerCwd ||
+          nonEmptyCwd(ownerCwd) !== nonEmptyCwd(sessionWorkspaceCwd)
+        ) {
+          return null;
+        }
+      }
     }
     return {
       kind: 'resume',
@@ -640,6 +657,7 @@ export function resolveSessionAutofixPrAction({
       prompt: resumeCommand(ownEntry.watch),
     };
   }
+  if (fleetPaused) return null;
   if (ownEntry?.watch.health !== undefined && ownEntry.watch.ended === null)
     return null;
   // A fresh start fixes this session's own checkout in place. Restarting an
