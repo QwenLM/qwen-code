@@ -95,20 +95,17 @@ const DIVIDER_LINE_RE = /^[-=*_~|:\s]+$/;
 const FENCE_LINE_RE = /^(?:`{3,}|~{3,})/;
 const DETAILS_TAG_RE = /<(\/?)details\b[^>]*>/gi;
 const BR_TAG_RE = /<br\s*\/?>/gi;
-const HTML_TAG_RE = /<\/?[a-zA-Z][^>]*>/gi;
 // Block-level tags become a line boundary when stripped so adjacent blocks do
 // not splice into one line; inline tags are removed without a boundary. The
-// generic HTML_TAG_RE still strips every other tag, so nothing leaks verbatim.
+// tag scan strips every other tag, so nothing leaks verbatim.
 const BLOCK_HTML_TAG_NAMES =
   'address|article|aside|blockquote|br|dd|details|dialog|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hgroup|hr|li|main|menu|nav|ol|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul';
-const BLOCK_HTML_TAG_RE = new RegExp(
-  `</?(?:${BLOCK_HTML_TAG_NAMES})\\b[^>]*>`,
-  'gi',
-);
 const BLOCK_HTML_TAG_TEST_RE = new RegExp(
   `^</?(?:${BLOCK_HTML_TAG_NAMES})\\b`,
   'i',
 );
+const BLOCK_HTML_TAG_SET = new Set(BLOCK_HTML_TAG_NAMES.split('|'));
+const HTML_TAG_SCAN_RE = /<\/?[a-zA-Z][^>]*>/g;
 
 function isControlOrBidiCodePoint(code: number): boolean {
   // C0/C1 control characters, bidi overrides/isolates, zero-width marks, BOM,
@@ -223,7 +220,6 @@ function collectTopLevelSummaries(
   summaryFallbacks: SummaryFallback[],
   contextMask: string,
 ): void {
-  const textMask = maskNonContent(regionInner, { keepCodeSpans: true });
   let depth = 0;
   let i = 0;
   while (i < depthMask.length) {
@@ -255,13 +251,18 @@ function collectTopLevelSummaries(
       closeRe.lastIndex = end + 1;
       const close = closeRe.exec(depthMask);
       const bodyEnd = close ? close.index : depthMask.length;
-      let bodyText = textMask.slice(end + 1, bodyEnd);
+      let bodyText = maskNonContent(regionInner.slice(end + 1, bodyEnd), {
+        keepCodeSpans: true,
+        dropMasked: true,
+      });
       if (close) {
         const bodyContext = contextMask.slice(end + 1, bodyEnd);
         // A formatting delimiter opened before `</summary>` and closed after it
         // is markup, not visible summary text (e.g. `Logs **</summary>** still`).
+        // In a raw HTML block those characters render literally, so only trim
+        // them in Markdown context.
         const trailing = /([*_~]+)$/.exec(bodyText);
-        if (trailing) {
+        if (trailing && bodyContext.includes('m')) {
           const closeEnd = close.index + close[0].length;
           const after = regionInner.slice(
             closeEnd,
@@ -564,13 +565,26 @@ interface MaskNonContentOptions {
   htmlOnly?: boolean;
   /** Per-character Markdown-context flags (1) from computeMarkdownContext. */
   markdownContext?: Uint8Array;
+  /**
+   * Text extraction mode: delete masked spans instead of blanking them with
+   * spaces, matching the renderer (removed comments/raw-text elements leave no
+   * gap). Only valid when offsets are not reused afterwards.
+   */
+  dropMasked?: boolean;
 }
 
 function maskNonContent(
   raw: string,
   options: MaskNonContentOptions = {},
 ): string {
-  const { keepCodeSpans = false, htmlOnly = false, markdownContext } = options;
+  const {
+    keepCodeSpans = false,
+    htmlOnly = false,
+    markdownContext,
+    dropMasked = false,
+  } = options;
+  const maskSpan = (span: string): string =>
+    dropMasked ? '' : blankSpan(span);
   let out = '';
   let i = 0;
   while (i < raw.length) {
@@ -594,7 +608,7 @@ function maskNonContent(
     if (raw.startsWith('<!--', i)) {
       const close = raw.indexOf('-->', i + 4);
       const end = close === -1 ? raw.length : close + 3;
-      out += blankSpan(raw.slice(i, end));
+      out += maskSpan(raw.slice(i, end));
       i = end;
       continue;
     }
@@ -604,7 +618,7 @@ function maskNonContent(
       closeRe.lastIndex = i;
       const match = closeRe.exec(raw);
       const end = match ? match.index + match[0].length : raw.length;
-      out += blankSpan(raw.slice(i, end));
+      out += maskSpan(raw.slice(i, end));
       i = end;
       continue;
     }
@@ -625,7 +639,7 @@ function maskNonContent(
       if (run >= 3 && atLineStart) {
         const close = findFenceClose(raw, i + run, char, run);
         const end = close === -1 ? raw.length : close;
-        out += blankSpan(raw.slice(i, end));
+        out += maskSpan(raw.slice(i, end));
         i = end;
         continue;
       }
@@ -638,7 +652,7 @@ function maskNonContent(
       }
       const close = findCodeSpanClose(raw, i + run, span, markdownContext);
       if (close !== -1) {
-        out += blankSpan(raw.slice(i, close + run));
+        out += maskSpan(raw.slice(i, close + run));
         i = close + run;
         continue;
       }
@@ -653,7 +667,7 @@ function maskNonContent(
     ) {
       const declarationEnd = htmlDeclarationEnd(raw, i);
       if (declarationEnd !== null) {
-        out += blankSpan(raw.slice(i, declarationEnd));
+        out += maskSpan(raw.slice(i, declarationEnd));
         i = declarationEnd;
         continue;
       }
@@ -661,7 +675,7 @@ function maskNonContent(
     if (char === '<' && isHtmlTagStart(raw, i)) {
       const end = findTagEnd(raw, i);
       if (end === -1) {
-        out += blankSpan(raw.slice(i));
+        out += maskSpan(raw.slice(i));
         break;
       }
       out += raw.slice(i, end + 1).replace(/"[^"]*"|'[^']*'/g, blankSpan);
@@ -871,8 +885,9 @@ function removeCollapsedDetails(
     }
     const depthBefore = collapsedDepth;
     if (match[1] === '/') {
-      const wasExpanded = stack.pop() ?? false;
-      if (!wasExpanded) collapsedDepth = Math.max(0, collapsedDepth - 1);
+      const popped = stack.pop();
+      const wasExpanded = popped === true;
+      if (popped === false) collapsedDepth = Math.max(0, collapsedDepth - 1);
       if (depthBefore === 1 && collapsedDepth === 0) {
         collectTopLevelSummaries(
           state.regionInner.join(''),
@@ -888,6 +903,10 @@ function removeCollapsedDetails(
         state.regionInner.push(tagRaw);
         state.regionMaskInner.push(tagMask);
         state.regionContextInner.push('h'.repeat(tagRaw.length));
+      } else if (wasExpanded) {
+        // The renderer lays an expanded `<details>` out as a block; keep its
+        // closing tag as a line boundary so surrounding text does not splice.
+        visible += '\n';
       }
     } else {
       const expanded = DETAILS_OPEN_ATTR_RE.test(match[0]);
@@ -904,6 +923,8 @@ function removeCollapsedDetails(
         state.regionInner.push(tagRaw);
         state.regionMaskInner.push(tagMask);
         state.regionContextInner.push('h'.repeat(tagRaw.length));
+      } else {
+        visible += '\n';
       }
     }
     last = tagEnd;
@@ -924,6 +945,61 @@ function removeCollapsedDetails(
  * Markdown lexer, so a large collapsed preamble cannot starve the excerpt scan
  * window. Expanded (`<details open>`) blocks stay visible.
  */
+function flushOpenCollapsedSummaries(
+  state: DetailsScanState,
+  summaryFallbacks: SummaryFallback[],
+): void {
+  if (!state.detailsStack.includes(false) || state.regionInner.length === 0) {
+    return;
+  }
+  collectTopLevelSummaries(
+    state.regionInner.join(''),
+    state.regionMaskInner.join(''),
+    summaryFallbacks,
+    state.regionContextInner.join(''),
+  );
+  state.regionInner.length = 0;
+  state.regionMaskInner.length = 0;
+  state.regionContextInner.length = 0;
+}
+
+function leadingHtmlBlockEnd(
+  rawBody: string,
+  cursor: number,
+  lineEnd: number,
+): number | null {
+  const start = htmlBlockStartOf(rawBody.slice(cursor, lineEnd), false);
+  if (!start) return null;
+  if (start.untilBlank) {
+    let nextStart = lineEnd + 1;
+    while (nextStart <= rawBody.length) {
+      const nextNewline = rawBody.indexOf('\n', nextStart);
+      const end = nextNewline === -1 ? rawBody.length : nextNewline;
+      if (
+        nextStart < rawBody.length &&
+        /^[ \t\r]*$/.test(rawBody.slice(nextStart, end))
+      ) {
+        return nextStart;
+      }
+      if (nextNewline === -1) break;
+      nextStart = nextNewline + 1;
+    }
+    return rawBody.length;
+  }
+  const endRe = start.re!;
+  let lineStart = cursor;
+  while (lineStart < rawBody.length) {
+    const nl = rawBody.indexOf('\n', lineStart);
+    const end = nl === -1 ? rawBody.length : nl;
+    if (endRe.test(rawBody.slice(lineStart, end))) {
+      return nl === -1 ? rawBody.length : nl;
+    }
+    if (nl === -1) break;
+    lineStart = nl + 1;
+  }
+  return rawBody.length;
+}
+
 function skipLeadingCommentsAndDetails(
   rawBody: string,
   summaryFallbacks: SummaryFallback[],
@@ -965,6 +1041,29 @@ function skipLeadingCommentsAndDetails(
       continue;
     }
     if (!/^<details\b/i.test(rawBody.slice(cursor, cursor + 16))) {
+      const blockEnd = leadingHtmlBlockEnd(rawBody, cursor, lineEnd);
+      if (blockEnd === null) break;
+      const blockSummaries: SummaryFallback[] = [];
+      const blockState: DetailsScanState = {
+        detailsStack: [],
+        regionInner: [],
+        regionMaskInner: [],
+        regionContextInner: [],
+      };
+      const visibleRaw = removeCollapsedDetails(
+        rawBody.slice(cursor, blockEnd),
+        blockState,
+        blockSummaries,
+      );
+      if (blockState.detailsStack.includes(false)) {
+        if (blockEnd < rawBody.length) break;
+        flushOpenCollapsedSummaries(blockState, blockSummaries);
+      }
+      if (cleanHtmlToText(visibleRaw).trim().length === 0) {
+        summaryFallbacks.push(...blockSummaries);
+        cursor = blockEnd;
+        continue;
+      }
       break;
     }
     const { mask, context } = getMasked();
@@ -1047,12 +1146,41 @@ function pushCollapsedMarkdown(state: DetailsScanState, raw: string): void {
 }
 
 function cleanHtmlToText(raw: string): string {
-  return decodeHtmlEntities(
-    maskNonContent(raw, { htmlOnly: true })
-      .replace(BR_TAG_RE, '\n')
-      .replace(BLOCK_HTML_TAG_RE, '\n')
-      .replace(HTML_TAG_RE, ''),
-  );
+  const masked = maskNonContent(raw, { htmlOnly: true, dropMasked: true });
+  let out = '';
+  let last = 0;
+  let summaryDepth = 0;
+  HTML_TAG_SCAN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = HTML_TAG_SCAN_RE.exec(masked)) !== null) {
+    out += masked.slice(last, match.index);
+    const tag = match[0];
+    const nameMatch = /^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)/.exec(tag);
+    if (nameMatch) {
+      const isCloser = nameMatch[1] === '/';
+      const name = nameMatch[2]!.toLowerCase();
+      if (name === 'br') {
+        out += '\n';
+      } else if (BLOCK_HTML_TAG_SET.has(name)) {
+        if (name === 'summary') {
+          if (isCloser) {
+            if (summaryDepth > 0) {
+              summaryDepth -= 1;
+              out += '\n';
+            }
+          } else {
+            summaryDepth += 1;
+            out += '\n';
+          }
+        } else {
+          out += '\n';
+        }
+      }
+    }
+    last = match.index + tag.length;
+  }
+  out += masked.slice(last);
+  return decodeHtmlEntities(out);
 }
 
 function extractHtmlBlockSummaryLine(raw: string): string | undefined {
@@ -1192,6 +1320,9 @@ function consumeCollapsedBlockToken(
   if (token.type === 'list') {
     let out = '';
     for (const item of (token as Tokens.List).items) {
+      if (state.detailsStack.includes(false)) {
+        pushCollapsedMarkdown(state, '\n\n');
+      }
       for (const child of item.tokens) {
         out += state.detailsStack.includes(false)
           ? consumeCollapsedBlockToken(
@@ -1476,6 +1607,9 @@ function extractFirstLineFromBlockTokens(
       );
       const line = finalizeCandidateLine(visible);
       if (line !== undefined) return line;
+      if (state.detailsStack.includes(false)) {
+        pushCollapsedMarkdown(state, '\n\n');
+      }
       continue;
     }
 
@@ -1594,15 +1728,21 @@ export function extractCommentExcerpt(rawBody: string): string | undefined {
   if (remaining.trim().length > 0) {
     const bounded = sliceSafePrefix(remaining, MAX_EXCERPT_SCAN_CHARS);
     const tokens = Lexer.lex(bounded);
-    const primary = extractFirstLineFromBlockTokens(tokens, summaryFallbacks, {
+    const state: DetailsScanState = {
       detailsStack: [],
       regionInner: [],
       regionMaskInner: [],
       regionContextInner: [],
-    });
+    };
+    const primary = extractFirstLineFromBlockTokens(
+      tokens,
+      summaryFallbacks,
+      state,
+    );
     if (primary !== undefined) {
       return primary;
     }
+    flushOpenCollapsedSummaries(state, summaryFallbacks);
   }
   const pendingSummaries = summaryFallbacks.slice().reverse();
   while (pendingSummaries.length > 0) {

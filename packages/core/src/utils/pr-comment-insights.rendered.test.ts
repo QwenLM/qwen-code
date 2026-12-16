@@ -812,4 +812,92 @@ describe('extractCommentExcerpt rendered semantics', () => {
       ),
     ).toBe('Fix this please');
   });
+
+  it('keeps trailing delimiters in a raw HTML-block summary literal', () => {
+    const cases: Array<[string, string, string]> = [
+      ['a**', '**b', 'a**'],
+      ['Logs *', '* still', 'Logs *'],
+      ['Logs _', '_ still', 'Logs _'],
+      ['Logs ~', '~ still', 'Logs ~'],
+      ['a***', '***b', 'a***'],
+      ['Use **bold**', '** hidden', 'Use **bold**'],
+    ];
+    for (const [summary, body, expected] of cases) {
+      expect(
+        extractCommentExcerpt(
+          `<div></div>\n<details><summary>${summary}</summary>${body}</details>`,
+        ),
+      ).toBe(expected);
+    }
+  });
+
+  it('falls back to direct summaries when a non-leading collapsed region stays open', () => {
+    const fallbackCells = [
+      '<div></div>\n<details>\n<summary>Logs</summary>\nHidden body',
+      '<div></div>\n<details>\n<summary>Logs</summary>\n<!-- </details> --> VISIBLEMARK',
+      '<div></div>\n<details>\n<summary>Logs</summary>\n<textarea></details></textarea> VISIBLEMARK',
+      '<div></div>\n<details>\n<summary>Logs</summary>\n\n| a | b |\n| --- | --- |\n| SECRET | </details> |\n\nVISIBLEMARK',
+    ];
+    for (const body of fallbackCells) {
+      expect(extractCommentExcerpt(body)).toBe('Logs');
+    }
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>Logs</summary>\n' +
+          'x'.repeat(4200) +
+          '\n</details>\n\nPUBLIC',
+      ),
+    ).toBe('PUBLIC');
+    expect(
+      extractCommentExcerpt('<details>\n<summary>Logs</summary>\nHidden body'),
+    ).toBe('Logs');
+  });
+
+  it('keeps line boundaries and adjacent text faithful to the renderer', () => {
+    expect(
+      extractCommentExcerpt('<details open>\nSECRET </details> VISIBLEMARK'),
+    ).toBe('SECRET');
+    expect(
+      extractCommentExcerpt(
+        '<details open>\nSECRET **</details>** VISIBLEMARK',
+      ),
+    ).toBe('SECRET **');
+    expect(
+      extractCommentExcerpt('<details open>\nSECRET </summary> VISIBLEMARK'),
+    ).toBe('SECRET VISIBLEMARK');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details><summary>Visible<script>hidden</script>Tail</summary>hidden</details>',
+      ),
+    ).toBe('VisibleTail');
+    expect(
+      extractCommentExcerpt('<div>Visible<script>hidden</script>Tail</div>'),
+    ).toBe('VisibleTail');
+    expect(extractCommentExcerpt('<div>Visible<!-- note -->Tail</div>')).toBe(
+      'VisibleTail',
+    );
+  });
+
+  it('separates multiple blocks accumulated inside a collapsed summary', () => {
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>\n\n- item\n- item2\n\n</summary>hidden</details>',
+      ),
+    ).toBe('item');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>\n\n- item1\n- item2\n\nAfter list\n\n</summary>hidden</details>',
+      ),
+    ).toBe('item1');
+    expect(
+      extractCommentExcerpt(
+        '<div></div>\n<details>\n<summary>\n\n# Title\n\nBody text\n\n</summary>hidden</details>',
+      ),
+    ).toBe('Title');
+    expect(
+      extractCommentExcerpt(
+        '<details>\n<summary>\n\n- item\n- item2\n\n</summary>hidden</details>',
+      ),
+    ).toBe('item');
+  });
 });
