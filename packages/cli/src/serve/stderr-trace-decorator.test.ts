@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   setStderrLineDecorator,
   writeStderrLineSafe,
-} from '../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { installStderrTraceDecorator } from './stderr-trace-decorator.js';
 
 const TRACE_ID = '0af7651916cd43dd8448eb211c80319c';
