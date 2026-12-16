@@ -403,7 +403,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,153,787 row above, with this PR's discussion feature included; main alone
 // was not re-measured. Re-track to the merged measurement with the same 713 /
 // 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_154_179;
+// Merging main d52313f6cbe1 (#19964 hooks management API, hot-reload broadcast
+// and Web Shell management UI, #20811 quiet Managed recaps and dated session
+// progress, #20812 recap meaningful progress on return, #20257 startup workspace
+// removal) on top of the 5091f3fd2d7c row measures 2,154,189 injected JS bytes
+// on Node 22.23.4 x64 (component CSS 1,986,165, separate; transcript lib
+// rebuilt on this merged tree): +10 JS over the 2,154,179 row above, with this
+// PR's discussion feature included; main alone was not re-measured. Both
+// sides' ledger rows are kept. FORBIDDEN_DOCUMENT_INPUTS passes. Same 713 /
+// 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_154_189;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
