@@ -1103,7 +1103,6 @@ export class AutofixPostFixAuditPipeline {
   triggerManualAudit(
     input: AutofixAuditScheduleTarget & { readonly force: boolean },
   ): ObserveAuditOutcome {
-    this.recordMetadata(input.prKey, input.identity, input.recipient);
     if (!this.config.enabled || this.disposed) return { status: 'disabled' };
     if (this.active.has(input.prKey)) return { status: 'already_running' };
     const queued = this.queuedByKey.get(input.prKey);
@@ -1135,9 +1134,41 @@ export class AutofixPostFixAuditPipeline {
     prKey: string,
     identity: PrWatchIdentity,
     recipient: AutofixPostFixAuditRecipient,
-    auditSessionId?: string,
+    auditSessionId?: string | null,
   ): void {
-    const sid = auditSessionId ?? this.metadata.get(prKey)?.auditSessionId;
+    if (!this.metadata.has(prKey)) {
+      if (this.metadata.size >= MAX_TRACKED_AUDIT_STATES) {
+        let evicted = false;
+        for (const candidate of this.metadata.keys()) {
+          if (
+            candidate !== prKey &&
+            !this.active.has(candidate) &&
+            !this.queuedByKey.has(candidate) &&
+            !this.states.has(candidate)
+          ) {
+            this.metadata.delete(candidate);
+            evicted = true;
+            break;
+          }
+        }
+        if (!evicted) {
+          for (const candidate of this.metadata.keys()) {
+            if (
+              candidate !== prKey &&
+              !this.active.has(candidate) &&
+              !this.queuedByKey.has(candidate)
+            ) {
+              this.metadata.delete(candidate);
+              break;
+            }
+          }
+        }
+      }
+    }
+    const sid =
+      auditSessionId === null
+        ? undefined
+        : (auditSessionId ?? this.metadata.get(prKey)?.auditSessionId);
     this.metadata.set(prKey, {
       prNumber: identity.number,
       prUrl: recipient.url,
@@ -1395,6 +1426,8 @@ export class AutofixPostFixAuditPipeline {
         message: preCheck.message,
       };
     }
+
+    this.recordMetadata(input.prKey, input.identity, input.recipient, null);
 
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => {

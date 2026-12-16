@@ -558,18 +558,15 @@ export function AutofixPrWatchesDialog({
     ],
   );
 
-  const fleetItemByKey = useMemo(
-    () => indexFleetItemsByPrKey(fleet.snapshot),
+  const fleetIndexes = useMemo(
+    () => ({
+      fleetItemByKey: indexFleetItemsByPrKey(fleet.snapshot),
+      auditByKey: indexAuditEntriesByPrKey(fleet.snapshot),
+      collisionByKey: indexCollisionGroupsByPrKey(fleet.snapshot),
+    }),
     [fleet.snapshot],
   );
-  const auditByKey = useMemo(
-    () => indexAuditEntriesByPrKey(fleet.snapshot),
-    [fleet.snapshot],
-  );
-  const collisionByKey = useMemo(
-    () => indexCollisionGroupsByPrKey(fleet.snapshot),
-    [fleet.snapshot],
-  );
+  const { fleetItemByKey, auditByKey, collisionByKey } = fleetIndexes;
 
   const canStartInCwd = useCallback(
     (cwd?: string, hasSession = false) => {

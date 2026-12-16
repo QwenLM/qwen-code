@@ -179,6 +179,20 @@ describe('autofix-fleet-audit-bridge (S5 + S7 integration)', () => {
       runReadOnlyAuditSession,
     });
 
+    const collisionGroup = {
+      groupKey: 'overlap-1',
+      prKeys: ['github.com/acme/widgets#42', 'github.com/acme/widgets#43'],
+      sharedFiles: ['src/shared.ts'],
+      activePrKey: null,
+    };
+    driver.updateHotspotCollisions(
+      new Map([
+        ['github.com/acme/widgets#42', 'overlap-1'],
+        ['github.com/acme/widgets#43', 'overlap-1'],
+      ]),
+      [collisionGroup],
+    );
+
     // Seed PR watch state.
     const watchState: PrWatchState = {
       pr: { host: 'github.com', repo: 'acme/widgets', number: 42 },
@@ -274,8 +288,25 @@ describe('autofix-fleet-audit-bridge (S5 + S7 integration)', () => {
       status: 'started',
       prKey: 'github.com/acme/widgets#42',
     });
+    expect(startRes.body.auditSessionId).toBeUndefined();
 
-    // While running: GET /autofix-pr/fleet surfaces auditing[].
+    // Duplicate trigger while active -> 200 already_running without overwriting
+    // the running audit's session/workspace metadata.
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .set(headers)
+      .send({
+        sessionId: 'sess-overwrite-attempt',
+        prKey: 'github.com/acme/widgets#42',
+        workspaceId: 'ws-trusted',
+      })
+      .expect(200, {
+        ok: true,
+        status: 'already_running',
+        prKey: 'github.com/acme/widgets#42',
+      });
+
+    // While running: GET /autofix-pr/fleet surfaces auditing[] + live collisionGroups.
     const inFlightRes = await request(app)
       .get('/autofix-pr/fleet')
       .set(headers)
@@ -290,21 +321,7 @@ describe('autofix-fleet-audit-bridge (S5 + S7 integration)', () => {
       requiredCleanRounds: 1,
       maxAuditRounds: 4,
     });
-
-    // Duplicate trigger while active -> 200 already_running.
-    await request(app)
-      .post('/autofix-pr/fleet/audit')
-      .set(headers)
-      .send({
-        sessionId: 'sess-42',
-        prKey: 'github.com/acme/widgets#42',
-        workspaceId: 'ws-trusted',
-      })
-      .expect(200, {
-        ok: true,
-        status: 'already_running',
-        prKey: 'github.com/acme/widgets#42',
-      });
+    expect(inFlightRes.body.collisionGroups).toEqual([collisionGroup]);
 
     // Complete audit round with CLEAN verdict + auditSessionId + model/effort.
     releaseRound({
@@ -360,7 +377,7 @@ describe('autofix-fleet-audit-bridge (S5 + S7 integration)', () => {
       });
 
     // Forced re-audit returning FINDINGS -> maps S5 findings_queued to SDK findings_dispatched.
-    await request(app)
+    const reauditStartRes = await request(app)
       .post('/autofix-pr/fleet/audit')
       .set(headers)
       .send({
@@ -370,6 +387,7 @@ describe('autofix-fleet-audit-bridge (S5 + S7 integration)', () => {
         force: true,
       })
       .expect(202);
+    expect(reauditStartRes.body.auditSessionId).toBeUndefined();
     releaseRound({
       outputText: [
         'AUDIT_RESULT_BEGIN',
@@ -401,6 +419,121 @@ describe('autofix-fleet-audit-bridge (S5 + S7 integration)', () => {
       lastVerdict: 'findings',
       lastFindingsSummary: 'Missing null guard in retry loop.',
     });
+  });
+
+  it('rejects a cached watch owned by a different workspace before dispatching the audit', async () => {
+    const trustedRuntime = makeRuntime({
+      workspaceId: 'ws-trusted',
+      workspaceCwd: '/repo/trusted',
+      trusted: true,
+      primary: true,
+    });
+    const untrustedRuntime = makeRuntime({
+      workspaceId: 'ws-untrusted',
+      workspaceCwd: '/repo/untrusted',
+      trusted: false,
+    });
+    const registry = makeRegistry([
+      {
+        workspaceId: 'ws-trusted',
+        workspaceCwd: '/repo/trusted',
+        state: 'active',
+        runtime: trustedRuntime,
+      },
+      {
+        workspaceId: 'ws-untrusted',
+        workspaceCwd: '/repo/untrusted',
+        state: 'active',
+        runtime: untrustedRuntime,
+      },
+    ]);
+    gate = new AutofixConcurrencyGate({
+      maxConcurrentRounds: 3,
+      centralDriverEnabled: true,
+    });
+    const runReadOnlyAuditSession = vi.fn();
+    driver = new AutofixCentralDriver({
+      config: {
+        configured: true,
+        centralDriver: true,
+        maxConcurrentRounds: 3,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+        audit: {
+          ...DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
+          enabled: true,
+          openEndedCleanRounds: 1,
+          adversarial: false,
+          maxAuditRounds: 4,
+          maxConcurrentAudits: 2,
+        },
+      },
+      gate,
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      isSessionLive: () => true,
+      wakeSession: vi.fn(),
+      deliverPrompt: vi.fn().mockResolvedValue({ deduplicated: false }),
+      runReadOnlyAuditSession,
+    });
+    await driver.handlePrWatchState({
+      state: {
+        pr: { host: 'github.com', repo: 'acme/widgets', number: 42 },
+        state: 'open',
+        title: 'Owned by untrusted workspace',
+        headSha: 'b'.repeat(40),
+        checks: 'failing',
+        mergeable: 'conflicting',
+      },
+      recipient: {
+        sessionId: 'sess-untrusted',
+        workspaceCwd: '/repo/untrusted',
+        url: 'https://github.com/acme/widgets/pull/42',
+        worktreePath: '/repo/untrusted/worktree',
+      },
+      pending: [],
+    });
+
+    const hooks = createAutofixFleetAuditRouteDeps({
+      workspaceRegistry: registry,
+      getCentralDriver: () => driver,
+    });
+    const app = createServeApp(
+      {
+        hostname: '127.0.0.1',
+        port: 4196,
+        mode: 'http-bridge',
+        requireAuth: true,
+        token: 'bridge-test-token',
+      },
+      undefined,
+      {
+        autofixFleet: gate,
+        getAutofixFleetAuditHooks: () => hooks,
+      },
+    );
+    const headers = {
+      Host: '127.0.0.1:4196',
+      Authorization: 'Bearer bridge-test-token',
+    };
+
+    const res = await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .set(headers)
+      .send({
+        sessionId: 'sess-trusted-caller',
+        prKey: 'github.com/acme/widgets#42',
+        workspaceId: 'ws-trusted',
+        force: true,
+      })
+      .expect(404);
+    expect(res.body).toEqual({
+      code: 'watch_not_found',
+      error:
+        'No active PR watch found for github.com/acme/widgets#42 in the selected workspace',
+    });
+    expect(runReadOnlyAuditSession).not.toHaveBeenCalled();
+    expect(driver.getAuditSnapshot().activeCount).toBe(0);
   });
 
   it('rejects unknown and removed workspaces fail-closed without primary fallback', () => {

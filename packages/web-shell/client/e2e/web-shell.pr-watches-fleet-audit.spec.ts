@@ -624,7 +624,7 @@ test('mobile viewport renders >= 44px Re-audit touch target with zero horizontal
   expect(errors).toEqual([]);
 });
 
-test('legacy Slice 3 daemon and 501 audit_disabled degrade silently with zero console errors', async ({
+test('legacy Slice 3 daemon and 501 audit_disabled degrade silently with zero console errors @smoke', async ({
   page,
 }, testInfo) => {
   const consoleErrors: string[] = [];

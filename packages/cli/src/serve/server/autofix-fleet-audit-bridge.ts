@@ -8,6 +8,7 @@ import type {
   AutofixFleetAuditEntry,
   PrWatchAuditPhase as SdkPrWatchAuditPhase,
 } from '@qwen-code/sdk/daemon';
+import { realpathNearestExisting } from '@qwen-code/qwen-code-core/utils/paths.js';
 import type {
   AutofixPrFleetAuditSnapshot,
   AutofixPrFleetAuditTriggerInput,
@@ -20,7 +21,10 @@ import type {
   WorkspaceEntry,
   WorkspaceRegistry,
 } from '../workspace-registry.js';
-import type { AutofixCentralDriver } from './autofix-central-driver.js';
+import {
+  canonicalPrKey,
+  type AutofixCentralDriver,
+} from './autofix-central-driver.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
   prWatchFilePath,
@@ -51,9 +55,10 @@ function parseCanonicalPrIdentity(rawPrKey: string): {
     const host = hostMatch[1]!.toLowerCase();
     const repo = hostMatch[2]!.toLowerCase();
     const number = Number(hostMatch[3]);
+    const identity = { host, repo, number };
     return {
-      prKey: `${host}/${repo}#${number}`,
-      identity: { host, repo, number },
+      prKey: canonicalPrKey(identity),
+      identity,
       prUrl: `https://${host}/${repo}/pull/${number}`,
     };
   }
@@ -62,13 +67,24 @@ function parseCanonicalPrIdentity(rawPrKey: string): {
     const host = 'github.com';
     const repo = shortMatch[1]!.toLowerCase();
     const number = Number(shortMatch[2]);
+    const identity = { host, repo, number };
     return {
-      prKey: `${host}/${repo}#${number}`,
-      identity: { host, repo, number },
+      prKey: canonicalPrKey(identity),
+      identity,
       prUrl: `https://${host}/${repo}/pull/${number}`,
     };
   }
   return null;
+}
+
+function isSameWorkspaceCwd(left: string, right: string): boolean {
+  const leftPath = realpathNearestExisting(left);
+  const rightPath = realpathNearestExisting(right);
+  if (leftPath === rightPath) return true;
+  return (
+    process.platform === 'darwin' &&
+    leftPath.toLowerCase() === rightPath.toLowerCase()
+  );
 }
 
 function mapEffortToSdk(
@@ -213,7 +229,8 @@ export function buildFleetAuditSnapshotFromDriver(
   const activeSet = new Set(snap.activePrKeys);
   const queuedSet = new Set(snap.queuedPrKeys);
   const auditing: AutofixFleetAuditEntry[] = [];
-  const auditStates: Record<string, AutofixFleetAuditEntry> = {};
+  const auditStates: Record<string, AutofixFleetAuditEntry> =
+    Object.create(null);
 
   const allKeys = new Set<string>([
     ...Object.keys(snap.states),
@@ -276,11 +293,16 @@ async function loadWatchStateForManualAudit(
   identity: PrWatchIdentity,
   watchDir: string | undefined,
   locks: PathMutexRegistry | undefined,
-): Promise<{ state: PrWatchState; worktreePath?: string } | null> {
+): Promise<{
+  state: PrWatchState;
+  workspaceCwd?: string;
+  worktreePath?: string;
+} | null> {
   const cached = driver.getObservedPrWatch(prKey);
   if (cached) {
     return {
       state: cached.state,
+      workspaceCwd: cached.recipient.workspaceCwd,
       ...(cached.recipient.worktreePath
         ? { worktreePath: cached.recipient.worktreePath }
         : {}),
@@ -343,6 +365,17 @@ export function createAutofixFleetAuditRouteDeps(
           ok: false,
           code: 'watch_not_found',
           error: `No active PR watch found for ${parsed.prKey}`,
+        };
+      }
+
+      const watchOwnedByTarget = loaded.workspaceCwd
+        ? isSameWorkspaceCwd(loaded.workspaceCwd, input.workspaceCwd)
+        : !loaded.worktreePath;
+      if (!watchOwnedByTarget) {
+        return {
+          ok: false,
+          code: 'watch_not_found',
+          error: `No active PR watch found for ${parsed.prKey} in the selected workspace`,
         };
       }
 

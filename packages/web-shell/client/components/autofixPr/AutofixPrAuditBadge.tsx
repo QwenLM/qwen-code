@@ -35,6 +35,32 @@ const TONE_CLASS: Record<AuditBadgeTone, string> = {
   danger: styles.toneDanger,
 };
 
+function formatAuditMetadataTitle(
+  view: AuditBadgeView,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string | undefined {
+  const parts: string[] = [];
+  if (view.totalRounds > 0 && view.maxAuditRounds > 0) {
+    parts.push(
+      t('watchFleet.audit.rounds', {
+        current: view.totalRounds,
+        max: view.maxAuditRounds,
+      }),
+    );
+  }
+  if (view.adversarialPassed) {
+    parts.push(t('watchFleet.audit.adversarialPassed'));
+  }
+  if (view.lastVerdict) {
+    parts.push(
+      t('watchFleet.audit.verdict', {
+        verdict: t(`watchFleet.audit.verdict.${view.lastVerdict}`),
+      }),
+    );
+  }
+  return parts.length > 0 ? parts.join(' · ') : undefined;
+}
+
 function renderPhaseLabel(
   view: AuditBadgeView,
   t: (key: string, vars?: Record<string, string | number>) => string,
@@ -95,6 +121,13 @@ export const AutofixPrAuditBadge = React.forwardRef<
     view?.findingsSummary &&
       (view.phase === 'findings_dispatched' || view.phase === 'needs_human'),
   );
+  const showRoundsTag = Boolean(
+    view &&
+      view.totalRounds > 0 &&
+      view.maxAuditRounds > 0 &&
+      view.phase !== 'clean',
+  );
+  const metadataTitle = view ? formatAuditMetadataTitle(view, t) : undefined;
   const auditSessionId = view?.auditSessionId;
   const auditSessionCwd = view?.workspaceCwd || workspaceCwd;
 
@@ -111,8 +144,23 @@ export const AutofixPrAuditBadge = React.forwardRef<
             className={`${styles.badge} ${TONE_CLASS[view.tone]}`}
             data-testid="autofix-audit-phase-badge"
             data-audit-tone={view.tone}
+            data-audit-verdict={view.lastVerdict}
+            data-audit-adversarial-passed={String(view.adversarialPassed)}
+            title={metadataTitle}
           >
             {renderPhaseLabel(view, t)}
+          </span>
+        ) : null}
+
+        {showRoundsTag && view ? (
+          <span
+            className={styles.roundsTag}
+            data-testid="autofix-audit-rounds-tag"
+          >
+            {t('watchFleet.audit.rounds', {
+              current: view.totalRounds,
+              max: view.maxAuditRounds,
+            })}
           </span>
         ) : null}
 

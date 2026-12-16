@@ -214,6 +214,61 @@ describe('watch-fleet-audit', () => {
     });
     expect(isAuditBlockingReadyToMerge(clean, 'aaaa1111')).toBe(false);
     expect(getApplicableAuditEntry(clean, 'bbbb2222')).toBeNull();
+
+    const cleanWithoutSha = makeEntry({
+      phase: 'clean',
+      auditedHeadSha: undefined,
+      targetHeadSha: undefined,
+    });
+    expect(isAuditApplicableToHead(cleanWithoutSha, 'aaaa1111')).toBe(false);
+    expect(isAuditBlockingReadyToMerge(cleanWithoutSha, 'aaaa1111')).toBe(
+      false,
+    );
+    expect(resolveAuditBadgeView(cleanWithoutSha, 'aaaa1111')).toBeNull();
+  });
+
+  it('keeps auditStates prototype-safe for __proto__ and constructor keys', () => {
+    const rawStates = JSON.parse(
+      JSON.stringify({
+        ['__proto__']: {
+          sessionId: 'sess-proto',
+          workspaceCwd: '/repo/a',
+          phase: 'open_ended',
+          openEndedCleanRounds: 0,
+          requiredCleanRounds: 2,
+          totalRounds: 1,
+          maxAuditRounds: 5,
+          adversarialPassed: false,
+          updatedAt: '2026-12-15T01:00:00Z',
+        },
+        constructor: {
+          sessionId: 'sess-ctor',
+          workspaceCwd: '/repo/a',
+          phase: 'queued',
+          openEndedCleanRounds: 0,
+          requiredCleanRounds: 2,
+          totalRounds: 0,
+          maxAuditRounds: 5,
+          adversarialPassed: false,
+          updatedAt: '2026-12-15T01:00:00Z',
+        },
+      }),
+    );
+    const extensions = parseAutofixFleetAuditExtensions({
+      auditStates: rawStates,
+    });
+    expect(extensions.auditStates).toBeDefined();
+    expect(Object.getPrototypeOf(extensions.auditStates)).toBeNull();
+    expect(
+      Object.prototype.hasOwnProperty.call(extensions.auditStates, '__proto__'),
+    ).toBe(true);
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        extensions.auditStates,
+        'constructor',
+      ),
+    ).toBe(true);
+    expect(({} as Record<string, unknown>)['sess-proto']).toBeUndefined();
   });
 
   it('formats compact model/effort labels and resolves badge views', () => {

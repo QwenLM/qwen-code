@@ -10,6 +10,7 @@ import {
   isWatchActivePhase,
   normalizePrUrlKey,
   parseAutofixPrInput,
+  prKeyToPrUrl,
   type IndexedAutofixPrWatch,
 } from '../../utils/autofixPrWatches';
 import {
@@ -163,12 +164,6 @@ function parseFleetItemState(
     return normalized as AutofixPrFleetItemState;
   }
   return undefined;
-}
-
-function prKeyToPrUrl(prKey: string): string | undefined {
-  const match = /^([^/#\s]+)\/([^/#\s]+)\/([^#\s]+)#(\d+)$/.exec(prKey.trim());
-  if (!match) return undefined;
-  return `https://${match[1]}/${match[2]}/${match[3]}/pull/${match[4]}`;
 }
 
 function parseFleetItem(

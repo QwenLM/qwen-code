@@ -772,8 +772,9 @@ repair concurrency gate (`serve.autofixPr`) and post-fix audit visibility:
   `Cache-Control: no-store`): requests an on-demand post-fix audit for a bound
   PR. Accepts `{ sessionId, prKey, workspaceId?, workspaceCwd?, force? }` and
   requires `sessionId`, `prKey`, and at least one workspace selector (`workspaceId`
-  or `workspaceCwd`); it resolves the target workspace fail-closed and never
-  falls back to the primary runtime (`400` `invalid_request`, `403`
+  or `workspaceCwd`); it resolves the target workspace fail-closed, never falls
+  back to the primary runtime, and rejects a cached watch owned by a different
+  workspace (`400` `invalid_request`, `403`
   `workspace_untrusted`, `404` `workspace_not_found` / `watch_not_found`, `409`
   `workspace_ambiguous` / `conflict`, `501` `audit_disabled` when post-fix audit
   is not configured/enabled, `503` `workspace_draining`). On admission it answers

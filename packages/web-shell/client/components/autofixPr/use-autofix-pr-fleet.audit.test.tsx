@@ -161,93 +161,96 @@ describe('useAutofixPrFleet triggerAudit', () => {
     expect(getFleet).toHaveBeenCalledTimes(2);
   });
 
-  it('silently latches auditMutationAvailable=false on 404/405/501 with no error notice and resets on client change', async () => {
-    const consoleErrorSpy = vi
-      .spyOn(console, 'error')
-      .mockImplementation(() => {});
-    const triggerAudit = vi.fn().mockResolvedValue({
-      ok: false,
-      supported: false,
-      status: 501,
-    });
-    const client1: AutofixPrStartClient = {
-      startWatch: vi.fn(),
-      getFleet: vi.fn().mockResolvedValue({
-        supported: true,
-        snapshot: {
-          paused: false,
-          running: 0,
-          maxConcurrent: 2,
-          queued: 0,
-          items: [],
-        },
-      }),
-      pauseFleet: vi.fn(),
-      resumeFleet: vi.fn(),
-      triggerAudit,
-    };
-
-    const baseOpts: UseAutofixPrFleetOptions = {
-      enabled: true,
-      activeView: true,
-      startClient: client1,
-      reloadWatches: vi.fn().mockResolvedValue(undefined),
-      fallbackStartInSession: vi.fn().mockResolvedValue(undefined),
-      fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
-    };
-    const hook = mountHook(baseOpts);
-    await flush();
-
-    await act(async () => {
-      await hook.current.triggerAudit!({
-        sessionId: 'sess-1',
-        prKey: 'github.com/acme/widgets#1',
-        workspaceId: 'ws-1',
-      });
-    });
-
-    expect(hook.current.auditMutationAvailable).toBe(false);
-    expect(hook.current.lastNotice).toBeNull();
-    expect(consoleErrorSpy).not.toHaveBeenCalled();
-
-    // Subsequent call after latch is a no-op.
-    await act(async () => {
-      await hook.current.triggerAudit!({
-        sessionId: 'sess-1',
-        prKey: 'github.com/acme/widgets#1',
-        workspaceId: 'ws-1',
-      });
-    });
-    expect(triggerAudit).toHaveBeenCalledTimes(1);
-
-    // Switching client resets auditMutationAvailable.
-    const client2: AutofixPrStartClient = {
-      ...client1,
-      triggerAudit: vi.fn().mockResolvedValue({
+  it.each([404, 405, 501])(
+    'silently latches auditMutationAvailable=false on %i with no error notice and resets on client change',
+    async (status) => {
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      const triggerAudit = vi.fn().mockResolvedValue({
         ok: false,
-        supported: true,
-        status: 403,
-        code: 'workspace_untrusted',
-        error: 'Target workspace is not trusted',
-      }),
-    };
-    hook.rerender({ ...baseOpts, startClient: client2 });
-    await flush();
-    expect(hook.current.auditMutationAvailable).toBe(true);
-
-    await act(async () => {
-      await hook.current.triggerAudit!({
-        sessionId: 'sess-1',
-        prKey: 'github.com/acme/widgets#1',
-        workspaceId: 'ws-untrusted',
+        supported: false,
+        status,
       });
-    });
-    expect(hook.current.auditMutationAvailable).toBe(true);
-    expect(hook.current.lastNotice).toEqual({
-      kind: 'error',
-      message: 'Target workspace is not trusted',
-    });
+      const client1: AutofixPrStartClient = {
+        startWatch: vi.fn(),
+        getFleet: vi.fn().mockResolvedValue({
+          supported: true,
+          snapshot: {
+            paused: false,
+            running: 0,
+            maxConcurrent: 2,
+            queued: 0,
+            items: [],
+          },
+        }),
+        pauseFleet: vi.fn(),
+        resumeFleet: vi.fn(),
+        triggerAudit,
+      };
 
-    consoleErrorSpy.mockRestore();
-  });
+      const baseOpts: UseAutofixPrFleetOptions = {
+        enabled: true,
+        activeView: true,
+        startClient: client1,
+        reloadWatches: vi.fn().mockResolvedValue(undefined),
+        fallbackStartInSession: vi.fn().mockResolvedValue(undefined),
+        fallbackStartInNewSession: vi.fn().mockResolvedValue(undefined),
+      };
+      const hook = mountHook(baseOpts);
+      await flush();
+
+      await act(async () => {
+        await hook.current.triggerAudit!({
+          sessionId: 'sess-1',
+          prKey: 'github.com/acme/widgets#1',
+          workspaceId: 'ws-1',
+        });
+      });
+
+      expect(hook.current.auditMutationAvailable).toBe(false);
+      expect(hook.current.lastNotice).toBeNull();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+      // Subsequent call after latch is a no-op.
+      await act(async () => {
+        await hook.current.triggerAudit!({
+          sessionId: 'sess-1',
+          prKey: 'github.com/acme/widgets#1',
+          workspaceId: 'ws-1',
+        });
+      });
+      expect(triggerAudit).toHaveBeenCalledTimes(1);
+
+      // Switching client resets auditMutationAvailable.
+      const client2: AutofixPrStartClient = {
+        ...client1,
+        triggerAudit: vi.fn().mockResolvedValue({
+          ok: false,
+          supported: true,
+          status: 403,
+          code: 'workspace_untrusted',
+          error: 'Target workspace is not trusted',
+        }),
+      };
+      hook.rerender({ ...baseOpts, startClient: client2 });
+      await flush();
+      expect(hook.current.auditMutationAvailable).toBe(true);
+
+      await act(async () => {
+        await hook.current.triggerAudit!({
+          sessionId: 'sess-1',
+          prKey: 'github.com/acme/widgets#1',
+          workspaceId: 'ws-untrusted',
+        });
+      });
+      expect(hook.current.auditMutationAvailable).toBe(true);
+      expect(hook.current.lastNotice).toEqual({
+        kind: 'error',
+        message: 'Target workspace is not trusted',
+      });
+
+      consoleErrorSpy.mockRestore();
+    },
+  );
 });

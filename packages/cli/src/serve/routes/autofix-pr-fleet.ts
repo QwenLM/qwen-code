@@ -10,6 +10,7 @@ import type {
   AutofixFleetAuditTriggerResponse,
   AutofixFleetCollisionGroupSummary,
 } from '@qwen-code/sdk/daemon';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { AutofixPrFleetController } from '../server/autofix-concurrency-gate.js';
 import { applyReadHeaders } from './workspace-file-read.js';
 
@@ -112,7 +113,14 @@ function readTrimmedString(value: unknown): string | null {
 function isDrainingError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: unknown }).code;
-  return code === 'workspace_draining' || code === 'daemon_draining';
+  if (
+    code === 'workspace_draining' ||
+    code === 'daemon_draining' ||
+    code === 'workspace_generation_closed'
+  ) {
+    return true;
+  }
+  return (err as { name?: unknown }).name === 'WorkspaceGenerationClosedError';
 }
 
 function cloneAuditSnapshot(snapshot: AutofixPrFleetAuditSnapshot): Partial<{
@@ -129,7 +137,8 @@ function cloneAuditSnapshot(snapshot: AutofixPrFleetAuditSnapshot): Partial<{
     out.auditing = snapshot.auditing.map((entry) => ({ ...entry }));
   }
   if (snapshot.auditStates !== undefined) {
-    const clonedStates: Record<string, AutofixFleetAuditEntry> = {};
+    const clonedStates: Record<string, AutofixFleetAuditEntry> =
+      Object.create(null);
     for (const [key, entry] of Object.entries(snapshot.auditStates)) {
       clonedStates[key] = { ...entry };
     }
@@ -307,12 +316,15 @@ export function registerAutofixPrFleetRoutes(
       if (resolved.workspace.assertOpen) {
         try {
           resolved.workspace.assertOpen();
-        } catch {
-          res.status(503).json({
-            code: 'workspace_draining',
-            error: 'Target workspace is draining or closed',
-          });
-          return;
+        } catch (err) {
+          if (isDrainingError(err)) {
+            res.status(503).json({
+              code: 'workspace_draining',
+              error: 'Target workspace is draining or closed',
+            });
+            return;
+          }
+          throw err;
         }
       }
 
@@ -339,6 +351,11 @@ export function registerAutofixPrFleetRoutes(
           : 200;
       res.status(status).json(outcome.response);
     } catch (err) {
+      writeStderrLine(
+        `qwen serve: POST /autofix-pr/fleet/audit error: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
       if (isDrainingError(err)) {
         res.status(503).json({
           code: 'workspace_draining',

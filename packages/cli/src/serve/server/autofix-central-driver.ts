@@ -11,6 +11,7 @@ import type {
 } from '../workspace-registry.js';
 import {
   AutofixConcurrencyGate,
+  type AutofixFleetCollisionGroupSummary,
   type AutofixGateEnqueueResult,
   type AutofixGateLease,
 } from './autofix-concurrency-gate.js';
@@ -425,6 +426,7 @@ export class AutofixCentralDriver {
     string,
     { state: PrWatchState; recipient: AutofixPrWatchStateRecipient }
   >();
+  private collisionGroupByPrKey = new Map<string, string>();
 
   constructor(deps: AutofixCentralDriverDeps) {
     this.deps = deps;
@@ -529,6 +531,15 @@ export class AutofixCentralDriver {
     return this.lastObserved.get(prKey);
   }
 
+  /** Updates detected hotspot collision clusters on both driver and gate. */
+  updateHotspotCollisions(
+    groupKeyByPrKey: ReadonlyMap<string, string>,
+    collisionGroups: readonly AutofixFleetCollisionGroupSummary[],
+  ): void {
+    this.collisionGroupByPrKey = new Map(groupKeyByPrKey);
+    this.gate.setCollisionGroups(collisionGroups);
+  }
+
   /** Requests an on-demand post-fix audit via the underlying audit pipeline. */
   triggerManualAudit(
     input: AutofixAuditScheduleTarget & { readonly force: boolean },
@@ -583,12 +594,14 @@ export class AutofixCentralDriver {
     },
     runner: (lease: AutofixGateLease) => Promise<void>,
   ): AutofixCentralSubmitResult {
+    const collisionGroupKey = this.collisionGroupByPrKey.get(request.prKey);
     const gateResult = this.gate.enqueue(
       {
         prKey: request.prKey,
         sessionId: request.sessionId,
         workspaceCwd: request.workspaceCwd,
         reason: request.reason,
+        ...(collisionGroupKey ? { collisionGroupKey } : {}),
       },
       runner,
     );

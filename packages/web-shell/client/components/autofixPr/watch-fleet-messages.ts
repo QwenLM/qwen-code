@@ -73,6 +73,13 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'watchFleet.audit.openSession': 'Audit session',
   'watchFleet.audit.reaudit': 'Re-audit',
   'watchFleet.audit.reauditing': 'Starting audit…',
+  'watchFleet.audit.rounds': (v) =>
+    `Round ${v?.['current'] ?? 0}/${v?.['max'] ?? 0}`,
+  'watchFleet.audit.verdict': (v) => `Last verdict: ${v?.['verdict'] ?? ''}`,
+  'watchFleet.audit.verdict.clean': 'Clean',
+  'watchFleet.audit.verdict.findings': 'Findings',
+  'watchFleet.audit.verdict.inconclusive': 'Inconclusive',
+  'watchFleet.audit.adversarialPassed': 'Adversarial audit passed',
   'watchFleet.audit.collisionGroup': (v) =>
     `Shared files: ${v?.['files'] ?? 0} (${v?.['prs'] ?? 0} PRs)`,
   'watchFleet.audit.notice.started': 'Post-fix audit started.',
@@ -171,6 +178,13 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.audit.openSession': '查看审计会话',
   'watchFleet.audit.reaudit': '重新审计',
   'watchFleet.audit.reauditing': '正在发起审计…',
+  'watchFleet.audit.rounds': (v) =>
+    `第 ${v?.['current'] ?? 0}/${v?.['max'] ?? 0} 轮`,
+  'watchFleet.audit.verdict': (v) => `最近判定：${v?.['verdict'] ?? ''}`,
+  'watchFleet.audit.verdict.clean': '无问题',
+  'watchFleet.audit.verdict.findings': '发现',
+  'watchFleet.audit.verdict.inconclusive': '未定论',
+  'watchFleet.audit.adversarialPassed': '对抗审计已通过',
   'watchFleet.audit.collisionGroup': (v) =>
     `重叠文件：${v?.['files'] ?? 0}（${v?.['prs'] ?? 0} 个 PR）`,
   'watchFleet.audit.notice.started': '已发起修复后审计。',
@@ -259,6 +273,13 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.audit.openSession': '檢視審計工作階段',
   'watchFleet.audit.reaudit': '重新審計',
   'watchFleet.audit.reauditing': '正在啟動審計…',
+  'watchFleet.audit.rounds': (v) =>
+    `第 ${v?.['current'] ?? 0}/${v?.['max'] ?? 0} 輪`,
+  'watchFleet.audit.verdict': (v) => `最近判定：${v?.['verdict'] ?? ''}`,
+  'watchFleet.audit.verdict.clean': '無問題',
+  'watchFleet.audit.verdict.findings': '發現',
+  'watchFleet.audit.verdict.inconclusive': '未定論',
+  'watchFleet.audit.adversarialPassed': '對抗審計已通過',
   'watchFleet.audit.collisionGroup': (v) =>
     `重疊檔案：${v?.['files'] ?? 0}（${v?.['prs'] ?? 0} 個 PR）`,
   'watchFleet.audit.notice.started': '已啟動修復後審計。',
@@ -352,6 +373,14 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
   'watchFleet.audit.openSession': 'Сессия аудита',
   'watchFleet.audit.reaudit': 'Повторить аудит',
   'watchFleet.audit.reauditing': 'Запуск аудита…',
+  'watchFleet.audit.rounds': (v) =>
+    `Раунд ${v?.['current'] ?? 0}/${v?.['max'] ?? 0}`,
+  'watchFleet.audit.verdict': (v) =>
+    `Последний вердикт: ${v?.['verdict'] ?? ''}`,
+  'watchFleet.audit.verdict.clean': 'Чисто',
+  'watchFleet.audit.verdict.findings': 'Замечания',
+  'watchFleet.audit.verdict.inconclusive': 'Неопределённо',
+  'watchFleet.audit.adversarialPassed': 'Антагонистический аудит пройден',
   'watchFleet.audit.collisionGroup': (v) =>
     `Общие файлы: ${v?.['files'] ?? 0} (${v?.['prs'] ?? 0} PR)`,
   'watchFleet.audit.notice.started': 'Пост-фикс аудит запущен.',
@@ -453,6 +482,13 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.audit.openSession': 'جلسة التدقيق',
   'watchFleet.audit.reaudit': 'إعادة التدقيق',
   'watchFleet.audit.reauditing': 'جارٍ بدء التدقيق…',
+  'watchFleet.audit.rounds': (v) =>
+    `الجولة ${v?.['current'] ?? 0}/${v?.['max'] ?? 0}`,
+  'watchFleet.audit.verdict': (v) => `آخر حكم: ${v?.['verdict'] ?? ''}`,
+  'watchFleet.audit.verdict.clean': 'سليم',
+  'watchFleet.audit.verdict.findings': 'ملاحظات',
+  'watchFleet.audit.verdict.inconclusive': 'غير حاسم',
+  'watchFleet.audit.adversarialPassed': 'اجتاز التدقيق الخصوم',
   'watchFleet.audit.collisionGroup': (v) =>
     `ملفات مشتركة: ${v?.['files'] ?? 0} (${v?.['prs'] ?? 0} PR)`,
   'watchFleet.audit.notice.started': 'بدأ التدقيق بعد الإصلاح.',

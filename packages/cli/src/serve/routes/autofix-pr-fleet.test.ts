@@ -559,7 +559,9 @@ describe('registerAutofixPrFleetRoutes', () => {
         workspaceCwd: '/repo/closing',
         trusted: true,
         assertOpen: () => {
-          throw new Error('generation closed');
+          throw Object.assign(new Error('generation closed'), {
+            code: 'workspace_generation_closed',
+          });
         },
       },
     };
@@ -569,6 +571,27 @@ describe('registerAutofixPrFleetRoutes', () => {
       .expect(503, {
         code: 'workspace_draining',
         error: 'Target workspace is draining or closed',
+      });
+    expect(triggerAudit).not.toHaveBeenCalled();
+
+    // Unexpected assertOpen throw is not relabeled as workspace_draining.
+    resolution = {
+      ok: true,
+      workspace: {
+        workspaceId: 'ws-broken',
+        workspaceCwd: '/repo/broken',
+        trusted: true,
+        assertOpen: () => {
+          throw new Error('unexpected guard failure');
+        },
+      },
+    };
+    await request(app)
+      .post('/autofix-pr/fleet/audit')
+      .send(validBody)
+      .expect(500, {
+        code: 'internal_error',
+        error: 'Failed to trigger post-fix audit',
       });
     expect(triggerAudit).not.toHaveBeenCalled();
 

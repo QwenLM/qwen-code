@@ -82,6 +82,19 @@
   overflow-wrap: anywhere;
 }
 
+.roundsTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
 .collisionBadge {
   display: inline-flex;
   align-items: center;

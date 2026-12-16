@@ -76,6 +76,8 @@ describe('watch-fleet i18n catalog parity & transcript stub', () => {
       pr: 42,
       number: 42,
       error: 'timeout',
+      current: 1,
+      verdict: 'clean',
     };
     for (const key of Object.keys(watchFleetReal.WATCH_FLEET_MESSAGES_EN)) {
       const en = getTranslator('en')(key, vars);

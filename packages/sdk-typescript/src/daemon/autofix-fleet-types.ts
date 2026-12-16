@@ -27,6 +27,7 @@ export interface AutofixFleetAuditEntry {
   requiredCleanRounds: number;
   totalRounds: number;
   maxAuditRounds: number;
+  /** True when the current audit head completed the configured audit pipeline, including the adversarial stage when enabled. */
   adversarialPassed: boolean;
   auditSessionId?: string;
   modelServiceId?: string;

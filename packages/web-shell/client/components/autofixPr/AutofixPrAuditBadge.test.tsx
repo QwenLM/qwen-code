@@ -233,6 +233,59 @@ describe('AutofixPrAuditBadge', () => {
     );
   });
 
+  it('surfaces audit rounds, verdict, and adversarial metadata in the badge', () => {
+    const el = renderBadge({
+      auditEntry: makeEntry({
+        phase: 'open_ended',
+        lastVerdict: 'inconclusive',
+        totalRounds: 2,
+        maxAuditRounds: 6,
+      }),
+      currentHeadSha: 'aaaa1111',
+    });
+    expect(
+      el.querySelector('[data-testid="autofix-audit-rounds-tag"]')?.textContent,
+    ).toBe('Round 2/6');
+    const phaseBadge = el.querySelector(
+      '[data-testid="autofix-audit-phase-badge"]',
+    );
+    expect(phaseBadge?.getAttribute('data-audit-verdict')).toBe('inconclusive');
+    expect(phaseBadge?.getAttribute('data-audit-adversarial-passed')).toBe(
+      'false',
+    );
+    expect(phaseBadge?.getAttribute('title')).toContain('Round 2/6');
+    expect(phaseBadge?.getAttribute('title')).toContain(
+      'Last verdict: Inconclusive',
+    );
+
+    act(() => root!.unmount());
+    root = null;
+    container?.remove();
+
+    const cleanEl = renderBadge({
+      auditEntry: makeEntry({
+        phase: 'clean',
+        auditedHeadSha: 'aaaa1111',
+        adversarialPassed: true,
+        lastVerdict: 'clean',
+      }),
+      currentHeadSha: 'aaaa1111',
+    });
+    expect(
+      cleanEl.querySelector('[data-testid="autofix-audit-rounds-tag"]'),
+    ).toBeNull();
+    const cleanBadge = cleanEl.querySelector(
+      '[data-testid="autofix-audit-phase-badge"]',
+    );
+    expect(cleanBadge?.getAttribute('data-audit-adversarial-passed')).toBe(
+      'true',
+    );
+    expect(cleanBadge?.getAttribute('title')).toContain(
+      'Adversarial audit passed',
+    );
+    expect(cleanBadge?.getAttribute('title')).toContain('Last verdict: Clean');
+  });
+
   it('renders localized zh-CN copy for audit phase badges, audit session jump, and Re-audit', () => {
     const el = renderBadge(
       {

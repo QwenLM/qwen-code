@@ -11,8 +11,11 @@ import type {
   PrWatchAuditPhase,
 } from '@qwen-code/sdk/daemon';
 import {
+  canonicalizeAutofixPrKey,
   normalizePrUrlKey,
   parseAutofixPrInput,
+  parseAutofixPrKeyParts,
+  prKeyToPrUrl,
 } from '../../utils/autofixPrWatches';
 
 export type {
@@ -45,6 +48,7 @@ export interface AuditBadgeView {
   adversarialPassed: boolean;
   modelEffortLabel: string | null;
   auditSessionId?: string;
+  lastVerdict?: AutofixFleetAuditEntry['lastVerdict'];
   findingsSummary?: string;
   workspaceCwd: string;
 }
@@ -62,9 +66,6 @@ const VALID_AUDIT_PHASES = new Set<string>([
 
 const VALID_EFFORTS = new Set<string>(['low', 'medium', 'high', 'max']);
 const VALID_VERDICTS = new Set<string>(['clean', 'findings', 'inconclusive']);
-
-const HOST_REPO_PR_RE = /^([^/#\s]+)\/([^/#\s]+\/[^#\s]+)#([1-9]\d*)$/;
-const SHORT_REPO_PR_RE = /^([^/#\s]+\/[^#\s]+)#([1-9]\d*)$/;
 
 function asNonEmptyString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -97,14 +98,8 @@ export function canonicalizeAuditPrKey(
   }
   const keyStr = asNonEmptyString(rawKey);
   if (!keyStr) return null;
-  const hostMatch = HOST_REPO_PR_RE.exec(keyStr);
-  if (hostMatch) {
-    return `${hostMatch[1]!.toLowerCase()}/${hostMatch[2]!.toLowerCase()}#${hostMatch[3]}`;
-  }
-  const shortMatch = SHORT_REPO_PR_RE.exec(keyStr);
-  if (shortMatch) {
-    return `github.com/${shortMatch[1]!.toLowerCase()}#${shortMatch[2]}`;
-  }
+  const canonicalKey = canonicalizeAutofixPrKey(keyStr);
+  if (canonicalKey) return canonicalKey;
   const parsedKeyUrl = parseAutofixPrInput(keyStr);
   if (parsedKeyUrl?.kind === 'url') {
     const normalized = normalizePrUrlKey(parsedKeyUrl.url);
@@ -114,22 +109,11 @@ export function canonicalizeAuditPrKey(
 }
 
 export function derivePrUrlFromAuditKey(prKey: string): string | undefined {
-  const hostMatch = HOST_REPO_PR_RE.exec(prKey.trim());
-  if (hostMatch) {
-    return `https://${hostMatch[1]}/${hostMatch[2]}/pull/${hostMatch[3]}`;
-  }
-  const shortMatch = SHORT_REPO_PR_RE.exec(prKey.trim());
-  if (shortMatch) {
-    return `https://github.com/${shortMatch[1]}/pull/${shortMatch[2]}`;
-  }
-  return undefined;
+  return prKeyToPrUrl(prKey);
 }
 
 export function derivePrNumberFromAuditKey(prKey: string): number | undefined {
-  const match = /#([1-9]\d*)$/.exec(prKey.trim());
-  if (!match) return undefined;
-  const num = Number(match[1]);
-  return Number.isSafeInteger(num) && num > 0 ? num : undefined;
+  return parseAutofixPrKeyParts(prKey)?.number;
 }
 
 export function parseAutofixFleetAuditEntry(
@@ -265,7 +249,8 @@ export function parseAutofixFleetAuditExtensions(
     typeof rawAuditStates === 'object' &&
     !Array.isArray(rawAuditStates)
   ) {
-    const auditStates: Record<string, AutofixFleetAuditEntry> = {};
+    const auditStates: Record<string, AutofixFleetAuditEntry> =
+      Object.create(null);
     for (const [key, value] of Object.entries(
       rawAuditStates as Record<string, unknown>,
     )) {
@@ -374,7 +359,7 @@ export function isAuditApplicableToHead(
     audit.phase === 'clean'
       ? normalizeSha(audit.auditedHeadSha ?? audit.targetHeadSha)
       : normalizeSha(audit.targetHeadSha ?? audit.auditedHeadSha);
-  if (!referenceSha) return true;
+  if (!referenceSha) return audit.phase !== 'clean';
   return referenceSha === head;
 }
 
@@ -452,6 +437,7 @@ export function resolveAuditBadgeView(
     ...(applicable.auditSessionId
       ? { auditSessionId: applicable.auditSessionId }
       : {}),
+    ...(applicable.lastVerdict ? { lastVerdict: applicable.lastVerdict } : {}),
     ...(applicable.lastFindingsSummary
       ? { findingsSummary: applicable.lastFindingsSummary }
       : {}),
