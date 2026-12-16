@@ -12,6 +12,10 @@ import {
 } from './session-sources.js';
 import type { GeneratedUiStateRestore } from './generated-ui-state.js';
 import {
+  isValidSessionAutomaticMemoryPayload,
+  type SessionAutomaticMemoryRecordPayload,
+} from '../memory/automatic-memory-policy.js';
+import {
   SESSION_TRANSCRIPT_CURSOR_VERSION,
   type SessionTranscriptCursorState,
   type SessionTranscriptReadPageOptions,
@@ -458,6 +462,7 @@ export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
     sessionModel?: SessionModelRecordPayload;
     sessionApprovalMode?: SessionApprovalModeRecordPayload;
     sessionWorkflowMode?: SessionWorkflowModeRecordPayload;
+    sessionAutomaticMemory?: SessionAutomaticMemoryRecordPayload;
     lastAssistantModel?: string;
     executionEngine?: SessionExecutionEngine;
   };
@@ -1025,7 +1030,7 @@ let maxAllReplayBytesForTest: number | undefined;
 let expandedPageBytesForTest: number | undefined;
 let cooperativeReadByteBudgetForTest: number | undefined;
 let cooperativeReadTimeBudgetMsForTest: number | undefined;
-let cooperativeYieldHookForTest: (() => void) | undefined;
+let cooperativeYieldHookForTest: (() => void | Promise<void>) | undefined;
 let selectedLineReadHookForTest:
   | ((offset: number, length: number) => void | Promise<void>)
   | undefined;
@@ -1062,7 +1067,8 @@ class CooperativeReadScheduler {
       return;
     }
 
-    cooperativeYieldHookForTest?.();
+    const yieldResult = cooperativeYieldHookForTest?.();
+    if (yieldResult) await yieldResult;
     await new Promise<void>((resolve) => setImmediate(resolve));
     signal?.throwIfAborted();
     this.processedBytes = 0;
@@ -5985,6 +5991,13 @@ export class SessionTranscriptReader {
       );
     });
     const sessionWorkflowModeSet = new Set(sessionWorkflowModeUuids);
+    const sessionAutomaticMemoryUuids = index.runtimeUuids.filter((uuid) => {
+      const entry = index.byUuid.get(uuid);
+      return (
+        entry?.type === 'system' && entry.subtype === 'session_automatic_memory'
+      );
+    });
+    const sessionAutomaticMemorySet = new Set(sessionAutomaticMemoryUuids);
     // The legacy-model fallback reads the last assistant record's `model`.
     // Without an explicit selection it is only dispatched when it happens to
     // land in the replay/model read sets, so on a resume whose tail is a
@@ -6034,6 +6047,7 @@ export class SessionTranscriptReader {
         ...sessionModelUuids,
         ...sessionApprovalModeUuids,
         ...sessionWorkflowModeUuids,
+        ...sessionAutomaticMemoryUuids,
         lastAssistantUuid,
       ].filter((uuid): uuid is string => uuid !== undefined),
     );
@@ -6066,6 +6080,7 @@ export class SessionTranscriptReader {
     let sessionModel: SessionModelRecordPayload | undefined;
     let sessionApprovalMode: SessionApprovalModeRecordPayload | undefined;
     let sessionWorkflowMode: SessionWorkflowModeRecordPayload | undefined;
+    let sessionAutomaticMemory: SessionAutomaticMemoryRecordPayload | undefined;
     let lastAssistantModel: string | undefined;
     let firstRecordSeen = false;
     const deferredPreReadRecords = new Map<string, ChatRecord>();
@@ -6106,6 +6121,10 @@ export class SessionTranscriptReader {
       } else if (sessionWorkflowModeSet.has(record.uuid)) {
         if (isValidSessionWorkflowModePayload(record.systemPayload)) {
           sessionWorkflowMode = { enabled: record.systemPayload.enabled };
+        }
+      } else if (sessionAutomaticMemorySet.has(record.uuid)) {
+        if (isValidSessionAutomaticMemoryPayload(record.systemPayload)) {
+          sessionAutomaticMemory = { policy: record.systemPayload.policy };
         }
       } else if (sessionApprovalModeSet.has(record.uuid)) {
         if (isValidSessionApprovalModePayload(record.systemPayload)) {
@@ -6344,6 +6363,9 @@ export class SessionTranscriptReader {
         ...(sessionModel !== undefined ? { sessionModel } : {}),
         ...(sessionApprovalMode !== undefined ? { sessionApprovalMode } : {}),
         ...(sessionWorkflowMode !== undefined ? { sessionWorkflowMode } : {}),
+        ...(sessionAutomaticMemory !== undefined
+          ? { sessionAutomaticMemory }
+          : {}),
         ...(lastAssistantModel !== undefined ? { lastAssistantModel } : {}),
         ...(index.executionEngine.status === 'verified' &&
         index.executionEngine.recorded
@@ -7281,7 +7303,7 @@ export function clearSessionTranscriptIndexCacheEntriesForTest(): void {
 export function setSessionTranscriptCooperativeReadBudgetForTest(
   byteBudget: number,
   timeBudgetMs: number,
-  onYield?: () => void,
+  onYield?: () => void | Promise<void>,
 ): void {
   cooperativeReadByteBudgetForTest = byteBudget;
   cooperativeReadTimeBudgetMsForTest = timeBudgetMs;
