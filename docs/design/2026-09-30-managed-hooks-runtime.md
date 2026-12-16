@@ -362,9 +362,11 @@ flag; an ordinary tool round does not. An explicit after/batch Hook stop ends
 orchestration while preserving physical receipts and their unconsumed status,
 and leaves the Session ready for another turn.
 
-When the loaded catalog contains Stop or MessageDisplay, model text stays buffered
-until their decisions complete. Discarded or suppressed drafts never become durable
-text deltas. Sessions without either output policy retain incremental streaming.
+When the loaded catalog contains an eligible MessageDisplay Hook, model text
+stays buffered until its decision completes so suppressed replies never become
+public text deltas. Sessions with Stop Hooks (and no eligible MessageDisplay
+Hook) retain incremental streaming and retract a blocked draft via
+`message.retracted` before continuing.
 
 ## Interfaces and compatibility
 

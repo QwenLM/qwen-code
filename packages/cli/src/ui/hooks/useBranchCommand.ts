@@ -296,6 +296,14 @@ export function useBranchCommand(
           computeResumedUserTurnCount(resumed.conversation.messages),
         );
         uiSwapped = true;
+        // Past the commit point: a failed switch rolls back before here,
+        // so the session it returns to keeps its watch tasks.
+        // Mirrors `Config.startNewSession`'s `isSessionTransition`: a branch
+        // always mints a fresh id, so this holds, and the guard keeps the
+        // four switch sites reading alike.
+        if (oldSessionId !== newSessionId) {
+          config.dropSessionWatchTasks(oldSessionId);
+        }
         flushRunUsageOnSessionSwap(config, oldSessionId);
         config.getLlmClient()?.commitTelemetrySwap?.();
         await getInteractiveModSession(config)?.syncSession('resume');
@@ -304,8 +312,11 @@ export function useBranchCommand(
         historyManager.loadHistory(uiHistoryItems, newSessionId);
         resetBackgroundStateForSessionSwitch(config);
 
-        // 9. Apply the already-persisted title to the prompt bar.
-        setSessionName?.(effectiveTitle);
+        // 9. Apply the already-persisted title to the prompt bar. A
+        //    SessionStart hook may have replaced the branch title.
+        setSessionName?.(
+          sessionService.getSessionTitle(newSessionId) ?? effectiveTitle,
+        );
 
         // Refresh terminal UI.
         remount?.();

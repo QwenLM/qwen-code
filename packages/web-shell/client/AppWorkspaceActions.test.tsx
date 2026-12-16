@@ -2654,6 +2654,10 @@ describe('App session callbacks', () => {
     async (settingKey, scope, openAction, saveAction) => {
       mockConnection.sessionContext = { kind: 'standalone' };
       mockConnection.workspaceCwd = '';
+      // The unscoped vision picker selects from the session's ACP models;
+      // fast/fallbacks keep the fixture's fixed id.
+      const expectedValue =
+        settingKey === 'visionModel' ? 'qwen' : 'fast-model-x';
       const { container } = renderApp();
       await flush();
 
@@ -2673,7 +2677,7 @@ describe('App session callbacks', () => {
       expect(settingsSetValue).toHaveBeenCalledWith(
         scope,
         settingKey,
-        'fast-model-x',
+        expectedValue,
       );
       expect(settingsReload).toHaveBeenCalledOnce();
       expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
@@ -3208,8 +3212,9 @@ describe('App session callbacks', () => {
     const view = renderApp();
     await flush();
 
-    act(() => {
+    await act(async () => {
       testState.latestChatEditorProps?.onSelectWorkspace?.('/work/secondary');
+      await Promise.resolve();
     });
     expect(testState.latestChatEditorProps?.selectedWorkspaceCwd).toBe(
       '/work/secondary',
@@ -3360,8 +3365,9 @@ describe('App session callbacks', () => {
     renderApp();
     await flush();
 
-    act(() => {
+    await act(async () => {
       testState.latestChatEditorProps?.onSelectWorkspace?.('/work/secondary');
+      await Promise.resolve();
     });
     await act(async () => {
       testState.latestChatEditorProps?.onSubmit('secondary prompt');
@@ -3401,8 +3407,9 @@ describe('App session callbacks', () => {
     renderApp({ onToast });
     await flush();
 
-    act(() => {
+    await act(async () => {
       testState.latestChatEditorProps?.onSelectWorkspace?.('/work/secondary');
+      await Promise.resolve();
     });
     // Mutate the accepted snapshot in place so the selection ref remains stale
     // and the create-time trust guard, rather than the cleanup effect, is tested.
@@ -4359,7 +4366,11 @@ describe('App session callbacks', () => {
       worktree: { slug: 'feat-a', path: worktreePath, branch: '' },
     });
     mockWorkspace.capabilities = {
-      features: ['session_worktree_handoff_v1', 'session_worktree_branch_v1'],
+      features: [
+        'session_worktree_handoff_v1',
+        'session_worktree_branch_v1',
+        'workspace_github_prs',
+      ],
       workspaces: [
         { id: 'primary', cwd: '/workspace', primary: true, trusted: true },
       ],
@@ -4367,6 +4378,13 @@ describe('App session callbacks', () => {
     mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
       workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
       workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/workspace',
+        available: true,
+        fetchedAt: Date.now(),
+        pullRequests: [],
+      }),
     }));
     renderApp();
     await flush();
@@ -4377,6 +4395,21 @@ describe('App session callbacks', () => {
       expect(testState.latestChatEditorProps?.gitWorktree).toBe(true);
     });
     expect(testState.latestChatEditorProps?.gitCwd).toBe(worktreePath);
+
+    expect(testState.onOpenGitPrs).toBeDefined();
+    act(() => testState.onOpenGitPrs?.('/workspace'));
+    await flush();
+    const diffTab = document.querySelector<HTMLButtonElement>(
+      '#git-dialog-tab-diff',
+    );
+    expect(diffTab).not.toBeNull();
+    act(() => diffTab!.click());
+    await flush();
+    expect(
+      document
+        .querySelector('[data-testid="git-diff-content"]')
+        ?.getAttribute('data-git-cwd'),
+    ).toBe(worktreePath);
     // A detached worktree with the capability offers "Create branch here".
     expect(
       testState.latestChatEditorProps?.onCreateWorktreeBranch,

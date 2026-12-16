@@ -444,4 +444,256 @@ describe('WebShellSidebar session tree enhancements', () => {
     await flushSidebar();
     expect(container.textContent).not.toContain('Derived session');
   });
+
+  it('includes expanded children in primary select-all while keeping hidden roots out', async () => {
+    connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: [
+        'session_archive',
+        'session_archive_idle_guard',
+        'session_delete_idle_guard',
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    const stamp = (day: number) =>
+      new Date(Date.UTC(2026, 0, day)).toISOString();
+    active.sessions = [
+      makeSession('root-0', { displayName: 'Root 0', updatedAt: stamp(20) }),
+      makeSession('child-a', {
+        displayName: 'Child A',
+        parentSessionId: 'root-0',
+        updatedAt: stamp(19),
+      }),
+      makeSession('child-b', {
+        displayName: 'Child B',
+        parentSessionId: 'root-0',
+        updatedAt: stamp(18),
+      }),
+      ...Array.from({ length: 5 }, (_, index) =>
+        makeSession(`root-${index + 1}`, {
+          displayName: `Root ${index + 1}`,
+          updatedAt: stamp(17 - index),
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    const clickAction = (label: string) => {
+      act(() =>
+        click(
+          container.querySelector<HTMLButtonElement>(
+            `button[aria-label="${label}"]`,
+          )!,
+        ),
+      );
+    };
+
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Root 0')!));
+    await flushSidebar();
+    expect(rowOf('Child A')).toBeDefined();
+    expect(rowOf('Child B')).toBeDefined();
+    expect(container.textContent).toContain('Show 1 more');
+
+    clickAction('Select sessions');
+    clickAction('Select all visible sessions in project');
+    expect(container.textContent).toContain('7 sessions selected');
+    expect(
+      container
+        .querySelector('[aria-label="Select Child A"]')
+        ?.getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(
+      container
+        .querySelector('[aria-label="Select Child B"]')
+        ?.getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(container.querySelector('[aria-label="Select Root 5"]')).toBeNull();
+
+    clickAction('Deselect all visible sessions in project');
+    clickAction('Exit selection');
+    await flushSidebar();
+    act(() => click(toggleOf('Root 0')!));
+    await flushSidebar();
+    expect(rowOf('Child A')).toBeUndefined();
+    clickAction('Select sessions');
+    clickAction('Select all visible sessions in project');
+    expect(container.textContent).toContain('5 sessions selected');
+    expect(container.querySelector('[aria-label="Select Root 5"]')).toBeNull();
+  });
+});
+
+describe('WebShellSidebar stacked sub-sessions', () => {
+  const stackPr = (number: number, head: string, base?: string) => ({
+    number,
+    url: `https://github.com/o/r/pull/${number}`,
+    headRefName: head,
+    ...(base ? { baseRefName: base } : {}),
+  });
+
+  const childRows = () => [
+    ...container.querySelectorAll<HTMLElement>('[data-session-tree-depth="1"]'),
+  ];
+  const rowTitle = (row: HTMLElement) =>
+    row.querySelector('[data-web-shell-session-title]')?.textContent;
+  const rowStack = (row: HTMLElement) =>
+    row
+      .querySelector('[data-web-shell-session-stack]')
+      ?.getAttribute('data-web-shell-session-stack') ?? null;
+
+  beforeEach(() => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+  });
+
+  it('lists stacked children bottom to top, keeps unrelated children in place, and never adds an indent level', async () => {
+    active.sessions = [
+      makeSession('parent', { displayName: 'Stack Parent' }),
+      makeSession('c', {
+        displayName: 'Child C',
+        parentSessionId: 'parent',
+        prs: [stackPr(103, 'feat/c', 'feat/b')],
+      }),
+      makeSession('plain', {
+        displayName: 'Plain Child',
+        parentSessionId: 'parent',
+      }),
+      makeSession('b', {
+        displayName: 'Child B',
+        parentSessionId: 'parent',
+        prs: [stackPr(102, 'feat/b', 'feat/a')],
+      }),
+      makeSession('a', {
+        displayName: 'Child A',
+        parentSessionId: 'parent',
+        prs: [stackPr(101, 'feat/a')],
+      }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Stack Parent')!));
+    await flushSidebar();
+
+    const rows = childRows();
+    expect(rows.map(rowTitle)).toEqual([
+      'Child A',
+      'Plain Child',
+      'Child B',
+      'Child C',
+    ]);
+    expect(rows.map(rowStack)).toEqual(['1/3', null, '2/3', '3/3']);
+    expect(rows.every((row) => row.className.match(/sessionTreeRow/))).toBe(
+      true,
+    );
+    const pill = rows[0]!.querySelector('[data-web-shell-session-stack]');
+    expect(pill?.getAttribute('aria-label')).toBe('Stack 1/3');
+    expect(pill?.tagName).toBe('SPAN');
+  });
+
+  it('shows no stack pill when no child is stacked', async () => {
+    active.sessions = [
+      makeSession('parent', { displayName: 'Plain Parent' }),
+      makeSession('x', {
+        displayName: 'Child X',
+        parentSessionId: 'parent',
+        prs: [stackPr(101, 'feat/x', 'main')],
+      }),
+      makeSession('y', {
+        displayName: 'Child Y',
+        parentSessionId: 'parent',
+        prs: [stackPr(102, 'feat/y', 'main')],
+      }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Plain Parent')!));
+    await flushSidebar();
+
+    expect(childRows().map(rowTitle)).toEqual(['Child X', 'Child Y']);
+    expect(childRows().map(rowStack)).toEqual([null, null]);
+  });
+
+  it('stacks worktree children cut from a sibling branch', async () => {
+    active.sessions = [
+      makeSession('parent', { displayName: 'Worktree Parent' }),
+      makeSession('w-b', {
+        displayName: 'Worktree B',
+        parentSessionId: 'parent',
+        worktree: {
+          slug: 'b',
+          path: '/tmp/project/b',
+          branch: 'feat/b',
+          baseBranch: 'feat/a',
+        },
+      }),
+      makeSession('w-a', {
+        displayName: 'Worktree A',
+        parentSessionId: 'parent',
+        worktree: { slug: 'a', path: '/tmp/project/a', branch: 'feat/a' },
+      }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Worktree Parent')!));
+    await flushSidebar();
+
+    expect(childRows().map(rowTitle)).toEqual(['Worktree A', 'Worktree B']);
+    expect(childRows().map(rowStack)).toEqual(['1/2', '2/2']);
+  });
+
+  it('reserves the actions width for a stack-only row without a PR badge', async () => {
+    active.sessions = [
+      makeSession('parent', { displayName: 'Stack Only Parent' }),
+      makeSession('s-b', {
+        displayName: 'Stack Only B',
+        parentSessionId: 'parent',
+        worktree: {
+          slug: 'sb',
+          path: '/tmp/project/sb',
+          branch: 'feat/sb',
+          baseBranch: 'feat/sa',
+        },
+      }),
+      makeSession('s-a', {
+        displayName: 'Stack Only A',
+        parentSessionId: 'parent',
+        worktree: { slug: 'sa', path: '/tmp/project/sa', branch: 'feat/sa' },
+      }),
+      makeSession('s-plain', {
+        displayName: 'Stack Only Plain',
+        parentSessionId: 'parent',
+      }),
+    ];
+    active.data = active.sessions;
+
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Stack Only Parent')!));
+    await flushSidebar();
+
+    const stacked = childRows().find(
+      (row) => rowTitle(row) === 'Stack Only B',
+    )!;
+    // No PR badge here, so the reservation must come from the stack marker
+    // alone; without it the meta slot grows on hover and slides the pill left.
+    expect(stacked.querySelector('[class*="sessionPrBadge"]')).toBeNull();
+    expect(rowStack(stacked)).toBe('2/2');
+    expect(
+      stacked.querySelector('[class*="sessionMetaSlot"]')?.className,
+    ).toMatch(/sessionMetaSlotReserved/);
+
+    const plain = childRows().find(
+      (row) => rowTitle(row) === 'Stack Only Plain',
+    )!;
+    expect(rowStack(plain)).toBeNull();
+    expect(
+      plain.querySelector('[class*="sessionMetaSlot"]')?.className,
+    ).not.toMatch(/sessionMetaSlotReserved/);
+  });
 });

@@ -116,6 +116,7 @@ interface LiveJournalState {
   totalBytes: number;
   totalEvents: number;
   truncatedEvents: number;
+  preservedOpeningUserCount: number;
   textSegment?: LiveJournalTextSegment;
 }
 
@@ -127,6 +128,7 @@ function createLiveJournalState(): LiveJournalState {
     totalBytes: 0,
     totalEvents: 0,
     truncatedEvents: 0,
+    preservedOpeningUserCount: 0,
   };
 }
 
@@ -398,7 +400,7 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
       // frame to an unknown/debug event), so the journal marker reuses it
       // and carries `scope: 'live_journal'` as the discriminator — extra
       // fields pass both validators untouched.
-      liveJournal.unshift({
+      const marker: BridgeEvent = {
         v: EVENT_SCHEMA_VERSION,
         type: 'history_truncated',
         data: {
@@ -414,7 +416,15 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
             : {}),
           fullTranscriptAvailable: true,
         },
-      });
+      };
+      if (
+        journal.preservedOpeningUserCount > 0 &&
+        journal.preservedOpeningUserCount <= liveJournal.length
+      ) {
+        liveJournal.splice(journal.preservedOpeningUserCount, 0, marker);
+      } else {
+        liveJournal.unshift(marker);
+      }
     }
     return liveJournal;
   }
@@ -573,11 +583,17 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
       journal.entries.length > this.maxJournalEvents ||
       (journal.totalBytes > this.maxJournalBytes && journal.entries.length > 1)
     ) {
-      const dropped = journal.entries.shift();
-      journal.totalBytes -= journal.entryBytes.shift() ?? 0;
-      const droppedEvents = journal.entryEvents.shift() ?? 0;
+      const dropIndex = preservedOpeningUserPrefixLength(
+        journal.entries,
+        0,
+        this.maxJournalEvents,
+      );
+      const [dropped] = journal.entries.splice(dropIndex, 1);
+      journal.totalBytes -= journal.entryBytes.splice(dropIndex, 1)[0] ?? 0;
+      const droppedEvents = journal.entryEvents.splice(dropIndex, 1)[0] ?? 0;
       journal.totalEvents -= droppedEvents;
       journal.truncatedEvents += droppedEvents;
+      journal.preservedOpeningUserCount = dropIndex;
       if (dropped === journal.textSegment) {
         journal.textSegment = undefined;
       }
@@ -654,22 +670,49 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
     this.journalGrowthDeniedAt = now;
   }
 
-  /** Entries of the newest-first tail the eviction loop would retain. */
+  /** Entries the eviction loop would retain under the given caps. */
   private retainedTailCount(
     journal: LiveJournalState,
     maxEvents: number,
     maxBytes: number,
   ): number {
-    let count = 0;
-    let bytes = 0;
-    for (let i = journal.entries.length - 1; i >= 0; i--) {
-      const entryBytes = journal.entryBytes[i] ?? 0;
-      if (count + 1 > maxEvents) break;
-      // Mirror the eviction loop: a single entry is always kept, even one
-      // that alone exceeds the byte cap.
-      if (count >= 1 && bytes + entryBytes > maxBytes) break;
-      count += 1;
-      bytes += entryBytes;
+    let head = 0;
+    let preserved = 0;
+    let tailStart = 0;
+    let count = journal.entries.length;
+    let bytes = journal.totalBytes;
+    while (count > maxEvents || (bytes > maxBytes && count > 1)) {
+      if (preserved === 0) {
+        const candidate = preservedOpeningUserPrefixLength(
+          journal.entries,
+          head,
+          maxEvents,
+        );
+        if (candidate > 0) {
+          preserved = candidate;
+          tailStart = head + candidate;
+        }
+      }
+      if (
+        preserved > 0 &&
+        count > preserved + 1 &&
+        !isOpeningUserMessageEntry(journal.entries[tailStart])
+      ) {
+        bytes -= journal.entryBytes[tailStart] ?? 0;
+        tailStart += 1;
+        count -= 1;
+        continue;
+      }
+      bytes -= journal.entryBytes[head] ?? 0;
+      if (preserved > 0) {
+        head += 1;
+        preserved -= 1;
+        if (preserved === 0) head = tailStart;
+      } else {
+        head += 1;
+        tailStart = head;
+      }
+      count -= 1;
     }
     return count;
   }
@@ -1106,6 +1149,59 @@ function isLiveJournalTextSegment(
   entry: BridgeEvent | LiveJournalTextSegment,
 ): entry is LiveJournalTextSegment {
   return 'firstEvent' in entry;
+}
+
+function isOpeningUserMessageEntry(
+  entry: BridgeEvent | LiveJournalTextSegment | undefined,
+): entry is BridgeEvent {
+  if (
+    !entry ||
+    isLiveJournalTextSegment(entry) ||
+    entry.type !== 'session_update'
+  ) {
+    return false;
+  }
+  const update = (entry.data as SessionUpdateData | undefined)?.update;
+  if (update?.sessionUpdate !== 'user_message_chunk') return false;
+  const meta = update._meta as Record<string, unknown> | undefined;
+  const source = meta?.['source'];
+  return (
+    source !== 'background_notification' &&
+    source !== 'mid_turn_message_injected'
+  );
+}
+
+// Keep the in-flight turn's opening user prompt prefix ahead of evicted
+// middle tool/assistant events so reattaching to a long-running turn never
+// hides the user message that started it. Only triggers when non-user
+// entries follow the prefix and keeping prefix + newest tail fits maxEvents.
+function preservedOpeningUserPrefixLength(
+  entries: ReadonlyArray<BridgeEvent | LiveJournalTextSegment>,
+  startIndex: number,
+  maxEvents: number,
+): number {
+  const remaining = entries.length - startIndex;
+  const first = entries[startIndex];
+  if (!isOpeningUserMessageEntry(first)) return 0;
+  const firstPromptId = first.promptId;
+  let prefix = 1;
+  if (firstPromptId !== undefined) {
+    while (
+      prefix < remaining &&
+      isOpeningUserMessageEntry(entries[startIndex + prefix]) &&
+      (entries[startIndex + prefix] as BridgeEvent).promptId === firstPromptId
+    ) {
+      prefix += 1;
+    }
+  }
+  if (
+    prefix >= remaining - 1 ||
+    prefix + 1 > maxEvents ||
+    isOpeningUserMessageEntry(entries[startIndex + prefix])
+  ) {
+    return 0;
+  }
+  return prefix;
 }
 
 function liveJournalTextChunk(event: BridgeEvent):

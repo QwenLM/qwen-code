@@ -29,21 +29,50 @@ describe('specialized workflow triggers', () => {
       const workflow = parse(
         readFileSync('.github/workflows/verify-landlock-helper.yml', 'utf8'),
       );
-      expect(workflow.on[event].paths).toEqual(
-        expect.arrayContaining(['package.json', 'pnpm-lock.yaml']),
-      );
+      expect(workflow.on[event].paths).toEqual([
+        '.github/workflows/verify-landlock-helper.yml',
+        'packages/core/vendor/landlock-run/**',
+        'scripts/build_landlock_run.mjs',
+        'scripts/tests/stdio-relay.test.py',
+        'scripts/tests/sandbox-stdio.test.py',
+        'scripts/tests/native-sandbox-cli.mjs',
+        'scripts/tests/managed-private-root-bwrap-linux.test.mjs',
+        'packages/core/src/sandbox/**',
+        'packages/cli/src/commands/sandbox*',
+        'packages/cli/src/config/**',
+        'packages/settings/src/config/**',
+        'packages/cli/src/utils/write-with-backup*',
+        'packages/settings/src/utils/write-with-backup*',
+        'packages/cli/src/utils/flush-output*',
+        'integration-tests/fake-openai-server.ts',
+        'packages/core/src/services/shellExecutionService.ts',
+        'packages/core/src/tools/shell.ts',
+        'packages/cli/src/nonInteractive/io/BaseJsonOutputAdapter.ts',
+        'esbuild.config.js',
+        'scripts/copy_bundle_assets.js',
+        'scripts/prepare.js',
+        'package.json',
+        'pnpm-lock.yaml',
+        '!**/*.md',
+        '!packages/**/*.test.*',
+        '!packages/**/*.spec.*',
+        '!packages/**/__tests__/**',
+        '!packages/**/__snapshots__/**',
+      ]);
     },
   );
 
   it.each(['mobile-shell', 'sdk-python', 'verify-landlock-helper'])(
-    'groups %s PR updates together and keeps distinct push commits queued',
+    'groups %s by PR, push commit or individual manual run',
     (file) => {
       const workflow = parse(
         readFileSync(`.github/workflows/${file}.yml`, 'utf8'),
       );
       expect(workflow.concurrency).toEqual({
         group:
-          '${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}',
+          file === 'sdk-python'
+            ? '${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}'
+            : "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.run_id) || github.sha }}",
         'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
       });
     },
@@ -173,6 +202,23 @@ describe('TUI product evidence', () => {
       'packages/serve/src/support/utils/escape-ansi-ctrl-codes.test.ts',
       ['component', 'render'],
     ],
+    [
+      'packages/serve/src/support/ui/voice/voice-stream-session.ts',
+      ['component', 'recovery'],
+    ],
+    [
+      'packages/serve/src/support/ui/voice/qwen-asr-realtime-session.test.ts',
+      ['component', 'recovery'],
+    ],
+    [
+      'packages/serve/src/support/ui/voice/voice-stream-retry.ts',
+      ['component'],
+    ],
+    ['packages/settings/src/utils/jsonc-editor.ts', ['component', 'input']],
+    [
+      'packages/settings/src/utils/jsonc-editor.test.ts',
+      ['component', 'input'],
+    ],
     ['packages/cli/src/ui/opentui/clipboard.ts', ['component', 'input']],
     [
       'packages/cli/src/ui/components/shared/text-buffer.ts',
@@ -191,6 +237,7 @@ describe('TUI product evidence', () => {
       ['component', 'render', 'recovery'],
     ],
     ['packages/core/src/config/config.ts', lanes],
+    ['packages/settings/src/config/settings.ts', lanes],
     ['packages/cli/src/llm.tsx', lanes],
     ['packages/cli/src/utils/tui-runtime.ts', lanes],
     ['packages/cli/src/utils/npm-runtime.ts', lanes],
@@ -348,7 +395,7 @@ describe('TUI product evidence', () => {
     expect(outputs.reason).not.toContain(filename);
   });
 
-  it('fails the classifier on API errors but routes all downstream full steps even without outputs', async () => {
+  it('fails the classifier on API errors with sanitized status/message detail and routes all downstream full steps', async () => {
     const { outputs, core } = await impact(
       [],
       0,
@@ -356,7 +403,13 @@ describe('TUI product evidence', () => {
       new Error('API unavailable'),
     );
     expect(core.setFailed).toHaveBeenCalledOnce();
+    expect(core.setFailed).toHaveBeenCalledWith(
+      'Cannot classify a complete PR diff (API unavailable); full acceptance requested',
+    );
     expect(outputs).toMatchObject(flags(lanes));
+    expect(outputs.reason).toBe(
+      'Impact detection failed: conservative full acceptance',
+    );
     for (const values of [outputs, {}]) {
       for (const [job, prefixes] of [
         [
@@ -381,6 +434,27 @@ describe('TUI product evidence', () => {
       expect(
         condition(named('parity', 'Targeted product').if, values, 'failure'),
       ).toBe(false);
+    }
+
+    const rateLimitError = Object.assign(
+      new Error('API rate limit exceeded for installation.\n\u202ESee docs'),
+      { status: 403 },
+    );
+    const rateLimited = await impact([], 0, 'pull_request', rateLimitError);
+    expect(rateLimited.core.setFailed).toHaveBeenCalledWith(
+      'Cannot classify a complete PR diff (HTTP 403: API rate limit exceeded for installation. See docs); full acceptance requested',
+    );
+    expect(rateLimited.outputs.reason).toBe(
+      'Impact detection failed: conservative full acceptance',
+    );
+    for (const err of [
+      { status: 502, message: { nested: true } },
+      { status: 502, message: ' \n\u202E\t ' },
+    ]) {
+      const res = await impact([], 0, 'pull_request', err);
+      expect(res.core.setFailed).toHaveBeenCalledWith(
+        'Cannot classify a complete PR diff (HTTP 502); full acceptance requested',
+      );
     }
   });
 
@@ -1114,9 +1188,9 @@ describe('e2e workflow', () => {
     );
   });
 
-  it('scopes main pushes by SHA and other events by ref', () => {
+  it('coalesces queued main pushes per ref while keeping cancel-in-progress off on main', () => {
     expect(yml.concurrency.group.trim()).toBe(
-      "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || github.head_ref || github.ref_name }}",
+      '${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}',
     );
   });
 
@@ -2231,35 +2305,14 @@ describe('e2e workflow', () => {
   describe('macOS lane capacity', () => {
     const macosJob = () => yml.jobs['e2e-test-macos'];
 
-    it('runs a single macOS shard on main pushes, two everywhere else', () => {
-      // macos-latest is the org-level bottleneck measured on #15052: two
-      // shards per main push serialized in the scarce regime, so the run
-      // ended with five green legs and a verdict lost to a slot-starved
-      // second shard. One unsharded leg keeps full coverage at the same
-      // runner-minute cost while halving slot acquisitions per main push.
-      const shard = macosJob().strategy.matrix.shard;
-      const matrixFor = (eventName, refName) => {
-        if (Array.isArray(shard)) return shard;
-        const expression = String(shard)
-          .replace(/^\$\{\{\s*/, '')
-          .replace(/\s*\}\}$/, '')
-          .replace(/github\.event_name/g, JSON.stringify(eventName))
-          .replace(/github\.ref_name/g, JSON.stringify(refName));
-        // Anything this guard does not model must throw, not evaluate as
-        // undefined — the failure is the contract, not a guess.
-        if (/github\.|\?[^:]/.test(expression)) {
-          throw new Error(
-            `macOS shard matrix carries an unmodeled term: ${expression}`,
-          );
-        }
-        return new Function('fromJSON', `return (${expression});`)(
-          JSON.parse.bind(JSON),
-        );
-      };
-      expect(matrixFor('push', 'main')).toEqual(['1/1']);
-      expect(matrixFor('push', 'feat/e2e/example')).toEqual(['1/2', '2/2']);
-      expect(matrixFor('schedule', 'main')).toEqual(['1/2', '2/2']);
-      expect(matrixFor('workflow_dispatch', 'main')).toEqual(['1/2', '2/2']);
+    it('restricts macOS E2E to nightly schedule and manual dispatch with two shards', () => {
+      // High-frequency main pushes saturate the scarce org-level macos-latest
+      // hosted pool while Linux E2E already runs on the ECS pool per push.
+      // Keep full two-shard macOS coverage on nightly schedule and dispatch.
+      expect(macosJob().if.trim()).toBe(
+        "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}",
+      );
+      expect(macosJob().strategy.matrix.shard).toEqual(['1/2', '2/2']);
     });
 
     it('keeps the macOS variant on macos-latest with the same shard plumbing', () => {
@@ -2546,14 +2599,15 @@ describe('e2e workflow', () => {
     });
 
     it('gates the build like the legs, so a skipped build skips them', () => {
-      // The three fork-gated legs carry the build's exact gate; the nightly
-      // legs are narrower (schedule/dispatch only), which is a subset.
-      for (const job of [
-        'e2e-test-linux',
-        'e2e-test-macos',
-        'e2e-interactive-opentui',
-      ]) {
+      // The Linux fork-gated legs carry the build's exact gate; macOS and the
+      // nightly legs are narrower (schedule/dispatch only), which is a subset.
+      for (const job of ['e2e-test-linux', 'e2e-interactive-opentui']) {
         expect(yml.jobs[job].if, job).toBe(build.if);
+      }
+      for (const job of ['e2e-test-macos', 'isolated-nightly']) {
+        expect(yml.jobs[job].if.trim(), job).toBe(
+          "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}",
+        );
       }
       // The whole expression, not a substring: the workflow declares no
       // pull_request trigger, so the `event_name != 'pull_request' ||`
@@ -2779,8 +2833,11 @@ describe('e2e workflow', () => {
     });
   });
 
-  it('routes Linux E2E scratch files away from /tmp', () => {
+  it('routes Linux E2E scratch files away from /tmp with dockerd check', () => {
     expect(e2eRunScript).toContain('mktemp -d /var/tmp/qwen-ci-XXXXXX');
+    expect(e2eRunScript).toContain(
+      '--mount "type=bind,source=${QWEN_CI_TMPDIR},target=/probe,readonly"',
+    );
     expect(e2eRunScript).toContain('rm -rf "$QWEN_CI_TMPDIR"');
   });
 });

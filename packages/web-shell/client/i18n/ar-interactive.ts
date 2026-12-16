@@ -1,6 +1,8 @@
+import { WORKSPACE_HOOKS_MESSAGES_AR } from '../components/dialogs/workspace-hooks-messages.js';
 import { arPlural } from '../utils/plural.js';
 import type { ArMessageValue } from './ar-transcript.js';
 import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
+import { OAUTH_SESSION_MESSAGES_AR } from '../components/oauth-session-messages.js';
 
 /**
  * Arabic translations for interactive Web Shell surfaces (composers, panels,
@@ -10,6 +12,14 @@ import { WEB_SHELL_LANGUAGES } from '../i18n-language.js';
  * `--mode transcript` builds so read-only `/export html` bundles stay lean.
  */
 export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
+  ...OAUTH_SESSION_MESSAGES_AR,
+  'runningCommands.history.succeeded': (v) => `نجح: ${v?.count}`,
+  'runningCommands.history.failed': (v) => `فشل: ${v?.count}`,
+  'runningCommands.history.cancelled': (v) => `أُلغي: ${v?.count}`,
+  'runningCommands.history.unknown': (v) => `غير معروف: ${v?.count}`,
+  'runningCommands.history.first': 'الانتقال إلى أول أمر فشل',
+  'runningCommands.history.poll': (v) =>
+    `مرات الانتظار: ${v?.waits} · عمليات الفحص: ${v?.checks}`,
   'subscription.entryTitle': 'حساب Qwen مع اشتراك',
   'subscription.entryDescription':
     'افتح Qwen Code + Agent مع باقة Plus/Pro عبر chat.qwen.ai',
@@ -200,6 +210,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.connection.unavailable': 'تعذر الوصول إلى الخدمة.',
   'localControl.connectionRetry': 'انقطع الاتصال. أعد المحاولة لتحديث رمز QR.',
   'daemon.connection.retry': 'إعادة محاولة الاتصال',
+  ...WORKSPACE_HOOKS_MESSAGES_AR,
+  'sidebar.overview.hooksBroken': (v) =>
+    `عدد الخطافات: ${v?.count ?? 0}، المعطوبة منها: ${v?.broken ?? 0}. افتح إدارة الخطافات لتعطيلها أو إصلاحها.`,
+  'hooks.source.user': 'المستخدم',
+  'hooks.source.project': 'المشروع',
+  'hooks.source.system': 'النظام',
+  'hooks.source.extensions': 'الإضافة',
+  'hooks.source.session': 'الجلسة',
+  'hooks.source.unknown': 'مصدر غير معروف',
   'hooksApproval.title': 'يرغب هذا المشروع في تشغيل خطافات (Hooks)',
   'hooksApproval.description':
     'تُشغّل الخطافات الموجودة في .qwen/settings.json الخاص بهذا المشروع أوامر على جهازك. وتبقى معطّلة حتى توافق على هذا التكوين بالضبط. أي تغيير في الخطافات أو ملف .env الخاص بالمشروع سيعيد طلب الموافقة.',
@@ -247,6 +266,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.queue.claimed': 'جارٍ التحضير للتسليم',
   'managed.queue.blocked': 'يتطلب التسليم استردادًا',
   'managed.queue.imagesIdleOnly': 'انتظر انتهاء الدور الحالي قبل إرسال الصور.',
+  'managed.acp.attachments.imageUnsupported':
+    'مرفقات الصور غير مدعومة في هذه الجلسة.',
+  'managed.acp.attachments.fileUnsupported':
+    'مرفقات الملفات غير مدعومة في هذه الجلسة.',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `لا يمكن إرسال مرفق الملف "${v?.['name'] ?? ''}" كنص UTF-8.`,
   'managed.queue.placeholder': 'أضف توجيهًا إلى الدور الجاري',
   'managed.runtime': 'البيئة',
   'managed.unavailable': 'الوكلاء المُدارون غير متاحين على هذه الخدمة الخلفية.',
@@ -938,6 +963,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'artifact.previewFailed': (v) =>
     `تعذر تحميل المعاينة: ${v?.['message'] ?? ''}`,
   'artifact.showSource': 'إظهار المصدر',
+  'artifact.field.turn': 'الدور',
+  'artifact.field.revision': 'الإصدار',
+  'artifact.field.content': 'المحتوى',
   'common.na': 'غير متاح',
   'common.auto': 'تلقائي',
   'common.runtime': 'بيئة التشغيل',
@@ -1013,6 +1041,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'composerAdd.trigger': 'إضافة إلى الرسالة',
   'composerMobile.expand': 'توسيع المحرر',
   'composerMobile.advancedMode': 'التبديل إلى الوضع المتقدم',
+  'composerMobile.tapOrHold': 'اضغط للكتابة أو اضغط مطولًا للتحدث',
   'composerMobile.simpleMode': 'التبديل إلى الوضع البسيط',
   'composerMobile.hideKeyboard': 'إخفاء لوحة المفاتيح',
   'composerMobile.collapseComposer': 'إخفاء حقل الإدخال',
@@ -1084,6 +1113,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'session.recovery.degraded_history':
     'سجل المحادثة غير مكتمل. لا يمكن متابعة المهمة المتقطعة.',
   'session.recovery.continue': 'متابعة التنفيذ',
+  'session.recovery.switchRetry': 'تبديل النموذج وإعادة المحاولة',
+  'session.recovery.switchContinue': 'تبديل النموذج والمتابعة',
+  'session.recovery.switchConfirm': (v) =>
+    `التبديل إلى ${v?.['model']} لهذه الجلسة فقط؟ قد تتكرر الإجراءات.`,
   'session.recovery.confirmContinue': 'تأكيد ومتابعة',
   'session.recovery.continuing': 'جارٍ المتابعة…',
   'session.recovery.failed': 'تعذرت متابعة المحادثة.',
@@ -1299,6 +1332,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.details.loading': 'جارٍ تحميل التشخيصات...',
   'daemon.details.failed': 'فشل تحميل التشخيصات.',
   'daemon.refresh': 'تحديث',
+  'daemon.pauseRefresh': 'إيقاف التحديث مؤقتاً',
+  'daemon.resumeRefresh': 'استئناف التحديث',
+  'daemon.autoRefreshPaused': 'التحديث التلقائي متوقف مؤقتاً',
+  'daemon.copyDiagnostics': 'نسخ التشخيص',
+  'daemon.diagnosticsCopied': 'تم النسخ',
   'daemon.loading': 'جارٍ تحميل حالة الخدمة الخلفية...',
   'daemon.loadFailed': 'فشل تحميل حالة الخدمة الخلفية',
   'daemon.updatedAt': (v) => `تم التحديث ${v?.['time'] ?? ''}`,
@@ -1586,6 +1624,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'editor.historyUnpin': 'إلغاء التثبيت',
   'editor.historySend': 'إرسال الآن',
   'editor.historyDelete': 'إزالة من السجل',
+  'editor.historyMore': 'المزيد من الإجراءات',
+  'editor.historyCancel': 'إلغاء',
+  'editor.historyDeletePrompt': 'هل تريد إزالة هذا الإدخال من السجل؟',
+  'editor.historyDeleteConfirm': 'إزالة',
   'editor.newSessionSuggestionTitle': 'يبدو هذا موضوعًا جديدًا',
   'editor.newSessionSuggestionStart': 'إرسال في جلسة جديدة',
   'editor.btwSuggestionTitle': 'يبدو هذا سؤالًا جانبيًا',
@@ -1844,9 +1886,50 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'scheduledTasks.gate.hint':
     'يعمل من دليل المشروع قبل كل إطلاق مجدول، خارج النموذج. الخروج 0 مع مخرجات يوقظ الجلسة مع إرفاق تلك المخرجات كبيانات؛ الخروج 0 دون شيء على stdout يتخطى الإطلاق دون دور؛ الخروج غير الصفري يبلغ عن stderr فقط، وفقط عندما تبدأ البوابة بالفشل. يعمل دون مراقبة فقط حيث تشغّل الجلسة الأمر نفسه دون سؤال — قاعدة Monitor(…) أو Bash(…) محفوظة، أو أمر للقراءة فقط، أو جلسة auto أو yolo؛ وإلا يُحظر كل إطلاق.',
   'scheduledTasks.gate.cardPrefix': 'البوابة:',
+  'watchManagement.all': 'الكل',
+  'watchManagement.attention': 'تحتاج إلى انتباه',
+  'watchManagement.fixing': 'جارٍ الإصلاح',
+  'watchManagement.normal': 'قيد المراقبة',
+  'watchManagement.ended': 'منتهية',
+  'watchManagement.search': 'ابحث بالرقم أو المستودع أو عنوان الجلسة',
+  'watchManagement.noResults': 'لا توجد مراقبات مطابقة',
+  'prLinks.bound': 'مرتبط',
+  'prLinks.verify': 'مراقبة Verify',
+  'prLinks.unknown': 'غير معروف',
+  'prLinks.partial': 'بعض روابط PR أو سجل Channel غير متاحة.',
+  'prLinks.threads': 'مناقشات مراجعة غير محلولة',
+  'prLinks.conflicts': 'حالة الدمج',
+  'prLinks.history': 'أحدث Channel',
+  'prLinks.mergeable.mergeable': 'قابل للدمج',
+  'prLinks.mergeable.conflicting': 'يوجد تعارض',
+  'prLinks.lifecycle.link': 'ربط المهمة (تعطيل عند الإغلاق أو الدمج)',
+  'prLinks.lifecycle.pause': 'إيقاف المهمة مؤقتًا',
+  'prLinks.lifecycle.resume': 'استئناف المهمة',
+  'prLinks.lifecycle.stop': 'تعطيل وإلغاء الربط',
+  'prLinks.lifecycle.stale': 'تغيّرت المهمة — حدّث وأعد المحاولة.',
+  'prLinks.lifecycle.unlinked': 'غير مرتبطة',
+  'prLinks.role.fix': 'إصلاح تلقائي',
+  'prLinks.role.review': 'مراجعة',
+  'prLinks.role.verify': 'تحقق',
+  'prLinks.state.active': 'نشطة',
+  'prLinks.state.paused': 'متوقفة مؤقتًا',
+  'prLinks.state.closed': 'مغلق',
+  'prLinks.state.merged': 'مدمج',
+  'autofixPrWatches.rowKind': 'إصلاح تلقائي',
+  'watchManagement.here': 'هذه الجلسة',
+  'watchManagement.other': 'جلسة أخرى',
+  'watchManagement.interval': (v) => `كل ${v?.minutes} دقيقة`,
+  'watchManagement.inPlace': 'في المكان نفسه',
+  'watchManagement.worktree': 'شجرة عمل منفصلة',
+  'watchManagement.reply': 'الرد',
+  'watchManagement.resolve': 'حل المناقشات',
+  'watchManagement.on': 'مفعّل',
+  'watchManagement.off': 'معطّل',
+  'watchManagement.passing': 'نجحت فحوصات CI',
+  'watchManagement.none': 'لا توجد فحوصات',
   'autofixPrWatches.title': 'مراقبات طلبات السحب',
   'autofixPrWatches.description':
-    'مراقبات /autofix-pr لمساحات عملك: ما فعلته كل جولة، وما ينتظرك.',
+    'الجلسات المرتبطة ومراقبات Verify وAutofix وأحدث أحداث GitHub Channel. المراقبة لا تعني قيد التشغيل.',
   'autofixPrWatches.empty':
     'لا توجد مراقبة /autofix-pr بعد. شغّل /autofix-pr <PR> في جلسة لبدء واحدة.',
   'autofixPrWatches.loadFailed': 'تعذر تحميل مراقبات طلبات السحب',
@@ -2006,6 +2089,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'الوصول إلى الملفات المحلية محجوب داخل إطار عبر مصدر مختلف. افتح Web Shell في علامة تبويب متصفح مستقلة لربط دليل.',
   'localFiles.blocker.unsupportedBrowser':
     'لا يدعم هذا المتصفح واجهة File System Access API. استخدم Chrome أو Edge لربط دليل محلي.',
+  'localFiles.blocker.mobileUnsupported':
+    'لا يستطيع هذا المتصفح المحمول ربط دليل محلي. افتح Web Shell على حاسوب مكتبي باستخدام Chrome أو Edge.',
+  'localFiles.blocker.mobileInsecureContext':
+    'هذه الصفحة ليست سياقًا آمنًا، لذا لن يمنح المتصفح حق الوصول إلى الملفات المحلية. افتح Web Shell عبر https في Chrome 132+ على Android، أو استخدم Chrome أو Edge على حاسوب مكتبي (متصفحات iOS لا تدعم الوصول إلى الأدلة).',
   'localFiles.blocker.workspaceIneligible':
     'لا تستطيع مساحة عمل هذه المحادثة استضافة دليل محلي (مساحة عمل غير موثوقة أو حية). استخدم جلسة في مساحة عمل عادية موثوقة بدلًا من ذلك.',
   'localFiles.blocker.workspaceResolving':
@@ -2082,8 +2169,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.pinnedSessions': 'المثبتة',
   'sidebar.sessionSort': 'فرز الجلسات',
   'sidebar.sessionDisplay': 'خيارات العرض',
+  'sidebar.rowLayout': 'تخطيط الجلسات',
+  'sidebar.compactRows': 'مضغوط',
+  'sidebar.detailedRows': 'مفصّل',
   'sidebar.sortBy': 'الفرز حسب',
   'sidebar.sortActivity': 'النشاط الأخير',
+  'sidebar.sortCreated': 'تاريخ الإنشاء',
   'sidebar.sortQuestion': 'آخر سؤال',
   'sidebar.workspaceFilter': 'مساحة العمل',
   'sidebar.filterAll': 'الكل',
@@ -2098,6 +2189,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.copySessionId': 'نسخ معرّف الجلسة',
   'sidebar.copySessionIdFailed': 'فشل نسخ معرّف الجلسة',
   'sidebar.sessionIdCopied': 'تم نسخ معرّف الجلسة',
+  'sidebar.copySessionLink': 'نسخ رابط الجلسة',
+  'sidebar.sessionLinkCopied': 'تم نسخ رابط الجلسة',
+  'sidebar.sessionLinkCopyFailed': 'فشل نسخ رابط الجلسة',
+  'sidebar.actionBusy': 'العملية قيد التنفيذ',
+  'sidebar.pullRequests': 'طلبات السحب',
+  'sidebar.sessionDetails': 'تفاصيل الجلسة',
   'sidebar.workspaceUntrusted': 'غير موثوقة',
   'sidebar.manageWorkspaces': 'إدارة مساحات العمل…',
   'sidebar.collapseAllWorkspaces': 'طي جميع مساحات العمل',
@@ -2310,6 +2407,14 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'بدّل إلى مساحة عمل أخرى أو أغلق الجلسة الحالية قبل الإزالة القسرية.',
   'sidebar.removeWorkspaceInProgress':
     'يقوم عميل آخر بإزالة مساحة العمل هذه بالفعل. حدّث بعد انتهاء تلك العملية.',
+  'sidebar.removeWorkspacePrimaryDisabled':
+    'لا يمكن إزالة مساحة العمل الأساسية',
+  'sidebar.removeWorkspaceStaticDisabled':
+    'لا يمكن إزالة مساحة العمل هذه أثناء التشغيل',
+  'sidebar.removeWorkspaceStartupNotice':
+    'تم تمرير مساحة العمل هذه عبر --workspace عند بدء التشغيل. ستؤدي إزالتها إلى إلغاء تحميلها فورًا واستبعادها من qwen daemon restart؛ إذا كان سكربت التشغيل الخارجي يمرر --workspace فحدّثه قبل إعادة التشغيل.',
+  'sidebar.removeWorkspaceDiscoveryRecordWarning':
+    'تمت إزالة مساحة العمل، لكن تعذّر على الخادم تحديث سجل الاكتشاف. قد تعيدها الأمر qwen daemon restart حتى يصبح السجل قابلاً للكتابة.',
   'sidebar.removeWorkspaceError': 'فشلت إزالة مساحة العمل',
   'sidebar.removeWorkspaceSessions': (v) => `الجلسات: ${v?.['count'] ?? 0}`,
   'sidebar.removeWorkspacePrompts': (v) =>
@@ -2344,6 +2449,18 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'لا يمكن تحديث هذا التثبيت من Web Shell. إرشادات التحديث:',
   'update.failed': 'تعذر إتمام التحديث. تحقق من اتصال الخدمة وأعد المحاولة.',
   'sidebar.daemonStatus': 'حالة الخدمة الخلفية',
+  'sidebar.daemonStatusSummary': (v) =>
+    `حالة الخدمة الخلفية — ${v?.['status'] ?? ''} (${arPlural(
+      v?.['count'],
+      '0 مشكلات',
+      'مشكلة واحدة',
+      'مشكلتان',
+      `${v?.['count'] ?? 0} مشكلات`,
+      `${v?.['count'] ?? 0} مشكلة`,
+      `${v?.['count'] ?? 0} مشكلة`,
+    )})`,
+  'sidebar.daemonStatusLevelOnly': (v) =>
+    `حالة الخدمة الخلفية — ${v?.['status'] ?? ''}`,
   'sidebar.scheduledTasks': 'المهام المجدولة',
   'sidebar.workflows': 'تدفقات العمل',
   'sidebar.goals': 'الأهداف',
@@ -2377,9 +2494,23 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.searchEmptyHint': 'جرّب عنوانًا مختلفًا أو عبارة من محادثة.',
   'sidebar.searchRecentEmpty': 'ستظهر جلساتك الأخيرة هنا.',
   'sidebar.searchPartialFailure': 'تعذر البحث في بعض الجلسات.',
+  'sidebar.searchStageMetadata': 'مطابقة العناوين والفروع وطلبات السحب',
+  'sidebar.searchStageContent': 'البحث في محتوى الجلسات',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} ${arPlural(v?.['total'], 'مساحات عمل', 'مساحة عمل', 'مساحتا عمل', 'مساحات عمل', 'مساحة عمل', 'مساحات عمل')}`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} ${arPlural(v?.['total'], 'ملفات', 'ملف', 'ملفين', 'ملفات', 'ملف', 'ملفات')}`,
+  'sidebar.searchStop': 'إيقاف',
+  'sidebar.searchStopped': 'تم إيقاف البحث.',
+  'sidebar.searchTimedOut':
+    'انتهت مهلة بعض مساحات العمل، لذا نتائجها غير مكتملة.',
+  'sidebar.searchTruncated': 'يتم البحث في أحدث 200 جلسة فقط لكل مساحة عمل.',
+  'sidebar.searchScopeAll': 'كل مساحات العمل',
+  'sidebar.searchScopeCurrent': 'مساحة العمل الحالية',
   'sidebar.searchNavigate': 'تنقل',
   'sidebar.searchOpen': 'فتح',
   'sidebar.rename': 'إعادة تسمية',
+  'sidebar.branch': 'تفريع المحادثة',
   'sidebar.export': 'تصدير سجل المحادثة',
   'sidebar.exportFailed': 'فشل تصدير الجلسة',
   'sidebar.delete': 'حذف',
@@ -2400,6 +2531,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.unarchiveFailed': 'فشلت استعادة الجلسة',
   'sidebar.loadFailed': 'فشل تحميل الجلسات. انقر لإعادة المحاولة.',
   'sidebar.renameFailed': 'فشلت إعادة تسمية الجلسة',
+  'sidebar.renameAiSuggest': 'إنشاء عنوان بالذكاء الاصطناعي',
+  'sidebar.renameAiSuggesting': 'جارٍ إنشاء العنوان…',
+  'sidebar.renameAiSuggestEmpty': 'لا توجد محادثة كافية لإنشاء عنوان',
+  'sidebar.renameAiSuggestTooLarge': 'المحادثة كبيرة جداً لإنشاء عنوان',
+  'sidebar.renameAiSuggestFailed': 'فشل إنشاء العنوان',
   'sidebar.deleteFailed': 'فشل حذف الجلسة',
   'sidebar.newSessionFailed': 'فشل إنشاء جلسة جديدة',
   'sidebar.switchFailed': 'فشل تبديل الجلسة',
@@ -2426,6 +2562,27 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPr': (v) => `طلب السحب #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `طلب السحب #${v?.['number'] ?? ''} (${v?.['count'] ?? 0} إجمالًا)`,
+  'autofixPr.action.start': 'مراقبة وإصلاح',
+  'autofixPr.action.startHint': (v) =>
+    `راقب طلب السحب #${v?.['number'] ?? ''} في جلسة جديدة لإصلاح إخفاقات CI ومعالجة ملاحظات المراجعة وحل تعارضات الدمج تلقائيًا`,
+  'autofixPr.action.startInSessionHint': (v) =>
+    `راقب طلب السحب #${v?.['number'] ?? ''} في هذه الجلسة لإصلاح إخفاقات CI ومعالجة ملاحظات المراجعة وحل تعارضات الدمج تلقائيًا`,
+  'autofixPr.menu.start': (v) =>
+    `راقب طلب السحب #${v?.['number'] ?? ''} وأصلحه في هذه الجلسة`,
+  'sessionWatch.short.watching': 'رصد',
+  'sessionWatch.short.fixing': 'إصلاح',
+  'sessionWatch.short.retrying': 'إعادة',
+  'sessionWatch.short.overdue': 'تأخر',
+  'sessionWatch.short.pending': 'انتظار',
+  'sessionWatch.short.unknown': 'مجهول',
+  'sessionWatch.watching': 'قيد المراقبة',
+  'sessionWatch.fixing': 'جارٍ الإصلاح',
+  'sessionWatch.retrying': 'بانتظار إعادة المحاولة',
+  'sessionWatch.needsHuman': (v) => `تدخل بشري: ${v?.['count'] ?? 0}`,
+  'sessionWatch.overdue': 'تأخر الفحص',
+  'sessionWatch.pending': 'بانتظار أول فحص',
+  'sessionWatch.unknown': 'حالة المراقبة مجهولة',
+  'sessionWatch.unavailable': 'فشل تحديث المراقبة؛ قد تكون البيانات قديمة',
   'sidebar.sessionPrStateDraft': 'مسودة',
   'sidebar.sessionPrStateMerged': 'مدمج',
   'sidebar.sessionPrStateClosed': 'مغلق',
@@ -2440,6 +2597,103 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `جارٍ تحديث PR رقم ${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': 'فشل التحديث. يتم عرض اللقطة السابقة.',
+  'sidebar.sessionPrActionsMenu': 'إجراءات PR',
+  'sidebar.sessionPrActionsMenuFor': (v) =>
+    `إجراءات PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrUpdateBranch': 'تحديث الفرع',
+  'sidebar.sessionPrUpdatingBranch': 'جارٍ التحديث…',
+  'sidebar.sessionPrUpdateBranchFor': (v) =>
+    `تحديث فرع PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrUpdateBranchConflictHint':
+    'قم بحل تعارضات الدمج محليًا أولاً',
+  'sidebar.sessionPrUpdateBranchSucceeded': 'تم تحديث الفرع.',
+  'sidebar.sessionPrUpdateBranchFailed': 'فشل تحديث الفرع.',
+  'sidebar.sessionPrUpdateBranchConfirmTitle': (v) =>
+    `تحديث فرع PR رقم ${v?.['number'] ?? ''}؟`,
+  'sidebar.sessionPrUpdateBranchConfirmDesc':
+    'سيؤدي دمج الفرع الأساسي على GitHub إلى تشغيل CI جديد وقد يُلغي الموافقات الحالية حسب قواعد المستودع.',
+  'sidebar.sessionPrUpdateBranchConfirmAction': 'تحديث الفرع',
+  'sidebar.sessionPrDismissReview': 'رفض طلب التعديل…',
+  'sidebar.sessionPrDismissReviewMenu': 'رفض طلبات التعديل…',
+  'sidebar.sessionPrDismissReviewTitle': (v) =>
+    `رفض طلبات التعديل على PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewDesc':
+    'اختر المراجعات المانعة لرفضها وأدخل سببًا يُسجّل على GitHub.',
+  'sidebar.sessionPrDismissReviewLoading': 'جارٍ تحميل المراجعات المانعة…',
+  'sidebar.sessionPrDismissReviewLoadFailed': 'تعذر تحميل المراجعات المانعة.',
+  'sidebar.sessionPrDismissReviewRetry': 'إعادة المحاولة',
+  'sidebar.sessionPrDismissReviewEmpty':
+    'لا توجد مراجعات نشطة تطلب تعديلات على هذا PR.',
+  'sidebar.sessionPrDismissReviewTerminal': 'لم يعد هذا PR مفتوحًا.',
+  'sidebar.sessionPrDismissReviewTruncated': 'عرض أحدث 50 مراجعة ذات قرار.',
+  'sidebar.sessionPrDismissReviewStaleCommit': (v) =>
+    `إيداع قديم ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewCurrentCommit': (v) =>
+    `الإيداع الحالي ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrDismissReviewActor': (v) =>
+    `التنفيذ بصفتك @${v?.['login'] ?? ''} على GitHub`,
+  'sidebar.sessionPrDismissReviewReasonLabel': 'سبب الرفض',
+  'sidebar.sessionPrDismissReviewReasonPlaceholder':
+    'اشرح سبب رفض طلب التعديل…',
+  'sidebar.sessionPrDismissReviewPresetAddressed': 'تمت المعالجة في أحدث إيداع',
+  'sidebar.sessionPrDismissReviewPresetOutdated': 'المراجعة أصبحت قديمة',
+  'sidebar.sessionPrDismissReviewPresetNonBlocking': 'لم تعد تمنع الدمج',
+  'sidebar.sessionPrDismissReviewSubmit': (v) =>
+    `رفض ${v?.['count'] ?? 0} مراجعة`,
+  'sidebar.sessionPrDismissReviewSubmitting': 'جارٍ الرفض…',
+  'sidebar.sessionPrDismissReviewSucceeded': (v) =>
+    `تم رفض ${v?.['count'] ?? 0} مراجعة.`,
+  'sidebar.sessionPrDismissReviewPartialFailed': (v) =>
+    `تم رفض ${v?.['dismissed'] ?? 0} وفشل ${v?.['failed'] ?? 0}.`,
+  'sidebar.sessionPrDismissReviewFailed': 'فشل رفض المراجعة.',
+  'sidebar.sessionPrActionCancel': 'إلغاء',
+  'sidebar.sessionPrMerge': 'دمج…',
+  'sidebar.sessionPrMergeMenu': 'دمج / دمج تلقائي…',
+  'sidebar.sessionPrMergeFor': (v) => `دمج PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeTitle': (v) => `دمج PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeDesc':
+    'اختر طريقة دمج مسموح بها في المستودع لدمج طلب السحب أو إدارة الدمج التلقائي في GitHub.',
+  'sidebar.sessionPrMergeLoading': 'جارٍ تحميل حالة دمج طلب السحب…',
+  'sidebar.sessionPrMergeLoadFailed': 'تعذر تحميل حالة الدمج.',
+  'sidebar.sessionPrMergeRetry': 'إعادة المحاولة',
+  'sidebar.sessionPrMergeTerminal': 'تم دمج طلب السحب هذا أو إغلاقه بالفعل.',
+  'sidebar.sessionPrMergeMethodLabel': 'طريقة الدمج',
+  'sidebar.sessionPrMergeMethodSquash': 'ضغط ودمج (Squash)',
+  'sidebar.sessionPrMergeMethodMerge': 'إنشاء التزام دمج (Merge)',
+  'sidebar.sessionPrMergeMethodRebase': 'إعادة أساس ودمج (Rebase)',
+  'sidebar.sessionPrMergeNoMethodsAllowed':
+    'لا توجد طرق دمج مفعّلة في إعدادات هذا المستودع.',
+  'sidebar.sessionPrMergeDraftHint':
+    'لا يمكن دمج مسودات طلبات السحب أو تفعيل الدمج التلقائي لها قبل تجهيزها للمراجعة.',
+  'sidebar.sessionPrMergeConflictHint':
+    'يحتوي طلب السحب هذا على تعارضات دمج يجب حلها قبل الدمج.',
+  'sidebar.sessionPrMergeBlockedHint':
+    'لم تكتمل قواعد الدمج أو الفحوصات بعد. قد يرفض GitHub الدمج المباشر؛ يمكنك تفعيل الدمج التلقائي بدلاً من ذلك.',
+  'sidebar.sessionPrMergeHeadLabel': (v) => `الالتزام ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrMergeCommitTitleLabel': 'عنوان الالتزام (اختياري)',
+  'sidebar.sessionPrMergeCommitTitlePlaceholder':
+    'اتركه فارغاً لاستخدام الافتراضي في GitHub',
+  'sidebar.sessionPrMergeCommitMessageLabel': 'وصف الالتزام (اختياري)',
+  'sidebar.sessionPrMergeCommitMessagePlaceholder':
+    'رسالة التزام إضافية اختيارية…',
+  'sidebar.sessionPrMergeNow': 'دمج الآن',
+  'sidebar.sessionPrMerging': 'جارٍ الدمج…',
+  'sidebar.sessionPrMergeSucceeded': 'تم دمج طلب السحب.',
+  'sidebar.sessionPrMergeFailed': 'فشل دمج طلب السحب.',
+  'sidebar.sessionPrAutoMergeEnabledBadge': (v) =>
+    v?.['method']
+      ? `الدمج التلقائي مفعّل (${v?.['method']})`
+      : 'الدمج التلقائي مفعّل',
+  'sidebar.sessionPrAutoMergeEnable': 'تفعيل الدمج التلقائي',
+  'sidebar.sessionPrAutoMergeEnabling': 'جارٍ تفعيل الدمج التلقائي…',
+  'sidebar.sessionPrAutoMergeEnabledSucceeded': 'تم تفعيل الدمج التلقائي.',
+  'sidebar.sessionPrAutoMergeEnableFailed': 'فشل تفعيل الدمج التلقائي.',
+  'sidebar.sessionPrAutoMergeDisable': 'إيقاف الدمج التلقائي',
+  'sidebar.sessionPrAutoMergeDisabling': 'جارٍ الإيقاف…',
+  'sidebar.sessionPrAutoMergeDisabledSucceeded': 'تم إيقاف الدمج التلقائي.',
+  'sidebar.sessionPrAutoMergeDisableFailed': 'فشل إيقاف الدمج التلقائي.',
+  'sidebar.sessionPrAutoMergeUnavailableHint':
+    'الدمج التلقائي غير مفعّل في إعدادات هذا المستودع.',
   'sidebar.sessionPrCiPendingCount': (v) =>
     `الفحوصات معلقة (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
@@ -2579,6 +2833,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'queue.sendNowTip':
     'أرسِل الرسائل المنتظرة الآن مع إيقاف رد النموذج الحالي ما لم يبدأ استدعاء أداة؛ تنتهي الأدوات الجارية أولًا',
   'queue.sendNowFailed': 'فشل إرسال الرسائل المنتظرة الآن',
+  'queue.dragToReorder': 'اسحب لتغيير الترتيب',
+  'queue.reorderFailed': 'تعذّر تغيير ترتيب الرسائل في قائمة الانتظار',
   'queue.footer': 'اضغط ↑ لتعديل أحدث رسالة منتظرة · Esc لمسح قائمة الانتظار',
   'queue.imageCount': (v) => `(+${v?.['count'] ?? 0} صور)`,
   'queue.fileCount': (v) => `(+${v?.['count'] ?? 0} ملفات)`,
@@ -2614,7 +2870,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'retry.none': 'لا يوجد طلب فاشل لإعادة محاولته.',
   'background.running': 'تعمل مهام في الخلفية',
   'background.processing': (v) => `جارٍ معالجة نتائج ${v?.['label'] ?? ''}`,
+  'background.peerFrom': (v) => `من جلسة أخرى (${v?.['who'] ?? ''})`,
+  'background.peerController': (v) => `وحدة تحكم (${v?.['who'] ?? ''})`,
+  'background.peerProcess': (v) => `عملية (${v?.['who'] ?? ''})`,
   'branch.failed': 'فشل تفريع الجلسة.',
+  'branch.openFailed': 'تم إنشاء الفرع. افتحه من قائمة الجلسات.',
   'branch.stale': 'لم يعد هذا الرد على مسار السجل النشط. تم تحديث النص.',
   'branch.staleRefreshFailed':
     'لم يعد هذا الرد على مسار السجل النشط، وتعذر تحديث النص. يُرجى المحاولة مرة أخرى.',
@@ -2773,6 +3033,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'local.approvalMode': 'تغيير وضع الموافقة',
   'local.auth': 'ربط مزود نماذج لغوية (LLM)',
   'auth.title': 'ربط مزود',
+  'auth.connectModel': 'ربط نموذج',
+  'auth.required': 'اربط نموذجًا قبل إرسال الرسالة.',
+  'auth.saved': 'تم حفظ إعدادات النموذج.',
   'auth.step.group': 'النوع',
   'auth.step.authorization': 'التفويض',
   'auth.step.provider': 'المزود',
@@ -2782,6 +3045,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'auth.step.apiKey': 'مفتاح API',
   'auth.step.models': 'معرّفات النماذج',
   'auth.step.advanced': 'إعدادات متقدمة',
+  'auth.format': 'تنسيق واجهة API',
+  'auth.optionalAdvanced': 'إعدادات متقدمة (اختيارية)',
+  'auth.reviewConfig': 'مراجعة الإعدادات',
   'auth.protocol.openai': 'متوافق مع OpenAI',
   'auth.protocol.openaiDesc': 'تنسيق OpenAI API القياسي (الأكثر شيوعًا)',
   'auth.protocol.anthropic': 'متوافق مع Anthropic',
@@ -2791,7 +3057,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'لا يمكن أن يكون مفتاح API فارغًا.',
-  'auth.baseUrlInvalid': 'يجب أن يبدأ الرابط الأساسي بـ http:// أو https://.',
+  'auth.baseUrlInvalid':
+    'أدخل رابط HTTP أو HTTPS صالحًا بدون اسم مستخدم أو كلمة مرور.',
   'auth.baseUrlPrompt': 'أدخل نقطة نهاية API لهذا البروتوكول.',
   'auth.baseUrlRequired': 'لا يمكن أن يكون الرابط الأساسي فارغًا.',
   'auth.documentation': 'الوثائق',
@@ -2854,9 +3121,24 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'local.goal': 'تعيين هدف ومواصلة العمل حتى يتحقق',
   'local.recap': 'توليد ملخص للجلسة',
   'recap.label': 'ملخص الجلسة',
+  'recap.title': 'ملخص الجولة السابقة',
+  'recap.lastTurn': 'بداية الجولة الأخيرة',
+  'recap.dismiss': 'إغلاق ملخص الجلسة',
+  'recap.regenerate': 'إعادة توليد ملخص الجلسة',
   'recap.loading': 'جارٍ توليد الملخص...',
   'recap.empty': 'لا يوجد سياق محادثة كافٍ لتوليد ملخص بعد.',
   'recap.failed': 'فشل توليد الملخص',
+  'recap.unavailable': 'لا يتوفر ملخص.',
+  'recap.goal': 'الهدف (الطلب)',
+  'recap.done': 'تم إنجازه',
+  'recap.blocked': 'العوائق',
+  'recap.next': 'الخطوة التالية',
+  'recap.request': 'عرض الطلب',
+  'recap.answer': 'عرض الرد',
+  'recap.draft': 'إضافة الخطوة التالية إلى المسودة',
+  'recap.sourceMissing': 'المصدر لم يعد متاحًا. أعد تشغيل ‎/recap.',
+  'recap.draftBlocked':
+    'لم تتغير المسودة. تحقق من المصدر واستخدم حقل رسالة فارغًا.',
   'rewind.action': 'إرجاع',
   'rewind.confirm': 'تأكيد الإرجاع',
   'rewind.empty': 'لا تتوفر لقطات إرجاع لهذه الجلسة.',
@@ -3345,16 +3627,26 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.unavailable': 'النماذج غير متاحة؛ سيُستخدم افتراضي الخدمة الخلفية.',
   'model.none': 'لا توجد نماذج متاحة',
   'model.select': 'اختيار النموذج',
+  'model.favorites': 'المفضلة',
+  'model.recent': 'المستخدمة مؤخرًا',
+  'model.pin': 'إضافة إلى المفضلة',
+  'model.unpin': 'إزالة من المفضلة',
+  'model.shortcuts': 'اختصارات النماذج',
   'model.section': 'النموذج',
+  'model.search': 'البحث عن النماذج',
   'reasoning.options': 'الخيارات',
   'reasoning.thinking': 'التفكير',
   'reasoning.thinkingOff': 'إيقاف التفكير',
   'reasoning.effort': 'الجهد',
+  'reasoning.effort.none': 'إيقاف',
+  'reasoning.effort.default': 'تشغيل',
   'reasoning.effort.low': 'منخفض',
   'reasoning.effort.medium': 'متوسط',
   'reasoning.effort.high': 'مرتفع',
   'reasoning.effort.xhigh': 'فائق الارتفاع',
   'reasoning.effort.max': 'الأقصى',
+  'reasoning.effort.hint':
+    'فعّل التفكير الموسع قبل الإجابة. اختر «إيقاف» للحصول على ردود أسرع.',
   'reasoning.updateFailed': 'فشل تحديث خيارات الاستدلال',
   'model.setFast': 'تعيين النموذج السريع',
   'model.setVoice': 'تعيين نموذج الصوت',
@@ -3548,8 +3840,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'contextUsage.refresh': 'تحديث',
   'contextUsage.compress': 'ضغط السياق',
   'contextUsage.compressed': 'اكتمل الضغط. تم تحديث استخدام السياق.',
-  'contextUsage.compressedUnknown':
-    'اكتمل الضغط. سيُرصَد استخدام السياق في الدور التالي.',
+  'contextUsage.compressedUnknown': 'اكتمل الضغط. تم تحديث استخدام السياق.',
   'managed.compression.unconfirmed':
     'الضغط غير مؤكد. تحقق من حالته قبل المتابعة.',
   'managed.compression.recoveryBlocked': 'الضغط بانتظار الاسترداد.',
@@ -3591,6 +3882,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'trajectory.turnPartial': (v) => `الدور ${v?.['index'] ?? 0} (متابعة)`,
   'trajectory.turnSummary': (v) =>
     `${arPlural(v?.['requests'], '0 طلبات', 'طلب واحد', 'طلبان', `${v?.['requests']} طلبات`, `${v?.['requests']} طلبًا`, `${v?.['requests']} طلب`)} · ${arPlural(v?.['tools'], '0 أدوات', 'أداة واحدة', 'أداتان', `${v?.['tools']} أدوات`, `${v?.['tools']} أداة`, `${v?.['tools']} أداة`)} · إجمالي النموذج الرئيسي ${v?.['duration'] ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${arPlural(v?.['tools'], '0 أدوات', 'أداة واحدة', 'أداتان', `${v?.['tools']} أدوات`, `${v?.['tools']} أداة`, `${v?.['tools']} أداة`)} · إجمالي النموذج الرئيسي ${v?.['duration'] ?? ''}`,
   'trajectory.request': 'طلب النموذج',
   'trajectory.requestFailed': 'فشل الطلب',
   'trajectory.toolFailed': 'فشلت الأداة',
@@ -3816,6 +4109,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'environment.history': 'سجل الإيداعات',
   'environment.agents': 'الوكلاء الفرعيون',
   'environment.unnamedAgent': (v) => `وكيل (${v?.['index'] ?? 0})`,
+  'environment.subSessions': 'الجلسات الفرعية',
   'workflow.open': 'فتح سير عمل الوكيل',
   'workflow.mainAgent': 'الوكيل الرئيسي',
   'workflow.empty': 'لا يوجد وكلاء فرعيون في سير العمل هذا',
@@ -3920,10 +4214,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'tool.collapse': '▲ طي',
   'toolGroup.moreKinds': (v) => ` +${v?.['count'] ?? 0}`,
   'sessionsOverview.current': 'الحالية',
-  'sessionsOverview.empty': 'لا توجد جلسات بعد',
+  'sessionsOverview.empty': 'أرسل رسالة لبدء جلسة وتابع حالتها هنا.',
+  'changeOverview.emptyUncommitted':
+    'بعد تعديل ملف في مساحة العمل، حدّث القائمة لرؤية التغييرات غير الملتزم بها.',
   'sessionsOverview.loadFailed': 'فشل تحميل الجلسات',
   'sessionsOverview.loading': 'جارٍ تحميل الجلسات…',
-  'sessionsOverview.noData': 'لا توجد بيانات',
+  'sessionsOverview.noData': 'لا توجد جلسات مطابقة',
   'sessionsOverview.openInSplit': 'فتح في العرض المقسم',
   'sessionsOverview.openInSplitHint':
     'عرض الجلسات المحددة جنبًا إلى جنب في هذه النافذة',
@@ -4379,6 +4675,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channels.editor.field.github.prCommentWatch': 'مراقبة تعليقات PR',
   'channels.editor.field.github.prCommentWatch.description':
     'استطلع تعليقات المحادثة والمراجعة المضمّنة من نفس الحساب على طلبات السحب المرتبطة وسلّم كل تعليق جديد إلى كل جلسة مرتبطة لم تنشره. مفعّل افتراضيًا؛ أوقفه للتعطيل. يتطلب "التسليم إلى الجلسات المرتبطة بـ PR".',
+  'channels.editor.field.github.trustedCiBotLogin':
+    'اسم مستخدم روبوت CI الموثوق',
+  'channels.editor.field.github.trustedCiBotLogin.description':
+    'اختياري: اسم مستخدم GitHub لروبوت دورية فشل CI الموثوق. عند التعيين مع "التسليم إلى الجلسات المرتبطة بـ PR"، تشارك إشعارات فشل CI الموثّقة إيصال إزالة التكرار الخاص مع مراقبات PR للخدمة الخلفية.',
   'channels.editor.field.github.prWatchEvents': 'أحداث مراقبة PR',
   'channels.editor.field.github.prWatchEvents.description':
     'مهجور. تكتشف الخدمة الخلفية الآن تحولات حالة PR: هيّئ serve.sessionPrWatch في إعدادات الخدمة الخلفية. ولإصدار فرعي واحد يُقبل المفتاح ويُقرأ كاسم مستعار لكل مضيف لطلبات السحب على مضيف الويب لهذه القناة بينما يكون ذلك الإعداد غير معيّن و"التسليم إلى الجلسات المرتبطة بـ PR" قيد التشغيل.',
@@ -4671,13 +4971,21 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localControl.disabledHint':
     'التحكم المحلي متوقف. فعّله من الإعدادات لإقران هاتف على الشبكة نفسها.',
   'localControl.openSettings': 'فتح الإعدادات',
+  'localControl.guide': 'إعداد HTTPS والإضافة إلى الشاشة الرئيسية',
   'welcome.changeModel': '(/model للتغيير)',
   'welcome.defaultModel': 'نموذج غير معروف',
   'welcome.exitShellForSuggestion':
     'اخرج من وضع سطر الأوامر لاستخدام مهمة مقترحة.',
   'welcome.modeHint': 'Shift+Tab أو /approval-mode',
+  'welcome.placeholder': 'صِف المهمة أو استخدم @ للإشارة إلى ملف',
   'welcome.prompt': 'ما الذي تود فعله؟',
   'welcome.taskSuggestions': 'اقتراحات المهام',
+  'welcome.explore': 'استكشف المشروع',
+  'welcome.explorePrompt':
+    'اشرح هدف المشروع ودور ملفاته الرئيسية دون تعديل أي ملف.',
+  'welcome.run': 'طريقة التشغيل',
+  'welcome.runPrompt':
+    'راجع وثائق المشروع وإعداداته واشرح كيفية تشغيله محليًا دون تنفيذ أوامر أو تعديل ملفات.',
   'welcome.titlePrefix': 'مرحبًا بك في',
   'welcome.tipLabel': 'نصائح:',
 
@@ -4903,4 +5211,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تجاهل المسودة؛ الإبقاء على الإصدارات المحفوظة',
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `قيمة الحقل الحالية · ${v.column}` : 'قيمة الحقل الحالية',
 };

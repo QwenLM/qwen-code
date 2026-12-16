@@ -17,12 +17,15 @@ import {
   parseAllowOriginPatterns,
 } from './auth.js';
 import {
+  forwardManagedAcpUpgrade,
   forwardManagedTerminalUpgrade,
+  isManagedAcpUpgradeRequest,
   isManagedTerminalUpgradePath,
   mountManagedLocalWeb,
 } from './managed-local-web.js';
 import { resolveServeToken } from './serve-token.js';
 import { isLoopbackAddress } from './loopback-binds.js';
+import { mountLazyRoutes } from './server/lazy-route.js';
 import {
   installRemoteSelfOriginMiddleware,
   installSelfOriginStripMiddleware,
@@ -157,6 +160,13 @@ export async function runManagedWebServe(
   app.use(bearerAuth(token));
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));
   app.get('/capabilities', (_req, res) => res.json({ mode: 'managed' }));
+  // Same authenticated lazy route as the daemon: the Managed Web Shell runs
+  // the interactive transcript, so remote markdown images relay here too.
+  mountLazyRoutes(app, {
+    match: (req) => /^\/image-proxy\/?$/i.test(req.path),
+    register: async (r) =>
+      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r),
+  });
   mountManagedLocalWeb(app, {
     javaUrl: config.apiUrl,
     signingKey,
@@ -184,6 +194,8 @@ export async function runManagedWebServe(
         head,
         upgradedSockets,
       );
+    } else if (isManagedAcpUpgradeRequest(request, true)) {
+      forwardManagedAcpUpgrade(java, request, socket, head, upgradedSockets);
     } else {
       socket.destroy();
     }

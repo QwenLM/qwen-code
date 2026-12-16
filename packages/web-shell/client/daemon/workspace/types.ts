@@ -15,6 +15,7 @@ import type {
   DaemonAuthStatusSnapshot,
   DaemonSubscriptionActivation,
   DaemonCapabilities,
+  DaemonSessionPrActivity,
   DaemonChannelDelivery,
   DaemonChannelEvent,
   DaemonChannelEventsQuery,
@@ -113,7 +114,9 @@ import type {
   DaemonSessionExportFormat,
   DaemonSessionExportResult,
   DaemonStatusReport,
+  DaemonStatusHealthReport,
   DaemonStatusReportDetail,
+  DaemonStatusRequestOptions,
   DaemonUsageDashboard,
   DaemonUsageRange,
   DaemonWriteMemoryRequest,
@@ -165,7 +168,7 @@ export interface DaemonWorkspaceProviderProps {
    * blocking subsequent live refreshes.
    */
   initialCapabilities?: DaemonInitialCapabilities;
-  sessionAdapter?: import('../session/session-adapter.js').WebShellSessionAdapter;
+  sessionAdapter?: import('../session/session-adapter.js').SessionAdapter;
   /**
    * Optional pluggable transport forwarded to `DaemonClient`. When
    * omitted the client uses the default REST+SSE transport.
@@ -387,6 +390,13 @@ export interface DaemonScheduledTaskGateStatus {
 }
 
 export interface DaemonScheduledTask {
+  lifecycle?: {
+    role: 'fix' | 'verify';
+    repo: string;
+    pr: number;
+    revision: string;
+    state?: 'active' | 'paused' | 'closed' | 'merged';
+  };
   id: string;
   name: string | null;
   cron: string;
@@ -527,6 +537,10 @@ export interface DaemonGoalList {
  * lists it (`GET /autofix-pr/watches`, advertised as `autofix_pr_watches`).
  */
 export interface DaemonAutofixPrWatch {
+  activity?: {
+    events: Array<{ kind: string; at: string }>;
+    lastFix?: { kind: string; at: string };
+  };
   pr: number;
   /** `<owner>/<repo>`. */
   repo: string;
@@ -765,13 +779,19 @@ export interface DaemonWorkspaceActions
 
   // Daemon status (read-only)
   loadDaemonStatus(
+    detail: 'health',
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusHealthReport>;
+  loadDaemonStatus(
     detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusReport>;
 
   // Token-usage dashboard (read-only)
   loadUsageDashboard(opts?: {
     range?: DaemonUsageRange;
     heatmapDays?: number;
+    refresh?: boolean;
   }): Promise<DaemonUsageDashboard>;
 
   // Skills
@@ -870,6 +890,11 @@ export interface DaemonWorkspaceActions
   // every trusted workspace and threads each task's `workspaceId` back into the
   // mutations.
   listScheduledTasks(workspaceId?: string): Promise<DaemonScheduledTask[]>;
+  changePrLifecycle?(
+    task: DaemonScheduledTask,
+    action: 'link' | 'pause' | 'resume' | 'stop',
+    workspaceId?: string,
+  ): Promise<void>;
   createScheduledTask(
     req: DaemonCreateScheduledTaskRequest,
     workspaceId?: string,
@@ -903,6 +928,17 @@ export interface DaemonWorkspaceActions
   /** The `/autofix-pr` watches of a workspace's clone; `workspaceId` as for
    * `listScheduledTasks`. Only to a daemon advertising `autofix_pr_watches`. */
   listAutofixPrWatches(workspaceId?: string): Promise<DaemonAutofixPrWatchList>;
+  listPrLinks?(cwd: string): Promise<{
+    links: Array<{
+      url: string;
+      sessionId: string;
+      kind: 'binding' | 'verify';
+      role?: 'review' | 'verify' | 'fix';
+      activity?: DaemonSessionPrActivity;
+    }>;
+    partial: boolean;
+    journal?: DaemonChannelEventsSnapshot;
+  }>;
 
   /** Batch `/autofix-pr` watches across multiple registered workspaces in one
    * request (`POST /autofix-pr/watches`, advertised as `autofix_pr_watches_batch`). */

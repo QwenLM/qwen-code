@@ -40,6 +40,7 @@ import { escapeXml } from '../utils/xml.js';
 const debugLogger = createDebugLogger('BACKGROUND_SHELLS');
 const MAX_NOTIFICATION_MODEL_COMMAND_LENGTH = 500;
 export const MAX_NOTIFICATION_OUTPUT_TAIL_BYTES = 8192;
+export const MAX_RUNTIME_OUTPUT_TAIL_BYTES = 64 * 1024;
 
 function stripOutputControlChars(text: string): string {
   let out = '';
@@ -77,7 +78,18 @@ export type BackgroundShellOutputTail =
  */
 export function readBackgroundShellOutputTail(
   outputFile: string,
+  options?: { maxBytes?: number },
 ): BackgroundShellOutputTail {
+  const requestedMaxBytes = options?.maxBytes;
+  const maxBytes =
+    typeof requestedMaxBytes === 'number' &&
+    Number.isFinite(requestedMaxBytes) &&
+    requestedMaxBytes > 0
+      ? Math.min(
+          MAX_RUNTIME_OUTPUT_TAIL_BYTES,
+          Math.max(1, Math.floor(requestedMaxBytes)),
+        )
+      : MAX_NOTIFICATION_OUTPUT_TAIL_BYTES;
   let fd: number | undefined;
   try {
     // O_NOFOLLOW (or the compensating identity check where the flag does
@@ -88,7 +100,7 @@ export function readBackgroundShellOutputTail(
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size <= 0) return undefined;
 
-    const length = Math.min(stat.size, MAX_NOTIFICATION_OUTPUT_TAIL_BYTES);
+    const length = Math.min(stat.size, maxBytes);
     const start = stat.size - length;
     const buffer = Buffer.allocUnsafe(length);
     const bytesRead = fs.readSync(fd, buffer, 0, length, start);

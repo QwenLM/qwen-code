@@ -45,8 +45,11 @@ import { ApprovalMode } from '../config/approval-mode.js';
 import type { Config, SubSessionWorkspaceBinding } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
+  isValidSubSessionBaseRef,
+  MAX_SUB_SESSION_DEPENDENCIES,
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
+  mergeSubSessionDependencies,
 } from './sub-session-constants.js';
 import { remoteSessionMarkdownLink } from './remote-session-link.js';
 import {
@@ -59,6 +62,10 @@ export { MAX_SUB_SESSION_PROMPT_CHARS } from './sub-session-constants.js';
 export interface CreateSubSessionParams {
   prompt: string;
   completion?: 'sent' | 'first-turn';
+  isolation?: 'worktree';
+  baseSessionId?: string;
+  baseRef?: string;
+  dependsOnSessionIds?: string[];
   model?: string;
   name?: string;
   workspace?: string;
@@ -463,6 +470,18 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
               return spawner({
                 prompt,
                 completion,
+                ...(this.params.isolation
+                  ? { isolation: this.params.isolation }
+                  : {}),
+                ...(this.params.baseSessionId
+                  ? { baseSessionId: this.params.baseSessionId }
+                  : {}),
+                ...(this.params.baseRef
+                  ? { baseRef: this.params.baseRef }
+                  : {}),
+                ...(this.params.dependsOnSessionIds
+                  ? { dependsOnSessionIds: this.params.dependsOnSessionIds }
+                  : {}),
                 ...(this.params.model ? { model: this.params.model } : {}),
                 ...(this.params.name ? { name: this.params.name } : {}),
                 ...(this.params.workspace !== undefined
@@ -511,8 +530,11 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
         : '';
       // A session on another daemon links by its workspace binding there.
       const daemon = this.params.daemon;
+      const location = res.worktreePath
+        ? ` (workspace: ${JSON.stringify(res.workspaceCwd)}, worktree: ${JSON.stringify(res.worktreePath)})`
+        : '';
       const sessionLink = !daemon
-        ? `[${res.sessionId.slice(0, 8)}](qwen-session://${res.sessionId}${workspaceQuery})`
+        ? `[${res.sessionId.slice(0, 8)}](qwen-session://${res.sessionId}${workspaceQuery})${location}`
         : `${
             this.destination
               ? remoteSessionMarkdownLink({
@@ -534,6 +556,8 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
             'live-only — it will not survive a daemon restart.'
           : '';
 
+      const taskId = res.taskId ?? (followUp ? undefined : res.sessionId);
+      const taskLine = taskId ? `\ntaskId: ${taskId}` : '';
       if (completion === 'sent') {
         // Fire-and-forget: report the id; the caller did not wait for a result.
         return {
@@ -543,7 +567,7 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
               ? 'accepted the prompt into its queue. '
               : 'created and the prompt was dispatched. ') +
             'It runs independently — this call did not wait for a ' +
-            `result.${parentWarning}`,
+            `result.${parentWarning}${taskLine}`,
           returnDisplay: `${sessionLink} ${followUp ? 'queued' : 'started'}`,
         };
       }
@@ -554,8 +578,9 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
             (followUp
               ? `Timed out waiting for ${sessionLink}. The original prompt may still be queued or running.`
               : `Timed out waiting for the first turn of ${sessionLink}. It may still be running.`) +
-            (res.result ? `\n\nPartial output:\n\n${res.result}` : '') +
-            parentWarning,
+            parentWarning +
+            taskLine +
+            (res.result ? `\n\nPartial output:\n\n${res.result}` : ''),
           returnDisplay: `${sessionLink} timed out`,
         };
       }
@@ -568,7 +593,7 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
           : `Sub-session ${sessionLink} completed its ` +
             `${followUp ? 'turn' : 'first turn'} but produced no text output.`;
       return {
-        llmContent: `Sub-session ${sessionLink} ${followUp ? 'result' : 'first-turn result'}${stop}:\n\n${body}${parentWarning}`,
+        llmContent: `Sub-session ${sessionLink} ${followUp ? 'result' : 'first-turn result'}${stop}:${taskLine}\n\n${body}${parentWarning}`,
         returnDisplay: `${sessionLink} completed${stop}`,
       };
     } catch (error) {
@@ -613,7 +638,8 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
         'when you follow one up, you are told when it finishes, with its ' +
         'result. That result comes back on its own, so do not ask the ' +
         'sub-session to report back (for example with send_message).\n\n' +
-        '## Another workspace\n' +
+        '## Workspace and isolation\n' +
+        'Omit `workspace` to inherit the current workspace. Use `isolation: "worktree"` for parallel edits, not another workspace. Only select another workspace at the user’s explicit request.\n' +
         'Set `workspace` to run the sub-session in another workspace ' +
         "registered with this daemon, with that workspace's own instructions, " +
         'skills and settings. A selector for the current workspace follows ' +
@@ -624,18 +650,31 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
         'Both workspaces must be trusted; an unknown name is refused with ' +
         'the list of workspaces you can use.' +
         '\n\n' +
+        '## Stacked worktrees\n' +
+        'With `isolation: "worktree"`, set `baseSessionId` to stack on another ' +
+        "session in this workspace: the new checkout starts at that session's " +
+        'committed HEAD (never its uncommitted edits) and records its branch ' +
+        'as the base, so the change overview shows only the new work. Or set ' +
+        '`baseRef` to start from an existing branch, tag or commit. The two ' +
+        'are mutually exclusive, and an unresolvable base is refused rather ' +
+        'than silently falling back to the parent HEAD.\n' +
+        '`dependsOnSessionIds` records read-only stack metadata for the ' +
+        'session list; `baseSessionId` is merged into it. It does not order ' +
+        'or block execution — the parent session coordinates that itself.' +
+        '\n\n' +
         '## Another daemon\n' +
         'Set `daemon` to the name of a daemon the operator linked, and ' +
         '`workspace` to a workspace on it, to run the sub-session there ' +
         "under that daemon's own runtime. The same approval rules apply. " +
-        'An unknown name is refused with the linked names. Not combinable ' +
-        'with `sessionId`.' +
+        'To continue a sub-session started here through the same link, ' +
+        'include its `sessionId` with the same `daemon` and `workspace`.' +
         '\n\n' +
         '## Following up\n' +
         'Set `sessionId` to send the prompt to an existing session instead ' +
-        "of creating a new one; it keeps that session's context. Any session " +
-        'but this one can be named. The destination must support follow-ups ' +
-        'and have a compatible approval mode. Also set `workspace` if it is ' +
+        "of creating a new one. It keeps that session's context. On this " +
+        'daemon you can name any other active session. The destination must ' +
+        'support follow-ups and have a compatible approval mode. ' +
+        'Also set `workspace` if it is ' +
         'in another workspace.',
       Kind.Other,
       {
@@ -658,8 +697,9 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
           model: {
             type: 'string',
             description:
-              'Optional model service id for the sub-session. Omit to use the ' +
-              'default model. Must be a non-empty string of at most ' +
+              'Optional model service id. Omit to inherit the current model and reasoning effort ' +
+              'in this workspace (including worktrees), or use the destination defaults ' +
+              'in another workspace or daemon. Must be a non-empty string of at most ' +
               `${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control ` +
               'characters; the daemon rejects the call otherwise.',
           },
@@ -668,12 +708,32 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
             description:
               'Optional display name for the sub-session in the session list.',
           },
+          isolation: {
+            type: 'string',
+            enum: ['worktree'],
+            description:
+              'New local session only. Create a separate Git checkout from the parent HEAD without uncommitted edits. Omit workspace, daemon and sessionId. Not a filesystem sandbox.',
+          },
+          baseSessionId: {
+            type: 'string',
+            description:
+              'Stack on another session in this workspace: create the worktree at that session\'s committed HEAD and record its branch as the base, so the change overview shows only this session\'s own work. Requires isolation: "worktree". Mutually exclusive with baseRef. The session must be in this workspace with a live Git checkout; it is never resumed or modified.',
+          },
+          baseRef: {
+            type: 'string',
+            description:
+              'Create the worktree at an existing Git revision in this workspace (branch, tag, commit SHA, or an ancestor selector such as HEAD~1). Requires isolation: "worktree". Mutually exclusive with baseSessionId. It must resolve to exactly one commit — no ranges, reflog selectors or options.',
+          },
+          dependsOnSessionIds: {
+            type: 'array',
+            items: { type: 'string' },
+            maxItems: MAX_SUB_SESSION_DEPENDENCIES,
+            description: `Read-only stack metadata: up to ${MAX_SUB_SESSION_DEPENDENCIES} session ids this one builds on, shown in the session list. Requires isolation: "worktree". baseSessionId is merged in automatically. It does NOT schedule, block or order execution; the parent session coordinates that itself.`,
+          },
           workspace: {
             type: 'string',
             description:
-              'Optional absolute path or id of another workspace registered ' +
-              'with this daemon to run the sub-session in. Omit to use the ' +
-              'current workspace.',
+              'Registered absolute path or ID only for user-requested cross-workspace work. Omit by default. Not for isolation.',
           },
           daemon: {
             type: 'string',
@@ -728,6 +788,52 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
       return `Parameter "model" must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters.`;
     }
     if (
+      params.isolation !== undefined &&
+      (params.isolation !== 'worktree' ||
+        params.workspace !== undefined ||
+        params.daemon !== undefined ||
+        params.sessionId !== undefined)
+    ) {
+      return 'Use isolation: "worktree" without workspace, daemon or sessionId.';
+    }
+    if (params.baseSessionId !== undefined && params.baseRef !== undefined) {
+      return 'Parameters "baseSessionId" and "baseRef" are mutually exclusive.';
+    }
+    if (
+      (params.baseSessionId !== undefined ||
+        params.baseRef !== undefined ||
+        params.dependsOnSessionIds !== undefined) &&
+      params.isolation !== 'worktree'
+    ) {
+      return 'Parameters "baseSessionId", "baseRef" and "dependsOnSessionIds" require isolation: "worktree".';
+    }
+    if (
+      params.baseSessionId !== undefined &&
+      !isValidCronTaskRoutingId(params.baseSessionId)
+    ) {
+      return `Parameter "baseSessionId" must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters.`;
+    }
+    if (
+      params.baseRef !== undefined &&
+      !isValidSubSessionBaseRef(params.baseRef)
+    ) {
+      return 'Parameter "baseRef" must be a single Git ref or commit SHA: no leading "-", no whitespace or control characters, and no "..", "@{" or "\\".';
+    }
+    if (params.dependsOnSessionIds !== undefined) {
+      const ids = params.dependsOnSessionIds;
+      if (
+        !Array.isArray(ids) ||
+        ids.length === 0 ||
+        !ids.every((id) => isValidCronTaskRoutingId(id))
+      ) {
+        return `Parameter "dependsOnSessionIds" must be a non-empty array of at most ${MAX_SUB_SESSION_DEPENDENCIES} session ids, each a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters.`;
+      }
+      const merged = mergeSubSessionDependencies(ids, params.baseSessionId);
+      if (merged && merged.length > MAX_SUB_SESSION_DEPENDENCIES) {
+        return `Parameter "dependsOnSessionIds" plus "baseSessionId" exceeds the ${MAX_SUB_SESSION_DEPENDENCIES}-dependency limit after deduplication.`;
+      }
+    }
+    if (
       params.workspace !== undefined &&
       !isValidWorkspaceSelector(params.workspace)
     ) {
@@ -739,9 +845,6 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
       }
       if (params.workspace === undefined) {
         return 'Parameter "daemon" requires "workspace", a workspace on that daemon.';
-      }
-      if (params.sessionId !== undefined) {
-        return 'Parameter "daemon" cannot be combined with "sessionId".';
       }
     }
     if (
@@ -772,6 +875,12 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
       prompt: params.prompt,
       completion: params.completion ?? 'first-turn',
       ...(params.model ? { model: params.model } : {}),
+      ...(params.isolation ? { isolation: params.isolation } : {}),
+      ...(params.baseSessionId ? { baseSessionId: params.baseSessionId } : {}),
+      ...(params.baseRef ? { baseRef: params.baseRef } : {}),
+      ...(params.dependsOnSessionIds
+        ? { dependsOnSessionIds: params.dependsOnSessionIds }
+        : {}),
       ...(params.workspace ? { workspace: params.workspace } : {}),
       ...(params.daemon ? { daemon: params.daemon } : {}),
       ...(params.sessionId ? { sessionId: params.sessionId } : {}),

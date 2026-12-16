@@ -58,7 +58,7 @@
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: var(--web-shell-text-base, 14px);
   line-height: 1.5;
   overflow: hidden;
 }
@@ -461,8 +461,17 @@
 /* iOS overlays its software keyboard without resizing the layout viewport.
    Keep both the centered welcome composer and the bottom-anchored session
    composer inside the visible viewport reported by visualViewport. */
-.app[data-compact-sidebar] .chatPane {
+.app[data-compact-sidebar] .chatPane,
+.app[data-visual-viewport-occluded] .chatPane {
   padding-bottom: var(--web-shell-visual-viewport-inset-bottom, 0px);
+}
+
+/* ManagedSessionsPage renders an inner .chatPane inside App's outer .chatPane
+   in the unified shell. Clear the inset on nested .chatPane descendants so the
+   keyboard occlusion height is only subtracted once. */
+.app[data-compact-sidebar] .chatPane .chatPane,
+.app[data-visual-viewport-occluded] .chatPane .chatPane {
+  padding-bottom: 0;
 }
 
 /* The reservation above shrinks the box that vertically centres the welcome
@@ -498,9 +507,9 @@
   --primary: #fafafa;
   --primary-foreground: #0a0a0b;
   --secondary: #1e1e1e;
-  --secondary-foreground: #a3a3a5;
+  --secondary-foreground: #bcc0ca;
   --muted: #161616;
-  --muted-foreground: #808598;
+  --muted-foreground: #99a0b4;
   --accent: #1e1e1e;
   --accent-foreground: #fafafa;
   --border: #2a2a2a;
@@ -523,7 +532,7 @@
   --agent-purple-600: #9a7cff;
   --agent-purple-shadow: 0 0 40px rgba(119, 85, 254, 0.28);
   --agent-gray-200: #2a2d34;
-  --agent-gray-500: #808598;
+  --agent-gray-500: #99a0b4;
   --agent-gray-800: #3b3f49;
   --success-color: #48bb78;
   --warning-color: #ecc94b;
@@ -546,8 +555,8 @@
   --chat-editor-bg-tertiary: #1e1e1e;
   --chat-editor-border-color: #2a2a2a;
   --chat-editor-text-primary: #e4e4e4;
-  --chat-editor-text-secondary: #a0a0a0;
-  --chat-editor-text-dimmed: #666;
+  --chat-editor-text-secondary: #bcc0ca;
+  --chat-editor-text-dimmed: #a1a6b4;
   --chat-editor-accent-color: #4a9eff;
   --chat-editor-selection-bg: #3d5a7a;
   --chat-editor-selection-color: #ffffff;
@@ -562,31 +571,39 @@
 }
 
 .themeLight {
-  --background: #ffffff;
-  --foreground: #0a0a0b;
+  --background: #f8f9fb;
+  --foreground: #24272e;
   --card: #ffffff;
-  --card-foreground: #0a0a0b;
-  --table-section-bg: #f3f4f6;
+  --card-foreground: #24272e;
+  /* Expanded tool cards wrap a --secondary code block; a --secondary card on
+     the gray canvas would leave that nested surface with no tonal step. */
+  --tool-card-bg: var(--card);
+  --table-section-bg: #eef1f5;
   --popover: #ffffff;
-  --popover-foreground: #0a0a0b;
+  --popover-foreground: #24272e;
   --primary: #151517;
   --primary-foreground: #fafafa;
-  --secondary: #f3f3f5;
-  --secondary-foreground: #747476;
-  --muted: #f3f3f5;
-  --muted-foreground: #a3a3a5;
-  --accent: #f3f3f5;
-  --accent-foreground: #151517;
-  --border: #e3e4e6;
-  --ring: #a3a3a5;
-  --sidebar-background: #fafafa;
-  --sidebar-foreground: #0a0a0b;
+  --secondary: #eef1f5;
+  --secondary-foreground: #505765;
+  --session-detail-foreground: color-mix(
+    in srgb,
+    var(--secondary-foreground) 90%,
+    var(--foreground)
+  );
+  --muted: #eef1f5;
+  --muted-foreground: #595e69;
+  --accent: #e7ebf1;
+  --accent-foreground: #24272e;
+  --border: #e0e4ea;
+  --ring: #657285;
+  --sidebar-background: #f1f3f6;
+  --sidebar-foreground: #303541;
   --sidebar-primary: #151517;
   --sidebar-primary-foreground: #fafafa;
-  --sidebar-accent: #f3f3f5;
-  --sidebar-accent-foreground: #151517;
-  --sidebar-border: #e3e4e6;
-  --sidebar-ring: #a3a3a5;
+  --sidebar-accent: #e2e7ef;
+  --sidebar-accent-foreground: #24272e;
+  --sidebar-border: #e0e4ea;
+  --sidebar-ring: #657285;
   --agent-blue-500: #0033ff;
   --agent-blue-400: #335cff;
   --agent-blue-300: #6785ff;
@@ -596,11 +613,11 @@
   --agent-purple-400: #bcacfe;
   --agent-purple-600: #7755fe;
   --agent-purple-shadow: 0 0 40px rgba(203, 207, 254, 0.45);
-  --agent-gray-200: #d4d7e2;
-  --agent-gray-500: #808598;
+  --agent-gray-200: #cdd3dd;
+  --agent-gray-500: #595e69;
   --agent-gray-800: #3b3f49;
   --success-color: #1f7a3a;
-  --warning-color: #9a6a00;
+  --warning-color: #8a5a00;
   --error-color: #c0362c;
   --streaming-label-color: #7b4ab8;
   --agent-logo-gradient: linear-gradient(
@@ -609,27 +626,28 @@
     #6d44e8 55%,
     #7c3aed 100%
   );
-  --subtle-bg: rgba(32, 31, 25, 0.05);
-  --subtle-bg-strong: rgba(32, 31, 25, 0.08);
-  --success-bg: rgba(31, 122, 58, 0.11);
-  --warning-bg: rgba(154, 106, 0, 0.1);
-  --warning-border: rgba(154, 106, 0, 0.24);
+  --subtle-bg: rgba(36, 39, 46, 0.05);
+  --subtle-bg-strong: rgba(36, 39, 46, 0.08);
+  --success-bg: rgba(31, 122, 58, 0.07);
+  --warning-bg: rgba(138, 90, 0, 0.1);
+  --warning-border: rgba(138, 90, 0, 0.24);
   --error-bg: rgba(192, 54, 44, 0.1);
   --error-border: rgba(192, 54, 44, 0.24);
-  --chat-editor-bg-primary: var(--background);
-  --chat-editor-bg-tertiary: #f2f2f3;
-  --chat-editor-border-color: #d8d6cc;
-  --chat-editor-text-primary: #22231f;
-  --chat-editor-text-secondary: #5f6259;
-  --chat-editor-text-dimmed: #8b8d84;
-  --chat-editor-accent-color: #0b66c3;
-  --chat-editor-selection-bg: rgba(11, 102, 195, 0.18);
+  --chat-editor-bg-primary: #ffffff;
+  --chat-editor-bg-tertiary: #eef1f5;
+  --chat-editor-border-color: #cdd3dd;
+  --chat-editor-shadow: 0 2px 9px rgba(23, 43, 80, 0.06);
+  --chat-editor-text-primary: #24272e;
+  --chat-editor-text-secondary: #505765;
+  --chat-editor-text-dimmed: #595e69;
+  --chat-editor-accent-color: #4167b4;
+  --chat-editor-selection-bg: rgba(65, 103, 180, 0.18);
   --chat-editor-selection-color: var(--chat-editor-text-primary);
   --scrollbar-track: transparent;
   --scrollbar-thumb: #c7c9cc;
   --scrollbar-thumb-hover: #aeb1b5;
   --git-mode-current: #1a7a4a;
-  --git-mode-branch: #9a6a00;
+  --git-mode-branch: #8a5a00;
   --git-mode-worktree: #6b3fa0;
   --git-mode-valid: #1f7a3a;
   --git-mode-invalid: #c0362c;
@@ -770,6 +788,14 @@
   padding: 16px 20px;
 }
 
+.panelBody:has([data-web-shell-overview-split='true']),
+.panelBody:has([data-web-shell-event-inbox='true']) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
 .customPanelBody {
   container-name: panel-body;
   container-type: inline-size;
@@ -890,8 +916,11 @@
 .approvalOverlay {
   position: relative;
   z-index: calc(var(--web-shell-dialog-backdrop-z-index, 50) + 10);
-  margin-bottom: 8px;
   min-width: 0;
+}
+
+.approvalOverlay:not(:empty) {
+  margin-bottom: 8px;
 }
 
 .approvalOverlay:focus,
@@ -1034,9 +1063,11 @@
   box-shadow: 0 0 0 2px var(--ring, var(--agent-blue-500));
 }
 
+/* Optically match the 18px Live Voice / Mic icons whose glyphs have wider
+   internal viewBox padding than Lucide's edge-to-edge PenLineIcon. */
 .collapsedComposerIcon {
-  width: 18px;
-  height: 18px;
+  width: 15px;
+  height: 15px;
 }
 
 /* Non-destructive in-flight turn indicator around the expand FAB. Keeps
@@ -1178,6 +1209,7 @@
    Firefox 146+), newer than `:has()` (Chrome 105+, Safari 15.4+, Firefox 121+).
    See docs/design/web-shell/web-shell-native-at-scope.md. */
 .composerStatusRow {
+  container-type: inline-size;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1191,8 +1223,39 @@
 }
 
 .composerStatusRow > [data-web-shell-streaming-status] {
+  flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
+}
+
+/* Let a background-turn status line grow into the free space beside chips so
+   its capped-width `.label` can expand up to its natural width or ellipsize on
+   one line instead of kicking chips onto a second line. */
+.composerStatusRow
+  > [data-web-shell-streaming-status][data-has-background-label] {
+  flex: 1 1 auto;
+}
+
+@supports (container-type: inline-size) {
+  /* Tighten the row's column gap when the enclosing pane container narrows
+     (<= 520px). Because this rule styles `.composerStatusRow` itself, it
+     resolves against the ancestor pane container, not the row's own container. */
+  @container (max-width: 520px) {
+    .composerStatusRow {
+      column-gap: 8px;
+    }
+  }
+
+  /* Once the background label hides inside a row <= 480px, return the status
+     line to its intrinsic width so chips wrap cleanly when space runs out.
+     This rule styles a child, so it resolves against `.composerStatusRow`'s
+     own inline-size container. */
+  @container (max-width: 480px) {
+    .composerStatusRow
+      > [data-web-shell-streaming-status][data-has-background-label] {
+      flex: 0 1 auto;
+    }
+  }
 }
 
 /* Both idle children keep `flex-shrink: 0` for their block-level uses, so as
@@ -1389,14 +1452,56 @@
   text-align: center;
 }
 
+/* When defaultMobileComposerCollapsed="always" collapses the empty/welcome
+   composer, keep the floating expand trigger (and any custom footer / bottom
+   status panel) anchored to the bottom of .chatPane rather than floating over
+   the centered welcome block or out of bounds via display: contents. */
+.appChatEmpty[data-compact-sidebar]
+  .chatViewWithMobileComposerBottom.chatViewWithWelcomeMiddle.chatViewWithCustomFooter.chatViewCollapsedEmpty {
+  position: static;
+}
+
+.appChatEmpty .footerCollapsedEmpty {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  margin-top: 0;
+}
+
+.appChatEmpty[data-compact-sidebar]
+  .chatViewWithWelcomeMiddle
+  .footerWithCustomFooter.footerCollapsedEmpty {
+  display: block;
+  width: 100%;
+  padding-right: 0;
+  padding-left: 0;
+}
+
+.appChatEmpty[data-compact-sidebar] .mobileWelcomeGroupCollapsed {
+  padding-bottom: var(
+    --web-shell-bottom-panel-inset,
+    var(--web-shell-collapsed-composer-inset, 0px)
+  );
+}
+
+/* Reserve top clearance only when the floating compact sidebar toggle
+   (top: 12px, height: 40px -> bottom 52px) is actually rendered so tall
+   collapsed welcome views never slide under the menu button when centered. */
+.appChatEmpty[data-compact-sidebar]
+  .mobileWelcomeGroupCollapsedWithFloatingToggle {
+  padding-top: 56px;
+}
+
 .queuedPrompts {
   container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
   width: calc(100% - 32px);
   margin: 0 auto -8px;
-  padding: 12px;
+  padding-block: 10px 11px;
+  padding-inline: 11px 6px;
   border: 1px solid var(--border);
   border-radius: 12px 12px 0 0;
   background: var(--background);
@@ -1409,10 +1514,10 @@
 .queuedPrompt {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 8px;
   min-width: 0;
   max-width: 100%;
-  min-height: 28px;
+  min-height: 24px;
   color: var(--foreground);
 }
 
@@ -1420,10 +1525,44 @@
   border-top: 0;
 }
 
+.queuedPrompt[data-queue-index] {
+  position: relative;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.queuedPrompts:has([data-dragging]),
+.queuedPrompts:has([data-dragging]) .queuedPrompt {
+  cursor: grabbing;
+}
+
+.queuedPrompt[data-dragging] {
+  opacity: 0.5;
+}
+
+.queuedPrompt[data-drop]::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--primary);
+  pointer-events: none;
+}
+
+.queuedPrompt[data-drop='before']::after {
+  top: -6px;
+}
+
+.queuedPrompt[data-drop='after']::after {
+  bottom: -6px;
+}
+
 .queuedPromptIcon {
   display: inline-flex;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
@@ -1528,10 +1667,9 @@
 }
 
 .queuedPromptActions {
-  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 7px;
   flex-shrink: 0;
   color: var(--secondary-foreground);
 }
@@ -1539,8 +1677,10 @@
 .queuedPromptAction {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  min-height: 28px;
+  min-width: 24px;
+  min-height: 24px;
   appearance: none;
   border: 0;
   border-radius: 6px;
@@ -1550,7 +1690,7 @@
   font: inherit;
   font-size: 14px;
   line-height: 22px;
-  padding: 3px 6px;
+  padding: 1px 4px;
 }
 
 .queuedPromptActionIcon {
@@ -1570,7 +1710,8 @@
   }
 }
 
-.queuedPromptAction:not(:disabled):hover {
+.queuedPromptAction:not(:disabled):hover,
+.queuedPromptAction:focus-visible {
   background: var(--accent);
   color: var(--foreground);
 }

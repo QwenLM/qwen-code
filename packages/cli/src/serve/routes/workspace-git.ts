@@ -6,10 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import type { Application, Request, Response } from 'express';
-import {
-  getGitWorkingTreeStatus,
-  type GitWorkingTreeStatus,
-} from '@qwen-code/qwen-code-core/utils/gitDiff.js';
+import { getGitWorkingTreeStatus } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import type {
@@ -34,66 +31,10 @@ import { getGitIgnoredPaths, isGitIgnorePaths } from '../server/git-ignored.js';
 import { safeBody } from '../server/request-helpers.js';
 import { matchesIfNoneMatch } from '../server/if-none-match.js';
 import { applyReadHeaders } from './workspace-file-read.js';
-
-const WORKTREE_GIT_CACHE_TTL_MS = 2_000;
-const WORKTREE_GIT_CACHE_MAX_ENTRIES = 64;
-
-type TtlLruEntry<T> = { value: T; expiresAt: number } | { promise: Promise<T> };
-
-interface WorktreeGitStatusSnapshot {
-  status: GitWorkingTreeStatus | null;
-  computedAt: number;
-}
-
-class TtlLruCache<T> {
-  private readonly entries = new Map<string, TtlLruEntry<T>>();
-
-  constructor(
-    private readonly ttlMs: number,
-    private readonly maxEntries: number,
-  ) {}
-
-  get(key: string, load: () => Promise<T>, force = false): Promise<T> {
-    const cached = this.entries.get(key);
-    if (cached) {
-      this.entries.delete(key);
-      this.entries.set(key, cached);
-      if ('promise' in cached) return cached.promise;
-      if (!force && cached.expiresAt > Date.now()) {
-        return Promise.resolve(cached.value);
-      }
-    }
-
-    const promise = load();
-    const entry: TtlLruEntry<T> = { promise };
-    this.set(key, entry);
-    void promise.then(
-      (value) => {
-        // An entry evicted while its Git process was running must stay out.
-        if (this.entries.get(key) === entry) {
-          this.set(key, {
-            value,
-            expiresAt: Date.now() + this.ttlMs,
-          });
-        }
-      },
-      () => {
-        if (this.entries.get(key) === entry) this.entries.delete(key);
-      },
-    );
-    return promise;
-  }
-
-  private set(key: string, entry: TtlLruEntry<T>): void {
-    this.entries.delete(key);
-    this.entries.set(key, entry);
-    while (this.entries.size > this.maxEntries) {
-      const oldest = this.entries.keys().next().value;
-      if (oldest === undefined) break;
-      this.entries.delete(oldest);
-    }
-  }
-}
+import {
+  registerWorktreeGitCache,
+  WorktreeGitCache,
+} from './worktree-git-cache.js';
 
 function sendWorkspaceGitStatus(
   req: Request,
@@ -164,14 +105,8 @@ export function registerWorkspaceQualifiedGitRoutes(
     daemonEnv: Readonly<NodeJS.ProcessEnv>;
   },
 ): void {
-  const worktreeStatusCache = new TtlLruCache<WorktreeGitStatusSnapshot>(
-    WORKTREE_GIT_CACHE_TTL_MS,
-    WORKTREE_GIT_CACHE_MAX_ENTRIES,
-  );
-  const worktreeSupportCache = new TtlLruCache<boolean>(
-    WORKTREE_GIT_CACHE_TTL_MS,
-    WORKTREE_GIT_CACHE_MAX_ENTRIES,
-  );
+  const worktreeGitCache = new WorktreeGitCache();
+  registerWorktreeGitCache(worktreeGitCache);
 
   app.post('/workspaces/:workspace/git/check-ignore', async (req, res) => {
     applyReadHeaders(res);
@@ -257,7 +192,7 @@ export function registerWorkspaceQualifiedGitRoutes(
         });
         worktreeSupported =
           base !== null &&
-          (await worktreeSupportCache.get(
+          (await worktreeGitCache.getSupport(
             JSON.stringify([
               base.repoTop,
               base.checkoutCwd,
@@ -265,6 +200,8 @@ export function registerWorkspaceQualifiedGitRoutes(
               base.branch,
               worktreeRoot,
             ]),
+            base.repoTop,
+            base.checkoutCwd,
             () => isBranchWorktreeCreationSupported(base, worktreeRoot),
             wait,
           ));
@@ -276,14 +213,22 @@ export function registerWorkspaceQualifiedGitRoutes(
       if (gitCwd !== runtime.workspaceCwd) {
         // This cache deliberately never enters WorkspaceGitState: an fs
         // watcher per worktree would remain alive for the daemon lifetime.
-        const { status, computedAt } = await worktreeStatusCache.get(
-          gitCwd,
-          async () => ({
-            status: await getGitWorkingTreeStatus(gitCwd).catch(() => null),
-            computedAt: Date.now(),
-          }),
-          wait,
-        );
+        const { status, computedAt } = await worktreeGitCache
+          .getStatus(
+            gitCwd,
+            async () => {
+              const status = await getGitWorkingTreeStatus(gitCwd);
+              // Do not let a transient failure become a cached null branch.
+              // Per-request retry is intentional: a negative cache would delay
+              // recovery, and concurrent reads already share one in-flight probe.
+              if (status === null) {
+                throw new Error('worktree Git status unavailable');
+              }
+              return { status, computedAt: Date.now() };
+            },
+            wait,
+          )
+          .catch(() => ({ status: null, computedAt: Date.now() }));
         runtime.generationGuard?.assertOpen();
         sendWorkspaceGitStatus(
           req,

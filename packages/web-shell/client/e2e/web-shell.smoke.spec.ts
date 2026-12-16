@@ -5,7 +5,7 @@ import {
   type Locator,
   type Page,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -257,74 +257,23 @@ test('submits a prompt and renders a streamed assistant response @smoke', async 
   );
 });
 
-test('configures qwen3.8-max reasoning from the model popover @smoke', async ({
-  page,
-}, testInfo) => {
-  const scenario = createWebShellDaemonScenario({
-    currentModel: 'qwen3.8-max',
-    state: {
-      configOptions: qwen38ReasoningConfigOptions(),
-    },
-  });
-  const daemon = await installScenario(page, scenario, testInfo);
-  await gotoSession(page, scenario, daemon);
-
+async function openReasoning(page: Page, modelId?: string) {
   await page.locator('[data-web-shell-model-button]').click();
-  const controls = page.locator('[data-web-shell-model-reasoning]');
-  const modelButton = page.locator('[data-web-shell-model-button]');
-  const modelSubmenu = page.locator('[data-web-shell-model-submenu-trigger]');
-  const thinking = controls.locator('[data-web-shell-thinking-toggle]');
-  const medium = controls.locator('[data-web-shell-effort="medium"]');
-  const xhigh = controls.locator('[data-web-shell-effort="xhigh"]');
-  await expect(controls).toBeVisible();
-  await expect(modelSubmenu).toBeVisible();
-  await expect(modelButton).toContainText('Extra High');
-  await expect(thinking).toBeChecked();
-  await expect(xhigh).toHaveAttribute('aria-pressed', 'true');
+  const picker = page.locator('[data-web-shell-toolbar-popover]').first();
+  await expect(picker).toBeVisible();
+  const row = modelId
+    ? picker.locator(`[data-model-id="${modelId}"]`)
+    : picker.locator('[data-model-id][aria-pressed="true"]').first();
+  await row.hover();
+  await expect(page.locator('[data-web-shell-model-reasoning]')).toBeVisible();
+}
 
-  await medium.click();
-  await expect.poll(() => daemon.configOptionRequests().length).toBe(1);
-  expect(
-    requestBodyRecord(firstRequest(daemon.configOptionRequests())),
-  ).toEqual({
-    configId: 'reasoning_effort',
-    value: 'medium',
-    persistIfUnset: true,
-  });
-  await expect(medium).toHaveAttribute('aria-pressed', 'true');
-  await expect(modelButton).toContainText('Medium');
-
-  await thinking.click();
-  await expect.poll(() => daemon.configOptionRequests().length).toBe(2);
-  expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
-    configId: 'reasoning_effort',
-    value: 'none',
-    persistIfUnset: true,
-  });
-  await expect(thinking).not.toBeChecked();
-  await expect(medium).toBeDisabled();
-  await expect(medium).toHaveAttribute('aria-pressed', 'false');
-  await expect(
-    controls.locator('[data-web-shell-effort="xhigh"]'),
-  ).toHaveAttribute('aria-pressed', 'true');
-  await expect(modelButton).toContainText('Thinking Off');
-
-  await thinking.click();
-  await expect.poll(() => daemon.configOptionRequests().length).toBe(3);
-  expect(requestBodyRecord(daemon.configOptionRequests()[2]!)).toEqual({
-    configId: 'reasoning_effort',
-    value: 'xhigh',
-    persistIfUnset: true,
-  });
-  await expect(thinking).toBeChecked();
-  await expect(modelButton).toContainText('Extra High');
-
-  await modelSubmenu.click();
-  await expect(page.locator('[data-web-shell-model-submenu]')).toBeVisible();
-  await expect(
-    page.locator('[data-web-shell-model-submenu] input[type="search"]'),
-  ).toBeVisible();
-});
+async function closeReasoningPicker(page: Page) {
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-web-shell-model-reasoning]')).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-toolbar-popover]')).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-model-button]')).toBeFocused();
+}
 
 test('keeps mandatory qwen3.8-max effort switchable after messages and while running @smoke', async ({
   page,
@@ -347,13 +296,14 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
     'Completed answer',
   );
   const modelButton = page.locator('[data-web-shell-model-button]');
-  await modelButton.click();
+  await openReasoning(page);
   const controls = page.locator('[data-web-shell-model-reasoning]');
-  const thinking = controls.locator('[data-web-shell-thinking-toggle]');
   const medium = controls.locator('[data-web-shell-effort="medium"]');
   await expect(controls).toBeVisible();
-  await expect(thinking).toBeChecked();
-  await expect(thinking).toBeDisabled();
+  await expect(controls.locator('[data-web-shell-effort="none"]')).toHaveCount(
+    0,
+  );
+  await expect(controls.locator('[data-web-shell-effort]')).toHaveCount(3);
   await expect(medium).toBeEnabled();
   await medium.click();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(1);
@@ -365,11 +315,11 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
     persistIfUnset: true,
   });
 
-  await page.keyboard.press('Escape');
+  await expect(controls).toBeHidden();
   await fillComposer(page, 'Keep switching while this prompt runs');
   await page.locator('[data-web-shell-composer-submit]').click();
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
-  await modelButton.click();
+  await openReasoning(page);
   const low = controls.locator('[data-web-shell-effort="low"]');
   await expect(low).toBeEnabled();
   await low.click();
@@ -379,7 +329,7 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
     value: 'low',
     persistIfUnset: true,
   });
-  await expect(modelButton).toContainText('Low');
+  await expect(modelButton).toHaveAccessibleName(/Low/);
 });
 
 test('previews qwen3.8-max reasoning before lazy session creation @smoke', async ({
@@ -453,16 +403,16 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
   ).toBeVisible();
 
   const modelButton = page.locator('[data-web-shell-model-button]');
-  await expect(modelButton).toContainText('qwen3.8-max · Extra High');
-  await modelButton.click();
+  await expect(modelButton).toHaveAttribute(
+    'title',
+    'qwen3.8-max · Extra High',
+  );
+  await openReasoning(page);
   const controls = page.locator('[data-web-shell-model-reasoning]');
   await expect(controls).toBeVisible();
-  await expect(
-    controls.locator('[data-web-shell-thinking-toggle]'),
-  ).toBeChecked();
-  await expect(
-    controls.locator('[data-web-shell-thinking-toggle]'),
-  ).toBeEnabled();
+  const off = controls.locator('[data-web-shell-effort="none"]');
+  await expect(off).toBeVisible();
+  await expect(off).toHaveAttribute('aria-pressed', 'false');
   await expect(controls.locator('[data-web-shell-effort="low"]')).toBeEnabled();
   const medium = controls.locator('[data-web-shell-effort="medium"]');
   await expect(medium).toBeEnabled();
@@ -470,69 +420,104 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
     controls.locator('[data-web-shell-effort="xhigh"]'),
   ).toBeVisible();
   await medium.click();
+  await expect(controls).toHaveCount(0);
+  await openReasoning(page);
   await expect(medium).toHaveAttribute('aria-pressed', 'true');
-  await expect(modelButton).toContainText('qwen3.8-max · Medium');
-  const thinking = controls.locator('[data-web-shell-thinking-toggle]');
-  await thinking.click();
-  await expect(thinking).not.toBeChecked();
-  await expect(medium).toBeDisabled();
-  await expect(medium).toHaveAttribute('aria-pressed', 'false');
-  await expect(
-    controls.locator('[data-web-shell-effort="xhigh"]'),
-  ).toHaveAttribute('aria-pressed', 'true');
-  await expect(modelButton).toContainText('qwen3.8-max · Thinking Off');
-  await thinking.click();
-  await expect(thinking).toBeChecked();
+  await expect(modelButton).toHaveAttribute('title', 'qwen3.8-max · Medium');
+  await off.click();
+  await expect(controls).toHaveCount(0);
+  await expect(modelButton).toHaveAttribute(
+    'title',
+    'qwen3.8-max · Thinking Off',
+  );
+  await openReasoning(page);
+  await expect(off).toHaveAttribute('aria-pressed', 'true');
+  await expect(controls.locator('[data-web-shell-effort]')).toHaveCount(4);
   await expect(medium).toBeEnabled();
-  await expect(modelButton).toContainText('qwen3.8-max · Extra High');
+  await expect(medium).toHaveAttribute('aria-pressed', 'false');
+  await controls.locator('[data-web-shell-effort="xhigh"]').click();
+  await expect(controls).toHaveCount(0);
+  await expect(modelButton).toHaveAttribute(
+    'title',
+    'qwen3.8-max · Extra High',
+  );
   expect(daemon.configOptionRequests()).toHaveLength(0);
   expect(
     daemon.requests.filter(
       (request) => request.method === 'POST' && request.path === '/session',
     ),
   ).toHaveLength(0);
-  await page.locator('[data-web-shell-model-submenu-trigger]').click();
+  await modelButton.click();
   await page
-    .locator('[data-web-shell-model-submenu]')
+    .locator('[data-web-shell-toolbar-popover]:visible')
     .getByRole('button', { name: 'qwen3.8-max-preview', exact: true })
     .click();
   await expect(modelButton).toContainText('qwen3.8-max-preview');
-  await expect(modelButton).not.toContainText('Extra High');
-
-  await modelButton.click();
+  await expect(page.locator('[data-web-shell-effort-button]')).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
   await expect(page.locator('[data-web-shell-model-reasoning]')).toHaveCount(0);
+  await modelButton.click();
   await page
     .locator('[data-web-shell-toolbar-popover]:visible')
     .getByRole('button', { name: 'qwen3.8-max-latest', exact: true })
     .click();
   await expect(modelButton).toContainText('qwen3.8-max-latest');
-  await expect(modelButton).not.toContainText('Extra High');
-
+  await expect(page.locator('[data-web-shell-effort-button]')).toHaveCount(0);
   await modelButton.click();
   await page
     .locator('[data-web-shell-toolbar-popover]:visible')
     .getByRole('button', { name: 'qwen-plus', exact: true })
     .click();
   await expect(modelButton).toContainText('qwen-plus');
-  await expect(modelButton).not.toContainText('Extra High');
-
+  await expect(page.locator('[data-web-shell-effort-button]')).toHaveCount(0);
   await modelButton.click();
   await page
     .locator('[data-web-shell-toolbar-popover]:visible')
     .getByRole('button', { name: 'qwen3.8-max', exact: true })
-    .click();
-  await expect(modelButton).toContainText('qwen3.8-max · Extra High');
-  await modelButton.click();
+    .hover();
+  await expect(page.locator('[data-web-shell-effort="xhigh"]')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
   await page.locator('[data-web-shell-effort="medium"]').click();
-  await expect(modelButton).toContainText('qwen3.8-max · Medium');
+  await expect(modelButton).toHaveAttribute('title', 'qwen3.8-max · Medium');
+  await modelButton.click();
+  await page.getByRole('button', { name: 'qwen-plus', exact: true }).click();
+  await expect(modelButton).toHaveAttribute('title', 'qwen-plus');
+  await modelButton.click();
+  await page
+    .locator('[data-web-shell-recent-model]')
+    .filter({ hasText: 'Medium' })
+    .click();
+  await expect(modelButton).toHaveAttribute('title', 'qwen3.8-max · Medium');
   expect(
     daemon.requests.filter(
       (request) => request.method === 'POST' && request.path === '/session',
     ),
   ).toHaveLength(0);
 
-  await page.keyboard.press('Escape');
-  scenario.providersDelayMs = 500;
+  await expect(controls).toBeHidden();
+  // Hold the pre-write snapshot until the write lands. Requests starting after
+  // persistence must see the saved value, not the stale fixture again.
+  const staleProviders = structuredClone(scenario.providers);
+  await page.route('**/workspace/providers', async (route) => {
+    if (scenario.savedReasoningDefault === undefined) {
+      await expect.poll(() => scenario.savedReasoningDefault).toBe('medium');
+      await route.fulfill({ json: staleProviders });
+      return;
+    }
+    const providers = structuredClone(scenario.providers);
+    for (const provider of providers.providers) {
+      const model = provider.models.find(
+        (entry) => entry.modelId === stableModel.modelId,
+      );
+      if (model)
+        model.configOptions = qwen38ReasoningConfigOptions(
+          scenario.savedReasoningDefault,
+        );
+    }
+    await route.fulfill({ json: providers });
+  });
   const staleProvidersResponse = page.waitForResponse(
     (response) =>
       response.request().method() === 'GET' &&
@@ -581,10 +566,12 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
   expect(modelRequestIndex).toBeGreaterThanOrEqual(0);
   expect(modelRequestIndex).toBeLessThan(configRequestIndex);
   expect(configRequestIndex).toBeLessThan(promptRequestIndex);
-  await expect(modelButton).toContainText('qwen3.8-max · Medium');
-  await modelButton.click();
-  await expect(page.locator('[data-web-shell-thinking-toggle]')).toBeChecked();
-  await expect(page.locator('[data-web-shell-thinking-toggle]')).toBeEnabled();
+  await expect(modelButton).toHaveAttribute('title', 'qwen3.8-max · Medium');
+  await openReasoning(page);
+  await expect(page.locator('[data-web-shell-effort="none"]')).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
   await expect(
     page.locator('[data-web-shell-effort="medium"]'),
   ).toHaveAttribute('aria-pressed', 'true');
@@ -596,13 +583,13 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
         /^\/workspaces\/[^/]+\/providers\/?$/.test(request.path),
     ).length;
   const providersBeforeClear = qualifiedProviderRequestCount();
-  await page.keyboard.press('Escape');
+  await closeReasoningPicker(page);
   await page
     .getByRole('button', { name: 'New session', exact: true })
     .first()
     .click();
   await expect.poll(() => new URL(page.url()).pathname).toBe('/');
-  await expect(modelButton).toContainText('qwen3.8-max · Medium');
+  await expect(modelButton).toHaveAttribute('title', 'qwen3.8-max · Medium');
   expect(qualifiedProviderRequestCount()).toBe(providersBeforeClear);
   expect(
     daemon.requests.filter(
@@ -655,19 +642,20 @@ test('keeps mandatory qwen3.8-max effort switchable before lazy session creation
   await gotoEmptyMobileWelcomeHarness(page);
 
   const modelButton = page.locator('[data-web-shell-model-button]');
-  await modelButton.click();
-  const thinking = page.locator('[data-web-shell-thinking-toggle]');
-  await expect(thinking).toBeChecked();
-  await expect(thinking).toBeDisabled();
-  await expect(modelButton).toContainText('Extra High');
+  await openReasoning(page);
+  await expect(page.locator('[data-web-shell-effort="none"]')).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-effort]')).toHaveCount(3);
+  await expect(modelButton).toHaveAccessibleName(/Extra High/);
   const medium = page.locator('[data-web-shell-effort="medium"]');
   await expect(medium).toBeEnabled();
   await medium.click();
+  await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
+  await expect(modelButton).toHaveAccessibleName(/Medium/);
+  await openReasoning(page);
   await expect(medium).toHaveAttribute('aria-pressed', 'true');
-  await expect(modelButton).toContainText('Medium');
   expect(daemon.configOptionRequests()).toHaveLength(0);
 
-  await page.keyboard.press('Escape');
+  await closeReasoningPicker(page);
   await fillComposer(page, 'Create the mandatory-thinking session');
   await page.locator('[data-web-shell-composer-submit]').click();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(1);
@@ -723,24 +711,22 @@ test('keeps the target welcome preference when switching away and back @smoke', 
   await gotoEmptyMobileWelcomeHarness(page);
 
   const modelButton = page.locator('[data-web-shell-model-button]');
-  await expect(modelButton).toContainText('qwen3.8-max · Medium');
+  await expect(modelButton).toHaveAttribute('title', 'qwen3.8-max · Medium');
   await modelButton.click();
-  await page.locator('[data-web-shell-model-submenu-trigger]').click();
   await page
-    .locator('[data-web-shell-model-submenu]')
+    .locator('[data-web-shell-toolbar-popover]:visible')
     .getByRole('button', { name: 'qwen-plus', exact: true })
     .click();
   await expect(modelButton).toContainText('qwen-plus');
-  await expect(modelButton).not.toContainText('Medium');
-
+  await expect(page.locator('[data-web-shell-effort-button]')).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
   await modelButton.click();
   await page
     .locator('[data-web-shell-toolbar-popover]:visible')
     .getByRole('button', { name: 'qwen3.8-max', exact: true })
     .click();
-  await expect(modelButton).toContainText('qwen3.8-max · Medium');
-
-  await page.keyboard.press('Escape');
+  await expect(modelButton).toHaveAttribute('title', 'qwen3.8-max · Medium');
+  await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
   await fillComposer(page, 'Use the existing model preference');
   await page.locator('[data-web-shell-composer-submit]').click();
 
@@ -780,9 +766,13 @@ test('cancels the first prompt when live reasoning capability is missing @smoke'
   await gotoEmptyMobileWelcomeHarness(page);
 
   const modelButton = page.locator('[data-web-shell-model-button]');
-  await modelButton.click();
+  await expect(modelButton).toHaveAttribute(
+    'title',
+    'qwen3.8-max · Extra High',
+  );
+  await openReasoning(page);
   await page.locator('[data-web-shell-effort="medium"]').click();
-  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-web-shell-model-picker]')).toBeHidden();
   const prompt = 'Keep this prompt for retry';
   await fillComposer(page, prompt);
   await page.locator('[data-web-shell-composer-submit]').click();
@@ -791,7 +781,7 @@ test('cancels the first prompt when live reasoning capability is missing @smoke'
   await expect(
     page.locator('[data-web-shell-composer-editor] .cm-content'),
   ).toContainText(prompt);
-  await expect(modelButton).toContainText('qwen3.8-max · Medium');
+  await expect(modelButton).toHaveAttribute('title', 'qwen3.8-max · Medium');
   expect(daemon.promptRequests()).toHaveLength(0);
 
   scenario.state.configOptions = qwen38ReasoningConfigOptions('none');
@@ -836,8 +826,9 @@ test('does not invent welcome reasoning for an older daemon @smoke', async ({
 
   const modelButton = page.locator('[data-web-shell-model-button]');
   await expect(modelButton).toContainText('qwen3.8-max');
-  await expect(modelButton).not.toContainText('Extra High');
+  await expect(page.locator('[data-web-shell-effort-button]')).toHaveCount(0);
   await modelButton.click();
+  await expect(page.locator('[data-web-shell-model-picker]')).toBeVisible();
   await expect(page.locator('[data-web-shell-model-reasoning]')).toHaveCount(0);
   expect(
     daemon.requests.filter(
@@ -851,7 +842,6 @@ test('does not fall back to welcome preview when live context lacks reasoning @s
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
     currentModel: 'qwen3.8-max',
-    contextDelayMs: 2_000,
     state: {
       configOptions: [],
       models: undefined,
@@ -882,8 +872,21 @@ test('does not fall back to welcome preview when live context lacks reasoning @s
   await gotoEmptyMobileWelcomeHarness(page);
 
   const modelButton = page.locator('[data-web-shell-model-button]');
-  await expect(modelButton).toContainText('qwen3.8-max · Extra High');
+  await expect(modelButton).toHaveAttribute(
+    'title',
+    'qwen3.8-max · Extra High',
+  );
   await fillComposer(page, 'Attach a session without reasoning capability');
+  const contextGate = Promise.withResolvers<void>();
+  await page.route(/\/session\/[^/]+\/context\/?(?:\?.*)?$/, async (route) => {
+    await contextGate.promise;
+    await route.fallback();
+  });
+  const contextRequest = page.waitForRequest(
+    (request) =>
+      request.method() === 'GET' &&
+      /^\/session\/[^/]+\/context\/?$/.test(new URL(request.url()).pathname),
+  );
   const contextResponse = page.waitForResponse((response) => {
     const url = new URL(response.url());
     return (
@@ -901,23 +904,20 @@ test('does not fall back to welcome preview when live context lacks reasoning @s
         ).length,
     )
     .toBe(1);
-  await expect
-    .poll(
-      () =>
-        daemon.requests.some(
-          (request) =>
-            request.method === 'GET' &&
-            /^\/session\/[^/]+\/context\/?$/.test(request.path),
-        ),
-      { timeout: 1_000 },
-    )
-    .toBe(true);
-  await expect(modelButton).not.toContainText('Extra High', { timeout: 1_000 });
+  await contextRequest;
+  try {
+    await expect(modelButton).toHaveAccessibleName(/qwen3\.8-max/);
+    await expect(modelButton).not.toHaveAccessibleName(/Extra High/);
+    await expect(page.locator('[data-web-shell-effort-button]')).toHaveCount(0);
+  } finally {
+    contextGate.resolve();
+  }
   await contextResponse;
   await expect(modelButton).toContainText('qwen3.8-max');
-  await expect(modelButton).not.toContainText('Extra High');
-  await expect(modelButton).not.toContainText('Thinking');
+  await expect(modelButton).not.toHaveAccessibleName(/Extra High|Thinking/);
+  await expect(page.locator('[data-web-shell-effort-button]')).toHaveCount(0);
   await modelButton.click();
+  await expect(page.locator('[data-web-shell-model-picker]')).toBeVisible();
   await expect(page.locator('[data-web-shell-model-reasoning]')).toHaveCount(0);
 });
 
@@ -934,17 +934,17 @@ test('toggles reasoning without effort tiers for qwen3.7-plus @smoke', async ({
   await gotoSession(page, scenario, daemon);
 
   const modelButton = page.locator('[data-web-shell-model-button]');
-  await modelButton.click();
+  await openReasoning(page);
   const controls = page.locator('[data-web-shell-model-reasoning]');
-  const thinking = controls.locator('[data-web-shell-thinking-toggle]');
+  const off = controls.locator('[data-web-shell-effort="none"]');
+  const on = controls.locator('[data-web-shell-effort="default"]');
   await expect(controls).toBeVisible();
-  await expect(thinking).toBeChecked();
-  await expect(controls.locator('[data-web-shell-effort]')).toHaveCount(0);
-  await expect(controls.getByText('Effort', { exact: true })).toHaveCount(0);
-  await expect(controls.getByText('Default', { exact: true })).toHaveCount(0);
-  await expect(modelButton).toContainText('Thinking');
+  await expect(controls.locator('[data-web-shell-effort]')).toHaveCount(2);
+  await expect(off).toHaveAttribute('aria-pressed', 'false');
+  await expect(on).toHaveAttribute('aria-pressed', 'true');
+  await expect(modelButton).toHaveAccessibleName(/Thinking$/);
 
-  await thinking.click();
+  await off.click();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(1);
   expect(
     requestBodyRecord(firstRequest(daemon.configOptionRequests())),
@@ -953,18 +953,19 @@ test('toggles reasoning without effort tiers for qwen3.7-plus @smoke', async ({
     value: 'none',
     persistIfUnset: true,
   });
-  await expect(thinking).not.toBeChecked();
-  await expect(modelButton).toContainText('Thinking Off');
+  await expect(controls).toHaveCount(0);
+  await expect(modelButton).toHaveAccessibleName(/Thinking Off/);
 
-  await thinking.click();
+  await openReasoning(page);
+  await expect(off).toHaveAttribute('aria-pressed', 'true');
+  await on.click();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(2);
   expect(requestBodyRecord(daemon.configOptionRequests()[1]!)).toEqual({
     configId: 'reasoning_effort',
     value: 'default',
     persistIfUnset: true,
   });
-  await expect(thinking).toBeChecked();
-  await expect(modelButton).toContainText('Thinking');
+  await expect(modelButton).toHaveAccessibleName(/Thinking$/);
 });
 
 test('configures toggle-only reasoning on Welcome without creating an empty session @smoke', async ({
@@ -1000,19 +1001,25 @@ test('configures toggle-only reasoning on Welcome without creating an empty sess
   const daemon = await installScenario(page, scenario, testInfo);
   await gotoEmptyMobileWelcomeHarness(page);
 
-  const modelButton = page.locator('[data-web-shell-model-button]');
-  await modelButton.click();
+  await openReasoning(page);
   const controls = page.locator('[data-web-shell-model-reasoning]');
-  const thinking = controls.locator('[data-web-shell-thinking-toggle]');
+  const off = controls.locator('[data-web-shell-effort="none"]');
+  const on = controls.locator('[data-web-shell-effort="default"]');
   await expect(controls).toBeVisible();
-  await expect(controls.locator('[data-web-shell-effort]')).toHaveCount(0);
-  await expect(controls.getByText('Effort', { exact: true })).toHaveCount(0);
-  await expect(controls.getByText('Default', { exact: true })).toHaveCount(0);
+  await expect(controls.locator('[data-web-shell-effort]')).toHaveCount(2);
 
-  await thinking.click();
-  await expect(thinking).not.toBeChecked();
-  await thinking.click();
-  await expect(thinking).toBeChecked();
+  await off.click();
+  await expect(controls).toHaveCount(0);
+  await expect(
+    page.locator('[data-web-shell-model-button]'),
+  ).toHaveAccessibleName(/Thinking Off/);
+  await openReasoning(page);
+  await expect(off).toHaveAttribute('aria-pressed', 'true');
+  await on.click();
+  await expect(controls).toHaveCount(0);
+  await expect(
+    page.locator('[data-web-shell-model-button]'),
+  ).toHaveAccessibleName(/Thinking$/);
   expect(daemon.configOptionRequests()).toHaveLength(0);
   expect(
     daemon.requests.filter(
@@ -1020,7 +1027,6 @@ test('configures toggle-only reasoning on Welcome without creating an empty sess
     ),
   ).toHaveLength(0);
 
-  await page.keyboard.press('Escape');
   await fillComposer(page, 'Create the toggle-only session');
   await page.locator('[data-web-shell-composer-submit]').click();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(1);
@@ -1441,12 +1447,16 @@ for (const width of [1280, 375]) {
     });
     const trigger = panel.getByRole('button', { name: 'Approval options' });
     await expect(panel.locator('[data-option-id]')).toHaveCount(2);
-    // Reproduce the embedded cascade with preflight after the component CSS.
+    // Reproduce the embedded cascade with preflight after the component CSS and
+    // a host serif font on the portal root.
     await page.addStyleTag({
       path: fileURLToPath(new URL('../styles/preflight.css', import.meta.url)),
     });
+    await page.addStyleTag({
+      content: '[data-web-shell-portal-root] { font-family: serif; }',
+    });
     await expect(reject).toHaveCSS('border-top-width', '1px');
-    await expect(reject).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(reject).toHaveCSS('background-color', 'rgb(248, 249, 251)');
     await expect(reject).toHaveCSS('padding', '6px 12px');
     for (const button of [allow, trigger]) {
       await expect(button).toHaveCSS('background-color', 'rgb(21, 21, 23)');
@@ -1466,12 +1476,28 @@ for (const width of [1280, 375]) {
 
     await trigger.press('ArrowDown');
     const menu = page.getByRole('menu', { name: 'Approval options' });
-    await expect(menu.getByRole('menuitem')).toHaveText([
+    const menuItems = menu.getByRole('menuitem');
+    await expect(menuItems).toHaveText([
       'Yes, allow once',
       'Always allow for this user',
       'Always allow in this project',
     ]);
     await expect(menu).toBeInViewport({ ratio: 1 });
+    const allowFontFamily = await allow.evaluate(
+      (element) => getComputedStyle(element).fontFamily,
+    );
+    await expect(menu).toHaveCSS('font-family', allowFontFamily);
+    for (const item of await menuItems.all()) {
+      await expect(item).toHaveCSS('font-family', allowFontFamily);
+      await expect(item).toHaveCSS('font-size', '12px');
+      await expect(item).toHaveCSS('font-weight', '500');
+    }
+    const menuBox = (await menu.boundingBox())!;
+    expect(menuBox.width).toBeGreaterThan(triggerBox.width);
+    if (width === 1280) {
+      const longestItemBox = (await menuItems.nth(2).boundingBox())!;
+      expect(longestItemBox.height).toBeLessThan(40);
+    }
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden();
     await expect(trigger).toBeFocused();
@@ -2147,12 +2173,13 @@ for (const viewportHeight of COMPOSER_VIEWPORT_HEIGHTS) {
 
     const modelButton = page.locator('[data-web-shell-model-button]');
     await modelButton.click();
-    await expect(
-      page.locator('[data-web-shell-toolbar-popover] input[type="search"]'),
-    ).toBeVisible();
+    await expect(page.locator('[data-model-id="qwen-test"]')).toBeVisible();
     await modeButton.click();
     await expect(modeDropdown).toBeVisible();
-    await expect(modeDropdown.locator('input[type="search"]')).toHaveCount(0);
+    await expect(modeDropdown).toHaveAttribute(
+      'data-web-shell-mode-popover',
+      '',
+    );
     await page.keyboard.press('Escape');
 
     await replaceComposerText(page, 'Short draft');

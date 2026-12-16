@@ -19,7 +19,28 @@ import {
   type DaemonSlowRouteSummary,
   type DaemonStatusReport,
   type DaemonStatusReportLevel,
+  type DaemonStatusReportSession,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { DaemonClient } from '@qwen-code/sdk/daemon';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store.js';
+import {
+  ChannelRecoveryAction,
+  type ChannelRecoveryFeedback,
+} from './daemon-ops/ChannelRecoveryAction';
+import opsStyles from './daemon-ops/DaemonOps.module.css';
+import {
+  cancelDiagnosticsSession,
+  formatActionError,
+  releaseDiagnosticsSession,
+  restartWorkspaceChannels,
+  type DaemonOpsClient,
+} from './daemon-ops/daemon-ops-actions';
+import {
+  isChannelWorkerUnhealthy,
+  resolveRecoverableChannelIssue,
+  resolveRestartTargetChannels,
+  type ChannelRecoveryTarget,
+} from './daemon-ops/daemon-ops-model';
 import {
   getAllowedDaemonOrigin,
   getDaemonToken,
@@ -41,7 +62,10 @@ import {
 } from '../../utils/clipboard';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
+import { OAuthSessionCard } from '../OAuthSessionCard';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
+import { ManagedLocalOpsCard } from '../managed/ManagedLocalOpsCard';
+import { hasManagedAppMarker } from '../../ManagedStandaloneApp';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -53,7 +77,10 @@ import {
   type ChartInteractionMode,
   type ChartSeries,
 } from './SvgLineChart';
-import { UsageDashboardTab } from './UsageDashboardTab';
+import {
+  USAGE_DASHBOARD_HEATMAP_DAYS,
+  UsageDashboardTab,
+} from './UsageDashboardTab';
 import {
   formatOverloadDiagnosticsText,
   getDaemonOverloadCopy,
@@ -62,8 +89,14 @@ import {
 } from './daemon-overload-copy';
 import { formatDiskRuntimeValue, getDaemonDiskCopy } from './daemon-disk-copy';
 import { DiskSpaceDiagnosticsCard } from './DiskSpaceDiagnosticsCard';
+import { formatDaemonDiagnosticsSummary } from './daemon-status-export';
+import {
+  DAEMON_HEALTH_POLL_INTERVAL_MS,
+  type DaemonHealthSyncUpdate,
+} from '../../daemon/workspace/hooks/useDaemonHealthSummary.js';
 import {
   channelWorkerState,
+  isFullReportFresher,
   formatBytes,
   formatCount,
   formatDurationMs,
@@ -92,7 +125,9 @@ import { TriangleAlertIcon, XIcon } from 'lucide-react';
 // on open and on an explicit refresh, so parking the dialog open never rehits
 // that path. Both surface as one dashboard: the summary/full split is a daemon
 // cost boundary, not something the operator should have to think about.
-const REFRESH_INTERVAL_MS = 5000;
+// The cadence comes from the App health poller because the suspension
+// handshake guarantees exactly one of the two pollers is live at a time;
+// letting them drift would regress that contract without a test failing.
 
 // Issue codes every report re-derives, including `detail=summary` (the daemon's
 // `pushRuntimeIssues` plus its daemon-level checks). A fresher summary therefore
@@ -119,6 +154,8 @@ const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
   'channel_restore_failed',
   'daemon_log_degraded',
   'daemon_memory_pressure',
+  'daemon_host_memory_high',
+  'daemon_host_memory_critical',
   'daemon_disk_low',
   'daemon_disk_critical',
   'native_scanner_unavailable',
@@ -894,7 +931,12 @@ function DaemonStatusDialogInner({
   tabRequestKey = 0,
   overloadHint,
   overloadHintSource,
+  onSummarySync,
+  onPollingActiveChange,
   onOpenDaemonSettings,
+  onOpenSession,
+  currentSessionId,
+  managedLocalOpsEnabled = hasManagedAppMarker(),
 }: {
   onChangeTarget: (daemonOrigin: string, token?: string) => boolean | void;
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
@@ -903,7 +945,12 @@ function DaemonStatusDialogInner({
   tabRequestKey?: number;
   overloadHint?: string;
   overloadHintSource?: 'poll' | 'refusal';
+  onSummarySync?: (update: DaemonHealthSyncUpdate) => void;
+  onPollingActiveChange?: (active: boolean) => void;
   onOpenDaemonSettings?: () => void;
+  onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  currentSessionId?: string;
+  managedLocalOpsEnabled?: boolean;
 }) {
   const { t, language, isRtl } = useI18n();
   const workspace = useWorkspace();
@@ -989,6 +1036,7 @@ function DaemonStatusDialogInner({
   const summary = useStatusReport({
     autoLoad: !connectionsOnly,
     detail: 'summary',
+    incrementalMetrics: true,
   });
   const full = useStatusReport({
     autoLoad: !connectionsOnly,
@@ -1001,27 +1049,212 @@ function DaemonStatusDialogInner({
   const summaryReload = summary.reload;
   const fullReload = full.reload;
 
-  // Skip a tick when the tab is backgrounded (matching the sidebar poll) or
-  // when the previous poll is still outstanding: useDaemonResource discards
-  // stale completions but does not abort, and the client timeout is 30s, so a
-  // degraded daemon could otherwise accumulate overlapping calls.
+  const [autoRefreshPaused, setAutoRefreshPaused] = useState(false);
+  const [diagnosticsCopied, flashDiagnosticsCopied] = useCopiedFlash();
+
+  // Skip a tick when auto-refresh is paused, when the tab is backgrounded
+  // (matching the sidebar poll), or when the previous poll is still
+  // outstanding: useDaemonResource discards stale completions but does not
+  // abort, and the client timeout is 30s, so a degraded daemon could otherwise
+  // accumulate overlapping calls.
   const summaryPollInFlightRef = useRef(false);
   useEffect(() => {
-    if (connectionsOnly) return undefined;
+    if (connectionsOnly || autoRefreshPaused) return undefined;
     const timer = window.setInterval(() => {
       if (document.hidden || summaryPollInFlightRef.current) return;
       summaryPollInFlightRef.current = true;
       void summaryReload().finally(() => {
         summaryPollInFlightRef.current = false;
       });
-    }, REFRESH_INTERVAL_MS);
+    }, DAEMON_HEALTH_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [connectionsOnly, summaryReload]);
+  }, [connectionsOnly, autoRefreshPaused, summaryReload]);
 
+  const toggleAutoRefresh = useCallback(() => {
+    if (autoRefreshPaused) {
+      setAutoRefreshPaused(false);
+      if (!document.hidden && !summaryPollInFlightRef.current) {
+        summaryPollInFlightRef.current = true;
+        void summaryReload().finally(() => {
+          summaryPollInFlightRef.current = false;
+        });
+      }
+    } else {
+      setAutoRefreshPaused(true);
+    }
+  }, [autoRefreshPaused, summaryReload]);
+
+  const onSummarySyncRef = useRef(onSummarySync);
+  onSummarySyncRef.current = onSummarySync;
+  useEffect(() => {
+    if (connectionsOnly) return;
+    if (summary.report === undefined && summary.error === undefined) return;
+    onSummarySyncRef.current?.({
+      report: summary.report,
+      error: summary.error,
+    });
+  }, [connectionsOnly, summary.report, summary.error]);
+
+  // Report whether this dialog's own 5 s summary poller is actively running.
+  // Cleanup runs both on pause and when ErrorBoundary unmounts the inner tree,
+  // so App resumes its lightweight background poll instead of leaving zero
+  // pollers active while the status pane stays open.
+  const onPollingActiveChangeRef = useRef(onPollingActiveChange);
+  onPollingActiveChangeRef.current = onPollingActiveChange;
+  useEffect(() => {
+    if (connectionsOnly) return;
+    const active = !autoRefreshPaused;
+    onPollingActiveChangeRef.current?.(active);
+    if (!active) return;
+    return () => {
+      onPollingActiveChangeRef.current?.(false);
+    };
+  }, [connectionsOnly, autoRefreshPaused]);
+
+  const [managedOpsRefreshKey, setManagedOpsRefreshKey] = useState(0);
   const refreshAll = useCallback(() => {
     void summaryReload();
     void fullReload();
+    setManagedOpsRefreshKey((count) => count + 1);
   }, [summaryReload, fullReload]);
+
+  const opsClient = (workspace as { client?: DaemonOpsClient }).client;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    // Reset on mount: StrictMode replays mount→unmount→mount and the ref
+    // survives the replay, so without this the flag sticks at false and every
+    // channel restart result is dropped.
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const [channelRecoveryState, setChannelRecoveryState] = useState<
+    Record<string, ChannelRecoveryFeedback>
+  >({});
+  const channelBusyRef = useRef<Map<string, symbol>>(new Map());
+  const prevBaseUrlRef = useRef(workspace.baseUrl);
+  useEffect(() => {
+    if (prevBaseUrlRef.current === workspace.baseUrl) return;
+    prevBaseUrlRef.current = workspace.baseUrl;
+    channelBusyRef.current.clear();
+    setChannelRecoveryState((prev) =>
+      Object.keys(prev).length === 0 ? prev : {},
+    );
+  }, [workspace.baseUrl]);
+
+  const handleCancelSession = useMemo(() => {
+    if (!opsClient || typeof opsClient.cancel !== 'function') return undefined;
+    return async (session: DaemonStatusReportSession) => {
+      await cancelDiagnosticsSession(opsClient, session);
+      refreshAll();
+    };
+  }, [opsClient, refreshAll]);
+
+  const handleReleaseSession = useMemo(() => {
+    if (!opsClient || typeof opsClient.closeSession !== 'function') {
+      return undefined;
+    }
+    return async (session: DaemonStatusReportSession) => {
+      await releaseDiagnosticsSession(opsClient, session, {
+        invalidateWorkspace: (cwd) => {
+          getSessionCatalogStore(opsClient as DaemonClient).invalidateWorkspace(
+            cwd,
+          );
+        },
+      });
+      refreshAll();
+    };
+  }, [opsClient, refreshAll]);
+
+  const handleRestartChannelTarget = useMemo(() => {
+    if (!opsClient || typeof opsClient.workspaceByCwd !== 'function') {
+      return undefined;
+    }
+    return (target: ChannelRecoveryTarget) => {
+      if (channelBusyRef.current.has(target.key)) return;
+      const requestToken = Symbol(target.key);
+      channelBusyRef.current.set(target.key, requestToken);
+      const isCurrentRequest = () =>
+        mountedRef.current &&
+        channelBusyRef.current.get(target.key) === requestToken;
+      setChannelRecoveryState((prev) => ({
+        ...prev,
+        [target.key]: { status: 'busy' },
+      }));
+      void restartWorkspaceChannels(opsClient, target)
+        .then((outcome) => {
+          if (!isCurrentRequest()) return;
+          if (outcome.noneConfigured) {
+            setChannelRecoveryState((prev) => ({
+              ...prev,
+              [target.key]: {
+                status: 'empty',
+                message: t('daemonOps.channel.noneConfigured'),
+              },
+            }));
+            return;
+          }
+          if (outcome.failed.length === 0) {
+            setChannelRecoveryState((prev) => ({
+              ...prev,
+              [target.key]: {
+                status: 'ok',
+                message: t('daemonOps.channel.restarted', {
+                  channels: outcome.succeeded.join(', '),
+                }),
+              },
+            }));
+            refreshAll();
+            return;
+          }
+          if (outcome.succeeded.length > 0) {
+            setChannelRecoveryState((prev) => ({
+              ...prev,
+              [target.key]: {
+                status: 'partial',
+                message: t('daemonOps.channel.partialFailure', {
+                  ok: outcome.succeeded.length,
+                  failed: outcome.failed
+                    .map((item) => `${item.channel} (${item.error})`)
+                    .join(', '),
+                }),
+              },
+            }));
+            refreshAll();
+            return;
+          }
+          setChannelRecoveryState((prev) => ({
+            ...prev,
+            [target.key]: {
+              status: 'error',
+              message: t('daemonOps.channel.failed', {
+                error: outcome.failed
+                  .map((item) => `${item.channel}: ${item.error}`)
+                  .join('; '),
+              }),
+            },
+          }));
+        })
+        .catch((err: unknown) => {
+          if (!isCurrentRequest()) return;
+          setChannelRecoveryState((prev) => ({
+            ...prev,
+            [target.key]: {
+              status: 'error',
+              message: t('daemonOps.channel.failed', {
+                error: formatActionError(err),
+              }),
+            },
+          }));
+        })
+        .finally(() => {
+          if (channelBusyRef.current.get(target.key) === requestToken) {
+            channelBusyRef.current.delete(target.key);
+          }
+        });
+    };
+  }, [opsClient, refreshAll, t]);
 
   // Prefer the continuously-refreshed summary for the top cards; fall back to
   // the full report so the dashboard still renders if only that has landed.
@@ -1030,6 +1263,21 @@ function DaemonStatusDialogInner({
   const loading = summary.loading || full.loading;
   const availability = useDaemonAvailability();
   const unavailable = availability !== 'available';
+
+  // Pick the fresher overload source between summary and full: compare
+  // timestamps first so a failed poll retaining a strictly newer summary
+  // payload never gets overridden by an older full report (R2-1 / R3-1).
+  const summaryReport = summary.report;
+  const summaryTs = summaryReport ? Date.parse(summaryReport.generatedAt) : NaN;
+  const fullTs = fullReport ? Date.parse(fullReport.generatedAt) : NaN;
+  const summaryStrictlyFresher =
+    Number.isFinite(fullTs) && Number.isFinite(summaryTs) && summaryTs > fullTs;
+  const fullFresherThanSummary =
+    fullReport !== undefined &&
+    (!summaryReport ||
+      isFullReportFresher(summaryTs, fullTs, Boolean(summary.error)));
+  const overloadReport = fullFresherThanSummary ? fullReport : report;
+  const liveLoadAdmission = overloadReport?.runtime.loadAdmission;
 
   // The strip scrolls horizontally with its scrollbar hidden, so a selected tab
   // outside the viewport is unreachable by mouse and invisible on a
@@ -1062,17 +1310,41 @@ function DaemonStatusDialogInner({
     return () => ro.disconnect();
   }, [activeTab, hasTablist, scrollActiveTabIntoView]);
 
-  // Warm the usage aggregate in the background as soon as the dialog opens so
-  // the first click on the Usage tab doesn't pay the cold transcript-replay
-  // latency. Fire-and-forget: the daemon route coalesces this with the tab's
-  // own load and caches the records, and a prefetch failure is harmless (the
-  // tab retries on mount). Range-independent on the server, so `today` is fine.
+  // Warm the usage aggregate in the background when opening onto Overview on a
+  // healthy/non-overloaded daemon so the first click on the Usage tab avoids
+  // cold transcript-replay latency. Skip when overloaded, opening directly to
+  // Metrics, or when the daemon summary is already in an error state so opening
+  // diagnostics never adds transcript scan load to a struggling daemon; the
+  // Usage tab still loads on demand when clicked.
+  const usagePrefetchDecidedTargetRef = useRef<string | null>(null);
   useEffect(() => {
     if (connectionsOnly || availability !== 'available') return;
+    if (usagePrefetchDecidedTargetRef.current === workspace.baseUrl) return;
+    if (overloadHint || initialTab === 'metrics') {
+      usagePrefetchDecidedTargetRef.current = workspace.baseUrl;
+      return;
+    }
+    if (!report) return;
+    usagePrefetchDecidedTargetRef.current = workspace.baseUrl;
+    if (liveLoadAdmission?.overloaded === true || report.status === 'error') {
+      return;
+    }
     void workspaceActions
-      .loadUsageDashboard({ range: 'today' })
+      .loadUsageDashboard({
+        range: 'today',
+        heatmapDays: USAGE_DASHBOARD_HEATMAP_DAYS,
+      })
       .catch(() => {});
-  }, [connectionsOnly, availability, workspaceActions]);
+  }, [
+    connectionsOnly,
+    availability,
+    workspace.baseUrl,
+    workspaceActions,
+    overloadHint,
+    initialTab,
+    report,
+    liveLoadAdmission?.overloaded,
+  ]);
   const error = unavailable
     ? new Error(
         t(
@@ -1395,6 +1667,7 @@ function DaemonStatusDialogInner({
     return (
       <div className={styles.dialog}>
         <RemoteAccessSettingsCard />
+        <OAuthSessionCard />
         {connectionCard}
       </div>
     );
@@ -1430,24 +1703,8 @@ function DaemonStatusDialogInner({
   };
 
   const { daemon, runtime, security, limits, capabilities } = report;
-  // Pick the fresher overload source between summary and full: compare
-  // timestamps first so a failed poll retaining a strictly newer summary
-  // payload never gets overridden by an older full report (R2-1 / R3-1).
-  const summaryReport = summary.report;
-  const summaryTs = summaryReport ? Date.parse(summaryReport.generatedAt) : NaN;
-  const fullTs = fullReport ? Date.parse(fullReport.generatedAt) : NaN;
-  const summaryStrictlyFresher =
-    Number.isFinite(fullTs) && Number.isFinite(summaryTs) && summaryTs > fullTs;
-  const fullStrictlyFresher =
-    Number.isFinite(fullTs) && Number.isFinite(summaryTs) && fullTs > summaryTs;
-  const fullFresherThanSummary =
-    fullReport !== undefined &&
-    (!summaryReport ||
-      fullStrictlyFresher ||
-      (!summaryStrictlyFresher && Boolean(summary.error)));
-  const overloadReport = fullFresherThanSummary ? fullReport : report;
-  const liveLoadAdmission = overloadReport.runtime.loadAdmission;
-  const liveDiskSpace = overloadReport.runtime.diskSpace;
+  const resolvedOverloadReport = overloadReport ?? report;
+  const liveDiskSpace = resolvedOverloadReport.runtime.diskSpace;
   const diskCopy = getDaemonDiskCopy(language);
   const showOverloadCard =
     liveLoadAdmission?.overloaded === true || Boolean(overloadHint);
@@ -1459,23 +1716,81 @@ function DaemonStatusDialogInner({
     code === 'daemon_disk_low' || code === 'daemon_disk_critical';
   const rollupTs = Date.parse(rollupReport.generatedAt);
   const overloadSourceAtLeastAsFreshAsRollup =
-    overloadReport === rollupReport ||
+    resolvedOverloadReport === rollupReport ||
     (Number.isFinite(summaryTs) &&
       Number.isFinite(rollupTs) &&
       (summaryStrictlyFresher || (!summary.error && summaryTs >= rollupTs)));
+  const liveLoadUnsampled =
+    liveLoadAdmission?.enabled === true && liveLoadAdmission.sampledAtMs === 0;
+  // "Complete" must mean THIS tick, not "a sample once completed": the sentinel
+  // stays at the last complete tick forever, so a later carried tick would
+  // otherwise read as re-verification. Older daemons omit the attempt clock.
+  const diskSentinelComplete =
+    liveDiskSpace?.enabled === true &&
+    liveDiskSpace.sampledAtMs > 0 &&
+    (liveDiskSpace.tickSampledAtMs === undefined ||
+      liveDiskSpace.tickSampledAtMs === liveDiskSpace.sampledAtMs);
+  // The aggregate sentinel also needs every *target* to resolve, so one path
+  // that can never resolve (EACCES/ELOOP/ESTALE) would freeze it forever and
+  // strand a cached alert even after the alerting device was re-read healthy.
+  // A tick that freshly stamped every mount is re-verification too; a carried
+  // mount must still fail this, which is what keeps the R1-8 hole closed.
+  const diskTickFresh =
+    liveDiskSpace?.enabled === true &&
+    liveDiskSpace.tickSampledAtMs !== undefined &&
+    liveDiskSpace.tickSampledAtMs > 0 &&
+    liveDiskSpace.mounts.length > 0 &&
+    liveDiskSpace.mounts.every(
+      (mount) =>
+        mount.sampledAtMs === liveDiskSpace.tickSampledAtMs &&
+        (mount.freeInodes === null ||
+          mount.inodesSampledAtMs === liveDiskSpace.tickSampledAtMs),
+    );
+  const diskSampleComplete = diskSentinelComplete || diskTickFresh;
+  const liveDiskUnsampled =
+    liveDiskSpace?.enabled === true && !diskSampleComplete;
+  const liveDiskSeverity =
+    liveDiskSpace?.enabled !== true
+      ? 0
+      : liveDiskSpace.level === 'critical'
+        ? 2
+        : liveDiskSpace.level === 'warning'
+          ? 1
+          : 0;
+  const diskIssueSeverity = (severity: string) =>
+    severity === 'error' ? 2 : 1;
   const hadStaleOverloadIssue =
     liveLoadAdmission?.overloaded === false &&
+    // Same rule as disk below: a monitor that has not completed its first tick
+    // yet reports overloaded=false with sampledAtMs 0, which proves nothing
+    // about recovery after a daemon restart. Opted-out daemons still clear.
+    (liveLoadAdmission.enabled === false ||
+      liveLoadAdmission.sampledAtMs > 0) &&
     overloadSourceAtLeastAsFreshAsRollup &&
     rollupReport.issues.some((issue) => issue.code === 'system_overloaded');
   const hadStaleDiskIssue =
     liveDiskSpace?.enabled === true &&
     liveDiskSpace.level === 'ok' &&
+    // An incomplete tick reports level ok from carried readings, which is not
+    // recovery evidence: retain the cached full-report disk rows until a
+    // complete sample says healthy.
+    diskSampleComplete &&
     overloadSourceAtLeastAsFreshAsRollup &&
     rollupReport.issues.some((issue) => isDiskIssueCode(issue.code));
+  // A complete sample re-derives every disk row, so the live card accounts for
+  // all of them. An incomplete one only read some devices: it may displace a
+  // cached row it is at least as severe as, never a critical alert it did not
+  // re-verify.
+  const diskRowAccountedFor = (issue: { code: string; severity: string }) =>
+    isDiskIssueCode(issue.code) &&
+    (hadStaleDiskIssue ||
+      (showDiskSpaceCard &&
+        (diskSampleComplete ||
+          liveDiskSeverity >= diskIssueSeverity(issue.severity))));
   // Suppress the duplicate raw English `system_overloaded` and `daemon_disk_*`
   // rows whenever either recovery made them stale or their localized diagnostic
   // cards already account for them directly above (R2-13). When the fresher
-  // summary report (`overloadReport !== rollupReport`) reports live runtime
+  // summary report (`resolvedOverloadReport !== rollupReport`) reports live runtime
   // issues (e.g. `acp_channel_down`, `pending_permissions`), take its rows in
   // place of the rollup's re-derived ones while preserving full-only issues
   // from `rollupReport` so recovery never produces a false OK all-clear.
@@ -1486,29 +1801,111 @@ function DaemonStatusDialogInner({
     ) {
       return false;
     }
-    if (
-      (hadStaleDiskIssue || showDiskSpaceCard) &&
-      isDiskIssueCode(issue.code)
-    ) {
+    if (diskRowAccountedFor(issue)) {
       return false;
     }
     return true;
   });
+  const isHostMemoryIssueCode = (code: string) =>
+    code === 'daemon_host_memory_high' ||
+    code === 'daemon_host_memory_critical';
+  const summaryIssueKeys = new Set(
+    resolvedOverloadReport.issues.map(
+      (issue) => `${issue.code}\0${issue.section ?? ''}`,
+    ),
+  );
+  const liveHostMemory = resolvedOverloadReport.runtime.hostMemory;
+  // A host-memory snapshot re-verifies an alert only when the monitor sampled
+  // host/cgroup memory: bootstrap restarts publish enabled-but-unsampled
+  // snapshots (`sampledAtMs: 0`), and transient Linux read failures fall back
+  // to `daemon_tree` (which never raises host alerts). Neither proves recovery,
+  // so a cached full-report host-memory row must stay visible until a real
+  // host/cgroup sample says healthy.
+  const hostMemoryRevalidated =
+    liveHostMemory?.enabled === true &&
+    liveHostMemory.sampledAtMs > 0 &&
+    liveHostMemory.scope !== 'daemon_tree';
+  const retainsCachedHostMemoryIssue = (issue: {
+    code: string;
+    section?: string;
+  }) =>
+    isHostMemoryIssueCode(issue.code) &&
+    !hostMemoryRevalidated &&
+    !summaryIssueKeys.has(`${issue.code}\0${issue.section ?? ''}`);
   const displayedIssues = (() => {
     // An empty fresher summary means every runtime issue resolved, so the
     // replacement still has to run — returning the rollup rows here would
     // resurrect the stale counts (R9-1).
-    if (overloadReport === rollupReport) {
+    if (resolvedOverloadReport === rollupReport) {
       return baseDisplayedIssues;
     }
     return [
-      ...baseDisplayedIssues.filter(
-        (issue) => !SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code),
-      ),
-      ...overloadReport.issues.filter(
+      ...baseDisplayedIssues.filter((issue) => {
+        if (!SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code)) return true;
+        // A fresh summary before the first disk sample is not evidence that
+        // recovery happened, so unlike other runtime rows these disk rows
+        // must stay visible alongside the stale full report.
+        if (liveDiskUnsampled && isDiskIssueCode(issue.code)) return true;
+        return retainsCachedHostMemoryIssue(issue);
+      }),
+      ...resolvedOverloadReport.issues.filter(
         (issue) =>
           issue.code !== 'system_overloaded' &&
           !(showDiskSpaceCard && isDiskIssueCode(issue.code)),
+      ),
+    ];
+  })();
+  // Preserve active overload/disk issues in the clipboard export (which omits
+  // the interactive diagnostic cards) while stripping genuinely stale recovered
+  // issues and deduplicating summary-rederived rows (plus a forward-compat
+  // `code + section` guard for any future unknown summary issue code).
+  const exportIssues = (() => {
+    // No stale strip on the rollup path: the daemon pushes
+    // `system_overloaded` / `daemon_disk_*` into the SAME snapshot that carries
+    // their live `overloaded` / disk-level readings, so a single report cannot
+    // be simultaneously recovered and still flag those issues. Only the
+    // replaced-rollup path below has genuinely stale rows to drop.
+    if (resolvedOverloadReport === rollupReport) {
+      return rollupReport.issues;
+    }
+    // One predicate for both halves below, so the retained row and the dropped
+    // duplicate can never drift apart.
+    const retainsCachedDiskIssue = (issue: {
+      code: string;
+      severity: string;
+      section?: string;
+    }) =>
+      isDiskIssueCode(issue.code) &&
+      !summaryIssueKeys.has(`${issue.code}\0${issue.section ?? ''}`) &&
+      liveDiskUnsampled &&
+      liveDiskSeverity < diskIssueSeverity(issue.severity);
+    const retainedCachedDiskRow = rollupReport.issues.some(
+      retainsCachedDiskIssue,
+    );
+    return [
+      // `system_overloaded` is not summary-rederived, so it needs its own drop;
+      // the disk codes are already in SUMMARY_REDERIVED_ISSUE_CODES. A cached
+      // full-report disk row survives an incomplete tick that is less severe
+      // than it, because nothing re-verified that alert.
+      ...rollupReport.issues.filter((issue) => {
+        if (summaryIssueKeys.has(`${issue.code}\0${issue.section ?? ''}`)) {
+          return false;
+        }
+        if (issue.code === 'system_overloaded') {
+          return liveLoadUnsampled;
+        }
+        if (SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code)) {
+          return (
+            retainsCachedDiskIssue(issue) || retainsCachedHostMemoryIssue(issue)
+          );
+        }
+        return true;
+      }),
+      // The retained cached row already speaks for that filesystem: appending
+      // the summary's weaker disk row would make one paste contradict itself,
+      // which the on-screen list avoids by dropping it behind the card.
+      ...resolvedOverloadReport.issues.filter(
+        (issue) => !(retainedCachedDiskRow && isDiskIssueCode(issue.code)),
       ),
     ];
   })();
@@ -1519,10 +1916,10 @@ function DaemonStatusDialogInner({
   // live issues reported by the fresher summary so the toolbar badge never
   // contradicts the diagnostics cards, issues list, or runtime rows.
   const effectiveStatus: DaemonStatusReportLevel =
-    overloadReport !== rollupReport
+    resolvedOverloadReport !== rollupReport
       ? liveDiskCritical ||
         displayedIssues.some((issue) => issue.severity === 'error') ||
-        overloadReport.status === 'error'
+        resolvedOverloadReport.status === 'error'
         ? 'error'
         : showOverloadCard ||
             showDiskSpaceCard ||
@@ -1565,6 +1962,14 @@ function DaemonStatusDialogInner({
             time: new Date(report.generatedAt).toLocaleTimeString(),
           })}
         </span>
+        {autoRefreshPaused && (
+          <span
+            className={styles.pausedNotice}
+            data-daemon-auto-refresh-paused="true"
+          >
+            {t('daemon.autoRefreshPaused')}
+          </span>
+        )}
         {/* While reachable, flag only when the summary owning the visible
             counters/timestamp is the failing, stale source: it errored AND
             still has (now-stale) data on screen. When the summary never loaded
@@ -1580,6 +1985,42 @@ function DaemonStatusDialogInner({
           <button
             type="button"
             className={styles.refreshButton}
+            data-daemon-copy-diagnostics="true"
+            onClick={() => {
+              const text = formatDaemonDiagnosticsSummary({
+                report,
+                fullReport,
+                effectiveStatus,
+                issues: exportIssues,
+                overloadHint,
+                summaryErrored: Boolean(summary.error),
+              });
+              void writeClipboardText(text).then(
+                flashDiagnosticsCopied,
+                warnClipboardWriteFailure,
+              );
+            }}
+          >
+            {diagnosticsCopied
+              ? t('daemon.diagnosticsCopied')
+              : t('daemon.copyDiagnostics')}
+          </button>
+          <button
+            type="button"
+            className={`${styles.refreshButton} ${
+              autoRefreshPaused ? styles.refreshButtonActive : ''
+            }`}
+            aria-pressed={autoRefreshPaused}
+            data-daemon-toggle-auto-refresh="true"
+            onClick={toggleAutoRefresh}
+          >
+            {autoRefreshPaused
+              ? t('daemon.resumeRefresh')
+              : t('daemon.pauseRefresh')}
+          </button>
+          <button
+            type="button"
+            className={styles.refreshButton}
             onClick={refreshAll}
             disabled={loading}
           >
@@ -1590,7 +2031,7 @@ function DaemonStatusDialogInner({
 
       {showOverloadCard && (
         <OverloadDiagnosticsCard
-          report={overloadReport}
+          report={resolvedOverloadReport}
           overloadHint={overloadHint}
           overloadHintSource={overloadHintSource}
           activeTab={activeTab}
@@ -1609,22 +2050,37 @@ function DaemonStatusDialogInner({
 
       {displayedIssues.length > 0 && (
         <Card title={t('daemon.issues.title')}>
-          {displayedIssues.map((issue, index) => (
-            <div key={`${issue.code}-${index}`} className={styles.issueRow}>
-              <span
-                className={`${styles.badge} ${
-                  issue.severity === 'error'
-                    ? styles.levelError
-                    : styles.levelWarning
-                }`}
-              >
-                {issue.severity === 'error'
-                  ? t('daemon.level.error')
-                  : t('daemon.level.warning')}
-              </span>
-              <span className={styles.issueMessage}>{issue.message}</span>
-            </div>
-          ))}
+          {displayedIssues.map((issue, index) => {
+            const recoveryTarget = handleRestartChannelTarget
+              ? resolveRecoverableChannelIssue(issue, resolvedOverloadReport)
+              : null;
+            return (
+              <div key={`${issue.code}-${index}`} className={styles.issueRow}>
+                <span
+                  className={`${styles.badge} ${
+                    issue.severity === 'error'
+                      ? styles.levelError
+                      : styles.levelWarning
+                  }`}
+                >
+                  {issue.severity === 'error'
+                    ? t('daemon.level.error')
+                    : t('daemon.level.warning')}
+                </span>
+                <div className={opsStyles.issueBody}>
+                  <span className={styles.issueMessage}>{issue.message}</span>
+                  {recoveryTarget && handleRestartChannelTarget && (
+                    <ChannelRecoveryAction
+                      target={recoveryTarget}
+                      variant="retry"
+                      feedback={channelRecoveryState[recoveryTarget.key]}
+                      onTrigger={handleRestartChannelTarget}
+                    />
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </Card>
       )}
 
@@ -1748,6 +2204,26 @@ function DaemonStatusDialogInner({
                         value={runtime.channelWorker.restartCount}
                       />
                     )}
+                    {handleRestartChannelTarget &&
+                      daemon.workspaceCwd &&
+                      isChannelWorkerUnhealthy(runtime.channelWorker) && (
+                        <ChannelRecoveryAction
+                          target={{
+                            key: `runtime-worker:${daemon.workspaceCwd}`,
+                            workspaceCwd: daemon.workspaceCwd,
+                            channelNames: resolveRestartTargetChannels(
+                              runtime.channelWorker,
+                            ),
+                          }}
+                          variant="retry"
+                          feedback={
+                            channelRecoveryState[
+                              `runtime-worker:${daemon.workspaceCwd}`
+                            ]
+                          }
+                          onTrigger={handleRestartChannelTarget}
+                        />
+                      )}
                   </>
                 )}
               <NativeScannerRow nativeScanner={runtime.nativeScanner} />
@@ -1786,6 +2262,7 @@ function DaemonStatusDialogInner({
             <MemoryPressureCard
               processMemory={runtime.process}
               runtimeMemory={runtime.memory}
+              hostMemory={runtime.hostMemory}
               memoryLimits={limits.memory}
             />
 
@@ -1877,10 +2354,29 @@ function DaemonStatusDialogInner({
 
             <WorkspacesCard workspaces={report.workspaces} />
 
-            <ChannelWorkersCard workers={runtime.channelWorkers} />
+            <ChannelWorkersCard
+              workers={runtime.channelWorkers}
+              channelRecoveryState={channelRecoveryState}
+              onRestartChannelTarget={handleRestartChannelTarget}
+            />
+
+            {security.oauthEnabled === true && <OAuthSessionCard />}
 
             {connectionCard}
           </div>
+
+          {managedLocalOpsEnabled && (
+            <ErrorBoundary
+              label="managed-local-ops"
+              fallback={
+                <div className={styles.empty}>
+                  {t('managedLocalOps.loadFailed')}
+                </div>
+              }
+            >
+              <ManagedLocalOpsCard refreshKey={managedOpsRefreshKey} />
+            </ErrorBoundary>
+          )}
 
           <StaticConfigCollapsibleSection
             security={security}
@@ -1928,10 +2424,11 @@ function DaemonStatusDialogInner({
               errored without being strictly newer), and a cached full must
               not shadow a fresher summary poll (#19110 A1). */}
           {!showOverloadCard &&
-            (overloadReport.runtime.metrics?.slowRoutes?.length ?? 0) > 0 && (
+            (resolvedOverloadReport.runtime.metrics?.slowRoutes?.length ?? 0) >
+              0 && (
               <Card title={overloadCopy.slowRoutesTitle}>
                 <SlowRoutesTable
-                  routes={overloadReport.runtime.metrics!.slowRoutes!}
+                  routes={resolvedOverloadReport.runtime.metrics!.slowRoutes!}
                   copy={overloadCopy}
                 />
               </Card>
@@ -1965,7 +2462,13 @@ function DaemonStatusDialogInner({
                   their own undefined guards. */}
               <LogsAndStartupCard daemon={(fullReport ?? report).daemon} />
               {fullReport?.full ? (
-                <DaemonStatusDiagnosticsDetail report={fullReport} />
+                <DaemonStatusDiagnosticsDetail
+                  report={fullReport}
+                  currentSessionId={currentSessionId}
+                  onOpenSession={onOpenSession}
+                  onCancelSession={handleCancelSession}
+                  onReleaseSession={handleReleaseSession}
+                />
               ) : full.loading ? (
                 <div className={styles.empty}>
                   {t('daemon.details.loading')}
@@ -1999,14 +2502,24 @@ export function DaemonStatusDialog({
   tabRequestKey,
   overloadHint,
   overloadHintSource,
+  onSummarySync,
+  onPollingActiveChange,
   onOpenDaemonSettings,
+  onOpenSession,
+  currentSessionId,
+  managedLocalOpsEnabled,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
   initialTab?: DaemonTab;
   tabRequestKey?: number;
   overloadHint?: string;
   overloadHintSource?: 'poll' | 'refusal';
+  onSummarySync?: (update: DaemonHealthSyncUpdate) => void;
+  onPollingActiveChange?: (active: boolean) => void;
   onOpenDaemonSettings?: () => void;
+  onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  currentSessionId?: string;
+  managedLocalOpsEnabled?: boolean;
 } = {}) {
   const { t } = useI18n();
   return (
@@ -2026,7 +2539,12 @@ export function DaemonStatusDialog({
         tabRequestKey={tabRequestKey}
         overloadHint={overloadHint}
         overloadHintSource={overloadHintSource}
+        onSummarySync={onSummarySync}
+        onPollingActiveChange={onPollingActiveChange}
         onOpenDaemonSettings={onOpenDaemonSettings}
+        onOpenSession={onOpenSession}
+        currentSessionId={currentSessionId}
+        managedLocalOpsEnabled={managedLocalOpsEnabled}
       />
     </ErrorBoundary>
   );

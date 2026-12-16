@@ -15,7 +15,39 @@ Hooks are enabled by default. You can temporarily disable all hooks by setting `
 }
 ```
 
-This disables all hooks without deleting their configurations.
+This disables all hooks without deleting their configurations. `disableAllHooks` can be changed without restarting: the interactive CLI and daemon (`qwen serve`) stop or resume hook execution for their live sessions when the settings file changes. If the session started with hooks off, enabling builds them on the same wiring as startup. Unapproved workspace hooks stay withheld until that exact block is approved or explicitly trusted—enabling never manufactures an approval.
+
+### Disabling individual hooks
+
+Add `"enabled": false` to a command, HTTP, or prompt hook to keep that entry configured but non-executing. Toggling `"enabled"` or `hooks.disabled` in `.qwen/settings.json` preserves existing project-hook approval because the executable commands are unchanged. To disable hooks persistently across restarts (including unnamed hooks injected or rewritten by other tools), add the hook's `name` or its stable `hookKey` to `hooks.disabled` in `settings.json`:
+
+```json
+{
+  "hooks": {
+    "disabled": ["audited-shell", "v1:PreToolUse:Bash:0ae4d415c175df71"],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "audited-shell",
+            "command": "bash /opt/team/scripts/audit-named.sh"
+          },
+          {
+            "type": "command",
+            "command": "bash /Users/someone/scripts/audited-shell.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Keys have the form `v1:<Event>:<matcher-or-*>:<16 hex chars>`. In the example above, `"audited-shell"` matches the named hook by name, and `"v1:PreToolUse:Bash:0ae4d415c175df71"` is the exact key of the unnamed command hook. Lists from user, system and approved project settings are UNION-merged; an extension cannot silence hooks through them. A project scope's disabled entries only apply to its own hooks and cannot silence a user or system hook. Runtime session hooks (including SDK and skill hooks) also respect these entries; `/clear` resets their breaker and deduplicated failure notices. Enabling an entry persistently disabled by settings requires changing the setting and reloading, rather than a transient in-memory override.
+
+The command/HTTP/prompt parts of the hook identify it; cosmetic fields such as descriptions and status messages do not affect the key. Environment-expanded command text and exec arguments use the configured literal form when available, so the same identity works across machines. Two hooks differing only by `if` or `onFailure` share this `v1` key: disabling it disables both variants. Give such hooks distinct names when you need to target them individually. Use `/hooks` (the hook detail view or non-interactive `/hooks list`) to inspect the key of a configured hook, view on-demand health diagnosis in the detail view, and distinguish a persistent settings disable from a transient in-memory disable.
 
 ## What are Hooks?
 
@@ -30,13 +62,24 @@ Hooks are user-defined scripts or programs that are automatically executed by Qw
 
 ### Browsing your hooks
 
-Run `/hooks` to open a read-only browser of configured and session hooks. It moves from events to matchers to the individual hooks under a matcher; events without matcher support go straight to their hooks. A hook's details show its type, where it comes from, whether it is enabled, its command, URL or prompt, and, when they are set, its timeout, status message, `if` condition and whether it runs once or in the background. A command hook in exec form is shown with its arguments. Ink marks a command hook whose `args` is not a list of strings as skipped in the handler list. Hooks registered for the current session by skills or the SDK are listed with the source Session.
+Run `/hooks` to open a browser of configured and session hooks. It moves from events to matchers to the individual hooks under a matcher; events without matcher support go straight to their hooks. A hook's details show its type, where it comes from, whether it is enabled, its command, URL or prompt, and, when they are set, its timeout, status message, `if` condition and whether it runs once or in the background. A command hook in exec form is shown with its arguments. Ink marks a command hook whose `args` is not a list of strings as skipped in the handler list. Hooks registered for the current session by skills or the SDK are listed with the source Session.
 
-The browser never edits your configuration: to add, change or remove a hook, edit `settings.json`. It does re-read it. Opening the interactive menu reloads hook definitions from the user, workspace and system (System and SystemDefaults) settings files used by this session, including when the session runs in a worktree, so definitions you added, changed or removed since the session started take effect without a restart. If the user or workspace file cannot be read or parsed, both previous settings snapshots and the running hooks are retained, the files are left untouched, and an error is shown. If a system settings file cannot be read or parsed, the hooks from the system files stay as they were, your other edits still take effect, the file is left untouched, and an error names it.
+The browser can flip one hook's persisted switch in place: press Space or `d` on a handler row to disable or re-enable it, and the dialog reports where the entry was written and anything that still disables the hook. Session hooks cannot be toggled, and a hook disabled by `"enabled": false` in its own definition is reported as such rather than silently re-enabled. Adding a hook or changing its command, URL or prompt still means editing `settings.json`. The browser does re-read it. Opening the interactive menu reloads hook definitions from the user, workspace and system (System and SystemDefaults) settings files used by this session, including when the session runs in a worktree, so definitions you added, changed or removed since the session started take effect without a restart. If the user or workspace file cannot be read or parsed, both previous settings snapshots and the running hooks are retained, the files are left untouched, and an error is shown. If a system settings file cannot be read or parsed, the hooks from the system files stay as they were, your other edits still take effect, the file is left untouched, and an error names it.
+
+### Managing hooks without opening a settings file
+
+The same actions are available as subcommands, in the conversation and from a shell:
+
+- `/hooks doctor` (or `qwen hooks doctor`) reports every hook whose health is broken or warning, with a pasteable disable command and, when a hook can be uniquely named, a remove command.
+- `/hooks disable <target>` and `/hooks enable <target>` persist one hook's switch in `hooks.disabled`; `--broken` disables every broken hook and `--all` writes the `disableAllHooks` switch. `qwen hooks disable|enable` also accept `--scope user|workspace`.
+- `/hooks remove <target> --scope user|workspace` (or `qwen hooks remove <target>`) deletes exactly one hook definition from the settings file that owns it. System-scope hooks are administrator-owned and are refused.
+- `qwen hooks list` prints one stable key per hook with its scope, event, matcher, state and health; `--json` emits one JSON object per hook and `--broken` keeps only hooks with findings.
+
+A target is a hook's full key, a unique key prefix, or a unique hook name. The key is stable across machines because it hashes the literal command as written, not its environment-expanded value. Disabling writes the user scope, which is writable even in an untrusted folder; enabling clears the entry from every scope that governs that hook. A name entry that another hook still uses is kept and reported rather than deleted, and the standalone commands keep name entries because they cannot see the extension and session hooks a name may also disable.
 
 Reloading requires this explicit menu-open action: saving a file, pulling changes or switching branches does not automatically arm new hook commands. The non-interactive `/hooks list` only displays the registry currently loaded by that process; it does not reload settings. In an interactive terminal, `/hooks list` opens the same menu as `/hooks`.
 
-This reload covers hook definitions, not hook controls or HTTP security settings. Changes to `disableAllHooks`, `stopHookBlockingCap`, `security.allowedHttpHookUrls`, `security.allowPrivateNetworkHooks` and `security.folderTrust` (including trust-store entries) still require a restart. `security.folderTrust` is read from user, system and system-default settings only; a workspace file cannot enable it. Hooks registered at runtime by skills or the SDK are not affected. Project hooks from a project's `.qwen/settings.json` run with either authority, in every mode: your **approval of the exact configuration** (see [Approving project hooks](#approving-project-hooks)) or **explicit folder trust** (enable `security.folderTrust.enabled` in user settings and trust the directory, or grant workspace trust through your IDE). An approved block runs even with the folder-trust feature off. While a block awaits its first decision it is withheld and the interactive approval dialog asks; when the folder is also untrusted the session shows a startup warning and the `/hooks` browser lists the block as disabled (untrusted). With `security.folderTrust.enabled` on and the folder untrusted, workspace settings do not load at all, so the dialog cannot appear — trust the folder first. Settings-file hooks are registered once at startup, so an IDE trust change does not retroactively arm or silence them — reopen the `/hooks` menu or restart to apply it. Non-interactive sessions (`--prompt`/`-p`, piped stdin, ACP/SDK embeddings) follow the same either-or rule; there is no implicit-trust exemption. A fresh default environment with neither an approval nor a trust decision executes no repository hooks; a headless run prints one stderr line when hooks are withheld. Platform embedders record the approval in the home they manage, or enable the feature and pre-trust their directories (a single `TRUST_PARENT` entry can cover a workspace tree). A reload that changes the project hooks asks for approval again. When hooks are turned off by `disableAllHooks`, `--safe-mode` or `--bare`, none load and the browser says so at the top.
+This reload covers hook definitions and their persistent enable/disable states, not hook controls or HTTP security settings. Changes to `disableAllHooks` take effect live in the interactive CLI and daemon; changes to `stopHookBlockingCap`, `security.allowedHttpHookUrls`, `security.allowPrivateNetworkHooks` and `security.folderTrust` (including trust-store entries) still require a restart. `security.folderTrust` is read from user, system and system-default settings only; a workspace file cannot enable it. Hooks registered at runtime by skills or the SDK are not affected. Project hooks from a project's `.qwen/settings.json` run with either authority, in every mode: your **approval of the exact configuration** (see [Approving project hooks](#approving-project-hooks)) or **explicit folder trust** (enable `security.folderTrust.enabled` in user settings and trust the directory, or grant workspace trust through your IDE). An approved block runs even with the folder-trust feature off. While a block awaits its first decision it is withheld and the interactive approval dialog asks; when the folder is also untrusted the session shows a startup warning and the `/hooks` browser lists the block as disabled (untrusted). With `security.folderTrust.enabled` on and the folder untrusted, workspace settings do not load at all, so the dialog cannot appear — trust the folder first. Settings-file hooks are registered once at startup, so an IDE trust change does not retroactively arm or silence them — reopen the `/hooks` menu or restart to apply it. Non-interactive sessions (`--prompt`/`-p`, piped stdin, ACP/SDK embeddings) follow the same either-or rule; there is no implicit-trust exemption. A fresh default environment with neither an approval nor a trust decision executes no repository hooks; a headless run prints one stderr line when hooks are withheld. Platform embedders record the approval in the home they manage, or enable the feature and pre-trust their directories (a single `TRUST_PARENT` entry can cover a workspace tree). A reload that changes the project hooks asks for approval again. When hooks are turned off by `disableAllHooks`, `--safe-mode` or `--bare`, none load and the browser says so at the top.
 
 ### Agent frontmatter scope
 
@@ -72,20 +115,20 @@ Command hooks execute commands via child processes. Input JSON is passed through
 
 **Configuration:**
 
-| Field           | Type                     | Required | Description                                 |
-| :-------------- | :----------------------- | :------- | :------------------------------------------ |
-| `type`          | `"command"`              | Yes      | Hook type                                   |
-| `command`       | `string`                 | Yes      | Command to execute                          |
-| `args`          | `string[]`               | No       | Arguments; runs `command` in exec form      |
-| `name`          | `string`                 | No       | Hook name (for logging)                     |
-| `description`   | `string`                 | No       | Hook description                            |
-| `timeout`       | `number`                 | No       | Timeout in seconds, default 60              |
-| `async`         | `boolean`                | No       | Whether to run asynchronously in background |
-| `env`           | `Record<string, string>` | No       | Environment variables                       |
-| `shell`         | `"bash" \| "powershell"` | No       | Shell to use; ignored with `args`           |
-| `statusMessage` | `string`                 | No       | Status message displayed during execution   |
-| `onFailure`     | `"continue" \| "block"`  | No       | Use the event's blocking behavior           |
-| `if`            | `string`                 | No       | Run only for matching tool calls            |
+| Field           | Type                     | Required | Description                                                                                    |
+| :-------------- | :----------------------- | :------- | :--------------------------------------------------------------------------------------------- |
+| `type`          | `"command"`              | Yes      | Hook type                                                                                      |
+| `command`       | `string`                 | Yes      | Command to execute                                                                             |
+| `args`          | `string[]`               | No       | Arguments; runs `command` in exec form                                                         |
+| `name`          | `string`                 | No       | Hook name (for logging)                                                                        |
+| `description`   | `string`                 | No       | Hook description                                                                               |
+| `timeout`       | `number`                 | No       | Timeout in seconds, default 60                                                                 |
+| `async`         | `boolean`                | No       | Whether to run asynchronously in background                                                    |
+| `env`           | `Record<string, string>` | No       | Environment variables                                                                          |
+| `shell`         | `"bash" \| "powershell"` | No       | Shell to use; ignored with `args`                                                              |
+| `statusMessage` | `string`                 | No       | Status message displayed during execution                                                      |
+| `onFailure`     | `"continue" \| "block"`  | No       | Action on failure: `"continue"` (default) or `"block"` (synchronous hooks on supported events) |
+| `if`            | `string`                 | No       | Run only for matching tool calls                                                               |
 
 `timeout` is in seconds for command, HTTP and prompt hooks; SDK-registered function hooks keep milliseconds. Command hook timeouts used to be written in milliseconds, so for command hooks a value of `1000` or more is still read as milliseconds and existing settings keep working. To migrate, look for command hooks whose `timeout` is `1000` or more and rewrite the value in seconds, for example `10000` as `10`. To give a command hook a timeout of 1000 seconds or more, keep writing it in milliseconds, for example `1800000` for 30 minutes. A command hook `timeout` that is not a positive number, such as `"30s"`, is ignored and the 60 second default applies. With debug logging enabled (`QWEN_DEBUG_LOG_FILE=1`), each command hook with a millisecond or ignored `timeout` is named once per session in that session's debug log.
 
@@ -141,18 +184,20 @@ HTTP hooks send hook input as POST requests to specified URLs. They support URL 
 
 **Configuration:**
 
-| Field            | Type                     | Required | Description                                               |
-| :--------------- | :----------------------- | :------- | :-------------------------------------------------------- |
-| `type`           | `"http"`                 | Yes      | Hook type                                                 |
-| `url`            | `string`                 | Yes      | Target URL                                                |
-| `headers`        | `Record<string, string>` | No       | Request headers (supports env var interpolation)          |
-| `allowedEnvVars` | `string[]`               | No       | Whitelist of environment variables allowed in URL/headers |
-| `timeout`        | `number`                 | No       | Timeout in seconds, default 600                           |
-| `name`           | `string`                 | No       | Hook name (for logging)                                   |
-| `statusMessage`  | `string`                 | No       | Status message displayed during execution                 |
-| `once`           | `boolean`                | No       | Execute only once per event per session (HTTP hooks only) |
-| `onFailure`      | `"continue" \| "block"`  | No       | Use the event's blocking behavior                         |
-| `if`             | `string`                 | No       | Run only for matching tool calls                          |
+| Field            | Type                     | Required | Description                                                                               |
+| :--------------- | :----------------------- | :------- | :---------------------------------------------------------------------------------------- |
+| `type`           | `"http"`                 | Yes      | Hook type                                                                                 |
+| `url`            | `string`                 | Yes      | Target URL                                                                                |
+| `headers`        | `Record<string, string>` | No       | Request headers (supports env var interpolation)                                          |
+| `allowedEnvVars` | `string[]`               | No       | Whitelist of environment variables allowed in URL/headers                                 |
+| `timeout`        | `number`                 | No       | Timeout in seconds, default 600                                                           |
+| `name`           | `string`                 | No       | Hook name (for logging)                                                                   |
+| `statusMessage`  | `string`                 | No       | Status message displayed during execution                                                 |
+| `once`           | `boolean`                | No       | Execute only once per event per session; a real `/clear` or new session resets this state |
+| `onFailure`      | `"continue" \| "block"`  | No       | Action on failure: `"continue"` (default) or `"block"` on supported events                |
+| `if`             | `string`                 | No       | Run only for matching tool calls                                                          |
+
+In skill frontmatter, `once` has another meaning, and command hooks accept it too: the hook is removed after its first successful run. See [Skills](skills.md).
 
 **Security Features:**
 
@@ -331,11 +376,23 @@ The LLM must return JSON with the following structure:
 }
 ```
 
-| Field               | Description                                                                                                                            |
-| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------- |
-| `ok`                | `true` to allow/continue, `false` to block/stop. On `Stop` and `SubagentStop`, `true` lets the agent stop and `false` keeps it working |
-| `reason`            | Required when `ok` is `false`. Shown to the model to explain the block                                                                 |
-| `additionalContext` | Optional. Additional context to inject into the conversation when allowing. Ignored on `Stop` and `SubagentStop` when `ok` is `true`   |
+| Field               | Description                                                                                                                                                                                                                                                                       |
+| :------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`                | `true` to allow/continue, `false` to block/stop. On `Stop` and `SubagentStop`, `true` lets the agent stop and `false` keeps it working                                                                                                                                            |
+| `reason`            | Optional (only `ok` is required), but always include it when `ok` is `false`: it explains the block to the user and the model. Omitting it is not a schema violation and does not fail open; the operation still blocks, with the reason defaulting to `"Blocked by prompt hook"` |
+| `additionalContext` | Optional. Additional context to inject into the conversation when allowing. Ignored on `Stop` and `SubagentStop` when `ok` is `true`                                                                                                                                              |
+
+**Failure and Error Handling:**
+
+Prompt hooks do **not** support `onFailure` and always fail open when an evaluation cannot complete. Setting `"onFailure": "block"` on a prompt hook produces a configuration validation warning (for settings files, extensions, and agent frontmatter) and is ignored.
+
+A completed negative decision and an incomplete evaluation behave differently:
+
+- **Completed negative decision (`{"ok": false, "reason": "..."}`)**: Blocks the operation (or keeps the agent working on `Stop` and `SubagentStop`) and surfaces `reason` (defaulting to `"Blocked by prompt hook"` when omitted).
+- **Evaluation error or timeout**: Missing authentication / unavailable model client, provider errors, empty responses, responses truncated at `MAX_TOKENS`, and timeouts (default 30 seconds, covering both override model resolution and the model request) all fail open so the operation proceeds with **no user-facing message** in the CLI or TUI. Inspect the debug log (`--debug` or `QWEN_DEBUG_LOG_FILE=1` under `[PROMPT_HOOK_RUNNER]` and `[TRUSTED_HOOKS]`) or Web Shell hook execution statistics (where these appear as `error` or `timeout`).
+- **Unparseable or schema-invalid JSON response**: If the model returns text that does not parse as JSON or does not match `{"ok": boolean, "reason"?: string, "additionalContext"?: string}`, Qwen Code falls back to allow (`ok: true`) with **no user-facing message** and records the execution as `success`. Only the `[PROMPT_HOOK_RUNNER]` debug log records the parse or validation warning.
+
+See [Failure handling across hook types](#failure-handling-across-hook-types) for a side-by-side comparison with command and HTTP hooks.
 
 **Supported Events:**
 
@@ -592,7 +649,7 @@ Adding plain text to the model context applies only to a command hook's `stdout`
 
 Hook output supports three categories of fields:
 
-1. **Common Fields**: `continue`, `stopReason`, `suppressOutput`, `systemMessage`
+1. **Common Fields**: `continue`, `stopReason`, `suppressOutput`, `systemMessage`, `terminalSequence` (see [Terminal notifications from a hook](#terminal-notifications-from-a-hook))
 2. **Top-level Decision**: `decision`, `reason` (used by some events)
 3. **Event-specific Control**: `hookSpecificOutput` (must include `hookEventName`)
 
@@ -615,6 +672,18 @@ If a tool uses an Omni media policy while running or preparing its result, a hoo
   }
 }
 ```
+
+### Terminal notifications from a hook
+
+A hook runs without access to Qwen Code's terminal, so escape sequences it writes itself, for example to `/dev/tty`, do not reach the user. To show a desktop notification, set the window title or ring the bell, return the sequence in `terminalSequence` and Qwen Code writes it for the hook:
+
+```json
+{ "terminalSequence": "\u001b]777;notify;Qwen Code;Build finished\u0007" }
+```
+
+- The value may hold one or more OSC `0`, `1` or `2` (window and icon title), OSC `9` (iTerm2, ConEmu, Windows Terminal and WezTerm notifications), OSC `99` (Kitty), OSC `777` (Ghostty and urxvt) sequences and bare BEL characters. Each OSC sequence ends with BEL or ST. If the value contains anything else, the whole value is ignored.
+- It works on every event, including events that ignore the rest of a hook's output, such as `StopFailure`. Command hooks on `StopFailure`, `MessageDisplay` and `SessionDelete` run detached and their stdout is not read, so on those events only an HTTP hook can return it. When several hooks return it for one event, each value is checked and written on its own, so one invalid value does not drop the others.
+- The interactive terminal writes it while its UI is open. ACP clients receive it as a `qwen/notify/session/terminal-sequence` notification after the session registers its receiver. A `SessionStart` hook that runs during ACP initialization before registration still runs, but its sequence is dropped. Headless runs (`--prompt`), the OpenTUI renderer and the Hosted Harness ignore it, and so do async hooks.
 
 ### Individual Hook Event Details
 
@@ -653,7 +722,7 @@ With `"ask"`, the hook runs once. Its `additionalContext` is delivered with the 
 
 `additionalContext` goes into the tool result. It does not change the tool input, the approval prompt, the error shown while the tool runs, or the user's prompt. Because it becomes part of the tool result, it is saved in the session transcript with it and can appear wherever the full tool output is shown, such as the Ctrl+O detail view or a resumed session; it is not marked apart from the tool's own output.
 
-The text a call's PreToolUse hooks add is cut to `tools.truncateToolOutputThreshold` characters; in ACP sessions the same limit covers PreToolUse and PostToolUseFailure context together. The batch output limits still apply to the result as a whole.
+The text a call's PreToolUse hooks add is cut to `tools.truncateToolOutputThreshold` characters. The batch output limits still apply to the result as a whole.
 
 The context is not delivered when the call is cancelled, or when the turn is cancelled before the tool results go back to the model, even if the tool itself completed.
 
@@ -684,7 +753,7 @@ In Code Mode (`tools.mode` set to `code_mode` or `repl`), a call made from an `e
 - In ACP sessions, `"ask"` is still treated as `"deny"` even with a replacement.
 - Tool calls run through a managed tool runtime, and fixed-policy calls made by an orchestrator, do not support `updatedInput` yet. A replacement stops the call with an error instead of running either input.
 
-A PermissionRequest hook's `decision.updatedInput` is checked the same way: one that is not a JSON object stops the call, and a replacement is validated and checked against the permission rules before it runs, and the hook's `"allow"` counts only as the approval of that replacement. A replacement that needs a decision the hook cannot make, such as an answer from the user, goes to the approval prompt instead; in ACP sessions it is not run. In AUTO mode, a replacement is reviewed again before it runs.
+A PermissionRequest hook's `decision.updatedInput` is checked the same way: one that is not a JSON object stops the call, and a replacement is validated and checked against the permission rules before it runs, and the hook's `"allow"` counts only as the approval of that replacement. A replacement that needs a decision the hook cannot make, such as an answer from the user, goes to the approval prompt instead. In AUTO mode, a replacement is reviewed again before it runs.
 
 `continue: false` without a deny stops the call before it runs; its result is the error `stopReason`. The other calls of the batch still run, and then the turn ends.
 
@@ -714,7 +783,7 @@ A PermissionRequest hook's `decision.updatedInput` is checked the same way: one 
   "permission_mode": "default | plan | auto_edit | auto | yolo",
   "tool_name": "name of the tool that was executed",
   "tool_input": "object containing the tool's input parameters",
-  "tool_response": "object containing the tool's response",
+  "tool_response": "object with llmContent (output for the model) and returnDisplay (separate display data, which can be empty)",
   "tool_use_id": "unique identifier for this tool use instance (internal format, e.g., toolu_xxx)",
   "tool_call_id": "original API call ID from the LLM provider (e.g., call_xxx for OpenAI/Qwen) (optional)",
   "duration_ms": "tool execution time in milliseconds, excluding approval (optional)"
@@ -726,6 +795,7 @@ A PermissionRequest hook's `decision.updatedInput` is checked the same way: one 
 - `decision`: "allow", "deny", "block" (defaults to "allow" if not specified)
 - `reason`: reason for the decision
 - `hookSpecificOutput.additionalContext`: additional information to be included
+- `hookSpecificOutput.updatedToolOutput`: replaces the output the model receives, for example to redact or shorten it (see [Replacing the tool output](#replacing-the-tool-output))
 - `continue: false`: the tool's result is kept, and the turn ends after the batch. Together with `decision: "block"` or `"deny"`, the result is instead replaced by an error carrying `stopReason`, and the turn goes on.
 
 A failed hook with `"onFailure": "block"` supplies a deny decision and a reason. The setting on its own leaves the successful tool result in place. Replacing the result requires both a blocking decision and `continue: false`.
@@ -741,6 +811,30 @@ A failed hook with `"onFailure": "block"` supplies a deny decision and a reason.
   }
 }
 ```
+
+##### Replacing the tool output
+
+`updatedToolOutput` replaces the output the model receives from the tool. It holds an `llmContent` shaped like `tool_response.llmContent`: a string, or a list whose items are strings, `{"text": "..."}` parts or `{"inlineData": {"mimeType": "...", "data": "<base64>"}}` parts.
+
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PostToolUse",
+    "updatedToolOutput": { "llmContent": "DATABASE_URL=[redacted]" }
+  }
+}
+```
+
+- The tool has already run. Its effects and `returnDisplay` stay unchanged. The terminal, ACP `rawOutput` and the session record can still contain sensitive data from that field.
+- Some views use the tool response sent to the model. For example, when `read_file` reads a short text file, the terminal's Ctrl+O details and ACP `content` show the replacement or the withheld message.
+- Keep replacements small. The scheduler ignores the tool's `outputBudgetApplied` flag for a replacement, but still skips the large-output check for tools exempt by name. For example, `read_file` pages text before the hook runs. Its replacement can exceed the page size, though the batch limit still applies.
+- The hook's `additionalContext` follows the replacement.
+- When the tool saved its full output to a file, that file is not attached to the replacement. The model learns of the file only if the replacement mentions it, so a hook that redacts the output should also leave out the file's path.
+- An `updatedToolOutput` that is present but not an object (`null`, an array, a string or a number), or whose `llmContent` is missing or holds anything other than strings, text parts and inline data parts, withholds the output: the model is told that the tool ran but its output was withheld, and the original output is not used. When hooks run in parallel, they all receive the same `tool_response`, the last replacement in configuration order wins, and an invalid replacement from any of them withholds the output. Hooks that run sequentially each receive the previous replacement as `tool_response.llmContent`.
+- `updatedToolOutput` is ignored when it comes from an async hook, or from a command hook that exits with a code other than 0 or 2. A hook that fails or times out replaces nothing, so the model receives the tool's own output.
+- When a hook also stops the call (`continue: false` with a blocking decision), the model receives the stop error instead, and no output is used.
+- In Code Mode, the replacement also reaches an `exec` script that calls the tool. Unless it begins with the tool's own output, the structured fields taken from that output, such as a search's matches, are left out and the result is marked `truncated`.
+- The Hosted Harness does not apply `updatedToolOutput` yet; the model receives the tool's own output there.
 
 #### PostToolUseFailure
 
@@ -981,16 +1075,22 @@ A command hook that exits 0 with plain-text `stdout` has that text treated as `a
 ```json
 {
   "permission_mode": "default | plan | auto_edit | auto | yolo",
-  "source": "startup | resume | clear | compact",
+  "source": "startup | resume | clear | compact | branch",
   "model": "the model being used",
-  "agent_type": "the type of agent if applicable (optional)"
+  "agent_type": "the type of agent if applicable (optional)",
+  "session_title": "the session's custom title, present when one is set (optional)"
 }
 ```
+
+`session_title` holds a name the session was given, for example with `/rename`, `/branch <name>` or a hook's `sessionTitle`. A generated title, such as one summarizing the conversation or the default name `/branch` picks, does not appear in it.
 
 **Output Options**:
 
 - `hookSpecificOutput.additionalContext`: context to be available in the session
 - `hookSpecificOutput.watchPaths`: absolute files or recursive directories to watch for `FileChanged`, from synchronous output with `hookEventName: "SessionStart"`. See [FileChanged path registration](file-changed-hooks.md#watch-directories-and-paths-outside-cwd) for replacement, clearing, and validation rules.
+- `hookSpecificOutput.sessionTitle`: names the session, with the same effect as `/rename`. It applies when `source` is `startup`, `resume` or `branch` and replaces any existing title, so check `session_title` first to keep a name the user chose. When several hooks return one, the last in hook order wins. A title longer than 200 characters is ignored.
+- `hookSpecificOutput.reloadSkills`: `true` scans the skill directories again after the SessionStart hooks finish. Skills are discovered before the hooks run, so without it a skill a hook installs is not available until the skill watcher or a restart picks it up.
+- A hook that fails sets neither `sessionTitle` nor `reloadSkills`.
 - Standard hook output fields
 
 **Example Output**:
@@ -1103,7 +1203,7 @@ The `context_usage`, `context_limit`, and `input_tokens` fields allow hook scrip
 
 #### StopFailure
 
-**Purpose**: Runs instead of `Stop` when an API error or a `loop_detected` stop ends the turn. A `loop_detected` stop is an explicit `model.maxToolCallsPerTurn` being exceeded or a provider replaying an answered tool call id. API errors fire it in the interactive UI and in ACP sessions, but not in headless (`-p`) runs. A `loop_detected` stop fires it in the interactive UI and in headless runs, but not in ACP sessions. This is a **fire-and-forget** event: Qwen does not wait for the hooks, and their output and exit codes are ignored.
+**Purpose**: Runs instead of `Stop` when an API error or a `loop_detected` stop ends the turn. A `loop_detected` stop is an explicit `model.maxToolCallsPerTurn` being exceeded or a provider replaying an answered tool call id. API errors fire it in the interactive UI, ACP sessions and headless (`-p`) runs. A `loop_detected` stop fires it in the interactive UI and in headless runs, but not in ACP sessions. This is a **fire-and-forget** event: Qwen does not wait for the hooks, and their output and exit codes are ignored.
 
 **Event-specific fields**:
 
@@ -1175,7 +1275,7 @@ A command hook is left to finish if Qwen exits after dispatch; its stdout and st
 
 **Output Options**:
 
-- `hookSpecificOutput.additionalContext`: initial context for the subagent
+- `hookSpecificOutput.additionalContext`: context for the subagent, added after its task in the first message it receives. A custom agent whose system prompt contains `${hook_context}` receives it there instead, without a second copy. The hook runs again when a background agent that has finished or been paused is continued with a new message, and that turn receives the new context.
 - Standard hook output fields
 
 **Example Output**:
@@ -1407,7 +1507,7 @@ To keep a session from being compacted while a long-running task is in progress:
 
 #### PermissionDenied
 
-**Purpose**: Runs when the AUTO-mode classifier blocks a tool call, including when repeated blocks make Qwen fall back to asking the user. It reports the denial and cannot approve or change the call. Qwen waits for the hooks before continuing; a hook failure is logged and does not change the outcome.
+**Purpose**: Runs when the AUTO-mode classifier blocks a tool call, including when repeated blocks make Qwen fall back to asking the user. It reports the denial and cannot approve or change the call, but it can tell the model that it may try the call again. Qwen waits for the hooks before continuing; a hook failure is logged and does not change the outcome.
 
 **Matcher**: Matches against the tool id, like the other tool events.
 
@@ -1427,7 +1527,18 @@ To keep a session from being compacted while a long-running task is in progress:
 
 **Output Options**:
 
-- **None** - PermissionDenied output and exit codes are ignored.
+- `hookSpecificOutput.retry`: `true` adds a note to the denied call's result telling the model it may try the call again if the user asked for that action. The denial itself stands, and the retry goes through the permission checks again; a retry with the same arguments asks for manual approval. The note is added if any hook returns `retry: true`.
+- `retry` is ignored when repeated blocks have already sent the call to the user for approval, and prompt hooks cannot set it.
+- The exit code and all other output do not change the denial.
+
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "PermissionDenied",
+    "retry": true
+  }
+}
+```
 
 #### TodoCreated
 
@@ -1691,7 +1802,7 @@ Hooks in a project's `.qwen/settings.json` are commands written by whoever contr
 The approval applies whether or not [Trusted Folders](../configuration/trusted-folders.md) is enabled, because a trusted folder means its settings are read, not that every command in them was reviewed. Approval is itself execution authority: an approved block runs even with the folder-trust feature off. Without an approval, an interactive session falls back to explicit folder trust, and a block with neither authority stays withheld with a startup warning. With `security.folderTrust.enabled` on and the folder untrusted, workspace settings do not load at all and the approval dialog cannot appear — trust the folder first. Only `--yolo` or `--approval-mode yolo` on the command line skips the prompt, and only while the session stays in YOLO mode: non-interactive YOLO runs then load project hooks as approved, while interactive YOLO sessions still follow the folder-trust rule. A YOLO approval mode set in settings does not skip the prompt, because a repository's own settings could set it. No approval is asked for while `disableAllHooks`, `--safe-mode` or `--bare` turns hooks off. Non-interactive runs (`-p`, `--acp`) never prompt: unapproved project hooks stay unloaded and `qwen -p` prints a warning on stderr; run Qwen Code interactively in the folder once to approve them. While project hooks are withheld, the `/hooks` browser lists them as not approved or as rejected when a decision is pending, and as untrusted when only the folder-trust gate withholds them.
 
 > [!NOTE]
-> A hook must include a name field to be enabled or disabled individually at runtime. Hooks without a name will always execute when their event and matcher conditions are met.
+> Named hooks can be toggled by name in memory. Unnamed hooks can instead be addressed by their stable `hookKey`, both through runtime APIs and persistent `hooks.disabled` settings. Entries whose `enabled` field is `false` are not executed; entries whose name is present in `hooks.disabled` are also skipped. Two unnamed hooks differing only by `if` or `onFailure` intentionally share a `v1` key, so use distinct names to target them separately.
 
 ```json
 {
@@ -1786,9 +1897,28 @@ else
 fi
 ```
 
+### Failure handling across hook types
+
+Failure settings, defaults, and user notifications differ across `command`, `http`, and `prompt` hooks. Use this comparison when choosing a hook type or migrating an existing hook:
+
+| Setting / Behavior                                 | Command                                                                                                                                                                                                                                                                                                                                                                                                                                     | HTTP                                                                                                                                                                                                                                                    | Prompt                                                                                                                                                                                                            |
+| :------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Default on evaluation error                        | Fail-open (`"continue"`); action proceeds                                                                                                                                                                                                                                                                                                                                                                                                   | Fail-open (`"continue"`); action proceeds                                                                                                                                                                                                               | Fail-open; action proceeds (always)                                                                                                                                                                               |
+| `onFailure`                                        | `"continue"` (default) or `"block"` for synchronous hooks on [supported blocking events](#block-the-action-when-a-hook-fails). **Not supported** on `async: true` or other events (`"block"` warns during validation and is ignored, except in skill frontmatter where it is ignored silently)                                                                                                                                              | `"continue"` (default) or `"block"` on [supported blocking events](#block-the-action-when-a-hook-fails). **Not supported** on other events (`"block"` warns during validation and is ignored, except in skill frontmatter where it is ignored silently) | **Not supported.** Setting `"onFailure": "block"` warns during validation (for settings files, extensions, and agent frontmatter) and is ignored                                                                  |
+| `timeout` (seconds)                                | Supported; default `60` (legacy values `>= 1000` are still read as milliseconds; invalid values fall back to `60`)                                                                                                                                                                                                                                                                                                                          | Supported; default `600` (falsy values such as `0` use `600`)                                                                                                                                                                                           | Supported; default `30` (covers both override model resolution and the model request)                                                                                                                             |
+| `async`                                            | Supported (`async: true`, default `false`); cannot block or use `onFailure: "block"`                                                                                                                                                                                                                                                                                                                                                        | **Not supported**                                                                                                                                                                                                                                       | **Not supported**                                                                                                                                                                                                 |
+| Session auto-mute (circuit breaker)                | Eligible non-blocking hooks (`async: true` on any event, and synchronous hooks on non-blocking events without `onFailure: "block"`) are muted for the session on missing command (`ENOENT` or own-command exit `127`) or after 3 consecutive failures until hooks reload. Synchronous hooks on blocking-capable events and hooks with `onFailure: "block"` are never auto-muted                                                             | Same as synchronous command hooks: non-blocking events without `onFailure: "block"` are muted after 3 consecutive failures until hooks reload; blocking-capable events and `onFailure: "block"` are never auto-muted                                    | **Not used** (never auto-muted)                                                                                                                                                                                   |
+| Completed negative (blocking) result               | Exit code `2` (uses `stderr`) or exit `0` with a blocking JSON decision (`decision: "block"`/`"deny"`, `permissionDecision: "deny"`, or `continue: false`); surfaces `stderr` or the JSON `reason`                                                                                                                                                                                                                                          | `2xx` `application/json` response with a blocking JSON decision; surfaces the response's `reason`, `permissionDecisionReason`, or `stopReason`                                                                                                          | Valid JSON `{"ok": false, "reason": "..."}`; blocks the action (or continues the turn on `Stop` and `SubagentStop`) and surfaces `reason` (defaults to `"Blocked by prompt hook"` when omitted)                   |
+| What counts as an evaluation error                 | Cannot spawn (`ENOENT`, etc.), non-zero exit other than `2`, signal kill, timeout, or `stdout` starting with `{` that fails JSON parsing                                                                                                                                                                                                                                                                                                    | URL whitelist or SSRF rejection, connection error, timeout, non-2xx status (including 3xx redirects), or invalid JSON with `Content-Type: application/json`                                                                                             | Missing authentication / unavailable model client, provider error, empty response, `MAX_TOKENS` truncation, timeout, or unparseable/schema-invalid JSON (invalid JSON falls back to allow with `success` outcome) |
+| User-visible message on evaluation error (default) | **None** in CLI/TUI for most synchronous errors. Exceptions: on `Stop`, plain-text `stderr` (`Warning: <stderr>`) and missing-command exit `127`/Windows `9009` (`Warning: Hook command not found ...`) are displayed as a hook system message; for `async: true`, deduplicated failure/timeout notices (`Async hook <name> failed: ...` / `timed out after <N>s`) are queued for the next model request inside `<qwen:async-hook-context>` | **None** in CLI/TUI                                                                                                                                                                                                                                     | **None** in CLI/TUI                                                                                                                                                                                               |
+| User-visible message with `onFailure: "block"`     | Action is blocked with `Command hook failed; blocking because onFailure is "block"` (uses `Hook "<name>"` when named and `timed out` on timeout), followed by `stderr`, `Exit code <N>`, or `Error code <CODE>` (command omitted)                                                                                                                                                                                                           | Action is blocked with `HTTP hook failed; blocking because onFailure is "block"` (uses `Hook "<name>"` when named and `timed out` on timeout), followed by `Error code <CODE>` when available (URL omitted)                                             | **Not applicable** (`onFailure` is not supported)                                                                                                                                                                 |
+| Where to diagnose evaluation errors                | Debug log (`--debug` / `QWEN_DEBUG_LOG_FILE=1`, `[TRUSTED_HOOKS]`), `/hooks` detail view (static health and mute state), `qwen hooks doctor`, and Web Shell hook statistics (`error` / `timeout`)                                                                                                                                                                                                                                           | Debug log (`[HTTP_HOOK_RUNNER]`, `[URL_VALIDATOR]`, `[TRUSTED_HOOKS]`), `/hooks` mute state, and Web Shell hook statistics (`error` / `timeout`)                                                                                                        | Debug log (`[PROMPT_HOOK_RUNNER]`, `[TRUSTED_HOOKS]`) and Web Shell hook statistics (`error` / `timeout`; invalid JSON is recorded as `success` and appears only in `[PROMPT_HOOK_RUNNER]` debug logs)            |
+
+A completed negative decision and an evaluation that could not complete look different at runtime: a completed negative decision blocks the action (or continues a `Stop` turn) and surfaces its reason, whereas an evaluation error under the default fail-open behavior lets the action proceed without a CLI/TUI error banner. When a hook unexpectedly lets an operation through, check the debug log (`--debug` or `QWEN_DEBUG_LOG_FILE=1`) or Web Shell hook statistics before assuming the hook evaluated to allow.
+
 ### Block the action when a hook fails
 
-By default, Qwen Code continues when a command or HTTP hook fails. With `"onFailure": "block"`, the effect of a failure depends on the event. This example denies a shell command if its `PreToolUse` hook fails:
+By default, Qwen Code continues when a command or HTTP hook fails (see [Failure handling across hook types](#failure-handling-across-hook-types) for all hook types, including prompt hooks, which do not support `onFailure`). With `"onFailure": "block"`, the effect of a failure depends on the event. This example denies a shell command if its `PreToolUse` hook fails:
 
 ```json
 {
@@ -1826,7 +1956,7 @@ On supported events, `"block"` converts a failure into a blocking decision with 
 
 For local `PreToolUse` and `PermissionRequest` hooks, Qwen Code waits up to 60 seconds for the batch to finish. At that deadline, a matching `"block"` hook that still needs to run or finish causes a denial, even if its own timeout is longer. A denial already returned by a matching `"block"` hook still applies if another hook is pending.
 
-`"block"` is evaluated only for synchronous command and HTTP hooks on `PreToolUse`, `PostToolUse`, `PostToolBatch`, `UserPromptSubmit`, `UserPromptExpansion`, `PreCompact`, `PermissionRequest`, and `TodoCreated`. Other events, including `SessionDelete`, `MessageDisplay`, and `StopFailure`, use the default failure behavior. On `PostToolUseFailure`, a successful hook can still end the turn with `continue: false` when another hook fails. For hooks from settings files, extensions, and agent frontmatter, Qwen Code warns during validation when `onFailure` has an invalid value or `"block"` has no effect. Skill frontmatter ignores invalid values and ineffective `"block"` settings on command and HTTP hooks without a warning.
+`"block"` is evaluated only for synchronous command and HTTP hooks on `PreToolUse`, `PostToolUse`, `PostToolBatch`, `UserPromptSubmit`, `UserPromptExpansion`, `PreCompact`, `PermissionRequest`, and `TodoCreated`. Other events, including `SessionDelete`, `MessageDisplay`, and `StopFailure`, use the default failure behavior. On `PostToolUseFailure`, a successful hook can still end the turn with `continue: false` when another hook fails. For hooks from settings files, extensions, and agent frontmatter, Qwen Code warns during validation when `onFailure` has an invalid value or `"block"` has no effect (including on prompt hooks, `async: true` command hooks, and unsupported events). Skill frontmatter ignores invalid values and ineffective `"block"` settings on command and HTTP hooks without a warning.
 
 Identical hooks in several settings files run once. When `"block"` takes effect on the event or phase, that copy runs separately from a copy with the default failure behavior, so another file cannot drop the block.
 
@@ -2084,7 +2214,7 @@ Configure it for every tool:
 
    Prompt-hook inputs can be written to the session debug log, so apply appropriate access and retention controls.
 
-7. **Edited during the session.** Hooks are read when the session starts. After editing hook definitions, open the interactive `/hooks` menu once to reload them, or restart Qwen Code. Changes to hook controls, HTTP security settings and `security.folderTrust` (including trust-store entries) require a restart. Settings-file project hooks are also registered once, so a later IDE trust grant or revocation applies only after that reload or restart.
+7. **Edited during the session.** Hooks are read when the session starts. After editing hook definitions or persistent enable/disable states, open the interactive `/hooks` menu once to reload them, or restart Qwen Code. `disableAllHooks` applies live in the interactive CLI and daemon without that restart. Other hook controls, HTTP security settings and `security.folderTrust` (including trust-store entries) require a restart. Settings-file project hooks are also registered once, so a later IDE trust grant or revocation applies only after that reload or restart.
 
 ### Other checks
 

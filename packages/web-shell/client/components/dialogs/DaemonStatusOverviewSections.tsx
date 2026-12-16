@@ -18,6 +18,15 @@ import {
   formatPressureRatio,
 } from './daemon-status-format';
 import { Card, Row, enumLabel } from './daemon-status-ui';
+import {
+  ChannelRecoveryAction,
+  type ChannelRecoveryFeedback,
+} from './daemon-ops/ChannelRecoveryAction';
+import {
+  isChannelWorkerUnhealthy,
+  resolveWorkerRecoveryTarget,
+  type ChannelRecoveryTarget,
+} from './daemon-ops/daemon-ops-model';
 import styles from './DaemonStatusDialog.module.css';
 
 const STANDARD_LISTENER_ORDER = [
@@ -45,14 +54,18 @@ function workerBadgeClass(state: string): string {
 export function MemoryPressureCard({
   processMemory,
   runtimeMemory,
+  hostMemory,
   memoryLimits,
 }: {
   processMemory: DaemonStatusReport['runtime']['process'];
   runtimeMemory?: DaemonStatusReport['runtime']['memory'];
+  hostMemory?: DaemonStatusReport['runtime']['hostMemory'];
   memoryLimits?: DaemonStatusReport['limits']['memory'];
 }) {
   const { t } = useI18n();
-  if (runtimeMemory === undefined && !memoryLimits) return null;
+  if (runtimeMemory === undefined && !memoryLimits && !hostMemory?.enabled) {
+    return null;
+  }
 
   const pressure = runtimeMemory?.pressure;
   const children = runtimeMemory?.children;
@@ -115,6 +128,35 @@ export function MemoryPressureCard({
 
   return (
     <Card title={t('daemon.memory.title')}>
+      {hostMemory?.enabled && hostMemory.sampledAtMs > 0 && (
+        <Row
+          label={t('daemon.memory.hostMemory')}
+          value={
+            <span className={styles.inlineValueGroup}>
+              {hostMemory.scope !== 'daemon_tree' && (
+                <span
+                  className={`${styles.badge} ${
+                    hostMemory.level === 'critical'
+                      ? styles.levelError
+                      : hostMemory.level === 'warning'
+                        ? styles.levelWarning
+                        : styles.levelOk
+                  }`}
+                >
+                  {`${Math.round(hostMemory.usedRatio * 100)}%`}
+                </span>
+              )}
+              <span>
+                {`${formatBytes(hostMemory.usedBytes)} / ${formatBytes(hostMemory.totalBytes)}`}
+              </span>
+              <span className={styles.mutedMeta}>
+                {`(${enumLabel(t, 'daemon.memory.hostScope', hostMemory.scope)})`}
+              </span>
+            </span>
+          }
+          valueClassName={styles.wrapRowValue}
+        />
+      )}
       {pressure && (
         <Row
           label={t('daemon.memory.pressure')}
@@ -458,8 +500,12 @@ export function WorkspacesCard({
 
 export function ChannelWorkersCard({
   workers,
+  channelRecoveryState,
+  onRestartChannelTarget,
 }: {
   workers?: DaemonStatusReport['runtime']['channelWorkers'];
+  channelRecoveryState?: Record<string, ChannelRecoveryFeedback>;
+  onRestartChannelTarget?: (target: ChannelRecoveryTarget) => void;
 }) {
   const { t } = useI18n();
   if (!workers || workers.length === 0) return null;
@@ -486,6 +532,10 @@ export function ChannelWorkersCard({
               : worker.enabled
                 ? t('daemon.none')
                 : undefined;
+          const target = onRestartChannelTarget
+            ? resolveWorkerRecoveryTarget(worker)
+            : null;
+          const unhealthy = isChannelWorkerUnhealthy(worker);
 
           return (
             <li
@@ -527,6 +577,14 @@ export function ChannelWorkersCard({
               {worker.error && (
                 <div className={styles.workspaceError}>{worker.error}</div>
               )}
+              {target && onRestartChannelTarget && (
+                <ChannelRecoveryAction
+                  target={target}
+                  variant={unhealthy ? 'retry' : 'restart'}
+                  feedback={channelRecoveryState?.[target.key]}
+                  onTrigger={onRestartChannelTarget}
+                />
+              )}
             </li>
           );
         })}
@@ -552,9 +610,11 @@ export function StaticConfigCollapsibleSection({
 
   const authSummary = security.requireAuth
     ? t('daemon.config.authRequired')
-    : security.tokenConfigured
-      ? t('daemon.config.tokenConfigured')
-      : t('daemon.config.authNone');
+    : security.oauthEnabled
+      ? t('daemon.config.oauthEnabled')
+      : security.tokenConfigured
+        ? t('daemon.config.tokenConfigured')
+        : t('daemon.config.authNone');
 
   return (
     <section className={styles.collapsibleSection}>

@@ -8,7 +8,7 @@ import {
   type DaemonTrustPolicySnapshot,
   type DaemonWorkspaceTrustDecision,
   evaluateDaemonWorkspaceTrust,
-} from '../config/daemon-trust-policy.js';
+} from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import {
   createWorkspaceGenerationGuard,
   type WorkspaceEntry,
@@ -16,6 +16,13 @@ import {
   type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
+import {
+  markWorkspaceSnapshotConsumerHistoryUnavailable,
+  prepareWorkspaceSnapshotRegistrationStore,
+  readWorkspaceSnapshotConsumerHistoryCompleteness,
+  withWorkspaceSnapshotConsumerMutation,
+} from './workspace-runtime-storage.js';
+import { WorkspaceRegistrationStoreError } from './workspace-registration-store.js';
 
 export type WorkspaceTrustReplacementReason = 'trust_reconfigured';
 
@@ -75,8 +82,11 @@ function errorMessage(error: unknown): string {
 export function createWorkspaceTrustReconciler(
   options: WorkspaceTrustReconcilerOptions,
 ): WorkspaceTrustReconciler {
+  // Capture the primary store before a build failure can discard its runtime.
+  prepareWorkspaceSnapshotRegistrationStore(options.registry);
   let pendingSnapshot: DaemonTrustPolicySnapshot | undefined;
   let running: Promise<void> | undefined;
+  let initializedConsumers: Promise<boolean> | undefined;
 
   const materializationKey = (
     entry: WorkspaceEntry,
@@ -100,6 +110,7 @@ export function createWorkspaceTrustReconciler(
   const replace = async (
     planned: PlannedReplacement,
     snapshot: DaemonTrustPolicySnapshot,
+    initialConsumersRecorded: boolean,
   ): Promise<void> => {
     const { entry, previous } = planned;
     if (planned.decrease) {
@@ -125,6 +136,52 @@ export function createWorkspaceTrustReconciler(
 
       let desiredSnapshot = snapshot;
       let desiredDecision = planned.decision;
+      const activateIfSnapshotCurrent = (candidate: WorkspaceRuntime) =>
+        withWorkspaceSnapshotConsumerMutation(
+          options.registry,
+          candidate,
+          previous,
+          async () => {
+            const latest = await options.readLatestSnapshot();
+            if (latest.revision !== desiredSnapshot.revision) {
+              pendingSnapshot = latest;
+              entry.configuredRevision = latest.revision;
+              if (!initialConsumersRecorded) {
+                throw new WorkspaceRegistrationStoreError(
+                  'Snapshot consumer history is unavailable during a trust policy revision change',
+                );
+              }
+              desiredSnapshot = latest;
+              desiredDecision = evaluateDaemonWorkspaceTrust(
+                latest,
+                entry.workspaceCwd,
+              );
+              return false;
+            }
+            if (
+              candidate.trusted &&
+              (await readWorkspaceSnapshotConsumerHistoryCompleteness(
+                options.registry,
+                candidate.workspaceCwd,
+              )) === false
+            ) {
+              throw new WorkspaceRegistrationStoreError(
+                'Snapshot consumer history is incomplete',
+              );
+            }
+            options.registry.activateReplacement(
+              entry,
+              candidate,
+              desiredSnapshot.revision,
+            );
+            return true;
+          },
+          // Trust-granting activation needs durable consumer history. A safe
+          // decrease or untrusted fallback still finishes with unknown history.
+          {
+            throwAfterMutation: planned.decrease || candidate.trusted,
+          },
+        );
       for (;;) {
         const generationGuard = createWorkspaceGenerationGuard();
         let candidate: WorkspaceRuntime;
@@ -152,22 +209,7 @@ export function createWorkspaceTrustReconciler(
               decision: { ...desiredDecision, targetTrusted: false },
               generationGuard: fallbackGuard,
             });
-            const latest = await options.readLatestSnapshot();
-            if (latest.revision !== desiredSnapshot.revision) {
-              pendingSnapshot = latest;
-              desiredSnapshot = latest;
-              desiredDecision = evaluateDaemonWorkspaceTrust(
-                latest,
-                entry.workspaceCwd,
-              );
-              entry.configuredRevision = latest.revision;
-              continue;
-            }
-            options.registry.activateReplacement(
-              entry,
-              fallback,
-              desiredSnapshot.revision,
-            );
+            if (!(await activateIfSnapshotCurrent(fallback))) continue;
             fallbackActivated = true;
             entry.appliedRevision = null;
             entry.applyError = errorMessage(error);
@@ -194,23 +236,7 @@ export function createWorkspaceTrustReconciler(
         }
 
         try {
-          const latest = await options.readLatestSnapshot();
-          if (latest.revision !== desiredSnapshot.revision) {
-            pendingSnapshot = latest;
-            desiredSnapshot = latest;
-            desiredDecision = evaluateDaemonWorkspaceTrust(
-              latest,
-              entry.workspaceCwd,
-            );
-            entry.configuredRevision = latest.revision;
-            continue;
-          }
-
-          options.registry.activateReplacement(
-            entry,
-            candidate,
-            desiredSnapshot.revision,
-          );
+          if (!(await activateIfSnapshotCurrent(candidate))) continue;
           candidateActivated = true;
           try {
             await options.runtimeActivated?.(candidate, previous);
@@ -241,6 +267,7 @@ export function createWorkspaceTrustReconciler(
 
   const applySnapshot = async (
     snapshot: DaemonTrustPolicySnapshot,
+    initialConsumersRecorded: boolean,
   ): Promise<void> => {
     const planned: PlannedReplacement[] = [];
     for (const entry of options.registry.listAllEntries()) {
@@ -258,12 +285,21 @@ export function createWorkspaceTrustReconciler(
           snapshot,
           entry.workspaceCwd,
         );
+        const materialization = materializationKey(entry, snapshot, decision);
         planned.push({
           entry,
           previous: current?.runtime,
           decision,
-          materialization: materializationKey(entry, snapshot, decision),
-          decrease: false,
+          materialization,
+          decrease:
+            current?.runtime !== undefined &&
+            (options.isTrustDecrease?.({
+              entry,
+              runtime: current.runtime,
+              nextMaterialization: materialization,
+              decision,
+            }) ??
+              (current.runtime.trusted && !decision.targetTrusted)),
         });
         continue;
       }
@@ -313,25 +349,69 @@ export function createWorkspaceTrustReconciler(
       }
     }
     for (const item of planned) {
-      await replace(item, snapshot);
+      // Bookkeeping failure must not prevent an already safe trust decrease.
+      if (!initialConsumersRecorded && !item.decrease) continue;
+      await replace(item, snapshot, initialConsumersRecorded);
     }
   };
 
-  const drain = async (): Promise<void> => {
+  const recordInitialConsumers = async (): Promise<boolean> => {
+    for (const entry of options.registry.listAllEntries()) {
+      if (entry.internal) continue;
+      const runtime = entry.current?.runtime;
+      if (!runtime) continue;
+      try {
+        await withWorkspaceSnapshotConsumerMutation(
+          options.registry,
+          runtime,
+          undefined,
+          () => undefined,
+          { initialHistoryProbe: true },
+        );
+        if (
+          (await readWorkspaceSnapshotConsumerHistoryCompleteness(
+            options.registry,
+            runtime.workspaceCwd,
+          )) === false
+        ) {
+          throw new WorkspaceRegistrationStoreError(
+            'Snapshot consumer history is incomplete',
+          );
+        }
+      } catch (error) {
+        markWorkspaceSnapshotConsumerHistoryUnavailable(options.registry);
+        options.onError?.(entry, error);
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const drain = async (initialConsumersRecorded: boolean): Promise<void> => {
     while (pendingSnapshot) {
       const snapshot = pendingSnapshot;
       pendingSnapshot = undefined;
-      await applySnapshot(snapshot);
+      await applySnapshot(snapshot, initialConsumersRecorded);
     }
   };
 
   const ensureRunning = (): Promise<void> => {
     if (!running) {
-      running = drain().finally(() => {
-        running = undefined;
-        if (pendingSnapshot) return ensureRunning();
-        return undefined;
+      initializedConsumers ??= recordInitialConsumers().catch(() => {
+        initializedConsumers = undefined;
+        markWorkspaceSnapshotConsumerHistoryUnavailable(options.registry);
+        return false;
       });
+      running = initializedConsumers
+        .then(async (recorded) => {
+          if (!recorded) initializedConsumers = undefined;
+          await drain(recorded);
+        })
+        .finally(() => {
+          running = undefined;
+          if (pendingSnapshot) return ensureRunning();
+          return undefined;
+        });
     }
     return running;
   };

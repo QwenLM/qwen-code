@@ -403,6 +403,7 @@ describe('qwen serve — capabilities envelope', () => {
     ).toEqual([
       'health',
       'daemon_status',
+      'daemon_status_lightweight',
       'daemon_update',
       'capabilities',
       'session_create',
@@ -415,11 +416,14 @@ describe('qwen serve — capabilities envelope', () => {
       'session_list',
       'session_last_user_prompt_sort',
       'session_recency_sort',
+      'session_created_at_sort',
+      'session_archived_at_sort',
       'session_catalog_batch',
       'session_info',
       'session_source_metadata',
       'session_side_task',
       'session_sub_session_send',
+      'session_sub_session_send_daemon',
       'session_prompt',
       'session_references',
       'session_turn_status',
@@ -430,8 +434,11 @@ describe('qwen serve — capabilities envelope', () => {
       'session_mid_turn_message_mutation',
       'session_mid_turn_message_query',
       'session_mid_turn_send_now',
+      'session_mid_turn_reorder',
+      'session_async_user_questions',
       'session_cancel',
       'session_events',
+      'session_events_multiplex',
       'session_artifacts',
       'session_artifacts_persistence',
       'session_artifact_library',
@@ -527,6 +534,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_init',
       'workspace_github_setup',
       'workspace_github_prs',
+      'workspace_github_prs_refresh',
       'workspace_github_pr_files',
       'workspace_github_pr_resolve',
       'workspace_git_log_exclude_refs',
@@ -536,6 +544,8 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_input_history_metadata',
       'workspace_mcp_restart',
       'session_recap',
+      'session_recap_cached',
+      'session_title_suggestion',
       'session_mod_rows',
       'session_generation',
       'workspace_generation',
@@ -583,6 +593,7 @@ describe('qwen serve — capabilities envelope', () => {
       'extension_git_credentials',
       'extension_local_path_install',
       'local_extension_atomic_update_v1',
+      'versioned_workspace_extensions',
       'workspace_persisted_transcript',
       'workspace_session_export',
       'workspace_archived_session_export',
@@ -591,6 +602,8 @@ describe('qwen serve — capabilities envelope', () => {
       'restart_recovery',
       'workspace_session_metadata',
       'session_pr_refresh',
+      'session_pr_actions',
+      'session_pr_merge',
       'session_worktree_persistence_v1',
       'session_worktree_reset_v1',
       'session_worktree_restore_v1',
@@ -599,7 +612,68 @@ describe('qwen serve — capabilities envelope', () => {
       'session_move_v1',
       'voice_transcribe',
       'web_terminal',
+      'session_search_stream',
+      'session_automatic_memory_opt_out',
+      'session_external_records',
     ]);
+  });
+
+  it('mounts the legacy, workspace-qualified, and standalone title suggestion routes', async () => {
+    const absentId = randomUUID();
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${TOKEN}`,
+    };
+
+    const legacyMissing = await fetch(
+      `${base}/session/${absentId}/title/suggest`,
+      { method: 'POST', headers, body: '{}' },
+    );
+    expect(legacyMissing.status).toBe(404);
+    expect(await legacyMissing.json()).toMatchObject({
+      code: 'session_not_found',
+    });
+
+    const invalidId = await fetch(`${base}/session/..%2Fescape/title/suggest`, {
+      method: 'POST',
+      headers,
+      body: '{}',
+    });
+    expect(invalidId.status).toBe(400);
+    expect(await invalidId.json()).toMatchObject({
+      code: 'invalid_session_id',
+    });
+
+    const workspaceMissing = await fetch(
+      `${base}/workspaces/${encodeURIComponent(REPO_ROOT)}/session/${absentId}/title/suggest`,
+      { method: 'POST', headers, body: '{}' },
+    );
+    expect(workspaceMissing.status).toBe(404);
+    expect(await workspaceMissing.json()).toMatchObject({
+      code: 'session_not_found',
+    });
+
+    const standaloneBadBody = await fetch(
+      `${base}/standalone/sessions/${absentId}/title/suggest`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ unexpected: true }),
+      },
+    );
+    expect(standaloneBadBody.status).toBe(400);
+    expect(await standaloneBadBody.json()).toMatchObject({
+      code: 'invalid_request',
+    });
+
+    const standaloneMissing = await fetch(
+      `${base}/standalone/sessions/${absentId}/title/suggest`,
+      { method: 'POST', headers, body: '{}' },
+    );
+    expect(standaloneMissing.status).toBe(404);
+    expect(await standaloneMissing.json()).toMatchObject({
+      code: 'standalone_session_not_found',
+    });
   });
 });
 

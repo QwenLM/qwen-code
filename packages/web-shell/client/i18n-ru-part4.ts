@@ -21,6 +21,13 @@ export const RU_PART4: Record<
   'sidebar.loadFailed':
     'Не удалось загрузить сессии. Нажмите, чтобы повторить.',
   'sidebar.renameFailed': 'Не удалось переименовать сессию',
+  'sidebar.renameAiSuggest': 'Сгенерировать название с ИИ',
+  'sidebar.renameAiSuggesting': 'Генерация названия…',
+  'sidebar.renameAiSuggestEmpty':
+    'Недостаточно сообщений для генерации названия',
+  'sidebar.renameAiSuggestTooLarge':
+    'История слишком велика для генерации названия',
+  'sidebar.renameAiSuggestFailed': 'Не удалось сгенерировать название',
   'sidebar.deleteFailed': 'Не удалось удалить сессию',
   'sidebar.newSessionFailed': 'Не удалось создать новую сессию',
   'sidebar.switchFailed': 'Не удалось переключить сессию',
@@ -146,9 +153,14 @@ export const RU_PART4: Record<
   'queue.insertTip': 'Вставить в текущий ход',
   'queue.insertCommandDisabled': 'Команды нельзя вставить в середине хода',
   'queue.sendNow': 'Отправить сейчас',
+  'queue.sendAll': 'Отправить все',
+  'queue.thisTurn': 'Этот ход',
+  'queue.midTurnCount': (v) => `В очереди на этот ход: ${v?.count}`,
   'queue.sendNowTip':
     'Отправить сообщения из очереди сейчас. Текущий ответ или вызов инструмента может прерваться. Команды оболочки с поддержкой фонового режима продолжат работу в фоне.',
   'queue.sendNowFailed': 'Не удалось немедленно отправить сообщения из очереди',
+  'queue.dragToReorder': 'Перетащите, чтобы изменить порядок',
+  'queue.reorderFailed': 'Не удалось изменить порядок сообщений в очереди',
   'queue.footer':
     'Нажмите ↑, чтобы изменить последнее сообщение в очереди · Esc — очистить очередь',
   'queue.imageCount': (v) =>
@@ -197,6 +209,9 @@ export const RU_PART4: Record<
   'background.peer': 'Сообщение из другой сессии',
   'background.details': 'Подробности',
   'background.processing': (v) => `Обработка результатов: ${v?.label ?? ''}`,
+  'background.peerFrom': (v) => `Из другой сессии (${v?.who ?? ''})`,
+  'background.peerController': (v) => `Контроллер (${v?.who ?? ''})`,
+  'background.peerProcess': (v) => `Процесс (${v?.who ?? ''})`,
   'background.source': 'Источник',
   'background.pending': 'Ожидает обработки',
   'background.rounds.shell': (v) =>
@@ -260,6 +275,7 @@ export const RU_PART4: Record<
   'notification.agent.cancelled': (v) =>
     `Фоновый агент «${v?.description ?? ''}» отменён.`,
   'branch.failed': 'Не удалось создать ветку сессии.',
+  'branch.openFailed': 'Ветка создана. Откройте её в списке сессий.',
   'branch.stale':
     'Этот ответ больше не находится на активном пути истории. Транскрипт обновлён.',
   'branch.staleRefreshFailed':
@@ -325,7 +341,7 @@ export const RU_PART4: Record<
   'shell.result.copy': 'Копировать команду',
   'shell.result.details': 'Сведения о выполнении',
   'shell.result.directory': 'Каталог',
-  'shell.result.timeout': 'Таймаут',
+  'shell.result.timeout': 'Тайм-аут',
   'shell.result.timeoutMs': (v) => `${v?.milliseconds} мс`,
   'shell.result.defaultTimeout': 'Использовать значение по умолчанию',
   'shell.result.exitCode': 'Код выхода',
@@ -492,6 +508,9 @@ export const RU_PART4: Record<
   'local.approvalMode': 'Изменить режим подтверждения',
   'local.auth': 'Подключить поставщика LLM',
   'auth.title': 'Подключить поставщика',
+  'auth.connectModel': 'Подключить модель',
+  'auth.required': 'Подключите модель перед отправкой сообщения.',
+  'auth.saved': 'Настройки модели сохранены.',
   'auth.step.group': 'Тип',
   'auth.step.authorization': 'Авторизация',
   'auth.step.provider': 'Поставщик',
@@ -501,6 +520,9 @@ export const RU_PART4: Record<
   'auth.step.apiKey': 'API Key',
   'auth.step.models': 'ID моделей',
   'auth.step.advanced': 'Расширенные настройки',
+  'auth.format': 'Формат API',
+  'auth.optionalAdvanced': 'Расширенные настройки (необязательно)',
+  'auth.reviewConfig': 'Проверить настройки',
   'auth.protocol.openai': 'Совместимый с OpenAI',
   'auth.protocol.openaiDesc':
     'Стандартный формат OpenAI API (самый распространённый)',
@@ -511,7 +533,8 @@ export const RU_PART4: Record<
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key не может быть пустым.',
-  'auth.baseUrlInvalid': 'Base URL должен начинаться с http:// или https://.',
+  'auth.baseUrlInvalid':
+    'Введите корректный URL HTTP или HTTPS без имени пользователя и пароля.',
   'auth.baseUrlPrompt': 'Введите API endpoint для этого протокола.',
   'auth.baseUrlRequired': 'Base URL не может быть пустым.',
   'auth.documentation': 'Документация',
@@ -579,9 +602,24 @@ export const RU_PART4: Record<
   'local.goal': 'Задать цель и работать, пока она не будет достигнута',
   'local.recap': 'Сформировать обзор сессии',
   'recap.label': 'Обзор',
+  'recap.title': 'Итоги прошлого шага',
+  'recap.lastTurn': 'Начало последнего хода',
+  'recap.dismiss': 'Закрыть обзор',
+  'recap.regenerate': 'Создать обзор заново',
   'recap.loading': 'Формирование обзора...',
   'recap.empty': 'Пока недостаточно контекста диалога для обзора.',
   'recap.failed': 'Не удалось сформировать обзор',
+  'recap.unavailable': 'Обзор недоступен.',
+  'recap.goal': 'Цель (запрос)',
+  'recap.done': 'Выполнено',
+  'recap.blocked': 'Препятствия',
+  'recap.next': 'Следующий шаг',
+  'recap.request': 'К запросу',
+  'recap.answer': 'К ответу',
+  'recap.draft': 'Следующий шаг в черновик',
+  'recap.sourceMissing': 'Источник недоступен. Повторите /recap.',
+  'recap.draftBlocked':
+    'Черновик не изменён. Проверьте источник и используйте пустое поле сообщения.',
   'rewind.action': 'Откатить',
   'rewind.confirm': 'Подтвердить откат',
   'rewind.empty': 'Для этой сессии нет снимков для отката.',

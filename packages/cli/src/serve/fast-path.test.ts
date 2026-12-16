@@ -19,7 +19,8 @@ import {
 import * as os from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import * as ts from 'typescript';
-import { QWEN_DIR, Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 
 import {
   bootstrapServeFastPathEnvironment,
@@ -34,20 +35,20 @@ import {
   preResolveServeFastPathHomeEnvOverrides,
   resetServeFastPathHomeEnvBootstrapForTesting,
 } from './fast-path-settings.js';
-import { resetLoaderKeyRejectionReportingForTesting } from '../config/shared-env-keys.js';
+import { resetLoaderKeyRejectionReportingForTesting } from '@qwen-code/settings/config/shared-env-keys.js';
 import {
   getGlobalQwenDirLite,
   SETTINGS_DIRECTORY_NAME,
-} from '../config/storage-paths-lite.js';
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { RUNTIME_STARTUP_CANCELLED_MESSAGE } from './runtime-startup-errors.js';
 import {
   resetTrustedFoldersForTesting,
   TrustLevel,
-} from '../config/trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '@qwen-code/serve/support/utils/headlessSafetyWarnings.js';
 import * as runQwenServeModule from './run-qwen-serve.js';
 import type { ServeFastPathSettings } from './fast-path-settings.js';
-import type { Settings } from '../config/settingsSchema.js';
+import type { Settings } from '@qwen-code/settings/config/settingsSchema.js';
 import { serveCommand } from '../commands/serve.js';
 
 let tempWorkspace: string | undefined;
@@ -421,8 +422,12 @@ describe('CLI entry import boundary', () => {
   it('does not import the full settings loader on the serve fast path', () => {
     const fastPathSource = readFileSync('src/serve/fast-path.ts', 'utf8');
 
-    expect(fastPathSource).not.toContain('../config/settings.js');
-    expect(fastPathSource).not.toContain('../config/environment.js');
+    expect(fastPathSource).not.toContain(
+      '@qwen-code/settings/config/settings.js',
+    );
+    expect(fastPathSource).not.toContain(
+      '@qwen-code/settings/config/environment.js',
+    );
     expect(fastPathSource).not.toContain('@qwen-code/qwen-code-core');
     expect(fastPathSource).toContain('bootSettings: settings');
     expect(fastPathSource).toContain('resolveOnListen: true');
@@ -452,7 +457,10 @@ describe('CLI entry import boundary', () => {
   });
 
   it('keeps settings free of UI imports used before serve can listen', () => {
-    const settingsSource = readFileSync('src/config/settings.ts', 'utf8');
+    const settingsSource = readFileSync(
+      '../settings/src/config/settings.ts',
+      'utf8',
+    );
 
     expect(settingsSource).not.toContain('../ui/');
   });
@@ -630,6 +638,30 @@ describe('serve fast path argument parsing', () => {
     });
   });
 
+  it('parses the daemon OpenAI log directory on the fast path', () => {
+    expect(
+      parseServeFastPathArgs([
+        'serve',
+        '--openai-logging-dir',
+        '/tmp/daemon-openai-logs',
+      ]),
+    ).toMatchObject({
+      kind: 'serve',
+      options: { openaiLoggingDir: '/tmp/daemon-openai-logs' },
+    });
+    const cleared = parseServeFastPathArgs([
+      'serve',
+      '--openai-logging-dir',
+      '/tmp/daemon-openai-logs',
+      '--openai-logging-dir',
+      '',
+    ]);
+    expect(cleared.kind).toBe('serve');
+    if (cleared.kind === 'serve') {
+      expect(cleared.options.openaiLoggingDir).toBeUndefined();
+    }
+  });
+
   it('parses valid memory project scopes and falls back for invalid values', () => {
     expect(
       parseServeFastPathArgs(['serve', '--memory-project-scope', 'workspace']),
@@ -785,6 +817,7 @@ describe('serve fast path argument parsing', () => {
     const sampleArgvByOption = new Map<string, string[]>([
       ['managed', ['--managed']],
       ['managed-data-dir', ['--managed-data-dir', '/tmp/qwen-managed-data']],
+      ['managed-approval-mode', ['--managed-approval-mode', 'auto-edit']],
       [
         'managed-web-config',
         ['--managed-web-config', '/etc/qwen-web/gateway.json'],
@@ -815,10 +848,15 @@ describe('serve fast path argument parsing', () => {
         ['--conversations-dir', '/persistent/conversations'],
       ],
       ['memory-project-scope', ['--memory-project-scope', 'workspace']],
+      [
+        'openai-logging-dir',
+        ['--openai-logging-dir', '/tmp/daemon-openai-logs'],
+      ],
       ['require-auth', ['--require-auth']],
       ['enable-session-shell', ['--enable-session-shell']],
       ['tls-cert', ['--tls-cert', '/tmp/cert.pem']],
       ['tls-key', ['--tls-key', '/tmp/key.pem']],
+      ['oauth-config', ['--oauth-config', '/tmp/oauth.json']],
       ['web', ['--no-web']],
       ['open', ['--open']],
       ['open-with-auth', ['--open-with-auth']],
@@ -844,6 +882,7 @@ describe('serve fast path argument parsing', () => {
         'session-prompt-settled-close-grace-ms',
         ['--session-prompt-settled-close-grace-ms', '60000'],
       ],
+      ['max-sessions-per-child', ['--max-sessions-per-child', '8']],
       [
         'permission-response-timeout-ms',
         ['--permission-response-timeout-ms', '1000'],
@@ -919,6 +958,7 @@ describe('serve fast path argument parsing', () => {
       'channel',
       'managed',
       'managed-data-dir',
+      'managed-approval-mode',
       'managed-web-config',
       'profile',
       'hosted-harness-capability-digest',
@@ -1898,7 +1938,7 @@ describe('serve fast path environment bootstrap', () => {
     );
     mkdirSync(join(tempWorkspace, '.qwen'));
     const { SETTINGS_VERSION, loadSettings } = await import(
-      '../config/settings.js'
+      '@qwen-code/settings/config/settings.js'
     );
     const versioned = (settings: Record<string, unknown>) => ({
       $version: SETTINGS_VERSION,
@@ -3913,7 +3953,7 @@ describe('serve fast path environment bootstrap', () => {
       const loadedForbidden: string[] = [];
       const forbiddenModules = [
         '@qwen-code/qwen-code-core',
-        '../config/settings.js',
+        '@qwen-code/settings/config/settings.js',
         './server.js',
         '../commands/channel/runtime.js',
       ] as const;
@@ -3994,7 +4034,7 @@ describe('serve fast path environment bootstrap', () => {
     const loadedForbidden: string[] = [];
     const forbiddenModules = [
       '@qwen-code/qwen-code-core',
-      '../config/settings.js',
+      '@qwen-code/settings/config/settings.js',
       './server.js',
       '../commands/channel/runtime.js',
     ] as const;

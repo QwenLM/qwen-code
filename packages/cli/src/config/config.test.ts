@@ -32,17 +32,20 @@ import {
   resetOutputStyleWarningsForTesting,
 } from './config.js';
 import { parseArguments } from './parse-arguments.js';
-import type { Settings } from './settings.js';
+import type { Settings } from '@qwen-code/settings/config/settings.js';
 import * as ServerConfig from '@qwen-code/qwen-code-core';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
   getTrustFileDecisionBelowIdeRoot,
   isWorkspaceTrusted,
-} from './trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 import { resetMcpApprovalsForTesting } from './mcpApprovals.js';
-import { getProjectHooksApprovalState } from './hook-approvals.js';
+import {
+  applyProjectHooksApproval,
+  getProjectHooksApprovalState,
+} from './hook-approvals.js';
 import { addCommand } from '../commands/mcp/add.js';
-import * as Mem0Settings from './mem0-settings.js';
+import * as Mem0Settings from '@qwen-code/settings/config/mem0-settings.js';
 import {
   isCrossSessionMessagingActive,
   isCrossSessionMessagingEnabled,
@@ -62,6 +65,7 @@ vi.mock('./hook-approvals.js', async (importOriginal) => {
       approval: Parameters<typeof actual.applyProjectHooksApproval>[1],
     ) => {
       const state = getProjectHooksApprovalState(approval);
+      config.setProjectHooksApproval?.(approval, state);
       config.setProjectHooksPendingApproval(
         state !== undefined && state !== 'approved',
         state === 'rejected',
@@ -106,7 +110,7 @@ const mockSessionServiceCtor = vi.hoisted(() =>
 );
 const mockConfigConstructorParams = vi.hoisted(() => vi.fn());
 
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
   writeStdoutLine: mockWriteStdoutLine,
   clearScreen: vi.fn(),
@@ -167,7 +171,7 @@ const createNativeLspServiceInstance = () => ({
   }),
 });
 
-vi.mock('./trustedFolders.js', () => ({
+vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi.fn(() => ({ isTrusted: true, source: 'file' })), // Default to trusted
   getTrustFileDecisionBelowIdeRoot: vi.fn(() => undefined),
 }));
@@ -1665,6 +1669,31 @@ describe('loadCliConfig', () => {
     expect(mockConfigConstructorParams.mock.lastCall?.[0].folderTrust).toBe(
       true,
     );
+  });
+
+  it('derives skillListingMode: default full, names opt-in, bare/safe forced full', async () => {
+    process.argv = ['node', 'script.js'];
+    const argv = await parseArguments();
+    await loadCliConfig({}, argv);
+    expect(
+      mockConfigConstructorParams.mock.lastCall?.[0].skillListingMode,
+    ).toBe('full');
+    await loadCliConfig({ skills: { listing: 'names' } }, argv);
+    expect(
+      mockConfigConstructorParams.mock.lastCall?.[0].skillListingMode,
+    ).toBe('names');
+    await loadCliConfig({ skills: { listing: 'full' } }, argv);
+    expect(
+      mockConfigConstructorParams.mock.lastCall?.[0].skillListingMode,
+    ).toBe('full');
+    for (const flag of ['--bare', '--safe-mode']) {
+      process.argv = ['node', 'script.js', flag];
+      const modeArgv = await parseArguments();
+      await loadCliConfig({ skills: { listing: 'names' } }, modeArgv);
+      expect(
+        mockConfigConstructorParams.mock.lastCall?.[0].skillListingMode,
+      ).toBe('full');
+    }
   });
 
   it('resolves the launcher-marker channel for synthesized ACP argv', async () => {
@@ -6384,9 +6413,9 @@ describe('loadCliConfig folderTrust', () => {
     const argv = await parseArguments();
     const sessionCwd = path.dirname(process.cwd());
     const { isWorkspaceTrusted: actualIsWorkspaceTrusted } =
-      await vi.importActual<typeof import('./trustedFolders.js')>(
-        './trustedFolders.js',
-      );
+      await vi.importActual<
+        typeof import('@qwen-code/settings/config/trustedFolders.js')
+      >('@qwen-code/settings/config/trustedFolders.js');
     vi.mocked(isWorkspaceTrusted).mockImplementation(actualIsWorkspaceTrusted);
     ServerConfig.ideContextStore.set({ workspaceState: { isTrusted: true } }, [
       sessionCwd,
@@ -6809,7 +6838,6 @@ describe('loadCliConfig with includeDirectories', () => {
       vi.mocked(getProjectHooksApprovalState).mockImplementation((a) =>
         a === approval ? 'approved' : 'pending',
       );
-      let live = approval;
       const config = await loadCliConfig(
         {},
         argv,
@@ -6820,16 +6848,14 @@ describe('loadCliConfig with includeDirectories', () => {
         undefined,
         undefined,
         false,
-        undefined,
-        undefined,
-        () => live,
       );
       expect(config.isProjectHooksPendingApproval()).toBe(false);
 
       // A /hooks reload while YOLO-exempt replaced the block without
       // re-gating; leaving YOLO must gate the replacement, not approve it
       // through the stale startup hash.
-      live = liveApproval;
+      config.setHooksFromSettings({ projectHooks: replacedHooks });
+      applyProjectHooksApproval(config, liveApproval);
       config.setApprovalMode(ServerConfig.ApprovalMode.DEFAULT);
 
       expect(getProjectHooksApprovalState).toHaveBeenLastCalledWith(
@@ -6853,7 +6879,6 @@ describe('loadCliConfig with includeDirectories', () => {
       const argv = await parseArguments();
       // No approval object means nothing to gate, as in the real store.
       vi.mocked(getProjectHooksApprovalState).mockReturnValue(undefined);
-      let live: typeof approval | undefined = approval;
       const config = await loadCliConfig(
         {},
         argv,
@@ -6864,12 +6889,10 @@ describe('loadCliConfig with includeDirectories', () => {
         undefined,
         undefined,
         false,
-        undefined,
-        undefined,
-        () => live,
       );
 
-      live = undefined;
+      config.setHooksFromSettings({ projectHooks: undefined });
+      applyProjectHooksApproval(config, undefined);
       config.setApprovalMode(ServerConfig.ApprovalMode.DEFAULT);
 
       expect(config.isProjectHooksPendingApproval()).toBe(false);
@@ -6939,6 +6962,7 @@ describe('loadCliConfig with includeDirectories', () => {
         includeDirectories: [],
         lsp: { enabled: false },
         disableAllHooks: true,
+        disableAllHooksLocked: true,
         mcpServers: {},
         topTierMcpServers: undefined,
         pendingMcpServers: undefined,
@@ -8910,7 +8934,7 @@ describe('loadCliConfig hostPolicy.initialWorkingDir', () => {
     },
   ])(
     'falls back workingDir to admission cwd when $label is active',
-    async ({ hostPolicy, ssh }) => {
+    async ({ label, hostPolicy, ssh }) => {
       sshWorkspaceProbe.mockReturnValue(ssh);
       const argv = await parseArguments();
       const workspaceDir = path.resolve('workspace', 'repo-main');
@@ -8930,6 +8954,11 @@ describe('loadCliConfig hostPolicy.initialWorkingDir', () => {
 
       expect(config.getTargetDir()).toBe(workspaceDir);
       expect(config.getCwd()).toBe(workspaceDir);
+      expect(mockConfigConstructorParams).toHaveBeenLastCalledWith(
+        label === 'provisionalWorkspace'
+          ? expect.not.objectContaining({ disableAllHooksLocked: true })
+          : expect.objectContaining({ disableAllHooksLocked: true }),
+      );
       expect(mockConfigConstructorParams).toHaveBeenLastCalledWith(
         expect.not.objectContaining({ storageTargetDir: expect.anything() }),
       );
