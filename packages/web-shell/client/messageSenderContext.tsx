@@ -5,7 +5,7 @@
  */
 
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import type { OpenSessionRequest } from './subagentDetailsContext';
 
 /**
@@ -20,6 +20,61 @@ export interface MessageSenderContextValue {
   workspaceCwd?: string;
   client?: DaemonClient;
   onOpenSession?: (request: OpenSessionRequest) => void;
+}
+
+/**
+ * Builds the sender context value for a host that can open a session in its
+ * panel. Opening obeys the host's workspace lock (the panel callback decides),
+ * so the sender link matches the header parent link — no `repliedHere` bypass.
+ * Kept here so a host with a tight size budget (App.tsx) only calls one hook.
+ */
+export function useMessageSenderContextValue({
+  currentSessionSummary,
+  sessionId,
+  workspaceCwd,
+  client,
+  openSessionPanel,
+}: {
+  currentSessionSummary?: {
+    sessionId?: string;
+    parentSessionId?: string;
+  };
+  sessionId?: string;
+  workspaceCwd?: string;
+  client?: DaemonClient;
+  openSessionPanel?: (task: {
+    sessionId: string;
+    workspaceCwd: string;
+    label: string;
+  }) => void;
+}): MessageSenderContextValue {
+  const onOpenSession = useMemo(
+    () =>
+      openSessionPanel
+        ? (request: OpenSessionRequest) => {
+            const cwd = request.workspaceCwd ?? workspaceCwd;
+            if (!cwd) return;
+            openSessionPanel({
+              sessionId: request.sessionId,
+              workspaceCwd: cwd,
+              label: request.title,
+            });
+          }
+        : undefined,
+    [openSessionPanel, workspaceCwd],
+  );
+  return useMemo(
+    () => ({
+      parentSessionId:
+        currentSessionSummary?.sessionId === sessionId
+          ? currentSessionSummary?.parentSessionId
+          : undefined,
+      workspaceCwd,
+      client,
+      onOpenSession,
+    }),
+    [client, currentSessionSummary, onOpenSession, sessionId, workspaceCwd],
+  );
 }
 
 const MessageSenderContext = createContext<
