@@ -30,7 +30,8 @@
  * validation resolves; the orphan cleanup uses `canonicalPath`
  * (`worktree-orphan-cleanup.ts`); both fall back to the raw path when it does
  * not resolve. The reset route locks the `realTarget` from
- * `resolveWorktreeOwnershipTarget` (`routes/session.ts`), which refuses an
+ * `resolveWorktreeOwnershipTarget`
+ * (`routes/session/worktree-ownership-routes.ts`), which refuses an
  * unresolvable checkout, so it only ever locks a resolved path.
  */
 const worktreeOwnershipOpTails = new Map<string, Promise<void>>();

@@ -8,14 +8,14 @@ import * as os from 'node:os';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { preResolveHomeEnvOverrides } from '../../config/environment.js';
+import { preResolveHomeEnvOverrides } from '@qwen-code/settings/config/environment.js';
 import {
   getSystemDefaultsPath,
   getSystemSettingsPath,
   getUserSettingsPath,
   loadSettings,
-} from '../../config/settings.js';
-import { getTrustedFoldersPath } from '../../config/trustedFolders.js';
+} from '@qwen-code/settings/config/settings.js';
+import { getTrustedFoldersPath } from '@qwen-code/settings/config/trustedFolders.js';
 import {
   realpathOr,
   setBoundedLru,

@@ -20,9 +20,31 @@ import {
   recapSetting,
   mockRecapAwayCycle,
   triggerAutoRecap,
+  makePendingPermissionBlock,
 } from './test/app-fixture';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
+
+const projectHooksApproval = vi.hoisted(() => ({ active: false }));
+vi.mock('./components/ProjectHooksApprovalCard.js', async () => {
+  const React = await import('react');
+  return {
+    ProjectHooksApprovalCard: ({
+      onActiveChange,
+    }: {
+      onActiveChange?: (active: boolean) => void;
+    }) => {
+      const active = projectHooksApproval.active;
+      React.useEffect(() => {
+        onActiveChange?.(active);
+        return () => {
+          if (active) onActiveChange?.(false);
+        };
+      }, [active, onActiveChange]);
+      return null;
+    },
+  };
+});
 
 function getAutoRecap(container: HTMLElement) {
   return container.querySelector('[data-web-shell-automatic-recap]');
@@ -291,6 +313,96 @@ describe('App automatic recap', () => {
     expect(getAutoRecap(container)).toBeNull();
   });
 
+  it('disables regeneration without hiding the card while session writes are blocked', async () => {
+    const { recap, container, rerender } = await triggerAutoRecap();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
+      await recap.promise;
+    });
+    const regenerate = () =>
+      getAutoRecap(container)?.querySelector<HTMLButtonElement>(
+        'button[aria-label="Regenerate recap"]',
+      );
+    expect(regenerate()).not.toBeNull();
+    mockConnection.loadingTranscript = true;
+    try {
+      rerender();
+      await flush();
+      expect(getAutoRecap(container)).not.toBeNull();
+      expect(
+        container.querySelector('button[aria-label="Copy"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('button[aria-label="Dismiss recap"]'),
+      ).not.toBeNull();
+      expect(regenerate()?.getAttribute('aria-disabled')).toBe('true');
+      act(() => regenerate()?.click());
+      expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
+    } finally {
+      mockConnection.loadingTranscript = false;
+    }
+    rerender();
+    await flush();
+    expect(regenerate()?.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('disables regeneration while an approval overlay owns the composer', async () => {
+    const { recap, container, rerender } = await triggerAutoRecap();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
+      await recap.promise;
+    });
+    const regenerate = () =>
+      getAutoRecap(container)?.querySelector<HTMLButtonElement>(
+        'button[aria-label="Regenerate recap"]',
+      );
+    expect(regenerate()?.getAttribute('aria-disabled')).toBeNull();
+    const previousBlocks = testState.blocks;
+    testState.blocks = [...previousBlocks, makePendingPermissionBlock()];
+    try {
+      rerender();
+      await flush();
+      expect(getAutoRecap(container)).not.toBeNull();
+      expect(regenerate()?.getAttribute('aria-disabled')).toBe('true');
+      act(() => regenerate()?.click());
+      expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
+    } finally {
+      testState.blocks = previousBlocks;
+    }
+    rerender();
+    await flush();
+    expect(regenerate()?.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('disables regeneration when the project hooks approval overlay is active', async () => {
+    const { recap, container, rerender } = await triggerAutoRecap();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
+      await recap.promise;
+    });
+    const regenerate = () =>
+      getAutoRecap(container)?.querySelector<HTMLButtonElement>(
+        'button[aria-label="Regenerate recap"]',
+      );
+    expect(regenerate()?.getAttribute('aria-disabled')).toBeNull();
+    projectHooksApproval.active = true;
+    try {
+      rerender();
+      await flush();
+      await flush();
+      expect(getAutoRecap(container)).not.toBeNull();
+      expect(regenerate()?.getAttribute('aria-disabled')).toBe('true');
+      act(() => regenerate()?.click());
+      expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
+    } finally {
+      projectHooksApproval.active = false;
+    }
+    rerender();
+    await flush();
+    await flush();
+    expect(regenerate()?.getAttribute('aria-disabled')).toBeNull();
+  });
+
   it.each(['idle', 'responding'] as const)(
     'dismisses a displayed automatic recap when a message is submitted while %s',
     async (state) => {
@@ -537,7 +649,6 @@ describe('App automatic recap', () => {
     });
     expect(getAutoRecap(container)?.textContent).toContain('First away recap');
 
-    testState.blocks = Array.from({ length: 8 }, () => ({}));
     returnFromAway();
     expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(2);
     await act(async () => {
@@ -549,28 +660,41 @@ describe('App automatic recap', () => {
     expect(container.textContent).not.toContain('First away recap');
   });
 
-  it('dismisses the automatic hint when the user requests a manual recap', async () => {
-    const { recap, container } = await triggerAutoRecap();
-    await act(async () => {
-      recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
-      await recap.promise;
-    });
-    expect(getAutoRecap(container)?.textContent).toContain('Automatic recap');
+  it.each(['command', 'button'])(
+    'replaces the automatic hint with a manual recap via %s',
+    async (source) => {
+      const { recap, container } = await triggerAutoRecap();
+      await act(async () => {
+        recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
+        await recap.promise;
+      });
+      expect(getAutoRecap(container)?.textContent).toContain('Automatic recap');
 
-    const manual = deferred<{ sessionId: string; recap: string | null }>();
-    mockSessionActions.recapSession.mockReturnValueOnce(manual.promise);
-    testState.prompt = '/recap';
-    await clickSubmit(container);
-    expect(getAutoRecap(container)).toBeNull();
-    await act(async () => {
-      manual.resolve({ sessionId: 'session-1', recap: 'Manual recap' });
-      await manual.promise;
-    });
+      const manual = deferred<{ sessionId: string; recap: string | null }>();
+      mockSessionActions.recapSession.mockReturnValueOnce(manual.promise);
+      if (source === 'command') {
+        testState.prompt = '/recap';
+        await clickSubmit(container);
+      } else {
+        const regenerate = getAutoRecap(
+          container,
+        )?.querySelector<HTMLButtonElement>(
+          'button[aria-label="Regenerate recap"]',
+        );
+        act(() => regenerate?.click());
+      }
+      expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(2);
+      expect(getAutoRecap(container)).toBeNull();
+      await act(async () => {
+        manual.resolve({ sessionId: 'session-1', recap: 'Manual recap' });
+        await manual.promise;
+      });
 
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Manual recap'),
-    ]);
-  });
+      expect(visibleRecapTexts()).toEqual([
+        expect.stringContaining('Manual recap'),
+      ]);
+    },
+  );
 
   it('keeps the newer manual recap when an older automatic one resolves last', async () => {
     const { recap, container } = await triggerAutoRecap();
