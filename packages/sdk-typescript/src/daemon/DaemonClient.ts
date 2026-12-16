@@ -17,7 +17,10 @@ import {
   MCP_RESTART_CLIENT_HEADROOM_MS,
 } from '@qwen-code/acp-bridge/mcpTimeouts';
 import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channelControlTimeouts';
-import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  MODEL_SWITCH_GUARD_META_KEY,
+  SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
+} from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
 import { DaemonEtagCache } from './etag-cache.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
@@ -7458,7 +7461,7 @@ export class DaemonClient {
     sessionId: string,
     modelId: string,
     clientId?: string,
-    options?: { persistDefault: false },
+    options?: { persistDefault: false; modelSwitchGuard?: string },
   ): Promise<SetModelResult> {
     return await this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/model`,
@@ -7468,7 +7471,12 @@ export class DaemonClient {
         body: JSON.stringify({
           modelId,
           ...(options?.persistDefault === false
-            ? { _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false } }
+            ? {
+                _meta: {
+                  [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+                  [MODEL_SWITCH_GUARD_META_KEY]: options.modelSwitchGuard,
+                },
+              }
             : {}),
         }),
       },
