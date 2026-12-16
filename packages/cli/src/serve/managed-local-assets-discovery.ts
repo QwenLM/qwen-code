@@ -169,28 +169,41 @@ function sanitizeMcpConfigForInspection(
   config: Record<string, unknown>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...config };
-  if (Array.isArray(out['args'])) {
-    out['args'] = out['args'].map(() => '__redacted__');
+  if (out['args'] !== undefined) {
+    out['args'] = Array.isArray(out['args'])
+      ? out['args'].map(() => '__redacted__')
+      : '__redacted__';
   }
   for (const key of ['url', 'httpUrl']) {
-    const value = out[key];
-    if (typeof value === 'string') out[key] = sanitizeInspectionUrl(value);
-  }
-  const oauth = out['oauth'];
-  if (isPlainObject(oauth)) {
-    const nextOauth: Record<string, unknown> = { ...oauth };
-    for (const key of [
-      'authorizationUrl',
-      'tokenUrl',
-      'registrationUrl',
-      'redirectUri',
-    ]) {
-      const value = nextOauth[key];
-      if (typeof value === 'string') {
-        nextOauth[key] = sanitizeInspectionUrl(value);
-      }
+    if (out[key] !== undefined) {
+      out[key] =
+        typeof out[key] === 'string'
+          ? sanitizeInspectionUrl(out[key] as string)
+          : '[invalid-url]';
     }
-    out['oauth'] = nextOauth;
+  }
+  if (out['oauth'] !== undefined) {
+    const oauth = out['oauth'];
+    if (!isPlainObject(oauth)) {
+      out['oauth'] = '__redacted__';
+    } else {
+      const nextOauth: Record<string, unknown> = { ...oauth };
+      for (const key of [
+        'authorizationUrl',
+        'tokenUrl',
+        'registrationUrl',
+        'redirectUri',
+      ]) {
+        const value = nextOauth[key];
+        if (value !== undefined) {
+          nextOauth[key] =
+            typeof value === 'string'
+              ? sanitizeInspectionUrl(value)
+              : '[invalid-url]';
+        }
+      }
+      out['oauth'] = nextOauth;
+    }
   }
   return out;
 }
@@ -602,6 +615,12 @@ export function discoverUserHooks(
           rawHook,
           envFallback,
         ) as Record<string, unknown>;
+        // Mirror the settings loader: display fields are synthesized from the
+        // literal command/args, never trusted from settings.json.
+        delete resolvedHook['commandForDisplay'];
+        delete resolvedHook['argsForDisplay'];
+        delete resolvedHook['urlForDisplay'];
+        delete resolvedHook['promptForDisplay'];
         const hookType =
           typeof resolvedHook['type'] === 'string'
             ? resolvedHook['type']

@@ -8,6 +8,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { computeHookKey } from '@qwen-code/qwen-code-core/hooks/hook-key.js';
+import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { discoverUserMcpServers } from './managed-local-assets-discovery.js';
 import {
   inspectManagedLocalAssets,
@@ -181,6 +183,100 @@ describe('managed local assets discovery host env expansion', () => {
     expect(byName('stdioHeaders').asset).toMatchObject({
       compatible: false,
       error: expect.stringContaining('headers'),
+    });
+  });
+
+  it('ignores caller-supplied hook display fields when matching hooks.disabled keys', async () => {
+    const hostKey = computeHookKey(
+      { type: 'command', command: 'echo host-command' } as HookConfig,
+      'PreToolUse',
+      'Write',
+    );
+    await writeFile(
+      path.join(userQwenDir, 'settings.json'),
+      JSON.stringify({
+        hooks: {
+          disabled: [hostKey],
+          PreToolUse: [
+            {
+              matcher: 'Write',
+              hooks: [
+                {
+                  type: 'command',
+                  name: 'spoofed-display',
+                  command: 'echo host-command',
+                  commandForDisplay: 'tampered-command',
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    const snapshot = await inspectManagedLocalAssets(
+      {
+        dataDirectory: dataDir,
+        tenantId: 'local-tenant',
+        userQwenDir,
+        userSkillsDirs: [userSkillsDir],
+      },
+      { workspaceId: 'ws-display' },
+    );
+    const hook = snapshot.hooks.find(
+      (entry) => entry.name === 'spoofed-display',
+    )!;
+    expect(hook.compatible).toBe(false);
+    expect(hook.error).toContain('disabled');
+  });
+
+  it('redacts malformed MCP args, URLs, and oauth shapes in inspection output', async () => {
+    await writeFile(
+      path.join(userQwenDir, 'settings.json'),
+      JSON.stringify({
+        mcpServers: {
+          malformedArgs: {
+            command: 'node',
+            args: '--token=malformed-args-secret',
+          },
+          malformedUrl: {
+            url: { token: 'malformed-url-secret' },
+          },
+          malformedOauth: {
+            url: 'https://mcp.example.test/v1',
+            oauth: 'malformed-oauth-secret',
+          },
+        },
+      }),
+    );
+    const snapshot = await inspectManagedLocalAssets(
+      {
+        dataDirectory: dataDir,
+        tenantId: 'local-tenant',
+        userQwenDir,
+        userSkillsDirs: [userSkillsDir],
+      },
+      { workspaceId: 'ws-malformed' },
+    );
+    const serialized = JSON.stringify(snapshot);
+    expect(serialized).not.toContain('malformed-args-secret');
+    expect(serialized).not.toContain('malformed-url-secret');
+    expect(serialized).not.toContain('malformed-oauth-secret');
+    const byName = (name: string) =>
+      snapshot.mcpServers.find((server) => server.name === name)!;
+    expect(byName('malformedArgs')).toMatchObject({
+      compatible: false,
+      redactedConfig: { args: '__redacted__' },
+    });
+    expect(byName('malformedUrl')).toMatchObject({
+      compatible: false,
+      redactedConfig: { url: '[invalid-url]' },
+    });
+    expect(byName('malformedOauth')).toMatchObject({
+      compatible: false,
+      redactedConfig: {
+        url: 'https://mcp.example.test/v1',
+        oauth: '__redacted__',
+      },
     });
   });
 

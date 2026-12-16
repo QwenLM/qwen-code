@@ -830,7 +830,9 @@ describe('Managed local front door', () => {
 
   it('gates managed local-assets routes behind the front-door bearer', async () => {
     const priorQwenHome = process.env['QWEN_HOME'];
+    const priorHome = process.env['HOME'];
     process.env['QWEN_HOME'] = directory;
+    process.env['HOME'] = directory;
     try {
       const unauthenticated = await fetch(
         `${web!.url}/managed/local-assets?workspaceId=ws-1`,
@@ -856,6 +858,8 @@ describe('Managed local front door', () => {
     } finally {
       if (priorQwenHome === undefined) delete process.env['QWEN_HOME'];
       else process.env['QWEN_HOME'] = priorQwenHome;
+      if (priorHome === undefined) delete process.env['HOME'];
+      else process.env['HOME'] = priorHome;
     }
   });
 
