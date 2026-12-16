@@ -54,6 +54,36 @@ function makeWatchEntry(
   return [...indexed.values()][0]!;
 }
 
+describe('watch health', () => {
+  it.each([
+    'initializing',
+    'watching',
+    'fixing',
+    'degraded',
+    'stalled',
+    'needs_human',
+    'paused',
+    'completed',
+    undefined,
+  ] as const)('does not batch restart a scheduled watch (%s)', (health) => {
+    const watchEntry = makeWatchEntry({ health, checkedRecently: false });
+    const items = classifyOpenPrFleet(
+      [
+        {
+          prUrl: watchEntry.watch.url,
+          prNumber: 42,
+          watchEntry,
+          prState: 'open',
+        },
+      ],
+      true,
+    );
+    expect(items).toHaveLength(health === 'completed' ? 0 : 1);
+    expect(selectBatchWatchTargets(items)).toEqual([]);
+    if (health && items.length) expect(items[0]?.isAutonomous).toBe(false);
+  });
+});
+
 describe('watch-fleet-model preferences persistence', () => {
   it('defaults to auto mode without auditOnStart and round-trips through storage', () => {
     const store = new Map<string, string>();

@@ -1894,6 +1894,15 @@ describe('PR attention catalog parity', () => {
 });
 
 const AUTOFIX_PR_ENTRY_KEYS = [
+  'autofixPrWatches.health.initializing',
+  'autofixPrWatches.health.watching',
+  'autofixPrWatches.health.fixing',
+  'autofixPrWatches.health.stalled',
+  'autofixPrWatches.health.degraded',
+  'autofixPrWatches.health.needs_human',
+  'autofixPrWatches.health.paused',
+  'autofixPrWatches.health.completed',
+  'autofixPrWatches.manualRecovery',
   'autofixPrWatches.addWatch',
   'autofixPrWatches.resume',
   'autofixPrWatches.resumeHint',
@@ -1988,6 +1997,9 @@ describe('autofix-pr entry points catalog parity', () => {
     for (const key of AUTOFIX_PR_ENTRY_KEYS) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
+      if (/^autofixPrWatches\.(health\.|manualRecovery|resume)/.test(key)) {
+        expect(getTranslator('ar')(key, vars)).not.toBe(en);
+      }
       for (const language of ['zh-CN', 'zh-TW', 'ru'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);

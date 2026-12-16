@@ -459,7 +459,7 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
           </span>
         </span>
       )}
-      {item.bucket === 'watching' && (
+      {item.bucket === 'watching' && !item.watchEntry?.watch.health && (
         <span
           className={`${styles.statusBadge} ${styles.badgeReady}`}
           data-fleet-badge="watching"

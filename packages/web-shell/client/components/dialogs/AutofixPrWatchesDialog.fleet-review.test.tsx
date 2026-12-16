@@ -743,8 +743,97 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
     ).toBeNull();
   });
 
+  it.each(['degraded', 'stalled'] as const)(
+    'resumes %s once, without overriding the saved mode or falling back on refusal',
+    async (health) => {
+      const watch = makeWatch({
+        health,
+        stopped: null,
+        checkedRecently: true,
+        watch: {
+          every: 2,
+          reply: true,
+          instructions: '',
+          task: '123456abcdef',
+        },
+      });
+      hoisted.actions.listScheduledTasks.mockResolvedValue([
+        {
+          prompt: 'Run /autofix-pr tick acme/widgets#801 --task 123456abcdef',
+          sessionId: watch.session,
+        },
+      ]);
+      const fleet = makeFleet();
+      const rejected = new Error('not admitted');
+      dialogBaseProps.onRunPrompt.mockRejectedValueOnce(rejected);
+      await renderDialog(
+        makeCtx(
+          new Map([['', { available: true, root: '/repo', watches: [watch] }]]),
+          { fleet },
+        ),
+      );
+      const resume = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent === 'Resume watch',
+      )!;
+      await act(async () => {
+        resume.click();
+        resume.click();
+      });
+      expect(dialogBaseProps.onRunPrompt.mock.calls).toEqual([
+        ['/autofix-pr resume 801', 'sess-801', '/repo'],
+      ]);
+      expect(dialogBaseProps.onError).toHaveBeenCalledWith(
+        rejected,
+        expect.any(String),
+      );
+      expect(dialogBaseProps.onStartWatch).not.toHaveBeenCalled();
+      expect(resume.disabled).toBe(false);
+    },
+  );
+
+  it.each([
+    'wrong host',
+    'duplicate task',
+    'wrong session',
+    'paused',
+    'unscheduled',
+  ])('guides rather than dispatching for %s', async (reason) => {
+    const watch = makeWatch({
+      health: reason === 'paused' ? 'paused' : 'stalled',
+      stopped: null,
+      host: reason === 'wrong host' ? 'other.example' : 'github.com',
+      watch:
+        reason === 'unscheduled'
+          ? null
+          : { every: 2, reply: true, instructions: '', task: '123456abcdef' },
+    });
+    const task = {
+      prompt: 'Run /autofix-pr tick acme/widgets#801 --task 123456abcdef',
+      sessionId: reason === 'wrong session' ? 'other' : watch.session,
+    };
+    hoisted.actions.listScheduledTasks.mockResolvedValue(
+      reason === 'duplicate task' ? [task, task] : [task],
+    );
+    await renderDialog(
+      makeCtx(
+        new Map([['', { available: true, root: '/repo', watches: [watch] }]]),
+        { fleet: makeFleet() },
+      ),
+    );
+    expect(container.textContent).toContain('original session');
+    expect(container.textContent).not.toMatch(/Resume watch|Restart watch/);
+  });
+
   it('disables the watch-row Resume while the batch has admitted its PR', async () => {
+    hoisted.actions.listScheduledTasks.mockResolvedValue([
+      {
+        prompt: 'Run /autofix-pr tick acme/widgets#801 --task 123456abcdef',
+        sessionId: 'sess-801',
+      },
+    ]);
     const idleWatch = makeWatch({
+      health: 'stalled',
+      watch: { every: 2, reply: true, instructions: '', task: '123456abcdef' },
       pr: 801,
       url: 'https://github.com/acme/widgets/pull/801',
       stopped: null,

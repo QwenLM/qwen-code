@@ -1939,6 +1939,16 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'تُرك إصلاح في الخلفية — ستعيده الجولة التالية',
   'autofixPrWatches.phase.watching': 'قيد المراقبة',
   'autofixPrWatches.phase.idle': 'لم يُفحص مؤخرًا',
+  'autofixPrWatches.health.initializing': 'الفحص الأول',
+  'autofixPrWatches.health.watching': 'المراقبة تعمل',
+  'autofixPrWatches.health.fixing': 'جارٍ الإصلاح',
+  'autofixPrWatches.health.stalled': 'انقطعت المراقبة',
+  'autofixPrWatches.health.degraded': 'مراقبة محدودة',
+  'autofixPrWatches.health.needs_human': 'يتطلب قرارك',
+  'autofixPrWatches.health.paused': 'متوقفة مؤقتًا',
+  'autofixPrWatches.health.completed': 'مكتملة',
+  'autofixPrWatches.manualRecovery':
+    'لا يمكن الاستئناف هنا. تحقق من طلب السحب وجدول المراقبة في الجلسة الأصلية قبل الاستئناف.',
   'autofixPrWatches.pushes': (v) =>
     `الدفعيات ${v?.['count'] ?? 0}/${v?.['max'] ?? 0}`,
   'autofixPrWatches.lastCheck': (v) => `آخر فحص ${v?.['when'] ?? ''}`,
@@ -1948,6 +1958,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `يحتاج إلى قرارك (${v?.['count'] ?? 0})`,
   'autofixPrWatches.staleTask':
     'لم تعد هذه المهمة تقود المراقبة؛ ستتوقف عند إطلاقها التالي.',
+  'autofixPrWatches.resume': 'استئناف المراقبة',
+  'autofixPrWatches.resumeHint': (v) =>
+    `يشغّل /autofix-pr resume ${v?.['pr'] ?? ''} لاستئناف المراقبة`,
+  'autofixPrWatches.resumeFailed': 'تعذر استئناف المراقبة',
   'autofixPrWatches.openSession': 'فتح الجلسة',
   'autofixPrWatches.stop': 'إيقاف المراقبة',
   'autofixPrWatches.stopHint': (v) =>

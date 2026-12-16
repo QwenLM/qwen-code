@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export type { DaemonAutofixPrWatch } from './autofix-pr-watch.js';
 export type {
   DaemonCleanupLastRunSummary,
   DaemonCleanupSnapshot,

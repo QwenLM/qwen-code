@@ -88,8 +88,22 @@ async function setup(
   scenario: WebShellDaemonScenario;
   daemon: MockDaemonController;
 }> {
+  const cwd = '/workspace/acme-widgets';
   const scenario = createWebShellDaemonScenario({
-    capabilities: { features: FEATURES },
+    workspaceCwd: cwd,
+    capabilities: {
+      features: FEATURES,
+      workspaceCwd: cwd,
+      workspaces: [
+        {
+          id: 'ws-main',
+          cwd,
+          displayName: 'acme/widgets',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    },
   });
   scenario.sessions[0]!.displayName = 'Cache strategy';
   scenario.sessions[0]!.prs = [
@@ -109,6 +123,12 @@ async function setup(
   });
   const origin = new URL(String(testInfo.project.use.baseURL)).origin;
   // Registered after the mock daemon, so these answer first.
+  await page.route(`${origin}/workspaces/*/pr-links`, (route) =>
+    route.fulfill({ json: { links: [], partial: false } }),
+  );
+  await page.route(`${origin}/autofix-pr/fleet`, (route) =>
+    route.fulfill({ status: 404 }),
+  );
   await page.route(`${origin}/autofix-pr/watches`, (route) =>
     route.fulfill({
       json: {
@@ -164,6 +184,106 @@ async function gotoSession(
     replayCompleteEvent({ sessionId: connection.sessionId, replayedCount: 0 }),
   );
   await expect(page.getByText('Loading...')).toHaveCount(0);
+}
+
+for (const width of [390, 1280]) {
+  test.describe(`watch health at ${width}px`, () => {
+    test.use({ hasTouch: width === 390, isMobile: width === 390 });
+    test('owner-only recovery', async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: 844 });
+      const { scenario, daemon } = await setup(page, testInfo);
+      const labels = {
+        stalled: 'Interrupted',
+        degraded: 'Degraded',
+        initializing: 'First round',
+        watching: 'Watching',
+        fixing: 'Fixing',
+        needs_human: 'Needs your decision',
+        paused: 'Paused',
+        completed: 'Completed',
+      };
+      const watches = [...Object.keys(labels), undefined].map((health, i) =>
+        watch(i === 0 ? scenario.sessionId : 'other', {
+          pr: 12 + i,
+          url: `https://github.com/acme/widgets/pull/${12 + i}`,
+          health,
+          checkedRecently: false,
+          lastCheck:
+            health === 'initializing' || !health
+              ? null
+              : new Date().toISOString(),
+          fix: null,
+          needsHuman: [],
+        }),
+      );
+      await page.route('**/autofix-pr/watches', (route) =>
+        route.fulfill({
+          json: {
+            v: 1,
+            available: true,
+            root: scenario.capabilities.workspaceCwd,
+            watches,
+          },
+        }),
+      );
+      await gotoSession(page, scenario, daemon);
+      if (width < 600) {
+        await page
+          .getByRole('button', { name: 'Toggle menu', exact: true })
+          .click();
+        const trigger = page.locator('[data-web-shell-navigation-trigger]');
+        if (await trigger.isVisible()) await trigger.click();
+      }
+      await page
+        .getByRole('button', { name: /PR watches/ })
+        .first()
+        .click();
+      const rows = page
+        .getByTestId('pr-watches-page')
+        .getByTestId('autofix-pr-watch');
+      await expect(rows).toHaveCount(9);
+      for (const [i, label] of [
+        ...Object.values(labels),
+        'Not checked recently',
+      ].entries()) {
+        const row = rows.filter({ hasText: `widgets#${12 + i}` });
+        await expect(row.locator('[data-phase]')).toHaveText(label, {
+          timeout: 5000,
+        });
+        await expect(row).toContainText(
+          i === 2 || i === 8 ? 'Not checked yet' : 'Last check',
+        );
+      }
+      await expect(
+        page.locator('[data-pr-link="github.com/acme/widgets#13"]'),
+      ).toContainText('original session');
+      const resume = rows.getByRole('button', { name: 'Resume watch' });
+      await expect(resume).toHaveCount(1);
+      await expect(resume).toBeEnabled();
+      await resume.scrollIntoViewIfNeeded();
+      if (width === 390)
+        expect((await resume.boundingBox())?.height).toBeGreaterThanOrEqual(
+          43.5,
+        );
+      expect(
+        await rows.evaluateAll((nodes) =>
+          nodes.every((n) => n.scrollWidth <= n.clientWidth + 1),
+        ),
+      ).toBe(true);
+      await page.screenshot({
+        path: testInfo.outputPath(`health-${width}.png`),
+      });
+      await resume.evaluate((button) => {
+        (button as HTMLButtonElement).click();
+        (button as HTMLButtonElement).click();
+      });
+      await expect.poll(() => daemon.promptRequests().length).toBe(1);
+      expect(daemon.promptRequests()[0]?.path).toContain(scenario.sessionId);
+      expect(daemon.promptRequests()[0]?.body).toMatchObject({
+        prompt: [{ text: '/autofix-pr resume 12' }],
+      });
+    });
+  });
 }
 
 test('inspects an active watch without leaving the session @smoke', async ({

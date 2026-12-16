@@ -64,9 +64,15 @@ export function AutofixPrWatchSummary({
   outsideDaemon = false,
 }: AutofixPrWatchSummaryProps) {
   const { t } = useI18n();
-  const phase = watchPhase(watch);
+  const legacyPhase = watchPhase(watch);
+  const health =
+    watch.health && (watch.stopped || watch.ended) ? 'completed' : watch.health;
+  const phase = health ?? legacyPhase;
   const phaseText = (() => {
-    switch (phase) {
+    if (health) {
+      return t(`autofixPrWatches.health.${health}`);
+    }
+    switch (legacyPhase) {
       case 'merged':
         return t('autofixPrWatches.phase.merged');
       case 'closed':

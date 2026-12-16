@@ -505,7 +505,7 @@ describe('AutofixPrWatchesDialog', () => {
     actions.listAutofixPrWatches.mockResolvedValue({
       available: true,
       root: '/w/main',
-      watches: [watch()],
+      watches: [watch({ health: 'stalled' })],
     });
     actions.listScheduledTasks.mockImplementation(async (id?: string) =>
       id === 'linked' ? [task()] : [],
@@ -538,6 +538,10 @@ describe('AutofixPrWatchesDialog', () => {
     // Restored in the workspace of its task, not the one it is listed under.
     act(() => button('Open session')!.click());
     expect(onOpenSession).toHaveBeenCalledWith(SESSION, '/w/linked');
+    await act(async () => button('Resume watch')!.click());
+    expect(onRunPrompt.mock.calls).toEqual([
+      ['/autofix-pr resume 12', SESSION, '/w/linked'],
+    ]);
     await act(async () => button('Stop watch')!.click());
     expect(onRunPrompt).toHaveBeenCalledWith(
       '/autofix-pr stop 12',
@@ -599,7 +603,8 @@ describe('AutofixPrWatchesDialog', () => {
     const text = container!.textContent ?? '';
     expect(text).toContain('Not checked recently');
     expect(text).not.toContain('outside this Web Shell');
-    expect(text).toContain('/autofix-pr resume 12 starts it again');
+    expect(text).toContain('original session');
+    expect(button('Resume watch')).toBeUndefined();
   });
 
   it('shows an empty list, and the watches it could not read', async () => {
@@ -658,7 +663,7 @@ describe('AutofixPrWatchesDialog', () => {
     expect(occurrences).toBe(1);
   });
 
-  it('offers Watch a PR and one-click resume, restart, and cleanup actions when onStartWatch is wired', async () => {
+  it('allows explicit restart and cleanup but never resumes in a new session', async () => {
     actions.listAutofixPrWatches.mockResolvedValue({
       available: true,
       watches: [
@@ -693,12 +698,9 @@ describe('AutofixPrWatchesDialog', () => {
       ],
     });
 
-    await act(async () => button('Resume watch')!.click());
-    expect(onStartWatch).toHaveBeenLastCalledWith({
-      prompt: '/autofix-pr resume 12',
-      workspaceCwd: '/w/main',
-      sessionTitle: 'Watch PR #12',
-    });
+    expect(button('Resume watch')).toBeUndefined();
+    expect(container!.textContent).toContain('original session');
+    expect(onStartWatch).not.toHaveBeenCalled();
 
     await act(async () => button('Restart watch')!.click());
     expect(onStartWatch).toHaveBeenLastCalledWith({
@@ -782,7 +784,9 @@ describe('AutofixPrWatchesDialog', () => {
         }),
       ],
     });
-    actions.listScheduledTasks.mockResolvedValue([]);
+    actions.listScheduledTasks.mockResolvedValue([
+      task({ prompt: 'Run /autofix-pr tick o/r#13 --task feedc0ffee12' }),
+    ]);
     let resolveStart!: () => void;
     const onStartWatch = vi.fn(
       () =>

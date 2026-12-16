@@ -115,8 +115,13 @@ const watchGroups = ['attention', 'fixing', 'normal', 'ended'] as const;
 type Group = (typeof watchGroups)[number];
 
 function watchGroup(watch: DaemonAutofixPrWatch): Group {
-  if (watch.stopped || watch.ended) return 'ended';
+  if (watch.stopped || watch.ended || watch.health === 'completed')
+    return 'ended';
   if (watch.needsHuman.length) return 'attention';
+  if (watch.health === 'fixing') return 'fixing';
+  if (watch.health === 'watching' || watch.health === 'initializing')
+    return 'normal';
+  if (watch.health) return 'attention';
   const phase = watchPhase(watch);
   if (phase === 'fixing') return 'fixing';
   return phase === 'watching' ? 'normal' : 'attention';
@@ -274,7 +279,7 @@ export function AutofixPrWatchesDialog({
         const identity = `${list.root ?? key}\n${prKey ?? `${watch.repo}#${watch.pr}`}`;
         if (seen.has(identity)) continue;
         seen.add(identity);
-        const owning = allTasks.find(({ task, key: taskKey }) => {
+        const owners = allTasks.filter(({ task, key: taskKey }) => {
           if (
             taskKey !== key &&
             (!list.root || lists.get(taskKey)?.root !== list.root)
@@ -285,6 +290,7 @@ export function AutofixPrWatchesDialog({
             match !== null && !match.stale && task.sessionId === watch.session
           );
         });
+        const owning = owners.length === 1 ? owners[0] : undefined;
         const listedWorkspaceCwd = operable[index]?.cwd ?? defaultWorkspaceCwd;
         const workspaceCwd = owning?.cwd ?? listedWorkspaceCwd;
         const cached =
@@ -340,6 +346,7 @@ export function AutofixPrWatchesDialog({
     };
   }, []);
 
+  const rowActionPending = useRef(false);
   const runRowAction = useCallback(
     async (
       key: string,
@@ -347,7 +354,8 @@ export function AutofixPrWatchesDialog({
       fallbackError: string,
       work: () => void | Promise<void>,
     ) => {
-      if (busyRow !== null) return;
+      if (rowActionPending.current) return;
+      rowActionPending.current = true;
       setBusyRow({ key, kind });
       try {
         await work();
@@ -365,10 +373,11 @@ export function AutofixPrWatchesDialog({
         }
         onError(err, fallbackError);
       } finally {
+        rowActionPending.current = false;
         if (mountedRef.current) setBusyRow(null);
       }
     },
-    [busyRow, onError],
+    [onError],
   );
 
   const stop = useCallback(
@@ -526,7 +535,7 @@ export function AutofixPrWatchesDialog({
             ...(row.ownerCwd !== undefined ? [row.ownerCwd] : []),
           ),
         );
-      } else if (onStartWatch) {
+      } else if (kind === 'restart' && onStartWatch) {
         void runRowAction(row.key, 'primary', fallbackError, () =>
           onStartWatch({
             prompt,
@@ -792,9 +801,7 @@ export function AutofixPrWatchesDialog({
     const requests: AutofixPrDirectStartRequest[] = batchTargets.map((item) => {
       const watchEntry = item.watchEntry;
       const fallbackPrompt = watchEntry
-        ? watchEntry.phase === 'idle'
-          ? resumeCommand(watchEntry.watch)
-          : buildAutofixPrRestartCommand(watchEntry.watch)
+        ? buildAutofixPrRestartCommand(watchEntry.watch)
         : buildAutofixPrStartCommand({
             pr: item.prUrl,
             ...(item.sessionId ? { inPlaceWatch: true } : {}),
@@ -1154,12 +1161,36 @@ export function AutofixPrWatchesDialog({
                       const rowCanStart = canStartForRow(row);
                       const canAct =
                         !error &&
-                        (row.owner !== null || (!elsewhere && rowCanStart));
+                        (row.owner !== null ||
+                          (!row.watch.health && !elsewhere && rowCanStart));
                       const isOwned = row.owner !== null;
 
+                      const { health, host, repo, pr } = row.watch;
+                      const recoverable =
+                        row.group !== 'ended' &&
+                        (health
+                          ? health === 'stalled' || health === 'degraded'
+                          : phase === 'idle' || phase === 'abandonedFix');
+                      const canResume =
+                        recoverable &&
+                        canAct &&
+                        row.owner?.trim() &&
+                        row.ownerCwd?.trim() &&
+                        canStartInCwd(row.ownerCwd, true) &&
+                        watchStateReadyFor(row.ownerCwd) &&
+                        classified !== undefined &&
+                        row.watch.watch?.task &&
+                        rowPrKey === `${host}/${repo}#${pr}`.toLowerCase() &&
+                        !row.watch.fix?.fresh &&
+                        !fleet.snapshot?.paused &&
+                        !classified.isQueued &&
+                        !classified.needsHumanCount &&
+                        (!classified.fleetState ||
+                          classified.fleetState === 'idle' ||
+                          classified.fleetState === 'failed');
                       const primaryAction = !canAct
                         ? undefined
-                        : phase === 'idle' || phase === 'abandonedFix'
+                        : canResume
                           ? {
                               label: t('autofixPrWatches.resume'),
                               hint: t('autofixPrWatches.resumeHint', {
@@ -1168,7 +1199,8 @@ export function AutofixPrWatchesDialog({
                               busy: isPrimaryBusy || rowFleetBusy,
                               onClick: () => resumeOrRestart(row, 'resume'),
                             }
-                          : phase === 'ended' || phase === 'unscheduled'
+                          : !health &&
+                              (phase === 'ended' || phase === 'unscheduled')
                             ? {
                                 label: t('autofixPrWatches.restart'),
                                 hint: t('autofixPrWatches.restartHint', {
@@ -1180,10 +1212,8 @@ export function AutofixPrWatchesDialog({
                             : undefined;
 
                       const isCleanUpPhase =
-                        phase === 'merged' ||
-                        phase === 'closed' ||
-                        phase === 'ended' ||
-                        phase === 'unscheduled';
+                        row.group === 'ended' ||
+                        (!health && phase === 'unscheduled');
                       const stopActionProps = !canAct
                         ? {}
                         : isCleanUpPhase
@@ -1273,16 +1303,26 @@ export function AutofixPrWatchesDialog({
                             showPr
                             stopping={isStopping}
                             actionsDisabled={busyRow !== null}
-                            outsideDaemon={!row.owner && elsewhere}
+                            outsideDaemon={!health && !row.owner && elsewhere}
                             {...summaryActionProps}
                           />
-                          {!row.owner && !elsewhere && !rowCanStart && (
+                          {((recoverable && !canResume) ||
+                            health === 'paused') && (
                             <div className={styles.hint}>
-                              {t('autofixPrWatches.noOwner', {
-                                pr: row.watch.pr,
-                              })}
+                              {t('autofixPrWatches.manualRecovery')}
                             </div>
                           )}
+                          {!health &&
+                            !recoverable &&
+                            !row.owner &&
+                            !elsewhere &&
+                            !rowCanStart && (
+                              <div className={styles.hint}>
+                                {t('autofixPrWatches.noOwner', {
+                                  pr: row.watch.pr,
+                                })}
+                              </div>
+                            )}
                         </div>
                       );
                     })}

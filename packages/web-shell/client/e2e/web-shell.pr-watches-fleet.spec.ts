@@ -604,10 +604,14 @@ test('gracefully degrades when legacy daemon returns 404 on fleet and direct-sta
   const watchAll = fleetBar.getByTestId('watch-fleet-watch-all');
   await expect(watchAll).toBeEnabled();
   await expect(watchAll).toContainText('Watch all open PRs (2)');
+  const beforeBatch = daemon.promptRequests().length;
   await watchAll.click();
   await expect.poll(() => daemon.promptRequests().length).toBe(3);
   expect(state.startPosts.length).toBe(1);
-  const batchPrompts = [promptText(1), promptText(2)];
+  const batchPrompts = daemon
+    .promptRequests()
+    .map((_, i) => promptText(i))
+    .slice(beforeBatch);
   expect(
     batchPrompts.filter((prompt) =>
       prompt.includes(

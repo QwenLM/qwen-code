@@ -50,6 +50,9 @@
   color: var(--success-color);
 }
 
+.phase_stalled,
+.phase_degraded,
+.phase_needs_human,
 .phase_abandonedFix,
 .phase_idle {
   border-color: var(--warning-color);
