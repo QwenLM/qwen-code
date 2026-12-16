@@ -88,9 +88,11 @@ Shell and the daemon status endpoint:
   settling fetch on `true -> false` while polling is active), while preserving
   bounded empty-poll termination (`MAX_EMPTY_TASK_POLLS`) and clean
   session-switch / disconnect cancellation via the existing owner guard.
-- In `App.tsx`, derive the current session's `hasRunningBackgroundTasks` from
-  the live-state store (already subscribed via
-  `useDaemonSessionActivityBridge`) with fallback to
+- In `App.tsx`, derive the current session's `hasRunningBackgroundTasks`
+  through `useLiveBackgroundTaskFlag`, which reads and subscribes to the
+  live-session observation revisions for the active workspace cwd or, in Live
+  contexts, every trusted live workspace cwd (matching by `sessionId` so
+  multi-workspace Live sessions do not lose the live flag), with fallback to
   `currentSessionSummary?.hasRunningBackgroundTasks`, and pass it into
   `useBackgroundTasks`.
 

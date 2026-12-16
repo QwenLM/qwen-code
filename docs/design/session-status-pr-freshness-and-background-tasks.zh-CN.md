@@ -69,9 +69,11 @@
 - 当 `hasRunningBackgroundTasks` 从 `false -> true` 跳变时立即打断等待重新拉取
   （从 `true -> false` 跳变且轮询活跃时执行一次收尾拉取以快速落定终态），同时保留
   `MAX_EMPTY_TASK_POLLS` 有界空轮询收敛及既有 owner guard 的切会话/断连清理。
-- 在 `App.tsx` 中以最小接线从 live-state 存储（已由 `useDaemonSessionActivityBridge`
-  订阅）读取当前会话的 `hasRunningBackgroundTasks`，缺省时回退到
-  `currentSessionSummary?.hasRunningBackgroundTasks`，并传入 `useBackgroundTasks`。
+- 在 `App.tsx` 中通过 `useLiveBackgroundTaskFlag` 读取并订阅当前会话的
+  `hasRunningBackgroundTasks`：普通工作区读取当前工作区 cwd，Live 上下文则覆盖全部
+  受信任 Live 工作区 cwd 并按 `sessionId` 匹配（避免多 Live 工作区下丢失 live 标记），
+  缺省时回退到 `currentSessionSummary?.hasRunningBackgroundTasks`，再传入
+  `useBackgroundTasks`。
 
 ### 3. 统一任务标题格式化与 `EnvironmentPanel` 优先级展示
 

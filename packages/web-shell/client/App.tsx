@@ -9767,7 +9767,7 @@ export function App({
     connection.sessionId,
     connection.sessionContext?.kind === 'live'
       ? trustedLiveWorkspaces.map((entry) => entry.cwd)
-      : activePromptWorkspaceCwd && [activePromptWorkspaceCwd],
+      : activePromptWorkspaceCwd,
   );
   const sessionTasks = useBackgroundTasks(
     connection.sessionId,

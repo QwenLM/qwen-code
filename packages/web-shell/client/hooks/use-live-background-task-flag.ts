@@ -11,13 +11,18 @@ import { getSessionCatalogStore } from '../session-catalog/session-catalog-store
 export function useLiveBackgroundTaskFlag(
   client: DaemonClient,
   sessionId: string | undefined,
-  workspaceCwds: readonly string[] | undefined,
+  workspaceCwds: string | readonly string[] | undefined,
 ): boolean | undefined {
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
   const cwdsKey = workspaceCwds
-    ? [...new Set(workspaceCwds)].sort().join('\0')
+    ? typeof workspaceCwds === 'string'
+      ? workspaceCwds
+      : workspaceCwds.join('\0')
     : '';
-  const cwds = useMemo(() => (cwdsKey ? cwdsKey.split('\0') : []), [cwdsKey]);
+  const cwds = useMemo(
+    () => (cwdsKey ? [...new Set(cwdsKey.split('\0'))].sort() : []),
+    [cwdsKey],
+  );
   const active = Boolean(sessionId && cwds.length > 0);
   const subscribe = useCallback(
     (listener: () => void) => {
