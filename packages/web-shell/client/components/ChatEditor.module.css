@@ -18,7 +18,7 @@
 .container {
   position: relative;
   container-type: inline-size;
-  border-radius: 12px;
+  border-radius: 16px;
   margin: 0;
   cursor: text;
   --chat-editor-min-height: 116px;
@@ -130,6 +130,32 @@
   margin: 0;
 }
 
+.editorShell [data-web-shell-hold-to-talk],
+.editorShell [data-web-shell-hold-to-talk] .mobileTextarea {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.editorShell[data-web-shell-composer-variant='simple']
+  .inputRow[data-web-shell-simple-editing] {
+  /* Keep a text row above the controls when tags and the keyboard share a short viewport. */
+  min-height: 88px;
+  grid-template-rows: minmax(0, 1fr) 44px;
+}
+
+.editorShell [data-web-shell-simple-editing] .editorArea {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  padding-inline: 8px;
+}
+
+.editorShell [data-web-shell-simple-editing] > button,
+.editorShell [data-web-shell-simple-editing] .toolbarRight {
+  grid-row: 2;
+}
+
 .editorShell[data-web-shell-composer-variant='simple'] .inputRow > button,
 .editorShell[data-web-shell-composer-variant='simple'] .toolbarRight > button,
 .editorShell[data-web-shell-composer-variant='simple']
@@ -207,12 +233,20 @@
 
 .container:focus-within .content,
 .container[data-at-panel-open] .content {
-  border-color: var(--chat-editor-accent-color);
+  border-color: color-mix(
+    in srgb,
+    var(--chat-editor-accent-color) 72%,
+    var(--foreground)
+  );
 }
 
 @supports (selector(:has(*))) {
   .container:has([aria-expanded='true']) .content {
-    border-color: var(--chat-editor-accent-color);
+    border-color: color-mix(
+      in srgb,
+      var(--chat-editor-accent-color) 72%,
+      var(--foreground)
+    );
   }
 }
 
@@ -248,6 +282,10 @@
     transparent 94%
   );
   will-change: opacity;
+}
+
+[data-managed-empty] .dacAura {
+  inset: -16px;
 }
 
 .dacAura::before,
@@ -453,29 +491,16 @@
   -webkit-line-clamp: 2;
 }
 
-/* The compact popover is capped at 360px, so model IDs that share a long
-   prefix (dated snapshots of one family) all ellipsize to the same visible
-   text. Wrap the label instead so the distinguishing suffix stays readable;
-   the full name remains in the row tooltip and the picker's search text.
-   The reasoning submenu renders those rows in its own portaled popover, which
-   carries `data-web-shell-model-submenu` instead of the compact flag. */
-:global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay])
-  .dropdownItem[data-model-id]
-  .dropdownItemLabel,
-:global([data-web-shell-toolbar-popover][data-web-shell-model-submenu])
-  .dropdownItem[data-model-id]
-  .dropdownItemLabel {
-  overflow-wrap: anywhere;
-  white-space: normal;
+:global([data-web-shell-toolbar-popover][data-web-shell-model-picker]) {
+  width: 280px;
+  padding: 8px;
+  gap: 0;
 }
 
-/* The submenu's Model trigger shows the current model name in one ellipsized
-   line; wrap it so the suffix stays readable too. */
-:global([data-web-shell-toolbar-popover][data-web-shell-compact-overlay])
-  .dropdownSubmenuTrigger
-  span {
-  white-space: normal;
+/* Dated snapshots can share a prefix longer than the picker width. */
+.dropdownCheck .dropdownItemLabel {
   overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 :global(
@@ -543,44 +568,41 @@
   .dropdownItemLabel,
 :global([data-web-shell-toolbar-popover][data-web-shell-mode-popover])
   .dropdownItemDanger
-  .dropdownItemDesc {
+  .dropdownItemDesc,
+:global([data-web-shell-mode-sheet]) .dropdownItemDanger .dropdownItemIcon,
+:global([data-web-shell-mode-sheet]) .dropdownItemDanger .dropdownItemLabel,
+:global([data-web-shell-mode-sheet]) .dropdownItemDanger .dropdownItemDesc {
   color: var(--destructive);
 }
 
-:global([data-web-shell-reasoning-popover]) {
-  overflow-x: hidden;
-  overflow-y: auto;
+.splitModel {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
 }
 
-:global([data-web-shell-model-submenu]) {
-  z-index: calc(var(--web-shell-popover-z-index, 1000) + 1);
-  min-width: min(280px, var(--radix-popover-content-available-width));
+.splitModel .toolBtn:first-child {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
 }
 
-:global([data-web-shell-model-sheet]) .dropdownItemLabel {
+.splitModel .toolBtn:last-child {
+  border-inline-start: 1px solid var(--border);
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
+:global([data-web-shell-mode-sheet]) .dropdownItemLabel,
+:global([data-web-shell-mode-sheet]) .dropdownItemDesc {
   white-space: normal;
   overflow-wrap: anywhere;
 }
 
-/* The sheet is portaled out of .editorShell, so the mobile composer's 44px
-   overrides never reach its controls. The section row keeps its own taller
-   floor. The sheet also stands in for the popover in narrow desktop windows,
-   where a mouse needs none of this, so the floor is keyed on the pointer. */
 @media (hover: none) and (pointer: coarse) {
-  :global([data-web-shell-model-sheet]) .dropdownItem:not(.sheetSectionRow),
-  :global([data-web-shell-model-sheet]) .reasoningThinkingRow,
-  :global([data-web-shell-model-sheet]) .reasoningEffortRow,
-  :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-done],
-  :global([data-web-shell-model-sheet]) .dropdownSearchRow > button {
+  :global([data-web-shell-mode-sheet]) .dropdownItem,
+  :global([data-web-shell-mode-sheet]) [data-web-shell-mode-sheet-done] {
     min-width: 44px;
     min-height: 44px;
-  }
-
-  /* The Thinking row is not itself a control: its switch is. Growing the row
-     alone would add dead space, so the switch's own hit rect grows with it. */
-  :global([data-web-shell-model-sheet])
-    [data-web-shell-thinking-toggle]::after {
-    inset-block: -13px;
   }
 }
 
@@ -1558,11 +1580,11 @@
   min-width: 0;
   align-items: center;
   gap: 4px;
-  margin-top: -12px;
-  padding: 18px 4px 6px;
+  margin-top: -16px;
+  padding: 22px 4px 6px;
   border: 1px solid color-mix(in srgb, var(--agent-gray-200) 70%, transparent);
   border-top: none;
-  border-radius: 0 0 12px 12px;
+  border-radius: 0 0 16px 16px;
   background: color-mix(in srgb, var(--muted) 75%, transparent);
 }
 
@@ -2006,20 +2028,18 @@
 }
 
 .dropdownSearch {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  position: relative;
+  flex: none;
+  margin-bottom: 8px;
 }
 
-.dropdownSearchRow {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.dropdownSearchRow > :first-child {
-  min-width: 0;
-  flex: 1 1 auto;
+.dropdownSearch > svg {
+  position: absolute;
+  top: 50%;
+  inset-inline-start: 11px;
+  transform: translateY(-50%);
+  color: var(--muted-foreground);
+  pointer-events: none;
 }
 
 .dropdownList {
@@ -2032,8 +2052,13 @@
   overflow-y: auto;
 }
 
-.dropdownListConstrained {
-  max-height: 250px;
+.dropdownCheck {
+  gap: 0;
+  overscroll-behavior: contain;
+}
+
+:global([data-web-shell-model-picker]) .dropdownCheck {
+  max-height: 232px;
 }
 
 .dropdownEmpty {
@@ -2070,22 +2095,39 @@
 }
 
 .dropdownCheck .dropdownItem {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 18px;
-  gap: 10px;
+  display: flex;
+  flex: none;
+  gap: 8px;
   align-items: center;
-  padding: 6px 9px;
+  padding: 6px 8px;
+  line-height: 22px;
+  border-radius: 6px;
+}
+
+.modelIndicator {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--muted-foreground);
+}
+
+.dropdownCheck .dropdownItemContent {
+  flex: 1;
 }
 
 .dropdownItem[data-disabled] {
-  color: var(--muted-foreground);
   cursor: default;
-  opacity: 0.5;
 }
 
-.dropdownItem[data-disabled] .dropdownItemLabel,
-.dropdownItem[data-disabled] .dropdownItemCheck {
-  color: var(--muted-foreground);
+.dropdownItem[data-disabled]
+  :is(.dropdownItemLabel, .dropdownItemCheck, .modelIndicator) {
+  color: color-mix(in oklab, var(--foreground) 38%, var(--popover));
+}
+
+.dropdownItem[data-disabled] .dropdownItemCheck svg {
+  width: 13px;
+  height: 13px;
 }
 
 .dropdownItem:hover {
@@ -2096,7 +2138,6 @@
 .dropdownItem[data-disabled]:focus-visible,
 .dropdownItem[data-disabled][aria-expanded='true'] {
   background: var(--accent);
-  opacity: 0.7;
 }
 
 .dropdownItemActive {
@@ -2130,16 +2171,88 @@
 
 .dropdownItem.modelPickerRow {
   position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 18px;
-  gap: 10px;
-  align-items: center;
 }
 
 .modelPickerContent {
   min-width: 0;
   width: 100%;
   white-space: normal;
+}
+
+.dropdownItem[data-disabled] .modelPickerContent {
+  color: var(--muted-foreground);
+}
+
+.modelPickerContent :global([data-web-shell-model-new]),
+:global([data-web-shell-model-pricing] [aria-current='time'] em) {
+  flex: none;
+  font-size: 12px;
+  font-style: normal;
+  color: color-mix(
+    in oklab,
+    var(--chat-editor-accent-color, #536eef) 80%,
+    var(--foreground)
+  );
+}
+
+.modelPickerContent :global([data-web-shell-model-new]) {
+  padding: 0 8px;
+  line-height: 22px;
+  border-radius: 6px;
+  background: color-mix(in oklab, currentColor 10%, transparent);
+}
+
+.modelPickerContent :global([data-web-shell-model-rate]) {
+  margin-inline-start: auto;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+:global([data-web-shell-model-pricing]) {
+  box-sizing: border-box;
+  width: min(240px, calc(100vw - 16px));
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--popover);
+  color: var(--muted-foreground);
+  font-size: 14px;
+  line-height: 20px;
+  box-shadow:
+    0 0 0 1px var(--border),
+    0 4px 8px #0002;
+  overflow-wrap: anywhere;
+}
+
+:global([data-web-shell-model-pricing] strong) {
+  color: var(--popover-foreground);
+  font-weight: 500;
+}
+
+:global([data-web-shell-model-pricing]:not([hidden])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  row-gap: 8px;
+}
+
+:global([data-web-shell-model-pricing] > *) {
+  grid-column: 1 / -1;
+}
+
+:global([data-web-shell-model-pricing] dl) {
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+
+:global([data-web-shell-model-pricing] [aria-current='false']) {
+  opacity: 0.7;
+}
+
+:global([data-web-shell-model-pricing] dd) {
+  margin-inline-start: 8px;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
 }
 
 .dropdownItemLabel {
@@ -2161,127 +2274,137 @@
   text-overflow: ellipsis;
 }
 
-.dropdownSubmenuTrigger {
+.effortSegments {
   display: flex;
-  min-height: 34px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 3px;
+  flex-wrap: wrap;
 }
 
-.dropdownSubmenuTrigger span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.dropdownSubmenuTrigger svg {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 auto;
-  color: var(--muted-foreground);
-}
-
-.dropdownSubmenuSection {
+:global([data-web-shell-model-picker]) .effortSection,
+:global([data-web-shell-model-sheet]) .sheetSectionRow {
+  flex: none;
   padding-top: 4px;
+  margin-top: 4px;
   border-top: 1px solid var(--border);
 }
 
 .sheetSectionRow {
-  display: flex;
-  min-height: 48px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border-top: 1px solid var(--border);
+  position: relative;
+  margin-inline: 12px;
 }
 
-.sheetSectionValue {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  color: var(--muted-foreground);
-  text-align: right;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.sheetSectionValue svg {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 auto;
-}
-
-.reasoningOptions {
-  display: flex;
-  flex-direction: column;
-  padding-bottom: 4px;
-}
-
-.reasoningSectionTitle {
-  padding: 4px 9px;
+.modelSectionTitle {
+  padding: 4px 8px;
   color: var(--muted-foreground);
   font-size: 12px;
+  line-height: 20px;
 }
 
 .reasoningThinkingRow,
-.reasoningEffortRow {
+:global([data-web-shell-model-reasoning]) .reasoningEffortRow {
   display: flex;
   min-height: 34px;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 6px 9px;
+  padding: 6px 8px;
+  line-height: 22px;
 }
 
-.reasoningEffortRow {
-  width: 100%;
+.reasoningThinkingRow :global([data-web-shell-thinking-toggle]) {
+  width: 36px;
+  height: 20px;
+  padding-inline: 1px;
+  border-radius: 3px;
+}
+
+.reasoningThinkingRow
+  :global([data-web-shell-thinking-toggle][data-state='checked']) {
+  background: var(--chat-editor-accent-color, #536eef);
+}
+
+.reasoningThinkingRow :global([data-slot='switch-thumb']) {
+  border-radius: inherit;
+  box-shadow:
+    0 4px 6px -4px rgb(0 0 0 / 10%),
+    0 10px 15px -3px rgb(0 0 0 / 10%);
+}
+
+.reasoningThinkingRow
+  :global([data-slot='switch-thumb'][data-state='checked']) {
+  translate: 100%;
+}
+
+.reasoningThinkingRow
+  :global([data-slot='switch-thumb'][data-state='checked']:dir(rtl)) {
+  translate: -100%;
+}
+
+.effortSegments .reasoningEffortRow {
+  flex: 1 1 auto;
+  justify-content: center;
   border: 0;
-  border-radius: 4px;
-  background: transparent;
+  border-radius: 6px;
+  background: var(--muted);
   color: var(--foreground);
   font: inherit;
-  text-align: start;
+  font-size: 13px;
   cursor: pointer;
+  overflow-wrap: anywhere;
 }
 
-.reasoningEffortRow:hover:not(:disabled) {
+.reasoningEffortRow:hover:not(
+    :disabled,
+    [aria-disabled='true'],
+    .reasoningEffortRowActive
+  ) {
   background: var(--accent);
 }
 
-.dropdownItemActive,
-.dropdownItemActive:hover,
-.reasoningEffortRowActive,
-.reasoningEffortRowActive:hover:not(:disabled) {
+.dropdownRich .dropdownItemActive,
+.dropdownRich .dropdownItemActive:hover {
   font-weight: 500;
   background: color-mix(in oklab, var(--accent), var(--foreground) 6%);
 }
 
-.dropdownItemActive .dropdownItemLabel {
+.dropdownRich .dropdownItemActive .dropdownItemLabel {
   font-weight: 500;
 }
 
-.reasoningEffortRowActive:disabled {
-  font-weight: inherit;
-  background: transparent;
+.effortSegments .reasoningEffortRowActive {
+  background: var(--primary);
+  color: var(--primary-foreground);
 }
 
-.reasoningEffortRow:disabled {
+.reasoningEffortRow:is(:disabled, [aria-disabled='true']) {
   cursor: default;
   opacity: 0.45;
-}
-
-.reasoningDivider {
-  height: 1px;
-  margin: 4px 0;
-  background: var(--border);
 }
 
 .dropdownItemActive .dropdownItemIcon,
 .dropdownItemActive .dropdownItemCheck {
   color: var(--secondary-foreground);
+}
+
+/* The sheet is portaled out of .editorShell, so the mobile composer's 44px
+   overrides never reach its controls. Narrow mouse-driven windows use the
+   same sheet, so only enforce the touch floor for coarse pointers. */
+@media (hover: none) and (pointer: coarse) {
+  :global([data-web-shell-model-sheet]) .dropdownItem,
+  :global([data-web-shell-model-sheet]) .reasoningThinkingRow,
+  :global([data-web-shell-model-sheet]) .reasoningEffortRow,
+  :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-retry],
+  :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-done] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  /* The Thinking row is not itself a control: its switch is. Growing the row
+     alone would add dead space, so the switch's own hit rect grows with it. */
+  :global([data-web-shell-model-sheet])
+    [data-web-shell-thinking-toggle]::after {
+    inset-block: -13px;
+  }
 }
 
 .toolBtn {
@@ -2786,6 +2909,41 @@
 
 .sendBtn:not(:disabled):active {
   transform: scale(0.96);
+}
+
+.editorShell[data-web-shell-composer-variant='default']
+  :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn)
+  .toolBtnText,
+.editorShell[data-web-shell-composer-variant='default']
+  :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact {
+  color: color-mix(in srgb, var(--foreground) 76%, var(--background));
+}
+
+.editorShell[data-web-shell-composer-variant='default']
+  :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact:not(
+    :disabled
+  ):not([data-disabled]):hover {
+  color: var(--chat-editor-text-primary);
+}
+
+.editorShell[data-web-shell-composer-variant='default']
+  .sendBtn:not(.sendBtnRunning) {
+  border-radius: 50%;
+  background-color: var(--foreground);
+  color: var(--background);
+  box-shadow: none;
+}
+
+.editorShell[data-web-shell-composer-variant='default']
+  .sendBtn:not(.sendBtnRunning):disabled {
+  background-color: color-mix(in srgb, var(--foreground) 9%, transparent);
+  color: var(--muted-foreground);
+}
+
+.editorShell[data-web-shell-composer-variant='default'][data-web-shell-mobile-composer]
+  .sendBtn:not(.sendBtnRunning) {
+  border: 4px solid transparent;
+  background-clip: padding-box;
 }
 
 .sendBtnRunning,
@@ -3443,6 +3601,129 @@
   padding-top: 0;
 }
 
+.welcome .container {
+  --chat-editor-text-dimmed: color-mix(
+    in srgb,
+    var(--foreground) 62%,
+    var(--background)
+  );
+}
+
+.welcome
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow) {
+  order: 1;
+  margin-block: 0 -4px;
+}
+
+.welcome
+  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  .mobileEditingKeys
+  > button,
+.welcome
+  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  .mobileKeyboardPlaceholder {
+  display: none;
+}
+
+.welcome
+  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
+  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  [data-web-shell-git-branch-label] {
+  display: block;
+  max-width: 112px;
+  margin-inline-start: 4px;
+}
+
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']
+  [data-slot='select-value'] {
+  display: none;
+}
+
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']:has(
+    [data-web-shell-git-branch] + button
+  ) {
+  margin-inline: -10px;
+  gap: 2px;
+}
+
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']:has(
+    [data-web-shell-git-branch] + button
+  )
+  .mobileEditingKeys,
+.welcome
+  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .mobileEditingActions[data-mobile-layout='medium']:has(
+    [data-web-shell-git-branch] + button
+  )
+  .mobileEditingTail {
+  gap: 0;
+  margin-inline-start: 0;
+}
+
+.welcome:not([data-web-shell-mobile-composer]) .contextRow {
+  margin-top: 0;
+  padding-block: 6px;
+  border: none;
+  background: none;
+}
+
+.welcome .content .mobileEditingActions[data-mobile-layout='narrow'] {
+  order: 1;
+  margin-block: 4px 0;
+  padding-block: 0;
+}
+
+.welcome
+  .content:not(:focus-within)
+  .mobileEditingActions[data-mobile-layout='narrow'] {
+  display: none;
+}
+
+.welcome .toolbar:has(> .mobileControlsRow) {
+  gap: 0;
+  padding-top: 0;
+}
+
+.welcome .toolbar > .mobileControlsRow {
+  order: -1;
+  flex-basis: 100%;
+}
+
+@container (min-width: 330px) {
+  .welcome
+    .toolbar:not(
+      :has(
+        .toolbarRight button:not(.sendBtn),
+        .planControl,
+        .planChip,
+        .toolbarStart,
+        .toolbarEnd,
+        .toolbarRightCustom
+      )
+    )
+    > .mobileControlsRow {
+    order: 0;
+    flex: 1 1 0;
+
+    & .toolBtn:not(.toolBtnCompact) {
+      padding-inline: 3px;
+      gap: 2px;
+    }
+
+    & .modelToolBtn:not(.toolBtnCompact) .toolBtnModelIcon {
+      display: none;
+    }
+  }
+}
+
 .editorShell[data-web-shell-mobile-composer]
   .mobileControlsRow
   .dropdownWrapper {
@@ -3669,8 +3950,8 @@
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
-  margin-top: -10px;
-  padding: 12px 6px 2px;
+  margin-top: -14px;
+  padding: 16px 6px 2px;
 }
 
 .editorShell[data-web-shell-mobile-composer] .contextRow::-webkit-scrollbar {
@@ -3766,6 +4047,53 @@
       > svg {
       width: 15px;
       height: 15px;
+    }
+  }
+}
+
+@container (min-width: 270px) {
+  .editorShell
+    .mobileEditingActions[data-idle='true']:not(:has(:focus-visible)) {
+    align-self: flex-end;
+    position: relative;
+    margin: -5px 0 -39px;
+    padding: 0;
+    height: 44px;
+    flex: none;
+
+    & .mobileEditingKeys,
+    & .mobileEditingTail {
+      gap: 0;
+    }
+
+    & .mobileEditingTail {
+      margin-inline-start: 0;
+    }
+
+    & .mobileEditingKeys > button:not([data-web-shell-mobile-history]),
+    & .mobileKeyboardPlaceholder {
+      display: none;
+    }
+
+    & .mobileEditingActionBtn {
+      min-width: 44px;
+    }
+
+    & .mobileEditingActionBtn::before {
+      inset: -4px 0;
+    }
+
+    & ~ .inputRow .editorArea {
+      margin-inline-end: 88px;
+
+      & .mobileTextarea::placeholder {
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+    }
+
+    &:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea {
+      margin-inline-end: 132px;
     }
   }
 }

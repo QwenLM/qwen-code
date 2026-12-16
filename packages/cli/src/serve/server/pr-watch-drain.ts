@@ -6,6 +6,7 @@
 
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import * as path from 'node:path';
+import { ciFailureKey } from '@qwen-code/channel-github/pr-ci-failure';
 import {
   DEFAULT_BOUND_ROLE_GUIDANCE_BY_LANGUAGE,
   resolveBoundActionTemplate,
@@ -13,11 +14,14 @@ import {
   buildBoundEventPrompt,
   type BoundActionValues,
   type BoundPromptLanguage,
-} from '@qwen-code/channel-base';
+} from '@qwen-code/channel-base/bound-session-prompt';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
-import { prWatchIdentityFromUrl } from './pr-watch-observation.js';
+import {
+  prWatchIdentityFromUrl,
+  targetEndpointHost,
+} from './pr-watch-observation.js';
 import { DaemonDrainingError } from './session-archive.js';
 import {
   claimPrWatchOwnership,
@@ -39,6 +43,12 @@ import {
 export const PR_WATCH_PENDING_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** The deletion horizon matches the pending age limit (master §2). */
 export const PR_WATCH_UNBOUND_AGE_MS = PR_WATCH_PENDING_AGE_MS;
+/**
+ * Minimum elapsed time before a no-op drain refreshes `lastBoundAt`. Far below
+ * the 7-day `PR_WATCH_UNBOUND_AGE_MS` horizon so bound files stay safe during
+ * partial scans without rewriting every watch file on every tick.
+ */
+export const PR_WATCH_LAST_BOUND_REFRESH_MS = 6 * 60 * 60 * 1000;
 /** Retained rows kept across partial scans, oldest dropped first (master §4). */
 export const PR_WATCH_MAX_PARTIAL_RETAINED = 1024;
 /** Dormant restores started without waiting, at most this many at once. */
@@ -111,6 +121,39 @@ export interface PrWatchDrainDeps {
    * was persisted in the detection language by the observation.
    */
   language?: BoundPromptLanguage;
+  /**
+   * Optional daemon central PR watch driver (Slice 3). When supplied, handles
+   * merged-PR closeout and, when `isEnabled()` is true, routes actionable
+   * transitions and review deltas through the global concurrency gate.
+   */
+  autofixCentralDriver?: {
+    isEnabled(): boolean;
+    isSessionGone?(sessionId: string): boolean;
+    handlePrWatchState(observation: {
+      state: PrWatchState;
+      recipient: {
+        sessionId: string;
+        workspaceCwd: string;
+        url: string;
+        worktreePath?: string;
+      };
+      pending: readonly PrWatchPendingEntry[];
+    }): Promise<{
+      handledPendingKeys: Set<string>;
+      deferredPendingKeys?: Set<string>;
+      suppressedPendingKeys?: Set<string>;
+    }>;
+  };
+  /**
+   * Whether the operator's actual PR watch subscription included `type` on
+   * `host`. Closeout-only opt-in forces `state_change` observation without a
+   * prompt subscription, so entries it forced must not reach the legacy path.
+   */
+  isEventSubscribed?: (type: PrTransitionType, host: string) => boolean;
+  /** Optional resolver for a session's dedicated worktree path (used for post-merge closeout). */
+  resolveSessionWorktreePath?: (
+    recipient: PrWatchRecipient,
+  ) => string | undefined | Promise<string | undefined>;
   now?: () => number;
   log?: (message: string) => void;
 }
@@ -290,6 +333,19 @@ export async function stopPrWatch(
 
 function roleGroupOf(role: PrWatchRecipient['role']): PrWatchRoleGroup {
   return role ?? 'untyped';
+}
+
+function admissionKey(
+  entry: PrWatchPendingEntry,
+  recipient: PrWatchRecipient,
+  fallback: string,
+): string {
+  if (entry.type !== 'ci_failure' || !entry.ciFailure) return fallback;
+  const pr = prWatchIdentityFromUrl(recipient.url);
+  const host = targetEndpointHost(recipient.url);
+  return pr && host && host === entry.ciFailure.endpoint
+    ? ciFailureKey({ ...pr, host }, entry.ciFailure, recipient.role)
+    : fallback;
 }
 
 function groupKey(key: string, group: PrWatchRoleGroup | null): string {
@@ -642,6 +698,29 @@ async function drainTick(
   return { claimed: true, delivered, dropped, deleted };
 }
 
+function shouldRefreshLastBoundAt(
+  lastBoundAt: string | undefined,
+  nowMs: number,
+): boolean {
+  if (lastBoundAt === undefined) return true;
+  const parsed = Date.parse(lastBoundAt);
+  if (!Number.isFinite(parsed)) return true;
+  return Math.abs(nowMs - parsed) >= PR_WATCH_LAST_BOUND_REFRESH_MS;
+}
+
+function sameServedGroups(
+  before: readonly PrWatchRoleGroup[] | undefined,
+  after: readonly PrWatchRoleGroup[] | undefined,
+): boolean {
+  const a = before ?? [];
+  const b = after ?? [];
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 async function drainOnePr(
   identity: PrWatchIdentity,
   rows: ReadonlyMap<string, SessionPrBindingSummary>,
@@ -662,47 +741,184 @@ async function drainOnePr(
       return;
     }
     if (read.kind !== 'state') return;
-    let current = read.state;
+    const initialDelivered = read.state.delivered;
+    let current: PrWatchState = { ...read.state };
+    const nowMs = now();
 
     const hasBinder = bindersOf(rows, identity).length > 0;
-    if (hasBinder) {
-      current = { ...current, lastBoundAt: new Date(now()).toISOString() };
-    } else if (!partial) {
-      if (
-        await deletePrWatchState(deps.watchDir, identity, {
-          expectedDigest: read.rawDigest,
-        })
-      ) {
-        log(
-          `PR watch drain: deleted unbound watch file for ${identity.repo}#${identity.number}`,
-        );
-        deleted = true;
+    if (!hasBinder) {
+      if (!partial) {
+        if (
+          await deletePrWatchState(deps.watchDir, identity, {
+            expectedDigest: read.rawDigest,
+          })
+        ) {
+          log(
+            `PR watch drain: deleted unbound watch file for ${identity.repo}#${identity.number}`,
+          );
+          deleted = true;
+        }
+        return;
       }
-      return;
-    } else if (
-      current.lastBoundAt !== undefined &&
-      now() - Date.parse(current.lastBoundAt) > PR_WATCH_UNBOUND_AGE_MS
-    ) {
       if (
-        await deletePrWatchState(deps.watchDir, identity, {
-          expectedDigest: read.rawDigest,
-        })
+        current.lastBoundAt !== undefined &&
+        nowMs - Date.parse(current.lastBoundAt) > PR_WATCH_UNBOUND_AGE_MS
       ) {
-        log(
-          `PR watch drain: deleted stale watch file for ${identity.repo}#${identity.number}`,
-        );
-        deleted = true;
+        if (
+          await deletePrWatchState(deps.watchDir, identity, {
+            expectedDigest: read.rawDigest,
+          })
+        ) {
+          log(
+            `PR watch drain: deleted stale watch file for ${identity.repo}#${identity.number}`,
+          );
+          deleted = true;
+        }
+        return;
       }
-      return;
     }
 
     const pending = current.pending ?? [];
+    const freshPending: PrWatchPendingEntry[] = [];
     const remaining: PrWatchPendingEntry[] = [];
+    let pendingChanged =
+      read.state.pending !== undefined && read.state.pending.length === 0;
     for (const entry of pending) {
       if (now() - Date.parse(entry.detectedAt) > PR_WATCH_PENDING_AGE_MS) {
         log(`PR watch drain: dropping aged pending ${entry.key}`);
         dropped += 1;
+        pendingChanged = true;
         continue;
+      }
+      freshPending.push(entry);
+    }
+
+    const handledByCentralDriver = new Set<string>();
+    const deferredByCentralDriver = new Set<string>();
+    const suppressedByCentralDriver = new Set<string>();
+    let centralDriverRan = false;
+    if (deps.autofixCentralDriver) {
+      const centralBinders = bindersOf(rows, identity).filter((b) => {
+        if (b.summary.sourceType === 'channel') return false;
+        if (
+          deps.autofixCentralDriver?.isSessionGone?.(b.summary.sessionId) ===
+          true
+        ) {
+          return false;
+        }
+        const goneAt = state.gone.get(b.summary.sessionId);
+        return (
+          goneAt === undefined || now() - goneAt >= PR_WATCH_GONE_REJOIN_MS
+        );
+      });
+      const primaryBinder =
+        centralBinders.find((b) => b.role === 'fix' || b.role === undefined) ??
+        centralBinders[0];
+      if (primaryBinder) {
+        centralDriverRan = true;
+        const chosen = toRecipient(primaryBinder);
+        let driverPending = freshPending;
+        if (
+          deps.autofixCentralDriver.isEnabled() &&
+          freshPending.some((entry) => entry.type === 'head_change')
+        ) {
+          const pushed = await deps.readPushedHeads(chosen);
+          if (pushed && pushed.size > 0) {
+            driverPending = [];
+            for (const entry of freshPending) {
+              const head = entry.headSha ?? current.headSha;
+              if (entry.type === 'head_change' && head && pushed.has(head)) {
+                log(
+                  `PR watch drain: self-pushed head suppressed for ${chosen.sessionId}`,
+                );
+                recordKey(current, entry.key);
+                handledByCentralDriver.add(entry.key);
+                continue;
+              }
+              driverPending.push(entry);
+            }
+          }
+        }
+        const needsWorktreePath =
+          current.state === 'merged' ||
+          driverPending.some(
+            (entry) =>
+              entry.type === 'state_change' &&
+              /\bmerged\b/i.test(entry.summary),
+          );
+        const worktreePath = needsWorktreePath
+          ? await deps.resolveSessionWorktreePath?.(chosen)
+          : undefined;
+        const centralOutcome =
+          await deps.autofixCentralDriver.handlePrWatchState({
+            state: current,
+            recipient: {
+              sessionId: chosen.sessionId,
+              workspaceCwd: chosen.workspaceCwd,
+              url: chosen.url,
+              ...(worktreePath ? { worktreePath } : {}),
+            },
+            pending: driverPending,
+          });
+        for (const handledKey of centralOutcome.handledPendingKeys) {
+          recordKey(current, handledKey);
+          handledByCentralDriver.add(handledKey);
+          delivered += 1;
+        }
+        for (const deferredKey of centralOutcome.deferredPendingKeys ?? []) {
+          deferredByCentralDriver.add(deferredKey);
+        }
+        for (const suppressedKey of centralOutcome.suppressedPendingKeys ??
+          []) {
+          suppressedByCentralDriver.add(suppressedKey);
+          dropped += 1;
+        }
+      }
+    }
+
+    for (const entry of freshPending) {
+      if (
+        handledByCentralDriver.has(entry.key) ||
+        suppressedByCentralDriver.has(entry.key)
+      ) {
+        pendingChanged = true;
+        continue;
+      }
+      if (deferredByCentralDriver.has(entry.key)) {
+        remaining.push(entry);
+        continue;
+      }
+      if (deps.autofixCentralDriver) {
+        if (deps.autofixCentralDriver.isEnabled()) {
+          if (!centralDriverRan || partial) {
+            // Incomplete scans or ticks where every binder is excluded by
+            // gone/rejoin windows are transient: keep the entry pending until
+            // the binder returns instead of dropping the transition.
+            remaining.push(entry);
+            continue;
+          }
+          // The central driver owns every transition while enabled; an
+          // unclassified entry must not slip into the unbounded legacy path.
+          log(
+            `PR watch drain: central driver left pending ${entry.key} unclassified; dropping`,
+          );
+          dropped += 1;
+          pendingChanged = true;
+          continue;
+        }
+        if (
+          deps.isEventSubscribed !== undefined &&
+          !deps.isEventSubscribed(entry.type, current.pr.host)
+        ) {
+          // Closeout-only opt-in forces some observation events without a
+          // prompt subscription; never deliver those through the legacy path.
+          log(
+            `PR watch drain: drop unsubscribed forced entry ${entry.key} in closeout-only mode`,
+          );
+          dropped += 1;
+          pendingChanged = true;
+          continue;
+        }
       }
       const outcome = await drainEntry(
         current,
@@ -715,9 +931,26 @@ async function drainOnePr(
         log,
       );
       delivered += outcome.delivered;
-      if (!outcome.done) remaining.push(outcome.entry);
+      if (outcome.done) {
+        pendingChanged = true;
+      } else {
+        if (!sameServedGroups(entry.served, outcome.entry.served)) {
+          pendingChanged = true;
+        }
+        remaining.push(outcome.entry);
+      }
     }
-    current = { ...current };
+    const deliveredChanged = current.delivered !== initialDelivered;
+    const refreshLastBound =
+      hasBinder && shouldRefreshLastBoundAt(current.lastBoundAt, nowMs);
+    if (!pendingChanged && !deliveredChanged && !refreshLastBound) {
+      for (const key of current.delivered ?? []) state.inFlight.delete(key);
+      return;
+    }
+    current = {
+      ...current,
+      ...(hasBinder ? { lastBoundAt: new Date(nowMs).toISOString() } : {}),
+    };
     if (remaining.length > 0) current.pending = remaining;
     else delete current.pending;
     try {
@@ -895,7 +1128,12 @@ async function drainEntry(
         group,
       });
       try {
-        await deps.admitPrompt(runtime, recipient.sessionId, promptText, key);
+        await deps.admitPrompt(
+          runtime,
+          recipient.sessionId,
+          promptText,
+          admissionKey(entry, recipient, key),
+        );
       } catch (error) {
         state.inFlight.delete(key);
         log(
@@ -1010,7 +1248,12 @@ async function restoreAndAdmit(
           deps.language,
         );
         try {
-          await deps.admitPrompt(runtime, recipient.sessionId, promptText, key);
+          await deps.admitPrompt(
+            runtime,
+            recipient.sessionId,
+            promptText,
+            admissionKey(liveEntry ?? entry, recipient, key),
+          );
         } catch (error) {
           state.inFlight.delete(key);
           log(

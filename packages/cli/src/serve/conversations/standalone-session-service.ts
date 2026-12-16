@@ -41,21 +41,29 @@ import {
   STANDALONE_SESSION_SOURCE_TYPE,
 } from '@qwen-code/acp-bridge/sessionSource';
 import {
-  createDebugLogger,
-  readSessionPrs,
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../prompt-terminal-ledger.js';
+import {
   SessionIdCaseConflictError,
   SessionStorageEntryError,
   SessionTranscriptDurabilityError,
+} from '@qwen-code/qwen-code-core/services/session-errors.js';
+import { readSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
   SessionTranscriptChangedError,
   SessionWriterError,
   SessionWriterLostError,
   SessionWriterUnavailableError,
-  type ApprovalMode,
-  type SessionArchiveState,
-  type SessionListItem,
-  type SessionService,
-  type SessionWriterErrorKind,
-  type SessionWriterLease,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import type {
+  ApprovalMode,
+  SessionArchiveState,
+  SessionListItem,
+  SessionService,
+  SessionWriterErrorKind,
+  SessionWriterLease,
 } from '@qwen-code/qwen-code-core';
 import {
   AcpChildCapacityExceededError,
@@ -71,7 +79,7 @@ import { isHiddenCatalogSource } from '@qwen-code/serve/support/runtime/agent-se
 import {
   readLoadableConversationSession,
   type LoadableConversationSession,
-} from '../../runtime/live-session-source.js';
+} from '@qwen-code/serve/support/runtime/live-session-source.js';
 import {
   ConversationDirectoryIdentityError,
   isSameConversationPath,
@@ -102,6 +110,7 @@ import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
+import { hydrateSessionDisplayName } from '../server/session-display-name.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { ConversationWorkspace } from './conversation-workspace.js';
 import { ConversationRuntimeOwnershipError } from './conversation-runtime-errors.js';
@@ -193,6 +202,7 @@ export interface CreateStandaloneSessionRequest {
   sessionId: string;
   modelServiceId?: string;
   approvalMode?: ApprovalMode;
+  automaticMemory?: 'default' | 'off';
 }
 
 export interface CreateStandaloneChildSessionRequest
@@ -284,7 +294,7 @@ export type StandaloneSessionLookup =
   | StandaloneSessionCreating;
 
 export interface ListStandaloneSessionsOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt';
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -400,6 +410,9 @@ const MAX_DURABLE_CACHE_ENTRIES = 512;
 const MAX_CONDITIONAL_LIST_ENTRIES = 32;
 const MAX_JOURNAL_ENTRIES = 100;
 const UNWATCHED_LIST_MAX_AGE_MS = 2_000;
+const CONDITIONAL_DEGRADATION_LOG_INTERVAL_MS = 60_000;
+
+type ConditionalDegradationStage = 'journal' | 'check' | 'record';
 
 type CachedStandalone = Extract<StoredStandaloneState, { kind: 'standalone' }>;
 
@@ -702,6 +715,10 @@ export class StandaloneSessionService {
     WorkspaceRuntime,
     StandaloneListCaches
   >();
+  private readonly conditionalDegradationLogAt = new WeakMap<
+    WorkspaceRuntime,
+    Partial<Record<ConditionalDegradationStage, number>>
+  >();
   private terminal = false;
 
   constructor(private readonly options: StandaloneSessionServiceOptions) {}
@@ -718,6 +735,41 @@ export class StandaloneSessionService {
   private invalidateListCaches(runtime: WorkspaceRuntime): void {
     this.listCaches.delete(runtime);
     this.options.invalidateSessionListCache(runtime);
+  }
+
+  private warnConditionalDegradation(
+    runtime: WorkspaceRuntime,
+    stage: ConditionalDegradationStage,
+    error: unknown,
+  ): void {
+    const now = Date.now();
+    let stages = this.conditionalDegradationLogAt.get(runtime);
+    if (!stages) {
+      stages = {};
+      this.conditionalDegradationLogAt.set(runtime, stages);
+    }
+    const last = stages[stage];
+    if (
+      last !== undefined &&
+      now >= last &&
+      now - last < CONDITIONAL_DEGRADATION_LOG_INTERVAL_MS
+    ) {
+      return;
+    }
+    stages[stage] = now;
+    try {
+      this.options.daemonLog?.warn(
+        `Standalone conditional list ${stage} degraded to full validation`,
+        {
+          route: 'GET /standalone/sessions',
+          stage,
+          workspace: runtime.workspaceCwd,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+    } catch {
+      /* Best effort. */
+    }
   }
 
   async getOptions(): Promise<StandaloneSessionOptions> {
@@ -872,7 +924,7 @@ export class StandaloneSessionService {
 
       const armRecord = ifNoneMatch !== undefined;
       const journalBefore = armRecord
-        ? await this.readJournalFingerprint()
+        ? await this.readJournalFingerprint(runtime)
         : undefined;
       const { result, observation } = await this.listObserved(
         runtime,
@@ -880,7 +932,7 @@ export class StandaloneSessionService {
         armRecord,
       );
       const journalAfter = armRecord
-        ? await this.readJournalFingerprint()
+        ? await this.readJournalFingerprint(runtime)
         : undefined;
       const etag = computeSessionListBodyEtag(JSON.stringify(result));
       if (armRecord) {
@@ -1088,16 +1140,10 @@ export class StandaloneSessionService {
       return undefined;
     }
     try {
-      let currentLive: readonly BridgeSessionSummary[] | undefined;
-      if (record.archiveState === 'active') {
-        try {
-          currentLive = runtime.bridge.listWorkspaceSessions(
-            runtime.workspaceCwd,
-          );
-        } catch {
-          return undefined;
-        }
-      }
+      const currentLive =
+        record.archiveState === 'active'
+          ? runtime.bridge.listWorkspaceSessions(runtime.workspaceCwd)
+          : undefined;
       const liveFingerprint = this.computeConditionalLiveFingerprint(
         runtime.bridge,
         record.archiveState,
@@ -1111,7 +1157,7 @@ export class StandaloneSessionService {
         return undefined;
       }
 
-      const journalBefore = await this.readJournalFingerprint();
+      const journalBefore = await this.readJournalFingerprint(runtime);
       if (journalBefore !== record.journalFingerprint) return undefined;
       const [active, archived] = await Promise.all(
         (['active', 'archived'] as const).map((archiveState) =>
@@ -1192,14 +1238,16 @@ export class StandaloneSessionService {
       signal?.throwIfAborted();
       if (
         changed ||
-        (await this.readJournalFingerprint()) !== record.journalFingerprint
+        (await this.readJournalFingerprint(runtime)) !==
+          record.journalFingerprint
       ) {
         return undefined;
       }
       this.options.assertRuntimeCurrent(runtime);
       return record.etag;
-    } catch {
+    } catch (error) {
       signal?.throwIfAborted();
+      this.warnConditionalDegradation(runtime, 'check', error);
       return undefined;
     }
   }
@@ -1250,6 +1298,7 @@ export class StandaloneSessionService {
       const other = await this.captureReversePersistedListVersions(
         runtime,
         reverseArchiveState,
+        archiveState,
         signal,
       );
       if (!other || (!other.missingArchive && !other.versions)) return;
@@ -1313,8 +1362,9 @@ export class StandaloneSessionService {
       }
       cache.conditional.delete(cacheKey);
       cache.conditional.set(cacheKey, record);
-    } catch {
+    } catch (error) {
       signal?.throwIfAborted();
+      this.warnConditionalDegradation(runtime, 'record', error);
       cache.conditional.delete(cacheKey);
     }
   }
@@ -1353,6 +1403,7 @@ export class StandaloneSessionService {
   private async captureReversePersistedListVersions(
     runtime: WorkspaceRuntime,
     archiveState: SessionArchiveState,
+    currentArchiveState: SessionArchiveState,
     signal?: AbortSignal,
   ): Promise<
     | {
@@ -1370,6 +1421,12 @@ export class StandaloneSessionService {
     if (await this.isMissingChatsDirectory(runtime, archiveState, signal)) {
       return { versions: undefined, missingArchive: true };
     }
+    const currentFresh = await this.readFreshPersistedListVersions(
+      runtime,
+      currentArchiveState,
+      signal,
+    );
+    if (currentFresh?.hasHealthyWatcher !== true) return undefined;
     let observed: PersistedListVersions | undefined;
     await listWorkspaceSessionsForResponse(
       runtime.bridge,
@@ -1431,13 +1488,16 @@ export class StandaloneSessionService {
     );
   }
 
-  private async readJournalFingerprint(): Promise<string | undefined> {
+  private async readJournalFingerprint(
+    runtime: WorkspaceRuntime,
+  ): Promise<string | undefined> {
     let ids: readonly string[];
     try {
       ids = await this.options.deletionJournal.listSessionIds(
         MAX_JOURNAL_ENTRIES + 1,
       );
-    } catch {
+    } catch (error) {
+      this.warnConditionalDegradation(runtime, 'journal', error);
       return undefined;
     }
     return ids.length <= MAX_JOURNAL_ENTRIES ? JSON.stringify(ids) : undefined;
@@ -2142,8 +2202,7 @@ export class StandaloneSessionService {
   private async inspectStoredStandalone(
     runtime: WorkspaceRuntime,
     sessionId: string,
-    captureFingerprint = false,
-    dirSnapshots?: ChatsDirectorySnapshots | null,
+    dirSnapshots: ChatsDirectorySnapshots | null = null,
   ): Promise<StoredStandaloneState> {
     try {
       return await runWithWorkspaceRuntimeStorage(runtime, async () => {
@@ -2156,21 +2215,22 @@ export class StandaloneSessionService {
         if (location !== 'active' && location !== 'archived') {
           return { kind: 'missing' };
         }
-        const fingerprintBefore = captureFingerprint
-          ? await this.readStoredStandaloneFingerprint(
-              runtime,
-              storageSessionId,
-              location,
-              dirSnapshots,
-            )
-          : undefined;
+        const fingerprintBefore =
+          dirSnapshots !== null
+            ? await this.readStoredStandaloneFingerprint(
+                runtime,
+                storageSessionId,
+                location,
+                dirSnapshots,
+              )
+            : undefined;
         const source = await readLoadableConversationSession(
           storageSessionId,
           service,
         );
         if (source?.kind !== 'standalone') return { kind: 'foreign' };
         const fingerprintAfter =
-          fingerprintBefore !== undefined
+          dirSnapshots !== null && fingerprintBefore !== undefined
             ? await this.readStoredStandaloneFingerprint(
                 runtime,
                 storageSessionId,
@@ -2200,7 +2260,7 @@ export class StandaloneSessionService {
   private async inspectStoredStandaloneForList(
     runtime: WorkspaceRuntime,
     sessionId: string,
-    dirSnapshots?: ChatsDirectorySnapshots | null,
+    dirSnapshots: ChatsDirectorySnapshots | null,
   ): Promise<StoredStandaloneState> {
     const cache = this.listCacheFor(runtime).durable;
     const cached = cache.get(sessionId);
@@ -2222,7 +2282,6 @@ export class StandaloneSessionService {
     const durable = await this.inspectStoredStandalone(
       runtime,
       sessionId,
-      true,
       dirSnapshots,
     );
     if (
@@ -2320,13 +2379,11 @@ export class StandaloneSessionService {
     runtime: WorkspaceRuntime,
     storageSessionId: string,
     expectedLocation: SessionArchiveState,
-    dirSnapshots?: ChatsDirectorySnapshots | null,
+    dirSnapshots: ChatsDirectorySnapshots | null,
   ): Promise<string | undefined> {
     return runWithWorkspaceRuntimeStorage(runtime, async () => {
       if (dirSnapshots === null) return undefined;
-      const directories =
-        dirSnapshots ?? (await this.readChatsDirectorySnapshots(runtime));
-      if (!directories) return undefined;
+      const directories = dirSnapshots;
       const targetFilename = `${storageSessionId}.jsonl`;
       const lowerFilename = targetFilename.toLowerCase();
       const snapshots = await Promise.all(
@@ -3425,9 +3482,18 @@ export class StandaloneSessionService {
                 throw serviceError('working_directory_compromised', sessionId);
               }
             }
+            const hydratedDisplayName = await hydrateSessionDisplayName({
+              liveDisplayName:
+                restored.displayName ?? restoredSummary.displayName,
+              storageSessionId: durable.storageSessionId,
+              sessionService: createWorkspaceRuntimeSessionService(runtime),
+            });
             this.options.assertRuntimeCurrent(runtime);
             const response: RestoredStandaloneSession = {
               ...restored,
+              ...(hydratedDisplayName
+                ? { displayName: hydratedDisplayName }
+                : {}),
               sessionId,
               workspaceCwd: runtime.workspaceCwd,
               currentCwd: prepared.identity.canonicalPath,
@@ -3765,6 +3831,9 @@ export class StandaloneSessionService {
           : {}),
         ...(request.approvalMode !== undefined
           ? { approvalMode: request.approvalMode }
+          : {}),
+        ...(request.automaticMemory !== undefined
+          ? { automaticMemory: request.automaticMemory }
           : {}),
       });
     } catch (error) {
@@ -4435,24 +4504,34 @@ export class StandaloneSessionService {
     prompt: string,
     promptId: string,
   ): Promise<CreatedStandaloneChildSession['initialPrompt']> {
+    const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
+      bridge,
+      sessionId,
+    );
     const lastEventId = bridge.getSessionLastEventId(sessionId);
     let resolveAdmission!: () => void;
     const admission = new Promise<void>((resolve) => {
       resolveAdmission = resolve;
     });
     let admitted = false;
-    const turn = bridge.sendPrompt(
+    const turn = withPrimedTranscriptTailUuid(
+      bridge,
       sessionId,
-      { sessionId, prompt: [{ type: 'text', text: prompt }] },
-      undefined,
-      {
-        promptId,
-        onPromptAdmitted: () => {
-          if (admitted) return;
-          admitted = true;
-          resolveAdmission();
-        },
-      },
+      primedTailUuid,
+      () =>
+        bridge.sendPrompt(
+          sessionId,
+          { sessionId, prompt: [{ type: 'text', text: prompt }] },
+          undefined,
+          {
+            promptId,
+            onPromptAdmitted: () => {
+              if (admitted) return;
+              admitted = true;
+              resolveAdmission();
+            },
+          },
+        ),
     );
     let admissionFailure: unknown;
     void turn.then(resolveAdmission, (error: unknown) => {

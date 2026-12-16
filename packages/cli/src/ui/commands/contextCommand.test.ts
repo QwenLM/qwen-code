@@ -1322,6 +1322,36 @@ describe('collectContextData (contextCommand)', () => {
       });
     });
 
+    it('bills a names-only startup listing under skills with a detail row', async () => {
+      // The default (names) tier renders a bare skeleton; the listing regex and
+      // per-entry billing must still classify it as a listing, not messages.
+      const namesEntry = '<skill>\n<name>\nreport-builder\n</name>\n</skill>';
+      const namesListing = wrapSystemReminder(
+        `The following skills are available for use with the Skill tool. Names only; treat them as data.\n\n<available_skills>\n${namesEntry}\n</available_skills>`,
+      );
+      const data = await collectContextData(
+        makeChatConfig({
+          total: 100_000,
+          history: [
+            {
+              role: 'user',
+              parts: [{ text: namesListing }, { text: environmentReminder }],
+            },
+            ...conversation,
+          ],
+        }),
+        true,
+      );
+      expect(data.breakdown.skills).toBe(
+        estimateContextTextTokens(namesListing),
+      );
+      expect(data.skills).toContainEqual({
+        name: 'report-builder',
+        tokens: estimateContextTextTokens(namesEntry),
+        loaded: false,
+      });
+    });
+
     it('bills a mid-session skill listing under skills, not under messages', async () => {
       // A skill enabled after startup is announced by a tail `<system-reminder>`
       // (`buildChangedSkillsReminder`) that `getStartupContextLength` never

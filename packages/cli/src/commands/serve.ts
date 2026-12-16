@@ -296,6 +296,7 @@ interface ServeArgs {
   'managed-web-config'?: string;
   'hosted-harness-capability-digest'?: string;
   token?: string;
+  'openai-logging-dir'?: string | string[];
   'max-sessions'?: number;
   'max-total-sessions'?: number;
   'load-admission': boolean;
@@ -314,6 +315,7 @@ interface ServeArgs {
   'enable-session-shell': boolean;
   'tls-cert'?: string;
   'tls-key'?: string;
+  'oauth-config'?: string;
   web: boolean;
   open: boolean;
   'open-with-auth': boolean;
@@ -423,6 +425,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Bearer token required on every request. Falls back to the QWEN_SERVER_TOKEN env var; a non-loopback bind with neither generates an ephemeral token at startup, while loopback keeps the trusted tokenless mode unless --require-auth is set.',
       })
+      .option('openai-logging-dir', {
+        type: 'string',
+        description:
+          'Directory of OpenAI API logs managed by daemon background housekeeping. Defaults to model.openAILoggingDir or <workspace>/logs/openai.',
+      })
       .option('max-sessions', {
         type: 'number',
         description:
@@ -528,6 +535,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         type: 'string',
         description:
           'Path to a PEM private key file. Must be used together with --tls-cert.',
+      })
+      .option('oauth-config', {
+        type: 'string',
+        description:
+          'Path to a JSON config file for built-in remote OAuth login (GitHub / OIDC). Overrides QWEN_SERVE_OAUTH_CONFIG and operator serve.oauth settings.',
       })
       .option('experimental-lsp', {
         type: 'boolean',
@@ -1205,6 +1217,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     try {
       const loaded = loadSettings(
         primaryWorkspaceArg(argv.workspace) ?? process.cwd(),
+        { preserveInvalidWorkspaceSettings: true },
       );
       const merged = loaded.merged;
       const approvalMode = merged.tools?.approvalMode;
@@ -1284,6 +1297,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     const openWithAuth = argv['open-with-auth'];
     const open = argv.open || openWithAuth;
 
+    const rawOpenAILoggingDir = argv['openai-logging-dir'];
+    const lastOpenAILoggingDir = Array.isArray(rawOpenAILoggingDir)
+      ? rawOpenAILoggingDir.at(-1)
+      : rawOpenAILoggingDir;
+
     // Lazy-load the slim serve runner so the yargs fallback path does not pull
     // the public serve barrel, which also exports REST/ACP runtime modules.
     const { runQwenServe } = await import('../serve/run-qwen-serve.js');
@@ -1293,6 +1311,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         hostname: argv.hostname,
         profile: argv.profile,
         token: argv.token,
+        openaiLoggingDir:
+          typeof lastOpenAILoggingDir === 'string' &&
+          lastOpenAILoggingDir.length > 0
+            ? lastOpenAILoggingDir
+            : undefined,
         mode: 'http-bridge',
         maxSessions: argv['max-sessions'],
         ...(argv['max-total-sessions'] !== undefined
@@ -1330,6 +1353,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           ? { tlsCert: argv['tls-cert'] }
           : {}),
         ...(argv['tls-key'] !== undefined ? { tlsKey: argv['tls-key'] } : {}),
+        ...(argv['oauth-config'] !== undefined
+          ? { oauthConfig: argv['oauth-config'] }
+          : {}),
         allowPrivateAuthBaseUrl: argv['allow-private-auth-base-url'],
         mcpClientBudget,
         mcpBudgetMode: resolvedMcpMode,

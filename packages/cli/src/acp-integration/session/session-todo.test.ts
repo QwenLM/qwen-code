@@ -25,7 +25,7 @@ import {
   mockToolRegistry,
   mockWorkflowRunRegistry,
   textParts,
-  agentMessageChunks,
+  stopHookNotices,
   setTestSession,
   pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
@@ -2262,9 +2262,8 @@ describe('Session', () => {
       '%s when stream creation fails',
       async (_label, historyAlreadyAdvanced, replaceChatAfterCompression) => {
         // On the shared loop compaction runs inside the chat's send, never
-        // before it, and a request that never went out keeps only its tool
-        // results, not the input taken with them.
-        if (replaceChatAfterCompression || !historyAlreadyAdvanced) {
+        // before it.
+        if (replaceChatAfterCompression) {
           pinLegacyLoop();
         }
         rebuildSessionWithGuard();
@@ -5723,7 +5722,7 @@ describe('Session', () => {
       expect(stopCalls).toBe(5);
       // Hook-forced turns report true; the guard's own continuation does not.
       expect(stopActiveFlags).toEqual([false, true, false, true, false]);
-      expect(agentMessageChunks()).not.toContain(
+      expect(stopHookNotices()).not.toContain(
         'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
       );
     });
@@ -5847,7 +5846,7 @@ describe('Session', () => {
       // new run rather than the second consecutive one.
       expect(stopActiveFlags.slice(0, 2)).toEqual([false, false]);
       expect(stopCalls).toBeGreaterThanOrEqual(3);
-      expect(agentMessageChunks()).not.toContain(
+      expect(stopHookNotices()).not.toContain(
         'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
       );
     });
@@ -5906,7 +5905,7 @@ describe('Session', () => {
       expect(stopActiveFlags.slice(0, 4)).toEqual([false, true, false, true]);
       // Stop 3 blocked the user's turn: one block, not two consecutive ones.
       expect(stopCalls).toBeGreaterThanOrEqual(4);
-      expect(agentMessageChunks()).not.toContain(
+      expect(stopHookNotices()).not.toContain(
         'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
       );
     });
@@ -6140,10 +6139,8 @@ describe('Session', () => {
       expect(textParts(userContinuation.message).join('\n')).toContain(
         'direction queued while the Stop hook was running',
       );
-      expect(agentMessageChunks()).not.toContain(
-        'slow Stop hook system message',
-      );
-      expect(agentMessageChunks()).not.toContain(
+      expect(stopHookNotices()).not.toContain('slow Stop hook system message');
+      expect(stopHookNotices()).not.toContain(
         'Stop hook blocked continuation 1 consecutive time; overriding and ending the turn.',
       );
     });
@@ -6231,9 +6228,7 @@ describe('Session', () => {
         );
         expect(stopCalls).toBe(expectedStopCalls);
         expect(
-          agentMessageChunks().includes(
-            'hook response before queue inspection',
-          ),
+          stopHookNotices().includes('hook response before queue inspection'),
         ).toBe(keepsHookOutput);
         if (keepsHookOutput) {
           const externalCall = vi.mocked(mockChat.sendMessageStream).mock

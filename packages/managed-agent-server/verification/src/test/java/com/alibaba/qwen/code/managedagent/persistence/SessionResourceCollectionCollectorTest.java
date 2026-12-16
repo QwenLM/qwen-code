@@ -40,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-public class SessionResourceCollectionCollectorTest extends ToolPublicationRetentionStoreTest {
+public class SessionResourceCollectionCollectorTest extends ToolPublicationRetentionFixture {
     private static final String CONTENT = "managed-tool-result-content";
     private static final String PAGE = "managed-tool-result-page";
     private static final String MANIFEST = "managed-tool-result-manifest";
@@ -163,6 +163,18 @@ public class SessionResourceCollectionCollectorTest extends ToolPublicationReten
                                 "SELECT journal_revision FROM ma_session_head WHERE tenant_id = ?"
                                         + " AND session_id = ?", Long.class, tenant, session))
                 .isEqualTo(2);
+    }
+
+    @Test
+    void retirementClearsTheBootEpochThatItsCompletionCheckRefuses() {
+        initSession();
+        head(session);
+        jdbc.update("UPDATE ma_session_head SET writer_boot_epoch = 1 WHERE tenant_id = ? AND session_id = ?",
+                tenant, session);
+        retire();
+        assertThat(collector(true, Duration.ZERO).runOnce()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT is_resource_gc_completed FROM ma_session WHERE tenant_id = ?"
+                + " AND session_id = ?", Boolean.class, tenant, session)).isTrue();
     }
 
     @Test

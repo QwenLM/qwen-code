@@ -5,12 +5,12 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::thread;
 
 use crate::json::{
     contains_bytes_anchored, has_duplicate_or_valid_tail, write_json_str, JsonParser,
 };
 use crate::platform::{open_regular_nofollow, SafeOpen};
+use crate::thread_pool::parallel_workers;
 
 const PR_CMD_READ_BUF_SIZE: usize = 64 * 1024;
 const MAX_PR_CMD_LINE_BYTES: usize = 4 * 1024 * 1024;
@@ -628,13 +628,33 @@ pub(crate) fn cmd_scan_pr_commands(threads: usize, files_stdin: bool) -> io::Res
     }
     let mut stdin_raw = String::new();
     io::stdin().read_to_string(&mut stdin_raw)?;
+    let stop = AtomicBool::new(false);
+    cmd_scan_pr_commands_with_io(threads, files_stdin, &stdin_raw, io::stdout(), &stop)
+}
+
+pub(crate) fn cmd_scan_pr_commands_with_io<W: Write + Send>(
+    threads: usize,
+    files_stdin: bool,
+    stdin_raw: &str,
+    sink: W,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    if !files_stdin {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "scan-pr-commands requires --files-stdin",
+        ));
+    }
     let files: Vec<String> = stdin_raw
         .lines()
         .filter(|l| !l.is_empty())
         .map(|l| l.to_string())
         .collect();
 
-    let out = Mutex::new(BufWriter::with_capacity(64 * 1024, io::stdout()));
+    let out = Mutex::new(BufWriter::with_capacity(64 * 1024, sink));
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     {
         let mut guard = out.lock().unwrap();
         if let Err(e) = guard
@@ -650,49 +670,44 @@ pub(crate) fn cmd_scan_pr_commands(threads: usize, files_stdin: bool) -> io::Res
 
     if !files.is_empty() {
         let next_idx = AtomicUsize::new(0);
-        let stop = AtomicBool::new(false);
         let write_err: Mutex<Option<io::Error>> = Mutex::new(None);
         let worker_count = threads.clamp(1, 32).min(files.len());
         let files_ref = &files;
         let next_ref = &next_idx;
-        let stop_ref = &stop;
+        let stop_ref = stop;
         let out_ref = &out;
         let err_ref = &write_err;
 
-        thread::scope(|scope| {
-            for _ in 0..worker_count {
-                scope.spawn(move || {
-                    let mut read_buf = vec![0u8; PR_CMD_READ_BUF_SIZE];
-                    let mut line_buf: Vec<u8> = Vec::with_capacity(8 * 1024);
-                    loop {
-                        if stop_ref.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                        if idx >= files_ref.len() {
-                            break;
-                        }
-                        let res = scan_one_pr_command_file(
-                            idx,
-                            &files_ref[idx],
-                            stop_ref,
-                            &mut read_buf,
-                            &mut line_buf,
-                        );
-                        if stop_ref.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let mut guard = out_ref.lock().unwrap();
-                        if let Err(e) = emit_pr_command_file_result(&mut *guard, &res) {
-                            stop_ref.store(true, Ordering::Relaxed);
-                            let mut eg = err_ref.lock().unwrap();
-                            if eg.is_none() {
-                                *eg = Some(e);
-                            }
-                            break;
-                        }
+        parallel_workers(worker_count, || {
+            let mut read_buf = vec![0u8; PR_CMD_READ_BUF_SIZE];
+            let mut line_buf: Vec<u8> = Vec::with_capacity(8 * 1024);
+            loop {
+                if stop_ref.load(Ordering::Relaxed) {
+                    break;
+                }
+                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                if idx >= files_ref.len() {
+                    break;
+                }
+                let res = scan_one_pr_command_file(
+                    idx,
+                    &files_ref[idx],
+                    stop_ref,
+                    &mut read_buf,
+                    &mut line_buf,
+                );
+                if stop_ref.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut guard = out_ref.lock().unwrap();
+                if let Err(e) = emit_pr_command_file_result(&mut *guard, &res) {
+                    stop_ref.store(true, Ordering::Relaxed);
+                    let mut eg = err_ref.lock().unwrap();
+                    if eg.is_none() {
+                        *eg = Some(e);
                     }
-                });
+                    break;
+                }
             }
         });
 
@@ -701,6 +716,9 @@ pub(crate) fn cmd_scan_pr_commands(threads: usize, files_stdin: bool) -> io::Res
                 return Ok(());
             }
             return Err(e);
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
         }
     }
 

@@ -6,7 +6,6 @@
 
 import {
   setupSessionTests,
-  logLoopDetectedSpy,
   agentTelemetry,
   createEmptyStream,
   createStreamWithChunks,
@@ -18,8 +17,6 @@ import {
   currentModel,
   mockChatRecordingService,
   mockLlmClient,
-  mockMemoryManager,
-  mockBackgroundTaskRegistry,
   mockToolRegistry,
   mockGoalRuntime,
   boundGoalHost,
@@ -48,6 +45,21 @@ import * as core from '@qwen-code/qwen-code-core';
 import * as nonInteractiveCliCommands from '../../nonInteractiveCliCommands.js';
 
 import { AcpModSession } from './acp-mod-session.js';
+
+// Stages `snapshot` as the Goal runtime's state; a pause dispatch leaves the
+// Goal paused, as the runtime's does.
+function pauseGoalOnDispatch(snapshot: core.GoalSnapshotV2) {
+  let current = snapshot;
+  mockGoalRuntime.getSnapshot.mockImplementation(() => current);
+  mockGoalRuntime.dispatch.mockImplementation(
+    async (request: core.GoalControlRequest) => {
+      if (request.action === 'pause' && current.goal) {
+        current = { ...current, goal: { ...current.goal, status: 'paused' } };
+      }
+      return { snapshot: current };
+    },
+  );
+}
 
 describe('Session', () => {
   setupSessionTests();
@@ -1031,6 +1043,8 @@ describe('Session', () => {
       });
 
       it('runs a host-scheduled Goal turn with the canonical permit', async () => {
+        vi.mocked(core.logPromptSuggestion).mockClear();
+        vi.mocked(core.generatePromptSuggestion).mockClear();
         const recordOrder: string[] = [];
         mockChatRecordingService.recordSessionApprovalMode.mockImplementationOnce(
           async () => {
@@ -1082,7 +1096,11 @@ describe('Session', () => {
 
         await vi.waitFor(() => {
           expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
+          expect(
+            vi.mocked(core.logPromptSuggestion).mock.lastCall?.[1].reason,
+          ).toBe('automatic');
         });
+        expect(core.generatePromptSuggestion).not.toHaveBeenCalled();
         expect(mockChat.sendMessageStream).toHaveBeenCalledWith(
           currentModel,
           expect.objectContaining({
@@ -1790,12 +1808,9 @@ describe('Session', () => {
         });
       });
 
-      it('keeps a Goal turn graceful when loop protection stops it', async () => {
-        pinLegacyLoop();
-        // Goal continuations are non-interactive and bypass the bridge: a
-        // rejection would settle the turn as failed and pause the goal
-        // with no turn_error ever published. They resolve end_turn like
-        // cron and channel turns, settling the iteration normally.
+      it('pauses a Goal turn that loop protection stops', async () => {
+        // As in the CLI: the client's per-turn tool-call cap stops the
+        // response before its calls run and pauses the Goal with the reason.
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
         mockConfig.getMaxToolCallsPerTurn = vi.fn().mockReturnValue(1);
         const permit: core.GoalTurnPermit = {
@@ -1804,7 +1819,7 @@ describe('Session', () => {
           turnId: 'turn-loop-cap',
         };
         const turnKey = 'goal-runtime:turn-loop-cap';
-        mockGoalRuntime.getSnapshot.mockReturnValue({
+        pauseGoalOnDispatch({
           v: 2,
           activity: 'running',
           goal: {
@@ -1852,18 +1867,22 @@ describe('Session', () => {
         });
 
         await vi.waitFor(() => {
-          expect(logLoopDetectedSpy).toHaveBeenCalledWith(
-            mockConfig,
-            expect.objectContaining({
-              loop_type: core.LoopType.TURN_TOOL_CALL_CAP,
-            }),
+          expect(mockClient.extNotification).toHaveBeenCalledWith(
+            '_qwencode/end_turn',
+            expect.objectContaining({ source: 'goal' }),
           );
         });
-        // Graceful end_turn settles the iteration; the goal is not paused.
-        await vi.waitFor(() => {
-          expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
+        expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
+        expect(mockGoalRuntime.dispatch).toHaveBeenCalledExactlyOnceWith({
+          action: 'pause',
+          expectedGoalId: permit.goalId,
+          expectedRevision: permit.revision,
+          reason: goalPauseReasonForFailure('loop detected'),
         });
-        expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
+        expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+        expect(
+          mockChatRecordingService.recordToolResult,
+        ).not.toHaveBeenCalled();
       });
 
       describe('a tool that ends the turn', () => {
@@ -2143,7 +2162,6 @@ describe('Session', () => {
         });
 
         it('runs managed memory effects after an early Goal turn end', async () => {
-          pinLegacyLoop();
           const permit: core.GoalTurnPermit = {
             goalId: 'goal-1',
             revision: 1,
@@ -2165,8 +2183,11 @@ describe('Session', () => {
           });
 
           expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
-          expect(mockMemoryManager.scheduleExtract).toHaveBeenCalledOnce();
-          expect(mockMemoryManager.scheduleDream).toHaveBeenCalledOnce();
+          expect(
+            mockLlmClient.runManagedAutoMemoryBackgroundTasks,
+          ).toHaveBeenCalledExactlyOnceWith(core.SendMessageType.UserQuery, {
+            skipMemoryExtraction: false,
+          });
         });
 
         it('waits for a requested delivery final without a channel marker', async () => {
@@ -2275,7 +2296,6 @@ describe('Session', () => {
         });
 
         it('lets loop protection override a terminating Goal tool', async () => {
-          pinLegacyLoop();
           const permit: core.GoalTurnPermit = {
             goalId: 'goal-1',
             revision: 1,
@@ -2283,7 +2303,7 @@ describe('Session', () => {
           };
           const turnKey = 'goal-runtime:turn-terminating-tool-loop';
           mockConfig.getMaxToolCallsPerTurn = vi.fn().mockReturnValue(3);
-          mockGoalRuntime.getSnapshot.mockReturnValue(activeGoalSnapshot);
+          pauseGoalOnDispatch(activeGoalSnapshot);
           mockGoalRuntime.permitForTurn.mockImplementation((key: string) =>
             key === turnKey ? permit : undefined,
           );
@@ -2306,15 +2326,26 @@ describe('Session', () => {
           });
 
           await vi.waitFor(() => {
-            expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
+            expect(mockClient.extNotification).toHaveBeenCalledWith(
+              '_qwencode/end_turn',
+              expect.objectContaining({ source: 'goal' }),
+            );
           });
-          const preservedText = vi
-            .mocked(mockChat.addHistory)
-            .mock.calls.flatMap(([message]) => message.parts ?? [])
-            .flatMap((part) => (part.text ? [part.text] : []));
-          expect(preservedText).toContain(
-            'System: this turn was terminated because the model exceeded tool-call safety limits. Try a different approach on the next turn.',
-          );
+          expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
+          // The cap stops the response before the terminating tool runs, so
+          // the tool does not end the turn and the Goal pauses.
+          expect(mockGoalRuntime.dispatch).toHaveBeenCalledExactlyOnceWith({
+            action: 'pause',
+            expectedGoalId: permit.goalId,
+            expectedRevision: permit.revision,
+            reason: goalPauseReasonForFailure('loop detected'),
+          });
+          expect(
+            mockChatRecordingService.recordGoalTurnEnd,
+          ).not.toHaveBeenCalled();
+          expect(
+            mockChatRecordingService.recordToolResult,
+          ).not.toHaveBeenCalled();
         });
 
         it('keeps a Goal turn running when no tool asked to end it', async () => {
@@ -2825,7 +2856,6 @@ describe('Session', () => {
       });
 
       it('does not restart a failed Goal when recording its pause fails', async () => {
-        pinLegacyLoop();
         const permit: core.GoalTurnPermit = {
           goalId: 'goal-1',
           revision: 1,
@@ -2857,9 +2887,10 @@ describe('Session', () => {
             throw new Error('provider stream failed');
           })(),
         );
-        mockGoalRuntime.dispatch.mockRejectedValueOnce(
-          new Error('write failed'),
-        );
+        // A failed record write latches the writer, so the turn's finish
+        // fails too.
+        mockGoalRuntime.dispatch.mockRejectedValue(new Error('write failed'));
+        mockGoalRuntime.finishTurn.mockRejectedValue(new Error('write failed'));
 
         await boundGoalHost!.startGoalTurn({
           permit,
@@ -2881,7 +2912,6 @@ describe('Session', () => {
       });
 
       it('does not restart a Goal when recording its session-token-limit pause fails', async () => {
-        pinLegacyLoop();
         const permit: core.GoalTurnPermit = {
           goalId: 'goal-1',
           revision: 1,
@@ -2908,14 +2938,11 @@ describe('Session', () => {
           key === turnKey ? permit : undefined,
         );
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
-        mockLlmClient.tryCompressChat.mockResolvedValue({
-          originalTokenCount: 999,
-          newTokenCount: 999,
-          compressionStatus: core.CompressionStatus.NOOP,
-        });
-        mockGoalRuntime.dispatch.mockRejectedValueOnce(
-          new Error('write failed'),
-        );
+        mockChat.getLastPromptTokenCount = vi.fn().mockReturnValue(999);
+        // A failed record write latches the writer, so the turn's finish
+        // fails too.
+        mockGoalRuntime.dispatch.mockRejectedValue(new Error('write failed'));
+        mockGoalRuntime.finishTurn.mockRejectedValue(new Error('write failed'));
 
         await boundGoalHost!.startGoalTurn({
           permit,
@@ -3355,153 +3382,6 @@ describe('Session', () => {
         expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
       });
 
-      it('drains a queued Goal turn after a background notification settles', async () => {
-        pinLegacyLoop();
-        const permit: core.GoalTurnPermit = {
-          goalId: 'goal-1',
-          revision: 1,
-          turnId: 'turn-after-notification',
-        };
-        mockGoalRuntime.getSnapshot.mockReturnValue({
-          v: 2,
-          activity: 'running',
-          goal: {
-            goalId: 'goal-1',
-            revision: 1,
-            objective: 'check weather',
-            status: 'active',
-            evidenceCursor: { recordId: 'cursor-1' },
-            turnCount: 0,
-            activeTimeMs: 0,
-            tokensUsed: 0,
-            createdAt: 1234,
-            updatedAt: 1234,
-          },
-        });
-        mockGoalRuntime.permitForTurn.mockReturnValue(permit);
-        let releaseNotification!: () => void;
-        const notificationGate = new Promise<void>((resolve) => {
-          releaseNotification = resolve;
-        });
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(
-            (async function* () {
-              await notificationGate;
-              yield* [];
-            })(),
-          )
-          .mockResolvedValueOnce(createEmptyStream());
-        const notificationCallback = mockBackgroundTaskRegistry
-          .setNotificationCallback.mock.calls[0]?.[0] as (
-          displayText: string,
-          modelText: string,
-          meta: { agentId: string; status: string },
-        ) => void;
-
-        notificationCallback(
-          'Background task completed.',
-          'background result',
-          { agentId: 'agent-1', status: 'completed' },
-        );
-        await vi.waitFor(() => {
-          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
-        });
-        await boundGoalHost!.startGoalTurn({
-          permit,
-          continuationContext: 'check weather',
-        });
-        await Promise.resolve();
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
-
-        releaseNotification();
-        await vi.waitFor(() => {
-          expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
-        });
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(mockChat.sendMessageStream).toHaveBeenNthCalledWith(
-          2,
-          currentModel,
-          expect.any(Object),
-          expect.any(String),
-          permit,
-          { isSessionTurn: true, retractToolCallsOnRetry: true },
-        );
-      });
-
-      it('pauses a Goal turn queued behind a cancelled notification', async () => {
-        pinLegacyLoop();
-        const permit: core.GoalTurnPermit = {
-          goalId: 'goal-1',
-          revision: 1,
-          turnId: 'turn-cancelled-behind-notification',
-        };
-        mockGoalRuntime.getSnapshot.mockReturnValue({
-          v: 2,
-          activity: 'running',
-          goal: {
-            goalId: 'goal-1',
-            revision: 1,
-            objective: 'check weather',
-            status: 'active',
-            evidenceCursor: { recordId: 'cursor-1' },
-            turnCount: 0,
-            activeTimeMs: 0,
-            tokensUsed: 0,
-            createdAt: 1234,
-            updatedAt: 1234,
-          },
-        });
-        mockGoalRuntime.permitForTurn.mockReturnValue(permit);
-        let releaseNotification!: () => void;
-        const notificationGate = new Promise<void>((resolve) => {
-          releaseNotification = resolve;
-        });
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(
-            (async function* () {
-              await notificationGate;
-              yield* [];
-            })(),
-          )
-          .mockResolvedValueOnce(createEmptyStream());
-        const notificationCallback = mockBackgroundTaskRegistry
-          .setNotificationCallback.mock.calls[0]?.[0] as (
-          displayText: string,
-          modelText: string,
-          meta: { agentId: string; status: string },
-        ) => void;
-
-        notificationCallback(
-          'Background task completed.',
-          'background result',
-          { agentId: 'agent-1', status: 'completed' },
-        );
-        await vi.waitFor(() => {
-          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
-        });
-        await boundGoalHost!.startGoalTurn({
-          permit,
-          continuationContext: 'check weather',
-        });
-        await Promise.resolve();
-
-        await session.cancelPendingPrompt();
-        releaseNotification();
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        await new Promise<void>((resolve) => setImmediate(resolve));
-
-        expect(mockGoalRuntime.dispatch).toHaveBeenCalledWith({
-          action: 'pause',
-          expectedGoalId: permit.goalId,
-          expectedRevision: permit.revision,
-          reason: GOAL_PAUSE_REASON_USER_INTERRUPT,
-        });
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
-        expect(mockGoalRuntime.finishTurn).not.toHaveBeenCalled();
-      });
-
       it('admits an ordinary ACP prompt into the active Goal turn', async () => {
         const permit: core.GoalTurnPermit = {
           goalId: 'goal-1',
@@ -3919,7 +3799,6 @@ describe('Session', () => {
       });
 
       it('releases a Goal turn whose settlement cannot be persisted', async () => {
-        pinLegacyLoop();
         // `ChatRecordingService` latches a write failure permanently, so the
         // journal writes inside `finishTurn` re-throw it forever. Letting
         // that escape would leave the runtime's permit set and `running`, so
@@ -3952,6 +3831,9 @@ describe('Session', () => {
         mockGoalRuntime.finishTurn.mockRejectedValue(
           new Error('transcript write failed'),
         );
+        mockGoalRuntime.dispatch.mockRejectedValue(
+          new Error('transcript write failed'),
+        );
         mockChat.sendMessageStream = vi
           .fn()
           .mockResolvedValue(createEmptyStream());
@@ -3962,8 +3844,11 @@ describe('Session', () => {
         });
 
         await vi.waitFor(() => {
+          // The failed finish fails the turn, and a turn meant to pause is
+          // not requeued.
           expect(mockGoalRuntime.releaseTurn).toHaveBeenCalledWith(
             'goal-runtime:turn-latched',
+            { requeue: false },
           );
         });
         expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);

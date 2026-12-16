@@ -25,6 +25,8 @@ import {
 } from '../utils/prAttention';
 import {
   describePrAttention,
+  describeSessionWatch,
+  sessionWatchStatus,
   openableSessionPrs,
   orderSessionPrsForDisplay,
   PrAttentionSignals,
@@ -36,7 +38,22 @@ import {
   SessionActionSheet,
   type SessionActionSheetItem,
 } from './sidebar/SessionActionSheet';
-import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import {
+  SessionDetailsTooltip,
+  type SessionDetailsContentProps,
+} from './sidebar/SessionDetailsTooltip';
+import { SessionStackSyncCard } from './sidebar/SessionStackSyncCard';
+import {
+  createSessionPrWorkspaceBindings,
+  type SessionPrActionHandlers,
+} from './sidebar/session-pr-actions';
+import { useSessionCatalogController } from '../session-catalog/session-catalog-hooks';
+import { useOptionalWorkspaceRuntime } from '../utils/workspace-context';
+import type { DaemonWorkspaceContextValue } from '../daemon/workspace/types';
+import {
+  useAutofixPrOptional,
+  type AutofixPrContextValue,
+} from './autofixPr/AutofixPrContext';
 import styles from './SessionPrHeaderStatus.module.css';
 
 const NO_SESSION_ACTIONS: readonly SessionActionSheetItem[] = [];
@@ -51,7 +68,7 @@ const ATTENTION_DOT_CLASS = {
 
 /**
  * The left session list already shows the PR badge, so the conversation header
- * carries it only while that list is not on screen. In the rail layout the
+ * normally hides it unless there is a watch signal. In the rail layout the
  * Home and Channels sections both keep the session rows (Channels included,
  * see WebShellSidebar's `statusSurfaceHidden` comment); the Live section lists
  * no project sessions. In the single-column layout the Home column is always
@@ -115,11 +132,25 @@ export function resolveHeaderPrSession(
 }
 
 /**
+ * Hands focus to a still-connected header control. A presentation destroyed
+ * without an open→false transition runs neither vaul's finishClose nor the
+ * popover's onCloseAutoFocus, and the tooltip's own restore needs a
+ * `[data-web-shell-session-panel]` ancestor the chat header does not have.
+ */
+function focusFirstHeaderControl(): void {
+  document
+    .querySelector('[data-testid="chat-context-header"]')
+    ?.querySelector<HTMLButtonElement>('button:not([disabled])')
+    ?.focus();
+}
+
+/**
  * Resolves the header PR session once per summary change and derives its
  * openable bindings alongside it, so a streaming turn's per-token App renders
  * neither rebuild the session object nor re-filter the binding list.
  */
 export function useHeaderPrSession({
+  autofixPr,
   summary,
   sessionId,
   hasActivePrompt,
@@ -132,6 +163,7 @@ export function useHeaderPrSession({
   sidebarRailLayout,
   sidebarPage,
 }: {
+  autofixPr?: AutofixPrContextValue | null;
   summary: DaemonSessionSummary | undefined;
   sessionId: string | undefined;
   hasActivePrompt: boolean;
@@ -171,9 +203,13 @@ export function useHeaderPrSession({
     sidebarRailLayout,
     sidebarPage,
   });
+  const watch = useMemo(
+    () => sessionWatchStatus(autofixPr ?? null, openable),
+    [autofixPr, openable],
+  );
   return {
     activeSession,
-    headerSession: sidebarVisible ? undefined : activeSession,
+    headerSession: sidebarVisible && !watch ? undefined : activeSession,
     openable,
   };
 }
@@ -182,18 +218,118 @@ interface SessionPrHeaderStatusProps {
   session: DaemonSessionSummary;
   label: string;
   compact: boolean;
+  hidePrSummary?: boolean;
   actionClassName?: string;
+  standalone?: boolean;
+  readOnly?: boolean;
+  capabilityFeatures?: readonly string[];
+  prActions?: SessionPrActionHandlers;
   onOpen: () => void;
+  /** Absent on hosts that cannot force a daemon-side PR re-read. */
+  onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
+  /** Absent on hosts that cannot send a follow-up; the stack card then stays out. */
+  onSendSyncFollowUp?: (
+    targetSessionId: string,
+    prompt: string,
+  ) => Promise<void>;
 }
 
-export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
+function SessionPrHeaderStatusWithWorkspace({
+  workspace,
+  ...props
+}: SessionPrHeaderStatusProps & { workspace: DaemonWorkspaceContextValue }) {
+  const { refreshWorkspace } = useSessionCatalogController(workspace.client);
+  const { session, standalone = false, capabilityFeatures, onOpen } = props;
+  const features = capabilityFeatures ?? workspace.capabilities?.features;
+  const primaryWorkspaceCwd =
+    workspace.capabilities?.workspaces?.find((entry) => entry.primary)?.cwd ??
+    workspace.capabilities?.workspaceCwd ??
+    workspace.workspaceCwd;
+
+  const derived = useMemo(
+    () =>
+      createSessionPrWorkspaceBindings({
+        sessionId: session.sessionId,
+        sessionWorkspaceCwd: session.workspaceCwd,
+        workspaces: workspace.capabilities?.workspaces,
+        primaryWorkspaceCwd,
+        features,
+        standalone,
+        client: workspace.client,
+        refreshWorkspace: async (cwd) => {
+          refreshWorkspace(cwd);
+          onOpen();
+        },
+      }),
+    [
+      features,
+      onOpen,
+      primaryWorkspaceCwd,
+      refreshWorkspace,
+      session.sessionId,
+      session.workspaceCwd,
+      standalone,
+      workspace.capabilities?.workspaces,
+      workspace.client,
+    ],
+  );
+  const derivedReadOnly =
+    props.readOnly ??
+    (standalone ||
+      derived.scope.kind === 'untrusted' ||
+      derived.scope.kind === 'unknown');
+  const derivedRefreshPr =
+    props.onRefreshPr !== undefined
+      ? props.onRefreshPr
+      : derivedReadOnly
+        ? undefined
+        : derived.onRefreshPr;
+  const derivedPrActions =
+    props.prActions !== undefined
+      ? props.prActions
+      : derivedReadOnly
+        ? undefined
+        : derived.prActions;
+
+  return (
+    <SessionPrHeaderStatusView
+      {...props}
+      readOnly={derivedReadOnly}
+      onRefreshPr={derivedRefreshPr}
+      prActions={derivedPrActions}
+    />
+  );
+}
+
+export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus(
+  props: SessionPrHeaderStatusProps,
+) {
+  const workspace = useOptionalWorkspaceRuntime();
+  if (
+    workspace &&
+    (props.onRefreshPr === undefined || props.prActions === undefined)
+  ) {
+    return (
+      <SessionPrHeaderStatusWithWorkspace workspace={workspace} {...props} />
+    );
+  }
+  return <SessionPrHeaderStatusView {...props} />;
+});
+
+const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
   session,
   label,
   compact,
+  hidePrSummary = false,
   actionClassName,
+  readOnly = false,
+  onRefreshPr,
+  prActions,
   onOpen,
+  onSendSyncFollowUp,
 }: SessionPrHeaderStatusProps) {
   const { t } = useI18n();
+  const autofixPr = useAutofixPrOptional();
   const [openForCompact, setOpenForCompact] = useState<boolean | null>(null);
   const [summaryElement, setSummaryElement] =
     useState<HTMLButtonElement | null>(null);
@@ -206,10 +342,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       // onCloseAutoFocus runs and focus would fall to <body> (the tooltip's own
       // fallback needs a `[data-web-shell-session-panel]` ancestor the chat
       // header does not have); hand it to a still-connected header control.
-      document
-        .querySelector('[data-testid="chat-context-header"]')
-        ?.querySelector<HTMLButtonElement>('button:not([disabled])')
-        ?.focus();
+      focusFirstHeaderControl();
     },
     [],
   );
@@ -249,6 +382,15 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       setOpenForCompact(null);
     }
   }, [compact, openForCompact]);
+  // Hiding the trigger unmounts the presentation without an open→false
+  // transition. Leaving the open state set would re-open the popover by itself
+  // the next time the trigger renders (collapse the sidebar, then expand it).
+  useEffect(() => {
+    if (!hidePrSummary || !presentationOpenRef.current) return;
+    presentationOpenRef.current = false;
+    setOpenForCompact(null);
+    focusFirstHeaderControl();
+  }, [hidePrSummary]);
   if (!primary || !attention || !described) return null;
 
   const detailsOpen = openForCompact === compact;
@@ -275,7 +417,13 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       statusLabels.push(labelText);
     }
   }
-  const ariaLabel = [prLabel, ...statusLabels].filter(Boolean).join(' · ');
+  const watch = describeSessionWatch(autofixPr, openable, t, compact);
+  const ariaLabel = [prLabel, ...statusLabels, watch?.label]
+    .filter(Boolean)
+    .join(' · ');
+  const titleLabel = [prLabel, ...statusLabels, watch?.detail]
+    .filter(Boolean)
+    .join(' · ');
   const handleOpenChange = (nextOpen: boolean) => {
     setOpenForCompact(nextOpen ? compact : null);
     if (nextOpen) onOpen();
@@ -303,12 +451,13 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       data-pr-summary-terminal={isTerminal ? '' : undefined}
       data-pr-attention-tone={compactDot?.tone}
       aria-label={ariaLabel}
-      title={ariaLabel}
+      title={titleLabel}
       aria-haspopup="dialog"
       aria-expanded={detailsOpen}
       onClick={() => handleOpenChange(!detailsOpen)}
     >
       <SessionPrStateIcon state={primary.state} isDraft={attention.isDraft} />
+      {watch?.signal}
       {compactDot ? (
         <span
           className={[
@@ -331,6 +480,9 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       label={label}
       time=""
       completedUnread={false}
+      readOnly={readOnly}
+      onRefreshPr={onRefreshPr}
+      prActions={prActions}
       openOnClick
       open={detailsOpen}
       onOpenChange={handleOpenChange}
@@ -355,6 +507,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
           #{primary.number}
           {openable.length > 1 ? ` +${openable.length - 1}` : ''}
         </span>
+        {watch?.signal}
         {primaryLabel ? (
           <span className={styles.primaryLabel} data-pr-summary-status="">
             {primaryLabel}
@@ -373,18 +526,30 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
   // instance instead and hands focus off via the `presentationOpenRef` cleanup.
   return (
     <>
-      {trigger}
-      <SessionActionSheet
-        open={compact && detailsOpen}
-        onOpenChange={handleOpenChange}
-        session={session}
-        label={label}
-        time=""
-        completedUnread={false}
-        showDetails
-        actions={NO_SESSION_ACTIONS}
-        returnFocusEl={summaryElement}
-      />
+      {hidePrSummary ? null : trigger}
+      {onSendSyncFollowUp ? (
+        <SessionStackSyncCard
+          session={session}
+          compact={compact}
+          onSendSyncFollowUp={onSendSyncFollowUp}
+        />
+      ) : null}
+      {hidePrSummary ? null : (
+        <SessionActionSheet
+          open={compact && detailsOpen}
+          onOpenChange={handleOpenChange}
+          session={session}
+          label={label}
+          time=""
+          completedUnread={false}
+          readOnly={readOnly}
+          onRefreshPr={onRefreshPr}
+          prActions={prActions}
+          showDetails
+          actions={NO_SESSION_ACTIONS}
+          returnFocusEl={summaryElement}
+        />
+      )}
     </>
   );
 });

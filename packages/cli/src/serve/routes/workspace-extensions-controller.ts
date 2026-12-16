@@ -30,7 +30,7 @@ import {
   detectSystemLanguage,
   resolveLanguageSetting,
 } from '../../i18n/index.js';
-import { resolveSupportedLanguage } from '../../i18n/languages.js';
+import { resolveSupportedLanguage } from '@qwen-code/settings/i18n/languages.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
@@ -85,13 +85,22 @@ export type ExtensionMutationEvent = {
     | 'updated'
     | 'uninstalled'
     | 'checked'
-    | 'refreshed';
+    | 'refreshed'
+    | 'pruned';
   source?: string;
   extensionId?: string;
   name?: string;
   version?: string;
   versionKey?: string;
   versionSlot?: string;
+  sourceDigest?: string;
+  dryRun?: boolean;
+  removedWorkspaceRefs?: number;
+  pruned?: Array<{
+    extensionId: string;
+    name: string;
+    versionSlot: string;
+  }>;
   credentialPersistence?: 'stored' | 'one_time';
   credentialStorage?: 'keychain' | 'encrypted_file';
   updated?: boolean;
@@ -357,12 +366,17 @@ export function createExtensionsController(
     const settings = loadSettings(
       workspaceDir,
       workspaceTrusted === undefined
-        ? { skipLoadEnvironment: true, consumeCorruptionEnvVars: false }
+        ? {
+            skipLoadEnvironment: true,
+            consumeCorruptionEnvVars: false,
+            preserveInvalidWorkspaceSettings: true,
+          }
         : {
             skipLoadEnvironment: true,
             skipWorkspaceSettings: !workspaceTrusted,
             workspaceTrusted,
             consumeCorruptionEnvVars: false,
+            preserveInvalidWorkspaceSettings: true,
           },
     ).merged;
     // `deps.env` is the bound runtime's LIVE env delegate: every read goes
@@ -487,7 +501,11 @@ export function createExtensionsController(
   });
   const bridgeMutationEvent = (event: ExtensionMutationEvent) => {
     const redacted = redactExtensionOperationResult(event);
-    if (event.status === 'checked' || event.status === 'refreshed') {
+    if (
+      event.status === 'checked' ||
+      event.status === 'refreshed' ||
+      event.status === 'pruned'
+    ) {
       const { status: _status, states: _states, ...bridgeEvent } = redacted;
       return bridgeEvent;
     }
@@ -1257,6 +1275,7 @@ export function createExtensionsController(
           : loadSettings(boundWorkspace, {
               skipLoadEnvironment: true,
               consumeCorruptionEnvVars: false,
+              preserveInvalidWorkspaceSettings: true,
             }).merged;
       const trusted =
         trustedFromDeps ??
@@ -1278,6 +1297,7 @@ export function createExtensionsController(
               consumeCorruptionEnvVars: false,
               skipWorkspaceSettings: true,
               workspaceTrusted: false,
+              preserveInvalidWorkspaceSettings: true,
             }).merged;
       const locale = resolveExtensionLocale(mergedSettings);
       if (

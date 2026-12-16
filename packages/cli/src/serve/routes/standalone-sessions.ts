@@ -30,6 +30,7 @@ import {
   writeSessionExportBody,
 } from '../server/session-export.js';
 import { isClientDisconnected } from '../server/client-disconnect.js';
+import { matchesIfNoneMatch } from '../server/if-none-match.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
 import { acceptsGzip } from '../gzip-response.js';
 
@@ -207,7 +208,7 @@ function parseListOptions(
   res: Response,
 ):
   | {
-      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt';
       cursor?: string;
       size?: number;
       archiveState?: SessionArchiveState;
@@ -226,12 +227,13 @@ function parseListOptions(
   if (
     sortBy !== undefined &&
     sortBy !== 'updatedAt' &&
+    sortBy !== 'createdAt' &&
     sortBy !== 'lastUserPromptAt' &&
     sortBy !== 'recencyAt'
   ) {
     sendInvalidRequest(
       res,
-      '`sortBy` must be `updatedAt`, `lastUserPromptAt`, or `recencyAt`.',
+      '`sortBy` must be `updatedAt`, `createdAt`, `lastUserPromptAt`, or `recencyAt`.',
     );
     return undefined;
   }
@@ -404,15 +406,16 @@ export function registerStandaloneSessionRoutes(
       const options = parseListOptions(req, res);
       if (!options) return;
       try {
+        const ifNoneMatch = req.header('if-none-match');
         const { result, etag } = await deps.service.listConditional(
           options,
-          req.header('if-none-match'),
+          ifNoneMatch,
         );
         options.signal.throwIfAborted();
         if (res.destroyed || !res.writable) return;
         res.setHeader('Cache-Control', 'private, no-cache');
         res.setHeader('ETag', etag);
-        if (result === undefined) {
+        if (result === undefined || matchesIfNoneMatch(ifNoneMatch, etag)) {
           if (acceptsGzip(req.headers['accept-encoding'])) {
             res.vary('Accept-Encoding');
           }

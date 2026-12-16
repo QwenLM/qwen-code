@@ -16,13 +16,31 @@ import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_EN } from './settings/messages.js';
 import { MANAGED_TASK_MESSAGES_EN } from './components/managed/managed-task-messages.js';
 import { BROWSER_NOTIFICATION_MESSAGES_EN } from './browser-notifications/messages.js';
+import { READ_ALOUD_MESSAGES_EN } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
+import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
+import { WORKSPACE_HOOKS_MESSAGES_EN } from './components/dialogs/workspace-hooks-messages.js';
+import { CARE_MODE_MESSAGES_EN } from './care-mode/care-mode-messages.js';
+import { SPREADSHEET_MESSAGES_EN } from './components/artifacts/spreadsheet-messages.js';
+import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markdown-table-controls-messages.js';
+import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
+import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
+import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
+import { WORKSPACE_PRS_S3_MESSAGES_EN } from './components/dialogs/workspace-prs-s3-messages.js';
+import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
+import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
+import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
+import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
+import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
+import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
+import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -54,6 +72,15 @@ export type MessageValue =
   | ((vars?: Record<string, string | number>) => string);
 
 export type Messages = Record<string, MessageValue>;
+
+function actionCount(noun: string, verb = '', unit = noun): MessageValue {
+  return (v) => {
+    const count = v?.count ?? 0;
+    const label = v?.compact ? noun : unit;
+    const suffix = count === 1 ? '' : label === 'search' ? 'es' : 's';
+    return `${v?.compact ? '' : verb}${count} ${label}${suffix}`;
+  };
+}
 
 const EN: Messages = {
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
@@ -180,6 +207,21 @@ const EN: Messages = {
   'remoteAccess.copyFailed':
     'Could not copy. Reveal and select the value to copy it manually.',
 
+  'oauthSession.title': 'OAuth login sessions',
+  'oauthSession.description':
+    'Signed-in browser sessions issued through third-party OAuth.',
+  'oauthSession.signedInAs': 'Signed in as',
+  'oauthSession.viaBearer':
+    'This tab is authenticated with a bearer token. Active OAuth browser sessions are listed below.',
+  'oauthSession.currentDevice': 'Current session',
+  'oauthSession.signOut': 'Sign out',
+  'oauthSession.signOutOthers': 'Sign out other sessions',
+  'oauthSession.revoke': 'Revoke',
+  'oauthSession.noSessions': 'No active OAuth browser sessions.',
+  'oauthSession.actionFailed': 'Could not update OAuth sessions.',
+  'oauthSession.provider': 'Provider',
+  'oauthSession.expiresAt': 'Expires',
+
   'capacityChoice.persistenceUnconfirmed':
     'Saving the last interrupted turn could not be confirmed.',
   'capacityChoice.title': 'Choose a workspace to stop',
@@ -282,6 +324,9 @@ const EN: Messages = {
   'managed.refresh': 'Refresh',
   'managed.empty': 'No managed tasks yet.',
   'managed.loading': 'Loading…',
+  'managed.toolDetails.inputTooLarge': 'Arguments are too large to show.',
+  'managed.toolDetails.mediaOmitted':
+    'Images and files in the result are not shown.',
   'managed.listLoadFailed': 'Managed sessions could not be loaded.',
   'managed.listRetry': 'Retry loading sessions',
   'managed.errorDetails': (v) =>
@@ -306,6 +351,12 @@ const EN: Messages = {
   'managed.queue.blocked': 'Delivery needs recovery',
   'managed.queue.imagesIdleOnly':
     'Wait for the current Turn to finish before sending images.',
+  'managed.acp.attachments.imageUnsupported':
+    'Image attachments are not supported by this session.',
+  'managed.acp.attachments.fileUnsupported':
+    'File attachments are not supported by this session.',
+  'managed.acp.attachments.fileNotUtf8': (v) =>
+    `File attachment "${v?.name ?? ''}" cannot be sent as UTF-8 text.`,
   'managed.queue.placeholder': 'Add guidance to the running Turn',
   'managed.runtime': 'Environment',
   'managed.unavailable': 'Managed Agents is unavailable on this daemon.',
@@ -1038,7 +1089,14 @@ const EN: Messages = {
     `${v?.count ?? 0} parallel agent${v?.count === 1 ? '' : 's'}`,
   'timeline.noActivity': 'No activity',
   'timeline.sessionTimeline': 'Session timeline',
+  'timeline.outline': 'Conversation outline',
+  'turn.failedCalls': actionCount('failed call'),
   'timeline.turnPrefix': (v) => `Turn ${v?.index ?? 0}`,
+  'timeline.chapter': 'Conversation chapter',
+  'timeline.chapterTurns': (v) => {
+    const count = v?.count ?? 0;
+    return `${count} ${count === 1 ? 'turn' : 'turns'}`;
+  },
   'timeline.currentTurn': 'Current turn',
   'timeline.kind.thought': 'thinking',
   'timeline.kind.commentary': 'assistant update',
@@ -1092,6 +1150,9 @@ const EN: Messages = {
   'artifact.field.updated': 'Updated',
   'artifact.field.tool': 'Tool',
   'artifact.field.toolCall': 'Tool call',
+  'artifact.field.turn': 'Turn',
+  'artifact.field.revision': 'Revision',
+  'artifact.field.content': 'Content',
   'artifact.descriptionSection': 'Description',
   'artifact.detailsSection': 'Details',
   'artifact.locationSection': 'Location',
@@ -1217,6 +1278,7 @@ const EN: Messages = {
   'hooks.executions': 'Runs',
   'hooks.blocked': 'Blocked',
   'hooks.unsuccessful': 'Failed',
+  'hooks.count': (v) => String(v?.count ?? 0),
   'hooks.duration': 'Total time',
   'hooks.compactSummary': (v) =>
     `${v?.executions ?? 0} runs · ${v?.blocked ?? 0} blocked · ${v?.unsuccessful ?? 0} failed · ${v?.duration ?? '—'}`,
@@ -1308,33 +1370,39 @@ const EN: Messages = {
   'composer.dropChoice.reference': 'Attach to message',
   'composer.dropChoice.moreFiles': (v) => `and ${v?.count ?? 0} more files`,
   'composerAdd.trigger': 'Add to message',
-  'composerMobile.expand': 'Expand editor',
-  'composerMobile.advancedMode': 'Switch to advanced mode',
-  'composerMobile.simpleMode': 'Switch to simple mode',
-  'composerMobile.hideKeyboard': 'Hide keyboard',
-  'composerMobile.collapseComposer': 'Hide input',
-  'composerMobile.expandComposer': 'Show input',
-  'composerMobile.expandComposerWithDraft': 'Show input (unsent draft)',
-  'composerMobile.expandComposerRunning': 'Show input (response in progress)',
-  'composerMobile.expandComposerRunningWithDraft':
-    'Show input (response in progress, unsent draft)',
-  'composerMobile.done': 'Done',
-  'composerMobile.photos': 'Photos',
-  'composerMobile.camera': 'Take photo',
-  'composerMobile.files': 'Attach files',
-  'composerMobile.commands': 'All commands',
-  'composerMobile.searchCommands': 'Search commands',
-  'composerMobile.history': 'Input history',
-  'composerMobile.acceptFollowup': 'Accept suggestion',
-  'composerMobile.dismissFollowup': 'Dismiss suggestion',
-  'composerMobile.caretUp': 'Move cursor up',
-  'composerMobile.caretDown': 'Move cursor down',
-  'composerMobile.caretRight': 'Move cursor right',
-  'composerMobile.insertSlash': 'Insert slash',
-  'composerMobile.insertAt': 'Insert @',
-  'composerMobile.stop': 'Stop',
-  'composerMobile.attachments': (v) =>
-    `Attached files/images: ${v?.count ?? 0}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'composerMobile.expand': 'Expand editor',
+        'composerMobile.tapOrHold': 'Type or hold to talk',
+        'composerMobile.advancedMode': 'Switch to advanced mode',
+        'composerMobile.simpleMode': 'Switch to simple mode',
+        'composerMobile.hideKeyboard': 'Hide keyboard',
+        'composerMobile.collapseComposer': 'Hide input',
+        'composerMobile.expandComposer': 'Show input',
+        'composerMobile.expandComposerWithDraft': 'Show input (unsent draft)',
+        'composerMobile.expandComposerRunning':
+          'Show input (response in progress)',
+        'composerMobile.expandComposerRunningWithDraft':
+          'Show input (response in progress, unsent draft)',
+        'composerMobile.done': 'Done',
+        'composerMobile.photos': 'Photos',
+        'composerMobile.camera': 'Take photo',
+        'composerMobile.files': 'Attach files',
+        'composerMobile.commands': 'All commands',
+        'composerMobile.searchCommands': 'Search commands',
+        'composerMobile.history': 'Input history',
+        'composerMobile.acceptFollowup': 'Accept suggestion',
+        'composerMobile.dismissFollowup': 'Dismiss suggestion',
+        'composerMobile.caretUp': 'Move cursor up',
+        'composerMobile.caretDown': 'Move cursor down',
+        'composerMobile.caretRight': 'Move cursor right',
+        'composerMobile.insertSlash': 'Insert slash',
+        'composerMobile.insertAt': 'Insert @',
+        'composerMobile.stop': 'Stop',
+        'composerMobile.attachments': (v) =>
+          `Attached files/images: ${v?.count ?? 0}`,
+      } satisfies Messages)),
   'composerAdd.emptyState': 'No add actions are available here',
   'composerAdd.noResults': 'No results',
   'composerAdd.loadError': 'Failed to load results',
@@ -1372,11 +1440,13 @@ const EN: Messages = {
     'This view can only send to and open sessions in its workspace.',
   'send.remoteSessionUnavailable': (v) =>
     `This sub-session runs on the linked daemon "${v?.['name'] ?? ''}". Connect this browser to that daemon to open it.`,
-  'send.missingMessage':
-    'Add the message after the options: /send [--workspace <name>] [--session-id <id>] <message>',
+  'send.daemonUnavailable':
+    'To use /send --daemon, update Web Shell, the SDK and the sending daemon.',
+  'send.missingMessage': 'Enter a message for /send.',
   'send.missingValue': (v) => `${v?.option ?? ''} needs a value`,
   'send.duplicateOption': (v) => `${v?.option ?? ''} is given twice`,
-  'send.option.workspace': 'Workspace to send to (default: this one)',
+  'send.option.daemon': 'Daemon link (needs --workspace)',
+  'send.option.workspace': 'Target workspace',
   'send.option.sessionId': 'Session to send to (default: a new one)',
   'at.category.mcpResources': 'MCP resources',
   'at.category.mcpResources.description': 'Reference MCP server resources',
@@ -1648,6 +1718,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Hide details for row ${v?.index ?? ''}`,
   'markdownTable.detailsHeader': 'Row details',
   'markdownTable.cellDialogTitle': 'Current field value',
+  'markdownTable.readability.cellDialogTitle': (v) =>
+    v?.column ? `Current field value · ${v.column}` : 'Current field value',
   'markdownTable.copyCell': 'Copy',
   'markdownTable.close': 'Close',
   'markdownTable.actions': 'Actions',
@@ -1725,6 +1797,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.skills': 'Skills',
   'contextUsage.systemPrompt': 'System prompt',
   'contextUsage.title': 'Context Usage',
+  'contextUsage.sampledAt': (v) => `Read at ${v?.time}`,
+  'contextUsage.samples': (v) => `Last ${v?.count} readings`,
+  'contextUsage.beforeCompression': 'Until auto-compression',
+  'contextUsage.composition': 'Estimated breakdown',
+  'contextUsage.ofUsed': '% of used tokens',
   'contextUsage.tokens': 'tokens',
   'contextUsage.used': 'Used',
   'contextUsage.accessibleUsage': (v) =>
@@ -2087,6 +2164,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'editor.historyUnpin': 'Unpin',
   'editor.historySend': 'Send now',
   'editor.historyDelete': 'Remove from history',
+  'editor.historyMore': 'More actions',
+  'editor.historyCancel': 'Cancel',
+  'editor.historyDeletePrompt': 'Remove this entry from history?',
+  'editor.historyDeleteConfirm': 'Remove',
   'editor.newSessionSuggestionTitle': 'This looks like a new topic',
   'editor.newSessionSuggestionStart': 'Send in new session',
   'editor.btwSuggestionTitle': 'This looks like a side question',
@@ -2356,9 +2437,54 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.gate.hint':
     'Runs from the project directory before each scheduled fire, outside the model. Exit 0 with output wakes the session with that output attached as data; exit 0 with nothing on stdout skips the fire with no turn; a non-zero exit reports only its stderr, and only when the gate starts failing. It runs unattended only where the session would run the same command without asking — a saved Monitor(…) or Bash(…) rule, a read-only command, or an auto or yolo session; otherwise every fire is blocked.',
   'scheduledTasks.gate.cardPrefix': 'Gate:',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'watchManagement.all': 'All',
+        'watchManagement.attention': 'Needs attention',
+        'watchManagement.fixing': 'Fixing',
+        'watchManagement.normal': 'Watching',
+        'watchManagement.ended': 'Finished',
+        'watchManagement.search': 'Search #number, repository or session title',
+        'watchManagement.noResults': 'No matching watches',
+        'watchManagement.here': 'This session',
+        'watchManagement.other': 'Another session',
+        'watchManagement.interval': (v) => `Every ${v?.minutes} min`,
+        'watchManagement.inPlace': 'In place',
+        'watchManagement.worktree': 'Separate worktree',
+        'watchManagement.reply': 'Reply',
+        'watchManagement.resolve': 'Resolve threads',
+        'watchManagement.on': 'On',
+        'watchManagement.off': 'Off',
+        'watchManagement.passing': 'CI passing',
+        'watchManagement.none': 'No checks',
+      } satisfies Messages)),
   'autofixPrWatches.title': 'PR watches',
   'autofixPrWatches.description':
-    'The /autofix-pr watches of your workspaces: what each round did, and what waits for you.',
+    'Bound sessions, Verify and Autofix watches, and recent GitHub Channel events. Watching does not mean running.',
+  'prLinks.bound': 'Bound',
+  'prLinks.verify': 'Verify watch',
+  'prLinks.unknown': 'Unknown',
+  'prLinks.partial': 'Some PR links or Channel history are unavailable.',
+  'prLinks.threads': 'Unresolved threads',
+  'prLinks.conflicts': 'Merge status',
+  'prLinks.history': 'Recent Channels',
+  'prLinks.mergeable.mergeable': 'Mergeable',
+  'prLinks.mergeable.conflicting': 'Conflicting',
+  'prLinks.lifecycle.link': 'Link task (disable on close or merge)',
+  'prLinks.lifecycle.pause': 'Pause task',
+  'prLinks.lifecycle.resume': 'Resume task',
+  'prLinks.lifecycle.stop': 'Disable and unlink',
+  'prLinks.lifecycle.stale': 'Task changed — refresh and retry.',
+  'prLinks.lifecycle.unlinked': 'Unlinked',
+  'prLinks.role.fix': 'Autofix',
+  'prLinks.role.review': 'Review',
+  'prLinks.role.verify': 'Verify',
+  'prLinks.state.active': 'Active',
+  'prLinks.state.paused': 'Paused',
+  'prLinks.state.closed': 'Closed',
+  'prLinks.state.merged': 'Merged',
+  'autofixPrWatches.rowKind': 'Autofix',
   'autofixPrWatches.empty':
     'No /autofix-pr watch yet. Run /autofix-pr <PR> in a session to start one.',
   'autofixPrWatches.loadFailed': 'Could not load the PR watches',
@@ -2408,11 +2534,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Runs /autofix-pr stop ${v?.pr ?? ''} in a new session to stop this watch`,
   'autofixPrWatches.resumeFailed': 'Could not resume the watch',
   'autofixPrWatches.startFailed': 'Could not start /autofix-pr',
-  'autofixPr.action.start': 'Autofix',
-  'autofixPr.action.startHint': (v) =>
-    `Start /autofix-pr for PR #${v?.number ?? ''} in a new session`,
-  'autofixPr.action.startInSessionHint': (v) =>
-    `Start /autofix-pr for PR #${v?.number ?? ''} in this session`,
   'autofixPr.action.resume': 'Resume',
   'autofixPr.action.resumeHint': (v) =>
     `Resume /autofix-pr watch for PR #${v?.number ?? ''}`,
@@ -2422,7 +2543,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'autofixPr.action.needsHuman': (v) => `Needs you (${v?.count ?? 0})`,
   'autofixPr.action.openWatchHint': (v) =>
     `Open the /autofix-pr watch for PR #${v?.number ?? ''}`,
-  'autofixPr.sessionTitle': (v) => `Autofix PR #${v?.number ?? ''}`,
+  'autofixPr.sessionTitle': (v) => `Watch PR #${v?.number ?? ''}`,
   'autofixPr.dialog.title': 'Watch a pull request',
   'autofixPr.dialog.workspace': 'Workspace',
   'autofixPr.dialog.prLabel': 'Pull request',
@@ -2443,15 +2564,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'autofixPr.dialog.instructionsPlaceholder':
     'e.g. Keep the public API unchanged',
   'autofixPr.dialog.cancel': 'Cancel',
-  'autofixPr.dialog.submit': 'Start autofix',
+  'autofixPr.dialog.submit': 'Start watching',
   'autofixPr.dialog.openWatch': 'Open watch',
   'autofixPr.dialog.alreadyWatched':
     'This pull request already has an active watch.',
   'autofixPr.error.workspaceUnavailable':
     'The selected workspace is unavailable or untrusted.',
-  'autofixPr.menu.start': (v) =>
-    `Autofix PR #${v?.number ?? ''} in this session`,
-  'autofixPr.menu.resume': (v) => `Resume autofix PR #${v?.number ?? ''}`,
+  'autofixPr.menu.resume': (v) => `Resume watch on PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `PR #${v?.number ?? ''} watch (${v?.status ?? ''})`,
   'sidebar.prWatchesActive': (v) => `PR watches · ${v?.count ?? 0} active`,
@@ -2598,6 +2717,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Local file access is blocked inside a cross-origin frame. Open the Web Shell in its own browser tab to connect a directory.',
   'localFiles.blocker.unsupportedBrowser':
     'This browser has no File System Access API. Use Chrome or Edge to connect a local directory.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'localFiles.blocker.mobileUnsupported':
+          'This mobile browser cannot mount a local directory. Use the Web Shell on a desktop computer with Chrome or Edge.',
+        'localFiles.blocker.mobileInsecureContext':
+          'This page is not a secure context, so the browser will not grant local file access. Open Web Shell over https in Chrome 132+ on Android, or use Chrome or Edge on desktop (iOS browsers do not support directory access).',
+      } satisfies Messages)),
   'localFiles.blocker.workspaceIneligible':
     "This conversation's workspace cannot host a local directory (untrusted or live workspace). Use a session in a trusted, regular workspace instead.",
   'localFiles.blocker.workspaceResolving':
@@ -2656,6 +2783,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'turnOutputs.closeFileTree': 'Close file tree',
   'turnOutputs.artifactMissing': 'File not found in the workspace',
   'turnOutputs.artifactChanged': 'Modified since recorded',
+  'turnOutputs.artifactReference': 'Reference',
+  'turnOutputs.artifactOversized': 'Oversized',
+  'turnOutputs.artifactContentUnavailable': 'Unavailable',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `File not found in the workspace · ${v.path}`
@@ -2691,6 +2821,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.pinnedSessions': 'Pinned',
   'sidebar.sessionSort': 'Sort sessions',
   'sidebar.sessionDisplay': 'Display options',
+  'sidebar.rowLayout': 'Session layout',
+  'sidebar.compactRows': 'Compact',
+  'sidebar.detailedRows': 'Detailed',
   'sidebar.groupBy': 'Group by',
   'sidebar.groupWorkspace': 'Workspace',
   'sidebar.groupActivityDate': 'Activity date',
@@ -2714,6 +2847,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.copySessionId': 'Copy session ID',
   'sidebar.copySessionIdFailed': 'Failed to copy session ID',
   'sidebar.sessionIdCopied': 'Session ID copied',
+  'sidebar.copySessionLink': 'Copy session link',
+  'sidebar.sessionLinkCopied': 'Session link copied',
+  'sidebar.sessionLinkCopyFailed': 'Failed to copy session link',
+  'sidebar.actionBusy': 'Action in progress',
+  'sidebar.pullRequests': 'Pull requests',
+  'sidebar.sessionDetails': 'Session details',
   'sidebar.workspaceUntrusted': 'untrusted',
   'sidebar.manageWorkspaces': 'Manage workspaces…',
   'sidebar.collapseAllWorkspaces': 'Collapse all workspaces',
@@ -2877,13 +3016,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `${v?.count ?? 0} hook${v?.count === 1 ? '' : 's'} (disabled)`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} hook${v?.count === 1 ? '' : 's'}, ${v?.untrusted ?? 0} not loaded (folder not trusted). Enable security.folderTrust.enabled and trust the folder, or run qwen interactively to review.`,
+  'sidebar.overview.hooksBroken': (v) =>
+    `${v?.count ?? 0} hook${v?.count === 1 ? '' : 's'}, ${v?.broken ?? 0} broken. Open Hooks management to disable or fix them.`,
   'sidebar.overview.openFacet': (v) =>
     `Manage ${v?.facet ?? ''} for ${v?.workspace ?? ''}: ${v?.detail ?? ''}`,
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': 'Loading hooks…',
-  'workspaceHooks.empty': 'No hooks configured for this workspace.',
-  'workspaceHooks.enabled': 'Enabled',
-  'workspaceHooks.disabled': 'Disabled',
   'sidebar.forceRemoveWorkspace': 'Force remove',
   'sidebar.removeWorkspaceTitle': 'Remove workspace',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -2954,9 +3090,24 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Try a different title or a phrase from a conversation.',
   'sidebar.searchRecentEmpty': 'Your recent sessions will appear here.',
   'sidebar.searchPartialFailure': 'Some sessions could not be searched.',
+  'sidebar.searchStageMetadata': 'Matching titles, branches and PRs',
+  'sidebar.searchStageContent': 'Searching conversations',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} workspaces`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} files`,
+  'sidebar.searchStop': 'Stop',
+  'sidebar.searchStopped': 'Search stopped.',
+  'sidebar.searchTimedOut':
+    'Some workspaces timed out, so their results are partial.',
+  'sidebar.searchTruncated':
+    'Only the 200 most recent sessions per workspace are searched.',
+  'sidebar.searchScopeAll': 'All workspaces',
+  'sidebar.searchScopeCurrent': 'Current workspace',
   'sidebar.searchNavigate': 'Navigate',
   'sidebar.searchOpen': 'Open',
   'sidebar.rename': 'Rename',
+  'sidebar.branch': 'Branch chat',
   'sidebar.export': 'Export conversation record',
   'sidebar.exportFailed': 'Failed to export session',
   'sidebar.delete': 'Delete',
@@ -3164,6 +3315,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'background.peer': 'Cross-session message',
   'background.details': 'View details',
   'background.processing': (v) => `Processing ${v?.label ?? ''} results`,
+  'background.peerFrom': (v) => `From another session (${v?.who ?? ''})`,
+  'background.peerController': (v) => `Controller (${v?.who ?? ''})`,
+  'background.peerProcess': (v) => `Process (${v?.who ?? ''})`,
   'background.source': 'Source',
   'background.pending': 'Awaiting processing',
   'background.rounds.shell': (v) => `${v?.count ?? 0} background shell rounds`,
@@ -3210,6 +3364,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'notification.agent.cancelled': (v) =>
     `Background agent "${v?.description ?? ''}" was cancelled.`,
   'branch.failed': 'Failed to branch session.',
+  'branch.openFailed': 'The branch was created. Open it from the session list.',
   'branch.stale':
     'This response is no longer on the active history path. The transcript has been refreshed.',
   'branch.staleRefreshFailed':
@@ -3418,6 +3573,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.approvalMode': 'Change approval mode',
   'local.auth': 'Connect an LLM provider',
   'auth.title': 'Connect a Provider',
+  'auth.connectModel': 'Connect model',
+  'auth.required': 'Connect a model before sending your message.',
+  'auth.saved': 'Model configuration saved.',
   'auth.step.group': 'Type',
   'auth.step.authorization': 'Authorization',
   'auth.step.provider': 'Provider',
@@ -3427,6 +3585,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'auth.step.apiKey': 'API Key',
   'auth.step.models': 'Model IDs',
   'auth.step.advanced': 'Advanced Config',
+  'auth.format': 'API format',
+  'auth.optionalAdvanced': 'Advanced Config (optional)',
+  'auth.reviewConfig': 'Review configuration',
   'auth.protocol.openai': 'OpenAI-compatible',
   'auth.protocol.openaiDesc': 'Standard OpenAI API format (most common)',
   'auth.protocol.anthropic': 'Anthropic-compatible',
@@ -3436,7 +3597,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'auth.api.chatCompletions': 'Chat Completions',
   'auth.api.responses': 'Responses',
   'auth.apiKeyRequired': 'API key cannot be empty.',
-  'auth.baseUrlInvalid': 'Base URL must start with http:// or https://.',
+  'auth.baseUrlInvalid': 'Enter a valid HTTP or HTTPS URL without credentials.',
   'auth.baseUrlPrompt': 'Enter the API endpoint for this protocol.',
   'auth.baseUrlRequired': 'Base URL cannot be empty.',
   'auth.documentation': 'Documentation',
@@ -3503,6 +3664,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.goal': 'Set a goal and keep working until it is met',
   'local.recap': 'Generate a session recap',
   'recap.label': 'Recap',
+  'recap.title': 'Last turn recap',
+  'recap.lastTurn': 'Latest turn started',
+  'recap.dismiss': 'Dismiss recap',
   'recap.loading': 'Generating recap...',
   'recap.empty': 'Not enough conversation context for a recap yet.',
   'recap.failed': 'Failed to generate recap',
@@ -4072,6 +4236,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.none': 'No models available',
   'model.select': 'Select Model',
   'model.section': 'Model',
+  'model.search': 'Search models',
   'reasoning.options': 'Options',
   'reasoning.thinking': 'Thinking',
   'reasoning.thinkingOff': 'Thinking Off',
@@ -4318,7 +4483,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'contextUsage.compressing': 'Compressing…',
   'contextUsage.compressed': 'Compression completed. Context usage refreshed.',
   'contextUsage.compressedUnknown':
-    'Compression completed. Context usage will be observed on the next turn.',
+    'Compression completed. Context usage refreshed.',
   'managed.compression.unconfirmed':
     'Compression is unconfirmed. Check its status before continuing.',
   'managed.compression.recoveryBlocked': 'Compression is waiting for recovery.',
@@ -4358,23 +4523,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...CHANNEL_EVENTS_MESSAGES_EN,
   'trajectory.title': 'Trajectory',
   'trajectory.description': 'View time and tokens',
-  'trajectory.empty': 'No records in this session yet.',
-  'trajectory.noTiming':
-    'No request or tool durations are recorded for these records.',
-  'trajectory.loadingPages': (v) =>
-    `Loading records… (${v?.pages ?? 0} ${Number(v?.pages) === 1 ? 'page' : 'pages'} so far)`,
-  'trajectory.olderFailed': (v) =>
-    `Earlier records could not be read: ${v?.message ?? ''}`,
-  'trajectory.olderPartial':
-    'Earlier records could only be read in part, so they are left out.',
-  'trajectory.loadFailed': (v) =>
-    `Could not read the transcript: ${v?.message ?? ''}`,
-  'trajectory.partial':
-    'Part of this transcript could not be read, so some records are missing.',
   'trajectory.turn': (v) => `Turn ${v?.index ?? 0}`,
   'trajectory.turnPartial': (v) => `Turn ${v?.index ?? 0} (continued)`,
   'trajectory.turnSummary': (v) =>
     `${plural(v?.requests, 'request')} · ${plural(v?.tools, 'tool')} · main model total ${v?.duration ?? ''}`,
+  'trajectory.turnSummaryNoRequests': (v) =>
+    `— · ${plural(v?.tools, 'tool')} · main model total ${v?.duration ?? ''}`,
   'trajectory.request': 'Model request',
   'trajectory.requestFailed': 'Request failed',
   'trajectory.toolFailed': 'Tool failed',
@@ -4499,7 +4653,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     if (seconds > 0) parts.push(`${seconds}s`);
     return parts.length > 0 ? parts.join(' ') : '0s';
   },
-  'stream.tokens': (v) => `${v?.count ?? 0} tokens`,
+  'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'stream.tokensEstimate':
     'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
   'waitingGame.title': 'Juust Relax',
@@ -4677,6 +4831,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'environment.history': 'Commit history',
   'environment.agents': 'Subagents',
   'environment.unnamedAgent': (v) => `Agent (${v?.index ?? 0})`,
+  'environment.subSessions': 'Sub-sessions',
   'workflow.open': 'Open agent workflow',
   'workflow.mainAgent': 'Main agent',
   'workflow.empty': 'No subagents in this workflow',
@@ -4943,25 +5098,29 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tool.collapseHint': 'Collapse',
   'tool.status.failed': 'Failed',
   'toolGroup.moreKinds': (v) => ` +${v?.count ?? 0}`,
-  'toolGroup.summary': (v) =>
-    `Ran ${v?.count ?? 0} tool${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.ranAgents': (v) =>
-    `Ran ${v?.count ?? 0} agent${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.editedFiles': (v) =>
-    `Edited files ${v?.count ?? 0} time${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.ranCommands': (v) =>
-    `Ran ${v?.count ?? 0} command${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.readFiles': (v) =>
-    `Read files ${v?.count ?? 0} time${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.searched': (v) =>
-    `Searched ${v?.count ?? 0} time${v?.count === 1 ? '' : 's'}`,
+  'toolGroup.summary': actionCount('tool', 'Ran '),
+  'toolGroup.summary.ranAgents': actionCount('agent', 'Ran '),
+  'toolGroup.summary.editedFiles': actionCount(
+    'file edit',
+    'Edited files ',
+    'time',
+  ),
+  'toolGroup.summary.ranCommands': actionCount('command', 'Ran '),
+  'toolGroup.summary.readFiles': actionCount(
+    'file read',
+    'Read files ',
+    'time',
+  ),
+  'toolGroup.summary.searched': actionCount('search', 'Searched ', 'time'),
   'toolGroup.summary.updatedTodos': (v) =>
     `Updated task list${v?.count === 1 ? '' : ` ${v?.count ?? 0} times`}`,
   'toolGroup.summary.provideInformation': 'Provide information',
-  'toolGroup.summary.askedQuestions': (v) =>
-    `Asked ${v?.count ?? 0} question${v?.count === 1 ? '' : 's'}`,
-  'toolGroup.summary.otherTools': (v) =>
-    `Called ${v?.count ?? 0} other tool${v?.count === 1 ? '' : 's'}`,
+  'toolGroup.summary.askedQuestions': actionCount('question', 'Asked '),
+  'toolGroup.summary.otherTools': actionCount(
+    'other call',
+    'Called ',
+    'other tool',
+  ),
   'toolGroup.running': (v) =>
     Number(v?.count ?? 0) > 1
       ? `Running ${v?.count ?? 0} tools: ${v?.name ?? 'tool'}`
@@ -4984,10 +5143,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'thinking.inputTokens': (v) => `Input tokens: ${v?.count ?? '--'}`,
   'thinking.outputTokens': (v) => `Output tokens: ${v?.count ?? '--'}`,
   'sessionsOverview.current': 'Current',
-  'sessionsOverview.empty': 'No sessions yet',
+  'sessionsOverview.empty':
+    'Send a message to start a session and track its status here.',
+  'changeOverview.emptyUncommitted':
+    'After editing a workspace file, refresh to see uncommitted changes.',
   'sessionsOverview.loadFailed': 'Failed to load sessions',
   'sessionsOverview.loading': 'Loading sessions…',
-  'sessionsOverview.noData': 'No data',
+  'sessionsOverview.noData': 'No matching sessions',
   'sessionsOverview.openInSplit': 'Open in split',
   'sessionsOverview.openInSplitHint':
     'Show the selected sessions side by side in this window',
@@ -5428,6 +5590,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'channels.editor.field.github.prCommentWatch': 'PR Comment Watch',
   'channels.editor.field.github.prCommentWatch.description':
     'Poll same-account conversation and inline review comments on bound PRs and deliver each new one to every bound session that did not post it. Enabled by default; turn off to disable. Requires Deliver To PR-Bound Sessions.',
+  'channels.editor.field.github.trustedCiBotLogin': 'Trusted CI Bot Login',
+  'channels.editor.field.github.trustedCiBotLogin.description':
+    'Optional GitHub login of the trusted CI failure patrol bot. When set alongside Deliver To PR-Bound Sessions, verified CI failure notices share the private deduplication receipt with daemon PR watch observations.',
   'channels.editor.field.github.prWatchEvents': 'PR Watch Events',
   'channels.editor.field.github.prWatchEvents.description':
     'Deprecated. The daemon now detects PR-state transitions: configure serve.sessionPrWatch in the daemon settings. For one minor release the key is accepted and read as a per-host alias for PRs on this channel’s web host while that setting is unset and Deliver To PR-Bound Sessions is on.',
@@ -5724,15 +5889,24 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localControl.disabledHint':
     'Local Control is off. Turn it on in Settings to pair a phone on the same network.',
   'localControl.openSettings': 'Open Settings',
+  'localControl.guide': 'HTTPS and home screen setup',
   'welcome.changeModel': '(/model to change)',
   'welcome.defaultModel': 'unknown model',
   'welcome.exitShellForSuggestion': 'Exit shell mode to use a task suggestion.',
   'welcome.modeHint': 'Shift+Tab or /approval-mode',
+  'welcome.placeholder': 'Describe a task or use @ to reference a file',
   'welcome.prompt': 'What would you like to do?',
   'welcome.taskSuggestions': 'Task suggestions',
+  'welcome.explore': 'Explore project',
+  'welcome.explorePrompt':
+    'Explain what this project does and point out its main files. Do not change any files.',
+  'welcome.run': 'How to run',
+  'welcome.runPrompt':
+    'Check the project documentation and configuration. Show me how to start it locally without running commands or changing files.',
   'welcome.titlePrefix': 'Welcome to',
   'welcome.tipLabel': 'Tips:',
   ...BROWSER_NOTIFICATION_MESSAGES_EN,
+  ...READ_ALOUD_MESSAGES_EN,
   ...MCP_APP_MESSAGES_EN,
   ...VOICE_MESSAGES_EN,
   ...LIVE_MESSAGES_EN,
@@ -5750,8 +5924,25 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
+  ...SESSION_STACK_MESSAGES_EN,
+  ...WORKSPACE_PAGINATION_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
+  ...WORKSPACE_HOOKS_MESSAGES_EN,
+  ...CARE_MODE_MESSAGES_EN,
+  ...SPREADSHEET_MESSAGES_EN,
+  ...MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
+  ...OVERVIEW_MESSAGES_EN,
+  ...DAEMON_OPS_MESSAGES_EN,
+  ...WORKSPACE_PRS_S2_MESSAGES_EN,
+  ...WORKSPACE_PRS_S3_MESSAGES_EN,
+  ...WATCH_FLEET_MESSAGES_EN,
+  ...MANAGED_LOCAL_OPS_MESSAGES_EN,
+  ...MONITOR_MESSAGES_EN,
+  ...WORKTREE_LOCK_MESSAGES_EN,
+  ...TASK_OBSERVABILITY_MESSAGES_EN,
+  ...EVENT_INBOX_MESSAGES_EN,
+  ...WORKSPACE_REMOVAL_MESSAGES_EN,
 };
 
 /**

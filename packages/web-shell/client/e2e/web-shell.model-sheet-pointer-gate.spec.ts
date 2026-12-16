@@ -36,6 +36,13 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   await page.setViewportSize({ width: 600, height: 800 });
   const scenario = createWebShellDaemonScenario();
   scenario.capabilities.features.push('workspace_model_reload');
+  scenario.state.models = {
+    currentModelId: scenario.currentModel,
+    availableModels: Array.from({ length: 9 }, (_, index) => ({
+      modelId: index ? `qwen-${index}` : scenario.currentModel,
+      name: `Qwen Test ${index}`,
+    })),
+  };
   scenario.state.configOptions = [
     {
       id: 'reasoning_effort',
@@ -51,6 +58,9 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
     },
   ];
   const daemon = await installScenario(page, scenario, testInfo);
+  await page.route('**/workspaces/*/models/reload', (route) =>
+    route.fulfill({ json: { status: 'applied' } }),
+  );
   await page.goto(`/session/${encodeURIComponent(scenario.sessionId)}`);
   await expect(
     page.locator('[data-web-shell-root]:not([data-web-shell-gate])'),
@@ -75,45 +85,63 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   const sheet = page.locator('[data-web-shell-model-sheet]');
   await expect(sheet).toBeVisible();
 
-  const effort = sheet.locator('[data-web-shell-effort]').first();
-  await expect(effort).toBeVisible();
-  expect((await effort.boundingBox())!.height).toBeLessThan(44);
-
   const done = sheet.locator('[data-web-shell-model-sheet-done]');
   await expect(done).toBeVisible();
   expect((await done.boundingBox())!.height).toBeLessThan(44);
 
-  await sheet.locator('[data-web-shell-model-submenu-trigger]').click();
-  const row = sheet.locator('[data-model-id]').first();
+  const list = sheet.locator('[data-web-shell-model-sheet-list]');
+  const row = list.locator('[data-model-id]').first();
   await expect(row).toBeVisible();
   expect((await row.boundingBox())!.height).toBeLessThan(44);
 
-  const search = sheet.locator('input[type="search"]');
+  const search = list.getByRole('searchbox', { name: 'Search models' });
   await expect(search).toBeVisible();
   expect((await search.boundingBox())!.height).toBeLessThan(44);
   // Spell-check stays on for a mouse-driven field.
   expect(await search.getAttribute('spellcheck')).toBeNull();
   expect(await search.getAttribute('enterkeyhint')).toBeNull();
 
-  const thinkingRow = sheet.locator('[data-web-shell-thinking-row]');
+  await expect(
+    sheet.getByRole('button', { name: 'Refresh models' }),
+  ).toHaveCount(0);
+
+  const controls = sheet.locator('[data-web-shell-model-reasoning]');
+  const effort = controls.locator('[data-web-shell-effort]').first();
+  await expect(effort).toBeVisible();
+  expect((await effort.boundingBox())!.height).toBeLessThan(44);
+
+  const thinkingRow = controls.locator('[data-web-shell-thinking-row]');
   await expect(thinkingRow).toBeVisible();
   expect((await thinkingRow.boundingBox())!.height).toBeLessThan(44);
 
-  // The refresh icon and the switch's hit pad are gated by the same block;
-  // without these reads, hoisting either rule out of it stays green here.
-  const refresh = sheet.getByRole('button', {
-    name: 'Refresh models',
-    exact: true,
-  });
-  await expect(refresh).toBeVisible();
-  expect((await refresh.boundingBox())!.height).toBeLessThan(44);
-
-  const pad = await sheet
-    .locator('[data-web-shell-thinking-toggle]')
-    .evaluate((node) =>
-      parseFloat(getComputedStyle(node, '::after').insetBlockStart),
-    );
+  const thinking = controls.locator('[data-web-shell-thinking-toggle]');
+  const pad = await thinking.evaluate((node) =>
+    parseFloat(getComputedStyle(node, '::after').insetBlockStart),
+  );
   // The primitive's own pad, not a threshold: a threshold would also pass a
   // mutation that zeroes it.
   expect(Math.abs(pad)).toBe(8);
+
+  const lastModel = list.locator('[data-model-id="qwen-8"]');
+  await lastModel.press('Enter');
+  await expect.poll(() => daemon.modelRequests().length).toBe(1);
+  await expect(
+    sheet.locator('[data-web-shell-model-sheet-footer]'),
+  ).toBeFocused();
+  await expect(controls).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(thinking).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(effort).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(thinking).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(lastModel).toBeFocused();
+  await effort.press('Enter');
+  await expect(sheet).toBeHidden();
+  expect(daemon.configOptionRequests()[0]?.body).toEqual({
+    configId: 'reasoning_effort',
+    value: 'low',
+    persistIfUnset: true,
+  });
 });

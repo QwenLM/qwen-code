@@ -537,7 +537,12 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       vi.mocked(MCPOAuthTokenStorage).mockReset();
     });
 
-    const creds = () => ({ clientId: 'client-id' });
+    // Stored credentials now carry the endpoint they were issued for; the
+    // default matches this suite's SSE server, and HTTP cases override it.
+    const creds = (mcpServerUrl = 'http://test-server/sse') => ({
+      clientId: 'client-id',
+      mcpServerUrl,
+    });
     const SSE_EXPIRED =
       "Stored OAuth tokens for SSE server 'sse-server' are expired or could not be refreshed. " +
       getMcpOAuthDialogInstruction('re-authenticate', 'sse-server');
@@ -563,8 +568,9 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
         false,
         workspace(),
       );
-    const connectHttp = (config = { httpUrl: 'http://test-server/mcp' }) =>
-      connectToMcpServer('http-server', config, false, workspace());
+    const connectHttp = (
+      config: MCPServerConfig = { httpUrl: 'http://test-server/mcp' },
+    ) => connectToMcpServer('http-server', config, false, workspace());
 
     /** Connects the SSE server through a 401 with these token-store mocks. */
     function sse401(getCredentials: Mock, provider?: Obj) {
@@ -584,7 +590,9 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
           .mockRejectedValueOnce(connectError)
           .mockResolvedValueOnce(undefined),
       );
-      const getCredentials = mockTokenStorage(sequence(null, creds()));
+      const getCredentials = mockTokenStorage(
+        sequence(null, creds('http://test-server/mcp')),
+      );
       const { authenticate, getValidToken } = mockOAuthProvider({
         authenticate: vi.fn().mockResolvedValue(undefined),
         getValidToken: vi.fn().mockResolvedValue('access-token'),
@@ -711,18 +719,30 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
         );
       stubGlobalFetch(401);
 
-      await expect(connectHttp()).resolves.toBeDefined();
+      await expect(
+        connectHttp({
+          httpUrl: 'http://test-server/mcp',
+          headers: { Authorization: 'Bearer revoked-static', 'X-Tenant': 't' },
+        }),
+      ).resolves.toBeDefined();
 
       expect(discoverOAuthConfig).toHaveBeenCalledWith('http://test-server');
       expectAuthenticated(authenticate);
-      expect(getValidToken).toHaveBeenCalledWith('http-server', creds());
+      expect(getValidToken).toHaveBeenCalledWith('http-server', {
+        clientId: 'client-id',
+      });
       expect(connect).toHaveBeenCalledTimes(2);
       const oauthTransport = connect.mock.calls[1][0] as {
         _requestInit?: { headers?: Record<string, string> };
+        _authProvider?: { token: () => Promise<string | undefined> };
       };
-      expect(oauthTransport._requestInit?.headers).toMatchObject({
-        Authorization: 'Bearer access-token',
-      });
+      expect(
+        oauthTransport._requestInit?.headers?.['Authorization'],
+      ).toBeUndefined();
+      expect(oauthTransport._requestInit?.headers?.['X-Tenant']).toBe('t');
+      await expect(oauthTransport._authProvider?.token()).resolves.toBe(
+        'access-token',
+      );
     });
 
     it('falls back to base-url OAuth discovery when www-authenticate lacks resource metadata', async () => {
@@ -3264,7 +3284,10 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
 
       it('warns when stored OAuth credentials cannot produce a token', async () => {
         const getCredentials = mockTokenStorage(
-          vi.fn().mockResolvedValue({ clientId: 'client-id' }),
+          vi.fn().mockResolvedValue({
+            clientId: 'client-id',
+            mcpServerUrl: 'http://test-server',
+          }),
         );
         const { getValidToken } = mockOAuthProvider({
           getValidToken: vi.fn().mockResolvedValue(null),

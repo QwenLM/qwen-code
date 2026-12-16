@@ -16,6 +16,7 @@ import {
   type DaemonSessionSubscribeOptions,
 } from '../../src/daemon/DaemonSessionClient.js';
 import type {
+  DaemonGeneratedUiStatus,
   GoalControlRequest,
   GoalSnapshotV2,
 } from '../../src/daemon/types.js';
@@ -1562,7 +1563,16 @@ describe('DaemonSessionClient', () => {
       calls.filter((call) => call.url.endsWith('/attachments/flaky-media')),
     ).toHaveLength(1);
 
-    const page = await session.getTranscriptPage();
+    const raw = await client.getSessionTranscriptPage(session.sessionId, {
+      clientId: session.clientId,
+    });
+    await expect(
+      session.hydrateTranscriptPage({ ...raw, sessionId: 'other' }),
+    ).rejects.toThrow('another session');
+    expect(
+      calls.filter((call) => call.url.endsWith('/attachments/flaky-media')),
+    ).toHaveLength(1);
+    const page = await session.hydrateTranscriptPage(raw);
     expect(page.events[0]?.data).toEqual({
       sessionUpdate: 'user_message_chunk',
       content: {
@@ -4187,6 +4197,29 @@ describe('DaemonSessionClient clientId self-heal', () => {
     },
   );
 
+  it('preserves the Generated UI grant only across equivalent context reads', async () => {
+    const grant = { version: 1, enabled: true } as const;
+    let generatedUi: DaemonGeneratedUiStatus = grant;
+    const { fetch } = recordingFetch(() =>
+      jsonResponse(200, {
+        v: 1,
+        sessionId: 's-1',
+        workspaceCwd: '/work/a',
+        state: { _meta: { generatedUi } },
+      }),
+    );
+    const session = newSession(
+      new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+    );
+    session.session.generatedUi = grant;
+
+    await session.context();
+    expect(session.session.generatedUi).toBe(grant);
+    generatedUi = { ...grant, reason: 'updated' };
+    await session.context();
+    expect(session.session.generatedUi).toEqual(generatedUi);
+  });
+
   it('clears Generated UI if the owner context cannot be confirmed', async () => {
     const { fetch } = recordingFetch(() =>
       jsonResponse(500, { error: 'unavailable' }),
@@ -4251,12 +4284,15 @@ describe('DaemonSessionClient clientId self-heal', () => {
     const first = vi.fn();
     const unsubscribe = session.subscribeGeneratedUiRevocation(first);
     expect(first).not.toHaveBeenCalled();
+    await session.context();
+    const grant = session.session.generatedUi;
     enabled = false;
     await session.context();
     expect(first).toHaveBeenCalledTimes(1);
     expect(first).toHaveBeenLastCalledWith(1);
     enabled = true;
     await session.context();
+    expect(session.session.generatedUi).not.toBe(grant);
     const late = vi.fn();
     session.subscribeGeneratedUiRevocation(late);
     expect(late).toHaveBeenCalledTimes(1);

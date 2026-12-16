@@ -437,11 +437,23 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       });
     }
     // The two-line pills keep their own sizing, so the line still renders them.
+    expect(
+      declsOf('.sessionSecondaryMeta').get('--session-secondary-meta-height'),
+    ).toBe('20px');
     for (const marker of ['sessionAttention', 'sessionContinuation']) {
       expect({
         [marker]: declsOf(`.sessionSecondaryMeta .${marker}`).get('height'),
-      }).toEqual({ [marker]: '20px' });
+      }).toEqual({ [marker]: 'var(--session-secondary-meta-height)' });
     }
+    expect(
+      declsOf('.sessionSecondaryMeta .sessionSourceIcon').get('height'),
+    ).toBe('var(--session-secondary-meta-height)');
+    expect(declsOf('.sessionWorktreeBadge').get('height')).toBe(
+      'var(--session-secondary-meta-height)',
+    );
+    expect(declsOf('.sessionSecondaryMetaPlaceholder').get('height')).toBe(
+      'var(--session-secondary-meta-height)',
+    );
 
     // Pin the trigger paths, not just the selectors that happen to be found.
     // The row-hover arm carries :not(.runningSession), so on a running row the
@@ -692,5 +704,84 @@ describe('session tree toggle cascade', () => {
     // Both bands must actually be exercised, or the table proves nothing.
     expect(Object.values(resolved)).toContain('24px');
     expect(Object.values(resolved)).toContain('28px');
+  });
+});
+
+describe('WebShellSidebar reorder glide layering stylesheet', () => {
+  it('gives gliding rows an opaque backing below .currentSession and raises promoted rows', () => {
+    const glideIndex = sidebarCss.indexOf(
+      '.sessionRow:where([data-session-reorder])',
+    );
+    const currentIndex = sidebarCss.indexOf('.currentSession {');
+    expect(glideIndex).toBeGreaterThan(-1);
+    expect(currentIndex).toBeGreaterThan(glideIndex);
+    expect(
+      declsOf('.sessionRow:where([data-session-reorder])').get('background'),
+    ).toBe('var(--session-reorder-bg, var(--sidebar-background))');
+    expect(
+      declsOf(".sessionRow:where([data-session-reorder='promoted'])").get(
+        'z-index',
+      ),
+    ).toBe('1');
+    expect(
+      declsOf('.collapsedSessionPopover').get('--session-reorder-bg'),
+    ).toBe('var(--popover)');
+    expect(sidebarCss).toContain(
+      ".detailedRow:not(.currentSession, [data-session-reorder='promoted']):has(",
+    );
+  });
+});
+
+describe('detailed row branch badge truncation', () => {
+  it('clips from the start with logical alignment that mirrors in RTL', () => {
+    const base = declsOf('.detailedRow .sessionWorktreeBadgeText');
+    expect(base.get('direction')).toBe('rtl');
+    expect(base.get('text-align')).toBe('end');
+    const rtl = declsOf(
+      ":global([dir='rtl']) .detailedRow .sessionWorktreeBadgeText",
+    );
+    expect(rtl.get('text-align')).toBe('start');
+  });
+
+  it('keeps breathing room between a filled badge and the time', () => {
+    const badge = declsOf('.detailedRow .sessionWorktreeBadge');
+    expect(badge.get('margin-inline-end')).toBe('3px');
+    expect(badge.get('max-width')).toBe('none');
+  });
+
+  it('gives the filled stack pill the same ink breathing room as the badge', () => {
+    // Without a PR the next item is the branch badge, which has no padding, so
+    // the line's 3px gap plus this 3px is what reaches 6px of ink. Pin both
+    // terms: moving the gap alone would drift the ink gap silently.
+    expect(declsOf('.detailedRow .sessionSecondaryMeta').get('gap')).toBe(
+      '3px',
+    );
+    expect(
+      declsOf('.detailedRow .sessionStackBadge').get('margin-inline-end'),
+    ).toBe('3px');
+    expect(declsOf('.sessionStackBadge').get('margin-inline-end')).toBe(
+      undefined,
+    );
+  });
+
+  it('centers the touch status slot on the raised title and guards PR hover tint', () => {
+    expect(
+      declsOf(
+        '.sidebar[data-action-sheet] .detailedRow .sessionStatusSlot',
+      ).get('top'),
+    ).toBe('12px');
+    const prHoverSelector =
+      '.detailedRow .sessionSecondaryMeta [data-web-shell-pr-badge]:hover';
+    const prHover = declsOf(prHoverSelector);
+    expect(prHover.get('padding-inline')).toBe('2px');
+    expect(prHover.get('background')!.replace(/\s+/g, ' ')).toContain(
+      'var(--muted-foreground, #6b7280) 16%',
+    );
+    expect(
+      withoutMedia(/\(hover:\s*hover\)\s+and\s+\(pointer:\s*fine\)/).replace(
+        /\s+/g,
+        ' ',
+      ),
+    ).not.toContain(prHoverSelector);
   });
 });

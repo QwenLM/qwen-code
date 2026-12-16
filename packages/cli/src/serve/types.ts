@@ -61,6 +61,8 @@ export interface ServeOptions {
   port: number;
   /** Launcher-owned Conversations working root, fixed until daemon restart. */
   conversationsDir?: string;
+  /** Runtime OpenAI API log directory forwarded to lifecycle housekeeping. */
+  openaiLoggingDir?: string;
   /** Deployment boundary for provider selection and exposed surfaces. */
   profile?: ServeProfile;
   /**
@@ -269,6 +271,12 @@ export interface ServeOptions {
    * together to enable HTTPS.
    */
   tlsKey?: string;
+  /**
+   * Path to a JSON file containing built-in remote OAuth (GitHub / OIDC)
+   * configuration. Overrides `QWEN_SERVE_OAUTH_CONFIG` and `serve.oauth` in
+   * operator-owned settings.
+   */
+  oauthConfig?: string;
   /**
    * Serve the built Web Shell SPA at the daemon root (default true). Set
    * false (the CLI's `--no-web`) for an API-only daemon. No effect when the
@@ -514,6 +522,7 @@ export interface HostedHarnessCapabilities {
 
 export interface CapabilitiesEnvelope {
   v: 1;
+  firstTaskAvailable?: true;
   /** Private process generation and protocol for the Hosted Harness client. */
   hostedHarness?: HostedHarnessCapabilities;
   /**
@@ -570,6 +579,7 @@ export interface CapabilitiesEnvelope {
     agentCollaborationEnabled?: boolean;
     workflowsEnabled?: boolean;
     removable?: boolean;
+    startup?: boolean;
     kind?: 'live';
   }>;
   /**
@@ -608,6 +618,8 @@ export interface CapabilitiesEnvelope {
     maxSessionsPerWorkspace?: number | null;
     maxTotalSessions?: number | null;
     sessionRestoreTimeoutMs?: number;
+    /** Present when `workspace_session_live_state_batch` is advertised. */
+    maxSessionLiveStateBatchWorkspaces?: number;
     /** Present when `workspace_file_upload` is advertised. */
     maxWorkspaceFileUploadBytes?: number;
     /** Only raw Skill archives and zip-file sources; legacy limits are unchanged. */

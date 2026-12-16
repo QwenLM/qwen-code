@@ -59,7 +59,11 @@ import {
   SUBSCRIPTION_MODELS_UNAVAILABLE,
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
-import { loadSettings } from '../../config/settings.js';
+import {
+  loadSettings,
+  readSettingsSnapshot,
+  type LoadedSettings,
+} from '../../config/settings.js';
 import {
   getProjectHooksApprovalState,
   getProjectHooksForApprovalFromRawWorkspace,
@@ -85,15 +89,15 @@ import {
   WorkspaceVoiceError,
   type WorkspaceVoiceSettingsWrite,
 } from '../../services/voice-service.js';
+import { WorkspaceVoiceStatusCache } from '../voice/voice-status-cache.js';
 import {
   writeStderrLine,
   writeStderrLineSafe,
 } from '../../utils/stdioHelpers.js';
 import {
-  deleteWorkspaceSkill,
-  installWorkspaceSkill,
-  WorkspaceSkillManagementError,
-} from '../workspace-skill-management.js';
+  enrichWorkspaceHooksStatus,
+  sanitizeChildHooksStatus,
+} from '../workspace-hooks-status.js';
 
 import {
   WorkspacePermissionRulesSessionRequiredError,
@@ -282,6 +286,7 @@ export function createDaemonWorkspaceService(
     persistDisabledSkillsBatch,
     persistSetting,
     persistSettings,
+    getVoiceCacheVersion,
     skillInstallEnv,
     voiceEnv,
     voiceSettingsScope,
@@ -298,9 +303,11 @@ export function createDaemonWorkspaceService(
       skipLoadEnvironment: skipLoadEnvironment || !workspaceTrusted,
       skipWorkspaceSettings: !workspaceTrusted,
       workspaceTrusted,
+      preserveInvalidWorkspaceSettings: true,
     });
   };
   const assertActiveGeneration = () => assertGenerationOpen?.();
+  const voiceStatusCache = new WorkspaceVoiceStatusCache();
   let subscriptionModelCatalog:
     | { identity: string; available: boolean }
     | undefined;
@@ -834,15 +841,38 @@ export function createDaemonWorkspaceService(
       } as ServeWorkspacePreflightStatus;
     },
 
-    async getWorkspaceHooksStatus(
-      _ctx: WorkspaceRequestContext,
-      options?: { includeHealth?: boolean },
-    ) {
-      const status = await queryWorkspaceStatus(
+    async getWorkspaceHooksStatus(_ctx: WorkspaceRequestContext, options) {
+      const { includeHealth, environment } = options ?? {};
+      let status = await queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceHooks,
         () => createIdleWorkspaceHooksStatus(boundWorkspace),
-        options,
+        includeHealth !== undefined ? { includeHealth } : undefined,
       );
+      // Project child data before any fallback that could return it directly.
+      status = sanitizeChildHooksStatus(status);
+      // Management enrichment (hookKey, health, persisted disable state) is
+      // best-effort: a settings read failure still answers the base status.
+      try {
+        const settings = environment
+          ? readSettingsSnapshot(boundWorkspace, {
+              environment,
+              workspaceTrusted: isWorkspaceTrusted(),
+            })
+          : (() => {
+              const workspaceTrusted = isWorkspaceTrusted();
+              // A read-only poll must never let the loader reset a malformed
+              // workspace file; the throw falls into the catch below.
+              return loadSettings(boundWorkspace, {
+                skipLoadEnvironment: true,
+                skipWorkspaceSettings: !workspaceTrusted,
+                workspaceTrusted,
+                preserveInvalidWorkspaceSettings: true,
+              });
+            })();
+        status = enrichWorkspaceHooksStatus(status, settings, environment);
+      } catch {
+        // keep the unenriched status
+      }
       // The approval prompt must appear on a cold daemon too: no live ACP
       // child means the idle placeholder, which knows nothing about the
       // workspace file. Read the same pending-decision truth locally.
@@ -940,11 +970,26 @@ export function createDaemonWorkspaceService(
       return buildPermissionSettings(loadBoundSettings());
     },
 
-    async getWorkspaceVoiceStatus(_ctx: WorkspaceRequestContext) {
-      return buildWorkspaceVoiceStatus(
-        boundWorkspace,
-        loadBoundSettings(Boolean(voiceEnv)),
-      );
+    async getWorkspaceVoiceStatus(
+      _ctx: WorkspaceRequestContext,
+      opts?: { includeModels?: boolean },
+    ) {
+      assertActiveGeneration();
+      const includeModels = opts?.includeModels !== false;
+      const workspaceTrusted = isWorkspaceTrusted();
+      return voiceStatusCache.read({
+        workspaceCwd: boundWorkspace,
+        workspaceTrusted,
+        includeModels,
+        externalVersion: getVoiceCacheVersion?.(),
+        compute: () =>
+          buildWorkspaceVoiceStatus(
+            boundWorkspace,
+            loadBoundSettings(Boolean(voiceEnv)),
+            undefined,
+            { includeModels },
+          ),
+      });
     },
 
     // -- Mutations --
@@ -977,6 +1022,7 @@ export function createDaemonWorkspaceService(
         TrustLevel.TRUST_FOLDER,
         true,
       );
+      voiceStatusCache.invalidate();
       // Workspace settings cannot establish bootstrap trust. Check the
       // reconciler's host policy before checking the status we report.
       const snapshot = await readDaemonTrustPolicySnapshot();
@@ -1059,10 +1105,6 @@ export function createDaemonWorkspaceService(
 
       const settings = loadBoundSettings(Boolean(voiceEnv));
       validateWorkspaceVoiceState(settings, request, { env: voiceEnv });
-      const writes = buildWorkspaceVoiceSettingsWrites(settings, request, {
-        workspaceTrusted: isWorkspaceTrusted(),
-        ...(voiceSettingsScope ? { scopeOverride: voiceSettingsScope } : {}),
-      });
 
       const publishWrite = (write: WorkspaceVoiceSettingsWrite) => {
         publishWorkspaceEvent({
@@ -1076,12 +1118,36 @@ export function createDaemonWorkspaceService(
         });
       };
 
+      let plannedWrites: WorkspaceVoiceSettingsWrite[] = [];
+      let persistedSettings: LoadedSettings | undefined;
       if (persistSettings) {
         try {
-          await persistSettings(boundWorkspace, writes, assertGenerationOpen);
+          await persistSettings(
+            boundWorkspace,
+            (fresh) => {
+              persistedSettings = fresh;
+              validateWorkspaceVoiceState(fresh, request, { env: voiceEnv });
+              plannedWrites = buildWorkspaceVoiceSettingsWrites(
+                fresh,
+                request,
+                {
+                  workspaceTrusted: isWorkspaceTrusted(),
+                  ...(voiceSettingsScope
+                    ? { scopeOverride: voiceSettingsScope }
+                    : {}),
+                  skipUnchanged: true,
+                },
+              );
+              return plannedWrites;
+            },
+            assertGenerationOpen,
+          );
         } catch (err) {
           if (err instanceof WorkspaceSettingsPartialPersistError) {
             assertActiveGeneration();
+            if (err.committedWrites.length > 0) {
+              voiceStatusCache.invalidate();
+            }
             for (const write of err.committedWrites) {
               publishWrite(write);
             }
@@ -1089,12 +1155,19 @@ export function createDaemonWorkspaceService(
           throw err;
         }
         assertActiveGeneration();
-        for (const write of writes) {
-          publishWrite(write);
+        if (plannedWrites.length > 0) {
+          voiceStatusCache.invalidate();
+          for (const write of plannedWrites) {
+            publishWrite(write);
+          }
         }
       } else {
+        plannedWrites = buildWorkspaceVoiceSettingsWrites(settings, request, {
+          workspaceTrusted: isWorkspaceTrusted(),
+          ...(voiceSettingsScope ? { scopeOverride: voiceSettingsScope } : {}),
+        });
         const committed: WorkspaceVoiceSettingsWrite[] = [];
-        for (const write of writes) {
+        for (const write of plannedWrites) {
           try {
             await persistSetting!(
               boundWorkspace,
@@ -1106,15 +1179,18 @@ export function createDaemonWorkspaceService(
           } catch (err) {
             assertActiveGeneration();
             writeStderrLine(
-              `qwen serve: workspace voice partial persist error (workspace=${boundWorkspace}, committed=${committed.length}/${writes.length}, failedKey=${write.key}, failedScope=${voiceSettingsScopeToWire(write.scope)}): ${
+              `qwen serve: workspace voice partial persist error (workspace=${boundWorkspace}, committed=${committed.length}/${plannedWrites.length}, failedKey=${write.key}, failedScope=${voiceSettingsScopeToWire(write.scope)}): ${
                 err instanceof Error ? err.message : String(err)
               }`,
             );
+            if (committed.length > 0) {
+              voiceStatusCache.invalidate();
+            }
             for (const committedWrite of committed) {
               publishWrite(committedWrite);
             }
             throw new WorkspaceSettingsPartialPersistError(
-              `Voice settings partial persist failed: committed=${committed.length}/${writes.length}`,
+              `Voice settings partial persist failed: committed=${committed.length}/${plannedWrites.length}`,
               committed,
               err,
             );
@@ -1123,9 +1199,19 @@ export function createDaemonWorkspaceService(
           committed.push(write);
         }
         assertActiveGeneration();
-        for (const write of committed) {
-          publishWrite(write);
+        if (committed.length > 0) {
+          voiceStatusCache.invalidate();
+          for (const write of committed) {
+            publishWrite(write);
+          }
         }
+      }
+
+      if (plannedWrites.length === 0) {
+        return buildWorkspaceVoiceStatus(
+          boundWorkspace,
+          persistedSettings ?? settings,
+        );
       }
 
       return buildWorkspaceVoiceStatus(
@@ -1365,6 +1451,9 @@ export function createDaemonWorkspaceService(
       opts?: WorkspaceSkillInstallOptions & { refreshRuntime?: boolean },
     ): Promise<WorkspaceSkillMutationResult> {
       assertActiveGeneration();
+      const { installWorkspaceSkill } = await import(
+        '../workspace-skill-management.js'
+      );
       const result = await installWorkspaceSkill(
         boundWorkspace,
         request,
@@ -1386,6 +1475,8 @@ export function createDaemonWorkspaceService(
       opts?: { refreshRuntime?: boolean },
     ): Promise<WorkspaceSkillMutationResult> {
       assertActiveGeneration();
+      const { deleteWorkspaceSkill, WorkspaceSkillManagementError } =
+        await import('../workspace-skill-management.js');
       const normalizedName = requestedSkillName.trim().toLowerCase();
       const exactName = requestedSkillName.trim();
       if (opts?.refreshRuntime === false) invalidateWorkspaceSkillsInventory();
@@ -1740,6 +1831,7 @@ export function createDaemonWorkspaceService(
             `qwen serve: daemon reload failed: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
+        voiceStatusCache.invalidate();
       }
       assertActiveGeneration();
 
@@ -1854,6 +1946,7 @@ export function createDaemonWorkspaceService(
             'qwen serve: model-provider parent environment sync failed',
           );
         }
+        voiceStatusCache.invalidate();
       }
       assertActiveGeneration();
 

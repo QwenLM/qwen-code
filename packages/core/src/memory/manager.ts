@@ -924,7 +924,10 @@ export class MemoryManager {
     // opted-out corpus must not pay for forked agents that enrich metadata
     // nothing will ever read. Checked before the pressure probe so a disabled
     // feature reports why it is off rather than an incidental skip reason.
-    if (!params.config.getStructuredMemoryRecallEnabled()) {
+    if (
+      params.config.getManagedAutoMemoryEnabled?.() === false ||
+      !params.config.getStructuredMemoryRecallEnabled()
+    ) {
       return { status: 'skipped', skippedReason: 'disabled' };
     }
     if (this.isUnderMemoryPressure(params.config)) {
@@ -1195,6 +1198,16 @@ export class MemoryManager {
   ): Promise<
     ReturnType<typeof runAutoMemoryExtract> extends Promise<infer T> ? T : never
   > {
+    if (params.config?.getManagedAutoMemoryEnabled?.() === false) {
+      return {
+        touchedTopics: [],
+        skippedReason: 'disabled' as const,
+        cursor: {
+          sessionId: params.sessionId,
+          updatedAt: (params.now ?? new Date()).toISOString(),
+        },
+      } as never;
+    }
     const owner =
       params.projectMemoryOwner ?? params.config?.getProjectMemoryOwner?.();
     if (owner) params = { ...params, projectMemoryOwner: owner };

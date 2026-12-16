@@ -999,6 +999,8 @@ describe('Session', () => {
           status: 'completed',
           kind: 'workflow',
         }),
+        undefined,
+        true,
       ),
     );
     await vi.waitFor(() =>

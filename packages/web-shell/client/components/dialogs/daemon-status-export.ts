@@ -9,7 +9,50 @@ import type {
   DaemonStatusReportIssue,
   DaemonStatusReportLevel,
 } from '@qwen-code/sdk/daemon';
+import type { DiskFreshnessState } from './daemon-disk-copy';
+import {
+  ENGLISH_FRESHNESS_LABELS,
+  formatDiskCarriedAgeClause,
+  formatDiskInodeAgeClause,
+  getDiskFreshness,
+} from './daemon-disk-copy';
 import { isFullReportFresher } from './daemon-status-format';
+
+/**
+ * Freshness suffix for the export's `Level:` line. Exhaustive over the state
+ * union with no `default`, like the card's `freshnessLine`: a new kind must be
+ * a compile error here too, not a silently missing qualifier. Renders from the
+ * classifier's own instants and the shared English phrases, so the export and
+ * the card cannot drift to two spellings or two derivations of the same time.
+ * `complete` is a deliberate no-suffix arm; `pending` is intercepted by the
+ * caller, which composes its own `not yet sampled` line from the same state.
+ */
+function diskFreshnessSuffix(state: DiskFreshnessState): string {
+  const l = ENGLISH_FRESHNESS_LABELS;
+  switch (state.kind) {
+    case 'stalled':
+      return ` (${l.noReadingSince(state.at)}; ${l.lastAttempt(state.attempt)})`;
+    case 'stalledPartial':
+      return ` (${l.partial}; ${l.noReadingSince(state.at)}; ${l.lastAttempt(state.attempt)})`;
+    case 'partial':
+      // A first partial tick that did stamp its mount has a reading time the
+      // client holds; omitting it would drop evidence the card prints. Older
+      // daemons omit per-mount stamps and keep the bare qualifier.
+      return state.at
+        ? ` (${l.partial}; sampled ${state.at})`
+        : ` (${l.partial})`;
+    case 'partialAfterComplete':
+      // A mount re-read after the last complete sample carries a reading time
+      // the card prints, and its own row gets no carried-age clause because
+      // its stamp equals the tick, so the header is the only place it appears.
+      return ` (sampled ${state.at}; ${l.lastComplete(state.lastComplete)})`;
+    case 'complete':
+      return '';
+    case 'pending':
+      // Unreachable from this caller: it renders `not yet sampled` itself.
+      return '';
+  }
+}
 
 export interface DaemonDiagnosticsExportInput {
   /** Active live summary report (or full fallback when summary is missing). */
@@ -625,30 +668,47 @@ export function formatDaemonDiagnosticsSummary({
     lines.push('', 'Disk space:');
     if (!diskSpace.enabled) {
       lines.push('  disabled');
-    } else if (diskSpace.sampledAtMs === 0) {
-      // The monitor publishes `level: 'ok', mounts: []` before its first sample
-      // lands; that is not a measured host with no mounts.
-      lines.push('  Level: not yet sampled');
     } else {
-      lines.push(
-        `  Level: ${diskSpace.level} | mounts=${diskSpace.mounts.length}`,
-      );
-      for (const mount of diskSpace.mounts.slice(0, 6)) {
-        const freeText =
-          mount.freeBytes !== null && mount.totalBytes !== null
-            ? `${formatBytes(mount.freeBytes)} / ${formatBytes(mount.totalBytes)}`
-            : 'n/a';
-        // A mount flagged `inodes` / `both` trips on inode exhaustion, so the
-        // byte figures alone do not explain the warning.
-        const inodeText =
-          mount.freeInodes !== null &&
-          mount.totalInodes !== null &&
-          mount.freeInodeRatio !== null
-            ? `, inodes=${mount.freeInodes}/${mount.totalInodes} (${(mount.freeInodeRatio * 100).toFixed(1)}%)`
-            : '';
+      // One authority for "how current is this snapshot": the same classifier
+      // the card renders from decides pending too, so a change to its pending
+      // predicate cannot leave this export classifying the snapshot differently.
+      const { state, tickAtMs } = getDiskFreshness(diskSpace);
+      if (state.kind === 'pending') {
+        // The monitor publishes `level: 'ok', mounts: []` before its first sample
+        // lands; that is not a measured host with no mounts. A monitor broken
+        // since boot still reports its attempts, so it cannot read like a fresh one.
         lines.push(
-          `  - ${redactDiagnosticText(mount.probePath)} [${mount.level}]: free=${freeText}${inodeText}${mount.reason ? ` (${mount.reason})` : ''}`,
+          state.attempt
+            ? `  Level: not yet sampled (${ENGLISH_FRESHNESS_LABELS.lastAttempt(state.attempt)})`
+            : '  Level: not yet sampled',
         );
+      } else {
+        // A tick that carried every device must not export as a freshly sampled
+        // one, and a host that never completed a sample keeps its partial
+        // qualifier when it stalls.
+        const partialSuffix = diskFreshnessSuffix(state);
+        lines.push(
+          `  Level: ${diskSpace.level} | mounts=${diskSpace.mounts.length}${partialSuffix}`,
+        );
+        for (const mount of diskSpace.mounts.slice(0, 6)) {
+          const freeText =
+            mount.freeBytes !== null && mount.totalBytes !== null
+              ? `${formatBytes(mount.freeBytes)} / ${formatBytes(mount.totalBytes)}`
+              : 'n/a';
+          // A mount flagged `inodes` / `both` trips on inode exhaustion, so the
+          // byte figures alone do not explain the warning.
+          const inodeAge = formatDiskInodeAgeClause(mount);
+          const inodeText =
+            mount.freeInodes !== null &&
+            mount.totalInodes !== null &&
+            mount.freeInodeRatio !== null
+              ? `, inodes=${mount.freeInodes}/${mount.totalInodes} (${(mount.freeInodeRatio * 100).toFixed(1)}%)${inodeAge}`
+              : '';
+          const carriedAge = formatDiskCarriedAgeClause(mount, tickAtMs);
+          lines.push(
+            `  - ${redactDiagnosticText(mount.probePath)} [${mount.level}]${carriedAge}: free=${freeText}${inodeText}${mount.reason ? ` (${mount.reason})` : ''}`,
+          );
+        }
       }
     }
   }

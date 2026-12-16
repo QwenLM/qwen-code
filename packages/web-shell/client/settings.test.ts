@@ -172,8 +172,10 @@ describe('settings presentation aliases', () => {
     );
     for (const id of [
       'builtin:chat-width',
+      'builtin:care-mode',
       'builtin:arrow-key-history',
       'builtin:browser-notifications',
+      'builtin:read-aloud',
       'builtin:live-setup',
       'builtin:local-control',
       'builtin:connections',
@@ -266,6 +268,7 @@ describe('settings presentation aliases', () => {
       'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
       'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
       'setting:fast-model': 'fastModel',
+      'setting:compaction-model': 'compactionModel',
       'setting:advisor-model': 'advisorModel',
       'setting:advisor-session-call-limit': 'advisorMaxUses',
       'setting:vision-model': 'visionModel',

@@ -15,7 +15,7 @@ import type {
   WorkflowSnapshot,
   WorkflowTask,
 } from '@qwen-code/qwen-code-core';
-import { snapshotArgsUnavailable } from '@qwen-code/qwen-code-core';
+import { snapshotArgsUnavailable } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
 import {
   buildSessionAgentsStatus,
   buildSessionTasksStatus,
@@ -546,6 +546,62 @@ describe('buildSessionTasksStatus monitor correlation', () => {
     } as MonitorTask);
 
     expect(task.toolUseId).toBe('monitor-call-1');
+    expect('recentEvents' in task).toBe(false);
+  });
+
+  it('forwards monitor maxEvents, idleTimeoutMs, cwd, and copies non-empty recentEvents', () => {
+    const sourceEvents = [
+      { at: 1_100, line: 'build started' },
+      { at: 1_500, line: 'build passed' },
+    ];
+    const task = serializedMonitor({
+      kind: 'monitor',
+      id: 'mon_meta',
+      monitorId: 'mon_meta',
+      description: 'watch CI',
+      status: 'running',
+      startTime: 1_000,
+      abortController: new AbortController(),
+      outputFile: '/tmp/mon-meta.log',
+      outputOffset: 0,
+      notified: false,
+      command: 'gh run watch',
+      cwd: '/repo/project',
+      eventCount: 2,
+      lastEventTime: 1_500,
+      maxEvents: 100,
+      idleTimeoutMs: 300_000,
+      droppedLines: 0,
+      recentEvents: sourceEvents,
+    });
+
+    expect(task.cwd).toBe('/repo/project');
+    expect(task.maxEvents).toBe(100);
+    expect(task.idleTimeoutMs).toBe(300_000);
+    expect(task.recentEvents).toEqual(sourceEvents);
+    sourceEvents.push({ at: 1_900, line: 'mutated' });
+    expect(task.recentEvents).toHaveLength(2);
+
+    const empty = serializedMonitor({
+      kind: 'monitor',
+      id: 'mon_empty',
+      monitorId: 'mon_empty',
+      description: 'quiet monitor',
+      status: 'running',
+      startTime: 1_000,
+      abortController: new AbortController(),
+      outputFile: '/tmp/mon-empty.log',
+      outputOffset: 0,
+      notified: false,
+      command: 'tail -f empty.log',
+      eventCount: 0,
+      lastEventTime: 0,
+      maxEvents: 50,
+      idleTimeoutMs: 60_000,
+      droppedLines: 0,
+      recentEvents: [],
+    });
+    expect('recentEvents' in empty).toBe(false);
   });
 });
 

@@ -8,7 +8,7 @@ the split of the argument parser out of `packages/cli/src/config/config.ts`
 (#19477); the package with its first module (#19498); nine modules of
 `runtime/` (#19537); the settings layer's references to the terminal UI cut
 (#19774). In progress: block L, moving leaf modules in batches, and block T,
-whose package (#19822) holds fifteen modules of the settings layer, moved
+whose package (#19822) holds thirty-three modules of the settings layer, moved
 leaves first, with the layer's defaults and file bytes pinned by tests
 (#19932). The rest is proposed.
 
@@ -173,6 +173,15 @@ cut along that line:
   passes. The pull request that moves a module updates its mocks.
 - Function bodies move unchanged; a fix found on the way goes in a pull request
   of its own first.
+- A module that finds files from its own location moves unchanged only if the
+  paths it finds stay the same from the package in every launch mode. In the
+  bundle, `resolveBundleDir` gives `dist/` for code in `dist/` and
+  `dist/chunks/` alike; from source and from a compiled workspace it gives the
+  module's own directory, which the move changes. `config/mem0-settings.ts`
+  moves unchanged: from there it finds the Mem0 runtime through a marker at the
+  repository root, and its interpreter is `process.execPath` from both places.
+  A module that reads the nearest `package.json`, as `utils/package.ts` does,
+  would read the new package's manifest, so it does not move unchanged.
 - No collecting entry point under `packages/serve/src/support`, so the static
   closure of the serve fast path does not grow.
 - Moved code and its tests import core from the module that defines a symbol,
