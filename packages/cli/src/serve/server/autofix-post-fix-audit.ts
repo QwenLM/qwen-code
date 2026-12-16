@@ -1078,17 +1078,15 @@ export class AutofixPostFixAuditPipeline {
     if (!this.config.enabled || this.disposed) return;
     this.cancelForPr(input.prKey, 'superseded_by_repair');
     const prev = this.states.get(input.prKey);
-    // Preserve cumulative totalRounds across repeated non-audit repair
-    // dispatches on the same head (phase moves to 'idle' after the first
-    // dispatch) so maxAuditRounds cannot be bypassed.
+    // Preserve cumulative totalRounds across any unfinished audit cycle
+    // regardless of whether the repair moves to a new head, so maxAuditRounds
+    // cannot be bypassed by a co-occurring non-audit repair dispatch.
     const sameUnfinishedCycle =
       prev !== undefined &&
-      input.preFixHeadSha !== undefined &&
-      prev.targetHeadSha === input.preFixHeadSha &&
       (prev.phase === 'findings_queued' ||
         prev.phase === 'open_ended' ||
         prev.phase === 'adversarial' ||
-        prev.phase === 'idle');
+        (prev.phase === 'idle' && prev.totalRounds > 0));
     const next: PrWatchAuditState = {
       phase: 'idle',
       ...(input.preFixHeadSha ? { targetHeadSha: input.preFixHeadSha } : {}),
@@ -1337,9 +1335,6 @@ export class AutofixPostFixAuditPipeline {
       resolveDone,
     };
 
-    // Drop any superseded queued job for this PR before scheduling the new head.
-    this.discardQueuedJob(input.prKey);
-
     // Supersede an active audit on an older head SHA by queueing the newer head
     // and aborting the stale active run so it releases its slot into the new job.
     const existingActive = this.active.get(input.prKey);
@@ -1379,15 +1374,6 @@ export class AutofixPostFixAuditPipeline {
       queued: true,
     });
     return { status: 'queued', done };
-  }
-
-  private discardQueuedJob(prKey: string): void {
-    const existing = this.queuedByKey.get(prKey);
-    if (!existing) return;
-    this.queuedByKey.delete(prKey);
-    const index = this.queuedOrder.indexOf(prKey);
-    if (index >= 0) this.queuedOrder.splice(index, 1);
-    existing.resolveDone();
   }
 
   private replaceQueuedJob(job: ScheduledAuditJob): void {

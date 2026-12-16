@@ -668,7 +668,7 @@ describe('AutofixPostFixAuditPipeline', () => {
     expect(pipeline.getSnapshot().queuedCount).toBe(0);
   });
 
-  it('discards a superseded queued job when a newer head schedules for the same PR', async () => {
+  it('replaces a queued job in place so multi-PR queue order stays FIFO', async () => {
     const runtime = makeRuntime();
     const seen: Array<{ pr: string; head: string }> = [];
     const resolvers: Array<() => void> = [];
@@ -693,53 +693,132 @@ describe('AutofixPostFixAuditPipeline', () => {
     });
     const pr2 = { host: 'github.com', repo: 'QwenLM/qwen-code', number: 2 };
     const pr2Key = 'github.com/qwenlm/qwen-code#2';
+    const pr3 = { host: 'github.com', repo: 'QwenLM/qwen-code', number: 3 };
+    const pr3Key = 'github.com/qwenlm/qwen-code#3';
     pipeline.recordRepairDispatched({
       prKey: PR_KEY,
       identity: PR_IDENTITY,
       preFixHeadSha: HEAD_1,
     });
     expect(observeHead(pipeline, HEAD_2).status).toBe('started');
-    // Queue PR #2 on HEAD_1 while capacity is full, then supersede it with HEAD_2.
+
     pipeline.recordRepairDispatched({
       prKey: pr2Key,
       identity: pr2,
       preFixHeadSha: HEAD_1,
     });
-    const firstQueue = pipeline.observePrState({
-      prKey: pr2Key,
-      state: makeWatchState({ pr: pr2, headSha: HEAD_2 }),
-      recipient: {
-        ...DEFAULT_RECIPIENT,
-        sessionId: 'sess-2',
-        url: 'https://github.com/QwenLM/qwen-code/pull/2',
-      },
-      hasActionableIssue: false,
+    const pr2Recipient = {
+      ...DEFAULT_RECIPIENT,
+      sessionId: 'sess-2',
+      url: 'https://github.com/QwenLM/qwen-code/pull/2',
+    };
+    expect(
+      pipeline.observePrState({
+        prKey: pr2Key,
+        state: makeWatchState({ pr: pr2, headSha: HEAD_2 }),
+        recipient: pr2Recipient,
+        hasActionableIssue: false,
+      }).status,
+    ).toBe('queued');
+    pipeline.recordRepairDispatched({
+      prKey: pr3Key,
+      identity: pr3,
+      preFixHeadSha: HEAD_1,
     });
-    expect(firstQueue.status).toBe('queued');
-    const secondQueue = pipeline.observePrState({
-      prKey: pr2Key,
-      state: makeWatchState({ pr: pr2, headSha: HEAD_3 }),
-      recipient: {
-        ...DEFAULT_RECIPIENT,
-        sessionId: 'sess-2',
-        url: 'https://github.com/QwenLM/qwen-code/pull/2',
-      },
-      hasActionableIssue: false,
-    });
-    expect(secondQueue.status).toBe('queued');
-    expect(pipeline.getSnapshot().queuedCount).toBe(1);
+    expect(
+      pipeline.observePrState({
+        prKey: pr3Key,
+        state: makeWatchState({ pr: pr3, headSha: HEAD_2 }),
+        recipient: {
+          ...DEFAULT_RECIPIENT,
+          sessionId: 'sess-3',
+          url: 'https://github.com/QwenLM/qwen-code/pull/3',
+        },
+        hasActionableIssue: false,
+      }).status,
+    ).toBe('queued');
+    // Superseding PR #2's head updates its queue entry in place (stays first).
+    expect(
+      pipeline.observePrState({
+        prKey: pr2Key,
+        state: makeWatchState({ pr: pr2, headSha: HEAD_3 }),
+        recipient: pr2Recipient,
+        hasActionableIssue: false,
+      }).status,
+    ).toBe('queued');
+    expect(pipeline.getSnapshot().queuedPrKeys).toEqual([pr2Key, pr3Key]);
 
-    // Release PR #1; PR #2 must run only once with the newer HEAD_3.
+    // Drain: PR #1, then PR #2 (new head), then PR #3 (original head).
+    while (resolvers.length < 1) await new Promise((r) => setTimeout(r, 5));
+    resolvers.shift()!();
     while (resolvers.length < 1) await new Promise((r) => setTimeout(r, 5));
     resolvers.shift()!();
     while (resolvers.length < 1) await new Promise((r) => setTimeout(r, 5));
     resolvers.shift()!();
     await pipeline.waitForIdle();
 
-    expect(seen.filter((entry) => entry.pr === pr2Key)).toEqual([
+    expect(seen).toEqual([
+      { pr: PR_KEY, head: HEAD_2 },
       { pr: pr2Key, head: HEAD_3 },
+      { pr: pr3Key, head: HEAD_2 },
     ]);
-    expect(pipeline.getSnapshot().queuedCount).toBe(0);
+  });
+
+  it('preserves totalRounds across a new-head non-audit repair during an unfinished cycle', async () => {
+    const runtime = makeRuntime();
+    const fixRequests: AuditFindingsFixRequest[] = [];
+    const pipeline = new AutofixPostFixAuditPipeline({
+      config: makeAuditConfig({
+        maxAuditRounds: 2,
+        openEndedCleanRounds: 1,
+        adversarial: false,
+      }),
+      resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime }),
+      runReadOnlyAuditSession: async (req) => ({
+        outputText: makeFindingsOutput(req.headSha),
+      }),
+      onFindingsFixRequest: (req) => {
+        fixRequests.push(req);
+        return { accepted: true };
+      },
+    });
+
+    pipeline.recordRepairDispatched({
+      prKey: PR_KEY,
+      identity: PR_IDENTITY,
+      preFixHeadSha: HEAD_1,
+    });
+    observeHead(pipeline, HEAD_2);
+    await pipeline.waitForIdle();
+    expect(fixRequests).toHaveLength(1);
+    expect(pipeline.getAuditState(PR_KEY)).toMatchObject({
+      phase: 'findings_queued',
+      targetHeadSha: HEAD_2,
+      totalRounds: 1,
+    });
+
+    // Fix pushes HEAD_3 while a co-occurring CI/review repair dispatches on HEAD_3.
+    pipeline.recordRepairDispatched({
+      prKey: PR_KEY,
+      identity: PR_IDENTITY,
+      preFixHeadSha: HEAD_3,
+    });
+    expect(pipeline.getAuditState(PR_KEY)).toMatchObject({
+      phase: 'idle',
+      targetHeadSha: HEAD_3,
+      totalRounds: 1,
+    });
+
+    // Next green head runs audit round 2 -> hits maxAuditRounds=2 -> needs_human.
+    const head4 = '4444444444444444444444444444444444444444';
+    observeHead(pipeline, head4);
+    await pipeline.waitForIdle();
+    expect(fixRequests).toHaveLength(1);
+    expect(pipeline.getAuditState(PR_KEY)).toMatchObject({
+      phase: 'needs_human',
+      targetHeadSha: head4,
+      totalRounds: 2,
+    });
   });
 
   it('preserves cumulative totalRounds when a co-occurring CI repair runs on the same findings head', async () => {
@@ -1351,6 +1430,67 @@ describe('AutofixCentralDriver post-fix audit end-to-end integration', () => {
       expect(onDisk.state.audit?.phase).toBe('clean');
     }
 
+    driver.dispose();
+  });
+
+  it('blocks post-fix audit while a review_change delta is transiently refused and its cursor unremembered', async () => {
+    const runtime = makeRuntime();
+    const auditRuns = vi.fn(async () => ({
+      outputText: makeCleanOutput(HEAD_2),
+    }));
+    const driver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+        audit: makeAuditConfig({
+          openEndedCleanRounds: 1,
+          adversarial: false,
+        }),
+        configured: true,
+      },
+      resolveWorkspaceRuntime: () => ({ kind: 'ok', runtime }),
+      wakeDormant: false,
+      isSessionLive: () => false,
+      wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+      deliverPrompt: vi.fn(async () => ({ deduplicated: false })),
+      runReadOnlyAuditSession: auditRuns,
+    });
+    const recipient = {
+      sessionId: 'sess-review-delta',
+      workspaceCwd: WORKSPACE,
+      url: PR_URL,
+    };
+    // Tick 1 seeds the review cursor without starting any audit.
+    await driver.handlePrWatchState({
+      state: makeWatchState({
+        reviewDecision: 'approved',
+        unresolvedReviewThreads: 1,
+      }),
+      recipient,
+      pending: [],
+    });
+    // Tick 2 has an auditable open_ended state, but the review delta is
+    // transiently refused (session_dormant) so the audit must stay blocked.
+    const outcome = await driver.handlePrWatchState({
+      state: makeWatchState({
+        reviewDecision: 'changes_requested',
+        unresolvedReviewThreads: 2,
+        audit: {
+          phase: 'open_ended',
+          targetHeadSha: HEAD_2,
+          openEndedCleanRounds: 0,
+          totalRounds: 0,
+        },
+      }),
+      recipient,
+      pending: [],
+    });
+    expect(outcome.reviewTriggered).toBe(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(auditRuns).not.toHaveBeenCalled();
+    expect(driver.getAuditSnapshot().activeCount).toBe(0);
     driver.dispose();
   });
 });
