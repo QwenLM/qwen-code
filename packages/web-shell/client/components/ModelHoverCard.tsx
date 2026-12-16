@@ -93,7 +93,7 @@ export function getVisibleHostOverlayRect(
 }
 
 const VIEWPORT_PADDING = 8;
-const CARD_OFFSET = 8;
+const CARD_OFFSET = 4;
 
 export function ModelHoverCard({
   item,
@@ -245,9 +245,9 @@ export function ModelHoverCard({
               Math.min(hostRect.left, maxRight - cardWidth),
             );
             top =
-              hostRect.bottom + 6 + cardHeight <= maxBottom
-                ? hostRect.bottom + 6
-                : Math.max(minTop, hostRect.top - cardHeight - 6);
+              hostRect.bottom + 4 + cardHeight <= maxBottom
+                ? hostRect.bottom + 4
+                : Math.max(minTop, hostRect.top - cardHeight - 4);
           }
         } else if (!hostOnRight && preferredSide === 'left') {
           if (fitsRight) {
@@ -259,9 +259,9 @@ export function ModelHoverCard({
               Math.min(hostRect.left, maxRight - cardWidth),
             );
             top =
-              hostRect.bottom + 6 + cardHeight <= maxBottom
-                ? hostRect.bottom + 6
-                : Math.max(minTop, hostRect.top - cardHeight - 6);
+              hostRect.bottom + 4 + cardHeight <= maxBottom
+                ? hostRect.bottom + 4
+                : Math.max(minTop, hostRect.top - cardHeight - 4);
           }
         }
       }
