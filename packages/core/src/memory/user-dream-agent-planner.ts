@@ -12,6 +12,7 @@ import {
 import { terminateReasonMessage } from '../agents/runtime/terminate-reason.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
+  AUTO_MEMORY_ARCHIVE_DIRNAME,
   AUTO_MEMORY_INDEX_FILENAME,
   AUTO_MEMORY_PINNED_DIRNAME,
   getUserAutoMemoryRoot,
@@ -35,6 +36,7 @@ You may use only the supplied User Memory directory. Do not infer project-specif
 Rules:
 - Preserve accurate user preferences, background, responsibilities, and personal references.
 - Treat files under the top-level \`${AUTO_MEMORY_PINNED_DIRNAME}/\` directory as protected read-only records. Never modify, overwrite, rename, merge into, or delete them.
+- Leave the top-level \`${AUTO_MEMORY_ARCHIVE_DIRNAME}/\` directory out of consolidation; never modify, merge, or delete archived files.
 - Merge semantic duplicates into one complete canonical file.
 - Keep one independently retrievable fact, rule, preference, or reference per file.
 - Use description for what the memory says and usage_scenarios for future tasks where it would help.
@@ -85,6 +87,7 @@ export function buildUserConsolidationTaskPrompt(
     '- Every `dedupe` source and `split` source must also appear in `delete`; the runtime rejects the whole manifest otherwise.',
     '- Use an empty operations array for a plain stale-file deletion.',
     '- Never schedule or modify files under the top-level `pinned/` directory.',
+    `- Never schedule or modify files under the top-level \`${AUTO_MEMORY_ARCHIVE_DIRNAME}/\` directory.`,
     `- Never schedule \`${AUTO_MEMORY_INDEX_FILENAME}\`, the operations file, an absolute path, or a path outside User Memory.`,
     `- Do not edit \`${memoryRoot}/${AUTO_MEMORY_INDEX_FILENAME}\`; the runtime validates operations and rebuilds it.`,
     '',

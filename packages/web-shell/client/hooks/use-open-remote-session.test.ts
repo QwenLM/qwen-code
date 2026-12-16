@@ -344,4 +344,61 @@ describe('session links to a linked daemon', () => {
     );
     expect(open).not.toHaveBeenCalled();
   });
+
+  it('invokes beforeOpen only when a link resolves', async () => {
+    window.history.replaceState(null, '', `/?fanout=${encodeURIComponent(B)}`);
+    rememberRemoteConnection(B);
+    workspacesByOrigin.set(B, [
+      { id: 'ws-b', cwd: '/srv/b', workspaceGeneration: 'generation-b' },
+    ]);
+    const unavailable = listenForNotices();
+    const events: string[] = [];
+    const open = vi.fn(() => {
+      events.push('open');
+    });
+    let openRemote!: ReturnType<typeof useOpenRemoteSession>;
+    function Capture() {
+      openRemote = useOpenRemoteSession(open, closedPanel);
+      return null;
+    }
+    mountReact(
+      createElement(
+        I18nProvider,
+        { language: 'en' },
+        createElement(DaemonTargetProvider, null, createElement(Capture)),
+      ),
+    );
+    await act(async () =>
+      openRemote({ daemonLink: 'devbox', sessionId: 'child-1' }, false, {
+        beforeOpen: () => {
+          events.push('beforeOpen');
+        },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(unavailable).toHaveBeenCalledWith(
+        expect.stringContaining('"devbox"'),
+      ),
+    );
+    expect(events).toEqual([]);
+
+    await act(async () =>
+      openRemote(
+        {
+          daemonLink: 'devbox',
+          sessionId: 'child-1',
+          workspaceId: 'ws-b',
+          workspaceGeneration: 'generation-b',
+        },
+        false,
+        {
+          beforeOpen: () => {
+            events.push('beforeOpen');
+          },
+        },
+      ),
+    );
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    expect(events).toEqual(['beforeOpen', 'open']);
+  });
 });

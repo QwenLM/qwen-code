@@ -7,7 +7,7 @@
 import * as path from 'node:path';
 import { readSshWorkspace } from '../ssh-workspace-store.js';
 import { createSshWorkspaceFileSystemFactory } from '../fs/ssh-workspace-file-system.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import {
   canonicalizeWorkspace,
@@ -17,7 +17,7 @@ import {
 } from '../fs/index.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import type { WorkspaceGenerationGuard } from '../workspace-registry.js';
-import { isWithinRoot } from '../../config/path-comparison.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 
 const IDE_WORKSPACE_PATH_ENV_VAR = 'QWEN_CODE_IDE_WORKSPACE_PATH';
 const NEW_FILE_MODE_ENV_VAR = 'QWEN_SERVE_NEW_FILE_MODE';

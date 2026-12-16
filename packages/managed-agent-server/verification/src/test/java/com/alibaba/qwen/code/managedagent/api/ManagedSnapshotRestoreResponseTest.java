@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.api;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.RestoreHead;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedNativeJournalSnapshots;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedRecoveryImages;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
@@ -14,7 +15,7 @@ class ManagedSnapshotRestoreResponseTest {
     @Test
     void absentSnapshotPreservesTheExactLegacyHeadShape() throws Exception {
         var head = head();
-        var response = new ManagedSessionStoreController.RestoreResponse(head, null);
+        var response = new ManagedSessionStoreController.RestoreResponse(head, null, null);
         assertThat(json.readTree(json.writeValueAsBytes(response)))
                 .isEqualTo(json.readTree(json.writeValueAsBytes(head)));
     }
@@ -26,10 +27,21 @@ class ManagedSnapshotRestoreResponseTest {
                 0, null, 1, 0, "a".repeat(64));
         var descriptor = new ManagedNativeJournalSnapshots.Descriptor(manifest,
                 new ToolResultResourceRef("manifest", "managed-native-journal-snapshot", 1, 100, "b".repeat(64)), false);
-        var response = json.readTree(json.writeValueAsBytes(new ManagedSessionStoreController.RestoreResponse(head(), descriptor)));
+        var response = json.readTree(json.writeValueAsBytes(new ManagedSessionStoreController.RestoreResponse(head(), descriptor, null)));
         assertThat(response.path("nativeSnapshot").path("snapshot").path("snapshotId").asText()).isEqualTo("snapshot");
         assertThat(response.has("head")).isFalse();
         ((com.fasterxml.jackson.databind.node.ObjectNode) response).remove("nativeSnapshot");
+        assertThat(response).isEqualTo(json.readTree(json.writeValueAsBytes(head())));
+    }
+
+    @Test
+    void recoveryImageIsAnOptionalSiblingOfTheOriginalHeadFields() throws Exception {
+        var image = new ManagedRecoveryImages.Descriptor("image", "qwen-managed-recovery-image", 1, 1, 0,
+                "a".repeat(64), 0, null, 10, "b".repeat(64));
+        var response = json.readTree(json.writeValueAsBytes(
+                new ManagedSessionStoreController.RestoreResponse(head(), null, image)));
+        assertThat(response.path("recoveryImage").path("imageId").asText()).isEqualTo("image");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) response).remove("recoveryImage");
         assertThat(response).isEqualTo(json.readTree(json.writeValueAsBytes(head())));
     }
 

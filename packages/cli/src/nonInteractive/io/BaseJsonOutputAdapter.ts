@@ -67,6 +67,7 @@ export interface MessageState {
  */
 export interface ResultOptions {
   readonly isError: boolean;
+  readonly terminalReason?: string;
   readonly errorMessage?: string;
   /** Foreground answer text to preserve on stdout for a text-mode truncation. */
   readonly partialText?: string;
@@ -711,6 +712,18 @@ export abstract class BaseJsonOutputAdapter {
         this.appendText(state, errorText, null);
         break;
       }
+      case LlmEventType.ChatCompressed:
+        if (event.value?.triggerReason === 'repetitive_tool_calls') {
+          this.emitSystemMessage('chat_compressed', {
+            triggerReason: event.value.triggerReason,
+            originalTokenCount: event.value.originalTokenCount,
+            newTokenCount: event.value.newTokenCount,
+            originalTokenCountIsEstimated:
+              event.value.originalTokenCountIsEstimated,
+            newTokenCountIsEstimated: event.value.newTokenCountIsEstimated,
+          });
+        }
+        break;
       case LlmEventType.ModelFallback:
         // Surface model fallback transitions so non-interactive consumers
         // (CI pipelines, SDK clients) can observe capacity-driven model
@@ -1268,6 +1281,9 @@ export abstract class BaseJsonOutputAdapter {
 
     const baseUuid = randomUUID();
     const baseSessionId = this.getSessionId();
+    const terminal = options.terminalReason
+      ? { terminal_reason: options.terminalReason }
+      : {};
 
     if (options.isError) {
       const errorMessage = options.errorMessage ?? 'Unknown error';
@@ -1279,6 +1295,7 @@ export abstract class BaseJsonOutputAdapter {
         uuid: baseUuid,
         session_id: baseSessionId,
         is_error: true,
+        ...terminal,
         duration_ms: options.durationMs,
         duration_api_ms: options.apiDurationMs,
         num_turns: options.numTurns,
@@ -1315,6 +1332,7 @@ export abstract class BaseJsonOutputAdapter {
         uuid: baseUuid,
         session_id: baseSessionId,
         is_error: false,
+        ...terminal,
         duration_ms: options.durationMs,
         duration_api_ms: options.apiDurationMs,
         num_turns: options.numTurns,

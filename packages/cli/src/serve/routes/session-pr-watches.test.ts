@@ -675,4 +675,53 @@ describe('collectActivePrWatches', () => {
     mocks.readCronTasks.mockRejectedValue(new Error('Malformed JSON'));
     expect(await collectActivePrWatches('/ws')).toBeUndefined();
   });
+
+  describe('confirmed non-Git listings', () => {
+    it('returns an empty map when the listing reports reason not-a-repository', async () => {
+      mocks.listAutofixPrWatches.mockResolvedValue({
+        v: 1,
+        available: false,
+        watches: [],
+        reason: 'not-a-repository',
+      });
+      expect(await collectActivePrWatches('/ws')).toEqual(new Map());
+    });
+
+    it('still inspects verify-pr cron tasks for a confirmed non-Git listing and fails open on cron/unreadable errors', async () => {
+      mocks.listAutofixPrWatches.mockResolvedValue({
+        v: 1,
+        available: false,
+        watches: [],
+        reason: 'not-a-repository',
+      });
+      mocks.readCronTasks.mockResolvedValue([cronTask()]);
+      const watches = await collectActivePrWatches('/ws');
+      expect(watches?.get(SESSION)).toEqual(
+        new Set(['github.com/acme/widgets#42']),
+      );
+
+      mocks.readCronTasks.mockRejectedValueOnce(new Error('Malformed JSON'));
+      expect(await collectActivePrWatches('/ws')).toBeUndefined();
+
+      mocks.readCronTasks.mockResolvedValueOnce([]);
+      mocks.listAutofixPrWatches.mockResolvedValueOnce({
+        v: 1,
+        available: false,
+        watches: [],
+        reason: 'not-a-repository',
+        unreadable: [{ pr: 7, error: 'corrupt' }],
+      });
+      expect(await collectActivePrWatches('/ws')).toBeUndefined();
+    });
+
+    it('stays fail-open when available is false without reason not-a-repository', async () => {
+      mocks.listAutofixPrWatches.mockResolvedValue({
+        v: 1,
+        available: false,
+        watches: [],
+      });
+      mocks.readCronTasks.mockResolvedValue([cronTask()]);
+      expect(await collectActivePrWatches('/ws')).toBeUndefined();
+    });
+  });
 });

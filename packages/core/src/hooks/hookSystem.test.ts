@@ -124,6 +124,7 @@ describe('HookSystem', () => {
     mockHookRunner = {
       executeHooksSequential: vi.fn(),
       executeHooksParallel: vi.fn(),
+      getCircuitBreaker: vi.fn().mockReturnValue({ reset: vi.fn() }),
       resetMissingCommandWarnings: vi.fn(),
     } as unknown as HookRunner;
 
@@ -186,6 +187,69 @@ describe('HookSystem', () => {
     return Reflect.apply(hookSystem[method], hookSystem, args);
   };
   afterEach(() => vi.restoreAllMocks());
+
+  describe('SessionStart outputs', () => {
+    const titled: HookOutput = {
+      hookSpecificOutput: { hookEventName: 'SessionStart', sessionTitle: 'T' },
+    };
+    let recordCustomTitle: Mock;
+    beforeEach(() => {
+      recordCustomTitle = vi.fn();
+      Object.assign(mockConfig, {
+        getChatRecordingService: () => ({ recordCustomTitle }),
+      });
+    });
+
+    it('applies the hook outputs to the session they started', async () => {
+      await fire('fireSessionStartEvent', [SessionStartSource.Startup, 'm'], {
+        ...aggregated(),
+        allOutputs: [titled],
+      });
+      expect(recordCustomTitle).toHaveBeenCalledWith('T', 'manual');
+    });
+
+    it('drops the outputs when another session started meanwhile', async () => {
+      vi.mocked(mockHookEventHandler.fireSessionStartEvent).mockImplementation(
+        async () => {
+          vi.mocked(mockConfig.getSessionId).mockReturnValue('next-session');
+          return { ...aggregated(), allOutputs: [titled] };
+        },
+      );
+      await hookSystem.fireSessionStartEvent(SessionStartSource.Startup, 'm');
+      expect(recordCustomTitle).not.toHaveBeenCalled();
+    });
+
+    it('records the title in its session when another starts during the watcher update', async () => {
+      const nextSessionTitle = vi.fn();
+      Object.assign(mockConfig, {
+        getChatRecordingService: () => ({
+          recordCustomTitle:
+            mockConfig.getSessionId() === 'next-session'
+              ? nextSessionTitle
+              : recordCustomTitle,
+        }),
+      });
+      vi.mocked(mockHookRegistry.getHooksForEvent).mockReturnValue([
+        { ...registryEntry(HookEventName.FileChanged), matcher: '.env' },
+      ]);
+      vi.mocked(FileChangedWatcher).mockImplementation(
+        () =>
+          ({
+            setPaths: vi.fn(async () => {
+              vi.mocked(mockConfig.getSessionId).mockReturnValue(
+                'next-session',
+              );
+            }),
+          }) as unknown as FileChangedWatcher,
+      );
+      await fire('fireSessionStartEvent', [SessionStartSource.Startup, 'm'], {
+        ...aggregated(),
+        allOutputs: [titled],
+      });
+      expect(recordCustomTitle).toHaveBeenCalledWith('T', 'manual');
+      expect(nextSessionTitle).not.toHaveBeenCalled();
+    });
+  });
 
   describe('FileChanged registration', () => {
     const watchOutput = (watchPaths: unknown): HookOutput => ({

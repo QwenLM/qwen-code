@@ -1,7 +1,11 @@
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionListPageOptions,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import { sessionMatchesGitQuery } from './sessionSearch';
 
 export type ArchivedSessionSort =
+  | 'archivedAt'
   | 'updatedAt'
   | 'lastUserPromptAt'
   | 'createdAt'
@@ -15,9 +19,26 @@ export type ArchivedConversationType =
   | 'cloud';
 
 export type ArchivedTimestampKind =
+  | 'archivedAt'
   | 'updatedAt'
   | 'lastUserPromptAt'
   | 'createdAt';
+
+export const ARCHIVED_TIMESTAMP_LABEL_KEYS: Record<
+  ArchivedTimestampKind,
+  string
+> = {
+  archivedAt: 'sidebar.archivedAtLabel',
+  updatedAt: 'sidebar.updatedAtLabel',
+  createdAt: 'sidebar.createdAtLabel',
+  lastUserPromptAt: 'sidebar.lastQuestionAtLabel',
+};
+
+export interface ArchivedSortCapabilities {
+  questionSortSupported: boolean;
+  createdAtSortSupported?: boolean;
+  archivedAtSortSupported?: boolean;
+}
 
 const ARCHIVED_SORT_STORAGE_PREFIX = 'web-shell:archived-session-sort:';
 
@@ -25,6 +46,7 @@ function isArchivedSessionSort(
   value: string | null,
 ): value is ArchivedSessionSort {
   return (
+    value === 'archivedAt' ||
     value === 'updatedAt' ||
     value === 'lastUserPromptAt' ||
     value === 'createdAt' ||
@@ -32,13 +54,39 @@ function isArchivedSessionSort(
   );
 }
 
-export function readArchivedSessionSort(host: string): ArchivedSessionSort {
+export function readStoredArchivedSessionSort(
+  host: string,
+): ArchivedSessionSort | undefined {
   try {
     const raw = localStorage.getItem(`${ARCHIVED_SORT_STORAGE_PREFIX}${host}`);
-    return isArchivedSessionSort(raw) ? raw : 'updatedAt';
+    return isArchivedSessionSort(raw) ? raw : undefined;
   } catch {
+    return undefined;
+  }
+}
+
+export function readArchivedSessionSort(host: string): ArchivedSessionSort {
+  return readStoredArchivedSessionSort(host) ?? 'updatedAt';
+}
+
+export function resolveEffectiveArchivedSort(
+  stored: ArchivedSessionSort | undefined,
+  capabilities: Pick<
+    ArchivedSortCapabilities,
+    'archivedAtSortSupported' | 'questionSortSupported'
+  >,
+): ArchivedSessionSort {
+  const archivedAtSortSupported = Boolean(capabilities.archivedAtSortSupported);
+  if (stored === undefined) {
+    return archivedAtSortSupported ? 'archivedAt' : 'updatedAt';
+  }
+  if (stored === 'archivedAt' && !archivedAtSortSupported) {
     return 'updatedAt';
   }
+  if (stored === 'lastUserPromptAt' && !capabilities.questionSortSupported) {
+    return 'updatedAt';
+  }
+  return stored;
 }
 
 export function writeArchivedSessionSort(
@@ -54,8 +102,36 @@ export function writeArchivedSessionSort(
 
 export function toServerArchivedSortBy(
   sort: ArchivedSessionSort,
-  questionSortSupported: boolean,
-): 'updatedAt' | 'lastUserPromptAt' | undefined {
+  capabilities: boolean | ArchivedSortCapabilities,
+): DaemonSessionListPageOptions['sortBy'] | undefined {
+  const {
+    questionSortSupported,
+    createdAtSortSupported = false,
+    archivedAtSortSupported = false,
+  } = typeof capabilities === 'boolean'
+    ? { questionSortSupported: capabilities }
+    : capabilities;
+  if (sort === 'archivedAt') {
+    return archivedAtSortSupported
+      ? 'archivedAt'
+      : questionSortSupported
+        ? 'updatedAt'
+        : undefined;
+  }
+  if (sort === 'alphabetical') {
+    return archivedAtSortSupported
+      ? 'alphabetical'
+      : questionSortSupported
+        ? 'updatedAt'
+        : undefined;
+  }
+  if (sort === 'createdAt') {
+    return createdAtSortSupported
+      ? 'createdAt'
+      : questionSortSupported
+        ? 'updatedAt'
+        : undefined;
+  }
   if (!questionSortSupported) return undefined;
   return sort === 'lastUserPromptAt' ? 'lastUserPromptAt' : 'updatedAt';
 }
@@ -74,21 +150,27 @@ export function resolveArchivedSessionTimestamp(
     iso: string | undefined;
     kind: ArchivedTimestampKind;
   }> =
-    sort === 'lastUserPromptAt'
+    sort === 'archivedAt'
       ? [
-          { iso: session.lastUserPromptAt, kind: 'lastUserPromptAt' },
+          { iso: session.archivedAt, kind: 'archivedAt' },
           { iso: session.updatedAt, kind: 'updatedAt' },
           { iso: session.createdAt, kind: 'createdAt' },
         ]
-      : sort === 'createdAt'
+      : sort === 'lastUserPromptAt'
         ? [
-            { iso: session.createdAt, kind: 'createdAt' },
+            { iso: session.lastUserPromptAt, kind: 'lastUserPromptAt' },
             { iso: session.updatedAt, kind: 'updatedAt' },
+            { iso: session.createdAt, kind: 'createdAt' },
           ]
-        : [
-            { iso: session.updatedAt, kind: 'updatedAt' },
-            { iso: session.createdAt, kind: 'createdAt' },
-          ];
+        : sort === 'createdAt'
+          ? [
+              { iso: session.createdAt, kind: 'createdAt' },
+              { iso: session.updatedAt, kind: 'updatedAt' },
+            ]
+          : [
+              { iso: session.updatedAt, kind: 'updatedAt' },
+              { iso: session.createdAt, kind: 'createdAt' },
+            ];
   for (const candidate of candidates) {
     if (candidate.iso && parseTimestampMs(candidate.iso) !== undefined) {
       return { iso: candidate.iso, kind: candidate.kind };
@@ -147,6 +229,14 @@ export function compareArchivedSessions(
     );
     if (byCreated !== 0) return byCreated;
     return a.sessionId.localeCompare(b.sessionId);
+  }
+
+  if (sort === 'archivedAt') {
+    const byArchived = compareDescOptional(
+      parseTimestampMs(a.archivedAt),
+      parseTimestampMs(b.archivedAt),
+    );
+    if (byArchived !== 0) return byArchived;
   }
 
   if (sort === 'lastUserPromptAt') {

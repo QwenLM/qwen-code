@@ -7,7 +7,6 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::thread;
 
 use crate::json::{
     a_advance_escape, a_decode_json_str, a_decode_json_str_cow_known, a_parse_u64_val, a_utf16_len, a_validate_utf8_char, is_js_whitespace, p_parse_object_members_with_stack, p_scan_number_strict, p_skip_ws, trim_ascii, write_json_str, write_opt_json_str,
@@ -25,6 +24,7 @@ use crate::platform::{file_dev_ino, find_next_newline_bounded, pread_at_unix};
     ))
 ))]
 use crate::platform::zero_byte_mask;
+use crate::thread_pool::parallel_workers;
 
 pub(crate) const DEFAULT_MAX_RETAINED_BYTES: usize = 128 * 1024 * 1024;
 const ARTIFACT_READ_BUF_SIZE: usize = 256 * 1024;
@@ -672,17 +672,6 @@ struct ArtifactPartitionResult {
     first_meta: Option<ArtifactFirstMeta>,
     stop: ArtifactPartitionStop,
     truncated: bool,
-}
-
-impl<'a> Drop for BatchWorkerGuard<'a> {
-    fn drop(&mut self) {
-        if self.held_bytes > 0 {
-            self.budget
-                .global_retained
-                .fetch_sub(self.held_bytes, Ordering::Relaxed);
-        }
-        self.budget.active_workers.fetch_sub(1, Ordering::Relaxed);
-    }
 }
 
 enum ParsedArtifactLine {
@@ -1652,31 +1641,30 @@ fn scan_artifact_single_file_mt_unix(
     let mut part_results: Vec<Option<ArtifactPartitionResult>> =
         (0..part_count).map(|_| None).collect();
     let results_mutex = Mutex::new(&mut part_results);
+    let next_part = AtomicUsize::new(0);
 
-    thread::scope(|s| {
-        for p in 0..part_count {
-            let p_start = boundaries[p];
-            let p_end = boundaries[p + 1];
-            let is_first = p == 0;
-            let res_ref = &results_mutex;
-            let shared_ref = &shared_retained;
-            s.spawn(move || {
-                let res = scan_artifact_partition_unix(
-                    file,
-                    p_start,
-                    p_end,
-                    is_first,
-                    expected_session_id,
-                    sid_u16,
-                    max_line_bytes,
-                    max_retained_bytes,
-                    shared_ref,
-                    stop,
-                );
-                let mut guard = res_ref.lock().unwrap();
-                guard[p] = Some(res);
-            });
+    parallel_workers(part_count, || loop {
+        let p = next_part.fetch_add(1, Ordering::Relaxed);
+        if p >= part_count {
+            break;
         }
+        let p_start = boundaries[p];
+        let p_end = boundaries[p + 1];
+        let is_first = p == 0;
+        let res = scan_artifact_partition_unix(
+            file,
+            p_start,
+            p_end,
+            is_first,
+            expected_session_id,
+            sid_u16,
+            max_line_bytes,
+            max_retained_bytes,
+            &shared_retained,
+            stop,
+        );
+        let mut guard = results_mutex.lock().unwrap();
+        guard[p] = Some(res);
     });
 
     // If partition 0 produced no records cleanly (e.g. leading blank lines), fall
@@ -2136,6 +2124,33 @@ pub(crate) fn cmd_scan_artifacts(
     io::stdin()
         .read_to_end(&mut stdin_bytes)
         .map_err(ArtifactScanError::Io)?;
+    let stop = AtomicBool::new(false);
+    cmd_scan_artifacts_with_io(
+        target,
+        threads,
+        max_line_bytes,
+        max_retained_bytes,
+        &stdin_bytes,
+        io::stdout(),
+        &stop,
+    )
+}
+
+pub(crate) fn cmd_scan_artifacts_with_io<W: Write + Send>(
+    target: &str,
+    threads: usize,
+    max_line_bytes: usize,
+    max_retained_bytes: usize,
+    stdin_bytes: &[u8],
+    sink: W,
+    stop: &AtomicBool,
+) -> Result<(), ArtifactScanError> {
+    if target != "-" {
+        return Err(ArtifactScanError::Usage(
+            "scan-artifacts requires '-' as target and reads NDJSON requests from stdin"
+                .to_string(),
+        ));
+    }
 
     let mut requests: Vec<ArtifactScanRequest> = Vec::new();
     for raw_line in stdin_bytes.split(|&b| b == b'\n') {
@@ -2147,7 +2162,10 @@ pub(crate) fn cmd_scan_artifacts(
         requests.push(req);
     }
 
-    let mut writer = BufWriter::with_capacity(64 * 1024, io::stdout());
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let mut writer = BufWriter::with_capacity(64 * 1024, sink);
     if let Err(e) = writer
         .write_all(b"{\"version\":1,\"type\":\"header\"}\n")
         .and_then(|()| writer.flush())
@@ -2171,8 +2189,6 @@ pub(crate) fn cmd_scan_artifacts(
         return Ok(());
     }
 
-    let stop = AtomicBool::new(false);
-
     if requests.len() == 1 {
         let req = &requests[0];
         let mut scratch = ArtifactScanScratch::new();
@@ -2181,10 +2197,13 @@ pub(crate) fn cmd_scan_artifacts(
             max_line_bytes,
             max_retained_bytes,
             threads,
-            &stop,
+            stop,
             None,
             &mut scratch,
         );
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         if let Err(e) = write_artifact_result_line(&mut writer, &req.key, &outcome)
             .and_then(|()| writer.write_all(b"{\"type\":\"done\"}\n"))
             .and_then(|()| writer.flush())
@@ -2214,67 +2233,55 @@ pub(crate) fn cmd_scan_artifacts(
     let out_mutex = Mutex::new(writer);
     let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
 
-    thread::scope(|s| {
-        for _ in 0..worker_count {
-            let reqs_ref = &requests;
-            let next_ref = &next_idx;
-            let stop_ref = &stop;
-            let budget_ref = &batch_budget;
-            let deferred_ref = &deferred;
-            let out_ref = &out_mutex;
-            let err_ref = &write_error;
-            s.spawn(move || {
-                let mut scratch = ArtifactScanScratch::new();
-                loop {
-                    if stop_ref.load(Ordering::Relaxed) {
-                        break;
+    parallel_workers(worker_count, || {
+        let mut scratch = ArtifactScanScratch::new();
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+            if idx >= total {
+                break;
+            }
+            let req = &requests[idx];
+            // Keep the shared-budget reservation alive through finalize,
+            // stdout flush, and outcome drop so concurrent writers cannot
+            // multiply live RSS while waiting on stdout backpressure.
+            let mut worker_guard = BatchWorkerGuard::enter(&batch_budget, max_retained_bytes);
+            let outcome = scan_one_artifact_file(
+                req,
+                max_line_bytes,
+                max_retained_bytes,
+                1,
+                stop,
+                Some(&mut worker_guard),
+                &mut scratch,
+            );
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if matches!(outcome, FileArtifactOutcome::Deferred) {
+                drop(outcome);
+                drop(worker_guard);
+                deferred.lock().unwrap().push(idx);
+                continue;
+            }
+            let mut guard = out_mutex.lock().unwrap();
+            if let Err(e) = write_artifact_result_line(&mut *guard, &req.key, &outcome)
+                .and_then(|()| guard.flush())
+            {
+                stop.store(true, Ordering::Relaxed);
+                if e.kind() != io::ErrorKind::BrokenPipe {
+                    let mut eg = write_error.lock().unwrap();
+                    if eg.is_none() {
+                        *eg = Some(e);
                     }
-                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                    if idx >= total {
-                        break;
-                    }
-                    let req = &reqs_ref[idx];
-                    // Keep the shared-budget reservation alive through finalize,
-                    // stdout flush, and outcome drop so concurrent writers cannot
-                    // multiply live RSS while waiting on stdout backpressure.
-                    let mut worker_guard =
-                        BatchWorkerGuard::enter(budget_ref, max_retained_bytes);
-                    let outcome = scan_one_artifact_file(
-                        req,
-                        max_line_bytes,
-                        max_retained_bytes,
-                        1,
-                        stop_ref,
-                        Some(&mut worker_guard),
-                        &mut scratch,
-                    );
-                    if stop_ref.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    if matches!(outcome, FileArtifactOutcome::Deferred) {
-                        drop(outcome);
-                        drop(worker_guard);
-                        deferred_ref.lock().unwrap().push(idx);
-                        continue;
-                    }
-                    let mut guard = out_ref.lock().unwrap();
-                    if let Err(e) = write_artifact_result_line(&mut *guard, &req.key, &outcome)
-                        .and_then(|()| guard.flush())
-                    {
-                        stop_ref.store(true, Ordering::Relaxed);
-                        if e.kind() != io::ErrorKind::BrokenPipe {
-                            let mut eg = err_ref.lock().unwrap();
-                            if eg.is_none() {
-                                *eg = Some(e);
-                            }
-                        }
-                        break;
-                    }
-                    drop(guard);
-                    drop(outcome);
-                    drop(worker_guard);
                 }
-            });
+                break;
+            }
+            drop(guard);
+            drop(outcome);
+            drop(worker_guard);
         }
     });
 
@@ -2298,10 +2305,13 @@ pub(crate) fn cmd_scan_artifacts(
             max_line_bytes,
             max_retained_bytes,
             1,
-            &stop,
+            stop,
             None,
             &mut deferred_scratch,
         );
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         if let Err(e) = write_artifact_result_line(&mut writer, &req.key, &outcome)
             .and_then(|()| writer.flush())
         {
