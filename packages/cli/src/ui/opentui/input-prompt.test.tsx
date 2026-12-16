@@ -3503,7 +3503,7 @@ describe('composer admission and attachment ownership', () => {
       ['/tmp/claimed.png'],
       expect.objectContaining({
         displayText: 'workflow recalled',
-        submittedPrompt: 'workflow recalled',
+        submittedPrompt: undefined,
         humanInput: undefined,
         hasUnknownInput: true,
       }),
@@ -3935,7 +3935,7 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
         'expanded value',
         undefined,
         {
-          submittedPrompt: hasItem ? 'expanded value' : '@owned.txt',
+          submittedPrompt: hasItem ? undefined : '@owned.txt',
           deferUntilIdle: false,
           displayText: 'expanded value',
           humanInput: undefined,
@@ -4013,7 +4013,7 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
         await pressKey('return');
       }
       expect(onSubmit).toHaveBeenCalledExactlyOnceWith('identical', undefined, {
-        submittedPrompt: 'identical',
+        submittedPrompt: undefined,
         deferUntilIdle: false,
         displayText: 'identical',
         humanInput: undefined,
@@ -4172,7 +4172,7 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
     expect(onSubmit).not.toHaveBeenCalled();
     await pressKey('return');
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith('OLDER', undefined, {
-      submittedPrompt: 'OLDER',
+      submittedPrompt: undefined,
       deferUntilIdle: false,
       displayText: 'OLDER',
       humanInput: undefined,
@@ -4396,7 +4396,7 @@ describe('OpenTuiInputPrompt editing ownership and recall', () => {
       expect(onSubmit).not.toHaveBeenCalled();
       await pressKey('return');
       expect(onSubmit).toHaveBeenCalledExactlyOnceWith(displayText, undefined, {
-        submittedPrompt: recalled === null ? '@owned.txt' : displayText,
+        submittedPrompt: recalled === null ? '@owned.txt' : undefined,
         deferUntilIdle: false,
         displayText,
         humanInput: recalled === null ? { text: displayText } : undefined,
@@ -4856,7 +4856,7 @@ describe('Vim composer ownership', () => {
         expect(clipboard).toHaveBeenCalled();
         await pressKey('return');
         expect(onSubmit).toHaveBeenCalledExactlyOnceWith(text, undefined, {
-          submittedPrompt: pasted ? text : '@owned.txt',
+          submittedPrompt: pasted ? undefined : '@owned.txt',
           deferUntilIdle: false,
           displayText: text,
           humanInput: pasted ? undefined : { text: 'typed' },
