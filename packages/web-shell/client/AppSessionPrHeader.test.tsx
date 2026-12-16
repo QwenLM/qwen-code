@@ -619,6 +619,13 @@ describe('App conversation header PR entry', () => {
       },
     ],
     [
+      'a custom renderChatHeader works when header is omitted',
+      {
+        header: undefined,
+        renderChatHeader: () => <div data-testid="custom-chat-header" />,
+      },
+    ],
+    [
       'a custom renderChatHeader overrides explicit header items',
       {
         header: { items: ['title', 'sessionPr'] },
