@@ -1,0 +1,175 @@
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.toneInfo {
+  background: color-mix(
+    in srgb,
+    var(--muted-foreground) 12%,
+    var(--background)
+  );
+  color: var(--foreground);
+  border-color: color-mix(in srgb, var(--muted-foreground) 32%, var(--border));
+}
+
+.toneActive {
+  background: color-mix(
+    in srgb,
+    var(--status-running-fg, var(--primary)) 12%,
+    var(--background)
+  );
+  color: var(--status-running-fg, var(--primary));
+  border-color: color-mix(
+    in srgb,
+    var(--status-running-fg, var(--primary)) 55%,
+    var(--border)
+  );
+}
+
+.toneSuccess {
+  background: color-mix(in srgb, var(--success-color) 12%, var(--background));
+  color: var(--success-color);
+  border-color: color-mix(in srgb, var(--success-color) 55%, var(--border));
+}
+
+.toneWarning {
+  background: color-mix(in srgb, var(--warning-color) 12%, var(--background));
+  color: var(--warning-color);
+  border-color: color-mix(in srgb, var(--warning-color) 60%, var(--border));
+}
+
+.toneDanger {
+  background: color-mix(in srgb, var(--error-color) 12%, var(--background));
+  color: var(--error-color);
+  border-color: color-mix(in srgb, var(--error-color) 60%, var(--border));
+}
+
+.modelTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--muted-foreground);
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.roundsTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.collisionBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted-foreground) 10%, transparent);
+  border: 1px solid var(--border);
+}
+
+.openSessionButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.openSessionButton:hover {
+  background: var(--secondary);
+}
+
+.openSessionButton:focus-visible,
+.reauditButton:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 2px;
+}
+
+.reauditButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.reauditButton:hover:not(:disabled) {
+  background: var(--secondary);
+}
+
+.reauditButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.findingsSummary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .openSessionButton {
+    min-height: 44px;
+  }
+}
