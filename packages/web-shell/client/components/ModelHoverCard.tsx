@@ -335,7 +335,7 @@ export function ModelHoverCard({
       aria-label={item.label}
       data-web-shell-model-hover-card=""
       data-web-shell-toolbar-popover=""
-      className={`${styles.card}${hasContent ? '' : ` ${styles.cardHidden}`}`}
+      className={`${styles.card} bg-popover text-popover-foreground shadow-md ring-1 ring-foreground/10${hasContent ? '' : ` ${styles.cardHidden}`}`}
       hidden={!hasContent}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
