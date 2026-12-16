@@ -1867,7 +1867,11 @@ button.livePendingSession:hover {
 }
 
 .sessionStatusDot {
-  --session-background-color: #0daba5;
+  --session-background-color: color-mix(
+    in srgb,
+    #00a49e 45%,
+    var(--foreground)
+  );
   color: var(--agent-blue-500);
   width: 6px;
   height: 6px;
@@ -3723,11 +3727,11 @@ button.livePendingSession:hover {
 }
 
 .sessionApprovalDot {
-  color: #f58220;
+  color: color-mix(in srgb, #fa5700 50%, var(--foreground));
 }
 
 .sessionQuestionDot {
-  color: #eab308;
+  color: color-mix(in srgb, #efb300 35%, var(--foreground));
 }
 
 /* Hover-gated: touch devices get no hover reveal, and a sticky tap-hover on

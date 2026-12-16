@@ -219,6 +219,26 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
   });
 
+  it('adapts background and attention colors to the theme foreground', () => {
+    for (const selector of [
+      '.sessionStatusDot',
+      '.sessionApprovalDot',
+      '.sessionQuestionDot',
+    ]) {
+      const property =
+        selector === '.sessionStatusDot'
+          ? '--session-background-color'
+          : 'color';
+      let value: string | undefined;
+      parseOnce().walkRules(selector, (rule) => {
+        rule.walkDecls(property, (decl) => {
+          value = decl.value;
+        });
+      });
+      expect(value).toContain('var(--foreground)');
+    }
+  });
+
   it('keeps the running and active-work status dot on the success token', () => {
     let baseColor: string | undefined;
     let runningColor: string | undefined;
