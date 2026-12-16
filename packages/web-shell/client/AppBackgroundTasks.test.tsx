@@ -8,7 +8,13 @@
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { getSessionCatalogStore } from './session-catalog/session-catalog-store';
-import { flush, mockWorkspace, renderApp, testState } from './test/app-fixture';
+import {
+  flush,
+  mockConnection,
+  mockWorkspace,
+  renderApp,
+  testState,
+} from './test/app-fixture';
 
 function liveSession(hasRunningBackgroundTasks: boolean) {
   return {
@@ -84,6 +90,54 @@ describe('App background task cold-start signal', () => {
 
     act(() => {
       store.applyLiveState('/tmp/project', []);
+    });
+  });
+
+  it('reads and follows the live background flag across trusted live workspaces when the active prompt workspace is ambiguous', async () => {
+    const store = getSessionCatalogStore(mockWorkspace.client);
+    mockConnection.sessionContext = { kind: 'live' };
+    mockConnection.workspaceCwd = undefined;
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      workspaces: [
+        {
+          id: 'live-a',
+          cwd: '/tmp/live-a',
+          primary: false,
+          trusted: true,
+          kind: 'live',
+        },
+        {
+          id: 'live-b',
+          cwd: '/tmp/live-b',
+          primary: false,
+          trusted: true,
+          kind: 'live',
+        },
+      ],
+    };
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/tmp/live-b',
+      hasRunningBackgroundTasks: true,
+    });
+    act(() => {
+      store.applyLiveState('/tmp/live-b', [liveSession(false)]);
+    });
+
+    renderApp();
+    await flush();
+    expect(testState.latestHasRunningBackgroundTasks).toBe(false);
+
+    await act(async () => {
+      store.applyLiveState('/tmp/live-b', [liveSession(true)]);
+    });
+    await flush();
+    await vi.waitFor(() => {
+      expect(testState.latestHasRunningBackgroundTasks).toBe(true);
+    });
+
+    act(() => {
+      store.applyLiveState('/tmp/live-b', []);
     });
   });
 

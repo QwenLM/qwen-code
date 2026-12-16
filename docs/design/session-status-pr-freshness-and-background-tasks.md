@@ -100,7 +100,9 @@ Shell and the daemon status endpoint:
   - `formatTaskDisplayLabel(task)`: For `shell`, prefer `description.trim()`
     when non-empty and distinct from `command.trim()`; otherwise return the
     first physical command line of the command verbatim (skipping leading blank
-    or comment lines; comment-only commands fall back to the trimmed command).
+    lines and `#` comment lines as a bash/PowerShell-style heuristic;
+    comment-only commands fall back to the trimmed command; cmd.exe treats `#`
+    as command text, though the full raw command stays in the tooltip).
     No shell lexing, whitespace rewriting, or continuation joining is
     attempted across bash/PowerShell/cmd: spaces, tabs, Unicode whitespace,
     quotes, backslashes, trailing continuation backslashes, `$(...)`

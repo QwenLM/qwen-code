@@ -252,7 +252,6 @@ import {
   useSessionCatalogQuery,
 } from './session-catalog/session-catalog-hooks';
 import {
-  getSessionCatalogStore,
   loadSessionCatalogOnce,
   peekKnownSessionDisplayName,
   rememberSessionDisplayName,
@@ -664,6 +663,7 @@ import {
 } from './constants/localCommands';
 import { mergeCommands } from './hooks/daemonSessionMappers';
 import { useBackgroundTasks } from './hooks/useBackgroundTasks';
+import { useLiveBackgroundTaskFlag } from './hooks/use-live-background-task-flag';
 import {
   useSessionScheduledTasks,
   type SessionScheduledTask,
@@ -9744,13 +9744,13 @@ export function App({
       hasLiveSessionSnapshot,
     ],
   );
-  const liveBgTasks =
-    activePromptWorkspaceCwd && connection.sessionId
-      ? getSessionCatalogStore(workspace.client).getLiveSession(
-          activePromptWorkspaceCwd,
-          connection.sessionId,
-        )?.hasRunningBackgroundTasks
-      : undefined;
+  const liveBgTasks = useLiveBackgroundTaskFlag(
+    workspace.client,
+    connection.sessionId,
+    connection.sessionContext?.kind === 'live'
+      ? trustedLiveWorkspaces.map((entry) => entry.cwd)
+      : activePromptWorkspaceCwd && [activePromptWorkspaceCwd],
+  );
   const sessionTasks = useBackgroundTasks(
     connection.sessionId,
     taskActivityKey,

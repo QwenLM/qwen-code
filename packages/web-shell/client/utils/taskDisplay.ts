@@ -16,7 +16,9 @@ export const DEFAULT_VISIBLE_SETTLED_LIMIT = 3;
 
 /**
  * Returns the first physical command line of a shell command verbatim,
- * skipping leading blank and comment lines.
+ * skipping leading blank lines and `#` comment lines (a bash/PowerShell-style
+ * heuristic; cmd.exe treats `#` as command text, though the full raw command
+ * stays in the row tooltip).
  *
  * No shell lexing or whitespace rewriting is attempted: continuation lines
  * are never joined, and quotes, backslashes, Unicode whitespace, trailing

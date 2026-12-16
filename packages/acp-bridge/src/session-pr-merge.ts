@@ -106,9 +106,17 @@ function mergeSingleSessionPr(
       sidecar.state === 'merged' && live.state !== 'merged';
   } else if (hasLiveObs && hasSidecarObs) {
     if (sidecarObsMs > liveObsMs) {
-      state = sidecar.state ?? live.state;
-      sidecarAdvancedToTerminal =
-        isTerminalPrState(sidecar.state) && !isTerminalPrState(live.state);
+      if (
+        preserveLiveOnly &&
+        live.state === 'closed' &&
+        sidecar.state === 'open'
+      ) {
+        state = 'closed';
+      } else {
+        state = sidecar.state ?? live.state;
+        sidecarAdvancedToTerminal =
+          isTerminalPrState(sidecar.state) && !isTerminalPrState(live.state);
+      }
     } else if (liveObsMs > sidecarObsMs) {
       state = live.state ?? sidecar.state;
     } else {

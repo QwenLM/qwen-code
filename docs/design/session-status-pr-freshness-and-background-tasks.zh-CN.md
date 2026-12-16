@@ -77,9 +77,11 @@
 
 - 新增共享工具模块 `packages/web-shell/client/utils/taskDisplay.ts`：
   - `formatTaskDisplayLabel(task)`：对 `shell` 优先使用非空且不同于 `command.trim()`
-    的 `description.trim()`；否则原样返回命令的首个物理命令行（跳过前置空行与注释行；
-    纯注释命令回退到 `command.trim()`）。**不做 shell 词法解析、不改写空白、也不拼接
-    续行**，在 bash/PowerShell/cmd 下均不冒险：空格、制表符、Unicode 空白、引号、
+    的 `description.trim()`；否则原样返回命令的首个物理命令行（按 bash/PowerShell
+    风格的启发式跳过前置空行与 `#` 注释行；纯注释命令回退到 `command.trim()`；
+    cmd.exe 会把 `#` 视为命令文本，但完整原始命令仍在 tooltip 中）。**不做 shell
+    词法解析、不改写空白、也不拼接续行**，在 bash/PowerShell/cmd 下均不冒险：空格、
+    制表符、Unicode 空白、引号、
     反斜杠、行尾续行反斜杠、`$(...)` 替换、子壳以及 `;`/`&&` 链一律原样保留，
     确保标题绝不会显示被改写或解析失败产生的命令片段；完整原始命令仍保留在行
     tooltip 中。对 `monitor`、`workflow`、`agent` 保留既有语义。

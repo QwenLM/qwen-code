@@ -353,6 +353,37 @@ describe('mergeSessionPrsFromSidecar', () => {
     ).toBe('closed');
   });
 
+  it('keeps an unpersisted closed live binding closed when a stale open sidecar has fresher activity timestamps', () => {
+    const live = [
+      pr({
+        state: 'closed',
+        activity: {
+          observedAt: '2026-12-14T04:00:00.000Z',
+          headSha: 'a'.repeat(40),
+        },
+      }),
+    ];
+    const sidecar = [
+      pr({
+        state: 'open',
+        activity: {
+          observedAt: '2026-12-14T05:00:00.000Z',
+          headSha: 'b'.repeat(40),
+        },
+      }),
+    ];
+
+    const [unpersisted] = mergeSessionPrsFromSidecar(live, sidecar, {
+      preserveLiveOnly: true,
+    });
+    expect(unpersisted?.state).toBe('closed');
+    expect(unpersisted?.activity?.observedAt).toBe('2026-12-14T04:00:00.000Z');
+    expect(
+      mergeSessionPrsFromSidecar(live, sidecar, { preserveLiveOnly: false })[0]
+        ?.state,
+    ).toBe('open');
+  });
+
   it('advances an unpersisted open binding to closed when the sidecar activity is fresher', () => {
     const live = [
       pr({
