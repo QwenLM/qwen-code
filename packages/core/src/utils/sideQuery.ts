@@ -118,6 +118,8 @@ export interface SideQueryTextOptions {
    * the full rationale. Defaults to `false`.
    */
   stream?: boolean;
+  /** See {@link GenerateTextOptions.promptCacheSystemOnly}. */
+  promptCacheSystemOnly?: boolean;
   validate?: (text: string) => string | null;
   /**
    * Fail (throw) instead of silently falling back to the main generator when a
@@ -259,6 +261,7 @@ export async function runSideQuery<TResponse>(
       maxAttempts: options.maxAttempts,
     }),
     ...(options.stream !== undefined && { stream: options.stream }),
+    ...(options.promptCacheSystemOnly && { promptCacheSystemOnly: true }),
     ...(options.failClosed !== undefined && { failClosed: options.failClosed }),
   });
 

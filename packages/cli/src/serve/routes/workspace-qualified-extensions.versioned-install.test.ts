@@ -36,7 +36,7 @@ import {
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { ConversationWorkspace } from '../conversations/conversation-workspace.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
-import * as settingsModule from '../../config/settings.js';
+import * as settingsModule from '@qwen-code/settings/config/settings.js';
 
 const extensionId = 'a'.repeat(64);
 const baseOpts: ServeOptions = {
@@ -659,6 +659,7 @@ describe('extension management v2 REST versioned installs', () => {
         skipWorkspaceSettings: false,
         workspaceTrusted: true,
         consumeCorruptionEnvVars: false,
+        preserveInvalidWorkspaceSettings: true,
       });
       // Only the target workspace runtime is refreshed; primary is untouched.
       expect(

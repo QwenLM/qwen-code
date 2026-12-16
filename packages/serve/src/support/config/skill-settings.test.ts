@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { SettingScope } from './settings.js';
+import { SettingScope } from '@qwen-code/settings/config/settings.js';
 import {
   buildHigherDisabled,
   computeWorkspaceSkillListUpdates,

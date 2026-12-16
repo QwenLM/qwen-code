@@ -565,6 +565,7 @@ import {
   type ReasoningSelection,
 } from '../model-configuration.js';
 import { emitHookArtifactsNotification } from './session-hook-artifacts.js';
+import { applyPostToolUseResult } from './post-tool-use-result.js';
 import {
   buildExtensionMentionContext,
   EXTENSION_CONTEXT_BUDGET,
@@ -11338,6 +11339,7 @@ export class Session implements SessionContext {
       response._meta = {
         ...response._meta,
         'qwen.promptCancelled': {
+          reason: 'user',
           cancelledAt,
           elapsedMs: Math.max(
             0,
@@ -20706,18 +20708,17 @@ export class Session implements SessionContext {
               });
             }
 
-            // Add additional context from PostToolUse hook if provided
-            if (postHookResult.additionalContext) {
-              // Append additional context to the tool response
-              const contextPart = { text: postHookResult.additionalContext };
-              responseParts.push(contextPart);
+            // Files the tool saved hold its original output.
+            if (postHookResult.updatedToolOutput !== undefined) {
+              settledPersistedOutputFiles = undefined;
             }
-            await emitHookArtifactsNotification(this.client, this.sessionId, {
-              hookEventName: 'PostToolUse',
-              toolName,
-              toolCallId: callId,
-              artifacts: postHookResult.artifacts,
-            });
+            responseParts = await applyPostToolUseResult(
+              this.client,
+              this.sessionId,
+              { toolName, modelFacingToolName, callId },
+              responseParts,
+              postHookResult,
+            );
           } else if (
             hooksEnabledForTool &&
             messageBusForTool &&

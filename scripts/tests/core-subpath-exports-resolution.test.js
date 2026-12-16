@@ -316,6 +316,8 @@ const expectedServeSrcTargets = {
     'packages/core/src/qwen/subscription-session.ts',
   '@qwen-code/qwen-code-core/services/cronTasksFile.js':
     'packages/core/src/services/cronTasksFile.ts',
+  '@qwen-code/qwen-code-core/skills/types.js':
+    'packages/core/src/skills/types.ts',
   '@qwen-code/qwen-code-core/utils/auth-type.js':
     'packages/core/src/utils/auth-type.ts',
   '@qwen-code/qwen-code-core/utils/debugLogger.js':
@@ -338,12 +340,16 @@ const expectedSettingsSrcTargets = {
     'packages/core/src/config/config-constants.ts',
   '@qwen-code/qwen-code-core/config/goal-limits.js':
     'packages/core/src/config/goal-limits.ts',
+  '@qwen-code/qwen-code-core/config/storage.js':
+    'packages/core/src/config/storage.ts',
   '@qwen-code/qwen-code-core/config/subagent-limits.js':
     'packages/core/src/config/subagent-limits.ts',
   '@qwen-code/qwen-code-core/core/reasoning-effort.js':
     'packages/core/src/core/reasoning-effort.ts',
   '@qwen-code/qwen-code-core/hooks/stopHookCap.js':
     'packages/core/src/hooks/stopHookCap.ts',
+  '@qwen-code/qwen-code-core/ide/ideContext.js':
+    'packages/core/src/ide/ideContext.ts',
   '@qwen-code/qwen-code-core/memory/extract-cadence.js':
     'packages/core/src/memory/extract-cadence.ts',
   '@qwen-code/qwen-code-core/output/types.js':
@@ -352,6 +358,10 @@ const expectedSettingsSrcTargets = {
     'packages/core/src/telemetry/constants.ts',
   '@qwen-code/qwen-code-core/tools/web-search-constants.js':
     'packages/core/src/tools/web-search-constants.ts',
+  '@qwen-code/qwen-code-core/utils/atomicFileWrite.js':
+    'packages/core/src/utils/atomicFileWrite.ts',
+  '@qwen-code/qwen-code-core/utils/auth-type.js':
+    'packages/core/src/utils/auth-type.ts',
   '@qwen-code/qwen-code-core/utils/bundlePaths.js':
     'packages/core/src/utils/bundlePaths.ts',
   '@qwen-code/qwen-code-core/utils/debugLogger.js':
@@ -370,6 +380,8 @@ const expectedSettingsSrcTargets = {
     'packages/core/src/utils/qwenIgnoreParser.ts',
   '@qwen-code/qwen-code-core/utils/runtime-info.js':
     'packages/core/src/utils/runtime-info.ts',
+  '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js':
+    'packages/core/src/utils/runtimeModelPrefix.ts',
   '@qwen-code/qwen-code-core/utils/sanitize-child-env.js':
     'packages/core/src/utils/sanitize-child-env.ts',
   '@qwen-code/qwen-code-core/utils/worktree-root.js':
@@ -412,3 +424,38 @@ describe.each([
     }
   });
 });
+
+// packages/cli/tsconfig.json and packages/serve/tsconfig.json both map the
+// settings package to its source. Without that entry esbuild resolves it
+// through the package's `exports` to packages/settings/dist, and the bundle
+// holds a second copy of the settings layer.
+describe.each(['cli', 'serve'])(
+  '%s-routed settings modules bundle from the settings src tree',
+  (pkg) => {
+    it('resolves the settings layer under packages/settings/src', () => {
+      const result = buildSync({
+        absWorkingDir: root,
+        stdin: {
+          contents: "import '@qwen-code/settings/config/settings.js';",
+          resolveDir: join(root, 'packages', pkg, 'src'),
+          sourcefile: `settings-bundle-probe-${pkg}.ts`,
+          loader: 'ts',
+        },
+        bundle: true,
+        write: false,
+        metafile: true,
+        platform: 'node',
+        format: 'esm',
+        logLevel: 'silent',
+        loader: { '.wasm': 'binary' },
+      });
+      const inputs = Object.keys(result.metafile.inputs).map((input) =>
+        input.replace(/\\/g, '/'),
+      );
+      expect(
+        inputs.filter((input) => input.includes('packages/settings/dist/')),
+      ).toEqual([]);
+      expect(inputs).toContain('packages/settings/src/config/settings.ts');
+    });
+  },
+);
