@@ -282,13 +282,15 @@ describe('HookAggregator', () => {
     });
 
     it.each([HookEventName.SessionStart, HookEventName.FileChanged])(
-      'ignores watchPaths from a failed %s hook without mutating its other fields',
+      'ignores the session effects of a failed %s hook without mutating its other fields',
       (eventName) => {
         const failed: HookOutput = {
           reason: 'failed',
           hookSpecificOutput: {
             hookEventName: eventName,
             watchPaths: ['/failed'],
+            sessionTitle: 'failed',
+            reloadSkills: true,
             additionalContext: 'kept',
           },
         };

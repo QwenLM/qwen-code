@@ -31,6 +31,9 @@
 .themeLight {
   --background: #f8f9fb;
   --foreground: #24272e;
+  /* Mirror App.module.css .themeLight so dialog-embedded tool cards step
+     against their nested code block the same way transcript cards do. */
+  --tool-card-bg: var(--card);
   --muted: #eef1f5;
   --muted-foreground: #595e69;
   --secondary: #eef1f5;

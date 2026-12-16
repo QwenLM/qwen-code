@@ -1035,6 +1035,7 @@ const {
       onAcceptFollowup: vi.fn(),
       onDismissFollowup: vi.fn(),
       followupSuggestions: [] as string[],
+      inline: null as string | null,
       latestOnAccept: undefined as ((suggestion: string) => void) | undefined,
     },
     testState: {
@@ -1552,7 +1553,9 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
     }) => {
       mockFollowup.latestOnAccept = options?.onAccept;
       return {
-        followupState: null,
+        followupState: mockFollowup.inline
+          ? { suggestion: mockFollowup.inline, isVisible: true, shownAt: 1 }
+          : null,
         clear: mockFollowup.clear,
         onAcceptFollowup: mockFollowup.onAcceptFollowup,
         onDismissFollowup: mockFollowup.onDismissFollowup,
@@ -4278,7 +4281,9 @@ function mockRecapAwayCycle() {
 async function triggerAutoRecap({
   supported = true,
   enabled = true,
+  draft,
 }: {
+  draft?: string;
   supported?: boolean;
   enabled?: boolean;
 } = {}): Promise<{
@@ -4300,6 +4305,9 @@ async function triggerAutoRecap({
   const returnFromAway = mockRecapAwayCycle();
   const { container, rerender } = renderApp();
   await flush();
+  if (draft !== undefined) {
+    act(() => testState.latestChatEditorProps?.onInputTextChange?.(draft));
+  }
   returnFromAway();
   expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(
     supported && enabled ? 1 : 0,
@@ -4807,6 +4815,7 @@ beforeEach(() => {
   });
   mockFollowup.clear.mockClear();
   mockFollowup.followupSuggestions = [];
+  mockFollowup.inline = null;
   mockFollowup.latestOnAccept = undefined;
   for (const value of Object.values(mockSessionActions)) {
     if (typeof value === 'function' && 'mockClear' in value) value.mockClear();
