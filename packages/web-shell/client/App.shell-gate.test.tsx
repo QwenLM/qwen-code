@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { WebShellCustomizationProvider } from './customization';
 import {
+  deferred,
   flush,
   mockConnection,
   mockSessionActions,
@@ -144,7 +145,107 @@ describe('App daemon shell capability gating', () => {
         'error',
         'Remove attachments before running a shell command.',
       );
+      onToast.mockClear();
+      act(() => {
+        accepted = testState.latestChatEditorProps?.onSubmit('!ls', undefined, [
+          { name: 'notes.txt', media_type: 'text/plain', text: 'notes' },
+        ]);
+      });
+      expect(accepted).toBe(false);
+      expect(onToast).toHaveBeenCalledWith(
+        'error',
+        'Remove attachments before running a shell command.',
+      );
+      onToast.mockClear();
+      act(() => {
+        accepted = testState.latestChatEditorProps?.onSubmit(
+          '!ls',
+          undefined,
+          undefined,
+          undefined,
+          {
+            inputAnnotations: [
+              {
+                start: 0,
+                end: 3,
+                text: '@a.ts',
+                type: 'file',
+                data: { path: 'a.ts' },
+              },
+            ],
+          },
+        );
+      });
+      expect(accepted).toBe(false);
+      expect(mockSessionActions.sendShellCommand).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(onToast).toHaveBeenCalledWith(
+        'error',
+        'Remove attachments before running a shell command.',
+      );
     } finally {
+      unmount();
+    }
+  });
+
+  it('shows the welcome placeholder for a bang prompt when shell commands are unsupported', async () => {
+    const previousSessionId = mockConnection.sessionId;
+    mockConnection.sessionId = undefined;
+    const createGate = deferred<{ sessionId: string }>();
+    mockSessionActions.createSession.mockImplementationOnce(
+      () => createGate.promise,
+    );
+    const { unmount } = renderApp();
+    try {
+      await flush();
+      act(() => {
+        testState.latestChatEditorProps?.onSubmit('!ls');
+      });
+      await flush();
+      expect(
+        (testState.latestMessageListProps?.messages ?? []).some(
+          (m) => m.id === 'pending-welcome-user',
+        ),
+      ).toBe(true);
+    } finally {
+      await act(async () => {
+        createGate.resolve({ sessionId: 'created-shell-prose' });
+        await flush();
+      });
+      mockConnection.sessionId = previousSessionId;
+      unmount();
+    }
+  });
+
+  it('does not show a welcome placeholder for a shell command when the capability is advertised', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['session_shell_command'],
+    } as typeof mockWorkspace.capabilities;
+    const previousSessionId = mockConnection.sessionId;
+    mockConnection.sessionId = undefined;
+    const createGate = deferred<{ sessionId: string }>();
+    mockSessionActions.createSession.mockImplementationOnce(
+      () => createGate.promise,
+    );
+    const { unmount } = renderApp();
+    try {
+      await flush();
+      act(() => {
+        testState.latestChatEditorProps?.onSubmit('!ls');
+      });
+      await flush();
+      expect(
+        (testState.latestMessageListProps?.messages ?? []).some(
+          (m) => m.id === 'pending-welcome-user',
+        ),
+      ).toBe(false);
+    } finally {
+      await act(async () => {
+        createGate.resolve({ sessionId: 'created-shell-command' });
+        await flush();
+      });
+      mockConnection.sessionId = previousSessionId;
       unmount();
     }
   });

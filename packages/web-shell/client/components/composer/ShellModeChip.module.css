@@ -25,12 +25,12 @@
   cursor: pointer;
 }
 
-.chip:disabled {
+.chip[aria-disabled='true'] {
   opacity: 0.55;
   cursor: default;
 }
 
-.chip:not(:disabled):hover {
+.chip:not([aria-disabled='true']):hover {
   border-color: color-mix(in srgb, var(--warning-color) 75%, transparent);
   background: color-mix(in srgb, var(--warning-color) 18%, transparent);
 }
@@ -74,8 +74,8 @@
   height: 22px;
 }
 
-.chip:not(:disabled):hover .close,
-.chip:not(:disabled):focus-visible .close {
+.chip:not([aria-disabled='true']):hover .close,
+.chip:not([aria-disabled='true']):focus-visible .close {
   background: color-mix(in srgb, var(--warning-color) 20%, transparent);
 }
 

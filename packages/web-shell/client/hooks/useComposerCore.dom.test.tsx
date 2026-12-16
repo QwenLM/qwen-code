@@ -3915,6 +3915,7 @@ describe('useComposerCore tags', () => {
           undefined,
           undefined,
           expect.any(Function),
+          { shellMode: true },
         );
       }
       const panelDraft = action === 'edit' ? 'echo selected' : '';
@@ -3939,6 +3940,7 @@ describe('useComposerCore tags', () => {
       undefined,
       undefined,
       expect.any(Function),
+      { shellMode: true },
     );
     // Managed shell admission is asynchronous: until the host admits the
     // command, the selected match stays in the composer and shell mode is
@@ -3963,6 +3965,7 @@ describe('useComposerCore tags', () => {
       undefined,
       undefined,
       expect.any(Function),
+      { shellMode: true },
     );
     // A refused admission never fires the commit callback, so the command
     // stays in the composer as the live draft and shell mode is left on.

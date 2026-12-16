@@ -70,6 +70,20 @@ describe('pending-welcome-prompt', () => {
         shellCommandEnabled: false,
       }),
     ).toBe(true);
+    expect(
+      shouldShowPendingWelcomePrompt({
+        ...base,
+        text: '!quoted\nsecond line',
+        shellCommandEnabled: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowPendingWelcomePrompt({
+        ...base,
+        text: '!ls',
+        shellCommandEnabled: true,
+      }),
+    ).toBe(false);
     expect(shouldShowPendingWelcomePrompt({ ...base, text: '   ' })).toBe(
       false,
     );

@@ -64,6 +64,7 @@ export function isCommandPrompt(
 ): boolean {
   const trimmed = text.trimStart();
   return (
-    trimmed.startsWith('/') || (shellCommandEnabled && trimmed.startsWith('!'))
+    trimmed.startsWith('/') ||
+    (shellCommandEnabled && trimmed.startsWith('!') && !/[\r\n]/.test(trimmed))
   );
 }

@@ -399,6 +399,7 @@ describe('ChatPane shell capability gating', () => {
       error,
       'Failed to execute shell command',
     );
+    expect(catalogController.invalidateWorkspace).toHaveBeenCalledWith('/w');
     paneOnError.mockClear();
 
     let reject!: (reason?: unknown) => void;
@@ -444,6 +445,44 @@ describe('ChatPane shell capability gating', () => {
         undefined,
         undefined,
         undefined,
+      );
+    });
+    expect(accepted).toBe(false);
+    expect(daemonActions.sendShellCommand).not.toHaveBeenCalled();
+    expect(daemonActions.sendPrompt).not.toHaveBeenCalled();
+    expect(paneOnError).toHaveBeenCalledWith(
+      expect.any(Error),
+      'Remove attachments before running a shell command.',
+    );
+    paneOnError.mockClear();
+    act(() => {
+      accepted = latestChatEditorProps.onSubmit('!ls', undefined, [
+        { name: 'notes.txt', media_type: 'text/plain', text: 'notes' },
+      ]);
+    });
+    expect(accepted).toBe(false);
+    expect(paneOnError).toHaveBeenCalledWith(
+      expect.any(Error),
+      'Remove attachments before running a shell command.',
+    );
+    paneOnError.mockClear();
+    act(() => {
+      accepted = latestChatEditorProps.onSubmit(
+        '!ls',
+        undefined,
+        undefined,
+        undefined,
+        {
+          inputAnnotations: [
+            {
+              start: 0,
+              end: 3,
+              text: '@a.ts',
+              type: 'file',
+              data: { path: 'a.ts' },
+            },
+          ],
+        },
       );
     });
     expect(accepted).toBe(false);

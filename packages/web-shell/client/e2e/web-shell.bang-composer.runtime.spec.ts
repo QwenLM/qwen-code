@@ -208,6 +208,18 @@ test('real qwen serve shells the composer on desktop and exits one-shot mode', a
       await expect(
         page.getByText('Esc / Backspace to exit', { exact: true }),
       ).toBeVisible();
+      await chip.hover();
+      const tooltip = page.locator('[role="tooltip"]');
+      await expect(tooltip).toBeVisible();
+      await expect
+        .poll(() =>
+          tooltip
+            .locator(':scope > div')
+            .first()
+            .evaluate((element) => getComputedStyle(element).flexDirection),
+        )
+        .toBe('column');
+      await page.mouse.move(0, 0);
       const after = await frameStyle(page);
       expect(after).not.toBeNull();
       expect(before).not.toBeNull();

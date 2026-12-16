@@ -37,7 +37,10 @@ export function useComposerShellModeInput(
 ) {
   const latestRef = useRef(options);
   latestRef.current = options;
-  const compositionStartValueRef = useRef<string | null>(null);
+  const compositionRef = useRef<{
+    before: string;
+    selectionStart: number;
+  } | null>(null);
 
   const handleEditorInsert = useCallback(
     (view: EditorView, from: number, to: number, insert: string) => {
@@ -82,7 +85,7 @@ export function useComposerShellModeInput(
         if (
           current.shellModeRef.current &&
           current.mobileTextRef.current !== '' &&
-          isShellBang(nextValue)
+          isShellBang(nextValue.replace(/\r?\n$/, ''))
         ) {
           const previous = current.mobileTextRef.current;
           const selectionStart =
@@ -170,6 +173,10 @@ export function useComposerShellModeInput(
       if (!change) return false;
       event.preventDefault();
       event.stopPropagation();
+      if (change.text === '' && view.state.doc.length > 0) {
+        view.focus();
+        return true;
+      }
       view.dispatch({
         ...view.state.replaceSelection(change.text),
         scrollIntoView: true,
@@ -182,35 +189,58 @@ export function useComposerShellModeInput(
     [],
   );
 
+  const handleWindowKey = useCallback(
+    (view: EditorView, key: string) => {
+      const current = latestRef.current;
+      if (
+        isShellBang(key) &&
+        current.shellModeEnabledRef.current &&
+        view.state.doc.toString() === ''
+      ) {
+        current.enterShellModeFromBang();
+        return true;
+      }
+      const selection = view.state.selection.main;
+      return handleEditorInsert(view, selection.from, selection.to, key);
+    },
+    [handleEditorInsert],
+  );
+
   const applyCompositionCommit = useCallback(() => {
     const current = latestRef.current;
-    const before = compositionStartValueRef.current;
-    if (before === null) return false;
+    const context = compositionRef.current;
+    if (context === null) return false;
     const view = current.viewRef.current;
     const after = view
       ? view.state.doc.toString()
       : current.mobileTextRef.current;
     const result = resolveShellComposition({
-      before,
+      before: context.before,
       after,
       shellMode: current.shellModeRef.current,
       shellModeEnabled: current.shellModeEnabledRef.current,
+      selectionStart: context.selectionStart,
     });
     if (!result.consume) return false;
-    compositionStartValueRef.current = null;
+    compositionRef.current = null;
+    const replacement = result.replacement ?? '';
+    const caret = result.replacement !== undefined ? context.selectionStart : 0;
     if (view) {
       view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: '' },
+        changes: { from: 0, to: view.state.doc.length, insert: replacement },
+        selection: { anchor: caret },
       });
     } else {
       const target =
         current.expandedTextareaRef.current ??
         current.mobileTextareaRef.current;
       if (target) {
-        target.value = '';
-        target.setSelectionRange(0, 0);
+        target.value = replacement;
+        target.setSelectionRange(caret, caret);
       }
-      current.setMobileText('');
+      current.setMobileText(replacement);
+      current.mobileSelectionRef.current = [caret, caret];
+      current.pendingMobileCaretRef.current = caret;
     }
     if (result.enter) current.enterShellModeFromBang();
     return true;
@@ -218,14 +248,14 @@ export function useComposerShellModeInput(
 
   const finishComposition = useCallback(() => {
     if (applyCompositionCommit()) return;
-    if (compositionStartValueRef.current === null) return;
+    if (compositionRef.current === null) return;
     window.setTimeout(() => {
-      if (!applyCompositionCommit()) compositionStartValueRef.current = null;
+      if (!applyCompositionCommit()) compositionRef.current = null;
     }, 0);
   }, [applyCompositionCommit]);
 
-  const compositionStart = useCallback((value: string) => {
-    compositionStartValueRef.current = value;
+  const compositionStart = useCallback((value: string, selectionStart = 0) => {
+    compositionRef.current = { before: value, selectionStart };
   }, []);
 
   const compositionEnd = useCallback(() => {
@@ -237,7 +267,17 @@ export function useComposerShellModeInput(
       const current = latestRef.current;
       current.composingRef.current = active;
       if (active) {
-        compositionStartValueRef.current = current.mobileTextRef.current;
+        const target =
+          current.expandedTextareaRef.current ??
+          current.mobileTextareaRef.current;
+        const selectionStart =
+          typeof target?.selectionStart === 'number'
+            ? target.selectionStart
+            : current.mobileSelectionRef.current[0];
+        compositionRef.current = {
+          before: current.mobileTextRef.current,
+          selectionStart,
+        };
         return;
       }
       finishComposition();
@@ -252,9 +292,23 @@ export function useComposerShellModeInput(
       handleMobileChange,
       handleMobileKeyDown,
       handlePasteCapture,
+      handleWindowKey,
       compositionStart,
       compositionEnd,
       setComposing,
+      domEventHandlers: {
+        compositionstart(_event: Event, view: EditorView) {
+          compositionStart(
+            view.state.doc.toString(),
+            view.state.selection.main.from,
+          );
+          return false;
+        },
+        compositionend() {
+          compositionEnd();
+          return false;
+        },
+      },
     }),
     [
       handleEditorInsert,
@@ -262,6 +316,7 @@ export function useComposerShellModeInput(
       handleMobileChange,
       handleMobileKeyDown,
       handlePasteCapture,
+      handleWindowKey,
       compositionStart,
       compositionEnd,
       setComposing,

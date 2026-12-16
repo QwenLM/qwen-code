@@ -327,6 +327,39 @@ describe('AddMenu shell mode', () => {
     expect(shell.getAttribute('aria-label')).toBe('Exit shell mode');
     expect(portalRoot!.textContent).toContain('Input history');
   });
+
+  it('hides the mobile empty state alongside shell rows in simple mode', async () => {
+    renderWith(
+      mobileProps({
+        simpleMode: true,
+        addFileAvailable: false,
+        uploadAvailable: false,
+        getWorkspaceActions: () => undefined,
+        mobileActions: {
+          commands: [],
+          onHistory: vi.fn(),
+          onToggleShell: vi.fn(),
+          shellMode: true,
+        },
+      }),
+    );
+    await openMenu();
+    expect(menuItem('composer-add-menu-empty')).toBeNull();
+    expect(menuItem('composer-add-menu-shell')).not.toBeNull();
+    expect(portalRoot!.textContent).toContain('Input history');
+  });
+
+  it('hides the desktop Run command row in the simple composer variant', async () => {
+    const onToggle = vi.fn();
+    renderWith(
+      baseProps({
+        simpleMode: true,
+        shell: { active: false, onToggle },
+      }),
+    );
+    await openMenu();
+    expect(menuItem('composer-add-menu-shell')).toBeNull();
+  });
 });
 
 function unmountAndReset() {

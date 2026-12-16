@@ -8,7 +8,10 @@ import {
   unmountComposerMount,
   type ComposerHarnessProps,
 } from '../test/composerHarness';
-import type { UseComposerCoreReturn } from './useComposerCore';
+import type {
+  ComposerSubmitMetadata,
+  UseComposerCoreReturn,
+} from './useComposerCore';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -143,6 +146,61 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().getText()).toBe('git status');
   });
 
+  it('swallows a shell-mode bang typed over a partial selection from the start', async () => {
+    const { harness, core } = await mount();
+    act(() => core().setShellMode(true));
+    act(() => core().setText('git status'));
+    act(() => {
+      const view = editorView(harness);
+      view.dispatch({ selection: { anchor: 0, head: 4 } });
+    });
+    expect(dispatchEditorInsert(harness, '!')).toBe(true);
+    expect(dispatchEditorInsert(harness, '！')).toBe(true);
+    expect(core().shellMode).toBe(true);
+    expect(core().getText()).toBe('git status');
+  });
+
+  it('keeps persistent shell mode when typing a bang after the empty editor blurs', async () => {
+    const { core } = await mount({ oneShotShellMode: false });
+    act(() => core().setShellMode(true));
+    act(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      document.body.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: '!',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(core().shellMode).toBe(true);
+    expect(core().getText()).toBe('');
+  });
+
+  it('swallows a window-typed bang in shell mode over a draft selection at the start', async () => {
+    const { harness, core } = await mount({ oneShotShellMode: false });
+    act(() => core().setShellMode(true));
+    act(() => core().setText('git status'));
+    for (const selection of [
+      { anchor: 0, head: 0 },
+      { anchor: 0, head: 10 },
+    ]) {
+      act(() => {
+        editorView(harness).dispatch({ selection });
+        (document.activeElement as HTMLElement | null)?.blur();
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: '!',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(core().getText()).toBe('git status');
+      expect(core().shellMode).toBe(true);
+    }
+  });
+
   it('leaves bangs literal when shell mode is unavailable or input is not empty', async () => {
     const disabled = await mount({ shellModeEnabled: false });
     expect(dispatchEditorInsert(disabled.harness, '!')).toBe(false);
@@ -180,18 +238,84 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().getText()).toBe('git status');
   });
 
-  it('strips a leading bang from shell-mode paste and leaves multiline paste alone', async () => {
+  it('strips a leading bang from shell-mode paste', async () => {
     const { harness, core } = await mount();
     act(() => core().setShellMode(true));
     const event = dispatchEditorPaste(harness, '!git status');
     expect(event.defaultPrevented).toBe(true);
     expect(core().shellMode).toBe(true);
     expect(core().getText()).toBe('git status');
+  });
 
-    act(() => core().setText('old'));
-    dispatchEditorPaste(harness, '!git\nstatus');
+  it('strips a leading bang from a caret-0 shell-mode multiline paste', async () => {
+    const { harness, core } = await mount();
+    act(() => core().setShellMode(true));
+    const event = dispatchEditorPaste(harness, '!git\nstatus');
+    expect(event.defaultPrevented).toBe(true);
     expect(core().shellMode).toBe(true);
-    expect(core().getText()).toContain('!git\nstatus');
+    expect(core().getText()).toBe('git\nstatus');
+  });
+
+  it('keeps a multiline shell-mode paste inserted at a non-zero caret', async () => {
+    const { harness, core } = await mount();
+    act(() => core().setShellMode(true));
+    act(() => core().setText('old'));
+    const event = dispatchEditorPaste(harness, '!git\nstatus');
+    expect(event.defaultPrevented).toBe(true);
+    expect(core().shellMode).toBe(true);
+    expect(core().getText()).toBe('old!git\nstatus');
+  });
+
+  it('swallows a bang-only desktop paste over a selection without deleting the draft', async () => {
+    const { harness, core } = await mount();
+    act(() => core().setShellMode(true));
+    act(() => core().setText('git status'));
+    act(() => {
+      const view = editorView(harness);
+      view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+    });
+    for (const bang of ['!', '！', '!!']) {
+      const event = dispatchEditorPaste(harness, bang);
+      expect(event.defaultPrevented).toBe(true);
+      expect(core().shellMode).toBe(true);
+      expect(core().getText()).toBe('git status');
+    }
+  });
+
+  it('restores a shell-mode draft when an IME bang replaces a selection at 0', async () => {
+    const { harness, core } = await mount();
+    const content = harness.getCodeMirrorContent() as HTMLElement;
+    act(() => core().setShellMode(true));
+    act(() => core().setText('git status'));
+    act(() => {
+      const view = editorView(harness);
+      view.dispatch({
+        selection: { anchor: 0, head: view.state.doc.length },
+      });
+      content.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: '！' },
+      });
+      content.dispatchEvent(new Event('compositionend', { bubbles: true }));
+    });
+    expect(core().getText()).toBe('git status');
+    expect(core().shellMode).toBe(true);
+  });
+
+  it('strips an IME bang inserted at caret 0 of a shell-mode draft', async () => {
+    const { harness, core } = await mount();
+    const content = harness.getCodeMirrorContent() as HTMLElement;
+    act(() => core().setShellMode(true));
+    act(() => core().setText('git status'));
+    act(() => {
+      const view = editorView(harness);
+      view.dispatch({ selection: { anchor: 0, head: 0 } });
+      content.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      view.dispatch({ changes: { from: 0, insert: '！' } });
+      content.dispatchEvent(new Event('compositionend', { bubbles: true }));
+    });
+    expect(core().getText()).toBe('git status');
+    expect(core().shellMode).toBe(true);
   });
 
   it('retries an IME composition commit after CodeMirror applies the composed text', async () => {
@@ -209,6 +333,25 @@ describe('useComposerCore shell mode input transitions', () => {
     });
     expect(core().shellMode).toBe(true);
     expect(core().getText()).toBe('');
+  });
+
+  it('marks a multiline shell history search submit as shell mode', async () => {
+    const { core, onSubmit } = await mount({ sessionId: 's1' });
+    act(() => core().setShellMode(true));
+    act(() => core().setText('git status\nls'));
+    act(() => core().submitText());
+    onSubmit.mockClear();
+    act(() => core().setShellMode(true));
+    act(() => core().searchState.openHistorySearch());
+    expect(core().searchState.searchMatches).toContain('git status\nls');
+    act(() => core().searchState.submitSearchMatch('git status\nls'));
+    expect(onSubmit).toHaveBeenCalledWith(
+      '!git status\nls',
+      undefined,
+      undefined,
+      expect.any(Function),
+      expect.objectContaining({ shellMode: true }),
+    );
   });
 
   it('marks shell paste as input so draft persistence resumes after history browse', async () => {
@@ -304,9 +447,11 @@ describe('useComposerCore shell mode input transitions', () => {
     act(() => changeTextarea(textarea, '!git status\n'));
     expect(core().shellMode).toBe(true);
     expect(core().mobileComposer!.value).toBe('git status');
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([10, 10]);
 
     act(() => changeTextarea(textarea, '!git status'));
     expect(core().mobileComposer!.value).toBe('git status');
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([10, 10]);
 
     act(() => {
       textarea.dispatchEvent(
@@ -368,10 +513,37 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().getText()).toBe('echo hi');
   });
 
-  it('keeps persistent shell mode when a session id is materialized', async () => {
+  it('keeps persistent shell mode when a submitted draft materializes its session', async () => {
+    const onSubmit = vi.fn(() => false);
+    const { harness, core } = await mount({
+      oneShotShellMode: false,
+      onSubmit,
+    });
+    act(() => core().setShellMode(true));
+    act(() => core().setText('echo hi'));
+    act(() => core().submitText());
+    const metadata = onSubmit.mock.calls[0][4] as ComposerSubmitMetadata;
+    await metadata.retainDraftDuringSessionCreation!(async (onAllocated) => {
+      onAllocated('materialized-session');
+      await harness.rerender({
+        sessionId: 'materialized-session',
+        atWorkspaceCwd: '/repo/a',
+      });
+    });
+    expect(core().shellMode).toBe(true);
+  });
+
+  it('resets shell mode when navigating from the welcome page to an existing session', async () => {
+    const { harness, core } = await mount({ atWorkspaceCwd: '/repo/a' });
+    act(() => core().setShellMode(true));
+    await harness.rerender({ sessionId: 'existing-session' });
+    expect(core().shellMode).toBe(false);
+  });
+
+  it('keeps persistent shell mode when only the workspace scope is established', async () => {
     const { harness, core } = await mount({ oneShotShellMode: false });
     act(() => core().setShellMode(true));
-    await harness.rerender({ sessionId: 'materialized-session' });
+    await harness.rerender({ atWorkspaceCwd: '/repo/a' });
     expect(core().shellMode).toBe(true);
   });
 
@@ -396,6 +568,55 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
   });
 
+  it('keeps shell mode on Backspace while a staged image batch is still pending', async () => {
+    const { harness, core } = await mount({ onImageIngestionNotice: vi.fn() });
+    act(() => core().setShellMode(true));
+    const pasteImage = () => {
+      const file = new File(['png'], 'image.png', { type: 'image/png' });
+      const event = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clipboardData', {
+        value: {
+          files: [file],
+          items: [],
+          types: ['Files'],
+          getData: () => '',
+        },
+      });
+      return event;
+    };
+    act(() => harness.getCodeMirrorContent().dispatchEvent(pasteImage()));
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(core().pendingImageBatchCount).toBe(0);
+    });
+    expect(core().pastedImages).toHaveLength(1);
+    act(() => harness.getCodeMirrorContent().dispatchEvent(pasteImage()));
+    expect(core().pendingImageBatchCount).toBe(1);
+    pressEditorKey(harness, 'Backspace');
+    expect(core().shellMode).toBe(true);
+    expect(core().pastedImages).toHaveLength(1);
+  });
+
+  it('routes expanded mobile textarea keys through the composer key handler', async () => {
+    const { harness, core } = await mount({ coarse: true, expanded: true });
+    act(() => core().setShellMode(true));
+    const expanded = harness.getExpandedTextarea();
+    act(() => {
+      expanded.focus();
+      expanded.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Backspace',
+          code: 'Backspace',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(core().shellMode).toBe(false);
+  });
+
   it('swallows a select-all bang replacement on mobile without losing the draft', async () => {
     const { harness, core } = await mount({ coarse: true });
     const textarea = harness.getTextarea();
@@ -405,6 +626,42 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     expect(core().mobileComposer!.value).toBe('git status');
     expect(textarea.value).toBe('git status');
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 0]);
+  });
+
+  it('preserves the draft when a mobile shell-mode replacement is a bang plus newline', async () => {
+    const { harness, core, onSubmit } = await mount({ coarse: true });
+    const textarea = harness.getTextarea();
+    act(() => core().setShellMode(true));
+    act(() => changeTextarea(textarea, 'git status'));
+    for (const value of ['!\n', '！\n', '!\r\n']) {
+      act(() => changeTextarea(textarea, value));
+      expect(core().shellMode).toBe(true);
+      expect(core().mobileComposer!.value).toBe('git status');
+      expect(textarea.value).toBe('git status');
+    }
+    act(() => core().submitText());
+    expect(onSubmit).toHaveBeenCalledWith(
+      '!git status',
+      undefined,
+      undefined,
+      expect.any(Function),
+      expect.objectContaining({ shellMode: true }),
+    );
+  });
+
+  it('strips a mobile IME bang committed at caret 0 in shell mode', async () => {
+    const { harness, core } = await mount({ coarse: true });
+    const textarea = harness.getTextarea();
+    act(() => core().setShellMode(true));
+    act(() => changeTextarea(textarea, 'git status', 0));
+    act(() => core().setComposing(true));
+    act(() => changeTextarea(textarea, '！git status', 1));
+    act(() => core().setComposing(false));
+    expect(core().shellMode).toBe(true);
+    expect(core().mobileComposer!.value).toBe('git status');
+    expect(textarea.value).toBe('git status');
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 0]);
   });
 
   it('strips a leading bang from a mobile shell-mode replacement before submit', async () => {
@@ -416,6 +673,7 @@ describe('useComposerCore shell mode input transitions', () => {
     expect(core().shellMode).toBe(true);
     expect(core().mobileComposer!.value).toBe('pwd');
     expect(textarea.value).toBe('pwd');
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([3, 3]);
     act(() => core().submitText());
     expect(onSubmit).toHaveBeenCalledWith(
       '!pwd',

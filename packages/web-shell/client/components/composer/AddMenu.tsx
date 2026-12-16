@@ -730,7 +730,8 @@ export function AddMenu({
                   {!disabled &&
                     simpleMode &&
                     !anyAvailable &&
-                    !workflowControl && (
+                    !workflowControl &&
+                    !mobileActions.shellMode && (
                       <div
                         className="p-3 text-muted-foreground"
                         data-testid="composer-add-menu-empty"
@@ -1166,7 +1167,7 @@ export function AddMenu({
               (simpleMode || !btw) &&
               !onHistory &&
               !workflowControl &&
-              !shell &&
+              !(shell && !simpleMode) &&
               !shellModeActive && (
                 <DropdownMenuLabel data-testid="composer-add-menu-empty">
                   {t('composerAdd.emptyState')}
@@ -1406,7 +1407,7 @@ export function AddMenu({
                 </DropdownMenuItem>
               </>
             ) : null}
-            {!disabled && shell ? (
+            {!disabled && shell && !simpleMode ? (
               <>
                 {((anyAvailable && !shellModeActive) ||
                   (!simpleMode && Boolean(btw) && !shellModeActive)) && (
@@ -1446,7 +1447,7 @@ export function AddMenu({
               <>
                 {(anyAvailable ||
                   (!simpleMode && Boolean(btw)) ||
-                  Boolean(shell)) && (
+                  (Boolean(shell) && !simpleMode)) && (
                   <DropdownMenuSeparator className={menuStyles.separator} />
                 )}
                 <DropdownMenuItem

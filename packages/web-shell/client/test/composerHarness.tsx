@@ -180,6 +180,7 @@ export function ComposerHarness({
           }}
           onSelect={() => composer.resetVerticalColumn()}
           onPasteCapture={composer.imageTransferHandlers.onPasteCapture}
+          onKeyDown={composer.mobileComposer.onKeyDown}
           readOnly={composer.disabled}
           aria-disabled={composer.disabled || undefined}
           data-expanded

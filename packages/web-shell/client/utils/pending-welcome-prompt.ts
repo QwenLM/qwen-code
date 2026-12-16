@@ -42,7 +42,9 @@ export function shouldShowPendingWelcomePrompt(params: {
   const trimmed = params.text.trimStart();
   if (
     trimmed.startsWith('/') ||
-    (params.shellCommandEnabled !== false && trimmed.startsWith('!'))
+    (params.shellCommandEnabled !== false &&
+      trimmed.startsWith('!') &&
+      !/[\r\n]/.test(trimmed))
   ) {
     return false;
   }

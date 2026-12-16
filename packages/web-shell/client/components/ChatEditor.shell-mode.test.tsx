@@ -113,7 +113,7 @@ async function settle(): Promise<void> {
 describe('ChatEditor shell mode visual state and entry', () => {
   it('enters shell mode from the desktop menu and renders an interactive machine chip', async () => {
     const view = render({
-      visibleToolbarActions: ['addMenu'],
+      visibleToolbarActions: ['addMenu', 'plan'],
       atWorkspaceCwd: '/repo/demo',
       btwEnabled: true,
       planMode: true,
@@ -123,6 +123,15 @@ describe('ChatEditor shell mode visual state and entry', () => {
     expect(view.querySelector('[data-web-shell-shell-mode]')).toBeNull();
 
     await openAddMenu();
+    expect(
+      portalRoot!.querySelector('[data-testid="composer-add-menu-file"]'),
+    ).not.toBeNull();
+    expect(
+      portalRoot!.querySelector('[data-testid="composer-add-menu-btw"]'),
+    ).not.toBeNull();
+    expect(
+      portalRoot!.querySelector('[data-testid="composer-add-menu-plan"]'),
+    ).not.toBeNull();
     const menuRow = portalRoot!.querySelector(
       '[data-testid="composer-add-menu-shell"]',
     ) as HTMLElement;
@@ -372,5 +381,84 @@ describe('ChatEditor shell mode visual state and entry', () => {
         .querySelector('[data-web-shell-shell-mode-exit]')!
         .hasAttribute('data-mobile'),
     ).toBe(true);
+    expect(chip.textContent).not.toContain('Esc / Backspace to exit');
+  });
+
+  it('hides the mobile drawer shell entry when the capability is off', async () => {
+    stubMatchMedia(true);
+    render({
+      visibleToolbarActions: ['addMenu'],
+      shellModeEnabled: false,
+    });
+    await openAddMenu();
+    expect(
+      portalRoot!.querySelector('[data-testid="composer-add-menu-shell"]'),
+    ).toBeNull();
+    expect(portalRoot!.textContent).toContain('Photos');
+  });
+
+  it('exits shell mode when Escape is pressed on the focused chip button', async () => {
+    const view = render({
+      visibleToolbarActions: ['addMenu'],
+      shellModeEnabled: true,
+    });
+    await openAddMenu();
+    await act(async () =>
+      (
+        portalRoot!.querySelector(
+          '[data-testid="composer-add-menu-shell"]',
+        ) as HTMLElement
+      ).click(),
+    );
+    await settle();
+    const exit = view.querySelector(
+      '[data-web-shell-shell-mode-exit]',
+    ) as HTMLButtonElement;
+    act(() => exit.focus());
+    let event!: KeyboardEvent;
+    act(() => {
+      event = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        code: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      exit.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(true);
+    await settle();
+    expect(view.querySelector('[data-web-shell-shell-mode-chip]')).toBeNull();
+  });
+
+  it('keeps the chip focusable with aria-disabled when the composer is blocked', async () => {
+    const view = render({
+      sessionId: 'session-a',
+      visibleToolbarActions: ['addMenu'],
+      shellModeEnabled: true,
+    });
+    await openAddMenu();
+    await act(async () =>
+      (
+        portalRoot!.querySelector(
+          '[data-testid="composer-add-menu-shell"]',
+        ) as HTMLElement
+      ).click(),
+    );
+    await settle();
+    await act(async () => {
+      rerender({ disabled: true });
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    });
+    const exit = view.querySelector(
+      '[data-web-shell-shell-mode-exit]',
+    ) as HTMLButtonElement;
+    expect(exit).not.toBeNull();
+    expect(exit.getAttribute('aria-disabled')).toBe('true');
+    expect(exit.disabled).toBe(false);
+    await act(async () => exit.click());
+    await settle();
+    expect(
+      view.querySelector('[data-web-shell-shell-mode-chip]'),
+    ).not.toBeNull();
   });
 });

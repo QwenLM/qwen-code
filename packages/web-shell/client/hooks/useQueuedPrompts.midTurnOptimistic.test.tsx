@@ -103,6 +103,8 @@ interface HarnessOptions {
   sessionId?: string;
   streamingState?: DaemonStreamingState;
   canQueryMidTurn?: boolean;
+  shellCommandEnabled?: boolean;
+  holdQueuedPromptsLocally?: boolean;
 }
 
 function createHarness() {
@@ -140,9 +142,10 @@ function createHarness() {
       canQueryMidTurn: opts.canQueryMidTurn ?? true,
       canQueryPendingPrompts: true,
       canInjectMidTurnMedia: true,
+      shellCommandEnabled: opts.shellCommandEnabled ?? true,
       streamingState: opts.streamingState ?? 'responding',
       sessionHasActivePrompt: false,
-      holdQueuedPromptsLocally: false,
+      holdQueuedPromptsLocally: opts.holdQueuedPromptsLocally ?? false,
       sessionActions: sdkMock.actions as never,
       store: stableStore as never,
       editorRef: stableEditorRef,
@@ -626,6 +629,42 @@ describe('useQueuedPrompts optimistic plain-text mid-turn submission', () => {
         [{ data: 'aW1n', mimeType: 'image/png' }],
         { promptId: messageId },
         undefined,
+      );
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it('inserts a bang prompt mid-turn when shell commands are unsupported', async () => {
+    const harness = createHarness();
+    try {
+      await harness.render({ shellCommandEnabled: false });
+      await act(async () => {
+        harness.result().enqueuePrompt('!ls');
+      });
+      expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledWith(
+        '!ls',
+        expect.objectContaining({ messageId: expect.any(String) }),
+      );
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it('inserts a held bang prompt when shell commands are unsupported', async () => {
+    const harness = createHarness();
+    try {
+      await harness.render({
+        shellCommandEnabled: false,
+        holdQueuedPromptsLocally: true,
+      });
+      act(() => harness.result().enqueuePrompt('!ls'));
+      expect(sdkMock.actions.enqueueMidTurnMessage).not.toHaveBeenCalled();
+      const id = harness.result().queuedPrompts[0]!.id;
+      await act(async () => harness.result().insertQueuedPrompt(id));
+      expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledWith(
+        '!ls',
+        expect.objectContaining({ messageId: expect.any(String) }),
       );
     } finally {
       await harness.dispose();

@@ -68,6 +68,12 @@ describe('isCommandPrompt', () => {
     expect(isCommandPrompt('!ls -la', true)).toBe(true);
   });
 
+  it('treats multiline bang prose as prose even when shell commands are supported', () => {
+    expect(isCommandPrompt('!git\nstatus', true)).toBe(false);
+    expect(isCommandPrompt('![diagram](a.png)\nexplain', true)).toBe(false);
+    expect(isCommandPrompt('/stats\nmore', true)).toBe(true);
+  });
+
   it('treats prose as not a command', () => {
     expect(isCommandPrompt('summarize the project structure')).toBe(false);
     expect(isCommandPrompt('what does this do?')).toBe(false);

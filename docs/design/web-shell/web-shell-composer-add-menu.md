@@ -151,4 +151,4 @@ Behavior-level, not tied to an implementation shape:
 8. Desktop keeps the set described here. Touch uses the pages and additional editing actions defined in [Mobile composer actions](mobile-composer-actions.md); verify both surfaces against their respective designs.
 9. A long submenu scrolls instead of overflowing the viewport.
 10. Pointer interaction is covered; keyboard navigation is unsupported and has no feature-specific implementation.
-11. With `plan` listed and a toggle supplied, Plan mode is the last row, shows a check while Plan is on, toggles once per choice, returns focus to the composer, and is disabled with the reason "Switching mode" while mode controls are busy. Without `plan` or without a toggle the row is absent. It remains under the empty-state row.
+11. With `plan` listed and a toggle supplied, Plan mode sits below Input history and above Workflow mode, shows a check while Plan is on, toggles once per choice, returns focus to the composer, and is disabled with the reason "Switching mode" while mode controls are busy. Without `plan` or without a toggle the row is absent. It remains under the empty-state row.

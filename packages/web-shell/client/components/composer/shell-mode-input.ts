@@ -51,7 +51,6 @@ export function resolveEditorShellInsert({
   insert,
   doc,
   from,
-  to,
   shellMode,
   shellModeEnabled,
   composing,
@@ -71,7 +70,7 @@ export function resolveEditorShellInsert({
   }
   if (!isShellBang(insert)) return { handled: false, enter: false };
   if (doc === '') return { handled: true, enter: !shellMode };
-  if (shellMode && from === 0 && (to === 0 || to === doc.length)) {
+  if (shellMode && from === 0) {
     return { handled: true, enter: false };
   }
   return { handled: false, enter: false };
@@ -104,19 +103,61 @@ export function resolveShellPaste({
   return { text: stripLeadingShellBang(normalized), enter: true };
 }
 
+export function shouldResetShellModeOnIdentityChange(
+  previous: {
+    sessionId?: string;
+    workspaceCwd?: string;
+    storageKey: string | undefined;
+  },
+  next: {
+    sessionId?: string;
+    workspaceCwd?: string;
+    assignment?: {
+      assignedSessionId?: string;
+      storageKey: string | undefined;
+    };
+  },
+): boolean {
+  const sessionChanged = previous.sessionId !== next.sessionId;
+  const workspaceChanged = previous.workspaceCwd !== next.workspaceCwd;
+  const workspaceScopeEstablished =
+    previous.workspaceCwd === undefined && next.workspaceCwd !== undefined;
+  const sessionMaterialized =
+    previous.sessionId === undefined &&
+    next.sessionId !== undefined &&
+    next.sessionId === next.assignment?.assignedSessionId &&
+    previous.storageKey === next.assignment?.storageKey &&
+    (!workspaceChanged || previous.workspaceCwd === undefined);
+  return (
+    (sessionChanged && !sessionMaterialized) ||
+    (workspaceChanged && !workspaceScopeEstablished)
+  );
+}
+
 export function resolveShellComposition({
   before,
   after,
   shellMode,
   shellModeEnabled,
+  selectionStart = 0,
 }: {
   before: string;
   after: string;
   shellMode: boolean;
   shellModeEnabled: boolean;
-}): { consume: boolean; enter: boolean } {
-  if (!shellModeEnabled || before !== '' || !isShellBang(after)) {
-    return { consume: false, enter: false };
+  selectionStart?: number;
+}): { consume: boolean; enter: boolean; replacement?: string } {
+  if (!shellModeEnabled) return { consume: false, enter: false };
+  if (before === '' && isShellBang(after)) {
+    return { consume: true, enter: !shellMode };
   }
-  return { consume: true, enter: !shellMode };
+  if (
+    shellMode &&
+    before !== '' &&
+    selectionStart === 0 &&
+    startsWithShellBang(after)
+  ) {
+    return { consume: true, enter: false, replacement: before };
+  }
+  return { consume: false, enter: false };
 }

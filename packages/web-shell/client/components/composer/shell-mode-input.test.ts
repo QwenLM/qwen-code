@@ -131,6 +131,34 @@ describe('shell-mode-input', () => {
         nextValue: '！pwd',
       }),
     ).toEqual({ text: 'pwd', enter: false });
+    for (const bang of ['!', '！']) {
+      expect(
+        resolveMobileShellChange({
+          ...base,
+          shellMode: true,
+          previousValue: '',
+          nextValue: bang,
+        }),
+      ).toEqual({ text: '', enter: false });
+    }
+    for (const previousValue of ['', 'old']) {
+      expect(
+        resolveMobileShellChange({
+          ...base,
+          shellMode: true,
+          previousValue,
+          nextValue: '!git\nstatus',
+        }),
+      ).toEqual({ text: 'git\nstatus', enter: false });
+    }
+    expect(
+      resolveMobileShellChange({
+        ...base,
+        shellMode: true,
+        previousValue: 'git status',
+        nextValue: '!\n',
+      }),
+    ).toBeNull();
     expect(
       resolveMobileShellChange({
         ...base,
@@ -216,6 +244,16 @@ describe('shell-mode-input', () => {
         doc: 'cmd',
         from: 0,
         to: 3,
+        shellMode: true,
+      }),
+    ).toEqual({ handled: true, enter: false });
+    expect(
+      resolveEditorShellInsert({
+        ...base,
+        insert: '！',
+        doc: 'git status',
+        from: 0,
+        to: 4,
         shellMode: true,
       }),
     ).toEqual({ handled: true, enter: false });
@@ -348,6 +386,14 @@ describe('shell-mode-input', () => {
       resolveShellPaste({
         ...base,
         shellMode: true,
+        text: '!git\nstatus',
+        selectionStart: 0,
+      }),
+    ).toEqual({ text: 'git\nstatus', enter: false });
+    expect(
+      resolveShellPaste({
+        ...base,
+        shellMode: true,
         text: '!git',
         selectionStart: 2,
       }),
@@ -371,6 +417,41 @@ describe('shell-mode-input', () => {
         shellModeEnabled: true,
       }),
     ).toEqual({ consume: true, enter: true });
+    expect(
+      resolveShellComposition({
+        before: 'git status',
+        after: '！',
+        shellMode: true,
+        shellModeEnabled: true,
+        selectionStart: 0,
+      }),
+    ).toEqual({
+      consume: true,
+      enter: false,
+      replacement: 'git status',
+    });
+    expect(
+      resolveShellComposition({
+        before: 'git status',
+        after: '！git status',
+        shellMode: true,
+        shellModeEnabled: true,
+        selectionStart: 0,
+      }),
+    ).toEqual({
+      consume: true,
+      enter: false,
+      replacement: 'git status',
+    });
+    expect(
+      resolveShellComposition({
+        before: 'git status',
+        after: 'git！ status',
+        shellMode: true,
+        shellModeEnabled: true,
+        selectionStart: 3,
+      }),
+    ).toEqual({ consume: false, enter: false });
     expect(
       resolveShellComposition({
         before: '',

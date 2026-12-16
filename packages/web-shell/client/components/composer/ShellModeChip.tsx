@@ -58,11 +58,17 @@ export function ShellModeChip({
               className={styles.chip}
               data-mobile={mobile ? '' : undefined}
               data-web-shell-shell-mode-exit
-              disabled={disabled}
+              aria-disabled={disabled || undefined}
               aria-label={`${label}: ${exitLabel}`}
               title={cwd ? `${exitLabel} · ${cwd}` : exitLabel}
               onFocus={() => onFocusChange?.(true)}
               onBlur={() => onFocusChange?.(false)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape') return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (!disabled) onExit();
+              }}
               onClick={(event) => {
                 event.stopPropagation();
                 if (disabled) return;

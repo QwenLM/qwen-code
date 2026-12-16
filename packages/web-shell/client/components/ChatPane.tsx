@@ -1507,14 +1507,14 @@ export function ChatPane({
         const owner = sessionOwnerGuard.capture();
         void actions
           .sendShellCommand(command)
-          .then(() => {
-            if (catalogOwnerCwd) {
-              sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
-            }
-          })
           .catch((error: unknown) => {
             if (!owner.isCurrent()) return;
             reportError(error, 'Failed to execute shell command');
+          })
+          .finally(() => {
+            if (catalogOwnerCwd) {
+              sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
+            }
           });
         return true;
       }

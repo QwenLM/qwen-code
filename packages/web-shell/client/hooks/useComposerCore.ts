@@ -185,7 +185,7 @@ import {
 } from '../utils/largePaste';
 import { ensureTooltipStyles } from './composer-tooltip-styles';
 import { useComposerShellModeInput } from './useComposerShellModeInput';
-import { isShellBang } from '../components/composer/shell-mode-input';
+import { shouldResetShellModeOnIdentityChange } from '../components/composer/shell-mode-input';
 
 const EMPTY_ATTACHMENTS: ComposerDraftAttachments = { images: [], files: [] };
 // Acceptance callbacks can outlive the composer instance that submitted them.
@@ -4534,8 +4534,8 @@ export function useComposerCore(
 
     let attachmentKeyRepeat = false;
     const removeLastAttachment = (view: EditorView): boolean => {
-      if (imageIngestionLaneRef.current.pendingBatches > 0) return false;
       if (view.state.doc.length > 0) return false;
+      if (imageIngestionLaneRef.current.pendingBatches > 0) return true;
       if (pastedFilesRef.current.length > 0) {
         const next = pastedFilesRef.current.slice(0, -1);
         pastedFilesRef.current = next;
@@ -5155,14 +5155,7 @@ export function useComposerCore(
           return false;
         }),
         EditorView.domEventHandlers({
-          compositionstart(_event, view) {
-            shellInput.compositionStart(view.state.doc.toString());
-            return false;
-          },
-          compositionend() {
-            shellInput.compositionEnd();
-            return false;
-          },
+          ...shellInput.domEventHandlers,
           blur(event) {
             closeSlashMenu();
             if (
@@ -5281,11 +5274,15 @@ export function useComposerCore(
     const wasSearchingHistory = searchModeRef.current;
 
     if (!sessionChanged && !workspaceChanged) return;
-    const sessionMaterialized =
-      previousDraftIdentity.sessionId === undefined && sessionId !== undefined;
-    if (shellModeRef.current && (!sessionMaterialized || workspaceChanged)) {
+    if (
+      shellModeRef.current &&
+      shouldResetShellModeOnIdentityChange(previousDraftIdentity, {
+        sessionId,
+        workspaceCwd: storageScopeKey,
+        assignment: draftSessionAssignmentRef.current,
+      })
+    )
       setShellMode(false);
-    }
     const previousReferences = referenceDraft(view);
     const keepUploads = sharedDraftRef.current?.session.isShared;
     if (draftStorageChanged) {
@@ -5810,14 +5807,7 @@ export function useComposerCore(
       if (!view || view.hasFocus) return;
 
       event.preventDefault();
-      if (
-        isShellBang(event.key) &&
-        shellModeEnabledRef.current &&
-        view.state.doc.toString() === ''
-      ) {
-        enterShellModeFromBang();
-        return;
-      }
+      if (shellInput.handleWindowKey(view, event.key)) return;
       const selection = view.state.selection.main;
       view.dispatch({
         changes: { from: selection.from, to: selection.to, insert: event.key },
@@ -5848,7 +5838,7 @@ export function useComposerCore(
     searchMode,
     dialogOpen,
     refreshSlashMenuForView,
-    enterShellModeFromBang,
+    shellInput,
   ]);
 
   // ---- Imperative methods ----
@@ -6839,6 +6829,7 @@ export function useComposerCore(
         images.length > 0 ? [...images] : undefined,
         files.length > 0 ? [...files] : undefined,
         commitAccepted,
+        { shellMode: true },
       );
       if (accepted === false) {
         restoreSelectedHistoryMatch(match);
