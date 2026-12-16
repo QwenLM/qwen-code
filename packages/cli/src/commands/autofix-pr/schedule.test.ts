@@ -21,7 +21,7 @@ import {
   autofixPrWatchGate,
   watchStateConfirmsTask,
 } from '@qwen-code/qwen-code-core/tools/autofix-pr-grants.js';
-import { runSchedule, scheduledTask } from './schedule.js';
+import { runSchedule, runScheduleRollback, scheduledTask } from './schedule.js';
 import { expectedAutofixTask } from '../../serve/routes/pr-link-lifecycle.js';
 import {
   autofixPrPaths,
@@ -397,6 +397,33 @@ describe('runSchedule', () => {
     });
     expect(state().lastWatch).toBeUndefined();
     expect(state().activity?.events).toMatchObject([{ kind: 'resumed' }]);
+  });
+
+  it('losslessly rolls back an unconfirmed schedule generation via snapshot and refuses mismatched CAS', () => {
+    const priorWatch = {
+      every: 10,
+      reply: false,
+      resolve: false,
+      instructions: 'keep strict',
+      task: '111111111111',
+    };
+    write({ watch: priorWatch, maxPushes: 5 });
+    const next = runSchedule({
+      pr: 7,
+      every: 2,
+      noReply: false,
+      noResolve: false,
+      emitRollback: true,
+    });
+    expect(next.rollbackSnapshot).toBeTruthy();
+    expect(
+      runScheduleRollback(7, '999999999999', undefined, next.rollbackSnapshot),
+    ).toEqual({ rolledBack: false });
+    expect(
+      runScheduleRollback(7, next.task!, undefined, next.rollbackSnapshot),
+    ).toEqual({ rolledBack: true });
+    expect(state().watch).toEqual(priorWatch);
+    expect(state().maxPushes).toBe(5);
   });
 
   it("refuses another session's watch", () => {

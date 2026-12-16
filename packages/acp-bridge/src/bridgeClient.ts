@@ -1883,7 +1883,7 @@ export class BridgeClient implements Client {
         !/^[0-9a-f]{12}$/.test(task) ||
         typeof autonomous !== 'boolean' ||
         (takeOver !== undefined && typeof takeOver !== 'boolean') ||
-        (takeOver === true && action !== 'disable')
+        (takeOver !== undefined && action !== 'disable')
       ) {
         throw RequestError.invalidParams(
           undefined,

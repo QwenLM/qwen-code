@@ -210,25 +210,24 @@ export function AutofixPrActionButton({
       return null;
     } else if (entry && entry.phase === 'idle') {
       const entryHealth = entry.watch.health;
-      if (
-        entryHealth &&
-        entryHealth !== 'stalled' &&
-        entryHealth !== 'degraded'
-      ) {
-        return null;
+      if (entryHealth !== undefined) {
+        // Under the health protocol, single-owner recovery must never spawn a
+        // fresh session for `/autofix-pr resume`; open the watch panel instead.
+        decision = { kind: 'open', entry };
+      } else {
+        const resumeCwd = watchCwd ?? surfaceCwd;
+        if (!ctx.canStartInWorkspace(resumeCwd)) return null;
+        decision = {
+          kind: 'resume',
+          hint: t('autofixPr.action.resumeHint', { number: prNumber }),
+          dispatch: () =>
+            ctx.startInNewSession({
+              prompt: resumeCommand(entry.watch),
+              workspaceCwd: resumeCwd,
+              sessionTitle: t('autofixPr.sessionTitle', { number: prNumber }),
+            }),
+        };
       }
-      const resumeCwd = watchCwd ?? surfaceCwd;
-      if (!ctx.canStartInWorkspace(resumeCwd)) return null;
-      decision = {
-        kind: 'resume',
-        hint: t('autofixPr.action.resumeHint', { number: prNumber }),
-        dispatch: () =>
-          ctx.startInNewSession({
-            prompt: resumeCommand(entry.watch),
-            workspaceCwd: resumeCwd,
-            sessionTitle: t('autofixPr.sessionTitle', { number: prNumber }),
-          }),
-      };
     } else {
       const startCwd = entry ? (watchCwd ?? surfaceCwd) : surfaceCwd;
       if (!entry && !isAutofixWatchStateReady(ctx, startCwd)) return null;

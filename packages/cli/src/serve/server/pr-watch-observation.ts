@@ -115,6 +115,17 @@ export interface PrWatchViewFailureStreak {
   nextRetryAt?: number;
   /** Credential scope (rate-limit domain) the streak belongs to. */
   scope?: string;
+  /** Independent per-credential-scope streaks so one token's success or failure
+   * never clears or overwrites another credential scope's backoff. */
+  byScope?: Record<
+    string,
+    {
+      count: number;
+      warned: boolean;
+      lastSeenAt?: number;
+      nextRetryAt?: number;
+    }
+  >;
 }
 
 const PR_WATCH_VIEW_FAILURE_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -913,9 +924,39 @@ export async function observeWorkspacePrBindings(
     const record = deps.viewFailures?.get(target.key);
     if (!record) return undefined;
     const scope = failureScope(target);
+    if (record.byScope) {
+      return record.byScope[scope];
+    }
     return record.scope === undefined || record.scope === scope
       ? record
       : undefined;
+  };
+  const clearViewFailure = (target: ViewTarget): void => {
+    const record = deps.viewFailures?.get(target.key);
+    if (!record) return;
+    const scope = failureScope(target);
+    if (!record.byScope) {
+      if (record.scope === undefined || record.scope === scope) {
+        deps.viewFailures?.delete(target.key);
+      }
+      return;
+    }
+    delete record.byScope[scope];
+    const remaining = Object.entries(record.byScope);
+    if (remaining.length === 0) {
+      deps.viewFailures?.delete(target.key);
+      return;
+    }
+    const [nextScope, nextEntry] = remaining[0]!;
+    record.scope = nextScope;
+    record.count = nextEntry.count;
+    record.warned = nextEntry.warned;
+    record.lastSeenAt = nextEntry.lastSeenAt;
+    if (nextEntry.nextRetryAt !== undefined) {
+      record.nextRetryAt = nextEntry.nextRetryAt;
+    } else {
+      delete record.nextRetryAt;
+    }
   };
   const recordViewFailure = (
     target: ViewTarget,
@@ -924,29 +965,51 @@ export async function observeWorkspacePrBindings(
     failureKind: PrWatchViewFailureKind,
   ): void => {
     const failedAt = now();
-    const streak = failureRecord(target) ?? {
-      count: 0,
-      warned: false,
-    };
-    streak.scope = failureScope(target);
-    streak.count += 1;
+    const scope = failureScope(target);
+    const existing = deps.viewFailures?.get(target.key);
+    const byScope: NonNullable<PrWatchViewFailureStreak['byScope']> =
+      existing?.byScope
+        ? { ...existing.byScope }
+        : existing
+          ? {
+              [existing.scope ?? scope]: {
+                count: existing.count,
+                warned: existing.warned,
+                ...(existing.lastSeenAt !== undefined
+                  ? { lastSeenAt: existing.lastSeenAt }
+                  : {}),
+                ...(existing.nextRetryAt !== undefined
+                  ? { nextRetryAt: existing.nextRetryAt }
+                  : {}),
+              },
+            }
+          : {};
+    const slot = byScope[scope]
+      ? { ...byScope[scope]! }
+      : { count: 0, warned: false };
+    slot.count += 1;
     const backoffMs =
       deps.viewFailures !== undefined
-        ? computeViewBackoffMs(failureKind, streak.count)
+        ? computeViewBackoffMs(failureKind, slot.count)
         : 0;
     if (backoffMs > 0) {
-      streak.nextRetryAt = failedAt + backoffMs;
+      slot.nextRetryAt = failedAt + backoffMs;
     } else {
-      delete streak.nextRetryAt;
+      delete slot.nextRetryAt;
     }
-    if (streak.count >= 2 && !streak.warned) {
-      streak.warned = true;
+    if (slot.count >= 2 && !slot.warned) {
+      slot.warned = true;
       log(
-        `PR watch: ${streak.count} consecutive view failures for ${target.identity.repo}#${target.identity.number} (${errorClass}); the PR gets no transitions until a view succeeds`,
+        `PR watch: ${slot.count} consecutive view failures for ${target.identity.repo}#${target.identity.number} (${errorClass}); the PR gets no transitions until a view succeeds`,
       );
     }
-    streak.lastSeenAt = failedAt;
-    deps.viewFailures?.set(target.key, streak);
+    slot.lastSeenAt = failedAt;
+    byScope[scope] = slot;
+    deps.viewFailures?.set(target.key, {
+      ...slot,
+      scope,
+      byScope,
+    });
     const retryNote =
       backoffMs > 0 ? `; next retry in ${Math.round(backoffMs / 60_000)}m` : '';
     log(`${detail}${retryNote}`);
@@ -1209,7 +1272,7 @@ export async function observeWorkspacePrBindings(
     // A successful view ends the streak here, not after the state write: the
     // warning is about the view, and a read-only or slow-view tick that cannot
     // persist must not leave a warned streak permanently dark.
-    deps.viewFailures?.delete(target.key);
+    clearViewFailure(target);
     const filePath = prWatchFilePath(deps.watchDir, target.identity);
     try {
       await deps.locks.runExclusive(filePath, async () => {

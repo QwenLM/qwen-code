@@ -539,6 +539,7 @@ import {
 } from './hooks/useAutofixPrWatches';
 import {
   nonEmptyCwd,
+  resolveConfirmedNativeWatchOwnerCwd,
   watchOfTask,
   type IndexedAutofixPrWatch,
 } from './utils/autofixPrWatches';
@@ -21346,18 +21347,44 @@ export function App({
         return;
       }
       closeMobileDrawer();
+      const cronOwners: Array<{ sessionId: string; cwd?: string }> = [];
       for (const list of taskLists) {
         if (!list || !Array.isArray(list.tasks)) continue;
         const { cwd, tasks } = list;
-        const owning = tasks.find((task) => {
+        for (const task of tasks) {
+          if (task.enabled === false) continue;
           const match = watchOfTask(task.prompt, [entry.watch]);
-          return (
-            match && !match.stale && task.sessionId === entry.watch.session
-          );
+          if (
+            match &&
+            !match.stale &&
+            task.sessionId &&
+            task.sessionId === entry.watch.session
+          ) {
+            cronOwners.push({ sessionId: task.sessionId, cwd });
+          }
+        }
+      }
+      if (cronOwners.length === 1) {
+        showChat();
+        await loadSidebarSession(
+          cronOwners[0]!.sessionId,
+          cronOwners[0]!.cwd,
+        ).catch((error: unknown) => {
+          reportError(error, 'Failed to open session');
         });
-        if (owning?.sessionId) {
+        return;
+      }
+      if (cronOwners.length === 0) {
+        const nativeOwnerCwd = resolveConfirmedNativeWatchOwnerCwd(
+          entry.watch,
+          entry.listRoot,
+          sharedAutofixPrWatches.lists,
+          autofixPrOperableWorkspaces,
+          autofixPrWatchesKey,
+        );
+        if (nativeOwnerCwd && entry.watch.session) {
           showChat();
-          await loadSidebarSession(owning.sessionId, cwd).catch(
+          await loadSidebarSession(entry.watch.session, nativeOwnerCwd).catch(
             (error: unknown) => {
               reportError(error, 'Failed to open session');
             },

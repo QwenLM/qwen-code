@@ -86,15 +86,9 @@ export function watchPhase(watch: DaemonAutofixPrWatch): AutofixPrWatchPhase {
   if (watch.stopped) return watch.stopped;
   if (watch.ended) return 'ended';
   if (watch.health === 'completed') return 'ended';
-  if (watch.health === 'fixing') {
-    return watch.fix?.fresh ? 'fixing' : 'abandonedFix';
-  }
+  if (watch.health === 'fixing') return 'fixing';
   if (watch.health === 'initializing' || watch.health === 'watching') {
-    return watch.fix?.fresh
-      ? 'fixing'
-      : watch.fix
-        ? 'abandonedFix'
-        : 'watching';
+    return watch.fix?.fresh ? 'fixing' : 'watching';
   }
   if (
     watch.health === 'paused' ||
@@ -102,12 +96,62 @@ export function watchPhase(watch: DaemonAutofixPrWatch): AutofixPrWatchPhase {
     watch.health === 'stalled' ||
     watch.health === 'needs_human'
   ) {
-    return watch.fix?.fresh ? 'fixing' : watch.fix ? 'abandonedFix' : 'idle';
+    return watch.fix?.fresh ? 'fixing' : 'idle';
   }
   if (!watch.watch) return 'unscheduled';
   if (watch.fix?.fresh) return 'fixing';
   if (watch.fix) return 'abandonedFix';
   return watch.checkedRecently ? 'watching' : 'idle';
+}
+
+export function resolveConfirmedNativeWatchOwnerCwd(
+  watch: DaemonAutofixPrWatch,
+  listRoot: string | undefined,
+  lists: ReadonlyMap<string, DaemonAutofixPrWatchList>,
+  workspaces: ReadonlyArray<{
+    id: string;
+    cwd?: string;
+    trusted?: boolean;
+    primary?: boolean;
+  }>,
+  keyForWorkspaceId: (id: string | undefined) => string,
+): string | undefined {
+  const prKey = watchPrUrlKey(watch);
+  if (
+    !prKey ||
+    !watch.nativeWorkspaceId?.trim() ||
+    !watch.session.trim() ||
+    !watch.watch?.task?.trim() ||
+    !listRoot
+  ) {
+    return undefined;
+  }
+  const matches = workspaces.filter((ws) => ws.id === watch.nativeWorkspaceId);
+  const ws = matches.length === 1 ? matches[0] : undefined;
+  if (
+    !ws?.trusted ||
+    !ws.cwd ||
+    workspaces.filter((w) => w.cwd === ws.cwd).length !== 1
+  ) {
+    return undefined;
+  }
+  const ownList = lists.get(keyForWorkspaceId(ws.primary ? undefined : ws.id));
+  const candidates = ownList?.watches.filter((w) => watchPrUrlKey(w) === prKey);
+  const candidate = candidates?.length === 1 ? candidates[0] : undefined;
+  if (
+    ownList?.available &&
+    ownList.root === listRoot &&
+    candidate?.nativeWorkspaceId === ws.id &&
+    candidate.session === watch.session &&
+    candidate.host === watch.host &&
+    candidate.repo === watch.repo &&
+    candidate.pr === watch.pr &&
+    candidate.watch?.task === watch.watch.task &&
+    candidate.health === watch.health
+  ) {
+    return ws.cwd;
+  }
+  return undefined;
 }
 
 /** What stops a watch in the session that owns it, as a user types it. */
@@ -326,9 +370,17 @@ function isTerminalWatchPhase(phase: AutofixPrWatchPhase): boolean {
 }
 
 function watchPendingNeedsHumanCount(watch: DaemonAutofixPrWatch): number {
-  return watch.ended === null && watch.stopped === null
-    ? watch.needsHuman.length
-    : 0;
+  if (
+    watch.ended !== null ||
+    watch.stopped !== null ||
+    watch.health === 'completed'
+  ) {
+    return 0;
+  }
+  if (watch.health !== undefined) {
+    return watch.needsHuman.filter((n) => n.sha === watch.headSha).length;
+  }
+  return watch.needsHuman.length;
 }
 
 /**

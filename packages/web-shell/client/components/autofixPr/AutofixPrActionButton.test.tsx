@@ -263,6 +263,26 @@ describe('AutofixPrActionButton', () => {
     });
   });
 
+  it('never spawns a new session for resume when health protocol marks a watch stalled or degraded', async () => {
+    for (const health of ['stalled', 'degraded'] as const) {
+      const ctx = makeContext([
+        makeWatch({
+          health,
+          nativeWorkspaceId: 'ws-linked',
+          checkedRecently: false,
+        }),
+      ]);
+      const btn = renderButton(ctx);
+      expect(btn).not.toBeNull();
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+      expect(ctx.startInNewSession).not.toHaveBeenCalled();
+      act(() => root?.unmount());
+    }
+  });
+
   it('offers Autofix restart for an ended watch on an open PR, preserving --in-place --watch when inPlace is true', async () => {
     const ctx = makeContext([
       makeWatch({ ended: { at: '2026-11-28T00:00:00Z', reason: 'stopped' } }),

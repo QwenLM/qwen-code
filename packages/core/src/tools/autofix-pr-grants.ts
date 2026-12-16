@@ -78,10 +78,19 @@ export interface WatchTask {
   instructions: string;
 }
 
+export interface PendingWatchDisable {
+  host: string;
+  owner: string;
+  repo: string;
+  task: string;
+  takeOver: boolean;
+}
+
 const confirmed = new Map<string, Map<number, ConfirmedWatch>>();
 const grants = new Map<string, Map<string, UnattendedFixGrant>>();
 const tasks = new Map<string, Map<number, WatchTask>>();
 const initialSchedules = new Map<string, Set<number>>();
+const pendingDisables = new Map<string, Map<number, PendingWatchDisable>>();
 
 /** A worktree as grants are keyed: its real path, in the file system's case. */
 export function canonicalWorktreePath(p: string): string {
@@ -153,6 +162,37 @@ export function consumeInitialSchedule(sessionId: string, pr: number): void {
   const bySession = initialSchedules.get(sessionId);
   bySession?.delete(pr);
   if (bySession?.size === 0) initialSchedules.delete(sessionId);
+}
+
+export function recordPendingDisable(
+  sessionId: string,
+  pr: number,
+  entry: PendingWatchDisable,
+): void {
+  let bySession = pendingDisables.get(sessionId);
+  if (!bySession) {
+    bySession = new Map();
+    pendingDisables.set(sessionId, bySession);
+  }
+  bySession.set(pr, entry);
+}
+
+export function pendingDisable(
+  sessionId: string,
+  pr: number,
+): PendingWatchDisable | undefined {
+  return pendingDisables.get(sessionId)?.get(pr);
+}
+
+export function clearPendingDisable(
+  sessionId: string,
+  pr: number,
+  task: string,
+): void {
+  const bySession = pendingDisables.get(sessionId);
+  if (bySession?.get(pr)?.task !== task) return;
+  bySession.delete(pr);
+  if (bySession.size === 0) pendingDisables.delete(sessionId);
 }
 
 /** Whether `skill` is the bundled `/autofix-pr` skill. */
@@ -440,6 +480,7 @@ export function forgetAutofixPrSession(sessionId: string): void {
   grants.delete(sessionId);
   tasks.delete(sessionId);
   initialSchedules.delete(sessionId);
+  pendingDisables.delete(sessionId);
 }
 
 /** Test-only: forgets every session. */
@@ -450,6 +491,7 @@ export function resetUnattendedFixGrantsForTests(): void {
   grants.clear();
   tasks.clear();
   initialSchedules.clear();
+  pendingDisables.clear();
 }
 
 // ── Background fixes (Section 6.14 of the design) ─────────────────────

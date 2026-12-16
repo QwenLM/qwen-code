@@ -46,6 +46,7 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import {
   backgroundFixOf,
   canonicalWorktreePath,
+  clearPendingDisable,
   confirmedPrsForTargetDir,
   consumeInitialSchedule,
   settleBackgroundFix,
@@ -54,8 +55,10 @@ import {
   grantInitialSchedule,
   grantUnattendedFixes,
   hasInitialSchedule,
+  pendingDisable,
   readOwnedWatchState,
   recordConfirmedWatch,
+  recordPendingDisable,
   recordWatchTask,
   revokeUnattendedFixes,
   unattendedFixGranted,
@@ -1368,6 +1371,18 @@ class AutofixPrInvocation extends BaseToolInvocation<
       };
     }
     const updateWatch = this.config.updateAutofixWatch;
+    if (updateWatch && this.params.command === 'schedule') {
+      const prepared = preparedWatch(this.config, this.params.pr!);
+      if (!prepared?.host || !prepared.authorCanPush) {
+        const message =
+          'Prepare this watch in the owning session before scheduling';
+        return {
+          llmContent: message,
+          returnDisplay: message,
+          error: { message, type: ToolErrorType.EXECUTION_FAILED },
+        };
+      }
+    }
     // Cleanup removes the generation from disk even when it keeps the worktree.
     const stopping =
       updateWatch && this.params.command === 'cleanup'
@@ -1377,11 +1392,11 @@ class AutofixPrInvocation extends BaseToolInvocation<
             sessionId,
           )
         : undefined;
-    const run = await runAutofixPrHelper(
-      this.config,
-      autofixPrArgs(this.params),
-      signal,
-    );
+    const helperArgs =
+      updateWatch && this.params.command === 'schedule'
+        ? [...autofixPrArgs(this.params), '--emit-rollback']
+        : autofixPrArgs(this.params);
+    const run = await runAutofixPrHelper(this.config, helperArgs, signal);
     const out =
       run.stdout.trim() +
       (run.truncated
@@ -1434,6 +1449,7 @@ class AutofixPrInvocation extends BaseToolInvocation<
             | undefined;
           const task = printed?.['task'];
           const previousTask = printed?.['previousTask'];
+          const rollbackSnapshot = printed?.['rollbackSnapshot'];
           if (
             !prepared?.host ||
             !prepared.authorCanPush ||
@@ -1458,19 +1474,47 @@ class AutofixPrInvocation extends BaseToolInvocation<
               String(pr),
               '--rollback',
               task,
-              ...(typeof previousTask === 'string' &&
-              /^[a-f0-9]{12}$/.test(previousTask)
-                ? ['--restore-task', previousTask]
-                : []),
+              ...(typeof rollbackSnapshot === 'string' &&
+              rollbackSnapshot.length > 0
+                ? ['--restore-snapshot', rollbackSnapshot]
+                : typeof previousTask === 'string' &&
+                    /^[a-f0-9]{12}$/.test(previousTask)
+                  ? ['--restore-task', previousTask]
+                  : []),
             ];
-            const rolled = await runAutofixPrHelper(
-              this.config,
-              rollbackArgs,
-              signal,
-            ).catch(() => null);
-            const reverted =
-              rolled !== null && !rolled.failure && rolled.exitCode === 0;
-            if (reverted && hadInitialSchedule) {
+            const rollbackController = new AbortController();
+            const rollbackTimer = setTimeout(
+              () => rollbackController.abort(),
+              15_000,
+            );
+            rollbackTimer.unref?.();
+            let rolled: Awaited<ReturnType<typeof runAutofixPrHelper>> | null =
+              null;
+            try {
+              rolled = await runAutofixPrHelper(
+                this.config,
+                rollbackArgs,
+                rollbackController.signal,
+              ).catch(() => null);
+            } finally {
+              clearTimeout(rollbackTimer);
+            }
+            const rolledJson =
+              rolled &&
+              !rolled.failure &&
+              rolled.exitCode === 0 &&
+              !rolled.truncated
+                ? (lastJsonLine(rolled.stdout.trim()) as
+                    | Record<string, unknown>
+                    | undefined)
+                : undefined;
+            const reverted = rolledJson?.['rolledBack'] === true;
+            if (
+              reverted &&
+              !signal.aborted &&
+              hadInitialSchedule &&
+              preparedWatch(this.config, pr) !== undefined
+            ) {
               grantInitialSchedule(sessionId, pr);
             }
             const suffix = reverted
@@ -1488,6 +1532,7 @@ class AutofixPrInvocation extends BaseToolInvocation<
         this.recordTask(sessionId, out);
       }
       if (updateWatch && this.params.command === 'cleanup') {
+        const pr = this.params.pr!;
         const printed = lastJsonLine(out) as
           | Record<string, unknown>
           | undefined;
@@ -1509,7 +1554,10 @@ class AutofixPrInvocation extends BaseToolInvocation<
                 owner: stoppedFromOut['owner'],
                 repo: stoppedFromOut['repo'],
                 task: stoppedFromOut['task'],
-                sessionId: stoppedFromOut['sessionId'],
+                takeOver: stoppedFromOut['sessionId'] !== sessionId,
+                allowed:
+                  stoppedFromOut['sessionId'] === sessionId ||
+                  this.params.take_over === true,
               }
             : stopping &&
                 typeof stopping.watch.task === 'string' &&
@@ -1521,20 +1569,29 @@ class AutofixPrInvocation extends BaseToolInvocation<
                   owner: stopping.owner,
                   repo: stopping.repo,
                   task: stopping.watch.task,
-                  sessionId,
+                  takeOver: false,
+                  allowed: true,
                 }
-              : undefined;
-        if (
-          candidate &&
-          (candidate.sessionId === sessionId || this.params.take_over === true)
-        ) {
+              : (() => {
+                  const prior = pendingDisable(sessionId, pr);
+                  return prior ? { ...prior, allowed: true } : undefined;
+                })();
+        if (candidate?.allowed) {
+          recordPendingDisable(sessionId, pr, {
+            host: candidate.host,
+            owner: candidate.owner,
+            repo: candidate.repo,
+            task: candidate.task,
+            takeOver: candidate.takeOver,
+          });
           await updateWatch({
             action: 'disable',
-            prUrl: `https://${candidate.host}/${candidate.owner}/${candidate.repo}/pull/${this.params.pr}`,
+            prUrl: `https://${candidate.host}/${candidate.owner}/${candidate.repo}/pull/${pr}`,
             task: candidate.task,
             autonomous: false,
-            ...(candidate.sessionId !== sessionId ? { takeOver: true } : {}),
+            ...(candidate.takeOver ? { takeOver: true } : {}),
           });
+          clearPendingDisable(sessionId, pr, candidate.task);
         }
       }
     } catch (error) {

@@ -132,6 +132,10 @@ async function watchSnapshot(
       runtime,
       state,
     ).catch(() => false);
+    const boundMs = state.lastBoundAt ? Date.parse(state.lastBoundAt) : NaN;
+    const obsMs = state.observedAt ? Date.parse(state.observedAt) : NaN;
+    const currentGenObserved =
+      Number.isFinite(obsMs) && (!Number.isFinite(boundMs) || obsMs >= boundMs);
     rows.push({
       host: state.pr.host,
       repo: state.pr.repo,
@@ -144,8 +148,8 @@ async function watchSnapshot(
       intent: owner.disabled ? 'stopped' : confirmed ? 'active' : 'unknown',
       prState: state.state ?? 'unknown',
       job: !nativeEnabled ? 'missing' : confirmed ? 'present' : 'unknown',
-      round: 'unknown',
-      nativeLastCheck: state.observedAt ?? null,
+      round: state.autofixBlockedDigest ? 'needs_human' : 'unknown',
+      nativeLastCheck: currentGenObserved ? state.observedAt! : null,
       ...(state.lastBoundAt ? { nativeBoundAt: state.lastBoundAt } : {}),
     });
   }
@@ -228,7 +232,9 @@ export function createAutofixWatchReconciler(
       const obs = readNativeObserver();
       return {
         status: !obs.enabled && status === 'present' ? 'missing' : status,
-        nativeWorkspaceId: row.workspaceId,
+        ...(row.ownerConfirmed && row.authorized
+          ? { nativeWorkspaceId: row.workspaceId }
+          : {}),
         lastCheck: row.nativeLastCheck,
         ...(row.nativeBoundAt ? { boundAt: row.nativeBoundAt } : {}),
         ...(obs.intervalMs !== undefined ? { intervalMs: obs.intervalMs } : {}),
@@ -248,6 +254,7 @@ export function createAutofixWatchReconciler(
         continue;
       }
       const prior = unique.get(id);
+      if (prior === null) continue;
       // A legacy tombstone or stopped record shares the PR id without owning
       // it; keep the active scheduler's row, else report the ambiguity.
       const priorActive = prior?.intent === 'active';

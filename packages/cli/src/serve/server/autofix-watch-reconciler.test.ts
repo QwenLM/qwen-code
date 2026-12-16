@@ -308,3 +308,18 @@ it('observes real legacy gate syntax, not the cron id, and forgets unreadable ta
   await legacy.reconcile();
   expect(legacy.evidence(watch, root)).toBe('unknown');
 });
+
+it('keeps ambiguity when three or more active observations share the same PR', async () => {
+  const { registry, fleet } = setup();
+  const service = createAutofixWatchReconciler(registry, fleet, {
+    snapshot: async () => [
+      { ...row, sessionId: 's1' },
+      { ...row, sessionId: 's2' },
+      { ...row, sessionId: 'owner' },
+    ],
+    ensureRegistered: vi.fn(async () => 'refused' as const),
+  });
+  await service.reconcile();
+  expect(service.evidence(watch, root)).toBe('unknown');
+  await service.stop();
+});

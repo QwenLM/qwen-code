@@ -163,6 +163,7 @@ async function fixture(child = true, autonomous = false) {
         state: 'open',
         headSha: head.repeat(40),
         checks: 'passing',
+        unresolvedReviewThreads: 0,
         ...(comment
           ? {
               latestComment: {
@@ -267,10 +268,8 @@ it('reconstructs native ownership after restart without cron, respects the lease
   await lease.done;
   await disableAutofixWatch(input);
   await service.reconcile();
-  expect(evidence()).toMatchObject({
-    status: 'completed',
-    nativeWorkspaceId: 'ws',
-  });
+  expect(evidence()).toMatchObject({ status: 'completed' });
+  expect(evidence()).not.toHaveProperty('nativeWorkspaceId');
   await service.stop();
 });
 
@@ -630,4 +629,113 @@ it('defers round delivery when another daemon holds the cross-process PR lease',
   await tick('b');
   await idle();
   expect(admit).not.toHaveBeenCalled();
+});
+
+it('wakes a child watch when its ordinary parent is cold using persisted creation metadata, and rejects cold channel parents', async () => {
+  const { input, tick, admit, idle } = await fixture(true);
+  const childSummary = input.runtime.bridge.getSessionSummary(sessionId);
+  const parentId = childSummary.parentSessionId!;
+  await registerAutofixWatch(input);
+  await tick();
+
+  // Simulate daemon restart where the parent session is cold (not live).
+  const origResolve = input.workspaceRegistry.resolveLiveSessionOwner;
+  input.workspaceRegistry.resolveLiveSessionOwner = ((id: string) =>
+    id === parentId
+      ? { kind: 'not_found' as const }
+      : origResolve(id)) as typeof origResolve;
+  const service = createWorkspaceRuntimeSessionService(input.runtime);
+  const parentFile = service
+    .getPrSessionPathForArchiveState(parentId, 'active')
+    .replace(/\.pr\.json$/, '.jsonl');
+  await mkdir(join(parentFile, '..'), { recursive: true });
+  await writeFile(
+    parentFile,
+    [
+      JSON.stringify({
+        uuid: randomUUID(),
+        parentUuid: null,
+        sessionId: parentId,
+        timestamp: new Date().toISOString(),
+        type: 'system',
+        subtype: 'session_source',
+        cwd: dir,
+        version: '0.30.3',
+        systemPayload: { sourceType: 'default' },
+      }),
+      JSON.stringify({
+        uuid: randomUUID(),
+        parentUuid: null,
+        sessionId: parentId,
+        timestamp: new Date().toISOString(),
+        type: 'user',
+        cwd: dir,
+        version: '0.30.3',
+      }),
+    ].join('\n') + '\n',
+    'utf-8',
+  );
+  await tick('b');
+  await idle();
+  expect(admit).toHaveBeenCalledTimes(1);
+
+  // If the cold parent was created by a channel source, reject delivery.
+  await writeFile(
+    parentFile,
+    [
+      JSON.stringify({
+        uuid: randomUUID(),
+        parentUuid: null,
+        sessionId: parentId,
+        timestamp: new Date().toISOString(),
+        type: 'system',
+        subtype: 'session_source',
+        cwd: dir,
+        version: '0.30.3',
+        systemPayload: { sourceType: 'channel', sourceId: 'chan-1' },
+      }),
+      JSON.stringify({
+        uuid: randomUUID(),
+        parentUuid: null,
+        sessionId: parentId,
+        timestamp: new Date().toISOString(),
+        type: 'user',
+        cwd: dir,
+        version: '0.30.3',
+      }),
+    ].join('\n') + '\n',
+    'utf-8',
+  );
+  await tick('c');
+  await idle();
+  expect(admit).toHaveBeenCalledTimes(1);
+});
+
+it('does not clobber existing review sidecars or commit on late prompt cancellation', async () => {
+  const { input, sidecar } = await fixture(false);
+  await rm(sidecar, { force: true });
+  await upsertSessionPr(sidecar, {
+    number: 42,
+    url: prUrl,
+    role: 'review',
+  });
+  await expect(registerAutofixWatch(input)).rejects.toThrow();
+  const afterReviewConflict = await readPrWatchState(
+    `${defaultPrWatchDir()}-autofix`,
+    pr,
+  );
+  expect(afterReviewConflict.kind).toBe('absent');
+
+  await rm(sidecar, { force: true });
+  let checks = 0;
+  await expect(
+    registerAutofixWatch({
+      ...input,
+      assertCallerPromptActive: () => {
+        checks += 1;
+        if (checks >= 2) throw new Error('late cancel');
+      },
+    }),
+  ).rejects.toThrow('late cancel');
+  expect(await readAutofixWatch(pr)).toBeUndefined();
 });

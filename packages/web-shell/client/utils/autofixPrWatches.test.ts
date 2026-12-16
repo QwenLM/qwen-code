@@ -139,6 +139,13 @@ describe('watchPhase', () => {
     );
     expect(watchPhase(watch())).toBe('watching');
     expect(watchPhase(watch({ checkedRecently: false }))).toBe('idle');
+    // Under the health protocol, fixing never degrades to abandonedFix without
+    // a file marker, paused never maps to abandonedFix, and watch:null stays unscheduled.
+    expect(watchPhase(watch({ health: 'fixing', fix: null }))).toBe('fixing');
+    expect(
+      watchPhase(watch({ health: 'paused', fix: { ...fix, fresh: false } })),
+    ).toBe('idle');
+    expect(watchPhase(watch({ watch: null }))).toBe('unscheduled');
   });
 });
 

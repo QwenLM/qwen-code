@@ -512,6 +512,8 @@ export function classifyPrDecisionBucket(input: {
   if (phase === 'paused' || phase === 'degraded' || phase === 'stalled')
     return 'inactive';
 
+  if (phase === 'completed') return 'unwatched';
+
   if (
     phase === 'initializing' ||
     phase === 'watching' ||
@@ -572,6 +574,7 @@ export function classifyOpenPrFleet(
       health === 'stalled' ||
       health === 'degraded' ||
       health === 'paused' ||
+      health === 'needs_human' ||
       health === 'completed';
     const isActivelyWatched =
       (health

@@ -228,11 +228,14 @@ describe('POST /workspaces/:workspace/sessions/:sessionId/autofix-pr/start & /se
     // Both enqueued on secondary runtime; primary runtime was never touched.
     expect(secondary.sendPrompt).toHaveBeenCalledTimes(2);
     expect(primary.sendPrompt).not.toHaveBeenCalled();
-    // The exact commands handed to the session bridge (not just the response).
-    expect(sentPromptTexts(secondary.sendPrompt)).toEqual([
-      '/autofix-pr https://github.com/o/r/pull/101 --auto-workspace --watch --autonomous',
-      '/autofix-pr https://github.com/o/r/pull/102 --watch --audit-on-start -- focus on CI',
-    ]);
+    // The exact commands handed to the session bridge (order between two
+    // concurrent PR locks is intentionally unspecified).
+    expect(sentPromptTexts(secondary.sendPrompt).sort()).toEqual(
+      [
+        '/autofix-pr https://github.com/o/r/pull/101 --auto-workspace --watch --autonomous',
+        '/autofix-pr https://github.com/o/r/pull/102 --watch --audit-on-start -- focus on CI',
+      ].sort(),
+    );
   });
 
   it('defaults omitted mode to auto and hands the exact --auto-workspace --watch command to sendPrompt', async () => {

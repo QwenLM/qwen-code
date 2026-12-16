@@ -75,6 +75,7 @@ export interface AutofixWatchOwner {
   autonomous: boolean;
   disabled: boolean;
   promptDigest: string;
+  watchRoot?: string;
   retiredTasks?: string[];
 }
 
@@ -345,6 +346,7 @@ export function parsePrWatchState(
       !/^[0-9a-f]{64}$/.test(owner.promptDigest) ||
       typeof owner.autonomous !== 'boolean' ||
       typeof owner.disabled !== 'boolean' ||
+      (owner.watchRoot !== undefined && !isSafeText(owner.watchRoot, 2048)) ||
       (owner.retiredTasks !== undefined &&
         (!Array.isArray(owner.retiredTasks) ||
           owner.retiredTasks.length > 32 ||

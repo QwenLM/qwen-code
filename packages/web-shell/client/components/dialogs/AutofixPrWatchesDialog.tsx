@@ -30,6 +30,7 @@ import {
   type IndexedAutofixPrWatch,
   normalizePrUrlKey,
   parseAutofixPrInput,
+  resolveConfirmedNativeWatchOwnerCwd,
   resumeCommand,
   stopCommand,
   watchOfTask,
@@ -295,48 +296,16 @@ export function AutofixPrWatchesDialog({
           );
         });
         const owning = owners.length === 1 ? owners[0] : undefined;
-        let nativeOwnerCwd: string | undefined;
-        if (
-          watch.nativeWorkspaceId?.trim() &&
-          watch.session.trim() &&
-          watch.watch?.task?.trim() &&
-          list.root &&
+        const nativeOwnerCwd =
           owners.length === 0
-        ) {
-          // A clone can be listed under multiple checkouts. Require the
-          // owner's own listing to confirm the same watch before routing.
-          const matches = operable.filter(
-            (ws) => ws.id === watch.nativeWorkspaceId,
-          );
-          const ws = matches.length === 1 ? matches[0] : undefined;
-          if (
-            ws?.trusted &&
-            ws.cwd &&
-            operable.filter((w) => w.cwd === ws.cwd).length === 1
-          ) {
-            const ownList = lists.get(
-              autofixPrWatchesKey(ws.primary ? undefined : ws.id),
-            );
-            const candidates = ownList?.watches.filter(
-              (w) => watchPrUrlKey(w) === prKey,
-            );
-            const candidate =
-              candidates?.length === 1 ? candidates[0] : undefined;
-            if (
-              ownList?.available &&
-              ownList.root === list.root &&
-              candidate?.nativeWorkspaceId === ws.id &&
-              candidate.session === watch.session &&
-              candidate.host === watch.host &&
-              candidate.repo === watch.repo &&
-              candidate.pr === watch.pr &&
-              candidate.watch?.task === watch.watch.task &&
-              candidate.health === watch.health
-            ) {
-              nativeOwnerCwd = ws.cwd;
-            }
-          }
-        }
+            ? resolveConfirmedNativeWatchOwnerCwd(
+                watch,
+                list.root,
+                lists,
+                operable,
+                autofixPrWatchesKey,
+              )
+            : undefined;
         const nativeResumeCwd =
           nativeOwnerCwd &&
           (watch.health === 'stalled' || watch.health === 'degraded')
@@ -346,7 +315,7 @@ export function AutofixPrWatchesDialog({
         const owner =
           owning?.task.sessionId ?? (nativeOwnerCwd ? watch.session : null);
         const ownerCwd = owning?.cwd ?? nativeOwnerCwd;
-        const workspaceCwd = owning?.cwd ?? listedWorkspaceCwd;
+        const workspaceCwd = ownerCwd ?? listedWorkspaceCwd;
         const cached =
           client && workspaceCwd
             ? peekSessionCatalogSummary(client, watch.session, workspaceCwd)
@@ -710,8 +679,9 @@ export function AutofixPrWatchesDialog({
       const bindingLink =
         fleetLinks.find((link) => link.kind === 'binding') ?? fleetLinks[0];
       const workspaceCwd =
-        primaryRow?.listedWorkspaceCwd ??
+        primaryRow?.ownerCwd ??
         primaryRow?.workspaceCwd ??
+        primaryRow?.listedWorkspaceCwd ??
         bindingLink?.cwd ??
         defaultWorkspaceCwd;
       const sessionId = primaryRow?.owner ?? bindingLink?.sessionId;
@@ -1379,11 +1349,6 @@ export function AutofixPrWatchesDialog({
                           {recoverable && !canResume && (
                             <div className={styles.hint}>
                               {t('autofixPrWatches.manualRecovery')}
-                            </div>
-                          )}
-                          {health === 'paused' && (
-                            <div className={styles.hint}>
-                              {t('autofixPrWatches.health.paused')}
                             </div>
                           )}
                           {!health &&

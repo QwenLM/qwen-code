@@ -8828,7 +8828,9 @@ async function runQwenServeImpl(
       autofixConcurrencyGate,
       undefined,
       () => ({
-        enabled: configuredNativeIntervalMs !== undefined,
+        enabled:
+          configuredNativeIntervalMs !== undefined &&
+          (sessionPrRefreshTimer?.isRefreshAvailable() ?? true),
         intervalMs:
           sessionPrRefreshTimer?.intervalMs ?? configuredNativeIntervalMs,
       }),

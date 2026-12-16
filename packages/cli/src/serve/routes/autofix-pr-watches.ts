@@ -597,7 +597,7 @@ export type ReadWatchEvidence = (
   | WatchEvidence
   | {
       status: WatchEvidence;
-      nativeWorkspaceId: string;
+      nativeWorkspaceId?: string;
       lastCheck: string | null;
       boundAt?: string;
       intervalMs?: number;
@@ -643,15 +643,28 @@ function withHealth(
     ...view,
     watches: view.watches.map((w) => {
       const evidence = view.root && read ? read(w, view.root) : 'unknown';
+      const status = typeof evidence === 'string' ? evidence : evidence.status;
+      // One-shot (`--once`) / unscheduled entries have no standing watch to
+      // degrade; leave `health` omitted so clients keep unscheduled clean-up
+      // and restart actions.
+      if (
+        !w.watch &&
+        !w.fix?.fresh &&
+        !w.ended &&
+        !w.stopped &&
+        status !== 'fixing' &&
+        status !== 'completed'
+      ) {
+        return w;
+      }
       if (typeof evidence === 'string')
         return { ...w, health: watchHealth(w, evidence, now) };
-      const { lastCheck, nativeWorkspaceId, status, intervalMs, boundAt } =
-        evidence;
+      const { lastCheck, nativeWorkspaceId, intervalMs, boundAt } = evidence;
       const age = lastCheck ? now - Date.parse(lastCheck) : NaN;
       const cadenceMs = intervalMs ?? (w.watch?.every ?? 0) * 60_000;
       const watch = {
         ...w,
-        nativeWorkspaceId,
+        ...(nativeWorkspaceId ? { nativeWorkspaceId } : {}),
         lastCheck,
         checkedRecently: cadenceMs > 0 && age >= 0 && age < 2 * cadenceMs,
       };
