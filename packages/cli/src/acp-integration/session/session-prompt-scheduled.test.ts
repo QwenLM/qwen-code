@@ -8,7 +8,6 @@ import {
   setupSessionTests,
   debugLoggerWarnSpy,
   debugLoggerDebugSpy,
-  logLoopDetectedSpy,
   agentTelemetry,
   createEmptyStream,
   setFakeHome,
@@ -24,6 +23,8 @@ import {
   mockMemoryManager,
   mockToolRegistry,
   pinLegacyLoop,
+  countChatPushes,
+  reportLastPromptTokens,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 
@@ -43,6 +44,8 @@ describe('Session', () => {
   describe('prompt', () => {
     describe('auto-compress', () => {
       it('wraps tool execution with the sleep inhibitor (acquire before execute, release after)', async () => {
+        // On the shared loop, core's tool scheduler holds the inhibitor
+        // around execution; its own tests cover it.
         pinLegacyLoop();
         const releaseSpy = vi.fn();
         const acquireSpy = vi
@@ -113,7 +116,6 @@ describe('Session', () => {
       });
 
       it('stops tool response follow-up before sending when the session token limit is exceeded', async () => {
-        pinLegacyLoop();
         const executeSpy = vi.fn().mockResolvedValue({
           llmContent: 'file contents',
           returnDisplay: 'file contents',
@@ -133,17 +135,8 @@ describe('Session', () => {
         mockToolRegistry.getTool.mockReturnValue(tool);
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
-        mockLlmClient.tryCompressChat
-          .mockResolvedValueOnce({
-            originalTokenCount: 50,
-            newTokenCount: 50,
-            compressionStatus: core.CompressionStatus.NOOP,
-          })
-          .mockResolvedValueOnce({
-            originalTokenCount: 101,
-            newTokenCount: 101,
-            compressionStatus: core.CompressionStatus.NOOP,
-          });
+        countChatPushes();
+        reportLastPromptTokens(101, 1);
         mockChat.sendMessageStream = vi
           .fn()
           .mockResolvedValueOnce(
@@ -172,13 +165,6 @@ describe('Session', () => {
         ).resolves.toEqual({ stopReason: 'max_tokens' });
 
         expect(executeSpy).toHaveBeenCalledTimes(1);
-        expect(mockLlmClient.tryCompressChat).toHaveBeenCalledTimes(2);
-        expect(mockLlmClient.tryCompressChat).toHaveBeenNthCalledWith(
-          2,
-          'test-session-id########1',
-          false,
-          expect.any(AbortSignal),
-        );
         expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
         expect(mockChat.addHistory).toHaveBeenCalledWith({
           role: 'user',
@@ -206,6 +192,8 @@ describe('Session', () => {
       });
 
       it('runs automatic compression before Stop-hook continuation sends', async () => {
+        // On the shared loop the chat compacts inside its send, and a Stop
+        // hook's continuation is the client's send under the turn's prompt id.
         pinLegacyLoop();
         const messageBus = {
           request: vi
@@ -280,6 +268,7 @@ describe('Session', () => {
       });
 
       it('skips automatic compression after the first Stop-hook continuation', async () => {
+        // On the shared loop the chat compacts inside its send.
         pinLegacyLoop();
         const messageBus = {
           request: vi
@@ -350,10 +339,6 @@ describe('Session', () => {
       });
 
       it('stops Stop-hook continuation before sending when the session token limit is exceeded', async () => {
-        pinLegacyLoop();
-        agentTelemetry.getActiveInteractionSpan.mockReturnValue(
-          agentTelemetry.span,
-        );
         const messageBus = {
           request: vi
             .fn()
@@ -375,17 +360,8 @@ describe('Session', () => {
           .fn()
           .mockImplementation((eventName: string) => eventName === 'Stop');
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
-        mockLlmClient.tryCompressChat
-          .mockResolvedValueOnce({
-            originalTokenCount: 50,
-            newTokenCount: 50,
-            compressionStatus: core.CompressionStatus.NOOP,
-          })
-          .mockResolvedValueOnce({
-            originalTokenCount: 101,
-            newTokenCount: 101,
-            compressionStatus: core.CompressionStatus.NOOP,
-          });
+        countChatPushes();
+        reportLastPromptTokens(101, 1);
         mockChat.getHistory = vi
           .fn()
           .mockReturnValue([
@@ -417,17 +393,8 @@ describe('Session', () => {
           }),
         ).resolves.toEqual({ stopReason: 'max_tokens' });
 
-        expect(mockLlmClient.tryCompressChat).toHaveBeenCalledTimes(2);
-        expect(mockLlmClient.tryCompressChat).toHaveBeenNthCalledWith(
-          2,
-          'test-session-id########1_stop_hook_1',
-          false,
-          expect.any(AbortSignal),
-        );
+        expect(messageBus.request).toHaveBeenCalledTimes(1);
         expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
-        const capture = agentTelemetry.captures[0]!;
-        expect(capture.beginResponse).toHaveBeenCalledOnce();
-        expect(capture.writeToSpan).toHaveBeenCalledWith(agentTelemetry.span);
         expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
           sessionId: 'test-session-id',
           update: {
@@ -443,6 +410,7 @@ describe('Session', () => {
       });
 
       it('runs automatic compression before cron-fired ACP prompt sends', async () => {
+        // On the shared loop the chat compacts inside its send.
         pinLegacyLoop();
         const scheduler = {
           size: 1,
@@ -794,7 +762,6 @@ describe('Session', () => {
       });
 
       it('rejects a delivery-marked turn when loop protection stops it', async () => {
-        pinLegacyLoop();
         // The delivery meta alone does not classify a turn as a channel
         // turn: the loop-detected stop rejects like any foreground prompt
         // instead of resolving end_turn, and the failed turn schedules no
@@ -845,13 +812,8 @@ describe('Session', () => {
           }),
         });
 
-        expect(logLoopDetectedSpy).toHaveBeenCalledWith(
-          mockConfig,
-          expect.objectContaining({
-            loop_type: core.LoopType.TURN_TOOL_CALL_CAP,
-            loop_reason: core.LoopReason.EXPLICIT_CAP,
-          }),
-        );
+        // The cap stopped the turn before its calls ran: no results went back.
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
         expect(mockClient.extMethod).not.toHaveBeenCalledWith(
           'qwen/control/channel-delivery',
           expect.anything(),
@@ -859,7 +821,6 @@ describe('Session', () => {
       });
 
       it('keeps a channel-prompt-meta turn graceful when loop protection stops it', async () => {
-        pinLegacyLoop();
         // DaemonChannelBridge/AcpBridge channel tasks prompt with
         // CHANNEL_PROMPT_META_KEY; the authenticated classification must
         // resolve end_turn so the bridge emits promptComplete with the
@@ -897,12 +858,8 @@ describe('Session', () => {
           }),
         ).resolves.toEqual({ stopReason: 'end_turn' });
 
-        expect(logLoopDetectedSpy).toHaveBeenCalledWith(
-          mockConfig,
-          expect.objectContaining({
-            loop_type: core.LoopType.TURN_TOOL_CALL_CAP,
-          }),
-        );
+        // The cap stopped the turn before its calls ran: no results went back.
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
         expect(mockClient.extMethod).not.toHaveBeenCalledWith(
           'qwen/control/channel-delivery',
           expect.anything(),
@@ -910,10 +867,10 @@ describe('Session', () => {
       });
 
       it('replaces the prompt candidate with a Stop-hook continuation final', async () => {
-        pinLegacyLoop();
         agentTelemetry.getActiveInteractionSpan.mockReturnValue(
           agentTelemetry.span,
         );
+        countChatPushes();
         const messageBus = {
           request: vi
             .fn()
@@ -993,17 +950,27 @@ describe('Session', () => {
             }),
           );
         });
+        // The continuation goes out under the turn's own prompt id, so the
+        // model-availability ledger keeps the turn's key.
+        const sends = vi.mocked(mockChat.sendMessageStream).mock.calls;
+        expect(sends[1][2]).toBe(sends[0][2]);
         const capture = agentTelemetry.captures[0]!;
-        expect(capture.beginResponse).toHaveBeenCalledTimes(2);
         expect(capture.appendText.mock.calls).toEqual([
           ['initial answer'],
           ['continued final'],
         ]);
+        // The continuation's answer starts a response of its own.
+        const [initial, continued] =
+          capture.appendText.mock.invocationCallOrder;
+        expect(
+          capture.beginResponse.mock.invocationCallOrder.filter(
+            (order) => order > initial && order < continued,
+          ),
+        ).toHaveLength(1);
         expect(capture.writeToSpan).toHaveBeenCalledWith(agentTelemetry.span);
       });
 
       it('does not extract a fresh channel turn stopped by loop protection in a Stop continuation', async () => {
-        pinLegacyLoop();
         const messageBus = {
           request: vi.fn().mockResolvedValue({
             success: true,
@@ -1052,14 +1019,14 @@ describe('Session', () => {
           }),
         ).resolves.toEqual({ stopReason: 'end_turn' });
 
-        expect(logLoopDetectedSpy).toHaveBeenCalledWith(
-          mockConfig,
-          expect.objectContaining({
-            loop_type: core.LoopType.TURN_TOOL_CALL_CAP,
-          }),
-        );
-        expect(mockMemoryManager.scheduleExtract).not.toHaveBeenCalled();
-        expect(mockMemoryManager.scheduleDream).not.toHaveBeenCalled();
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+        // Neither the session nor the client runs the turn's memory tasks.
+        expect(
+          mockLlmClient.runManagedAutoMemoryBackgroundTasks,
+        ).not.toHaveBeenCalled();
+        expect(
+          mockMemoryManager.scheduleMetadataMigration,
+        ).not.toHaveBeenCalled();
       });
 
       it('keeps continuation retry text in the delivered prompt final', async () => {
@@ -1234,13 +1201,8 @@ describe('Session', () => {
       });
 
       it('does not submit delivery when the prompt hits the token limit', async () => {
-        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
-        mockLlmClient.tryCompressChat.mockResolvedValueOnce({
-          originalTokenCount: 101,
-          newTokenCount: 101,
-          compressionStatus: core.CompressionStatus.NOOP,
-        });
+        reportLastPromptTokens(101);
 
         await expect(
           session.prompt({
@@ -3457,10 +3419,9 @@ describe('Session', () => {
       });
 
       it('re-expands the full loop.md block after an auto-compaction resets the resolver cache', async () => {
-        pinLegacyLoop();
         // LoopTickResolver.resetCache() is unit-tested in isolation; this pins
         // the Session-level wiring: an auto-compaction in the send path
-        // (#sendMessageStreamWithAutoCompression) must reset the resolver so the
+        // (the chat's, surfaced as ChatCompressed) must reset the resolver so the
         // next unchanged tick re-delivers the FULL block (a short reminder would
         // point back to a task block compaction just evicted from context).
         //
@@ -3476,24 +3437,6 @@ describe('Session', () => {
         await fs.mkdir(path.dirname(loopMdPath), { recursive: true });
         await fs.writeFile(loopMdPath, '- stable task list');
         mockConfig.getWorkingDir = vi.fn().mockReturnValue(tmpDir);
-
-        // Compress on the SECOND cron tick only — keyed on the cron promptId so
-        // the user 'hello' prompt's compression check stays a no-op.
-        let cronCompressions = 0;
-        mockLlmClient.tryCompressChat = vi
-          .fn()
-          .mockImplementation(async (promptId: string) => {
-            const isCron = String(promptId).includes('cron');
-            if (isCron) cronCompressions++;
-            const compressed = isCron && cronCompressions === 2;
-            return {
-              originalTokenCount: 100,
-              newTokenCount: 50,
-              compressionStatus: compressed
-                ? core.CompressionStatus.COMPRESSED
-                : core.CompressionStatus.NOOP,
-            };
-          });
 
         const scheduler = {
           size: 1,
@@ -3514,9 +3457,28 @@ describe('Session', () => {
         };
         mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
         mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
+        // The SECOND cron tick's send compacts — keyed on the cron promptId so
+        // the user 'hello' prompt's send stays a plain one.
+        let cronSends = 0;
         mockChat.sendMessageStream = vi
           .fn()
-          .mockImplementation(() => Promise.resolve(createEmptyStream()));
+          .mockImplementation(
+            async (_model: string, _params: unknown, promptId: string) => {
+              if (!promptId.includes('cron') || ++cronSends !== 2) {
+                return createEmptyStream();
+              }
+              return createStreamWithChunks([
+                {
+                  type: core.StreamEventType.COMPRESSED,
+                  info: {
+                    originalTokenCount: 100,
+                    newTokenCount: 50,
+                    compressionStatus: core.CompressionStatus.COMPRESSED,
+                  },
+                },
+              ]);
+            },
+          );
 
         try {
           await session.prompt({
@@ -3539,14 +3501,13 @@ describe('Session', () => {
             expect(fullDeliveries()).toBe(2);
           });
           // The compaction actually fired on a cron tick (sanity-check the setup).
-          expect(cronCompressions).toBeGreaterThanOrEqual(2);
+          expect(cronSends).toBeGreaterThanOrEqual(2);
         } finally {
           await fs.rm(tmpDir, { recursive: true, force: true });
         }
       });
 
       it('stops cron-fired ACP prompt before sending when the session token limit is exceeded', async () => {
-        pinLegacyLoop();
         let cronCallback: ((job: { prompt: string }) => void) | undefined;
         const scheduler = {
           size: 1,
@@ -3562,17 +3523,8 @@ describe('Session', () => {
         mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
         mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
-        mockLlmClient.tryCompressChat
-          .mockResolvedValueOnce({
-            originalTokenCount: 50,
-            newTokenCount: 50,
-            compressionStatus: core.CompressionStatus.NOOP,
-          })
-          .mockResolvedValueOnce({
-            originalTokenCount: 101,
-            newTokenCount: 101,
-            compressionStatus: core.CompressionStatus.NOOP,
-          });
+        countChatPushes();
+        reportLastPromptTokens(101, 1);
         mockChat.sendMessageStream = vi
           .fn()
           .mockResolvedValue(createEmptyStream());
@@ -3583,17 +3535,13 @@ describe('Session', () => {
         });
 
         await vi.waitFor(() => {
-          expect(mockLlmClient.tryCompressChat).toHaveBeenCalledTimes(2);
+          expect(scheduler.disable).toHaveBeenCalled();
         });
 
         expect(scheduler.start).toHaveBeenCalledTimes(1);
-        expect(mockLlmClient.tryCompressChat).toHaveBeenNthCalledWith(
-          2,
-          expect.stringMatching(/^test-session-id########cron\d+$/),
-          false,
-          expect.any(AbortSignal),
-        );
         expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+        // Neither in history nor in the transcript.
+        expect(mockChat.addHistory).not.toHaveBeenCalled();
         expect(
           mockChatRecordingService.recordCronPrompt,
         ).not.toHaveBeenCalled();
@@ -3647,14 +3595,13 @@ describe('Session', () => {
         const diagnosticCountBefore = tokenLimitDiagnosticCount();
 
         cronCallback?.({ prompt: 'scheduled prompt again' });
-        await Promise.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 10));
 
-        expect(mockLlmClient.tryCompressChat).toHaveBeenCalledTimes(2);
+        expect(scheduler.disable).toHaveBeenCalledTimes(1);
         expect(tokenLimitDiagnosticCount()).toBe(diagnosticCountBefore);
       });
 
       it('persists a cron prompt preserved after send preparation is cancelled', async () => {
-        pinLegacyLoop();
         const scheduler = {
           size: 1,
           hasPendingWork: true,
@@ -3673,38 +3620,40 @@ describe('Session', () => {
         };
         mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
         mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
-        mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
-        const noCompression = {
-          originalTokenCount: 50,
-          newTokenCount: 50,
-          compressionStatus: core.CompressionStatus.NOOP,
-        };
-        let cronCompressionStarted!: () => void;
-        const cronCompressionStartedPromise = new Promise<void>((resolve) => {
-          cronCompressionStarted = resolve;
+        // The chat prepares the cron's send (compaction) before it pushes the
+        // message; the cancel lands there.
+        let pushes = 0;
+        mockChat.getUserContentPushCount = vi.fn(() => pushes);
+        let cronSendStarted!: () => void;
+        const cronSendStartedPromise = new Promise<void>((resolve) => {
+          cronSendStarted = resolve;
         });
-        mockLlmClient.tryCompressChat
-          .mockResolvedValueOnce(noCompression)
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockImplementationOnce(async () => {
+            pushes++;
+            return createEmptyStream();
+          })
           .mockImplementationOnce(
-            async (_promptId: string, _force: boolean, signal: AbortSignal) =>
+            async (
+              _model: string,
+              params: { config?: { abortSignal?: AbortSignal } },
+            ) =>
               new Promise((_, reject) => {
-                cronCompressionStarted();
-                signal.addEventListener('abort', () => {
+                cronSendStarted();
+                params.config?.abortSignal?.addEventListener('abort', () => {
                   const abortError = new Error('aborted');
                   abortError.name = 'AbortError';
                   reject(abortError);
                 });
               }),
           );
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValue(createEmptyStream());
 
         await session.prompt({
           sessionId: 'test-session-id',
           prompt: [{ type: 'text', text: 'hello' }],
         });
-        await cronCompressionStartedPromise;
+        await cronSendStartedPromise;
         vi.mocked(mockChat.addHistory).mockClear();
 
         await session.cancelPendingPrompt();
@@ -3722,7 +3671,7 @@ describe('Session', () => {
           [{ text: 'scheduled prompt' }],
           'scheduled prompt',
         );
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
       });
     });
   });
