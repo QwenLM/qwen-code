@@ -18950,6 +18950,30 @@ describe('LlmChat', async () => {
       expect(fastChat.getLastPromptTokenCount('gemini-pro@test0001')).toBe(0);
     });
 
+    it('replaces the count after a compaction that reports zero (#9506)', async () => {
+      chat.setLastPromptTokenCount(691_000, false);
+      mockCompressOnce(compressed(691_000, 0));
+
+      await chat.tryCompress('prompt-compression-zero-count', true);
+
+      // The old count sized the history the compaction just rewrote.
+      expect(chat.getLastPromptTokenCount()).toBe(0);
+    });
+
+    it('drops the oldest retained route once eight are retained (#9506)', () => {
+      for (let route = 0; route < 9; route += 1) {
+        switchRoute(`route-${route}@test`);
+        chat.getLastPromptTokenCount(); // retains the previous route's counts
+        chat.setLastPromptTokenCount(1_000 + route, false);
+      }
+      // Leaving route-8 retains a ninth route, which evicts route-0.
+      switchRoute('route-9@test');
+      chat.getLastPromptTokenCount();
+
+      expect(chat.getLastPromptTokenCount('route-1@test')).toBe(1_001);
+      expect(chat.getLastPromptTokenCount('route-0@test')).toBe(0);
+    });
+
     it('does not anchor an exact route output clamp on the active route count', async () => {
       // An exact `\0` route send targets another serialization than the
       // ACTIVE route's count, so entry invalidation must compare its route.

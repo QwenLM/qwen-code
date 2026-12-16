@@ -363,8 +363,8 @@ describe('LlmClient Stop hook contextUsage isolation', () => {
       (eventName) => eventName === 'Stop',
     );
 
-    // The continuation is a fresh send whose options carry no modelOverride,
-    // so its own request must repopulate the active route the hook reads.
+    // The continuation is a fresh send under the same modelOverride, so the
+    // second Stop request must read the count its own request reported.
     const stopRequests: HookExecutionRequest[] = [];
     const mockMessageBus = {
       request: vi.fn(async (req: HookExecutionRequest) => {
