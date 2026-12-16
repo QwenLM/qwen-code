@@ -27,6 +27,11 @@ against the base to prove the missing indicator, then against the candidate.
 
 ## Limits
 
-The value uses the existing estimated token counter and elapsed turn time; it
-is not a provider-reported instantaneous generation speed. Settings retain the
-Web Shell's existing effective workspace/user resolution.
+The value is an estimate rather than a provider-reported instantaneous speed:
+the displayed token counter estimates assistant, thought, tool-call and
+subagent tokens, while the live rate uses main-assistant streamed text over
+active receiving time (excluding thought, tool waits and subagent tokens, and
+seeding the clock from the turn start on a mid-turn mount). See
+[Accurate Web Shell Composer Output Speed & Live Streaming Rate](accurate-composer-output-speed.md)
+(D5). Settings retain the Web Shell's existing effective workspace/user
+resolution.

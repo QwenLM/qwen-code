@@ -925,7 +925,7 @@ for (const theme of THEMES) {
       await page.locator('[data-slot="alert-dialog-action"]').click();
       await expect(
         panel
-          .getByText('No data', { exact: true })
+          .getByText('No matching sessions', { exact: true })
           .or(panel.getByText(/Failed to delete session/)),
       ).toBeVisible();
       await captureScreenshot(
@@ -939,7 +939,9 @@ for (const theme of THEMES) {
       expect(scenario.sessions.map((session) => session.sessionId)).toEqual([
         scenario.sessionId,
       ]);
-      await expect(panel.getByText('No data', { exact: true })).toBeVisible();
+      await expect(
+        panel.getByText('No matching sessions', { exact: true }),
+      ).toBeVisible();
       await expect(panel).not.toContainText('Failed to delete session');
       expect(browserErrors).toEqual([]);
     });
