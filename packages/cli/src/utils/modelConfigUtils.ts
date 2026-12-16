@@ -542,12 +542,16 @@ export function resolveCliGenerationConfig(
     }
   }
   const settingsBaseUrl = settings.security?.auth?.baseUrl;
-  const settingsScope = settingsAuthType ?? getAuthTypeFromEnv(env);
   const baseUrlOverrideLayers: ModelBaseUrlOverrideLayers = {
     ...(argv.openaiBaseUrl?.trim() ? { cli: argv.openaiBaseUrl } : {}),
     ...(Object.keys(envBaseUrls).length > 0 ? { envBaseUrls } : {}),
-    ...(settingsBaseUrl?.trim() && settingsScope
-      ? { settings: { selectedType: settingsScope, baseUrl: settingsBaseUrl } }
+    ...(settingsBaseUrl?.trim()
+      ? {
+          settings: {
+            ...(settingsAuthType ? { selectedType: settingsAuthType } : {}),
+            baseUrl: settingsBaseUrl,
+          },
+        }
       : {}),
   };
 

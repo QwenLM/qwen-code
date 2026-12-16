@@ -37,7 +37,7 @@ function sameOrCompatibleAuthType(
   selected: string | undefined,
   authType: string,
 ): boolean {
-  if (!selected) return false;
+  if (!selected) return true;
   if (selected === authType) return true;
   return (
     (selected === 'openai' || selected === 'openai-responses') &&
@@ -81,10 +81,7 @@ function effectiveChannelBaseUrl(
     auth.baseUrl.trim() !== '' &&
     model.authType !== AuthType.QWEN_OAUTH &&
     model.authType !== AuthType.QWEN_SUBSCRIPTION &&
-    sameOrCompatibleAuthType(
-      currentAuthType(loaded, environment),
-      model.authType,
-    )
+    sameOrCompatibleAuthType(auth.selectedType, model.authType)
   ) {
     return sanitizeProviderBaseUrl(auth.baseUrl);
   }

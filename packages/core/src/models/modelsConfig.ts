@@ -107,8 +107,8 @@ function resolveAmbientSwitchBaseUrl(
   const settings = layers?.settings;
   if (
     settings?.baseUrl?.trim() &&
-    settings.selectedType &&
-    compatibleAuthScope(settings.selectedType, authType)
+    (!settings.selectedType ||
+      compatibleAuthScope(settings.selectedType, authType))
   ) {
     return {
       value: settings.baseUrl,
