@@ -19,8 +19,18 @@ import {
   matchesHostedConfiguredModel,
 } from './managed-local-models.js';
 
+const subscriptionSessionState = vi.hoisted(() => ({ signedIn: false }));
+
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: vi.fn(),
+}));
+
+vi.mock('@qwen-code/qwen-code-core/qwen/subscription-session.js', () => ({
+  QwenSubscriptionSession: class {
+    isSignedIn(): boolean {
+      return subscriptionSessionState.signedIn;
+    }
+  },
 }));
 
 let isolatedQwenHome: string;
@@ -28,6 +38,7 @@ let isolatedQwenHome: string;
 beforeEach(() => {
   isolatedQwenHome = mkdtempSync(path.join(os.tmpdir(), 'qwen-local-models-'));
   vi.stubEnv('QWEN_HOME', isolatedQwenHome);
+  subscriptionSessionState.signedIn = false;
   vi.mocked(loadSettings).mockReturnValue({ merged: {} } as ReturnType<
     typeof loadSettings
   >);
@@ -381,5 +392,36 @@ describe('local Managed model catalog', () => {
     const result = loadManagedLocalModels();
     expect(result.defaultModelId).toBe(expectedDefault);
     expect(result.models[0]?.modelId).toBe(expectedDefault);
+  });
+
+  it('gates subscription models on cached sign-in and drops non-chat entries', () => {
+    const merged = {
+      security: { auth: { selectedType: AuthType.QWEN_SUBSCRIPTION } },
+      model: { name: 'sub-chat' },
+      modelProviders: {
+        [AuthType.QWEN_SUBSCRIPTION]: [
+          { id: 'sub-chat', name: 'Sub Chat' },
+          {
+            id: 'sub-image',
+            name: 'Sub Image',
+            subscriptionChatModel: false,
+          },
+        ],
+      },
+    };
+    vi.mocked(loadSettings).mockReturnValue({ merged } as unknown as ReturnType<
+      typeof loadSettings
+    >);
+
+    subscriptionSessionState.signedIn = false;
+    expect(loadManagedLocalModels()).toEqual({
+      models: [],
+      defaultModelId: undefined,
+    });
+
+    subscriptionSessionState.signedIn = true;
+    const result = loadManagedLocalModels();
+    expect(result.models).toEqual([{ modelId: 'sub-chat', label: 'Sub Chat' }]);
+    expect(result.defaultModelId).toBe('sub-chat');
   });
 });
