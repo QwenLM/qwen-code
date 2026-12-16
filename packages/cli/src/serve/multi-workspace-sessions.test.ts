@@ -1345,7 +1345,7 @@ function host() {
 }
 
 function reorderMessages(
-  app: ReturnType<typeof makeHarness>['app'],
+  app: Awaited<ReturnType<typeof makeHarness>>['app'],
   id = '22222222-2222-4222-a222-222222222222',
 ) {
   return request(app)
