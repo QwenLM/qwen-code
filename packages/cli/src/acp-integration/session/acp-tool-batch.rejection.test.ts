@@ -95,6 +95,13 @@ describe('ACP batch rejection reasons', () => {
       const turn = new AbortController();
       const result = await runOnKernel([rejected, remaining], turn.signal);
 
+      expect(
+        result.parts.find((p) => p.functionResponse?.id === remaining.callId)
+          ?.functionResponse?.response,
+      ).toEqual({
+        error:
+          '[Operation Cancelled] Reason: Tool call cancelled before execution.',
+      });
       const notice =
         expected ??
         `Tool "${rejected.name}" was canceled by the user. Reason: ${rejectionReason}`;
@@ -174,6 +181,11 @@ describe('ACP batch rejection reasons', () => {
         Object.assign(build(args), { eventEmitter, execute }),
       );
       registry.registerTool(agentTool);
+      const sibling = { ...write, name: 'sibling_probe', args: {} };
+      const executeSibling = vi.fn();
+      registry.registerTool(
+        new MockTool({ name: sibling.name, execute: executeSibling }),
+      );
 
       requestPermission.mockResolvedValue({
         outcome: { outcome: 'cancelled' },
@@ -185,7 +197,19 @@ describe('ACP batch rejection reasons', () => {
           : { _meta: { 'qwen-code/rejectionReason': rejectionReason } }),
       });
       const turn = new AbortController();
-      const result = await runOnKernel([agent], turn.signal);
+      const result = await runOnKernel(
+        rejectionReason ? [agent, sibling] : [agent],
+        turn.signal,
+      );
+      if (rejectionReason) {
+        expect(
+          result.parts.find((p) => p.functionResponse?.id === sibling.callId)
+            ?.functionResponse?.response,
+        ).toEqual({
+          error: '[Operation Cancelled] Reason: Tool call cancelled by user.',
+        });
+        expect(executeSibling).not.toHaveBeenCalled();
+      }
 
       expect(result.stopAfterPermissionCancel).toBe(true);
       expect(turn.signal.aborted).toBe(false);

@@ -634,6 +634,7 @@ import {
   type AcpToolBatchHost,
 } from './acp-tool-batch.js';
 import {
+  appendRejectionReason,
   buildPermissionCancellation,
   buildPermissionRequestContent,
   buildWorkflowApprovalUpdate,
@@ -21036,7 +21037,10 @@ export class Session implements SessionContext {
                 ? new Error(nestedNotice)
                 : nestedPermissionRejectionReason !== undefined
                   ? new Error(
-                      `${error.message}\nRejection reason: ${nestedPermissionRejectionReason}`,
+                      appendRejectionReason(
+                        error.message,
+                        nestedPermissionRejectionReason,
+                      ),
                     )
                   : activeToolAbortSignal.reason ===
                       MID_TURN_SEND_NOW_ABORT_REASON

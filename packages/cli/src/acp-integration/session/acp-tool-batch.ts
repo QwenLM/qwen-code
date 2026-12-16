@@ -70,6 +70,7 @@ import type { ToolCallEmitter } from './emitters/tool-call-emitter.js';
 import type { MessageEmitter } from './emitters/MessageEmitter.js';
 import {
   unattendedPermissionNotice,
+  appendRejectionReason,
   buildPermissionCancellation,
   buildPermissionRequestContent,
   interactionMetaFields,
@@ -569,10 +570,7 @@ export async function runAcpToolBatch(
       } else if (causeNotice && firstLine.endsWith(interruptedNotice)) {
         notice = error.replace(interruptedNotice, causeNotice);
       }
-      if (nested?.reason !== undefined) {
-        const suffix = '\nRejection reason: ' + nested.reason;
-        if (!notice.endsWith(suffix)) notice += suffix;
-      }
+      notice = appendRejectionReason(notice, nested?.reason);
       if (notice === error) return part;
       updated = true;
       return {

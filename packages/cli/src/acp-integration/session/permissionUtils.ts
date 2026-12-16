@@ -31,6 +31,15 @@ export function unattendedPermissionNotice(cause: unknown): string | undefined {
       : undefined;
 }
 
+// Nested feedback extends an existing cancellation notice. Direct permission
+// denials use inline "Reason:" in buildPermissionCancellation to identify
+// the tool that was denied. Keep the nested suffix stable across settlement.
+export function appendRejectionReason(notice: string, reason?: string): string {
+  if (reason === undefined) return notice;
+  const suffix = '\nRejection reason: ' + reason;
+  return notice.endsWith(suffix) ? notice : notice + suffix;
+}
+
 export function describeToolCancellation(
   interrupted: boolean,
   signal: AbortSignal,
@@ -46,9 +55,7 @@ export function describeToolCancellation(
   const notice = interrupted
     ? cancelledBeforeCompletionMessage(signal)
     : cancelledAfterCompletionMessage(signal);
-  return rejectionReason === undefined
-    ? notice
-    : `${notice}\nRejection reason: ${rejectionReason}`;
+  return appendRejectionReason(notice, rejectionReason);
 }
 
 export interface PermissionCancellationOptions {
