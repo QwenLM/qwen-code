@@ -101,7 +101,7 @@ describe('qwen daemon command', () => {
     expect(typeof daemonCommand.handler).toBe('function');
   });
 
-  it('registers start, status, logs, stop, restart, token, cleanup and link subcommands', () => {
+  it('registers start, status, logs, stop, restart, token, cleanup, link and workspace subcommands', () => {
     const mockYargs = {
       command: vi.fn().mockReturnThis(),
       demandCommand: vi.fn().mockReturnThis(),
@@ -123,6 +123,7 @@ describe('qwen daemon command', () => {
         'token',
         'cleanup',
         'link',
+        'workspace',
       ],
     );
   });

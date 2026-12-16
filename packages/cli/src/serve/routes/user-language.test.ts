@@ -431,6 +431,7 @@ describe('POST /language', () => {
     expect(loadSettings).toHaveBeenCalledExactlyOnceWith('/secondary', {
       skipLoadEnvironment: true,
       workspaceTrusted: true,
+      preserveInvalidWorkspaceSettings: true,
     });
     expect(
       secondary.bridge.publishWorkspaceEvent,
