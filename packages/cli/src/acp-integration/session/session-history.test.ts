@@ -3418,6 +3418,32 @@ describe('Session', () => {
   });
 
   describe('rewindToTurn', () => {
+    it('rewinds an input rejection without a recorded transcript', () => {
+      const history: Content[] = [
+        { role: 'user', parts: [{ text: 'A' }] },
+        { role: 'model', parts: [{ text: 'answer' }] },
+      ];
+      identifyPrompts(history, [0]);
+      vi.mocked(mockFileHistoryService.getSnapshots).mockReturnValue(
+        ['p1', 'p2'].map((promptId) => ({
+          promptId,
+          timestamp: new Date(),
+          trackedFileBackups: {},
+        })),
+      );
+      vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(undefined);
+      vi.mocked(mockChat.getHistoryShallow).mockReturnValue(history);
+      Object.assign(mockChat, {
+        getRejectedPromptCutPoint: (id: string) =>
+          id === 'p2' ? 2 : undefined,
+      });
+      expect(session.getRewindCutPoint('p2')).toBe(2);
+      expect(
+        session.rewindToTurn(1, { rewindFiles: false }).apiTruncateIndex,
+      ).toBe(2);
+      expect(mockChat.truncateHistory).toHaveBeenCalledWith(2);
+    });
+
     it('uses the recorded boundary rather than an extra retry snapshot index', () => {
       const history: Content[] = [
         { role: 'user', parts: [{ text: 'retry A' }] },

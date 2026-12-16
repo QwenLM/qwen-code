@@ -245,8 +245,11 @@ import {
   setToolCallPreparations,
 } from './tool-call-preparation.js';
 import { InvalidStreamError } from './invalid-stream-error.js';
+import { isInputInspectionFailure } from './input-inspection.js';
+import { RejectedPromptCuts } from '../services/rejected-prompts.js';
 import type { GoalTurnPermit } from '../goals/goal-protocol.js';
 import {
+  isTrailingUserPrompt,
   markApiHistoryPrompt,
   cloneApiHistory,
   copyContentContainer,
@@ -2347,6 +2350,11 @@ export function repairOrphanedToolUseTurns(
  */
 export class LlmChat {
   private historyReplacementRevision = 0;
+  private readonly rejectedPromptCuts = new RejectedPromptCuts();
+
+  getRejectedPromptCutPoint(promptId: string): number | undefined {
+    return this.rejectedPromptCuts.resolve(promptId, this.history);
+  }
 
   getHistoryReplacementRevision(): number {
     return this.historyReplacementRevision;
@@ -4757,6 +4765,20 @@ export class LlmChat {
             if (error instanceof LlmRequestPreparationError) throw error;
             lastError = error;
             if (params.config?.abortSignal?.aborted) throw error;
+            if (
+              options?.isSessionTurn &&
+              !options.isExplicitRetry &&
+              !self.isForkedChat &&
+              !streamYieldedAnyChunk &&
+              options.promptId &&
+              isTrailingUserPrompt(self.history, options.promptId) &&
+              isInputInspectionFailure(error)
+            ) {
+              self.truncateHistory(self.history.length - 1);
+              self.rejectedPromptCuts.remember(options.promptId, self.history);
+              self.chatRecordingService?.recordInputRejection(options.promptId);
+              throw error;
+            }
             // This attempt is over; fold what it delivered into the running
             // buffer before any branch below reads it. Doing this here rather
             // than per chunk keeps the overlap scan anchored at the attempt
@@ -6952,6 +6974,7 @@ export class LlmChat {
    * Clears the chat history.
    */
   clearHistory(): void {
+    this.rejectedPromptCuts.clear();
     this.toolBudgetUsageAnchor = undefined;
     this.toolBudgetFixedInputVersion++;
     this.historyReplacementRevision++;
@@ -7130,6 +7153,7 @@ export class LlmChat {
     history: Content[],
     completedToolCallIds?: readonly string[],
   ): void {
+    this.rejectedPromptCuts.clear();
     if (!this.chatRecordingService || this.isForkedChat) {
       history = withoutCompactionTranscriptHint(history);
     }
@@ -7164,6 +7188,7 @@ export class LlmChat {
   }
 
   truncateHistory(keepCount: number): void {
+    this.rejectedPromptCuts.truncate(keepCount);
     this.historyReplacementRevision++;
     const prevLen = this.history.length;
     this.history = this.history.slice(0, keepCount);
