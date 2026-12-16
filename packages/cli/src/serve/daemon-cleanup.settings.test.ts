@@ -10,8 +10,11 @@ import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveDaemonCleanupSettings } from './daemon-cleanup.js';
-import { loadSettings, getSettingsWarnings } from '../config/settings.js';
-import { WORKSPACE_RESTRICTED_SETTING_KEYS } from '../config/settingsUtils.js';
+import {
+  loadSettings,
+  getSettingsWarnings,
+} from '@qwen-code/settings/config/settings.js';
+import { WORKSPACE_RESTRICTED_SETTING_KEYS } from '@qwen-code/settings/config/settingsUtils.js';
 import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 // Real settings files, no loader mock: the resolver is the only place that
