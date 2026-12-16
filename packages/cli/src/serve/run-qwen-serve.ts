@@ -16,6 +16,7 @@ import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import * as fs from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { stopSubSessionLaunchers } from './runtime-app-shutdown.js';
 import type { ManagedLocalWebOptions } from './managed-local-web.js';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
@@ -32,12 +33,8 @@ import express, {
 } from 'express';
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
-import { trace as otelTrace } from '@opentelemetry/api';
-import {
-  setStderrLineDecorator,
-  writeStderrLine,
-  writeStdoutLine,
-} from '../utils/stdioHelpers.js';
+import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
+import { installStderrTraceDecorator } from './stderr-trace-decorator.js';
 import {
   isHostedHarnessPullMode,
   validateHostedHarnessProfile,
@@ -4908,8 +4905,7 @@ async function runQwenServeImpl(
       () => runtimeStartupError,
     );
   const shutdownBridges = new WeakSet<AcpSessionBridge>();
-  const disposedRuntimeApps = new WeakSet<Application>();
-  const stoppedRuntimeAppProducers = new WeakSet<Application>();
+  const disposedRuntimeApps = new WeakMap<Application, Promise<void>>();
   const stoppedExtensionReconcilers = new WeakSet<Application>();
   const stoppedTrustPolicyMonitors = new WeakSet<Application>();
   const stopTrustPolicyMonitor = (app: Application | undefined): void => {
@@ -4944,9 +4940,10 @@ async function runQwenServeImpl(
       );
     }
   };
-  const stopRuntimeAppProducers = (app: Application | undefined): void => {
-    if (!app || stoppedRuntimeAppProducers.has(app)) return;
-    stoppedRuntimeAppProducers.add(app);
+  const stopRuntimeAppProducers = async (
+    app: Application | undefined,
+  ): Promise<void> => {
+    if (!app) return;
     const locals = app.locals as {
       stopMcpAppSandbox?: () => void;
       stopScheduledTaskKeepalive?: () => void;
@@ -4960,7 +4957,7 @@ async function runQwenServeImpl(
       stopSubscriptionAuth?: () => void;
       stopWeixinAuth?: () => void;
       stopDaemonHousekeeping?: () => void;
-      subSessionStoppers?: Array<() => void>;
+      subSessionStoppers?: Array<() => void | Promise<void>>;
     };
     const stopSafely = (name: string, stop: (() => void) | undefined) => {
       try {
@@ -4986,15 +4983,25 @@ async function runQwenServeImpl(
     stopSafely('WeChat authorization', locals.stopWeixinAuth);
     stopSafely('daemon housekeeping', locals.stopDaemonHousekeeping);
     stopTrustPolicyMonitor(app);
-    for (const stop of locals.subSessionStoppers ?? []) {
-      stopSafely('sub-session launcher', stop);
-    }
     stopExtensionReconciler(app);
+    await stopSubSessionLaunchers(locals.subSessionStoppers, (message) =>
+      daemonLog.warn(message),
+    );
   };
-  const disposeRuntimeAppResources = (app: Application | undefined): void => {
-    if (!app || disposedRuntimeApps.has(app)) return;
-    disposedRuntimeApps.add(app);
-    stopRuntimeAppProducers(app);
+  const disposeRuntimeAppResources = (
+    app: Application | undefined,
+  ): Promise<void> => {
+    if (!app) return Promise.resolve();
+    const existing = disposedRuntimeApps.get(app);
+    if (existing) return existing;
+    const pending = disposeRuntimeAppResourcesImpl(app);
+    disposedRuntimeApps.set(app, pending);
+    return pending;
+  };
+  const disposeRuntimeAppResourcesImpl = async (
+    app: Application,
+  ): Promise<void> => {
+    await stopRuntimeAppProducers(app);
 
     // Cancel IdP polling before disposing transports that may share its HTTP
     // agents.
@@ -5374,18 +5381,7 @@ async function runQwenServeImpl(
         },
       ),
     );
-    setStderrLineDecorator((line) => {
-      if (line.includes('trace_id=')) return line;
-      const spanContext = otelTrace.getActiveSpan()?.spanContext();
-      if (
-        !spanContext ||
-        !spanContext.traceId ||
-        spanContext.traceId === '00000000000000000000000000000000'
-      ) {
-        return line;
-      }
-      return `[trace_id=${spanContext.traceId} span_id=${spanContext.spanId}] ${line}`;
-    });
+    installStderrTraceDecorator();
     core.initializeDaemonMetrics();
     const inFlightTracker = new DaemonInFlightTracker();
     daemonEventLoopMonitor?.dispose();
@@ -6322,6 +6318,7 @@ async function runQwenServeImpl(
       getBridge: () => bridgeRef,
       getArchiveCoordinator: getSubSessionArchiveCoordinator,
       boundWorkspace,
+      workspaceId: daemonWorkspaceHash,
       runtimeBaseDir: primarySessionRuntimeBaseDir,
       ...subSessionConcurrencyCapsFromSettings(
         runtimeBootSettings?.merged.serve ?? {},
@@ -6901,7 +6898,7 @@ async function runQwenServeImpl(
     // Collects stop() callbacks from every per-workspace sub-session launcher
     // (primary + secondaries). Called during shutdown so no new sub-sessions
     // are admitted while bridges are being torn down.
-    const subSessionStoppers: Array<() => void> = [];
+    const subSessionStoppers: Array<() => void | Promise<void>> = [];
     const runtimeCleanupPromises = new WeakMap<
       WorkspaceRuntime,
       Promise<void>
@@ -6998,6 +6995,7 @@ async function runQwenServeImpl(
         getBridge: () => secondaryBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
         boundWorkspace: workspaceInput.cwd,
+        workspaceId: secondaryWorkspaceHash,
         runtimeBaseDir: secondaryEnv.sessionRuntimeBaseDir,
         ...subSessionConcurrencyCapsFromSettings(
           secondarySettings?.merged.serve ?? {},
@@ -7734,6 +7732,7 @@ async function runQwenServeImpl(
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
         boundWorkspace: cwd,
+        workspaceId: wsHash,
         runtimeBaseDir: wsEnv.sessionRuntimeBaseDir,
         ...(provenance === 'live-conversation'
           ? {
@@ -7930,7 +7929,7 @@ async function runQwenServeImpl(
           ),
         });
       } catch (err) {
-        wsSubSessionLauncher.stop();
+        await wsSubSessionLauncher.stop();
         throw err;
       }
       runtime.bindBridgePromptLedger(wsBridge, wsPromptLedger);
@@ -8100,7 +8099,7 @@ async function runQwenServeImpl(
           },
         });
       } catch (err) {
-        wsSubSessionLauncher.stop();
+        await wsSubSessionLauncher.stop();
         await wsBridge.shutdown().catch(() => {
           try {
             wsBridge.killAllSync();
@@ -8150,7 +8149,7 @@ async function runQwenServeImpl(
         const latest = await trustPolicy.readDaemonTrustPolicySnapshot();
         if (latest.revision !== snapshot.revision) {
           generationGuard.close();
-          wsSubSessionLauncher.stop();
+          await wsSubSessionLauncher.stop();
           await wsBridge
             .shutdown({ reason: 'trust_reconfigured' })
             .catch(() => {
@@ -8488,7 +8487,7 @@ async function runQwenServeImpl(
           const stopSubSessions =
             subSessionWorkspaces.getLauncher(runtimeToDrain)?.stop;
           try {
-            stopSubSessions?.(
+            await stopSubSessions?.(
               reason === 'daemon_shutdown' ? undefined : 'workspace_stopped',
             );
           } catch {
@@ -9274,7 +9273,7 @@ async function runQwenServeImpl(
     // with stopScheduledTaskKeepalive). Defensive: a launch during drain would
     // otherwise just fail its spawnOrAttach against the shutting-down bridge.
     (
-      app.locals as { subSessionStoppers?: Array<() => void> }
+      app.locals as { subSessionStoppers?: Array<() => void | Promise<void>> }
     ).subSessionStoppers = subSessionStoppers;
     // `POST /session/:id/sub-sessions` runs a person's send on the launcher of
     // the caller's workspace.
@@ -10291,12 +10290,12 @@ async function runQwenServeImpl(
         // warmup timer so a daemon that will never serve parks no child.
         managedStandbyPool?.killAllSync();
         if (runtimeStartupSettled) {
-          disposeRuntimeAppResources(runtimeApp ?? runtimeAppForCleanup);
+          await disposeRuntimeAppResources(runtimeApp ?? runtimeAppForCleanup);
           await shutdownBridgeAfterFailedStartup(bridgeForCleanup);
           return;
         }
         runtimeStartupSettled = true;
-        disposeRuntimeAppResources(runtimeApp ?? runtimeAppForCleanup);
+        await disposeRuntimeAppResources(runtimeApp ?? runtimeAppForCleanup);
         runtimeApp = undefined;
         clearRuntimeStartupTimer();
         const message = error.message;
@@ -10736,7 +10735,7 @@ async function runQwenServeImpl(
         runtimeStarting = buildRuntime()
           .then(async (runtime) => {
             if (runtimeStartupSettled) {
-              disposeRuntimeAppResources(runtime.app);
+              await disposeRuntimeAppResources(runtime.app);
               await shutdownBridgeAfterFailedStartup(runtime.bridge);
               return;
             }
@@ -11154,7 +11153,7 @@ async function runQwenServeImpl(
                   await mountedHostedHarnessDrain?.();
                 }
                 startProcessRegistryShutdown();
-                disposeRuntimeAppResources(appForCleanup);
+                await disposeRuntimeAppResources(appForCleanup);
                 disposeRateLimiters([bootstrapApp], (err) => {
                   daemonLog.warn(
                     `rate limiter dispose error: ${

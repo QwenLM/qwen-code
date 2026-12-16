@@ -298,6 +298,8 @@ interface WorkspaceSectionProps {
   onOpenGitDiff?: (workspaceCwd: string) => void;
   /** Commit entry for the same picker; the row still opens without it. */
   onOpenCommit?: (workspaceCwd: string) => void;
+  /** Pull requests entry for the same picker; omitted when unsupported. */
+  onOpenGitPrs?: (workspaceCwd: string) => void;
   /** Opens the management view for a clicked overview facet in this workspace. */
   onOpenOverviewItem?: (
     item: WorkspaceOverviewItem,
@@ -388,6 +390,7 @@ export function WorkspaceSection({
   onOpenTerminalLocally,
   onOpenGitDiff,
   onOpenCommit,
+  onOpenGitPrs,
   onOpenOverviewItem,
   manageableOverviewItems,
   isTouchActions = false,
@@ -1435,6 +1438,9 @@ export function WorkspaceSection({
                     onOpenDiff: () => onOpenGitDiff(workspace.cwd),
                     onOpenCommit: onOpenCommit
                       ? () => onOpenCommit(workspace.cwd)
+                      : undefined,
+                    onOpenPrs: onOpenGitPrs
+                      ? () => onOpenGitPrs(workspace.cwd)
                       : undefined,
                     onStatusRefreshed: setGitStatus,
                     onBranchChanged: () => void loadGitStatus(),

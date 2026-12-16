@@ -373,6 +373,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // JS bytes on Node 22.23.4 x64 (component CSS 1,977,014); the build's
 // FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
 // the same 713 / 1,713 margins.
+// Merging main d987c59ed4c3 on top of that row with the
+// session-external-records branch measures 2,153,436 injected JS bytes
+// (component CSS 1,988,057, byte identical to main's own build of the same
+// base), +1,750 over main's 2,151,686. The growth is this branch's extension
+// of parseQwenAgentMessageMeta in @qwen-code/sdk-protocol/session-agents: the
+// three bounded validators for the new _meta.qwenAgentMessage fields
+// (parseFiniteTimestamp, parseAgentMessageUsage, parseRemoteTarget) and their
+// allowlist spreads are called from the parser the document entry already uses
+// to render agent turns, so they are reachable and cannot be shaken out. Only
+// first-party input grows (2,149,722 -> 2,153,724); the third-party mix is
+// unchanged (lucide-react 1,574,512, katex 601,340, react-dom 545,403) and no
+// FORBIDDEN_DOCUMENT_INPUTS violation is reported. Re-track to the actual
+// merged measurement with the same 713 / 1,713 margins.
 // Merging main 8bc317c6b625 on top of the table readability slice (which adds
 // the 5-locale markdownTable.readability.cellDialogTitle key and the
 // table-value-format module) measures 2,153,787 injected JS bytes on Node
@@ -400,7 +413,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // JS bytes on Node 26.12.1 x64 (component CSS 1,989,916); the build's
 // FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
 // the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_156_044;
+// Reconciling this branch (+1,750 measured bytes from parseQwenAgentMessageMeta
+// validators) onto main's 2,155,837 baseline yields 2,157,587; re-track with
+// the same 713 / 1,713 margins.
+// Merging main 304ac586d181 on top of this branch measures 2,158,579 injected
+// JS bytes on Node 26.12.1 x64 (component CSS 1,989,916); the build's
+// FORBIDDEN_DOCUMENT_INPUTS guard passes. Re-tracked to the measurement with
+// the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_158_579;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

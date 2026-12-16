@@ -1041,6 +1041,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_init',
   'workspace_github_setup',
   'workspace_github_prs',
+  'workspace_github_prs_refresh',
   'workspace_github_pr_files',
   'workspace_github_pr_resolve',
   'workspace_git_log_exclude_refs',
@@ -1110,6 +1111,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'voice_transcribe',
   'session_search_stream',
   'session_automatic_memory_opt_out',
+  'session_external_records',
 ] as const;
 
 // Issue #4175 PR 15. `require_auth` is registered but conditionally
@@ -1190,6 +1192,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_init' &&
       f !== 'workspace_github_setup' &&
       f !== 'workspace_github_prs' &&
+      f !== 'workspace_github_prs_refresh' &&
       f !== 'workspace_github_pr_files' &&
       f !== 'workspace_github_pr_resolve' &&
       f !== 'workspace_git_log_exclude_refs' &&
@@ -1251,7 +1254,8 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'realtime_voice' &&
       f !== 'realtime_voice_web' &&
       f !== 'session_search_stream' &&
-      f !== 'session_automatic_memory_opt_out',
+      f !== 'session_automatic_memory_opt_out' &&
+      f !== 'session_external_records',
   ),
   'workspace_settings',
   'workspace_model_preferences',
@@ -1264,6 +1268,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_init',
   'workspace_github_setup',
   'workspace_github_prs',
+  'workspace_github_prs_refresh',
   'workspace_github_pr_files',
   'workspace_github_pr_resolve',
   'workspace_git_log_exclude_refs',
@@ -1361,6 +1366,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'web_terminal',
   'session_search_stream',
   'session_automatic_memory_opt_out',
+  'session_external_records',
 ] as const;
 
 interface FakeBridgeOpts {
