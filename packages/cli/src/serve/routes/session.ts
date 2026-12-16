@@ -3124,7 +3124,7 @@ export function registerSessionRoutes(
       // this block. Re-check the captured runtime before any branch, worktree,
       // or bridge side effect in case its generation changed during the scan.
       assertRuntimeGenerationOpen?.();
-      const modelPolicyEnv = runtime.env.effectiveEnv;
+      const modelPolicyEnv = runtime.env?.effectiveEnv;
       if (
         !startupConfig &&
         createsThreadSession(sessionScope, body, requestedSessionId) &&
