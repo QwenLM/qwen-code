@@ -170,6 +170,38 @@ describe('useDaemonModelHealth hook', () => {
     });
     expect(state.modelHealthById.size).toBe(0);
   });
+
+  it('keeps modelHealthById referentially stable when equivalent lists re-render', async () => {
+    let state!: ReturnType<typeof useDaemonModelHealth>;
+    const deferred = createDeferred<DaemonModelHealthResponse>();
+    const load = vi.fn(() => deferred.promise);
+    function Host({ models }: { models: DaemonModelInfo[] }) {
+      state = useDaemonModelHealth({
+        enabled: true,
+        models,
+        providers: undefined,
+        loadDaemonModelHealth: load,
+      });
+      return null;
+    }
+
+    const modelsFirst = MODELS.map((m) => ({ ...m }));
+    await act(async () => {
+      root.render(<Host models={modelsFirst} />);
+    });
+    await act(async () => {
+      deferred.resolve(makeSnapshot());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const firstRef = state.modelHealthById;
+    expect(firstRef.size).toBe(2);
+
+    const modelsCloned = MODELS.map((m) => ({ ...m }));
+    await act(async () => {
+      root.render(<Host models={modelsCloned} />);
+    });
+    expect(state.modelHealthById).toBe(firstRef);
+  });
 });
 
 function createDeferred<T>() {

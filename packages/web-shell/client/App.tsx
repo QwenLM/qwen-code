@@ -16536,10 +16536,10 @@ export function App({
     enabled:
       !managedMode &&
       connection.status === 'connected' &&
-      Boolean(workspace.actions.loadDaemonModelHealth),
+      Boolean(workspace?.actions?.loadDaemonModelHealth),
     models: connection.models,
     providers: connection.providers ?? providersState.data,
-    loadDaemonModelHealth: workspace.actions.loadDaemonModelHealth,
+    loadDaemonModelHealth: workspace?.actions?.loadDaemonModelHealth,
   });
   // Model management adds/deletes in the session workspace, so it keeps the
   // session catalog above. Only a workspace-scope pick may follow the Settings

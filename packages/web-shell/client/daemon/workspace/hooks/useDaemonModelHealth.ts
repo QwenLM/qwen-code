@@ -188,10 +188,29 @@ export function useDaemonModelHealth({
     void refreshModelHealth(false);
   }, [enabled, refreshModelHealth]);
 
-  const modelHealthById = useMemo(
+  const mappedModelHealthById = useMemo(
     () => mapDaemonModelHealthById(models, providers, snapshot),
     [models, providers, snapshot],
   );
+  const stableHealthByIdRef = useRef(mappedModelHealthById);
+  if (
+    !areModelHealthMapsEqual(stableHealthByIdRef.current, mappedModelHealthById)
+  ) {
+    stableHealthByIdRef.current = mappedModelHealthById;
+  }
+  const modelHealthById = stableHealthByIdRef.current;
 
   return { modelHealthById, refreshModelHealth };
+}
+
+function areModelHealthMapsEqual(
+  a: ReadonlyMap<string, WebShellModelRouteHealth>,
+  b: ReadonlyMap<string, WebShellModelRouteHealth>,
+): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const [id, health] of a) {
+    if (b.get(id) !== health) return false;
+  }
+  return true;
 }

@@ -466,10 +466,10 @@ export function ChatPane({
   const { modelHealthById, refreshModelHealth } = useDaemonModelHealth({
     enabled:
       connection.status === 'connected' &&
-      Boolean(workspace.actions.loadDaemonModelHealth),
+      Boolean(workspace?.actions?.loadDaemonModelHealth),
     models: connection.models,
     providers: connection.providers,
-    loadDaemonModelHealth: workspace.actions.loadDaemonModelHealth,
+    loadDaemonModelHealth: workspace?.actions?.loadDaemonModelHealth,
   });
   const paneSettingsCwd =
     connection.sessionContext?.kind === 'standalone'
