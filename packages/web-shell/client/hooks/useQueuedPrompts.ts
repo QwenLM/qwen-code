@@ -282,6 +282,7 @@ function areQueuedPromptsEqual(
       prompt.submittedPrompt === other.submittedPrompt &&
       (prompt.images?.length ?? 0) === (other.images?.length ?? 0) &&
       (prompt.files?.length ?? 0) === (other.files?.length ?? 0) &&
+      (prompt.extraBlocks?.length ?? 0) === (other.extraBlocks?.length ?? 0) &&
       (prompt.inputAnnotations?.length ?? 0) ===
         (other.inputAnnotations?.length ?? 0)
     );
@@ -420,6 +421,7 @@ function eventCannotReproducePayload(prompt: QueuedPrompt): boolean {
   return (
     (prompt.images?.length ?? 0) > 0 ||
     (prompt.files?.length ?? 0) > 0 ||
+    (prompt.extraBlocks?.length ?? 0) > 0 ||
     (prompt.inputAnnotations?.length ?? 0) > 0
   );
 }
@@ -505,6 +507,7 @@ export interface UseQueuedPromptsResult {
     inputAnnotations?: DaemonInputAnnotation[],
     onAdmitted?: () => void,
     submittedPrompt?: string,
+    extraBlocks?: readonly PromptContentBlock[],
   ) => boolean;
   removeQueuedPrompt: (id: number) => void;
   insertQueuedPrompt: (id: number) => Promise<void>;
@@ -976,6 +979,7 @@ export function useQueuedPrompts({
             if (
               hasDisplayedPrompt &&
               (rowHasAttachments ||
+                (submittingRow.extraBlocks?.length ?? 0) > 0 ||
                 (submittingRow.inputAnnotations?.length ?? 0) > 0)
             )
               continue;
@@ -1062,7 +1066,8 @@ export function useQueuedPrompts({
         prompt.payloadCompleteness === 'summary-only' ||
         (!caption &&
           (prompt.images?.length ?? 0) === 0 &&
-          (prompt.files?.length ?? 0) === 0)
+          (prompt.files?.length ?? 0) === 0 &&
+          (prompt.extraBlocks?.length ?? 0) === 0)
       ) {
         return;
       }
@@ -2314,6 +2319,7 @@ export function useQueuedPrompts({
             submittedPrompt: prompt.submittedPrompt,
             images: prompt.images,
             files: prompt.files,
+            extraBlocks: prompt.extraBlocks,
             inputAnnotations: prompt.inputAnnotations,
             beforeDispatch: () => {
               submitAbort.signal.throwIfAborted();
@@ -2372,6 +2378,7 @@ export function useQueuedPrompts({
             : {}),
           images: prompt.images,
           files: prompt.files,
+          extraBlocks: prompt.extraBlocks,
           inputAnnotations: prompt.inputAnnotations,
           optimisticUserMessage: false,
           sessionId: targetSessionId,
@@ -3150,9 +3157,15 @@ export function useQueuedPrompts({
       inputAnnotations?: DaemonInputAnnotation[],
       onAdmitted?: () => void,
       submittedPrompt?: string,
+      extraBlocks?: readonly PromptContentBlock[],
     ) => {
       const trimmed = text.trim();
-      if (!trimmed && (images?.length ?? 0) === 0 && (files?.length ?? 0) === 0)
+      if (
+        !trimmed &&
+        (images?.length ?? 0) === 0 &&
+        (files?.length ?? 0) === 0 &&
+        (extraBlocks?.length ?? 0) === 0
+      )
         return true;
       const targetSessionId = latestSessionIdRef.current;
       const targetWorkspaceCwd = latestWorkspaceCwdRef.current;
@@ -3184,6 +3197,7 @@ export function useQueuedPrompts({
       const shouldInsertMidTurn =
         !hostHoldQueuedPromptsRef.current &&
         latestSessionActiveRef.current &&
+        (extraBlocks?.length ?? 0) === 0 &&
         (imageList.length === 0 || canSendMidTurnMedia) &&
         (fileList.length === 0 || canSendMidTurnFiles) &&
         annotated !== undefined &&
@@ -3576,6 +3590,8 @@ export function useQueuedPrompts({
         text: trimmed,
         images: images ? [...images] : undefined,
         files: files ? [...files] : undefined,
+        extraBlocks:
+          extraBlocks && extraBlocks.length > 0 ? [...extraBlocks] : undefined,
         inputAnnotations: inputAnnotations ? [...inputAnnotations] : undefined,
         onComplete,
         onAdmitted,

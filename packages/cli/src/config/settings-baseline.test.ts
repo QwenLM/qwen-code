@@ -594,6 +594,7 @@ const RECORDED_DEFAULTS: Record<string, unknown> = {
   'ui.sidebar.showArtifacts': true,
   'ui.sidebar.showGoals': true,
   'ui.sidebar.showPrWatches': true,
+  'ui.sidebar.showResourceStrip': false,
   'ui.statusLine': undefined,
   'ui.theme': 'Qwen Dark',
   'ui.useTerminalBuffer': true,

@@ -32,6 +32,7 @@ export type SessionActionSheetItemId =
   | 'pin'
   | 'rename'
   | 'branch'
+  | 'forkToManaged'
   | 'pullRequests'
   | 'bindPr'
   | 'autofixOpen'
@@ -89,6 +90,7 @@ export interface SessionActionSheetProps {
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionDetailsContentProps['prActions'];
+  details?: SessionDetailsContentProps['details'];
   showDetails: boolean;
   actions: readonly SessionActionSheetItem[];
   groupPicker?: SessionActionSheetGroupPicker;
@@ -112,6 +114,7 @@ export function SessionActionSheet({
   readOnly = false,
   onRefreshPr,
   prActions,
+  details,
   showDetails,
   actions,
   groupPicker,
@@ -304,6 +307,25 @@ export function SessionActionSheet({
     };
   }
 
+  const watchStatusNode = watchStatus ? (
+    <div
+      className={styles.sessionDetailsRow}
+      data-web-shell-session-watch-status=""
+    >
+      <EyeIcon aria-hidden="true" />
+      <span className="!whitespace-normal break-words">{watchStatus}</span>
+    </div>
+  ) : null;
+  const combinedDetails =
+    watchStatusNode && details != null && details !== false ? (
+      <>
+        {watchStatusNode}
+        {details}
+      </>
+    ) : (
+      (watchStatusNode ?? details)
+    );
+
   return (
     <SidebarActionSheet
       open={open && session !== null}
@@ -331,19 +353,7 @@ export function SessionActionSheet({
             readOnly={readOnly}
             onRefreshPr={onRefreshPr}
             prActions={prActions}
-            details={
-              watchStatus ? (
-                <div
-                  className={styles.sessionDetailsRow}
-                  data-web-shell-session-watch-status=""
-                >
-                  <EyeIcon aria-hidden="true" />
-                  <span className="!whitespace-normal break-words">
-                    {watchStatus}
-                  </span>
-                </div>
-              ) : undefined
-            }
+            details={combinedDetails}
             variant="sheet"
             resetSignal={open}
             onActionTriggered={() => onOpenChange(false)}
