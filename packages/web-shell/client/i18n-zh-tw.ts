@@ -3519,6 +3519,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.recap': '生成會話摘要',
   'recap.label': '回顧',
   'recap.title': '上輪回顧',
+  'recap.lastTurn': '最近一輪開始時間',
   'recap.dismiss': '關閉回顧',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',

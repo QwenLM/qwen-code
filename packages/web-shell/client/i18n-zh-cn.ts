@@ -3490,6 +3490,7 @@ export const ZH: Messages = {
   'local.recap': '生成会话摘要',
   'recap.label': '回顾',
   'recap.title': '上轮回顾',
+  'recap.lastTurn': '最近一轮开始时间',
   'recap.dismiss': '关闭回顾',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '对话内容还不够，暂时无法生成摘要。',

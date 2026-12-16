@@ -3074,6 +3074,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'local.recap': 'توليد ملخص للجلسة',
   'recap.label': 'ملخص الجلسة',
   'recap.title': 'ملخص الجولة السابقة',
+  'recap.lastTurn': 'بداية الجولة الأخيرة',
   'recap.dismiss': 'إغلاق ملخص الجلسة',
   'recap.loading': 'جارٍ توليد الملخص...',
   'recap.empty': 'لا يوجد سياق محادثة كافٍ لتوليد ملخص بعد.',
