@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 describe('follow-up chip admission', () => {
-  it('records history when the host accepts without invoking the callback', async () => {
+  it('commits and records history when the host accepts without invoking the callback', async () => {
     const onSubmit = vi.fn(() => true);
     container = document.createElement('div');
     document.body.append(container);
@@ -61,7 +61,7 @@ describe('follow-up chip admission', () => {
       );
     });
     expect(accepted).toBe(true);
-    expect(commitAccepted).not.toHaveBeenCalled();
+    expect(commitAccepted).toHaveBeenCalledOnce();
     expect(localStorage.getItem(getPromptHistoryStorageKey()) ?? '').toContain(
       'accepted without callback',
     );
