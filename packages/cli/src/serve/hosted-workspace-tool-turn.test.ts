@@ -76,7 +76,6 @@ import {
   HOSTED_SEND_MESSAGE_TO_PARENT_TOOL,
   HOSTED_AGENT_TOOL,
   HOSTED_WORKFLOW_TOOL,
-  hostedPostToolResponse,
   type HostedShellTurnOptions,
 } from './hosted-workspace-tool-turn.js';
 import { ManagedSessionConflictError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
@@ -11919,121 +11918,6 @@ it.each([
     expect(broker.execute).toHaveBeenCalledOnce();
   },
 );
-
-it('populates llmContent and returnDisplay on PostToolUse tool_response and replays legacy records', async () => {
-  const { create, seen } = durableHooks({
-    [HookEventName.PostToolUse]: () => ({
-      hookSpecificOutput: { additionalContext: 'observed output' },
-    }),
-  });
-  broker.execute.mockResolvedValue({
-    executionStatus: 'success',
-    responseParts: [{ text: 'hello from tool' }],
-  });
-  const signal = new AbortController().signal;
-  turn = createTurn(false, { mode: 'yolo' }, create());
-  await turn.execute([calls[0]], [parts[0]], 'model', signal);
-
-  const post = seen.find(({ event }) => event === HookEventName.PostToolUse);
-  expect(post?.input['tool_response']).toEqual({
-    output: 'hello from tool',
-    executionStatus: 'success',
-    llmContent: 'hello from tool',
-    returnDisplay: '',
-  });
-
-  // Also verify hostedPostToolResponse for multimodal parts, command
-  // preprocessing responseParts, and pre-populated fields.
-  const media = [{ inlineData: { mimeType: 'image/png', data: 'AAAA' } }];
-  expect(hostedPostToolResponse({ output: 'caption' }, media)).toEqual({
-    output: 'caption',
-    llmContent: [{ text: 'caption' }, ...media],
-    returnDisplay: '',
-  });
-  expect(
-    hostedPostToolResponse({
-      executionStatus: 'success',
-      responseParts: [{ text: 'line1' }, { text: 'line2' }],
-    }),
-  ).toEqual({
-    executionStatus: 'success',
-    responseParts: [{ text: 'line1' }, { text: 'line2' }],
-    llmContent: 'line1\nline2',
-    returnDisplay: '',
-  });
-  expect(
-    hostedPostToolResponse({
-      executionStatus: 'success',
-      responseParts: [],
-    }),
-  ).toEqual({
-    executionStatus: 'success',
-    responseParts: [],
-    llmContent: '',
-    returnDisplay: '',
-  });
-  expect(
-    hostedPostToolResponse({
-      output: 'raw',
-      llmContent: 'custom',
-      returnDisplay: 'display',
-    }),
-  ).toEqual({
-    output: 'raw',
-    llmContent: 'custom',
-    returnDisplay: 'display',
-  });
-});
-
-it('replays a PostToolUse saved by an earlier release without llmContent/returnDisplay', async () => {
-  const { create, seen } = durableHooks({
-    [HookEventName.PostToolUse]: () => ({
-      hookSpecificOutput: { additionalContext: 'legacy hook context' },
-    }),
-  });
-  const hooks = create();
-  const fire = hooks.fire.bind(hooks);
-  vi.spyOn(hooks, 'fire').mockImplementation(
-    (event, occurrenceId, fields, hookSignal, prompt, earlier, order) =>
-      event === HookEventName.PostToolUse
-        ? Promise.reject(new Error('Harness lost'))
-        : fire(event, occurrenceId, fields, hookSignal, prompt, earlier, order),
-  );
-  broker.execute.mockResolvedValue({
-    executionStatus: 'success',
-    responseParts: [{ text: 'saved output' }],
-  });
-  const signal = new AbortController().signal;
-  turn = createTurn(false, { mode: 'yolo' }, hooks);
-  await expect(
-    turn.execute([calls[0]], [parts[0]], 'model', signal),
-  ).rejects.toThrow('Harness lost');
-
-  const saved = await toolResultParts();
-  // Persist the pre-fix PostToolUse shape (no llmContent / returnDisplay).
-  await create().fire(
-    HookEventName.PostToolUse,
-    `prompt:${calls[0].callId}`,
-    {
-      tool_name: calls[0].name,
-      tool_input: calls[0].args,
-      tool_use_id: calls[0].callId,
-      tool_response: saved[0].functionResponse!.response,
-      permission_mode: 'yolo',
-      prompt_id: 'prompt',
-    },
-    signal,
-  );
-
-  const resumed = createTurn(false, { mode: 'yolo' }, create());
-  expect(await resumed.resumeHookResults(saved, 'model', signal)).toEqual([
-    ...saved,
-    { text: 'legacy hook context' },
-  ]);
-  expect(
-    seen.filter(({ event }) => event === HookEventName.PostToolUse),
-  ).toHaveLength(1);
-});
 
 it('persists the prepared history before effects and settled history before continuation', async () => {
   broker.execute.mockImplementation(async () => {

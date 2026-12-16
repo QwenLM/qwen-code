@@ -131,11 +131,12 @@ import {
   ManagedSessionStoreTransportError,
   HTTP_MANAGED_SESSION_STORE_CONTRACT,
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
-import type {
-  FunctionDeclaration,
-  FunctionResponsePart,
-  Part,
-} from '@google/genai';
+import type { FunctionDeclaration, Part } from '@google/genai';
+import {
+  earlierFieldCandidates,
+  hostedPostToolResponse,
+  type HostedHookEarlierFields,
+} from './hosted-post-tool-response.js';
 import {
   HOSTED_PUBLIC_PLAN_TOOL,
   HOSTED_PUBLIC_PLAN_READS,
@@ -3437,12 +3438,9 @@ export class HostedWorkspaceToolTurn {
       if (!dispatched) continue;
       if (response?.['executionStatus'] === 'not_started') continue;
       const failed = physicalToolStatus(response) !== 'success';
-      const normalizedResponse = failed
-        ? response
-        : hostedPostToolResponse(response, functionResponse?.parts);
       const fields = (
         args: Record<string, unknown>,
-        toolResponse: Record<string, unknown> | undefined,
+        toolResponse = response,
       ) => ({
         tool_name: call.name,
         tool_input: args,
@@ -3460,12 +3458,15 @@ export class HostedWorkspaceToolTurn {
         permission_mode: this.approval?.settings.mode ?? 'yolo',
         prompt_id: this.promptId,
       });
-      // Earlier releases persisted PostToolUse with the raw functionResponse
-      // payload (without llmContent / returnDisplay) and, before pre-permission
-      // ordering, with `earlier.args`. Keep those shapes replay-compatible.
+      const currentFields = fields(
+        call.args,
+        failed
+          ? response
+          : hostedPostToolResponse(response, functionResponse?.parts),
+      );
       const earlierFields = failed
-        ? [fields(earlier.args, response)]
-        : [fields(call.args, response), fields(earlier.args, response)];
+        ? [fields(earlier.args)]
+        : [fields(call.args), fields(earlier.args)];
       const event = failed
         ? HookEventName.PostToolUseFailure
         : HookEventName.PostToolUse;
@@ -3473,7 +3474,7 @@ export class HostedWorkspaceToolTurn {
       const current = await this.toolHookFields(
         event,
         occurrence,
-        fields(call.args, normalizedResponse),
+        currentFields,
         earlierFields,
       );
       const result = await this.hooks.fire(
@@ -3482,8 +3483,8 @@ export class HostedWorkspaceToolTurn {
         current,
         signal,
         this.promptHookRunner,
-        earlierFields.map((candidate) => ({
-          ...candidate,
+        earlierFields.map((c) => ({
+          ...c,
           permission_mode: current['permission_mode'],
         })),
       );
@@ -3706,7 +3707,7 @@ export class HostedWorkspaceToolTurn {
     event: HookEventName,
     occurrence: string,
     fields: Record<string, unknown>,
-    earlier?: Record<string, unknown> | ReadonlyArray<Record<string, unknown>>,
+    earlier?: HostedHookEarlierFields,
   ): Promise<Record<string, unknown>> {
     const saved = await this.recordedHook(event, occurrence);
     if (!saved) {
@@ -3716,18 +3717,11 @@ export class HostedWorkspaceToolTurn {
         permission_mode: this.approval?.settings.mode ?? 'yolo',
       };
     }
-    const candidates: ReadonlyArray<Record<string, unknown>> = !earlier
-      ? []
-      : Array.isArray(earlier)
-        ? (earlier as ReadonlyArray<Record<string, unknown>>)
-        : [earlier as Record<string, unknown>];
-    let matched = recordedToolHookFields(saved, fields);
-    if (!matched) {
-      for (const candidate of candidates) {
-        matched = recordedToolHookFields(saved, candidate);
-        if (matched) break;
-      }
-    }
+    const matched =
+      recordedToolHookFields(saved, fields) ??
+      earlierFieldCandidates(earlier)
+        .map((candidate) => recordedToolHookFields(saved, candidate))
+        .find((candidate) => candidate !== undefined);
     if (!matched) throw new HostedHookInputConflictError();
     return { ...fields, permission_mode: matched['permission_mode'] };
   }
@@ -10117,7 +10111,7 @@ export class HostedWorkspaceToolTurn {
           const event = failed
             ? HookEventName.PostToolUseFailure
             : HookEventName.PostToolUse;
-          const buildFields = (toolResponse: Record<string, unknown>) => ({
+          const legacyFields = {
             tool_name: name === 'shell' ? 'run_shell_command' : name,
             tool_input: input,
             tool_use_id: id,
@@ -10130,30 +10124,26 @@ export class HostedWorkspaceToolTurn {
                   ),
                   is_interrupt: result['executionStatus'] === 'cancelled',
                 }
-              : { tool_response: toolResponse }),
-          });
-          const fields = buildFields(
-            failed ? result : (hostedPostToolResponse(result) ?? result),
-          );
-          const earlierFields = failed ? undefined : buildFields(result);
-          const current = await this.toolHookFields(
-            event,
-            id,
-            fields,
-            earlierFields,
-          );
+              : { tool_response: result }),
+          };
+          const fields = failed
+            ? legacyFields
+            : {
+                ...legacyFields,
+                tool_response: hostedPostToolResponse(result),
+              };
+          const earlier = failed ? undefined : legacyFields;
+          const current = await this.toolHookFields(event, id, fields, earlier);
           const output = await this.hooks?.fire(
             event,
             id,
             current,
             signal,
             this.promptHookRunner,
-            earlierFields
-              ? {
-                  ...earlierFields,
-                  permission_mode: current['permission_mode'],
-                }
-              : undefined,
+            earlier && {
+              ...earlier,
+              permission_mode: current['permission_mode'],
+            },
           );
           if (
             output &&
@@ -10939,56 +10929,6 @@ export function hostedReadRangeGuidance(resident: boolean): string {
   return resident
     ? ' Request a smaller offset/limit range.'
     : ' Request a smaller offset/limit range for text, or a smaller pages range for PDFs.';
-}
-
-function hostedResponseLlmContent(
-  response: Record<string, unknown>,
-  mediaParts?: readonly FunctionResponsePart[],
-): unknown {
-  if ('llmContent' in response) return response['llmContent'];
-  const nonEmptyMedia =
-    mediaParts && mediaParts.length > 0 ? [...mediaParts] : undefined;
-  if (typeof response['output'] === 'string') {
-    if (!nonEmptyMedia) return response['output'];
-    return response['output'].length > 0
-      ? [{ text: response['output'] }, ...nonEmptyMedia]
-      : nonEmptyMedia;
-  }
-  if (Array.isArray(response['responseParts'])) {
-    const parts = response['responseParts'] as Part[];
-    if (parts.length === 0) return '';
-    const allText = parts.every(
-      (part) =>
-        part !== null &&
-        typeof part === 'object' &&
-        typeof part.text === 'string' &&
-        !part.inlineData &&
-        !part.fileData,
-    );
-    if (allText) return parts.map((part) => part.text).join('\n');
-    return parts;
-  }
-  if ('output' in response) return response['output'];
-  if (nonEmptyMedia) return nonEmptyMedia;
-  return '';
-}
-
-/**
- * Aligns Hosted Harness PostToolUse `tool_response` payloads with the core
- * scheduler and ACP `Session` contract (`llmContent` + `returnDisplay`) while
- * preserving existing hosted metadata fields (`output`, `executionStatus`,
- * `capture`, `responseParts`, etc.).
- */
-export function hostedPostToolResponse(
-  response: Record<string, unknown> | undefined,
-  mediaParts?: readonly FunctionResponsePart[],
-): Record<string, unknown> | undefined {
-  if (!response) return response;
-  return {
-    ...response,
-    llmContent: hostedResponseLlmContent(response, mediaParts),
-    returnDisplay: 'returnDisplay' in response ? response['returnDisplay'] : '',
-  };
 }
 
 const HOSTED_GLOB_TRUNCATION_HINT =

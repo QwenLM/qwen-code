@@ -69,6 +69,10 @@ import {
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
 import { hostedShellInputError } from './hosted-shell-input.js';
+import {
+  earlierFieldCandidates,
+  type HostedHookEarlierFields,
+} from './hosted-post-tool-response.js';
 
 export class HostedHookRecoveryRequiredError extends Error {
   constructor() {
@@ -438,19 +442,6 @@ function plannedFor(
   return plan.refusedInputDigest
     ? plan.refusedInputDigest === semanticInputDigest(fields)
     : isDeepStrictEqual(semanticInput(planInput), semanticInput(fields));
-}
-
-function isFieldRecordList(
-  value: Record<string, unknown> | ReadonlyArray<Record<string, unknown>>,
-): value is ReadonlyArray<Record<string, unknown>> {
-  return Array.isArray(value);
-}
-
-function earlierFieldCandidates(
-  earlier?: Record<string, unknown> | ReadonlyArray<Record<string, unknown>>,
-): ReadonlyArray<Record<string, unknown>> {
-  if (!earlier) return [];
-  return isFieldRecordList(earlier) ? earlier : [earlier];
 }
 
 function cancelledResult(): ManagedHookResult {
@@ -1212,7 +1203,7 @@ export class HostedHookSession {
     fields: Record<string, unknown>,
     signal: AbortSignal,
     prompt?: HostedPromptHookRunner,
-    earlier?: Record<string, unknown> | ReadonlyArray<Record<string, unknown>>,
+    earlier?: HostedHookEarlierFields,
     toolInputOrder?: HostedToolInputOrder,
   ): Promise<HookOutput | undefined> {
     const key = hostedHookOccurrenceId(event, occurrenceId);
@@ -1255,7 +1246,7 @@ export class HostedHookSession {
     fields: Record<string, unknown>,
     signal: AbortSignal,
     prompt?: HostedPromptHookRunner,
-    earlier?: Record<string, unknown> | ReadonlyArray<Record<string, unknown>>,
+    earlier?: HostedHookEarlierFields,
     toolInputOrder?: HostedToolInputOrder,
   ): Promise<HookOutput | undefined> {
     await this.ensureReady(signal);
