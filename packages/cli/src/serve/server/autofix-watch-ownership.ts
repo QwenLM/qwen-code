@@ -724,6 +724,9 @@ async function hasLiveLocalWatch(
   if (!recordedWatchRoot && (!worktrees || worktrees.length === 0)) {
     return true;
   }
+  if (recordedWatchRoot && !existsSync(recordedWatchRoot)) {
+    return true;
+  }
   for (const wt of worktrees ?? []) roots.add(wt);
   for (const candidate of roots) {
     try {

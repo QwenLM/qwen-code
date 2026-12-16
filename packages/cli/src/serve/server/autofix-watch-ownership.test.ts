@@ -802,3 +802,28 @@ it('does not tombstone an active watch when its recorded worktree root disappear
   expect(intents[0]?.autofix?.disabled).toBe(false);
   expect(admit).not.toHaveBeenCalled();
 });
+
+it('fails closed for cross-session take-over while the recorded root is unreachable', async () => {
+  const { input } = await fixture();
+  await registerAutofixWatch(input);
+  const peerSessionId = randomUUID();
+  const peerSummary = {
+    workspaceCwd: dir,
+    sessionId: peerSessionId,
+    sourceType: 'default',
+  };
+  const originalGetSummary = input.runtime.bridge.getSessionSummary;
+  input.runtime.bridge.getSessionSummary = ((id: string) =>
+    id === peerSessionId
+      ? peerSummary
+      : originalGetSummary(id)) as typeof originalGetSummary;
+  await rename(join(dir, 'child'), join(dir, 'moved-child'));
+  await expect(
+    disableAutofixWatch({
+      ...input,
+      sessionId: peerSessionId,
+      takeOver: true,
+    }),
+  ).rejects.toThrow();
+  expect((await readAutofixWatch(pr))?.disabled).toBe(false);
+});
