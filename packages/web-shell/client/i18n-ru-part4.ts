@@ -601,6 +601,7 @@ export const RU_PART4: Record<
   'local.recap': 'Сформировать обзор сессии',
   'recap.label': 'Обзор',
   'recap.title': 'Итоги прошлого шага',
+  'recap.lastTurn': 'Начало последнего хода',
   'recap.dismiss': 'Закрыть обзор',
   'recap.loading': 'Формирование обзора...',
   'recap.empty': 'Пока недостаточно контекста диалога для обзора.',
