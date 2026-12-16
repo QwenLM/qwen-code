@@ -134,7 +134,9 @@ describe('workspace-settings boundary', () => {
     loadSettings.mockClear();
     expect(loadFreshSettingsForWorkspace(root, sub)).toBe(sentinel);
     expect(loadSettings).toHaveBeenCalledTimes(1);
-    expect(loadSettings).toHaveBeenCalledWith(sub);
+    expect(loadSettings).toHaveBeenCalledWith(sub, {
+      preserveInvalidWorkspaceSettings: true,
+    });
 
     loadSettings.mockClear();
     expect(loadFreshSettingsForWorkspace(root, worktree)).toBe(sentinel);
@@ -142,6 +144,7 @@ describe('workspace-settings boundary', () => {
     expect(loadSettings).toHaveBeenCalledWith(worktree, {
       consumeCorruptionEnvVars: true,
       skipLoadEnvironment: true,
+      preserveInvalidWorkspaceSettings: true,
     });
   });
 

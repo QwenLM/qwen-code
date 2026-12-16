@@ -332,6 +332,7 @@ import {
   sessionWorkspaceRoot,
   workspaceCwd as liveWorkspaceCwd,
 } from './workspace-settings.js';
+import { applyProjectHooksDecision, reloadHooks } from './hooks-reload.js';
 import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
@@ -4671,7 +4672,9 @@ class QwenAgent implements Agent {
       return { accepted: false };
     }
     return this.enqueueWorkspaceMcpDiscovery('initialization', async () => {
-      const settings = loadSettings(this.config.getTargetDir());
+      const settings = loadSettings(this.config.getTargetDir(), {
+        preserveInvalidWorkspaceSettings: true,
+      });
       await this.createWorkspaceMcpDiscoveryConfig(settings);
     });
   }
@@ -4685,7 +4688,9 @@ class QwenAgent implements Agent {
     accepted: boolean;
   } {
     return this.enqueueWorkspaceMcpDiscovery('reload', async () => {
-      const settings = loadSettings(this.config.getTargetDir());
+      const settings = loadSettings(this.config.getTargetDir(), {
+        preserveInvalidWorkspaceSettings: true,
+      });
       const discoveryConfig = this.workspaceMcpDiscoveryConfig;
       const sessions = this.getActiveSessions();
       const sessionConfigs = new Set(
@@ -11720,34 +11725,20 @@ class QwenAgent implements Agent {
               decisionRoot,
           ),
         );
-        // Fail closed when the persisted hash names a different block than
-        // the one this child holds: the decision was made for hooks that are
-        // no longer current, so the card stays up for the new block.
-        for (const config of configs) {
-          const subject = config.getProjectHooksApprovalSubject();
-          if (decisionHash !== undefined) {
-            // A hash-bound decision applies only to a config holding the
-            // exact block it names; anything else stays pending for the
-            // block it actually has.
-            if (
-              subject === undefined ||
-              hashProjectHooks(subject) !== decisionHash
-            ) {
-              continue;
-            }
-          }
-          config.setProjectHooksPendingApproval(
-            decision !== 'approve',
-            decision === 'reject',
-          );
-          await config.waitForHookSystemInitialization?.();
-          await config.getHookSystem()?.reload();
-        }
+        await applyProjectHooksDecision(configs, decision, decisionHash);
         return { decision, reloaded: true } as unknown as Record<
           string,
           unknown
         >;
       }
+      case SERVE_CONTROL_EXT_METHODS.workspaceHooksReload:
+        return reloadHooks(
+          this.settings,
+          this.config,
+          this.sessions,
+          cwd,
+          this.initializingHookConfigs,
+        );
       case SERVE_STATUS_EXT_METHODS.sessionHooks: {
         const sessionId = params['sessionId'];
         if (typeof sessionId !== 'string' || sessionId.length === 0) {
