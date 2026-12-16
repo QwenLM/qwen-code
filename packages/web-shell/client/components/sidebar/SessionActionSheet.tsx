@@ -88,6 +88,7 @@ export interface SessionActionSheetProps {
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionDetailsContentProps['prActions'];
+  details?: SessionDetailsContentProps['details'];
   showDetails: boolean;
   actions: readonly SessionActionSheetItem[];
   groupPicker?: SessionActionSheetGroupPicker;
@@ -110,6 +111,7 @@ export function SessionActionSheet({
   readOnly = false,
   onRefreshPr,
   prActions,
+  details,
   showDetails,
   actions,
   groupPicker,
@@ -329,6 +331,7 @@ export function SessionActionSheet({
             readOnly={readOnly}
             onRefreshPr={onRefreshPr}
             prActions={prActions}
+            details={details}
             variant="sheet"
             resetSignal={open}
             onActionTriggered={() => onOpenChange(false)}

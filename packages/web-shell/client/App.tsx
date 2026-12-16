@@ -26383,7 +26383,15 @@ export function App({
     approvalOverlayActive ||
     isStartingNewSessionSuggestion ||
     (collaborationAvailable && agentChatEntry.pending);
-  const leadingTail = useStatusTail({
+  const { leadingTail, prDetails } = useStatusTail({
+    prOptions: {
+      language: selectedLanguage,
+      watch: autofixPrContextValue,
+      compact: compactShell,
+      submit: (prompt, commit) =>
+        editorRef.current?.selectFollowupChip(prompt, commit) ?? false,
+      clear: clearFollowup,
+    },
     leading: sessionAgentTail,
     blocked: tailDisabled || !connected || sessionHasActivePrompt,
     idle: streamingState === 'idle' && !transcriptSummary.rawPendingApproval,
@@ -26411,6 +26419,7 @@ export function App({
     useFollowupTranscriptTail({
       leadingTail,
       leadingTailKey: 'session-agent-runs',
+      hidden: !!prDetails,
       suggestions: followupSuggestions,
       disabled: tailDisabled,
       editorRef,
@@ -28572,6 +28581,7 @@ export function App({
                             hidePrSummary={!headerPrSession}
                             onOpen={refreshCurrentSessionStatus}
                             onRefreshPr={headerPrRefreshAction}
+                            prDetails={prDetails}
                             onSendSyncFollowUp={sendStackSyncFollowUp}
                           />
                         ) : undefined
@@ -28683,6 +28693,7 @@ export function App({
                                     actionClassName={actionClassName}
                                     onOpen={refreshCurrentSessionStatus}
                                     onRefreshPr={headerPrRefreshAction}
+                                    prDetails={prDetails}
                                     onSendSyncFollowUp={sendStackSyncFollowUp}
                                   />
                                 ) : null}

@@ -9,7 +9,12 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { prMessages } from './pr-messages';
 import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
+import {
+  ensurePrAttentionBaseline,
+  resetPrAttentionAckForTests,
+} from '../../utils/prAttention';
 import { statusActions, type StatusInput } from './actions';
 import { statusMessages } from './messages';
 import { useStatusTail } from './StatusTail';
@@ -134,7 +139,7 @@ it('requires reliable completion of every task for synthesis', () => {
 });
 
 it.each(WEB_SHELL_LANGUAGES)(
-  'gates, deduplicates, fills but never submits and expires in %s',
+  'gates status actions, submits PR suggestions and only fills drafts in %s',
   (language) => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
@@ -162,7 +167,7 @@ it.each(WEB_SHELL_LANGUAGES)(
       tasks: [task],
     };
     function Probe({ props }: { props: Parameters<typeof useStatusTail>[0] }) {
-      return useStatusTail(props);
+      return useStatusTail(props).leadingTail;
     }
     function render(overrides: Partial<Parameters<typeof useStatusTail>[0]>) {
       act(() =>
@@ -226,6 +231,81 @@ it.each(WEB_SHELL_LANGUAGES)(
       });
       expect(onGit).toHaveBeenCalledOnce();
       expect(onTasks).toHaveBeenCalledOnce();
+      const submit = vi.fn((_prompt: string, commit: () => void) => {
+        commit();
+        return true;
+      });
+      const prOptions = {
+        language,
+        watch: null,
+        compact: true,
+        submit,
+        clear: vi.fn(),
+      };
+      const chips = () =>
+        host.querySelectorAll<HTMLButtonElement>(
+          '[data-web-shell-followup-chip]',
+        );
+      render({ prOptions, summary: { ...summary, sessionId: 'other' } });
+      expect(chips()).toHaveLength(0);
+      for (const invalid of [
+        { ...pr, source: 'review' as const },
+        { ...pr, role: 'verify' as const },
+        { ...pr, number: 13 },
+        { ...pr, state: 'closed' as const },
+        { ...pr, activity: { ...activity, headSha: '' } },
+      ]) {
+        render({ prOptions, summary: { ...summary, prs: [invalid] } });
+        expect(chips()).toHaveLength(0);
+      }
+      render({ prOptions, summary });
+      expect(chips()).toHaveLength(2);
+      expect(chips()[0]!.textContent).toContain('#12');
+      act(() => chips()[0]!.click());
+      expect(submit).toHaveBeenCalledOnce();
+      expect(submit.mock.calls[0]![0]).toContain(pr.url);
+      expect(chips()).toHaveLength(0);
+      render({
+        prOptions,
+        summary: {
+          ...summary,
+          prs: [{ ...pr, activity: { ...activity, headSha: 'b'.repeat(40) } }],
+        },
+      });
+      expect(chips()).toHaveLength(2);
+      act(() => chips()[1]!.click());
+      expect(chips()[0]!.textContent).toBe(
+        `PR #12: ${prMessages[language].labels.all}`,
+      );
+      act(() => ensurePrAttentionBaseline(owner.sessionId, pr));
+      const fresh = {
+        observedAt,
+        commentsObservedAt: observedAt,
+        headSha: activity.headSha,
+      };
+      render({
+        prOptions,
+        summary: { ...summary, prs: [{ ...pr, activity: fresh }] },
+      });
+      expect(chips()).toHaveLength(0);
+      const latestComment = {
+        id: 'new',
+        createdAt: observedAt,
+        author: 'reviewer',
+      };
+      render({
+        prOptions,
+        summary: {
+          ...summary,
+          prs: [{ ...pr, activity: { ...fresh, latestComment } }],
+        },
+      });
+      expect(chips()).toHaveLength(1);
+      act(() => chips()[0]!.click());
+      const commentPrompt = submit.mock.calls.at(-1)?.[0];
+      expect(commentPrompt).toContain(prMessages[language].labels.comment);
+      expect(commentPrompt).toContain(prMessages[language].read);
+      expect(commentPrompt).not.toContain(prMessages[language].push);
       render({});
       expect(host.textContent).toContain(text.draft);
       editor.getText.mockReturnValueOnce('unsaved');
@@ -237,6 +317,7 @@ it.each(WEB_SHELL_LANGUAGES)(
       expect(host.textContent).toBe('before');
     } finally {
       act(() => root.unmount());
+      resetPrAttentionAckForTests();
       vi.useRealTimers();
     }
   },

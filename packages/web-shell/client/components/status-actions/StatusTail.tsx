@@ -13,12 +13,14 @@ import { SessionActionSheet } from '../sidebar/SessionActionSheet';
 import { Button } from '../ui/button';
 import { statusActions, type StatusInput } from './actions';
 import { statusMessages } from './messages';
+import { usePrSuggestions, type PrSuggestionOptions } from './PrSuggestions';
 
 interface Settings {
   settings: readonly { key: string; values: { effective?: unknown } }[];
 }
 
 interface Options extends Omit<StatusInput, 'sessionId' | 'checkout'> {
+  prOptions?: PrSuggestionOptions;
   idle: boolean;
   primary: boolean;
   workspaceSettingsState: { status?: Settings; error?: unknown };
@@ -82,18 +84,32 @@ export function useStatusTail(options: Options) {
     settings &&
     settings.settings.find((s) => s.key === 'ui.enableFollowupSuggestions')
       ?.values.effective !== false;
+  const quick = usePrSuggestions(
+    visible &&
+      connection.sessionId &&
+      options.workspaceCwd &&
+      summary?.sessionId === connection.sessionId &&
+      summary.workspaceCwd === options.workspaceCwd
+      ? summary
+      : undefined,
+    options.prOptions,
+  );
   const items = visible
     ? statusActions(
         { ...options, checkout, sessionId: connection.sessionId },
         Date.now(),
-      ).filter(({ kind }) => {
+      ).filter(({ kind, number }) => {
+        if (quick && number !== undefined) return false;
         if (kind === 'failed' && (!options.showTasks || !onTasks)) return false;
         if (kind === 'draft' && !options.empty) return false;
         const key = followupKey(kind === 'draft' ? text.prompt : text[kind]);
         return !suggestions?.some((s) => followupKey(s) === key);
       })
     : [];
-  const deadline = Math.min(...items.map((item) => item.expires));
+  const deadline = Math.min(
+    quick?.expires ?? Infinity,
+    ...items.map((item) => item.expires),
+  );
   useEffect(() => {
     if (!Number.isFinite(deadline)) return;
     const timer = setTimeout(
@@ -104,10 +120,18 @@ export function useStatusTail(options: Options) {
   }, [deadline]);
   const pr = items.find((item) => item.number !== undefined);
   useEffect(() => setTrigger(null), [sessionKey, pr?.number, pr?.kind]);
-  if (!items.length) return leading;
-  return (
+  const content = quick ? (
     <>
       {leading}
+      {quick.tail}
+    </>
+  ) : (
+    leading
+  );
+  if (!items.length) return { leadingTail: content, prDetails: quick?.details };
+  const leadingTail = (
+    <>
+      {content}
       <div
         role="group"
         aria-label={text.title}
@@ -165,4 +189,5 @@ export function useStatusTail(options: Options) {
       )}
     </>
   );
+  return { leadingTail, prDetails: quick?.details };
 }
