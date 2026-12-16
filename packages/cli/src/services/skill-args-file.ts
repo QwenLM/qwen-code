@@ -35,7 +35,8 @@ import {
   constants,
 } from 'node:fs';
 import { join } from 'node:path';
-import { createDebugLogger, sessionIdContext } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 
 const debugLogger = createDebugLogger('SKILL_ARGS_FILE');
 

@@ -25,7 +25,7 @@ import * as os from 'node:os';
 import {
   loadSettings as loadModelSettings,
   resetHomeEnvBootstrapForTesting,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { updateModelContextWindow } from './model-configuration.js';
 import { preclassifyWorktreeCleanup } from './server/worktree-orphan-cleanup.js';
 import * as path from 'node:path';
@@ -60,6 +60,7 @@ import { withSessionWorkflowWriteLock } from './routes/workspace-settings.js';
 import {
   invalidateWorkspaceSessionListCache,
   listLiveWorkspaceSessionsForResponse,
+  MAX_SESSION_PAGE_SIZE,
 } from './server/session-list.js';
 import type { ChannelWorkerSnapshot } from './channel-worker-supervisor.js';
 import {
@@ -136,6 +137,7 @@ import {
   type GoalSnapshotV2,
 } from '@qwen-code/qwen-code-core';
 import * as qwenCore from '@qwen-code/qwen-code-core';
+import * as coreAtomicFileWrite from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   getSessionTranscriptIndexCacheStatsForTest,
   resetSessionTranscriptIndexCacheForTest,
@@ -248,7 +250,7 @@ import {
 import {
   resetTrustedFoldersForTesting,
   TRUSTED_FOLDERS_FILENAME,
-} from '../config/trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 import {
   createVirtualSubagentSessionId,
   VirtualSubagentSessions,
@@ -909,6 +911,7 @@ const WORK_A = path.resolve(path.sep, 'work', 'a');
 const EXPECTED_STAGE1_FEATURES = [
   'health',
   'daemon_status',
+  'daemon_status_lightweight',
   'daemon_update',
   'capabilities',
   'session_create',
@@ -921,11 +924,14 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_list',
   'session_last_user_prompt_sort',
   'session_recency_sort',
+  'session_created_at_sort',
+  'session_archived_at_sort',
   'session_catalog_batch',
   'session_info',
   'session_source_metadata',
   'session_side_task',
   'session_sub_session_send',
+  'session_sub_session_send_daemon',
   'session_prompt',
   'session_references',
   'session_turn_status',
@@ -936,8 +942,11 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_mid_turn_message_mutation',
   'session_mid_turn_message_query',
   'session_mid_turn_send_now',
+  'session_mid_turn_reorder',
+  'session_async_user_questions',
   'session_cancel',
   'session_events',
+  'session_events_multiplex',
   'session_artifacts',
   'slow_client_warning',
   'typed_event_schema',
@@ -1032,6 +1041,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_init',
   'workspace_github_setup',
   'workspace_github_prs',
+  'workspace_github_prs_refresh',
   'workspace_github_pr_files',
   'workspace_github_pr_resolve',
   'workspace_git_log_exclude_refs',
@@ -1080,6 +1090,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'extension_git_credentials',
   'extension_local_path_install',
   'local_extension_atomic_update_v1',
+  'versioned_workspace_extensions',
   'workspace_persisted_transcript',
   'workspace_session_export',
   'workspace_archived_session_export',
@@ -1087,6 +1098,8 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_session_live_state_batch',
   'restart_recovery',
   'workspace_session_metadata',
+  'session_pr_actions',
+  'session_pr_merge',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',
@@ -1096,6 +1109,9 @@ const EXPECTED_STAGE1_FEATURES = [
   // Baseline (always advertised) — presence means the `/voice/stream`
   // endpoint exists; the WS errors if no voice model is configured.
   'voice_transcribe',
+  'session_search_stream',
+  'session_automatic_memory_opt_out',
+  'session_external_records',
 ] as const;
 
 // Issue #4175 PR 15. `require_auth` is registered but conditionally
@@ -1176,6 +1192,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_init' &&
       f !== 'workspace_github_setup' &&
       f !== 'workspace_github_prs' &&
+      f !== 'workspace_github_prs_refresh' &&
       f !== 'workspace_github_pr_files' &&
       f !== 'workspace_github_pr_resolve' &&
       f !== 'workspace_git_log_exclude_refs' &&
@@ -1199,6 +1216,8 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'non_blocking_prompt' &&
       f !== 'session_language' &&
       f !== 'session_message_deletion' &&
+      f !== 'session_pr_actions' &&
+      f !== 'session_pr_merge' &&
       f !== 'session_rewind' &&
       f !== 'workspace_hooks' &&
       f !== 'session_hooks' &&
@@ -1217,6 +1236,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'extension_git_credentials' &&
       f !== 'extension_local_path_install' &&
       f !== 'local_extension_atomic_update_v1' &&
+      f !== 'versioned_workspace_extensions' &&
       f !== 'workspace_persisted_transcript' &&
       f !== 'workspace_session_export' &&
       f !== 'workspace_archived_session_export' &&
@@ -1232,7 +1252,10 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_move_v1' &&
       f !== 'voice_transcribe' &&
       f !== 'realtime_voice' &&
-      f !== 'realtime_voice_web',
+      f !== 'realtime_voice_web' &&
+      f !== 'session_search_stream' &&
+      f !== 'session_automatic_memory_opt_out' &&
+      f !== 'session_external_records',
   ),
   'workspace_settings',
   'workspace_model_preferences',
@@ -1245,6 +1268,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_init',
   'workspace_github_setup',
   'workspace_github_prs',
+  'workspace_github_prs_refresh',
   'workspace_github_pr_files',
   'workspace_github_pr_resolve',
   'workspace_git_log_exclude_refs',
@@ -1315,6 +1339,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'extension_git_credentials',
   'extension_local_path_install',
   'local_extension_atomic_update_v1',
+  'versioned_workspace_extensions',
   'workspace_persisted_transcript',
   'workspace_session_export',
   'workspace_archived_session_export',
@@ -1323,6 +1348,8 @@ const EXPECTED_REGISTERED_FEATURES = [
   'restart_recovery',
   'workspace_session_metadata',
   'session_pr_refresh',
+  'session_pr_actions',
+  'session_pr_merge',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',
@@ -1337,6 +1364,9 @@ const EXPECTED_REGISTERED_FEATURES = [
   'realtime_voice',
   'realtime_voice_web',
   'web_terminal',
+  'session_search_stream',
+  'session_automatic_memory_opt_out',
+  'session_external_records',
 ] as const;
 
 interface FakeBridgeOpts {
@@ -1464,7 +1494,9 @@ interface FakeBridgeOpts {
   workspaceProvidersImpl?: () => Promise<ServeWorkspaceProvidersStatus>;
   workspaceEnvImpl?: () => Promise<ServeWorkspaceEnvStatus>;
   workspacePreflightImpl?: () => Promise<ServeWorkspacePreflightStatus>;
-  workspaceHooksImpl?: () => Promise<ServeWorkspaceHooksStatus>;
+  workspaceHooksImpl?: (options?: {
+    includeHealth?: boolean;
+  }) => Promise<ServeWorkspaceHooksStatus>;
   workspaceExtensionsImpl?: () => Promise<ServeWorkspaceExtensionsStatus>;
   sessionContextImpl?: (
     sessionId: string,
@@ -3079,9 +3111,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
       workspacePreflightCalls += 1;
       return workspacePreflightImpl();
     },
-    async getWorkspaceHooksStatus() {
+    async getWorkspaceHooksStatus(options?: { includeHealth?: boolean }) {
       workspaceHooksCalls += 1;
-      return workspaceHooksImpl();
+      return workspaceHooksImpl(options);
     },
     async getWorkspaceExtensionsStatus() {
       workspaceExtensionsCalls += 1;
@@ -3389,6 +3421,7 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
       });
       return removeMidTurnImpl(sessionId, messageId, context);
     },
+    reorderMidTurnMessages: vi.fn(() => ({ reordered: true })),
     sendMidTurnMessagesNow(sessionId, context) {
       sendMidTurnNowCalls.push({
         sessionId,
@@ -3576,7 +3609,11 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
     isChannelLive() {
       return false;
     },
-    async queryWorkspaceStatus<T>(method: string, idle: () => T): Promise<T> {
+    async queryWorkspaceStatus<T>(
+      method: string,
+      idle: () => T,
+      params?: Record<string, unknown>,
+    ): Promise<T> {
       // Dispatch based on method to mirror ACP child routing.
       if (method === 'qwen/status/workspace/mcp') {
         workspaceMcpCalls += 1;
@@ -3596,7 +3633,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
       }
       if (method === 'qwen/status/workspace/hooks') {
         workspaceHooksCalls += 1;
-        return workspaceHooksImpl() as Promise<T>;
+        return workspaceHooksImpl(
+          params as { includeHealth?: boolean } | undefined,
+        ) as Promise<T>;
       }
       if (method === 'qwen/status/workspace/extensions') {
         workspaceExtensionsCalls += 1;
@@ -4027,7 +4066,11 @@ describe('createServeApp', () => {
       // predicate must be false, otherwise the tag would fail the
       // "default-off" property baseline tags get for free.
       for (const [feature, predicate] of CONDITIONAL_SERVE_FEATURES) {
-        if (feature === 'session_message_deletion') {
+        if (
+          feature === 'session_message_deletion' ||
+          feature === 'session_pr_actions' ||
+          feature === 'session_pr_merge'
+        ) {
           expect(predicate({ hostedHarness: true })).toBe(false);
           expect(predicate({})).toBe(true);
           expect(
@@ -7270,6 +7313,35 @@ describe('createServeApp', () => {
       expect(res.body.code).toBe('workspace_draining');
     });
 
+    it('reads primary settings from the runtime overlay rather than the daemon home', async () => {
+      const home = await fsp.mkdtemp(
+        path.join(serverTestEnvironmentRoot, 'primary-'),
+      );
+      await fsp.writeFile(
+        path.join(home, 'settings.json'),
+        JSON.stringify({ serve: { maxSessions: 137 } }),
+      );
+      const app = createServeApp(baseOpts, undefined, {
+        bridge: fakeBridge(),
+        primaryRuntimeEnv: {
+          mode: 'runtime-overlay',
+          overlayKeys: ['QWEN_HOME'],
+          effectiveEnv: { QWEN_HOME: home },
+        },
+        persistSetting: vi.fn(),
+      });
+      const res = await request(app)
+        .get('/workspace/settings')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .expect(200);
+      expect(res.body.settings).toContainEqual(
+        expect.objectContaining({
+          key: 'serve.maxSessions',
+          values: expect.objectContaining({ user: 137 }),
+        }),
+      );
+    });
+
     it('returns runtime unavailable before trust errors while primary trust is applying', async () => {
       const bridge = fakeBridge();
       const registry = createWorkspaceRegistry([
@@ -8226,42 +8298,24 @@ describe('createServeApp', () => {
       ).toBe(true);
     });
 
-    it('returns workspace hooks status from the bridge', async () => {
-      const hooks: ServeWorkspaceHooksStatus = {
-        v: 1,
-        workspaceCwd: WS_BOUND,
-        initialized: true,
-        disabled: false,
-        hooks: [
-          {
-            kind: 'hook',
-            eventName: 'PreToolUse',
-            config: { type: 'command', command: 'echo hi' },
-            source: 'project',
-            matcher: 'Bash',
-            enabled: true,
-          },
-        ],
-        events: {
-          PreToolUse: {
-            description: 'Before tool execution',
-            matcherKind: 'toolName',
-          },
-        },
-      };
-      const bridge = fakeBridge({ workspaceHooksImpl: async () => hooks });
+    it.each([true, false])('hooks write gate: paired=%s', async (paired) => {
+      const bridge = fakeBridge();
       const app = createServeApp(
-        { ...baseOpts, workspace: WS_BOUND },
+        { ...baseOpts, token: 'tkn', experimentalPairedEngines: paired },
         undefined,
-        { bridge },
+        { bridge, persistSetting: vi.fn(), persistSettings: vi.fn() },
       );
       const res = await request(app)
+        .patch('/workspace/hooks/state')
+        .set('Authorization', 'Bearer tkn')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ scope: 'user', disableAllHooks: true });
+      expect(res.status).toBe(paired ? 404 : 200);
+      const get = await request(app)
         .get('/workspace/hooks')
+        .set('Authorization', 'Bearer tkn')
         .set('Host', `127.0.0.1:${baseOpts.port}`);
-
-      expect(res.status).toBe(200);
-      expect(res.body).toEqual(hooks);
-      expect(bridge.workspaceHooksCalls).toBe(1);
+      expect(get.body.writable).toBe(paired ? false : true);
     });
 
     it('returns session hooks status from the bridge', async () => {
@@ -12351,7 +12405,7 @@ describe('createServeApp', () => {
       expect(commandsRes.status).toBe(200);
       expect(commandsRes.body).toEqual(commands);
       expect(statsRes.status).toBe(200);
-      expect(statsRes.headers['cache-control']).toBe('no-store');
+      expect(statsRes.headers['cache-control']).toBe('private, no-cache');
       expect(statsRes.body).toEqual(stats);
       expect(tasksRes.status).toBe(200);
       expect(tasksRes.body).toEqual(tasks);
@@ -14522,6 +14576,32 @@ describe('createServeApp', () => {
     });
   });
 
+  describe('POST /session/:id/mid-turn-messages/reorder', () => {
+    it.each([
+      {},
+      { messageId: 'a', targetId: '', position: 'after' },
+      { messageId: 'a', targetId: 'a', position: 'before' },
+      { messageId: 'a'.repeat(129), targetId: 'b', position: 'after' },
+      { messageId: 'a', targetId: 2, position: 'after' },
+      { messageId: 'a', targetId: 'b' },
+      { messageId: 'a', targetId: 'b', position: 'above' },
+    ])('rejects an invalid move %j before mutation', async (body) => {
+      const bridge = fakeBridge();
+      const app = createServeApp(
+        { ...baseOpts, token: 'secret', workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      await request(app)
+        .post('/session/s-1/mid-turn-messages/reorder')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .set('Authorization', 'Bearer secret')
+        .send(body)
+        .expect(400);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
+    });
+  });
+
   describe('GET /session/:id/mid-turn-messages', () => {
     const queryApp = (bridge: FakeBridge) =>
       createServeApp(
@@ -16288,6 +16368,31 @@ describe('createServeApp', () => {
       expect(bridge.calls).toHaveLength(1);
     });
 
+    it('forwards create-time planMode and rejects invalid combinations before spawning', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const ok = await request(app)
+        .post('/session')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ cwd: '/work/a', approvalMode: 'yolo', planMode: true });
+      expect(ok.status).toBe(200);
+      expect(bridge.calls[0]?.planMode).toBe(true);
+      expect(bridge.calls[0]?.approvalMode).toBe('yolo');
+      for (const body of [
+        { planMode: true },
+        { planMode: true, approvalMode: 'plan' },
+        { planMode: true, approvalMode: 'yolo', sessionScope: 'single' },
+      ]) {
+        const bad = await request(app)
+          .post('/session')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ cwd: '/work/a', ...body });
+        expect(bad.status).toBe(400);
+        expect(bad.body.code).toBe('invalid_plan_mode');
+      }
+      expect(bridge.calls).toHaveLength(1);
+    });
+
     it('passes through a valid `sessionScope` to the bridge (#4175 PR 5)', async () => {
       // Per-request override: even when the daemon-wide default is
       // `'single'`, the route forwards an explicit `'thread'` scope so
@@ -16707,10 +16812,12 @@ describe('createServeApp', () => {
       // A genuine environment fault carries no code and stays a 500: the
       // merge-state 409 must not swallow real daemon failures.
       const bridge = fakeBridge();
+      const daemonLog = fakeDaemonLog();
+      const error = "Failed to capture the source checkout's dirty state: boom";
       const app = createServeApp(
         { ...baseOpts, workspace: WS_BOUND },
         undefined,
-        { bridge },
+        { bridge, daemonLog },
       );
       mockWt.impl = () => ({
         isGitRepository: () => Promise.resolve(true),
@@ -16718,7 +16825,7 @@ describe('createServeApp', () => {
         createUserWorktree: () =>
           Promise.resolve({
             success: false,
-            error: "Failed to capture the source checkout's dirty state: boom",
+            error,
           }),
       });
       mockBranchOps.getHeadCommit = () => Promise.resolve('b'.repeat(40));
@@ -16730,7 +16837,16 @@ describe('createServeApp', () => {
           .send({ worktree: { slug: 'my-task' } });
 
         expect(res.status).toBe(500);
-        expect(res.body.code).toBe('worktree_create_failed');
+        expect(res.body).toEqual({ code: 'worktree_create_failed', error });
+        expect(daemonLog.warn).toHaveBeenCalledWith(
+          'worktree creation failed',
+          {
+            route: 'POST /session',
+            workspaceCwd: WS_BOUND,
+            slug: 'my-task',
+            error,
+          },
+        );
         expect(bridge.calls).toHaveLength(0);
       } finally {
         mockBranchOps.getHeadCommit = undefined;
@@ -17364,8 +17480,8 @@ describe('createServeApp', () => {
           lastUsedAt: 100,
         };
       });
-      // reserveFreshSession rejects before doSpawn/ensureChannel touches a
-      // channel, so no onFailedSpawnTeardown settlement is registered.
+      // assertFreshSessionAdmissionOpen rejects before doSpawn/ensureChannel
+      // touches a channel, so no onFailedSpawnTeardown settlement is registered.
       vi.spyOn(bridge, 'spawnOrAttach').mockRejectedValueOnce(
         new Error('fresh session admission closed'),
       );
@@ -23270,42 +23386,49 @@ describe('createServeApp', () => {
       },
     );
 
-    it('fails closed when an attested sidecar names another daemon workspace', async () => {
-      const bridge = fakeBridge();
-      const app = createServeApp(
-        { ...baseOpts, workspace: WS_BOUND },
-        undefined,
-        { bridge },
-      );
-      mockWt.realpath = (p) => p;
-      mockWt.readMarker = () =>
-        Promise.resolve({ state: 'valid', sessionId: 'wt-session' });
-      mockWt.readSidecar = () =>
-        Promise.resolve({
-          slug: 'my-task',
-          worktreePath: `${WS_BOUND}/.qwen/worktrees/my-task`,
-          worktreeBranch: 'worktree-my-task',
-          originalCwd: WS_BOUND,
-          workspaceCwd: '/work/other',
-          originalBranch: 'main',
-          originalHeadCommit: 'abc123',
-        });
+    it.each(['workspaceCwd', 'originalCwd'])(
+      'fails closed when a strict sidecar records a foreign %s',
+      async (field) => {
+        const bridge = fakeBridge();
+        const app = createServeApp(
+          { ...baseOpts, workspace: WS_BOUND },
+          undefined,
+          { bridge },
+        );
+        const foreignPath = `/work/foreign-${field}`;
+        mockWt.realpath = (p) => p;
+        mockWt.readMarker = () =>
+          Promise.resolve({ state: 'valid', sessionId: 'wt-session' });
+        mockWt.readSidecar = () =>
+          Promise.resolve({
+            slug: 'my-task',
+            worktreePath: `${WS_BOUND}/.qwen/worktrees/my-task`,
+            worktreeBranch: 'worktree-my-task',
+            originalCwd: field === 'originalCwd' ? foreignPath : WS_BOUND,
+            workspaceCwd: field === 'workspaceCwd' ? foreignPath : WS_BOUND,
+            originalBranch: 'main',
+            originalHeadCommit: 'abc123',
+          });
 
-      try {
-        const res = await request(app)
-          .post('/session/wt-session/load')
-          .set('Host', `127.0.0.1:${baseOpts.port}`)
-          .send({ cwd: WS_BOUND });
+        try {
+          const res = await request(app)
+            .post('/session/wt-session/load')
+            .set('Host', `127.0.0.1:${baseOpts.port}`)
+            .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
-        expect(bridge.changeSessionCwdCalls).toHaveLength(0);
-        expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
-      } finally {
-        mockWt.readSidecar = undefined;
-        mockWt.readMarker = undefined;
-        mockWt.realpath = undefined;
-      }
-    });
+          expect(res.status).toBe(409);
+          expect(res.body.code).toBe('worktree_sidecar_foreign_workspace');
+          expect(res.body.sessionId).toBe('wt-session');
+          expect(JSON.stringify(res.body)).not.toContain(foreignPath);
+          expect(bridge.changeSessionCwdCalls).toHaveLength(0);
+          expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
+        } finally {
+          mockWt.readSidecar = undefined;
+          mockWt.readMarker = undefined;
+          mockWt.realpath = undefined;
+        }
+      },
+    );
 
     it('does not attest a legacy sidecar from another workspace', async () => {
       const bridge = fakeBridge();
@@ -23380,7 +23503,7 @@ describe('createServeApp', () => {
             worktreePath,
             worktreeBranch: 'worktree-my-task',
             originalCwd: field === 'originalCwd' ? missingPath : WS_BOUND,
-            ...(field === 'workspaceCwd' ? { workspaceCwd: missingPath } : {}),
+            workspaceCwd: field === 'workspaceCwd' ? missingPath : WS_BOUND,
             originalBranch: 'main',
             originalHeadCommit: 'abc123',
           });
@@ -23391,15 +23514,9 @@ describe('createServeApp', () => {
             .set('Host', `127.0.0.1:${baseOpts.port}`)
             .send({ cwd: WS_BOUND });
 
-          expect(res.status).toBe(field === 'workspaceCwd' ? 500 : 200);
-          if (field === 'workspaceCwd') {
-            expect(res.body.error).toBe(
-              'Worktree sidecar workspace is missing or inaccessible',
-            );
-          } else {
-            expect(res.body.worktree).toBeUndefined();
-            expect(res.body.worktreeState).toBeUndefined();
-          }
+          expect(res.status).toBe(409);
+          expect(res.body.code).toBe('worktree_sidecar_missing');
+          expect(res.body.sessionId).toBe('wt-session');
           expect(JSON.stringify(res.body)).not.toContain(missingPath);
           expect(bridge.changeSessionCwdCalls).toHaveLength(0);
           expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
@@ -23499,8 +23616,9 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
-        expect(res.body.error).toBe('Worktree sidecar is missing or invalid');
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_sidecar_invalid');
+        expect(res.body.sessionId).toBe('wt-session');
         expect(bridge.killCalls).toEqual([
           {
             sessionId: 'wt-session',
@@ -23539,7 +23657,11 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_marker_invalid');
+        expect(res.body.sessionId).toBe('wt-session');
+        expect(res.body.path).toBe('.qwen/worktrees/my-task');
+        expect(JSON.stringify(res.body)).not.toContain(WS_BOUND);
         expect(bridge.changeSessionCwdCalls).toHaveLength(0);
         expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
         expect(bridge.killCalls).toEqual([
@@ -23729,11 +23851,13 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
-        expect(res.body.error).toBe(
-          'Worktree checkout is missing or inaccessible',
-        );
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_checkout_missing');
+        expect(res.body.sessionId).toBe('missing-session');
+        expect(res.body.path).toBe('.qwen/worktrees/missing-task');
+        expect(res.body.error).toContain('Archive or delete the session');
         expect(JSON.stringify(res.body)).not.toContain(worktreePath);
+        expect(JSON.stringify(res.body)).not.toContain(WS_BOUND);
       } finally {
         mockWt.readSidecar = undefined;
         mockWt.realpath = undefined;
@@ -23765,7 +23889,10 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({ cwd: WS_BOUND });
 
-        expect(res.status).toBe(500);
+        expect(res.status).toBe(409);
+        expect(res.body.code).toBe('worktree_sidecar_path_invalid');
+        expect(res.body.sessionId).toBe('escape-session');
+        expect(JSON.stringify(res.body)).not.toContain('/etc/passwd');
         expect(res.body.worktree).toBeUndefined();
         expect(bridge.changeSessionCwdCalls).toHaveLength(0);
         expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
@@ -23782,11 +23909,23 @@ describe('createServeApp', () => {
     });
 
     it.each([
-      { label: 'Part 4A', workspaceCwd: WS_BOUND, expectedStatus: 500 },
-      { label: 'legacy', workspaceCwd: undefined, expectedStatus: 200 },
+      {
+        label: 'Part 4A',
+        workspaceCwd: WS_BOUND,
+        expectedStatus: 409,
+        expectedCode: 'worktree_sidecar_path_invalid',
+        expectedPath: '.qwen/worktrees',
+      },
+      {
+        label: 'legacy',
+        workspaceCwd: undefined,
+        expectedStatus: 200,
+        expectedCode: undefined,
+        expectedPath: undefined,
+      },
     ])(
       'rejects the managed worktree root itself for a $label sidecar',
-      async ({ workspaceCwd, expectedStatus }) => {
+      async ({ workspaceCwd, expectedStatus, expectedCode, expectedPath }) => {
         const bridge = fakeBridge();
         const app = createServeApp(
           { ...baseOpts, workspace: WS_BOUND },
@@ -23821,6 +23960,12 @@ describe('createServeApp', () => {
             .send({ cwd: WS_BOUND });
 
           expect(res.status).toBe(expectedStatus);
+          if (expectedCode !== undefined) {
+            expect(res.body.code).toBe(expectedCode);
+            expect(res.body.sessionId).toBe('root-session');
+            expect(res.body.path).toBe(expectedPath);
+            expect(JSON.stringify(res.body)).not.toContain(WS_BOUND);
+          }
           expect(res.body.worktree).toBeUndefined();
           expect(bridge.changeSessionCwdCalls).toHaveLength(0);
           expect(bridge.setSessionWorktreeCalls).toHaveLength(0);
@@ -28063,12 +28208,21 @@ describe('createServeApp', () => {
             ? { items: [first], nextCursor: 1, hasMore: true }
             : { items: [second], nextCursor: undefined, hasMore: false },
         );
-      const readSidecar = vi.fn(async () => null);
+      // Organized queries read their snapshot first. Keep sidecars in flight
+      // until all five queries have reached the live merge, even without a watcher.
+      const sidecar = deferred<null>();
+      const readSidecar = vi.fn(() => sidecar.promise);
       mockWt.readSidecar = readSidecar;
 
       try {
         const bridge = fakeBridge();
-        const readOptions = { runtimeBaseDir: runtimeDir };
+        let observed = 0;
+        const readOptions = {
+          runtimeBaseDir: runtimeDir,
+          onLiveSessionsObserved: () => {
+            if (++observed === 5) sidecar.resolve(null);
+          },
+        };
         const results = await Promise.all([
           listWorkspaceSessionsForResponse(
             bridge,
@@ -28110,6 +28264,7 @@ describe('createServeApp', () => {
         expect(listSessionsSpy).toHaveBeenCalledTimes(2);
         expect(readSidecar).toHaveBeenCalledTimes(2);
       } finally {
+        sidecar.resolve(null);
         listSessionsSpy.mockRestore();
         mockWt.readSidecar = undefined;
       }
@@ -29762,7 +29917,8 @@ describe('createServeApp', () => {
       }
     });
 
-    it('clamps size=200 to max page size', async () => {
+    it('clamps HTTP size to MAX_SESSION_PAGE_SIZE', async () => {
+      await writeStoredSessions(MAX_SESSION_PAGE_SIZE + 1);
       const bridge = fakeBridge();
       const app = createServeApp(
         { ...baseOpts, workspace: WS_BOUND },
@@ -29770,9 +29926,11 @@ describe('createServeApp', () => {
         { bridge, boundWorkspace: WS_BOUND },
       );
       const res = await request(app)
-        .get(`/workspace/${encodeURIComponent(WS_BOUND)}/sessions?size=200`)
+        .get(`/workspace/${encodeURIComponent(WS_BOUND)}/sessions?size=900`)
         .set('Host', `127.0.0.1:${baseOpts.port}`);
       expect(res.status).toBe(200);
+      expect(res.body.sessions).toHaveLength(MAX_SESSION_PAGE_SIZE);
+      expect(res.body.nextCursor).toEqual(expect.any(String));
     });
 
     it('400 workspace_mismatch when querying a cross-workspace path (#3803 §02)', async () => {
@@ -33943,10 +34101,11 @@ describe('createServeApp', () => {
           primary: true,
           bridge,
         });
+        const daemonLog = fakeDaemonLog();
         const app = createServeApp(
           { ...baseOpts, workspace: repo },
           undefined,
-          { workspaceRegistry: createWorkspaceRegistry([runtime]) },
+          { workspaceRegistry: createWorkspaceRegistry([runtime]), daemonLog },
         );
 
         const res = await request(app)
@@ -34037,6 +34196,16 @@ describe('createServeApp', () => {
           .send({ worktree: { slug } });
         expect(duplicate.status).toBe(500);
         expect(duplicate.body.code).toBe('worktree_create_failed');
+        expect(daemonLog.warn).toHaveBeenCalledWith(
+          'worktree creation failed',
+          {
+            route: 'POST /session/:id/branch',
+            workspaceCwd: repo,
+            slug,
+            error: 'Failed to create worktree',
+            cause: 'Worktree path already exists',
+          },
+        );
         expect(
           await fsp.readFile(path.join(worktreePath, '.qwen-session'), 'utf8'),
         ).toBe(res.body.sessionId);
@@ -36424,6 +36593,18 @@ describe('createServeApp', () => {
 
     it.each([
       [{}, 'invalid_sub_session_prompt'],
+      [{ prompt: 'p', daemon: null }, 'invalid_sub_session_daemon'],
+      [{ prompt: 'p', daemon: 'bad link' }, 'invalid_sub_session_daemon'],
+      [{ prompt: 'p', daemon: 'devbox' }, 'invalid_sub_session_workspace'],
+      [
+        {
+          prompt: 'p',
+          daemon: 'devbox',
+          workspace: 'repo',
+          targetSessionId: 'bad',
+        },
+        'invalid_sub_session_target',
+      ],
       [{ prompt: '   ' }, 'invalid_sub_session_prompt'],
       [{ prompt: 'p', workspace: 'a\nb' }, 'invalid_sub_session_workspace'],
       [{ prompt: 'p', workspace: 7 }, 'invalid_sub_session_workspace'],
@@ -38039,7 +38220,10 @@ describe('createServeApp', () => {
     });
 
     it('publishes trust_change_requested on trusted loopback without a token', async () => {
-      const atomicWriteSpy = vi.spyOn(qwenCore, 'atomicWriteFileSync');
+      const atomicWriteSpy = vi.spyOn(
+        coreAtomicFileWrite,
+        'atomicWriteFileSync',
+      );
       const requestWorkspaceTrustChange = vi.fn(async () => ({
         accepted: true,
         desiredState: 'untrusted' as const,
@@ -38934,7 +39118,9 @@ describe('createServeApp', () => {
     });
 
     it('loads fallback workspace settings fail-closed during trust hot reload', async () => {
-      const settingsRuntime = await import('../config/settings.js');
+      const settingsRuntime = await import(
+        '@qwen-code/settings/config/settings.js'
+      );
       const loadSettings = vi.spyOn(settingsRuntime, 'loadSettings');
       const bridge = fakeBridge();
       const app = createServeApp(tokenOpts, undefined, {
@@ -46596,7 +46782,7 @@ describe('runQwenServe', () => {
       'https://anywhere.example.com',
     );
     expect(res.headers.get('access-control-expose-headers')).toBe(
-      'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id',
+      'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id, X-Qwen-Mux-Stream-Token, X-Request-Id, X-Trace-Id',
     );
   });
 
@@ -49507,7 +49693,7 @@ describe('--allow-origin CORS allowlist (T2.4 #4514)', () => {
     );
     expect(res.headers['access-control-max-age']).toBe('86400');
     expect(res.headers['access-control-expose-headers']).toBe(
-      'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id',
+      'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id, X-Qwen-Mux-Stream-Token, X-Request-Id, X-Trace-Id',
     );
   });
 
@@ -49545,7 +49731,7 @@ describe('--allow-origin CORS allowlist (T2.4 #4514)', () => {
     );
     expect(res.headers['access-control-allow-methods']).toMatch(/POST/);
     expect(res.headers['access-control-expose-headers']).toBe(
-      'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id',
+      'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id, X-Qwen-Mux-Stream-Token, X-Request-Id, X-Trace-Id',
     );
     expect(res.text).toBe('');
   });
@@ -55634,7 +55820,9 @@ describe('Live Appshot server integration', () => {
     const previousQwenHome = process.env['QWEN_HOME'];
     process.env['QWEN_HOME'] = qwenHome;
     resetHomeEnvBootstrapForTesting();
-    const settingsRuntime = await import('../config/settings.js');
+    const settingsRuntime = await import(
+      '@qwen-code/settings/config/settings.js'
+    );
     const loadSettings = vi.spyOn(settingsRuntime, 'loadSettings');
     let app: ReturnType<typeof createServeApp> | undefined;
     try {
@@ -58012,6 +58200,22 @@ it('auto-records prompt, mid-turn-message, and shell inputs into workspace input
         _meta: { 'qwen.channel.prompt': true },
       })
       .expect(202);
+
+    const answer =
+      '<ask_user_reply>{"toolUseId":"ask","answers":[{"questionIndex":0,"answer":"Customers"}]}</ask_user_reply>';
+    for (const route of ['mid-turn-message', 'prompt']) {
+      await request(app)
+        .post(`/session/${sessionId}/${route}`)
+        .set('Authorization', 'Bearer tkn')
+        .set('Host', '127.0.0.1:4170')
+        .set('X-Qwen-Client-Id', 'desktop-client')
+        .send(
+          route === 'prompt'
+            ? { prompt: [{ type: 'text', text: answer }] }
+            : { message: answer, messageId: 'async-reply' },
+        )
+        .expect(route === 'prompt' ? 202 : 200);
+    }
 
     // 5. Mid-turn message records into prompt history.
     await request(app)

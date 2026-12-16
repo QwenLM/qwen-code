@@ -11,6 +11,9 @@ export interface DaemonSettingDescriptor {
   category: string;
   description?: string;
   requiresRestart: boolean;
+  scopePolicy?: 'user-only' | 'tighten-only';
+  minimum?: number;
+  maximum?: number;
   default: unknown;
   /**
    * The value a host writes when it toggles a boolean that has no stored

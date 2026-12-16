@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -29,6 +30,12 @@ public final class ManagedExtensionAgentLaunch {
 
     public static void require(JdbcTemplate jdbc, JdbcManagedExtensionRecordStore records,
             SessionRecord parent, JsonNode launch, ExtensionPackages extensionPackages) {
+        require(jdbc, records, parent, null, null, launch, extensionPackages);
+    }
+
+    public static void require(JdbcTemplate jdbc, JdbcManagedExtensionRecordStore records,
+            SessionRecord parent, String parentMode, Long approvalRevision, JsonNode launch,
+            ExtensionPackages extensionPackages) {
         try {
             ManagedExtensionRecords.closed(launch, Set.of("version", "sourcePromptId", "approvalMode", "approvalRevision",
                     "modelId", "modelRevision", "modelRoute", "skillsRef", "extensionAgent"), "Package agent launch");
@@ -85,14 +92,19 @@ public final class ManagedExtensionAgentLaunch {
                     throw refused();
                 }
             }
-            var policies = jdbc.queryForList("SELECT COALESCE(selected_approval_mode, approval_mode) AS mode, approval_revision"
-                    + " FROM ma_session WHERE tenant_id=? AND session_id=? FOR UPDATE", parent.tenantId(), parent.sessionId());
-            if (policies.size() != 1
-                    || !(policies.getFirst().get("approval_revision") instanceof Number revision)
-                    || launch.path("approvalRevision").asLong(-1) != revision.longValue()) {
+            if (approvalRevision == null) {
+                var policies = jdbc.queryForList("SELECT COALESCE(selected_approval_mode, approval_mode) AS mode, approval_revision"
+                        + " FROM ma_session WHERE tenant_id=? AND session_id=?" + JdbcLockClauses.share(jdbc),
+                        parent.tenantId(), parent.sessionId());
+                if (policies.size() != 1 || !(policies.getFirst().get("approval_revision") instanceof Number revision)) {
+                    throw refused();
+                }
+                parentMode = String.valueOf(policies.getFirst().get("mode"));
+                approvalRevision = revision.longValue();
+            }
+            if (launch.path("approvalRevision").asLong(-1) != approvalRevision.longValue()) {
                 throw refused();
             }
-            String parentMode = String.valueOf(policies.getFirst().get("mode"));
             String expectedMode = effectiveApprovalMode(parentMode, null, "default");
             JsonNode declaredNode = descriptor.get("approvalMode");
             if (declaredNode != null && !declaredNode.isNull()) {
@@ -195,7 +207,8 @@ public final class ManagedExtensionAgentLaunch {
                 + " AND s.last_generation=b.runtime_generation WHERE b.binding_id=? AND b.runtime_generation=?"
                 + " AND b.tenant_id=? AND b.workspace_id=? AND b.workspace_generation=? AND b.storage_id=?"
                 + " AND b.isolation_class='session' AND b.isolation_key=? AND b.binding_state='READY'"
-                + " AND b.is_drain_requested=FALSE AND b.runtime_instance_id IS NOT NULL AND b.runtime_lease_id IS NOT NULL FOR UPDATE",
+                + " AND b.is_drain_requested=FALSE AND b.runtime_instance_id IS NOT NULL AND b.runtime_lease_id IS NOT NULL"
+                + JdbcLockClauses.share(jdbc),
                 String.class, runtime.path("bindingId").asText(), selectedGeneration, parent.tenantId(),
                 parent.workspace().getWorkspaceId(), Long.toString(parent.workspace().getWorkspaceGeneration()),
                 parent.workspace().getStorageId(), parent.sessionId());

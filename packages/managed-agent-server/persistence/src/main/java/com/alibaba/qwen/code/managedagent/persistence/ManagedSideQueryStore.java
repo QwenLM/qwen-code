@@ -17,7 +17,9 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
@@ -27,6 +29,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Repository;
@@ -315,7 +318,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
         if (!own && !source) {
             throw error(404, "side_query_resource_not_found");
         }
-        return loadResource(tenant, session, resourceId);
+        return loadResource(tenant, session, resourceId, false);
     }
 
     @Override
@@ -342,41 +345,39 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
         if (bytes.length != resource.byteLength() || !JournalStoreRows.sha256(bytes).equals(resource.digest())) {
             throw error(400, "invalid_side_query_resource");
         }
-        var existing = jdbc.queryForList("SELECT resource_id FROM ma_resource WHERE tenant_id=? AND session_id=?"
-                + " AND resource_id=? FOR UPDATE", tenant, session, resource.resourceId());
-        if (existing.isEmpty()) {
+        byte[] ownerRef = ManagedSchemaKeys.identity(queryKey(tenant, id));
+        if (jdbc.queryForList("SELECT resource_id FROM ma_resource WHERE tenant_id=? AND session_id=? AND resource_id=?",
+                tenant, session, resource.resourceId()).isEmpty()) {
             var totals = jdbc.queryForMap("SELECT COUNT(*) AS resource_count,COALESCE(SUM(r.byte_length),0) AS total_bytes"
                             + " FROM ma_resource_ref f JOIN ma_resource r ON r.resource_id=f.resource_id"
-                            + " AND r.tenant_id=f.tenant_id AND r.session_id=f.session_id"
-                            + " WHERE f.tenant_id=? AND f.session_id=? AND f.owner_kind='SIDE_QUERY' AND f.owner_ref=?"
-                            + " AND f.owner_revision=?",
-                    tenant, session, ManagedSchemaKeys.identity(queryKey(tenant, id)), claim.generation());
+                            + " AND r.tenant_id=f.tenant_id AND r.session_id=f.session_id WHERE f.tenant_id=?"
+                            + " AND f.session_id=? AND f.owner_kind='SIDE_QUERY' AND f.owner_ref=? AND f.owner_revision=?",
+                    tenant, session, ownerRef, claim.generation());
             if (((Number) totals.get("resource_count")).longValue() >= 1024
                     || ((Number) totals.get("total_bytes")).longValue() + bytes.length
                         > ManagedSessionStoreModels.MAX_MODEL_REQUEST_BYTES + ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES) {
                 throw error(413, "side_query_input_too_large");
             }
-            jdbc.update("INSERT INTO ma_resource (tenant_id,session_id,resource_id,kind,"
-                            + "schema_version,byte_length,sha256,storage_kind,inline_bytes,state,gmt_create)"
-                            + " VALUES (?,?,?,?,?,?,?,'MYSQL_INLINE',?,'REFERENCED',?)", tenant,
-                    session, resource.resourceId(), resource.kind(), resource.schemaVersion(), resource.byteLength(), resource.digest(), bytes, now());
-        } else {
-            if (jdbc.queryForList("SELECT resource_id FROM ma_resource_ref WHERE tenant_id=? AND session_id=?"
-                            + " AND owner_kind='SIDE_QUERY' AND owner_ref=? AND owner_revision=? AND resource_id=?",
-                    tenant, session, ManagedSchemaKeys.identity(queryKey(tenant, id)), claim.generation(), resource.resourceId()).isEmpty()) {
-                throw error(409, "side_query_resource_conflict");
-            }
-            StoredResource stored = loadResource(tenant, session, resource.resourceId());
-            if (!stored.digest().equals(resource.digest()) || !stored.kind().equals(resource.kind())) {
-                throw error(409, "side_query_resource_conflict");
+            try {
+                jdbc.update("INSERT INTO ma_resource (tenant_id,session_id,resource_id,kind,schema_version,byte_length,sha256,"
+                                + "storage_kind,inline_bytes,state,gmt_create) VALUES (?,?,?,?,?,?,?,'MYSQL_INLINE',?,'REFERENCED',?)",
+                        tenant, session, resource.resourceId(), resource.kind(), resource.schemaVersion(), resource.byteLength(), resource.digest(), bytes, now());
+                jdbc.update("INSERT INTO ma_resource_ref (owner_kind,owner_ref,owner_revision,tenant_id,session_id,resource_id,gmt_create)"
+                                + " VALUES ('SIDE_QUERY',?,?,?,?,?,?)",
+                        ownerRef, claim.generation(), tenant, session, resource.resourceId(), now());
+                return;
+            } catch (DuplicateKeyException raced) {
+                // Fall through to current-read replay/conflict verification below.
             }
         }
-        if (jdbc.queryForList("SELECT resource_id FROM ma_resource_ref WHERE tenant_id=? AND session_id=? AND owner_kind='SIDE_QUERY'"
-                        + " AND owner_ref=? AND owner_revision=? AND resource_id=?", tenant, session,
-                ManagedSchemaKeys.identity(queryKey(tenant, id)), claim.generation(), resource.resourceId()).isEmpty()) {
-            jdbc.update("INSERT INTO ma_resource_ref (owner_kind,owner_ref,owner_revision,"
-                            + "tenant_id,session_id,resource_id,gmt_create) VALUES ('SIDE_QUERY',?,?,?,?,?,?)",
-                    ManagedSchemaKeys.identity(queryKey(tenant, id)), claim.generation(), tenant, session, resource.resourceId(), now());
+        if (jdbc.queryForList("SELECT resource_id FROM ma_resource_ref WHERE tenant_id=? AND session_id=?"
+                        + " AND owner_kind='SIDE_QUERY' AND owner_ref=? AND owner_revision=? AND resource_id=?" + JdbcLockClauses.share(jdbc),
+                tenant, session, ownerRef, claim.generation(), resource.resourceId()).isEmpty()) {
+            throw error(409, "side_query_resource_conflict");
+        }
+        StoredResource stored = loadResource(tenant, session, resource.resourceId(), true);
+        if (!stored.digest().equals(resource.digest()) || !stored.kind().equals(resource.kind())) {
+            throw error(409, "side_query_resource_conflict");
         }
     }
 
@@ -395,7 +396,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
                 throw error(409, "side_query_input_conflict");
             }
         }
-        StoredResource manifest = loadResource(tenant, session, input.resourceId());
+        StoredResource manifest = loadResource(tenant, session, input.resourceId(), false);
         if (!"managed-side-query-input".equals(manifest.kind()) || !manifest.digest().equals(input.digest())) {
             throw error(409, "side_query_input_conflict");
         }
@@ -478,10 +479,11 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     @Override
     public int reconcileExpired() {
         var expired = jdbc.query("SELECT tenant_id,session_id,query_id FROM ma_side_query WHERE state IN ('preparing','running')"
-                        + " AND (deadline_at<=? OR (state='preparing' AND is_input_ready=0 AND read_deadline_at<=?)"
+                        + " AND (deadline_at<=" + ManagedSchemaTime.SQL_NOW + " OR (state='preparing' AND is_input_ready=0"
+                        + " AND read_deadline_at<=" + ManagedSchemaTime.SQL_NOW + ")"
                         + " OR NOT EXISTS (SELECT 1 FROM ma_session s WHERE s.tenant_id=ma_side_query.tenant_id"
                         + " AND s.session_id=ma_side_query.session_id AND s.status='ACTIVE' AND s.retired_at IS NULL)) LIMIT 32",
-                (row, index) -> List.of(row.getString(1), row.getString(2), row.getString(3)), now(), now());
+                (row, index) -> List.of(row.getString(1), row.getString(2), row.getString(3)));
         int changed = 0;
         for (var identity : expired) {
             interrupt(identity.get(0), identity.get(1), identity.get(2), "side_query_expired");
@@ -663,9 +665,10 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
                 ManagedSchemaKeys.receiptKey(ReceiptNamespace.SIDE_QUERY, tenant, ReceiptScope.ACTOR, scope, key));
     }
 
-    private StoredResource loadResource(String tenant, String session, String id) {
+    private StoredResource loadResource(String tenant, String session, String id, boolean shareLock) {
         var rows = jdbc.query("SELECT kind,schema_version,byte_length,sha256,inline_bytes,storage_kind,state"
-                        + " FROM ma_resource WHERE tenant_id=? AND session_id=? AND resource_id=?",
+                        + " FROM ma_resource WHERE tenant_id=? AND session_id=? AND resource_id=?"
+                        + (shareLock ? JdbcLockClauses.share(jdbc) : ""),
                 (row, index) -> {
                     byte[] bytes = row.getBytes(5);
                     if (!"MYSQL_INLINE".equals(row.getString(6)) || !"REFERENCED".equals(row.getString(7))
@@ -700,7 +703,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
                     if (!input.resourceIds().contains(id)) {
                         throw error(409, "side_query_input_conflict");
                     }
-                    StoredResource part = loadResource(tenant, session, id);
+                    StoredResource part = loadResource(tenant, session, id, false);
                     if (!"managed-side-query-chunk".equals(part.kind()) || ref.path("schemaVersion").asInt() != part.schemaVersion()
                             || ref.path("byteLength").asLong() != part.byteLength() || !ref.path("digest").asText().equals(part.digest())
                             || !ref.path("kind").asText().equals(part.kind())

@@ -32,8 +32,10 @@ const SETTING_KEYS = {
   'setting:sidebar-pr-watches': 'ui.sidebar.showPrWatches',
   'setting:sidebar-goals': 'ui.sidebar.showGoals',
   'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
+  'setting:sidebar-resource-strip': 'ui.sidebar.showResourceStrip',
   'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
   'setting:fast-model': 'fastModel',
+  'setting:compaction-model': 'compactionModel',
   'setting:advisor-model': 'advisorModel',
   'setting:advisor-session-call-limit': 'advisorMaxUses',
   'setting:vision-model': 'visionModel',
@@ -82,10 +84,15 @@ const SETTING_KEYS = {
   'setting:image-model': 'imageModel',
 } as const;
 
+export const SESSION_RECAP_SETTING_KEY = SETTING_KEYS['setting:session-recap'];
+
 const BUILTIN_IDS = [
   'builtin:chat-width',
+  'builtin:font-size',
+  'builtin:care-mode',
   'builtin:arrow-key-history',
   'builtin:browser-notifications',
+  'builtin:read-aloud',
   'builtin:live-setup',
   'builtin:local-control',
   'builtin:connections',

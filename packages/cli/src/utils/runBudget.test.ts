@@ -8,7 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   GOAL_MAX_ACTIVE_MINUTES_CAP,
   GOAL_MAX_TURNS_CAP,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/config/goal-limits.js';
 import {
   RunBudgetEnforcer,
   parseDurationSeconds,

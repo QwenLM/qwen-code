@@ -13,6 +13,8 @@ import {
   type DurableCronTask,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import * as gitWorktreeService from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import * as sessionPrService from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { upsertSessionPr } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import * as snapshotService from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
@@ -27,8 +29,8 @@ import { restoreWorktreeFromSessionSnapshot } from './session-worktree-restore.j
 import {
   startWorktreeRetention,
   sweepWorktreeRetentionOnce,
-  triggerWorktreeRetentionSweep,
 } from './worktree-retention.js';
+import { triggerWorktreeRetentionSweep } from './worktree-retention-scheduler.js';
 import {
   configureRetention,
   makeRetainedSession,
@@ -471,7 +473,7 @@ describe('worktree retention archive decoupling and PR priority ordering', () =>
     expect(fs.existsSync(dirPr.worktreePath)).toBe(true);
   });
 
-  it('keeps clean merged-PR active sessions when active count is within maxRetained', async () => {
+  it('keeps clean merged-PR active sessions when active count is within maxRetained without probing PR sidecars or git status', async () => {
     const target = makeRetentionRepo(root, 'primary');
     configureRetention(target, 2);
 
@@ -492,11 +494,60 @@ describe('worktree retention archive decoupling and PR priority ordering', () =>
       },
     );
 
+    // The zero-probe contract is observable only at the probes themselves:
+    // `removed=[]` plus preserved checkouts looks identical if tier ranking is
+    // ever hoisted above the within-limit early return.
+    const prRead = vi.spyOn(sessionPrService, 'readSessionPrsDetailed');
+    const hasWork = vi.spyOn(gitWorktreeService, 'worktreeHasWork');
+
     const report = await sweep(target);
     expect(report.issues).toEqual([]);
     expect(report.removed).toEqual([]);
     expect(fs.existsSync(activeNoPr.worktreePath)).toBe(true);
     expect(fs.existsSync(cleanMergedPr.worktreePath)).toBe(true);
+    expect(prRead).not.toHaveBeenCalled();
+    expect(hasWork).not.toHaveBeenCalled();
+  });
+
+  it('keeps a clean merged-PR candidate in the active tier and continues the sweep when its dirty probe rejects', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+
+    const activeOld = await makeRetainedSession(target, {
+      slug: 'active-old',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const probeFailingPr = await makeRetainedSession(target, {
+      slug: 'active-merged-probe-fails',
+      activity: '2026-01-09T00:00:00.000Z',
+    });
+    await upsertSessionPr(
+      prPathForSession(probeFailingPr.sidecarPath, probeFailingPr.id),
+      {
+        number: 601,
+        url: 'https://github.com/org/repo/pull/601',
+        state: 'merged',
+      },
+    );
+
+    // A git probe failure (for example `index.lock` contention) must fail closed
+    // as dirty for that candidate only: `collectEligible` awaits the ordering
+    // outside any per-candidate try, so a rethrow would abort the whole cycle.
+    const realHasWork = gitWorktreeService.worktreeHasWork;
+    vi.spyOn(gitWorktreeService, 'worktreeHasWork').mockImplementation(
+      async (worktreePath, ...rest) => {
+        if (worktreePath === probeFailingPr.worktreePath) {
+          throw new Error('fatal: Unable to create index.lock: File exists');
+        }
+        return realHasWork(worktreePath, ...rest);
+      },
+    );
+
+    const report = await sweep(target);
+    expect(report.issues).toEqual([]);
+    expect(report.removed).toEqual([activeOld.id]);
+    expect(fs.existsSync(probeFailingPr.worktreePath)).toBe(true);
+    expect(fs.existsSync(activeOld.worktreePath)).toBe(false);
   });
 
   it('does not trigger a retention sweep when archiving a non-worktree session', async () => {
@@ -557,29 +608,23 @@ describe('worktree retention archive decoupling and PR priority ordering', () =>
       archiveState: 'archived',
       activity: '2026-01-01T00:00:00.000Z',
     });
-    const second = await makeRetainedSession(target, {
-      slug: 'second-archived-mid-cycle',
-      activity: '2026-01-02T00:00:00.000Z',
-    });
+    let secondWorktreePath: string | undefined;
 
     const registry = createWorkspaceRegistry([target.runtime]);
     const realCapture = snapshotService.captureWorktreeSnapshot;
-    let archivedMidCapture = false;
+    let followUpRequested = false;
     vi.spyOn(snapshotService, 'captureWorktreeSnapshot').mockImplementation(
       async (...args) => {
         const captured = await realCapture(...args);
-        if (!archivedMidCapture) {
-          archivedMidCapture = true;
-          // Archive `second` to completion while cycle 1 is still in flight
-          // capturing `first`, guaranteeing the trigger hits `rerunRequested`.
-          const res = await archiveDaemonSessions({
-            sessionIds: [second.id],
-            service: target.service,
-            bridge: { closeSession: async () => {} },
-            coordinator,
-            workspaceRegistry: registry,
+        if (!followUpRequested) {
+          followUpRequested = true;
+          const second = await makeRetainedSession(target, {
+            slug: 'second-archived-mid-cycle',
+            archiveState: 'archived',
+            activity: '2026-01-02T00:00:00.000Z',
           });
-          expect(res.archived).toEqual([second.id]);
+          secondWorktreePath = second.worktreePath;
+          expect(triggerWorktreeRetentionSweep(registry)).toBe(true);
         }
         return captured;
       },
@@ -594,9 +639,10 @@ describe('worktree retention archive decoupling and PR priority ordering', () =>
     try {
       await vi.waitFor(
         () => {
-          expect(archivedMidCapture).toBe(true);
+          expect(followUpRequested).toBe(true);
+          expect(secondWorktreePath).toBeDefined();
           expect(fs.existsSync(first.worktreePath)).toBe(false);
-          expect(fs.existsSync(second.worktreePath)).toBe(false);
+          expect(fs.existsSync(secondWorktreePath!)).toBe(false);
           expect(controller.activeWork).toBe(false);
         },
         { timeout: 15_000 },

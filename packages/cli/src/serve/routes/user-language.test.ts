@@ -8,19 +8,27 @@ import { beforeEach, describe, it, expect, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { registerUserLanguageRoutes } from './user-language.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { setLanguageAsync, getCurrentLanguage } from '../../i18n/index.js';
 import { updateOutputLanguageFile } from '../../i18n/languageUtils.js';
 import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
-vi.mock('../../utils/stdioHelpers.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../utils/stdioHelpers.js')>();
-  return { ...actual, writeStderrLine: vi.fn() };
-});
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+      >();
+    return { ...actual, writeStderrLine: vi.fn() };
+  },
+);
 
 vi.mock('../../i18n/index.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../i18n/index.js')>();
@@ -45,9 +53,11 @@ vi.mock('../../i18n/languageUtils.js', async (importOriginal) => {
 
 const LANGUAGE_CODES = ['en', 'zh', 'auto'];
 
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     loadSettings: vi.fn(() => ({ merged: { general: {} } })),
@@ -431,6 +441,7 @@ describe('POST /language', () => {
     expect(loadSettings).toHaveBeenCalledExactlyOnceWith('/secondary', {
       skipLoadEnvironment: true,
       workspaceTrusted: true,
+      preserveInvalidWorkspaceSettings: true,
     });
     expect(
       secondary.bridge.publishWorkspaceEvent,

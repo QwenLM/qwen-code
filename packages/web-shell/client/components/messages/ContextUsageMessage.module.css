@@ -237,6 +237,97 @@
   font-size: 12px;
 }
 
+.compact .overview {
+  margin: 0;
+  row-gap: 2px;
+}
+
+.compact .progress,
+.compact .row {
+  position: relative;
+}
+
+.threshold {
+  position: absolute;
+  inset-block: 0;
+  width: 2px;
+  background: var(--foreground);
+  box-shadow: 0 0 0 1px var(--background);
+}
+
+.compact .row {
+  padding-block: 6px;
+  grid-template-columns: minmax(0, 1fr) fit-content(50%);
+}
+
+.compact .symbol {
+  display: none;
+}
+
+.compact .categories > .row {
+  width: calc(100% - 18px);
+  margin-inline-start: 18px;
+}
+
+.bar {
+  position: absolute;
+  inset-inline-start: 0;
+  bottom: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--agent-blue-500);
+}
+
+.compact .detailSummary {
+  padding: 0;
+  align-items: center;
+  font-weight: inherit;
+}
+
+.compact .categories {
+  gap: 3px;
+}
+
+.basis {
+  float: inline-end;
+}
+
+.server {
+  padding-block: 7px;
+  cursor: pointer;
+}
+
+.compact .detailName {
+  color: var(--foreground);
+}
+
+.compact .detailNameButton {
+  display: flex;
+  align-items: center;
+  direction: ltr;
+}
+
+.compact .directory {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compact .filename {
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (pointer: coarse) {
+  .compact .server,
+  .compact .detailNameButton,
+  .compact .detailSummary,
+  .compact .advancedSummary {
+    min-height: 44px;
+  }
+}
+
 .compact .metaLine {
   flex-direction: column;
   gap: 2px;

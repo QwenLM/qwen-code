@@ -582,14 +582,15 @@ export function isCompressionFailureStatus(
 /**
  * Why an auto-compaction fired. Drives the user-facing notice so a
  * screenshot-overflow trigger isn't mislabeled as "approached the token
- * limit" and a 413-driven compaction isn't mislabeled as a token overflow
- * (#10380). Undefined on NOOP / failure paths and for callers that don't
- * set it.
+ * limit", a 413-driven compaction isn't mislabeled as a token overflow
+ * (#10380), and a repetitive-tool-calls recovery reports why it ran (#20673).
+ * Undefined on NOOP / failure paths and for callers that don't set it.
  */
 export type CompactionTriggerReason =
   | 'token_limit'
   | 'image_overflow'
   | 'payload_overflow'
+  | 'repetitive_tool_calls'
   | 'manual';
 
 export interface ChatCompressionInfo {
@@ -842,6 +843,7 @@ export class Turn {
     private readonly isSessionTurn?: boolean,
     private readonly ledgerTurnKey?: string,
     private readonly retractToolCallsOnRetry?: boolean,
+    private readonly deliveredNotificationTurn?: boolean,
   ) {
     this.goalContext = goalContext ? { ...goalContext } : undefined;
   }
@@ -880,6 +882,9 @@ export class Turn {
           : {}),
         ...(this.isExplicitRetry ? { isExplicitRetry: true } : {}),
         ...(this.ledgerTurnKey ? { ledgerTurnKey: this.ledgerTurnKey } : {}),
+        ...(this.deliveredNotificationTurn
+          ? { deliveredNotificationTurn: true }
+          : {}),
       };
       const responseStream = prepared
         ? await this.chat.sendPreparedMessageStream(

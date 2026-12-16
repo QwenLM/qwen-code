@@ -14,16 +14,20 @@ import type {
   SessionMetrics,
   McpToolProgressData,
 } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
-  ApprovalMode,
-  OutputFormat,
-  ToolErrorType,
-  createDebugLogger,
   getArenaSystemReminder,
-  getMCPServerStatus,
   getPlanModeSystemReminder,
-  isShellProgressData,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/prompts.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import { getMCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import { isShellProgressData } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
+import {
+  getStructuredErrorCause,
+  type StructuredError,
+} from '@qwen-code/qwen-code-core/core/turn.js';
 import type { Part, PartListUnion } from '@google/genai';
 import type {
   CLIUserMessage,
@@ -35,12 +39,30 @@ import type {
   JsonOutputAdapterInterface,
   MessageEmitter,
 } from './io/BaseJsonOutputAdapter.js';
+import { classifyApiError } from '../utils/classify-api-error.js';
 import { computeSessionStats } from '../ui/utils/computeStats.js';
-import { getAvailableCommands } from '../nonInteractiveCliCommands.js';
 import type { LoadedSettings } from '../config/settings.js';
 import type { ICommandLoader } from '../services/types.js';
 
 const debugLogger = createDebugLogger('NON_INTERACTIVE');
+
+export function fireStopFailure(config: Config, error: StructuredError): void {
+  if (
+    config.getDisableAllHooks?.() ||
+    !config.hasHooksForEvent?.('StopFailure')
+  ) {
+    return;
+  }
+  config
+    .getHookSystem()
+    ?.fireStopFailureEvent(
+      classifyApiError(error, getStructuredErrorCause(error)),
+      error.message,
+    )
+    .catch((err) => {
+      debugLogger.warn(`StopFailure hook failed: ${err}`);
+    });
+}
 
 /**
  * Extracts user message parts from a CLI protocol message.
@@ -159,6 +181,9 @@ async function loadSlashCommandNames(
 ): Promise<string[]> {
   const controller = new AbortController();
   try {
+    const { getAvailableCommands } = await import(
+      '../nonInteractiveCliCommands.js'
+    );
     const commands = await getAvailableCommands(
       config,
       controller.signal,

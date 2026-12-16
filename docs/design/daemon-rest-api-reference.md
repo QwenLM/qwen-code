@@ -16,7 +16,7 @@ REST integration surface also lack dedicated protocol sections.
 
 ## Goals
 
-- Publish an OpenAPI 3.1 definition for the 25 routes that the REST integration
+- Publish an OpenAPI 3.1 definition for the 26 routes that the REST integration
   guide presents as the supported integration surface.
 - Keep every additional HTTP operation with a dedicated protocol section
   discoverable from the human-readable index without adding it to the stable
@@ -43,7 +43,7 @@ REST integration surface also lack dedicated protocol sections.
 
 ## Public surface
 
-The stable REST integration contract is the 25-operation set already named by
+The stable REST integration contract is the 26-operation set already named by
 `docs/developers/rest-api-integration.md` and guarded by
 `rest-integration-docs-contract.test.ts`. It covers discovery, session
 lifecycle, prompting and SSE, permissions, and read-only workspace context.
@@ -83,7 +83,7 @@ OpenAPI artifact and provides one capability-grouped operation index. Detailed
 behavior stays in `qwen-serve-protocol.md`; the reference links there instead
 of copying thousands of lines of lifecycle prose.
 
-The index has two explicit tiers: the 25-operation stable OpenAPI contract and
+The index has two explicit tiers: the 26-operation stable OpenAPI contract and
 the additional documented v1 routes. The second tier exists for discovery and
 does not promote first-party or conditional routes into the stable contract.
 
@@ -152,7 +152,7 @@ repository owns presentation, translation, and deployment.
 
 ## Acceptance criteria
 
-- All 25 integration operations appear exactly once in OpenAPI and have a
+- All 26 integration operations appear exactly once in OpenAPI and have a
   dedicated protocol section.
 - Every additional operation with a dedicated protocol heading appears in the
   human-readable index and remains clearly outside the stable OpenAPI set.
