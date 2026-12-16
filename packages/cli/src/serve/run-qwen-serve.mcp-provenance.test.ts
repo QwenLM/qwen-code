@@ -25,7 +25,7 @@ import {
   recordWorkspaceSourcedEnvKeys,
   resetEnvironmentTrackingForTesting,
 } from '@qwen-code/settings/config/environment.js';
-import * as trustPolicyRuntime from '../config/daemon-trust-policy.js';
+import * as trustPolicyRuntime from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 
 const isolatedTestRuntimeDir = fs.realpathSync(
