@@ -1654,8 +1654,12 @@ describe('ChatCompressionService.compress cache sharing', () => {
         expect(request.config?.tools).toBe(tools);
         expect(request.contents.slice(0, -1)).toEqual(history);
         expect(request.promptCacheSharing).toBe(true);
+        expect(request).not.toHaveProperty('promptCacheSystemOnly');
       } else {
         expect(coldSpy.mock.calls[0]![1].model).toBe(selector);
+        expect(coldSpy.mock.calls[0]![1]).toMatchObject({
+          promptCacheSystemOnly: true,
+        });
       }
     },
   );

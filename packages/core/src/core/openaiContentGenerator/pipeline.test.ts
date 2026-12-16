@@ -6032,6 +6032,17 @@ describe('ContentGenerationPipeline', () => {
       );
     });
 
+    it('asks the provider to mark only the system prompt when the request does', async () => {
+      await executeOk({ ...userRequest(), promptCacheSystemOnly: true });
+
+      expect(mockProvider.buildRequest).toHaveBeenCalledWith(
+        expect.anything(),
+        'test-prompt-id',
+        0,
+        true,
+      );
+    });
+
     it('should map JSON mode before provider enhancement', async () => {
       (mockProvider.buildRequest as Mock).mockImplementation(
         (req: OpenAI.Chat.ChatCompletionCreateParams, promptId: string) => ({
@@ -6051,6 +6062,7 @@ describe('ContentGenerationPipeline', () => {
         }),
         'test-prompt-id',
         0,
+        false,
       );
       expect(createMock()).toHaveBeenCalledWith(
         expect.objectContaining({ metadata: { promptId: 'test-prompt-id' } }),
@@ -6114,6 +6126,7 @@ describe('ContentGenerationPipeline', () => {
         }),
         'test-prompt-id',
         0,
+        false,
       );
     });
 

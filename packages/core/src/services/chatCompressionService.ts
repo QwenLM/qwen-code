@@ -1309,6 +1309,9 @@ export class ChatCompressionService {
         // is killed with a 504 (surfaced as a 422) mid-compression, breaking the
         // session. See https://github.com/QwenLM/qwen-code/issues/5861.
         stream: true,
+        // The next request starts from the summary, so a cache marker on this
+        // conversation would only pay to write the whole prompt.
+        promptCacheSystemOnly: true,
         // Auto-compaction stays single-attempt (best-effort; next turn retries).
         // Manual /compress gets bounded retries against transient throttling,
         // capped to 1 cold fallback attempt if cache-sharing already exhausted

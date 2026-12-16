@@ -1259,13 +1259,21 @@ describe('App session callbacks', () => {
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
   });
 
-  it('opens the Pull requests dialog for /prs when the daemon supports it', async () => {
+  it('opens the Pull requests dialog for /prs with the worktree gitCwd when the daemon supports it', async () => {
+    const worktreePath = '/workspace/.worktrees/feat-a';
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      worktree: { slug: 'feat-a', path: worktreePath, branch: 'feat-a' },
+    });
     mockWorkspace.capabilities = {
       features: ['workspace_github_prs'],
       workspaces: [{ id: 'primary', cwd: '/workspace', primary: true }],
     } as typeof mockWorkspace.capabilities;
     const { container } = renderApp();
     await flush();
+    await flush();
+    await vi.waitFor(() => {
+      expect(testState.latestChatEditorProps?.gitCwd).toBe(worktreePath);
+    });
 
     testState.prompt = '/prs';
     await clickSubmit(container);
@@ -1275,6 +1283,17 @@ describe('App session callbacks', () => {
       container.querySelector('[data-testid="dialog-shell"]'),
     ).not.toBeNull();
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    const diffTab = document.querySelector<HTMLButtonElement>(
+      '#git-dialog-tab-diff',
+    );
+    expect(diffTab).not.toBeNull();
+    act(() => diffTab!.click());
+    await flush();
+    expect(
+      document
+        .querySelector('[data-testid="git-diff-content"]')
+        ?.getAttribute('data-git-cwd'),
+    ).toBe(worktreePath);
   });
 
   it('does not open the Pull requests dialog for /prs without the capability', async () => {

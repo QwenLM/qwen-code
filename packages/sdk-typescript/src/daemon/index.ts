@@ -1093,6 +1093,8 @@ export {
   parseQwenAgentMessageMeta,
 } from './session-agents.js';
 export type {
+  AgentMentionRemoteTarget,
+  AgentMessageTokenUsage,
   QwenAgentMessageMeta,
   SessionAgentAuthor,
   SessionMessageTarget,

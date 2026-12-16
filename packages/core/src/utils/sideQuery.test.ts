@@ -362,6 +362,21 @@ describe('runSideQuery', () => {
       );
     });
 
+    it('forwards promptCacheSystemOnly to generateText when set', async () => {
+      mockTextResult('ok');
+
+      await runSideQuery(mockConfig, {
+        purpose: 'chat-compression',
+        contents: [{ role: 'user', parts: [{ text: 'summarize' }] }],
+        abortSignal: abortController.signal,
+        promptCacheSystemOnly: true,
+      });
+
+      expect(mockBaseLlmClient.generateText).toHaveBeenCalledWith(
+        expect.objectContaining({ promptCacheSystemOnly: true }),
+      );
+    });
+
     it('omits stream from the generateText call when not set (backward-compat)', async () => {
       mockTextResult('ok');
 
@@ -374,6 +389,7 @@ describe('runSideQuery', () => {
       const callArg = vi.mocked(mockBaseLlmClient.generateText).mock
         .calls[0][0];
       expect(callArg).not.toHaveProperty('stream');
+      expect(callArg).not.toHaveProperty('promptCacheSystemOnly');
     });
 
     it('prefers fastModel when available', async () => {

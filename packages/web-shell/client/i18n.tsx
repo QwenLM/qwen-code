@@ -34,6 +34,7 @@ import { MARKDOWN_TABLE_CONTROLS_MESSAGES_EN } from './components/messages/markd
 import { OVERVIEW_MESSAGES_EN } from './components/overview/overview-messages.js';
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_EN } from './components/transcript-too-large-messages.js';
 import { DAEMON_OPS_MESSAGES_EN } from './components/dialogs/daemon-ops-messages.js';
+import { WORKSPACE_PRS_S1_MESSAGES_EN } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_EN } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
@@ -4911,6 +4912,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'turn.stopped': 'You cancelled this request',
   'turn.stoppedAfter': (v) =>
     `You cancelled this request after ${v?.duration ?? '0s'}`,
+  'turn.stoppedNeutral': 'Request stopped',
+  'turn.stoppedNeutralAfter': (v) =>
+    `Request stopped after ${v?.duration ?? '0s'}`,
+  'turn.stoppedPermissionTimeout':
+    'Timed out waiting for approval; request stopped',
+  'turn.stoppedPermissionTimeoutAfter': (v) =>
+    `Timed out waiting for approval; request stopped after ${v?.duration ?? '0s'}`,
+  'turn.stoppedQuestionTimeout':
+    'Timed out waiting for your answer; request stopped',
+  'turn.stoppedQuestionTimeoutAfter': (v) =>
+    `Timed out waiting for your answer; request stopped after ${v?.duration ?? '0s'}`,
   'message.renderError': 'This message could not be displayed.',
   'tasks.title': 'Background tasks',
   'tasks.empty': 'No tasks currently running',
@@ -5937,6 +5949,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...OVERVIEW_MESSAGES_EN,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_EN,
   ...DAEMON_OPS_MESSAGES_EN,
+  ...WORKSPACE_PRS_S1_MESSAGES_EN,
   ...WORKSPACE_PRS_S2_MESSAGES_EN,
   ...WORKSPACE_PRS_S3_MESSAGES_EN,
   ...WATCH_FLEET_MESSAGES_EN,

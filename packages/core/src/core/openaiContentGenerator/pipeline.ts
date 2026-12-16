@@ -1661,6 +1661,7 @@ export class ContentGenerationPipeline {
       baseRequest,
       userPromptId,
       trailingReattachPartCount(request.contents),
+      request.promptCacheSystemOnly === true,
     );
     if (
       reasoningCapabilities?.profile === 'openai-reasoning' &&
