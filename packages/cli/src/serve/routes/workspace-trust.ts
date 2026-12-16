@@ -24,7 +24,7 @@ import {
   evaluateDaemonWorkspaceTrust,
   readDaemonTrustPolicySnapshot,
   type DaemonTrustPolicySnapshot,
-} from '../../config/daemon-trust-policy.js';
+} from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 
 export interface WorkspaceTrustRouteDeps {
   boundWorkspace: string;

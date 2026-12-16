@@ -26,6 +26,7 @@ import type {
   DaemonExtensionDetails,
 } from './extension-status-types.js';
 import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
+import type { DaemonHostMemorySnapshot } from './host-memory-types.js';
 import type { DaemonWorkspaceRemovalActivity } from './workspace-removal-types.js';
 
 export type {
@@ -1245,6 +1246,7 @@ export interface DaemonStatusReport {
       };
     };
     diskSpace?: DaemonDiskSpaceSnapshot;
+    hostMemory?: DaemonHostMemorySnapshot;
     channel: DaemonStatusChannelSnapshot;
     // Mirrors the daemon's ChannelWorkerSnapshot. `state` and `signal` are
     // widened to string to avoid coupling the wire type to the daemon's unions.

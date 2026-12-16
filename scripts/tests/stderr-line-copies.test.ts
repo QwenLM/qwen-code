@@ -6,9 +6,9 @@
 
 // The CLI, the settings package and acp-bridge each keep a copy of the stderr
 // line writer (packages/settings/src/utils/stderr-line.ts says why). These
-// cases keep the copies writing the same bytes. The CLI's safe writer also runs
-// the decorator that `qwen serve` registers; the other copies have none, so the
-// comparison runs without one.
+// cases keep the copies writing the same bytes. The safe writers of the CLI and
+// the settings package also run the decorator that `qwen serve` registers on
+// both; the comparison runs with none registered.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as cli from '../../packages/cli/src/utils/stdioHelpers.js';

@@ -42,7 +42,7 @@ import {
   isVoiceEnabled,
   isVoiceMode,
   readVoiceModel,
-} from '../../services/voice-settings.js';
+} from '@qwen-code/serve/support/services/voice-settings.js';
 import {
   MAX_VOICE_LANGUAGE_LENGTH,
   MAX_VOICE_MODEL_LENGTH,

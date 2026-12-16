@@ -21,7 +21,7 @@ import {
 import {
   buildSubscriptionModelProviders,
   getSubscriptionModelConfig,
-} from '../config/subscription-model-persistence.js';
+} from '@qwen-code/serve/support/config/subscription-model-persistence.js';
 import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
 import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
 import {
