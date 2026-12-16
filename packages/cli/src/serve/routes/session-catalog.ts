@@ -228,6 +228,18 @@ function liveSessionReconcileSignature(session: BridgeSessionSummary): string {
  * runtime-open checks pass, so a throwing request safely re-reconciles on the
  * next poll instead of skipping an unexposed version.
  */
+function liveSessionVolatileSignature(session: BridgeSessionSummary): string {
+  return JSON.stringify([
+    session.clientCount ?? 0,
+    session.hasActivePrompt === true ? 1 : 0,
+    session.pendingPromptCount ?? 0,
+    session.pendingInteractionCount ?? 0,
+    session.hasRunningBackgroundTasks === true ? 1 : 0,
+    session.hasTurnError === true ? 1 : 0,
+    session.backgroundTurn ?? null,
+  ]);
+}
+
 export function createLiveStateCatalogReconciler(): (
   target: LiveStateCatalogReconcileTarget,
   catalogVersion: BridgeSessionCatalogVersion,
@@ -238,24 +250,35 @@ export function createLiveStateCatalogReconciler(): (
     {
       version: BridgeSessionCatalogVersion;
       signatures: ReadonlyMap<string, string>;
+      volatileSignatures: ReadonlyMap<string, string>;
       archivedIds: ReadonlySet<string>;
     }
   >();
   return (target, catalogVersion, liveSessions) => {
     const lastExposed = lastExposedByBridge.get(target.bridge);
     const currentSignatures = new Map<string, string>();
+    const currentVolatileSignatures = new Map<string, string>();
     const currentArchivedIds = new Set<string>();
     for (const session of liveSessions) {
       currentSignatures.set(
         session.sessionId,
         liveSessionReconcileSignature(session),
       );
+      currentVolatileSignatures.set(
+        session.sessionId,
+        liveSessionVolatileSignature(session),
+      );
       if (session.isArchived === true) {
         currentArchivedIds.add(session.sessionId);
       }
     }
+    const versionChanged =
+      lastExposed !== undefined &&
+      (lastExposed.version.generation !== catalogVersion.generation ||
+        lastExposed.version.revision !== catalogVersion.revision);
     const changedLiveIds = new Set<string>();
     const archivedChangedIds = new Set<string>();
+    let volatileChanged = false;
     if (
       lastExposed === undefined ||
       lastExposed.version.generation !== catalogVersion.generation
@@ -280,6 +303,10 @@ export function createLiveStateCatalogReconciler(): (
         if (previous === undefined || previous !== signature) {
           changedLiveIds.add(sessionId);
         }
+        const prevVolatile = lastExposed.volatileSignatures.get(sessionId);
+        if (prevVolatile !== currentVolatileSignatures.get(sessionId)) {
+          volatileChanged = true;
+        }
         const wasArchived = lastExposed.archivedIds.has(sessionId);
         const isArchived = currentArchivedIds.has(sessionId);
         if (wasArchived !== isArchived) {
@@ -293,26 +320,49 @@ export function createLiveStateCatalogReconciler(): (
         }
       }
     }
-    if (changedLiveIds.size > 0) {
+    if (
+      changedLiveIds.size === 0 &&
+      archivedChangedIds.size === 0 &&
+      versionChanged &&
+      !volatileChanged
+    ) {
+      // Catalog revision advanced without any live session summary delta (for
+      // example a persisted-only archive, deletion, or PR backfill via
+      // markSessionCatalogChanged): reconcile both scopes at directory level.
       reconcileWorkspaceSessionListCache({
         runtimeBaseDir: target.sessionRuntimeBaseDir,
         workspaceCwd: target.workspaceCwd,
         archiveStates: ['active'],
-        sessionIds: [...changedLiveIds],
+        sessionIds: [],
       });
-    }
-    if (archivedChangedIds.size > 0) {
       reconcileWorkspaceSessionListCache({
         runtimeBaseDir: target.sessionRuntimeBaseDir,
         workspaceCwd: target.workspaceCwd,
         archiveStates: ['archived'],
-        sessionIds: [...archivedChangedIds],
       });
+    } else {
+      if (changedLiveIds.size > 0) {
+        reconcileWorkspaceSessionListCache({
+          runtimeBaseDir: target.sessionRuntimeBaseDir,
+          workspaceCwd: target.workspaceCwd,
+          archiveStates: ['active'],
+          sessionIds: [...changedLiveIds],
+        });
+      }
+      if (archivedChangedIds.size > 0) {
+        reconcileWorkspaceSessionListCache({
+          runtimeBaseDir: target.sessionRuntimeBaseDir,
+          workspaceCwd: target.workspaceCwd,
+          archiveStates: ['archived'],
+          sessionIds: [...archivedChangedIds],
+        });
+      }
     }
     return () => {
       lastExposedByBridge.set(target.bridge, {
         version: catalogVersion,
         signatures: currentSignatures,
+        volatileSignatures: currentVolatileSignatures,
         archivedIds: currentArchivedIds,
       });
     };

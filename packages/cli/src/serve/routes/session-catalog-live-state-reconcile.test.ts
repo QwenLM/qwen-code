@@ -69,7 +69,7 @@ describe('createLiveStateCatalogReconciler', () => {
     commit();
   });
 
-  it('skips reconcile when a revision bump leaves live metadata unchanged', () => {
+  it('reconciles both scopes when a revision bump occurs with no live summary change (persisted-only mutation)', () => {
     const target = { bridge: makeBridge(), ...targetScope };
     const prepare = createLiveStateCatalogReconciler();
     prepare(target, { generation: 'g1', revision: 0 }, [
@@ -78,12 +78,29 @@ describe('createLiveStateCatalogReconciler', () => {
     ])();
     mocks.reconcile.mockClear();
 
+    // No revision change -> skip reconcile.
+    prepare(target, { generation: 'g1', revision: 0 }, [
+      makeSummary('s1'),
+      makeSummary('s2'),
+    ])();
+    expect(mocks.reconcile).not.toHaveBeenCalled();
+
+    // Explicit revision bump without any live summary change -> directory-level
+    // reconcile for both active and archived scopes.
     prepare(target, { generation: 'g1', revision: 1 }, [
       makeSummary('s1'),
       makeSummary('s2'),
     ])();
-
-    expect(mocks.reconcile).not.toHaveBeenCalled();
+    expect(mocks.reconcile).toHaveBeenCalledTimes(2);
+    expect(mocks.reconcile).toHaveBeenNthCalledWith(1, {
+      ...scope,
+      archiveStates: ['active'],
+      sessionIds: [],
+    });
+    expect(mocks.reconcile).toHaveBeenNthCalledWith(2, {
+      ...scope,
+      archiveStates: ['archived'],
+    });
   });
 
   it('marks only the session whose persisted metadata transitioned and never archives', () => {

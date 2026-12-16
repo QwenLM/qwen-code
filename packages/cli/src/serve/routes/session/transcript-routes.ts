@@ -273,6 +273,17 @@ export function registerSessionTranscriptRoutes(
     }
   };
 
+  const tryGetSessionFilePath = (
+    reader: SessionTranscriptReader,
+    sessionId: string,
+  ): string | undefined => {
+    try {
+      return reader.getSessionFilePath(sessionId);
+    } catch {
+      return undefined;
+    }
+  };
+
   const readTranscriptFileStamp = async (
     filePath: string,
   ): Promise<TranscriptFileStamp | null | undefined> => {
@@ -745,13 +756,16 @@ export function registerSessionTranscriptRoutes(
                 signal.throwIfAborted();
                 liveStateAfterFlush = readLiveSummaryState(runtime, sessionId);
               }
-              const filePath = reader.getSessionFilePath(sessionId);
-              const [stamp, telemetryStamp] = await Promise.all([
-                readTranscriptFileStamp(filePath),
-                readTranscriptFileStamp(
-                  sessionTelemetrySidecarPathForTranscript(filePath),
-                ),
-              ]);
+              const filePath = tryGetSessionFilePath(reader, sessionId);
+              const sidecarPath = filePath
+                ? sessionTelemetrySidecarPathForTranscript(filePath)
+                : undefined;
+              const [stamp, telemetryStamp] = filePath
+                ? await Promise.all([
+                    readTranscriptFileStamp(filePath),
+                    readTranscriptFileStamp(sidecarPath!),
+                  ])
+                : [undefined, undefined];
               signal.throwIfAborted();
               const material =
                 stamp && telemetryStamp !== undefined
@@ -806,8 +820,6 @@ export function registerSessionTranscriptRoutes(
                   };
                 }
               }
-              const sidecarPath =
-                sessionTelemetrySidecarPathForTranscript(filePath);
               const computed = await computeSerializedWithCache(
                 material,
                 etag,
@@ -844,8 +856,10 @@ export function registerSessionTranscriptRoutes(
                 async (computeSignal) => {
                   computeSignal.throwIfAborted();
                   if (
+                    !filePath ||
+                    !sidecarPath ||
                     getLivePromptState().activePrompt !==
-                    liveStateAfterFlush.activePrompt
+                      liveStateAfterFlush.activePrompt
                   ) {
                     return false;
                   }
@@ -976,8 +990,10 @@ export function registerSessionTranscriptRoutes(
                 undefined,
                 { allowPersistedIndexCache: runtime.trusted },
               );
-              const filePath = reader.getSessionFilePath(sessionId);
-              const stamp = await readTranscriptFileStamp(filePath);
+              const filePath = tryGetSessionFilePath(reader, sessionId);
+              const stamp = filePath
+                ? await readTranscriptFileStamp(filePath)
+                : undefined;
               signal.throwIfAborted();
               const material = stamp
                 ? buildTranscriptEtagMaterial({
@@ -1066,6 +1082,7 @@ export function registerSessionTranscriptRoutes(
                 },
                 async (computeSignal) => {
                   computeSignal.throwIfAborted();
+                  if (!filePath) return false;
                   const postStamp = await readTranscriptFileStamp(filePath);
                   computeSignal.throwIfAborted();
                   return transcriptFileStampsEqual(stamp, postStamp);
