@@ -1061,12 +1061,12 @@ class ManagedAgentPreflightTest {
         assertEquals(https + "/", tls.detail());
         ManagedAgentPreflight.Check plain = urlCheck(
                 "http://192.0.2.7:8080", https);
-        assertEquals(ManagedAgentPreflight.Status.FAIL, plain.status());
-        assertEquals("the Hosted Harness refuses http://192.0.2.7:8080,"
-                + " because it uses plain http outside the loopback interface",
+        assertEquals(ManagedAgentPreflight.Status.WARN, plain.status());
+        assertEquals("http://192.0.2.7:8080 uses remote HTTP; preflight cannot"
+                + " see the Hosted Harness startup arguments",
                 plain.detail());
-        assertEquals("point QWEN_MANAGED_RUNTIME_BROKER_URL in f at " + https,
-                plain.fix());
+        assertEquals("use HTTPS or pass --managed-runtime-broker-require-tls=false"
+                + " to the Hosted Harness", plain.fix());
     }
 
     @Test
@@ -1111,18 +1111,25 @@ class ManagedAgentPreflightTest {
         assertEquals(ManagedAgentPreflight.Status.FAIL,
                 urlCheck("http://127.0.0.1:8080/broker", origin).status());
         // A host name the URI parser takes only as a registry authority is
-        // still read as a host.
-        assertEquals("the Hosted Harness refuses http://qwen_broker:8080,"
-                + " because it uses plain http outside the loopback interface",
-                urlCheck("http://qwen_broker:8080", origin).detail());
+        // still read as a host; remote plain HTTP is a WARN because the Hosted
+        // Harness can opt out with --managed-runtime-broker-require-tls=false.
+        ManagedAgentPreflight.Check qwenBroker =
+                urlCheck("http://qwen_broker:8080", origin);
+        assertEquals(ManagedAgentPreflight.Status.WARN, qwenBroker.status());
+        assertEquals("http://qwen_broker:8080 uses remote HTTP; preflight cannot"
+                + " see the Hosted Harness startup arguments",
+                qwenBroker.detail());
         assertEquals(ManagedAgentPreflight.Status.FAIL,
                 urlCheck("https://qwen_broker:port", origin).status());
         // Only whether the Harness accepts an https host with an xn-- label
-        // depends on IDNA; plain http to one is refused either way.
+        // depends on IDNA; preflight cannot read a plain http xn-- host either.
         assertEquals(ManagedAgentPreflight.Status.WARN,
                 urlCheck("https://xn--bcher-kva.example:8080", origin).status());
-        assertEquals(ManagedAgentPreflight.Status.FAIL,
-                urlCheck("http://xn--bcher-kva.example:8080", origin).status());
+        ManagedAgentPreflight.Check xnHttp =
+                urlCheck("http://xn--bcher-kva.example:8080", origin);
+        assertEquals(ManagedAgentPreflight.Status.WARN, xnHttp.status());
+        assertEquals("preflight cannot read http://xn--bcher-kva.example:8080"
+                + " the way the Hosted Harness does", xnHttp.detail());
         assertEquals(ManagedAgentPreflight.Status.FAIL,
                 urlCheck("http://::1:8080", origin).status());
         assertEquals(ManagedAgentPreflight.Status.PASS,
@@ -1533,17 +1540,20 @@ class ManagedAgentPreflightTest {
                 .migrate();
         try (Connection connection = source.getConnection()) {
             assertEquals(ManagedAgentPreflight.Status.PASS,
-                    ManagedAgentPreflight.schemaCheck(connection, "1").status());
+                    ManagedAgentPreflight.schemaCheck(
+                            connection, ManagedSchema.latestVersion()).status());
             // What a release that rewrote its baseline finds in the database.
             try (Statement statement = connection.createStatement()) {
                 statement.execute("ALTER TABLE ma_operation"
                         + " DROP CONSTRAINT ck_ma_operation_kind");
             }
             ManagedAgentPreflight.Check rewritten =
-                    ManagedAgentPreflight.schemaCheck(connection, "1");
+                    ManagedAgentPreflight.schemaCheck(
+                            connection, ManagedSchema.latestVersion());
             assertEquals(ManagedAgentPreflight.Status.FAIL, rewritten.status());
             assertTrue(rewritten.detail().startsWith(
-                    "schema=1 does not match this distribution: "),
+                    "schema=" + ManagedSchema.latestVersion()
+                            + " does not match this distribution: "),
                     rewritten.detail());
         }
     }
