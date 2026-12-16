@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import type { Messages, WebShellLanguage } from '../../i18n.js';
 
 export const LIVE_COMMAND_MESSAGES = {

@@ -105,10 +105,32 @@ it.each([
   'SLEEP 3',
   'sleep 4 > out',
   'sleep 5\ntrue',
+  'sleep 5\n\n',
 ])('keeps %s running', (command) => {
   const button = render({ ...shell, args: { command } });
   expect(button.textContent).toContain('Running');
   expect(button.textContent).not.toMatch(/Waiting|left/);
+});
+
+it('accepts a single trailing line terminator on a literal sleep', () => {
+  for (const command of ['sleep 5\n', 'sleep 5 # intentional-sleep\r\n']) {
+    const button = render({ ...wait, args: { command } });
+    expect(button.textContent).toContain('Waiting');
+    expect(button.textContent).toContain('0:01 left');
+    expect(button.querySelector('time')?.textContent).toBe('0:04');
+  }
+});
+
+it('caps the command prefix scan at 256 characters', () => {
+  const button = render({
+    ...shell,
+    args: {
+      ...shell.args,
+      command: `${' '.repeat(300)}npm run build --secret`,
+    },
+  });
+  expect(button.querySelector('code')?.textContent).toBe('Shell');
+  expect(button.outerHTML).not.toContain('secret');
 });
 
 it.each([
@@ -288,6 +310,18 @@ it.each(['readonly', 'document'] as const)(
     expect(container.querySelector('button time')).toBeNull();
   },
 );
+
+it('does not add live rows when built for transcripts', () => {
+  vi.stubEnv('MODE', 'transcript');
+  try {
+    const button = render(wait);
+    expect(button.textContent).toContain('Allow sync');
+    expect(button.textContent).not.toContain('Waiting');
+    expect(button.querySelector('time')).toBeNull();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 it.each([
   ['en', 'Running', 'Waiting', '0:02 left'],

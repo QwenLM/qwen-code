@@ -1,35 +1,24 @@
-// @vitest-environment jsdom
+// @vitest-environment node
 /**
  * @license
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { normalizePath } from 'vite';
 import { describe, expect, it } from 'vitest';
+import { TRANSCRIPT_STUBS } from '../../../vite.lib.config';
 import { getTranslator } from '../../i18n';
 import * as liveCommandReal from './live-command-messages';
 import * as liveCommandStub from './live-command-messages.transcript-stub';
 
-const CONFIG_PATH = resolve(import.meta.dirname, '../../../vite.lib.config.ts');
-const MODULE = './client/components/messages/live-command-messages.ts';
-const STUB =
-  './client/components/messages/live-command-messages.transcript-stub.ts';
-
-function transcriptStubPairs(): string[][] {
-  const source = readFileSync(CONFIG_PATH, 'utf8').replace(/^\s*\/\/.*$/gm, '');
-  const start = source.indexOf('const TRANSCRIPT_STUBS = new Map(');
-  if (start < 0) throw new Error('TRANSCRIPT_STUBS map not found');
-  const end = source.indexOf('\n);', start);
-  if (end < 0) throw new Error('TRANSCRIPT_STUBS map is not closed');
-  const body = source.slice(start, end);
-  const pairs: string[][] = [];
-  for (const match of body.matchAll(/\[\s*'([^']+)',\s*'([^']+)',\s*\]/g)) {
-    pairs.push([match[1]!, match[2]!]);
-  }
-  return pairs;
-}
+const MODULE_PATH = normalizePath(
+  resolve(import.meta.dirname, './live-command-messages.ts'),
+);
+const STUB_PATH = normalizePath(
+  resolve(import.meta.dirname, './live-command-messages.transcript-stub.ts'),
+);
 
 describe('live-command i18n catalog parity & transcript stub', () => {
   it('defines the exact same keys across all five locale packs directly', () => {
@@ -65,21 +54,7 @@ describe('live-command i18n catalog parity & transcript stub', () => {
     for (const value of Object.values(liveCommandStub.LIVE_COMMAND_MESSAGES)) {
       expect(value).toEqual({});
     }
-    const pairs = transcriptStubPairs();
-    expect(pairs.filter(([from]) => from === MODULE)).toEqual([[MODULE, STUB]]);
-  });
-
-  it('keeps the transcript-build guard on the live summary path', () => {
-    const source = readFileSync(
-      resolve(import.meta.dirname, './ToolGroup.tsx'),
-      'utf8',
-    );
-    const start = source.indexOf('const commands =');
-    const end = source.indexOf('? liveCommands(tools)', start);
-    if (start < 0 || end < 0) throw new Error('live summary gate not found');
-    const gate = source.slice(start, end);
-    expect(gate).toContain("import.meta.env.MODE !== 'transcript'");
-    expect(gate).toContain("transcriptRenderMode === 'interactive'");
+    expect(TRANSCRIPT_STUBS.get(MODULE_PATH)).toBe(STUB_PATH);
   });
 
   it('translates every key away from English', () => {

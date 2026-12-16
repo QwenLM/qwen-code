@@ -36,7 +36,7 @@ function describeCommand(tool: ACPToolCall) {
   const command =
     typeof tool.args?.command === 'string' ? tool.args.command : '';
   const sleep =
-    /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+(?:#[^\r\n]*)?)?$/.exec(
+    /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+(?:#[^\r\n]*)?)?(?:[ \t]*\r?\n)?$/.exec(
       command,
     );
   if (sleep) {
