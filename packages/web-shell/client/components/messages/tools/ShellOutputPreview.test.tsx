@@ -165,6 +165,39 @@ it('does not split a surrogate pair in a live frame tail', () => {
     }
   }
 });
+it('drops a lone low surrogate at the joined live tail start', () => {
+  render(
+    {
+      ansiOutput: [
+        [
+          { text: 'a'.repeat(100) + '\uD83D' },
+          {
+            text:
+              '\uDE42' +
+              'x'.repeat(10) +
+              '\n' +
+              'two' +
+              '\n' +
+              'z'.repeat(4080),
+          },
+        ],
+      ],
+    },
+    'in_progress',
+  );
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['xxxxxxxxxx', 'two', '…' + 'z'.repeat(159)]);
+});
+it('drops consecutive leading lone low surrogates in a live tail', () => {
+  render(
+    { ansiOutput: [[{ text: '\uDE41' }, { text: '\uDE42ok' }]] },
+    'in_progress',
+  );
+  expect(
+    [...container.querySelectorAll('[dir="ltr"]')].map((el) => el.textContent),
+  ).toEqual(['ok']);
+});
 it('does not split a surrogate pair at the tail window boundary', () => {
   render('Z'.repeat(100) + '\u{1F642}' + '\n' + 'B'.repeat(4094));
   const nodes = [...container.querySelectorAll('[dir="ltr"]')];

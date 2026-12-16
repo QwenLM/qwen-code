@@ -59,7 +59,14 @@ function liveTail(lines: unknown[]) {
       budget--;
     }
   }
-  return parts.reverse().join('');
+  const joined = parts.reverse().join('');
+  let start = 0;
+  while (start < joined.length) {
+    const code = joined.charCodeAt(start);
+    if (code < 0xdc00 || code > 0xdfff) break;
+    start++;
+  }
+  return start ? joined.slice(start) : joined;
 }
 
 function previewText(tool: ACPToolCall, active: boolean) {
