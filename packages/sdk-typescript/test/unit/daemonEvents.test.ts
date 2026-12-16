@@ -12,6 +12,7 @@ import {
   DAEMON_KNOWN_EVENT_TYPE_VALUES,
   isDaemonEventType,
   MID_TURN_MESSAGE_INJECTED_EVENT,
+  MID_TURN_MESSAGES_REORDERED_EVENT,
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
@@ -1097,6 +1098,21 @@ describe('daemon event schema', () => {
         data: { sessionId: 's-1', titleSource: 'unknown' },
       }),
     ).toBeUndefined();
+  });
+
+  it('accepts a queue reorder for a session without requiring a prompt ID', () => {
+    expect(MID_TURN_MESSAGES_REORDERED_EVENT).toBe(
+      'mid_turn_messages_reordered',
+    );
+    const event: DaemonEvent = {
+      v: 1,
+      type: MID_TURN_MESSAGES_REORDERED_EVENT,
+      data: { sessionId: 's-1' },
+    };
+    expect(asKnownDaemonEvent(event)).toEqual(event);
+    for (const data of [{}, { sessionId: '' }]) {
+      expect(asKnownDaemonEvent({ ...event, data })).toBeUndefined();
+    }
   });
 
   it('validates mid_turn_message_injected events', () => {

@@ -80,6 +80,7 @@ Use this index to locate the right document for the user's question. Load only t
 | --------------------------------- | --------------------------------- |
 | qwen serve (daemon mode overview) | `docs/qwen-serve.md`              |
 | Phone and tablet access (PWA)     | `docs/qwen-serve-mobile.md`       |
+| Phone access over a private VPN   | `docs/qwen-serve-remote.md`       |
 | Local launch templates            | `docs/qwen-serve-deploy-local.md` |
 
 ### IDE Integration

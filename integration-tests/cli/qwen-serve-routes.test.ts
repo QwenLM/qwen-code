@@ -433,6 +433,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_mid_turn_message_mutation',
       'session_mid_turn_message_query',
       'session_mid_turn_send_now',
+      'session_mid_turn_reorder',
       'session_async_user_questions',
       'session_cancel',
       'session_events',
@@ -599,6 +600,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_session_metadata',
       'session_pr_refresh',
       'session_pr_actions',
+      'session_pr_merge',
       'session_worktree_persistence_v1',
       'session_worktree_reset_v1',
       'session_worktree_restore_v1',
@@ -608,6 +610,7 @@ describe('qwen serve — capabilities envelope', () => {
       'voice_transcribe',
       'web_terminal',
       'session_search_stream',
+      'session_automatic_memory_opt_out',
     ]);
   });
 

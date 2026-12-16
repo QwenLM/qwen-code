@@ -302,6 +302,69 @@ describe('GET /daemon/status lightweight metrics query option', () => {
     expect(standard.runtime.metrics?.slowRoutes).toHaveLength(1);
   });
 
+  it('passes the primary runtime environment to workspace hooks status', async () => {
+    const base = makeOptions();
+    const getWorkspaceHooksStatus = vi.fn(async () =>
+      okStatus({ hooks: [], events: {} }),
+    );
+    base.workspace = {
+      ...(base.workspace as unknown as Record<string, unknown>),
+      getWorkspaceHooksStatus,
+    } as unknown as DaemonWorkspaceService;
+    base.workspaceRegistry = {
+      primaryEntry: {
+        state: 'active',
+        current: {
+          runtime: {
+            env: {
+              mode: 'runtime-overlay',
+              effectiveEnv: { HOOK_DIR: '/srv/hooks' },
+            },
+          },
+        },
+      },
+      list: () => [],
+      listAll: () => [],
+    } as unknown as WorkspaceRegistry;
+    await buildDaemonStatusResponse('full', base);
+    expect(getWorkspaceHooksStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        route: 'GET /daemon/status',
+        workspaceCwd: WORKSPACE,
+      }),
+      { environment: { HOOK_DIR: '/srv/hooks' } },
+    );
+  });
+
+  it('builds hooks status without reading the primary runtime while it is not active', async () => {
+    const base = makeOptions();
+    const getWorkspaceHooksStatus = vi.fn(async () =>
+      okStatus({ hooks: [], events: {} }),
+    );
+    base.workspace = {
+      ...(base.workspace as unknown as Record<string, unknown>),
+      getWorkspaceHooksStatus,
+    } as unknown as DaemonWorkspaceService;
+    base.workspaceRegistry = {
+      get primary() {
+        throw new Error('Primary workspace runtime is unavailable.');
+      },
+      primaryEntry: { state: 'transitioning' },
+      list: () => [],
+      listAll: () => [],
+    } as unknown as WorkspaceRegistry;
+
+    await expect(
+      buildDaemonStatusResponse('full', base),
+    ).resolves.toBeDefined();
+    expect(getWorkspaceHooksStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        route: 'GET /daemon/status',
+        workspaceCwd: WORKSPACE,
+      }),
+    );
+  });
+
   it('keeps the full section but omits runtime.metrics when detail=full and includeMetrics is false', async () => {
     const getMetricsSeries = vi.fn((): DaemonMetricsBucket[] => [
       METRICS_BUCKET,

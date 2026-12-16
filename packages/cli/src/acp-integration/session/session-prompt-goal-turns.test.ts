@@ -1043,6 +1043,8 @@ describe('Session', () => {
       });
 
       it('runs a host-scheduled Goal turn with the canonical permit', async () => {
+        vi.mocked(core.logPromptSuggestion).mockClear();
+        vi.mocked(core.generatePromptSuggestion).mockClear();
         const recordOrder: string[] = [];
         mockChatRecordingService.recordSessionApprovalMode.mockImplementationOnce(
           async () => {
@@ -1094,7 +1096,11 @@ describe('Session', () => {
 
         await vi.waitFor(() => {
           expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
+          expect(
+            vi.mocked(core.logPromptSuggestion).mock.lastCall?.[1].reason,
+          ).toBe('automatic');
         });
+        expect(core.generatePromptSuggestion).not.toHaveBeenCalled();
         expect(mockChat.sendMessageStream).toHaveBeenCalledWith(
           currentModel,
           expect.objectContaining({

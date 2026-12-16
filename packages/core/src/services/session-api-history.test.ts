@@ -43,6 +43,7 @@ import {
   getStartupContextLength,
   RETAINED_COMPACTION_TAIL_REMINDER,
 } from '../core/environmentContext.js';
+import { isApiHistoryDeliveredNotificationTurn } from '../utils/api-history-metadata.js';
 import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../memory/request-context.js';
 import {
   countApiUserPrompts,
@@ -1171,6 +1172,109 @@ describe('trailingSystemNotifications provenance signal', () => {
         messages: [delivered, notificationRecord()],
       }).trailingSystemNotifications,
     ).toBe(1);
+  });
+
+  it('clears the cold flag and marks the projected entry when a daemon delivery record carries deliveredTurn (#12042)', () => {
+    const strictNotice = (taskId: string): ChatRecord => ({
+      ...notificationRecord(),
+      notificationAwaitingDelivery: true,
+      systemPayload: {
+        displayText: `Worker ${taskId} completed.`,
+        backgroundTask: { taskId, kind: 'agent', status: 'completed' },
+      },
+    });
+    const deliveryRecord = (
+      taskId: string,
+      deliveredTurn?: true,
+    ): ChatRecord => ({
+      ...base,
+      uuid: `delivery-${taskId}-${deliveredTurn ? 'turn' : 'cold'}`,
+      parentUuid: null,
+      type: 'system',
+      subtype: 'background_notification_delivery',
+      systemPayload: {
+        taskId,
+        ...(deliveredTurn ? { deliveredTurn: true } : {}),
+      },
+    });
+
+    // Control: delivery record without deliveredTurn (restore/pre-send cancel)
+    // stays cold and trims in both record-derived and Content[]-only paths.
+    const coldDelivery = buildSessionHistoryFromConversation({
+      messages: [
+        modelRecord('earlier answer'),
+        strictNotice('worker-cold'),
+        deliveryRecord('worker-cold'),
+      ],
+    });
+    expect(coldDelivery.trailingSystemNotifications).toBe(1);
+    expect(
+      isApiHistoryDeliveredNotificationTurn(coldDelivery.apiHistory.at(-1)!),
+    ).toBe(false);
+    expect(detectTurnInterruption(coldDelivery.apiHistory).kind).toBe('none');
+
+    // Delivered turn: delivery record with deliveredTurn clears the cold flag
+    // and marks the Content so Content[]-only callers (daemon/live recovery)
+    // also keep it classifiable as interrupted_prompt.
+    const sentDelivery = buildSessionHistoryFromConversation({
+      messages: [
+        modelRecord('earlier answer'),
+        strictNotice('worker-sent'),
+        deliveryRecord('worker-sent', true),
+      ],
+    });
+    expect(sentDelivery.trailingSystemNotifications).toBe(0);
+    expect(
+      isApiHistoryDeliveredNotificationTurn(sentDelivery.apiHistory.at(-1)!),
+    ).toBe(true);
+    expect(detectTurnInterruption(sentDelivery.apiHistory).kind).toBe(
+      'interrupted_prompt',
+    );
+    expect(
+      detectTurnInterruption(
+        sentDelivery.apiHistory,
+        sentDelivery.completedToolCallIds,
+        sentDelivery.trailingSystemNotifications,
+      ).kind,
+    ).toBe('interrupted_prompt');
+
+    // Also survives pending-notification replay across chat_compression.
+    const summary: Content = { role: 'model', parts: [{ text: 'Summary' }] };
+    const compression: ChatRecord = {
+      ...base,
+      uuid: 'compression',
+      parentUuid: null,
+      type: 'system',
+      subtype: 'chat_compression',
+      systemPayload: {
+        info: {
+          originalTokenCount: 100,
+          newTokenCount: 50,
+          compressionStatus: CompressionStatus.COMPRESSED,
+        },
+        compressedHistory: [summary],
+      },
+    };
+    const compressedAcc = new SessionApiHistoryAccumulator({
+      recoverPendingNotifications: true,
+    });
+    for (const record of [
+      strictNotice('worker-compressed'),
+      compression,
+      deliveryRecord('worker-compressed', true),
+    ]) {
+      compressedAcc.add(record);
+    }
+    const afterCompression = compressedAcc.finishSession();
+    expect(afterCompression.trailingSystemNotifications).toBe(0);
+    expect(
+      isApiHistoryDeliveredNotificationTurn(
+        afterCompression.apiHistory.at(-1)!,
+      ),
+    ).toBe(true);
+    expect(detectTurnInterruption(afterCompression.apiHistory).kind).toBe(
+      'interrupted_prompt',
+    );
   });
 });
 
