@@ -300,6 +300,75 @@
   }
 }
 
+.metricsGroupBar {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.metricsGroupBar::-webkit-scrollbar {
+  display: none;
+}
+
+.metricsGroupChip {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.metricsGroupChip:hover {
+  color: var(--foreground);
+  background: var(--muted);
+}
+
+.metricsGroupChip:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 1px;
+}
+
+.metricsGroupChipActive {
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--foreground);
+}
+
+.metricsGroupCount {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--border) 50%, transparent);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (pointer: coarse) {
+  .metricsGroupChip {
+    min-height: 44px;
+    padding-inline: 14px;
+  }
+}
+
 /* The metrics tab renders in a full-height, extra-wide panel (not the old 70vh
    dialog), so give the 12 time-series charts a wider track than the dense
    overview cards — legible ~2–3-column trends instead of a squeezed 4-up. */
@@ -480,6 +549,47 @@
 
 .issueMessage {
   overflow-wrap: anywhere;
+}
+
+.issueNavAction {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 26px;
+  margin-top: 4px;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  text-align: center;
+  white-space: normal;
+}
+
+.issueNavAction:hover {
+  background: var(--muted);
+}
+
+.issueNavAction:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .issueNavAction {
+    min-height: 44px;
+    padding-inline: 12px;
+  }
 }
 
 .featureChips {

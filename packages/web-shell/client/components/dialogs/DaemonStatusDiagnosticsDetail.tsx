@@ -20,6 +20,7 @@ import {
 } from './daemon-status-format';
 import { Card, Row, levelClass } from './daemon-status-ui';
 import { DiagnosticsSessionControls } from './daemon-ops/DiagnosticsSessionControls';
+import type { DiagnosticsSessionFilter } from './daemon-ops/daemon-ops-model';
 import styles from './DaemonStatusDialog.module.css';
 
 function preheatBadgeClass(status: string): string {
@@ -117,7 +118,7 @@ export function LogsAndStartupCard({
   const hasDropped = droppedRecords > 0 || droppedBytes > 0;
 
   return (
-    <Card title={title}>
+    <Card title={title} dataSection="logs">
       {daemon.logHealth !== undefined && (
         <Row
           label={t('daemon.full.logs.health')}
@@ -229,12 +230,17 @@ export function DaemonStatusDiagnosticsDetail({
   onOpenSession,
   onCancelSession,
   onReleaseSession,
+  requestedSessionFilter,
 }: {
   report: DaemonStatusReport;
   currentSessionId?: string;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onCancelSession?: (session: DaemonStatusReportSession) => Promise<void>;
   onReleaseSession?: (session: DaemonStatusReportSession) => Promise<void>;
+  requestedSessionFilter?: {
+    filter: DiagnosticsSessionFilter;
+    key: number;
+  };
 }) {
   const { t } = useI18n();
   const full = report.full;
@@ -283,7 +289,7 @@ export function DaemonStatusDiagnosticsDetail({
   );
   return (
     <>
-      <Card title={t('daemon.full.sessions.title')}>
+      <Card title={t('daemon.full.sessions.title')} dataSection="sessions">
         <DiagnosticsSessionControls
           sessions={full.sessions}
           currentSessionId={currentSessionId}
@@ -292,10 +298,11 @@ export function DaemonStatusDiagnosticsDetail({
           onOpenSession={onOpenSession}
           onCancelSession={onCancelSession}
           onReleaseSession={onReleaseSession}
+          requestedFilter={requestedSessionFilter}
         />
       </Card>
 
-      <Card title={t('daemon.full.workspace.title')}>
+      <Card title={t('daemon.full.workspace.title')} dataSection="workspace">
         {workspaceEntries.length === 0 ? (
           <div className={styles.empty}>{t('daemon.full.workspace.empty')}</div>
         ) : (
