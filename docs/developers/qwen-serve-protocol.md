@@ -748,20 +748,38 @@ Clients pre-flight `autofix_pr_watches_batch` once before batching polls and
 retain the single-workspace `GET` routes for single-workspace daemons and older
 daemons.
 
-**Autofix PR fleet control (`process-global` scope).** The daemon also mounts
-three authenticated process-global routes governing the shared autofix PR
-repair concurrency gate (`serve.autofixPr`):
+**Autofix PR fleet control (`process-global` and `selected-runtime` scopes).**
+The daemon mounts four authenticated routes governing the shared autofix PR
+repair concurrency gate (`serve.autofixPr`) and post-fix audit visibility:
 
-- `GET /autofix-pr/fleet` (`read` rate-limit tier, `Cache-Control: no-store`):
-  returns `{ v: 1, paused, maxConcurrentRounds, centralDriverEnabled, running, queued }`
+- `GET /autofix-pr/fleet` (`process-global`, `read` rate-limit tier,
+  `Cache-Control: no-store`): returns
+  `{ v: 1, paused, maxConcurrentRounds, centralDriverEnabled, running, queued }`
   where each `running` entry carries `{ prKey, sessionId, workspaceCwd, startedAt }`
   and each `queued` entry carries `{ prKey, sessionId, workspaceCwd, enqueuedAt, reason }`.
-- `POST /autofix-pr/fleet/pause` (`mutation` rate-limit tier): idempotently
-  freezes further dispatches from the wait queue without interrupting rounds
-  already running, answering `200` `{ ok: true, paused: true }`.
-- `POST /autofix-pr/fleet/resume` (`mutation` rate-limit tier): idempotently
-  clears the pause and drains queued PRs in FIFO order up to
+  When post-fix auditing or file-overlap tracking is wired, the `v: 1` response
+  additively includes optional `auditing` (`AutofixFleetAuditEntry[]`),
+  `auditStates` (`Record<string, AutofixFleetAuditEntry>`), and
+  `collisionGroups` (`AutofixFleetCollisionGroupSummary[]`); older daemons or
+  unconfigured instances omit these fields.
+- `POST /autofix-pr/fleet/pause` (`process-global`, `mutation` rate-limit tier):
+  idempotently freezes further dispatches from the wait queue without
+  interrupting rounds already running, answering `200` `{ ok: true, paused: true }`.
+- `POST /autofix-pr/fleet/resume` (`process-global`, `mutation` rate-limit tier):
+  idempotently clears the pause and drains queued PRs in FIFO order up to
   `maxConcurrentRounds`, answering `200` `{ ok: true, paused: false }`.
+- `POST /autofix-pr/fleet/audit` (`selected-runtime`, `mutation` rate-limit tier,
+  `Cache-Control: no-store`): requests an on-demand post-fix audit for a bound
+  PR. Accepts `{ sessionId, prKey, workspaceId?, workspaceCwd?, force? }` and
+  requires `sessionId`, `prKey`, and at least one workspace selector (`workspaceId`
+  or `workspaceCwd`); it resolves the target workspace fail-closed, never falls
+  back to the primary runtime, and rejects a cached watch owned by a different
+  workspace (`400` `invalid_request`, `403`
+  `workspace_untrusted`, `404` `workspace_not_found` / `watch_not_found`, `409`
+  `workspace_ambiguous` / `conflict`, `501` `audit_disabled` when post-fix audit
+  is not configured/enabled, `503` `workspace_draining`). On admission it answers
+  `202` (`started` / `queued`) or `200` (`already_running` / `already_clean`)
+  with `{ ok: true, status, auditSessionId?, prKey }`.
 
 **Conditional tags.** These feature tags are advertised only when their deployment toggle, runtime wiring, or availability condition is active. Tag presence means the documented behavior is available; absence means either an older daemon predating the tag or a current daemon where that condition is false. Currently:
 
