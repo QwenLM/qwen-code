@@ -10,8 +10,8 @@ import type { EditorHandle } from '../../hooks/useComposerCore';
 import { useI18n } from '../../i18n';
 import { SessionActionSheet } from '../sidebar/SessionActionSheet';
 import { Button } from '../ui/button';
-import { statusActions, type StatusInput } from './actions';
-import { statusMessages } from './messages';
+import { statusActions, statusDraftKinds, type StatusInput } from './actions';
+import { statusMessages, statusPrompt } from './messages';
 import { usePrSuggestions, type PrSuggestionOptions } from './PrSuggestions';
 
 interface Settings {
@@ -91,9 +91,12 @@ export function useStatusTail(options: Options) {
           Date.now(),
         ).filter(({ kind, number }) => {
           if (quick && number !== undefined) return false;
-          if (kind === 'failed' && (!options.showTasks || !onTasks))
+          if (
+            (kind === 'failed' || kind === 'analyze' || kind === 'retry') &&
+            (!options.showTasks || !onTasks)
+          )
             return false;
-          return kind !== 'draft' || options.empty;
+          return !statusDraftKinds.has(kind) || options.empty;
         })
       : [];
   const deadline = Math.min(
@@ -127,29 +130,32 @@ export function useStatusTail(options: Options) {
           className="mt-3 flex min-w-0 flex-wrap items-center gap-1 text-sm"
         >
           <span className="text-muted-foreground">{text.title}</span>
-          {items.map(({ kind, number, expires }) => (
-            <Button
-              key={kind}
-              variant="outline"
-              type="button"
-              className="h-auto min-h-9 max-w-full whitespace-normal break-words pointer-coarse:min-h-[44px]"
-              onClick={(event) => {
-                event.stopPropagation();
-                if (Date.now() >= expires) return;
-                if (kind === 'git') options.onGit();
-                else if (kind === 'failed') onTasks?.();
-                else if (kind === 'draft') {
-                  const editor = editorRef.current;
-                  if (!editor || editor.getText() !== '') return;
-                  options.expand();
-                  editor.insertText(text.prompt);
-                } else setTrigger(event.currentTarget);
-              }}
-            >
-              {text[kind]}
-              {number !== undefined && ` · #${number}`}
-            </Button>
-          ))}
+          {items.map((action) => {
+            const { kind, number, expires } = action;
+            return (
+              <Button
+                key={kind}
+                variant="outline"
+                type="button"
+                className="h-auto min-h-9 max-w-full whitespace-normal break-words pointer-coarse:min-h-[44px]"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  if (Date.now() >= expires) return;
+                  if (kind === 'git') options.onGit();
+                  else if (kind === 'failed') onTasks?.();
+                  else if (statusDraftKinds.has(kind)) {
+                    const editor = editorRef.current;
+                    if (!editor || editor.getText() !== '') return;
+                    options.expand();
+                    editor.insertText(statusPrompt(text, action));
+                  } else setTrigger(event.currentTarget);
+                }}
+              >
+                {text[kind]}
+                {number !== undefined && ` · #${number}`}
+              </Button>
+            );
+          })}
           <Button
             variant="ghost"
             type="button"
