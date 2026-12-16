@@ -485,6 +485,7 @@ function rerenderMessages(
     catchingUp?: boolean;
     isResponding?: boolean;
     hasOlderHistory?: boolean;
+    historyBoundary?: string;
     onLoadOlderHistory?: (options?: { force?: boolean }) => Promise<void>;
     sessionKey?: string;
   } = {},
@@ -504,6 +505,7 @@ function rerenderMessages(
                 catchingUp={opts.catchingUp}
                 isResponding={opts.isResponding}
                 hasOlderHistory={opts.hasOlderHistory}
+                historyBoundary={opts.historyBoundary}
                 onLoadOlderHistory={opts.onLoadOlderHistory}
                 sessionKey={opts.sessionKey}
               />
@@ -6410,6 +6412,33 @@ describe('MessageList — turn collapse (DOM)', () => {
     });
 
     expect(onLoadOlderHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds automatic reads of advancing history with no new rows per session', async () => {
+    const messages = [userMsg('u1')];
+    const container = mount(messages);
+    const list = container.querySelector('[data-web-shell-message-list]')!;
+    Object.defineProperties(list, {
+      scrollHeight: { value: 600 },
+      clientHeight: { value: 600 },
+    });
+    const onLoadOlderHistory = vi.fn().mockResolvedValue(undefined);
+    const render = async (historyBoundary: string, sessionKey = 'a') => {
+      rerenderMessages(container, messages, {
+        sessionKey,
+        hasOlderHistory: true,
+        historyBoundary,
+        onLoadOlderHistory,
+      });
+      await nextFrame();
+    };
+    await render('6');
+    await render('6');
+    expect(onLoadOlderHistory).toHaveBeenCalledTimes(1);
+    for (const id of ['5', '4', '3', '2', '1']) await render(id);
+    expect(onLoadOlderHistory).toHaveBeenCalledTimes(5);
+    await render('1', 'b');
+    expect(onLoadOlderHistory).toHaveBeenCalledTimes(6);
   });
 
   it('does not auto-load again when an underfill page adds no content', async () => {
