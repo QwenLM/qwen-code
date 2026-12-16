@@ -229,11 +229,13 @@ export function OpenTuiStatsDialog(props: {
       <box height={1} />
 
       {tab === 'usage' ? (
-        <box flexDirection="column">
-          {usage?.map(([label, value]) => (
-            <Row key={label} label={label}>
-              <text fg={C.text}>{value}</text>
-            </Row>
+        <box flexDirection="column" paddingLeft={1}>
+          {usage?.map(([label, value], index) => (
+            <box key={label} marginTop={index === 2 ? 1 : 0}>
+              <Row label={value ? `${label}:` : label}>
+                <text fg={C.text}>{value}</text>
+              </Row>
+            </box>
           ))}
         </box>
       ) : tab !== 'session' ? (
@@ -412,7 +414,7 @@ export function OpenTuiStatsDialog(props: {
         </box>
       )}
 
-      <box marginTop={1}>
+      <box marginTop={1} paddingLeft={tab === 'usage' ? 1 : 0}>
         <text fg={C.dim}>{'tab · esc'}</text>
       </box>
     </box>

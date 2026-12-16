@@ -9,6 +9,13 @@ import yargs from 'yargs';
 import type { Argv, CommandModule } from 'yargs';
 import { commandMetadata } from './command-metadata.js';
 
+const isSignedIn = vi.hoisted(() => vi.fn(() => true));
+vi.mock('@qwen-code/qwen-code-core/qwen/subscription-session.js', () => ({
+  QwenSubscriptionSession: class {
+    isSignedIn = isSignedIn;
+  },
+}));
+
 const language = vi.hoisted(() => ({ current: 'en' }));
 vi.mock('../i18n/index.js', () => ({
   t: (key: string) => `${language.current}:${key}`,
@@ -79,6 +86,32 @@ describe('lazy top-level commands', () => {
     expect(loaded).toEqual([]);
     expect(builder).not.toHaveBeenCalled();
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('leaves usage to the default parser when signed out', async () => {
+    isSignedIn.mockReturnValueOnce(false);
+    const { registerTopLevelCommands } = await import(
+      './register-top-level-commands.js'
+    );
+    const args = ['usage', '--json'];
+    const parser = parserFor(args);
+    await registerTopLevelCommands(parser, args);
+    expect(await parser.getHelp()).not.toContain('qwen usage');
+    await expect(async () => parser.parse()).rejects.toThrow(
+      /Unknown argument.*json/,
+    );
+    expect(loaded).toEqual([]);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('lists usage in signed-in help without loading the command', async () => {
+    const { registerTopLevelCommands } = await import(
+      './register-top-level-commands.js'
+    );
+    const parser = parserFor(['help']);
+    await registerTopLevelCommands(parser, ['help']);
+    expect(await parser.getHelp()).toContain('qwen usage');
+    expect(loaded).toEqual([]);
   });
 
   it('loads only the selected command and preserves its builder defaults', async () => {

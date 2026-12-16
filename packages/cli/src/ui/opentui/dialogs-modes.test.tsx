@@ -1682,7 +1682,7 @@ describe('OpenTuiEffortDialog', () => {
     expect(queryRow('medium — ')).toBeNull();
     expect(queryRow('xhigh — ')).toBeNull();
     expect(rowText('high — ')).toBe(
-      '›1.high — Default — strong reasoning for hard tasks.',
+      '›1.high — Default — Strong reasoning for hard tasks.',
     );
     // No tier is configured, so the picker says so rather than implying that
     // the highlighted row is live.
@@ -1717,6 +1717,8 @@ describe('OpenTuiEffortDialog', () => {
     const harness = renderEffortDialog('max');
 
     expect(isSelected('max — ')).toBe(true);
+    expect(rowText('high — ')).toContain('high — Default —');
+    expect(rowText('max — ')).not.toContain('Default —');
     press('down');
     expect(isSelected('high — ')).toBe(true);
     press('return');

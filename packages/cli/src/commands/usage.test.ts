@@ -10,14 +10,12 @@ import { usageCommand } from './usage.js';
 
 const mocks = vi.hoisted(() => ({
   getUsage: vi.fn(),
-  isSignedIn: vi.fn(),
   stdout: vi.fn(),
   stderr: vi.fn(),
 }));
 vi.mock('@qwen-code/qwen-code-core/qwen/subscription-session.js', () => ({
   QwenSubscriptionSession: class {
     getUsage = mocks.getUsage;
-    isSignedIn = mocks.isSignedIn;
   },
 }));
 vi.mock('../utils/stdioHelpers.js', () => ({
@@ -58,17 +56,12 @@ it('prints one quota result without interactive output', async () => {
   expect(mocks.stderr).not.toHaveBeenCalled();
 });
 
-it.each([true, false])(
-  'fails without printing server errors (signed in: %s)',
-  async (signedIn) => {
-    mocks.isSignedIn.mockReturnValue(signedIn);
-    mocks.getUsage.mockRejectedValue(new Error('private details'));
-    await run();
-    expect(process.exitCode).toBe(1);
-    expect(mocks.stdout).not.toHaveBeenCalled();
-    expect(mocks.stderr).toHaveBeenCalledWith(
-      expect.stringContaining(signedIn ? 'try again' : '/auth'),
-    );
-    expect(mocks.stderr.mock.calls[0][0]).not.toContain('private details');
-  },
-);
+it('reports a failed query without printing account or server details', async () => {
+  mocks.getUsage.mockRejectedValue(new Error('private details'));
+  await run();
+  expect(process.exitCode).toBe(1);
+  expect(mocks.stdout).not.toHaveBeenCalled();
+  expect(mocks.stderr).toHaveBeenCalledExactlyOnceWith(
+    'Could not load Qwen Subscription usage. Please try again.',
+  );
+});

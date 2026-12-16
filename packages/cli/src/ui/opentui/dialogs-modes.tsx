@@ -22,7 +22,6 @@ import {
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { OutputStyleDefinition } from '@qwen-code/qwen-code-core/core/output-styles.js';
-import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
@@ -36,7 +35,7 @@ import {
   loadSessionOutputStyles,
 } from '../commands/output-style-utils.js';
 import { formatEffortChangeMessage } from '../commands/effort-utils.js';
-import { EFFORT_DESCRIPTIONS } from '../components/EffortDialog.js';
+import { buildEffortItems } from '../components/EffortDialog.js';
 import {
   formatApprovalModeDescription,
   formatApprovalModeName,
@@ -65,11 +64,10 @@ import {
 } from './dialogs-core.js';
 import { C } from './theme.js';
 import {
-  getReasoningEffortsForConfig,
+  getConfiguredModelReasoning,
   getThinkingStrengthForConfig,
   getReasoningEffortForDisplay,
 } from '../../acp-integration/model-configuration.js';
-import { formatReasoningEffortBudget } from '../../utils/reasoning-display.js';
 
 interface LabeledItem<T> extends DialogListItem<T> {
   label: string;
@@ -612,26 +610,18 @@ export function OpenTuiEffortDialog(props: {
   availableTerminalHeight?: number;
 }) {
   const { config, settings, onClose, notify } = props;
-  const tiers = config
-    ? [...getReasoningEffortsForConfig(config)]
-    : (REASONING_EFFORT_TIERS as ReasoningEffort[]);
+  const items = buildEffortItems(
+    config ? getConfiguredModelReasoning(config) : undefined,
+    config ? getThinkingStrengthForConfig(config) : undefined,
+  );
   // Pre-select the live tier only when this model exposes it; an unset or
   // out-of-range effort starts at the top (ink EffortDialog parity).
   const currentEffort = config
     ? getReasoningEffortForDisplay(config)
     : undefined;
-  const thinkingStrength = config
-    ? getThinkingStrengthForConfig(config)
-    : undefined;
-  const configuredIndex = currentEffort ? tiers.indexOf(currentEffort) : -1;
-  const items: Array<LabeledItem<ReasoningEffort>> = tiers.map((tier) => {
-    const budget = formatReasoningEffortBudget(tier, thinkingStrength);
-    return {
-      key: tier,
-      value: tier,
-      label: `${tier} — ${t(EFFORT_DESCRIPTIONS[tier])}${budget ? ` (${budget})` : ''}`,
-    };
-  });
+  const configuredIndex = items.findIndex(
+    (item) => item.value === currentEffort,
+  );
   // The frame (4) and the margin rows under the title, the note and the
   // footer hint are the rows no run can wrap into; the title — measured
   // through the two-run dialogTitleRows measurement, since the subtitle

@@ -24,6 +24,7 @@ import {
   TOP_LEVEL_HELP_OPTIONS,
   TOP_LEVEL_USAGE,
 } from './config/top-level-options.js';
+import { isUsageCommandAvailable } from './commands/command-metadata.js';
 import { clearInheritedPeerMessagingEnv } from './peerMessaging/env.js';
 import { normalizeServeFastPathArgv } from './utils/serve-fast-path-argv.js';
 import { initStartupProfiler } from './utils/startupProfiler.js';
@@ -316,6 +317,8 @@ async function buildTopLevelHelpParser() {
   );
 
   for (const [command, description] of TOP_LEVEL_COMMANDS) {
+    if (command === 'usage --json' && !(await isUsageCommandAvailable()))
+      continue;
     parser.command(command, description);
   }
 

@@ -271,11 +271,20 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
           <Box marginTop={1}>
             {activeTab === 'session' && <SessionTab />}
             {activeTab === 'usage' && (
-              <Box flexDirection="column">
-                {usage?.map(([label, value]) => (
-                  <Text key={label}>
-                    <Text color={theme.text.secondary}>{label}</Text> {value}
-                  </Text>
+              <Box flexDirection="column" width={bodyWidth} paddingLeft={1}>
+                {usage?.map(([label, value], index) => (
+                  <Box key={label} marginTop={index === 2 ? 1 : 0}>
+                    <Box
+                      width={Math.min(28, Math.floor(bodyWidth / 2))}
+                      flexShrink={0}
+                      paddingRight={1}
+                    >
+                      <Text color={theme.text.secondary}>
+                        {value ? `${label}:` : label}
+                      </Text>
+                    </Box>
+                    <Text color={theme.text.primary}>{value}</Text>
+                  </Box>
                 ))}
               </Box>
             )}
@@ -335,7 +344,7 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
 
           {hasRange && <RangeIndicator range={range} />}
 
-          <Box marginTop={1}>
+          <Box marginTop={1} paddingLeft={activeTab === 'usage' ? 1 : 0}>
             <Text italic color={theme.text.secondary}>
               {hintText}
             </Text>

@@ -333,7 +333,10 @@ export async function parseArguments(): Promise<CliArgs> {
         }),
     );
 
-  await registerTopLevelCommands(yargsInstance, rawArgv);
+  const { usageEnabled } = await registerTopLevelCommands(
+    yargsInstance,
+    rawArgv,
+  );
 
   // /review skill helpers (presubmit checks, cleanup). The module pulls in
   // every review subcommand, so it is only loaded when it can match.
@@ -389,7 +392,7 @@ export async function parseArguments(): Promise<CliArgs> {
       result._[0] === 'agents' ||
       result._[0] === 'board' ||
       result._[0] === 'batch' ||
-      result._[0] === 'usage' ||
+      (usageEnabled && result._[0] === 'usage') ||
       result._[0] === 'update' ||
       result._[0] === 'sandbox')
   ) {
