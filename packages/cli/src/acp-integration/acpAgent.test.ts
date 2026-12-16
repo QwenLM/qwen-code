@@ -1119,7 +1119,12 @@ vi.mock('../config/settings.js', () => {
       }
       return { security: { folderTrust: { enabled } } };
     },
-    SettingScope: { User: 'User', Workspace: 'Workspace' },
+    SettingScope: {
+      User: 'User',
+      Workspace: 'Workspace',
+      System: 'System',
+      SystemDefaults: 'SystemDefaults',
+    },
     loadSettings,
     readSettingsSnapshot: vi.fn((cwd: string) => loadSettings(cwd)),
     reloadEnvironment: vi.fn(() => ({ updatedKeys: [], removedKeys: [] })),
@@ -8954,13 +8959,78 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
     expect(error).toMatchObject({
       message: expect.stringContaining(
-        'MCP server is excluded by pattern: aone*',
+        "Cannot enable 'aone': excluded by pattern(s) aone*",
       ),
       errorKind: 'mcp_excluded_by_pattern',
       patterns: ['aone*'],
     });
     expect(actionSettings.setValue).not.toHaveBeenCalled();
     expect(workspaceExcluded).toEqual(['aone*']);
+    expect(discover).not.toHaveBeenCalled();
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('rejects enabling an MCP server covered only by a live runtime glob', async () => {
+    const server = {
+      command: 'node',
+      args: ['server.js'],
+      scope: 'project' as const,
+    };
+    const discover = vi.fn().mockResolvedValue(undefined);
+    let workspaceExcluded = ['aone-*'];
+    let sessionExcluded = ['aone-*'];
+    mockConfig = {
+      ...mockConfig,
+      getMcpServers: vi.fn().mockReturnValue({ 'aone-bot': server }),
+      getExcludedMcpServers: vi.fn(() => workspaceExcluded),
+      setExcludedMcpServers: vi.fn((next: string[]) => {
+        workspaceExcluded = next;
+      }),
+      getToolRegistry: vi.fn().mockReturnValue({
+        discoverToolsForServer: discover,
+      }),
+      getTargetDir: vi.fn().mockReturnValue('/tmp'),
+    } as unknown as Config;
+    const innerConfig = await setupSessionMocks('runtime-glob-session');
+    Object.assign(innerConfig, {
+      getMcpServers: vi.fn().mockReturnValue({ 'aone-bot': server }),
+      getExcludedMcpServers: vi.fn(() => sessionExcluded),
+      setExcludedMcpServers: vi.fn((next: string[]) => {
+        sessionExcluded = next;
+      }),
+      getToolRegistry: vi.fn().mockReturnValue({
+        discoverToolsForServer: discover,
+      }),
+    });
+    const { agent, agentPromise } = await bootAcpAgent();
+    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    const actionSettings = {
+      ...makeSessionSettings(),
+      forScope: vi.fn((scope: SettingScope) => ({
+        settings:
+          scope === SettingScope.System
+            ? { mcp: { excluded: [] } }
+            : { mcpServers: {} },
+      })),
+      setValue: vi.fn(),
+    } as unknown as LoadedSettings;
+    vi.mocked(loadSettings).mockImplementation(() => actionSettings);
+
+    const error = await agent
+      .extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpManage, {
+        serverName: 'aone-bot',
+        action: 'enable',
+      })
+      .catch((e: unknown) => e);
+
+    expect(error).toMatchObject({
+      message: expect.stringContaining('launch-flag pattern(s) aone-*'),
+      errorKind: 'mcp_excluded_by_pattern',
+      patterns: ['aone-*'],
+    });
+    expect(actionSettings.setValue).not.toHaveBeenCalled();
     expect(discover).not.toHaveBeenCalled();
 
     mockConnectionState.resolve();

@@ -1943,6 +1943,69 @@ describe('applyMcpServerAction (real server actions)', () => {
     expect(written).toEqual([]);
   });
 
+  it('reports a runtime-only exclusion as a launch-flag blocker', async () => {
+    const discoverToolsForServer = vi.fn(async () => {});
+    const config = stubConfig({
+      getMcpServers: (() => ({
+        'srv-1': {},
+      })) as unknown as Config['getMcpServers'],
+      getToolRegistry: (() => ({
+        discoverToolsForServer,
+      })) as unknown as Config['getToolRegistry'],
+      getExcludedMcpServers: (() => [
+        'srv-*',
+      ]) as unknown as Config['getExcludedMcpServers'],
+      setExcludedMcpServers: vi.fn(),
+    } as Partial<Config>);
+    const { settings, written } = createFakeSettings();
+    const result = await applyMcpServerAction(
+      config,
+      settings,
+      serverInfo({ name: 'srv-1', isDisabled: true }),
+      'toggle-disable',
+    );
+    expect(result.changed).toBe(false);
+    expect(result.message).toContain('launch-flag pattern(s) srv-*');
+    expect(result.message).toContain('Restart');
+    expect(discoverToolsForServer).not.toHaveBeenCalled();
+    expect(written).toEqual([]);
+  });
+
+  it('ignores workspace exclusions when the workspace is untrusted', async () => {
+    const discoverToolsForServer = vi.fn(async () => {});
+    const setExcludedMcpServers = vi.fn();
+    const config = stubConfig({
+      getMcpServers: (() => ({
+        'srv-1': {},
+      })) as unknown as Config['getMcpServers'],
+      getToolRegistry: (() => ({
+        discoverToolsForServer,
+      })) as unknown as Config['getToolRegistry'],
+      getExcludedMcpServers:
+        (() => []) as unknown as Config['getExcludedMcpServers'],
+      setExcludedMcpServers,
+    } as Partial<Config>);
+    const { settings, written } = createFakeSettings({
+      isTrusted: false,
+      user: { mcp: { excluded: ['srv-1'] } } as Settings,
+      workspace: { mcp: { excluded: ['srv-*'] } } as Settings,
+    });
+    const result = await applyMcpServerAction(
+      config,
+      settings,
+      serverInfo({ name: 'srv-1', isDisabled: true }),
+      'toggle-disable',
+    );
+    expect(result.changed).toBe(true);
+    expect(result.message).toContain("Enabled 'srv-1'.");
+    expect(discoverToolsForServer).toHaveBeenCalledWith('srv-1');
+    expect(written).toContainEqual({
+      scope: SettingScope.User,
+      key: 'mcp.excluded',
+      value: [],
+    });
+  });
+
   it('clear-auth deletes stored tokens and disconnects', async () => {
     const { MCPOAuthTokenStorage } = await import('@qwen-code/qwen-code-core');
     const deleteCredentials = vi

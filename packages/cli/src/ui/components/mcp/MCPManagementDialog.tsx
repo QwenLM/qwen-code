@@ -44,7 +44,10 @@ import { DiscoveredMCPTool } from '@qwen-code/qwen-code-core/tools/mcp-tool.js';
 import type { AnyDeclarativeTool } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { loadSettings, SettingScope } from '../../../config/settings.js';
-import { blockingMcpExclusionPatterns } from '../../../config/mcp-exclusions.js';
+import {
+  findMcpEnableBlockers,
+  mcpEnableBlockMessage,
+} from '../../../config/mcp-exclusions.js';
 import { loadMcpApprovals } from '../../../config/mcpApprovals.js';
 import { getDisplayMcpServerConfig } from '../../../config/mcpServers.js';
 import { isToolValid, getToolInvalidReasons } from './utils.js';
@@ -259,10 +262,12 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
 
   // Navigation handlers
   const handleNavigateToStep = useCallback((step: string) => {
+    setActionError(null);
     setNavigationStack((prev) => [...prev, step]);
   }, []);
 
   const handleNavigateBack = useCallback(() => {
+    setActionError(null);
     setNavigationStack((prev) => {
       if (prev.length <= 1) return prev;
       return prev.slice(0, -1);
@@ -476,33 +481,11 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
       const server = selectedServer;
       const settings = loadSettings();
       const runtimeExcluded = config.getExcludedMcpServers() || [];
-      const blocking = blockingMcpExclusionPatterns(server.name, [
-        {
-          patterns:
-            settings.forScope(SettingScope.SystemDefaults).settings.mcp
-              ?.excluded || [],
-          removable: false,
-        },
-        {
-          patterns:
-            settings.forScope(SettingScope.System).settings.mcp?.excluded || [],
-          removable: false,
-        },
-        {
-          patterns:
-            settings.forScope(SettingScope.User).settings.mcp?.excluded || [],
-          removable: true,
-        },
-        {
-          patterns:
-            settings.forScope(SettingScope.Workspace).settings.mcp?.excluded ||
-            [],
-          removable: true,
-        },
-        { patterns: runtimeExcluded, removable: true },
+      const blockers = findMcpEnableBlockers(server.name, settings, [
+        runtimeExcluded,
       ]);
-      if (blocking.length > 0) {
-        const message = `Cannot enable '${server.name}': excluded by pattern(s) ${blocking.join(', ')}. Remove the covering pattern first.`;
+      if (blockers.patterns.length > 0) {
+        const message = mcpEnableBlockMessage(server.name, blockers);
         debugLogger.warn(message);
         setActionError(message);
         return;

@@ -1958,6 +1958,32 @@ describe('workspace-qualified core REST', () => {
     }
   });
 
+  it('rejects a user-scope enable covered by a workspace exclusion', async () => {
+    const h = await makeHarness({ token: 'secret' });
+    try {
+      await fsp.mkdir(path.join(h.primaryCwd, '.qwen'), { recursive: true });
+      await fsp.writeFile(
+        path.join(h.primaryCwd, '.qwen', 'settings.json'),
+        JSON.stringify({ mcp: { excluded: ['docs*'] } }),
+      );
+
+      const response = await request(h.app)
+        .post('/workspace/config/mcp/docs/enable')
+        .set('Authorization', 'Bearer secret')
+        .set('Host', host())
+        .send({ scope: 'user' });
+
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        code: 'mcp_excluded_by_pattern',
+        patterns: ['docs*'],
+      });
+      expect(h.persistSetting).not.toHaveBeenCalled();
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
   it('reconciles user MCP configuration across managed workspaces', async () => {
     const h = await makeHarness({ token: 'secret' });
     try {

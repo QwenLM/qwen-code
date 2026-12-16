@@ -5,7 +5,10 @@
  */
 
 import type { Application, Request, RequestHandler, Response } from 'express';
-import { blockingMcpExclusionPatterns } from '../../config/mcp-exclusions.js';
+import {
+  blockingMcpExclusionPatterns,
+  getMcpExclusionPatterns,
+} from '../../config/mcp-exclusions.js';
 import { redactMcpServersSetting } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import {
@@ -336,16 +339,15 @@ function registerFor(
                     SettingScope.SystemDefaults,
                     SettingScope.System,
                     SettingScope.User,
-                    ...(settingScope === SettingScope.Workspace
-                      ? [SettingScope.Workspace]
-                      : []),
+                    SettingScope.Workspace,
                   ];
                   blocking = blockingMcpExclusionPatterns(
                     serverName,
                     blockingScopes.map((candidateScope) => ({
-                      patterns:
-                        settings.forScope(candidateScope).settings.mcp
-                          ?.excluded ?? [],
+                      patterns: getMcpExclusionPatterns(
+                        settings,
+                        candidateScope,
+                      ),
                       removable: candidateScope === settingScope,
                     })),
                   );

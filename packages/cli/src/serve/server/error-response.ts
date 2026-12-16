@@ -1330,6 +1330,17 @@ export function sendBridgeError(
         });
         return;
       }
+      if (kind === 'mcp_excluded_by_pattern') {
+        const d = data as { serverName?: string; patterns?: string[] };
+        res.status(409).json({
+          error: errorMessage(err),
+          code: 'mcp_excluded_by_pattern',
+          errorKind: kind,
+          ...(d.serverName !== undefined ? { serverName: d.serverName } : {}),
+          patterns: d.patterns ?? [],
+        });
+        return;
+      }
       if (kind === 'mcp_server_spawn_failed') {
         const d = data as {
           errorKind: string;

@@ -22,6 +22,10 @@ import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { loadSettings, SettingScope } from '../../../../config/settings.js';
+import {
+  findMcpEnableBlockers,
+  mcpEnableBlockMessage,
+} from '../../../../config/mcp-exclusions.js';
 import { getDisplayMcpServerConfig } from '../../../../config/mcpServers.js';
 import { getErrorMessage } from '../../../../utils/errors.js';
 import { ServerDetailStep } from '../../mcp/steps/ServerDetailStep.js';
@@ -286,13 +290,23 @@ export const McpServerActionsView = ({
       if (server.isDisabled) {
         // Enable: clear the extension-scoped disable flag (if any), drop from
         // both exclusion lists + runtime, then rediscover.
+        const settings = loadSettings();
+        const blockers = findMcpEnableBlockers(serverName, settings, [
+          config.getExcludedMcpServers() ?? [],
+        ]);
+        if (blockers.patterns.length > 0) {
+          onStatus({
+            type: 'error',
+            text: mcpEnableBlockMessage(serverName, blockers),
+          });
+          return;
+        }
         const extensionName = server.config.extensionName;
         if (extensionName) {
           config
             .getExtensionManager()
             ?.setMcpServerDisabled(extensionName, serverName, false);
         }
-        const settings = loadSettings();
         for (const scope of [SettingScope.User, SettingScope.Workspace]) {
           const excluded =
             settings.forScope(scope).settings.mcp?.excluded || [];

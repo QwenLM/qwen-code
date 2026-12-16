@@ -74,7 +74,10 @@ import type {
 } from '@qwen-code/qwen-code-core';
 import { SettingScope } from '../../config/settings.js';
 import type { LoadedSettings } from '../../config/settings.js';
-import { blockingMcpExclusionPatterns } from '../../config/mcp-exclusions.js';
+import {
+  findMcpEnableBlockers,
+  mcpEnableBlockMessage,
+} from '../../config/mcp-exclusions.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
 import { getDisplayMcpServerConfig } from '../../config/mcpServers.js';
 import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
@@ -1155,36 +1158,12 @@ export async function applyMcpServerAction(
             | { extensionName?: string }
             | undefined;
           const currentExcluded = config.getExcludedMcpServers() ?? [];
-          const blocking = blockingMcpExclusionPatterns(server.name, [
-            {
-              patterns:
-                settings.forScope(SettingScope.SystemDefaults).settings.mcp
-                  ?.excluded ?? [],
-              removable: false,
-            },
-            {
-              patterns:
-                settings.forScope(SettingScope.System).settings.mcp?.excluded ??
-                [],
-              removable: false,
-            },
-            {
-              patterns:
-                settings.forScope(SettingScope.User).settings.mcp?.excluded ??
-                [],
-              removable: true,
-            },
-            {
-              patterns:
-                settings.forScope(SettingScope.Workspace).settings.mcp
-                  ?.excluded ?? [],
-              removable: true,
-            },
-            { patterns: currentExcluded, removable: true },
+          const blockers = findMcpEnableBlockers(server.name, settings, [
+            currentExcluded,
           ]);
-          if (blocking.length > 0) {
+          if (blockers.patterns.length > 0) {
             return {
-              message: `Cannot enable '${server.name}': excluded by pattern(s) ${blocking.join(', ')}. Remove the covering pattern first.`,
+              message: mcpEnableBlockMessage(server.name, blockers),
               changed: false,
             };
           }

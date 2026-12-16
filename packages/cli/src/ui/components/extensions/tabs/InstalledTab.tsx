@@ -35,6 +35,10 @@ import {
   loadSettings,
   SettingScope as CliSettingScope,
 } from '../../../../config/settings.js';
+import {
+  findMcpEnableBlockers,
+  mcpEnableBlockMessage,
+} from '../../../../config/mcp-exclusions.js';
 import { getErrorMessage } from '../../../../utils/errors.js';
 import type { ExtensionUpdateState } from '../../../state/extensions.js';
 import type {
@@ -564,14 +568,27 @@ export const InstalledTab = ({
         Boolean(item.parentExtension) && !item.isActive;
       const toolRegistry = config.getToolRegistry();
       mutatingRef.current = true;
-      // Enabling rediscovers the server's tools, which can take a while.
-      onStatus({
-        type: 'info',
-        text: item.isActive
-          ? t('Disabling MCP "{{name}}"...', { name: item.name })
-          : t('Enabling MCP "{{name}}"...', { name: item.name }),
-      });
       try {
+        const settings = loadSettings();
+        if (!item.isActive) {
+          const blockers = findMcpEnableBlockers(item.name, settings, [
+            config.getExcludedMcpServers() ?? [],
+          ]);
+          if (blockers.patterns.length > 0) {
+            onStatus({
+              type: 'error',
+              text: mcpEnableBlockMessage(item.name, blockers),
+            });
+            return;
+          }
+        }
+        // Enabling rediscovers the server's tools, which can take a while.
+        onStatus({
+          type: 'info',
+          text: item.isActive
+            ? t('Disabling MCP "{{name}}"...', { name: item.name })
+            : t('Enabling MCP "{{name}}"...', { name: item.name }),
+        });
         if (clearBundledDisable && extensionManager && item.parentExtension) {
           extensionManager.setMcpServerDisabled(
             item.parentExtension,
@@ -579,7 +596,6 @@ export const InstalledTab = ({
             false,
           );
         }
-        const settings = loadSettings();
         const targetScope =
           item.mcp.scope === 'project'
             ? CliSettingScope.Workspace

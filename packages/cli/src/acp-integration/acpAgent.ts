@@ -312,7 +312,10 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { LoadedSettings } from '../config/settings.js';
-import { blockingMcpExclusionPatterns } from '../config/mcp-exclusions.js';
+import {
+  findMcpEnableBlockers,
+  mcpEnableBlockMessage,
+} from '../config/mcp-exclusions.js';
 import { getSubscriptionStartupFallbackModel } from '../config/modelProvidersScope.js';
 import {
   getOperatorTrustSettings,
@@ -12531,44 +12534,19 @@ class QwenAgent implements Agent {
             this.config.getTargetDir(),
             config.getTargetDir(),
           );
-          const blocking = blockingMcpExclusionPatterns(serverName, [
-            {
-              patterns:
-                settings.forScope(SettingScope.SystemDefaults).settings.mcp
-                  ?.excluded ?? [],
-              removable: false,
-            },
-            {
-              patterns:
-                settings.forScope(SettingScope.System).settings.mcp?.excluded ??
-                [],
-              removable: false,
-            },
-            {
-              patterns:
-                settings.forScope(SettingScope.User).settings.mcp?.excluded ??
-                [],
-              removable: true,
-            },
-            {
-              patterns:
-                settings.forScope(SettingScope.Workspace).settings.mcp
-                  ?.excluded ?? [],
-              removable: true,
-            },
-            ...this.getLiveMcpConfigs(serverName).map((liveConfig) => ({
-              patterns: liveConfig.getExcludedMcpServers() ?? [],
-              removable: true,
-            })),
+          const blockers = findMcpEnableBlockers(serverName, settings, [
+            ...this.getLiveMcpConfigs(serverName).map(
+              (liveConfig) => liveConfig.getExcludedMcpServers() ?? [],
+            ),
           ]);
-          if (blocking.length > 0) {
+          if (blockers.patterns.length > 0) {
             throw RequestError.invalidParams(
               {
                 errorKind: 'mcp_excluded_by_pattern',
                 serverName,
-                patterns: blocking,
+                patterns: blockers.patterns,
               },
-              `MCP server is excluded by pattern: ${blocking.join(', ')}`,
+              mcpEnableBlockMessage(serverName, blockers),
             );
           }
           let settingsChanged = false;
