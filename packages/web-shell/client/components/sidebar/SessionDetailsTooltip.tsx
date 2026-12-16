@@ -67,6 +67,7 @@ import {
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import { Button } from '../ui/button';
+import { SessionProgress } from '../SessionProgress';
 import { useSessionPrRowActions } from './SessionPrActionControls';
 import type { SessionPrActionHandlers } from './session-pr-actions';
 import styles from './WebShellSidebar.module.css';
@@ -90,6 +91,7 @@ export interface SessionDetailsContentProps {
   time: string;
   completedUnread: boolean;
   statusLabel?: string;
+  suppressStatusDot?: boolean;
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
@@ -399,6 +401,7 @@ export function SessionDetailsContent({
   time,
   completedUnread,
   statusLabel,
+  suppressStatusDot = false,
   workspaceLabel,
   parentSession,
   childSessionCount,
@@ -595,8 +598,12 @@ export function SessionDetailsContent({
   const backgroundOnly =
     !session.hasActivePrompt && session.hasRunningBackgroundTasks;
   const runningDot =
-    !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
-  const backgroundDot = !waiting && backgroundOnly;
+    !suppressStatusDot &&
+    !waiting &&
+    !backgroundOnly &&
+    !completedUnread &&
+    session.hasActivePrompt;
+  const backgroundDot = !suppressStatusDot && !waiting && backgroundOnly;
   const archivedAtText =
     session.archivedAt && Number.isFinite(Date.parse(session.archivedAt))
       ? formatDateTime(session.archivedAt)
@@ -667,6 +674,7 @@ export function SessionDetailsContent({
           <span>{t('sidebar.archivedAtLabel', { time: archivedAtText })}</span>
         </div>
       )}
+      {!readOnly && <SessionProgress session={session} />}
       {isSheet && time && (
         <div className={styles.sessionDetailsRow}>
           <Clock3Icon aria-hidden="true" />
@@ -981,6 +989,7 @@ interface SessionDetailsTooltipProps {
   time: string;
   completedUnread: boolean;
   statusLabel?: string;
+  suppressStatusDot?: boolean;
   workspaceLabel?: string;
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
@@ -1003,6 +1012,7 @@ export function SessionDetailsTooltip({
   time,
   completedUnread,
   statusLabel,
+  suppressStatusDot,
   workspaceLabel,
   parentSession,
   childSessionCount,
@@ -1374,6 +1384,7 @@ export function SessionDetailsTooltip({
           time={time}
           completedUnread={completedUnread}
           statusLabel={statusLabel}
+          suppressStatusDot={suppressStatusDot}
           workspaceLabel={workspaceLabel}
           parentSession={parentSession}
           childSessionCount={childSessionCount}

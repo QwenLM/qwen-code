@@ -25,7 +25,7 @@ import * as os from 'node:os';
 import {
   loadSettings as loadModelSettings,
   resetHomeEnvBootstrapForTesting,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { updateModelContextWindow } from './model-configuration.js';
 import { preclassifyWorktreeCleanup } from './server/worktree-orphan-cleanup.js';
 import * as path from 'node:path';
@@ -250,7 +250,7 @@ import {
 import {
   resetTrustedFoldersForTesting,
   TRUSTED_FOLDERS_FILENAME,
-} from '../config/trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 import {
   createVirtualSubagentSessionId,
   VirtualSubagentSessions,
@@ -1097,6 +1097,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'restart_recovery',
   'workspace_session_metadata',
   'session_pr_actions',
+  'session_pr_merge',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',
@@ -1212,6 +1213,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_language' &&
       f !== 'session_message_deletion' &&
       f !== 'session_pr_actions' &&
+      f !== 'session_pr_merge' &&
       f !== 'session_rewind' &&
       f !== 'workspace_hooks' &&
       f !== 'session_hooks' &&
@@ -1341,6 +1343,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_session_metadata',
   'session_pr_refresh',
   'session_pr_actions',
+  'session_pr_merge',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',
@@ -4057,7 +4060,8 @@ describe('createServeApp', () => {
       for (const [feature, predicate] of CONDITIONAL_SERVE_FEATURES) {
         if (
           feature === 'session_message_deletion' ||
-          feature === 'session_pr_actions'
+          feature === 'session_pr_actions' ||
+          feature === 'session_pr_merge'
         ) {
           expect(predicate({ hostedHarness: true })).toBe(false);
           expect(predicate({})).toBe(true);
@@ -8286,47 +8290,24 @@ describe('createServeApp', () => {
       ).toBe(true);
     });
 
-    it('returns workspace hooks status from the bridge', async () => {
-      const hooks: ServeWorkspaceHooksStatus = {
-        v: 1,
-        workspaceCwd: WS_BOUND,
-        initialized: true,
-        disabled: false,
-        hooks: [
-          {
-            kind: 'hook',
-            eventName: 'PreToolUse',
-            config: { type: 'command', command: 'echo hi' },
-            source: 'project',
-            matcher: 'Bash',
-            enabled: true,
-          },
-        ],
-        events: {
-          PreToolUse: {
-            description: 'Before tool execution',
-            matcherKind: 'toolName',
-          },
-        },
-      };
-      const bridge = fakeBridge({
-        workspaceHooksImpl: async (options) => {
-          expect(options).toEqual({ includeHealth: true });
-          return hooks;
-        },
-      });
+    it.each([true, false])('hooks write gate: paired=%s', async (paired) => {
+      const bridge = fakeBridge();
       const app = createServeApp(
-        { ...baseOpts, workspace: WS_BOUND },
+        { ...baseOpts, token: 'tkn', experimentalPairedEngines: paired },
         undefined,
-        { bridge },
+        { bridge, persistSetting: vi.fn(), persistSettings: vi.fn() },
       );
       const res = await request(app)
-        .get('/workspace/hooks?includeHealth=true')
+        .patch('/workspace/hooks/state')
+        .set('Authorization', 'Bearer tkn')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ scope: 'user', disableAllHooks: true });
+      expect(res.status).toBe(paired ? 404 : 200);
+      const get = await request(app)
+        .get('/workspace/hooks')
+        .set('Authorization', 'Bearer tkn')
         .set('Host', `127.0.0.1:${baseOpts.port}`);
-
-      expect(res.status).toBe(200);
-      expect(res.body).toEqual(hooks);
-      expect(bridge.workspaceHooksCalls).toBe(1);
+      expect(get.body.writable).toBe(paired ? false : true);
     });
 
     it('returns session hooks status from the bridge', async () => {
@@ -39103,7 +39084,9 @@ describe('createServeApp', () => {
     });
 
     it('loads fallback workspace settings fail-closed during trust hot reload', async () => {
-      const settingsRuntime = await import('../config/settings.js');
+      const settingsRuntime = await import(
+        '@qwen-code/settings/config/settings.js'
+      );
       const loadSettings = vi.spyOn(settingsRuntime, 'loadSettings');
       const bridge = fakeBridge();
       const app = createServeApp(tokenOpts, undefined, {
@@ -55803,7 +55786,9 @@ describe('Live Appshot server integration', () => {
     const previousQwenHome = process.env['QWEN_HOME'];
     process.env['QWEN_HOME'] = qwenHome;
     resetHomeEnvBootstrapForTesting();
-    const settingsRuntime = await import('../config/settings.js');
+    const settingsRuntime = await import(
+      '@qwen-code/settings/config/settings.js'
+    );
     const loadSettings = vi.spyOn(settingsRuntime, 'loadSettings');
     let app: ReturnType<typeof createServeApp> | undefined;
     try {

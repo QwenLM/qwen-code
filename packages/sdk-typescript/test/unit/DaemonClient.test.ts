@@ -3250,7 +3250,12 @@ describe('DaemonClient', () => {
         title: 'Add a thing',
         body: 'body text',
         base: 'main',
+        draft: true,
       });
+      await ws.workspaceGitHubPullRequestTemplate(
+        '/work/secondary/sub',
+        'sess-1',
+      );
       await ws.workspaceGitHubDefaultBranch();
       await ws.workspaceGitWorktrees();
       await ws.workspaceGitWorktreeStatus('/work/secondary/.qwen/wt');
@@ -3267,6 +3272,10 @@ describe('DaemonClient', () => {
         ['POST', `${base}/git/pull`],
         ['POST', `${base}/git/commit`],
         ['POST', `${base}/github/prs/create`],
+        [
+          'GET',
+          `${base}/github/pr-template?cwd=%2Fwork%2Fsecondary%2Fsub&sessionId=sess-1`,
+        ],
         ['GET', `${base}/github/default-branch`],
         ['GET', `${base}/git/worktrees`],
         [
@@ -3277,7 +3286,7 @@ describe('DaemonClient', () => {
       ]);
       // The destructive one carries the path it was asked for and the force
       // flag the second click adds.
-      expect(JSON.parse(calls[10]!.body!)).toEqual({
+      expect(JSON.parse(calls[11]!.body!)).toEqual({
         path: '/work/secondary/.qwen/wt',
         force: true,
       });
@@ -3299,6 +3308,7 @@ describe('DaemonClient', () => {
         title: 'Add a thing',
         body: 'body text',
         base: 'main',
+        draft: true,
       });
     });
 

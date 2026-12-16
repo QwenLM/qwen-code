@@ -29,6 +29,9 @@ import { I18nProvider } from '../../i18n';
 
 const mocks = vi.hoisted(() => ({
   scopedSessions: [] as DaemonSessionSummary[],
+  available: true,
+  stale: false,
+  notReadyCwds: [] as string[],
   otherSessions: [] as DaemonSessionSummary[],
   standaloneSessions: [] as DaemonSessionSummary[],
   statusReport: undefined as DaemonStatusReport | undefined,
@@ -182,7 +185,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 }));
 
 vi.mock('../../daemon/availability-context.js', () => ({
-  useDaemonAvailability: () => 'available',
+  useDaemonAvailability: () => (mocks.available ? 'available' : 'unavailable'),
   useDaemonAvailabilityController: () => mockAvailabilityController,
 }));
 
@@ -195,6 +198,7 @@ vi.mock('../../daemon/session/session-event-stream.js', () => ({
 vi.mock('../../hooks/useScopedSessions', () => ({
   useScopedSessions: () => ({
     sessions: mocks.scopedSessions,
+    stale: mocks.stale,
     loading: false,
     error: null,
     reload: mocks.reloadScoped,
@@ -204,6 +208,7 @@ vi.mock('../../hooks/useScopedSessions', () => ({
 vi.mock('../../hooks/useOtherWorkspaceSessions', () => ({
   useOtherWorkspaceSessions: () => ({
     sessions: mocks.otherSessions,
+    notReadyCwds: mocks.notReadyCwds,
     reload: mocks.reloadOther,
   }),
 }));
@@ -323,6 +328,78 @@ describe('EventInboxPanel', () => {
     cleanup();
     rectSpy?.mockRestore();
     vi.unstubAllGlobals();
+  });
+
+  it('uses only current trusted rows for progress without opening a session or fetching history', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const scopes = mocks.outerConnection.capabilities;
+    const original = scopes.workspaces;
+    scopes.features = ['session_live_state'];
+    mockClient.getSessionsLiveState.mockClear();
+    mockClient.listStandaloneSessionsPage.mockClear();
+    const row = (name: string) =>
+      makeSession({
+        displayName: `Task ${name}`,
+        workspaceCwd: `/repo/${name}`,
+        hasTurnError: true,
+        goal: {
+          status: 'active',
+          objective: `goal-${name}`,
+          updatedAt: '2026-12-13T10:00:00Z',
+        },
+      });
+    mocks.scopedSessions = [row('alpha')];
+    mocks.otherSessions = [row('beta')];
+    const panel = () => (
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>
+    );
+    const { rerender } = render(panel());
+    const progress = (name: string) =>
+      screen
+        .getByText(`Task ${name}`)
+        .closest('[data-testid="event-inbox-card"]')
+        ?.querySelector('[data-web-shell-session-progress]');
+    try {
+      expect(await screen.findAllByTestId('event-inbox-card')).toHaveLength(2);
+      expect(progress('alpha')?.textContent).toContain('goal-alpha');
+      expect(progress('beta')?.textContent).toContain('goal-beta');
+      mocks.notReadyCwds = ['/repo/beta'];
+      rerender(panel());
+      expect(progress('beta')).toBeNull();
+      mocks.notReadyCwds = [];
+      mocks.stale = true;
+      rerender(panel());
+      expect(progress('alpha')).toBeNull();
+      expect(progress('beta')?.textContent).toContain('goal-beta');
+      mocks.stale = false;
+      scopes.workspaces = original.map((entry) => ({
+        ...entry,
+        trusted: entry.primary,
+      }));
+      rerender(panel());
+      expect(progress('beta')).toBeNull();
+      expect(progress('alpha')?.textContent).toContain('goal-alpha');
+      mocks.available = false;
+      rerender(panel());
+      expect(progress('alpha')).toBeNull();
+      mocks.available = true;
+      mocks.scopedSessions = [{ ...row('alpha'), hasTurnError: false }];
+      rerender(panel());
+      fireEvent.click(screen.getByTestId('event-inbox-tab-resolved'));
+      expect(progress('alpha')).toBeNull();
+      expect(mocks.mountedProviders).toHaveLength(0);
+      expect(mockClient.getSessionsLiveState).not.toHaveBeenCalled();
+      expect(mockClient.listStandaloneSessionsPage).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      scopes.workspaces = original;
+      mocks.available = true;
+      mocks.stale = false;
+      mocks.notReadyCwds = [];
+    }
   });
 
   it('opens selected event in right-side interactive pane, suspends duplicate outer SSE, and switches single active provider', async () => {
@@ -883,5 +960,112 @@ describe('EventInboxPanel', () => {
     await waitFor(() => {
       expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(2);
     });
+  });
+
+  it('persists acknowledged event keys across remounts and wakes on PR signal changes', async () => {
+    const makePrSession = (failingChecksTotal: number) =>
+      makeSession({
+        sessionId: 'sess-ack',
+        displayName: 'PR Ack Task',
+        prs: [
+          {
+            number: 20433,
+            url: 'https://github.com/QwenLM/qwen-code/pull/20433',
+            state: 'open',
+            activity: { checks: 'failing', failingChecksTotal },
+          },
+        ],
+      });
+    const prSession = makePrSession(2);
+    mocks.scopedSessions = [prSession];
+    render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    const prCard = await screen.findByTestId('event-inbox-card');
+    expect(prCard.getAttribute('data-event-kind')).toBe('pr_attention');
+    fireEvent.click(screen.getByTestId('event-inbox-card-ack'));
+    await waitFor(() => {
+      expect(screen.queryAllByTestId('event-inbox-card')).toHaveLength(0);
+    });
+
+    const storedRaw = window.localStorage.getItem(
+      'qwen-web-shell-event-inbox-acks-v1',
+    );
+    expect(storedRaw).not.toBeNull();
+    const stored = JSON.parse(storedRaw!) as Record<
+      string,
+      { fingerprint: string; ackedAt: number }
+    >;
+    const entries = Object.entries(stored);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.[0]).toBe('/repo/alpha\0sess-ack\0pr_attention');
+    expect(entries[0]?.[1].fingerprint).toBe('pr:20433:failingCi:2');
+    expect(typeof entries[0]?.[1].ackedAt).toBe('number');
+
+    cleanup();
+    const unackedError = makeSession({
+      sessionId: 'sess-err',
+      displayName: 'Other Error',
+      hasTurnError: true,
+    });
+    mocks.scopedSessions = [prSession, unackedError];
+    const { rerender } = render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    await waitFor(() => {
+      const cards = screen.getAllByTestId('event-inbox-card');
+      expect(cards).toHaveLength(1);
+      expect(cards[0]?.getAttribute('data-event-kind')).toBe('turn_errored');
+    });
+
+    mocks.scopedSessions = [makePrSession(3), unackedError];
+    rerender(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    await waitFor(() => {
+      const cards = screen.getAllByTestId('event-inbox-card');
+      expect(cards).toHaveLength(2);
+      expect(
+        cards.some(
+          (card) => card.getAttribute('data-event-kind') === 'pr_attention',
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it('ignores malformed persisted ack JSON on mount and overwrites it on ack', async () => {
+    window.localStorage.setItem(
+      'qwen-web-shell-event-inbox-acks-v1',
+      '{broken-json',
+    );
+    mocks.scopedSessions = [
+      makeSession({
+        sessionId: 'sess-corrupt',
+        displayName: 'Corrupt Ack Task',
+        hasTurnError: true,
+      }),
+    ];
+    render(
+      <I18nProvider language="en">
+        <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+      </I18nProvider>,
+    );
+    const card = await screen.findByTestId('event-inbox-card');
+    expect(card.getAttribute('data-event-kind')).toBe('turn_errored');
+    fireEvent.click(screen.getByTestId('event-inbox-card-ack'));
+    await waitFor(() => {
+      expect(screen.queryAllByTestId('event-inbox-card')).toHaveLength(0);
+    });
+    const raw = window.localStorage.getItem(
+      'qwen-web-shell-event-inbox-acks-v1',
+    );
+    expect(raw).not.toBeNull();
+    expect(Object.keys(JSON.parse(raw!))).toHaveLength(1);
   });
 });

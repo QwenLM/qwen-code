@@ -15,7 +15,7 @@ import {
   type HookSettingsFixture,
 } from '../../test-utils/hook-settings-fixture.js';
 import { computeHookKey } from '../../config/hook-management.js';
-import { loadSettings } from '../../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { handleRemove } from './remove.js';
 
@@ -25,9 +25,11 @@ const state = vi.hoisted(() => ({
   err: [] as string[],
 }));
 
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     loadSettings: () =>

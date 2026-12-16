@@ -393,6 +393,68 @@ describe('build artifact — package boundary', () => {
     );
   });
 
+  it('resolves every Tailwind text-size token through the scoped font scale', () => {
+    const themeTextSizes = new Set<string>();
+    const scaleOverrides = new Map<string, string>();
+    postcss.parse(readInjectedCss()).walkRules((rule) => {
+      if (
+        rule.selector !== ':scope' ||
+        !hasWebShellScope(enclosingScope(rule))
+      ) {
+        return;
+      }
+      for (const node of rule.nodes) {
+        if (
+          node.type !== 'decl' ||
+          !/^--text-[a-z0-9]+$/.test(node.prop) ||
+          node.prop.endsWith('--line-height')
+        ) {
+          continue;
+        }
+        if (node.value.includes('var(--web-shell-text-')) {
+          scaleOverrides.set(node.prop, node.value);
+        } else {
+          themeTextSizes.add(node.prop);
+        }
+      }
+    });
+
+    // The theme provides the ladder; the scoped block must bind every rung of
+    // it with the exact baseline token, or a larger preset leaves `text-xl`
+    // smaller than `text-base` or silently aliases a rung to the wrong token.
+    expect([...themeTextSizes]).toEqual(
+      expect.arrayContaining([
+        '--text-xs',
+        '--text-sm',
+        '--text-base',
+        '--text-lg',
+        '--text-xl',
+        '--text-2xl',
+      ]),
+    );
+    const expectedScaleOverrides: Record<string, string> = {
+      '--text-xs': 'var(--web-shell-text-xs, 12px)',
+      '--text-sm': 'var(--web-shell-text-base, 14px)',
+      '--text-base': 'var(--web-shell-text-lg, 16px)',
+      '--text-lg': 'calc(var(--web-shell-text-lg, 16px) * 1.125)',
+      '--text-xl': 'calc(var(--web-shell-text-lg, 16px) * 1.25)',
+      '--text-2xl': 'calc(var(--web-shell-text-lg, 16px) * 1.5)',
+      '--text-3xl': 'calc(var(--web-shell-text-lg, 16px) * 1.875)',
+    };
+    const compact = (value: string | undefined) =>
+      (value ?? '').replace(/\s+/g, '');
+    for (const token of themeTextSizes) {
+      expect(
+        scaleOverrides.has(token),
+        `${token} must bind to the shell typography scale`,
+      ).toBe(true);
+      expect(
+        compact(scaleOverrides.get(token)),
+        `${token} must bind to its exact shell typography token`,
+      ).toBe(compact(expectedScaleOverrides[token]));
+    }
+  });
+
   it('keeps scrollbar styles available inside component and portal roots', () => {
     let scrollbarRootRule: Rule | undefined;
     postcss.parse(readInjectedCss()).walkRules((rule) => {
@@ -442,6 +504,12 @@ describe('build artifact — package boundary', () => {
     const utilityIndex = rules.findIndex((rule) =>
       rule.selector.includes('.px-2\\.5'),
     );
+    const fontSansIndex = rules.findIndex((rule) =>
+      rule.selector.includes('.font-sans'),
+    );
+    const approvalMenuIndex = rules.findIndex((rule) =>
+      rule.selector.includes('approvalMenu'),
+    );
     const cssModuleIndex = rules.findIndex((rule) =>
       rule.nodes.some(
         (node) => node.type === 'decl' && node.prop === '--chat-content-width',
@@ -452,6 +520,9 @@ describe('build artifact — package boundary', () => {
     expect(formControlIndex).toBeGreaterThanOrEqual(0);
     expect(utilityIndex).toBeGreaterThan(headingIndex);
     expect(utilityIndex).toBeGreaterThan(formControlIndex);
+    expect(fontSansIndex).toBeGreaterThan(headingIndex);
+    expect(approvalMenuIndex).toBeGreaterThan(utilityIndex);
+    expect(approvalMenuIndex).toBeGreaterThan(fontSansIndex);
     expect(cssModuleIndex).toBeGreaterThan(utilityIndex);
 
     const headingRule = rules[headingIndex]!;
@@ -514,7 +585,8 @@ describe('build artifact — package boundary', () => {
         (node) =>
           node.type === 'decl' &&
           node.prop === 'font-size' &&
-          node.value === '16px',
+          node.value.replace(/\s+/g, '') ===
+            'max(16px,var(--web-shell-text-base,14px))',
       ),
     ).toBe(true);
   });
@@ -984,6 +1056,19 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(js).not.toMatch(/["'`]settings\./);
   });
 
+  it('keeps hooks-management copy in the interactive entry only', () => {
+    const transcript = readTranscriptBundle().replace(
+      /^const __qwenWebShellCss=[^\n]*\n/,
+      '',
+    );
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('workspaceHooks.deleteConfirm');
+    expect(interactive).toContain('Manage hooks');
+    expect(transcript).not.toContain('workspaceHooks.');
+    expect(transcript).not.toContain('hooks.manage');
+    expect(transcript).not.toContain('Manage hooks');
+  });
+
   it('keeps MCP App message review strings in the interactive entry only', () => {
     const js = readTranscriptBundle().replace(
       /^const __qwenWebShellCss=[^\n]*\n/,
@@ -994,6 +1079,20 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(interactive).toContain('mcpApp.message.title');
     expect(interactive).toContain('Review App message');
     expect(interactive).toContain('审阅 App 消息');
+  });
+
+  it('keeps font-scale control strings in the interactive entry only', () => {
+    const transcript = readTranscriptBundle().replace(
+      /^const __qwenWebShellCss=[^\n]*\n/,
+      '',
+    );
+    expect(transcript).not.toMatch(/["'`]fontScale\./);
+    expect(transcript).not.toContain('Readable conversation headings');
+    expect(transcript).not.toContain('清晰易读的对话标题');
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('fontScale.preview.heading');
+    expect(interactive).toContain('Readable conversation headings');
+    expect(interactive).toContain('清晰易读的对话标题');
   });
 
   it('keeps trajectory chrome strings in the interactive entry only', () => {

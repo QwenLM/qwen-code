@@ -294,6 +294,12 @@ export {
 } from './types.js';
 export type { DaemonStatusRequestOptions } from './query-suffixes.js';
 export type {
+  DaemonHooksStateUpdateRequest,
+  DaemonHooksStateUpdateResult,
+  DaemonHookDeleteRequest,
+  DaemonHookDeleteResult,
+} from './hooks-management-types.js';
+export type {
   DaemonAgentChangedData,
   DaemonAgentChangedEvent,
   DaemonSourceChangedData,
@@ -635,9 +641,11 @@ export type {
   DaemonGitHubPullRequestChecks,
   DaemonGitHubPullRequest,
   DaemonGitHubPullRequestList,
+  DaemonGitHubPullRequestsQuery,
   DaemonGitHubPullRequestFile,
   DaemonGitHubPullRequestFiles,
   DaemonGitHubPullRequestCreateResult,
+  DaemonGitHubPullRequestTemplate,
   DaemonGitHubPullRequestResolution,
   DaemonWorkspaceRemovalActivity,
   DaemonWorkspaceRemovalResult,
@@ -693,12 +701,20 @@ export type {
   DaemonBranchInfo,
   DaemonSessionIssueInfo,
   DaemonSessionPrActivity,
+  DaemonSessionPrAutoMergeRequest,
   DaemonSessionPrBlockingReview,
   DaemonSessionPrBlockingReviewsResult,
   DaemonSessionPrCommentActivity,
+  DaemonSessionPrDisableAutoMergeResult,
   DaemonSessionPrDismissReviewOptions,
   DaemonSessionPrDismissReviewResult,
+  DaemonSessionPrEnableAutoMergeOptions,
+  DaemonSessionPrEnableAutoMergeResult,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeInfo,
+  DaemonSessionPrMergeMethod,
+  DaemonSessionPrMergeOptions,
+  DaemonSessionPrMergeResult,
   DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
   DaemonSessionPrRole,
@@ -1136,6 +1152,7 @@ export {
   SERVE_CAPABILITY_REGISTRY,
   SERVE_PROTOCOL_VERSION,
   SESSION_PR_ACTIONS_CAPABILITY,
+  SESSION_PR_MERGE_CAPABILITY,
   SESSION_PR_REFRESH_CAPABILITY,
   SUPPORTED_SERVE_PROTOCOL_VERSIONS,
 } from './capabilities.js';
