@@ -86,6 +86,9 @@ interface SessionPrBadgeProps {
   tabIndex?: number;
   /** Uses less spacing and no pill background in sidebar session rows. */
   compact?: boolean;
+  /** Hides the watch state text beside its icon; tooltip, action sheet, and
+   * accessible name still describe the status. */
+  watchIconOnly?: boolean;
   /**
    * Optional in-app activation handler (e.g. opening the mobile Action Sheet
    * instead of navigating directly to external GitHub). When set, renders a
@@ -978,6 +981,7 @@ export function SessionPrBadge({
   sessionId,
   tabIndex,
   compact = false,
+  watchIconOnly = false,
   onActivate,
 }: SessionPrBadgeProps) {
   const { t } = useI18n();
@@ -1055,9 +1059,13 @@ export function SessionPrBadge({
     window.open(primary.url, '_blank', 'noopener,noreferrer');
     acknowledgePrAttention(sessionId, primary);
   };
-  const badgeClassName = compact
-    ? `${styles.sessionPrBadge} ${styles.sessionPrBadgeCompact}`
-    : styles.sessionPrBadge;
+  const badgeClassName = [
+    styles.sessionPrBadge,
+    compact ? styles.sessionPrBadgeCompact : undefined,
+    watchIconOnly ? styles.sessionPrBadgeWatchIconOnly : undefined,
+  ]
+    .filter(Boolean)
+    .join(' ');
   const badgeBody = (
     <>
       <SessionPrStateIcon state={primary.state} isDraft={attention.isDraft} />#

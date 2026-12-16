@@ -72,6 +72,7 @@ function renderBadge(
   autofixCtx?: AutofixPrContextValue,
   sessionId?: string,
   language: Language = 'en',
+  watchIconOnly = false,
 ): HTMLElement {
   const { container, root } = mountRoot();
   act(() => {
@@ -79,10 +80,20 @@ function renderBadge(
       <I18nProvider language={language}>
         {autofixCtx ? (
           <AutofixPrContext.Provider value={autofixCtx}>
-            <SessionPrBadge prs={prs} compact={compact} sessionId={sessionId} />
+            <SessionPrBadge
+              prs={prs}
+              compact={compact}
+              watchIconOnly={watchIconOnly}
+              sessionId={sessionId}
+            />
           </AutofixPrContext.Provider>
         ) : (
-          <SessionPrBadge prs={prs} compact={compact} sessionId={sessionId} />
+          <SessionPrBadge
+            prs={prs}
+            compact={compact}
+            watchIconOnly={watchIconOnly}
+            sessionId={sessionId}
+          />
         )}
       </I18nProvider>,
     );
@@ -215,6 +226,18 @@ describe('SessionPrBadge', () => {
     expect(anchor?.textContent).toBe('#9500 +1');
     expect(anchor?.getAttribute('aria-label')).toBe(
       'Pull Request #9500 (2 total)',
+    );
+  });
+
+  it('opts into icon-only watch text only when asked', () => {
+    const ctx = makeAutofixCtx([makeWatch()]);
+    const compact = renderBadge([pr(9500)], true, ctx);
+    expect(compact.querySelector('a')?.className.split(/\s+/)).not.toContain(
+      badgeStyles.sessionPrBadgeWatchIconOnly,
+    );
+    const iconOnly = renderBadge([pr(9500)], true, ctx, undefined, 'en', true);
+    expect(iconOnly.querySelector('a')?.className.split(/\s+/)).toContain(
+      badgeStyles.sessionPrBadgeWatchIconOnly,
     );
   });
 

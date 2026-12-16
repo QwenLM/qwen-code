@@ -18,7 +18,7 @@ const mockGetPendingGatedMcpServers = vi.hoisted(() => vi.fn());
 const mockAssembleMcpServers = vi.hoisted(() => vi.fn());
 const mockIsWorkspaceTrusted = vi.hoisted(() => vi.fn());
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
 }));

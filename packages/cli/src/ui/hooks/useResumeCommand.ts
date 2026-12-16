@@ -180,9 +180,6 @@ export function useResumeCommand(
           return;
         }
 
-        // Restore session name tag from custom title.
-        const customTitle = sessionService.getSessionTitle(sessionId);
-
         // Build UI history items.
         const recoveryPlan = buildSessionRecoveryPlan({
           sessionId,
@@ -268,7 +265,8 @@ export function useResumeCommand(
         flushRunUsageOnSessionSwap(config, oldSessionId);
         config.getLlmClient()?.commitTelemetrySwap?.();
         await getInteractiveModSession(config)?.syncSession('resume');
-        setSessionName?.(customTitle ?? null);
+        // Read after initialize(): a SessionStart hook may have renamed it.
+        setSessionName?.(sessionService.getSessionTitle(sessionId) ?? null);
         clearPendingState?.();
         clearItems();
         loadHistory(uiHistoryItems, sessionId);
