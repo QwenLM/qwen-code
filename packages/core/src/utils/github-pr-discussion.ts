@@ -513,6 +513,7 @@ interface FenceState {
   length: number;
   maxCloseIndent: number;
   containerIndent: number;
+  openerIndent: number;
   endOnContainerExit: boolean;
 }
 
@@ -567,6 +568,7 @@ function updateFenceState(
         length: token.length,
         maxCloseIndent: (listIndent ?? 0) + 3,
         containerIndent: listIndent ?? 0,
+        openerIndent: indent,
         endOnContainerExit: listIndent !== null,
       },
       isFenceLine: true,
@@ -787,6 +789,15 @@ function isEscapedByBackslash(line: string, index: number): boolean {
   return backslashes % 2 === 1;
 }
 
+function isListContainerExitLine(line: string): boolean {
+  const trimmed = line.trimStart();
+  return (
+    listItemContentIndent(line) !== null ||
+    /^#{1,6}(?:\s|$)/.test(trimmed) ||
+    /^(?:`{3,}|~{3,})/.test(trimmed)
+  );
+}
+
 function maskForStructure(
   raw: string,
   keepComments = false,
@@ -797,10 +808,11 @@ function maskForStructure(
   let fence: FenceState | null = null;
   let inComment = false;
   let openTicks: string | null = null;
-  let listIndents: number[] = [];
+  const listIndents: number[] = [];
   let listIndent: number | null = null;
   let listLoose = false;
-  for (const line of lines) {
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+    const line = lines[lineIdx]!;
     // While a comment or a cross-line code span is open, its closing token may
     // sit on an indented / quoted / fence-looking line; only the char loop may
     // decide where it ends, so whole-line masks must not preempt it.
@@ -808,22 +820,34 @@ function maskForStructure(
       if (fence && line.trim() === '' && fence.containerIndent > 0) {
         listLoose = true;
       }
+      const lineIndent = indentColumns(line);
       if (
         fence?.endOnContainerExit &&
-        listLoose &&
         line.trim() !== '' &&
-        indentColumns(line) < fence.containerIndent
+        lineIndent < fence.containerIndent &&
+        (listLoose ||
+          fence.openerIndent < fence.containerIndent + 2 ||
+          isListContainerExitLine(line))
       ) {
         fence = null;
-        listIndents = [];
-        listIndent = null;
-        listLoose = false;
+        while (
+          listIndents.length > 0 &&
+          listIndents[listIndents.length - 1]! > lineIndent
+        ) {
+          listIndents.pop();
+        }
+        if (listIndents.length === 0) {
+          listIndent = null;
+          listLoose = false;
+        } else {
+          listIndent = listIndents[listIndents.length - 1]!;
+        }
       }
       if (!fence) {
         const contentIndent = listItemContentIndent(line);
         if (
           contentIndent !== null &&
-          (indentColumns(line) < 4 || listIndents.length > 0)
+          (lineIndent < 4 || listIndents.length > 0)
         ) {
           while (
             listIndents.length > 0 &&
@@ -842,18 +866,19 @@ function maskForStructure(
         } else if (line.trim() === '') {
           if (listIndents.length > 0) listLoose = true;
         } else if (listIndents.length > 0) {
-          const indent = indentColumns(line);
-          while (
-            listIndents.length > 0 &&
-            listIndents[listIndents.length - 1]! > indent
-          ) {
-            listIndents.pop();
-          }
-          if (listIndents.length === 0) {
-            listIndent = null;
-            listLoose = false;
-          } else {
-            listIndent = listIndents[listIndents.length - 1]!;
+          if (listLoose || isListContainerExitLine(line)) {
+            while (
+              listIndents.length > 0 &&
+              listIndents[listIndents.length - 1]! > lineIndent
+            ) {
+              listIndents.pop();
+            }
+            if (listIndents.length === 0) {
+              listIndent = null;
+              listLoose = false;
+            } else {
+              listIndent = listIndents[listIndents.length - 1]!;
+            }
           }
         }
       }
@@ -868,8 +893,8 @@ function maskForStructure(
         continue;
       }
       if (
-        indentColumns(line) >= 4 &&
-        (listIndent === null || indentColumns(line) >= listIndent + 4)
+        (listIndent === null && lineIndent >= 4) ||
+        (listIndent !== null && listLoose && lineIndent >= listIndent + 4)
       ) {
         out.push(' '.repeat(line.length));
         continue;
@@ -881,11 +906,6 @@ function maskForStructure(
     }
     let masked = '';
     let pos = 0;
-    // CommonMark code spans cannot cross a blank line; an unmatched opener
-    // must not mask the rest of the comment (headings included).
-    if (maskInlineCode && openTicks && line.trim() === '') {
-      openTicks = null;
-    }
     while (pos < line.length) {
       if (inComment) {
         const close = line.indexOf('-->', pos);
@@ -927,6 +947,19 @@ function maskForStructure(
         if (idx !== -1) {
           masked += ' '.repeat(idx + ticks.length - pos);
           pos = idx + ticks.length;
+          continue;
+        }
+        let closerAhead = false;
+        for (let j = lineIdx + 1; j < lines.length; j += 1) {
+          if (lines[j]!.trim() === '') break;
+          if (findBacktickRunCloser(lines[j]!, 0, ticks.length) !== -1) {
+            closerAhead = true;
+            break;
+          }
+        }
+        if (!closerAhead) {
+          masked += ticks;
+          pos = end;
           continue;
         }
         openTicks = ticks;
@@ -989,7 +1022,7 @@ function isFoldTagAtStructureBoundary(
   const prefix = line.slice(0, start).replace(foldTagRe, '').trim();
   if (prefix === '') return true;
   if (!isClose || !lineHasOpenFold) return false;
-  return line.slice(end).replace(foldTagRe, '').trim() === '';
+  return true;
 }
 
 function findFoldRanges(masked: string): FoldRange[] {
@@ -1401,8 +1434,11 @@ function parseVerificationReportFromComment(
       ? stripLeadingMetricLines(preferredChinese, capturedMetrics)
       : extractEnglishSummaryFallback(header.bodyAfterHeader),
   );
+  const findingsSource = stripDetailsBlocks(header.bodyAfterHeader, (block) =>
+    /中文摘要|中文/.test(block.summary),
+  );
   const extractedFindings = extractMarkdownSection(
-    header.bodyAfterHeader,
+    findingsSource,
     FINDINGS_HEADING_RE,
   );
   const findingsWithoutChineseFold = extractedFindings

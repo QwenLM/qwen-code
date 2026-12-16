@@ -468,21 +468,14 @@ describe('R6 markdown structure and fence regressions', () => {
     ).toBe('critical');
   });
 
-  it('opens a list-nested fence whose body is at column 0 so a decoy heading cannot end capture', () => {
+  it('ends a list-nested fence at a column-0 heading and exposes later findings', () => {
     const report = reportOf([
-      '## Findings',
-      '- F1: first finding.',
-      '',
       '- item',
       '    ~~~',
       '## Findings',
-      '- F2: after the nested fence body.',
-      '    ~~~',
+      '- F1: after the fence body.',
     ]);
-    expect(report?.findingsMarkdown).toContain('F1: first finding.');
-    expect(report?.findingsMarkdown).toContain(
-      'F2: after the nested fence body.',
-    );
+    expect(report?.findingsMarkdown).toContain('F1: after the fence body.');
   });
 });
 
@@ -830,5 +823,127 @@ describe('R9 list container exits, indented list code and escaped backticks', ()
         ),
       ),
     ).toBe('critical');
+  });
+});
+
+describe('R10 unmatched code spans, fold edges, and list fence containers', () => {
+  const verifyHeader = [
+    '<!-- qwen-triage:verify -->',
+    '<!-- qwen-triage:verify-head=16cf5e301053 -->',
+    '<!-- qwen-triage:verify-verdict=failed:findings -->',
+    '**Sandboxed verification: ❌ not passed — findings detected**',
+    '',
+  ];
+  const reportOf = (lines: string[]) =>
+    parsePullRequestDiscussionResponse(
+      makeGraphqlPayload({
+        comments: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [
+            {
+              id: 'IC_r10',
+              url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-r10',
+              createdAt: '2026-12-16T04:10:00Z',
+              author: { __typename: 'User', login: 'qwen-code-review-bot' },
+              authorAssociation: 'COLLABORATOR',
+              body: [...verifyHeader, ...lines].join('\n'),
+            },
+          ],
+        },
+      }),
+      '2026-12-16T05:00:00Z',
+    ).verificationReport;
+
+  it('keeps severity and trailing markers visible after an unmatched inline-code opener', () => {
+    expect(
+      parseThreadSeverity('Consider `foo\n**Critical** issue found.'),
+    ).toBe('critical');
+    expect(
+      parseThreadSeverity(
+        'Review note with `stray tick\n<!-- qwen-review critical -->',
+      ),
+    ).toBe('critical');
+    expect(
+      parseThreadSeverity('Use `a\n**[Critical]**\nvalue` here.'),
+    ).toBeUndefined();
+    expect(parseThreadSeverity('\\`a` **[Critical]**')).toBe('critical');
+  });
+
+  it('closes a same-line fold with trailing prose without leaking markup', () => {
+    const report = reportOf([
+      '<details><summary>中文摘要</summary>正文</details> 尾部',
+    ]);
+    expect(report?.summaryMarkdown).toContain('正文');
+    expect(report?.summaryMarkdown ?? '').not.toContain('<details');
+  });
+
+  it('finds the English Findings section after a Chinese fold heading', () => {
+    const report = reportOf([
+      '<details>',
+      '<summary>中文摘要</summary>',
+      '',
+      '## 发现',
+      '- 问题一',
+      '</details>',
+      '',
+      '## Findings',
+      '- Finding one.',
+    ]);
+    expect(report?.findingsMarkdown).toContain('Finding one.');
+    expect(report?.summaryMarkdown).toContain('问题一');
+  });
+
+  it('pins exact backtick-run length for double-tick code spans', () => {
+    expect(parseThreadSeverity('``a``` **[Critical]**``')).toBeUndefined();
+    expect(parseThreadSeverity('``a````` **[Critical]**``')).toBeUndefined();
+  });
+
+  it('keeps paragraph-continuation indented lines visible while still masking blank-line code', () => {
+    expect(parseThreadSeverity('- item\n      **[Critical]**')).toBe(
+      'critical',
+    );
+    expect(
+      parseThreadSeverity('- item\n\n      **[Critical]** hidden'),
+    ).toBeUndefined();
+  });
+
+  it('attributes nested-list fences to the nested container in both directions', () => {
+    expect(
+      parseThreadSeverity(
+        '- item\n  - nested\n  back\n    ~~~\n    code\n- next\n**[Critical]**',
+      ),
+    ).toBe('critical');
+    expect(
+      parseThreadSeverity(
+        '- item\n  - nested\n  back\n    ~~~\n    code\n  ~~~\n  **[Critical]**',
+      ),
+    ).toBeUndefined();
+  });
+
+  it('exits tight-list fences before column-0 headings and treats a column-0 closer as a new fence', () => {
+    const tight = reportOf([
+      '- item',
+      '    ~~~',
+      '    code',
+      '## Findings',
+      '- F1: visible.',
+    ]);
+    expect(tight?.findingsMarkdown).toContain('F1: visible.');
+    const tight2 = reportOf([
+      '- item',
+      '  ~~~',
+      '  code',
+      '## Findings',
+      '- F1: visible.',
+    ]);
+    expect(tight2?.findingsMarkdown).toContain('F1: visible.');
+    expect(
+      parseThreadSeverity(
+        '- item\n  ```\ncol zero content\n```\n**[Critical]**',
+      ),
+    ).toBeUndefined();
+    expect(parseThreadSeverity('- item\n  ```\n**[Critical]**')).toBe(
+      'critical',
+    );
   });
 });
