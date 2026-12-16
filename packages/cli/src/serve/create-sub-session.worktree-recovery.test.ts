@@ -38,6 +38,7 @@ import { createSubSessionLauncher } from './create-sub-session.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
 import { createSubSessionWorktreeRestorer } from './server/session-restore.js';
 import { createRequestedSessionIdAdmission } from './session-id-admission.js';
+import { INVALID_WORKTREE_ROOT_SENTINEL } from './server/worktree-root.js';
 import type { WorkspaceRuntime } from './workspace-registry.js';
 
 const chunkFor = (promptId: string, text: string): FakeEvent =>
@@ -86,6 +87,8 @@ async function worktreeFixture(options?: {
   callerApprovalMode?: string;
   targetApprovalMode?: string;
   cwdSidecarInWorktree?: boolean;
+  legacySidecar?: boolean;
+  invalidWorktreeRoot?: boolean;
 }) {
   const root = await realpath(
     await mkdtemp(path.join(tmpdir(), 'sub-wt-recovery-')),
@@ -114,7 +117,7 @@ async function worktreeFixture(options?: {
     worktreePath,
     worktreeBranch: 'worktree-task',
     originalCwd: workspaceCwd,
-    workspaceCwd,
+    ...(options?.legacySidecar ? {} : { workspaceCwd }),
     originalBranch: 'main',
     originalHeadCommit: 'a'.repeat(40),
   };
@@ -168,6 +171,9 @@ async function worktreeFixture(options?: {
     boundWorkspace: workspaceCwd,
     runtimeBaseDir,
     isTrusted: options?.isTrusted ?? (() => true),
+    ...(options?.invalidWorktreeRoot
+      ? { getWorktreeRoot: () => INVALID_WORKTREE_ROOT_SENTINEL }
+      : {}),
     restoreColdWorktreeSession: createSubSessionWorktreeRestorer({
       getRuntime: () => runtime,
       getArchiveCoordinator: () => archiveCoordinator,
@@ -324,6 +330,89 @@ it('refuses a missing sidecar when the recorded cwd is under another repository 
   }
 });
 
+it('refuses a cold worktree follow-up when worktree.root is invalid and the checkout is gone', async () => {
+  const fixture = await worktreeFixture({ invalidWorktreeRoot: true });
+  try {
+    const recordedCwd = path.join(fixture.workspaceCwd, '.trees', 'task');
+    expect(
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(
+          fixture.service.getChatsDirForArchiveState('active'),
+          fixture.sessionId,
+        ),
+        recordedCwd,
+      ),
+    ).toBe(true);
+    await rm(fixture.sidecarPath);
+    await rm(fixture.worktreePath, { recursive: true, force: true });
+    await expect(fixture.followUp()).rejects.toThrow(
+      /worktree\.root setting is invalid or unreadable.*not sent to the main workspace/s,
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('allows an ordinary cold session under /cd when worktree.root is invalid and the bound workspace is a linked worktree', async () => {
+  const fixture = await worktreeFixture({ invalidWorktreeRoot: true });
+  try {
+    await writeFile(
+      path.join(fixture.workspaceCwd, '.git'),
+      'gitdir: /repo/.git/worktrees/bound\n',
+      'utf8',
+    );
+    const subdir = path.join(fixture.workspaceCwd, 'src');
+    await mkdir(subdir, { recursive: true });
+    expect(
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(
+          fixture.service.getChatsDirForArchiveState('active'),
+          fixture.sessionId,
+        ),
+        subdir,
+      ),
+    ).toBe(true);
+    await rm(fixture.sidecarPath);
+    await expect(fixture.followUp()).resolves.toMatchObject({
+      sessionId: fixture.sessionId,
+      result: 'ok',
+    });
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('allows an ordinary cold session in a git submodule when worktree.root is invalid', async () => {
+  const fixture = await worktreeFixture({ invalidWorktreeRoot: true });
+  try {
+    const submodule = path.join(fixture.workspaceCwd, 'submodule');
+    await mkdir(submodule, { recursive: true });
+    await writeFile(
+      path.join(submodule, '.git'),
+      'gitdir: ../.git/modules/submodule\n',
+      'utf8',
+    );
+    expect(
+      writeSessionCwdSidecar(
+        sessionCwdSidecarPath(
+          fixture.service.getChatsDirForArchiveState('active'),
+          fixture.sessionId,
+        ),
+        submodule,
+      ),
+    ).toBe(true);
+    await rm(fixture.sidecarPath);
+    await expect(fixture.followUp()).resolves.toMatchObject({
+      sessionId: fixture.sessionId,
+      result: 'ok',
+    });
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 it('allows an ordinary cold session under /cd when the bound workspace is itself a linked worktree', async () => {
   const fixture = await worktreeFixture();
   try {
@@ -398,6 +487,46 @@ it('refuses a missing ownership marker without healing it', async () => {
     await expect(lstat(fixture.markerPath)).rejects.toMatchObject({
       code: 'ENOENT',
     });
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('refuses a legacy sidecar without an ownership marker before restoring', async () => {
+  const fixture = await worktreeFixture({ legacySidecar: true });
+  try {
+    await rm(fixture.markerPath);
+    await expect(fixture.followUp()).rejects.toThrow(
+      /worktree ownership marker for session .* is missing.*Reset the task.*not sent to the main workspace/s,
+    );
+    expect(fixture.resumeSpy).not.toHaveBeenCalled();
+    expect(fixture.fake.prompts).toEqual([]);
+    expect(await readFile(fixture.sidecarPath, 'utf8')).toBe(
+      fixture.sidecarJson,
+    );
+    await expect(lstat(fixture.markerPath)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+it('restores a legacy sidecar that still carries its ownership marker', async () => {
+  const fixture = await worktreeFixture({ legacySidecar: true });
+  try {
+    await expect(fixture.followUp()).resolves.toMatchObject({
+      sessionId: fixture.sessionId,
+      result: 'ok',
+    });
+    expect(fixture.fake.prompts).toHaveLength(1);
+    expect(fixture.fake.relocations).toEqual([
+      expect.objectContaining({
+        sessionId: fixture.sessionId,
+        path: realpathSync(fixture.worktreePath),
+      }),
+    ]);
+    expect(await readFile(fixture.markerPath, 'utf8')).toBe(fixture.sessionId);
   } finally {
     await fixture.cleanup();
   }

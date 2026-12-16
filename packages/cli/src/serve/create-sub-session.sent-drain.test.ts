@@ -388,6 +388,59 @@ describe('sent drain lifecycle', () => {
     launcher.stop();
   });
 
+  it('resumes with the remaining budget after waiting for input', async () => {
+    const { fake, streams } = controlledBridge({ pendingPermissionIds: [] });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      sentModeDrainTimeoutMs: 1500,
+      maxConcurrentPerCaller: 1,
+      maxConcurrentTotal: 1,
+    });
+    await launcher.launch({
+      prompt: 'needs approval late in the budget',
+      completion: 'sent',
+      callerSessionId: 'caller-1',
+    });
+    const promptId = fake.prompts[0]!.promptId ?? '';
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    streams[0]!.push({
+      v: 1,
+      type: 'permission_request',
+      data: { requestId: 'p-remaining' },
+    });
+    await waitUntil(
+      () => launcher.listOutgoing('caller-1')[0]?.waitingForInput === true,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1800));
+    expect(launcher.listOutgoing('caller-1')[0]).toMatchObject({
+      status: 'running',
+      waitingForInput: true,
+    });
+    expect(
+      launcher.listOutgoing('caller-1')[0]?.trackingStatus,
+    ).toBeUndefined();
+    streams[0]!.push({
+      v: 1,
+      type: 'permission_resolved',
+      data: { requestId: 'p-remaining' },
+    });
+    await waitUntil(
+      () => launcher.listOutgoing('caller-1')[0]?.waitingForInput === false,
+    );
+    await waitUntil(
+      () =>
+        launcher.listOutgoing('caller-1')[0]?.trackingStatus === 'no-progress',
+      1000,
+    );
+    streams[0]!.push(chunk('finished'));
+    streams[0]!.push(turnComplete(promptId));
+    await waitUntil(
+      () => launcher.listOutgoing('caller-1')[0]?.status === 'completed',
+    );
+    launcher.stop();
+  });
+
   it('re-subscribes with the last event cursor after lost contact', async () => {
     const { fake, subscriptions, streams } = controlledBridge();
     const launcher = createSubSessionLauncher({
