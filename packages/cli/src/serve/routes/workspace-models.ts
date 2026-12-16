@@ -35,17 +35,17 @@ import {
   loadSettings,
   readSettingsSnapshot,
   SettingScope,
-} from '../../config/settings.js';
-import { buildRuntimeEnvironment } from '../../config/environment.js';
+} from '@qwen-code/settings/config/settings.js';
+import { buildRuntimeEnvironment } from '@qwen-code/settings/config/environment.js';
 import {
   getOwnKeyScope,
   getWritableScopes,
-} from '../../config/modelProvidersScope.js';
-import { getSettingDefinition } from '../../config/settingsUtils.js';
+} from '@qwen-code/settings/config/modelProvidersScope.js';
+import { getSettingDefinition } from '@qwen-code/settings/config/settingsUtils.js';
 import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,
-} from '../../utils/modelConfigUtils.js';
+} from '@qwen-code/serve/support/utils/modelConfigUtils.js';
 import { sanitizeProviderBaseUrl } from '@qwen-code/serve/support/utils/acpModelUtils.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import {

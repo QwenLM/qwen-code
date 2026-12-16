@@ -27,9 +27,12 @@ import type {
   ServeWorkspaceProvidersStatus,
 } from '@qwen-code/acp-bridge/status';
 import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-bridge/status';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { filterModelEntriesForDisplay } from '@qwen-code/serve/support/utils/model-display-order.js';
-import type { LoadedSettings, Settings } from '../config/settings.js';
+import type {
+  LoadedSettings,
+  Settings,
+} from '@qwen-code/settings/config/settings.js';
 import {
   getModelPreferenceKey,
   type ModelPreference,
@@ -42,8 +45,8 @@ import {
 import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,
-} from '../utils/modelConfigUtils.js';
-import type { CliGenerationConfigInputs } from '../utils/modelConfigUtils.js';
+} from '@qwen-code/serve/support/utils/modelConfigUtils.js';
+import type { CliGenerationConfigInputs } from '@qwen-code/serve/support/utils/modelConfigUtils.js';
 import {
   ACP_ROUTE_ID_PREFIX,
   buildAcpModelOptions,
@@ -55,7 +58,7 @@ import { publicAuxModelSelectorValue } from '@qwen-code/serve/support/utils/aux-
 import {
   buildModelReasoningRoutePreview,
   getGptReasoningOverrideState,
-} from '../acp-integration/model-configuration.js';
+} from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import { snapshotProcessEnv } from './env-snapshot.js';
 import { getModelConfigurationKey } from './model-configuration.js';
 

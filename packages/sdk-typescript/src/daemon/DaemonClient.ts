@@ -29,9 +29,13 @@ import type {
   DaemonSessionTitleSuggestionResult,
 } from './titleSuggestionTypes.js';
 import {
+  disableWorkspaceSessionPrAutoMerge as disablePrAutoMerge,
   dismissWorkspaceSessionPrReview as dismissPrReview,
+  enableWorkspaceSessionPrAutoMerge as enablePrAutoMerge,
+  getWorkspaceSessionPrMergeInfo as getPrMergeInfo,
   isDaemonSessionPrInfo,
   listWorkspaceSessionPrBlockingReviews as listPrBlockingReviews,
+  mergeWorkspaceSessionPr as mergePr,
   refreshWorkspaceSessionPr as refreshPr,
   updateWorkspaceSessionMetadata,
   updateWorkspaceSessionPrBranch as updatePrBranch,
@@ -57,6 +61,7 @@ import { DaemonHttpError } from './DaemonHttpError.js';
 import {
   abortTimeout,
   composeAbortSignals,
+  discardResponseBody,
   matchTurnEvent,
   waitForAttachmentRequest,
 } from './client-utils.js';
@@ -233,6 +238,7 @@ import type {
   DaemonGitHubPullRequestsQuery,
   DaemonGitHubPullRequestFiles,
   DaemonGitHubPullRequestCreateResult,
+  DaemonGitHubPullRequestTemplate,
   DaemonGitHubPullRequestResolution,
   DaemonWorkspaceMcpStatus,
   DaemonWorkspaceDirectories,
@@ -321,6 +327,7 @@ import type {
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonReorderMidTurnMessagesResult,
   DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
@@ -1339,6 +1346,7 @@ export class DaemonClient {
     if (!res.ok) throw await this.failOnError(res, label);
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
     if (!contentType.includes('text/event-stream')) {
+      void discardResponseBody(res);
       throw new SseFramingError(
         `${label}: expected text/event-stream response, got ${res.headers.get('content-type') ?? '(missing)'}`,
       );
@@ -1575,7 +1583,8 @@ export class DaemonClient {
       capability === 'session_source_metadata' ||
       capability === 'session_last_user_prompt_sort' ||
       capability === 'session_created_at_sort' ||
-      capability === 'session_recency_sort'
+      capability === 'session_recency_sort' ||
+      capability === 'session_archived_at_sort'
     ) {
       const cache = this.capabilitiesCache;
       while (
@@ -3920,6 +3929,7 @@ export class DaemonClient {
     if (!res.ok) throw await this.failOnError(res, label);
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
     if (!contentType.includes('text/event-stream')) {
+      void discardResponseBody(res);
       throw new SseFramingError(
         `${label}: expected text/event-stream response, got ${res.headers.get('content-type') ?? '(missing)'}`,
       );
@@ -6034,6 +6044,29 @@ export class DaemonClient {
     );
   }
 
+  /**
+   * Move a queued message before or after a target. A move is stale if
+   * the message is already on the requested side or either ID has left.
+   * Requires the daemon's `session_mid_turn_reorder` capability.
+   */
+  async reorderMidTurnMessages(
+    sessionId: string,
+    messageId: string,
+    targetId: string,
+    position: 'before' | 'after',
+    opts?: { clientId?: string },
+  ): Promise<DaemonReorderMidTurnMessagesResult> {
+    return await this.jsonRequest<DaemonReorderMidTurnMessagesResult>(
+      `/session/${urlEncode(sessionId)}/mid-turn-messages/reorder`,
+      'POST /session/:id/mid-turn-messages/reorder',
+      {
+        method: 'POST',
+        clientId: opts?.clientId,
+        body: { messageId, targetId, position },
+      },
+    );
+  }
+
   async removeMidTurnMessage(
     sessionId: string,
     messageId: string,
@@ -7647,8 +7680,10 @@ export class DaemonClient {
           sessionId,
         );
       }
-      if (req.pinSkills)
+      if (req.pinSkills) {
+        void discardResponseBody(res);
         throw new Error('Expected a skill snapshot admission receipt');
+      }
       return (await res.json()) as PromptResult;
     } finally {
       if (releaseOnExit) releasePromptSlot();
@@ -7698,8 +7733,10 @@ export class DaemonClient {
     if (!res.ok) {
       throw await this.failOnError(res, 'POST /session/:id/prompt', sessionId);
     }
-    if (req.pinSkills)
+    if (req.pinSkills) {
+      void discardResponseBody(res);
       throw new Error('Expected a skill snapshot admission receipt');
+    }
     return (await res.json()) as PromptResult;
   }
 
@@ -8220,6 +8257,7 @@ export class DaemonClient {
             res,
             'DELETE /auth/subscription/flows/:id',
           );
+        void discardResponseBody(res);
       },
     );
   }
@@ -9752,7 +9790,7 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       qs ? `/github/prs?${qs}` : '/github/prs',
       'GET /workspaces/:workspace/github/prs',
-      { mode: 'rest' },
+      { mode: 'rest', ...(query?.signal ? { signal: query.signal } : {}) },
     );
   }
 
@@ -9796,26 +9834,38 @@ export class WorkspaceDaemonClient {
     );
   }
 
+  private githubQuery(base: string, cwd?: string, sessionId?: string): string {
+    const q = new URLSearchParams();
+    if (cwd != null) q.set('cwd', cwd);
+    if (sessionId != null) q.set('sessionId', sessionId);
+    return String(q) ? `${base}?${q}` : base;
+  }
+
   workspaceGitHubCreatePullRequest(
     opts: {
       title: string;
       body?: string;
       base?: string;
       head?: string;
+      draft?: boolean;
     },
     cwd?: string,
     sessionId?: string,
   ): Promise<DaemonGitHubPullRequestCreateResult> {
-    const params = new URLSearchParams();
-    if (cwd != null) params.set('cwd', cwd);
-    if (sessionId != null) params.set('sessionId', sessionId);
-    const query = params.toString();
-    const suffix = `/github/prs/create${query ? `?${query}` : ''}`;
     return this.client.workspaceJsonRequest<DaemonGitHubPullRequestCreateResult>(
       this.workspaceSelector,
-      suffix,
+      this.githubQuery('/github/prs/create', cwd, sessionId),
       'POST /workspaces/:workspace/github/prs/create',
       { method: 'POST', body: opts, mode: 'rest' },
+    );
+  }
+
+  workspaceGitHubPullRequestTemplate(cwd?: string, sessionId?: string) {
+    return this.client.workspaceJsonRequest<DaemonGitHubPullRequestTemplate>(
+      this.workspaceSelector,
+      this.githubQuery('/github/pr-template', cwd, sessionId),
+      'GET /workspaces/:workspace/github/pr-template',
+      { mode: 'rest' },
     );
   }
 
@@ -10374,6 +10424,22 @@ export class WorkspaceDaemonClient {
 
   dismissSessionPrReview(...args: DaemonSessionPrArgs['dismissReview']) {
     return dismissPrReview(this.client, this.workspaceSelector, ...args);
+  }
+
+  getSessionPrMergeInfo(...args: DaemonSessionPrArgs['mergeInfo']) {
+    return getPrMergeInfo(this.client, this.workspaceSelector, ...args);
+  }
+
+  mergeSessionPr(...args: DaemonSessionPrArgs['merge']) {
+    return mergePr(this.client, this.workspaceSelector, ...args);
+  }
+
+  enableSessionPrAutoMerge(...args: DaemonSessionPrArgs['enableAutoMerge']) {
+    return enablePrAutoMerge(this.client, this.workspaceSelector, ...args);
+  }
+
+  disableSessionPrAutoMerge(...args: DaemonSessionPrArgs['disableAutoMerge']) {
+    return disablePrAutoMerge(this.client, this.workspaceSelector, ...args);
   }
 
   listSessionGroups(): Promise<DaemonSessionGroupCatalog> {

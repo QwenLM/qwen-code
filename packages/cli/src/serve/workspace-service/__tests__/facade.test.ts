@@ -123,17 +123,17 @@ import {
 import {
   resetHomeEnvBootstrapForTesting,
   SETTINGS_DIRECTORY_NAME,
-} from '../../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import {
   onTrustedFoldersChanged,
   resetTrustedFoldersForTesting,
   TRUSTED_FOLDERS_FILENAME,
   TrustLevel,
-} from '../../../config/trustedFolders.js';
+} from '@qwen-code/settings/config/trustedFolders.js';
 import {
   evaluateDaemonWorkspaceTrust,
   readDaemonTrustPolicySnapshot,
-} from '../../../config/daemon-trust-policy.js';
+} from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import {
   WorkspacePermissionRulesSessionRequiredError,
   WorkspaceTrustGrantIneffectiveError,

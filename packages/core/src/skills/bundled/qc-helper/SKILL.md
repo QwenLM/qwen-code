@@ -79,6 +79,11 @@ Use this index to locate the right document for the user's question. Load only t
 | Topic                             | Doc Path                          |
 | --------------------------------- | --------------------------------- |
 | qwen serve (daemon mode overview) | `docs/qwen-serve.md`              |
+| Run and manage the daemon         | `docs/qwen-serve-manage.md`       |
+| Access and security               | `docs/qwen-serve-security.md`     |
+| Sessions and workspaces           | `docs/qwen-serve-sessions.md`     |
+| Channels under the daemon         | `docs/qwen-serve-channels.md`     |
+| Configuration and runtime MCP     | `docs/qwen-serve-config.md`       |
 | Phone and tablet access (PWA)     | `docs/qwen-serve-mobile.md`       |
 | Phone access over a private VPN   | `docs/qwen-serve-remote.md`       |
 | Local launch templates            | `docs/qwen-serve-deploy-local.md` |
