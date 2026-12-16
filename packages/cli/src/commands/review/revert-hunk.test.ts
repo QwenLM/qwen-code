@@ -42,10 +42,10 @@ import { parseDiff } from './lib/diff-plan.js';
 import {
   writeStdoutLineSafe,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   ignoreBrokenPipe: vi.fn(),
   writeStdoutLine: vi.fn(),
   writeStdoutLineSafe: vi.fn(),

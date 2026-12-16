@@ -29,7 +29,7 @@ import {
 } from '@qwen-code/qwen-code-core/models/model-catalog-refresh.js';
 import { BWRAP_MIGRATION_MESSAGE } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { randomBytes } from 'node:crypto';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { parseSandboxImageName } from '@qwen-code/serve/support/utils/sandboxImageName.js';
 import { isContainerPathWithinWorkdir } from '@qwen-code/serve/support/utils/sandbox-path.js';
 import { parseSandboxMountSpec } from '@qwen-code/serve/support/utils/sandboxMounts.js';

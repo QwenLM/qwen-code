@@ -628,6 +628,19 @@ describe('HookEventHandler', () => {
       expect(input).not.toHaveProperty('source_id');
     });
 
+    it('should pass the custom session title as session_title', async () => {
+      Object.assign(mockConfig, {
+        getChatRecordingService: () => ({
+          getCurrentCustomTitle: () => 'Named',
+          getCurrentTitleSource: () => 'manual',
+        }),
+      });
+
+      const input = await captureInput(fireStartup);
+
+      expect(input).toMatchObject({ session_title: 'Named' });
+    });
+
     it('should use default permission mode when not provided', () =>
       expectInput(
         () =>

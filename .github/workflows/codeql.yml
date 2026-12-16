@@ -34,6 +34,10 @@ jobs:
             name: 'harness'
             category: 'harness'
             timeout: 120
+          - language: 'javascript'
+            name: 'web-shell'
+            category: 'web-shell'
+            timeout: 90
           - language: 'java'
             timeout: 30
             sourceroot: 'packages/sdk-java'
@@ -49,18 +53,20 @@ jobs:
     #
     # Re-measure the caps as the trees grow — they are moving targets. On
     # 2026-11-25 (run 45538479759), `CodeQL (javascript)` extracted 9,527 files
-    # (1.12 GiB relations) and finished 89/89 queries in 109.4m. After importing
-    # `packages/harness` (#18314) and `packages/qwen` (#18351), 2026-11-26 (run
-    # 45747471864) jumped +46% to 13,930 files and 2026-12-11 (run 48704528644)
-    # reached 14,749 files (1.48 GiB relations), cancelling at 180m with 77/89
-    # queries done across 16 consecutive nights (#18408). Splitting
-    # `packages/harness` and its sole consumer `packages/qwen` (~4,558 extracted
-    # files) into their own `javascript` leg via `config` (`paths`/`paths-ignore`,
-    # not `source-root`, so SARIF URIs stay repo-root-relative) brings the
-    # primary leg back to ~10k files. Keeping `config` off the matrix entry
-    # preserves `computeAutomationID`'s default category on the primary leg
-    # (Security tab continuity). Both buildless Java legs grew from 4m40s to
-    # 6.5-11.7m and hit the 15m cap when `depgraph-maven-plugin` retried slow
+    # (1.12 GiB relations) and finished 89/89 queries in 109.4m. Splitting
+    # `packages/harness` and `packages/qwen` (~4,558 extracted files, 12-17m
+    # measured) into their own `javascript` leg (#18408) brought the primary leg
+    # back to 10,585 files (1.29 GiB relations, 150.5m on 2026-12-13). Within
+    # three days it grew +1,155 files to 11,740 (1.38 GiB relations) and
+    # cancelled at 180m with 88/89 queries done on 2026-12-16 (run 49707838365,
+    # #20857); `packages/web-shell` alone accounted for 2,590 extracted files
+    # (+535 in those three days). Splitting `packages/web-shell` into its own
+    # `javascript` leg via `config` (`paths`/`paths-ignore`, not `source-root`,
+    # so SARIF URIs stay repo-root-relative) brings the primary leg back to
+    # ~9,150 files (below the 9,527-file / 109.4m baseline). Keeping `config`
+    # off the matrix entry preserves `computeAutomationID`'s default category on
+    # the primary leg (Security tab continuity). Both buildless Java legs take
+    # 6.5-11.7m normally and hit 15m when `depgraph-maven-plugin` retried slow
     # Maven Central responses (2026-11-27, 2026-12-03), so their cap is 30m.
     timeout-minutes: '${{ matrix.timeout }}'
     steps:
@@ -85,7 +91,7 @@ jobs:
           # hashes every matrix key into the default category when `category` is
           # unset, so adding a matrix key would fork the primary JS category in
           # the Security tab.
-          config: "${{ matrix.language == 'javascript' && (matrix.name == 'harness' && 'paths: [packages/harness, packages/qwen]' || 'paths-ignore: [packages/harness, packages/qwen]') || '' }}"
+          config: "${{ matrix.language == 'javascript' && ((matrix.name == 'harness' && 'paths: [packages/harness, packages/qwen]') || (matrix.name == 'web-shell' && 'paths: [packages/web-shell]') || 'paths-ignore: [packages/harness, packages/qwen, packages/web-shell]') || '' }}"
           # Parallel `javascript` legs on `main` share the TRAP cache key
           # (`codeql-trap-1-<cli>-<language>-<sha>`, without `category`), so
           # concurrent uploads collide on `saveCache`; scheduled/manual runs on
