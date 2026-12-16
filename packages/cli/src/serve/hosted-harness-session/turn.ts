@@ -857,13 +857,15 @@ export async function executeHostedTurn(
             message: { role: type === 'assistant' ? 'model' : 'user', parts },
             ...identity,
           });
+        const wakeIngest = () => session.eventIngests?.get(promptId)?.wake();
         const deltas = new HostedTextDeltaStream(
           session.managed,
           promptId,
-          () => session.eventIngests?.get(promptId)?.wake(),
+          wakeIngest,
           ephemeralDeltasEnabled
             ? ensureHostedPromptDeltaBuffer(session, promptId)
             : undefined,
+          wakeIngest,
         );
         const commit = async (
           type: 'assistant' | 'tool_result',

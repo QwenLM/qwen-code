@@ -331,14 +331,7 @@ export class ManagedExtensionCache {
     if (sameFingerprint(this.verifiedArchives.get(digest), fp)) {
       return fp;
     }
-    const hash = createHash('sha256');
-    for await (const chunk of createReadStream(archive)) hash.update(chunk);
-    if (hash.digest('hex') !== digest) {
-      this.verifiedArchives.delete(digest);
-      this.verifiedTemplates.delete(digest);
-      throw new Error('Cached package archive digest mismatch.');
-    }
-    await this.validateArchive(archive);
+    await this.hashAndValidateArchive(archive, digest);
     const after = await this.statArchive(archive);
     if (!after || !sameFingerprint(fp, after)) {
       throw new Error('Cached package archive changed during verification.');
@@ -543,38 +536,96 @@ export class ManagedExtensionCache {
     return hash.digest('hex');
   }
 
-  private async validateArchive(file: string): Promise<void> {
+  private async hashAndValidateArchive(
+    file: string,
+    expectedDigest: string,
+  ): Promise<void> {
+    const stream = createReadStream(file);
+    const iterator = stream[Symbol.asyncIterator]();
+    const hash = createHash('sha256');
+    let eof = false;
+    const nextChunk = async (): Promise<Uint8Array | undefined> => {
+      if (eof) return undefined;
+      const step = await iterator.next();
+      if (step.done) {
+        eof = true;
+        return undefined;
+      }
+      const bytes =
+        typeof step.value === 'string' ? Buffer.from(step.value) : step.value;
+      hash.update(bytes);
+      return bytes;
+    };
+    const source = async function* (): AsyncGenerator<Uint8Array> {
+      while (true) {
+        const bytes = await nextChunk();
+        if (!bytes) return;
+        yield bytes;
+      }
+    };
+    let tarError: unknown;
+    try {
+      await tar.t({
+        input: source(),
+        strict: true,
+        onEntry: this.createArchiveEntryValidator(),
+      });
+    } catch (error) {
+      tarError = error;
+    }
+    try {
+      while (!eof) {
+        await nextChunk();
+      }
+    } finally {
+      stream.destroy();
+    }
+    if (hash.digest('hex') !== expectedDigest) {
+      this.verifiedArchives.delete(expectedDigest);
+      this.verifiedTemplates.delete(expectedDigest);
+      throw new Error('Cached package archive digest mismatch.');
+    }
+    if (tarError !== undefined) {
+      throw tarError;
+    }
+  }
+
+  private createArchiveEntryValidator(): (entry: tar.ReadEntry) => void {
     let count = 0;
     let bytes = 0;
     let pathBytes = 0;
     const seen = new Set<string>();
+    return (entry) => {
+      const normalized = path.posix.normalize(entry.path).replace(/\/$/u, '');
+      count++;
+      bytes += entry.size;
+      pathBytes += Buffer.byteLength(entry.path);
+      if (
+        !['File', 'Directory', 'OldFile', 'ContiguousFile'].includes(
+          entry.type,
+        ) ||
+        entry.path.includes('\\') ||
+        entry.path.includes('\0') ||
+        path.posix.isAbsolute(entry.path) ||
+        /^[a-zA-Z]:/u.test(entry.path) ||
+        normalized === '..' ||
+        normalized.startsWith('../') ||
+        seen.has(normalized) ||
+        count > MAX_ARCHIVE_ENTRIES ||
+        bytes > MAX_ARCHIVE_EXPANDED_BYTES ||
+        pathBytes > MAX_ARCHIVE_PATH_BYTES
+      ) {
+        throw new Error('Unsafe package archive.');
+      }
+      seen.add(normalized);
+    };
+  }
+
+  private async validateArchive(file: string): Promise<void> {
     await tar.t({
       file,
       strict: true,
-      onEntry(entry) {
-        const normalized = path.posix.normalize(entry.path).replace(/\/$/u, '');
-        count++;
-        bytes += entry.size;
-        pathBytes += Buffer.byteLength(entry.path);
-        if (
-          !['File', 'Directory', 'OldFile', 'ContiguousFile'].includes(
-            entry.type,
-          ) ||
-          entry.path.includes('\\') ||
-          entry.path.includes('\0') ||
-          path.posix.isAbsolute(entry.path) ||
-          /^[a-zA-Z]:/u.test(entry.path) ||
-          normalized === '..' ||
-          normalized.startsWith('../') ||
-          seen.has(normalized) ||
-          count > MAX_ARCHIVE_ENTRIES ||
-          bytes > MAX_ARCHIVE_EXPANDED_BYTES ||
-          pathBytes > MAX_ARCHIVE_PATH_BYTES
-        ) {
-          throw new Error('Unsafe package archive.');
-        }
-        seen.add(normalized);
-      },
+      onEntry: this.createArchiveEntryValidator(),
     });
   }
 

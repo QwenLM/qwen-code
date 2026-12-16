@@ -3741,12 +3741,14 @@ class ManagedSessionStoreHttpClient {
         const contended =
           error instanceof ManagedSessionStoreHttpError &&
           error.status === 503 &&
-          error.remoteCode === 'tenant_guard_contended';
+          (error.remoteCode === 'tenant_guard_contended' ||
+            error.remoteCode === 'deliverable_upload_busy');
         if (contended && deadline - Date.now() > 250) {
+          const delayMs = Math.min(250 * Math.min(attempt, 4), 1000);
           debugLogger.debug(
-            `Managed Session Store POST ${routePath} attempt ${attempt} found the tenant guard contended; retrying.`,
+            `Managed Session Store POST ${routePath} attempt ${attempt} returned 503 ${error.remoteCode}; retrying in ${delayMs}ms.`,
           );
-          await sleepAbortable(250, request.signal);
+          await sleepAbortable(delayMs, request.signal);
           if (request.signal?.aborted) throw error;
           continue;
         }

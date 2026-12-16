@@ -134,6 +134,7 @@ export class WorkspaceActivations {
     boot: ManagedContextBoot,
     installations: ManagedContextInstallations,
     executor: ManagedToolExecutor,
+    onRelease?: (sessionId: string) => Promise<void> | void,
   ): void {
     app.post(
       WORKSPACE_ACTIVATION_ROUTE.path,
@@ -224,6 +225,9 @@ export class WorkspaceActivations {
           }
         }
         this.sessions.set(sessionId, active);
+        if (!active && onRelease) {
+          await onRelease(sessionId);
+        }
         res.json({
           ...request,
           runtimeInstanceId: boot.runtimeInstanceId,

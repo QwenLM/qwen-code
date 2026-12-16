@@ -113,12 +113,12 @@ public final class ExternalWorkspaceMaterializationStore {
                             String.class, ManagedSchemaKeys.identity(physical), tenant,
                             registeredAliasId, registration.storageKind(), revision,
                             registration.mountRoot()).size() != 1
-                    || !jdbc.queryForList("SELECT workspace_id FROM ma_workspace WHERE tenant_id = ?"
-                            + " AND (workspace_id = ? OR storage_id = ?)", tenant,
+                    || !jdbc.queryForList("SELECT 1 FROM ma_workspace WHERE tenant_id = ?"
+                            + " AND (workspace_id = ? OR storage_id = ?) LIMIT 1", tenant,
                             registeredAliasId, registeredAliasId).isEmpty()
-                    || !jdbc.queryForList("SELECT binding_id FROM ma_runtime_binding"
+                    || !jdbc.queryForList("SELECT 1 FROM ma_runtime_binding"
                             + " WHERE (tenant_id = ? AND storage_id = ?)"
-                            + " OR (tenant_id = ? AND (workspace_id = ? OR storage_id = ?))",
+                            + " OR (tenant_id = ? AND (workspace_id = ? OR storage_id = ?)) LIMIT 1",
                             tenant, registeredAliasId, tenant,
                             registeredAliasId, registeredAliasId).isEmpty()) {
                 throw conflict("external_workspace_conflict");

@@ -335,6 +335,23 @@ public class ExternalStorageRegistrationTest {
     }
 
     @Test
+    public void registrationUsesAliasPathHashWithoutScanningRegistrationJson() {
+        var trace = new StoreLockTrace(jdbc.getDataSource());
+        var tracedStore = new ExternalStorageRegistrationStore(new ManagedSchemaJdbcTemplate(trace), manager);
+        tracedStore.registerExternalStorage("tenant", "key",
+                registration("provider", "volume", "workspace", "/aliases/indexed"));
+        String storedHash = jdbc.queryForObject(
+                "SELECT alias_path_hash FROM ma_storage WHERE tenant_id = ? AND storage_id = ?",
+                String.class, "tenant", "workspace");
+        assertThat(storedHash).hasSize(64).matches("[0-9a-f]{64}");
+        assertThat(trace.events().stream()
+                .map(StoreLockTrace.Event::sql)
+                .filter(sql -> sql != null))
+                .anySatisfy(sql -> assertThat(sql).contains("alias_path_hash"))
+                .noneMatch(sql -> sql.contains("SELECT registration_json FROM ma_storage"));
+    }
+
+    @Test
     public void anUnreadableRegistrationIsRetryableInsteadOfPermanent() {
         store.registerExternalStorage("tenant", "key",
                 registration("provider", "volume", "workspace", "/aliases/one"));

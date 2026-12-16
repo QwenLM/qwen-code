@@ -387,6 +387,9 @@ export function registerManagedContextRoutes(
     throw new Error('Private CSI file profile requires its dedicated worker.');
   const installations = new ManagedContextInstallations(boot);
   let extensionRuntime: ManagedExtensionRuntime | undefined;
+  let releaseExtensionSession:
+    | ((sessionId: string) => Promise<void>)
+    | undefined;
   let extensionToolSet:
     | ((
         reference: Parameters<ManagedToolSetResolver>[0],
@@ -1101,7 +1104,19 @@ export function registerManagedContextRoutes(
         mcp.installSessionDefinitions(sessionId, manifests.mcpManifest);
         hooks.installSessionManifest(sessionId, manifests.hookManifest);
       },
+      onSuperseded: (sessionId, operationIds, removedAssetRoots) => {
+        for (const operationId of operationIds) {
+          staged.delete(`${sessionId}\0${operationId}`);
+        }
+        for (const assetRoot of removedAssetRoots) {
+          hydrated.delete(assetRoot);
+        }
+      },
     });
+    releaseExtensionSession = async (sessionId) => {
+      contexts.delete(sessionId);
+      await extensionRuntime?.releaseSession(sessionId);
+    };
     executor.attachExtensionLifecycle({
       mode: extensionConfiguration.mode,
       drain: async () => {
@@ -1316,7 +1331,15 @@ export function registerManagedContextRoutes(
     );
   }
 
-  activations.register(app, boot, installations, executor);
+  activations.register(
+    app,
+    boot,
+    installations,
+    executor,
+    async (sessionId) => {
+      await releaseExtensionSession?.(sessionId);
+    },
+  );
   registerManagedRuntimeToolRoutes(app, boot, executor);
   registerManagedRuntimeToolV4Routes(app, boot, executor);
   if (publisher) {

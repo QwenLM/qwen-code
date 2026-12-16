@@ -352,17 +352,26 @@ public class JdbcExtensionPackageRepository implements ExtensionPackageRepositor
     }
 
     private Operation existingOperation(String tenant, String actor, String workspace, String operationId, String digest, Access access) {
-        var rows = jdbc.queryForList("SELECT request_digest FROM ma_extension_operation"
-                        + " WHERE tenant_id = ? AND workspace_id = ? AND operation_id = ?",
-                String.class, tenant, workspace, operationId);
+        record ExistingRow(String actorId, String requestDigest, Operation operation) { }
+        var rows = jdbc.query("SELECT actor_id, request_digest, extension_id, operation_kind, state, revision, package_digest"
+                        + " FROM ma_extension_operation WHERE tenant_id = ? AND workspace_id = ? AND operation_id = ?",
+                (row, index) -> new ExistingRow(row.getString(1), row.getString(2),
+                        new Operation(operationId, row.getString(3), row.getString(4), row.getString(5),
+                                row.getLong(6), row.getString(7))),
+                tenant, workspace, operationId);
         if (rows.isEmpty()) {
             return null;
         }
-        if (!digest.equals(rows.getFirst())) {
+        ExistingRow existing = rows.getFirst();
+        if (!digest.equals(existing.requestDigest())) {
             throw new ManagedAgentException(409, "idempotency_conflict",
                     "The extension operation key was used for another request.");
         }
-        return operation(tenant, actor, workspace, operationId, access);
+        access.require(false);
+        if (!actor.equals(existing.actorId())) {
+            throw missing();
+        }
+        return existing.operation();
     }
 
     private void insertOperation(String tenant, String actor, String workspace, String operationId, String extensionId,

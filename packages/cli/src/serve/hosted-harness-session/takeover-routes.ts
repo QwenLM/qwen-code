@@ -470,13 +470,16 @@ export function registerHostedTakeoverRoutes({
                 },
                 ...identity,
               });
+            const wakeIngest = () =>
+              session.eventIngests?.get(promptId)?.wake();
             const deltas = new HostedTextDeltaStream(
               session.managed,
               promptId,
-              () => session.eventIngests?.get(promptId)?.wake(),
+              wakeIngest,
               session.stores?.supportsEphemeralTextDeltas?.() === true
                 ? ensureHostedPromptDeltaBuffer(session, promptId)
                 : undefined,
+              wakeIngest,
             );
             const commit = async (
               type: 'assistant' | 'tool_result',

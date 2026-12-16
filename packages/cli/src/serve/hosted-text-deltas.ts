@@ -47,6 +47,7 @@ export class HostedTextDeltaStream {
     private readonly turnId: string,
     private readonly onFirstDelta?: () => void,
     private readonly ephemeralBuffer?: HostedPromptDeltaBuffer,
+    private readonly onDelta?: () => void,
   ) {}
 
   bindMessageId(messageId: string): void {
@@ -355,6 +356,7 @@ export class HostedTextDeltaStream {
         else this.hasPublishedText = true;
         this.firstSequence ??= Math.max(1, anchorSequence);
         if (isFirst) this.onFirstDelta?.();
+        this.onDelta?.();
         return;
       }
       if (
@@ -407,5 +409,6 @@ export class HostedTextDeltaStream {
     // restarted attempt publishes through `retract()`.
     this.firstSequence ??= receipt.firstSequence;
     if (isFirst) this.onFirstDelta?.();
+    this.onDelta?.();
   }
 }

@@ -140,6 +140,11 @@ export interface ManagedExtensionRuntimeDependencies {
     packages: readonly ManagedRuntimeExtensionPackage[],
     command: ManagedExtensionApplyCommand,
   ) => Promise<void>;
+  readonly onSuperseded?: (
+    sessionId: string,
+    operationIds: readonly string[],
+    removedAssetRoots: readonly string[],
+  ) => void;
 }
 
 export class ManagedExtensionRuntime {
@@ -631,10 +636,112 @@ export class ManagedExtensionRuntime {
       await atomicWriteJSON(this.statePath(sessionId), prepared.command, {
         mode: 0o600,
       });
+      const previousActive = this.active.get(sessionId);
       this.active.set(sessionId, prepared);
       await fs.rm(this.pendingPath(sessionId));
+      await this.reclaimSuperseded(sessionId, operationId, previousActive);
       return this.state(prepared.command);
     });
+  }
+
+  async releaseSession(sessionId: string): Promise<void> {
+    if (!sessionId || this.busy.has(sessionId)) {
+      return;
+    }
+    this.busy.add(sessionId);
+    try {
+      const previousActive = this.active.get(sessionId);
+      this.active.delete(sessionId);
+      const owner = this.sessionOwners.get(sessionId);
+      this.sessionOwners.delete(sessionId);
+      if (owner && this.ownerSessions.get(owner) === sessionId) {
+        this.ownerSessions.delete(owner);
+      }
+      const stateFile = this.statePath(sessionId);
+      await fs.rm(stateFile, { force: true }).catch(() => undefined);
+      await fs
+        .rm(this.pendingPath(sessionId), { force: true })
+        .catch(() => undefined);
+      const sessionsDir = path.dirname(stateFile);
+      const opPrefix = `${path.basename(stateFile)}.`;
+      const entries = await fs.readdir(sessionsDir).catch(() => []);
+      for (const entry of entries) {
+        if (entry.startsWith(opPrefix) && entry.endsWith('.prepared')) {
+          await fs
+            .rm(path.join(sessionsDir, entry), { force: true })
+            .catch(() => undefined);
+        }
+      }
+      await this.reclaimSuperseded(sessionId, undefined, previousActive);
+    } finally {
+      this.busy.delete(sessionId);
+    }
+  }
+
+  private referencedAssetRoots(): Set<string> {
+    const roots = new Set<string>();
+    for (const entry of this.active.values()) {
+      for (const pkg of entry.packages) roots.add(pkg.assetRoot);
+    }
+    for (const entry of this.prepared.values()) {
+      for (const pkg of entry.packages) roots.add(pkg.assetRoot);
+    }
+    return roots;
+  }
+
+  private async reclaimSuperseded(
+    sessionId: string,
+    keepOperationId: string | undefined,
+    previousActive: Prepared | undefined,
+  ): Promise<void> {
+    const prefix = `${sessionId}\0`;
+    const keepKey =
+      keepOperationId === undefined
+        ? undefined
+        : this.preparedKey(sessionId, keepOperationId);
+    const removedOps: string[] = [];
+    const candidateRoots = new Set<string>();
+    if (previousActive) {
+      for (const pkg of previousActive.packages) {
+        candidateRoots.add(pkg.assetRoot);
+      }
+    }
+    for (const [key, entry] of [...this.prepared.entries()]) {
+      if (!key.startsWith(prefix) || key === keepKey) continue;
+      this.prepared.delete(key);
+      this.environments.delete(key);
+      removedOps.push(entry.command.operationId);
+      for (const pkg of entry.packages) {
+        candidateRoots.add(pkg.assetRoot);
+      }
+      if (keepOperationId === undefined) {
+        await fs
+          .rm(this.operationPath(sessionId, entry.command.operationId), {
+            force: true,
+          })
+          .catch(() => undefined);
+      }
+    }
+    for (const key of [...this.environments.keys()]) {
+      if (key.startsWith(prefix) && key !== keepKey) {
+        this.environments.delete(key);
+      }
+    }
+    const referenced = this.referencedAssetRoots();
+    const removedRoots: string[] = [];
+    for (const assetRoot of candidateRoots) {
+      if (referenced.has(assetRoot)) continue;
+      removedRoots.push(assetRoot);
+      await Promise.all([
+        fs
+          .rm(assetRoot, { recursive: true, force: true })
+          .catch(() => undefined),
+        fs.rm(`${assetRoot}.integrity`, { force: true }).catch(() => undefined),
+      ]);
+    }
+    if (removedOps.length > 0 || removedRoots.length > 0) {
+      this.dependencies.onSuperseded?.(sessionId, removedOps, removedRoots);
+    }
   }
 
   async getToolContext(

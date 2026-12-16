@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.Pendi
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.RelayRow;
 import com.alibaba.qwen.code.managedagent.repository.ChildWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -92,6 +93,12 @@ public class ChildResultRelay {
     private final ChildWorkspaceService childWorkspaces;
     private final Supplier<Long> clock;
     private final String owner = "child-relay-" + UUID.randomUUID();
+    private volatile ManagedAgentSettings settings;
+
+    @Autowired(required = false)
+    public void configureSettings(ManagedAgentSettings settings) {
+        this.settings = settings;
+    }
 
     @Autowired
     public ChildResultRelay(ChildResultRelayStore relayStore,
@@ -128,6 +135,12 @@ public class ChildResultRelay {
             "${qwen.managed-agent.child-relay.scan-delay:2s}")
     public void scan() {
         if (broker == null) {
+            return;
+        }
+        ManagedAgentSettings current = settings;
+        if (current != null && current.getHarness() != null
+                && !current.getHarness().isWorkspaceChildAgentsEnabled()
+                && !current.admitsExternalPackageChildAgents()) {
             return;
         }
         for (PendingChild pending : relayStore

@@ -360,38 +360,57 @@ final class AgentEventJournal {
     // derived again as the rebuilt Items will name them.
     void reassignIdentity(String tenantId, String sessionId,
             long fromSequence) {
-        List<EventRecord> events =
-                jdbc.query(
-                        "SELECT " + ManagedSchemaProjection.PUBLIC_EVENT.columns() + " FROM ma_public_event WHERE stream_kind = 'SESSION' AND stream_id"
-                            + " = '' AND tenant_id = ? AND session_id = ? AND sequence_id >= ?"
-                            + " ORDER BY sequence_id ASC",
-                        eventMapper,
-                        tenantId,
-                        sessionId,
-                        fromSequence - 1);
+        final int pageSize = 500;
+        long cursor = fromSequence - 1;
         Identity previous = null;
-        for (EventRecord event : events) {
-            if (event.sequence() < fromSequence) {
-                previous = new Identity(event.type(), event.itemId(),
-                        event.contentPartId());
-                continue;
+        while (true) {
+            List<EventRecord> events =
+                    jdbc.query(
+                            "SELECT " + ManagedSchemaProjection.PUBLIC_EVENT.columns()
+                                    + " FROM ma_public_event WHERE stream_kind = 'SESSION' AND stream_id"
+                                    + " = '' AND tenant_id = ? AND session_id = ? AND sequence_id >= ?"
+                                    + " ORDER BY sequence_id ASC LIMIT ?",
+                            eventMapper,
+                            tenantId,
+                            sessionId,
+                            cursor,
+                            pageSize);
+            if (events.isEmpty()) {
+                break;
             }
-            Identity identity = EventIdentity.of(event.type(),
-                    event.turnId(), event.sequence(), event.data(), previous);
-            if (!Objects.equals(identity.itemId(), event.itemId())
-                    || !Objects.equals(identity.contentPartId(),
-                            event.contentPartId())) {
-                jdbc.update(
+            List<Object[]> updates = new ArrayList<>();
+            for (EventRecord event : events) {
+                if (event.sequence() < fromSequence) {
+                    previous = new Identity(event.type(), event.itemId(),
+                            event.contentPartId());
+                    continue;
+                }
+                Identity identity = EventIdentity.of(event.type(),
+                        event.turnId(), event.sequence(), event.data(), previous);
+                if (!Objects.equals(identity.itemId(), event.itemId())
+                        || !Objects.equals(identity.contentPartId(),
+                                event.contentPartId())) {
+                    updates.add(new Object[] {
+                            identity.itemId(),
+                            identity.contentPartId(),
+                            tenantId,
+                            sessionId,
+                            event.sequence()
+                    });
+                }
+                previous = identity;
+            }
+            if (!updates.isEmpty()) {
+                jdbc.batchUpdate(
                         "UPDATE ma_public_event SET item_id = ?, content_part_id = ? WHERE"
-                            + " tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION' AND"
-                            + " stream_id = '' AND sequence_id = ?",
-                        identity.itemId(),
-                        identity.contentPartId(),
-                        tenantId,
-                        sessionId,
-                        event.sequence());
+                                + " tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION' AND"
+                                + " stream_id = '' AND sequence_id = ?",
+                        updates);
             }
-            previous = identity;
+            if (events.size() < pageSize) {
+                break;
+            }
+            cursor = events.getLast().sequence() + 1;
         }
     }
 

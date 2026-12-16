@@ -779,4 +779,50 @@ describe('content-only component degradation', () => {
     expect(warmed[0]!.digest).toBe(archive.digest);
     expect(warmed[0]!.directory).toContain(archive.digest);
   });
+
+  it('reclaims disk clones and persisted receipts when releaseSession runs after admission closes', async () => {
+    let admitted = true;
+    const superseded: Array<{
+      sessionId: string;
+      ops: readonly string[];
+      roots: readonly string[];
+    }> = [];
+    const deps: ManagedExtensionRuntimeDependencies = {
+      ...dependencies(),
+      admitted: async () => admitted,
+      onSuperseded: (sessionId, ops, roots) => {
+        superseded.push({ sessionId, ops, roots });
+      },
+    };
+    const runtime = new ManagedExtensionRuntime(deps);
+    const archive = await packageArchive('release-cleanup');
+    await runtime.cache.upload(archive.digest, Readable.from(archive.bytes));
+    const op1 = {
+      ...command(),
+      extensions: [
+        {
+          extensionId: 'release-cleanup',
+          packageRevision: 1,
+          packageDigest: archive.digest,
+        },
+      ],
+    };
+    await runtime.prepare('sess-rel', op1);
+    await runtime.activate('sess-rel', op1.operationId);
+
+    // Simulate WorkspaceActivations marking session inactive BEFORE invoking onRelease.
+    admitted = false;
+    await expect(runtime.releaseSession('sess-rel')).resolves.toBeUndefined();
+
+    expect(superseded).toHaveLength(1);
+    expect(superseded[0]!.sessionId).toBe('sess-rel');
+    expect(superseded[0]!.ops).toContain(op1.operationId);
+    expect(superseded[0]!.roots.length).toBeGreaterThan(0);
+    for (const root of superseded[0]!.roots) {
+      await expect(fs.access(root)).rejects.toThrow();
+    }
+    const sessionsDir = path.join(deps.directory, 'sessions');
+    const remaining = await fs.readdir(sessionsDir).catch(() => []);
+    expect(remaining).toEqual([]);
+  });
 });

@@ -23,6 +23,8 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -192,6 +194,9 @@ public final class WorkspaceUserShellService {
         return out.toByteArray();
     }
 
+    private static final ExecutorService BODY_READ_EXECUTOR = Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("managed-user-shell-read-", 0).factory());
+
     static byte[] readBounded(InputStream in, int limit, Duration deadline) throws IOException {
         CompletableFuture<byte[]> read = CompletableFuture.supplyAsync(() -> {
             try {
@@ -199,10 +204,12 @@ public final class WorkspaceUserShellService {
             } catch (IOException error) {
                 throw new CompletionException(error);
             }
-        });
+        }, BODY_READ_EXECUTOR);
         try {
             return read.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
+            read.cancel(true);
+            closeQuietly(in);
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted while reading the worker response", interrupted);
         } catch (ExecutionException error) {
@@ -212,6 +219,8 @@ public final class WorkspaceUserShellService {
             }
             throw new IOException("Failed to read the worker response", cause);
         } catch (TimeoutException timeout) {
+            read.cancel(true);
+            closeQuietly(in);
             throw new IOException("Timed out reading the worker response", timeout);
         }
     }

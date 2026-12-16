@@ -429,6 +429,13 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         coordinator.configureExtensions(packages);
     }
 
+    @Override
+    public void recordPrewarmedDigests(
+            com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord binding,
+            java.util.Collection<String> digests) {
+        coordinator.recordPrewarmedDigests(binding, digests);
+    }
+
     public void configureTracer(ManagedTracer tracer) {
         ManagedTracer resolved = tracer == null ? ManagedTracer.NOOP : tracer;
         for (HttpRuntimeTransport transport : httpTransports) {

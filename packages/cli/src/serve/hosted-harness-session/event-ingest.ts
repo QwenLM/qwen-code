@@ -254,8 +254,10 @@ export function startHostedEventIngest(options: {
     wakePending = false;
     let nextDelayMs = intervalMs;
     let failed = false;
+    let continueImmediately = false;
     inFlight = (async () => {
       const { events, through, sentDeltaThrough, hasMore } = await batch();
+      continueImmediately = hasMore;
       const blocked =
         !hasMore &&
         through === authority.committedSequence &&
@@ -300,7 +302,7 @@ export function startHostedEventIngest(options: {
       })
       .finally(() => {
         inFlight = undefined;
-        const immediate = wakePending && !failed;
+        const immediate = (wakePending || continueImmediately) && !failed;
         wakePending = false;
         schedule(immediate ? 0 : nextDelayMs);
       });

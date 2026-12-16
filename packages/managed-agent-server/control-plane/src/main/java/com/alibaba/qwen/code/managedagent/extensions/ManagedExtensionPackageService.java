@@ -83,15 +83,20 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
     private static final int MAX_COMPILED_CACHE_ENTRIES = 64;
     private static final long MAX_COMPILED_CACHE_TOTAL_BYTES = 64L * 1024 * 1024;
     private static final long MAX_COMPILED_CACHE_ENTRY_BYTES = 16L * 1024 * 1024;
+    private static final long COMPILED_CACHE_TTL_NANOS = TimeUnit.MINUTES.toNanos(10);
     private static final int MAX_INLINE_IMPORT_SOURCE_BYTES = 256 * 1024;
 
     private record CompiledSourceKey(
             String providerId, String kind, String sourceDigest, String targetPlatform, String targetArch, String capabilityDigest) {
     }
 
-    private record CompiledSourceArtifact(byte[] descriptorJson, byte[] archiveBytes) {
+    private record CompiledSourceArtifact(byte[] descriptorJson, byte[] archiveBytes, long cachedAtNanos) {
         long totalBytes() {
             return (long) descriptorJson.length + archiveBytes.length;
+        }
+
+        boolean isExpired(long nowNanos) {
+            return nowNanos - cachedAtNanos > COMPILED_CACHE_TTL_NANOS;
         }
     }
 
@@ -339,6 +344,11 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         decodeImportMetadata(encode(new ManagedExtensionPackages.ImportMetadata(command.reference().kind(), command.target(), "0".repeat(64), 1, null)));
         String requestDigest = DigestUtils.sha256Hex(encode(command));
         String operationId = operationId(tenant, actor, workspace, sessionDefault ? "skill-default" : "source-import", key);
+        Operation prior = repository.findOperation(tenant, actor, workspace, operationId, requestDigest,
+                write -> requireAccess(tenant, actor, workspace, true));
+        if (prior != null && "settled".equals(prior.state())) {
+            return sourceResult(tenant, workspace, prior);
+        }
         repository.prepareSourceImport(tenant, actor, workspace, operationId, requestDigest, command,
                 write -> requireAccess(tenant, actor, workspace, write));
         Operation recorded = repository.findOperation(tenant, actor, workspace, operationId, requestDigest,
@@ -462,8 +472,15 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         if (key == null) {
             return null;
         }
+        long now = System.nanoTime();
         synchronized (compiledSourceCacheLock) {
-            return compiledSourceCache.get(key);
+            CompiledSourceArtifact cached = compiledSourceCache.get(key);
+            if (cached != null && cached.isExpired(now)) {
+                compiledSourceCache.remove(key);
+                compiledSourceCacheBytes -= cached.totalBytes();
+                return null;
+            }
+            return cached;
         }
     }
 
@@ -595,7 +612,8 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
                 return null;
             }
             byte[] descriptorBytes = json.writeValueAsBytes(descriptor);
-            var artifact = new CompiledSourceArtifact(descriptorBytes, archiveBytes);
+            long now = System.nanoTime();
+            var artifact = new CompiledSourceArtifact(descriptorBytes, archiveBytes, now);
             long size = artifact.totalBytes();
             if (size > MAX_COMPILED_CACHE_ENTRY_BYTES) {
                 return null;
@@ -603,7 +621,11 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
             synchronized (compiledSourceCacheLock) {
                 var existing = compiledSourceCache.get(key);
                 if (existing != null) {
-                    return existing;
+                    if (!existing.isExpired(now)) {
+                        return existing;
+                    }
+                    compiledSourceCache.remove(key);
+                    compiledSourceCacheBytes -= existing.totalBytes();
                 }
                 var entries = compiledSourceCache.entrySet().iterator();
                 while (entries.hasNext() && (compiledSourceCache.size() >= MAX_COMPILED_CACHE_ENTRIES

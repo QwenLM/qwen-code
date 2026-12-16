@@ -167,9 +167,21 @@ public final class SessionResourceCollectionCollector {
             }
             if (!outcome.deliverableObjects().isEmpty()) {
                 for (DeliverableObject item : outcome.deliverableObjects()) {
-                    boolean deleted = Boolean.TRUE.equals(transactions.execute(
-                            status -> deleteDeliverableRowWithObject(claim, item)));
-                    if (!deleted) {
+                    DeliverableDeleteStep step = transactions.execute(
+                            status -> prepareDeliverableObjectDelete(claim, item));
+                    if (step == null || step == DeliverableDeleteStep.BLOCKED) {
+                        defer(claim);
+                        return false;
+                    }
+                    if (step == DeliverableDeleteStep.ALREADY_DELETED) {
+                        continue;
+                    }
+                    // Delete uncopied object bytes outside any JDBC transaction / row locks.
+                    // If this fails transiently, the row stays intact for the next GC retry.
+                    objects.deleteIfPresent(item.objectKey());
+                    boolean canContinue = Boolean.TRUE.equals(transactions.execute(
+                            status -> completeDeliverableObjectDelete(claim, item)));
+                    if (!canContinue) {
                         defer(claim);
                         return false;
                     }
@@ -594,9 +606,55 @@ public final class SessionResourceCollectionCollector {
                 false, List.copyOf(withObjects));
     }
 
-    private Boolean deleteDeliverableRowWithObject(Claim claim, DeliverableObject item) {
+    private enum DeliverableDeleteStep { READY, ALREADY_DELETED, BLOCKED }
+
+    private DeliverableDeleteStep prepareDeliverableObjectDelete(Claim claim, DeliverableObject item) {
         var head = ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(
                 jdbc, claim.tenant(), claim.session());
+        var rows = jdbc.query(
+                "SELECT " + ManagedSchemaProjection.OPERATION.columns()
+                        + ", claim_until AS claim_until_epoch FROM ma_operation"
+                        + " WHERE operation_ref = ? AND operation_kind = 'SESSION_RESOURCE_GC' FOR UPDATE",
+                (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
+                operationKey(claim.tenant(), claim.scope()));
+        if (rows.isEmpty()) {
+            return DeliverableDeleteStep.BLOCKED;
+        }
+        var row = rows.getFirst();
+        long now = ToolPublicationRetentionStore.now(jdbc);
+        if ("SUCCEEDED".equals(row.get("state"))
+                || !owner.equals(row.get("claim_owner"))
+                || ToolPublicationRetentionStore.number(row, "claim_generation")
+                        != claim.generation()
+                || (row.get("claim_until") == null
+                        || ((Number) row.get("claim_until_epoch")).longValue() <= now)
+                || blocker(claim.tenant(), claim.session(), now, head) != null
+                || recoveryInFlight(claim.tenant(), claim.session(), true)) {
+            return DeliverableDeleteStep.BLOCKED;
+        }
+        List<String> present = jdbc.queryForList(
+                "SELECT object_key FROM ma_session_deliverable WHERE tenant_id = ?"
+                        + " AND session_id = ? AND deliverable_id = ? AND object_key = ?"
+                        + " FOR UPDATE",
+                String.class, claim.tenant(), claim.session(),
+                item.deliverableId(), item.objectKey());
+        jdbc.update(
+                "UPDATE ma_operation SET claim_until = ?, gmt_modified = ?"
+                        + " WHERE operation_ref = ? AND claim_generation = ?",
+                now + CLAIM_MILLIS, now, operationKey(claim.tenant(), claim.scope()),
+                claim.generation());
+        return present.isEmpty() ? DeliverableDeleteStep.ALREADY_DELETED : DeliverableDeleteStep.READY;
+    }
+
+    private Boolean completeDeliverableObjectDelete(Claim claim, DeliverableObject item) {
+        var head = ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(
+                jdbc, claim.tenant(), claim.session());
+        // Bytes were already deleted from object storage; always remove the row matching object_key
+        // so no row can remain pointing to deleted bytes even if recovery started concurrently.
+        jdbc.update(
+                "DELETE FROM ma_session_deliverable WHERE tenant_id = ?"
+                        + " AND session_id = ? AND deliverable_id = ? AND object_key = ?",
+                claim.tenant(), claim.session(), item.deliverableId(), item.objectKey());
         var rows = jdbc.query(
                 "SELECT " + ManagedSchemaProjection.OPERATION.columns()
                         + ", claim_until AS claim_until_epoch FROM ma_operation"
@@ -617,21 +675,6 @@ public final class SessionResourceCollectionCollector {
                 || blocker(claim.tenant(), claim.session(), now, head) != null
                 || recoveryInFlight(claim.tenant(), claim.session(), true)) {
             return false;
-        }
-        // Delete uncopied object bytes only inside the guarded transaction after
-        // blocker and recoveryInFlight(FOR UPDATE) pass, right before deleting the row.
-        List<String> present = jdbc.queryForList(
-                "SELECT object_key FROM ma_session_deliverable WHERE tenant_id = ?"
-                        + " AND session_id = ? AND deliverable_id = ? AND object_key = ?"
-                        + " FOR UPDATE",
-                String.class, claim.tenant(), claim.session(),
-                item.deliverableId(), item.objectKey());
-        if (!present.isEmpty()) {
-            objects.deleteIfPresent(item.objectKey());
-            jdbc.update(
-                    "DELETE FROM ma_session_deliverable WHERE tenant_id = ?"
-                            + " AND session_id = ? AND deliverable_id = ? AND object_key = ?",
-                    claim.tenant(), claim.session(), item.deliverableId(), item.objectKey());
         }
         jdbc.update(
                 "UPDATE ma_operation SET claim_until = ?, gmt_modified = ?"

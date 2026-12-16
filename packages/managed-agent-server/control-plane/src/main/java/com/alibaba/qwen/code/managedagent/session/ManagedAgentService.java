@@ -2021,7 +2021,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         return AgentStateStore.HARNESS_ACTION_PARKED.equals(turn.errorCode()) ? null : turn.errorCode();
     }
 
-    PublicEvent publicEvent(EventRecord event) {
+    public PublicEvent publicEvent(EventRecord event) {
         return new PublicEvent(event.schemaVersion(),
                 event.projectionVersion(), event.sequence(), event.eventId(),
                 event.sessionId(), event.turnId(), event.itemId(),

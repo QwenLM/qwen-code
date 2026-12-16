@@ -115,7 +115,8 @@ public class JdbcSessionResourceObjects {
                 bytes.length, text(row.get("sha256")), bytes);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
+    @Transactional(transactionManager = "managedAgentTransactionManager",
+            isolation = Isolation.READ_COMMITTED)
     public Allocation allocate(String tenantId, String sessionId, AllocateRequest request) {
         ManagedAgentSettings.SessionResources config = config();
         JournalStoreRows.validateStableId(request.resourceId(), "resourceId", 256);

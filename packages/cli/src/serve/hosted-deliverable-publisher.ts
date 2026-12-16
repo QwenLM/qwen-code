@@ -726,14 +726,44 @@ export class HostedDeliverablePublisher {
         return;
       }
 
-      const stream = this.createChunkStream(first, signal);
-      await this.store.uploadDeliverableContent({
-        deliverableId: saved.id,
-        body: stream,
-        expectedRevision: saved.revision,
-        mimeType: effectiveMimeType,
-        signal,
-      });
+      const streamMaxAttempts = 5;
+      for (let attempt = 1; ; attempt++) {
+        const stream = this.createChunkStream(first, signal);
+        try {
+          await this.store.uploadDeliverableContent({
+            deliverableId: saved.id,
+            body: stream,
+            expectedRevision: saved.revision,
+            mimeType: effectiveMimeType,
+            signal,
+          });
+          break;
+        } catch (uploadError) {
+          void stream.cancel().catch(() => undefined);
+          const retryable503 =
+            !signal?.aborted &&
+            attempt < streamMaxAttempts &&
+            uploadError instanceof ManagedSessionStoreHttpError &&
+            uploadError.status === 503 &&
+            (uploadError.remoteCode === 'tenant_guard_contended' ||
+              uploadError.remoteCode === 'deliverable_upload_busy');
+          if (!retryable503) {
+            throw uploadError;
+          }
+          const delayMs = Math.min(250 * attempt, 1000);
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(signal?.reason ?? new Error('Aborted'));
+            };
+            const timer = setTimeout(() => {
+              signal?.removeEventListener('abort', onAbort);
+              resolve();
+            }, delayMs);
+            signal?.addEventListener('abort', onAbort, { once: true });
+          });
+        }
+      }
     } catch (cause) {
       if (signal?.aborted) return;
       if (cause instanceof ManagedSessionStoreHttpError) {
