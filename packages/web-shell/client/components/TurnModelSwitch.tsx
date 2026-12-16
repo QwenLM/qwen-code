@@ -22,6 +22,7 @@ const PROVIDER_MODEL_ERROR_PATTERNS = [
   /\binsufficient\s+quota\b/,
   /\bquota exceeded\b/,
   /\byou (?:have )?exceeded your (?:current )?quota\b/,
+  /\b(?:engine|server)\s+(?:is\s+)?(?:currently\s+)?overloaded\b/,
   /(?:^|[\s:.(])(?:(?:got\s+)?status(?:\s+code)?|http(?:\s+error)?|api\s*error|error)\s*:?\s*(?:401|402|403|404|429)\b/,
   /^\s*(?:401|402|403|404|429)\b/,
 ];

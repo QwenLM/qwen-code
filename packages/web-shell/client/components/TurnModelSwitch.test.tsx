@@ -5,25 +5,39 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { getRetryableTurnError } from '../utils/promptAdmission';
 import { SessionRecoveryBanner } from './SessionRecoveryBanner';
-import { isModelTurnError, TurnModelSwitch } from './TurnModelSwitch';
+import {
+  isModelTurnError,
+  TurnModelSwitch,
+  withModelRetry,
+} from './TurnModelSwitch';
 import { buildRecoveryModels } from './recoveryModels';
 
 const state = vi.hoisted(() => ({
   current: true,
+  sessionId: 'a',
+  currentModel: 'alpha',
   resume: vi.fn(),
   recovery: {
-    kind: 'interrupted_prompt' as const,
+    kind: 'interrupted_prompt',
     canContinue: true,
     cancellationConfirmationId: 'cancel-a',
+  } as {
+    kind:
+      | 'interrupted_prompt'
+      | 'interrupted_turn'
+      | 'degraded_history'
+      | 'clean';
+    canContinue: boolean;
+    cancellationConfirmationId?: string;
   },
 }));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => ({
     status: 'connected',
-    sessionId: 'a',
+    sessionId: state.sessionId,
     clientId: 'tab',
-    currentModel: 'alpha',
-    context: { sessionId: 'a', recovery: state.recovery },
+    currentModel: state.currentModel,
+    context: { sessionId: state.sessionId, recovery: state.recovery },
   }),
   useDaemonSessionOwnerGuard: () => ({
     capture: () => ({ isCurrent: () => state.current }),
@@ -99,6 +113,22 @@ it('only offers model retry for recognized turn failures', () => {
       text: 'got status: 404 Not Found',
     }),
   ).toBe(true);
+  expect(
+    isModelTurnError({
+      ...error,
+      code: '-32603',
+      text: 'provider request failed',
+      data: { subscriptionQuota: { remaining: 0 } },
+    }),
+  ).toBe(true);
+  expect(
+    isModelTurnError({
+      ...error,
+      code: '-32603',
+      text: 'provider request failed',
+      data: { subscriptionQuota: null },
+    }),
+  ).toBe(false);
   for (const text of [
     'Error: 429 Too Many Requests',
     'Request failed with status code 404 Not Found',
@@ -108,6 +138,9 @@ it('only offers model retry for recognized turn failures', () => {
     'You have exceeded your current quota',
     'quota exceeded',
     'insufficient quota',
+    'Rate limit reached',
+    'The engine is currently overloaded',
+    'Server currently overloaded',
     'terminated (cause: UND_ERR_SOCKET: other side closed)',
   ]) {
     expect(isModelTurnError({ ...error, code: '-32603', text })).toBe(true);
@@ -118,6 +151,7 @@ it('only offers model retry for recognized turn failures', () => {
     'file not found',
     'tool failed: unauthorized',
     'tool failed: request failed with status: 429',
+    'tool failed: engine is currently overloaded',
     'tool error: 429',
     'mcp error: 401',
     'script error: 404',
@@ -136,6 +170,19 @@ it('only offers model retry for recognized turn failures', () => {
     }),
   ).toBe(false);
 });
+it('wraps only recognized model turn errors with the recovery selector', () => {
+  const tail = <span data-tail />;
+  const recovery = {
+    client: {} as never,
+    models: [],
+    lock: { current: false },
+  };
+  expect(
+    withModelRetry(tail, { ...error, source: 'tool' }, recovery, vi.fn()),
+  ).toBe(tail);
+  expect(withModelRetry(tail, undefined, recovery, vi.fn())).toBe(tail);
+  expect(withModelRetry(tail, error, undefined, vi.fn())).toBe(tail);
+});
 it('builds recovery models only when enabled and ignores refresh failures', async () => {
   const client = {} as Parameters<typeof buildRecoveryModels>[1];
   const lock = { current: false };
@@ -143,8 +190,11 @@ it('builds recovery models only when enabled and ignores refresh failures', asyn
   expect(buildRecoveryModels(false, client, [], lock, ok)).toBeUndefined();
   buildRecoveryModels(true, client, [], lock, ok)?.refreshContext?.();
   expect(ok).toHaveBeenCalledOnce();
-  const failed = vi.fn().mockRejectedValue(new Error('unavailable'));
+  const rejected = Promise.reject(new Error('unavailable'));
+  const catchSpy = vi.spyOn(rejected, 'catch');
+  const failed = vi.fn().mockReturnValueOnce(rejected);
   buildRecoveryModels(true, client, [], lock, failed)?.refreshContext?.();
+  expect(catchSpy).toHaveBeenCalledOnce();
   await Promise.resolve();
   expect(failed).toHaveBeenCalledOnce();
 });
@@ -161,6 +211,12 @@ it('preserves the original error only through hidden model status', () => {
     getRetryableTurnError([error, { ...status, source: 'tool' }]),
   ).toBeUndefined();
   expect(
+    getRetryableTurnError([
+      error,
+      { ...status, source: 'model_switch_summary', text: 'Other' },
+    ]),
+  ).toBe(error);
+  expect(
     getRetryableTurnError([error, { ...status, text: 'Other' }]),
   ).toBeUndefined();
 });
@@ -176,17 +232,26 @@ describe('session-only recovery', () => {
     activeWorkState: 'idle' as 'active' | 'idle' | 'unknown' | 'unsupported',
     hasTurnError: true,
   };
-  const fresh = {
+  type IdleStatus = typeof idle & {
+    backgroundTurn?: {
+      turnId: string;
+      taskId: string;
+      kind: 'agent';
+      startedAt: number;
+    };
+    pendingInteractionCount?: number;
+  };
+  const freshContext = () => ({
     v: 1 as const,
     sessionId: 'a',
     workspaceCwd: '/demo',
     state: { models: { currentModelId: 'beta(openai)' } },
-    recovery: state.recovery,
-  };
+    recovery: { ...state.recovery },
+  });
   const client = {
-    sessionStatus: vi.fn(async () => idle),
+    sessionStatus: vi.fn(async (): Promise<IdleStatus> => idle),
     setSessionModel: vi.fn(async () => ({})),
-    sessionContext: vi.fn(async () => fresh),
+    sessionContext: vi.fn(async () => freshContext()),
   };
   const retry = vi.fn();
   const refresh = vi.fn();
@@ -216,6 +281,20 @@ describe('session-only recovery', () => {
   }
   beforeEach(() => {
     state.current = true;
+    state.sessionId = 'a';
+    state.currentModel = 'alpha';
+    state.recovery.kind = 'interrupted_prompt';
+    state.recovery.canContinue = true;
+    state.recovery.cancellationConfirmationId = 'cancel-a';
+    lock.current = false;
+    client.sessionStatus.mockReset().mockImplementation(async () => idle);
+    client.setSessionModel.mockReset().mockResolvedValue({});
+    client.sessionContext
+      .mockReset()
+      .mockImplementation(async () => freshContext());
+    retry.mockReset();
+    refresh.mockReset();
+    state.resume.mockReset();
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     root = createRoot(document.body.appendChild(document.createElement('div')));
   });
@@ -303,10 +382,13 @@ describe('session-only recovery', () => {
         return {};
       });
     if (scenario === 'wrong session')
-      client.sessionContext.mockResolvedValueOnce({ ...fresh, sessionId: 'b' });
+      client.sessionContext.mockResolvedValueOnce({
+        ...freshContext(),
+        sessionId: 'b',
+      });
     if (scenario === 'pending' || scenario === 'wrong provider')
       client.sessionContext.mockResolvedValueOnce({
-        ...fresh,
+        ...freshContext(),
         state: {
           models: {
             currentModelId: scenario === 'pending' ? 'alpha' : 'beta(other)',
@@ -328,7 +410,7 @@ describe('session-only recovery', () => {
     const trigger = render(true);
     expect(trigger.textContent).toBe('换模型继续');
     client.sessionContext.mockResolvedValueOnce({
-      ...fresh,
+      ...freshContext(),
       recovery: { ...state.recovery, cancellationConfirmationId: 'other' },
     });
     await act(async () => trigger.click());
@@ -391,5 +473,153 @@ describe('session-only recovery', () => {
       await pending;
     });
     expect(lock.current).toBe(false);
+  });
+  it.each<[string, Partial<IdleStatus>]>([
+    ['a different status session', { sessionId: 'other' }],
+    [
+      'a background turn',
+      {
+        backgroundTurn: {
+          turnId: 'turn-1',
+          taskId: 'task-1',
+          kind: 'agent',
+          startedAt: 1,
+        },
+      },
+    ],
+    ['a pending interaction', { pendingInteractionCount: 1 }],
+    ['no turn error on retry', { hasTurnError: false }],
+  ])('blocks the switch on %s', async (_name, patch) => {
+    client.sessionStatus.mockResolvedValueOnce({ ...idle, ...patch });
+    const trigger = render();
+    await act(async () => trigger.click());
+    expect(client.setSessionModel).not.toHaveBeenCalled();
+    expect(retry).not.toHaveBeenCalled();
+  });
+  it('shows the busy alert when the switch fails', async () => {
+    client.setSessionModel.mockRejectedValueOnce(new Error('failed'));
+    const trigger = render();
+    await act(async () => trigger.click());
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      '当前会话暂时无法切换模型，请稍后重试。',
+    );
+    expect(retry).not.toHaveBeenCalled();
+  });
+  it('does not switch after the session changes during precheck', async () => {
+    let resolve!: (status: IdleStatus) => void;
+    client.sessionStatus.mockReturnValueOnce(
+      new Promise<IdleStatus>((done) => {
+        resolve = done;
+      }),
+    );
+    const trigger = render();
+    await act(async () => {
+      trigger.click();
+      await Promise.resolve();
+    });
+    expect(lock.current).toBe(true);
+    state.sessionId = 'b';
+    render();
+    await act(async () => {
+      resolve(idle);
+      await Promise.resolve();
+    });
+    expect(client.setSessionModel).not.toHaveBeenCalled();
+    expect(retry).not.toHaveBeenCalled();
+    expect(lock.current).toBe(false);
+  });
+  it('does not switch if the active model changes during precheck', async () => {
+    let resolve!: (status: IdleStatus) => void;
+    client.sessionStatus.mockReturnValueOnce(
+      new Promise<IdleStatus>((done) => {
+        resolve = done;
+      }),
+    );
+    const trigger = render();
+    await act(async () => {
+      trigger.click();
+      await Promise.resolve();
+    });
+    state.currentModel = 'gamma';
+    render();
+    await act(async () => {
+      resolve(idle);
+      await Promise.resolve();
+    });
+    expect(client.setSessionModel).not.toHaveBeenCalled();
+    expect(retry).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  });
+  it('does not recover if the active model changes during the switch', async () => {
+    let finish!: () => void;
+    client.setSessionModel.mockImplementationOnce(
+      () =>
+        new Promise<Record<string, never>>((resolve) => {
+          finish = () => resolve({});
+        }),
+    );
+    const trigger = render();
+    await act(async () => {
+      trigger.click();
+      await Promise.resolve();
+    });
+    expect(client.setSessionModel).toHaveBeenCalledOnce();
+    state.currentModel = 'gamma';
+    render();
+    await act(async () => {
+      finish();
+      await Promise.resolve();
+    });
+    expect(client.sessionContext).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  });
+  it.each<[string, Partial<typeof state.recovery>]>([
+    ['kind', { kind: 'interrupted_turn', canContinue: true }],
+    ['continuation', { kind: 'interrupted_prompt', canContinue: false }],
+  ])('does not continue when recovery %s changes', async (_name, recovery) => {
+    client.sessionContext.mockResolvedValueOnce({
+      ...freshContext(),
+      recovery: { ...state.recovery, ...recovery },
+    });
+    const trigger = render(true);
+    await act(async () => trigger.click());
+    expect(state.resume).not.toHaveBeenCalled();
+    expect(retry).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+  it('does not offer a switch for degraded history', () => {
+    state.recovery.kind = 'degraded_history';
+    state.recovery.canContinue = true;
+    act(() =>
+      root.render(
+        <I18nProvider language="zh-CN">
+          <SessionRecoveryBanner
+            recoveryModels={recoveryModels}
+            recoveryLock={lock}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(document.querySelector('[data-select]')).toBeNull();
+    expect(document.querySelector('[role="status"]')?.textContent).toContain(
+      '会话历史不完整',
+    );
+  });
+  it('offers no switch when the only model is already active', () => {
+    state.currentModel = 'beta(openai)';
+    act(() =>
+      root.render(
+        <I18nProvider language="zh-CN">
+          <TurnModelSwitch
+            {...recoveryModels}
+            action="retry"
+            onRecover={retry}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(document.querySelector('[data-select]')).toBeNull();
   });
 });

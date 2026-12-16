@@ -4779,6 +4779,24 @@ describe('ChatPane continuation errors', () => {
       }
     },
   );
+
+  it('omits switch model and continue in a stopped pane', () => {
+    connectionState.runtimeStopped = true;
+    connectionState.currentModel = 'alpha';
+    connectionState.models = [{ id: 'alpha' }, { id: 'beta' }];
+    connectionState.context = {
+      v: 1,
+      sessionId: 'sess-1',
+      workspaceCwd: '/w',
+      state: {},
+      recovery: { kind: 'interrupted_prompt', canContinue: true },
+    };
+    render({ onError: vi.fn() });
+    expect(testid('session-recovery-banner')).not.toBeNull();
+    expect(
+      document.querySelector('[aria-label="Switch model and continue"]'),
+    ).toBeNull();
+  });
 });
 
 it('requires an explicit resume for a stopped pane', async () => {
