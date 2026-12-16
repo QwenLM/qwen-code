@@ -38,6 +38,16 @@ function normalizeAllowances(
 
 const allowedProcessEnvAccesses = normalizeAllowances([
   [
+    'packages/cli/src/serve/hooks-management-contract.ts',
+    {
+      reason:
+        'The read-only hooks health probe resolves a bare executable name through the daemon host PATH to report a missing command. It never spawns the hook and reads no other environment key.',
+      accesses: {
+        'key:PATH': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/memory-import.ts',
     {
       reason:
@@ -748,6 +758,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_LIVE_DIAGNOSTICS': 2,
         'key:QWEN_LIVE_DIAGNOSTICS_DIR': 1,
       },
+    },
+  ],
+  [
+    'packages/cli/src/serve/daemon-identity.ts',
+    {
+      reason:
+        'Reading the recorded daemon process start time shells out to ps, which must parse dates in the C locale regardless of the operator locale. The child inherits the process environment with LC_ALL/LANG pinned, so the whole env is copied once; no workspace overlay applies to a process-identity probe.',
+      accesses: { whole: 1 },
     },
   ],
 ]);

@@ -9,6 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 import { cleanupOldToolResults } from './toolResultCleanup.js';
 
 const MS_PER_HOUR = 60 * 60 * 1000;
@@ -298,4 +299,95 @@ describe('cleanupOldToolResults', () => {
     expect(fs.existsSync(externalToolResults)).toBe(true);
     expect(fs.lstatSync(hashDir).isSymbolicLink()).toBe(true);
   });
+
+  it('counts expired files, bytes, and empty hash dirs in dryRun mode without deleting them', async () => {
+    const hashDir = path.join(globalTempDir, sha256('dryrun-hash-dir'));
+    const toolResultsDir = path.join(hashDir, 'tool-results');
+    fs.mkdirSync(toolResultsDir, { recursive: true });
+    const oldFile = path.join(toolResultsDir, 'call-1.txt');
+    fs.writeFileSync(oldFile, 'hello-world-bytes');
+    fs.utimesSync(oldFile, oldDate, oldDate);
+    fs.utimesSync(toolResultsDir, oldDate, oldDate);
+    fs.utimesSync(hashDir, oldDate, oldDate);
+
+    const preview = await cleanupOldToolResults(globalTempDir, MS_PER_DAY, {
+      dryRun: true,
+    });
+    expect(preview).toEqual({
+      filesDeleted: 1,
+      bytesFreed: Buffer.byteLength('hello-world-bytes'),
+      dirsRemoved: 1,
+      errors: 0,
+    });
+    expect(fs.existsSync(oldFile)).toBe(true);
+    expect(fs.existsSync(hashDir)).toBe(true);
+  });
+
+  it('reports an incomplete error when the temp root cannot be scanned (non-ENOENT)', async () => {
+    const blockedRoot = path.join(externalDir, 'not-a-dir');
+    fs.writeFileSync(blockedRoot, 'file');
+    const res = await cleanupOldToolResults(blockedRoot, MS_PER_DAY);
+    expect(res).toEqual({
+      filesDeleted: 0,
+      bytesFreed: 0,
+      dirsRemoved: 0,
+      errors: 1,
+      completed: false,
+    });
+  });
+});
+
+describe('cleanupOldToolResults subtree enumeration failures', () => {
+  let tempDir: string;
+
+  beforeEach(() => {
+    tempDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-tool-subtree-')),
+    );
+  });
+
+  afterEach(() => {
+    for (const entry of fs.readdirSync(tempDir)) {
+      const project = path.join(tempDir, entry);
+      try {
+        fs.chmodSync(project, 0o700);
+        const results = path.join(project, 'tool-results');
+        if (fs.existsSync(results)) fs.chmodSync(results, 0o700);
+      } catch {
+        // Best-effort restore so the temp tree can be removed.
+      }
+    }
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'reports an unreadable tool-results subtree instead of certifying zero',
+    async () => {
+      const project = path.join(tempDir, sha256('unreadable-results'));
+      const results = path.join(project, 'tool-results');
+      fs.mkdirSync(results, { recursive: true });
+      fs.writeFileSync(path.join(results, 'call_1.txt'), 'x');
+      fs.chmodSync(results, 0o000);
+      const res = await cleanupOldToolResults(tempDir, MS_PER_DAY);
+      expect(res.filesDeleted).toBe(0);
+      expect(res.errors).toBeGreaterThan(0);
+      expect(res.completed).toBe(false);
+      fs.chmodSync(results, 0o700);
+      const after = await cleanupOldToolResults(tempDir, MS_PER_DAY);
+      expect(after.completed).toBeUndefined();
+    },
+  );
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'reports an unreadable project directory (legacy-output door) as an error',
+    async () => {
+      const project = path.join(tempDir, sha256('unreadable-project'));
+      fs.mkdirSync(path.join(project, 'tool-results'), { recursive: true });
+      fs.chmodSync(project, 0o000);
+      const res = await cleanupOldToolResults(tempDir, MS_PER_DAY);
+      expect(res.filesDeleted).toBe(0);
+      expect(res.errors).toBeGreaterThan(0);
+      fs.chmodSync(project, 0o700);
+    },
+  );
 });

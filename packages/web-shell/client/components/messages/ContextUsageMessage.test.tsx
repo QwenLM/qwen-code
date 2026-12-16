@@ -314,13 +314,57 @@ describe('ContextUsageMessage', () => {
     status.usage.builtinTools = [{ name: 'read_file', tokens: 10 }];
     const container = render(status, true);
     const advanced = container.querySelector('details')!;
-    expect(advanced.open).toBe(false);
+    expect(advanced.open).toBe(true);
     const category = advanced.querySelector('details')!;
+    expect(category.open).toBe(false);
     expect(category.querySelector('summary')?.textContent).toContain(
-      '10 (10.0%)',
+      '10 (16.7%)',
     );
     expect(category.textContent).toContain('read_file');
     expect(container.textContent?.match(/Built-in tools/g)).toHaveLength(1);
+  });
+
+  it('sorts estimates without normalizing them or counting cached tokens twice', () => {
+    const status = makeStatus(95, false);
+    status.usage.breakdown.cachedTokens = 70;
+    status.usage.breakdown.messages = 100;
+    const panel = render(status, true);
+    expect(panel.textContent).toContain('Until auto-compression 0');
+    expect(panel.textContent).toContain('Cached prefix 70');
+    expect(
+      panel.querySelector('details [class*="row"]')?.textContent?.trim(),
+    ).toBe('Messages 100');
+    expect(panel.querySelector('details')?.textContent).not.toContain('%');
+    expect(
+      panel.querySelectorAll<HTMLElement>('[class*="bar"]')[1].style.width,
+    ).toBe('20%');
+    expect(
+      panel.querySelector<HTMLElement>('[class*="bar"]')?.style.width,
+    ).toBe('100%');
+    expect(
+      panel.querySelector<HTMLElement>('[class*="threshold"]')?.style
+        .insetInlineEnd,
+    ).toBe('10%');
+  });
+
+  it('only groups unambiguous server__name MCP names in the panel', () => {
+    const status = makeStatus(60, false);
+    status.usage.showDetails = true;
+    status.usage.breakdown.mcpTools = 8;
+    status.usage.mcpTools = [
+      'git__list',
+      'git__read',
+      'mcp__x__list',
+      'mcp_search',
+    ].map((name) => ({ name, tokens: 2 }));
+    const neutral = { usage: status.usage };
+    const panel = render(neutral, true);
+    expect(
+      panel.querySelector('details details details summary')?.textContent,
+    ).toContain('git · 4');
+    expect(panel.textContent).toContain('mcp__x__list');
+    expect(panel.textContent).toContain('mcp_search');
+    expect(render(neutral).textContent).toContain('git__list');
   });
 
   it('labels historical readings and lets a detailed snapshot request current context', () => {
@@ -368,6 +412,13 @@ describe('ContextUsageMessage', () => {
       expect(buffer.style.width).toBe('10%');
       expect(buffer.style.background).toBe('var(--warning-color)');
 
+      if (compact) {
+        expect(container.textContent).toContain('Until auto-compression 30');
+        expect(container.textContent).not.toContain('Remaining');
+        expect(container.textContent).not.toContain('Autocompact buffer');
+        expect(container.textContent?.match(/60\.0%/g)).toHaveLength(1);
+        return;
+      }
       // The meter order and the legend order must agree.
       const labels = Array.from(
         container.querySelectorAll('[class*="row"] [class*="label"]'),
@@ -473,7 +524,7 @@ describe('ContextUsageMessage', () => {
       const group = container.querySelector('details details')!;
       expect(group.open).toBe(!compact);
       expect(group.querySelector('summary')?.textContent).toBe(
-        'Built-in tools 10 (10.0%)',
+        compact ? 'Built-in tools 10 (16.7%)' : 'Built-in tools 10 (10.0%)',
       );
       expect(container.querySelector('[title]')?.getAttribute('title')).toBe(
         longName,
@@ -570,6 +621,42 @@ describe('ContextUsageMessage', () => {
     expect(onOpenMemoryFile).toHaveBeenCalledWith(
       status.usage.instructionFiles![0],
     );
+  });
+
+  it('splits directories and filenames for POSIX and Windows paths', () => {
+    const status = makeStatus(60, false);
+    status.usage.showDetails = true;
+    status.usage.breakdown.memoryFiles = 6;
+    status.usage.memoryFiles = [
+      {
+        path: '/workspace/docs/QWEN.md',
+        tokens: 3,
+        absolutePath: '/workspace/docs/QWEN.md',
+      },
+      {
+        path: 'C:\\Users\\x\\QWEN.md',
+        tokens: 3,
+        absolutePath: 'C:\\Users\\x\\QWEN.md',
+      },
+    ];
+    const container = render(status, true, undefined, 'en', vi.fn());
+    for (const [path, directory] of [
+      ['/workspace/docs/QWEN.md', '/workspace/docs/'],
+      ['C:\\Users\\x\\QWEN.md', 'C:\\Users\\x\\'],
+    ] as const) {
+      const button = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((candidate) => candidate.title === path);
+      expect(button).toBeDefined();
+      expect(button!.getAttribute('title')).toBe(path);
+      expect(button!.getAttribute('aria-label')).toBe(path);
+      expect(button!.querySelector('[class*="directory"]')?.textContent).toBe(
+        directory,
+      );
+      expect(button!.querySelector('[class*="filename"]')?.textContent).toBe(
+        'QWEN.md',
+      );
+    }
   });
 
   it('keeps context file rows non-interactive when no opener is provided', () => {

@@ -5078,7 +5078,8 @@ export class SessionService {
               record.subtype !== 'session_source' &&
               record.subtype !== 'session_execution_engine' &&
               record.subtype !== 'session_model' &&
-              record.subtype !== 'session_approval_mode'
+              record.subtype !== 'session_approval_mode' &&
+              record.subtype !== 'session_automatic_memory'
             );
           })
         ) {

@@ -2061,3 +2061,30 @@ describe('serve tokenQr resolution', () => {
     expect(mockRunQwenServe.mock.calls[0]?.[0]).not.toHaveProperty('tokenQr');
   });
 });
+
+describe('serve startup malformed workspace settings', () => {
+  afterEach(async () => {
+    await assertNoLateSharedMockCalls();
+  });
+
+  it('keeps malformed workspace settings intact', async () => {
+    const workspace = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'serve-malformed-'),
+    );
+    const settingsPath = path.join(workspace, '.qwen', 'settings.json');
+    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+    const malformed = '{"tools": {';
+    fs.writeFileSync(settingsPath, malformed, 'utf8');
+    mockRunQwenServe.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4170/',
+      webShellMounted: false,
+    });
+    try {
+      await startServeHandlerWithArgs(`--no-web --workspace ${workspace}`);
+      expect(fs.readFileSync(settingsPath, 'utf8')).toBe(malformed);
+      expect(fs.existsSync(`${settingsPath}.corrupted`)).toBe(false);
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+});
