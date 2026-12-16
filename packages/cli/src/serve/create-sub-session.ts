@@ -67,7 +67,10 @@ import {
   createWorktreeSession,
   readWorktreeSessionStrict,
 } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import { extractWorktreeFromPath } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import {
+  extractWorktreeFromPath,
+  InvalidWorktreeRootError,
+} from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import {
   createWorktreeSessionMarkerExclusive,
   GitWorktreeService,
@@ -2158,14 +2161,26 @@ export function createSubSessionLauncher(
       );
       if (recordedCwd !== undefined) {
         let recordedInWorktree = false;
+        let invalidWorktreeRoot = false;
         const resolvedBound = resolve(boundWorkspace);
         const resolvedRecorded = resolve(recordedCwd);
         if (resolvedRecorded !== resolvedBound) {
           try {
-            let worktreePath: string | undefined =
-              extractWorktreeFromPath(recordedCwd, worktreeRoot, boundWorkspace)
-                ?.worktreePath ??
-              extractWorktreeFromPath(recordedCwd, worktreeRoot)?.worktreePath;
+            let worktreePath: string | undefined;
+            try {
+              worktreePath =
+                extractWorktreeFromPath(
+                  recordedCwd,
+                  worktreeRoot,
+                  boundWorkspace,
+                )?.worktreePath ??
+                extractWorktreeFromPath(recordedCwd, worktreeRoot)
+                  ?.worktreePath;
+            } catch (error) {
+              if (!(error instanceof InvalidWorktreeRootError)) throw error;
+              invalidWorktreeRoot = true;
+            }
+            let recordedInSubmodule = false;
             if (!worktreePath) {
               let cursor = resolvedRecorded;
               while (true) {
@@ -2180,6 +2195,13 @@ export function createSubSessionLauncher(
                       /(?:^|[\\/])worktrees[\\/][^\\/]+$/.test(gitdir)
                     ) {
                       worktreePath = cursor;
+                      break;
+                    }
+                    if (
+                      gitdir &&
+                      /(?:^|[\\/])modules[\\/][^\\/]+$/.test(gitdir)
+                    ) {
+                      recordedInSubmodule = true;
                       break;
                     }
                   }
@@ -2202,12 +2224,19 @@ export function createSubSessionLauncher(
                   !isAbsolute(rel));
               recordedInWorktree =
                 resolvedWorktree !== resolvedBound && !boundInsideWorktree;
+            } else if (invalidWorktreeRoot && !recordedInSubmodule) {
+              recordedInWorktree = true;
             }
           } catch {
             recordedInWorktree = true;
           }
         }
         if (recordedInWorktree) {
+          if (invalidWorktreeRoot) {
+            throw new InvalidWorktreeRootError(
+              'The workspace worktree.root setting is invalid or unreadable. Fix it before sending a follow-up. The follow-up was not sent to the main workspace.',
+            );
+          }
           throw new Error(
             'The destination worktree state is missing or invalid. Open the destination session or inspect its worktree sidecar, then retry. The follow-up was not sent to the main workspace.',
           );

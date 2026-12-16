@@ -3049,18 +3049,14 @@ async function loadOptionalWorkspaceWorktreeRoot(
   workspaceCwd: string,
   environment: Readonly<NodeJS.ProcessEnv>,
   workspaceTrusted: boolean,
-): Promise<string | undefined> {
-  const { readWorkspaceWorktreeRoot } = await import(
+): Promise<string> {
+  const { resolveWorkspaceWorktreeRootSetting } = await import(
     './server/worktree-root.js'
   );
-  try {
-    return readWorkspaceWorktreeRoot(workspaceCwd, {
-      environment,
-      workspaceTrusted,
-    }).normalized;
-  } catch {
-    return undefined;
-  }
+  return resolveWorkspaceWorktreeRootSetting(workspaceCwd, {
+    environment,
+    workspaceTrusted,
+  });
 }
 
 let brokenPipeGuardInstalled = false;
