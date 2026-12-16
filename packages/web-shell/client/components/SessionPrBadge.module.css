@@ -63,17 +63,18 @@
   color: var(--foreground);
 }
 
-.sessionPrBadgeCompact
+.sessionPrBadgeWatchIconOnly
   .watchSignal:not([data-autofix-pr-badge-state='needsHuman'])
   > span {
   display: none;
 }
 
-.sessionPrBadgeCompact .watchSignal {
+.sessionPrBadgeWatchIconOnly .watchSignal {
   color: var(--muted-foreground);
 }
 
-.sessionPrBadgeCompact .watchSignal[data-autofix-pr-badge-state='fixing'] {
+.sessionPrBadgeWatchIconOnly
+  .watchSignal[data-autofix-pr-badge-state='fixing'] {
   color: var(--agent-blue-500);
 }
 

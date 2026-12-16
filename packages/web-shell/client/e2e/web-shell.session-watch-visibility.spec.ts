@@ -21,6 +21,7 @@ for (const mobile of [false, true]) {
       const observedAt = new Date().toISOString();
       const url = 'https://github.com/example/repo/pull/12345';
       const watchingUrl = 'https://github.com/example/repo/pull/12346';
+      const fixingUrl = 'https://github.com/example/repo/pull/12347';
       const scenario = createWebShellDaemonScenario({
         workspaceCwd,
         sessionId,
@@ -34,6 +35,15 @@ for (const mobile of [false, true]) {
             hasActivePrompt: false,
             updatedAt: observedAt,
             prs: [{ number: 12346, url: watchingUrl, state: 'open' }],
+          },
+          {
+            sessionId: 'fixing-session',
+            workspaceCwd,
+            displayName: 'Fix the sidebar layout with a long branch title',
+            clientCount: 1,
+            hasActivePrompt: false,
+            updatedAt: observedAt,
+            prs: [{ number: 12347, url: fixingUrl, state: 'open' }],
           },
           {
             sessionId,
@@ -111,6 +121,20 @@ for (const mobile of [false, true]) {
                 needsHuman: [],
                 fix: null,
               },
+              {
+                pr: 12347,
+                repo: 'example/repo',
+                host: 'github.com',
+                url: fixingUrl,
+                session: 'fixing-session',
+                stopped: null,
+                ended: null,
+                checkedRecently: true,
+                lastCheck: observedAt,
+                watch: { every: 2, reply: true, instructions: '' },
+                needsHuman: [],
+                fix: { attempt: '0123456789ab', startedAt: null, fresh: true },
+              },
             ],
           },
         }),
@@ -160,6 +184,17 @@ for (const mobile of [false, true]) {
       await expect(badge).toHaveAccessibleName(/Watching/i);
       await expect(signal).toBeInViewport();
       expect((await signal.boundingBox())!.width).toBeLessThanOrEqual(13);
+      await expect(signal).toHaveCSS('color', 'oklch(0.708 0 0)');
+      const fixingBadge = page
+        .locator('aside [data-web-shell-pr-badge]:visible')
+        .filter({ hasText: '#12347' })
+        .first();
+      const fixingSignal = fixingBadge.locator(
+        '[data-autofix-pr-badge-state="fixing"]',
+      );
+      await expect(fixingSignal.locator('span')).toBeHidden();
+      expect((await fixingSignal.boundingBox())!.width).toBeLessThanOrEqual(13);
+      await expect(fixingSignal).toHaveCSS('color', 'rgb(103, 133, 255)');
       await expect(
         page
           .locator(`aside [data-web-shell-pr-badge] ${marker} span:visible`)
@@ -181,6 +216,186 @@ for (const mobile of [false, true]) {
     });
   });
 }
+
+test.describe('narrow touch sidebar watch action sheet', () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 320, height: 720 },
+  });
+
+  const variants: Array<{
+    status: string;
+    rowStatus: string;
+    actionLabel?: string;
+    checkedRecently?: boolean;
+    lastCheck?: string | null;
+    needsHuman?: Array<{ sha: string; at: string; text: string }>;
+    fix?: { attempt: string | null; startedAt: string | null; fresh: boolean };
+    failRefresh?: boolean;
+  }> = [
+    {
+      status: 'watching',
+      rowStatus: 'Watching',
+      actionLabel: 'Watching',
+      checkedRecently: true,
+      lastCheck: '2026-12-16T06:00:00Z',
+    },
+    {
+      status: 'fixing',
+      rowStatus: 'Fixing',
+      actionLabel: 'Fixing',
+      checkedRecently: true,
+      lastCheck: '2026-12-16T06:00:00Z',
+      fix: { attempt: '0123456789ab', startedAt: null, fresh: true },
+    },
+    {
+      status: 'retrying',
+      rowStatus: 'Retry due',
+      actionLabel: 'Retrying',
+      checkedRecently: true,
+      lastCheck: '2026-12-16T06:00:00Z',
+      fix: { attempt: null, startedAt: null, fresh: false },
+    },
+    {
+      status: 'needsHuman',
+      rowStatus: 'Human 2',
+      actionLabel: 'Needs you (2)',
+      checkedRecently: true,
+      lastCheck: '2026-12-16T06:00:00Z',
+      needsHuman: [1, 2].map((n) => ({
+        sha: 'a'.repeat(40),
+        at: '2026-12-16T06:00:00Z',
+        text: `Question ${n}`,
+      })),
+    },
+    {
+      status: 'overdue',
+      rowStatus: 'Overdue',
+      checkedRecently: false,
+      lastCheck: '2026-12-12T06:00:00Z',
+    },
+    {
+      status: 'pending',
+      rowStatus: 'First check',
+      checkedRecently: false,
+      lastCheck: null,
+    },
+    {
+      status: 'unknown',
+      rowStatus: 'Watch refresh failed; status may be stale',
+      failRefresh: true,
+    },
+  ];
+
+  for (const variant of variants) {
+    test(`reveals ${variant.status} status after tapping the compact badge @smoke`, async ({
+      page,
+      baseURL,
+    }) => {
+      const sessionId = `watch-${variant.status}`;
+      const workspaceCwd = '/tmp/session-watch';
+      const observedAt = '2026-12-16T06:00:00Z';
+      const url = 'https://github.com/example/repo/pull/12345';
+      const scenario = createWebShellDaemonScenario({
+        workspaceCwd,
+        sessionId,
+        displayName: `Watch ${variant.status}`,
+        sessions: [
+          {
+            sessionId,
+            workspaceCwd,
+            displayName: `Watch ${variant.status}`,
+            clientCount: 1,
+            hasActivePrompt: false,
+            updatedAt: observedAt,
+            prs: [{ number: 12345, url, state: 'open' }],
+          },
+        ],
+        capabilities: {
+          features: [
+            'session_events',
+            'session_source_metadata',
+            'workspace_session_live_state',
+            'workspace_session_metadata',
+            'workspace_qualified_rest_core',
+            'autofix_pr_watches',
+          ],
+        },
+      });
+      const daemon = await installMockDaemon(page, scenario, {
+        baseURL: String(baseURL),
+      });
+      await page.route('**/autofix-pr/watches', (route) =>
+        variant.failRefresh
+          ? route.fulfill({ status: 503, body: 'unavailable' })
+          : route.fulfill({
+              json: {
+                available: true,
+                root: workspaceCwd,
+                watches: [
+                  {
+                    pr: 12345,
+                    repo: 'example/repo',
+                    host: 'github.com',
+                    url,
+                    session: sessionId,
+                    stopped: null,
+                    ended: null,
+                    checkedRecently: variant.checkedRecently ?? true,
+                    lastCheck:
+                      variant.lastCheck === undefined
+                        ? observedAt
+                        : variant.lastCheck,
+                    watch: { every: 2, reply: true, instructions: '' },
+                    needsHuman: variant.needsHuman ?? [],
+                    fix: variant.fix ?? null,
+                  },
+                ],
+              },
+            }),
+      );
+      await page.goto(`/session/${sessionId}?lang=en`);
+      await daemon.sse.waitForConnection(sessionId);
+      await daemon.sendEvent(
+        replayCompleteEvent({
+          sessionId,
+          replayedCount: scenario.events.length,
+        }),
+      );
+      await page.getByRole('button', { name: 'Toggle menu' }).tap();
+      const badge = page
+        .locator('aside [data-web-shell-pr-badge]:visible')
+        .first();
+      const signal = badge.locator(
+        `[data-autofix-pr-badge-state="${variant.status}"]`,
+      );
+      await expect(signal.locator('svg')).toBeVisible();
+      if (variant.status === 'needsHuman') {
+        await expect(signal.locator('span')).toHaveText('2');
+      } else {
+        await expect(signal.locator('span')).toBeHidden();
+        expect((await signal.boundingBox())!.width).toBeLessThanOrEqual(13);
+      }
+      await badge.tap();
+      const sheet = page.locator('[data-web-shell-session-action-sheet]');
+      await expect(sheet).toBeVisible();
+      const watchStatusRow = sheet.locator(
+        '[data-web-shell-session-watch-status]',
+      );
+      await expect(watchStatusRow).toBeVisible();
+      await expect(watchStatusRow).toHaveText(variant.rowStatus);
+      expect(
+        await watchStatusRow.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(1);
+      if (variant.actionLabel) {
+        await expect(
+          sheet.locator('[data-testid="autofix-pr-action"]'),
+        ).toContainText(variant.actionLabel);
+      }
+    });
+  }
+});
 
 test.describe('narrow touch multi-state and locale fit', () => {
   test.use({
