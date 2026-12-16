@@ -3,7 +3,17 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
@@ -367,6 +377,9 @@ describe('audio release slots', () => {
     const steps = audio.jobs.build.steps;
     const container = steps.find((s) => s.name === 'Build Linux prebuild');
     expect(container.if).toBe("${{ startsWith(matrix.os, 'ubuntu') }}");
+    expect(container.env).toEqual({
+      RUNNER_ENVIRONMENT: '${{ runner.environment }}',
+    });
     expect(container.run).toContain('node:22.22.3-bookworm');
     expect(container['working-directory']).toBe('.');
     expect(container.run).toContain('--frozen-lockfile --ignore-scripts');
@@ -377,5 +390,195 @@ describe('audio release slots', () => {
         "${{ !startsWith(matrix.os, 'ubuntu') }}",
       );
     }
+  });
+
+  it('pulls the digest-pinned Linux build image via mirrors with retry and runner-aware order', () => {
+    const digest =
+      'sha256:2d178f2785b96dfbf62a416ca2e40f50e30150b4ff3320d706f0d96e90600eb3';
+    const gcr = `mirror.gcr.io/library/node:22.22.3-bookworm@${digest}`;
+    const ecr = `public.ecr.aws/docker/library/node:22.22.3-bookworm@${digest}`;
+    const hub = `node:22.22.3-bookworm@${digest}`;
+    const container = audio.jobs.build.steps.find(
+      (s) => s.name === 'Build Linux prebuild',
+    );
+
+    const runStep = ({
+      runnerEnv = 'github-hosted',
+      cached = [],
+      failPulls = [],
+      failPassOne = false,
+    }) => {
+      const dir = mkdtempSync(join(tmpdir(), 'audio-prebuild-step-'));
+      try {
+        const binDir = join(dir, 'bin');
+        const logFile = join(dir, 'calls.log');
+        const stateFile = join(dir, 'pulls.count');
+        const cachedFile = join(dir, 'cached.txt');
+        const failPullsFile = join(dir, 'fail-pulls.txt');
+        mkdirSync(binDir, { recursive: true });
+        writeFileSync(logFile, '');
+        writeFileSync(stateFile, '0');
+        writeFileSync(
+          cachedFile,
+          cached.join('\n') + (cached.length ? '\n' : ''),
+        );
+        writeFileSync(
+          failPullsFile,
+          failPulls.join('\n') + (failPulls.length ? '\n' : ''),
+        );
+        // Minimal bash stubs for docker and sleep to exercise the exact step script.
+        const dockerStub = `#!/usr/bin/env bash
+set -euo pipefail
+log=${JSON.stringify(logFile)}
+state=${JSON.stringify(stateFile)}
+cached_file=${JSON.stringify(cachedFile)}
+fail_file=${JSON.stringify(failPullsFile)}
+fail_pass_one=${failPassOne ? '1' : '0'}
+case "\${1:-}" in
+  image)
+    printf 'inspect %s\\n' "$3" >> "$log"
+    grep -Fxq -- "$3" "$cached_file"
+    ;;
+  pull)
+    printf 'pull %s\\n' "$2" >> "$log"
+    count=$(( $(cat "$state") + 1 ))
+    printf '%s' "$count" > "$state"
+    if [ "$fail_pass_one" = '1' ] && [ "$count" -le 3 ]; then
+      echo "429 Too Many Requests" >&2
+      exit 125
+    fi
+    if grep -Fxq -- "$2" "$fail_file"; then
+      echo "registry error for $2" >&2
+      exit 125
+    fi
+    exit 0
+    ;;
+  run)
+    printf 'run %s\\n' "$*" >> "$log"
+    exit 0
+    ;;
+  *)
+    printf 'unexpected %s\\n' "$*" >> "$log"
+    exit 2
+    ;;
+esac
+`;
+        const sleepStub = `#!/usr/bin/env bash
+printf 'sleep %s\\n' "$*" >> ${JSON.stringify(logFile)}
+`;
+        writeFileSync(join(binDir, 'docker'), dockerStub);
+        writeFileSync(join(binDir, 'sleep'), sleepStub);
+        chmodSync(join(binDir, 'docker'), 0o755);
+        chmodSync(join(binDir, 'sleep'), 0o755);
+
+        const result = spawnSync('bash', ['-c', container.run], {
+          cwd: dir,
+          env: {
+            ...process.env,
+            PATH: `${binDir}:${process.env.PATH ?? ''}`,
+            RUNNER_ENVIRONMENT: runnerEnv,
+          },
+          encoding: 'utf8',
+        });
+        const calls = readFileSync(logFile, 'utf8')
+          .trim()
+          .split('\n')
+          .filter(Boolean);
+        return { ...result, calls };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    // Hosted runners try mirror.gcr.io first, falling back to public.ecr.aws, then Docker Hub.
+    const hostedMirror = runStep({ runnerEnv: 'github-hosted' });
+    expect(hostedMirror.status).toBe(0);
+    expect(hostedMirror.calls.filter((c) => c.startsWith('pull '))).toEqual([
+      `pull ${gcr}`,
+    ]);
+    expect(hostedMirror.calls.find((c) => c.startsWith('run '))).toContain(gcr);
+
+    const hostedEcrFallback = runStep({
+      runnerEnv: 'github-hosted',
+      failPulls: [gcr],
+    });
+    expect(hostedEcrFallback.status).toBe(0);
+    expect(
+      hostedEcrFallback.calls.filter((c) => c.startsWith('pull ')),
+    ).toEqual([`pull ${gcr}`, `pull ${ecr}`]);
+    expect(hostedEcrFallback.calls.find((c) => c.startsWith('run '))).toContain(
+      ecr,
+    );
+
+    const hostedHubFallback = runStep({
+      runnerEnv: 'github-hosted',
+      failPulls: [gcr, ecr],
+    });
+    expect(hostedHubFallback.status).toBe(0);
+    expect(
+      hostedHubFallback.calls.filter((c) => c.startsWith('pull ')),
+    ).toEqual([`pull ${gcr}`, `pull ${ecr}`, `pull ${hub}`]);
+    expect(hostedHubFallback.calls.find((c) => c.startsWith('run '))).toContain(
+      hub,
+    );
+
+    // Self-hosted runners prefer Docker Hub first (for daemon mirrors/proxies) and reuse local cache.
+    const selfHostedCold = runStep({ runnerEnv: 'self-hosted' });
+    expect(selfHostedCold.status).toBe(0);
+    expect(selfHostedCold.calls.filter((c) => c.startsWith('pull '))).toEqual([
+      `pull ${hub}`,
+    ]);
+    expect(selfHostedCold.calls.find((c) => c.startsWith('run '))).toContain(
+      hub,
+    );
+
+    const selfHostedFallback = runStep({
+      runnerEnv: 'self-hosted',
+      failPulls: [hub, ecr],
+    });
+    expect(selfHostedFallback.status).toBe(0);
+    expect(
+      selfHostedFallback.calls.filter((c) => c.startsWith('pull ')),
+    ).toEqual([`pull ${hub}`, `pull ${ecr}`, `pull ${gcr}`]);
+    expect(
+      selfHostedFallback.calls.find((c) => c.startsWith('run ')),
+    ).toContain(gcr);
+
+    const selfHostedWarm = runStep({
+      runnerEnv: 'self-hosted',
+      cached: [hub],
+    });
+    expect(selfHostedWarm.status).toBe(0);
+    expect(selfHostedWarm.calls.filter((c) => c.startsWith('pull '))).toEqual(
+      [],
+    );
+    expect(selfHostedWarm.calls.find((c) => c.startsWith('run '))).toContain(
+      hub,
+    );
+
+    // Transient failure across all candidates on pass 1 retries after backoff and succeeds.
+    const transientRetry = runStep({
+      runnerEnv: 'github-hosted',
+      failPassOne: true,
+    });
+    expect(transientRetry.status).toBe(0);
+    expect(transientRetry.calls.filter((c) => c.startsWith('sleep '))).toEqual([
+      'sleep 5',
+    ]);
+    expect(transientRetry.calls.filter((c) => c.startsWith('pull '))).toEqual([
+      `pull ${gcr}`,
+      `pull ${ecr}`,
+      `pull ${hub}`,
+      `pull ${gcr}`,
+    ]);
+
+    // Exhausting all registries across both attempts fails loudly without invoking docker run.
+    const allFail = runStep({
+      runnerEnv: 'github-hosted',
+      failPulls: [gcr, ecr, hub],
+    });
+    expect(allFail.status).not.toBe(0);
+    expect(allFail.stdout).toContain('::error::');
+    expect(allFail.calls.filter((c) => c.startsWith('run '))).toEqual([]);
   });
 });
