@@ -7,6 +7,13 @@
 // Traduccions en català per al CLI de Qwen Code per Jordi Mas i Hernàndez <jmas@softcatala.org>
 
 export default {
+  Usage: 'Ús',
+  Account: 'Compte',
+  'Subscription plan': 'Pla de subscripció',
+  'Remaining credits': 'Crèdits restants',
+  'Credits exhausted': 'Crèdits esgotats',
+  'Estimated weekly reset': 'Reinici setmanal previst',
+  'Weekly reset': 'Reinici setmanal',
   user: 'usuari',
   assistant: 'assistent',
   thinking: 'raonament',

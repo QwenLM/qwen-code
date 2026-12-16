@@ -107,6 +107,47 @@ function sceneResponse(data: unknown, status = 200) {
   };
 }
 
+it('fetches usage with a single token refresh and keeps exhausted balances', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  const usage = { remainingPercent: 0, lowCredits: { zeroCredits: true } };
+  modelFetch
+    .mockResolvedValueOnce(modelResponse([], 401))
+    .mockResolvedValueOnce({
+      kind: 'response',
+      status: 200,
+      body: Buffer.from(JSON.stringify({ ...usage, email: user.email })),
+    });
+  await expect(session.getUsage()).resolves.toEqual(usage);
+  expect(client.refreshToken).toHaveBeenCalledTimes(1);
+  expect(modelFetch).toHaveBeenCalledTimes(2);
+  expect(modelFetch).toHaveBeenLastCalledWith(
+    'https://api.qwen.ai/api/v1/usage',
+    expect.objectContaining({
+      maxRedirects: 0,
+      headers: expect.objectContaining({
+        Authorization: `Bearer ${rotated.access_token}`,
+      }),
+    }),
+  );
+});
+
+it('discards usage when the account changes during the request', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  modelFetch.mockImplementationOnce(async () => {
+    await session.signIn(() => {});
+    return {
+      kind: 'response',
+      status: 200,
+      body: Buffer.from('{"remainingPercent":80}'),
+    };
+  });
+  await expect(session.getUsage()).rejects.toMatchObject({
+    code: 'session_changed',
+  });
+});
+
 it('persists both catalogs and restores them without a startup request', async () => {
   const session = new QwenSubscriptionSession();
   await session.signIn(() => {});

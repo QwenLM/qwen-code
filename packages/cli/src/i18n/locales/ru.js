@@ -18,6 +18,13 @@ function counted(one, few, many) {
 }
 
 export default {
+  Usage: 'Расход',
+  Account: 'Аккаунт',
+  'Subscription plan': 'Тариф',
+  'Remaining credits': 'Остаток кредитов',
+  'Credits exhausted': 'Кредиты исчерпаны',
+  'Estimated weekly reset': 'Ожидаемое обновление',
+  'Weekly reset': 'Еженедельное обновление',
   user: 'пользователь',
   assistant: 'ассистент',
   thinking: 'размышление',

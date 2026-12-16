@@ -7,6 +7,13 @@
 // Japanese translations for Qwen Code CLI
 
 export default {
+  Usage: '使用量',
+  Account: 'アカウント',
+  'Subscription plan': '契約プラン',
+  'Remaining credits': '残りのクレジット',
+  'Credits exhausted': 'クレジットを使い切りました',
+  'Estimated weekly reset': '週間リセット予定',
+  'Weekly reset': '週間リセット',
   user: 'ユーザー',
   assistant: 'アシスタント',
   thinking: '思考',

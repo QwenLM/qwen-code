@@ -71,6 +71,25 @@ const credentialSchema = z.object({
     .optional(),
 });
 type Credentials = z.infer<typeof credentialSchema>;
+
+const usageSchema = z.object({
+  status: z.enum(['ACTIVE', 'PENDING']).optional(),
+  remainingPercent: z.number().int().min(0).max(100).optional(),
+  resetAt: z.number().int().nonnegative().max(8_640_000_000_000_000).optional(),
+  memberType: z.string().optional(),
+  lowCredits: z
+    .object({
+      agent: z.boolean(),
+      coder: z.boolean(),
+      deepresearch_normal: z.boolean(),
+      deepresearch_advanced: z.boolean(),
+      zeroCredits: z.boolean(),
+      warnCredits: z.boolean(),
+    })
+    .partial()
+    .optional(),
+});
+export type SubscriptionUsage = z.infer<typeof usageSchema>;
 const CREDENTIAL_CHECK_INTERVAL_MS = 500;
 
 export class QwenSubscriptionSession {
@@ -389,6 +408,45 @@ export class QwenSubscriptionSession {
       }
       return credentials.tokens!.access_token;
     }, signal);
+  }
+
+  async getUsage(signal?: AbortSignal): Promise<SubscriptionUsage> {
+    const identity = this.getIdentity();
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      if (!identity || identity !== this.getIdentity()) {
+        throw new SubscriptionOAuthError('session_changed');
+      }
+    };
+    const request = async (rejected?: string) => {
+      const token = await this.getAccessToken(signal, rejected);
+      assertCurrent();
+      const response = await fetchWithPolicy(
+        new URL('/api/v1/usage', QWEN_SUBSCRIPTION_BASE_URL).href,
+        {
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          timeoutMs: 5000,
+          maxBytes: 64 * 1024,
+          maxRedirects: 0,
+          retryTransient: false,
+          signal,
+        },
+      );
+      assertCurrent();
+      if (response.kind !== 'response')
+        throw new Error('Unexpected usage redirect');
+      return { token, response };
+    };
+    let result = await request();
+    if (result.response.status === 401) result = await request(result.token);
+    const { response } = result;
+    if (response.status !== 200) {
+      throw new SubscriptionOAuthError('usage_unavailable', response.status);
+    }
+    return usageSchema.parse(JSON.parse(response.body.toString('utf8')));
   }
 
   async signOut(signal?: AbortSignal): Promise<void> {

@@ -8,6 +8,13 @@
 // The key serves as both the translation key and the default English text
 
 export default {
+  Usage: 'Usage',
+  Account: 'Account',
+  'Subscription plan': 'Subscription plan',
+  'Remaining credits': 'Remaining credits',
+  'Credits exhausted': 'Credits exhausted',
+  'Estimated weekly reset': 'Estimated weekly reset',
+  'Weekly reset': 'Weekly reset',
   user: 'user',
   assistant: 'assistant',
   thinking: 'thinking',

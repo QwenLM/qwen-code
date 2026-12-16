@@ -9,6 +9,13 @@
 // then extensively hand-corrected for Taiwan vocabulary conventions.
 // This file is the authoritative source — do not overwrite with auto-generated output.
 export default {
+  Usage: '用量',
+  Account: '帳號',
+  'Subscription plan': '訂閱方案',
+  'Remaining credits': '剩餘額度',
+  'Credits exhausted': '額度已用完',
+  'Estimated weekly reset': '預計每週重設時間',
+  'Weekly reset': '每週重設時間',
   user: '使用者',
   assistant: '助手',
   thinking: '思考',
