@@ -6,7 +6,6 @@
 
 import { X } from 'lucide-react';
 import { useEffect, useState, type ReactNode, type RefObject } from 'react';
-import { followupKey } from '../../daemon/useDaemonFollowupSuggestion';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import { useI18n } from '../../i18n';
 import { SessionActionSheet } from '../sidebar/SessionActionSheet';
@@ -39,7 +38,6 @@ interface Options extends Omit<StatusInput, 'sessionId' | 'checkout'> {
   leading: ReactNode;
   blocked: boolean;
   sessionKey?: string;
-  suggestions?: readonly string[];
   empty: boolean;
   editorRef: RefObject<Pick<EditorHandle, 'getText' | 'insertText'> | null>;
   expand: () => void;
@@ -48,15 +46,7 @@ interface Options extends Omit<StatusInput, 'sessionId' | 'checkout'> {
 }
 
 export function useStatusTail(options: Options) {
-  const {
-    leading,
-    sessionKey,
-    blocked,
-    summary,
-    editorRef,
-    onTasks,
-    suggestions,
-  } = options;
+  const { leading, sessionKey, blocked, summary, editorRef, onTasks } = options;
   const { language } = useI18n();
   const text = statusMessages[language];
   const [dismissed, setDismissed] = useState<string>();
@@ -101,9 +91,7 @@ export function useStatusTail(options: Options) {
       ).filter(({ kind, number }) => {
         if (quick && number !== undefined) return false;
         if (kind === 'failed' && (!options.showTasks || !onTasks)) return false;
-        if (kind === 'draft' && !options.empty) return false;
-        const key = followupKey(kind === 'draft' ? text.prompt : text[kind]);
-        return !suggestions?.some((s) => followupKey(s) === key);
+        return kind !== 'draft' || options.empty;
       })
     : [];
   const deadline = Math.min(
@@ -128,7 +116,12 @@ export function useStatusTail(options: Options) {
   ) : (
     leading
   );
-  if (!items.length) return { leadingTail: content, prDetails: quick?.details };
+  if (!items.length)
+    return {
+      leadingTail: content,
+      prDetails: quick?.details,
+      hasStatusActions: !!quick,
+    };
   const leadingTail = (
     <>
       {content}
@@ -189,5 +182,5 @@ export function useStatusTail(options: Options) {
       )}
     </>
   );
-  return { leadingTail, prDetails: quick?.details };
+  return { leadingTail, prDetails: quick?.details, hasStatusActions: true };
 }

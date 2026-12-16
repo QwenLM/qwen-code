@@ -165,7 +165,8 @@ it.each(WEB_SHELL_LANGUAGES)(
       tasks: [task],
     };
     function Probe({ props }: { props: Parameters<typeof useStatusTail>[0] }) {
-      return useStatusTail(props).leadingTail;
+      const { leadingTail, hasStatusActions } = useStatusTail(props);
+      return <div data-priority={hasStatusActions}>{leadingTail}</div>;
     }
     function render(overrides: Partial<Parameters<typeof useStatusTail>[0]>) {
       act(() =>
@@ -207,11 +208,24 @@ it.each(WEB_SHELL_LANGUAGES)(
           tasks: [],
         },
         { empty: false },
-        { suggestions: [`  ${text.prompt} `] },
+        { tasks: [{ ...task, status: 'running' as const }] },
+        { tasks: [], summary: { ...summary, workspaceCwd: '/other' } },
       ]) {
         render(blocked);
         expect(host.textContent).toBe('before');
+        expect(host.firstElementChild?.getAttribute('data-priority')).toBe(
+          'false',
+        );
       }
+      render({ tasks: [], summary });
+      expect(host.textContent).toContain(text.review);
+      expect(host.firstElementChild?.getAttribute('data-priority')).toBe(
+        'true',
+      );
+      render({});
+      expect(host.firstElementChild?.getAttribute('data-priority')).toBe(
+        'true',
+      );
       render({
         primary: false,
         workspaceSettingsState: { status: off },

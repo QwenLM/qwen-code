@@ -926,10 +926,24 @@ export function ChatPane({
       connectionStatus: connection.status,
       hasSession: Boolean(connection.sessionId),
     });
+  const failedPromptBlock = useMemo(() => {
+    if (!failedPrompt || failedPrompt.sessionId !== connection.sessionId) {
+      return undefined;
+    }
+    return [...blocks]
+      .reverse()
+      .find((block) => matchesPaneUserBlock(block, failedPrompt.block));
+  }, [blocks, connection.sessionId, failedPrompt]);
+  const visibleFailedPromptBlock =
+    readOnly || isResponding || sessionHasActivePrompt
+      ? undefined
+      : failedPromptBlock;
+  const hidePredictions =
+    readOnly || approvalActive || !!visibleFailedPromptBlock;
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
       suggestions: followupSuggestions,
-      hidden: readOnly,
+      hidden: hidePredictions,
       disabled: tailDisabled,
       editorRef,
       onCommitFollowup: clearFollowup,
@@ -1766,15 +1780,6 @@ export function ChatPane({
     t,
     updateFailedPrompt,
   ]);
-
-  const visibleFailedPromptBlock = useMemo(() => {
-    if (!failedPrompt || failedPrompt.sessionId !== connection.sessionId) {
-      return undefined;
-    }
-    return [...blocks]
-      .reverse()
-      .find((block) => matchesPaneUserBlock(block, failedPrompt.block));
-  }, [blocks, connection.sessionId, failedPrompt]);
 
   // Carries host-specific diagnostics across ChatSurface's generic approval
   // and stop failure sinks in FIFO settlement order so concurrent attempts
@@ -2844,20 +2849,10 @@ export function ChatPane({
                       onImagePreview: handleImagePreview,
                       onAttachmentPreview: handleAttachmentPreview,
                       onError: reportError,
-                      failedPromptMessageId:
-                        readOnly ||
-                        isResponding ||
-                        sessionHasActivePrompt ||
-                        !visibleFailedPromptBlock
-                          ? undefined
-                          : visibleFailedPromptBlock.id,
-                      failedPromptStatus:
-                        readOnly ||
-                        isResponding ||
-                        sessionHasActivePrompt ||
-                        !visibleFailedPromptBlock
-                          ? undefined
-                          : failedPrompt?.reason,
+                      failedPromptMessageId: visibleFailedPromptBlock?.id,
+                      failedPromptStatus: visibleFailedPromptBlock
+                        ? failedPrompt?.reason
+                        : undefined,
                       onRetryFailedPrompt: readOnly
                         ? undefined
                         : handleFailedPromptRetry,
@@ -3048,7 +3043,9 @@ export function ChatPane({
                       voiceTarget: hidden ? undefined : voiceTarget,
                       voiceStatusRevision,
                       composerIntegrations: DAEMON_COMPOSER_INTEGRATIONS,
-                      followupState,
+                      followupState: hidePredictions
+                        ? undefined
+                        : followupState,
                       onAcceptFollowup,
                       onDismissFollowup,
                       onImageIngestionNotice,
