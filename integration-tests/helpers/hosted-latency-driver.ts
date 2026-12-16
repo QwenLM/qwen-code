@@ -135,7 +135,11 @@ const proxy = createServer(async (req, res) => {
   try {
     const route = req.url!;
     const isModel = route.startsWith('/model/');
-    if (isModel && req.method !== 'POST') {
+    if (
+      isModel &&
+      req.method === 'GET' &&
+      (route.endsWith('/models') || route.endsWith('/props'))
+    ) {
       res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end('{}');
       return;

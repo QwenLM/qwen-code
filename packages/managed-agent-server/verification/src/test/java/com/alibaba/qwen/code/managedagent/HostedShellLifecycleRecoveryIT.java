@@ -755,7 +755,9 @@ class HostedShellLifecycleRecoveryIT {
 
         private void modelReply(HttpExchange exchange) throws IOException {
             try {
-                if (!"POST".equals(exchange.getRequestMethod())) {
+                String path = exchange.getRequestURI().getPath();
+                if ("GET".equals(exchange.getRequestMethod())
+                        && ("/v1/models".equals(path) || "/props".equals(path))) {
                     exchange.getResponseHeaders().set("Content-Type", "application/json");
                     byte[] notFound = "{}".getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(404, notFound.length);
