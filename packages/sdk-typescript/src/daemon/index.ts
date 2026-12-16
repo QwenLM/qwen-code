@@ -5,8 +5,15 @@
  */
 
 export type {
+  DaemonCleanupCategory,
+  DaemonCleanupCategoryReport,
   DaemonCleanupLastRunSummary,
+  DaemonCleanupReason,
+  DaemonCleanupReport,
+  DaemonCleanupRunRequest,
+  DaemonCleanupRunResponse,
   DaemonCleanupSnapshot,
+  DaemonCleanupStatusResponse,
 } from './cleanup-types.js';
 export type {
   ManagedPackageManifest,
