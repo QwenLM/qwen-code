@@ -83,25 +83,39 @@ function prLeaseDir(pr: PrWatchIdentity) {
   );
 }
 
+type LocalWatchCheck = 'present' | 'missing' | 'unreadable';
+
+function inspectLocalWatchRoot(
+  owner: AutofixWatchOwner,
+  pr: PrWatchIdentity,
+  root: string,
+): LocalWatchCheck {
+  try {
+    const paths = autofixPrPaths(root, pr.number);
+    const state = readState(paths.statePath);
+    if (!state) return 'missing';
+    return state.prNumber === pr.number &&
+      state.sessionId === owner.sessionId &&
+      state.watch?.task === owner.task &&
+      !state.ended &&
+      !readGateCursor(paths.gatePath)?.stopped
+      ? 'present'
+      : 'missing';
+  } catch {
+    return 'unreadable';
+  }
+}
+
 function localWatchMatchesOwner(
   owner: AutofixWatchOwner,
   pr: PrWatchIdentity,
-): boolean {
-  if (!owner.watchRoot) return true;
-  try {
-    const paths = autofixPrPaths(owner.watchRoot, pr.number);
-    const state = readState(paths.statePath);
-    return Boolean(
-      state &&
-        state.prNumber === pr.number &&
-        state.sessionId === owner.sessionId &&
-        state.watch?.task === owner.task &&
-        !state.ended &&
-        !readGateCursor(paths.gatePath)?.stopped,
-    );
-  } catch {
-    return true;
-  }
+): LocalWatchCheck {
+  if (!owner.watchRoot) return 'present';
+  // A missing directory can mean the worktree moved or the filesystem is
+  // temporarily unavailable; do not tombstone on that ambiguity. A directory
+  // that exists without a matching live state is a deleted local watch.
+  if (!existsSync(owner.watchRoot)) return 'unreadable';
+  return inspectLocalWatchRoot(owner, pr, owner.watchRoot);
 }
 
 function autofixRoundDigest(state: PrWatchState): string {
@@ -391,7 +405,7 @@ export async function confirmsAutofixOwner(
   if (
     bound?.createdAt !== owner.boundAt ||
     (bound.state && bound.state !== 'open') ||
-    !localWatchMatchesOwner(owner, state.pr)
+    localWatchMatchesOwner(owner, state.pr) !== 'present'
   )
     return false;
   assertRuntime(registry, runtime, owner.workspaceId);
@@ -833,13 +847,12 @@ export async function observeAutofixWatch(
     )
       return;
     const bound = await binding(runtime, sessionId, pr);
-    if (
-      bound?.createdAt !== owner.boundAt ||
-      !localWatchMatchesOwner(previous.autofix, pr)
-    ) {
+    const local = localWatchMatchesOwner(previous.autofix, pr);
+    if (bound?.createdAt !== owner.boundAt || local === 'missing') {
       await disableIntent(pr, previous);
       return;
     }
+    if (local === 'unreadable') return;
     assertRuntime(driver.registry, runtime, owner.workspaceId);
     const { state } = detectPrTransitions(
       pr,
@@ -923,10 +936,12 @@ export async function observeAutofixWatch(
             ) {
               return false;
             }
-            if (!localWatchMatchesOwner(current.autofix, pr)) {
+            const local = localWatchMatchesOwner(current.autofix, pr);
+            if (local === 'missing') {
               await disableIntent(pr, current);
               return false;
             }
+            if (local === 'unreadable') return false;
             const digest = autofixRoundDigest(current);
             if (current.autofixBlockedDigest === digest) return false;
             const retry = current.autofixRetry;

@@ -216,6 +216,7 @@ export function AutofixPrActionButton({
         // fresh session for `/autofix-pr resume`; open the watch panel instead.
         decision = { kind: 'open', entry };
       } else {
+        if (fleet?.snapshot?.paused === true) return null;
         const resumeCwd = watchCwd ?? surfaceCwd;
         if (!ctx.canStartInWorkspace(resumeCwd)) return null;
         decision = {
@@ -230,6 +231,8 @@ export function AutofixPrActionButton({
         };
       }
     } else {
+      if (entry?.watch.health !== undefined && entry.watch.ended === null)
+        return null;
       const startCwd = entry ? (watchCwd ?? surfaceCwd) : surfaceCwd;
       if (!entry && !isAutofixWatchStateReady(ctx, startCwd)) return null;
       if (!ctx.canStartInWorkspace(startCwd)) return null;

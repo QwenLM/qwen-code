@@ -8,7 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createAutofixWatchReconciler } from './autofix-watch-reconciler.js';
 import { listAutofixPrWatches } from '../routes/autofix-pr-watches.js';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -21,6 +21,7 @@ import type {
 } from '../workspace-registry.js';
 import { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
 import {
+  confirmsAutofixOwner,
   disableAutofixWatch,
   listAutofixWatchIntents,
   observeAutofixWatch,
@@ -771,4 +772,33 @@ it('does not wake a dormant owner for a retry-backoff native watch', async () =>
   await vi.waitFor(() => expect(gate.getSnapshot().running).toHaveLength(0));
   expect(admit).toHaveBeenCalledTimes(1);
   expect(wake).not.toHaveBeenCalled();
+});
+
+it('does not confirm or tombstone a watch whose local state is unreadable', async () => {
+  const { input, tick, admit } = await fixture();
+  await registerAutofixWatch(input);
+  const gatePath = autofixPrPaths(join(dir, 'child'), 42).gatePath;
+  await writeFile(gatePath, '{not-json');
+  await tick('b');
+  const intents = await listAutofixWatchIntents(new AbortController().signal);
+  expect(intents[0]?.autofix?.disabled).toBe(false);
+  expect(
+    await confirmsAutofixOwner(
+      input.workspaceRegistry,
+      input.runtime,
+      intents[0]!,
+    ),
+  ).toBe(false);
+  expect(admit).not.toHaveBeenCalled();
+});
+
+it('does not tombstone an active watch when its recorded worktree root disappears', async () => {
+  const { input, tick, admit } = await fixture();
+  await registerAutofixWatch(input);
+  await rename(join(dir, 'child'), join(dir, 'moved-child'));
+  await tick();
+  await tick('b');
+  const intents = await listAutofixWatchIntents(new AbortController().signal);
+  expect(intents[0]?.autofix?.disabled).toBe(false);
+  expect(admit).not.toHaveBeenCalled();
 });

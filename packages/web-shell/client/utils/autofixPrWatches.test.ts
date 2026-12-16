@@ -1049,6 +1049,7 @@ describe('indexAutofixPrWatches and helpers', () => {
     expect(resolve({ ...stalled, pr: 99 })).toBeNull();
     expect(resolve(stalled, true)).toBeNull();
     expect(resolve({ ...stalled, health: 'paused' })).toBeNull();
+    expect(resolve({ ...stalled, health: 'completed' })).toBeNull();
     expect(
       resolve({
         ...stalled,

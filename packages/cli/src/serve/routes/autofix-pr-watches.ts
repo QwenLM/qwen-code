@@ -644,6 +644,10 @@ function withHealth(
     watches: view.watches.map((w) => {
       const evidence = view.root && read ? read(w, view.root) : 'unknown';
       const status = typeof evidence === 'string' ? evidence : evidence.status;
+      // Legacy watches written before task ids cannot be linked to a
+      // reconciler observation; keep their historical phase semantics rather
+      // than projecting a synthetic degraded health state.
+      if (w.watch && !w.watch.task) return w;
       // One-shot (`--once`) / unscheduled entries have no standing watch to
       // degrade; leave `health` omitted so clients keep unscheduled clean-up
       // and restart actions.

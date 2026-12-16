@@ -640,6 +640,8 @@ export function resolveSessionAutofixPrAction({
       prompt: resumeCommand(ownEntry.watch),
     };
   }
+  if (ownEntry?.watch.health !== undefined && ownEntry.watch.ended === null)
+    return null;
   // A fresh start fixes this session's own checkout in place. Restarting an
   // existing watch keeps its recorded mode and saved options (including
   // `lastWatch` preserved across `cleanup`): an in-place prepare refuses to

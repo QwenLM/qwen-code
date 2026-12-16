@@ -426,6 +426,29 @@ describe('runSchedule', () => {
     expect(state().maxPushes).toBe(5);
   });
 
+  it('rolls back a snapshot whose prior watch predates task ids', () => {
+    const priorWatch = {
+      every: 10,
+      reply: false,
+      resolve: false,
+      instructions: 'keep legacy',
+    };
+    write({ watch: priorWatch, maxPushes: 5 });
+    const next = runSchedule({
+      pr: 7,
+      every: 2,
+      noReply: false,
+      noResolve: false,
+      emitRollback: true,
+    });
+    expect(next.rollbackSnapshot).toBeTruthy();
+    expect(
+      runScheduleRollback(7, next.task!, undefined, next.rollbackSnapshot),
+    ).toEqual({ rolledBack: true });
+    expect(state().watch).toEqual(priorWatch);
+    expect(state().maxPushes).toBe(5);
+  });
+
   it("refuses another session's watch", () => {
     process.env['QWEN_CODE_SESSION_ID'] = 'session-b';
     expect(() => runSchedule({ pr: 7 })).toThrow(/watched by another session/);

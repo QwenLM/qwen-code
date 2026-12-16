@@ -371,6 +371,13 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
   const healthLabel = health
     ? t(`autofixPrWatches.health.${health}`)
     : undefined;
+  const attentionHealthLabel =
+    health === 'stalled' ||
+    health === 'degraded' ||
+    health === 'paused' ||
+    health === 'needs_human'
+      ? healthLabel
+      : undefined;
   return (
     <div
       className={styles.badgeRow}
@@ -397,7 +404,7 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
               ? t('watchFleet.badge.needsHumanCount', {
                   count: item.needsHumanCount,
                 })
-              : (healthLabel ?? t('watchFleet.badge.needsHuman'))}
+              : (attentionHealthLabel ?? t('watchFleet.badge.needsHuman'))}
           </span>
         </span>
       )}

@@ -67,7 +67,11 @@ function makeRegistry(runtime: WorkspaceRuntime): WorkspaceRegistry {
   } as unknown as WorkspaceRegistry;
 }
 
-function makeWatchState(prNumber: number, pending: PrWatchState['pending']) {
+function makeWatchState(
+  prNumber: number,
+  pending: PrWatchState['pending'],
+  overrides: Partial<PrWatchState> = {},
+) {
   return {
     pr: { host: 'github.com', repo: 'org/repo', number: prNumber },
     observedAt: '2026-12-15T00:00:00.000Z',
@@ -77,6 +81,7 @@ function makeWatchState(prNumber: number, pending: PrWatchState['pending']) {
     baseRefName: 'main',
     checks: 'passing' as const,
     pending,
+    ...overrides,
   };
 }
 
@@ -206,4 +211,60 @@ describe('AutofixCentralDriver settlement and retry', () => {
       await vi.waitFor(() => expect(deliverPrompt).toHaveBeenCalledTimes(2));
     },
   );
+
+  it('retries a failed merged notification and acknowledges only after settlement', async () => {
+    const turn = deferred();
+    let calls = 0;
+    const deliverPrompt = vi.fn(async () => {
+      calls += 1;
+      return calls === 1
+        ? { deduplicated: false, settled: turn.promise, failed: () => true }
+        : {
+            deduplicated: false,
+            settled: Promise.resolve(),
+            failed: () => false,
+          };
+    });
+    const driver = makeDriver(deliverPrompt);
+    const recipient = {
+      sessionId: 'sess-merged-retry',
+      workspaceCwd: '/ws/trusted',
+      url: 'https://github.com/org/repo/pull/83',
+    };
+    const entry = {
+      key: 'state_change:merged',
+      type: 'state_change' as const,
+      summary: 'PR merged',
+      detectedAt: '2026-12-15T00:00:00.000Z',
+    };
+    const state = makeWatchState(83, [entry], { state: 'merged' });
+    const first = await driver.handlePrWatchState({
+      state,
+      recipient,
+      pending: [entry],
+    });
+    expect(first.handledPendingKeys.has(entry.key)).toBe(false);
+    expect(first.deferredPendingKeys.has(entry.key)).toBe(true);
+    await vi.waitFor(() => expect(deliverPrompt).toHaveBeenCalledTimes(1));
+    turn.resolve();
+    await vi.waitFor(() =>
+      expect(driver.gate.getSnapshot().running).toHaveLength(0),
+    );
+    const second = await driver.handlePrWatchState({
+      state,
+      recipient,
+      pending: [entry],
+    });
+    expect(second.handledPendingKeys.has(entry.key)).toBe(false);
+    await vi.waitFor(() => expect(deliverPrompt).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() =>
+      expect(driver.gate.getSnapshot().running).toHaveLength(0),
+    );
+    const third = await driver.handlePrWatchState({
+      state,
+      recipient,
+      pending: [entry],
+    });
+    expect(third.handledPendingKeys.has(entry.key)).toBe(true);
+  });
 });

@@ -1238,7 +1238,7 @@ export function AutofixPrWatchesDialog({
                                 busy: isPrimaryBusy || rowFleetBusy,
                                 onClick: () => resumeOrRestart(row, 'resume'),
                               }
-                            : !health &&
+                            : (!health || row.watch.ended !== null) &&
                                 (phase === 'ended' || phase === 'unscheduled')
                               ? {
                                   label: t('autofixPrWatches.restart'),

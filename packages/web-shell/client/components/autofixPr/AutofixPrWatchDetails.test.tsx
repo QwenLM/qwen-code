@@ -459,6 +459,52 @@ describe('AutofixPrWatchDetails', () => {
     ).toBeNull();
   });
 
+  it('withholds abandoned-fix resume while the fleet is paused', async () => {
+    const watch = makeWatch({
+      fix: { attempt: null, startedAt: null, fresh: false },
+    });
+    const ctx = makeMultiWorkspaceContext(
+      [
+        {
+          key: '',
+          cwd: '/clone',
+          list: { available: true, root: '/clone', watches: [watch] },
+        },
+      ],
+      {
+        fleet: {
+          preferences: { mode: 'auto', auditOnStart: false },
+          snapshot: { paused: true, items: [] },
+          pendingPrKeys: new Set(),
+          admittedPrKeys: new Set(),
+          queuedPrKeys: new Set(),
+        } as never,
+      },
+    );
+    mount(
+      <AutofixPrContext.Provider value={ctx}>
+        <AutofixPrActionButton
+          prNumber={42}
+          prUrl={PR_URL}
+          prState="open"
+          workspaceCwd="/clone"
+          targetSession={{ sessionId: 'session-b' }}
+        />
+      </AutofixPrContext.Provider>,
+    );
+    await act(async () => {
+      container!
+        .querySelector<HTMLButtonElement>('[data-testid="autofix-pr-action"]')!
+        .click();
+    });
+    const panel = document.querySelector('[data-testid="watch-details"]')!;
+    const labels = Array.from(panel.querySelectorAll('button')).map(
+      (b) => b.textContent,
+    );
+    expect(labels).not.toContain('Resume watch');
+    expect(labels).toContain('Stop watch');
+  });
+
   it('keeps merged and ended terminal evidence when health is completed', () => {
     mount(
       <>

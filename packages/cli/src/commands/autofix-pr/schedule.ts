@@ -152,7 +152,7 @@ interface ScheduleRollbackSnapshot {
 
 function parseSavedWatch(
   raw: unknown,
-  requireTask: boolean,
+  mode: 'required' | 'optional' | 'omit',
 ): AutofixPrWatchOptions | AutofixPrSavedWatchOptions | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const o = raw as Record<string, unknown>;
@@ -166,16 +166,20 @@ function parseSavedWatch(
   ) {
     return undefined;
   }
+  if (
+    o['task'] !== undefined &&
+    (typeof o['task'] !== 'string' || !/^[0-9a-f]{12}$/.test(o['task']))
+  ) {
+    return undefined;
+  }
+  if (mode === 'required' && o['task'] === undefined) return undefined;
   const base: AutofixPrSavedWatchOptions = {
     every: o['every'],
     reply: o['reply'],
     ...(o['resolve'] !== undefined ? { resolve: o['resolve'] } : {}),
     instructions: o['instructions'],
   };
-  if (!requireTask) return base;
-  if (typeof o['task'] !== 'string' || !/^[0-9a-f]{12}$/.test(o['task'])) {
-    return undefined;
-  }
+  if (mode === 'omit' || o['task'] === undefined) return base;
   return { ...base, task: o['task'] };
 }
 
@@ -193,14 +197,14 @@ function decodeRollbackSnapshot(
   const o = parsed as Record<string, unknown>;
   const snap: ScheduleRollbackSnapshot = {};
   if (o['watch'] !== undefined) {
-    const w = parseSavedWatch(o['watch'], true) as
+    const w = parseSavedWatch(o['watch'], 'optional') as
       | AutofixPrWatchOptions
       | undefined;
     if (!w) return null;
     snap.watch = w;
   }
   if (o['lastWatch'] !== undefined) {
-    const lw = parseSavedWatch(o['lastWatch'], false);
+    const lw = parseSavedWatch(o['lastWatch'], 'omit');
     if (!lw) return null;
     snap.lastWatch = lw;
   }

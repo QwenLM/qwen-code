@@ -528,6 +528,13 @@ describe('AutofixPrFleetBar', () => {
         prState: 'open',
         watchEntry: watchEntry(602, 'paused'),
       },
+      {
+        prNumber: 603,
+        prUrl: 'https://github.com/acme/widgets/pull/603',
+        prState: 'open',
+        watchEntry: watchEntry(603, 'watching'),
+        activity: { mergeable: 'conflicting' },
+      },
     ]);
     const badgeRoot = document.createElement('div');
     document.body.appendChild(badgeRoot);
@@ -545,8 +552,10 @@ describe('AutofixPrFleetBar', () => {
       badgeRoot.querySelector('[data-fleet-badge="watching"]')?.textContent,
     ).toContain('Watching');
     expect(
-      badgeRoot.querySelector('[data-fleet-badge="needs-human"]')?.textContent,
-    ).toContain('Paused');
+      Array.from(badgeRoot.querySelectorAll('[data-fleet-badge="needs-human"]'))
+        .map((el) => el.textContent)
+        .sort(),
+    ).toEqual(['Needs Human', 'Paused']);
     act(() => bRoot.unmount());
     badgeRoot.remove();
   });

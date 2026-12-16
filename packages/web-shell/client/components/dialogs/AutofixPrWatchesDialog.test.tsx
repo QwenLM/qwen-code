@@ -729,6 +729,39 @@ describe('AutofixPrWatchesDialog', () => {
     expect(button('Clean up')).toBeDefined();
   });
 
+  it('still offers restart for an ended health-completed watch', async () => {
+    actions.listAutofixPrWatches.mockResolvedValue({
+      available: true,
+      root: '/w/main',
+      watches: [
+        watch({
+          health: 'completed',
+          stopped: null,
+          ended: { at: '2026-10-26T10:00:00.000Z', reason: 'stopped' },
+          checkedRecently: false,
+        }),
+      ],
+    });
+    actions.listScheduledTasks.mockResolvedValue([
+      task({ prompt: 'Run /autofix-pr tick o/r#12 --task feedc0ffee12' }),
+    ]);
+    const onStartWatch = vi.fn().mockResolvedValue(undefined);
+    await mount({
+      onStartWatch,
+      defaultWorkspaceCwd: '/w/main',
+      workspaces: [
+        {
+          id: 'main',
+          cwd: '/w/main',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    });
+    expect(button('Restart watch')).toBeDefined();
+  });
+
   it('allows explicit restart and cleanup but never resumes in a new session', async () => {
     actions.listAutofixPrWatches.mockResolvedValue({
       available: true,

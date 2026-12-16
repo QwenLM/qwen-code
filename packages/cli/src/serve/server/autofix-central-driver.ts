@@ -741,6 +741,12 @@ export class AutofixCentralDriver {
         }
         const runtime = resolved.runtime;
         runtime.generationGuard?.assertOpen();
+        const assertCurrent = () => {
+          runtime.generationGuard?.assertOpen();
+          if (lease.isReleased()) {
+            throw new Error('Autofix deferred: stale merged notification');
+          }
+        };
 
         let wakeRelease: (() => Promise<void>) | undefined;
         try {
@@ -786,8 +792,8 @@ export class AutofixCentralDriver {
             );
           if (lease.isReleased()) return;
 
-          runtime.generationGuard?.assertOpen();
-          await this.deps.deliverPrompt({
+          assertCurrent();
+          const delivery = await this.deps.deliverPrompt({
             runtime,
             sessionId: recipient.sessionId,
             promptText: formatMergedNotificationPrompt({
@@ -801,7 +807,11 @@ export class AutofixCentralDriver {
               recipient.sessionId,
               state.headSha,
             ),
+            assertCurrent,
+            prUrl: recipient.url,
           });
+          await delivery.settled;
+          if (delivery.failed?.()) return;
           rememberBounded(
             this.deliveredFingerprints,
             markerKey,

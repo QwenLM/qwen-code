@@ -290,6 +290,38 @@ describe('AutofixPrActionButton', () => {
     }
   });
 
+  it('withholds health-completed restart and fleet-paused legacy resume', () => {
+    const completed = makeContext([
+      makeWatch({ health: 'completed', stopped: null, ended: null }),
+    ]);
+    expect(renderButton(completed)).toBeNull();
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+    const paused = makeContext([makeWatch({ checkedRecently: false })], {
+      fleet: {
+        preferences: { mode: 'auto', auditOnStart: false },
+        snapshot: { paused: true, items: [] },
+        pendingPrKeys: new Set(),
+        admittedPrKeys: new Set(),
+        queuedPrKeys: new Set(),
+      } as never,
+    });
+    expect(renderButton(paused)).toBeNull();
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+    const ended = makeContext([
+      makeWatch({
+        health: 'completed',
+        ended: { at: '2026-11-28T00:00:00Z', reason: 'stopped' },
+      }),
+    ]);
+    expect(renderButton(ended)?.textContent).toBe('Watch and fix');
+  });
+
   it('offers Autofix restart for an ended watch on an open PR, preserving --in-place --watch when inPlace is true', async () => {
     const ctx = makeContext([
       makeWatch({ ended: { at: '2026-11-28T00:00:00Z', reason: 'stopped' } }),
