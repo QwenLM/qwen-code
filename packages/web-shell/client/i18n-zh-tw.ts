@@ -25,13 +25,16 @@ import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
+import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH_TW } from './components/managed/local-workspace-managed-import-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH_TW } from './components/oauth-session-messages.js';
+import { WORKSPACE_PRS_S1_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH_TW } from './components/dialogs/worktree-lock-messages.js';
+import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
 
 type MessageValue =
@@ -2645,10 +2648,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.detailedRows': '詳細（雙行）',
   'sidebar.sortBy': '排序方式',
   'sidebar.sortActivity': '最近活動',
+  'sidebar.sortArchived': '歸檔時間',
   'sidebar.sortUpdated': '更新時間',
   'sidebar.sortQuestion': '最後提問時間',
   'sidebar.sortCreated': '建立時間',
   'sidebar.sortAlphabetical': '按名稱排序',
+  'sidebar.archivedAtLabel': (v) => `歸檔於 ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.updatedAtLabel': (v) => `更新於 ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.createdAtLabel': (v) => `建立於 ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.lastQuestionAtLabel': (v) =>
+    `最後提問於 ${v?.['time'] ?? ''}`.trim(),
   'sidebar.workspaceFilter': '工作區',
   'sidebar.allWorkspaces': '全部工作區',
   'sidebar.filterAll': '全部',
@@ -3564,6 +3573,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
   'recap.failed': '生成摘要失敗',
+  'recap.unavailable': '暫無可用摘要。',
+  'recap.goal': '目標（請求摘錄）',
+  'recap.done': '已完成',
+  'recap.blocked': '阻礙',
+  'recap.next': '下一步',
+  'recap.request': '定位請求',
+  'recap.answer': '定位回覆',
+  'recap.draft': '將下一步填入草稿',
+  'recap.sourceMissing': '來源已無法使用，請重新執行 /recap。',
+  'recap.draftBlocked': '草稿未變更。請核對來源，並使用空白訊息輸入框。',
   'rewind.action': '回退',
   'rewind.confirm': '確認回退',
   'rewind.empty': '當前會話沒有可回退的快照。',
@@ -4936,8 +4955,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'turn.executionSteps': (v) => `${v?.count ?? 0} 步`,
   'turn.toolCalls': (v) => `工具 ${v?.count ?? 0} 次`,
   'turn.thinkingCount': (v) => `思考 ${v?.count ?? 0} 次`,
-  'turn.stopped': '你已取消請求',
+  'turn.stopped': '你取消了請求',
   'turn.stoppedAfter': (v) => `你在 ${v?.duration ?? '0s'} 後取消了請求`,
+  'turn.stoppedNeutral': '請求已停止',
+  'turn.stoppedNeutralAfter': (v) => `請求在 ${v?.duration ?? '0s'} 後已停止`,
+  'turn.stoppedPermissionTimeout': '等待核准逾時，請求已停止',
+  'turn.stoppedPermissionTimeoutAfter': (v) =>
+    `等待核准逾時，請求在 ${v?.duration ?? '0s'} 後已停止`,
+  'turn.stoppedQuestionTimeout': '等待回答逾時，請求已停止',
+  'turn.stoppedQuestionTimeoutAfter': (v) =>
+    `等待回答逾時，請求在 ${v?.duration ?? '0s'} 後已停止`,
   'message.renderError': '此訊息無法顯示。',
   'tasks.title': '後臺任務',
   'tasks.empty': '當前沒有執行中的任務',
@@ -6807,6 +6834,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.ui.sidebar.showArtifacts': '顯示產物入口',
   'settings.description.ui.sidebar.showArtifacts':
     '在 Web Shell 側欄列出產物入口。關閉只隱藏工作區產物庫按鈕——會話自身的產物面板不受影響。',
+  'settings.label.ui.sidebar.showResourceStrip': '常駐資源水位條',
+  'settings.description.ui.sidebar.showResourceStrip':
+    '即使系統健康，也在 Web Shell 側欄頂部固定顯示緊湊的 Daemon 負載、記憶體與磁碟餘量條。',
   'settings.label.ui.showToolCallDetails': '顯示工具呼叫詳情',
   'settings.description.ui.showToolCallDetails':
     '內聯顯示工具的參數和結果。關閉後普通工具呼叫渲染為單行摘要；在虛擬化歷史中點選摘要或按 Ctrl+O 可展開詳情。審批提示、使用者主動發起的 shell 命令和獲得焦點的互動式 shell 保持展開。',
@@ -7399,12 +7429,22 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
+  ...LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH_TW,
   ...OAUTH_SESSION_MESSAGES_ZH_TW,
+  ...WORKSPACE_PRS_S1_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
+  ...LIVE_COMMAND_MESSAGES['zh-TW'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
+  'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
+  'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
+  'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,
+  'runningCommands.history.unknown': (v) => `未知 ${v?.count}`,
+  'runningCommands.history.first': '前往第一個失敗的指令',
+  'runningCommands.history.poll': (v) =>
+    `等待 ${v?.waits} 次 · 檢查 ${v?.checks} 次`,
 };

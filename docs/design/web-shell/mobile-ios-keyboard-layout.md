@@ -29,13 +29,13 @@ On iPhone browsers (iOS Safari, iOS Chrome/Edge, and Home Screen PWAs — all ba
 
 - `packages/web-shell/client/utils/visualViewportInset.ts` adds `visualViewportContentBottomInset(inset, paddingBottom)`:
   - Computes `Math.max(0, inset - reserved)`, where `reserved` is `paddingBottom` when finite and positive, otherwise `0`.
-- `packages/web-shell/client/App.tsx` keeps `--web-shell-visual-viewport-inset-bottom` equal to the full border-box occlusion `inset` (preserving exact positioning for every `position: fixed` / portal-hosted overlay that reads it), and additionally writes `--web-shell-chat-viewport-inset-bottom` equal to `contentInset = visualViewportContentBottomInset(inset, Number.parseFloat(getComputedStyle(root).paddingBottom))`.
+- `packages/web-shell/client/hooks/useVisualViewportInset.ts` (called from `App.tsx` and `ManagedAgentWebShell.tsx`) keeps `--web-shell-visual-viewport-inset-bottom` equal to the full border-box occlusion `inset` (preserving exact positioning for every `position: fixed` / portal-hosted overlay that reads it), and additionally writes `--web-shell-chat-viewport-inset-bottom` equal to `contentInset = visualViewportContentBottomInset(inset, Number.parseFloat(getComputedStyle(root).paddingBottom))`.
 - `data-visual-viewport-occluded` toggles on `contentInset > 0` instead of `inset > 0`:
   - When `paddingBottom === 0` (Android, non-notched phones, desktop), `contentInset === inset`, so behavior is identical.
   - When `paddingBottom === 34` (notched iPhone), minor visual-viewport shifts `<= 34px` (browser toolbar animation with no keyboard) stay inside the already-reserved bottom safe area and do not prematurely flip `data-visual-viewport-occluded`, shift the centered welcome view, or flicker the usage bar.
   - When the software keyboard opens (`inset > 34`), total clearance from `root.bottom` is `paddingBottom + (inset - paddingBottom) = inset`, placing the composer flush above the keyboard / accessory bar.
   - Reading live `getComputedStyle(root).paddingBottom` automatically adapts to portrait/landscape orientation changes (`34px` ↔ `21px`) and embedded hosts that override `.app`'s bottom padding.
-- `packages/web-shell/client/App.module.css` updates `.app[data-compact-sidebar] .chatPane` (`padding-bottom`) and `.app:not(.appChatEmpty)[data-compact-sidebar] .chatViewWrap` (`bottom`) to consume `var(--web-shell-chat-viewport-inset-bottom, var(--web-shell-visual-viewport-inset-bottom, 0px))`, preserving fallback compatibility if an external caller sets only `--web-shell-visual-viewport-inset-bottom`.
+- `packages/web-shell/client/App.module.css` updates `.app[data-compact-sidebar] .chatPane, .app[data-visual-viewport-occluded] .chatPane` (`padding-bottom`) and `.app:not(.appChatEmpty)[data-compact-sidebar] .chatViewWrap` (`bottom`) to consume `var(--web-shell-chat-viewport-inset-bottom, var(--web-shell-visual-viewport-inset-bottom, 0px))`, preserving fallback compatibility if an external caller sets only `--web-shell-visual-viewport-inset-bottom`.
 
 ### 2. CSS-hide `ComposerUsageStats` while keyboard-occluded
 
@@ -46,7 +46,7 @@ On iPhone browsers (iOS Safari, iOS Chrome/Edge, and Home Screen PWAs — all ba
     display: none;
   }
   ```
-- Covers daemon sessions and the managed sessions that `App.tsx` renders inside its own compact shell (`ManagedSessionsPage.tsx`). Both new rules require `.app[data-compact-sidebar]`, and `App.tsx` is the only producer of that attribute and of either inset variable. The standalone `ManagedAgentWebShell` root carries `data-web-shell-root` without `data-compact-sidebar`, so that host is deliberately out of scope here: its under-composer usage line keeps its height under an open keyboard.
+- Covers daemon sessions and the managed sessions that `App.tsx` renders inside its own compact shell (`ManagedSessionsPage.tsx`). The usage-bar rule requires `.app[data-compact-sidebar]` (produced only by `App.tsx`); the two inset variables and `data-visual-viewport-occluded` are written by the shared `useVisualViewportInset` hook (used by both `App.tsx` and `ManagedAgentWebShell.tsx`). The standalone `ManagedAgentWebShell` root carries `data-web-shell-root` without `.app` / `data-compact-sidebar`, so the usage-bar hiding rule does not apply to that host: its under-composer usage line keeps its height under an open keyboard.
 - Hiding in CSS rather than unmounting keeps the fetched stats snapshot alive so dismissing the keyboard restores the bar on the next frame with zero extra `/stats` requests.
 
 ### 3. Omit redundant `Hide keyboard` on iOS / iPadOS WebKit browsers

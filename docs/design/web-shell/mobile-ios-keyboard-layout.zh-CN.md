@@ -29,13 +29,13 @@
 
 - 在 `packages/web-shell/client/utils/visualViewportInset.ts` 新增 `visualViewportContentBottomInset(inset, paddingBottom)`：
   - 计算 `Math.max(0, inset - reserved)`，其中 `reserved` 在 `paddingBottom` 为有限正数时取 `paddingBottom`，否则为 `0`。
-- `packages/web-shell/client/App.tsx` 保持 `--web-shell-visual-viewport-inset-bottom` 为基于边框底边的完整遮挡量 `inset`（确保所有 `position: fixed` 及 portal 弹层的视口定位语义不变），同时新增写入 `--web-shell-chat-viewport-inset-bottom`，值为 `contentInset = visualViewportContentBottomInset(inset, Number.parseFloat(getComputedStyle(root).paddingBottom))`。
+- `packages/web-shell/client/hooks/useVisualViewportInset.ts`（由 `App.tsx` 与 `ManagedAgentWebShell.tsx` 调用）保持 `--web-shell-visual-viewport-inset-bottom` 为基于边框底边的完整遮挡量 `inset`（确保所有 `position: fixed` 及 portal 弹层的视口定位语义不变），同时新增写入 `--web-shell-chat-viewport-inset-bottom`，值为 `contentInset = visualViewportContentBottomInset(inset, Number.parseFloat(getComputedStyle(root).paddingBottom))`。
 - `data-visual-viewport-occluded` 改为按 `contentInset > 0` 切换：
   - 当 `paddingBottom === 0`（Android、非全面屏、桌面端）时，`contentInset === inset`，行为完全不变。
   - 当 `paddingBottom === 34`（全面屏 iPhone）时，若 `visualViewport` 仅因浏览器工具栏微动产生 `<= 34px` 收缩（并未侵入安全区以上的内容区），不会误触发 `data-visual-viewport-occluded`，从而避免欢迎页跳动或统计栏闪烁。
   - 当软键盘弹出（`inset > 34`）时，相对 `root.bottom` 的总抬升量恰好为 `paddingBottom + (inset - paddingBottom) = inset`，输入框紧贴键盘及系统辅助栏上方。
-  - 每次 `updateInset` 实时读取 `getComputedStyle(root).paddingBottom`，自动适应横竖屏切换（`34px` ↔ `21px`）及宿主覆写 `.app` 底部内边距的场景。
-- `packages/web-shell/client/App.module.css` 将 `.app[data-compact-sidebar] .chatPane` 的 `padding-bottom` 和 `.app:not(.appChatEmpty)[data-compact-sidebar] .chatViewWrap` 的 `bottom` 更新为 `var(--web-shell-chat-viewport-inset-bottom, var(--web-shell-visual-viewport-inset-bottom, 0px))`，在外部仅注入 `--web-shell-visual-viewport-inset-bottom` 时仍可回退兼容。
+  - 每次同步（hook 内 `sync`）实时读取 `getComputedStyle(root).paddingBottom`，自动适应横竖屏切换（`34px` ↔ `21px`）及宿主覆写 `.app` 底部内边距的场景。
+- `packages/web-shell/client/App.module.css` 将 `.app[data-compact-sidebar] .chatPane, .app[data-visual-viewport-occluded] .chatPane` 的 `padding-bottom` 和 `.app:not(.appChatEmpty)[data-compact-sidebar] .chatViewWrap` 的 `bottom` 更新为 `var(--web-shell-chat-viewport-inset-bottom, var(--web-shell-visual-viewport-inset-bottom, 0px))`，在外部仅注入 `--web-shell-visual-viewport-inset-bottom` 时仍可回退兼容。
 
 ### 2. 键盘遮挡态通过 CSS 隐藏 `ComposerUsageStats`
 
@@ -46,7 +46,7 @@
     display: none;
   }
   ```
-- 一条规则同时覆盖 daemon 会话，以及由 `App.tsx` 在其自身紧凑外壳内渲染的托管会话（`ManagedSessionsPage.tsx`）。两条新规则都要求 `.app[data-compact-sidebar]`，而该属性与两个 inset 变量都只有 `App.tsx` 会写入。独立的 `ManagedAgentWebShell` 根节点只带 `data-web-shell-root`、没有 `data-compact-sidebar`，因此该宿主刻意不在本次范围内：键盘弹起时其输入框下方的统计行仍保持原有高度。
+- 一条规则同时覆盖 daemon 会话，以及由 `App.tsx` 在其自身紧凑外壳内渲染的托管会话（`ManagedSessionsPage.tsx`）。统计条隐藏规则要求 `.app[data-compact-sidebar]`（只有 `App.tsx` 会写入）；两个 inset 变量与 `data-visual-viewport-occluded` 由共享 hook `useVisualViewportInset`（`App.tsx` 与 `ManagedAgentWebShell.tsx` 共用）写入。独立的 `ManagedAgentWebShell` 根节点只带 `data-web-shell-root`、没有 `.app` / `data-compact-sidebar`，因此统计条隐藏规则不适用于该宿主：键盘弹起时其输入框下方的统计行仍保持原有高度。
 - 使用 CSS 隐藏而非卸载组件，键盘收起下一帧即可恢复统计条，不会丢失快照或触发额外的 `/stats` 网络请求。
 
 ### 3. 在 iOS / iPadOS WebKit 浏览器中省略重复的 `Hide keyboard`

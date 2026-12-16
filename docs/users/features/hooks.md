@@ -1075,16 +1075,22 @@ A command hook that exits 0 with plain-text `stdout` has that text treated as `a
 ```json
 {
   "permission_mode": "default | plan | auto_edit | auto | yolo",
-  "source": "startup | resume | clear | compact",
+  "source": "startup | resume | clear | compact | branch",
   "model": "the model being used",
-  "agent_type": "the type of agent if applicable (optional)"
+  "agent_type": "the type of agent if applicable (optional)",
+  "session_title": "the session's custom title, present when one is set (optional)"
 }
 ```
+
+`session_title` holds a name the session was given, for example with `/rename`, `/branch <name>` or a hook's `sessionTitle`. A generated title, such as one summarizing the conversation or the default name `/branch` picks, does not appear in it.
 
 **Output Options**:
 
 - `hookSpecificOutput.additionalContext`: context to be available in the session
 - `hookSpecificOutput.watchPaths`: absolute files or recursive directories to watch for `FileChanged`, from synchronous output with `hookEventName: "SessionStart"`. See [FileChanged path registration](file-changed-hooks.md#watch-directories-and-paths-outside-cwd) for replacement, clearing, and validation rules.
+- `hookSpecificOutput.sessionTitle`: names the session, with the same effect as `/rename`. It applies when `source` is `startup`, `resume` or `branch` and replaces any existing title, so check `session_title` first to keep a name the user chose. When several hooks return one, the last in hook order wins. A title longer than 200 characters is ignored.
+- `hookSpecificOutput.reloadSkills`: `true` scans the skill directories again after the SessionStart hooks finish. Skills are discovered before the hooks run, so without it a skill a hook installs is not available until the skill watcher or a restart picks it up.
+- A hook that fails sets neither `sessionTitle` nor `reloadSkills`.
 - Standard hook output fields
 
 **Example Output**:
@@ -1269,7 +1275,7 @@ A command hook is left to finish if Qwen exits after dispatch; its stdout and st
 
 **Output Options**:
 
-- `hookSpecificOutput.additionalContext`: initial context for the subagent
+- `hookSpecificOutput.additionalContext`: context for the subagent, added after its task in the first message it receives. A custom agent whose system prompt contains `${hook_context}` receives it there instead, without a second copy. The hook runs again when a background agent that has finished or been paused is continued with a new message, and that turn receives the new context.
 - Standard hook output fields
 
 **Example Output**:

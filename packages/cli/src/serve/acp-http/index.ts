@@ -13,7 +13,7 @@ import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
 import {
   singleTokenCredentials,
@@ -1738,12 +1738,7 @@ export function mountAcpHttp(
           socket.destroy();
           return;
         }
-      } else if (
-        // Java terminal tickets must not inherit an authenticated bind's
-        // relaxed Host check.
-        fromLoopback &&
-        (managedTerminalUpgrade !== undefined || !authenticatedRemoteBind)
-      ) {
+      } else if (fromLoopback && !authenticatedRemoteBind) {
         const allowed = new Set([
           `localhost:${localPort}`,
           `127.0.0.1:${localPort}`,
@@ -1833,7 +1828,10 @@ export function mountAcpHttp(
       }
 
       if (managedTerminalUpgrade) {
-        if (upgradeListenerIdentity.kind !== 'primary' || !fromLoopback) {
+        if (
+          upgradeListenerIdentity.kind !== 'primary' ||
+          (!fromLoopback && !authenticatedRemoteBind)
+        ) {
           logReject('managed-terminal-primary-loopback-required');
           socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
           socket.destroy();
