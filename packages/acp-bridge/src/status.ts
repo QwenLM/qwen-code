@@ -7,7 +7,6 @@
 import type { AvailableCommand } from '@agentclientprotocol/sdk';
 import type { HookEventName } from '@qwen-code/qwen-code-core';
 import { SkillError } from '@qwen-code/qwen-code-core/skills/types.js';
-import type { HookHealthStatus } from '@qwen-code/qwen-code-core/hooks/hook-health.js';
 
 export const STATUS_SCHEMA_VERSION = 1 as const;
 
@@ -250,6 +249,13 @@ export const SERVE_CONTROL_EXT_METHODS = {
    * `{ decision, reloaded }`.
    */
   projectHooksApprove: 'qwen/control/workspace/hooks/approve',
+  /**
+   * Re-read settings and reload the hook registry of every live config bound
+   * to the workspace root, after the daemon persisted a hooks management
+   * write (disable/enable/delete/disableAllHooks). Params: `{ cwd }`; result:
+   * `{ reloaded }`. Best-effort: a cold daemon simply skips the call.
+   */
+  workspaceHooksReload: 'qwen/control/workspace/hooks/reload',
   workspaceAgentGenerate: 'qwen/control/workspace/agents/generate',
   workspaceGenerationStart: 'qwen/control/workspace/generation/start',
   workspaceGenerationCancel: 'qwen/control/workspace/generation/cancel',
@@ -1685,7 +1691,7 @@ export interface ServeCommandHookConfig {
   name?: string;
   description?: string;
   timeout?: number;
-  env?: Record<string, string>;
+  hasCustomPath?: boolean;
   async?: boolean;
   shell?: 'bash' | 'powershell';
   statusMessage?: string;
@@ -1697,7 +1703,6 @@ export interface ServeHttpHookConfig {
   name?: string;
   description?: string;
   timeout?: number;
-  headers?: Record<string, string>;
   allowedEnvVars?: string[];
   if?: string;
   statusMessage?: string;
@@ -1746,6 +1751,23 @@ export type ServeHookSource =
   | 'extensions'
   | 'session';
 
+/**
+ * Read-only static health of a hook config, computed by the serve layer
+ * under the contract shared with the hooks-core PR (PR 1). Never executes
+ * the hook.
+ */
+export interface ServeHookHealthStatus {
+  status: 'ok' | 'warning' | 'broken';
+  code?:
+    | 'missing_executable'
+    | 'missing_script'
+    | 'platform_path_mismatch'
+    | 'legacy_ms_timeout';
+  message?: string;
+}
+
+export const HOOK_PUBLIC_PROJECTION = 'redacted-v1' as const;
+
 export interface ServeHookEntry {
   kind: 'hook';
   eventName: string;
@@ -1756,8 +1778,14 @@ export interface ServeHookEntry {
   enabled: boolean;
   /** Why a disabled hook is off; absent when enabled or the reason is entry-local. */
   disabledReason?: string;
+  /** Child-to-daemon marker for already-redacted data; not a management field. */
+  publicProjection?: typeof HOOK_PUBLIC_PROJECTION;
+  /** Stable management key (v1 contract shared with hooks-core). */
   hookKey?: string;
-  health?: HookHealthStatus;
+  disabledScopes?: Array<'user' | 'workspace' | 'system' | 'systemDefaults'>;
+  ambiguous?: boolean;
+  /** Static health; absent when not requested or unavailable. */
+  health?: ServeHookHealthStatus;
   muteMessage?: string;
   hookId?: string;
   skillRoot?: string;
@@ -1786,6 +1814,20 @@ export interface ServeWorkspaceHooksStatus {
    */
   pendingApprovalHash?: string;
   errors?: ServeStatusCell[];
+  /** Effective top-level `disableAllHooks` across settings scopes. */
+  allHooksDisabled?: boolean;
+  /** Scope supplying the effective boolean, including an explicit false. */
+  allHooksDisabledScope?: 'user' | 'workspace' | 'system' | 'systemDefaults';
+  /**
+   * Union of `hooks.disabled` keys across settings scopes (dedup, ordered).
+   * Internal write/provenance state only: the raw keys may embed an expanded
+   * matcher, so HTTP responses always withhold the list.
+   */
+  disabledHookKeys?: string[];
+  /** Entries whose static health is `broken`. */
+  brokenCount?: number;
+  /** False when the daemon omitted the hooks write routes (e.g. paired engines). */
+  writable?: boolean;
 }
 
 export interface ServeSessionHooksStatus {

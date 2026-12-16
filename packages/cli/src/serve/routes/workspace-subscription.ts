@@ -122,6 +122,7 @@ export function registerWorkspaceSubscriptionRoutes(
           skipLoadEnvironment: true,
           skipWorkspaceSettings: workspaceCwd === undefined,
           workspaceTrusted: true,
+          preserveInvalidWorkspaceSettings: true,
         });
       try {
         assertActive();
