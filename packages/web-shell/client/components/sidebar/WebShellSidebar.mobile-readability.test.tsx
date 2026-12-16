@@ -714,4 +714,111 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
       expect(preview!.hasAttribute('data-action-sheet')).toBe(coarse);
     },
   );
+
+  it('promotes Live in the phone navigation sheet only when realtime voice is enabled in capabilities', async () => {
+    const navLabels = () => {
+      const sheet = portalRoot.querySelector('[data-web-shell-sidebar-more]')!;
+      return Array.from(sheet.querySelectorAll('nav button')).map((b) =>
+        b.getAttribute('aria-label'),
+      );
+    };
+    const openSheet = () =>
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-navigation-trigger]',
+          )!
+          .click(),
+      );
+
+    // Disabled baseline: Live stays in the tools section after Channels.
+    renderSidebar({
+      layout: 'rail',
+      mobileOpen: true,
+      containerWidth: 390,
+      showLive: true,
+      onOpenLive: () => {},
+      onOpenEventInbox: () => {},
+      canOpenSessionsOverview: true,
+      footer: { items: ['sessionsOverview'] },
+      primaryNav: {
+        items: ['eventInbox', 'channels', 'live', 'goals', 'plugins'],
+      },
+    });
+    await flushSidebar();
+    openSheet();
+    const disabledLabels = navLabels();
+    expect(disabledLabels.indexOf('Live monitor')).toBe(-1);
+    expect(disabledLabels.indexOf('Live')).toBeGreaterThan(
+      disabledLabels.indexOf('Channels'),
+    );
+
+    // Enabled via realtime_voice_web: Live moves right below Home / Session Overview.
+    workspace.capabilities = {
+      ...fullCapabilities,
+      features: [...fullCapabilities.features, 'realtime_voice_web'],
+      workspaceCwd: '/tmp/project',
+    };
+    renderSidebar({
+      layout: 'rail',
+      mobileOpen: true,
+      containerWidth: 390,
+      showLive: true,
+      onOpenLive: () => {},
+      onOpenEventInbox: () => {},
+      canOpenSessionsOverview: true,
+      footer: { items: ['sessionsOverview'] },
+      primaryNav: {
+        items: ['eventInbox', 'channels', 'live', 'goals', 'plugins'],
+      },
+    });
+    await flushSidebar();
+    const enabledLabels = navLabels();
+    expect(enabledLabels.indexOf('Live monitor')).toBe(-1);
+    expect(enabledLabels.indexOf('Live')).toBeLessThan(
+      enabledLabels.indexOf('Event Inbox'),
+    );
+    expect(enabledLabels.indexOf('Live')).toBeLessThan(
+      enabledLabels.indexOf('Channels'),
+    );
+
+    // Multi-workspace fallback: when workspace-scoped capabilities omit
+    // daemon-global Live features, connection.capabilities still promotes Live.
+    workspace.capabilities = {
+      ...fullCapabilities,
+      features: [...fullCapabilities.features],
+      workspaceCwd: '/tmp/project',
+    };
+    connection.capabilities = {
+      ...fullCapabilities,
+      features: [...fullCapabilities.features, 'realtime_voice_web'],
+      workspaceCwd: '/tmp/primary',
+    };
+    try {
+      renderSidebar({
+        layout: 'rail',
+        mobileOpen: true,
+        containerWidth: 390,
+        showLive: true,
+        onOpenLive: () => {},
+        onOpenEventInbox: () => {},
+        canOpenSessionsOverview: true,
+        footer: { items: ['sessionsOverview'] },
+        primaryNav: {
+          items: ['eventInbox', 'channels', 'live', 'goals', 'plugins'],
+        },
+      });
+      await flushSidebar();
+      const connectionFallbackLabels = navLabels();
+      expect(connectionFallbackLabels.indexOf('Live monitor')).toBe(-1);
+      expect(connectionFallbackLabels.indexOf('Live')).toBeLessThan(
+        connectionFallbackLabels.indexOf('Event Inbox'),
+      );
+      expect(connectionFallbackLabels.indexOf('Live')).toBeLessThan(
+        connectionFallbackLabels.indexOf('Channels'),
+      );
+    } finally {
+      connection.capabilities = undefined;
+    }
+  });
 });

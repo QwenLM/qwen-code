@@ -950,6 +950,139 @@ describe('SessionOverviewPanel list / monitor cards view', () => {
     expect(viewSwitchButton('cards').disabled).toBe(false);
   });
 
+  it('applies the shared workspace filter consistently to monitor cards, including standalone sessions', async () => {
+    connectionState.capabilities!.workspaces = [
+      ...(connectionState.capabilities!.workspaces ?? []),
+      {
+        cwd: '/internal/standalone',
+        displayName: 'Conversations',
+        primary: false,
+        trusted: true,
+        kind: 'live',
+      },
+    ];
+    sessionsState.sessions = [
+      makeSession('s-local', {
+        displayName: 'Local alpha',
+        hasActivePrompt: true,
+      }),
+    ];
+    otherState.sessions = [
+      makeSession('s-other', {
+        workspaceCwd: '/ws-secondary',
+        displayName: 'Other beta',
+        hasActivePrompt: true,
+      }),
+    ];
+    standaloneSessions = [
+      makeStandalone('s-solo', {
+        displayName: 'Solo gamma',
+        hasActivePrompt: true,
+      }),
+    ];
+    renderPanel();
+    await flushAsync();
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(3);
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Filter by workspace:"]',
+    )!;
+    act(() => click(trigger));
+    const panel = document.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Filter by workspace"]',
+    )!;
+    expect(panel).not.toBeNull();
+    const findOption = (text: string) =>
+      Array.from(panel.querySelectorAll('label')).find(
+        (label) => label.textContent?.trim() === text,
+      )!;
+    act(() =>
+      click(findOption('No workspace').querySelector('[role="checkbox"]')!),
+    );
+    await flushAsync();
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(2);
+    act(() =>
+      click(findOption('Secondary').querySelector('[role="checkbox"]')!),
+    );
+    await flushAsync();
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(1);
+
+    act(() => click(viewSwitchButton('cards')));
+    await flushAsync();
+    expect(
+      container.querySelector('[data-testid="live-monitor-grid"]'),
+    ).not.toBeNull();
+    expect(cardIds()).toEqual(['s-local']);
+  });
+
+  it('ignores the hidden list status filter for Managed fleet sections in cards view', async () => {
+    sessionsState.sessions = [
+      makeSession('s-local', {
+        displayName: 'Local task',
+        hasActivePrompt: true,
+      }),
+    ];
+    const provider = makeManagedProvider();
+    const managedSession = {
+      workspace: { workspaceId: 'ws-m1', cwdRelative: '.' },
+      createdAt: 1_700_000_000_000,
+      admittedAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_020_000,
+      lifecycleStatus: 'active',
+      runtimeReady: true,
+      runtimeState: 'ready',
+      capabilities: {
+        canSend: false,
+        canCancel: true,
+        actions: true,
+        tasks: true,
+      },
+    };
+    (
+      provider.listSessions as unknown as ReturnType<typeof vi.fn>
+    ).mockResolvedValue({
+      sessions: [
+        {
+          ...managedSession,
+          sessionId: 'ms-run',
+          title: 'Running task',
+          phase: 'agent_running',
+        },
+        {
+          ...managedSession,
+          sessionId: 'ms-failed',
+          title: 'Failed task',
+          phase: 'failed',
+        },
+      ],
+    });
+    renderPanel({ managedFleet: { provider } });
+    await flushAsync();
+    const managedRows = () =>
+      container.querySelectorAll('[data-web-shell-managed-fleet-row]');
+    expect(managedRows()).toHaveLength(2);
+
+    act(() =>
+      click(
+        container.querySelector(
+          '[data-web-shell-overview-filter="attention"]',
+        )!,
+      ),
+    );
+    await flushAsync();
+    expect(managedRows()).toHaveLength(1);
+
+    act(() => click(viewSwitchButton('cards')));
+    await flushAsync();
+    expect(
+      container.querySelector('[data-testid="live-monitor-grid"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-overview-status-row]'),
+    ).toBeNull();
+    expect(managedRows()).toHaveLength(2);
+  });
+
   it('localizes the view switch and monitor cards in zh-CN while keeping mobile touch targets', async () => {
     sessionsState.sessions = [
       makeSession('s-zh', {

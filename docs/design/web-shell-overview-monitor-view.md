@@ -84,8 +84,10 @@ catalog.
   `localStorage` persistence under
   `qwen-web-shell-session-overview-view-mode`. Unknown/missing values default
   to `list`; storage read/write failures fall back without throwing.
-- In monitor cards view, list-only controls (status filter pills and group by
-  parent) are hidden instead of becoming dead switches; the side session toggle
+- In monitor cards view, list-only controls (status filter pills, model/channel
+  filters, and group by parent) are hidden instead of becoming dead switches;
+  hidden list filters neither trim the monitor cards nor filter the Managed
+  fleet sections; the side session toggle
   moves into the embedded monitor grid header in a compact form (44px icon-only
   below `sm`). The view switch likewise collapses to 44px icons below `sm`
   (keeping labels at wider widths plus `aria-label`/`title`), so the 390px top
@@ -173,9 +175,11 @@ catalog.
 
 ## Risks and Mitigations
 
-- **Hidden dead controls in cards view**: list status filters and group-by
-  parent are removed from the DOM while cards view is active; overview search
-  and refresh remain wired to the embedded grid and shared reload.
+- **Hidden dead controls in cards view**: list status filters, model/channel
+  filters, and group-by parent are removed from the DOM while cards view is
+  active, and their stale state no longer filters cards or the Managed fleet
+  sections; overview search and refresh remain wired to the embedded grid and
+  shared reload.
 - **Stale side-pane navigation order**: cards view computes side-pane navigation
   rows from the grid's signature-deduped visible-card report, so hidden status
   filters, view tabs, and the idle toggle stay consistent with the rendered
@@ -203,8 +207,11 @@ catalog.
      mount, and survives throwing `localStorage`.
    - Switching to cards reuses loaded local, other-workspace, and standalone
      sessions with unchanged reload/standalone-list call counts and zero
-     `subscribeEvents` calls; overview search filters the cards with the same
-     predicate as counts, tabs, and side navigation.
+     `subscribeEvents` calls; overview search and workspace exclusions (including
+     the Conversations / No workspace facet for standalone sessions) filter the
+     cards with the same predicate as counts, tabs, and side navigation.";
+   - Hidden list-only filters (status, model/channel) do not filter monitor cards
+     or the Managed fleet sections while cards view is active.
    - Cards-mode side-pane prev/next tracks the grid's visible cards: hidden
      list status filters are ignored, hidden idle cards are skipped, and the
      idle toggle extends the sequence; the stop hook still rejects stale
