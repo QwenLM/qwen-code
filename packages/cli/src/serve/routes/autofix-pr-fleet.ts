@@ -123,35 +123,18 @@ function isDrainingError(err: unknown): boolean {
   return (err as { name?: unknown }).name === 'WorkspaceGenerationClosedError';
 }
 
-function cloneAuditSnapshot(snapshot: AutofixPrFleetAuditSnapshot): Partial<{
-  auditing: AutofixFleetAuditEntry[];
-  auditStates: Record<string, AutofixFleetAuditEntry>;
-  collisionGroups: AutofixFleetCollisionGroupSummary[];
-}> {
-  const out: Partial<{
-    auditing: AutofixFleetAuditEntry[];
-    auditStates: Record<string, AutofixFleetAuditEntry>;
-    collisionGroups: AutofixFleetCollisionGroupSummary[];
-  }> = {};
-  if (snapshot.auditing !== undefined) {
-    out.auditing = snapshot.auditing.map((entry) => ({ ...entry }));
-  }
-  if (snapshot.auditStates !== undefined) {
-    const clonedStates: Record<string, AutofixFleetAuditEntry> =
-      Object.create(null);
-    for (const [key, entry] of Object.entries(snapshot.auditStates)) {
-      clonedStates[key] = { ...entry };
-    }
-    out.auditStates = clonedStates;
-  }
-  if (snapshot.collisionGroups !== undefined) {
-    out.collisionGroups = snapshot.collisionGroups.map((group) => ({
-      ...group,
-      prKeys: [...group.prKeys],
-      sharedFiles: [...group.sharedFiles],
-    }));
-  }
-  return out;
+function pickAuditSnapshot(
+  snapshot: AutofixPrFleetAuditSnapshot,
+): AutofixPrFleetAuditSnapshot {
+  return {
+    ...(snapshot.auditing !== undefined ? { auditing: snapshot.auditing } : {}),
+    ...(snapshot.auditStates !== undefined
+      ? { auditStates: snapshot.auditStates }
+      : {}),
+    ...(snapshot.collisionGroups !== undefined
+      ? { collisionGroups: snapshot.collisionGroups }
+      : {}),
+  };
 }
 
 /**
@@ -178,7 +161,7 @@ export function registerAutofixPrFleetRoutes(
       res.status(200).json(base);
       return;
     }
-    res.status(200).json({ ...base, ...cloneAuditSnapshot(auditExtra) });
+    res.status(200).json({ ...base, ...pickAuditSnapshot(auditExtra) });
   });
 
   app.post('/autofix-pr/fleet/pause', (_req, res) => {

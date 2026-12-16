@@ -782,7 +782,7 @@ async function refreshHotspotCollisionsForTick(
     );
   } catch (error) {
     log(
-      `PR watch drain: hotspot collision scan failed; continuing without clusters: ${String(error)}`,
+      `PR watch drain: hotspot collision scan failed; keeping previous clusters: ${String(error)}`,
     );
   }
 }
