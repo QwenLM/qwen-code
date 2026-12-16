@@ -64,12 +64,21 @@ function redactPemPrivateKeyBlocks(text: string): {
   return { text: out + text.slice(cursor), count };
 }
 
+function isBenignQuotedProse(value: string): boolean {
+  if (value.length > 16 || !/\s/.test(value) || /[^A-Za-z\s]/.test(value)) {
+    return false;
+  }
+  const firstWord = value.trimStart().split(/\s+/, 1)[0] ?? '';
+  return firstWord.length <= 8;
+}
+
 const HANDOFF_SECRET_PATTERNS: ReadonlyArray<{
   pattern: RegExp;
   replace: (...args: string[]) => string;
 }> = [
   {
-    pattern: /\b((?:proxy-)?authorization[ \t]*[:=][ \t]*)(["'])([^"'\n]*)\2/gi,
+    pattern:
+      /\b((?:proxy-)?authorization[ \t]*[:=][ \t]*)(["'`])((?:\\.|(?!\2)[^\\\n])*)\2/gi,
     replace: (fullMatch, prefix, quote, value) =>
       value === REDACTED_MARKER
         ? fullMatch
@@ -95,19 +104,17 @@ const HANDOFF_SECRET_PATTERNS: ReadonlyArray<{
   },
   {
     pattern:
-      /(\b[A-Z0-9_]*(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD|COOKIE|SESSION_TOKEN)\b[ \t]*[:=][ \t]*)(["'])([^"'\n]*)\2/gi,
+      /(\b[A-Z0-9_]*(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD|COOKIE|SESSION_TOKEN)\b[ \t]*[:=][ \t]*)(["'`])((?:\\.|(?!\2)[^\\\n])*)\2/gi,
     replace: (fullMatch, prefix, quote, value) =>
-      value === REDACTED_MARKER
+      value === REDACTED_MARKER || isBenignQuotedProse(value)
         ? fullMatch
         : `${prefix}${quote}${REDACTED_MARKER}${quote}`,
   },
   {
     pattern:
-      /(\b[A-Z0-9_]*(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD|COOKIE|SESSION_TOKEN)\b[ \t]*[:=][ \t]*["']?)([^\s"',;\n]{6,})(["']?)/gi,
-    replace: (_m, prefix, value, suffix) =>
-      value === REDACTED_MARKER
-        ? `${prefix}${value}${suffix}`
-        : `${prefix}${REDACTED_MARKER}${suffix}`,
+      /(\b[A-Z0-9_]*(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD|COOKIE|SESSION_TOKEN)\b[ \t]*[:=][ \t]*)(?!["'`])([^\s"'`;,\n]{6,})/gi,
+    replace: (fullMatch, prefix, value) =>
+      value === REDACTED_MARKER ? fullMatch : `${prefix}${REDACTED_MARKER}`,
   },
 ];
 
@@ -149,35 +156,41 @@ function normalizeSplitKey(raw: string): string | null {
       changed = true;
       continue;
     }
-    const prefix = key.match(/^(?:export|set|env)[ \t]+(.+)$/i);
+    const prefix = key.match(/^(?:export|set|env)[ \t]+/i);
     if (prefix) {
-      key = prefix[1]!.trim();
+      key = key.slice(prefix[0].length).trimStart();
       changed = true;
       continue;
     }
-    const heading = key.match(/^#{1,6}[ \t]+(.+)$/);
+    const heading = key.match(/^#{1,6}[ \t]+/);
     if (heading) {
-      key = heading[1]!.trim();
+      key = key.slice(heading[0].length).trimStart();
       changed = true;
       continue;
     }
-    const quotePrefix = key.match(/^>+[ \t]*(.+)$/);
+    const quotePrefix = key.match(/^>+[ \t]*/);
     if (quotePrefix) {
-      key = quotePrefix[1]!.trim();
+      key = key.slice(quotePrefix[0].length).trimStart();
       changed = true;
       continue;
     }
-    const bullet = key.match(/^(?:\*|\+|\d+[.)])[ \t]+(.+)$/);
+    const bullet = key.match(/^(?:\*|\+|\d+[.)])[ \t]+/);
     if (bullet) {
-      key = bullet[1]!.trim();
+      key = key.slice(bullet[0].length).trimStart();
       changed = true;
       continue;
     }
-    const emphasis = key.match(/^(\*{1,2}|_{1,2})(.+?)\1$/);
-    if (emphasis) {
-      key = emphasis[2]!.trim();
-      changed = true;
+    for (const marker of ['**', '__', '*', '_']) {
+      if (
+        key.length > marker.length * 2 &&
+        key.startsWith(marker) &&
+        key.endsWith(marker)
+      ) {
+        key = key.slice(marker.length, key.length - marker.length).trim();
+        changed = true;
+      }
     }
+    if (changed) continue;
   }
   key = key.trim();
   if (!key) return null;

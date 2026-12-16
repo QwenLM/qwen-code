@@ -307,6 +307,12 @@ describe('managed-local-fork extractor', () => {
         `Authorization: Bearer # hdr\n${secret}`,
         `## PASSWORD:\n${secret}`,
         `app [ "password" ]:\n  ${secret}`,
+        `> password:\n  ${secret}`,
+        `* password:\n  ${secret}`,
+        `+ password:\n  ${secret}`,
+        `1. password:\n  ${secret}`,
+        `**PASSWORD**:\n  ${secret}`,
+        `_client_secret_:\n  ${secret}`,
         ...benign,
       ].join('\n'),
     );
@@ -328,10 +334,16 @@ describe('managed-local-fork extractor', () => {
     expect(result.text).toContain('"Authorization": [REDACTED]');
     expect(result.text).toContain('## PASSWORD:\n[REDACTED]');
     expect(result.text).toContain('app [ "password" ]:\n  [REDACTED]');
+    expect(result.text).toContain('> password:\n  [REDACTED]');
+    expect(result.text).toContain('* password:\n  [REDACTED]');
+    expect(result.text).toContain('+ password:\n  [REDACTED]');
+    expect(result.text).toContain('1. password:\n  [REDACTED]');
+    expect(result.text).toContain('**PASSWORD**:\n  [REDACTED]');
+    expect(result.text).toContain('_client_secret_:\n  [REDACTED]');
     for (const prose of benign) {
       expect(result.text).toContain(prose);
     }
-    expect(result.redactedCount).toBe(23);
+    expect(result.redactedCount).toBe(29);
 
     const secondPass = redactHandoffText(result.text);
     expect(secondPass.text).toBe(result.text);
@@ -345,16 +357,46 @@ describe('managed-local-fork extractor', () => {
         "PASSWORD='abcdefgh ijklmnop'",
         'password: "abcdefgh ijklmnop"',
         'Authorization: "Bearer abcdefgh ijklmnop"',
+        'PASSWORD="abcdefgh ij\'klmnop"',
+        "PASSWORD='abcdefgh ij\"klmnop'",
+        'PASSWORD=`abcdefgh ijklmnop`',
+        'Authorization: "Bearer abcdefgh ij\'klmnop"',
+        'password: "abcdefgh ij\'klmnop"',
+        'PASSWORD="abcdefgh \\"ijklmnop\\""',
       ].join('\n'),
     );
 
     expect(result.text).not.toContain('abcdefgh');
     expect(result.text).not.toContain('ijklmnop');
-    expect(result.redactedCount).toBe(4);
+    expect(result.text).not.toContain('klmnop');
+    expect(result.redactedCount).toBe(10);
 
     const secondPass = redactHandoffText(result.text);
     expect(secondPass.text).toBe(result.text);
     expect(secondPass.redactedCount).toBe(0);
+  });
+
+  it('preserves benign quoted prose after credential keys', () => {
+    const source = [
+      'password: "must be long"',
+      "password: 'must be long'",
+      'The password: "must be long"',
+    ].join('\n');
+
+    const result = redactHandoffText(source);
+    expect(result.text).toBe(source);
+    expect(result.redactedCount).toBe(0);
+  });
+
+  it('normalizes repeated decoration prefixes in linear time', () => {
+    const started = performance.now();
+    const result = redactHandoffText(
+      `${'* '.repeat(60000)}PASSWORD:\nsecret123456`,
+    );
+
+    expect(result.text).not.toContain('secret123456');
+    expect(result.redactedCount).toBe(1);
+    expect(performance.now() - started).toBeLessThan(1500);
   });
 
   it('bounds split-value redaction on hostile whitespace-gap inputs', () => {
