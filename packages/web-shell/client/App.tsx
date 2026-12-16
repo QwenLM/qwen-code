@@ -27372,7 +27372,7 @@ export function App({
   const showQuickRecap =
     chatActive &&
     titleHeaderItemVisible &&
-    connected &&
+    (connected || Boolean(connection.runtimeStopped)) &&
     connection.sessionId &&
     !sessionWriteBlocked &&
     !connection.catchingUp &&

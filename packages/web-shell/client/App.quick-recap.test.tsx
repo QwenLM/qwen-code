@@ -26,11 +26,28 @@ async function openRecap() {
 
 it('recaps loaded messages without a recap capability or a running runtime', async () => {
   mockConnection.capabilities.features = [];
+  mockConnection.status = 'disconnected';
   mockConnection.runtimeStopped = true;
   await openRecap();
   expect(panel()?.textContent).toContain('Stopped');
   expect(mockSessionActions.recapSession).not.toHaveBeenCalled();
   expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
+});
+
+it('hides recap for a disconnected connection that is not runtime-stopped', async () => {
+  mockConnection.status = 'disconnected';
+  mockConnection.runtimeStopped = false;
+  testState.messages = [{ role: 'user', id: 'a', content: 'private goal' }];
+  renderApp();
+  await flush();
+  expect(entry()).toBeNull();
+});
+
+it('hides recap when no visible transcript messages exist', async () => {
+  testState.messages = [];
+  renderApp();
+  await flush();
+  expect(entry()).toBeNull();
 });
 
 it('closes across workspaces even with the same session ID', async () => {

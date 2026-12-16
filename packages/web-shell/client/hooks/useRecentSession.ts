@@ -241,10 +241,13 @@ export function useRecentSession(
     () =>
       subscribe?.((event) => {
         // New session clears the attachment but keeps its persisted history.
+        // A same-scope re-registration only changes Generated UI ownership;
+        // transcript snapshots stay scoped by scopeId and context.
         if (
           event.scopeId !== cache.scopeId ||
           event.reason === 'cleared' ||
-          event.reason === 'policy'
+          event.reason === 'policy' ||
+          event.reason === 'scope-changed'
         ) {
           return;
         }

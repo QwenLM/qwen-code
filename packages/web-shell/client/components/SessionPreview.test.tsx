@@ -297,6 +297,24 @@ describe('switching with a read-only preview', () => {
     expect(evidence()).toBe('reply-record');
   });
 
+  it('keeps the departure snapshot across a same-scope scope-changed registration', () => {
+    const reply = (id: string, content: string): Message => ({
+      role: 'assistant',
+      id,
+      content,
+      sourceRecordIds: [id],
+    });
+    const evidence = () =>
+      container.querySelector('output')?.dataset.returnedReply;
+    const rows = [message('tail', 'renumbered'), reply('new', 'new answer')];
+    show('a', [message('tail')]);
+    act(() => owner.invalidate({ scopeId: 'daemon', reason: 'scope-changed' }));
+    show('b', rows);
+    show('a');
+    show('a', rows, {}, 'daemon', true);
+    expect(evidence()).toBe('new');
+  });
+
   it('withholds attribution when the live tail suffix is ambiguous', () => {
     const reply = (id: string, content: string): Message => ({
       role: 'assistant',

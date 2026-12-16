@@ -33,6 +33,13 @@ it('excludes injected, nested, local and unfinished content', () => {
       { ...user, source: 'goal_runtime', content: 'goal' },
       { ...user, source: 'slash_command', content: 'command' },
       { ...user, author: { name: 'other' }, content: 'agent' },
+      { ...user, id: 'blank-user', content: '   ' },
+      {
+        ...answer,
+        id: 'blank-answer',
+        content: '\n',
+        sourceRecordIds: ['blank'],
+      },
       { ...answer, parentToolCallId: 'parent', content: 'nested' },
       { ...answer, localCommandId: 'cmd', content: 'local' },
       { ...answer, source: 'slash_command', content: 'local' },
@@ -184,6 +191,39 @@ it('requires a unique durable boundary and ordinary assistant evidence beyond it
         tail,
         main,
         extra({
+          id: 'sourced',
+          sourceRecordIds: ['sourced-reply'],
+          meta: { source: 'slash_command' },
+        }),
+      ],
+      'tail',
+    ),
+  ).toBe('answer');
+  expect(
+    returnedReplyRecord(
+      [
+        tail,
+        main,
+        extra({
+          id: 'notice',
+          sourceRecordIds: ['notice-reply'],
+          meta: {
+            contextCompressionNotice: {
+              phase: 'notice',
+              instructionsLimit: 10,
+            },
+          },
+        }),
+      ],
+      'tail',
+    ),
+  ).toBe('answer');
+  expect(
+    returnedReplyRecord(
+      [
+        tail,
+        main,
+        extra({
           id: 'bg-start',
           kind: 'status',
           text: 'background started',
@@ -250,6 +290,7 @@ it('reads only on demand, tracks approval and unmounts across sessions', async (
     approval = false,
     question = false,
     stopped = false,
+    replyOnReturn = 'answer',
   ) =>
     act(() =>
       root.render(
@@ -263,7 +304,7 @@ it('reads only on demand, tracks approval and unmounts across sessions', async (
             question={question}
             subscribe={subscribe}
             getMessages={getMessages}
-            replyOnReturn="answer"
+            replyOnReturn={replyOnReturn}
           />
         </I18nProvider>,
       ),
@@ -280,6 +321,9 @@ it('reads only on demand, tracks approval and unmounts across sessions', async (
     expect(text()).not.toContain('private');
     const t = getTranslator('zh-CN');
     expect(text()).toContain(t('sidebar.running'));
+    show('a', false, false, false, 'different');
+    expect(text()).toContain(t('quickRecap.reply'));
+    expect(text()).not.toContain(t('quickRecap.away'));
     show('a', true);
     expect(text()).toContain('等待批准');
     show('a', true, true);
@@ -289,6 +333,51 @@ it('reads only on demand, tracks approval and unmounts across sessions', async (
     show('b');
     expect(text()).toBeUndefined();
     expect(unsubscribe).toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+  }
+});
+
+it('withholds away for multi-record replies and labels cancelled tools', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  await loadLanguage('zh-CN');
+  const t = getTranslator('zh-CN');
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const subscribe = () => () => {};
+  const multiRows: Message[] = [
+    user,
+    { ...answer, sourceRecordIds: ['answer', 'extra'] },
+    {
+      role: 'tool_group',
+      id: 'cancelled-tools',
+      tools: [{ ...call, wasCancelled: true }],
+    },
+  ];
+  try {
+    await act(() =>
+      root.render(
+        <I18nProvider language="zh-CN">
+          <QuickRecap
+            className=""
+            running
+            stopped={false}
+            approval={false}
+            question={false}
+            subscribe={subscribe}
+            getMessages={() => multiRows}
+            replyOnReturn="answer"
+          />
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => container.querySelector('button')!.click());
+    const text = document.querySelector('[role=dialog]')?.textContent ?? '';
+    expect(text).toContain(t('quickRecap.reply'));
+    expect(text).not.toContain(t('quickRecap.away'));
+    expect(text).toContain(t('turnCalls.cancelled'));
   } finally {
     act(() => root.unmount());
     container.remove();
