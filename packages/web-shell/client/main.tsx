@@ -2,7 +2,8 @@
 import './styles/globals.css';
 import React from 'react';
 import { scheduleServiceWorkerRegistration } from './pwa-registration.js';
-import { StandaloneContext } from './config/standalone';
+import { PromptLinkContext, StandaloneContext } from './config/standalone';
+import { type ParsedPromptLink, takePromptLink } from './utils/prompt-link';
 import {
   ALL_CHAT_HEADER_ITEMS,
   type WebShellChatHeaderItem,
@@ -497,6 +498,25 @@ export function StandaloneApp({
   );
 }
 
+function LocalStandaloneApp({
+  token,
+  initialPromptLink,
+}: {
+  token?: string;
+  initialPromptLink?: ParsedPromptLink;
+}) {
+  const [link, setLink] = useState(initialPromptLink);
+  const pendingLink = useMemo(
+    () => (link ? { link, dismiss: () => setLink(undefined) } : null),
+    [link],
+  );
+  return (
+    <PromptLinkContext.Provider value={pendingLink}>
+      <StandaloneApp daemonToken={token} />
+    </PromptLinkContext.Provider>
+  );
+}
+
 async function main() {
   if (MANAGED_APP) {
     const url = new URL(window.location.href);
@@ -505,6 +525,8 @@ async function main() {
     window.history.replaceState(window.history.state, '', url);
   }
   const baseUrl = DAEMON_BASE_URL || window.location.origin;
+  const rawPromptLink = MANAGED_APP ? undefined : takePromptLink();
+  const initialPromptLink = REQUESTED_DAEMON_TARGET ? undefined : rawPromptLink;
   const storedToken = INVALID_DAEMON_TARGET
     ? undefined
     : getDaemonToken(baseUrl);
@@ -576,7 +598,10 @@ async function main() {
               )}
             </ManagedStandaloneApp>
           ) : (
-            <StandaloneApp daemonToken={token} />
+            <LocalStandaloneApp
+              token={token}
+              initialPromptLink={initialPromptLink}
+            />
           )
         }
       </StandaloneAuth>
