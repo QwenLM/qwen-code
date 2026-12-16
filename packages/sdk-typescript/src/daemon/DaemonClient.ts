@@ -61,6 +61,7 @@ import { DaemonHttpError } from './DaemonHttpError.js';
 import {
   abortTimeout,
   composeAbortSignals,
+  discardResponseBody,
   matchTurnEvent,
   waitForAttachmentRequest,
 } from './client-utils.js';
@@ -1345,6 +1346,7 @@ export class DaemonClient {
     if (!res.ok) throw await this.failOnError(res, label);
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
     if (!contentType.includes('text/event-stream')) {
+      void discardResponseBody(res);
       throw new SseFramingError(
         `${label}: expected text/event-stream response, got ${res.headers.get('content-type') ?? '(missing)'}`,
       );
@@ -3927,6 +3929,7 @@ export class DaemonClient {
     if (!res.ok) throw await this.failOnError(res, label);
     const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
     if (!contentType.includes('text/event-stream')) {
+      void discardResponseBody(res);
       throw new SseFramingError(
         `${label}: expected text/event-stream response, got ${res.headers.get('content-type') ?? '(missing)'}`,
       );
@@ -7684,8 +7687,10 @@ export class DaemonClient {
           sessionId,
         );
       }
-      if (req.pinSkills)
+      if (req.pinSkills) {
+        void discardResponseBody(res);
         throw new Error('Expected a skill snapshot admission receipt');
+      }
       return (await res.json()) as PromptResult;
     } finally {
       if (releaseOnExit) releasePromptSlot();
@@ -7735,8 +7740,10 @@ export class DaemonClient {
     if (!res.ok) {
       throw await this.failOnError(res, 'POST /session/:id/prompt', sessionId);
     }
-    if (req.pinSkills)
+    if (req.pinSkills) {
+      void discardResponseBody(res);
       throw new Error('Expected a skill snapshot admission receipt');
+    }
     return (await res.json()) as PromptResult;
   }
 
@@ -8257,6 +8264,7 @@ export class DaemonClient {
             res,
             'DELETE /auth/subscription/flows/:id',
           );
+        void discardResponseBody(res);
       },
     );
   }
