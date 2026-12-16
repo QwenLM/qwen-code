@@ -52,7 +52,7 @@ import {
   LIVE_SESSION_SOURCE_PREFIX,
 } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
-import { getErrorMessage } from '../../utils/errors.js';
+import { getErrorMessage } from '@qwen-code/serve/support/utils/get-error-message.js';
 
 export { LIVE_SESSION_SOURCE_PREFIX } from '@qwen-code/serve/support/runtime/live-session-source.js';
 

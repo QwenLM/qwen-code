@@ -40,7 +40,6 @@
     "packages/cli/src/ui/standalone-update.ts",
     "packages/cli/src/ui/utils/export/index.ts",
     "packages/cli/src/ui/utils/updateCheck.ts",
-    "packages/cli/src/utils/errors.ts",
     "packages/cli/src/utils/installationInfo.ts",
     "packages/cli/src/utils/managed-npm-update.ts",
     "packages/cli/src/utils/modelConfigUtils.ts",
