@@ -46,7 +46,10 @@ import { removeInjectedFromQueue } from '../midTurnDedup';
 import { isCommandPrompt } from '../utils/localCommandQueue';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { getTranslator } from '../i18n';
-import type { QueuedPrompt } from '../components/QueuedPromptDisplay';
+import type {
+  QueuedPrompt,
+  ReorderQueuedPrompt,
+} from '../components/QueuedPromptDisplay';
 import { readWorkspaceFileAsBlob } from '../components/artifacts/artifactUtils';
 import {
   MAX_FILE_ATTACHMENT_DATA_BYTES,
@@ -76,6 +79,7 @@ interface UseQueuedPromptsArgs {
    * ids without the route isn't sent a DELETE it answers with a 404.
    */
   canMutateMidTurn: boolean;
+  canReorderMidTurn?: boolean;
   /**
    * Whether the daemon advertises `session_mid_turn_message_query`. Gates the
    * daemon-owned queue lifecycle. With it, accepted messages are restored and
@@ -506,6 +510,7 @@ export interface UseQueuedPromptsResult {
   insertQueuedPrompt: (id: number) => Promise<void>;
   /** Ask the daemon to deliver the queued mid-turn messages now. */
   sendQueuedPromptNow: (id: number) => Promise<void>;
+  reorderQueuedPrompts?: ReorderQueuedPrompt;
   editQueuedPrompt: (id: number) => Promise<void>;
   editLastQueuedPrompt: () => boolean;
   clearQueuedPrompts: () => boolean;
@@ -520,6 +525,7 @@ export function useQueuedPrompts({
   workspaceCwd,
   clientId,
   canMutateMidTurn,
+  canReorderMidTurn,
   canQueryMidTurn,
   canQueryPendingPrompts,
   canInjectMidTurnMedia,
@@ -1571,15 +1577,20 @@ export function useQueuedPrompts({
           }
         }
       }
-      const localIds = new Set(
-        next
-          .map((prompt) => prompt.midTurnMessageId ?? prompt.serverPromptId)
-          .filter((id): id is string => id !== undefined),
+      const localRows = new Map(
+        next.map((prompt) => [
+          prompt.midTurnMessageId ?? prompt.serverPromptId,
+          prompt,
+        ]),
       );
-      const restoredRows: QueuedPrompt[] = [];
+      const orderedRows: QueuedPrompt[] = [];
       for (const message of snapshot.messages) {
+        const local = localRows.get(message.messageId);
+        if (local) {
+          if (local.midTurnMessageId) orderedRows.push(local);
+          continue;
+        }
         if (
-          localIds.has(message.messageId) ||
           displayedServerPromptIdsRef.current.has(message.messageId) ||
           settledServerPromptIdsRef.current.has(message.messageId)
         ) {
@@ -1590,7 +1601,7 @@ export function useQueuedPrompts({
         const salvaged = salvagedImages.get(message.messageId);
         const images = salvaged ?? contentToImages(message.content);
         const files = contentToFiles(message.content);
-        restoredRows.push({
+        orderedRows.push({
           id: nextQueuedPromptIdRef.current++,
           sessionId: targetSessionId,
           text: message.text,
@@ -1610,7 +1621,15 @@ export function useQueuedPrompts({
           midTurnMessageId: message.messageId,
         });
       }
-      if (restoredRows.length > 0) next = [...next, ...restoredRows];
+      // Fill only confirmed mid-turn slots, leaving other queues and
+      // in-flight submissions in place. New rows take the remaining slots.
+      let cursor = 0;
+      next = next.map((prompt) =>
+        prompt.midTurnMessageId && waitingIds.has(prompt.midTurnMessageId)
+          ? orderedRows[cursor++]!
+          : prompt,
+      );
+      next.push(...orderedRows.slice(cursor));
       if (promotedImages.size > 0) {
         next = next.map((prompt) => {
           if ((prompt.images?.length ?? 0) > 0) return prompt;
@@ -4719,6 +4738,42 @@ export function useQueuedPrompts({
     sessionActions,
   ]);
 
+  const reorderQueuedPrompts = useCallback<ReorderQueuedPrompt>(
+    async (messageId, targetId, position) => {
+      if (
+        !sessionId ||
+        !isCurrentOwnerTokenRef.current(ownerToken) ||
+        writeBlockedRef.current
+      )
+        return;
+      try {
+        await sessionActions.reorderMidTurnMessages(
+          messageId,
+          targetId,
+          position,
+          {
+            sessionId,
+          },
+        );
+      } catch (error) {
+        if (isCurrentOwnerTokenRef.current(ownerToken)) {
+          reportError(error, t('queue.reorderFailed'));
+        }
+      }
+      if (isCurrentOwnerTokenRef.current(ownerToken)) {
+        await reconcileMidTurnMessages(sessionId);
+      }
+    },
+    [
+      ownerToken,
+      reconcileMidTurnMessages,
+      reportError,
+      sessionActions,
+      sessionId,
+      t,
+    ],
+  );
+
   const sendingSessions = useRef(new Set<string | undefined>());
   const sendQueuedPromptNow = useCallback(
     async (id: number) => {
@@ -4760,6 +4815,10 @@ export function useQueuedPrompts({
     removeQueuedPrompt,
     insertQueuedPrompt,
     sendQueuedPromptNow,
+    reorderQueuedPrompts:
+      connected && !writeBlocked && canQueryMidTurn && canReorderMidTurn
+        ? reorderQueuedPrompts
+        : undefined,
     editQueuedPrompt,
     editLastQueuedPrompt,
     clearQueuedPrompts,

@@ -99,6 +99,54 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
     `Dismissed ${v?.['dismissed'] ?? 0}; ${v?.['failed'] ?? 0} failed.`,
   'sidebar.sessionPrDismissReviewFailed': 'Dismiss failed.',
   'sidebar.sessionPrActionCancel': 'Cancel',
+  'sidebar.sessionPrMerge': 'Merge…',
+  'sidebar.sessionPrMergeMenu': 'Merge / Auto-merge…',
+  'sidebar.sessionPrMergeFor': (v) => `Merge PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeTitle': (v) => `Merge PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeDesc':
+    'Choose a repository-allowed merge strategy to land this pull request or manage GitHub Auto-merge.',
+  'sidebar.sessionPrMergeLoading': 'Loading pull request merge status…',
+  'sidebar.sessionPrMergeLoadFailed': 'Could not load merge status.',
+  'sidebar.sessionPrMergeRetry': 'Retry',
+  'sidebar.sessionPrMergeTerminal':
+    'This pull request is already merged or closed.',
+  'sidebar.sessionPrMergeMethodLabel': 'Merge strategy',
+  'sidebar.sessionPrMergeMethodSquash': 'Squash and merge',
+  'sidebar.sessionPrMergeMethodMerge': 'Create a merge commit',
+  'sidebar.sessionPrMergeMethodRebase': 'Rebase and merge',
+  'sidebar.sessionPrMergeNoMethodsAllowed':
+    'No merge methods are enabled for this repository.',
+  'sidebar.sessionPrMergeDraftHint':
+    'Draft pull requests cannot be merged or use auto-merge until marked ready for review.',
+  'sidebar.sessionPrMergeConflictHint':
+    'This pull request has merge conflicts that must be resolved before merging.',
+  'sidebar.sessionPrMergeBlockedHint':
+    'Merge rules or checks are not yet satisfied. Direct merge may be rejected by GitHub; consider enabling auto-merge instead.',
+  'sidebar.sessionPrMergeHeadLabel': (v) => `Head ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrMergeCommitTitleLabel': 'Commit title (optional)',
+  'sidebar.sessionPrMergeCommitTitlePlaceholder':
+    'Leave blank to use GitHub default',
+  'sidebar.sessionPrMergeCommitMessageLabel': 'Commit description (optional)',
+  'sidebar.sessionPrMergeCommitMessagePlaceholder':
+    'Optional extended commit message…',
+  'sidebar.sessionPrMergeNow': 'Merge now',
+  'sidebar.sessionPrMerging': 'Merging…',
+  'sidebar.sessionPrMergeSucceeded': 'Pull request merged.',
+  'sidebar.sessionPrMergeFailed': 'Failed to merge pull request.',
+  'sidebar.sessionPrAutoMergeEnabledBadge': (v) =>
+    v?.['method']
+      ? `Auto-merge enabled (${v?.['method']})`
+      : 'Auto-merge enabled',
+  'sidebar.sessionPrAutoMergeEnable': 'Enable auto-merge',
+  'sidebar.sessionPrAutoMergeEnabling': 'Enabling auto-merge…',
+  'sidebar.sessionPrAutoMergeEnabledSucceeded': 'Auto-merge enabled.',
+  'sidebar.sessionPrAutoMergeEnableFailed': 'Failed to enable auto-merge.',
+  'sidebar.sessionPrAutoMergeDisable': 'Disable auto-merge',
+  'sidebar.sessionPrAutoMergeDisabling': 'Disabling…',
+  'sidebar.sessionPrAutoMergeDisabledSucceeded': 'Auto-merge disabled.',
+  'sidebar.sessionPrAutoMergeDisableFailed': 'Failed to disable auto-merge.',
+  'sidebar.sessionPrAutoMergeUnavailableHint':
+    'Auto-merge is not enabled in this repository settings.',
   'sidebar.sessionPrCiPendingCount': (v) =>
     `Checks pending (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
@@ -213,6 +261,48 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
     `已解除 ${v?.['dismissed'] ?? 0} 条，另有 ${v?.['failed'] ?? 0} 条失败。`,
   'sidebar.sessionPrDismissReviewFailed': '解除评审失败。',
   'sidebar.sessionPrActionCancel': '取消',
+  'sidebar.sessionPrMerge': '合并…',
+  'sidebar.sessionPrMergeMenu': '合并 / 自动合并…',
+  'sidebar.sessionPrMergeFor': (v) => `合并 PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeTitle': (v) => `合并 PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeDesc':
+    '选择仓库允许的合并方式以立即合入此 PR，或管理 GitHub 自动合并。',
+  'sidebar.sessionPrMergeLoading': '正在加载 PR 合并状态…',
+  'sidebar.sessionPrMergeLoadFailed': '无法加载合并状态。',
+  'sidebar.sessionPrMergeRetry': '重试',
+  'sidebar.sessionPrMergeTerminal': '此 PR 已合并或已关闭。',
+  'sidebar.sessionPrMergeMethodLabel': '合并方式',
+  'sidebar.sessionPrMergeMethodSquash': '压缩并合并 (Squash)',
+  'sidebar.sessionPrMergeMethodMerge': '创建合并提交 (Merge)',
+  'sidebar.sessionPrMergeMethodRebase': '变基并合并 (Rebase)',
+  'sidebar.sessionPrMergeNoMethodsAllowed': '该仓库未启用任何允许的合并方式。',
+  'sidebar.sessionPrMergeDraftHint':
+    '草稿 PR 无法直接合并或开启自动合并，请先标记为 Ready for review。',
+  'sidebar.sessionPrMergeConflictHint':
+    '此 PR 存在合并冲突，请先解决冲突后再合并。',
+  'sidebar.sessionPrMergeBlockedHint':
+    '合并规则或检查尚未全部满足，直接合并可能被 GitHub 拒绝，可改用自动合并。',
+  'sidebar.sessionPrMergeHeadLabel': (v) => `提交 ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrMergeCommitTitleLabel': '提交标题（可选）',
+  'sidebar.sessionPrMergeCommitTitlePlaceholder': '留空则使用 GitHub 默认标题',
+  'sidebar.sessionPrMergeCommitMessageLabel': '提交说明（可选）',
+  'sidebar.sessionPrMergeCommitMessagePlaceholder': '可选的详细提交说明…',
+  'sidebar.sessionPrMergeNow': '立即合并',
+  'sidebar.sessionPrMerging': '正在合并…',
+  'sidebar.sessionPrMergeSucceeded': 'PR 已合并。',
+  'sidebar.sessionPrMergeFailed': '合并 PR 失败。',
+  'sidebar.sessionPrAutoMergeEnabledBadge': (v) =>
+    v?.['method'] ? `已开启自动合并（${v?.['method']}）` : '已开启自动合并',
+  'sidebar.sessionPrAutoMergeEnable': '开启自动合并',
+  'sidebar.sessionPrAutoMergeEnabling': '正在开启自动合并…',
+  'sidebar.sessionPrAutoMergeEnabledSucceeded': '已开启自动合并。',
+  'sidebar.sessionPrAutoMergeEnableFailed': '开启自动合并失败。',
+  'sidebar.sessionPrAutoMergeDisable': '取消自动合并',
+  'sidebar.sessionPrAutoMergeDisabling': '正在取消…',
+  'sidebar.sessionPrAutoMergeDisabledSucceeded': '已取消自动合并。',
+  'sidebar.sessionPrAutoMergeDisableFailed': '取消自动合并失败。',
+  'sidebar.sessionPrAutoMergeUnavailableHint':
+    '当前仓库设置未启用自动合并功能。',
   'sidebar.sessionPrCiPendingCount': (v) =>
     `检查待完成（${v?.['count'] ?? 0}）`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
@@ -332,6 +422,55 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
     `Снято: ${v?.['dismissed'] ?? 0}; ошибок: ${v?.['failed'] ?? 0}.`,
   'sidebar.sessionPrDismissReviewFailed': 'Не удалось снять ревью.',
   'sidebar.sessionPrActionCancel': 'Отмена',
+  'sidebar.sessionPrMerge': 'Слить…',
+  'sidebar.sessionPrMergeMenu': 'Слить / Автослияние…',
+  'sidebar.sessionPrMergeFor': (v) => `Слить PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeTitle': (v) => `Слить PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeDesc':
+    'Выберите разрешённый репозиторием способ слияния или управляйте автослиянием GitHub.',
+  'sidebar.sessionPrMergeLoading': 'Загрузка статуса слияния PR…',
+  'sidebar.sessionPrMergeLoadFailed': 'Не удалось загрузить статус слияния.',
+  'sidebar.sessionPrMergeRetry': 'Повторить',
+  'sidebar.sessionPrMergeTerminal': 'Этот PR уже слит или закрыт.',
+  'sidebar.sessionPrMergeMethodLabel': 'Способ слияния',
+  'sidebar.sessionPrMergeMethodSquash': 'Сжать и слить (Squash)',
+  'sidebar.sessionPrMergeMethodMerge': 'Коммит слияния (Merge)',
+  'sidebar.sessionPrMergeMethodRebase': 'Перебазировать и слить (Rebase)',
+  'sidebar.sessionPrMergeNoMethodsAllowed':
+    'В настройках репозитория не разрешён ни один способ слияния.',
+  'sidebar.sessionPrMergeDraftHint':
+    'Черновик PR нельзя слить или поставить на автослияние до готовности к ревью.',
+  'sidebar.sessionPrMergeConflictHint':
+    'В PR есть конфликты слияния; разрешите их перед слиянием.',
+  'sidebar.sessionPrMergeBlockedHint':
+    'Не все проверки или правила слияния выполнены. Прямое слияние может быть отклонено GitHub — попробуйте включить автослияние.',
+  'sidebar.sessionPrMergeHeadLabel': (v) => `Коммит ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrMergeCommitTitleLabel': 'Заголовок коммита (необязательно)',
+  'sidebar.sessionPrMergeCommitTitlePlaceholder':
+    'Оставьте пустым для значения GitHub по умолчанию',
+  'sidebar.sessionPrMergeCommitMessageLabel':
+    'Описание коммита (необязательно)',
+  'sidebar.sessionPrMergeCommitMessagePlaceholder':
+    'Дополнительное описание коммита…',
+  'sidebar.sessionPrMergeNow': 'Слить сейчас',
+  'sidebar.sessionPrMerging': 'Слияние…',
+  'sidebar.sessionPrMergeSucceeded': 'PR успешно слит.',
+  'sidebar.sessionPrMergeFailed': 'Не удалось слить PR.',
+  'sidebar.sessionPrAutoMergeEnabledBadge': (v) =>
+    v?.['method']
+      ? `Автослияние включено (${v?.['method']})`
+      : 'Автослияние включено',
+  'sidebar.sessionPrAutoMergeEnable': 'Включить автослияние',
+  'sidebar.sessionPrAutoMergeEnabling': 'Включение автослияния…',
+  'sidebar.sessionPrAutoMergeEnabledSucceeded': 'Автослияние включено.',
+  'sidebar.sessionPrAutoMergeEnableFailed': 'Не удалось включить автослияние.',
+  'sidebar.sessionPrAutoMergeDisable': 'Отключить автослияние',
+  'sidebar.sessionPrAutoMergeDisabling': 'Отключение…',
+  'sidebar.sessionPrAutoMergeDisabledSucceeded': 'Автослияние отключено.',
+  'sidebar.sessionPrAutoMergeDisableFailed':
+    'Не удалось отключить автослияние.',
+  'sidebar.sessionPrAutoMergeUnavailableHint':
+    'Автослияние отключено в настройках этого репозитория.',
   'sidebar.sessionPrCiPendingCount': (v) =>
     `Проверки ожидаются (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>

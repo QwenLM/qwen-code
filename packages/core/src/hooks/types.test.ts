@@ -13,6 +13,7 @@ import {
   UserPromptExpansionHookOutput,
   HookEventName,
   isToolArtifactLike,
+  toUpdatedToolOutput,
 } from './types.js';
 
 describe('UserPromptSubmit getAdditionalContext', () => {
@@ -213,5 +214,53 @@ describe('isBlockingHookOutput', () => {
 
   it('does not block on an approving decision for other events', () => {
     expect(isBlockingHookOutput('Stop', { decision: 'approve' })).toBe(false);
+  });
+});
+
+describe('toUpdatedToolOutput', () => {
+  it('is undefined when the hook returned no replacement', () => {
+    expect(toUpdatedToolOutput(undefined)).toBeUndefined();
+  });
+
+  it.each([
+    ['a string', 'redacted', 'redacted'],
+    ['an empty string', '', ''],
+    ['an empty list', [], []],
+    [
+      'text, string and inline data parts',
+      [
+        { text: 'a' },
+        'b',
+        { inlineData: { mimeType: 'image/png', data: 'AA' } },
+      ],
+      [
+        { text: 'a' },
+        { text: 'b' },
+        { inlineData: { mimeType: 'image/png', data: 'AA' } },
+      ],
+    ],
+    ['a single part', { text: 'a' }, [{ text: 'a' }]],
+    [
+      'a part with other fields',
+      [{ text: 'a', thought: true }],
+      [{ text: 'a' }],
+    ],
+  ])('keeps llmContent as %s', (_, llmContent, expected) => {
+    expect(toUpdatedToolOutput({ llmContent })).toEqual(expected);
+  });
+
+  it.each([
+    ['null', null],
+    ['an array', [{ llmContent: 'a' }]],
+    ['a string', 'a'],
+    ['an object without llmContent', { stdout: 'a' }],
+    ['a number as llmContent', { llmContent: 1 }],
+    ['a function call part', { llmContent: [{ functionCall: { name: 'x' } }] }],
+    [
+      'inline data without data',
+      { llmContent: [{ inlineData: { mimeType: 'image/png' } }] },
+    ],
+  ])('is null for %s', (_, value) => {
+    expect(toUpdatedToolOutput(value)).toBeNull();
   });
 });
