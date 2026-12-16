@@ -1,0 +1,68 @@
+/**
+ * @license
+ * Copyright 2026 Qwen
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import { SkillManager } from './skill-manager.js';
+import type { Config } from '../config/config.js';
+
+const FILE = '/test/project/.qwen/skills/test-skill/SKILL.md';
+
+const manager = new SkillManager({
+  isSafeMode: () => false,
+  getBareMode: () => false,
+  getProjectRoot: () => '/test/project',
+  getActiveExtensions: () => [],
+} as unknown as Config);
+
+/** SKILL.md with the default frontmatter plus `mcp` lines. */
+const skillMd = (mcp: string) =>
+  [
+    '---',
+    'name: test-skill',
+    'description: A test skill',
+    ...mcp.split('\n'),
+    '---',
+    '',
+    'Body.',
+    '',
+  ].join('\n');
+
+const mcpServers = (mcp: string) =>
+  manager.parseSkillContent(skillMd(mcp), FILE, 'project').mcpServers;
+
+// skill-manager.test.ts mocks the YAML parser, so the values only the real
+// one produces are pinned here, through the same parser skill-load uses.
+describe('SkillManager.parseSkillContent: the mcp field through the real YAML parser', () => {
+  it('keeps a comma that belongs to one server name', () => {
+    expect(mcpServers('mcp: ["jira, cloud"]')).toEqual(['jira, cloud']);
+    expect(mcpServers('mcp:\n  - "jira, cloud"')).toEqual(['jira, cloud']);
+  });
+
+  it('keeps the comma shorthand of a string', () => {
+    expect(mcpServers('mcp: "jira, confluence"')).toEqual([
+      'jira',
+      'confluence',
+    ]);
+  });
+
+  it('parses a flow list the simple parser hands over as one string', () => {
+    // A tab used for indentation makes the full parser give up on the whole
+    // frontmatter, so `mcp` arrives as the raw text of its line.
+    const tabIndented = 'x:\n\ty: 1';
+    expect(mcpServers('mcp: ["jira", "confluence"]\n' + tabIndented)).toEqual([
+      'jira',
+      'confluence',
+    ]);
+    expect(mcpServers("mcp: ['jira', 'confluence']\n" + tabIndented)).toEqual([
+      'jira',
+      'confluence',
+    ]);
+    expect(mcpServers('mcp: [jira, confluence]\n' + tabIndented)).toEqual([
+      'jira',
+      'confluence',
+    ]);
+  });
+});

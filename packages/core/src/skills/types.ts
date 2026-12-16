@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { parse as parseYaml } from 'yaml';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
 
 /**
@@ -320,30 +321,47 @@ export function parseAllowedToolsField(
 
 /**
  * Parses the optional `mcp` frontmatter field: MCP server names this skill
- * depends on. Accepts a single string or a list of strings; entries are
- * trimmed and comma-joined shorthand (`mcp: "github, notion"`) is split,
- * so padded or comma-separated values never invent a server name no
- * configuration can match (#17323 F4). Brackets around a flow-style list
- * (`mcp: [jira, confluence]`) are dropped for the same reason: the simple
- * parser used as a fallback hands that shape over as one string. Anything
- * else is ignored so malformed entries never break skill loading (#17317).
+ * depends on. Accepts a list of names or a single string (#17317). A list is
+ * taken as written, so a comma inside an element stays part of that name. A
+ * string is a flow-style list (`[jira, confluence]`, which the simple parser
+ * used as a fallback hands over verbatim, quotes included) or the documented
+ * comma-separated shorthand (`mcp: "github, notion"`), and padding never
+ * becomes part of a name (#17323 F4, R14-1). Anything else, a malformed list
+ * included, is ignored so it never breaks skill loading.
  */
 export function parseMcpServersField(
   frontmatter: Record<string, unknown>,
 ): string[] | undefined {
   const raw = frontmatter['mcp'];
-  const normalize = (v: string): string[] =>
-    v
-      .replace(/^\[|\]$/g, '')
-      .split(',')
-      .map((part) => part.trim())
-      .filter((part) => part.length > 0);
+  const names = (values: unknown[]): string[] =>
+    values
+      .flatMap((value) => (typeof value === 'string' ? [value.trim()] : []))
+      .filter((name) => name.length > 0);
   const parsed = Array.isArray(raw)
-    ? raw.flatMap((v) => (typeof v === 'string' ? normalize(v) : []))
+    ? names(raw)
     : typeof raw === 'string'
-      ? normalize(raw)
+      ? names(parseMcpList(raw))
       : undefined;
   return parsed && parsed.length > 0 ? parsed : undefined;
+}
+
+/**
+ * A string `mcp:` value as a list: a flow-style list is parsed as YAML, any
+ * other string is the comma-separated shorthand.
+ */
+function parseMcpList(value: string): unknown[] {
+  if (!value.trimStart().startsWith('[')) {
+    return value.split(',');
+  }
+  try {
+    const list: unknown = parseYaml(value, { schema: 'core' });
+    if (Array.isArray(list)) {
+      return list;
+    }
+  } catch {
+    // A bracketed value that is not a list is malformed; no names follow.
+  }
+  return [];
 }
 
 /**
