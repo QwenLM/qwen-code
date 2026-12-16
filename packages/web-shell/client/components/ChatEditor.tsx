@@ -123,6 +123,7 @@ import type {
 } from '../unavailableModels';
 import { ModelChannel } from './ModelChannel';
 import {
+  isChannelAliasInput,
   useChannelAliasRevision,
   withAliasSearchItems,
 } from './model-picker-alias';
@@ -869,14 +870,6 @@ function getModeListLabel(modeId: string, t: (key: string) => string): string {
     yolo: t('mode.listLabel.yolo'),
   };
   return labels[modeId] ?? getModeLabel(modeId, t);
-}
-
-function isChannelAliasInput(target: EventTarget | null) {
-  return (
-    typeof Element !== 'undefined' &&
-    target instanceof Element &&
-    target.closest('[data-channel-input]') !== null
-  );
 }
 
 function ToolbarPopover({

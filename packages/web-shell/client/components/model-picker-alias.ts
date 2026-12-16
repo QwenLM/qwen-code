@@ -14,6 +14,14 @@ export function useChannelAliasRevision() {
   );
 }
 
+export function isChannelAliasInput(target: EventTarget | null) {
+  return (
+    typeof Element !== 'undefined' &&
+    target instanceof Element &&
+    target.closest('[data-channel-input]') !== null
+  );
+}
+
 export function withAliasSearchItems<
   T extends ToolbarDropdownItem & { channelKey?: string },
 >(items: readonly T[]): T[] {

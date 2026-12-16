@@ -1,3 +1,4 @@
+import type { GenerateContentResponse } from '@google/genai';
 import type { Config } from '../config/config.js';
 import {
   type ChannelAttempt,
@@ -7,6 +8,7 @@ import {
   modelChannelKeyForRequest,
   observeModelChannel,
 } from '../telemetry/model-channel.js';
+import { abortableProviderStream } from './abortable-provider-stream.js';
 import type { ContentGeneratorConfig } from './contentGenerator.js';
 
 export interface ChatChannelSnapshot {
@@ -106,6 +108,19 @@ export function observeChatChannelDispatch<T>(
   return attempt
     ? observeModelChannel(sessionId, attempt, dispatch)
     : dispatch();
+}
+
+export async function awaitChannelProviderStream(
+  attempt: ChannelAttempt | undefined,
+  pending: Promise<AsyncGenerator<GenerateContentResponse>>,
+  signal?: AbortSignal,
+): Promise<AsyncGenerator<GenerateContentResponse>> {
+  try {
+    return await abortableProviderStream(pending, signal);
+  } catch (error) {
+    attempt?.fail();
+    throw error;
+  }
 }
 
 export function trackProcessedStreamChannel<T>(

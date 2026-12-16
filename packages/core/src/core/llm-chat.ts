@@ -11,12 +11,7 @@ import {
   type ToolOutputProvenance,
 } from '../tools/tool-output-size.js';
 import type { ChannelSample } from '../telemetry/model-channel.js';
-import {
-  createChatChannelAttempt,
-  observeChatChannelDispatch,
-  snapshotChatChannel,
-  trackProcessedStreamChannel,
-} from './llm-chat-channel.js';
+import * as chatChannel from './llm-chat-channel.js';
 import { usageHistory } from '../telemetry/usage-history.js';
 import { recordChatCompressionFanout } from './chat-compression-record.js';
 import { logToolResultSize } from '../telemetry/loggers.js';
@@ -58,7 +53,6 @@ import {
   snapshotBoundRoute,
   type RequestOverrides,
 } from './bound-route.js';
-import { abortableProviderStream } from './abortable-provider-stream.js';
 import { syncFunctionCallsField } from './function-calls-field.js';
 import { movePromptContextAheadOfUserText } from './prompt-context-order.js';
 import {
@@ -3573,7 +3567,7 @@ export class LlmChat {
     const cgConfigForThresholds =
       routeConfig ?? this.config.getContentGeneratorConfig();
     const channelSnapshot = options?.onChannelSample
-      ? snapshotChatChannel(this.config, cgConfigForThresholds)
+      ? chatChannel.snapshotChatChannel(this.config, cgConfigForThresholds)
       : undefined;
     const requestRouteKey = this.config.getModelRouteIdentity(
       model,
@@ -6357,7 +6351,7 @@ export class LlmChat {
     const actualConfig =
       overrides?.contentGeneratorConfig ??
       this.config.getContentGeneratorConfig();
-    const channelAttempt = createChatChannelAttempt(
+    const channelAttempt = chatChannel.createChatChannelAttempt(
       this.config,
       model,
       actualConfig,
@@ -6460,7 +6454,7 @@ export class LlmChat {
         }),
       };
       onModelRequestDispatched?.();
-      return observeChatChannelDispatch(
+      return chatChannel.observeChatChannelDispatch(
         this.config.getSessionId(),
         channelAttempt,
         () => generator.generateContentStream(request, prompt_id),
@@ -6533,16 +6527,11 @@ export class LlmChat {
       },
     });
 
-    let streamResponse: AsyncGenerator<GenerateContentResponse>;
-    try {
-      streamResponse = await abortableProviderStream(
-        pendingStream,
-        params.config?.abortSignal,
-      );
-    } catch (error) {
-      channelAttempt?.fail();
-      throw error;
-    }
+    const streamResponse = await chatChannel.awaitChannelProviderStream(
+      channelAttempt,
+      pendingStream,
+      params.config?.abortSignal,
+    );
     const processedStream = this.processStreamResponse(
       model,
       rejectDegradedPlaceholderResponse(streamResponse),
@@ -6554,7 +6543,10 @@ export class LlmChat {
       params.config?.abortSignal,
       { authType, extraRetryErrorCodes },
     );
-    return trackProcessedStreamChannel(processedStream, channelAttempt);
+    return chatChannel.trackProcessedStreamChannel(
+      processedStream,
+      channelAttempt,
+    );
   }
 
   private async *makeFallbackStream(
