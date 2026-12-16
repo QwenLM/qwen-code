@@ -260,13 +260,17 @@ serve 的 **fast-path** 扫描是另一条复用路径，生命周期也不同�
 ### 恢复归属与 drain 不变量
 
 - live bridge 中的任何会话都能保护其所在的 worktree，不限于 journal 指向的目标会话。对会话当前 `effectiveCwd` 和存在候选的 journal `worktreePath` 分别做路径解析与真实路径规范化后，再应用 `isWithinRoot`；词法比较不能覆盖符号链接别名。候选返回 `ENOENT` 说明 worktree 已不存在，必须进入既有下游 Git 注册态检查与 journal/branch 终止收尾，不能因无关 live 会话永久留滞。session 路径失败及其他规范化失败仍保守视为 occupied。
-- restore 在动态导入之后、session service 构造完成之后分别重新断言 generation；即使未提供可选恢复屏障，这些断言也不能省略。带 worktree 的 `POST /session` 在等待恢复前校验原始 slug，同时保持既有 trust 与 Git 前置条件。主 workspace 的 `POST /session/:id/cd` 也要先等待既有恢复屏障并重新断言 generation，再迁移 live bridge 会话，避免迁移落入已通过占用检查、正在删除的 worktree。
+- 恢复 pass 在动态导入前后、以及 session service 构造完成之后分别重新断言 generation；restore 另在入口及变更事务内重新断言 generation，即使未提供可选恢复屏障，这些断言也不能省略。带 worktree 的 `POST /session` 在等待恢复前校验原始 slug，同时保持既有 trust 与 Git 前置条件。主 workspace 的 `POST /session/:id/cd` 也要先等待既有恢复屏障并重新断言 generation，再迁移 live bridge 会话，避免迁移落入已通过占用检查、正在删除的 worktree。
 - drain 必须等待已经开始执行的 recovery promise，包括运行中已观察到 aborted 状态的条目。生命周期取消与 drain 是各自独立的义务：测试须观察到真实 worktree、branch 和 journal 在恢复闸口释放前均保留，而不能只观察 promise 计数。
 - daemon 启动已结清后才构造的主 runtime 仍接入共享 recovery tracker，并在 runtime ready 后启动其待执行恢复；不得给它分配孤立 tracker 或让延迟恢复永久不启动。
 
 ### 精确 head `2f471f9eebe52b939da282213b83df616eec2585` 的验证
 
 这是合入基线 `5352cf29c1a93bff44a16b9ff7b4467cec478a18` 上 main（含 #20846 settings loader 移包）之后的精确生产 head。本 PR 的 `environment`/`settings` 改动已迁到 `packages/settings/src/config/`，CLI 旧路径仅保留纯 re-export；恢复屏障保留在 `session.ts` 并移植到抽出的 `session/worktree-ownership-routes.ts` handler（reset 与 restore）。此 head 上全仓 build、全 workspace typecheck、bundle 均 exit 0（`dist/cli.js` SHA-256 `8e00cfad1f1f66d37ba2a0aab0d59b6879f12c028489b59962d177783af19484`）；ACP 4 文件 **99/99**，CLI 18 文件 **2603/2603**，`process-env-guard.test.ts` **3/3**；变更文件 Prettier 与 ESLint 0 error；`check-serve-boundary.mjs` 通过；体积门生产 23 green/1 advisory/0 red、测试 19 green/3 advisory/0 red。真实隔离 bundle 验证 settings **8/8**、daemon **14/14**（动态工作区 candidate 345ms、启动 candidate 29.638s、陈旧 journal/孤立 worktree 清理、HEAD 不变）。两轮连续审计（合并解决、settings 迁移、barrier 移植、旧路径 import）未发现剩余本 PR 缺陷。之后唯一提交仅为文档更新；推送 head 的 CI 结果记录在 PR 描述中。
+
+### 精确 head `68ffda1f398229df45dd9d67ef1e8ce5ce3dcbc5` 的验证
+
+这是依次合入 main `ad44566a9327c00d67dfcabe38f85a98baaa6344` 与 `8c7e1097e5f74e03475af651bb05c1ddb87a3bcf` 后的生产 head。上游与本次改动文件重叠的部分已合入，未改变本 PR 的恢复屏障或共享 reaper 接线。此 head 上全仓 build、全 workspace typecheck、bundle 均 exit 0（`dist/cli.js` SHA-256 `069663be2c9da9576970ad4762e41cfea1fdac4dae2d3fadc96900287bf37a51`）；ACP 4 文件 **99/99**，CLI 18 文件 **2603/2603**，`process-env-guard.test.ts` 在 CI 的 60 秒测试上限下 **3/3**（本机默认 15 秒超时仅触发仓库扫描用例超时，无断言失败）；变更文件 Prettier 与 ESLint 0 error；`check-serve-boundary.mjs` 与 `git diff --check` 通过；体积门生产 23 green/1 advisory/0 red、测试 19 green/3 advisory/0 red。真实隔离 bundle 验证 settings **8/8**、daemon **14/14**（动态工作区 candidate 358 ms、启动 candidate 29.490 s 与 29.691 s、陈旧 journal/孤立 worktree 清理、HEAD 不变）。两轮审计（无方向生产 diff/合并审阅与对抗性边界审阅）只发现一处关于 generation 重断言位置的过时文档表述，已随文档跟进修正，未发现剩余本 PR 缺陷。仓库级净测试增长门仍是唯一已知失败项：净增 6,206 行测试超过 4,000 行，需要维护者在评论 7774067789 中请求的 `large-test-approved` 标签；受该门控制的检查据此跳过。之后唯一提交仅为文档更新；推送 head 的 CI 结果记录在 PR 描述中。
 
 ### 精确 head `f7af636b86a8a16b76176eec4bf9db54000598de` 的验证
 
