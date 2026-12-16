@@ -788,6 +788,18 @@ function reportLastPromptTokens(tokens: number, afterSends = 0): void {
 }
 
 /**
+ * Has each send of the mocked chat report a compaction, as LlmChat does when
+ * it compacts before sending: a COMPRESSED event ahead of the response.
+ */
+function compressInSend(info: core.ChatCompressionInfo): void {
+  mockChat.sendMessageStream = vi
+    .fn()
+    .mockImplementation(async () =>
+      createStreamWithChunks([{ type: core.StreamEventType.COMPRESSED, info }]),
+    );
+}
+
+/**
  * The case's real client, through which the shared loop runs each round: a
  * case spies on it for what the client does itself.
  */
@@ -883,6 +895,7 @@ export {
   reportLastPromptTokens,
   sharedLlmClient,
   routeClientMemoryToMocks,
+  compressInSend,
 };
 
 // Module state is isolated per test file; each case still creates a fresh Session.

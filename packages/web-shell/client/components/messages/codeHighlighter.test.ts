@@ -6,6 +6,7 @@ import {
   getCodeHighlighter,
   highlightToHtmlSync,
   isTooLargeToHighlight,
+  SYNTAX_COLOR_REPLACEMENTS,
   MAX_HIGHLIGHT_LINE_CHARS,
   MAX_HIGHLIGHT_TOTAL_CHARS,
 } from './codeHighlighter';
@@ -84,6 +85,9 @@ describe('public highlightCode', () => {
     expect(light).toMatch(/color:#6545a5">if</i);
     expect(light).toMatch(/color:#23734d">\s*"ok"</i);
     expect(dark).toMatch(/color:#ff7b72">if</i);
+    expect(Object.keys(SYNTAX_COLOR_REPLACEMENTS)).toEqual([
+      'github-light-default',
+    ]);
   });
 
   it('shares highlighted output and cache across both themes', async () => {
