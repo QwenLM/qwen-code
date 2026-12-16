@@ -1832,4 +1832,46 @@ describe('worktree retention startup initialDelayMs backoff', () => {
       await regB.stop();
     }
   });
+
+  it('lets a manual trigger sweep again after a completed startup backoff', async () => {
+    vi.useFakeTimers();
+    const runtime = makeFakeRuntime('/tmp/backoff-trigger-after-startup', true);
+    const registry = createWorkspaceRegistry([runtime]);
+    const coordinator = new SessionArchiveCoordinator();
+    const discoverScopes = vi.fn(async () => ({
+      scopes: [makeScope(runtime)],
+      logSignature: 'backoff',
+    }));
+    const runSweep = vi.fn(async () => ({
+      skipped: [],
+      issues: [],
+      prunedSnapshots: false,
+    }));
+    const reg = registerWorkspaceRetention(
+      registry,
+      {
+        runtime,
+        coordinator,
+        intervalMs: 60_000,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => true,
+        runSweep,
+      },
+      { discoverScopes, snapshotPruneIntervalMs: 60_000 },
+      { initialDelayMs: 500 },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(runSweep).toHaveBeenCalledTimes(1);
+
+      expect(triggerWorktreeRetentionSweep(registry)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runSweep).toHaveBeenCalledTimes(2);
+    } finally {
+      await reg.stop();
+    }
+  });
 });
