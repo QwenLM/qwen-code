@@ -265,7 +265,6 @@ import {
 } from './workspace-registration-store.js';
 import type { PermissionPolicy } from '@qwen-code/acp-bridge';
 import type {
-  BridgeOptions,
   ChannelDeliveryHandler,
   ChannelDeliveryHostResult,
   ChannelDeliverySingleHostResult,
@@ -6147,9 +6146,11 @@ async function runQwenServeImpl(
     const [
       { createSubSessionLauncher, createSubSessionWorkspaceIndex },
       scheduledTaskRoutes,
+      { createAutofixWatchWiring },
     ] = await Promise.all([
       import('./create-sub-session.js'),
       import('./routes/scheduled-tasks.js'),
+      import('./autofix-watch-wiring.js'),
     ]);
     // Lets a session's sub-session run in another registered workspace.
     const subSessionWorkspaces = createSubSessionWorkspaceIndex(
@@ -6164,65 +6165,12 @@ async function runQwenServeImpl(
     const { sessionAttachmentsRoots } = await import(
       './session-attachments-root.js'
     );
-    const refreshWatchReconciler: { current?: () => Promise<void> } = {};
-    const createAutofixWatchHandler =
-      (
-        getBridge: () => AcpSessionBridge | undefined,
-        assertGenerationOpen: () => void,
-      ): NonNullable<BridgeOptions['onUpdateAutofixWatch']> =>
-      async ({
-        callerSessionId: sessionId,
-        action,
-        prUrl,
-        task,
-        autonomous,
-        takeOver,
-        assertCallerPromptActive,
-      }) => {
-        if (optsIn.profile === 'hosted-harness') {
-          throw new Error('Watch and Fix is unavailable in hosted-harness');
-        }
-        if (
-          action === 'register' &&
-          !isSessionPrRefreshEnabledByEnv(daemonRuntimeBaseEnv)
-        ) {
-          throw new Error('Watch and Fix requires daemon PR refresh');
-        }
-        const workspaceRegistry = workspaceRegistryForPersistence.current;
-        const archive = getSubSessionArchiveCoordinator();
-        const { registerAutofixWatch, disableAutofixWatch } = await import(
-          './server/autofix-watch-ownership.js'
-        );
-        if (!workspaceRegistry || !archive)
-          throw new Error('Watch and Fix unavailable');
-        await archive.runSharedMany([sessionId], async () => {
-          assertGenerationOpen();
-          const owner = workspaceRegistry.resolveLiveSessionOwner(sessionId);
-          if (
-            owner.kind !== 'found' ||
-            owner.runtime.bridge !== getBridge() ||
-            !owner.runtime.trusted
-          ) {
-            throw new Error('Watch and Fix requires its trusted live session');
-          }
-          const input = {
-            workspaceRegistry,
-            runtime: owner.runtime,
-            sessionId,
-            prUrl,
-            task,
-            autonomous,
-            ...(takeOver === true ? { takeOver: true } : {}),
-            assertCallerPromptActive,
-          };
-          assertGenerationOpen();
-          assertCallerPromptActive();
-          await (
-            action === 'register' ? registerAutofixWatch : disableAutofixWatch
-          )(input);
-        });
-        void refreshWatchReconciler.current?.();
-      };
+    const watch = createAutofixWatchWiring({
+      hostedHarness: optsIn.profile === 'hosted-harness',
+      runtimeBaseEnv: daemonRuntimeBaseEnv,
+      getWorkspaceRegistry: () => workspaceRegistryForPersistence.current,
+      getArchive: getSubSessionArchiveCoordinator,
+    });
     const createCurrentSessionScheduledTaskHandler =
       (
         workspaceCwd: string,
@@ -6355,9 +6303,9 @@ async function runQwenServeImpl(
         onCreateSubSession: subSessionLauncher.launch,
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
-        onUpdateAutofixWatch: createAutofixWatchHandler(
+        onUpdateAutofixWatch: watch.bind(
           () => bridgeRef,
-          () => primaryGenerationGuard.assertOpen(),
+          primaryGenerationGuard,
         ),
         onCreateCurrentSessionScheduledTask:
           createCurrentSessionScheduledTaskHandler(
@@ -7006,9 +6954,9 @@ async function runQwenServeImpl(
         onQuerySubSessions: secondarySubSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
-        onUpdateAutofixWatch: createAutofixWatchHandler(
+        onUpdateAutofixWatch: watch.bind(
           () => secondaryBridgeRef,
-          () => secondaryGenerationGuard.assertOpen(),
+          secondaryGenerationGuard,
         ),
         onCreateCurrentSessionScheduledTask:
           createCurrentSessionScheduledTaskHandler(
@@ -7756,10 +7704,7 @@ async function runQwenServeImpl(
           onCreateSubSession: wsSubSessionLauncher.launch,
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
-          onUpdateAutofixWatch: createAutofixWatchHandler(
-            () => wsBridgeRef,
-            () => generationGuard.assertOpen(),
-          ),
+          onUpdateAutofixWatch: watch.bind(() => wsBridgeRef, generationGuard),
           onCreateCurrentSessionScheduledTask:
             createCurrentSessionScheduledTaskHandler(
               cwd,
@@ -8708,32 +8653,13 @@ async function runQwenServeImpl(
       throw new Error('Workspace runtime publication validation failed.');
     };
 
-    const [
-      { createAutofixWatchReconciler },
-      { resolveSessionPrRefreshIntervalMs },
-    ] = await Promise.all([
-      import('./server/autofix-watch-reconciler.js'),
-      import('./server/session-pr-refresh.js'),
-    ]);
-    const configuredNativeIntervalMs =
-      opts.profile === 'hosted-harness'
-        ? undefined
-        : resolveSessionPrRefreshIntervalMs(daemonRuntimeBaseEnv);
-    const reconciler = createAutofixWatchReconciler(
+    const { reconciler } = await watch.startReconciler({
       workspaceRegistry,
-      autofixConcurrencyGate,
-      undefined,
-      () => ({
-        enabled:
-          configuredNativeIntervalMs !== undefined &&
-          (sessionPrRefreshTimer?.isRefreshAvailable() ?? true),
-        intervalMs:
-          sessionPrRefreshTimer?.intervalMs ?? configuredNativeIntervalMs,
-      }),
-    );
-    refreshWatchReconciler.current = reconciler.notifyChange;
-    serveAppLifecycle.addAppDrain(reconciler.stop);
-    void runtimeReady.then(reconciler.start, () => undefined);
+      fleet: autofixConcurrencyGate,
+      sessionPrRefreshTimer,
+      runtimeReady,
+      addAppDrain: (drain) => serveAppLifecycle.addAppDrain(drain),
+    });
     const app = runtime.createServeApp(opts, () => actualPort, {
       readWatchEvidence: reconciler.evidence,
       ...getHostCapabilities(),

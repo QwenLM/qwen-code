@@ -1,0 +1,129 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { BridgeOptions } from '@qwen-code/acp-bridge/bridgeOptions';
+import { isSessionPrRefreshEnabledByEnv } from './capabilities.js';
+import type { SessionArchiveCoordinator } from './server/session-archive.js';
+import type { AutofixPrFleetController } from './server/autofix-concurrency-gate.js';
+import type { WorkspaceRegistry } from './workspace-registry.js';
+
+type AutofixWatchHandler = NonNullable<BridgeOptions['onUpdateAutofixWatch']>;
+
+interface AutofixWatchWiringOptions {
+  hostedHarness: boolean;
+  runtimeBaseEnv: Readonly<Record<string, string | undefined>>;
+  getWorkspaceRegistry: () => WorkspaceRegistry | undefined;
+  getArchive: () => SessionArchiveCoordinator | undefined;
+}
+
+export function createAutofixWatchWiring(options: AutofixWatchWiringOptions) {
+  let refresh: (() => Promise<void>) | undefined;
+  return {
+    bind(
+      getBridge: () => AcpSessionBridge | undefined,
+      generationGuard: { assertOpen(): void },
+    ): AutofixWatchHandler {
+      return async ({
+        callerSessionId: sessionId,
+        action,
+        prUrl,
+        task,
+        autonomous,
+        takeOver,
+        assertCallerPromptActive,
+      }) => {
+        if (options.hostedHarness) {
+          throw new Error('Watch and Fix is unavailable in hosted-harness');
+        }
+        if (
+          action === 'register' &&
+          !isSessionPrRefreshEnabledByEnv(options.runtimeBaseEnv)
+        ) {
+          throw new Error('Watch and Fix requires daemon PR refresh');
+        }
+        const workspaceRegistry = options.getWorkspaceRegistry();
+        const archive = options.getArchive();
+        const { registerAutofixWatch, disableAutofixWatch } = await import(
+          './server/autofix-watch-ownership.js'
+        );
+        if (!workspaceRegistry || !archive) {
+          throw new Error('Watch and Fix unavailable');
+        }
+        await archive.runSharedMany([sessionId], async () => {
+          generationGuard.assertOpen();
+          const owner = workspaceRegistry.resolveLiveSessionOwner(sessionId);
+          if (
+            owner.kind !== 'found' ||
+            owner.runtime.bridge !== getBridge() ||
+            !owner.runtime.trusted
+          ) {
+            throw new Error('Watch and Fix requires its trusted live session');
+          }
+          const input = {
+            workspaceRegistry,
+            runtime: owner.runtime,
+            sessionId,
+            prUrl,
+            task,
+            autonomous,
+            ...(takeOver === true ? { takeOver: true } : {}),
+            assertCallerPromptActive,
+          };
+          generationGuard.assertOpen();
+          assertCallerPromptActive();
+          await (
+            action === 'register' ? registerAutofixWatch : disableAutofixWatch
+          )(input);
+        });
+        void refresh?.();
+      };
+    },
+    async startReconciler({
+      workspaceRegistry,
+      fleet,
+      sessionPrRefreshTimer,
+      runtimeReady,
+      addAppDrain,
+    }: {
+      workspaceRegistry: WorkspaceRegistry;
+      fleet: Pick<AutofixPrFleetController, 'getSnapshot'>;
+      sessionPrRefreshTimer?: {
+        isRefreshAvailable(): boolean;
+        intervalMs?: number;
+      };
+      runtimeReady: Promise<void>;
+      addAppDrain: (drain: () => Promise<void>) => void;
+    }) {
+      const [
+        { createAutofixWatchReconciler },
+        { resolveSessionPrRefreshIntervalMs },
+      ] = await Promise.all([
+        import('./server/autofix-watch-reconciler.js'),
+        import('./server/session-pr-refresh.js'),
+      ]);
+      const configuredNativeIntervalMs = options.hostedHarness
+        ? undefined
+        : resolveSessionPrRefreshIntervalMs(options.runtimeBaseEnv);
+      const reconciler = createAutofixWatchReconciler(
+        workspaceRegistry,
+        fleet,
+        undefined,
+        () => ({
+          enabled:
+            configuredNativeIntervalMs !== undefined &&
+            (sessionPrRefreshTimer?.isRefreshAvailable() ?? true),
+          intervalMs:
+            sessionPrRefreshTimer?.intervalMs ?? configuredNativeIntervalMs,
+        }),
+      );
+      refresh = reconciler.notifyChange;
+      addAppDrain(reconciler.stop);
+      void runtimeReady.then(reconciler.start, () => undefined);
+      return { reconciler };
+    },
+  };
+}
