@@ -442,6 +442,12 @@ describe('build artifact — package boundary', () => {
     const utilityIndex = rules.findIndex((rule) =>
       rule.selector.includes('.px-2\\.5'),
     );
+    const fontSansIndex = rules.findIndex((rule) =>
+      rule.selector.includes('.font-sans'),
+    );
+    const approvalMenuIndex = rules.findIndex((rule) =>
+      rule.selector.includes('approvalMenu'),
+    );
     const cssModuleIndex = rules.findIndex((rule) =>
       rule.nodes.some(
         (node) => node.type === 'decl' && node.prop === '--chat-content-width',
@@ -452,6 +458,9 @@ describe('build artifact — package boundary', () => {
     expect(formControlIndex).toBeGreaterThanOrEqual(0);
     expect(utilityIndex).toBeGreaterThan(headingIndex);
     expect(utilityIndex).toBeGreaterThan(formControlIndex);
+    expect(fontSansIndex).toBeGreaterThan(headingIndex);
+    expect(approvalMenuIndex).toBeGreaterThan(utilityIndex);
+    expect(approvalMenuIndex).toBeGreaterThan(fontSansIndex);
     expect(cssModuleIndex).toBeGreaterThan(utilityIndex);
 
     const headingRule = rules[headingIndex]!;
@@ -982,6 +991,19 @@ describe('build artifact — transcript entry (#11031)', () => {
       '',
     );
     expect(js).not.toMatch(/["'`]settings\./);
+  });
+
+  it('keeps hooks-management copy in the interactive entry only', () => {
+    const transcript = readTranscriptBundle().replace(
+      /^const __qwenWebShellCss=[^\n]*\n/,
+      '',
+    );
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('workspaceHooks.deleteConfirm');
+    expect(interactive).toContain('Manage hooks');
+    expect(transcript).not.toContain('workspaceHooks.');
+    expect(transcript).not.toContain('hooks.manage');
+    expect(transcript).not.toContain('Manage hooks');
   });
 
   it('keeps MCP App message review strings in the interactive entry only', () => {

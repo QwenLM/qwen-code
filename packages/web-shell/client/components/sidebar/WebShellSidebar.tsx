@@ -7168,6 +7168,7 @@ export function WebShellSidebar({
                   ? t('live.state.starting')
                   : undefined
               }
+              suppressStatusDot={liveStarting}
             >
               {row}
             </SessionDetailsTooltip>
@@ -9307,6 +9308,7 @@ export function WebShellSidebar({
         !session.isWaitingForUserQuestion
           ? t('live.state.starting')
           : undefined,
+      suppressStatusDot: liveStarting,
       workspaceLabel,
     };
   };
@@ -9597,6 +9599,7 @@ export function WebShellSidebar({
           onRefreshPr={actionSheetModel?.onRefreshPr}
           prActions={actionSheetModel?.prActions}
           statusLabel={actionSheetModel?.statusLabel}
+          suppressStatusDot={actionSheetModel?.suppressStatusDot}
           workspaceLabel={actionSheetModel?.workspaceLabel}
           parentSession={actionSheetModel?.parentSession}
           childSessionCount={actionSheetModel?.childSessionCount}
@@ -9621,6 +9624,7 @@ export function WebShellSidebar({
                 time={detailsDialogModel.time}
                 completedUnread={detailsDialogModel.completedUnread}
                 statusLabel={detailsDialogModel.statusLabel}
+                suppressStatusDot={detailsDialogModel.suppressStatusDot}
                 workspaceLabel={detailsDialogModel.workspaceLabel}
                 parentSession={detailsDialogModel.parentSession}
                 childSessionCount={detailsDialogModel.childSessionCount}
@@ -10839,21 +10843,23 @@ export function WebShellSidebar({
                             overviewItems={workspaceOverviewItems}
                             onOpenOverviewItem={
                               projectFeaturesEnabled &&
-                              ws.trusted &&
                               isAbsolutePath(ws.cwd) &&
                               !ws.ssh &&
                               onOpenWorkspaceManagement
-                                ? (item, cwd) =>
-                                    onOpenWorkspaceManagement(item, cwd)
+                                ? (item, cwd) => {
+                                    if (ws.trusted || item === 'hooks') {
+                                      onOpenWorkspaceManagement(item, cwd);
+                                    }
+                                  }
                                 : undefined
                             }
                             manageableOverviewItems={(() => {
-                              const items = new Set<WorkspaceOverviewItem>([
-                                'mcp',
-                                'extensions',
-                                'context',
-                                'hooks',
-                              ]);
+                              const items = new Set<WorkspaceOverviewItem>(
+                                ws.trusted
+                                  ? ['mcp', 'extensions', 'context', 'hooks']
+                                  : ['hooks'],
+                              );
+                              if (!ws.trusted) return items;
                               if (ws.primary || workspaceSplitSkillsEnabled) {
                                 items.add('skills');
                               }

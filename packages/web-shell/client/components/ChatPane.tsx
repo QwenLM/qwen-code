@@ -101,6 +101,11 @@ import type {
 import { isAskUserPermission } from '../utils/askUserPermission';
 import { isDaemonApprovalMode } from '../utils/sessionPreparation';
 import { isVisibleComposerModel } from '../utils/composerModels';
+import {
+  modelRouteKeys,
+  modelShortcutKey,
+  recordModelSwitch,
+} from './model-shortcuts';
 import { shouldBlockComposerSubmit } from '../utils/composerInputState';
 import { base64ToBlob } from '../utils/base64';
 import {
@@ -174,6 +179,7 @@ import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { SessionRecoveryBanner } from './SessionRecoveryBanner';
+import { buildRecoveryModels } from './recoveryModels';
 import { ComposerStatusStack } from './ComposerStatusStack';
 import { GoalEditDialog } from './dialogs/GoalEditDialog';
 import { nextApprovalMode, parsePlanCommand } from '../utils/planMode';
@@ -2169,6 +2175,7 @@ export function ChatPane({
     store,
     t,
   ]);
+  const recoveryLock = useRef(false);
   const availableModels = useMemo(
     () =>
       (connection.models ?? []).filter(isVisibleComposerModel).map((model) => ({
@@ -2176,6 +2183,23 @@ export function ChatPane({
         label: getModelDisplayName(model.label || model.id),
       })),
     [connection.models],
+  );
+  const recoveryModels = useMemo(
+    () =>
+      buildRecoveryModels(
+        !readOnly && !connection.runtimeStopped,
+        workspace.client,
+        availableModels,
+        recoveryLock,
+        () => actions.refreshModels(undefined, { reloadProviders: false }),
+      ),
+    [
+      actions,
+      availableModels,
+      connection.runtimeStopped,
+      readOnly,
+      workspace.client,
+    ],
   );
   const handleSelectMode = useCallback(
     (modeId: string) => {
@@ -2201,19 +2225,29 @@ export function ChatPane({
   const handleTogglePlan = useCallback(() => {
     void setComposerMode(executionMode, !planMode);
   }, [setComposerMode, executionMode, planMode]);
+  const modelRoutes = useMemo(
+    () => modelRouteKeys(connection.models),
+    [connection.models],
+  );
+  const modelShortcutsKey = useMemo(
+    () => modelShortcutKey(modelPickerScope),
+    [modelPickerScope],
+  );
   const handleSelectModel = useCallback(
     async (modelId: string) => {
       if (!connectionRef.current.sessionId) return false;
       const owner = sessionOwnerGuard.capture();
       try {
         await actions.setModel(modelId);
-        return owner.isCurrent();
+        if (!owner.isCurrent()) return false;
+        recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
+        return true;
       } catch (error) {
         if (owner.isCurrent()) reportError(error, 'Failed to switch model');
         return false;
       }
     },
-    [actions, reportError, sessionOwnerGuard],
+    [actions, reportError, modelShortcutsKey, modelRoutes, sessionOwnerGuard],
   );
   const handleWorkflowModeChange = useCallback(
     (requested: boolean) => {
@@ -2765,6 +2799,7 @@ export function ChatPane({
                     transcriptProps={{
                       sessionViewportComponent: DaemonTranscriptViewport,
                       sourceSessionId: connection.sessionId,
+                      historyBoundary: transcriptHistory.boundary,
                       catchingUp: connection.catchingUp,
                       transcriptBlockCount: blocks.length,
                       transcriptActivity: store,
@@ -2922,6 +2957,8 @@ export function ChatPane({
                           />
                         )}
                         <SessionRecoveryBanner
+                          recoveryModels={recoveryModels}
+                          recoveryLock={recoveryLock}
                           blocked={
                             readOnly || approvalActive || sessionHasActivePrompt
                           }
@@ -2970,6 +3007,8 @@ export function ChatPane({
                       modelRefresh,
                       availableModels,
                       modelPickerScope,
+                      modelShortcutsKey,
+                      modelRoutes,
                       unavailableModels,
                       mountUnavailableModelTooltip,
                       onSelectMode: handleSelectMode,

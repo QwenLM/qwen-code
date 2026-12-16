@@ -13,6 +13,7 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH_TW } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW } from './components/messages/markdown-table-controls-messages.js';
@@ -23,6 +24,7 @@ import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s2-messages.js';
+import { WORKSPACE_PRS_S3_MESSAGES_ZH_TW } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH_TW } from './components/autofixPr/watch-fleet-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH_TW } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH_TW } from './components/monitor/monitor-messages.js';
@@ -1347,6 +1349,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'session.recovery.interrupted_turn': '上次任務已中斷，部分工具結果未儲存。',
   'session.recovery.degraded_history': '會話歷史不完整，無法繼續中斷的任務。',
   'session.recovery.continue': '繼續執行',
+  'session.recovery.switchRetry': '換模型重試',
+  'session.recovery.switchContinue': '換模型繼續',
+  'session.recovery.switchConfirm': (v) =>
+    `僅本會話切換到 ${v?.model}？操作可能重複。`,
   'session.recovery.confirmContinue': '確認並繼續',
   'session.recovery.continuing': '正在繼續…',
   'session.recovery.failed': '無法繼續此會話。',
@@ -2821,13 +2827,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.overview.hooksDisabled': (v) => `${v?.count ?? 0} 個 hook（已禁用）`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} 個 hook，${v?.untrusted ?? 0} 個未載入（目錄未受信任）。請啟用 security.folderTrust.enabled 並信任該目錄，或在互動式終端中執行 qwen 審查。`,
+  'sidebar.overview.hooksBroken': (v) =>
+    `${v?.count ?? 0} 個 hook，${v?.broken ?? 0} 個失效。開啟 Hooks 管理以停用或修復。`,
   'sidebar.overview.openFacet': (v) =>
     `管理 ${v?.workspace ?? ''} 的${v?.facet ?? ''}：${v?.detail ?? ''}`,
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': '正在載入 hooks…',
-  'workspaceHooks.empty': '此工作區尚未配置任何 hook。',
-  'workspaceHooks.enabled': '已啟用',
-  'workspaceHooks.disabled': '已禁用',
   'sidebar.forceRemoveWorkspace': '強制移除',
   'sidebar.removeWorkspaceTitle': '移除工作區',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -3041,6 +3044,49 @@ export const ZH_TW: Record<string, MessageValue> = {
     `已解除 ${v?.['dismissed'] ?? 0} 筆，另有 ${v?.['failed'] ?? 0} 筆失敗。`,
   'sidebar.sessionPrDismissReviewFailed': '解除審核失敗。',
   'sidebar.sessionPrActionCancel': '取消',
+  'sidebar.sessionPrMerge': '合併…',
+  'sidebar.sessionPrMergeMenu': '合併 / 自動合併…',
+  'sidebar.sessionPrMergeFor': (v) => `合併 PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeTitle': (v) => `合併 PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrMergeDesc':
+    '選擇儲存庫允許的合併方式以立即合入此 PR，或管理 GitHub 自動合併。',
+  'sidebar.sessionPrMergeLoading': '正在載入 PR 合併狀態…',
+  'sidebar.sessionPrMergeLoadFailed': '無法載入合併狀態。',
+  'sidebar.sessionPrMergeRetry': '重試',
+  'sidebar.sessionPrMergeTerminal': '此 PR 已合併或已關閉。',
+  'sidebar.sessionPrMergeMethodLabel': '合併方式',
+  'sidebar.sessionPrMergeMethodSquash': '壓縮並合併 (Squash)',
+  'sidebar.sessionPrMergeMethodMerge': '建立合併提交 (Merge)',
+  'sidebar.sessionPrMergeMethodRebase': '變基並合併 (Rebase)',
+  'sidebar.sessionPrMergeNoMethodsAllowed':
+    '此儲存庫未啟用任何允許的合併方式。',
+  'sidebar.sessionPrMergeDraftHint':
+    '草稿 PR 無法直接合併或啟用自動合併，請先標記為 Ready for review。',
+  'sidebar.sessionPrMergeConflictHint':
+    '此 PR 存在合併衝突，請先解決衝突後再合併。',
+  'sidebar.sessionPrMergeBlockedHint':
+    '合併規則或檢查尚未全部滿足，直接合併可能遭 GitHub 拒絕，可改用自動合併。',
+  'sidebar.sessionPrMergeHeadLabel': (v) => `提交 ${v?.['sha'] ?? ''}`,
+  'sidebar.sessionPrMergeCommitTitleLabel': '提交標題（選填）',
+  'sidebar.sessionPrMergeCommitTitlePlaceholder': '留空則使用 GitHub 預設標題',
+  'sidebar.sessionPrMergeCommitMessageLabel': '提交說明（選填）',
+  'sidebar.sessionPrMergeCommitMessagePlaceholder': '選填的詳細提交說明…',
+  'sidebar.sessionPrMergeNow': '立即合併',
+  'sidebar.sessionPrMerging': '正在合併…',
+  'sidebar.sessionPrMergeSucceeded': 'PR 已合併。',
+  'sidebar.sessionPrMergeFailed': '合併 PR 失敗。',
+  'sidebar.sessionPrAutoMergeEnabledBadge': (v) =>
+    v?.['method'] ? `已啟用自動合併（${v?.['method']}）` : '已啟用自動合併',
+  'sidebar.sessionPrAutoMergeEnable': '啟用自動合併',
+  'sidebar.sessionPrAutoMergeEnabling': '正在啟用自動合併…',
+  'sidebar.sessionPrAutoMergeEnabledSucceeded': '已啟用自動合併。',
+  'sidebar.sessionPrAutoMergeEnableFailed': '啟用自動合併失敗。',
+  'sidebar.sessionPrAutoMergeDisable': '取消自動合併',
+  'sidebar.sessionPrAutoMergeDisabling': '正在取消…',
+  'sidebar.sessionPrAutoMergeDisabledSucceeded': '已取消自動合併。',
+  'sidebar.sessionPrAutoMergeDisableFailed': '取消自動合併失敗。',
+  'sidebar.sessionPrAutoMergeUnavailableHint':
+    '目前儲存庫設定未啟用自動合併功能。',
   'sidebar.sessionPrCiPendingCount': (v) => `檢查待完成（${v?.count ?? 0}）`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
     `${v?.count ?? 0} 則未解決行內留言`,
@@ -3522,6 +3568,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.recap': '生成會話摘要',
   'recap.label': '回顧',
   'recap.title': '上輪回顧',
+  'recap.lastTurn': '最近一輪開始時間',
   'recap.dismiss': '關閉回顧',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '對話內容還不夠，暫時無法生成摘要。',
@@ -4036,6 +4083,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.unavailable': '模型列表暫不可用，將使用守護程序預設模型。',
   'model.none': '沒有可用模型',
   'model.select': '選擇模型',
+  'model.favorites': '收藏',
+  'model.recent': '最近使用',
+  'model.pin': '收藏模型',
+  'model.unpin': '取消收藏',
+  'model.shortcuts': '快速切換模型',
   'model.section': '模型',
   'model.search': '搜尋模型',
   'reasoning.options': '選項',
@@ -7338,6 +7390,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  'hooks.source.user': '使用者',
+  'hooks.source.project': '專案',
+  'hooks.source.system': '系統',
+  'hooks.source.extensions': '擴充功能',
+  'hooks.source.session': '工作階段',
+  'hooks.source.unknown': '未知來源',
+  ...WORKSPACE_HOOKS_MESSAGES_ZH_TW,
   ...SPREADSHEET_MESSAGES_ZH_TW,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,
@@ -7348,6 +7407,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...CARE_MODE_MESSAGES_ZH_TW,
   ...DAEMON_OPS_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
+  ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
   ...WATCH_FLEET_MESSAGES_ZH_TW,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,

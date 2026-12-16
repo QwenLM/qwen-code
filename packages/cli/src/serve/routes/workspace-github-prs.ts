@@ -23,6 +23,7 @@ import {
   isValidGitHubPrListState,
   isValidGitHubPrSearch,
   pullRequestViewUrl,
+  readGitHubPullRequestTemplate,
   type FetchGitHubPullRequestFilesResult,
   type FetchGitHubPullRequestsOptions,
   type FetchGitHubPullRequestsResult,
@@ -723,10 +724,16 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           return;
         }
       }
+      if (body['draft'] !== undefined && typeof body['draft'] !== 'boolean') {
+        res.status(400).json({ error: 'draft must be a boolean' });
+        return;
+      }
       const prBody =
         typeof body['body'] === 'string' ? body['body'] : undefined;
       const base = typeof body['base'] === 'string' ? body['base'] : undefined;
       const head = typeof body['head'] === 'string' ? body['head'] : undefined;
+      const draft =
+        typeof body['draft'] === 'boolean' ? body['draft'] : undefined;
 
       const cwd = await resolveSessionManagedGitCwdForRoute(
         req,
@@ -745,6 +752,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
             body: prBody,
             base,
             head,
+            ...(draft !== undefined ? { draft } : {}),
           },
           runtime.env.effectiveEnv,
         );
@@ -789,6 +797,47 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       }
     },
   );
+
+  app.get('/workspaces/:workspace/github/pr-template', async (req, res) => {
+    const route = 'GET /workspaces/:workspace/github/pr-template';
+    const runtime = resolveWorkspaceRuntimeFromParam(
+      deps.workspaceRegistry,
+      req,
+      res,
+    );
+    if (!runtime) return;
+    if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
+    try {
+      runtime.generationGuard?.assertOpen();
+    } catch (err) {
+      if (sendGenerationClosedError(res, err)) return;
+      deps.sendBridgeError(res, err, { route });
+      return;
+    }
+
+    const cwd = await resolveSessionManagedGitCwdForRoute(
+      req,
+      res,
+      runtime,
+      route,
+      deps.sendBridgeError,
+    );
+    if (cwd === undefined) return;
+
+    applyReadHeaders(res);
+    try {
+      const template = await readGitHubPullRequestTemplate(cwd);
+      runtime.generationGuard?.assertOpen();
+      res.status(200).json({
+        v: 1,
+        workspaceCwd: runtime.workspaceCwd,
+        template,
+      });
+    } catch (err) {
+      if (sendGenerationClosedError(res, err)) return;
+      deps.sendBridgeError(res, err, { route });
+    }
+  });
 
   app.get('/workspaces/:workspace/github/default-branch', async (req, res) => {
     const route = 'GET /workspaces/:workspace/github/default-branch';
